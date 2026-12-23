@@ -2,7 +2,7 @@
 //! kept across all of them, including the keys and readings in each App ranking.
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use super::{FileName, Minute, OpenRead, Points, Reader, SECOND_NS};
+use super::{FileName, Minute, OpenRead, Points, Reader};
 use crate::ReadError;
 
 /// Keep the two newest reads in use so a restart with two open runs still reads
@@ -62,14 +62,6 @@ impl SharedBudget {
     }
 }
 
-/// Runs may overlap inside one summary span. Compare their contributing tick
-/// counts before reducing them to a single chart point. Whole ticks are immutable.
-#[derive(Default)]
-pub(super) struct OpenRevision {
-    number: u64,
-    ticks: Vec<(Minute, usize)>,
-}
-
 /// Polling also needs to recognize replacement when the file watch is unavailable.
 /// The live chart and a held tick each reach at most two days.
 #[derive(Default)]
@@ -117,11 +109,10 @@ impl Reader {
         if listed == Some(inode) {
             return true;
         }
-        // A leading read can fail before the chart takes its cached points.
+        // A read can fail before the chart takes its cached points.
         // Never leave the previous inode's readings under the new generation.
         self.open_points.retain(|part| part.name != name);
         self.directories.revision = self.directories.revision.strict_add(1);
-        self.revision.number = self.revision.number.strict_add(1);
         false
     }
 
@@ -137,13 +128,6 @@ impl Reader {
         };
         self.opens.retain(|(name, _)| same(name));
         self.open_points.retain(|part| same(&part.name));
-        if self
-            .open_inodes
-            .keys()
-            .any(|name| inodes.contains_key(name) && !same(name))
-        {
-            self.revision.number = self.revision.number.strict_add(1);
-        }
         if self.open_inodes != inodes {
             self.directories.revision = self.directories.revision.strict_add(1);
         }
@@ -155,69 +139,6 @@ impl Reader {
     pub fn discard_open_parts(&mut self) {
         self.opens.clear();
         self.open_points.clear();
-    }
-
-    /// Changes when the open parts contributing to the last `read_at_tracking` change.
-    /// Compare only on the same reader and recording.
-    #[must_use]
-    pub fn open_revision(&self) -> u64 {
-        self.revision.number
-    }
-
-    /// A summary can round its first span into the next minute. Count the
-    /// preceding tick data for exact reads without adding a span to the chart.
-    pub(super) fn leading_ticks(
-        &mut self,
-        open: &crate::directory::Directory,
-        names: &[FileName],
-        seconds: &std::ops::Range<u64>,
-        ticks: &mut Vec<(Minute, usize)>,
-    ) -> Result<(), ReadError> {
-        for name in names {
-            let mut read = self.open_decoder(*name);
-            let minute = self.read_opens_file_decode(open, name, &mut read)?;
-            if let Some((minute, _)) = minute {
-                let tables = &read.file().tables;
-                let offset = self.open_window.open_offset_ns(tables);
-                let count = tables
-                    .ticks
-                    .iter()
-                    .filter(|tick| {
-                        seconds.contains(&(tick.wall_ns / SECOND_NS))
-                            && super::stamp_of(offset, tick.continuous_ns)
-                                >= self.open_window.kept_from
-                    })
-                    .count();
-                if count > 0 {
-                    ticks.push((minute, count));
-                }
-            }
-            self.opens.push((*name, read));
-        }
-        Ok(())
-    }
-
-    pub(super) fn observe_opens(
-        &mut self,
-        exact: &std::ops::Range<u64>,
-        mut ticks: Vec<(Minute, usize)>,
-    ) {
-        for part in &self.open_points {
-            let count = part
-                .points
-                .places
-                .iter()
-                .filter(|place| exact.contains(&(place.wall_ns / SECOND_NS)))
-                .count();
-            if count > 0 {
-                ticks.push((part.minute, count));
-            }
-        }
-        ticks.sort_unstable();
-        if self.revision.ticks != ticks {
-            self.revision.number = self.revision.number.strict_add(1);
-            self.revision.ticks = ticks;
-        }
     }
 
     /// Visit both cached runs before a third run can evict one. Keep parts of

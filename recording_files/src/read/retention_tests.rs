@@ -16,42 +16,17 @@ const MINUTE: u64 = 60;
 const SECOND_NS: u64 = 1_000_000_000;
 
 #[test]
-fn a_retention_cut_while_zoomed_in_cannot_restore_expired_seconds() {
-    // Let retention cut the hidden middle minute. Only the last minute
-    // can still be reused, even before the older files leave the disk.
-    let scratch = Scratch::new("recent-cut");
-    let path = recorded(&scratch.0);
-    let mut reader = Reader::new();
-    let mut points = Points::new(&[Line::CpuBusy]);
-    reader.read_recent(&path, RANGE, &mut points).unwrap();
-    retention_saved(&path, b"60", middle_stamp(&path) + MINUTE);
-
-    reader
-        .read_recent(&path, RANGE.end - MINUTE..RANGE.end, &mut points)
-        .unwrap();
-    assert_eq!(reader.sealed.len(), 1);
-    reader.read_recent(&path, RANGE, &mut points).unwrap();
-
-    assert_eq!(values_per_minute(&points, Line::CpuBusy), [0, 1, 60]);
-}
-
-#[test]
-fn a_shorter_period_releases_saved_minutes_and_rechecks_the_cut_minute() {
-    // Shorten the period while viewing other lines. Only the last whole minute
-    // can still be reused, and the cut minute must show just its final second.
-    let scratch = Scratch::new("saved-cut");
+fn a_shorter_period_rechecks_the_cut_minute_and_shows_only_what_it_keeps() {
+    // Goal: the minutes a reader keeps never show a second the retention period has cut.
+    // Method: read three minutes, shorten the period to end inside the middle one, and read
+    // them again. The cut minute must show just its final second.
+    let scratch = Scratch::new("kept-cut");
     let path = recorded(&scratch.0);
     let mut reader = Reader::new();
     let mut points = Points::new(&[Line::CpuBusy]);
     reader.read_seconds(&path, RANGE, &mut points).unwrap();
-    reader.save_sealed_minutes();
     retention_saved(&path, b"60", middle_stamp(&path) + MINUTE);
 
-    reader
-        .read_seconds(&path, RANGE, &mut Points::new(&[Line::NetworkReceived]))
-        .unwrap();
-    assert_eq!(reader.saved.len(), 1);
-    reader.restore_sealed_minutes();
     reader.read_seconds(&path, RANGE, &mut points).unwrap();
 
     assert_eq!(values_per_minute(&points, Line::CpuBusy), [0, 1, 60]);

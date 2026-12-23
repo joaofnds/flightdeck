@@ -105,15 +105,15 @@ mod tests {
         let mut picked = Points::new(&[]).with_states();
 
         reader
-            .read_recent(&path, seconds.clone(), &mut picked)
+            .read_seconds(&path, seconds.clone(), &mut picked)
             .unwrap();
         let open = picked.states(0);
         process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
         reader
-            .read_recent(&path, seconds.clone(), &mut plain)
+            .read_seconds(&path, seconds.clone(), &mut plain)
             .unwrap();
         reader
-            .read_recent(&path, seconds.clone(), &mut picked)
+            .read_seconds(&path, seconds.clone(), &mut picked)
             .unwrap();
 
         assert_eq!(plain.states(0), None);

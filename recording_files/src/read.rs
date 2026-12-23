@@ -78,7 +78,6 @@ mod tests;
 const SECOND_NS: u64 = 1_000_000_000;
 const MINUTE_SECONDS: u64 = 60;
 /// One hour of Overview on the 1,000-process fixture fits in this payload.
-const SAVED_MINUTES_BYTES_MAX: usize = 64 * 1_024 * 1_024;
 /// The listings of a day directory a read makes at most. A file gone when the reader opens it
 /// was sealed, rebuilt or deleted after the listing, and the next listing finds what replaced it
 /// (docs/recording-format.md, Which file a reader takes).
@@ -440,22 +439,6 @@ impl Points {
         self.ranked_at(self.groups_ranking(measure), name)
     }
 
-    /// The points under `measure` of the process groups `drawn`, of the App the points were made
-    /// to rank the groups of, in the order of the chart's lines, and of its other groups
-    /// together, over the seconds the read took, at its level.
-    ///
-    /// # Panics
-    ///
-    /// Where the points were not made to rank an App's groups under `measure`, or `drawn` names a
-    /// group twice.
-    pub fn group_points(
-        &self,
-        measure: usize,
-        drawn: &[(KeyKind, Vec<u8>)],
-    ) -> Result<OwnerPoints, ReadError> {
-        self.points_of(self.groups_ranking(measure), drawn)
-    }
-
     /// The ranking of an App's process groups under `measure`.
     fn groups_ranking(&self, measure: usize) -> Ranking<'_> {
         let ranking = self
@@ -680,31 +663,11 @@ impl Points {
         self.disk_scans.get(index).copied().flatten()
     }
 
-    /// Whether this range has a number for the line. Look up its column just once.
-    #[must_use]
-    pub fn has_value(&self, line: Line) -> bool {
-        let Some(column) = self.lines.iter().position(|&each| each == line) else {
-            return false;
-        };
-        self.values
-            .chunks_exact(self.lines.len())
-            .any(|row| row[column].and_then(Sample::value).is_some())
-    }
-
     /// What `line`, which the points hold, reads at point `index`: its reading, or over a span the
     /// mean of its readings.
     #[must_use]
     pub fn value(&self, index: usize, line: Line) -> Option<f64> {
         self.values[self.position(index, line)]?.value()
-    }
-
-    /// The original integer where a line keeps it. Summary points carry only floats.
-    #[must_use]
-    pub fn unsigned_value(&self, index: usize, line: Line) -> Option<u64> {
-        match self.values[self.position(index, line)]? {
-            Sample::Unsigned(value) => Some(value),
-            _ => None,
-        }
     }
 
     /// True where intact counters show no active time or no completed operations.
@@ -1090,17 +1053,12 @@ pub struct Reader {
     opens: Vec<(FileName, OpenRead)>,
     open_inodes: BTreeMap<FileName, u64>,
     directories: open_cache::Directories,
-    revision: open_cache::OpenRevision,
     /// Points of the open parts in the last read, charged together to one budget.
     open_points: Vec<OpenPart>,
     /// The files the reader has opened.
     files_read: u64,
-    /// The widest overlapping recent view, moving only as far as the chart needs.
-    recent: Range<u64>,
     /// Only a fresh listing can put these minutes back on a chart.
     sealed: Vec<SealedMinute>,
-    /// One inactive selection. Open parts and summaries always follow the active read.
-    saved: Vec<SealedMinute>,
     /// The spans of each sealed file the last read at a level of summaries took, which a later
     /// read takes rather than read the file again.
     summarized: Vec<summaries::SummarizedFile>,
@@ -1108,38 +1066,6 @@ pub struct Reader {
     /// The test's hold on a read between its steps. Production watches none.
     steps: Box<dyn FnMut(ReadStep) + Send>,
     bounds: ListingBounds,
-}
-
-enum ReadMode {
-    Ordinary,
-    Recent,
-    Tracking(Range<u64>),
-}
-
-/// Live checks the clock first, then ends the chart at the newest tick, open or sealed.
-/// Slide the widest view only as far as the readings need, keeping both sides of a hold.
-fn recent_range(previous: &Range<u64>, points: &Points) -> Range<u64> {
-    let seconds = &points.seconds;
-    if seconds.is_empty() || seconds.start >= previous.end || seconds.end <= previous.start {
-        return seconds.clone();
-    }
-
-    // A refused minute occupies its place even when none of its ticks survived.
-    let end = if !points.incomplete()
-        && let Some(last) = points.count().checked_sub(1)
-    {
-        points.wall_second(last).strict_add(1)
-    } else {
-        seconds.end
-    };
-    let width = previous
-        .end
-        .strict_sub(previous.start)
-        .max(seconds.end.strict_sub(seconds.start));
-    let start = previous
-        .start
-        .clamp(end.saturating_sub(width), seconds.start);
-    start..start.strict_add(width)
 }
 
 /// Checking the count keeps a worker from extending the owner's lifetime.
@@ -1169,9 +1095,6 @@ pub(crate) struct ListingBounds {
 /// retention would between the reader's listing of a directory and its opening of a file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ReadStep {
-    /// The reader listed the parts leading a tracked chart.
-    #[cfg(test)]
-    LeadingListed,
     /// The reader listed the day directory of the wall day.
     DayListed(u64),
     /// A file the reader listed was gone when it opened it.
@@ -1196,19 +1119,6 @@ struct SealedMinute {
     name: FileName,
     minute: Minute,
     points: Points,
-}
-
-fn sealed_within(active: &Vec<SealedMinute>, extra: &[SealedMinute], limit: usize) -> bool {
-    let capacity = active.capacity().max(active.len().strict_add(extra.len()));
-    let mut bytes = size_of::<SealedMinute>().strict_mul(capacity);
-    for minute in active.iter().chain(extra) {
-        bytes = bytes.strict_add(minute.points.buffer_bytes());
-        if bytes > limit {
-            return false;
-        }
-    }
-
-    bytes <= limit
 }
 
 /// A minute file a listing takes: its name, the minute, run and part of its seconds, and the
@@ -1322,12 +1232,9 @@ impl Reader {
             open: OpenFileReader::new(),
             open_window: ReadWindow::default(),
             opens: Vec::new(),
-            revision: open_cache::OpenRevision::default(),
             open_points: Vec::new(),
             files_read: 0,
-            recent: 0..0,
             sealed: Vec::new(),
-            saved: Vec::new(),
             summarized: Vec::new(),
             evidence: BTreeMap::new(),
             open_inodes: BTreeMap::new(),
@@ -1345,32 +1252,6 @@ impl Reader {
     /// error until a new owner is set. By default a reader has no owner.
     pub fn cancel_with(&mut self, owner: Weak<()>) {
         self.owner = ReadOwner(Some(owner));
-    }
-
-    /// Set aside the last selection's sealed minutes for a return to it. A dense
-    /// selection over the byte limit falls back to an ordinary read on return.
-    pub fn save_sealed_minutes(&mut self) {
-        self.save_sealed_minutes_within(SAVED_MINUTES_BYTES_MAX);
-    }
-
-    fn save_sealed_minutes_within(&mut self, limit: usize) {
-        let minutes = std::mem::take(&mut self.sealed);
-        self.saved = if sealed_within(&minutes, &[], limit) {
-            minutes
-        } else {
-            Vec::new()
-        };
-    }
-
-    /// Offer the saved files to the next listing. The same inode, selection
-    /// and retention checks apply as on consecutive reads of the same page.
-    pub fn restore_sealed_minutes(&mut self) {
-        self.sealed = std::mem::take(&mut self.saved);
-    }
-
-    /// Release the inactive selection when leaving both pages.
-    pub fn discard_saved_minutes(&mut self) {
-        self.saved = Vec::new();
     }
 
     /// A reader whose listings hand on at most `bounds` entries.
@@ -1661,14 +1542,7 @@ impl Reader {
             seconds.end.strict_sub(seconds.start) <= Level::Hour.span_seconds(),
             "a read of seconds covers at most an hour"
         );
-        self.read_at_runs(
-            recording,
-            seconds,
-            Level::Second,
-            runs,
-            points,
-            ReadMode::Ordinary,
-        )
+        self.read_at_runs(recording, seconds, Level::Second, runs, points)
     }
 
     /// Reads into `points` what the recording at `recording` holds of wall seconds `seconds` at
@@ -1690,67 +1564,7 @@ impl Reader {
         level: Level,
         points: &mut Points,
     ) -> Result<(), ReadError> {
-        self.read_at_runs(
-            recording,
-            seconds,
-            level,
-            Runs::Every,
-            points,
-            ReadMode::Ordinary,
-        )
-    }
-
-    /// Read seconds as in `read_at`, keeping the unused minutes of an overlapping wider
-    /// view or the view ending at the last tick within the saved selection's byte budget.
-    ///
-    /// # Panics
-    ///
-    /// The interval must meet the second-level bounds of `read_at`.
-    pub fn read_recent(
-        &mut self,
-        recording: &Path,
-        seconds: Range<u64>,
-        points: &mut Points,
-    ) -> Result<(), ReadError> {
-        self.read_at_runs(
-            recording,
-            seconds,
-            Level::Second,
-            Runs::Every,
-            points,
-            ReadMode::Recent,
-        )
-    }
-
-    /// Like `read_at`, also track changes to the exact interval of an incident.
-    /// Its edges may cut through the spans drawn on the chart.
-    ///
-    /// # Errors
-    ///
-    /// Returns the chart read error or a refusal for an invalid incident interval.
-    ///
-    /// # Panics
-    ///
-    /// The chart interval must meet the same bounds as in `read_at`.
-    pub fn read_at_tracking(
-        &mut self,
-        recording: &Path,
-        seconds: Range<u64>,
-        level: Level,
-        points: &mut Points,
-        exact: Range<u64>,
-    ) -> Result<(), ReadError> {
-        if exact.is_empty() || exact.start < seconds.start || exact.end > seconds.end {
-            return Err(ReadError::Refused);
-        }
-        self.read_at_runs(
-            recording,
-            seconds,
-            level,
-            Runs::Every,
-            points,
-            ReadMode::Tracking(exact),
-        )
+        self.read_at_runs(recording, seconds, level, Runs::Every, points)
     }
 
     /// Reads into `points` what the files of `runs` hold of wall seconds `seconds` at `level`, as
@@ -1762,9 +1576,8 @@ impl Reader {
         level: Level,
         runs: Runs,
         points: &mut Points,
-        mode: ReadMode,
     ) -> Result<(), ReadError> {
-        let read = self.read_at_runs_files(recording, seconds, level, runs, points, mode);
+        let read = self.read_at_runs_files(recording, seconds, level, runs, points);
         self.decoder.give_back();
         read
     }
@@ -1776,7 +1589,6 @@ impl Reader {
         level: Level,
         runs: Runs,
         points: &mut Points,
-        mode: ReadMode,
     ) -> Result<(), ReadError> {
         assert!(seconds.start <= seconds.end);
         // A recording keeps no reading longer than its retention period, so a longer range is a
@@ -1804,22 +1616,16 @@ impl Reader {
         }
         points.kept_from = window.kept_from;
         self.open_window = window;
-        let mut plan = Plan::new(&seconds, level, points.kept_from).taking(runs);
-        let previous = std::mem::take(&mut self.recent);
-        let recent = matches!(mode, ReadMode::Recent).then_some(previous);
-        if let ReadMode::Tracking(exact) = mode {
-            plan.tracking = Some(exact);
-        }
+        let plan = Plan::new(&seconds, level, points.kept_from).taking(runs);
         if level > Level::Second {
             self.sealed = Vec::new();
-            self.discard_saved_minutes();
             points.seconds = plan.seconds().clone();
             let mut left = open_cache::POINT_BYTES_MAX;
             return self.read_summaries(&root, &plan, points, &mut left);
         }
 
         self.summarized = Vec::new();
-        self.read_at_runs_seconds(&root, &plan, points, recent)
+        self.read_at_runs_seconds(&root, &plan, points)
     }
 
     fn read_at_runs_seconds(
@@ -1827,16 +1633,10 @@ impl Reader {
         root: &Directory,
         plan: &Plan,
         points: &mut Points,
-        recent: Option<Range<u64>>,
     ) -> Result<(), ReadError> {
         // A seal renames a minute file in before it deletes its open file, so reading the open
         // files before listing the days finds each minute in at least one of the two.
         let parts = self.read_opens(root, plan, points)?;
-        self.saved.retain(|file| {
-            plan.reaches(file.minute.0, MINUTE_SECONDS)
-                && file.points.retention_matches(points.kept_from)
-                && parts.stable(file.name)
-        });
         let available = self.intact_opens();
         let mut sealed = self.read_sealed(root, plan, points, &available)?;
         // An open file the listing left out may hold any minute of the plan, of any day.
@@ -1853,12 +1653,6 @@ impl Reader {
             }
         }
         points.sort();
-        if let Some(previous) = recent {
-            self.recent = recent_range(&previous, points);
-            if self.recent != *plan.seconds() && self.saved.is_empty() {
-                self.read_sealed_outside(plan, points, &mut sealed);
-            }
-        }
         sealed.retain(|entry| parts.stable(entry.name));
         self.sealed = sealed;
         self.owner.check()
@@ -1884,8 +1678,7 @@ impl Reader {
         let open = root
             .open_directory(&Name::text("open"))
             .map_err(|error| ReadError::of(&error))?;
-        let mut ticks = Vec::new();
-        let (mut names, past_bound) = self.read_opens_names(&open, plan, &mut ticks)?;
+        let (mut names, past_bound) = self.read_opens_names(&open, plan)?;
         // Earlier parts of one run cannot grow. Only their points need to survive.
         names.sort_by_key(|name| self.open_order(name));
         let mut left = open_cache::POINT_BYTES_MAX;
@@ -1931,9 +1724,6 @@ impl Reader {
         }
         self.open_points.sort_by_key(|part| part.closed);
         self.opens.retain(|(name, _)| names.contains(name));
-        if let Some(exact) = &plan.tracking {
-            self.observe_opens(exact, ticks);
-        }
         Ok(OpenParts { names, past_bound })
     }
 
@@ -2059,29 +1849,6 @@ impl Reader {
             points.extend(&gap, plan.seconds());
         }
         Ok(sealed)
-    }
-
-    /// Keep candidates outside the visible range only. A file missing from
-    /// the current listing must never displace an open part in this read.
-    fn read_sealed_outside(
-        &mut self,
-        plan: &Plan,
-        points: &Points,
-        sealed: &mut Vec<SealedMinute>,
-    ) {
-        self.sealed.retain(|file| {
-            let minute = minute_seconds(file.minute.0);
-            minute.end > self.recent.start
-                && minute.start < self.recent.end
-                && !plan.reaches(file.minute.0, MINUTE_SECONDS)
-                && points.can_reuse(&file.points)
-        });
-        if self.sealed.is_empty() || !sealed_within(sealed, &self.sealed, SAVED_MINUTES_BYTES_MAX) {
-            return;
-        }
-
-        sealed.reserve_exact(self.sealed.len());
-        sealed.append(&mut self.sealed);
     }
 
     /// Hands each listing of the day directories of `plan` in `root` to `listed`, and lists a day
@@ -2299,14 +2066,8 @@ impl Reader {
         &mut self,
         open: &Directory,
         plan: &Plan,
-        ticks: &mut Vec<(Minute, usize)>,
     ) -> Result<(Vec<FileName>, bool), ReadError> {
-        let exact = plan
-            .tracking
-            .as_ref()
-            .map(|range| Plan::new(range, Level::Second, 0));
         let mut names = Vec::new();
-        let mut leading = Vec::new();
         let mut inodes = BTreeMap::new();
         let listed = self
             .listing
@@ -2318,28 +2079,14 @@ impl Reader {
                 ) = name_parse("open", name)
                 {
                     inodes.insert(parsed, inode);
-                    if plan.takes_run(run) {
-                        if plan.takes_open(minute_of_day) {
-                            names.push(parsed);
-                        } else if exact
-                            .as_ref()
-                            .is_some_and(|exact| exact.takes_open(minute_of_day))
-                        {
-                            leading.push(parsed);
-                        }
+                    if plan.takes_run(run) && plan.takes_open(minute_of_day) {
+                        names.push(parsed);
                     }
                 }
             })
             .map_err(|error| ReadError::of(&error))?;
         let past_bound = listed.past_bound;
         self.keep_open_generations(inodes);
-        if let Some(exact) = &plan.tracking {
-            #[cfg(test)]
-            if !leading.is_empty() {
-                (self.steps)(ReadStep::LeadingListed);
-            }
-            self.leading_ticks(open, &leading, exact, ticks)?;
-        }
         Ok((names, past_bound))
     }
 

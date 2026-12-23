@@ -6,7 +6,7 @@ use super::apps_tests::{
     CPU, MINUTE, MORNING, Ran, STEADY, SURGE, drawn_and_other, holds, keys, record_programs,
 };
 use super::gaps_tests::minute_file_of;
-use super::{OwnerReading, Points, Reader};
+use super::{By, OwnerReading, Points, Question, Reader};
 use crate::apps::KeyKind;
 use crate::directory::tests::Scratch;
 use crate::level::Level;
@@ -214,7 +214,7 @@ fn an_ended_hour_s_groups_rank_from_its_hour_file() {
 
 #[test]
 fn a_chart_by_process_draws_its_drawn_groups_and_the_app_s_others_together() {
-    // Goal: the Apps page's chart by process draws each drawn process group of the chosen App at
+    // Goal: a chart of an App by process draws each drawn process group of the chosen App at
     // its mean over each span, and the App's other groups together as its Other line, which
     // leaves out every other App.
     // Method: record Steady's main process at 0.05 s of CPU each second and its helper at 0.9 s
@@ -232,7 +232,8 @@ fn a_chart_by_process_draws_its_drawn_groups_and_the_app_s_others_together() {
         helper_surge,
     );
     process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
-    let mut points = Points::new(&[]).with_groups((KeyKind::Bundle, STEADY.into()), &[CPU]);
+    let question = Question::new(By::Executable, &[CPU]).of_app((KeyKind::Bundle, STEADY.into()));
+    let mut points = Points::new(&[]).asking(question.clone());
     let drawn = [(KeyKind::Executable, STEADY_HELPER.as_bytes().to_vec())];
 
     Reader::new()
@@ -245,7 +246,7 @@ fn a_chart_by_process_draws_its_drawn_groups_and_the_app_s_others_together() {
         .unwrap();
 
     assert_eq!(
-        drawn_and_other(&points.group_points(CPU, &drawn).unwrap()),
+        drawn_and_other(&points.owner_points(&question, CPU, &drawn).unwrap()),
         [
             (first + 60, Some(0.0), Some(5e7)),
             (first + 70, Some(4.5e8), Some(5e7)),

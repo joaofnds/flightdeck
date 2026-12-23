@@ -6,7 +6,7 @@ use super::coalitions_tests::{
     reading_of, recorded, sealed,
 };
 use super::gaps_tests::{column_damaged, minute_file_of};
-use super::{Evidence, OwnerLine, Points, Reader};
+use super::{By, Evidence, OwnerLine, Points, Question, Reader};
 use crate::apps::KeyKind;
 use crate::directory::tests::Scratch;
 use crate::level::Level;
@@ -98,15 +98,13 @@ fn the_process_groups_of_an_app_read_whole_are_whole_together() {
     // Goal: the groups of one App add up to that App, so their total misses no refused process.
     // Method: read Steady's groups over the sealed files at one hour a reading.
     let steady = (KeyKind::Bundle, STEADY.into());
-    let points = points_of(
-        "refusals-groups",
-        Points::new(&[]).with_groups(steady, &[CPU]),
-    );
+    let question = Question::new(By::Executable, &[CPU]).of_app(steady);
+    let points = points_of("refusals-groups", Points::new(&[]).asking(question.clone()));
 
     let groups = points.ranked_groups(CPU).unwrap();
 
     assert_eq!(groups.evidence(), WHOLE);
-    let lines = points.group_points(CPU, &[]).unwrap();
+    let lines = points.owner_points(&question, CPU, &[]).unwrap();
     assert_eq!(lines.evidence(0, OwnerLine::Other), WHOLE);
 }
 

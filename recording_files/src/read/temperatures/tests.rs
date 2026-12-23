@@ -53,12 +53,12 @@ fn the_same_survey_reaches_a_pick_on_either_side_of_a_seal() {
     let seconds = START + 119..START + 121;
     let mut plain = Points::new(&[]);
     reader
-        .read_recent(&path, seconds.clone(), &mut plain)
+        .read_seconds(&path, seconds.clone(), &mut plain)
         .unwrap();
     let mut picked = Points::new(&[]).with_temperatures();
 
     reader
-        .read_recent(&path, seconds.clone(), &mut picked)
+        .read_seconds(&path, seconds.clone(), &mut picked)
         .unwrap();
 
     let mut expected = Temperatures {
@@ -83,7 +83,7 @@ fn the_same_survey_reaches_a_pick_on_either_side_of_a_seal() {
     expected.age_ns = 1_000_000_000;
     assert_eq!(picked.temperatures(1), Some(&expected));
     reader
-        .read_recent(&path, seconds.clone(), &mut plain)
+        .read_seconds(&path, seconds.clone(), &mut plain)
         .unwrap();
     assert_eq!(plain.temperatures(0), None);
     reader

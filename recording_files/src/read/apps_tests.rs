@@ -192,7 +192,7 @@ fn a_summary_takes_the_last_append_before_reusing_a_closed_part() {
 }
 
 #[test]
-fn a_replacement_between_listing_and_open_invalidates_both_revisions() {
+fn a_replacement_between_listing_and_open_changes_the_files_revision() {
     // Replace one open part with another of the same name and tick count.
     // Resume at the file read so the reader still has the first listing.
     let write = |scratch: &Scratch, cpu| {
@@ -213,7 +213,7 @@ fn a_replacement_between_listing_and_open_invalidates_both_revisions() {
     reader
         .read_seconds(&path, MORNING..MORNING + 120, &mut points)
         .unwrap();
-    let revisions = (reader.files_revision(), reader.open_revision());
+    let revision = reader.files_revision();
     let (name, mut decoder) = reader.opens.pop().unwrap();
     let kept = reader.open_points.pop();
     let original = path.join("open");
@@ -230,51 +230,7 @@ fn a_replacement_between_listing_and_open_invalidates_both_revisions() {
 
     assert_eq!(readings(&points.ranked_apps(CPU).unwrap())[0].1.sum, 20);
     assert_eq!(readings(&updated.ranked_apps(CPU).unwrap())[0].1.sum, 60);
-    assert_ne!(reader.files_revision(), revisions.0);
-    assert_ne!(reader.open_revision(), revisions.1);
-}
-
-#[test]
-fn a_failed_leading_read_cannot_hide_a_replacement_on_the_next_read() {
-    // Warm both sides of a minute boundary. Replace the first file after
-    // listing with a copy of the second, whose header names the wrong part.
-    let scratch = Scratch::new("leading-replacement");
-    let path = recording_path(&scratch.0);
-    let mut mac = Mac::booted_at(MORNING - 2);
-    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
-    record_apps(&mut process, &mut mac, (USER_NS, 1..4), |_| {
-        [Ran::Using(10), Ran::Not]
-    });
-    let open = path.join("open");
-    let (first, _) = open_file_of_minute(&open, MORNING / MINUTE);
-    let (next, _) = open_file_of_minute(&open, MORNING / MINUTE + 1);
-    let replacement = path.join("replacement");
-    std::fs::copy(open.join(next), &replacement).unwrap();
-    let mut reader = Reader::watched(move |step| {
-        if step == super::ReadStep::LeadingListed {
-            std::fs::rename(&replacement, open.join(&first)).unwrap();
-        }
-    });
-    let range = MORNING + 58..MORNING + 70;
-    let mut points = Points::with_apps(&[], &[CPU]);
-    reader
-        .read_seconds(&path, range.clone(), &mut points)
-        .unwrap();
-    assert_eq!(points.count(), 3);
-
-    let tracked = reader.read_at_tracking(
-        &path,
-        range.clone(),
-        Level::TenSeconds,
-        &mut points,
-        range.clone(),
-    );
-    assert!(matches!(tracked, Err(crate::ReadError::Refused)));
-    reader.read_seconds(&path, range, &mut points).unwrap();
-
-    assert!(points.incomplete());
-    assert_eq!(points.count(), 1);
-    assert_eq!(readings(&points.ranked_apps(CPU).unwrap())[0].1.sum, 10);
+    assert_ne!(reader.files_revision(), revision);
 }
 
 #[test]
