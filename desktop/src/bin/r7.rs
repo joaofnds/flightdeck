@@ -9,6 +9,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::sleep;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use collector::clock::Timebase;
+use recording_files::directory::Directory;
+use recording_files::retention::Clock;
 use serde_json::{Value, json};
 
 #[path = "r7/memory.rs"]
@@ -218,10 +221,12 @@ impl Suite<'_> {
         minutes.sort_unstable();
         let mut digest = Command::new("/usr/bin/shasum");
         digest
-            .current_dir(recording)
+            .current_dir(&recording)
             .args(["-a", "256"])
             .args(minutes);
-        self.output(&mut digest, 10)
+        let hashes = self.output(&mut digest, 10)?;
+        generate_clock(&recording)?;
+        Ok(hashes)
     }
 
     fn identity(&self) -> io::Result<String> {
@@ -296,6 +301,14 @@ impl Suite<'_> {
         }
         Ok(text)
     }
+}
+
+/// Saves the clock the recorder ages the hour by, as a recorder of this boot would have left it.
+/// The hour names a boot of its own, and with no saved clock the recorder takes this Mac's whole
+/// uptime as time passed since that boot, so on a Mac up for over a day it deletes the hour.
+fn generate_clock(recording: &Path) -> io::Result<()> {
+    let now = collector::recording::retention_reading(Timebase::read()?)?;
+    Clock::started_at(&now).write(&Directory::open(recording)?)
 }
 
 fn finish(child: &mut Child, timeout: Duration) -> io::Result<std::process::ExitStatus> {
