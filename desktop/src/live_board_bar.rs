@@ -1,5 +1,7 @@
 //! The board's window bar: the pages at the left and time at the right, in place of the sidebar
 //! and header the older pages have, so the modules get the whole window.
+use std::time::SystemTime;
+
 use gpui::{
     Context, Div, IntoElement, MouseButton, SharedString, Stateful, div, prelude::*, px, rgb,
 };
@@ -9,7 +11,6 @@ use crate::charts;
 use crate::live_board::ink;
 use crate::live_dashboard::{Ending, LiveDashboard, Move};
 use crate::live_dashboards::DASHBOARDS;
-use crate::live_presentation::clock;
 use crate::live_simple::SIMPLE_ROUTE;
 use crate::time_range::Range;
 
@@ -237,13 +238,17 @@ impl LiveDashboard {
     pub(crate) fn board_range_text(&self) -> Option<String> {
         let window = self.view_window()?;
         let seconds = window.span <= SECONDS_SPAN_MAX;
-        let first = clock(window.first, seconds);
-        if self.following_live_charts() {
-            return Some(format!("{first} – now"));
-        }
-        Some(format!(
-            "{first} – {}",
-            clock(window.first + window.span - 1, seconds)
+        let last = window.first + window.span - 1;
+        let following = self.following_live_charts();
+        // A clock set before 1970 has no day, so the range's own end stands for today.
+        let today = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map_or(last, |now| now.as_secs());
+        Some(crate::chart_axes::stretch_text(
+            window.first,
+            (!following).then_some(last),
+            today,
+            seconds,
         ))
     }
 }

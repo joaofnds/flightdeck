@@ -396,6 +396,22 @@ pub(crate) fn other_day(second: u64, last: u64) -> Option<String> {
     ((of.tm_year, of.tm_yday) != (end.tm_year, end.tm_yday)).then(|| day_month(&of))
 }
 
+/// The times of the first and last second of a stretch, whose end is none where it follows the
+/// Mac. A day is named where it is not `today`'s, and both where the stretch crosses midnight.
+pub(crate) fn stretch_text(first: u64, last: Option<u64>, today: u64, seconds: bool) -> String {
+    let dated = |day: Option<String>, second: u64| {
+        let time = clock(second, seconds);
+        day.map_or_else(|| time.clone(), |day| format!("{day} {time}"))
+    };
+    let Some(last) = last else {
+        return format!("{} – now", dated(other_day(first, today), first));
+    };
+    let crossed = other_day(first, last);
+    let last_day = crossed.as_ref().and_then(|_| other_day(last, first));
+    let first_day = crossed.or_else(|| other_day(first, today));
+    format!("{} – {}", dated(first_day, first), dated(last_day, last))
+}
+
 fn day_month(parts: &libc::tm) -> String {
     let Ok(index) = usize::try_from(parts.tm_mon) else {
         return "Unavailable".into();
@@ -588,6 +604,33 @@ fn group(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stretch_names_the_days_its_times_alone_would_hide() {
+        // Goal: a day's stretch never reads as one minute, and yesterday's never as today's.
+        // Method: read stretches from one local noon in December, on that day and on later ones.
+        const HOUR: u64 = 3600;
+        const DAY: u64 = 24 * HOUR;
+        let near = local_parts(1_798_000_000).expect("the second has a local time");
+        let since_midnight = near.tm_hour * 3600 + near.tm_min * 60 + near.tm_sec;
+        let noon = 1_798_000_000 - u64::from(since_midnight.unsigned_abs()) + 12 * HOUR;
+        let day = day_month(&near);
+        let next = other_day(noon + DAY, noon).expect("a day later is another day");
+
+        let text = |last, today| stretch_text(noon, last, today, false);
+
+        assert_eq!(text(Some(noon + HOUR), noon), "12:00 – 13:00");
+        assert_eq!(
+            text(Some(noon + HOUR), noon + DAY),
+            format!("{day} 12:00 – 13:00")
+        );
+        assert_eq!(
+            text(Some(noon + DAY), noon + DAY),
+            format!("{day} 12:00 – {next} 12:00")
+        );
+        assert_eq!(text(None, noon + HOUR), "12:00 – now");
+        assert_eq!(text(None, noon + DAY), format!("{day} 12:00 – now"));
+    }
 
     #[test]
     fn axis_labels_read_like_the_prototype() {
