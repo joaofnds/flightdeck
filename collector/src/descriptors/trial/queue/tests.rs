@@ -117,22 +117,22 @@ fn only_writers_in_the_same_trial_share_a_turn() {
 fn a_reply_timeout_preserves_the_pending_save_its_gap_and_the_next_byte_budget() {
     // Overflow the paused writer, then stall it behind a network save.
     // The later list fits only after the requested prefix is published.
-    let clock = Arc::new(AtomicU64::new(at(8).continuous_ns));
+    let clock = Arc::new(AtomicU64::new(at(12).continuous_ns));
     let (root, mut files, waiting) = waiting_writer("retry", clock);
     let (mut network, resume) = saving_network(&root, &files);
     let release = files.pause();
     offer_large(&mut files, 2);
-    for second in 3..=6 {
+    for second in 3..=10 {
         let mut empty = tick(second, 0..0);
         empty.files.count = 0;
         empty.result.as_mut().unwrap().listed = 0;
         files.offer(&mut [empty], &mut Vec::new(), 0);
     }
     assert!(files.overflow);
-    files.start_save(&at(8)).unwrap();
+    files.start_save(&at(12)).unwrap();
     drop(release);
     waiting.recv_timeout(WAIT).unwrap();
-    offer_large(&mut files, 7);
+    offer_large(&mut files, 11);
 
     assert_eq!(
         files.finish_save_within(Duration::ZERO),
@@ -142,11 +142,11 @@ fn a_reply_timeout_preserves_the_pending_save_its_gap_and_the_next_byte_budget()
     resume.send(()).unwrap();
     network.finish_save().unwrap();
     assert_eq!(files.finish_save(), Err(SaveError::Gap(Gap::Full)));
-    assert_eq!(files.queue.released.load(Ordering::Acquire), 4);
-    files.start_save(&at(8)).unwrap();
+    assert_eq!(files.queue.released.load(Ordering::Acquire), 8);
+    files.start_save(&at(12)).unwrap();
     files.finish_save().unwrap();
     drop(files);
-    check_large_list(&root, 7);
+    check_large_list(&root, 11);
 }
 
 fn saving_network(root: &std::path::Path, files: &Writer) -> (Writer, SyncSender<()>) {
@@ -234,9 +234,11 @@ fn waiting_writer(name: &str, clock: Arc<AtomicU64>) -> (std::path::PathBuf, Wri
 #[test]
 fn a_delayed_flush_rechecks_the_current_grant_and_both_deadlines() {
     // All four observations share one list. Delay the same flush across
-    // retention, trial expiry or withdrawal. At second 63 only ticks 4 and 5 survive.
+    // retention, trial expiry or withdrawal. At 62 only the first tick of
+    // the shared slot expires. At 63 both ticks in it expire.
     for (second, revoked, expected) in [
         (6, false, Ok(())),
+        (62, false, Ok(())),
         (63, false, Ok(())),
         (65, false, Err(SaveError::Storage(Error::Expired))),
         (601, false, Err(SaveError::Gap(Gap::Expired))),
@@ -272,12 +274,21 @@ fn a_delayed_flush_rechecks_the_current_grant_and_both_deadlines() {
         }
         clock.store(at(second).continuous_ns, Ordering::Release);
         writer.expire_queued(writer.floor());
-        if second == 63 {
-            for (index, slot) in writer.queue.slots.iter().enumerate() {
+        if matches!(second, 62 | 63) {
+            let mut checked = 0;
+            for slot in &writer.queue.slots {
                 let slot = slot.try_lock().unwrap();
-                assert!(!slot.bytes.is_empty());
-                assert_eq!(slot.bytes.iter().all(|byte| *byte == 0), index < 2);
+                for row in &slot.snapshots {
+                    let bytes = &slot.bytes[row.bytes.clone()];
+                    assert!(!bytes.is_empty());
+                    assert_eq!(
+                        bytes.iter().all(|byte| *byte == 0),
+                        row.interval.first_ns < writer.floor()
+                    );
+                    checked += 1;
+                }
             }
+            assert_eq!(checked, 4);
         }
         drop(release);
 
@@ -365,11 +376,11 @@ fn a_saved_prefix_releases_only_lists_that_no_pending_tick_needs() {
     // The second tick introduces a list shared by the third. Release both
     // earlier ticks, append a changed list and then publish the rest.
     let mut pending = Pending::new();
-    let mut slot = Buffer::new(1);
+    let mut slot = Buffer::new();
     let source = Source::Files;
     for (second, name) in [(1, b"old"), (2, b"new"), (3, b"new"), (4, b"end")] {
-        slot.copy_tick(source, &[tick(second, 0..name.len())], name);
-        pending.append(source, &mut slot, true);
+        assert!(slot.try_copy(source, &[tick(second, 0..name.len())], name));
+        pending.append(&slot, || None);
         slot.clear();
         if second == 3 {
             assert_eq!(pending.data.bytes, b"oldnew");
@@ -404,13 +415,14 @@ fn the_next_batch_can_use_the_whole_byte_budget_during_a_save() {
     }));
     let clock = Arc::new(AtomicU64::new(at(6).continuous_ns));
     let mut writer = file_writer(&root, control, clock);
+    offer_large(&mut writer, 2);
     let release = writer.pause();
-    for second in 2..=3 {
-        offer_large(&mut writer, second);
-        if second == 2 {
-            writer.start_save(&at(6)).unwrap();
-        }
-    }
+    // Tick 3 has room to share its slot with tick 4, but doing so would
+    // charge both large lists to the first batch.
+    let mut bytes = shared_file();
+    writer.offer(&mut [tick(3, 0..bytes.len())], &mut bytes, 0);
+    writer.start_save(&at(6)).unwrap();
+    offer_large(&mut writer, 4);
 
     drop(release);
     writer.finish_save().unwrap();
@@ -426,7 +438,7 @@ fn the_next_batch_can_use_the_whole_byte_budget_during_a_save() {
         RetentionPeriod::from_seconds(60).unwrap(),
     )
     .unwrap();
-    for second in 2..=3 {
+    for second in [2, 4] {
         let row = tick(second, 0..0);
         let reading = store
             .lookup_interval(
@@ -448,15 +460,12 @@ fn discarding_a_prefix_keeps_the_last_version_for_every_child() {
     // All children change their lists before a partial save. A repeat of the
     // newer tick must share those lists even when the index is at capacity.
     let mut pending = Pending::new();
-    let mut slot = Buffer::new(PROCESSES);
+    let mut slot = Buffer::new();
     for second in 1..=4 {
         let version = u8::try_from(second.min(3_u64)).unwrap();
-        for index in 0..PROCESSES {
-            let mut row = tick(second, 0..1);
-            row.identity.pid += i32::try_from(index).unwrap();
-            slot.copy_tick(Source::Files, &[row], &[version]);
-        }
-        pending.append(Source::Files, &mut slot, true);
+        let rows = full_tick(second, 1);
+        assert!(slot.try_copy(Source::Files, &rows, &[version]));
+        pending.append(&slot, || None);
         slot.clear();
         if second == 3 {
             pending.discard(PROCESSES);
@@ -580,13 +589,16 @@ fn an_empty_list_after_a_partial_save_keeps_the_expiry_boundary() {
     // At 120 only the first unsaved list expires. At 122 both expire at once.
     for now in [120, 122] {
         let mut pending = Pending::new();
-        let mut slot = Buffer::new(3);
+        let mut slot = Buffer::new();
         let source = Source::Files;
         let mut empty = tick(61, 6..6);
         empty.files.count = 0;
         empty.result.as_mut().unwrap().listed = 0;
-        slot.copy_tick(source, &[tick(59, 0..3), tick(60, 3..6), empty], b"oldnew");
-        pending.append(source, &mut slot, false);
+        for row in [tick(59, 0..3), tick(60, 3..6), empty] {
+            assert!(slot.try_copy(source, &[row], b"oldnew"));
+            pending.append(&slot, || Some(0));
+            slot.clear();
+        }
         pending.discard(1);
 
         pending.release_expired(at(now - 60).continuous_ns + 1);
@@ -634,6 +646,31 @@ fn draining_uses_the_deadline_of_the_newly_published_tick() {
 }
 
 #[test]
+fn expiry_during_the_first_copy_frees_room_for_the_second_tick_in_a_slot() {
+    // At 62 seconds the pending list from tick 2 expires. Without
+    // reclaiming it, only the first of the two queued lists fits.
+    let mut pending = Pending::new();
+    let mut slot = Buffer::new();
+    let bytes = vec![1; BYTES / 2];
+    let copy = |slot: &mut Buffer, time, size| {
+        assert!(slot.try_copy(Source::Files, &[tick(time, 0..size)], &bytes));
+    };
+    copy(&mut slot, 2, bytes.len());
+    pending.append(&slot, || Some(0));
+    slot.clear();
+    copy(&mut slot, 3, bytes.len() / 2);
+    copy(&mut slot, 4, bytes.len());
+
+    let floor = std::cell::Cell::new(at(1).continuous_ns + 1);
+    pending.append(&slot, || Some(floor.replace(at(2).continuous_ns + 1)));
+
+    assert_eq!(pending.data.snapshots.len(), 3);
+    assert!(pending.data.snapshots[0].bytes.is_empty());
+    assert_eq!(pending.data.snapshots[1].bytes.len(), bytes.len() / 2);
+    assert_eq!(pending.data.snapshots[2].bytes.len(), bytes.len());
+}
+
+#[test]
 fn an_expired_tick_releases_all_its_lists_in_the_same_drain() {
     let root = scratch::directory().join("expiry-within-tick");
     std::fs::DirBuilder::new()
@@ -671,16 +708,24 @@ fn an_expired_tick_releases_all_its_lists_in_the_same_drain() {
     check_large_list(&root, 61);
 }
 
+fn full_tick(second: u64, length: usize) -> Vec<Snapshot> {
+    (0..PROCESSES)
+        .map(|index| {
+            let mut row = tick(second, 0..length);
+            row.identity.pid += i32::try_from(index).unwrap();
+            row.identity.unique_id += u64::try_from(index).unwrap();
+            row
+        })
+        .collect()
+}
+
 fn full_minute() -> Pending {
     let mut pending = Pending::new();
-    let mut slot = Buffer::new(PROCESSES);
+    let mut slot = Buffer::new();
     for second in 60..120 {
-        for index in 0..PROCESSES {
-            let mut row = tick(second, 0..1);
-            row.identity.pid += i32::try_from(index).unwrap();
-            slot.copy_tick(Source::Files, &[row], b"x");
-        }
-        pending.append(Source::Files, &mut slot, true);
+        let rows = full_tick(second, 1);
+        assert!(slot.try_copy(Source::Files, &rows, b"x"));
+        pending.append(&slot, || None);
         slot.clear();
     }
     pending
@@ -794,7 +839,7 @@ fn a_partial_save_preserves_identity_coverage_and_gaps_in_the_suffix() {
     // Drop the first two ticks. The suffix still uses the second list after
     // a gap, then has the same bytes with new coverage and a reused PID.
     let mut pending = Pending::new();
-    let mut slot = Buffer::new(1);
+    let mut slot = Buffer::new();
     let rows = shared_file();
     let scan = |second| tick(second, 0..rows.len());
     let mut old = scan(2);
@@ -809,8 +854,8 @@ fn a_partial_save_preserves_identity_coverage_and_gaps_in_the_suffix() {
     changed.result.as_mut().unwrap().denied = 1;
     reused.identity.unique_id += 1;
     for row in [&old, &shared, &missed, &repeated, &changed, &reused] {
-        slot.copy_tick(Source::Files, std::slice::from_ref(row), &rows);
-        pending.append(Source::Files, &mut slot, true);
+        assert!(slot.try_copy(Source::Files, std::slice::from_ref(row), &rows));
+        pending.append(&slot, || None);
         slot.clear();
     }
     let mut destination = file_destination("suffix");
@@ -885,15 +930,11 @@ fn every_list_can_change_until_the_pending_queue_is_full() {
     // Change every path at every tick and retain all scans up to the
     // save boundary plus the four slots the scanner can still offer.
     let mut pending = Pending::new();
-    let mut slot = Buffer::new(PROCESSES);
+    let mut slot = Buffer::new();
     for second in 1..=pending::ROWS / PROCESSES {
-        for index in 0..PROCESSES {
-            let mut row = tick(u64::try_from(second).unwrap(), 0..1);
-            row.identity.pid += i32::try_from(index).unwrap();
-            row.identity.unique_id += u64::try_from(index).unwrap();
-            slot.copy_tick(Source::Files, &[row], &[u8::try_from(second).unwrap()]);
-        }
-        pending.append(Source::Files, &mut slot, true);
+        let rows = full_tick(u64::try_from(second).unwrap(), 1);
+        assert!(slot.try_copy(Source::Files, &rows, &[u8::try_from(second).unwrap()]));
+        pending.append(&slot, || None);
         slot.clear();
     }
 

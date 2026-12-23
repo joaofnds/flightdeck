@@ -211,10 +211,16 @@ any rows. It rejects duplicate descriptor numbers, conflicting observations,
 and a scan outside the selected second.
 
 Each choice has a [writer](../collector/src/descriptors/trial/queue.rs) and
-four slots for pending ticks. The scanner tries the next slot once and copies
-the complete tick for that choice. A busy or full slot leaves a gap for that
-choice. The scanner erases the rejected rows so a later scan cannot reuse them.
-The other writer can keep saving.
+four queue slots. Each slot holds up to two complete ticks within 4 MiB.
+The scanner tries to add a tick to the newest queued slot unless a save
+already covers it. If that fails, it tries the next slot once. It never waits
+or splits a tick. The queue can hold four ticks of 4 MiB each or up to eight
+smaller ticks when each pair fits. The writer's observation limit below
+still applies across the queue and unsaved work.
+
+When neither slot can take the tick, the scanner reports a gap for that
+choice and erases rejected rows so a later scan cannot reuse them. The
+other writer can keep saving.
 
 The scanner keeps the latest verified list per child and choice and reports
 the current attempt, including failures. Look up earlier saved observations

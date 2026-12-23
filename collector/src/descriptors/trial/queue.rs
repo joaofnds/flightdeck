@@ -1,5 +1,5 @@
 //! One producer and one worker per source. Only control requests use a
-//! channel. The scanner tries exactly one slot and never waits on the worker.
+//! channel. The scanner never waits on the worker.
 use super::{Destination, Error, Gap, History, SaveError, Snapshot, Source};
 use crate::descriptors::{BYTES, Control, SECOND_NS, SECONDS, erase, trial_time};
 use recording_files::lifecycle::sensitive::descriptors::Withdrawal;
@@ -11,6 +11,8 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+mod buffer;
+use buffer::Buffer;
 mod pending;
 use pending::Pending;
 
@@ -112,32 +114,6 @@ impl Drop for Saving<'_> {
     }
 }
 
-struct Buffer {
-    snapshots: Vec<Snapshot>,
-    bytes: Vec<u8>,
-}
-
-impl Buffer {
-    fn new(capacity: usize) -> Self {
-        Self {
-            snapshots: Vec::with_capacity(capacity),
-            bytes: Vec::with_capacity(BYTES),
-        }
-    }
-
-    fn clear(&mut self) {
-        erase(&mut self.bytes);
-        self.bytes.clear();
-        self.snapshots.clear();
-    }
-}
-
-impl Drop for Buffer {
-    fn drop(&mut self) {
-        self.clear();
-    }
-}
-
 impl Queue {
     fn enabled(&self, source: Source) -> bool {
         self.control.choices().enabled(source)
@@ -178,13 +154,23 @@ impl Queue {
         }
         assert!(bytes.len() <= BYTES);
         let sent = self.sent.load(Ordering::Relaxed);
+        // A save cuts between slots. Never extend the last slot of its
+        // prefix. The worker resets the boundary only after draining it.
+        if sent > 0
+            && sent != self.drain_until.load(Ordering::Acquire)
+            && let Ok(mut tail) = self.slots[(sent - 1) % SLOTS].try_lock()
+            && !tail.is_empty()
+            && tail.try_copy(source, snapshots, bytes)
+        {
+            // The slot mutex publishes both ticks under one sequence number.
+            return true;
+        }
         let Ok(mut slot) = self.slots[sent % SLOTS].try_lock() else {
             return false;
         };
-        if !slot.snapshots.is_empty() {
+        if !slot.is_empty() || !slot.try_copy(source, snapshots, bytes) {
             return false;
         }
-        slot.copy_tick(source, snapshots, bytes);
         drop(slot);
         self.sent.store(sent.strict_add(1), Ordering::Release);
         true
@@ -204,13 +190,8 @@ impl Queue {
                 unreachable!("scanner dropped a tick");
             };
             if keep {
-                let share = self.retention_ns >= crate::u64_from_usize(SECONDS) * SECOND_NS;
-                pending.append(source, &mut slot, share);
-                if !share {
-                    // The earliest verified scan expires the whole tick.
-                    // Reclaim it before admitting the next queued list.
-                    pending.release_expired(self.floor.load(Ordering::Acquire));
-                }
+                let short = self.retention_ns < crate::u64_from_usize(SECONDS) * SECOND_NS;
+                pending.append(&slot, || short.then(|| self.floor.load(Ordering::Acquire)));
             }
             slot.clear();
         }
@@ -276,23 +257,13 @@ impl Writer {
     }
 
     // A worker stalled on an earlier save cannot clear the waiting ticks.
-    // Each queued tick has its own offsets starting at zero.
+    // The slot owns the byte ranges for both ticks.
     fn expire_queued(&self, floor: u64) {
         for slot in &self.queue.slots {
             let Ok(mut slot) = slot.try_lock() else {
                 continue;
             };
-            if floor == u64::MAX {
-                slot.clear();
-            } else {
-                let end = slot
-                    .snapshots
-                    .partition_point(|row| row.interval.first_ns < floor);
-                if end > 0 {
-                    let prefix = slot.snapshots[end - 1].span(self.source).bytes.end;
-                    erase(&mut slot.bytes[..prefix]);
-                }
-            }
+            slot.expire(floor);
         }
     }
 
@@ -319,7 +290,7 @@ impl Writer {
             saves,
             clock: Box::new(clock),
             began,
-            slots: std::array::from_fn(|_| Mutex::new(Buffer::new(PROCESSES))),
+            slots: std::array::from_fn(|_| Mutex::new(Buffer::new())),
             sent: AtomicUsize::new(0),
             released: AtomicUsize::new(0),
             drain_until: AtomicUsize::new(usize::MAX),

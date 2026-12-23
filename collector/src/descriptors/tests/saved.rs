@@ -571,7 +571,7 @@ fn a_wholly_expired_minute_cannot_block_a_fresh_one() {
 
 #[test]
 fn a_stalled_file_writer_loses_only_its_overflow_and_accepts_a_fresh_list() {
-    // Keep a save in flight while four ticks fill the queue. Change the
+    // Keep a save in flight while eight ticks fill the queue. Change the
     // file only on the lost tick, so reuse cannot depend on its bytes.
     let mut child = Workload::new();
     let original = child.path().to_owned();
@@ -582,13 +582,13 @@ fn a_stalled_file_writer_loses_only_its_overflow_and_accepts_a_fresh_list() {
     let release = trial.pause_writer(Source::Files);
     trial.start_save(&now(), Source::Files).unwrap();
     let mut pending = Vec::new();
-    for tick in 2..=5 {
+    for tick in 2..=9 {
         pending.push(capture(&mut trial, tick));
         trial.save(&now(), Source::Network).unwrap();
     }
     child.replace();
 
-    let lost = capture(&mut trial, 6);
+    let lost = capture(&mut trial, 10);
     assert_eq!(
         trial.report(lost.0, identity, Source::Files),
         Err(Gap::Full)
@@ -608,7 +608,7 @@ fn a_stalled_file_writer_loses_only_its_overflow_and_accepts_a_fresh_list() {
         trial.save(&now(), Source::Files),
         Err(SaveError::Gap(Gap::Full))
     );
-    let fresh = capture(&mut trial, 7);
+    let fresh = capture(&mut trial, 11);
     trial.save(&now(), Source::Files).unwrap();
     trial.save(&now(), Source::Network).unwrap();
     child.finish();

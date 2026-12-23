@@ -9,6 +9,116 @@ const LIVE: u64 = 915;
 const REPLACED: u64 = 14;
 
 #[test]
+fn six_busy_ticks_survive_a_stalled_save() {
+    // Queue more than 4,096 observations while the previous save holds
+    // the writer. Reopen and check the last process of every tick.
+    let mut files = Writer::start(
+        file_destination("six-busy-ticks"),
+        Arc::new(Control::new(Choices {
+            files: true,
+            network: false,
+        })),
+        Arc::default(),
+        SECOND_NS,
+        || Some(at(120).continuous_ns),
+    )
+    .unwrap();
+    let mut bytes = shared_file();
+    files.offer(&mut [tick(59, 0..bytes.len())], &mut bytes, 0);
+    let release = files.pause();
+    files.start_save(&at(60)).unwrap();
+    let mut bytes = Vec::with_capacity(BYTES);
+
+    for time in 60..66 {
+        bytes.clear();
+        let scans = (0..LIVE).map(|index| scan(time, identity(index), Source::Files, &mut bytes));
+        let mut scans = scans.collect::<Vec<_>>();
+        let calls = crate::allocator_count::allocator_calls_in(|| {
+            files.offer(&mut scans, &mut bytes, 0);
+        });
+        assert_eq!(calls, 0);
+        assert_eq!(scans[0].files.gap, None, "tick {time}");
+    }
+    drop(release);
+    files.finish_save().unwrap();
+    files.start_save(&at(120)).unwrap();
+    files.finish_save().unwrap();
+    drop(files);
+
+    let root = scratch::directory().join("six-busy-ticks");
+    let mut store =
+        Store::open_minutes(&root, Source::Files, 1, &at(120), RetentionPeriod::DEFAULT).unwrap();
+    for time in 60..66 {
+        check(&mut store, time, LIVE - 1);
+    }
+}
+
+#[test]
+fn four_full_ticks_still_fit_before_overflow() {
+    // All processes hold the same four descriptors. Each queued tick
+    // copies exactly 4 MiB. The writer can share the lists after draining.
+    let mut files = Writer::start(
+        file_destination("four-full-ticks"),
+        Arc::new(Control::new(Choices {
+            files: true,
+            network: false,
+        })),
+        Arc::default(),
+        SECOND_NS,
+        || Some(at(120).continuous_ns),
+    )
+    .unwrap();
+    let mut bytes = Vec::with_capacity(4096);
+    let file = Detail::File {
+        path: &[b'x'; 1005],
+        device: 42,
+        inode: 23,
+    };
+    for number in 3..7 {
+        assert!(rows::append(&mut bytes, 4096, number, file));
+    }
+    assert_eq!(bytes.len() * PROCESSES, BYTES);
+    let release = files.pause();
+    for time in 60..64 {
+        let mut scans = full_tick(time, bytes.len());
+        for row in &mut scans {
+            row.files.count = 4;
+            row.result.as_mut().unwrap().listed = 4;
+        }
+        files.offer(&mut scans, &mut bytes, 0);
+        assert!(!files.overflow);
+    }
+    let mut extra = shared_file();
+    let mut last = tick(64, 0..extra.len());
+    files.offer(std::slice::from_mut(&mut last), &mut extra, 0);
+    assert_eq!(last.files.gap, Some(Gap::Full));
+    assert!(extra.is_empty());
+    drop(release);
+    files.start_save(&at(120)).unwrap();
+    assert_eq!(files.finish_save(), Err(SaveError::Gap(Gap::Full)));
+    assert_eq!(files.queue.released.load(Ordering::Acquire), 4 * PROCESSES);
+    drop(files);
+
+    let root = scratch::directory().join("four-full-ticks");
+    let mut store =
+        Store::open_minutes(&root, Source::Files, 1, &at(120), RetentionPeriod::DEFAULT).unwrap();
+    for time in 60..64 {
+        let scans = full_tick(time, bytes.len());
+        let last = scans.last().unwrap();
+        let reading = store
+            .lookup_interval(
+                &at(120),
+                last.place,
+                last.identity,
+                last.sampled_ns,
+                |_, detail| assert!(detail == file),
+            )
+            .unwrap();
+        assert_eq!(reading.count, 4);
+    }
+}
+
+#[test]
 fn a_busy_minute_keeps_both_histories_across_pid_reuse() {
     // Replace fourteen processes per tick, including one tick with 6,709 rows.
     // Only the synthetic descriptor source sees these identities.
@@ -222,17 +332,20 @@ fn check(store: &mut Store, time: u64, index: u64) {
 fn a_new_pid_never_evicts_the_unchanged_lists_of_its_neighbours() {
     // Two copies of the stable lists would exceed the 4 MiB pending budget.
     let mut pending = Pending::new();
-    let mut slot = Buffer::new(PROCESSES);
+    let mut slot = Buffer::new();
     let bytes = [1; 2100];
     for time in 1..=3 {
-        for index in 0..PROCESSES {
-            let mut row = tick(time, 0..bytes.len());
-            let extra = usize::from(index == PROCESSES - 1 && time > 1);
-            row.identity.pid += i32::try_from(index + extra).unwrap();
-            row.identity.unique_id += u64::try_from(index + extra).unwrap();
-            slot.copy_tick(Source::Files, &[row], &bytes);
-        }
-        pending.append(Source::Files, &mut slot, true);
+        let rows = (0..PROCESSES)
+            .map(|index| {
+                let mut row = tick(time, 0..bytes.len());
+                let extra = usize::from(index == PROCESSES - 1 && time > 1);
+                row.identity.pid += i32::try_from(index + extra).unwrap();
+                row.identity.unique_id += u64::try_from(index + extra).unwrap();
+                row
+            })
+            .collect::<Vec<_>>();
+        assert!(slot.try_copy(Source::Files, &rows, &bytes));
+        pending.append(&slot, || None);
         slot.clear();
     }
     assert_eq!(pending.data.indexes.len(), 3 * PROCESSES);

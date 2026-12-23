@@ -1,9 +1,10 @@
-//! Each slot owns one complete tick. Only the worker shares lists across ticks,
+//! Each slot owns complete ticks. Only the worker shares lists across ticks,
 //! so neither a lost offer nor an acknowledged save can leave a dangling offset.
 
 use super::super::{Batch, Process, Tick};
-use super::{BYTES, Buffer, PROCESSES, Snapshot, Source, erase};
-use crate::descriptors::{Gap, Span};
+use super::buffer::{Position, Queued};
+use super::{BYTES, Buffer, PROCESSES, erase};
+use crate::descriptors::Gap;
 use crate::usize_from_u32;
 use std::collections::HashMap;
 
@@ -46,22 +47,29 @@ impl Pending {
         self.latest.clear();
     }
 
-    pub(super) fn append(&mut self, source: Source, slot: &mut Buffer, share: bool) {
-        let data = &mut self.data;
-        assert!(data.offered() + slot.snapshots.len() <= ROWS);
-        for tick in slot.snapshots.chunk_by(|a, b| a.place == b.place) {
-            self.append_tick(source, tick, &slot.bytes, share);
+    pub(super) fn append(&mut self, slot: &Buffer, floor: impl Fn() -> Option<u64>) {
+        assert!(self.data.offered() + slot.snapshots.len() <= ROWS);
+        for tick in &slot.ticks {
+            // The scanner can advance the deadline while we copy the
+            // preceding tick, even though we hold the slot lock.
+            let cutoff = floor();
+            if let Some(expired_before) = cutoff {
+                self.release_expired(expired_before);
+            }
+            self.append_tick(tick, slot, cutoff.is_none());
         }
-        slot.snapshots.clear();
+        if let Some(expired_before) = floor() {
+            self.release_expired(expired_before);
+        }
     }
 
-    fn append_tick(&mut self, source: Source, tick: &[Snapshot], payload: &[u8], share: bool) {
+    fn append_tick(&mut self, tick: &Position, slot: &Buffer, share: bool) {
         let data = &mut self.data;
         let mut interval = None;
         let mut gap = None;
         let first = data.indexes.len();
-        for row in tick {
-            match append_process(data, &mut self.latest, row, source, payload, share) {
+        for row in &slot.snapshots[tick.rows.clone()] {
+            match append_process(data, &mut self.latest, row, &slot.bytes, share) {
                 Ok(index) => {
                     interval.get_or_insert(row.interval).last_ns = row.interval.last_ns;
                     let Ok(index) = u32::try_from(index) else {
@@ -75,10 +83,10 @@ impl Pending {
             }
         }
         data.ticks.push(Tick {
-            place: tick[0].place,
-            sampled_ns: tick[0].sampled_ns,
+            place: tick.place,
+            sampled_ns: tick.sampled_ns,
             interval,
-            end: data.offered().strict_add(tick.len()),
+            end: data.offered().strict_add(tick.rows.len()),
             verified: first..data.indexes.len(),
             gap,
         });
@@ -156,35 +164,37 @@ impl Pending {
 fn append_process(
     data: &mut Batch,
     latest: &mut HashMap<i32, usize>,
-    row: &Snapshot,
-    source: Source,
+    row: &Queued,
     payload: &[u8],
     share: bool,
 ) -> Result<usize, Gap> {
-    let mut span = row.span(source).clone();
-    let coverage = span.coverage(row.result)?;
-    let bytes = &payload[span.bytes.clone()];
+    let coverage = row.coverage?;
+    let bytes = &payload[row.bytes.clone()];
     let pid = row.identity.pid;
     let previous = latest.get(&pid).copied().filter(|&index| {
         let old = &data.snapshots[index];
         share && row.identity == old.identity && data.bytes[old.bytes.clone()] == *bytes
     });
-    if let Some(index) = previous {
+    let range = if let Some(index) = previous {
         let old = &data.snapshots[index];
-        if old.coverage == coverage && old.count == span.count {
+        if old.coverage == coverage && old.count == row.count {
             return Ok(index);
         }
-        span.bytes = old.bytes.clone();
+        old.bytes.clone()
     } else {
-        span.copy_into(bytes, &mut data.bytes);
-        span.coverage(row.result)?;
-    }
+        let start = data.bytes.len();
+        if bytes.len() > BYTES - start {
+            return Err(Gap::Full);
+        }
+        data.bytes.extend_from_slice(bytes);
+        start..data.bytes.len()
+    };
     let index = data.snapshots.len();
     data.snapshots.push(Process {
         identity: row.identity,
         coverage,
-        count: span.count,
-        bytes: span.bytes,
+        count: row.count,
+        bytes: range,
     });
     if share {
         // Each key names a pending snapshot, so ROWS also bounds the
@@ -218,29 +228,5 @@ fn discard_unused(data: &mut Batch) {
 impl Drop for Pending {
     fn drop(&mut self) {
         self.clear();
-    }
-}
-
-impl Span {
-    fn copy_into(&mut self, bytes: &[u8], destination: &mut Vec<u8>) {
-        let start = destination.len();
-        if bytes.len() <= BYTES - start {
-            destination.extend_from_slice(bytes);
-        } else {
-            self.gap = Some(Gap::Full);
-            self.count = 0;
-        }
-        self.bytes = start..destination.len();
-    }
-}
-
-impl Buffer {
-    pub(super) fn copy_tick(&mut self, source: Source, snapshots: &[Snapshot], bytes: &[u8]) {
-        for row in snapshots {
-            let mut copy = row.clone();
-            let span = copy.span_mut(source);
-            span.copy_into(&bytes[span.bytes.clone()], &mut self.bytes);
-            self.snapshots.push(copy);
-        }
     }
 }
