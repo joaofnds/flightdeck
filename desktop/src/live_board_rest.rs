@@ -131,6 +131,7 @@ impl FilesChart {
             && selection.laid == rest.laid
             && selection.reach_limit == rest.reach_limit
             && self.programs_serve(selection.programs.as_ref())
+            && self.table_listed == selection.table
             && selection.name.is_none()
             && selection.inspected.is_none()
             && rest.seconds.contains(&now.as_secs())

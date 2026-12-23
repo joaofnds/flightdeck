@@ -47,6 +47,7 @@ const COMMANDS: &[&str] = &[
     "hovers",
     "inspect",
     "line",
+    "list",
     "live",
     "navigate",
     "open-app",

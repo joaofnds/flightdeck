@@ -31,8 +31,9 @@ mod peaks;
 
 pub use board::{
     BoardApp, BoardAsked, BoardLeaders, BoardRanks, BoardTable, EVERYTHING_ROUTE, TABLE_MEASURES,
-    board_leader, board_ranked, board_rankings,
+    TableListed, board_leader, board_ranked, board_rankings,
 };
+use board::{TableRead, table_ranks_at};
 pub use groups::{ChosenGroups, page_app_groups, page_group_measures};
 
 /// The most Apps a chart by App draws on lines of their own. The others draw together as Other.
@@ -528,19 +529,29 @@ impl AppColors {
         board::board_apps_beside(graphs, points, shown, &self.board)
     }
 
-    /// The Apps' means as `ranks` holds them, in the colors the board's charts give them.
-    pub fn board_table(&self, ranks: &BoardRanks) -> BoardTable {
-        BoardTable::over(ranks, &self.board)
+    /// The means over wall seconds `shown` of what a board's table lists, its Apps as `ranks` holds
+    /// them, in the colors the board's charts give them.
+    pub fn board_table(
+        &self,
+        ranks: &BoardRanks,
+        (points, shown): (&Points, &Range<u64>),
+        listed: &TableListed,
+    ) -> Result<BoardTable, ReadError> {
+        let read = (points, TableRead::Range(shown));
+        BoardTable::of(read, Some(ranks), listed, &self.board)
     }
 
-    /// The Apps' readings at one second, as `board_table` colors them.
+    /// The readings at one second of what a board's table lists, as `board_table` colors them. The
+    /// Apps' are of `points`, and the programs' of `asked`.
     pub fn board_table_at(
         &self,
-        points: &Points,
-        second: u64,
-        name: Option<ReadingName>,
+        (points, asked): (&Points, &Points),
+        (second, name): (u64, Option<ReadingName>),
+        listed: &TableListed,
     ) -> Result<BoardTable, ReadError> {
-        BoardTable::at(points, (second, name), &self.board)
+        let ranks = name.map(|name| table_ranks_at(points, name)).transpose()?;
+        let read = (asked, TableRead::Second(second, name));
+        BoardTable::of(read, ranks.as_ref(), listed, &self.board)
     }
 }
 

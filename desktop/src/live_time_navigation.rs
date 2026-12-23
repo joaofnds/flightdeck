@@ -6,7 +6,7 @@ use crate::chart_axes::{local_parts, utc_offset};
 use crate::charts::{BLUE, MUTED};
 use crate::live_controls::control;
 use crate::live_dashboard::LiveDashboard;
-use crate::native_input::{Field, TextInput};
+use crate::native_input::{FIELD_BACKGROUND, Field, TextInput};
 use crate::time_range::Navigation;
 
 const FORMAT: &str = "YYYY-MM-DD HH:MM:SS";
@@ -18,6 +18,8 @@ const LOCAL_FIELD: Field = Field {
     placeholder: FORMAT,
     hint: FORMAT,
     width: 222.0,
+    height: 29.0,
+    background: FIELD_BACKGROUND,
 };
 const WORDS_HINT: &str = "Type a range, such as 2h or 14:00 - 15:30";
 /// The board's field, which takes a range in words.
@@ -28,6 +30,8 @@ const WORDS_FIELD: Field = Field {
     placeholder: WORDS_HINT,
     hint: WORDS_HINT,
     width: 296.0,
+    height: 29.0,
+    background: FIELD_BACKGROUND,
 };
 
 pub(crate) struct TimeNavigation {

@@ -1105,6 +1105,7 @@ const HELP: &[&str] = &[
     "hold-highest ROW_NAME",
     "hover PANEL_ID SECOND | hover none",
     "line PANEL_ID hidden|shown LINE_NAME",
+    "list apps|programs",
     "open-app APP_KEY",
     "open-ranked-app APP_KEY",
     "open-recording PATH",

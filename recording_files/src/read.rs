@@ -311,6 +311,25 @@ impl Points {
         RankedOwners::of(self.ranking(question, measure), &self.owners, &self.seconds)
     }
 
+    /// The owners `question` groups processes into, of wall seconds `seconds`, of those the read
+    /// took, ranked under `measure`.
+    ///
+    /// # Panics
+    ///
+    /// Where the points were not made to ask `question` under `measure`.
+    pub fn ranked_in(
+        &self,
+        question: &Question,
+        measure: usize,
+        seconds: Range<u64>,
+    ) -> Result<RankedOwners, ReadError> {
+        RankedOwners::of(
+            self.ranking(question, measure),
+            &self.owners,
+            &self.read_in(seconds),
+        )
+    }
+
     /// The owners `question` groups processes into, of the reading `name` names, of those the read
     /// took, ranked under `measure`. Only that tick counts, even when the clock repeats a second.
     ///

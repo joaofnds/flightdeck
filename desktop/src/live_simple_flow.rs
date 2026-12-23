@@ -161,7 +161,7 @@ pub(crate) fn inner(
 }
 
 /// The color of the program at `place` of `count`, a tint of its App's.
-fn tint(color: u32, place: usize, count: usize) -> u32 {
+pub(crate) fn tint(color: u32, place: usize, count: usize) -> u32 {
     let last = count.saturating_sub(1).max(1);
     let along = place.to_f32().unwrap_or(0.0) / last.to_f32().unwrap_or(1.0);
     let toward = TINT_LIGHT - along * (TINT_LIGHT + TINT_DARK);

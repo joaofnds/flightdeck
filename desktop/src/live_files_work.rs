@@ -13,6 +13,7 @@ use super::{
     incident::GroupControls,
 };
 use crate::live_graphs::Graphs;
+use crate::live_projection::TableListed;
 
 /// A failed read rests this many times as long as it took, up to a minute, so an error that lasts
 /// keeps the worker busy about a fiftieth of the time, however often the files change. A read
@@ -102,6 +103,7 @@ pub(super) struct Selection {
     pub(super) name: Option<ReadingName>,
     controls: Option<GroupControls>,
     pub(super) programs: Option<ProgramsAsked>,
+    pub(super) table: TableListed,
 }
 
 /// Keep the published revisions available while the worker owns the reader.
@@ -256,6 +258,7 @@ impl LiveDashboard {
             name: chosen.name,
             controls: Some(GroupControls::of(self)),
             programs: self.programs_asked(),
+            table: self.table_listed(),
         }
     }
 
@@ -520,6 +523,7 @@ pub(super) fn open_job(
             name: None,
             controls: None,
             programs: None,
+            table: TableListed::default(),
         }),
     );
     job.owner = Arc::downgrade(&previous.work.owner);
@@ -567,6 +571,7 @@ impl Job {
         {
             next.laid = Some(selection.laid);
         }
+        next.table_listed.clone_from(&selection.table);
         if rests {
             chart.board_rest_begin(&mut next);
         }

@@ -16,7 +16,7 @@ use recording_files::read::incident::{
 use recording_files::second::{DISK_WRITTEN_BYTES, FOOTPRINT_BYTES, NetworkBytes, RESIDENT_BYTES};
 
 use super::{GroupControls, IncidentReads, LiveDashboard, ReadingName, files_app_key};
-use crate::native_input::{Field, TextInput};
+use crate::native_input::{FIELD_BACKGROUND, Field, TextInput};
 
 #[cfg(feature = "automation")]
 #[path = "live_process_descriptors.rs"]
@@ -43,6 +43,8 @@ const SEARCH: Field = Field {
     placeholder: "Executable name or PID",
     hint: "Name or PID",
     width: 220.0,
+    height: 29.0,
+    background: FIELD_BACKGROUND,
 };
 
 pub(super) struct Inspection {

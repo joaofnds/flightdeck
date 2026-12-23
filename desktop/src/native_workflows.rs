@@ -60,6 +60,7 @@ fn create_dashboard_with(
         })
         .detach();
         dashboard.app_list.search = Some(search);
+        dashboard.board_find_begin(cx);
         dashboard
     });
 

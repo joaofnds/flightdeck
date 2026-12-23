@@ -552,7 +552,7 @@ fn menu_heading(label: &'static str) -> impl IntoElement {
 }
 
 #[derive(Clone, Copy)]
-enum Icon {
+pub(crate) enum Icon {
     Back,
     Calendar,
     Chevron,
@@ -618,7 +618,7 @@ fn icon_button(label: &'static str, shape: Icon, disabled: bool) -> gpui::Statef
 }
 
 /// Draws the prototype's 16-pixel stroked icons, whose paths are given on a 24-unit grid.
-fn icon(shape: Icon) -> AnyElement {
+pub(crate) fn icon(shape: Icon) -> AnyElement {
     canvas(
         |_, _, _| (),
         move |bounds, (), window, _| {

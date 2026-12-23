@@ -919,6 +919,8 @@ pub const APP_SEARCH_FIELD: crate::native_input::Field = crate::native_input::Fi
     placeholder: "Part of an App's name",
     hint: "Search Apps",
     width: 240.0,
+    height: 29.0,
+    background: crate::native_input::FIELD_BACKGROUND,
 };
 
 /// The App picker's order and search, which its headings and search field set, and the Apps it

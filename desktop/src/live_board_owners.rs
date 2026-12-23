@@ -96,13 +96,21 @@ impl FilesChart {
         shown
     }
 
-    /// What a read of the charts at `level` asks for the graphs that ask for themselves.
+    /// What a read of the charts at `level` asks for the graphs that ask for themselves, and for
+    /// the table beside its Apps.
     pub(super) fn board_questions(&self, level: Level) -> Vec<Question> {
         if self.route != EVERYTHING_ROUTE {
             return Vec::new();
         }
         let shown = self.board_owners_shown(level);
-        self.owners.asked.questions(&self.graphs, shown)
+        let mut questions = self.table_listed.questions();
+        let graphs = self.owners.asked.questions(&self.graphs, shown);
+        for question in graphs {
+            if !questions.contains(&question) {
+                questions.push(question);
+            }
+        }
+        questions
     }
 
     /// Forgets the owners ranked over a range of another length than the one to be read, `laid` as

@@ -34,10 +34,11 @@ use crate::live_projection::files_projection::{
 };
 use crate::live_projection::{
     APP_LIST_ROUTE, BesideLines, BoardLeaders, BoardTable, COMPUTER_ROUTE, ChosenGroups,
-    EVERYTHING_ROUTE, FILES_ROUTES, OVERVIEW_PLOT_PIXELS, OwnersDrawn, Shown, app_measures_join,
-    board_ranked, files_point_index, files_point_seconds, newest_end, page_app_groups,
-    page_app_measures, page_app_totals, page_apps, page_group_measures, page_lines, page_panels,
-    readout_app_measures, readout_lines, readout_summary, readout_summary_of,
+    EVERYTHING_ROUTE, FILES_ROUTES, OVERVIEW_PLOT_PIXELS, OwnersDrawn, Shown, TableListed,
+    app_measures_join, board_ranked, files_point_index, files_point_seconds, newest_end,
+    page_app_groups, page_app_measures, page_app_totals, page_apps, page_group_measures,
+    page_lines, page_panels, readout_app_measures, readout_lines, readout_summary,
+    readout_summary_of,
 };
 use crate::live_rankings::TopApps;
 use crate::live_request::{AppKey, Request};
@@ -639,6 +640,7 @@ impl LiveDashboard {
                     && chart.route == route
                     && chart.read_for_selection(&chosen)
                     && chart.programs_asked == self.programs_asked()
+                    && chart.table_listed == self.table_listed()
                     && (route != APP_LIST_ROUTE
                         || chart.controls == Some(incident::GroupControls::of(self)))
             });
@@ -1351,6 +1353,8 @@ pub(super) struct Page {
     board: BoardTables,
     /// What the page splits further than into Apps, none on a page that splits nothing.
     programs_asked: Option<ProgramsAsked>,
+    /// What the board's table lists.
+    table_listed: TableListed,
     /// What the board's keys read as now where its charts draw means of many seconds, none where
     /// a point is one second.
     board_newest: BoardNewest,
@@ -1592,6 +1596,7 @@ impl Page {
             rankings: None,
             board: BoardTables::default(),
             programs_asked: None,
+            table_listed: TableListed::default(),
             board_newest: None,
             app_list: None,
             executables: Vec::new(),
@@ -1780,7 +1785,7 @@ impl FilesChart {
             };
             seconds = self.read_range(laid, now_second, &first_app)?;
         }
-        let executables = second_executables(self.seconds_points(), self.shown())?;
+        let executables = self.read_executables(route)?;
         let apps = match board {
             Some(board) => board,
             None => self.read_apps(route, app.as_ref(), &groups, &seconds)?,
@@ -1803,6 +1808,15 @@ impl FilesChart {
         self.drawn_time(newest_wall_ns_before);
         self.last_read = LastRead::Succeeded;
         Ok(changed)
+    }
+
+    /// The process groups the second shown lists, none on a page without a table of one App's.
+    fn read_executables(&self, route: &'static str) -> Result<Vec<Executable>, FilesError> {
+        if route == APP_LIST_ROUTE {
+            second_executables(self.seconds_points(), self.shown())
+        } else {
+            Ok(Vec::new())
+        }
     }
 
     /// Draws the charts of page `route` of the points read, over wall seconds `seconds`, with the
@@ -2105,11 +2119,16 @@ impl FilesChart {
             Some(ranks) => page.programs_over(ranks, shown)?,
             None => None,
         };
+        let range = ranks.map(|ranks| {
+            let read = (&*page.points, shown);
+            page.app_colors
+                .board_table(&ranks, read, &page.table_listed)
+        });
         Ok(AppsRead {
             drawn,
             leader: programs.as_ref().and_then(|programs| programs.app.clone()),
             tables: BoardTables {
-                range: ranks.map(|ranks| page.app_colors.board_table(&ranks)),
+                range: range.transpose()?,
                 second: page.read_board_second()?,
                 programs: BoardPrograms {
                     range: programs,
@@ -2667,8 +2686,15 @@ impl Page {
         let Some(second) = self.read_second else {
             return Ok(None);
         };
+        // A read of a second apart asks nothing the charts' read of seconds holds already.
+        let asked = if self.points.level() == Level::Second {
+            &self.points
+        } else {
+            self.seconds_points()
+        };
+        let points = (self.seconds_points(), asked);
         self.app_colors
-            .board_table_at(self.seconds_points(), second, self.shown())
+            .board_table_at(points, (second, self.shown()), &self.table_listed)
             .map(Some)
     }
 

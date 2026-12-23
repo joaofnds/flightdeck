@@ -53,7 +53,7 @@ pub(super) fn execute(
             dashboard.update(cx, LiveDashboard::open_settings);
             Ok(Value::Null)
         }
-        "drag-range" | "hold" | "hold-highest" | "hover" | "line" | "open-app"
+        "drag-range" | "hold" | "hold-highest" | "hover" | "line" | "list" | "open-app"
         | "open-ranked-app" | "pick-process-group" | "picker" | "search-apps" | "section"
         | "sort-apps" | "step" | "table" => {
             if let Some(refusal) = rows_covered(dashboard.read(cx)) {
@@ -135,6 +135,18 @@ fn execute_page(
         "hold-highest" => execute_hold_highest(words, dashboard, window, cx),
         "hover" => execute_hover(words, dashboard, window, cx),
         "line" => execute_line(words, dashboard, cx),
+        "list" => {
+            let programs = match word(words, 1)? {
+                "apps" => false,
+                "programs" => true,
+                other => return Err(format!("a table lists apps or programs, not {other}")),
+            };
+            if !dashboard.read(cx).board_shown() {
+                return Err("the page shown has no table of Apps".into());
+            }
+            dashboard.update(cx, |dashboard, cx| dashboard.board_list(programs, cx));
+            Ok(Value::Null)
+        }
         "open-app" => execute_open_app(word(words, 1)?, dashboard, cx),
         "open-ranked-app" => execute_open_ranked_app(word(words, 1)?, dashboard, cx),
         "pick-process-group" => execute_pick_process_group(words, dashboard, cx),
@@ -544,8 +556,8 @@ fn execute_sort_apps(
     Ok(Value::Null)
 }
 
-/// Leaves the open App picker's search field holding the words after the command's own, a space
-/// between each, or empty where none follow.
+/// Leaves the search field of the board's table, or of the open App picker, holding the words after
+/// the command's own, a space between each, or empty where none follow.
 fn execute_search_apps(
     words: &[&str],
     dashboard: &Entity<LiveDashboard>,
@@ -553,9 +565,14 @@ fn execute_search_apps(
     cx: &mut App,
 ) -> Result<Value, String> {
     let dashboard = dashboard.read(cx);
-    app_picker_open(dashboard)?;
-    let Some(search) = dashboard.app_list.search.clone() else {
-        unreachable!("create_dashboard_with sets the App search");
+    let search = if dashboard.board_shown() {
+        dashboard.board.table.find.clone()
+    } else {
+        app_picker_open(dashboard)?;
+        dashboard.app_list.search.clone()
+    };
+    let Some(search) = search else {
+        unreachable!("create_dashboard_with sets both searches");
     };
 
     let text = words.get(1..).unwrap_or_default().join(" ");
@@ -576,7 +593,7 @@ fn execute_open_app(
             let mut apps = table.apps.iter();
             apps.find(|app| app_key_word(&app.page_key()) == key)
         });
-        let Some(app) = app.cloned() else {
+        let Some(app) = app.map(|app| app.key.clone()) else {
             return Err(format!("the board lists no App {key}"));
         };
         dashboard.update(cx, |dashboard, cx| dashboard.board_open_app(&app, cx));

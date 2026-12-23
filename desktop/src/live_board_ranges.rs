@@ -134,6 +134,10 @@ impl LiveDashboard {
         if !self.board_shown() || self.native.time_menu_open || self.chart_inspector.is_some() {
             return;
         }
+        let find = self.board.table.find.as_ref();
+        if find.is_some_and(|find| find.focus_handle(cx).is_focused(window)) {
+            return;
+        }
         let modifiers = event.keystroke.modifiers;
         if modifiers.control || modifiers.alt || modifiers.function {
             return;

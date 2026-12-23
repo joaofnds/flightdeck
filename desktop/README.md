@@ -137,10 +137,13 @@ that leaves. `picker app` and `picker process-group` open a picker of the Apps p
 on a page that shows no such picker, and `picker none` closes whichever is open. Over the open
 App picker, `search-apps TEXT` leaves the search field holding the text,
 `sort-apps COLUMN` presses a heading, so a second press on the column the Apps are sorted by
-turns the order around, and `open-app APP_KEY` presses the row of the App with that key. On
-Everything both press the table of Apps the page shows, whose columns are `app`, `cpu`,
-`memory`, `disk`, `power` and `processes`. There `page` answers one row, with each chart's
-reading, lines and facts under `charts`, and the table's order and rows under `apps`.
+turns the order around, and `open-app APP_KEY` presses the row of the App with that key. On a
+dashboard the three work the table of Apps the page shows, whose columns are `app`, `cpu`,
+`memory`, `disk`, `power` and `processes`. There `open-app` opens the App into its programs, or
+closes it, `search-apps` fills the table's Find field, and `list apps` and `list programs` press
+the table's two lists. On a dashboard `page` answers one row, with each chart's reading, lines and
+facts under `charts`, and the table's list, order, search and rows under `apps`, where a program
+of an opened App is marked `part`.
 `pick-process-group GROUP_KEY` shows the histories of the group with the key its row answers
 under `group`, and `pick-process-group all` shows every group again.
 `open-ranked-app APP_KEY` presses the row of the App with that key in a ranking card the page
@@ -570,8 +573,9 @@ and all of them show that range, each reading beside a chart and each App in the
 over it. While a recording is younger than 15 minutes, the default range is as many whole minutes as
 it needs to hold all of it. The strip under the bar holds the whole recording: drag across it to
 pick a range, drag the marked range or its ends to move or resize it, and press beside it to bring
-it there. An App keeps one color in every chart, legend and row, and pressing its row opens it on
-Apps. Other pages leads to Overview, CPU, Apps, Memory, GPU, Storage, Energy, Network, Battery,
+it there. An App keeps one color in every chart, legend and row, and pressing its row lists the
+programs it runs under it. The table can list every program instead, and finds either by part of its
+name. Other pages leads to Overview, CPU, Apps, Memory, GPU, Storage, Energy, Network, Battery,
 Computer and Self-monitoring.
 
 Click a chart to pause at a second; use the arrow keys to step between seconds,

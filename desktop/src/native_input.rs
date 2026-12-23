@@ -10,6 +10,11 @@ use gpui::{
 
 use crate::native_text::{Edit, Text};
 
+/// The room the text takes between a field's top and bottom.
+const TEXT_HEIGHT: f32 = 17.0;
+/// The background of a field on a page that is no board.
+pub const FIELD_BACKGROUND: u32 = 0x22_25_2b;
+
 pub struct TextInput {
     pub text: Text,
     pub submission: Option<String>,
@@ -30,6 +35,8 @@ pub struct Field {
     /// The text drawn in the empty field, shorter than the placeholder where room is short.
     pub hint: &'static str,
     pub width: f32,
+    pub height: f32,
+    pub background: u32,
 }
 
 impl TextInput {
@@ -133,17 +140,18 @@ impl TextInput {
     }
 
     fn paint(&mut self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let text: gpui::SharedString = if self.text.content.is_empty() {
-            self.field.hint.into()
+        // The hint is fainter than what the user typed, so an empty field never reads as filled.
+        let (text, color): (gpui::SharedString, u32) = if self.text.content.is_empty() {
+            (self.field.hint.into(), crate::charts::MUTED)
         } else {
-            self.text.content.clone().into()
+            (self.text.content.clone().into(), crate::charts::TEXT)
         };
         let style = window.text_style();
         let run = gpui::TextRun {
             len: text.len(),
             font: style.font(),
             // A deferred menu paints outside the page's inherited text colour.
-            color: rgb(crate::charts::TEXT).into(),
+            color: rgb(color).into(),
             background_color: None,
             underline: None,
             strikethrough: None,
@@ -220,11 +228,11 @@ impl Render for TextInput {
             .track_focus(&self.focus)
             .tab_stop(true)
             .w(px(field.width))
-            .h(px(29.0))
+            .h(px(field.height))
             .px(px(7.0))
-            .py(px(6.0))
+            .py(px((field.height - TEXT_HEIGHT) / 2.0))
             .rounded(px(5.0))
-            .bg(rgb(0x22_25_2b))
+            .bg(rgb(field.background))
             .overflow_hidden()
             .on_key_down(cx.listener(Self::keyboard))
             .on_mouse_down(

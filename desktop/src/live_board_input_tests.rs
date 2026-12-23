@@ -28,6 +28,7 @@ impl Board {
         let (page, mut context) =
             window_from_files_on(cx, EVERYTHING_ROUTE, recording(label), clock);
         page.update(&mut context, |page, cx| {
+            page.board_find_begin(cx);
             page.set_range(crate::time_range::Range::Last(6), cx);
         });
         context.run_until_parked();
@@ -179,32 +180,98 @@ fn a_range_picked_around_a_picked_second_keeps_it(cx: &mut TestAppContext) {
     board.close();
 }
 
+/// The names of the rows of the board's table, those of an App's programs after a dash.
+fn table_names(board: &Board) -> Vec<String> {
+    let report = board
+        .page
+        .read_with(&board.context, |page, _| page.board_table_report());
+    let rows = report["rows"].as_array().unwrap().iter();
+    rows.map(|row| {
+        let dash = if row["part"] == true { "- " } else { "" };
+        format!("{dash}{}", row["name"].as_str().unwrap_or("Loading"))
+    })
+    .collect()
+}
+
 #[gpui::test]
-fn pressing_an_app_opens_its_page_and_pressing_a_heading_sorts(cx: &mut TestAppContext) {
-    // Goal: the table leads from a reading to its App, by any of its columns.
-    // Method: press the heading of the names twice, which puts Surge first, then press Surge.
+fn pressing_a_heading_sorts_and_pressing_an_app_opens_it_into_its_programs(
+    cx: &mut TestAppContext,
+) {
+    // Goal: the table leads from a reading to its App by any column, and from the App to the
+    // programs that did it.
+    // Method: press the heading of the names twice, which puts Surge first, then press Surge
+    // twice.
     let mut board = Board::open(cx, "board-input-open");
-    for _ in 0..2 {
-        let heading = board.context.debug_bounds("board-sort:Name").unwrap();
-        board
-            .context
-            .simulate_click(heading.center(), Modifiers::none());
-        board.context.run_until_parked();
-    }
-    let top = |board: &mut Board, selector| board.context.debug_bounds(selector).unwrap().top();
-    assert!(top(&mut board, "board-app:Surge") < top(&mut board, "board-app:Steady"));
+    board.press("board-sort:Name");
+    board.press("board-sort:Name");
+    assert_eq!(table_names(&board), ["Surge", "Steady"]);
 
-    let surge = board.context.debug_bounds("board-app:Surge").unwrap();
-    board
-        .context
-        .simulate_click(surge.center(), Modifiers::none());
+    board.press("board-app:Surge");
+
+    assert_eq!(table_names(&board), ["Surge", "- surge", "Steady"]);
+    assert!(board.shows("board-part:surge"));
+    board.press("board-app:Surge");
+    assert_eq!(table_names(&board), ["Surge", "Steady"]);
+    board.close();
+}
+
+#[gpui::test]
+fn an_opened_app_reads_the_second_under_the_pointer(cx: &mut TestAppContext) {
+    // Goal: a program's readings are of the same time as its App's.
+    // Method: open Surge, which ran in the last second alone, and rest the pointer on that second
+    // and on one before it.
+    let mut board = Board::open(cx, "board-input-open-second");
+    board.press("board-app:Surge");
+    let cores = |board: &Board| {
+        board.page.read_with(&board.context, |page, _| {
+            let table = page.files_board_table().unwrap();
+            let programs = table.opened.values().next().unwrap();
+            (
+                table.second,
+                programs.first().and_then(|program| program.cores),
+            )
+        })
+    };
+
+    board.point_at("board-cpu-plot", MORNING + 5);
+    assert_eq!(cores(&board), (Some(MORNING + 5), Some(0.5)));
+
+    board.point_at("board-cpu-plot", MORNING + 2);
+    assert_eq!(cores(&board), (Some(MORNING + 2), None));
+    board.close();
+}
+
+#[gpui::test]
+fn the_table_lists_every_program_and_finds_one_by_name(cx: &mut TestAppContext) {
+    // Goal: the user finds a program without knowing its App.
+    // Method: press Programs, type a name one of the two has, then empty the field.
+    let mut board = Board::open(cx, "board-input-programs");
+
+    board.press("board-lists:Programs");
+    assert_eq!(table_names(&board), ["steady", "surge"]);
+
+    board.press("board-find");
+    board.context.simulate_input("st");
     board.context.run_until_parked();
+    assert_eq!(table_names(&board), ["steady"]);
 
-    let (route, app) = board.page.read_with(&board.context, |page, _| {
-        (page.request.route.clone(), page.request.app.clone())
-    });
-    assert_eq!(route, "apps");
-    assert!(app.is_some());
+    board.keys("backspace backspace");
+    board.press("board-lists:Apps");
+    assert_eq!(table_names(&board), ["Steady", "Surge"]);
+    board.close();
+}
+
+#[gpui::test]
+fn a_letter_typed_in_the_search_is_no_shortcut(cx: &mut TestAppContext) {
+    // Goal: a name can hold the letter that opens the ranges.
+    // Method: type that letter in the field.
+    let mut board = Board::open(cx, "board-input-find-letter");
+    board.press("board-find");
+
+    board.keys("t");
+
+    let open = |page: &LiveDashboard| page.native.time_menu_open;
+    assert!(!board.page.read_with(&board.context, |page, _| open(page)));
     board.close();
 }
 
