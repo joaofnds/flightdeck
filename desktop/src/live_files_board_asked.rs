@@ -3,12 +3,13 @@
 //! for who read most over the range and then for those few apart, since over a long range every
 //! process apart is more than one read may keep.
 use std::collections::BTreeMap;
+use std::ops::Range;
 
 use recording_files::ReadError;
 use recording_files::read::{By, Points, Question};
 
 use super::super::{AppKeyed, Shown};
-use super::leaders;
+use super::Leaders;
 use crate::live_graphs::{Graph, Graphs, Split};
 
 /// Whom each graph that asks for itself draws apart, by the graph's id.
@@ -22,8 +23,9 @@ struct GraphAsked {
     /// What the graph split when they were ranked, since another dashboard may give its id to
     /// another graph.
     split: Split,
-    /// The biggest first.
-    leaders: Vec<AppKeyed>,
+    leaders: Leaders,
+    /// From the lowest layer up, the App singled out alone where one is.
+    layers: Vec<AppKeyed>,
     question: Question,
 }
 
@@ -52,29 +54,31 @@ fn asking<'a>(
 }
 
 impl BoardAsked {
-    /// Whom the `shown` ones of `graphs` draw apart, as `points` answer `board_rankings`: of the
-    /// Apps the one `singled` out alone, where one is.
+    /// Whom the `shown` ones of `graphs` draw apart, as `points` answer `board_rankings` over wall
+    /// seconds `seconds`: of the Apps the one `singled` out alone, where one is.
     pub fn ranked(
         &self,
         (graphs, shown): (&Graphs, Shown<'_>),
-        points: &Points,
+        (points, seconds): (&Points, &Range<u64>),
         singled: Option<&AppKeyed>,
     ) -> Result<Self, ReadError> {
         let mut asked_by_graph = BTreeMap::new();
         for ((graph, split), everyone) in asking(graphs, shown) {
             let ranked = points.ranked(&everyone.clone().biggest(), split.measure)?;
             let before = self.graph((graph, split));
-            let before = before.map_or(&[][..], |asked| asked.leaders.as_slice());
-            let leaders = match singled {
+            let mut leaders = before.map_or_else(Leaders::default, |asked| asked.leaders.clone());
+            leaders.follow(&ranked, seconds, split.apart);
+            let layers = match singled {
                 Some(app) if split.by == By::App => vec![app.clone()],
-                _ => leaders(&ranked, before, split.apart),
+                _ => leaders.layers().to_vec(),
             };
-            // Two that trade places leave the question as it was, so the files are not read again.
-            let mut apart = leaders.clone();
+            // A new order leaves the question as it was, so the files are not read again.
+            let mut apart = layers.clone();
             apart.sort();
             let asked = GraphAsked {
                 split: split.clone(),
                 leaders,
+                layers,
                 question: everyone.apart(&apart),
             };
             asked_by_graph.insert(graph.id.clone(), asked);
@@ -89,11 +93,11 @@ impl BoardAsked {
         asked.filter(|asked| asked.split == *split)
     }
 
-    /// Whom a graph draws apart, the biggest first, and what it asks to draw them, none before they
-    /// were ranked.
+    /// Whom a graph draws apart, from its lowest layer up, and what it asks to draw them, none
+    /// before they were ranked.
     pub fn of(&self, split: (&Graph, &Split)) -> Option<(&[AppKeyed], &Question)> {
         let asked = self.graph(split)?;
-        Some((&asked.leaders, &asked.question))
+        Some((&asked.layers, &asked.question))
     }
 
     /// Whether every one of the `shown` ones of `graphs` that asks for itself was ranked.

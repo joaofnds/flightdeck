@@ -100,13 +100,14 @@ once macOS reports it shown.
 
 `page` answers what the page shows as data, so reading a graph, the table or a card takes no
 screenshot: the range and the second the window shows, then the dashboard under `board`. Its
-`modules` say where each module stands, its `charts` give each graph's reading, lines and facts at
-the shown second, and its `apps` the table of Apps, with the row of each App, program and process
-the table lists. The other modules answer under names of their own, which the sections on them
-below give, each null where the page has no such module. While a graph's Data table is open, `table`
-gives its chart, headings and rows. A row's `highest_second` gives the wall second of the line's
-highest reading. `highest_tick` also names its `run` (16 bytes), `part` and `tick` so two readings
-in the same `second` can be told apart. Both are null without an identified highest reading.
+`modules` say where each module stands, its `charts` give each graph's reading, lines, their
+`colors` in the same order and facts at the shown second, and its `apps` the table of Apps, with the
+row of each App, program and process the table lists. The other modules answer under names of their
+own, which the sections on them below give, each null where the page has no such module. While a
+graph's Data table is open, `table` gives its chart, headings and rows. A row's `highest_second`
+gives the wall second of the line's highest reading. `highest_tick` also names its `run` (16 bytes),
+`part` and `tick` so two readings in the same `second` can be told apart. Both are null without an
+identified highest reading.
 `chart PANEL_ID` answers every point the graph of that `id` draws across the range: the seconds
 it stands for and each line's reading there, in the order of `lines`. A graph of states answers
 each of its cells the same way. It refuses a graph the page does not place.
@@ -542,11 +543,11 @@ and all of them show that range, each reading beside a chart and each App in the
 over it. While a recording is younger than 15 minutes, the default range is as many whole minutes as
 it needs to hold all of it. The strip under the bar holds the whole recording: drag across it to
 pick a range, drag the marked range or its ends to move or resize it, and press beside it to bring
-it there. An App keeps one color in every chart, legend and row, and pressing its row lists the
-programs it runs under it. The table can list every program instead, and finds either by part of its
-name. A press on a graph's title opens its Data table, which
-gives each line's mean and highest over the range. Each App's highest needs a range of an hour or
-less.
+it there. An App keeps one color in every chart, legend and row, and its layer in a chart keeps its
+place while the range moves on. Pressing its row lists the programs it runs under it. The table can
+list every program instead, and finds either by part of its name. A press on a graph's title opens
+its Data table, which gives each line's mean and highest over the range. Each App's highest needs a
+range of an hour or less.
 
 Click a chart to pause at a second, use the arrow keys to step between seconds,
 and Go to latest reading to follow the live Mac again.

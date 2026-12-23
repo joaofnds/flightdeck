@@ -90,6 +90,31 @@ impl Board {
         lines.collect()
     }
 
+    /// The Apps the graph `id` draws on layers of their own, from the lowest up, each with its
+    /// color.
+    fn layers(&self, id: &str) -> Vec<(String, String)> {
+        let lines = self.panel(id).lines.iter();
+        let layers = lines.take_while(|line| line.name != "Other apps");
+        layers
+            .map(|line| (line.name.clone(), line.color.clone()))
+            .collect()
+    }
+
+    /// The names of `layers`.
+    fn named(&self, id: &str) -> Vec<String> {
+        let layers = self.layers(id).into_iter();
+        layers.map(|(name, _)| name).collect()
+    }
+
+    /// Reads the last `length` seconds up to each of `places` in the recording, as a page that
+    /// follows the newest second does.
+    fn follow(&mut self, length: u64, places: Range<u64>) {
+        for place in places {
+            self.end = MORNING + place;
+            self.read(length);
+        }
+    }
+
     /// `firsts` of a graph whose every point holds a reading.
     fn steady(&self, id: &str) -> Vec<(&str, f32)> {
         let firsts = self.firsts(id).into_iter();
@@ -686,4 +711,133 @@ fn a_graph_that_ranks_its_own_apps_draws_the_one_singled_out() {
 
     let layers = [("Beta", 6.0), ("Other apps", 30.0), ("All apps", 36.0)];
     assert_eq!(board.steady("faults"), layers);
+}
+
+/// A process that is an App of its own, named `name`, and reads `amount` of what the graphs of
+/// `both_ways` split.
+fn reads(name: &str, pid: u32, amount: u64) -> String {
+    format!(
+        "process {pid} {name} /Applications/{name}.app\nusage faults {amount}\n\
+         usage footprint_bytes {}\n",
+        amount << 30
+    )
+}
+
+/// A graph whose Apps the table ranks and one that asks for its own, of `apart` layers each.
+fn both_ways(apart: usize) -> [Value; 2] {
+    [("memory", "footprint_bytes"), ("faults", "faults")].map(|(id, reading)| {
+        json!({"id": id, "title": id, "reading": reading, "by": "app", "apart": apart})
+    })
+}
+
+#[test]
+fn the_layers_keep_their_places_as_the_range_slides() {
+    // Goal: a second already drawn never changes color because another App now reads more.
+    // Method: follow the newest second while the App of the upper layer grows to three times the
+    // other, over a range the first seconds have left.
+    let mut board = Board::open("owners-places", 60, &both_ways(2), |second| {
+        let late = if second < 20 { 10 } else { 90 };
+        [reads("Early", 101, 30), reads("Late", 201, late)].concat()
+    });
+    board.follow(10, 15..16);
+    let before = ["memory", "faults"].map(|id| board.layers(id));
+    assert_eq!(board.named("memory"), ["Early", "Late"]);
+
+    board.follow(10, 16..60);
+
+    assert_eq!(["memory", "faults"].map(|id| board.layers(id)), before);
+}
+
+#[test]
+fn an_app_that_stops_for_a_while_returns_to_its_layer() {
+    // Goal: programs that start and stop, as those of a build do, leave the others in place.
+    // Method: one App stops for longer than the range, beside a small one that has no layer.
+    let mut board = Board::open("owners-returns", 70, &both_ways(2), |second| {
+        let builder = if (20..50).contains(&second) {
+            String::new()
+        } else {
+            reads("Builder", 101, 50)
+        };
+        [builder, reads("Steady", 201, 40), reads("Small", 301, 5)].concat()
+    });
+    board.follow(10, 15..16);
+    let before = ["memory", "faults"].map(|id| board.layers(id));
+
+    board.follow(10, 16..70);
+
+    assert_eq!(["memory", "faults"].map(|id| board.layers(id)), before);
+}
+
+#[test]
+fn an_app_that_reads_more_for_long_takes_the_uppermost_layer() {
+    // Goal: an App that keeps the Mac busy gets a layer, over those that stay where they were.
+    // Method: a third App starts and reads more than both that hold the two layers.
+    let mut board = Board::open("owners-takes", 60, &both_ways(2), |second| {
+        let hog = if second < 20 { 0 } else { 400 };
+        [
+            reads("Lesser", 101, 10),
+            reads("Steady", 201, 30),
+            reads("Hog", 301, hog),
+        ]
+        .concat()
+    });
+    board.follow(10, 15..16);
+    let steady = board.layers("memory")[0].clone();
+    assert_eq!(board.named("memory"), ["Steady", "Lesser"]);
+
+    board.follow(10, 16..60);
+
+    for id in ["memory", "faults"] {
+        assert_eq!(board.named(id), ["Steady", "Hog"]);
+        assert_eq!(board.layers(id)[0], steady);
+    }
+}
+
+#[test]
+fn the_apps_still_running_take_the_layers_a_minute_after_the_others_stop() {
+    // Goal: once a build ends, the graph names those still at work instead of drawing them gray.
+    // Method: two Apps read a hundred times what a third does and stop, and the page follows.
+    let mut board = Board::open("owners-quiet", 130, &both_ways(2), |second| {
+        let builders = [reads("Builder", 101, 500), reads("Linker", 201, 400)].concat();
+        let builders = if second < 20 { builders } else { String::new() };
+        [builders, reads("Small", 301, 5)].concat()
+    });
+    board.follow(10, 15..80);
+    assert_eq!(board.named("memory"), ["Builder", "Linker"]);
+
+    board.follow(10, 80..100);
+
+    assert_eq!(board.named("memory"), ["Small"]);
+    assert_eq!(board.named("faults"), ["Small"]);
+}
+
+#[test]
+fn the_apps_that_take_the_layers_of_those_that_stopped_keep_them() {
+    // Goal: the end of a build repaints a graph once, not again a second later. Method: an App
+    // busy only since the build ended takes the layer from it, beside one that read less for
+    // longer.
+    let mut board = Board::open("owners-once", 120, &both_ways(1), |second| {
+        let builder = if second < 20 { 500 } else { 0 };
+        let fresh = if second < 84 { 0 } else { 40 };
+        let apps = [
+            ("Builder", 101, builder),
+            ("Steady", 201, 5),
+            ("Fresh", 301, fresh),
+        ];
+        let running = apps.into_iter().filter(|(_, _, amount)| *amount > 0);
+        running
+            .map(|(name, pid, amount)| reads(name, pid, amount))
+            .collect()
+    });
+    board.follow(10, 15..80);
+    let mut orders = vec![board.named("memory")];
+
+    for place in 80..120 {
+        board.follow(10, place..place + 1);
+        assert_eq!(board.named("faults"), board.named("memory"));
+        orders.push(board.named("memory"));
+    }
+
+    orders.dedup();
+    assert_eq!(orders, [["Builder"], ["Fresh"]]);
 }

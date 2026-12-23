@@ -3,7 +3,6 @@
 use std::collections::BTreeMap;
 use std::ops::Range;
 
-use num_traits::ToPrimitive;
 use recording_files::ReadError;
 use recording_files::apps::KeyKind;
 use recording_files::lines::Line;
@@ -15,12 +14,15 @@ use crate::live_graphs::{Graph, Graphs, Split};
 
 #[path = "live_files_board_asked.rs"]
 mod asked;
+#[path = "live_files_board_leaders.rs"]
+mod leaders;
 #[path = "live_files_board_stack.rs"]
 mod stack;
 #[path = "live_files_board_table.rs"]
 mod table;
 
 pub use asked::{BoardAsked, board_rankings};
+use leaders::Leaders;
 pub(super) use stack::StackObservations;
 pub use table::{BoardApp, BoardTable, Opened, TABLE_MEASURES, TableListed};
 pub(super) use table::{TableRead, table_ranks_at};
@@ -35,11 +37,6 @@ const COLORS: [&str; 10] = [
 const PART_COLORS: [&str; 8] = [
     "#adcdff", "#ffdaa8", "#a7e8f0", "#f3cdf4", "#d4e6b0", "#ffc5b0", "#dac6ff", "#f2eab4",
 ];
-/// The least share of a chart an App draws a layer for. A thinner one could not be seen.
-const SHARE_MIN: f64 = 0.008;
-/// How far past an App's reading another has to be to take its place, so two Apps that spend
-/// alike don't trade places every second.
-const LEAD_MIN: f64 = 1.25;
 
 /// The whole-Mac lines those of `graphs` that split what the Mac read end at.
 pub(in super::super) fn board_total_lines(
@@ -71,9 +68,12 @@ pub fn board_leader(ranked: &RankedOwners) -> Option<AppKeyed> {
 /// order each graph last drew its owners in, both by the graph's id.
 #[derive(Clone, Default)]
 pub(super) struct BoardColors {
-    apps: Vec<AppKeyed>,
-    parts: BTreeMap<String, Vec<AppKeyed>>,
+    apps: Holders,
+    parts: BTreeMap<String, Holders>,
     orders: BTreeMap<String, Vec<AppKeyed>>,
+    /// Those that lead each graph the table of Apps ranks, with what it split when they were
+    /// ranked, since another dashboard may give its id to another graph.
+    leaders: BTreeMap<String, (Split, Leaders)>,
     /// The one App the graphs draw apart, with every other among the others, none where each draws
     /// those that lead it.
     singled: Option<AppKeyed>,
@@ -87,7 +87,7 @@ impl BoardColors {
         if singled.is_some_and(|(kind, key)| (*kind, key.as_slice()) != app) {
             return None;
         }
-        color_held(&self.apps, &COLORS, app)
+        self.apps.color(&COLORS, app)
     }
 
     pub(super) fn singled(&self) -> Option<&AppKeyed> {
@@ -103,6 +103,20 @@ impl BoardColors {
         self.orders.get(graph)?.get(layer)
     }
 
+    /// Those a graph draws apart from its lowest layer up, or the App singled out alone where the
+    /// graph splits Apps.
+    fn order(&self, (graph, split): (&Graph, &Split), asked: &BoardAsked) -> Vec<AppKeyed> {
+        if split.question().is_some() {
+            let asked = asked.of((graph, split));
+            return asked.map_or_else(Vec::new, |(layers, _)| layers.to_vec());
+        }
+        if let Some(singled) = &self.singled {
+            return vec![singled.clone()];
+        }
+        let led = self.leaders.get(&graph.id);
+        led.map_or_else(Vec::new, |(_, led)| led.layers().to_vec())
+    }
+
     /// The color of `owner` in a graph, one of the board's own where the graph splits Apps.
     fn color_in(
         &self,
@@ -112,36 +126,62 @@ impl BoardColors {
         if split.by == By::App {
             return self.color(owner);
         }
-        color_held(self.parts.get(&graph.id)?, &PART_COLORS, owner)
+        self.parts.get(&graph.id)?.color(&PART_COLORS, owner)
     }
 }
 
-fn color_held(
-    owners: &[AppKeyed],
-    colors: &[&'static str],
-    owner: (KeyKind, &[u8]),
-) -> Option<&'static str> {
-    let holds = |held: &AppKeyed| (held.0, held.1.as_slice()) == owner;
-    let slot = owners.iter().position(holds)?;
-    Some(colors[slot])
+/// Who holds each color of a palette, in the palette's order.
+#[derive(Clone, Default)]
+struct Holders {
+    held: Vec<Holder>,
+    /// How many times colors were given out.
+    turns: u64,
 }
 
-/// Gives each of `wanted` a place among the `count` colors `owners` hold, keeping those that have
-/// one. An owner no chart draws keeps its color until another needs it.
-fn colors_assign(owners: &mut Vec<AppKeyed>, wanted: &[AppKeyed], count: usize) {
-    assert!(wanted.len() <= count);
-    for owner in wanted {
-        if owners.contains(owner) {
-            continue;
+#[derive(Clone)]
+struct Holder {
+    owner: AppKeyed,
+    /// The turn a chart last drew it in.
+    drawn: u64,
+}
+
+impl Holders {
+    fn color(&self, colors: &[&'static str], owner: (KeyKind, &[u8])) -> Option<&'static str> {
+        let holds = |holder: &Holder| (holder.owner.0, holder.owner.1.as_slice()) == owner;
+        let slot = self.held.iter().position(holds)?;
+        Some(colors[slot])
+    }
+
+    /// Gives each of `wanted` one of `count` colors. One that has a color keeps it. The others take
+    /// a free one, or that of the owner no chart has drawn for longest, so an App that comes back
+    /// soon has its own again.
+    fn give(&mut self, wanted: &[AppKeyed], count: usize) {
+        assert!(wanted.len() <= count);
+        self.turns += 1;
+        let drawn = self.turns;
+        for holder in &mut self.held {
+            if wanted.contains(&holder.owner) {
+                holder.drawn = drawn;
+            }
         }
-        if owners.len() < count {
-            owners.push(owner.clone());
-            continue;
+        for owner in wanted {
+            if self.held.iter().any(|holder| holder.owner == *owner) {
+                continue;
+            }
+            let holder = Holder {
+                owner: owner.clone(),
+                drawn,
+            };
+            if self.held.len() < count {
+                self.held.push(holder);
+                continue;
+            }
+            let Some(oldest) = self.held.iter_mut().min_by_key(|holder| holder.drawn) else {
+                unreachable!("a palette has colors");
+            };
+            assert!(oldest.drawn < drawn);
+            *oldest = holder;
         }
-        let Some(free) = owners.iter().position(|held| !wanted.contains(held)) else {
-            unreachable!("the owners wanted are no more than the colors");
-        };
-        owners[free] = owner.clone();
     }
 }
 
@@ -173,6 +213,8 @@ impl BoardRanks {
 #[derive(Clone, Copy)]
 pub struct BoardLeaders<'a> {
     pub ranks: Option<&'a BoardRanks>,
+    /// The wall seconds `ranks` ranks them over.
+    pub seconds: &'a Range<u64>,
     pub asked: &'a BoardAsked,
 }
 
@@ -187,24 +229,33 @@ pub(super) fn board_apps(
     let mut wanted: Vec<AppKeyed> = Vec::with_capacity(COLORS.len());
     // The table names the App singled out in its color even where no graph splits Apps.
     wanted.extend(colors.singled.clone());
+    let mut leaders = std::mem::take(&mut colors.leaders);
     let mut orders = BTreeMap::new();
     let mut parts = BTreeMap::new();
     for (graph, split) in graphs.splits() {
-        let before = colors.orders.get(&graph.id);
-        let before = before.map_or(&[][..], Vec::as_slice);
-        let mut order = by.order((graph, split), (before, colors.singled()));
+        if let Some(ranks) = by.ranks.filter(|_| split.question().is_none()) {
+            let before = leaders.remove(&graph.id);
+            let (_, mut led) = before
+                .filter(|(before, _)| before == split)
+                .unwrap_or_else(|| (split.clone(), Leaders::default()));
+            led.follow(&ranks.by_measure[&split.measure], by.seconds, split.apart);
+            colors
+                .leaders
+                .insert(graph.id.clone(), (split.clone(), led));
+        }
+        let mut order = colors.order((graph, split), by.asked);
         if split.by == By::App {
             order.retain(|app| board_apps_room(&mut wanted, app));
         } else {
             let mut held = colors.parts.remove(&graph.id).unwrap_or_default();
-            colors_assign(&mut held, &order, PART_COLORS.len());
+            held.give(&order, PART_COLORS.len());
             parts.insert(graph.id.clone(), held);
         }
         orders.insert(graph.id.clone(), order);
     }
     colors.orders = orders;
     colors.parts = parts;
-    colors_assign(&mut colors.apps, &wanted, COLORS.len());
+    colors.apps.give(&wanted, COLORS.len());
     board_apps_beside(graphs, points, (visible, by.asked), colors)
 }
 
@@ -219,27 +270,6 @@ fn board_apps_room(wanted: &mut Vec<AppKeyed>, app: &AppKeyed) -> bool {
         wanted.push(app.clone());
     }
     room
-}
-
-impl BoardLeaders<'_> {
-    /// Those a graph draws apart, the biggest first, which drew those of `before` last, or the App
-    /// `singled` out alone where the graph splits Apps.
-    fn order(
-        &self,
-        (graph, split): (&Graph, &Split),
-        (before, singled): (&[AppKeyed], Option<&AppKeyed>),
-    ) -> Vec<AppKeyed> {
-        if split.question().is_some() {
-            let asked = self.asked.of((graph, split));
-            return asked.map_or_else(Vec::new, |(leaders, _)| leaders.to_vec());
-        }
-        if let Some(singled) = singled {
-            return vec![singled.clone()];
-        }
-        self.ranks.map_or_else(Vec::new, |ranks| {
-            leaders(&ranks.by_measure[&split.measure], before, split.apart)
-        })
-    }
 }
 
 /// Those of `graphs` that split what processes read, of `points`, seconds apart from those
@@ -270,51 +300,6 @@ pub fn board_ranked(points: &Points, shown: &Range<u64>) -> Result<Option<BoardR
     let spans = files_whole_spans(points, shown);
     let ranked = |measure| points.ranked_apps_in(measure, spans.clone());
     BoardRanks::each(measures, ranked).map(Some)
-}
-
-/// The at most `count` owners that draw layers of their own, the biggest first. One of `before`,
-/// the last order, keeps its place until another passes it by `LEAD_MIN`.
-fn leaders(ranked: &RankedOwners, before: &[AppKeyed], count: usize) -> Vec<AppKeyed> {
-    let mut all = 0.0;
-    let mut apps: Vec<(AppKeyed, f64)> = Vec::new();
-    for owner in ranked.ranked() {
-        let Some(sum) = ranked.reading(owner).sum.to_f64() else {
-            unreachable!("every sum fits in a float");
-        };
-        all += sum;
-        if owner.kind != KeyKind::Ungrouped {
-            apps.push(((owner.kind, owner.key.clone()), sum));
-        }
-    }
-    apps.retain(|(_, sum)| *sum > all * SHARE_MIN);
-
-    let boosted = |(app, sum): &(AppKeyed, f64)| {
-        if before.contains(app) {
-            sum * LEAD_MIN
-        } else {
-            *sum
-        }
-    };
-    apps.sort_by(|left, right| boosted(right).total_cmp(&boosted(left)));
-    apps.truncate(count);
-    // A stable sort keeps the newcomers in the order of their readings, after those that stay.
-    apps.sort_by_key(|(app, _)| {
-        before
-            .iter()
-            .position(|kept| kept == app)
-            .unwrap_or(before.len())
-    });
-    for index in 1..apps.len() {
-        let passed = (0..index)
-            .rev()
-            .take_while(|&below| apps[index].1 > apps[below].1 * LEAD_MIN)
-            .last();
-        if let Some(place) = passed {
-            let app = apps.remove(index);
-            apps.insert(place, app);
-        }
-    }
-    apps.into_iter().map(|(app, _)| app).collect()
 }
 
 #[cfg(test)]

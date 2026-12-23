@@ -556,6 +556,22 @@ things follow, the last two by inference:
      line, or else the nearest line. The owner asked for it on 2026-12-23 ("I want the top metric of
      the table to be the thing that is under the mouse point"). The other lines keep their order, so
      a row is found where it was. Above a stack the whole Mac stays first, since no App is there.
+   - A layer keeps its App, its place and its color while the range slides. The board ranked the
+     Apps over the visible range every second and stacked them again, so seconds already drawn
+     changed color, and the owner rejected it on 2026-12-23 ("a big no. The colours should be
+     consistent"). Now an App that stops for a while keeps its layer, and a newcomer goes on top. It
+     takes the layer of the least one only once its mean over about 15 minutes is 25% higher. Where
+     those drawn have read under a third of what the biggest did for a minute, as when a build
+     ends, the biggest take the layers at once. Another range starts anew with the biggest at the
+     bottom, so a stack is no longer always in the order of its readings.
+     Replayed second by second over a busy hour of the owner's recording at a one-minute range,
+     the past of the Processor chart changed color 10 times instead of 475, Disk 6 instead of 109,
+     Memory once instead of 64 times and Power 15 instead of 128. Each change left is one App
+     taking another's layer, and no two Apps traded places. The other Apps' gray grew from 25% to
+     40% of the Processor chart, with a sixth layer added, since a program that runs for seconds
+     no longer takes one. Means over the range alone repainted that chart 241 times an hour, and
+     means that started at the range's length and grew to 15 minutes 20 times, most of them in the
+     first minutes.
    - Under a menu the charts step once a second.
    - A chart that moves slowly keeps its picture until it would move by half a pixel or gains a
      point. Drawing all fifteen again each second, to move them a tenth of a pixel, took 3.1% of

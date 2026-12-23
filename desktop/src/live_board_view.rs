@@ -815,6 +815,7 @@ impl LiveDashboard {
                     .keys
                     .iter()
                     .map(|key| serde_json::json!({"name": key.name, "reading": key.reading}));
+                let colors = text.keys.iter().map(|key| format!("#{:06x}", key.color));
                 let facts = text.facts.iter().flatten().map(
                     |(label, reading)| serde_json::json!({"label": label, "reading": reading}),
                 );
@@ -823,6 +824,7 @@ impl LiveDashboard {
                     "title": panel.title,
                     "reading": text.reading,
                     "lines": keys.collect::<Vec<_>>(),
+                    "colors": colors.collect::<Vec<_>>(),
                     "facts": facts.collect::<Vec<_>>(),
                     "awaited": self.board_awaits(&panel.id),
                     "notice": self.board_chart_notice(panel),

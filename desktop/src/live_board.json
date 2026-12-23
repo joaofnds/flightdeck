@@ -79,7 +79,7 @@
       "help": "How many cores' worth of CPU time each App's processes used.",
       "reading": "cpu_ns",
       "by": "app",
-      "apart": 5,
+      "apart": 6,
       "whole": "cpu_percent_one_core",
       "facts": [
         {"reading": "load_average.0", "name": "Load"},

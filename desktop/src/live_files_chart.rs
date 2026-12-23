@@ -1621,6 +1621,7 @@ impl FilesChart {
         let ranks = board_ranked(&page.points, shown)?;
         let leaders = BoardLeaders {
             ranks: ranks.as_ref(),
+            seconds: shown,
             asked: &page.owners.asked,
         };
         let drawn = page

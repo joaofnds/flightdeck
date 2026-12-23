@@ -193,7 +193,8 @@ impl FilesChart {
                     let shown = self.board_owners_shown(self.points.level());
                     let asked = &self.owners.asked;
                     let singled = self.app_colors.board_singled();
-                    let asked = asked.ranked((&self.graphs, shown), &points, singled);
+                    let read = (&points, &ranked.seconds);
+                    let asked = asked.ranked((&self.graphs, shown), read, singled);
                     return asked.map_err(FilesError::Read);
                 }
                 Err(error) => error,
