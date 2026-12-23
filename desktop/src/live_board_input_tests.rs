@@ -11,6 +11,8 @@ use crate::live_projection::EVERYTHING_ROUTE;
 mod edit;
 #[path = "live_simple_input_tests.rs"]
 mod simple;
+#[path = "live_board_single_tests.rs"]
+mod single;
 #[path = "live_board_strip_tests.rs"]
 mod strip;
 #[path = "live_board_time_tests.rs"]
@@ -186,23 +188,23 @@ fn table_names(board: &Board) -> Vec<String> {
 }
 
 #[gpui::test]
-fn pressing_a_heading_sorts_and_pressing_an_app_opens_it_into_its_programs(
+fn pressing_a_heading_sorts_and_pressing_a_chevron_opens_an_app_into_its_programs(
     cx: &mut TestAppContext,
 ) {
     // Goal: the table leads from a reading to its App by any column, and from the App to the
     // programs that did it.
-    // Method: press the heading of the names twice, which puts Surge first, then press Surge
-    // twice.
+    // Method: press the heading of the names twice, which puts Surge first, then press what opens
+    // Surge twice.
     let mut board = Board::open(cx, "board-input-open");
     board.press("board-sort:Name");
     board.press("board-sort:Name");
     assert_eq!(table_names(&board), ["Surge", "Steady"]);
 
-    board.press("board-app:Surge");
+    board.press("board-open:Surge");
 
     assert_eq!(table_names(&board), ["Surge", "- surge", "Steady"]);
     assert!(board.shows("board-part:surge"));
-    board.press("board-app:Surge");
+    board.press("board-open:Surge");
     assert_eq!(table_names(&board), ["Surge", "Steady"]);
     board.close();
 }
@@ -213,7 +215,7 @@ fn an_opened_app_reads_the_second_under_the_pointer(cx: &mut TestAppContext) {
     // Method: open Surge, which ran in the last second alone, and rest the pointer on that second
     // and on one before it.
     let mut board = Board::open(cx, "board-input-open-second");
-    board.press("board-app:Surge");
+    board.press("board-open:Surge");
     let cores = |board: &Board| {
         board.page.read_with(&board.context, |page, _| {
             let table = page.files_board_table().unwrap();

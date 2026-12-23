@@ -7,8 +7,8 @@ use recording_files::ReadError;
 use recording_files::level::Level;
 use recording_files::read::{Points, Question};
 
-use super::{FilesChart, FilesError, Laid, LiveDashboard, coarser};
-use crate::live_projection::{BoardAsked, EVERYTHING_ROUTE, Shown, board_rankings};
+use super::{FilesChart, FilesError, Laid, LiveDashboard, Page, coarser};
+use crate::live_projection::{AppKeyed, BoardAsked, EVERYTHING_ROUTE, Shown, board_rankings};
 
 /// The least spans a range's owners are ranked over, where it has as many seconds.
 const RANKED_SPANS_MIN: u64 = 10;
@@ -77,6 +77,18 @@ impl LiveDashboard {
     pub(crate) fn board_waits_long(&self) -> bool {
         let chart = self.files_chart_shown();
         chart.is_some_and(|chart| chart.work.long())
+    }
+}
+
+impl Page {
+    /// Has the graphs by App draw `app` alone, or those that lead each where it is none. Those that
+    /// ask for themselves are ranked again, since they asked for whom they drew before.
+    pub(super) fn board_single_out(&mut self, app: Option<&AppKeyed>) {
+        if self.app_colors.board_singled() == app {
+            return;
+        }
+        self.app_colors.board_single_out(app.cloned());
+        self.owners = BoardOwners::default();
     }
 }
 
@@ -183,7 +195,8 @@ impl FilesChart {
                 Ok(()) => {
                     let shown = self.board_owners_shown(self.points.level());
                     let asked = &self.owners.asked;
-                    let asked = asked.ranked(&self.graphs, shown, &points);
+                    let singled = self.app_colors.board_singled();
+                    let asked = asked.ranked((&self.graphs, shown), &points, singled);
                     return asked.map_err(FilesError::Read);
                 }
                 Err(error) => error,

@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 use recording_files::ReadError;
-use recording_files::read::{Points, Question};
+use recording_files::read::{By, Points, Question};
 
 use super::super::{AppKeyed, Shown};
 use super::leaders;
@@ -52,19 +52,23 @@ fn asking<'a>(
 }
 
 impl BoardAsked {
-    /// Whom the `shown` ones of `graphs` draw apart, as `points` answer `board_rankings`.
+    /// Whom the `shown` ones of `graphs` draw apart, as `points` answer `board_rankings`: of the
+    /// Apps the one `singled` out alone, where one is.
     pub fn ranked(
         &self,
-        graphs: &Graphs,
-        shown: Shown<'_>,
+        (graphs, shown): (&Graphs, Shown<'_>),
         points: &Points,
+        singled: Option<&AppKeyed>,
     ) -> Result<Self, ReadError> {
         let mut asked_by_graph = BTreeMap::new();
         for ((graph, split), everyone) in asking(graphs, shown) {
             let ranked = points.ranked(&everyone.clone().biggest(), split.measure)?;
             let before = self.graph((graph, split));
             let before = before.map_or(&[][..], |asked| asked.leaders.as_slice());
-            let leaders = leaders(&ranked, before, split.apart);
+            let leaders = match singled {
+                Some(app) if split.by == By::App => vec![app.clone()],
+                _ => leaders(&ranked, before, split.apart),
+            };
             // Two that trade places leave the question as it was, so the files are not read again.
             let mut apart = leaders.clone();
             apart.sort();

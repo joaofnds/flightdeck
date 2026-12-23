@@ -641,6 +641,7 @@ impl LiveDashboard {
                     && chart.read_for_selection(&chosen)
                     && chart.programs_asked == self.programs_asked()
                     && chart.table_listed == self.table_listed()
+                    && chart.app_colors.board_singled() == self.board_singled()
                     && (route != APP_LIST_ROUTE
                         || chart.controls == Some(incident::GroupControls::of(self)))
             });
@@ -821,6 +822,11 @@ impl LiveDashboard {
         second
             .filter(|_| self.board_second_named())
             .or(chart.board.range.as_ref())
+    }
+
+    /// Whom the charts last read draw in which color, none before the files were read.
+    pub(crate) fn files_app_colors(&self) -> Option<&AppColors> {
+        Some(&self.files_chart_shown()?.app_colors)
     }
 
     /// The picker and the count of processes without an App need the full

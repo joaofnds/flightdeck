@@ -238,6 +238,7 @@ impl LiveDashboard {
             .px(px(EDGE_ROOM))
             .child(strip_caption(&seconds))
             .child(self.strip_band(strip, shown, cx))
+            .children(self.board_single_note(cx))
     }
 
     /// What the strip draws beside its name: which seconds, or that the files refused them, since

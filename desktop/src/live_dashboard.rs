@@ -945,6 +945,9 @@ pub(crate) use board_time::Move;
 mod board_edit;
 pub(crate) use board_edit::{DRAWER_MARGIN, DRAWER_WIDTH, Edit, Ending};
 
+#[path = "live_board_single.rs"]
+mod board_single;
+
 #[path = "live_board_strip.rs"]
 mod board_strip;
 #[cfg(feature = "automation")]
@@ -1013,7 +1016,10 @@ impl LiveDashboard {
         }
 
         let dragging = self.drag.take().is_some() || self.strip_let_go();
-        self.clear_interval(cx) || dragging || self.edit_escape(window, cx)
+        self.clear_interval(cx)
+            || dragging
+            || self.edit_escape(window, cx)
+            || self.board_single_end(cx)
     }
 
     fn shell_look(&self, cx: &mut Context<Self>) -> ShellLook {

@@ -141,7 +141,9 @@ turns the order around, and `open-app APP_KEY` presses the row of the App with t
 dashboard the three work the table of Apps the page shows, whose columns are `app`, `cpu`,
 `memory`, `disk`, `power` and `processes`. There `open-app` opens the App into its programs, or
 closes it, `search-apps` fills the table's Find field, and `list apps` and `list programs` press
-the table's two lists. On a dashboard `page` answers one row, with each chart's reading, lines and
+the table's two lists. `single-out APP_KEY` presses the App's name, so the graphs by App color it
+alone, a second one on the same App or `single-out none` shows them all again, and `page` gives
+its key under `singled`. On a dashboard `page` answers one row, with each chart's reading, lines and
 facts under `charts`, and the table's list, order, search and rows under `apps`, where a program
 of an opened App is marked `part`.
 `pick-process-group GROUP_KEY` shows the histories of the group with the key its row answers

@@ -25,7 +25,7 @@ use crate::live_dashboards::Shipped;
 use crate::live_graphs::{Drawing, Graph, NamedReading};
 use crate::live_plot::Look;
 use crate::live_presentation::clock;
-use crate::live_projection::BOARD_PANELS_MAX;
+use crate::live_projection::{AppKeyed, BOARD_PANELS_MAX};
 use crate::time_range::Range;
 
 /// How far past the window's edge a module is drawn, so one scrolled in is never blank.
@@ -63,6 +63,8 @@ struct KeyText {
     name: String,
     color: u32,
     reading: String,
+    /// The App it names, none for a line of the Mac, of several Apps or of programs.
+    app: Option<AppKeyed>,
 }
 
 impl LiveDashboard {
@@ -313,10 +315,9 @@ impl LiveDashboard {
             let limits = board_limits((panel, format), scale, (frame.plot, module.width));
             parts.push(limits.into_any_element());
         }
-        parts.extend(
-            board_key(&panel.id, (&text.keys, keyed(panel)), &frame, module.width)
-                .map(IntoElement::into_any_element),
-        );
+        let keys = (text.keys.as_slice(), keyed(panel));
+        let key = self.board_key(&panel.id, keys, (&frame, module.width), cx);
+        parts.extend(key.map(IntoElement::into_any_element));
         parts.extend(facts.map(IntoElement::into_any_element));
         if let Some(notice) = self.board_chart_notice(panel) {
             parts.push(board_notice(notice, frame.plot).into_any_element());
@@ -377,6 +378,10 @@ impl LiveDashboard {
         let reading = match keyed {
             _ if panel.lines.is_empty() || self.board_awaits(&panel.id) => None,
             Keyed::Alone => Some(format.reading(value(0))),
+            // The App singled out is the lowest layer, and the graph is then about it.
+            Keyed::Stacked(_) if self.board_singles(&panel.id) => {
+                Some(self.board_whole(panel, value(0)))
+            }
             Keyed::Stacked(layers) => Some(self.board_whole(panel, value(layers))),
             Keyed::Layered | Keyed::Mirrored | Keyed::Crossing(_) => None,
         };
@@ -391,6 +396,7 @@ impl LiveDashboard {
                 name: series.name.clone(),
                 color: charts::color(&series.color),
                 reading: format.short(value(line)),
+                app: self.board_app_at(&panel.id, line).cloned(),
             })
             .collect();
         // The line to read first draws last, so that it stands over the others.
@@ -433,6 +439,105 @@ impl LiveDashboard {
             return format!("{reading} {}", self.board_when());
         }
         reading
+    }
+
+    /// The names of a chart's lines in one row under its heading.
+    fn board_key_row(
+        &self,
+        (keys, keyed): (&[KeyText], Keyed),
+        width: Pixels,
+        cx: &Context<Self>,
+    ) -> Div {
+        // A short chart by App has room for the names alone.
+        let readings = !matches!(keyed, Keyed::Stacked(_));
+        let shape = swatch_of(keyed);
+        let swatch = match shape {
+            Swatch::Area => SWATCH_WIDTH,
+            Swatch::Line => SWATCH_LINE_WIDTH,
+        };
+        let text = |text: &str| text_width(text, KEY_GLYPH_WIDTH);
+        let names: Vec<f32> = keys.iter().map(|key| text(&key.name)).collect();
+        let taken: f32 = keys
+            .iter()
+            .map(|key| {
+                let reading = if readings {
+                    text(&key.reading) + SWATCH_GAP
+                } else {
+                    0.0
+                };
+                swatch + SWATCH_GAP + reading + KEY_ROW_GAP
+            })
+            .sum();
+        let room = f32::from(width) - 2.0 * MODULE_PADDING + KEY_ROW_GAP - taken;
+        let name_max = px(name_width_max(&names, room));
+
+        div()
+            .absolute()
+            .left(px(MODULE_PADDING))
+            .right(px(MODULE_PADDING))
+            .top(px(30.0))
+            .h(px(LABEL_LINE))
+            .flex()
+            .gap(px(KEY_ROW_GAP))
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_size(px(11.0))
+            .children(keys.iter().map(|key| {
+                if readings {
+                    key_with_reading(key, (shape, name_max)).into_any_element()
+                } else {
+                    let inline = key_inline(key, (shape, name_max));
+                    self.board_single_press(inline, key_press(key), cx)
+                }
+            }))
+    }
+
+    fn board_key(
+        &self,
+        chart: &str,
+        (keys, keyed): (&[KeyText], Keyed),
+        (frame, width): (&Frame, Pixels),
+        cx: &Context<Self>,
+    ) -> Option<Div> {
+        let rows = |wide: Pixels| {
+            keys.iter().map(move |key| {
+                let selector = format!("board-key-reading:{chart}:{}:{}", key.name, key.reading);
+                let named =
+                    named_reading((&key.name, key.color, Swatch::Area), key.reading.clone())
+                        .debug_selector(move || selector)
+                        .w(wide)
+                        .h(px(KEY_ROW));
+                self.board_single_press(named, key_press(key), cx)
+            })
+        };
+        match frame.key {
+            Key::None | Key::Heading => None,
+            Key::Row => Some(self.board_key_row((keys, keyed), width, cx)),
+            Key::Below { columns } => {
+                let gap = 16.0;
+                let gaps = gap * f32::from(columns - 1);
+                let column = (width - px(2.0 * MODULE_PADDING + gaps)) / f32::from(columns);
+                Some(
+                    div()
+                        .absolute()
+                        .left(px(MODULE_PADDING))
+                        .right(px(MODULE_PADDING - 1.0))
+                        .top(frame.plot.bottom() + px(TIME_HEIGHT))
+                        .flex()
+                        .flex_wrap()
+                        .gap_x(px(gap))
+                        .children(rows(column)),
+                )
+            }
+            Key::Beside => Some(
+                div()
+                    .absolute()
+                    .right(px(MODULE_PADDING))
+                    .top(frame.plot.top() - px(LABEL_LINE / 2.0))
+                    .w(px(KEY_BESIDE_WIDTH))
+                    .children(rows(px(KEY_BESIDE_WIDTH))),
+            ),
+        }
     }
 
     /// Whether the user points at a second or picked one. A range picked or a pause names none,
@@ -558,6 +663,7 @@ impl LiveDashboard {
             "modules": crate::live_graphs::arrangement(&self.board.dashboard.modules)["modules"],
             "charts": charts,
             "apps": self.board_table_report(),
+            "singled": self.board_singled_report(),
             "flow": self.flow_report(),
             "simple": self.simple_report(),
         })
@@ -751,6 +857,11 @@ fn key_inline(key: &KeyText, (shape, name_max): (Swatch, Pixels)) -> Div {
         )
 }
 
+/// What a press on `key` is known by, and the App it singles out.
+fn key_press(key: &KeyText) -> (String, Option<AppKeyed>) {
+    (format!("board-key-{}", key.name), key.app.clone())
+}
+
 fn key_with_reading(key: &KeyText, look: (Swatch, Pixels)) -> Div {
     let reading = div()
         .flex_shrink_0()
@@ -775,96 +886,6 @@ fn named_reading((name, color, shape): (&str, u32, Swatch), reading: String) -> 
                 .child(name.to_owned()),
         )
         .child(div().flex_shrink_0().child(reading))
-}
-
-/// The names of a chart's lines in one row under its heading.
-fn board_key_row((keys, keyed): (&[KeyText], Keyed), width: Pixels) -> Div {
-    // A short chart by App has room for the names alone.
-    let readings = !matches!(keyed, Keyed::Stacked(_));
-    let shape = swatch_of(keyed);
-    let swatch = match shape {
-        Swatch::Area => SWATCH_WIDTH,
-        Swatch::Line => SWATCH_LINE_WIDTH,
-    };
-    let text = |text: &str| text_width(text, KEY_GLYPH_WIDTH);
-    let names: Vec<f32> = keys.iter().map(|key| text(&key.name)).collect();
-    let taken: f32 = keys
-        .iter()
-        .map(|key| {
-            let reading = if readings {
-                text(&key.reading) + SWATCH_GAP
-            } else {
-                0.0
-            };
-            swatch + SWATCH_GAP + reading + KEY_ROW_GAP
-        })
-        .sum();
-    let room = f32::from(width) - 2.0 * MODULE_PADDING + KEY_ROW_GAP - taken;
-    let name_max = px(name_width_max(&names, room));
-
-    div()
-        .absolute()
-        .left(px(MODULE_PADDING))
-        .right(px(MODULE_PADDING))
-        .top(px(30.0))
-        .h(px(LABEL_LINE))
-        .flex()
-        .gap(px(KEY_ROW_GAP))
-        .overflow_hidden()
-        .whitespace_nowrap()
-        .text_size(px(11.0))
-        .children(keys.iter().map(|key| {
-            if readings {
-                key_with_reading(key, (shape, name_max))
-            } else {
-                key_inline(key, (shape, name_max))
-            }
-        }))
-}
-
-fn board_key(
-    chart: &str,
-    (keys, keyed): (&[KeyText], Keyed),
-    frame: &Frame,
-    width: Pixels,
-) -> Option<Div> {
-    let rows = |wide: Pixels| {
-        keys.iter().map(move |key| {
-            let selector = format!("board-key-reading:{chart}:{}:{}", key.name, key.reading);
-            named_reading((&key.name, key.color, Swatch::Area), key.reading.clone())
-                .debug_selector(move || selector)
-                .w(wide)
-                .h(px(KEY_ROW))
-        })
-    };
-    match frame.key {
-        Key::None | Key::Heading => None,
-        Key::Row => Some(board_key_row((keys, keyed), width)),
-        Key::Below { columns } => {
-            let gap = 16.0;
-            let gaps = gap * f32::from(columns - 1);
-            let column = (width - px(2.0 * MODULE_PADDING + gaps)) / f32::from(columns);
-            Some(
-                div()
-                    .absolute()
-                    .left(px(MODULE_PADDING))
-                    .right(px(MODULE_PADDING - 1.0))
-                    .top(frame.plot.bottom() + px(TIME_HEIGHT))
-                    .flex()
-                    .flex_wrap()
-                    .gap_x(px(gap))
-                    .children(rows(column)),
-            )
-        }
-        Key::Beside => Some(
-            div()
-                .absolute()
-                .right(px(MODULE_PADDING))
-                .top(frame.plot.top() - px(LABEL_LINE / 2.0))
-                .w(px(KEY_BESIDE_WIDTH))
-                .children(rows(px(KEY_BESIDE_WIDTH))),
-        ),
-    }
 }
 
 fn board_facts(facts: &[(String, String)]) -> Div {

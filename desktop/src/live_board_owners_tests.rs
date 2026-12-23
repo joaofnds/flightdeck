@@ -2,6 +2,7 @@ use std::fmt::Write as _;
 use std::ops::Range;
 use std::sync::Arc;
 
+use recording_files::apps::KeyKind;
 use recording_files::level::Level;
 use serde_json::{Value, json};
 
@@ -667,4 +668,23 @@ mod in_a_window {
         assert!(rests);
         hour.close();
     }
+}
+
+#[test]
+fn a_graph_that_ranks_its_own_apps_draws_the_one_singled_out() {
+    // Goal: an App singled out is followed in every graph by App, those that ask for a reading the
+    // table doesn't list too, however little it did.
+    // Method: single out the App that read less of the two, where a graph has room for one.
+    let graph = json!({"id": "faults", "title": "Faults", "reading": "faults", "by": "app",
+        "apart": 1});
+    let mut board = Board::open("owners-singled", 8, &[graph], |_| [ALPHA, BETA].concat());
+    board.read(5);
+    assert_eq!(board.steady("faults")[0], ("Alpha", 30.0));
+
+    let beta = (KeyKind::Bundle, b"/Applications/Beta.app".to_vec());
+    board.chart.board_single_out(Some(&beta));
+    board.read(5);
+
+    let layers = [("Beta", 6.0), ("Other apps", 30.0), ("All apps", 36.0)];
+    assert_eq!(board.steady("faults"), layers);
 }

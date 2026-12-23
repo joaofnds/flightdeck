@@ -519,6 +519,26 @@ impl AppColors {
         board::board_apps(graphs, points, leaders, visible, &mut self.board)
     }
 
+    /// The App the board's charts draw apart from every other, none where they draw several.
+    pub fn board_singled(&self) -> Option<&AppKeyed> {
+        self.board.singled()
+    }
+
+    pub fn board_single_out(&mut self, app: Option<AppKeyed>) {
+        self.board.single_out(app);
+    }
+
+    /// The color the board's charts draw `app` in, none where they draw it among the others.
+    pub fn board_color(&self, (kind, key): &AppKeyed) -> Option<&'static str> {
+        self.board.color((*kind, key))
+    }
+
+    /// The App of the layer `layer` of the board's stacked chart `chart`, counted from the lowest,
+    /// none for a layer that is of no single one.
+    pub fn board_app_at(&self, chart: &str, layer: usize) -> Option<&AppKeyed> {
+        self.board.app_at(chart, layer)
+    }
+
     /// Those the board's stacked charts drew last, at the seconds of `points`.
     pub fn board_apps_beside(
         &self,

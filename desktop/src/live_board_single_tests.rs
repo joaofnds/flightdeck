@@ -1,0 +1,123 @@
+//! What singling an App out does to the graphs, the table and Where it went.
+use gpui::TestAppContext;
+
+use super::{Board, MORNING};
+
+const OTHERS_COLOR: &str = "#6d7380";
+
+impl Board {
+    /// The layers of the graph `id` and the line they end at, each with its color.
+    fn layers(&self, id: &str) -> Vec<(String, String)> {
+        self.page.read_with(&self.context, |page, _| {
+            let mut panels = page.panels.iter();
+            let panel = panels.find(|panel| panel.id == id).unwrap();
+            let lines = panel.lines.iter();
+            let lines = lines.map(|line| (line.name.clone(), line.color.clone()));
+            lines.collect()
+        })
+    }
+
+    /// The colors the table names its Apps in.
+    fn table_colors(&self) -> Vec<(String, Option<&'static str>)> {
+        self.page.read_with(&self.context, |page, _| {
+            let apps = &page.files_board_table().unwrap().apps;
+            let apps = apps.iter().map(|app| (app.name.clone(), app.color));
+            apps.collect()
+        })
+    }
+}
+
+#[gpui::test]
+fn pressing_an_app_colors_it_alone_in_every_graph(cx: &mut TestAppContext) {
+    // Goal: one App is followed from graph to graph, and letting it go brings the others back as
+    // they were.
+    // Method: press Surge in the table, then again, and read a graph of each reading by App.
+    let mut board = Board::open(cx, "single-press");
+    let before = (board.layers("board-cpu"), board.layers("board-memory"));
+    let surge = before.0.iter().find(|(name, _)| name == "Surge").unwrap();
+    let surge = surge.clone();
+
+    board.press("board-app:Surge");
+
+    for id in ["board-cpu", "board-memory"] {
+        let layers = board.layers(id);
+        assert_eq!(layers[0], surge, "{id}");
+        assert_eq!(
+            layers[1],
+            ("Other apps".into(), OTHERS_COLOR.into()),
+            "{id}"
+        );
+        assert_eq!(layers.len(), 4, "{id}");
+    }
+    assert!(board.shows("board-reading:board-cpu:0.5 of 2 cores now"));
+    let colors = board.table_colors();
+    let colored: Vec<_> = colors.iter().filter(|(_, color)| color.is_some()).collect();
+    assert_eq!(colored.len(), 1);
+    assert_eq!(colored[0].0, "Surge");
+
+    board.press("board-app:Surge");
+
+    assert_eq!(
+        (board.layers("board-cpu"), board.layers("board-memory")),
+        before
+    );
+    board.close();
+}
+
+#[gpui::test]
+fn an_app_singled_out_reads_a_dash_at_a_missed_second(cx: &mut TestAppContext) {
+    // Goal: a missed second never reads as a zero of the App singled out, and a second it didn't
+    // run in does.
+    // Method: single out Surge, which ran in the last second alone, and rest the pointer on the
+    // second missed and on one before Surge ran.
+    let mut board = Board::open(cx, "single-missed");
+    board.press("board-app:Surge");
+
+    board.point_at("board-cpu-plot", MORNING + 3);
+    assert!(board.shows("board-key-reading:board-cpu:Surge:–"));
+
+    board.point_at("board-cpu-plot", MORNING + 2);
+    assert!(board.shows("board-key-reading:board-cpu:Surge:0"));
+    board.close();
+}
+
+#[gpui::test]
+fn a_legend_singles_an_app_out_and_the_strip_and_escape_end_it(cx: &mut TestAppContext) {
+    // Goal: the App is a press away where its color is seen, and the way out stands in one place.
+    // Method: press Surge in the processor's legend and then what the strip shows, and do it again
+    // with Escape.
+    let mut board = Board::open(cx, "single-legend");
+    let surge = "board-key-reading:board-cpu:Surge:0.5";
+    assert!(!board.shows("board-single-end"));
+
+    board.press(surge);
+    assert_eq!(board.layers("board-memory").len(), 4);
+    assert_eq!(board.layers("board-memory")[0].0, "Surge");
+    board.press("board-single-end");
+    assert!(!board.shows("board-single-end"));
+    assert_eq!(board.layers("board-memory").len(), 5);
+
+    board.press(surge);
+    assert!(board.shows("board-single-end"));
+    board.keys("escape");
+    assert!(!board.shows("board-single-end"));
+    board.close();
+}
+
+#[gpui::test]
+fn where_it_went_splits_the_app_singled_out(cx: &mut TestAppContext) {
+    // Goal: singling an App out answers which of its programs did the work, whichever App did more.
+    // Method: on the dashboard of Apps, single out Surge from Where it went, whose one program did
+    // less than Steady's two, and then Steady.
+    let mut board = Board::open_programs(cx, "single-flow");
+    board.press("simple-see-all");
+    assert!(board.shows("flow:steady helper:0.4 cores"));
+
+    board.press("board-app:Surge");
+    assert!(!board.shows("flow:steady helper:0.4 cores"));
+    assert!(!board.shows("flow:Steady:0.6 cores"));
+
+    board.press("board-app:Steady");
+    assert!(board.shows("flow:steady helper:0.4 cores"));
+    board.close();
+}

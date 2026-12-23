@@ -16,6 +16,7 @@ use crate::live_board_format::Format;
 use crate::live_chart_view::edit_view::REMOVE_ROOM;
 use crate::live_dashboard::LiveDashboard;
 use crate::live_dashboards::APPS_ROUTE;
+use crate::live_projection::AppKeyed;
 use crate::live_simple::flow::{self, Band, Inner, Share};
 use crate::live_simple::{Heard, Part, When, flow_note, format_of};
 
@@ -141,10 +142,16 @@ impl LiveDashboard {
         let gap = if splits { px(SPLIT_GAP) } else { px(0.0) };
         let labels: Vec<_> = bands
             .iter()
-            .map(|band| flow_name(band, format, (reaches.apps.to, reaches.names - gap)))
-            .chain(
-                programs.map(|band| flow_name(band, format, (reaches.programs.to, reaches.names))),
-            )
+            .map(|band| {
+                let named = flow_name(band, format, (reaches.apps.to, reaches.names - gap));
+                let name = &band.share.name;
+                let pressed = (format!("flow-single-{name}"), self.flow_app(part, name));
+                self.board_single_press(named, pressed, cx)
+            })
+            .chain(programs.map(|band| {
+                let named = flow_name(band, format, (reaches.programs.to, reaches.names));
+                named.into_any_element()
+            }))
             .collect();
         let unread = whole.is_none() && !self.board_awaits(part.chart());
         let notice = unread.then(|| {
@@ -176,6 +183,13 @@ impl LiveDashboard {
             .children(labels)
             .children(notice)
             .into_any_element()
+    }
+
+    /// The App the chart of `part` calls `name`, none for a layer of several.
+    fn flow_app(&self, part: Part, name: &str) -> Option<AppKeyed> {
+        let panel = self.board_panel(part.chart())?;
+        let layer = panel.lines.iter().position(|line| line.name == name)?;
+        self.board_app_at(part.chart(), layer).cloned()
     }
 
     /// The parts the module can split, the one it does chosen.

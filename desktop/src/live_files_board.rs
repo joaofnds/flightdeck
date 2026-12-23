@@ -73,11 +73,33 @@ pub(super) struct BoardColors {
     apps: Vec<AppKeyed>,
     parts: BTreeMap<String, Vec<AppKeyed>>,
     orders: BTreeMap<String, Vec<AppKeyed>>,
+    /// The one App the graphs draw apart, with every other among the others, none where each draws
+    /// those that lead it.
+    singled: Option<AppKeyed>,
 }
 
 impl BoardColors {
-    fn color(&self, app: (KeyKind, &[u8])) -> Option<&'static str> {
+    /// The color of `app`, none for an App no graph draws apart. The others keep the colors they
+    /// held while one is singled out, and have them again once it is let go.
+    pub(super) fn color(&self, app: (KeyKind, &[u8])) -> Option<&'static str> {
+        let singled = self.singled.as_ref();
+        if singled.is_some_and(|(kind, key)| (*kind, key.as_slice()) != app) {
+            return None;
+        }
         color_held(&self.apps, &COLORS, app)
+    }
+
+    pub(super) fn singled(&self) -> Option<&AppKeyed> {
+        self.singled.as_ref()
+    }
+
+    pub(super) fn single_out(&mut self, app: Option<AppKeyed>) {
+        self.singled = app;
+    }
+
+    /// The App the layer `layer` of the graph `graph` last drew, counted from the lowest.
+    pub(super) fn app_at(&self, graph: &str, layer: usize) -> Option<&AppKeyed> {
+        self.orders.get(graph)?.get(layer)
     }
 
     /// The color of `owner` in a graph, one of the board's own where the graph splits Apps.
@@ -162,12 +184,14 @@ pub(super) fn board_apps(
     colors: &mut BoardColors,
 ) -> Result<Vec<OwnersDrawn>, ReadError> {
     let mut wanted: Vec<AppKeyed> = Vec::with_capacity(COLORS.len());
+    // The table names the App singled out in its color even where no graph splits Apps.
+    wanted.extend(colors.singled.clone());
     let mut orders = BTreeMap::new();
     let mut parts = BTreeMap::new();
     for (graph, split) in graphs.splits() {
         let before = colors.orders.get(&graph.id);
         let before = before.map_or(&[][..], Vec::as_slice);
-        let mut order = by.order((graph, split), before);
+        let mut order = by.order((graph, split), (before, colors.singled()));
         if split.by == By::App {
             order.retain(|app| board_apps_room(&mut wanted, app));
         } else {
@@ -197,11 +221,19 @@ fn board_apps_room(wanted: &mut Vec<AppKeyed>, app: &AppKeyed) -> bool {
 }
 
 impl BoardLeaders<'_> {
-    /// Those a graph draws apart, the biggest first, which drew those of `before` last.
-    fn order(&self, (graph, split): (&Graph, &Split), before: &[AppKeyed]) -> Vec<AppKeyed> {
+    /// Those a graph draws apart, the biggest first, which drew those of `before` last, or the App
+    /// `singled` out alone where the graph splits Apps.
+    fn order(
+        &self,
+        (graph, split): (&Graph, &Split),
+        (before, singled): (&[AppKeyed], Option<&AppKeyed>),
+    ) -> Vec<AppKeyed> {
         if split.question().is_some() {
             let asked = self.asked.of((graph, split));
             return asked.map_or_else(Vec::new, |(leaders, _)| leaders.to_vec());
+        }
+        if let Some(singled) = singled {
+            return vec![singled.clone()];
         }
         self.ranks.map_or_else(Vec::new, |ranks| {
             leaders(&ranks.by_measure[&split.measure], before, split.apart)

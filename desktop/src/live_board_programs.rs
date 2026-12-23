@@ -5,20 +5,21 @@ use std::ops::Range;
 
 use num_traits::ToPrimitive;
 use recording_files::ReadError;
-use recording_files::apps::KeyKind;
 use recording_files::read::{Points, RankedOwners, ReadingName};
 
 use super::{Page, points_holding};
 use crate::live_dashboard::LiveDashboard;
 use crate::live_graphs::shipped;
 use crate::live_projection::files_projection::files_whole_spans;
-use crate::live_projection::{BoardRanks, app_display_name, app_name, board_leader};
+use crate::live_projection::{AppKeyed, BoardRanks, app_display_name, app_name, board_leader};
 use crate::live_simple::flow::MAIN_PROGRAM;
 
-/// The chart whose leading App a page splits, and the second it speaks of, none for the range.
+/// The chart whose leading App a page splits, or the App it singles out, and the second it speaks
+/// of, none for the range.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct ProgramsAsked {
     chart: &'static str,
+    app: Option<AppKeyed>,
     second: Option<(u64, Option<ReadingName>)>,
 }
 
@@ -27,7 +28,7 @@ pub(super) struct ProgramsAsked {
 pub(crate) struct Programs {
     asked: ProgramsAsked,
     /// The App's key, none where no App read anything.
-    pub(super) app: Option<(KeyKind, Vec<u8>)>,
+    pub(super) app: Option<AppKeyed>,
     /// Each program and its part of the App's reading, the largest first.
     pub(crate) parts: Vec<(String, f32)>,
 }
@@ -58,7 +59,7 @@ impl ProgramsAsked {
 }
 
 impl Programs {
-    fn of(asked: ProgramsAsked, app: (KeyKind, Vec<u8>), ranked: &RankedOwners) -> Self {
+    fn of(asked: ProgramsAsked, app: AppKeyed, ranked: &RankedOwners) -> Self {
         let name = app_name(app.0, &app.1);
         let sums = ranked.ranked().iter().map(|group| {
             let Some(sum) = ranked.reading(group).sum.to_f32() else {
@@ -109,7 +110,11 @@ impl LiveDashboard {
             let name = hold.and_then(|hold| hold.reading.target.name());
             (second, name.filter(|name| name.wall_second == second))
         });
-        Some(ProgramsAsked { chart, second })
+        Some(ProgramsAsked {
+            chart,
+            app: self.board_singled().cloned(),
+            second,
+        })
     }
 
     /// The programs of the App that leads the picked part's chart at the time the page speaks of,
@@ -127,17 +132,19 @@ impl LiveDashboard {
 }
 
 impl Page {
-    /// The App whose programs the charts' read takes: the one that led when they were last read,
-    /// since only the read tells which leads now.
-    pub(super) fn programs_app(&self) -> Option<(KeyKind, Vec<u8>)> {
-        self.programs_asked.as_ref()?;
+    /// The App whose programs the charts' read takes: the one singled out, or the one that led when
+    /// they were last read, since only the read tells which leads now.
+    pub(super) fn programs_app(&self) -> Option<AppKeyed> {
+        let asked = self.programs_asked.as_ref()?;
+        if asked.app.is_some() {
+            return asked.app.clone();
+        }
         self.board.programs.range.as_ref()?.app.clone()
     }
 
     /// Whether the charts last read hold the programs of the App that leads what `asked` splits.
     pub(super) fn programs_serve(&self, asked: Option<&ProgramsAsked>) -> bool {
-        let chart = |asked: &ProgramsAsked| asked.chart;
-        self.programs_asked.as_ref().map(chart) == asked.map(chart)
+        self.programs_asked.as_ref().map(ProgramsAsked::range) == asked.map(ProgramsAsked::range)
     }
 
     /// The measures the charts' read ranks the programs of the App `groups` reads under.
@@ -157,7 +164,7 @@ impl Page {
             return Ok(None);
         };
         let measure = asked.measure();
-        let app = ranks.leader(measure);
+        let app = asked.app.clone().or_else(|| ranks.leader(measure));
         let taken = self.points.grouped_app() == app.as_ref()
             && self.points.group_measures().contains(&measure);
         let Some(app) = app.clone().filter(|_| taken) else {
@@ -194,7 +201,8 @@ impl Page {
         self.programs_second_read((second, name), &mut points)?;
         let shown = super::shown_name(&points, Some(second), name);
         let apps = shown.map(|name| points.ranked_apps_of(measure, name));
-        let app = apps.transpose()?.and_then(|apps| board_leader(&apps));
+        let leader = apps.transpose()?.and_then(|apps| board_leader(&apps));
+        let app = asked.app.clone().or(leader);
         let (Some(name), Some(app)) = (shown, app) else {
             return Ok(Some(Programs {
                 asked,

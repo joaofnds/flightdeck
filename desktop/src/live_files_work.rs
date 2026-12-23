@@ -13,7 +13,7 @@ use super::{
     incident::GroupControls,
 };
 use crate::live_graphs::Graphs;
-use crate::live_projection::TableListed;
+use crate::live_projection::{AppKeyed, TableListed};
 
 /// A failed read rests this many times as long as it took, up to a minute, so an error that lasts
 /// keeps the worker busy about a fiftieth of the time, however often the files change. A read
@@ -104,6 +104,8 @@ pub(super) struct Selection {
     controls: Option<GroupControls>,
     pub(super) programs: Option<ProgramsAsked>,
     pub(super) table: TableListed,
+    /// The App a board's graphs draw apart from every other.
+    pub(super) singled: Option<AppKeyed>,
 }
 
 /// Keep the published revisions available while the worker owns the reader.
@@ -259,6 +261,7 @@ impl LiveDashboard {
             controls: Some(GroupControls::of(self)),
             programs: self.programs_asked(),
             table: self.table_listed(),
+            singled: self.board_singled().cloned(),
         }
     }
 
@@ -524,6 +527,7 @@ pub(super) fn open_job(
             controls: None,
             programs: None,
             table: TableListed::default(),
+            singled: None,
         }),
     );
     job.owner = Arc::downgrade(&previous.work.owner);
@@ -565,6 +569,7 @@ impl Job {
         next.newest_wall_ns = chart.newest_wall_ns;
         next.app_colors.clone_from(&chart.app_colors);
         next.owners.clone_from(&chart.owners);
+        next.board_single_out(selection.singled.as_ref());
         next.board.programs.clone_from(&chart.board.programs);
         next.programs_asked.clone_from(&selection.programs);
         #[cfg(feature = "automation")]

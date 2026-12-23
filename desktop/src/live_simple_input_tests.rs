@@ -75,7 +75,7 @@ fn programs_recording(label: &str) -> PathBuf {
 
 impl Board {
     /// The Simple page over the six seconds of Steady's two programs.
-    fn open_programs(cx: &mut TestAppContext, label: &str) -> Self {
+    pub(super) fn open_programs(cx: &mut TestAppContext, label: &str) -> Self {
         Self::open_simple_on(cx, programs_recording(label))
     }
 

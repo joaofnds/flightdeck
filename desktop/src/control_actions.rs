@@ -18,6 +18,7 @@ use crate::live_board::Column as BoardColumn;
 use crate::live_chart_view::chart_legend_key;
 use crate::live_dashboard::{LiveDashboard, Picker, Row};
 use crate::live_hover::Target;
+use crate::live_projection::AppKeyed;
 use crate::live_range::CLICK_TRAVEL_MAX;
 use crate::live_rankings::RANKS_MAX;
 use crate::live_request::AppKey;
@@ -55,7 +56,7 @@ pub(super) fn execute(
         }
         "drag-range" | "hold" | "hold-highest" | "hover" | "line" | "list" | "open-app"
         | "open-ranked-app" | "pick-process-group" | "picker" | "search-apps" | "section"
-        | "sort-apps" | "step" | "table" => {
+        | "single-out" | "sort-apps" | "step" | "table" => {
             if let Some(refusal) = rows_covered(dashboard.read(cx)) {
                 return Err(refusal.into());
             }
@@ -148,6 +149,7 @@ fn execute_page(
             Ok(Value::Null)
         }
         "open-app" => execute_open_app(word(words, 1)?, dashboard, cx),
+        "single-out" => execute_single_out(word(words, 1)?, dashboard, cx),
         "open-ranked-app" => execute_open_ranked_app(word(words, 1)?, dashboard, cx),
         "pick-process-group" => execute_pick_process_group(words, dashboard, cx),
         "picker" => {
@@ -588,14 +590,7 @@ fn execute_open_app(
     cx: &mut App,
 ) -> Result<Value, String> {
     if dashboard.read(cx).board_shown() {
-        let table = dashboard.read(cx).files_board_table();
-        let app = table.and_then(|table| {
-            let mut apps = table.apps.iter();
-            apps.find(|app| app_key_word(&app.page_key()) == key)
-        });
-        let Some(app) = app.map(|app| app.key.clone()) else {
-            return Err(format!("the board lists no App {key}"));
-        };
+        let app = board_app_listed(dashboard.read(cx), key)?;
         dashboard.update(cx, |dashboard, cx| dashboard.board_open_app(&app, cx));
         return Ok(Value::Null);
     }
@@ -610,6 +605,38 @@ fn execute_open_app(
         cx.notify();
     });
     Ok(Value::Null)
+}
+
+/// Presses the name of the App whose key reads `key` in the board's table, or what lets the one
+/// singled out go.
+fn execute_single_out(
+    key: &str,
+    dashboard: &Entity<LiveDashboard>,
+    cx: &mut App,
+) -> Result<Value, String> {
+    if !dashboard.read(cx).board_shown() || dashboard.read(cx).simple_shown() {
+        return Err("the page shown singles out no App".into());
+    }
+    if key == "none" {
+        let let_go = dashboard.update(cx, LiveDashboard::board_single_end);
+        return let_go
+            .then_some(Value::Null)
+            .ok_or_else(|| "no App is singled out".into());
+    }
+    let app = board_app_listed(dashboard.read(cx), key)?;
+    dashboard.update(cx, |dashboard, cx| dashboard.board_single_out(&app, cx));
+    Ok(Value::Null)
+}
+
+/// The App of the board's table whose key reads `key`.
+fn board_app_listed(dashboard: &LiveDashboard, key: &str) -> Result<AppKeyed, String> {
+    let table = dashboard.files_board_table();
+    let app = table.and_then(|table| {
+        let mut apps = table.apps.iter();
+        apps.find(|app| app_key_word(&app.page_key()) == key)
+    });
+    app.map(|app| app.key.clone())
+        .ok_or_else(|| format!("the board lists no App {key}"))
 }
 
 /// The App among the open picker's rows whose key reads `key`.

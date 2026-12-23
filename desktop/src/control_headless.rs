@@ -63,6 +63,7 @@ const COMMANDS: &[&str] = &[
     "rows",
     "search-apps",
     "section",
+    "single-out",
     "sort-apps",
     "state",
     "step",

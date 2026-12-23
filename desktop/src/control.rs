@@ -1118,6 +1118,7 @@ const HELP: &[&str] = &[
     "search-apps [TEXT]",
     "section SECTION open|closed",
     "settings",
+    "single-out APP_KEY|none",
     "table PANEL_ID|none",
     "sort-apps app|members|cpu|resident|footprint|power|energy|disk",
     "step back|forward|hold|end",

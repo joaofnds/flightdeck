@@ -515,6 +515,9 @@ things follow, the last two by inference:
      no App accounts for is a layer of its own, so the stack never leaves part of the Mac out
      unsaid. The Apps' sum and the Mac's reading come from counters read a moment apart. Where the
      Apps add up to more, the top line follows them.
+   - One App can be singled out by a press on its name. Every chart by App then draws it as the lowest
+     layer with all the others in gray over it, and its heading reads that App instead of the Mac.
+     Only its own place at the bottom shows an App's shape, since a layer over others takes theirs.
    - A graph a description adds may split programs or single processes. They take pale tints of
      the Apps' colors, since a full color on a board names an App. Grays were tried first and
      could not be told apart in the legend. The owner has not judged the tints yet.
