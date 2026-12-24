@@ -1635,6 +1635,7 @@ pub(crate) mod tests {
     mod admission_tests;
     mod interrupt_tests;
     mod poll_tests;
+    pub(crate) mod replay;
     pub(super) mod start_tests;
     mod walk_tests;
     use super::*;

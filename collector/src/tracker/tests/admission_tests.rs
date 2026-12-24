@@ -1,5 +1,24 @@
 use super as tests;
 use super::super::*;
+use super::replay;
+
+#[test]
+fn draining_in_blocks_keeps_the_415_events_lost_from_a_burst_of_21151() {
+    // Replay complete lifetimes and one start, comparing both drains with the input.
+    replay::check_burst(21_151, &[139, 138, 138]);
+}
+
+#[test]
+fn draining_in_blocks_keeps_the_546_events_lost_from_a_burst_of_21282() {
+    // Replay complete lifetimes, comparing both drains with the input.
+    replay::check_burst(21_282, &[182, 182, 182]);
+}
+
+#[test]
+fn draining_in_blocks_keeps_the_304_events_lost_from_a_burst_of_21040() {
+    // Replay complete lifetimes and one start, comparing both drains with the input.
+    replay::check_burst(21_040, &[102, 101, 101]);
+}
 
 #[test]
 fn each_observed_burst_fits_between_drains_without_growing_the_list() {

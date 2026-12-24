@@ -17,7 +17,7 @@ pub mod told;
 pub use fill::{Image, Lifetime, Observation, Room, SecondFill, Source, facts_encode_of};
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 /// The run keeps recently named programs and those still needed by a pending exit.
 /// When they fill the arena, new names are explicitly unavailable.

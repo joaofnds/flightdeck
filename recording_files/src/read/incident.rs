@@ -67,6 +67,10 @@ pub struct Page<'a> {
 
 pub const PAGE_ROWS_MAX: usize = 256;
 
+/// The isolated replay drains this many events at a time, independently of ticks.
+#[cfg(feature = "fixtures")]
+pub const TRIAL_PAGE_EVENTS: usize = 4_096;
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct Observation {
     pub place: Place,

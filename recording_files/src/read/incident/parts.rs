@@ -14,6 +14,8 @@ use crate::open_file::{DecodedFile, OpenFileReader};
 use crate::read::{MINUTE_SECONDS, Plan, ReadWindow, day_opened, regular_file_opened};
 use crate::{ReadError, Refusal};
 
+#[cfg(feature = "fixtures")]
+mod journal;
 #[cfg(test)]
 mod tests;
 
@@ -29,6 +31,8 @@ pub(super) struct Parts {
 struct Part {
     name: FileName,
     version: Version,
+    #[cfg(feature = "fixtures")]
+    page: Option<journal::Page>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -111,6 +115,10 @@ impl Parts {
             return Err(ReadError::Refused);
         }
 
+        #[cfg(feature = "fixtures")]
+        if path.file_name().is_some_and(|name| name == "files") {
+            parts.read_journal(&root, &mut listing, &plan)?;
+        }
         Ok(parts)
     }
 
@@ -131,6 +139,10 @@ impl Parts {
         for (old, new) in before.files.iter().zip(&self.files) {
             if old == new {
                 continue;
+            }
+            #[cfg(feature = "fixtures")]
+            if old.page.is_some() || new.page.is_some() {
+                return false;
             }
             if old.name != new.name
                 || !matches!(old.name, FileName::Open { .. })
@@ -159,6 +171,13 @@ impl Parts {
         let root = Directory::open(path).map_err(|error| ReadError::of(&error))?;
         if location(&root)? != self.root || ReadWindow::saved(&root) != self.window {
             return Err(ReadError::Refused);
+        }
+
+        #[cfg(feature = "fixtures")]
+        if let Some(page) = part.page {
+            let file = page.open(&root, part.name)?;
+            part.version.check(&file)?;
+            return Ok(file);
         }
 
         let directory = match part.name {
@@ -198,6 +217,10 @@ impl Parts {
                 return Err(ReadError::Refused);
             }
 
+            #[cfg(feature = "fixtures")]
+            if let Some(page) = part.page {
+                page.check(decoded)?;
+            }
             part.name.open_check(&decoded.tables)?;
             decoded.tables.retention_offset_ns = self.window.open_offset_ns(&decoded.tables);
         } else {
@@ -255,6 +278,8 @@ impl Parts {
             self.files.push(Part {
                 name,
                 version: Version::read(&file)?,
+                #[cfg(feature = "fixtures")]
+                page: None,
             });
         }
 
