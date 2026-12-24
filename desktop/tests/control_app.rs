@@ -1,0 +1,268 @@
+//! Drives the built app through the built `flightctl` alone, as a check of a change to the app
+//! does, with its window hidden throughout.
+
+// Clippy lets a test unwrap only inside a module marked as a test's.
+#[cfg(test)]
+#[cfg(feature = "automation")]
+mod automation {
+    use std::path::PathBuf;
+    use std::process::Command;
+
+    use serde_json::Value;
+
+    /// An app recording into a folder of its own, which quits once the test lets go of it.
+    struct App {
+        folder: PathBuf,
+    }
+
+    impl App {
+        /// Starts an app in the folder `label` names, which is short, since macOS takes a socket's
+        /// path of at most 103 bytes.
+        fn start(label: &str) -> Self {
+            let folder = scratch::directory().join(label);
+            let app = Self { folder };
+            let started = app.flightctl("--start", &app.folder, &[]);
+            assert_eq!(started.len(), 1);
+            app
+        }
+
+        /// The result of `command`, which the app must accept.
+        fn ask(&self, command: &str) -> Value {
+            let mut reply = self.reply(command);
+            assert_eq!(reply["ok"], true, "{command}: {reply}");
+            reply["result"].take()
+        }
+
+        /// Why the app refused `command`.
+        fn refusal(&self, command: &str) -> String {
+            let reply = self.reply(command);
+            assert_eq!(reply["ok"], false, "{command}: {reply}");
+            reply["error"].as_str().unwrap().to_owned()
+        }
+
+        fn reply(&self, command: &str) -> Value {
+            let socket = self.folder.join("control.sock");
+            let mut replies = self.flightctl("--socket", &socket, &[command]);
+            assert_eq!(replies.len(), 1);
+            replies.remove(0)
+        }
+
+        fn flightctl(&self, flag: &str, path: &std::path::Path, commands: &[&str]) -> Vec<Value> {
+            let mut run = Command::new(env!("CARGO_BIN_EXE_flightctl"));
+            run.arg(flag).arg(path);
+            for command in commands {
+                run.args(["--command", command]);
+            }
+            let output = run.output().unwrap();
+            let log = std::fs::read_to_string(self.folder.join("flightdeck.log"));
+            let text = std::str::from_utf8(&output.stdout).unwrap();
+            let replies: Vec<_> = text
+                .lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect();
+            assert!(!replies.is_empty(), "{output:?} {log:?}");
+            replies
+        }
+
+        /// What `controls` lists.
+        fn controls(&self) -> Vec<Value> {
+            self.ask("controls").as_array().unwrap().clone()
+        }
+    }
+
+    impl Drop for App {
+        fn drop(&mut self) {
+            let mut quit = Command::new(env!("CARGO_BIN_EXE_flightctl"));
+            quit.arg("--socket").arg(self.folder.join("control.sock"));
+            let quit = quit.args(["--command", "quit"]).output();
+            // A test that fails because the app ended must still say so.
+            if !std::thread::panicking() {
+                assert!(quit.unwrap().status.success());
+            }
+        }
+    }
+
+    #[test]
+    fn a_control_is_listed_and_pressed_by_its_name() {
+        // Goal: a check finds each control on the page and presses it through its own handler,
+        // with no list of names kept anywhere and no point of the window.
+        // Method: find the tab of the Memory page, press it, and read the page and the tab.
+        let app = App::start("press");
+        let memory = |controls: Vec<Value>| {
+            let mut named = controls
+                .into_iter()
+                .filter(|control| control["name"] == "Memory");
+            named.find(|control| control["role"] == "Button").unwrap()
+        };
+        let before = memory(app.controls());
+
+        app.ask("press Memory");
+
+        assert_eq!(app.ask("page")["route"], "memory-dashboard");
+        assert!(before["width"].as_f64().unwrap() > 0.0);
+        assert!(before["height"].as_f64().unwrap() > 0.0);
+        assert_eq!(
+            app.refusal("press No such control"),
+            "the window shows no control named \"No such control\"; controls lists them"
+        );
+    }
+
+    /// Two seconds in which two Apps called Alpha, each in a folder of its own, used half a core.
+    const NAMESAKES: &str = "\
+cpus 1 1
+second 1700000000
+process 100 alpha /Applications/Alpha.app
+usage user_ns 0
+process 200 beta /Users/Shared/Alpha.app
+usage user_ns 0
+second 1700000001
+process 100 alpha /Applications/Alpha.app
+usage user_ns 500000000
+process 200 beta /Users/Shared/Alpha.app
+usage user_ns 500000000
+";
+
+    #[test]
+    fn two_apps_of_one_name_are_listed_and_pressed_apart() {
+        // Goal: a Mac that runs two Apps of one name shows and colors each as its own, to a screen
+        // reader and to a press.
+        // Method: open a recording of two such Apps on a dashboard, press the second row of that
+        // name in the table, then the first, and read which App the graphs color each time.
+        let app = App::start("names");
+        let recording = app.folder.join("stated");
+        assert_eq!(recording_files::stated::write(NAMESAKES, &recording), Ok(2));
+        app.ask(&format!("open-recording {}", recording.display()));
+        app.ask("navigate everything");
+
+        // A graph's key names an App as its row does, and only a row holds the button that opens
+        // it, which follows the row.
+        let rows = || {
+            let controls = app.controls();
+            let opened = controls
+                .windows(2)
+                .filter(|pair| pair[1]["name"] == "What ran in Alpha");
+            let rows: Vec<Value> = opened.map(|pair| pair[0].clone()).collect();
+            assert_eq!(rows.len(), 2);
+            rows
+        };
+        let singled = [1, 0].map(|row| {
+            app.ask(&format!("press #{}", rows()[row]["place"]));
+            app.ask("page")["board"]["singled"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        });
+
+        assert_ne!(singled[0], singled[1]);
+    }
+
+    /// Three seconds in which the App in `/Applications` used most, except in the last, where the
+    /// one in `/Users/Shared` did, with two programs.
+    const NAMESAKE_LEADS: &str = "\
+cpus 1 1
+second 1700000000
+process 100 alpha /Applications/Alpha.app
+usage user_ns 0
+process 200 beta /Users/Shared/Alpha.app
+usage user_ns 0
+process 201 gamma /Users/Shared/Alpha.app
+usage user_ns 0
+second 1700000001
+process 100 alpha /Applications/Alpha.app
+usage user_ns 900000000
+process 200 beta /Users/Shared/Alpha.app
+usage user_ns 0
+process 201 gamma /Users/Shared/Alpha.app
+usage user_ns 0
+second 1700000002
+process 100 alpha /Applications/Alpha.app
+usage user_ns 100000000
+process 200 beta /Users/Shared/Alpha.app
+usage user_ns 200000000
+process 201 gamma /Users/Shared/Alpha.app
+usage user_ns 300000000
+";
+
+    #[test]
+    fn an_app_that_shares_its_name_is_split_into_its_own_programs() {
+        // Goal: the Simple page says which programs the App that used most ran, where the chart
+        // gives that App a number after its name because another has the same.
+        // Method: hold the one second in which the numbered App used most, and read its programs.
+        let app = App::start("split");
+        let recording = app.folder.join("stated");
+        let written = recording_files::stated::write(NAMESAKE_LEADS, &recording);
+        assert_eq!(written, Ok(3));
+        app.ask(&format!("open-recording {}", recording.display()));
+        app.ask("navigate simple");
+        app.ask("hold 1700000002");
+
+        let shares = app.ask("page")["board"]["flow"]["shares"].take();
+        assert_eq!(shares[1]["name"], "Alpha (2)");
+        let programs = shares[1]["programs"].as_array().unwrap();
+        let names: Vec<_> = programs.iter().map(|program| &program["name"]).collect();
+        assert_eq!(names, ["gamma", "beta"]);
+    }
+
+    #[test]
+    fn every_control_has_a_name() {
+        // Goal: a screen reader and a check reach every control by a name, on every page and in
+        // everything that opens over one, and the app draws no two under one identity, over which
+        // this build stops.
+        // Method: open a recording of two Apps that share a name, lead the app through each page
+        // and each thing that opens, and look for a control to press or set that has no name.
+        let app = App::start("walk");
+        let recording = app.folder.join("stated");
+        assert_eq!(recording_files::stated::write(NAMESAKES, &recording), Ok(2));
+        app.ask(&format!("open-recording {}", recording.display()));
+
+        let pages = [
+            "simple",
+            "everything",
+            "apps-dashboard",
+            "memory-dashboard",
+            "disk-dashboard",
+            "power-dashboard",
+        ];
+        let mut nameless = Vec::new();
+        for page in pages {
+            nameless.extend(nameless_after(&app, &format!("navigate {page}")));
+        }
+        let steps = [
+            "navigate everything",
+            "list programs",
+            "list apps",
+            "table board-cpu",
+            "table none",
+            "hold 1700000001",
+            "range menu",
+            "key escape",
+            "edit begin",
+            "edit focus board-cpu",
+            "edit cancel",
+            "process find",
+            "process search alpha",
+            "navigate everything",
+            "settings",
+        ];
+        for step in steps {
+            nameless.extend(nameless_after(&app, step));
+        }
+
+        assert_eq!(nameless, Vec::<String>::new());
+    }
+
+    /// The controls with no name that the window shows after `step`, each beside the step.
+    fn nameless_after(app: &App, step: &str) -> Vec<String> {
+        app.ask(step);
+        let controls = app.controls();
+        assert!(!controls.is_empty(), "{step} shows no control");
+
+        let nameless = controls.iter().filter(|control| {
+            let acts = control["pressable"] == true || control["role"] == "Slider";
+            acts && control["name"] == ""
+        });
+        nameless
+            .map(|control| format!("{step}: {control}"))
+            .collect()
+    }
+}

@@ -14,11 +14,6 @@ use std::task::{Poll, Waker};
 use std::time::Duration;
 
 use gpui::{App, Entity, Modifiers, MouseButton, PlatformInput, Window, point, px, size};
-use objc2::rc::Retained;
-use objc2::runtime::AnyObject;
-use objc2::{MainThreadMarker, msg_send, sel};
-use objc2_app_kit::NSApplication;
-use objc2_foundation::NSString;
 use serde_json::{Value, json};
 
 use crate::live_dashboard::{LiveDashboard, Move, StripPull};
@@ -37,9 +32,6 @@ const SETTLE: Duration = Duration::from_millis(250);
 /// a page that never answers still gets its screenshot after five seconds.
 const READING_POLL: Duration = Duration::from_millis(50);
 const READING_POLLS_MAX: u32 = 100;
-/// The accessibility nodes the `accessibility` command searches, which bounds its walk of a
-/// window's tree.
-const ACCESSIBILITY_NODES_MAX: usize = 65_536;
 /// The answer to a measured command sent before `profile-resume`, whose epoch would never
 /// begin.
 const MEASUREMENTS_OFF: &str = "resume measurements are off; send profile-resume first";
@@ -522,7 +514,9 @@ async fn respond_executed(
     } else {
         cx.update(|window, cx| {
             let result = match words {
+                ["controls", ..] => tree::report(line, dashboard, window, cx),
                 ["dashboard", ..] => actions::show_dashboard(line, dashboard, cx),
+                ["press", ..] => tree::press(line, dashboard, window, cx),
                 _ => execute(words, dashboard, window, cx),
             };
             draw(dashboard, window, cx);
@@ -861,7 +855,7 @@ pub(crate) fn execute(
         "edit" => edit::execute(words, dashboard, window, cx),
         "part" => execute_part(word(words, 1)?, dashboard, cx),
         "happened" => execute_happened(word(words, 1)?, dashboard, cx),
-        "accessibility" => accessibility(words),
+        "accessibility" => tree::step(words, dashboard, window, cx),
         "capture" => capture::capture(window, word(words, 1)?),
         "move" => execute_move(words, dashboard, window, cx),
         _ => actions::execute(words, dashboard, window, cx),
@@ -1067,6 +1061,8 @@ const HELP: &[&str] = &[
     "scroll-x X Y DELTA_X",
     "exit X Y",
     "key KEYSTROKE",
+    "controls [TEXT]",
+    "press NAME | press #PLACE",
     "accessibility increment|decrement TITLE",
     "menu-bar [click|pick TITLE]",
     "screenshot PATH",
@@ -1083,7 +1079,11 @@ fn pointer(words: &[&str], window: &mut Window, cx: &mut App) -> Result<Value, S
 
     let position = point(px(number(words, 1)?), px(number(words, 2)?));
     let modifiers = Modifiers::default();
-    let mut events = Vec::with_capacity(3);
+    if action == "click" {
+        return Ok(click(position, modifiers, window, cx));
+    }
+
+    let mut events = Vec::with_capacity(1);
     match action {
         "exit" => events.push(PlatformInput::MouseExited(gpui::MouseExitEvent {
             position,
@@ -1102,9 +1102,6 @@ fn pointer(words: &[&str], window: &mut Window, cx: &mut App) -> Result<Value, S
             pressed_button: None,
             modifiers,
         })),
-    }
-    if action == "click" {
-        events.extend(click(position, modifiers));
     }
 
     let mut handled = false;
@@ -1278,8 +1275,19 @@ fn drag_events<const COUNT: usize>(
     handled
 }
 
-fn click(position: gpui::Point<gpui::Pixels>, modifiers: Modifiers) -> [PlatformInput; 2] {
-    [
+/// Moves the pointer to a point, presses there and releases.
+fn click(
+    position: gpui::Point<gpui::Pixels>,
+    modifiers: Modifiers,
+    window: &mut Window,
+    cx: &mut App,
+) -> Value {
+    let events = [
+        PlatformInput::MouseMove(gpui::MouseMoveEvent {
+            position,
+            pressed_button: None,
+            modifiers,
+        }),
         PlatformInput::MouseDown(gpui::MouseDownEvent {
             button: MouseButton::Left,
             position,
@@ -1293,7 +1301,13 @@ fn click(position: gpui::Point<gpui::Pixels>, modifiers: Modifiers) -> [Platform
             modifiers,
             click_count: 1,
         }),
-    ]
+    ];
+
+    let mut handled = false;
+    for event in events {
+        handled |= !window.dispatch_event(event, cx).propagate;
+    }
+    json!({"handled": handled})
 }
 
 fn navigate(route: &str, dashboard: &Entity<LiveDashboard>, cx: &mut App) -> Result<Value, String> {
@@ -1308,96 +1322,6 @@ fn route_known(route: &str) -> Result<(), String> {
         return Err(format!("unknown route {route:?}"));
     }
 
-    Ok(())
-}
-
-/// Performs a screen reader's increment or decrement on the first node whose title starts
-/// with the words after the action, through the window's own accessibility tree, as a screen
-/// reader reaches it. The first command turns the tree on, and GPUI fills it only on the frame
-/// after, so that command finds nothing.
-fn accessibility(words: &[&str]) -> Result<Value, String> {
-    let increment = match word(words, 1)? {
-        "increment" => true,
-        "decrement" => false,
-        other => return Err(format!("unknown accessibility action {other:?}")),
-    };
-    let title = words.get(2..).unwrap_or(&[]).join(" ");
-    if title.is_empty() {
-        return Err("accessibility needs a title".into());
-    }
-    let main = MainThreadMarker::new().ok_or("accessibility runs off the main thread")?;
-
-    let Some(node) = accessibility_node(main, &title)? else {
-        return Ok(json!({"found": false}));
-    };
-    let performed: bool = if increment {
-        // SAFETY: accessibility_node returns only nodes that answer accessibilityTitle, which
-        // the NSAccessibility protocol declares together with the perform methods.
-        unsafe { msg_send![&*node, accessibilityPerformIncrement] }
-    } else {
-        // SAFETY: as for the increment above.
-        unsafe { msg_send![&*node, accessibilityPerformDecrement] }
-    };
-    Ok(json!({"found": true, "performed": performed}))
-}
-
-/// Searches the application's windows and their accessibility descendants, depth first, for
-/// the first node whose title starts with `title`.
-fn accessibility_node(
-    main: MainThreadMarker,
-    title: &str,
-) -> Result<Option<Retained<AnyObject>>, String> {
-    let application = NSApplication::sharedApplication(main);
-    // SAFETY: NSApplication's windows returns an NSArray of its NSWindows.
-    let windows: Retained<AnyObject> = unsafe { msg_send![&application, windows] };
-    let mut pending = Vec::with_capacity(ACCESSIBILITY_NODES_MAX);
-    accessibility_push(&windows, &mut pending)?;
-
-    for _ in 0..ACCESSIBILITY_NODES_MAX {
-        let Some(node) = pending.pop() else {
-            return Ok(None);
-        };
-        // SAFETY: every NSObject answers respondsToSelector:.
-        let answers: bool =
-            unsafe { msg_send![&*node, respondsToSelector: sel!(accessibilityTitle)] };
-        if answers {
-            // SAFETY: the node answers accessibilityTitle, which returns an NSString or nil.
-            let name: Option<Retained<NSString>> = unsafe { msg_send![&*node, accessibilityTitle] };
-            if name.is_some_and(|name| name.to_string().starts_with(title)) {
-                return Ok(Some(node));
-            }
-            // SAFETY: accessibilityChildren is declared beside accessibilityTitle and returns
-            // an NSArray or nil.
-            let children: Option<Retained<AnyObject>> =
-                unsafe { msg_send![&*node, accessibilityChildren] };
-            if let Some(children) = children {
-                accessibility_push(&children, &mut pending)?;
-            }
-        }
-    }
-    Err(format!(
-        "the accessibility tree has more than {ACCESSIBILITY_NODES_MAX} nodes"
-    ))
-}
-
-/// Adds the objects of an `NSArray` to the nodes still to search, within their bound.
-fn accessibility_push(
-    array: &AnyObject,
-    pending: &mut Vec<Retained<AnyObject>>,
-) -> Result<(), String> {
-    // SAFETY: the callers pass only NSArrays, which answer count.
-    let count: usize = unsafe { msg_send![array, count] };
-    if pending.len() + count > ACCESSIBILITY_NODES_MAX {
-        return Err(format!(
-            "the accessibility tree has more than {ACCESSIBILITY_NODES_MAX} nodes"
-        ));
-    }
-
-    for index in 0..count {
-        // SAFETY: index is below the array's count.
-        let object: Retained<AnyObject> = unsafe { msg_send![array, objectAtIndex: index] };
-        pending.push(object);
-    }
     Ok(())
 }
 
@@ -1463,6 +1387,9 @@ pub mod headless;
 
 #[path = "control_page.rs"]
 pub(crate) mod page;
+
+#[path = "control_tree.rs"]
+mod tree;
 
 #[cfg(test)]
 #[path = "control_tests.rs"]

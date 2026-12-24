@@ -260,6 +260,14 @@ not open as a recording. `state` answers the recording's notice too, under `reco
 once the user picks that folder. `PATH` is the rest of the line, so it may hold spaces, and it
 must be absolute. Where the folder does not open, the reply's error is the notice the window
 then shows. An action refuses a control the page does not show.
+`controls [TEXT]` lists what the window shows as a screen reader meets it, or only what has TEXT in
+its name: each one's `place` in the list, name, role, value, whether it has the keyboard, whether it
+can be pressed, and its edges in window points. `press NAME` clicks the control of that name in its
+middle, so the press goes the way the user's does and reaches whatever lies over it. It refuses a
+name the window shows twice, which `press #PLACE` tells apart, and a control outside the window.
+Both read the accessibility tree the app gives macOS, so no command needs a list of controls, and a
+control `controls` leaves out or gives no name is one VoiceOver cannot reach either.
+`tests/control_app.rs` walks every page this way and fails over a control with no name.
 `hovers` reports the latest 64 chart hovers, oldest
 first, each with its page, its second and `complete_ms`, the time the app measured from
 handling the pointer move to the page holding that second's complete readings. It is null
