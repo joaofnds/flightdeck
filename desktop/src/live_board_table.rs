@@ -45,8 +45,6 @@ const CHEVRON: f32 = 16.0;
 const BUTTON_PADDING: f32 = 6.0;
 /// The most rows opened, since a read of the charts takes what ran under each.
 const OPENED_MAX: usize = 6;
-/// The table's width from which its heading has room for the field that finds an App.
-const FIND_TABLE_WIDTH_MIN: f32 = 480.0;
 
 /// The field that keeps only the rows whose name holds its text.
 const FIND_FIELD: Field = Field {
@@ -225,7 +223,7 @@ impl LiveDashboard {
                             .child(self.board_table_note()),
                     )
                     .when(!editing, |heading| {
-                        heading.child(self.board_table_controls(width, cx))
+                        heading.child(self.board_table_controls(cx))
                     }),
             )
             .child(self.board_table_headings(widths, cx))
@@ -253,7 +251,7 @@ impl LiveDashboard {
     }
 
     /// The field that finds an App and the choice of what the table lists.
-    fn board_table_controls(&self, width: Pixels, cx: &mut Context<Self>) -> Div {
+    fn board_table_controls(&self, cx: &mut Context<Self>) -> Div {
         let find = self.board.table.find.clone();
         let programs = self.board.table.listed.programs;
         let button = |name: &'static str| {
@@ -292,7 +290,7 @@ impl LiveDashboard {
             .items_center()
             .gap(px(2.0))
             .mr(px(-BUTTON_PADDING))
-            .children(find.filter(|_| width >= px(FIND_TABLE_WIDTH_MIN)))
+            .children(find)
             .child(div().w(px(4.0)))
             .children(choice)
             .child(processes)

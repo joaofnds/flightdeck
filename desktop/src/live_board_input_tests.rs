@@ -258,6 +258,26 @@ fn the_table_lists_every_program_and_finds_one_by_name(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn a_narrow_window_keeps_the_search_that_leaves_out_rows(cx: &mut TestAppContext) {
+    // Goal: the user always sees why rows are missing, and can empty the search that hides them.
+    // Method: find one App of two, narrow the window to where the table has about its least room,
+    // then empty the search.
+    let mut board = Board::open(cx, "board-input-find-narrow");
+    board.press("board-find");
+    board.context.simulate_input("st");
+    let narrow = gpui::size(gpui::px(1024.0), gpui::px(900.0));
+    board.context.simulate_resize(narrow);
+    board.context.run_until_parked();
+    assert_eq!(table_names(&board), ["Steady"]);
+    assert!(board.shows("board-find"));
+
+    board.keys("backspace backspace");
+
+    assert_eq!(table_names(&board), ["Steady", "Surge"]);
+    board.close();
+}
+
+#[gpui::test]
 fn a_letter_typed_in_the_search_is_no_shortcut(cx: &mut TestAppContext) {
     // Goal: a name can hold the letter that opens the ranges.
     // Method: type that letter in the field.
