@@ -18,12 +18,12 @@ mod tests;
 /// The longest recording whose every second is read. A longer one is read by its ten-second
 /// spans at the finest, whose files are far fewer, since a strip has no room to draw more.
 const EVERY_SECOND_MAX: u64 = 3_600;
-/// How many times a strip is read again over the time it covers, about once for each four
+/// How many times a strip is read again over the time it covers, about once for each five
 /// points of the default window, so its newest end is hardly seen to lag.
 const READS_PER_SPAN: u64 = 240;
 /// The seconds between two reads of the strip.
 const REFRESH_SECONDS_MIN: u64 = 2;
-const REFRESH_SECONDS_MAX: u64 = 60;
+const REFRESH_SECONDS_MAX: u64 = 300;
 
 /// How busy the Mac's processor was over everything the recording holds.
 #[derive(Debug, PartialEq)]

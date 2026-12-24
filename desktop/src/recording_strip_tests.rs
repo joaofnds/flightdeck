@@ -88,14 +88,16 @@ fn time_after_the_newest_reading_draws_none() {
 }
 
 #[test]
-fn a_young_strip_is_read_often_and_an_old_one_once_a_minute() {
-    // Goal: the newest end never lags by more than about two points of a wide window, at a read
-    // a minute for a day. Method: ask strips of five minutes, two hours and a day.
+fn a_young_strip_is_read_often_and_an_old_one_every_five_minutes() {
+    // Goal: the newest end lags by a 240th of the strip at most, about five points of the default
+    // window, and a strip of days, whose every read decodes all of it, is seldom read.
+    // Method: ask strips of five minutes, two hours, ten hours and a day.
     let refresh = |span| strip(&[(0, Some(1.0))], span, 1).unwrap().refresh_seconds();
 
     assert_eq!(refresh(300), 2);
     assert_eq!(refresh(7_200), 30);
-    assert_eq!(refresh(86_400), 60);
+    assert_eq!(refresh(36_000), 150);
+    assert_eq!(refresh(86_400), 300);
 }
 
 #[test]
