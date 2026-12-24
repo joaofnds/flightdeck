@@ -438,6 +438,16 @@ the release build, had the Mac's line at the same height in all but 21 of 1,339 
 Those 21 were in the blocks the window cut at the two ends. At 30 minutes the app took 3.6% and 3.1%
 of a core drawing steps, and 3.7% and 3.9% drawing averages, in turns of 22 seconds on a busy Mac.
 
+**Some steps end where nothing changed.** A block ends its last step whatever the reading does, so a
+reading that never moves draws one level for each block, and a hover gives each a beginning and an
+end. Five graphs of the owner's Mac were hovered every 290 seconds over 23 hours on 2026-12-25,
+with a block to each hour. 59 pairs of steps met at the end of a block, and in 26 of them the two
+levels were within 10% of each other: swap 8 of 9, memory 7 of 10, processor 4 of 20, graphics 4 of
+10 and power 3 of 10. So a step does not say reliably when something began or ended, least of all
+for the readings that hold a level, which steps were meant to suit. Joining two such steps at their
+shared mean should make the ends true, at the price of moving levels already drawn a little. That
+was not tried.
+
 - **Average.** The height is how much went on. A one-minute burst in ten quiet minutes shows at a
   tenth of its height.
 - **Busiest stretch.** The highest average of any shorter stretch inside the point, such as the
