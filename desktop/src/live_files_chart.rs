@@ -191,6 +191,13 @@ impl LiveDashboard {
             .map(|chart| chart.recording.as_path())
     }
 
+    /// The recording shown and a new reader of it, which shares what the page's own readers
+    /// decoded of the open files and no other file.
+    pub(crate) fn files_reader_beside(&self) -> Option<(PathBuf, Reader)> {
+        let chart = self.files_chart.as_ref()?;
+        Some((chart.recording.clone(), chart.reader.beside()))
+    }
+
     /// Where the files' readings come from, the live Mac or a recording the user opened, whichever
     /// page the window shows: none where the files draw none of its pages.
     pub(crate) fn files_source(&self) -> Option<SourceMode> {

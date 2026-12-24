@@ -2,6 +2,7 @@
 use gpui::{Modifiers, MouseButton, TestAppContext};
 
 use super::{Board, MORNING};
+use crate::live_dashboard::files_chart::tests::open_file_damage;
 use crate::time_range::Range;
 
 /// The newest second of the recording the board opens.
@@ -74,6 +75,25 @@ fn the_strip_covers_the_recording_from_its_first_reading(cx: &mut TestAppContext
     board.context.run_until_parked();
 
     assert_eq!(board.stands(), (1, NEWEST - MORNING, true));
+    board.close();
+}
+
+#[gpui::test]
+fn the_strip_reads_on_from_what_the_page_decoded(cx: &mut TestAppContext) {
+    // Goal: the strip never decodes the open minute again, which on a young recording took a third
+    // of the app's processor use.
+    // Method: read the page, damage the middle of its open file, which a read from the file's
+    // start stops at, and then read the strip.
+    let mut board = Board::open(cx, "strip-decoded");
+    board.page.read_with(&board.context, |page, _| {
+        assert_eq!(page.strip_counts(), None);
+        open_file_damage(page.files_shown_recording().unwrap());
+    });
+
+    board.tick();
+
+    let counts = (board.page).read_with(&board.context, |page, _| page.strip_counts());
+    assert_eq!(counts, Some((4, 1)));
     board.close();
 }
 

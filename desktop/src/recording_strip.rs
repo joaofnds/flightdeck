@@ -37,11 +37,15 @@ pub(crate) struct Strip {
 }
 
 impl Strip {
-    /// Reads what `recording` holds of wall seconds `seconds`, none where it holds no reading of
-    /// them.
-    pub(crate) fn read(recording: &Path, seconds: TimeWindow) -> Result<Option<Self>, ReadError> {
+    /// Reads with `reader` what `recording` holds of wall seconds `seconds`, none where it holds no
+    /// reading of them.
+    pub(crate) fn read(
+        reader: &mut Reader,
+        recording: &Path,
+        seconds: TimeWindow,
+    ) -> Result<Option<Self>, ReadError> {
         let level = strip_level(seconds.span);
-        let Some(strip) = Self::read_at(recording, seconds, level)? else {
+        let Some(strip) = Self::read_at(reader, recording, seconds, level)? else {
             return Ok(None);
         };
         // A young recording reaches back less far than it may, so its seconds have room.
@@ -49,10 +53,11 @@ impl Strip {
         if finer == level {
             return Ok(Some(strip));
         }
-        Self::read_at(recording, strip.seconds, finer)
+        Self::read_at(reader, recording, strip.seconds, finer)
     }
 
     fn read_at(
+        reader: &mut Reader,
         recording: &Path,
         seconds: TimeWindow,
         level: Level,
@@ -61,7 +66,7 @@ impl Strip {
         let first = seconds.first / span_seconds * span_seconds; // floors to the span's start
         let end = seconds.first + seconds.span;
         let mut points = Points::new(&[Line::CpuBusy]);
-        Reader::new().read_at(recording, first..end, level, &mut points)?;
+        reader.read_at(recording, first..end, level, &mut points)?;
 
         let read = (0..points.count()).map(|index| {
             let busy = points.value(index, Line::CpuBusy);

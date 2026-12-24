@@ -1888,11 +1888,7 @@ fn the_readers_of_a_page_decode_the_open_minute_once() {
         points.count()
     };
     let whole = read(page.reader.get());
-    let open = open_file_of(&path);
-    let mut bytes = std::fs::read(&open).unwrap();
-    let middle = bytes.len() / 2;
-    bytes[middle] ^= 0xFF;
-    std::fs::write(&open, bytes).unwrap();
+    open_file_damage(&path);
     let mut lent = page.reader.lend();
 
     let counts = [
@@ -1905,6 +1901,16 @@ fn the_readers_of_a_page_decode_the_open_minute_once() {
 
     assert_eq!(counts, [whole; 4]);
     appender.close();
+}
+
+/// Damages the middle of the one open file of `recording`, which a read from its start stops at
+/// and one that goes on from what it decoded does not.
+pub(in crate::live_dashboard) fn open_file_damage(recording: &std::path::Path) {
+    let open = open_file_of(recording);
+    let mut bytes = std::fs::read(&open).unwrap();
+    let middle = bytes.len() / 2;
+    bytes[middle] ^= 0xFF;
+    std::fs::write(&open, bytes).unwrap();
 }
 
 /// The one open file of `recording`, the one its run appends to.

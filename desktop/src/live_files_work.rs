@@ -131,6 +131,10 @@ impl Cache {
         }
     }
 
+    pub(super) fn beside(&self) -> Reader {
+        Reader::sharing(&self.opens)
+    }
+
     pub(super) fn files_revision(&self) -> u64 {
         self.reader
             .as_deref()

@@ -77,7 +77,8 @@ impl LiveDashboard {
     }
 
     /// Reads the strip again on a thread of its own once it lags the recording. It takes a reader
-    /// of its own too, since the page's holds the files of the range shown.
+    /// of its own too, since the page's holds the files of the range shown, and shares only the
+    /// open minute, which it would otherwise decode from its start each time.
     pub(super) fn strip_refresh(&mut self, cx: &mut Context<Self>) {
         let strip = &self.board.strip;
         if !self.board_shown()
@@ -87,8 +88,7 @@ impl LiveDashboard {
         {
             return;
         }
-        let (Some(recording), Some(newest)) = (self.files_shown_recording(), self.newest_second())
-        else {
+        let Some(newest) = self.newest_second() else {
             return;
         };
         let rest =
@@ -100,14 +100,16 @@ impl LiveDashboard {
             return;
         }
 
-        let recording = recording.to_owned();
+        let Some((recording, mut reader)) = self.files_reader_beside() else {
+            return;
+        };
         let reach = self.range_reach_seconds().min(newest + 1);
         let seconds = TimeWindow {
             first: newest + 1 - reach,
             span: reach,
         };
-        let worker =
-            (cx.background_executor()).spawn(async move { Strip::read(&recording, seconds) });
+        let worker = (cx.background_executor())
+            .spawn(async move { Strip::read(&mut reader, &recording, seconds) });
         self.board.strip.asked = Some(newest);
         self.board.strip.reading = Some(cx.spawn(async move |view, cx| {
             let read = worker.await;
