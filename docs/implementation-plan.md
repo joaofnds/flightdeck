@@ -1,6 +1,6 @@
 # Flightdeck implementation plan
 
-**Watch your Mac work in real time. Go back to any moment in the recording and understand what happened.** Both experiences matter equally. Flightdeck should feel like a fast, native Mac app even when there are hundreds of readings to explore. [TMOG](https://www.tmog.org/) and [MacPulse](https://www.macpulse.app/) are references for the feel of live monitoring. Datadog and Grafana are references for the breadth of metrics and the depth of investigation.
+**Watch your Mac work in real time. Go back to any moment in the recording and understand what happened.** Both experiences matter equally. Flightdeck should feel like a fast, native Mac app even when there are hundreds of readings to explore. [TMOG](https://www.tmog.org/) and [MacPulse](https://www.macpulse.app/) are references for the feel of live monitoring. Datadog and Grafana are references for the breadth of metrics and the depth of investigation. The [design direction](design-direction.md) holds the designs the owner compared, the one they approved and the looks they rejected.
 
 ## From Live to an explanation
 

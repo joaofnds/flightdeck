@@ -689,7 +689,8 @@ Live controls expose accessibility roles, labels, stable identifiers and chart-s
 actions through the macOS adapter. VoiceOver, native input and pixel verification
 still require an interactive check; API integration alone does not establish parity.
 What is known about drawing dense readings readably, and the drawings already ruled out, is in
-[docs/chart-research.md](../docs/chart-research.md).
+[docs/chart-research.md](../docs/chart-research.md). What the app should look like, and the looks
+already rejected, are in [docs/design-direction.md](../docs/design-direction.md).
 
 ## Measurement contract
 

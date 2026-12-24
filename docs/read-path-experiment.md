@@ -84,9 +84,30 @@ This is a dashboard with three such graphs added, page faults by App, the memory
 
 The week's nine seconds are the first look alone. Shown again it took 0.9 s, and following it reads only the newest files. Hour and day files keep sums of ten readings only, so the first look decodes every minute file twice. Keeping sums of the other ten there would shorten it, for larger files. I haven't tried that.
 
+**The first look is shorter since files are read on up to twelve threads.** On 24 December, on the same Mac and a generated week, a new graph of one App's memory by process and one of threads by App took 5.8 s the first time and 1.2 s once their files were in the disk cache. These are other graphs than the three above, so the figures don't compare exactly. No dashboard that ships holds such a graph, so the recording format stays as it is unless the owner asks.
+
 - **Memory stayed under the 416 MiB limit.** The most over every range was 396 MiB with the three graphs and 358 without them.
 - **The dashboards that ship cost what they did.** Their values are the same, and following the live Mac takes the same CPU within the noise.
 - **The three graphs cost most at one minute**, where everyone is ranked again each second. They added about 0.5% of a core on a quiet Mac, and 1.8% while 200 processes a second started.
+
+## A long range reads as many points as it draws
+
+Past half an hour, dashboards lagged under the pointer, and worse the longer the range. Reading was not too slow. The page read too often, and more than it could draw. Every second under the pointer was read from the files, and no read ended before the pointer moved on, so over a day 1 of 120 moves got its readings. The points were a minute wide at most, so a week had 10,080 for a plot with room for a few hundred.
+
+Since `8e8d8355` a range reads the widest saved span that is no wider than a drawn point, and the pointer is answered from the points already in memory. Measured on the M5 Pro over a generated week of 1,000 processes, in two alternating rounds of release 0.8.7 and that build:
+
+| | 0.8.7 | Since |
+| --- | --- | --- |
+| 120 pointer moves over a day | 72 to 73 reads, 517 to 521% of a core | 1 read, 40 to 41% |
+| 120 pointer moves over a week | 37 reads, 331 to 336% | 1 read, 35 to 36% |
+| Day shown again | 63 to 65 ms | 65 to 66 ms |
+| Week shown again | 225 to 285 ms | 64 to 150 ms |
+| Week, first look | 217 to 221 ms | 234 to 245 ms |
+
+- **The first look didn't gain.** Its time goes to opening the week's files, not to the points.
+- **A held second is still read exactly.** Only the pointer's answer is the mean of a point.
+- **A real week was never measured.** The owner's recording keeps one day.
+- **Drawing part of a point needs shorter spans than the table can hold.** [Chart research](chart-research.md#ways-to-condense-many-seconds-into-one-point) says how the graphs read them apart, and what that costs.
 
 ## A slow chart read was asked for again before it ended
 
@@ -102,4 +123,4 @@ I triggered it by opening six hours of App histories on a copied recording. Copy
 
 I estimated 40 to 80 sessions, down from 150 to 250, because whole-Mac lines stay where they are.
 
-The parallel change is still open, since the reader kept opening saved summaries one at a time. It saves a tenth of a second or two on the first open of a long range and raised the peak by 41 MiB. I haven't measured it on the reader as built.
+The parallel change was built on 23 December (`7df9b4c6`, `8840dbe7`). A range's files are read on up to twelve threads, and [the recording format](recording-format.md) holds its timings. All eighteen cores saved another 9 ms on an hour for 24 MB more, and left none for the recorder.

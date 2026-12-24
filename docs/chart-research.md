@@ -3,7 +3,8 @@
 This document holds what is known about drawing Flightdeck's line charts so they stay readable. It
 covers how other monitors and dashboards draw, what visualization research and critical-system
 practice say, what was measured, which drawings were tried and ruled out, which decisions were
-taken, and which are still open. Read it before you change how a chart draws its readings. Sources
+taken, and which are still open. Read it before you change how a chart draws its readings. How a page
+looks, and the looks the owner rejected, are in [design-direction.md](design-direction.md). Sources
 were read on 2026-12-05 and 2026-12-06 unless a section says otherwise. A claim that is reasoning
 rather than a source or a measurement is labelled as inference.
 
@@ -381,6 +382,31 @@ top of the scale, where points can't be told apart, in 55% of the processor's. I
 Mac, busy with builds, so the order matters more than the figures. No way is best for every
 reading, which is the owner's case for a choice.
 
+**How it was measured,** so it can be repeated on another day or for another way:
+
+- **Input:** every second of the range through `recording_files`' reader, for the processor's busy
+  sum, memory used, swap used, graphics activity, disk read and written, network received, power
+  and processor temperature.
+- **Follows:** take the mean of each ten seconds. The figure is one minus the squared distance of
+  those means from the drawing, over their squared distance from the day's mean.
+- **Keeps:** rank the day's clock minutes by their mean, and take the ten highest that fall in ten
+  different points. The drawing keeps one where it stands at 80% or more of that minute's mean.
+- **A blip:** a point whose highest second is over 1.5 times its busiest minute. **At the top:** a
+  point whose highest second is at least 94% of the day's highest.
+- **Steps:** the level stretches with the least squared error over the ten-second means, plus a
+  charge for each stretch, found with the PELT algorithm. The charge starts at three times the
+  noise variance, read from the median change between neighbours, times the logarithm of the count,
+  and rises until 40 stretches or fewer are left.
+
+**What the figures don't settle about steps.** Steps are fitted to the very ten-second means they
+are scored on, while the other ways cut the day into even points, so part of their lead is the
+fitting. The network's 0.99 says that nearly all of its variation was in a few transfers, which
+steps can frame and even points cut across. The comparison also filled a missed second with the
+reading before it, which the app may not do, since the line has to break there. Two things were not
+tried, and the drawing of Decision 1 depends on both. Fitting again as each second arrives may move
+steps already drawn, which principle 4 rules out. A stack needs every App to step at the same
+moments, and only the whole Mac's were fitted.
+
 - **Average.** The height is how much went on. A one-minute burst in ten quiet minutes shows at a
   tenth of its height.
 - **Busiest stretch.** The highest average of any shorter stretch inside the point, such as the
@@ -395,7 +421,18 @@ reading, which is the owner's case for a choice.
 - **Time spent high**, not built. The share of each point spent above a level, as CloudWatch's
   percentile rank gives. It tells one busy minute from ten, and needs a level for each reading.
 - **Quietest stretch**, not built. The lowest average of a shorter stretch, which shows work that
-  never stops, such as memory that is not given back.
+  never stops, such as memory that is not given back. It would pick from the same shorter
+  spans the busiest stretch reads, so by inference it costs the same.
+- **Running total**, not built. Everything since the left edge added up, as Datadog's cumulative sum
+  draws. It says how much a build or a download came to, and steep means fast. It suits only
+  readings that add up, such as core-seconds, bytes and energy. Memory and temperature don't.
+- **The same time earlier**, not built. Datadog's timeshift draws a past day or week behind the
+  present one, and its documentation says a shifted line is of little value alone. It answers
+  whether this is normal. The recording keeps one day by default, so there is often no earlier day.
+- **An expected band**, not built. Datadog's anomaly detection draws "a gray band on the metric
+  showing the expected behavior", and its algorithms with a weekly season need three weeks of
+  history. The default recording is too short for it, and the owner could not read a band beside a
+  line (Options ruled out).
 - **95th percentile.** The level passed for a twentieth of the point. Percentiles of short
   stretches do not combine into the percentile of a long one (Schwartz), and the recording keeps
   none, so each view would read every second again or the files would have to keep a histogram.
@@ -404,7 +441,8 @@ reading, which is the owner's case for a choice.
 - **Time at each level.** A heat map, with a column for each point, a row for each level and the
   shade giving how long the Mac spent there. It alone separates a steady 9 cores from 18 half of
   the time, which is why Gregg and Schwartz recommend heat maps. It needs every second or a
-  histogram, and it cannot show which App did it.
+  histogram, and it cannot show which App did it. Correll and others found that color beat the usual
+  line graph for finding the stretch with the highest average (CHI 2012, abstract only).
 - **Every second.** Exact while a point of the plot holds a second. Past that it is the block of The
   problem in numbers.
 - **One reading of each point** is ruled out. It drops what happened between, by chance.
@@ -430,7 +468,8 @@ day that took 0.18 s for the busiest stretch against 0.13 s for the average, wit
 against 331 MB. Raising the limit was tried at 48 MB and 64 MB, and neither held a day.
 
 **Open, for the owner:** which ways to add, with steps the first proposal, and which graphs, if any,
-should keep a way of their own.
+should keep a way of their own. Before steps are built, check on the live app that the steps already
+drawn hold still as new seconds arrive.
 
 ## Options ruled out
 
@@ -745,6 +784,9 @@ Read in full or in the cited section:
 - Datadog rollup: https://docs.datadoghq.com/dashboards/functions/rollup/
 - Datadog smoothing: https://docs.datadoghq.com/dashboards/functions/smoothing/
 - Datadog granularity guide: https://docs.datadoghq.com/metrics/guide/what-is-the-granularity-of-my-graphs-am-i-seeing-raw-data-or-aggregates-on-my-graph/
+- Datadog algorithms, anomalies: https://docs.datadoghq.com/dashboards/functions/algorithms/
+- Datadog timeshift: https://docs.datadoghq.com/dashboards/functions/timeshift/
+- Datadog arithmetic, cumulative sum: https://docs.datadoghq.com/dashboards/functions/arithmetic/
 - Datadog, why zooming out smooths a graph: https://docs.datadoghq.com/metrics/guide/why-does-zooming-out-a-timeframe-also-smooth-out-my-graphs/
 - Splunk rollups: https://help.splunk.com/en/splunk-observability-cloud/create-dashboards-and-charts/create-charts/data-resolution-and-rollups-in-charts
 - Sysdig data aggregation: https://docs.sysdig.com/en/sysdig-monitor/data-aggregation/
@@ -763,6 +805,8 @@ Read in full or in the cited section:
 - Brendan Gregg: https://www.brendangregg.com/HeatMaps/utilization.html, https://www.brendangregg.com/usemethod.html
 - Vicente and Rasmussen 1992: https://backend.orbit.dtu.dk/ws/files/158017888/SMC.PDF
 - Albers, Correll, Gleicher 2014: https://pmc.ncbi.nlm.nih.gov/articles/PMC4204486/
+- Correll, Albers, Franconeri and Gleicher 2012: https://graphics.cs.wisc.edu/Papers/2012/CAFG12/
+  (abstract)
 - Rong and Bailis 2017: https://www.vldb.org/pvldb/vol10/p1358-rong.pdf
 - Rosen and Quadri, LineSmooth: https://arxiv.org/abs/2007.13882
 - Van Der Donckt et al.: https://arxiv.org/abs/2304.00900
