@@ -592,13 +592,17 @@ things follow, the last two by inference:
      straight line by under half a point, and over five minutes it made the board's shapes four
      times as heavy.
 
-   Fifteen charts gliding over one minute, on the Mac and window of Decision 4, took 1.7% to 2.3%
-   of a core, the most on a quiet Mac, whose cores run at a slower clock. WindowServer took 13%
-   to 18%, and the app's footprint moved between 244 and 377 MB. The first build took 4.2% while
-   the Mac was busy. Three things brought it down. Flat fills replaced a gradient of one color,
-   which Core Graphics works out for every pixel. The pictures are in the window's own color
-   space, so macOS converts none of them. And the page draws once a second, where it also drew
-   when a read started and when an age no board shows had changed.
+   Fifteen charts gliding over one minute, on the Mac and window of Decision 4, took 2.5% to 2.8%
+   of a core over five minutes each on 2026-12-24, on a quiet Mac and beside this repository's
+   checks, and 2.0% in a minute under a full build, whose cores run at a faster clock.
+   WindowServer took 13% to 18%, and one tour of every dashboard over half an hour peaked at 417
+   MB. The first build took 4.2% while the Mac was busy. Flat fills replaced a gradient of one
+   color, which Core Graphics works out for every pixel. The pictures are in the window's own
+   color space, so macOS converts none of them. The page draws once a second, where it also drew
+   when a read started and when an age no board shows had changed. A stack is painted from its top
+   layer down, each reaching behind the ones under it, since painting each layer's own band
+   followed every edge between two layers twice and took twice as long. An App that ended keeps
+   its place empty, so only a layer that stands on another for its whole length reaches behind it.
 
 Ideas from the sources not yet tried: a rate cue beside the current value, and a normal range drawn
 behind the trend.
