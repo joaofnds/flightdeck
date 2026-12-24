@@ -252,19 +252,89 @@ fn each_curve(
     );
 }
 
+/// A curve's look and points.
+type Drawn = (CurveLook, Vec<RunPoint>);
+
 fn curves(context: &CGContext, subject: &Subject<'_>, canvas: Canvas) {
     let bounds = canvas.bounds();
-    each_curve(subject, bounds, |look, curve| {
-        match curve.points.as_slice() {
+    let (layers, lines) = layers_and_lines(subject, bounds);
+
+    stack(context, &layers, bounds.right());
+    for (look, points) in &lines {
+        match points.as_slice() {
             [] => {}
-            [point] => dot(context, look, point.top),
+            [point] => dot(context, *look, point.top),
             points => {
-                let outline = trace::outline(look, points, bounds.right());
-                area(context, look, &outline);
-                stroke(context, look, &outline);
+                let outline = trace::outline(*look, points, bounds.right());
+                area(context, *look, &outline, &outline);
+                stroke(context, *look, &outline);
             }
         }
+    }
+}
+
+/// The opaque layers of a stack, from the lowest up, and the curves drawn over them.
+fn layers_and_lines(subject: &Subject<'_>, bounds: Bounds<Pixels>) -> (Vec<Drawn>, Vec<Drawn>) {
+    let mut drawn = Vec::new();
+    each_curve(subject, bounds, |look, curve| {
+        drawn.push((look, curve.points));
     });
+    drawn
+        .into_iter()
+        .partition(|(look, _)| look.layered && look.opacity >= 1.0)
+}
+
+/// Paints the opaque `layers` of a stack, given from the lowest up, from the top one down. Each
+/// reaches down to the base of the lowest layer under all of its length, and those under it
+/// paint over all but its own share. Core Graphics then follows each edge between two layers
+/// once instead of twice, at half the cost.
+fn stack(context: &CGContext, layers: &[Drawn], right: Pixels) {
+    let outlines: Vec<_> = layers
+        .iter()
+        .map(|(look, points)| match points.as_slice() {
+            [_, _, ..] => trace::outline(*look, points, right),
+            points => points.to_vec(),
+        })
+        .collect();
+    let bases = stack_bases(layers);
+
+    for (index, (look, _)) in layers.iter().enumerate().rev() {
+        match outlines[index].as_slice() {
+            [] => {}
+            [point] => dot(context, *look, point.top),
+            outline => {
+                area(context, *look, outline, &outlines[bases[index]]);
+                // In the window's drawing the next layer covers the upper half of this line.
+                let half = CurveLook {
+                    width: look.width / 2.0,
+                    ..*look
+                };
+                stroke(context, half, outline);
+            }
+        }
+    }
+}
+
+/// The index of the layer whose base each of `layers` reaches down to. A layer with none under
+/// all of its length reaches its own, since what an App that ended leaves empty stays empty.
+fn stack_bases(layers: &[Drawn]) -> Vec<usize> {
+    let mut bases: Vec<usize> = Vec::with_capacity(layers.len());
+    for (index, (_, points)) in layers.iter().enumerate() {
+        let under = (0..index)
+            .rev()
+            .find(|&lower| stands_on(points, &layers[lower].1));
+        bases.push(under.map_or(index, |lower| bases[lower]));
+    }
+
+    bases
+}
+
+fn stands_on(upper: &[RunPoint], lower: &[RunPoint]) -> bool {
+    upper.len() == lower.len()
+        && upper
+            .iter()
+            .zip(lower)
+            .all(|(above, below)| above.bottom == below.top)
 }
 
 fn dot(context: &CGContext, look: CurveLook, center: Point<Pixels>) {
@@ -279,13 +349,14 @@ fn dot(context: &CGContext, look: CurveLook, center: Point<Pixels>) {
     );
 }
 
-fn area(context: &CGContext, look: CurveLook, outline: &[RunPoint]) {
+/// Fills from the top of `outline` down to the bottom of `base`.
+fn area(context: &CGContext, look: CurveLook, outline: &[RunPoint], base: &[RunPoint]) {
     if look.opacity <= 0.0 {
         return;
     }
 
     trail(context, outline.iter().map(|sample| sample.top));
-    for sample in outline.iter().rev() {
+    for sample in base.iter().rev() {
         line_to(context, sample.bottom);
     }
     CGContext::close_path(Some(context));

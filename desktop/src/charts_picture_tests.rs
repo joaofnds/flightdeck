@@ -24,30 +24,64 @@ impl Pixels4 {
 /// Draws a minute's chart 120 points wide and 100 tall, two points a second on a scale of 0 to
 /// 100, where `values` are the readings from its first second on.
 fn draw(values: &[Option<f32>], look: &serde_json::Value) -> Pixels4 {
-    let window = TimeWindow {
-        first: 1000,
-        span: 60,
-    };
     let mut line = serde_json::json!({"name": "Busy", "color": "#4080c0", "values": values});
     line.as_object_mut()
         .unwrap()
         .extend(look.as_object().unwrap().clone());
-    let mut panel: Panel = serde_json::from_value(serde_json::json!({
+    draw_panel(&serde_json::json!({
         "id": "live-cpu", "title": "CPU", "unit": "%",
         "lines": [line],
     }))
-    .unwrap();
+}
+
+/// Draws a stack of Apps on the chart of `draw`, the lowest first, each in its own color.
+fn draw_stack(apps: &[(&str, [Option<f32>; 60])]) -> Pixels4 {
+    let lines: Vec<_> = apps
+        .iter()
+        .map(|(color, values)| {
+            serde_json::json!({"name": color, "color": color, "values": values.as_slice()})
+        })
+        .collect();
+    draw_panel(&serde_json::json!({
+        "id": "live-cpu", "title": "CPU", "unit": "%", "stack": true,
+        "lines": lines,
+    }))
+}
+
+/// Draws a panel of 60 readings a line.
+fn draw_panel(panel: &serde_json::Value) -> Pixels4 {
+    // SAFETY: Core Graphics exports the name for the life of the process.
+    let space = CGColorSpace::with_name(Some(unsafe { kCGColorSpaceSRGB })).unwrap();
+    let spaces = Spaces {
+        colors: space.clone(),
+        pixels: space,
+    };
+
+    let image = with_subject(panel, |subject, canvas| picture(subject, canvas, &spaces)).unwrap();
+
+    assert_eq!(CGImage::width(Some(&image)), 248);
+    assert_eq!(CGImage::height(Some(&image)), 200);
+    read(&image, 4)
+}
+
+/// Gives `take` what a picture of `panel` shows, 60 readings a line.
+fn with_subject<T>(panel: &serde_json::Value, take: impl FnOnce(&Subject<'_>, Canvas) -> T) -> T {
+    let window = TimeWindow {
+        first: 1000,
+        span: 60,
+    };
+    let mut panel: Panel = serde_json::from_value(panel.clone()).unwrap();
     panel.window = Some(window);
     panel.board.top_min = 100.0;
     panel.positions = Some(
-        (0..values.len())
-            .map(|second| (crate::charts::number(second) + 0.5) / 60.0)
+        (0..60_u8)
+            .map(|second| (f32::from(second) + 0.5) / 60.0)
             .collect(),
     );
     let inspection = Inspection {
         lower: 0,
-        selected: values.len() - 1,
-        upper: values.len() - 1,
+        selected: 59,
+        upper: 59,
     };
     let edge = LeftEdge::default();
     let scale = crate::charts::readings_scale(&panel, inspection);
@@ -55,12 +89,6 @@ fn draw(values: &[Option<f32>], look: &serde_json::Value) -> Pixels4 {
         plot: size(px(120.0), px(100.0)),
         lead: px(4.0),
         scale: 2.0,
-    };
-    // SAFETY: Core Graphics exports the name for the life of the process.
-    let space = CGColorSpace::with_name(Some(unsafe { kCGColorSpaceSRGB })).unwrap();
-    let spaces = Spaces {
-        colors: space.clone(),
-        pixels: space,
     };
     let subject = Subject {
         panel: &panel,
@@ -70,11 +98,7 @@ fn draw(values: &[Option<f32>], look: &serde_json::Value) -> Pixels4 {
         grid: &[],
     };
 
-    let image = picture(&subject, canvas, &spaces).unwrap();
-
-    assert_eq!(CGImage::width(Some(&image)), 248);
-    assert_eq!(CGImage::height(Some(&image)), 200);
-    read(&image, 4)
+    take(&subject, canvas)
 }
 
 /// Copies out the pixels of a picture drawn at two a point with `lead` points before its plot.
@@ -126,6 +150,82 @@ fn a_zero_draws_a_line_along_the_bottom() {
 
     assert!(picture.at(60, 99)[3] > 0);
     assert_eq!(picture.at(60, 50), EMPTY);
+}
+
+const LOW: (&str, [u8; 4]) = ("#c04040", [0x40, 0x40, 0xc0, 0xff]);
+const MIDDLE: (&str, [u8; 4]) = ("#40c040", [0x40, 0xc0, 0x40, 0xff]);
+const HIGH: (&str, [u8; 4]) = ("#4040c0", [0xc0, 0x40, 0x40, 0xff]);
+
+#[test]
+fn a_stack_shows_each_app_between_the_one_below_and_its_own_top() {
+    // Goal: every App's color fills its own reading's height and no more. Method: stack 20, 30
+    // and 10 on a scale of 0 to 100, then read the middle of each layer and above them all.
+    let picture = draw_stack(&[
+        (LOW.0, [Some(20.0); 60]),
+        (MIDDLE.0, [Some(30.0); 60]),
+        (HIGH.0, [Some(10.0); 60]),
+    ]);
+
+    assert_eq!(picture.at(60, 90), LOW.1);
+    assert_eq!(picture.at(60, 65), MIDDLE.1);
+    assert_eq!(picture.at(60, 45), HIGH.1);
+    assert_eq!(picture.at(60, 30), EMPTY);
+}
+
+#[test]
+fn a_thin_line_parts_each_app_from_the_next() {
+    // Goal: two Apps of like colors stay apart. Method: stack 20 and 30, and look for ink darker
+    // than both colors where they meet and none a point away from there.
+    let picture = draw_stack(&[(LOW.0, [Some(20.0); 60]), (MIDDLE.0, [Some(30.0); 60])]);
+
+    let red_and_green = |y| {
+        let [_, green, red, _] = picture.at(60, y);
+        u16::from(green) + u16::from(red)
+    };
+    let plain = red_and_green(90);
+    assert_eq!(red_and_green(65), plain);
+    assert!((79..=80).any(|y| red_and_green(y) < plain - 0x20));
+    assert_eq!(red_and_green(78), plain);
+    assert_eq!(red_and_green(81), plain);
+}
+
+#[test]
+fn the_app_above_one_that_ended_does_not_take_its_place() {
+    // Goal: where an App ends, the one above settles onto the floor by its next point and never
+    // draws the room it settles through as its own. Method: end the lower App after half a
+    // minute, 60 points along, and read below the upper one before the end, halfway to that
+    // point and after it.
+    let mut ended = [Some(40.0); 60];
+    ended[30..].fill(None);
+
+    let picture = draw_stack(&[(LOW.0, ended), (HIGH.0, [Some(20.0); 60])]);
+
+    assert_eq!(picture.at(30, 90), LOW.1);
+    assert_eq!(picture.at(62, 75), HIGH.1);
+    assert_eq!(picture.at(62, 90), EMPTY);
+    assert_eq!(picture.at(90, 90), HIGH.1);
+}
+
+#[test]
+fn every_app_of_a_whole_stack_reaches_down_to_its_floor() {
+    // Goal: a stack's picture follows each edge between two Apps once, which halves its cost.
+    // Method: stack three Apps of uneven readings, none missing, and ask whose base each reaches.
+    let uneven = |app: u8| {
+        let readings = (0..60_u8).map(|second| Some(f32::from(second) / (f32::from(app) + 1.3)));
+        readings.collect::<Vec<_>>()
+    };
+    let lines: Vec<_> = (0..3)
+        .map(|app| serde_json::json!({"name": "App", "color": LOW.0, "values": uneven(app)}))
+        .collect();
+
+    let bases = with_subject(
+        &serde_json::json!({
+            "id": "live-cpu", "title": "CPU", "unit": "%", "stack": true, "lines": lines,
+        }),
+        |subject, canvas| stack_bases(&layers_and_lines(subject, canvas.bounds()).0),
+    );
+
+    assert_eq!(bases, [0, 0, 0]);
 }
 
 #[test]
