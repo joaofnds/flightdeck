@@ -224,6 +224,23 @@ usage user_ns 300000000
     }
 
     #[test]
+    fn a_key_presses_the_button_that_has_the_keyboard() {
+        // Goal: a check picks from a list without the pointer, as a person does. A button takes
+        // Enter as the key comes up.
+        // Method: open the list of what the graphs' points show, whose way in use has the
+        // keyboard, step to the next and press Enter.
+        let app = App::start("key-up");
+        app.ask("navigate everything");
+        assert_eq!(app.ask("page")["condense"], "average");
+        app.ask("press What each point of a graph shows: Average");
+        app.ask("key tab");
+
+        app.ask("key enter");
+
+        assert_eq!(app.ask("page")["condense"], "busiest");
+    }
+
+    #[test]
     fn a_menu_is_picked_and_text_is_typed() {
         // Goal: a check reaches what macOS hands the app, a pick in its menus and the keys a person
         // types, and hears of a pick or a key that nothing takes.

@@ -294,7 +294,7 @@ handling the pointer move to the page holding that second's complete readings. I
 for a hover that ended, or whose read failed, before then. `count` counts every hover since
 launch. The socket answers at the window's own pace, so its round trip cannot time a hover.
 Pointer commands take window coordinates in points, `double-click X Y` among them. `key KEYSTROKE`
-presses one key, such as `key cmd-z`, and `type TEXT` types the rest of the line into
+presses one key and lets it go, such as `key cmd-z`, and `type TEXT` types the rest of the line into
 whatever has the keyboard, which `press` gives a field, and refuses a key that nothing takes.
 `scroll-x X Y DELTA_X` sends a horizontal wheel delta to inspect tables wider than their viewport. A
 screenshot renders GPUI's frame offscreen at its scale factor, and the window draws the charts

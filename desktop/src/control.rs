@@ -933,7 +933,10 @@ pub(crate) fn execute(
         "key" => {
             let keystroke =
                 gpui::Keystroke::parse(word(words, 1)?).map_err(|error| error.to_string())?;
-            Ok(json!({"handled": window.dispatch_keystroke(keystroke, cx)}))
+            let handled = window.dispatch_keystroke(keystroke.clone(), cx);
+            // A button takes the press as the key comes up, which the keystroke alone never does.
+            window.dispatch_event(PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke }), cx);
+            Ok(json!({"handled": handled}))
         }
         "zoom" => {
             window.zoom_window();
