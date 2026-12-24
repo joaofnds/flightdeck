@@ -1,7 +1,7 @@
 //! The controls the window shows, read from the accessibility tree the window gives a screen
 //! reader, so a control is listed and pressed with no name of it kept here. The app reads its own
 //! tree, which macOS lets a process do with no permission.
-use gpui::{App, Bounds, Entity, Modifiers, Pixels, Window, point, px, size};
+use gpui::{App, Bounds, Entity, Pixels, Window, point, px, size};
 use num_traits::ToPrimitive;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
@@ -86,7 +86,7 @@ pub(super) fn press(
         return Err(format!("{name:?} stands outside the window; scroll to it"));
     }
 
-    Ok(super::click(center, Modifiers::default(), window, cx))
+    Ok(super::click(center, 1, window, cx))
 }
 
 /// The place in `controls` of the one `name` asks to press.
@@ -202,19 +202,19 @@ fn control(node: Retained<AnyObject>, view: &NSView) -> Result<Control, String> 
         (name, role, id, value, focused, pressable, frame)
     };
     let text = |text: Option<Retained<NSString>>| text.map(|text| text.to_string());
+    let role = text(role).unwrap_or_default();
+    let role = role.trim_start_matches("AX").to_owned();
 
     Ok(Control {
         node,
         name: spaced(&text(name).unwrap_or_default()),
-        role: text(role)
-            .unwrap_or_default()
-            .trim_start_matches("AX")
-            .to_owned(),
+        // A press gives a text field the keyboard, which its node does not call a press.
+        pressable: pressable || role == "TextField",
+        role,
         id: text(id),
         value: text(value),
         focused,
         bounds: bounds(frame, view)?,
-        pressable,
     })
 }
 

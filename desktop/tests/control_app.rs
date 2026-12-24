@@ -204,6 +204,32 @@ usage user_ns 300000000
     }
 
     #[test]
+    fn a_menu_is_picked_and_text_is_typed() {
+        // Goal: a check reaches what macOS hands the app, a pick in its menus and the keys a person
+        // types, and hears of a pick or a key that nothing takes.
+        // Method: type into the table's Find field with and without the keyboard there, then open
+        // Settings from the menu, and read the field and the menu's items.
+        let app = App::start("type");
+        app.ask("navigate everything");
+        app.ask("wait");
+
+        assert_eq!(app.refusal("type q"), "nothing takes the key 'q'");
+        app.ask("press Find an app or a program");
+        app.ask("type Café 2");
+        assert_eq!(app.ask("controls find an app")[0]["value"], "Café 2");
+
+        let items = app.ask("main-menu");
+        let mut items = items.as_array().unwrap().iter();
+        assert!(items.any(|item| item["title"] == "Quit Flightdeck"));
+        app.ask("main-menu pick Settings…");
+        assert_eq!(app.ask("state")["settings_open"], true);
+        assert_eq!(
+            app.refusal("main-menu pick Nothing"),
+            "no menu has an item \"Nothing\"; main-menu lists them"
+        );
+    }
+
+    #[test]
     fn every_control_has_a_name() {
         // Goal: a screen reader and a check reach every control by a name, on every page and in
         // everything that opens over one, and the app draws no two under one identity, over which

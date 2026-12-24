@@ -294,6 +294,9 @@ async fn install_answer(line: &str, cx: &mut gpui::AsyncApp) -> String {
     if line.split_whitespace().next() == Some("menu-bar") {
         return install_menu_bar(line, cx).await;
     }
+    if line.split_whitespace().next().is_some_and(macos::takes) {
+        return install_macos(line, cx).await;
+    }
     let Some(window) = cx.update(|cx| install_window(cx)) else {
         return install_answer_closed(line, cx).await;
     };
@@ -314,6 +317,25 @@ async fn install_answer(line: &str, cx: &mut gpui::AsyncApp) -> String {
     }
 }
 
+/// The reply to a command that reaches the app from macOS, once the window, where there is one, has
+/// drawn what it changed.
+async fn install_macos(line: &str, cx: &mut gpui::AsyncApp) -> String {
+    let mut result = macos::execute(line, cx).await;
+    if result.is_ok() && line.trim() == "reopen" {
+        result = install_shown(cx).await;
+    }
+    if let Some(window) = cx.update(|cx| install_window(cx))
+        && let Some((dashboard, mut context)) = install_context(window, cx)
+        && context
+            .update(|window, cx| draw(&dashboard, window, cx))
+            .is_err()
+    {
+        eprintln!("Control: the window closed before it drew what {line:?} changed");
+    }
+
+    answer(result)
+}
+
 /// The reply to one command sent while the app has no window: show opens the window again, as a
 /// click on the menu bar item does, and quit and help need none.
 async fn install_answer_closed(line: &str, cx: &mut gpui::AsyncApp) -> String {
@@ -327,10 +349,7 @@ async fn install_answer_closed(line: &str, cx: &mut gpui::AsyncApp) -> String {
         _ => Err(WINDOW_CLOSED.to_owned()),
     };
 
-    match result {
-        Ok(value) => success(&value),
-        Err(error) => failure(&error),
-    }
+    answer(result)
 }
 
 /// The reply to a `menu-bar` command, which drives the app's menu bar item, put in the menu bar
@@ -355,7 +374,7 @@ async fn install_menu_bar(line: &str, cx: &mut gpui::AsyncApp) -> String {
         MenuBarRequest::Pick(title) => controls.pick(&title),
     };
     match command {
-        Ok(crate::menu_bar::Command::Show) => install_shown(cx).await,
+        Ok(crate::menu_bar::Command::Show) => answer(install_shown(cx).await),
         Ok(crate::menu_bar::Command::Quit) => success(&Value::Null),
         Err(error) => failure(&error),
     }
@@ -388,24 +407,18 @@ async fn install_reopened(cx: &mut gpui::AsyncApp) -> String {
         return failure(&error);
     }
 
-    install_shown(cx).await
+    answer(install_shown(cx).await)
 }
 
 /// Answers once macOS reports the app's window shown, so that a `state` sent next reads the
 /// window as shown.
-async fn install_shown(cx: &mut gpui::AsyncApp) -> String {
-    let Some(window) = cx.update(|cx| install_window(cx)) else {
-        return failure(WINDOW_CLOSED);
-    };
-    let Some((dashboard, mut context)) = install_context(window, cx) else {
-        return failure(WINDOW_CLOSED);
-    };
+async fn install_shown(cx: &mut gpui::AsyncApp) -> Result<Value, String> {
+    let closed = || WINDOW_CLOSED.to_owned();
+    let window = cx.update(|cx| install_window(cx)).ok_or_else(closed)?;
+    let (dashboard, mut context) = install_context(window, cx).ok_or_else(closed)?;
 
-    match visibility_reported(&dashboard, &mut context, Settled::Shown).await {
-        Some(Ok(())) => success(&Value::Null),
-        Some(Err(error)) => failure(&error),
-        None => failure(WINDOW_CLOSED),
-    }
+    let reported = visibility_reported(&dashboard, &mut context, Settled::Shown).await;
+    reported.ok_or_else(closed)?.map(|()| Value::Null)
 }
 
 /// The page of `window` and a context that carries commands out in it, or none once the window
@@ -486,7 +499,71 @@ async fn respond(
             .ok();
     }
 
-    respond_executed(line, &words, dashboard, cx).await
+    match words.as_slice() {
+        ["wait"] => respond_wait(dashboard, cx).await,
+        ["full-screen", asked] => respond_full_screen(asked, dashboard, cx).await,
+        _ => respond_executed(line, &words, dashboard, cx).await,
+    }
+}
+
+/// Answers once the page has what it draws and has drawn it.
+async fn respond_wait(
+    dashboard: &Entity<LiveDashboard>,
+    cx: &mut gpui::AsyncWindowContext,
+) -> Option<String> {
+    let settled = settle(dashboard, cx, Settled::Page).await?;
+    cx.update(|window, cx| draw(dashboard, window, cx)).ok()?;
+    if settled {
+        return Some(success(&Value::Null));
+    }
+
+    Some(failure(&format!(
+        "the page did not get its readings in {:?}",
+        READING_POLL * READING_POLLS_MAX
+    )))
+}
+
+/// Takes the shown window to full screen and back, as the green button does, and answers once macOS
+/// has it there.
+async fn respond_full_screen(
+    asked: &str,
+    dashboard: &Entity<LiveDashboard>,
+    cx: &mut gpui::AsyncWindowContext,
+) -> Option<String> {
+    let wanted = match asked {
+        "on" => true,
+        "off" => false,
+        other => {
+            return Some(failure(&format!(
+                "full-screen takes on or off, not {other}"
+            )));
+        }
+    };
+    for _ in 0..READING_POLLS_MAX {
+        let (shows, done) = cx
+            .update(|window, _| {
+                let (shows, done) = (macos::on_screen(window), window.is_fullscreen() == wanted);
+                // macOS ignores the way back until it has finished the way there, and says of
+                // neither when it ends, so this asks until the window is there.
+                if shows && !done {
+                    window.toggle_fullscreen();
+                }
+                (shows, done)
+            })
+            .ok()?;
+        if done {
+            cx.update(|window, cx| draw(dashboard, window, cx)).ok()?;
+            return Some(success(&Value::Null));
+        }
+        if !shows {
+            return Some(failure("macOS makes only a shown window full screen"));
+        }
+        cx.background_executor().timer(READING_POLL).await;
+    }
+    Some(failure(&format!(
+        "macOS did not finish in {:?}",
+        READING_POLL * READING_POLLS_MAX
+    )))
 }
 
 /// The reply to a command that answers once it has run, and for `show` and `minimize` once
@@ -517,6 +594,7 @@ async fn respond_executed(
                 ["controls", ..] => tree::report(line, dashboard, window, cx),
                 ["dashboard", ..] => actions::show_dashboard(line, dashboard, cx),
                 ["press", ..] => tree::press(line, dashboard, window, cx),
+                ["type", ..] => type_text(line, window, cx),
                 _ => execute(words, dashboard, window, cx),
             };
             draw(dashboard, window, cx);
@@ -529,10 +607,7 @@ async fn respond_executed(
     {
         return Some(failure(&error));
     }
-    Some(match result {
-        Ok(value) => success(&value),
-        Err(error) => failure(&error),
-    })
+    Some(answer(result))
 }
 
 /// The visibility macOS reports after the command of `words`, which the command answers only
@@ -777,6 +852,13 @@ fn draw(dashboard: &Entity<LiveDashboard>, window: &mut Window, cx: &mut App) {
     window.draw(cx).clear(cx);
 }
 
+fn answer(result: Result<Value, String>) -> String {
+    match result {
+        Ok(value) => success(&value),
+        Err(error) => failure(&error),
+    }
+}
+
 fn success(result: &Value) -> String {
     json!({"ok": true, "result": result}).to_string()
 }
@@ -844,6 +926,10 @@ pub(crate) fn execute(
             let keystroke =
                 gpui::Keystroke::parse(word(words, 1)?).map_err(|error| error.to_string())?;
             Ok(json!({"handled": window.dispatch_keystroke(keystroke, cx)}))
+        }
+        "zoom" => {
+            window.zoom_window();
+            Ok(Value::Null)
         }
         "quit" => {
             cx.quit();
@@ -1056,15 +1142,23 @@ const HELP: &[&str] = &[
     "resize WIDTH HEIGHT",
     "move X Y",
     "click X Y",
+    "double-click X Y",
     "drag X Y TO_X TO_Y",
     "scroll X Y DELTA_Y",
     "scroll-x X Y DELTA_X",
     "exit X Y",
     "key KEYSTROKE",
+    "type TEXT",
     "controls [TEXT]",
     "press NAME | press #PLACE",
     "accessibility increment|decrement TITLE",
     "menu-bar [click|pick TITLE]",
+    "main-menu [pick TITLE]",
+    "open-panel [cancel]",
+    "reopen",
+    "full-screen on|off",
+    "zoom",
+    "wait",
     "screenshot PATH",
     "capture PATH",
     "quit",
@@ -1073,42 +1167,41 @@ const HELP: &[&str] = &[
 /// Pointer input at window coordinates in points, as the platform would deliver it.
 fn pointer(words: &[&str], window: &mut Window, cx: &mut App) -> Result<Value, String> {
     let action = words.first().copied().unwrap_or("");
-    if !matches!(action, "move" | "click" | "scroll" | "scroll-x" | "exit") {
+    if !matches!(
+        action,
+        "move" | "click" | "double-click" | "scroll" | "scroll-x" | "exit"
+    ) {
         return Err(format!("unknown command {action:?}; try help"));
     }
 
     let position = point(px(number(words, 1)?), px(number(words, 2)?));
     let modifiers = Modifiers::default();
-    if action == "click" {
-        return Ok(click(position, modifiers, window, cx));
-    }
-
-    let mut events = Vec::with_capacity(1);
-    match action {
-        "exit" => events.push(PlatformInput::MouseExited(gpui::MouseExitEvent {
+    let event = match action {
+        "click" => return Ok(click(position, 1, window, cx)),
+        "double-click" => {
+            let handled = [1, 2].map(|count| click(position, count, window, cx));
+            return Ok(json!({"handled": handled.contains(&json!({"handled": true}))}));
+        }
+        "exit" => PlatformInput::MouseExited(gpui::MouseExitEvent {
             position,
             pressed_button: None,
             modifiers,
-        })),
-        "scroll" => events.push(scroll_vertical(words)?),
-        "scroll-x" => events.push(PlatformInput::ScrollWheel(gpui::ScrollWheelEvent {
+        }),
+        "scroll" => scroll_vertical(words)?,
+        "scroll-x" => PlatformInput::ScrollWheel(gpui::ScrollWheelEvent {
             position,
             delta: gpui::ScrollDelta::Pixels(point(px(-number(words, 3)?), px(0.0))),
             modifiers,
             touch_phase: gpui::TouchPhase::Moved,
-        })),
-        _ => events.push(PlatformInput::MouseMove(gpui::MouseMoveEvent {
+        }),
+        _ => PlatformInput::MouseMove(gpui::MouseMoveEvent {
             position,
             pressed_button: None,
             modifiers,
-        })),
-    }
+        }),
+    };
 
-    let mut handled = false;
-    for event in events {
-        handled |= !window.dispatch_event(event, cx).propagate;
-    }
-    Ok(json!({"handled": handled}))
+    Ok(json!({"handled": !window.dispatch_event(event, cx).propagate}))
 }
 
 /// A scroll wheel's move of `DELTA_Y` points down at the point `X Y` of words `_ X Y DELTA_Y`.
@@ -1275,13 +1368,46 @@ fn drag_events<const COUNT: usize>(
     handled
 }
 
-/// Moves the pointer to a point, presses there and releases.
+/// Types the rest of `line`, one key after another, into whatever has the keyboard. Refuses where
+/// a key does nothing, since the text would then stand in no field.
+fn type_text(line: &str, window: &mut Window, cx: &mut App) -> Result<Value, String> {
+    let text = line.strip_prefix("type ").unwrap_or("");
+    if text.is_empty() {
+        return Err("type needs the text".into());
+    }
+
+    for character in text.chars() {
+        let key = if character == ' ' {
+            "space".into()
+        } else {
+            character.to_lowercase().to_string()
+        };
+        let keystroke = gpui::Keystroke {
+            modifiers: Modifiers {
+                shift: character.is_uppercase(),
+                ..Modifiers::default()
+            },
+            key,
+            key_char: Some(character.to_string()),
+        };
+        if !window.dispatch_keystroke(keystroke, cx) {
+            return Err(format!("nothing takes the key {character:?}"));
+        }
+        // A key can move the keyboard, and only a frame hands it to the next field.
+        window.draw(cx).clear(cx);
+    }
+    Ok(Value::Null)
+}
+
+/// Moves the pointer to a point, presses there and releases, as the press number `click_count` of
+/// those made in a row.
 fn click(
     position: gpui::Point<gpui::Pixels>,
-    modifiers: Modifiers,
+    click_count: usize,
     window: &mut Window,
     cx: &mut App,
 ) -> Value {
+    let modifiers = Modifiers::default();
     let events = [
         PlatformInput::MouseMove(gpui::MouseMoveEvent {
             position,
@@ -1292,14 +1418,14 @@ fn click(
             button: MouseButton::Left,
             position,
             modifiers,
-            click_count: 1,
+            click_count,
             first_mouse: false,
         }),
         PlatformInput::MouseUp(gpui::MouseUpEvent {
             button: MouseButton::Left,
             position,
             modifiers,
-            click_count: 1,
+            click_count,
         }),
     ];
 
@@ -1335,6 +1461,7 @@ fn state(dashboard: &LiveDashboard, window: &Window, cx: &App) -> Value {
         "settings_open": dashboard.settings.open,
         "window_visible": window.is_visible(),
         "window_active": window.is_window_active(),
+        "full_screen": window.is_fullscreen(),
         "requested_second": dashboard.request.second,
         "selected_second": dashboard.shown_second(),
         "status": dashboard.status(),
@@ -1384,6 +1511,9 @@ mod capture;
 mod edit;
 #[path = "control_headless.rs"]
 pub mod headless;
+
+#[path = "control_macos.rs"]
+mod macos;
 
 #[path = "control_page.rs"]
 pub(crate) mod page;

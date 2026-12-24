@@ -78,8 +78,9 @@ viewport, the scroll position, Settings state and animation counters. Under `plo
 drawn plot reports its fixed `left` and `right` edges in window points and the last painted
 `limits` of each value axis as `[minimum, maximum]`.
 
-After navigation, wait until `files_work.published` matches the requested route and
-`files_work.pending` is false before reading the new page. Check `error` if the page fails to load.
+`wait` answers once the page has its readings and has drawn them, and an error after five seconds
+without them, so send it between a command that changes the page and the one that reads it. Check
+`error` in `state` if the page fails to load.
 `worker_reads` counts page jobs started and `watch_joins` counts waits for stopped
 file watchers. Both counters cover the whole app process. The app checks that both
 operations run off the main thread.
@@ -97,6 +98,17 @@ the bar and the titles of its menu. `menu-bar click` clicks the item as a left c
 `menu-bar pick TITLE` picks an item of its menu, such as `menu-bar pick Quit Flightdeck`. Each
 reaches the app through the item's own button and menu, and one that shows the window answers
 once macOS reports it shown.
+
+`main-menu` lists the items of the menus at the top of the screen, with each one's key and whether
+macOS offers it, and `main-menu pick TITLE` picks one as a click does, window or no window. macOS
+turns Close Window off while the window is hidden. File > Open Recording puts macOS's Open panel on
+the screen. `open-panel` answers what the panel offers, null where there is none, and `open-panel
+cancel` leaves it. Its Open button runs in a process of macOS's that no app may press, so
+`open-recording` does what the app does after it. `reopen` tells the app what macOS does when a
+person clicks its icon or opens it again, and answers once the window shows. `full-screen on|off`
+takes the shown window there and back, and `zoom` does what a double click on its bar does.
+`show`, `reopen`, `full-screen` and the Open panel put something on the screen of whoever sits
+there, so leave them out of a check that does not need them.
 
 `page` answers what the page shows as data, so reading a graph, the table or a card takes no
 screenshot: the range and the second the window shows, then the dashboard under `board`. Its
@@ -176,7 +188,7 @@ the pointer becomes the hovered one. Use `hold SECOND` to keep a particular read
 takes the pointer out of the window. The window draws only the charts in view, so it refuses a
 chart below them, which `scroll X Y DELTA_Y` brings up.
 `hold SECOND` holds a second as a click on a chart does, and
-`drag-range PANEL_ID FROM_SECOND TO_SECOND` shows the stretch between two seconds as Shift-dragging
+`drag-range PANEL_ID FROM_SECOND TO_SECOND` shows the stretch between two seconds as dragging
 over the chart does. Each refuses a second outside the range the charts show.
 `step back|forward` moves one chart point left or right, as the arrow keys do.
 On a summary chart, narrow the range to an hour or less to step by single seconds.
@@ -273,7 +285,9 @@ first, each with its page, its second and `complete_ms`, the time the app measur
 handling the pointer move to the page holding that second's complete readings. It is null
 for a hover that ended, or whose read failed, before then. `count` counts every hover since
 launch. The socket answers at the window's own pace, so its round trip cannot time a hover.
-Pointer commands take window coordinates in points. `scroll-x X Y DELTA_X` sends a
+Pointer commands take window coordinates in points, `double-click X Y` among them. `key KEYSTROKE`
+presses one key, such as `key cmd-z`, and `type TEXT` types the rest of the line into whatever has
+the keyboard, which `press` gives a field, and refuses a key that nothing takes. `scroll-x X Y DELTA_X` sends a
 horizontal wheel delta to inspect tables wider than their viewport. A screenshot renders
 GPUI's frame offscreen at its scale factor, and the window draws the charts itself for it, since a
 gliding chart is a surface of its own. The socket screenshot waits
