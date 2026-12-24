@@ -138,8 +138,8 @@ Count user and system CPU time for the recorder and all its helpers together, on
 
 | Events in the burst | CPU share of one core during the burst |
 | --- | --- |
-| 0 to 80,000 | Under 5% |
-| 80,001 to 200,000 | Under 7.5% |
+| 0 to 100,000 | Under 5% |
+| 100,001 to 200,000 | Under 7.5% |
 | 200,001 to 300,000 | Under 10% |
 | More than 300,000 | Report separately |
 
