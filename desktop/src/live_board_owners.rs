@@ -152,7 +152,9 @@ impl FilesChart {
             .min(shown.end)
             .saturating_sub(next.start.max(shown.start));
         let longest = (next.end - next.start).max(shown.end - shown.start);
-        if selection.graphs == self.graphs && shared * 2 > longest {
+        // Every dashboard draws from one catalogue of graphs and places its own.
+        let same_charts = selection.graphs == self.graphs && selection.placed == self.placed;
+        if same_charts && shared * 2 > longest {
             return;
         }
 

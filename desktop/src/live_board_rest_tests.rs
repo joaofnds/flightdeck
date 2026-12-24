@@ -162,6 +162,31 @@ fn a_read_of_other_charts_first_lets_the_old_rows_go(cx: &mut TestAppContext) {
     board.close();
 }
 
+#[gpui::test]
+fn moving_to_another_dashboard_first_lets_the_old_rows_go(cx: &mut TestAppContext) {
+    // Goal: the app never holds every App's rows of two dashboards, though both show the same
+    // seconds and draw from one catalogue of graphs.
+    // Method: show half an hour, move to the Memory dashboard, begin its read as the next frame
+    // does and look at the points held before that read ends.
+    let mut board = Board::open(cx, "board-rows-left");
+    let half_hour = Range::Last(HALF_HOUR_SECONDS);
+    board.page.update(&mut board.context, |page, cx| {
+        page.set_range(half_hour, cx);
+    });
+    board.context.run_until_parked();
+
+    let held = board.page.update(&mut board.context, |page, cx| {
+        page.navigate("memory-dashboard", cx);
+        page.files_chart_read(cx);
+        page.files_chart.as_ref().unwrap().points.holds_owners()
+    });
+    board.context.run_until_parked();
+
+    assert!(!held);
+    assert_eq!(board.names(), ["Steady"]);
+    board.close();
+}
+
 #[test]
 fn a_range_past_one_read_s_memory_stays_coarser_for_a_while() {
     // Goal: a range that took more memory than one read may is not tried at that level again each
