@@ -54,7 +54,8 @@ the same for the desktop workspace through the recipes named `desktop-`, and las
 `bundle-check`, which packages the app and compares the bundle's executables with the ones the
 build made. CI also runs `just test-recording-capacity` in its capacity job, which builds the
 recording's hour and day files at the format's bounds, optimized. It is separate from
-`just check` and opt-in locally.
+`just check` and opt-in locally. So is `just agent-check`, which CI's desktop job runs, since it
+loads a test build's launch agent into launchd and shows its window.
 
 On `main`, CI aims to finish in under ten minutes. When all three jobs restore their exact
 Rust cache keys, the check fails if more than 15 minutes elapse from the start of the run

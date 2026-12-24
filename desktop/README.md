@@ -297,18 +297,32 @@ up to five seconds for the readings and reports in `settled` whether they arrive
 
 A live window whose readings are known beforehand is one that plays a text.
 `flightctl --start FOLDER --play READINGS` starts the app on `recording_play`, which stands in for
-its recorder and writes the seconds the text states as they pass. The text's statements are those of a stated recording, below,
-and its wall seconds only say how far apart its seconds stand. `now` marks the second that the play
-begins at, and the seconds before it are written at once. `miss WALL_SECOND` is the first reading
-after missed ticks, `pause REASON` has the recorder say that it paused, and `stop [REASON]` has it
-exit, which the app answers by starting it again. The last second repeats until `quit`. `state`
-gives the recorder's process under `recorder_pid`, null while none runs, so a check can end the real
-recorder too. `chart PANEL_ID` then gives each second the window draws:
+its recorder and writes the seconds the text states as they pass. The text's statements are those of
+a stated recording, below, and its wall seconds only say how far apart its seconds stand. `now`
+marks the second that the play begins at, and the seconds before it are written at once.
+`miss WALL_SECOND` is the first reading after missed ticks, `pause REASON` has the recorder say that
+it paused, and `stop [REASON]` has it exit, which the app answers by starting it again. The last
+second repeats until `quit`. `state` gives the recorder's process under `recorder_pid`, null while
+none runs, so a check can end the real recorder too. `chart PANEL_ID` then gives each second the
+window draws:
 
 ```sh
 target/debug/flightctl --start /tmp/fd --play /tmp/spike.txt --command 'navigate everything'
 target/debug/flightctl --socket /tmp/fd/control.sock --command state --command 'chart board-cpu'
 ```
+
+The app a release ships takes no commands, so `flightctl --installed release` asks this Mac about it
+instead, and starts and changes nothing. Its reply names each copy that runs under `apps`, with its
+process, its version and the size of each window on the desktop that shows now, an empty list where
+none runs. `launchd_holds` says whether launchd has its agent, and `recording` gives the age of the
+newest second in what the agent records. `--installed build` answers the same of a bundle a build
+made.
+
+`just agent-check` follows a test build's agent through its life on the real launchd: it records with
+no window, comes back after a crash, stays quit after a Quit until the bundle is opened, and is gone
+once unregistered. It shows a window for a moment, so no other recipe runs it, and CI does. To drive
+such an agent by hand, register it with `--files PATH --control SOCKET`, which a build with the
+feature accepts.
 
 A driven window records the live Mac, whose readings differ on every run. Where a check must
 name the readings it expects, write a recording that states them and open it by command.

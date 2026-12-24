@@ -79,6 +79,15 @@ pub trait Launchd {
     fn kickstart(&mut self, label: &Label) -> io::Result<()>;
 }
 
+/// What an agent registered on request runs on in place of the user's own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Observed {
+    /// The files it records into.
+    pub files: PathBuf,
+    /// The socket an automation build's agent takes commands on.
+    pub control: Option<PathBuf>,
+}
+
 /// The agent launchd keeps: its label, the program it runs, the environment it runs in and the
 /// log its output goes to.
 #[derive(Debug)]
@@ -90,18 +99,21 @@ pub struct Agent {
 }
 
 impl Agent {
-    /// The agent of `bundle`, which runs its executable with `--agent` on the files `files`
-    /// names, if any, and with the bundle's `LSEnvironment`, writing its output to
+    /// The agent of `bundle`, which runs its executable with `--agent` on what `observed` names,
+    /// if anything, and with the bundle's `LSEnvironment`, writing its output to
     /// `<label>.log` in `logs`. A plist holds text that XML can carry, and launchd starts the
     /// agent in `/`, so a path that is not absolute, or holds what is not text or is a control
     /// character, is refused.
-    pub fn new(bundle: &Bundle, files: Option<&Path>, logs: &Path) -> Result<Self, String> {
+    pub fn new(bundle: &Bundle, observed: Option<&Observed>, logs: &Path) -> Result<Self, String> {
         let mut program = vec![
             plist_text_of_path(&bundle.executable)?,
             "--agent".to_owned(),
         ];
-        if let Some(files) = files {
+        if let Some(Observed { files, control }) = observed {
             program.extend(["--files".to_owned(), plist_text_of_path(files)?]);
+            if let Some(control) = control {
+                program.extend(["--control".to_owned(), plist_text_of_path(control)?]);
+            }
         }
         for (name, value) in &bundle.environment {
             plist_text(name)?;
@@ -331,8 +343,8 @@ pub enum Launch {
 /// What a launch does with the agent of its bundle.
 #[derive(Debug)]
 pub enum Act {
-    /// Registers the agent, on the files named, if any.
-    Register(Bundle, Option<PathBuf>),
+    /// Registers the agent, on what the launch named in place of the user's own, if anything.
+    Register(Bundle, Option<Observed>),
     /// Undoes the agent.
     Unregister(Bundle),
     /// Brings up the agent and asks it to show its window.
@@ -341,11 +353,12 @@ pub enum Act {
 
 impl Launch {
     /// The launch `request` asks for, of a launch that named no argument where `bare`, with
-    /// `files` the files it named, from `bundle` where the app runs from one.
+    /// `observed` what it named in place of the user's own, from `bundle` where the app runs from
+    /// one.
     pub fn of(
         request: Option<Request>,
         bare: bool,
-        files: Option<&Path>,
+        observed: Option<Observed>,
         bundle: Option<Bundle>,
     ) -> Result<Self, String> {
         let Some(request) = request else {
@@ -359,7 +372,7 @@ impl Launch {
         };
         Ok(match request {
             Request::Run => Self::Agent(bundle.label),
-            Request::Register => Self::Act(Act::Register(bundle, files.map(Path::to_owned))),
+            Request::Register => Self::Act(Act::Register(bundle, observed)),
             Request::Unregister => Self::Act(Act::Unregister(bundle)),
         })
     }
@@ -398,9 +411,9 @@ where
     F: FnOnce(&Label) -> K,
 {
     match act {
-        Act::Register(bundle, files) => {
+        Act::Register(bundle, observed) => {
             plist_remove(&bundle.label, reach.login_agents).map_err(|error| error.to_string())?;
-            let agent = Agent::new(&bundle, files.as_deref(), reach.logs)?;
+            let agent = Agent::new(&bundle, observed.as_ref(), reach.logs)?;
             register(&agent, reach.agents, reach.launchd).map_err(|error| error.to_string())?;
             Ok(Run::Nothing)
         }

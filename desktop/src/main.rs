@@ -89,6 +89,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 mode.to_str().ok_or("invalid trial mode")?,
             )?);
         }
+        #[cfg(feature = "automation")]
+        Some("--installed") if std::env::args_os().len() == 3 => {
+            let identity = std::env::args().nth(2).ok_or("missing identity")?;
+            return Ok(control::installed::run(&identity)?);
+        }
+        Some("--installed") => {
+            return Err("--installed needs automation and release or build".into());
+        }
         Some("--descriptor-trial" | "--descriptor-child") => {
             return Err("descriptor trials need automation and exactly one mode".into());
         }

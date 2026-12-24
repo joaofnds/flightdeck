@@ -252,6 +252,9 @@ jobs:
           workspaces: desktop -> ../target
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - *install-just
+      # The agent's life on a real launchd, which a contributor's Mac runs only when asked. It comes
+      # before the bundle, so nothing is built after the one a release ships.
+      - run: just agent-check
       # The bundle a release ships is this job's, so it alone carries the release identity.
       - run: just check-desktop release
       # A release ships the bundle this job built and checked for its commit on main, so no

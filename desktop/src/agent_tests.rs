@@ -16,8 +16,8 @@ use super::alert::{Alerting, Choice};
 use super::bundle::Bundle;
 use super::handover::{Asking, Reply};
 use super::{
-    Act, Agent, LOG_BOUND_INTERVAL, LOG_BYTES_MAX, Label, Launch, Launchd, Reach, Request, Run,
-    register, start_failed, unregister,
+    Act, Agent, LOG_BOUND_INTERVAL, LOG_BYTES_MAX, Label, Launch, Launchd, Observed, Reach,
+    Request, Run, register, start_failed, unregister,
 };
 
 /// launchd as a map of the jobs it holds, each with the plist text it read at its bootstrap and
@@ -238,7 +238,15 @@ fn bundle(release: bool) -> Bundle {
 }
 
 fn agent(home: &Home, files: Option<&Path>) -> Agent {
-    Agent::new(&bundle(false), files, &home.logs()).unwrap()
+    let observed = files.map(|files| observed(files, None));
+    Agent::new(&bundle(false), observed.as_ref(), &home.logs()).unwrap()
+}
+
+fn observed(files: &Path, control: Option<&Path>) -> Observed {
+    Observed {
+        files: files.to_owned(),
+        control: control.map(Path::to_owned),
+    }
 }
 
 /// The plist `text` as CoreFoundation's own parser reads it.
@@ -339,6 +347,29 @@ fn files_and_text_xml_gives_a_meaning_come_back_as_they_were() {
     );
 }
 
+#[test]
+fn an_agent_registered_with_a_socket_takes_commands_on_it() {
+    // Goal: launchd starts a test build's agent on the socket its registration named, after a
+    // crash as at first, so one check drives it through its life.
+    // Method: register files and a socket, and parse the plist back.
+    let home = Home::new("socket");
+    let observed = observed(Path::new("/scratch/f"), Some(Path::new("/scratch/s")));
+
+    let agent = Agent::new(&bundle(false), Some(&observed), &home.logs()).unwrap();
+
+    assert_eq!(
+        parsed_texts(&parsed(&agent.plist()), "ProgramArguments"),
+        [
+            EXECUTABLE,
+            "--agent",
+            "--files",
+            "/scratch/f",
+            "--control",
+            "/scratch/s"
+        ]
+    );
+}
+
 macro_rules! refused_by_the_plist {
     ($($name:ident: $files:expr, $environment:expr, $message:expr;)*) => {$(
         #[test]
@@ -350,7 +381,8 @@ macro_rules! refused_by_the_plist {
             let mut bundle = bundle(false);
             bundle.environment = $environment;
 
-            let made = Agent::new(&bundle, Some(Path::new($files)), &home.logs());
+            let observed = observed(Path::new($files), None);
+            let made = Agent::new(&bundle, Some(&observed), &home.logs());
 
             assert_eq!(made.err(), Some($message.to_owned()));
         }

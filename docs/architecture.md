@@ -173,15 +173,16 @@ kills what is left of a job's process group when the job ends, which would cut s
 still sealing what it holds. The agent ends its helpers itself: the recording process leads a
 group of its own and the app ends it at its quit. Paths in the plist are absolute, since launchd
 starts the agent in `/`, and hold no control character, which XML forbids or rewrites. A
-registration may name files with `--files PATH`, so an agent observed by hand never records into
-the user's own.
+registration may name files with `--files PATH`, so an agent under a check never records into the
+user's own, and in a build that takes commands also `--control SOCKET`, by which the check drives
+it.
 
 **What a launch does.** A launch is decided once, from what it asks of the agent, whether it
 named any argument, and whether it runs from a bundle:
 
 - `--agent` runs as the agent, `--agent-register` registers it and exits, and
   `--agent-unregister` undoes it and exits. Each is given alone, or the first two with
-  `--files PATH`.
+  `--files PATH` and `--control SOCKET`.
 - A launch that named no argument, as an open from Finder or the Dock does, hands over to the
   agent.
 - Every other launch runs in place, as before there was an agent, and leaves the agent as it
@@ -299,11 +300,13 @@ upgrades, one with the window shown and one with the agent hidden, each quit the
 reopened the new version, with one collector and its window. The uninstall left no job, plist,
 app or process, and kept the recording.
 
-**What the tests reach.** Registration and the handover talk to launchd, the notifications and
-the alerts through ports whose fakes keep the jobs launchd holds, so the check never loads a job,
-writes the user's plists or shows an alert. The real adapters are observed by hand with a
-test build registered with `just agent-register`. A plist bootstrap and bootout leave no launchd
-override: `launchctl print gui/$UID` lists the same disabled services before and after.
+**What the tests reach.** Registration and the handover talk to launchd, the notifications and the
+alerts through ports whose fakes keep the jobs launchd holds, so the check never loads a job, writes
+the user's plists or shows an alert. `just agent-check`, which CI runs, holds the launchd adapter
+and the handover to the real launchd with a test build's agent, through a crash, a Quit, an open and
+an unregistration. The alerts, which wait for a press, are observed by hand with a test build
+registered with `just agent-register`. A plist bootstrap and bootout leave no launchd override:
+`launchctl print gui/$UID` lists the same disabled services before and after.
 
 ## Why the window does little work
 
@@ -327,7 +330,7 @@ measures a show, a range switch, a navigation and a hold.
 | What does a held second keep, and what lets it go? | [`live_hold.rs`](../desktop/src/live_hold.rs), [`live_files_hold_tests.rs`](../desktop/src/live_files_hold_tests.rs), [`live_hold_input_tests.rs`](../desktop/src/live_hold_input_tests.rs) |
 
 For development checks use the [contributor guide’s Check section](../CONTRIBUTING.md#check).
-The CI workflow runs `just check-root` and `just check-desktop`, and
+The CI workflow runs `just check-root`, `just agent-check` and `just check-desktop`, and
 `just test-recording-capacity` in a job of its own. The
 [native verification record](../desktop/LIVE.md) distinguishes automated checks
 from observations that still require an interactive Mac session.

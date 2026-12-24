@@ -3,9 +3,9 @@
 
 use gpui::App;
 
-use super::{Installed, background, collection, prepare, run_install};
+use super::{Control, Installed, background, collection, prepare, run_install};
 use crate::agent::alert::UserNotifications;
-use crate::agent::{Label, Launch, Reach, Run, bundle::Bundle, launchctl::Launchctl};
+use crate::agent::{Label, Launch, Observed, Reach, Run, bundle::Bundle, launchctl::Launchctl};
 use crate::performance::Options;
 
 /// What a launch runs once it has dealt with the agent.
@@ -24,7 +24,7 @@ pub(super) fn launch(options: &Options) -> Result<Next, Box<dyn std::error::Erro
     let launch = Launch::of(
         options.agent,
         options.bare,
-        options.files.as_deref(),
+        launch_observed(options)?,
         Bundle::main()?,
     )?;
     let act = match launch {
@@ -50,6 +50,19 @@ pub(super) fn launch(options: &Options) -> Result<Next, Box<dyn std::error::Erro
     })
 }
 
+/// What the launch named in place of the user's own. launchd starts the agent in `/`, so a path is
+/// made absolute here.
+fn launch_observed(options: &Options) -> std::io::Result<Option<Observed>> {
+    let Some(files) = &options.files else {
+        return Ok(None);
+    };
+    let control = options.control.as_ref().map(std::path::absolute);
+    Ok(Some(Observed {
+        files: files.clone(),
+        control: control.transpose()?,
+    }))
+}
+
 /// Runs the app as the agent labeled `label`: the user's own window, shut until the user asks for
 /// it, recording all the while, and quitting at launchd's SIGTERM as at a Quit. A start that
 /// fails shows the user why, through `start_failed`.
@@ -58,7 +71,7 @@ pub(super) fn run(options: &Options, label: Label) -> Result<(), Box<dyn std::er
         eprintln!("Flightdeck's agent could not bound its log: {error}");
     }
     let started = run_prepare(options);
-    let (installed, application) = match started {
+    let (installed, control, application) = match started {
         Ok(prepared) => prepared,
         Err(error) => {
             return Ok(crate::agent::start_failed(
@@ -71,6 +84,7 @@ pub(super) fn run(options: &Options, label: Label) -> Result<(), Box<dyn std::er
         crate::agent::log_bound_keep(cx);
         run_install(installed, cx);
         run_start(&label, cx);
+        super::install_control(control, cx);
     });
     Ok(())
 }
@@ -78,7 +92,8 @@ pub(super) fn run(options: &Options, label: Label) -> Result<(), Box<dyn std::er
 /// What the agent runs on, and the app it runs in, with no window until the user asks for one.
 fn run_prepare(
     options: &Options,
-) -> Result<(Installed, gpui::Application), Box<dyn std::error::Error>> {
+) -> Result<(Installed, Option<Control>, gpui::Application), Box<dyn std::error::Error>> {
+    let control = super::control(options)?;
     let (installed, _) = prepare(options, std::env::var_os("HOME").as_deref())?;
     assert!(installed.reopening.is_some());
 
@@ -88,6 +103,7 @@ fn run_prepare(
 
     Ok((
         installed,
+        control,
         application.with_windowing(gpui::WindowingRequest::Headless),
     ))
 }

@@ -4,7 +4,9 @@
 //! commands after it, until `quit`. `--play READINGS` beside `--start` has that app show the
 //! seconds a text states, as they pass, in place of this Mac's. A saved recording answers with no
 //! app running: `flightctl --recording PATH --command page` starts the `flightdeck` beside it for
-//! the run, which opens no window and ends with the run.
+//! the run, which opens no window and ends with the run. `flightctl --installed release` says
+//! whether the app a release installed runs, which takes no commands, and `--installed build` says
+//! it of a build's own agent.
 
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::os::unix::net::UnixStream;
@@ -45,6 +47,7 @@ fn run() -> Result<bool, String> {
         Source::Socket(socket) => run_socket(&socket, &commands),
         Source::Recording(recording) => run_headless(["--read", &recording], &commands),
         Source::Trial(mode) => run_headless(["--descriptor-trial", &mode], &commands),
+        Source::Installed(identity) => run_installed(&identity),
         Source::Start { folder, play } => run_start(&folder, play.as_deref(), &commands),
     }
 }
@@ -56,6 +59,8 @@ enum Source {
     /// Those of the saved recording at this path, with no app running.
     Recording(String),
     Trial(String),
+    /// None: macOS answers for the app of this identity, `release` or `build`.
+    Installed(String),
     /// Those of an app this run starts in `folder` and leaves running, which shows this Mac, or the
     /// seconds the text at `play` states.
     Start {
@@ -229,6 +234,25 @@ fn beside(name: &str) -> Result<std::path::PathBuf, String> {
         .with_file_name(name))
 }
 
+/// Prints what this Mac says of the app of `identity`, which the `flightdeck` beside this binary
+/// asks macOS and launchd.
+fn run_installed(identity: &str) -> Result<bool, String> {
+    let flightdeck = beside("flightdeck")?;
+    let output = Command::new(&flightdeck)
+        .args(["--installed", identity])
+        .stdin(Stdio::null())
+        .stderr(Stdio::inherit())
+        .output()
+        .map_err(|error| format!("{}: {error}", flightdeck.display()))?;
+    if !output.status.success() {
+        return Err(format!("flightdeck ended with {}", output.status));
+    }
+
+    let reply = String::from_utf8(output.stdout).map_err(|error| error.to_string())?;
+    write_reply(std::io::stdout(), reply.trim_end())?;
+    Ok(reply.starts_with("{\"ok\":true"))
+}
+
 /// Ask the sibling binary for the pages of a saved recording or a private trial.
 fn run_headless(arguments: [&str; 2], commands: &[String]) -> Result<bool, String> {
     let flightdeck = beside("flightdeck")?;
@@ -293,7 +317,8 @@ fn write_reply(mut output: impl Write, reply: &str) -> Result<(), String> {
     writeln!(output, "{reply}").map_err(|error| format!("writing a reply: {error}"))
 }
 
-const SOURCES: &str = "--socket PATH, --recording PATH, --descriptor-trial MODE or --start FOLDER";
+const SOURCES: &str = "--socket PATH, --recording PATH, --descriptor-trial MODE, --start FOLDER \
+                       or --installed IDENTITY";
 
 fn arguments() -> Result<(Source, Vec<String>), String> {
     let mut socket = None;
@@ -301,6 +326,7 @@ fn arguments() -> Result<(Source, Vec<String>), String> {
     let mut trial = None;
     let mut start = None;
     let mut play = None;
+    let mut installed = None;
     let mut commands = Vec::new();
     let mut arguments = std::env::args().skip(1).take(2 * COMMANDS_MAX + 6);
     while let Some(flag) = arguments.next() {
@@ -313,6 +339,7 @@ fn arguments() -> Result<(Source, Vec<String>), String> {
             "--descriptor-trial" => trial = Some(value),
             "--start" => start = Some(value),
             "--play" => play = Some(value),
+            "--installed" => installed = Some(value),
             "--command" => commands.push(value),
             _ => {
                 return Err(format!(
@@ -321,11 +348,12 @@ fn arguments() -> Result<(Source, Vec<String>), String> {
             }
         }
     }
-    let source = match (socket, recording, start, trial) {
-        (Some(socket), None, None, None) => Source::Socket(socket),
-        (None, Some(recording), None, None) => Source::Recording(recording),
-        (None, None, None, Some(mode)) => Source::Trial(mode),
-        (None, None, Some(folder), None) => Source::Start {
+    let source = match (socket, recording, start, trial, installed) {
+        (Some(socket), None, None, None, None) => Source::Socket(socket),
+        (None, Some(recording), None, None, None) => Source::Recording(recording),
+        (None, None, None, Some(mode), None) => Source::Trial(mode),
+        (None, None, None, None, Some(identity)) => Source::Installed(identity),
+        (None, None, Some(folder), None, None) => Source::Start {
             folder,
             play: play.take(),
         },
@@ -338,6 +366,12 @@ fn arguments() -> Result<(Source, Vec<String>), String> {
     }
     if matches!(source, Source::Trial(_)) && commands != ["page"] {
         return Err("a descriptor trial takes one --command page".into());
+    }
+    if matches!(source, Source::Installed(_)) {
+        if commands.is_empty() {
+            return Ok((source, commands));
+        }
+        return Err("--installed takes no --command, since that app takes none".into());
     }
     if commands.is_empty() && !matches!(source, Source::Start { .. }) {
         return Err("give at least one --command".into());

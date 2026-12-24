@@ -191,6 +191,16 @@ desktop-test: sweep
     cargo test --locked --manifest-path desktop/Cargo.toml
     cargo run --locked --manifest-path desktop/Cargo.toml --bin text_backend_check -- --check
 
+# It loads a job into launchd and shows a window for about half a minute, so no other recipe names
+# it and CI runs it in a step of its own. It refuses to run beside an agent `just agent-register`
+# registered.
+# Follow a test build's launch agent through a crash, a Quit, an open and its removal on this Mac.
+agent-check: sweep
+    cargo build --locked -p collector --bin collector --bin recording_build
+    cargo build --locked --manifest-path desktop/Cargo.toml
+    target/debug/flightdeck --bundle
+    cargo test --locked --manifest-path desktop/Cargo.toml --test agent_app -- --ignored
+
 # Both workspaces share one target directory, so each report has a directory of its own. The
 # root workspace's run goes first, since it builds the collector the desktop tests start.
 # Report the lines the tests of each workspace run, as HTML under target/llvm-cov/<workspace>.

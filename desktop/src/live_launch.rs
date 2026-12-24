@@ -44,6 +44,10 @@ pub fn run(options: &Options) -> Result<(), Box<dyn std::error::Error>> {
         return Err(format!("Unknown live route {}", options.page()).into());
     }
 
+    if cfg!(not(feature = "automation")) {
+        run_refuse_automation(options)?;
+    }
+
     match agent::launch(options)? {
         agent::Next::Exit => return Ok(()),
         agent::Next::Agent(label) => return agent::run(options, label),
@@ -70,6 +74,21 @@ pub fn run(options: &Options) -> Result<(), Box<dyn std::error::Error>> {
             cx.quit();
         }
     });
+    Ok(())
+}
+
+/// Refuses what only a check of the app asks for, since the app a release ships takes no commands
+/// and shows only what the Mac read.
+fn run_refuse_automation(options: &Options) -> Result<(), String> {
+    let asked = [("--control", &options.control), ("--play", &options.play)];
+    for (flag, path) in asked {
+        if let Some(path) = path {
+            return Err(format!(
+                "{flag} {} needs a build with the automation feature, which the bundle leaves out",
+                path.display()
+            ));
+        }
+    }
     Ok(())
 }
 
@@ -221,19 +240,21 @@ type Control = crate::control::Commands;
 type Control = std::convert::Infallible;
 
 /// Binds the control socket before the window opens, so a failure stops the launch.
-fn control(options: &Options) -> Result<Option<Control>, Box<dyn std::error::Error>> {
-    let Some(path) = &options.control else {
-        return Ok(None);
-    };
+#[cfg(feature = "automation")]
+fn control(options: &Options) -> Result<Option<Control>, String> {
+    let path = options.control.as_deref();
+    path.map(crate::control::serve).transpose()
+}
 
-    #[cfg(feature = "automation")]
-    return Ok(Some(crate::control::serve(path)?));
-    #[cfg(not(feature = "automation"))]
-    return Err(format!(
-        "--control {} needs a build with the automation feature, which the bundle leaves out",
-        path.display()
-    )
-    .into());
+/// Without the feature `run` has refused the flag.
+#[cfg(not(feature = "automation"))]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "a build with the feature can fail to bind the socket"
+)]
+fn control(options: &Options) -> Result<Option<Control>, String> {
+    assert!(options.control.is_none());
+    Ok(None)
 }
 
 #[cfg(feature = "automation")]
@@ -243,7 +264,7 @@ fn install_control(control: Option<Control>, cx: &mut App) {
     }
 }
 
-/// Without the feature no control can exist, since `control` refuses the flag.
+/// Without the feature no control can exist, since `run` refuses the flag.
 #[cfg(not(feature = "automation"))]
 fn install_control(control: Option<Control>, _cx: &mut App) {
     if let Some(control) = control {
@@ -292,21 +313,13 @@ fn create_dashboard_new(page: String, start: &Start, cx: &mut App) -> gpui::Enti
     )
 }
 
-/// The text `--play` names, whose play begins at the second the app starts in. A build a release
-/// ships shows only what the Mac read.
+/// The text `--play` names, whose play begins at the second the app starts in.
 fn played(
     options: &Options,
 ) -> Result<Option<recording_process::Played>, Box<dyn std::error::Error>> {
     let Some(readings) = &options.play else {
         return Ok(None);
     };
-    if cfg!(not(feature = "automation")) {
-        return Err(format!(
-            "--play {} needs a build with the automation feature, which the bundle leaves out",
-            readings.display()
-        )
-        .into());
-    }
 
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?;
     Ok(Some(recording_process::Played {
@@ -340,8 +353,10 @@ fn prepare(
             Some(support.join(preferences::FILE_NAME)),
         )
     };
-    let controlled = options.control.is_some();
     let agent = options.agent == Some(crate::agent::Request::Run);
+    // An agent that takes commands is otherwise the one a user has, menu bar item included, since
+    // the agent's life is what the commands are there to check.
+    let controlled = options.control.is_some() && !agent;
     let reopening =
         (options.files.is_none() || controlled || agent).then(|| background::Reopening {
             files: files.clone(),

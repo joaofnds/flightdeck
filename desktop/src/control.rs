@@ -1512,6 +1512,8 @@ mod capture;
 mod edit;
 #[path = "control_headless.rs"]
 pub mod headless;
+#[path = "control_installed.rs"]
+pub mod installed;
 
 #[path = "control_macos.rs"]
 mod macos;

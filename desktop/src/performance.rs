@@ -67,7 +67,8 @@ impl Options {
 
     /// The agent runs the user's own window and nothing else, so `--agent` and
     /// `--agent-register` take nothing but the files the agent records in place of the user's
-    /// own, and `--agent-unregister` takes nothing, since the label alone names what it undoes.
+    /// own, with the socket a check drives it by, and `--agent-unregister` takes nothing, since
+    /// the label alone names what it undoes.
     fn validate_agent(&self, argument_count: usize) -> Result<(), &'static str> {
         let Some(request) = self.agent else {
             return Ok(());
@@ -75,13 +76,14 @@ impl Options {
         if argument_count == 1 {
             return Ok(());
         }
-        let recorded = argument_count == 3 && self.files.is_some();
+        let named = usize::from(self.files.is_some()) + usize::from(self.control.is_some());
+        let recorded = self.files.is_some() && argument_count == 1 + 2 * named;
         if request != crate::agent::Request::Unregister && recorded {
             return Ok(());
         }
         Err(
-            "--agent and --agent-register take nothing but --files PATH, and --agent-unregister \
-             nothing",
+            "--agent and --agent-register take nothing but --files PATH and --control SOCKET, and \
+             --agent-unregister nothing",
         )
     }
 
@@ -250,7 +252,10 @@ fn parse_argument_help() -> ! {
          [--control SOCKET] (with --files; automation builds: hidden window, socket commands)\n\
          [--play READINGS] (with --files; automation builds: shows a text's stated seconds)"
     );
-    println!("[--agent | --agent-register] [--files PATH] | --agent-unregister (the launch agent)");
+    println!(
+        "[--agent | --agent-register] [--files PATH [--control SOCKET]] | --agent-unregister \
+         (the launch agent)"
+    );
     println!(
         "--read PATH (alone; automation builds: no window, answers the commands of the standard \
          input about the saved recording at PATH)"
@@ -301,8 +306,8 @@ mod tests {
                 assert_eq!(
                     parsed.err().map(|error| error.to_string()),
                     Some(
-                        "--agent and --agent-register take nothing but --files PATH, and \
-                         --agent-unregister nothing"
+                        "--agent and --agent-register take nothing but --files PATH and \
+                         --control SOCKET, and --agent-unregister nothing"
                             .to_owned()
                     )
                 );
@@ -316,6 +321,7 @@ mod tests {
         an_agent_with_a_timed_run_is_refused: ["--agent", "--seconds", "5"];
         an_agent_with_files_and_a_page_is_refused:
             ["--agent", "--files", "/scratch/f", "--page", "memory-dashboard"];
+        an_agent_with_a_socket_and_no_files_is_refused: ["--agent", "--control", "/scratch/s"];
         an_unregistering_with_files_is_refused: ["--agent-unregister", "--files", "/scratch/f"];
     }
 

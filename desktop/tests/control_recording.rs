@@ -25,21 +25,27 @@ fn a_build_without_the_automation_feature_says_what_a_recording_needs() {
 fn a_build_without_the_automation_feature_plays_and_obeys_nothing() {
     // Goal: the app a release ships shows only what the Mac read and takes no command, since
     // both are for a check of the app and neither is for its user.
-    // Method: start `flightdeck` without the feature to play a text and to open a socket, and
-    // read how each ends and that neither left a recording behind.
+    // Method: start `flightdeck` without the feature to play a text, to open a socket and to
+    // register an agent that opens one, and read how each ends and that none left a recording.
     let folder = std::env::temp_dir().join(format!("flightdeck-refused-{}", std::process::id()));
-    for (flag, value) in [("--play", "/tmp/none.txt"), ("--control", "/tmp/none.sock")] {
+    let asked: [&[&str]; 3] = [
+        &["--play", "/tmp/none.txt"],
+        &["--control", "/tmp/none.sock"],
+        &["--control", "/tmp/none.sock", "--agent-register"],
+    ];
+    for options in asked {
         let output = std::process::Command::new(env!("CARGO_BIN_EXE_flightdeck"))
             .arg("--files")
             .arg(&folder)
-            .args([flag, value])
+            .args(options)
             .output()
             .unwrap();
 
-        assert_eq!(output.status.code(), Some(1), "{flag}");
+        assert_eq!(output.status.code(), Some(1), "{options:?}");
         let reported = std::str::from_utf8(&output.stderr).unwrap();
-        assert!(reported.contains("automation"), "{reported}");
-        assert!(!folder.exists(), "{flag}");
+        let refusal = "needs a build with the automation feature";
+        assert!(reported.contains(refusal), "{reported}");
+        assert!(!folder.exists(), "{options:?}");
     }
 }
 
@@ -67,10 +73,11 @@ fn a_run_takes_one_source() {
     // names none is told what to name.
     // Method: give the CLI both a recording and a socket, a start and a socket, then nothing,
     // and read how each run ends.
-    let sources: [&[&str]; 4] = [
+    let sources: [&[&str]; 5] = [
         &["--recording", "/tmp/none", "--socket", "/tmp/none.sock"],
         &["--start", "/tmp/none", "--socket", "/tmp/none.sock"],
         &["--descriptor-trial", "both", "--recording", "/tmp/none"],
+        &["--installed", "release", "--socket", "/tmp/none.sock"],
         &[],
     ];
 
@@ -87,9 +94,26 @@ fn a_run_takes_one_source() {
         assert_eq!(output.stdout, b"");
         let reported = std::str::from_utf8(&output.stderr).unwrap();
         let refusal = "give one of --socket PATH, --recording PATH, \
-                       --descriptor-trial MODE or --start FOLDER";
+                       --descriptor-trial MODE, --start FOLDER or --installed IDENTITY";
         assert!(reported.contains(refusal), "{reported}");
     }
+}
+
+#[test]
+fn a_run_about_the_installed_app_takes_no_command() {
+    // Goal: a check that means to drive an app learns that the installed one cannot be driven,
+    // rather than read a reply that dropped its command.
+    // Method: ask the CLI about the installed app beside a command, and read how it ends.
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_flightctl"))
+        .args(["--installed", "release", "--command", "state"])
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(output.stdout, b"");
+    let reported = std::str::from_utf8(&output.stderr).unwrap();
+    let refusal = "--installed takes no --command, since that app takes none";
+    assert!(reported.contains(refusal), "{reported}");
 }
 
 // Clippy lets a test unwrap only inside a module marked as a test's.

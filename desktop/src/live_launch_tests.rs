@@ -43,6 +43,21 @@ fn an_agent_reopens_over_its_named_files_without_the_users_preferences() {
 }
 
 #[test]
+fn an_agent_that_takes_commands_is_the_one_a_user_has() {
+    // Goal: a check of the agent's life meets the agent users have, its menu bar item included,
+    // while a window started only to be driven stays out of the user's menu bar.
+    // Method: prepare both with a socket and read what each reopens as.
+    let agent = options_of(&["--agent", "--files", "/tmp/files", "--control", "/tmp/s"]);
+    let driven = options_of(&["--files", "/tmp/files", "--control", "/tmp/s"]);
+
+    let (agent, _) = prepare(&agent, None).unwrap();
+    let (driven, _) = prepare(&driven, None).unwrap();
+
+    assert!(!agent.reopening.unwrap().controlled);
+    assert!(driven.reopening.unwrap().controlled);
+}
+
+#[test]
 fn a_launch_on_named_files_keeps_preferences_in_the_folder_it_names() {
     // Prepare such a launch and check where it keeps them.
     let options = options_of(&["--files", "/tmp/files", "--preferences", "/tmp/kept"]);
