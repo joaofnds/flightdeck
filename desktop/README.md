@@ -302,6 +302,9 @@ itself for it, since a gliding chart is a surface of its own. The socket screens
 five seconds for the readings and reports in `settled` whether they arrived.
 `capture PATH` saves the shown window as it stands on the screen, with the gliding charts, at once and without waiting for readings. It refuses a hidden window. Builds without the feature refuse `--control`.
 
+A screenshot draws each chart anew, without the points the window still carries out over the left
+edge. Its lines can therefore start up to one point to the right of where the window's do.
+
 A live window whose readings are known beforehand is one that plays a text.
 `flightctl --start FOLDER --play READINGS` starts the app on `recording_play`, which stands in for
 its recorder and writes the seconds the text states as they pass. The text's statements are those of
@@ -381,6 +384,11 @@ target/debug/flightctl --recording /tmp/stated-recording \
 ```
 
 A build without the feature, as the bundle's is, refuses `--read`.
+
+Read the original for a range over five hours. A copy of a recording has files of new identities,
+so its hour and day summaries are refused
+([recording-format.md](../docs/recording-format.md)), and each minute is read instead. On a busy
+day that took more memory than a read may, and the page said to try a shorter range.
 
 ### A dashboard from a description
 
