@@ -32,7 +32,16 @@ impl<'buffer> Writer<'buffer> {
         self.buffer.len().strict_sub(self.length)
     }
 
+    #[inline]
     pub fn unsigned(&mut self, value: u64) -> Result<(), Refusal> {
+        if value < 128 {
+            return self.byte(u8::try_from(value).unwrap_or_else(|_| unreachable!()));
+        }
+        if let Some(room) = self.buffer[self.length..].first_chunk_mut::<VARINT_BYTES_MAX>() {
+            self.length = self.length.strict_add(unsigned_bytes(value, room));
+            return Ok(());
+        }
+        // A short tail may still fit this integer. Stage it so a refusal changes no bytes.
         let mut bytes = [0_u8; VARINT_BYTES_MAX];
         let count = unsigned_bytes(value, &mut bytes);
         self.bytes(&bytes[..count])

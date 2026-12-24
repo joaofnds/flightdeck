@@ -1,4 +1,4 @@
-use super::{Cursor, Writer, zigzag, zigzag_decode};
+use super::{Cursor, VARINT_BYTES_MAX, Writer, zigzag, zigzag_decode};
 use crate::Refusal;
 
 macro_rules! unsigned_round_trip {
@@ -99,12 +99,46 @@ mod when_the_bytes_are_damaged {
 }
 
 #[test]
-fn a_full_buffer_refuses_a_write_and_keeps_what_it_held() {
-    // Goal: a writer never writes past its buffer.
-    // Method: write into a one-byte buffer a value that needs two.
-    let mut buffer = [0_u8; 1];
-    let mut writer = Writer::new(&mut buffer);
+fn each_integer_writes_its_exact_bytes_or_leaves_the_buffer_untouched() {
+    // Goal: the room left after a prefix never changes an integer's encoding.
+    // Method: try every tail size at each LEB128 width and compare the entire buffer.
+    for width in 1..=VARINT_BYTES_MAX {
+        let value = 1_u64 << (7 * (width - 1));
+        let mut bytes = [0x80; VARINT_BYTES_MAX];
+        bytes[width - 1] = 1;
+        check_tails(value, &bytes[..width]);
+    }
+    check_tails(0, &[0]);
+    check_tails(127, &[127]);
+    check_tails(624_485, &[0xE5, 0x8E, 0x26]);
+    check_tails(
+        u64::MAX,
+        &[0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 1],
+    );
+}
 
-    assert_eq!(writer.unsigned(300), Err(Refusal));
-    assert_eq!(writer.length(), 0);
+fn check_tails(value: u64, bytes: &[u8]) {
+    for room in 0..=VARINT_BYTES_MAX + 1 {
+        let mut buffer = [0xAA; VARINT_BYTES_MAX + 2];
+        let mut writer = Writer::new(&mut buffer[..=room]);
+        writer.byte(0x55).unwrap();
+
+        let result = writer.unsigned(value);
+
+        let mut expected = [0xAA; VARINT_BYTES_MAX + 2];
+        expected[0] = 0x55;
+        if room < bytes.len() {
+            assert_eq!(result, Err(Refusal), "value {value}, room {room}");
+            assert_eq!(writer.length(), 1, "value {value}, room {room}");
+        } else {
+            assert_eq!(result, Ok(()), "value {value}, room {room}");
+            assert_eq!(
+                writer.length(),
+                1 + bytes.len(),
+                "value {value}, room {room}"
+            );
+            expected[1..=bytes.len()].copy_from_slice(bytes);
+        }
+        assert_eq!(buffer, expected, "value {value}, room {room}");
+    }
 }
