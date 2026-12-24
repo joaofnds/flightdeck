@@ -19,6 +19,7 @@ use crate::programs::ProgramDictionary;
 use crate::tracker::{Event, EventCreation, EventIdentity, Noticed};
 
 mod births;
+mod blocks;
 mod exits;
 mod identity;
 mod minimum;
@@ -165,6 +166,18 @@ struct TickRead {
 }
 
 impl TickRead {
+    fn as_read(&self) -> ProcessesRead<'_> {
+        ProcessesRead {
+            processes: &self.processes,
+            identities: &self.identities,
+            events: &self.events,
+            event_identities: &self.event_identities,
+            listing: &self.listing,
+            swept: &self.swept,
+            before_awake_ns: self.before_awake_ns,
+        }
+    }
+
     /// A tick that follows one read at `awake_ns`.
     fn after(awake_ns: u64) -> Self {
         Self {
@@ -253,15 +266,7 @@ fn fill_from(recording_pid: i32) -> SecondFill {
 /// The second `fill` makes of `read` at tick `tick`.
 fn second_of(fill: &mut SecondFill, read: &TickRead, tick: u64) -> Second {
     let mut second = Second::new();
-    let read = ProcessesRead {
-        processes: &read.processes,
-        identities: &read.identities,
-        events: &read.events,
-        event_identities: &read.event_identities,
-        listing: &read.listing,
-        swept: &read.swept,
-        before_awake_ns: read.before_awake_ns,
-    };
+    let read = read.as_read();
     fill.fill_processes(&mut second, &read, tick, &|reference| reference.number());
     second
 }
@@ -881,13 +886,10 @@ fn interning_and_a_reclaim_allocate_nothing() {
 }
 
 #[test]
-fn a_run_meeting_far_more_pids_than_its_entries_keeps_the_state_of_those_alive() {
-    // Goal: the fill keeps each process's state from one tick to the next in entries for the
-    // processes macOS runs at once, not for every pid, so a run that forks across the whole pid
-    // space touches the memory of the processes alive, and none is left out.
-    // Method: read enough ticks of 5 processes, each tick 4 new pids, the last tick's 5 listed,
-    // to meet twice as many pids as the fill has entries, and count the rows left out and the
-    // change of the one process alive throughout.
+fn a_run_reusing_pids_keeps_the_state_of_those_alive() {
+    // Goal: a long run reuses entries without losing the readings of live processes.
+    // Method: cycle through 90,000 PIDs twice, four replacements per tick,
+    // alongside the same long-running process.
     let mut fill = SecondFill::with_room(
         Room {
             cpus: 1,
@@ -896,7 +898,7 @@ fn a_run_meeting_far_more_pids_than_its_entries_keeps_the_state_of_those_alive()
         },
         RECORDING_PID,
     );
-    let ticks = u64::try_from(fill.process_entries_count() / 2).unwrap();
+    let ticks = 45_000;
     let alive = measured(creation(1, 0), 1);
     let mut left_out = 0;
     let mut last = Err(None);

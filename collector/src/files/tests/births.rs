@@ -221,11 +221,10 @@ mod when_its_start_does_not_say_what_the_tick_added {
     }
 
     #[test]
-    fn an_exit_whose_earlier_reading_found_no_room_has_no_change() {
-        // Goal: a process the tick before read just after its clock was counted then, so an exit
-        // that can no longer reach that reading counts nothing again.
-        // Method: read one process more than the room for displaced readings, give every pid to
-        // another process at the next tick, and exit the first process of the last pid.
+    fn displaced_readings_beyond_one_event_block_still_count_only_the_change() {
+        // Goal: keep every swept baseline so an exit cannot count its earlier CPU twice.
+        // Method: replace one PID more than an event block holds, then exit the old
+        // owner of the last PID with 90 units of CPU, 70 already counted.
         let last = i32::try_from(EVENTS_PER_TICK_MAX).unwrap() + 1;
         let pids = || (1..=last).zip(1_u64..);
         let read_of = |pid, start| {
@@ -243,12 +242,13 @@ mod when_its_start_does_not_say_what_the_tick_added {
         let ended = creation(u64::from(last.cast_unsigned()), 0);
         let next = replaced.exit(last, ended, started(BEFORE_AWAKE_NS, 90).usage);
         let mut fill = fill();
-        second_of(&mut fill, &first, 2);
+        let earlier = second_of(&mut fill, &first, 2);
 
         let second = second_of(&mut fill, &next, 3);
 
+        assert_eq!(user_time(earlier.processes.last().unwrap()), Ok(70));
         let row = second.processes.last().unwrap();
         assert_eq!(row.identity.unique_id, ended.unique_id);
-        assert_eq!(user_time(row), Err(Some(Absence::NoBaseline)));
+        assert_eq!(user_time(row), Ok(20));
     }
 }
