@@ -1075,8 +1075,12 @@ fn key_inline(key: &KeyText, (shape, name_max): (Swatch, Pixels)) -> Div {
 }
 
 /// What a press on `key` is known by, and the App it singles out.
-fn key_press(key: &KeyText) -> (String, Option<AppKeyed>) {
-    (format!("board-key-{}", key.name), key.app.clone())
+fn key_press(key: &KeyText) -> (String, &str, Option<AppKeyed>) {
+    (
+        format!("board-key-{}", key.name),
+        &key.name,
+        key.app.clone(),
+    )
 }
 
 /// What a test finds the reading of `key` in the key of `chart` by.

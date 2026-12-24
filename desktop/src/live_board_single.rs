@@ -123,7 +123,7 @@ impl LiveDashboard {
     pub(crate) fn board_single_press(
         &self,
         named: gpui::Div,
-        (id, app): (String, Option<AppKeyed>),
+        (id, name, app): (String, &str, Option<AppKeyed>),
         cx: &Context<Self>,
     ) -> gpui::AnyElement {
         let singles = !self.simple_shown() && self.edit().is_none();
@@ -134,6 +134,7 @@ impl LiveDashboard {
         named
             .id(gpui::SharedString::from(id))
             .role(gpui::Role::Button)
+            .aria_label(format!("Only {name} in color"))
             .rounded(px(4.0))
             .hover(|style| style.bg(rgb(ink::SELECTED)))
             .on_click(cx.listener(move |page, _, _, cx| page.board_single_out(&app, cx)))

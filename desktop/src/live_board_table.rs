@@ -412,7 +412,8 @@ impl LiveDashboard {
             let sorted = sort.column == column;
             let arrow = if sort.ascending() { "↑" } else { "↓" };
             div()
-                .id(column.title())
+                // The table has a button called Processes too.
+                .id(format!("board-sort-{}", column.title()))
                 .debug_selector(move || format!("board-sort:{}", column.title()))
                 .role(gpui::Role::Button)
                 .aria_label(format!("Sort by {}", column.title()))
@@ -479,11 +480,12 @@ impl LiveDashboard {
                     return Some(board_table_awaited(row.depth).into_any_element());
                 }
                 let look = RowLook::of(row, table)?;
+                let id = board_table_row_id(row, table);
                 let opens = row.opens(table);
                 let chevron = opens
                     .as_ref()
                     .map(|opens| self.board_table_chevron(opens, look.owner, cx));
-                let drawn = board_table_row(&look, chevron, (meter, biggest), widths);
+                let drawn = board_table_row(&look, chevron, (meter, biggest), widths).id(id);
                 Some(if row.shows == Shows::App {
                     self.board_table_app(look.owner, drawn, cx)
                 } else if let Some(opens) = opens {
@@ -804,12 +806,20 @@ fn indent(depth: usize) -> Pixels {
     px(CHEVRON) * depth.strict_add(1).to_f32().unwrap_or(1.0)
 }
 
+/// What tells a row from every other, which its name does not, since two Apps can share one and a
+/// program can run under several.
+fn board_table_row_id(row: &TableRow, table: &BoardTable) -> gpui::SharedString {
+    let key = |owner: Option<&BoardApp>| owner.map(|owner| owner.key.clone());
+    let (app, owner) = (key(row.app(table)), key(row.owner(table)));
+    format!("board-row:{}:{app:?}:{owner:?}", row.depth).into()
+}
+
 fn board_table_row(
     look: &RowLook<'_>,
     chevron: Option<gpui::Stateful<Div>>,
     (meter, biggest): (Column, f64),
     widths: Widths,
-) -> gpui::Stateful<Div> {
+) -> Div {
     let RowLook { owner, color, .. } = *look;
     let share = match meter.value(owner) {
         Some(value) if biggest > 0.0 => (value / biggest).to_f32().unwrap_or(0.0).min(1.0),
@@ -828,7 +838,6 @@ fn board_table_row(
     };
 
     div()
-        .id(gpui::SharedString::from(selector.clone()))
         .debug_selector(move || selector)
         .w_full()
         .h(px(ROW_HEIGHT))

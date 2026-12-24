@@ -145,7 +145,11 @@ impl LiveDashboard {
             .map(|band| {
                 let named = flow_name(band, format, (reaches.apps.to, reaches.names - gap));
                 let name = &band.share.name;
-                let pressed = (format!("flow-single-{name}"), self.flow_app(part, name));
+                let pressed = (
+                    format!("flow-single-{name}"),
+                    name.as_str(),
+                    self.flow_app(part, name),
+                );
                 self.board_single_press(named, pressed, cx)
             })
             .chain(programs.map(|band| {
@@ -224,7 +228,8 @@ impl LiveDashboard {
         let inner = flow::busiest(&shares, lines).and_then(|(index, app)| {
             let programs = self.board_programs()?;
             let parts = &programs.parts;
-            (programs.app_name().as_ref() == Some(&app.name))
+            // The chart numbers an App whose name another has, so its name is not the App's own.
+            (programs.app == self.flow_app(part, &app.name))
                 .then(|| flow::inner(&shares, index, parts, (room, part.calm())))
         });
         (shares, inner.unwrap_or_default())

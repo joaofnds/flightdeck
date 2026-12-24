@@ -28,7 +28,7 @@ pub(super) struct ProgramsAsked {
 pub(crate) struct Programs {
     asked: ProgramsAsked,
     /// The App's key, none where no App read anything.
-    pub(super) app: Option<AppKeyed>,
+    pub(crate) app: Option<AppKeyed>,
     /// Each program and its part of the App's reading, the largest first.
     pub(crate) parts: Vec<(String, f32)>,
 }
@@ -82,6 +82,7 @@ impl Programs {
     }
 
     /// The App's name, as a chart gives it.
+    #[cfg(test)]
     pub(crate) fn app_name(&self) -> Option<String> {
         let (kind, key) = self.app.as_ref()?;
         Some(app_name(*kind, key))
