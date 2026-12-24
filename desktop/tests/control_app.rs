@@ -34,6 +34,9 @@ mod automation {
             let app = Self { folder };
             let started = app.flightctl("--start", &app.folder, options);
             assert_eq!(started.len(), 1);
+            // The app opens a window no larger than the display, and a control past the window's
+            // edge is in no list, so a small display would hide some of what a test asks for.
+            app.ask("resize 1320 2400");
             app
         }
 

@@ -281,6 +281,9 @@ name the window shows twice, which `press #PLACE` tells apart, and a control out
 Both read the accessibility tree the app gives macOS, so no command needs a list of controls, and a
 control `controls` leaves out or gives no name is one VoiceOver cannot reach either.
 `tests/control_app.rs` walks every page this way and fails over a control with no name.
+The app opens a window no larger than the display, and what lies past the window's edge is in no
+list, so a check that must pass on any Mac first sets a size, such as `resize 1320 2400`, which may
+pass the display's.
 `hovers` reports the latest 64 chart hovers, oldest
 first, each with its page, its second and `complete_ms`, the time the app measured from
 handling the pointer move to the page holding that second's complete readings. It is null
