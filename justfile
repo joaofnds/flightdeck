@@ -171,7 +171,7 @@ desktop-clippy: sweep
 # Build a test build of the app, which takes commands, with flightctl, which sends them, and the
 # helpers the app starts beside it.
 desktop-automation: sweep
-    cargo build --locked -p collector --bin collector --bin recording_build
+    cargo build --locked -p collector --bin collector --bin recording_build --bin recording_play
     cargo build --locked --manifest-path desktop/Cargo.toml
 
 # Run a test build's window, recording into FILES and charting them, built from one commit.
@@ -185,7 +185,7 @@ desktop-files files: sweep
 # feature go first, since each run of the tests builds target/debug/flightdeck anew, and the
 # build the recipe leaves there is then the one that takes commands.
 desktop-test: sweep
-    cargo build --locked -p collector --bin collector --bin recording_build
+    cargo build --locked -p collector --bin collector --bin recording_build --bin recording_play
     cargo test --locked --manifest-path desktop/Cargo.toml --no-default-features \
         --bin flightdeck --test control_recording
     cargo test --locked --manifest-path desktop/Cargo.toml

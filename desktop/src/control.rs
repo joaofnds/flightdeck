@@ -1465,6 +1465,7 @@ fn state(dashboard: &LiveDashboard, window: &Window, cx: &App) -> Value {
         "requested_second": dashboard.request.second,
         "selected_second": dashboard.shown_second(),
         "status": dashboard.status(),
+        "recorder_pid": crate::live_launch::collector_pid(cx),
         "recording_status": crate::live_launch::collector_status(cx),
         "error": dashboard.page_error(cx),
         "hover_second": dashboard.chart_hover.as_ref().map(|hover| hover.second),

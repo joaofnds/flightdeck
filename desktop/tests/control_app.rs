@@ -19,11 +19,34 @@ mod automation {
         /// Starts an app in the folder `label` names, which is short, since macOS takes a socket's
         /// path of at most 103 bytes.
         fn start(label: &str) -> Self {
+            Self::start_with(label, &[])
+        }
+
+        /// Starts an app that shows the seconds `readings` states in place of this Mac's.
+        fn start_playing(label: &str, readings: &str) -> Self {
+            let text = scratch::directory().join(format!("{label}.txt"));
+            std::fs::write(&text, readings).unwrap();
+            Self::start_with(label, &["--play", text.to_str().unwrap()])
+        }
+
+        fn start_with(label: &str, options: &[&str]) -> Self {
             let folder = scratch::directory().join(label);
             let app = Self { folder };
-            let started = app.flightctl("--start", &app.folder, &[]);
+            let started = app.flightctl("--start", &app.folder, options);
             assert_eq!(started.len(), 1);
             app
+        }
+
+        /// Asks for the state until `reached` holds of it, for at most ten seconds.
+        fn state_once(&self, reached: impl Fn(&Value) -> bool) -> Value {
+            for _ in 0..100 {
+                let state = self.ask("state");
+                if reached(&state) {
+                    return state;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            panic!("the app did not get there: {}", self.ask("state"));
         }
 
         /// The result of `command`, which the app must accept.
@@ -42,17 +65,14 @@ mod automation {
 
         fn reply(&self, command: &str) -> Value {
             let socket = self.folder.join("control.sock");
-            let mut replies = self.flightctl("--socket", &socket, &[command]);
+            let mut replies = self.flightctl("--socket", &socket, &["--command", command]);
             assert_eq!(replies.len(), 1);
             replies.remove(0)
         }
 
-        fn flightctl(&self, flag: &str, path: &std::path::Path, commands: &[&str]) -> Vec<Value> {
+        fn flightctl(&self, flag: &str, path: &std::path::Path, options: &[&str]) -> Vec<Value> {
             let mut run = Command::new(env!("CARGO_BIN_EXE_flightctl"));
-            run.arg(flag).arg(path);
-            for command in commands {
-                run.args(["--command", command]);
-            }
+            run.arg(flag).arg(path).args(options);
             let output = run.output().unwrap();
             let log = std::fs::read_to_string(self.folder.join("flightdeck.log"));
             let text = std::str::from_utf8(&output.stdout).unwrap();
@@ -227,6 +247,71 @@ usage user_ns 300000000
             app.refusal("main-menu pick Nothing"),
             "no menu has an item \"Nothing\"; main-menu lists them"
         );
+    }
+
+    /// Two seconds of the past, then a spike, two missed ticks and a recorder that stops.
+    const EVENTFUL: &str = "\
+cpus 1 1
+second 1000
+process 100 alpha /Applications/Alpha.app
+usage user_ns 100000000
+second 1001
+process 100 alpha /Applications/Alpha.app
+usage user_ns 100000000
+now
+second 1002
+process 100 alpha /Applications/Alpha.app
+usage user_ns 1900000000
+miss 1005
+process 100 alpha /Applications/Alpha.app
+usage user_ns 200000000
+stop the test ends it
+second 1006
+process 100 alpha /Applications/Alpha.app
+usage user_ns 200000000
+";
+
+    #[test]
+    fn a_live_window_shows_a_spike_a_gap_and_a_stopped_recorder() {
+        // Goal: what a live window draws of a busy second, of ticks its recorder missed and of a
+        // recorder that stops is checked against readings known beforehand, which this Mac's own
+        // never are.
+        // Method: play a text that states all three, wait until the app says the recorder stopped,
+        // and read the graph's points. Then wait for the recorder the app starts in its place.
+        let app = App::start_playing("play", EVENTFUL);
+        app.ask("navigate everything");
+        let recorder = app.state_once(|state| state["recorder_pid"].is_number());
+
+        let stopped = app.state_once(|state| {
+            let said = state["recording_status"][0].as_str();
+            said.is_some_and(|said| said.contains("the test ends it"))
+        });
+        app.ask("wait");
+        let chart = app.ask("chart board-cpu");
+        let points = chart["points"].as_array().unwrap();
+        let first = points[0]["first_second"].as_u64().unwrap();
+        let read: Vec<_> = points
+            .iter()
+            .map(|point| {
+                let second = point["first_second"].as_u64().unwrap();
+                (second - first, point["readings"][0].as_str().unwrap())
+            })
+            .collect();
+
+        // A run's first second and one after a missed tick have no rate, so each reads nothing and
+        // never zero.
+        let expected = [
+            (0, "No reading"),
+            (1, "0.1 cores"),
+            (2, "1.9 cores"),
+            (5, "No reading"),
+        ];
+        assert_eq!(read, expected);
+        assert_eq!(stopped["recorder_pid"], Value::Null);
+        app.state_once(|state| {
+            let pid = &state["recorder_pid"];
+            pid.is_number() && *pid != recorder["recorder_pid"]
+        });
     }
 
     #[test]

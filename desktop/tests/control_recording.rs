@@ -20,6 +20,29 @@ fn a_build_without_the_automation_feature_says_what_a_recording_needs() {
     assert!(reported.contains(refusal), "{reported}");
 }
 
+#[cfg(not(feature = "automation"))]
+#[test]
+fn a_build_without_the_automation_feature_plays_and_obeys_nothing() {
+    // Goal: the app a release ships shows only what the Mac read and takes no command, since
+    // both are for a check of the app and neither is for its user.
+    // Method: start `flightdeck` without the feature to play a text and to open a socket, and
+    // read how each ends and that neither left a recording behind.
+    let folder = std::env::temp_dir().join(format!("flightdeck-refused-{}", std::process::id()));
+    for (flag, value) in [("--play", "/tmp/none.txt"), ("--control", "/tmp/none.sock")] {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_flightdeck"))
+            .arg("--files")
+            .arg(&folder)
+            .args([flag, value])
+            .output()
+            .unwrap();
+
+        assert_eq!(output.status.code(), Some(1), "{flag}");
+        let reported = std::str::from_utf8(&output.stderr).unwrap();
+        assert!(reported.contains("automation"), "{reported}");
+        assert!(!folder.exists(), "{flag}");
+    }
+}
+
 #[test]
 fn a_read_of_more_than_one_recording_is_refused() {
     // Goal: a launch that names a recording to read and anything more is refused in every

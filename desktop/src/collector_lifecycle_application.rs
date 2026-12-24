@@ -212,6 +212,13 @@ pub fn collector_runs(cx: &App) -> bool {
     cx.has_global::<Collection>()
 }
 
+/// The process that records, where one runs.
+#[cfg(feature = "automation")]
+pub fn collector_pid(cx: &App) -> Option<u32> {
+    let collection = cx.try_global::<Collection>()?;
+    collection.session.pid()
+}
+
 pub fn collector_status(cx: &App) -> Option<(String, bool)> {
     cx.try_global::<Collection>()
         .and_then(|collection| collection.session.status())

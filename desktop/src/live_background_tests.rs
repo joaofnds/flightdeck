@@ -412,6 +412,7 @@ impl BackgroundHarness {
         let session = RecordingProcess::new(Configuration {
             binary: PathBuf::from("/nonexistent/collector"),
             recording: files.clone(),
+            played: None,
         });
         let reopening = Reopening {
             files,

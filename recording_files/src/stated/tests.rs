@@ -39,6 +39,33 @@ fn sleep_advances_the_tick_and_continuous_clock_but_gives_no_rate_at_wake() {
 }
 
 #[test]
+fn a_missed_tick_advances_every_clock_and_gives_no_rate_after_it() {
+    // Goal: a second stated after a missed tick stands where the collector's own would, in the same
+    // run, with a gap in the tick numbers and no elapsed time.
+    // Method: miss two ticks of three seconds and read the clocks from the open file.
+    let output = output("miss");
+    let written = write("second 6000\nmiss 6003\nsecond 6004\n", &output);
+    assert_eq!(written, Ok(3));
+    let open = std::fs::read_dir(output.join("open")).unwrap();
+    let paths: Vec<_> = open.map(|entry| entry.unwrap().path()).collect();
+    assert_eq!(paths.len(), 1);
+    let mut file = crate::open_file::DecodedFile::new();
+
+    let status = crate::open_file::OpenFileReader::new()
+        .read(&std::fs::File::open(&paths[0]).unwrap(), &mut file);
+
+    assert!(!status.stopped_early);
+    let ticks = &file.tables.ticks;
+    assert_eq!(ticks.len(), 3);
+    assert_eq!(ticks[1].tick, 3);
+    assert_eq!(ticks[1].continuous_ns, 4_000_000_000);
+    assert_eq!(ticks[1].awake_ns, 4_000_000_000);
+    assert_eq!(ticks[1].elapsed_ns, None);
+    assert_eq!(ticks[2].tick, 4);
+    assert_eq!(ticks[2].elapsed_ns, Some(1_000_000_000));
+}
+
+#[test]
 fn write_writes_the_readings_the_text_states() {
     // Goal: the recording holds each second the text states, with the readings stated for it.
     // Method: state three seconds of one CPU, idle, then busy 30 and 60 of its 100 ticks, each

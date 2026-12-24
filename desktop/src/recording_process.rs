@@ -39,6 +39,15 @@ pub(super) struct Configuration {
     /// The collector of this build, which records into files with `--files`.
     pub binary: PathBuf,
     pub recording: PathBuf,
+    /// The text whose seconds stand in for the Mac's, which the binary plays in place of a
+    /// collector.
+    pub played: Option<Played>,
+}
+
+/// A text of stated readings, whose first second is the wall second `began`.
+pub(super) struct Played {
+    pub readings: PathBuf,
+    pub began: u64,
 }
 
 impl Configuration {
@@ -50,6 +59,13 @@ impl Configuration {
             .arg("--files")
             .arg(&self.recording)
             .arg("--until-input-ends");
+        if let Some(played) = &self.played {
+            command
+                .arg("--readings")
+                .arg(&played.readings)
+                .arg("--began")
+                .arg(played.began.to_string());
+        }
         command
     }
 }
@@ -135,6 +151,12 @@ impl RecordingProcess {
         if self.policy.step(now) == Action::Start {
             self.start(now);
         }
+    }
+
+    /// The process that records, where one runs.
+    #[cfg(feature = "automation")]
+    pub fn pid(&self) -> Option<u32> {
+        self.running.as_ref().map(|running| running.child.id())
     }
 
     pub fn status(&self) -> Option<(String, bool)> {

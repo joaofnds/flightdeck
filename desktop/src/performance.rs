@@ -14,6 +14,8 @@ pub struct Options {
     pub seconds: Option<u32>,
     /// The control socket an automation build listens on, with its window hidden.
     pub control: Option<std::path::PathBuf>,
+    /// The text whose stated seconds an automation build shows as they pass, in place of the Mac's.
+    pub play: Option<std::path::PathBuf>,
     /// What the launch asks of the app's launch agent, if anything.
     pub agent: Option<crate::agent::Request>,
     /// Whether the launch named no argument, as an open from Finder or the Dock does, so it asks
@@ -42,6 +44,7 @@ impl Options {
             named_minutes: None,
             seconds: None,
             control: None,
+            play: None,
             agent: None,
             bare: arguments.is_empty(),
         };
@@ -114,10 +117,11 @@ impl Options {
     /// A timed window, or one under the control socket, observes a build, which must not cost the
     /// user their recording, so it records into files of its own.
     fn validate_observed(&self) -> Result<(), &'static str> {
-        let observed = self.seconds.is_some() || self.control.is_some();
+        let observed = self.seconds.is_some() || self.control.is_some() || self.play.is_some();
         if observed && self.files.is_none() {
             return Err(
-                "--seconds and --control record into the files --files names, never the user's own",
+                "--seconds, --control and --play record into the files --files names, never \
+                 the user's own",
             );
         }
         Ok(())
@@ -153,6 +157,9 @@ impl Options {
             }
             "--control" => {
                 self.control = Some(value("--control needs a socket path")?.into());
+            }
+            "--play" => {
+                self.play = Some(value("--play needs a text's path")?.into());
             }
             "--minutes" => {
                 let minutes = value("--minutes needs a value")?.parse()?;
@@ -240,7 +247,8 @@ fn parse_argument_help() -> ! {
         "flightdeck [--files PATH] [--page ROUTE] [--minutes 15|60]\n\
          [--preferences FOLDER] (with --files)\n\
          [--seconds 1..1800] (with --files)\n\
-         [--control SOCKET] (with --files; automation builds: hidden window, socket commands)"
+         [--control SOCKET] (with --files; automation builds: hidden window, socket commands)\n\
+         [--play READINGS] (with --files; automation builds: shows a text's stated seconds)"
     );
     println!("[--agent | --agent-register] [--files PATH] | --agent-unregister (the launch agent)");
     println!(
@@ -415,8 +423,8 @@ mod tests {
                 assert_eq!(
                     parsed.err().map(|error| error.to_string()),
                     Some(
-                        "--seconds and --control record into the files --files names, never the \
-                         user's own"
+                        "--seconds, --control and --play record into the files --files names, \
+                         never the user's own"
                             .to_owned()
                     )
                 );

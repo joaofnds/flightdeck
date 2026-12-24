@@ -13,6 +13,9 @@
 //! - `wake WALL_SECOND`: the first reading after sleeping through at least one second.
 //!   The schedule and continuous clock advance through sleep. The awake clock advances one
 //!   second and rates resume on the next consecutive tick.
+//! - `miss WALL_SECOND`: the first reading after the collector missed at least one tick while the
+//!   Mac was awake. Every clock advances through the ticks missed, and rates resume on the next
+//!   consecutive tick.
 //! - `reading NAME[.INSTANCE] VALUE`: a whole-Mac reading of the second, by its name in
 //!   `machine::MACHINE_READINGS`, of instance 0 where the statement names none. A counter's value
 //!   is its change in the second. A reading the second does not state is missing from it.
@@ -54,6 +57,8 @@ const READINGS_MAX: usize = 4_096;
 const PROCESSES_MAX: usize = 1_024;
 const PROGRAMS_MAX: usize = 1_024;
 const RUNS_MAX: u8 = 255;
+/// What a session's number is multiplied by to number its runs.
+const RUNS: u128 = 1 << 8;
 
 const _: () = assert!(READINGS_MAX <= MACHINE_SERIES_MAX);
 const _: () = assert!(PROCESSES_MAX <= SECOND_PROCESSES_MAX);
@@ -88,26 +93,13 @@ pub fn write(text: &str, output: &Path) -> Result<u64, String> {
 
 /// Appends each second `text` states to a recording it makes at `output`.
 fn write_seconds(text: &str, output: &Path) -> Result<u64, String> {
-    let recording =
-        Recording::open(output).map_err(|refusal| format!("{}: {refusal}", output.display()))?;
-    let mut writing = Writing {
-        recording,
-        cpus: None,
-        run: None,
-        runs: 0,
-        second: Second::new(),
-        stated: false,
-        usages_stated: None,
-        seconds: 0,
-    };
-
+    let mut writing = Writing::open(output, WRITTEN)?;
     for (index, line) in text.lines().enumerate() {
         writing
             .state(line)
             .map_err(|refusal| format!("line {}: {refusal}", index.strict_add(1)))?;
     }
-    writing.second_end()?;
-    writing.run_end();
+    writing.end()?;
     if writing.seconds == 0 {
         return Err("the text states no second".to_owned());
     }
@@ -115,9 +107,14 @@ fn write_seconds(text: &str, output: &Path) -> Result<u64, String> {
     Ok(writing.seconds)
 }
 
+/// The session `write` names its runs under.
+const WRITTEN: u128 = 1;
+
 /// The recording a text is written to, and the second its statements fill.
-struct Writing {
+pub struct Writing {
     recording: Recording,
+    /// What tells this text's runs from those of any other text in the recording.
+    session: u128,
     cpus: Option<[u32; 2]>,
     run: Option<RunWriting>,
     runs: u8,
@@ -139,9 +136,45 @@ struct RunWriting {
     wall_second_last: Option<u64>,
 }
 
+/// How a second stands to the one before it in its run.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Follows {
+    /// A second apart.
+    Next,
+    /// Past a sleep, through which the awake clock stood still.
+    Wake,
+    /// Past ticks the collector missed.
+    Miss,
+}
+
 impl Writing {
+    /// Opens the recording at `output`, making it where none is there, for the statements to come.
+    /// The runs they state are the ones of `session`, which no earlier text gave this recording.
+    pub fn open(output: &Path, session: u128) -> Result<Self, String> {
+        let recording = Recording::open(output)
+            .map_err(|refusal| format!("{}: {refusal}", output.display()))?;
+        Ok(Self {
+            recording,
+            session,
+            cpus: None,
+            run: None,
+            runs: 0,
+            second: Second::new(),
+            stated: false,
+            usages_stated: None,
+            seconds: 0,
+        })
+    }
+
+    /// Appends the second stated last and closes its run.
+    pub fn end(&mut self) -> Result<(), String> {
+        self.second_end()?;
+        self.run_end();
+        Ok(())
+    }
+
     /// Takes in the statement of `line`.
-    fn state(&mut self, line: &str) -> Result<(), String> {
+    pub fn state(&mut self, line: &str) -> Result<(), String> {
         let mut words = line.split_whitespace();
         let Some(statement) = words.next() else {
             return Ok(());
@@ -162,10 +195,15 @@ impl Writing {
                 self.second_end()?;
                 self.run_end();
             }
-            "second" | "wake" => {
+            "second" | "wake" | "miss" => {
                 let wall_second = number(&mut words, statement)?;
                 self.second_end()?;
-                self.second_begin(wall_second, statement == "wake")?;
+                let follows = match statement {
+                    "wake" => Follows::Wake,
+                    "miss" => Follows::Miss,
+                    _ => Follows::Next,
+                };
+                self.second_begin(wall_second, follows)?;
             }
             "reading" => {
                 let series = self.state_series(&mut words, statement)?;
@@ -321,7 +359,7 @@ impl Writing {
 
     /// Begins the second at `wall_second`, the next of its run, beginning the run where the
     /// text has begun none.
-    fn second_begin(&mut self, wall_second: u64, wake: bool) -> Result<(), String> {
+    fn second_begin(&mut self, wall_second: u64, follows: Follows) -> Result<(), String> {
         if wall_second >= WALL_DAY_END * DAY_SECONDS {
             return Err(format!(
                 "second {wall_second} is past the last day a file names"
@@ -333,24 +371,18 @@ impl Writing {
         let Some(run) = &mut self.run else {
             unreachable!("the run was begun above");
         };
-        let awake_ns = if let Some(last) = run.wall_second_last {
-            let next = last.strict_add(1);
-            if wake {
-                if wall_second <= next {
-                    return Err("wake must skip at least one second".into());
-                }
-                run.tick_next = run.tick_next.strict_add(wall_second.strict_sub(next));
-            } else if wall_second != next {
-                return Err(format!(
-                    "second {wall_second} does not follow second {last}; begin another run with \
-                     run"
-                ));
-            }
-            self.second.tick.awake_ns.strict_add(SECOND_NS)
-        } else if wake {
-            return Err("wake needs a previous second in this run".into());
-        } else {
-            SECOND_NS
+        let skipped = second_begin_skipped(run.wall_second_last, wall_second, follows)?;
+        run.tick_next = run.tick_next.strict_add(skipped);
+        let awake_seconds = match follows {
+            Follows::Next | Follows::Wake => 1,
+            Follows::Miss => skipped.strict_add(1),
+        };
+        let awake_ns = awake_seconds
+            .checked_mul(SECOND_NS)
+            .ok_or("run exceeds the awake clock")?;
+        let awake_ns = match run.wall_second_last {
+            Some(_) => self.second.tick.awake_ns.strict_add(awake_ns),
+            None => awake_ns,
         };
 
         let wall_ns = wall_second
@@ -367,7 +399,7 @@ impl Writing {
             wall_ns,
             continuous_ns,
             awake_ns,
-            elapsed_ns: (run.tick_next > 0 && !wake).then_some(SECOND_NS),
+            elapsed_ns: (run.tick_next > 0 && follows == Follows::Next).then_some(SECOND_NS),
             sources: 0,
         };
         run.tick_next = run.tick_next.strict_add(1);
@@ -378,7 +410,7 @@ impl Writing {
     }
 
     /// Appends the second being stated, where there is one, to its run.
-    fn second_end(&mut self) -> Result<(), String> {
+    pub fn second_end(&mut self) -> Result<(), String> {
         if !self.stated {
             return Ok(());
         }
@@ -435,8 +467,12 @@ impl Writing {
             facts: &encoded[..length],
         };
         let run = Run {
-            identity: [self.runs; 16],
-            boot: 1,
+            identity: self
+                .session
+                .strict_mul(RUNS)
+                .strict_add(u128::from(self.runs))
+                .to_be_bytes(),
+            boot: self.session,
             shared: Shared::new(),
         };
         let appender = Appender::new(&self.recording, run, &start)
@@ -478,6 +514,31 @@ impl RunWriting {
 
         self.programs.push(named);
         Ok(u32_from_usize(self.programs.len().strict_sub(1)))
+    }
+}
+
+/// The ticks between the one of `last`, the second before in the run, and the one of `wall_second`.
+fn second_begin_skipped(
+    last: Option<u64>,
+    wall_second: u64,
+    follows: Follows,
+) -> Result<u64, String> {
+    let Some(last) = last else {
+        return match follows {
+            Follows::Next => Ok(0),
+            Follows::Wake => Err("wake needs a previous second in this run".into()),
+            Follows::Miss => Err("miss needs a previous second in this run".into()),
+        };
+    };
+    let next = last.strict_add(1);
+    match follows {
+        Follows::Next if wall_second != next => Err(format!(
+            "second {wall_second} does not follow second {last}; begin another run with run"
+        )),
+        Follows::Next => Ok(0),
+        Follows::Wake if wall_second <= next => Err("wake must skip at least one second".into()),
+        Follows::Miss if wall_second <= next => Err("miss must skip at least one second".into()),
+        Follows::Wake | Follows::Miss => Ok(wall_second.strict_sub(next)),
     }
 }
 

@@ -16,6 +16,7 @@ fn the_recording_ticks_with_no_window_at_each_tick_of_its_source(cx: &mut TestAp
     let session = RecordingProcess::new(super::super::recording_process::Configuration {
         binary: std::path::PathBuf::from("/nonexistent/collector"),
         recording: std::path::PathBuf::from("/nonexistent/recording"),
+        played: None,
     });
     cx.update(|app| install(Box::new(session), app));
     let held: HeldTick = std::rc::Rc::default();
@@ -138,6 +139,7 @@ fn install_recording(cx: &TestAppContext, recording: &Path) {
     let session = RecordingProcess::new(super::super::recording_process::Configuration {
         binary: collector_built(),
         recording: recording.to_path_buf(),
+        played: None,
     });
     cx.update(|app| install(Box::new(session), app));
 }

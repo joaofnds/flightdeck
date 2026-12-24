@@ -1,9 +1,10 @@
 //! Sends commands to Flightdeck's pages and prints each JSON reply. `flightctl --start FOLDER`
 //! starts the `flightdeck` beside it with a hidden window, recording into the folder, and
 //! leaves it running for `flightctl --socket FOLDER/control.sock --command state` and the
-//! commands after it, until `quit`. A saved recording answers with no app running:
-//! `flightctl --recording PATH --command page` starts the `flightdeck` beside it for the run,
-//! which opens no window and ends with the run.
+//! commands after it, until `quit`. `--play READINGS` beside `--start` has that app show the
+//! seconds a text states, as they pass, in place of this Mac's. A saved recording answers with no
+//! app running: `flightctl --recording PATH --command page` starts the `flightdeck` beside it for
+//! the run, which opens no window and ends with the run.
 
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::os::unix::net::UnixStream;
@@ -41,7 +42,7 @@ fn run() -> Result<bool, String> {
         Source::Socket(socket) => run_socket(&socket, &commands),
         Source::Recording(recording) => run_headless(["--read", &recording], &commands),
         Source::Trial(mode) => run_headless(["--descriptor-trial", &mode], &commands),
-        Source::Start(folder) => run_start(&folder, &commands),
+        Source::Start { folder, play } => run_start(&folder, play.as_deref(), &commands),
     }
 }
 
@@ -52,8 +53,12 @@ enum Source {
     /// Those of the saved recording at this path, with no app running.
     Recording(String),
     Trial(String),
-    /// Those of an app this run starts in this folder and leaves running.
-    Start(String),
+    /// Those of an app this run starts in `folder` and leaves running, which shows this Mac, or the
+    /// seconds the text at `play` states.
+    Start {
+        folder: String,
+        play: Option<String>,
+    },
 }
 
 fn run_socket(socket: &str, commands: &[String]) -> Result<bool, String> {
@@ -110,8 +115,8 @@ fn run_socket_connect_starting(error: &std::io::Error) -> bool {
 
 /// Starts the `flightdeck` beside this binary in `folder`, asks it the commands, and leaves it
 /// running.
-fn run_start(folder: &str, commands: &[String]) -> Result<bool, String> {
-    run_start_with(&beside("flightdeck")?, folder, commands)
+fn run_start(folder: &str, play: Option<&str>, commands: &[String]) -> Result<bool, String> {
+    run_start_with(&beside("flightdeck")?, folder, play, commands)
 }
 
 /// Starts `flightdeck` with a hidden window that records into `folder/recording`, keeps what is
@@ -119,7 +124,12 @@ fn run_start(folder: &str, commands: &[String]) -> Result<bool, String> {
 /// output to `folder/flightdeck.log`, waits until it takes commands, prints the socket, then asks
 /// it the commands. The app runs in a process group of its own, so it outlives this run and the
 /// shell that started it.
-fn run_start_with(flightdeck: &Path, folder: &str, commands: &[String]) -> Result<bool, String> {
+fn run_start_with(
+    flightdeck: &Path,
+    folder: &str,
+    play: Option<&str>,
+    commands: &[String],
+) -> Result<bool, String> {
     let folder = Path::new(folder);
     let socket = folder.join("control.sock");
     let socket_text = socket.to_str().ok_or("the folder's path is not text")?;
@@ -145,6 +155,7 @@ fn run_start_with(flightdeck: &Path, folder: &str, commands: &[String]) -> Resul
         .arg(folder)
         .arg("--control")
         .arg(&socket)
+        .args(play.iter().flat_map(|readings| ["--play", readings]))
         .stdin(Stdio::null())
         .stdout(output)
         .stderr(log)
@@ -268,8 +279,9 @@ fn arguments() -> Result<(Source, Vec<String>), String> {
     let mut recording = None;
     let mut trial = None;
     let mut start = None;
+    let mut play = None;
     let mut commands = Vec::new();
-    let mut arguments = std::env::args().skip(1).take(2 * COMMANDS_MAX + 4);
+    let mut arguments = std::env::args().skip(1).take(2 * COMMANDS_MAX + 6);
     while let Some(flag) = arguments.next() {
         let value = arguments
             .next()
@@ -279,6 +291,7 @@ fn arguments() -> Result<(Source, Vec<String>), String> {
             "--recording" => recording = Some(value),
             "--descriptor-trial" => trial = Some(value),
             "--start" => start = Some(value),
+            "--play" => play = Some(value),
             "--command" => commands.push(value),
             _ => {
                 return Err(format!(
@@ -291,15 +304,21 @@ fn arguments() -> Result<(Source, Vec<String>), String> {
         (Some(socket), None, None, None) => Source::Socket(socket),
         (None, Some(recording), None, None) => Source::Recording(recording),
         (None, None, None, Some(mode)) => Source::Trial(mode),
-        (None, None, Some(folder), None) => Source::Start(folder),
+        (None, None, Some(folder), None) => Source::Start {
+            folder,
+            play: play.take(),
+        },
         _ => {
             return Err(format!("give one of {SOURCES}"));
         }
     };
+    if play.is_some() {
+        return Err("--play goes with --start".into());
+    }
     if matches!(source, Source::Trial(_)) && commands != ["page"] {
         return Err("a descriptor trial takes one --command page".into());
     }
-    if commands.is_empty() && !matches!(source, Source::Start(_)) {
+    if commands.is_empty() && !matches!(source, Source::Start { .. }) {
         return Err("give at least one --command".into());
     }
     if commands.len() > COMMANDS_MAX {
@@ -343,7 +362,7 @@ mod tests {
         let folder = scratch.join("r");
         let started = std::time::Instant::now();
 
-        let error = run_start_with(&app, folder.to_str().unwrap(), &[]).unwrap_err();
+        let error = run_start_with(&app, folder.to_str().unwrap(), None, &[]).unwrap_err();
 
         let log = std::fs::read_to_string(folder.join("flightdeck.log")).unwrap();
         assert!(error.contains("exit status: 3"), "{error}");
@@ -372,7 +391,7 @@ mod tests {
         std::fs::create_dir(&folder).unwrap();
         let listening = UnixListener::bind(folder.join("control.sock")).unwrap();
 
-        let error = run_start_with(&app, folder.to_str().unwrap(), &[]).unwrap_err();
+        let error = run_start_with(&app, folder.to_str().unwrap(), None, &[]).unwrap_err();
 
         assert!(error.contains("an app already takes commands"), "{error}");
         drop(listening);
@@ -389,7 +408,7 @@ mod tests {
         let app = failing_app(&scratch);
         let folder = scratch.join("d".repeat(104));
 
-        let error = run_start_with(&app, folder.to_str().unwrap(), &[]).unwrap_err();
+        let error = run_start_with(&app, folder.to_str().unwrap(), None, &[]).unwrap_err();
 
         assert!(error.contains("SUN_LEN"), "{error}");
         assert!(!folder.exists());

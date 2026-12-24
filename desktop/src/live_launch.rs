@@ -31,6 +31,8 @@ pub(crate) use background::menu_bar_controls;
 pub(crate) use background::shown;
 #[cfg(feature = "automation")]
 pub(crate) use buffers::screen_buffers;
+#[cfg(feature = "automation")]
+pub(crate) use collection::collector_pid;
 pub use collection::{
     collector_cleanup, collector_progress, collector_runs, collector_status, retry_collector,
 };
@@ -290,6 +292,29 @@ fn create_dashboard_new(page: String, start: &Start, cx: &mut App) -> gpui::Enti
     )
 }
 
+/// The text `--play` names, whose play begins at the second the app starts in. A build a release
+/// ships shows only what the Mac read.
+fn played(
+    options: &Options,
+) -> Result<Option<recording_process::Played>, Box<dyn std::error::Error>> {
+    let Some(readings) = &options.play else {
+        return Ok(None);
+    };
+    if cfg!(not(feature = "automation")) {
+        return Err(format!(
+            "--play {} needs a build with the automation feature, which the bundle leaves out",
+            readings.display()
+        )
+        .into());
+    }
+
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?;
+    Ok(Some(recording_process::Played {
+        readings: std::path::absolute(readings)?,
+        began: now.as_secs(),
+    }))
+}
+
 /// Prepare the same recording for a plain launch and the launch agent. A launch naming
 /// files keeps its data separate from the user's preferences and recording, and preferences only
 /// where it names a folder for them.
@@ -322,10 +347,17 @@ fn prepare(
             files: files.clone(),
             controlled,
         });
+    let played = played(options)?;
+    let recorder = if played.is_some() {
+        "recording_play"
+    } else {
+        "collector"
+    };
     let collector = Box::new(recording_process::RecordingProcess::new(
         recording_process::Configuration {
-            binary: collector::helpers::helper("collector")?,
+            binary: collector::helpers::helper(recorder)?,
             recording: files.clone(),
+            played,
         },
     ));
 

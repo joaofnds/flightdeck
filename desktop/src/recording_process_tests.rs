@@ -164,6 +164,7 @@ fn let_go_app_record(recording: &std::path::Path) {
     let configuration = Configuration {
         binary: PathBuf::from("/usr/bin/yes"),
         recording: recording.to_path_buf(),
+        played: None,
     };
     let first_line = first_line_written(&configuration);
     let mut session = RecordingProcess::new(configuration);
@@ -243,6 +244,7 @@ fn a_quit_of_a_process_that_did_not_exit_cleanly_fails() {
     let mut session = RecordingProcess::new(Configuration {
         binary: PathBuf::from("/usr/bin/yes"),
         recording: scratch.path.join("recording"),
+        played: None,
     });
     session.tick();
 
@@ -262,6 +264,7 @@ fn a_collector_that_cannot_start_stops_the_recording_with_the_reason() {
     let mut session = RecordingProcess::new(Configuration {
         binary: PathBuf::from("/nonexistent/collector"),
         recording: PathBuf::from("/nonexistent/recording"),
+        played: None,
     });
 
     let stopped = tick_until(&mut session, Duration::from_secs(30), |status| {
@@ -319,6 +322,7 @@ fn killed_app_record(recording: PathBuf) -> ! {
     let mut session = RecordingProcess::new(Configuration {
         binary: collector_built(),
         recording,
+        played: None,
     });
     assert!(tick_until(
         &mut session,
@@ -539,6 +543,7 @@ impl Scratch {
         Configuration {
             binary: collector_built(),
             recording: self.path.join("recording"),
+            played: None,
         }
     }
 
@@ -598,6 +603,7 @@ mod full_disk {
         let mut session = RecordingProcess::new(Configuration {
             binary: collector_built(),
             recording: disk.mount().join("recording"),
+            played: None,
         });
         assert!(tick_until(
             &mut session,
@@ -628,6 +634,7 @@ mod full_disk {
         let mut session = RecordingProcess::new(Configuration {
             binary: collector_built(),
             recording: disk.mount().join("recording"),
+            played: None,
         });
 
         let stopped = stopped_status(&mut session);
