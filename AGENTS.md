@@ -9,6 +9,9 @@ Before you propose or make a change to how a chart draws its readings, read
 docs/chart-research.md, since it records the CPU card's job, the drawings already ruled out
 with what ruled each out, and the decisions still open.
 
+Before you design a page or change how one looks, read docs/design-direction.md, and add any
+look the owner rejects to its list.
+
 Verify a change to the desktop app by command, through `flightctl` as `desktop/README.md`
 describes. Do not use computer use, or a pointer or accessibility tool such as
 `agent-desktop`, to verify it, since they take the Mac's pointer and focus and a command's
