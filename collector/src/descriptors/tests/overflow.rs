@@ -14,6 +14,7 @@ use recording_files::read::incident::{Incident, Record, Selection, search::searc
 use std::path::Path;
 
 mod consecutive;
+mod crash;
 
 #[test]
 fn an_overflowing_exit_survives_restart_with_only_its_observed_resources() {
@@ -86,7 +87,7 @@ fn record_burst(
         facts: &facts[..length],
     };
     let mut appender = Appender::new(recording, run, &start).unwrap();
-    let mut journal = Journal::new(path);
+    let mut journal = Journal::new(recording);
     Replay::new(1).sweep(
         &mut sample,
         identity,
@@ -204,15 +205,19 @@ struct Journal {
 }
 
 impl Journal {
-    fn new(path: &Path) -> Self {
-        let directory = Directory::open(path).unwrap();
+    fn new(recording: &Recording) -> Self {
+        let directory = Directory::open(recording.path()).unwrap();
         let name = Name::text("trial-events");
         if let Err(error) = directory.make_directory(&name) {
             assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
         }
         let root = directory.open_real_directory(&name).unwrap();
         let pending = Name::text("pending");
-        root.make_directory(&pending).unwrap();
+        if let Err(error) = root.make_directory(&pending) {
+            assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+            Self::discard_unpublished(&root, &pending).unwrap();
+            root.make_directory(&pending).unwrap();
+        }
         let pages = root.open_real_directory(&pending).unwrap();
         Self {
             root,
@@ -221,6 +226,21 @@ impl Journal {
             count: 0,
             bytes: 0,
         }
+    }
+
+    // The recording lock excludes the old writer. Only the rename commits a
+    // sweep, even if the last page reached disk. Cleanup can itself be interrupted.
+    fn discard_unpublished(root: &Directory, pending: &Name) -> io::Result<()> {
+        let pages = root.open_real_directory(pending)?;
+        for index in 0..TOTAL.div_ceil(BLOCK) {
+            let name = Name::decimal(u64::try_from(index).unwrap());
+            match pages.open_regular(&name) {
+                Ok(_) => pages.remove(&name)?,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+                Err(error) => return Err(error),
+            }
+        }
+        root.remove_directory(pending)
     }
 
     fn append(&mut self, position: AppendPosition, start: &AppenderStart<'_>, page: &Second) {
@@ -268,14 +288,25 @@ fn group_path(path: &Path, place: Place) -> std::path::PathBuf {
 
 // Check the transition itself. The sample alone could supply the exit's program.
 fn check_transition(path: &Path, places: &[Place], identity: ProcessIdentity) {
+    check_pages(places, identity, TOTAL * places.len(), |place| {
+        group_path(path, place)
+    });
+}
+
+fn check_pages(
+    places: &[Place],
+    identity: ProcessIdentity,
+    exit: usize,
+    directory: impl Fn(Place) -> std::path::PathBuf,
+) {
     use recording_files::open_file::{DecodedFile, OpenFileReader};
     let mut reader = OpenFileReader::new();
     let mut decoded = DecodedFile::new();
     let mut seen = 0;
     for &place in places {
+        let pages = directory(place);
         for index in 0..TOTAL.div_ceil(BLOCK) {
-            let file =
-                std::fs::File::open(group_path(path, place).join(index.to_string())).unwrap();
+            let file = std::fs::File::open(pages.join(index.to_string())).unwrap();
             let recovered = reader.read(&file, &mut decoded);
             assert!(recovered.header);
             assert!(!recovered.stopped_early);
@@ -293,7 +324,7 @@ fn check_transition(path: &Path, places: &[Place], identity: ProcessIdentity) {
                 let (kind, version, program_number) = match seen {
                     BLOCK => (1, identity.pid_version - 1, 1),
                     n if n == BLOCK + 1 => (2, identity.pid_version, IMAGE),
-                    n if n == TOTAL * places.len() => (3, identity.pid_version, IMAGE),
+                    n if n == exit => (3, identity.pid_version, IMAGE),
                     _ => {
                         let pid = i32::try_from(seen).unwrap();
                         assert_eq!(

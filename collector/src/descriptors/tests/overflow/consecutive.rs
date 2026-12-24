@@ -114,7 +114,7 @@ fn record(
     let mut appender = Appender::new(recording, run, &start).unwrap();
     let mut pending = PendingScans::new(trial, appender.position(1), 3).unwrap();
     let expected = capture(
-        recording.path(),
+        recording,
         &start,
         child,
         identity,
@@ -131,7 +131,7 @@ fn record(
 }
 
 fn capture(
-    path: &Path,
+    recording: &Recording,
     start: &AppenderStart<'_>,
     child: &mut Workload,
     identity: ProcessIdentity,
@@ -160,7 +160,7 @@ fn capture(
         let usage = crate::processes::read_usage(Timebase::read().unwrap(), identity.pid)
             .unwrap()
             .unwrap();
-        let mut journal = Journal::new(path);
+        let mut journal = Journal::new(recording);
         replay.sweep(
             &mut sample,
             identity,
