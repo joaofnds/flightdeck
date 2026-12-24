@@ -99,7 +99,6 @@ fn run_socket_ask_exited(mut stream: &UnixStream, timeout: Duration) -> Result<(
     limited.map_err(|error| error.to_string())?;
     match stream.read(&mut [0]) {
         Ok(0) => Ok(()),
-        Err(error) if error.kind() == ErrorKind::ConnectionReset => Ok(()),
         Ok(_) => Err("the app answered more than it was asked".into()),
         Err(error) => Err(format!(
             "the app still ran {timeout:?} after it took quit: {error}"
