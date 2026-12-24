@@ -63,8 +63,10 @@ impl Replay {
             let exit = (tick == *last_tick && index == TOTAL).then_some(sample.tick.awake_ns);
             capture.push(notification(sequence, pid, image, usage, exit));
             if capture.full() || index == TOTAL {
-                fill.receive_staged(page, &read, tick, capture.drain(), &number)
-                    .unwrap();
+                capture.drain(index == TOTAL, |records| {
+                    fill.receive_staged(page, &read, tick, records, &number)
+                        .unwrap();
+                });
                 assert!(page.processes.is_empty());
                 write(sample, page);
                 page.clear();

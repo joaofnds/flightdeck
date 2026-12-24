@@ -1,83 +1,101 @@
-use super::super::{Counts, EVENTS_PER_TICK_MAX, Event, EventObservation, Noticed, staging};
-use super::record_event;
+use super::super::{
+    EVENTS_PER_TICK_MAX, Event, EventObservation, Noticed, Tracker, staging, stream,
+};
+use super::{record_event, tracker_with_event_capacity};
 use crate::processes::Unreadable;
 
-pub(crate) use recording_files::read::incident::TRIAL_PAGE_EVENTS as BLOCK;
+pub(crate) use stream::BLOCK_EVENTS as BLOCK;
 
+const _: () = assert!(BLOCK == recording_files::read::incident::TRIAL_PAGE_EVENTS);
+
+// Inject only the observations. The ordinary tracker owns admission, the sample
+// prefix, sequence numbers and the single block passed back after each read.
 pub(crate) struct Capture {
-    events: Vec<EventObservation>,
-    counts: Counts,
-    lengths: Vec<u8>,
-    bytes: Vec<u8>,
+    tracker: Tracker,
+    blocks: stream::Blocks,
+    through: u64,
+    count: usize,
 }
 
 impl Capture {
     pub(crate) fn new() -> Self {
+        let mut tracker = tracker_with_event_capacity(EVENTS_PER_TICK_MAX);
+        let (capture, blocks) = stream::channel(1).unwrap();
+        tracker.attach(capture);
         Self {
-            events: Vec::with_capacity(BLOCK),
-            counts: Counts::default(),
-            lengths: Vec::with_capacity(BLOCK),
-            bytes: Vec::with_capacity(BLOCK * staging::BYTES_MAX),
+            tracker,
+            blocks,
+            through: 0,
+            count: 0,
         }
     }
 
     pub(crate) fn push(&mut self, input: EventObservation) {
-        assert!(self.events.len() < BLOCK);
-        record_event(&mut self.events, &mut self.counts, input);
+        assert!(self.count < BLOCK);
+        let tracker = &mut self.tracker;
+        let first = tracker.events.len();
+        record_event(&mut tracker.events, &mut tracker.counts, input);
+        tracker.batch_complete(first).unwrap();
+        self.count += 1;
     }
 
     pub(crate) fn full(&self) -> bool {
-        self.events.len() == BLOCK
+        self.count == BLOCK
     }
 
-    pub(crate) fn drain(&mut self) -> staging::Records<'_> {
-        assert_eq!(self.counts, Counts::default());
-        self.lengths.clear();
-        self.bytes.clear();
-        let mut record = [0; staging::BYTES_MAX];
-        for observation in self.events.drain(..) {
-            let length =
-                staging::encode_into(&observation.event, &observation.identity, &mut record)
-                    .unwrap();
-            self.lengths.push(u8::try_from(length).unwrap());
-            self.bytes.extend_from_slice(&record[..length]);
+    pub(crate) fn drain(&mut self, last: bool, take: impl FnOnce(staging::Records<'_>)) {
+        if last {
+            let interval = self.tracker.end_interval().unwrap().unwrap();
+            assert_eq!(
+                interval.through,
+                self.through + crate::u64_from_usize(self.count)
+            );
+            self.tracker.drain_observations().for_each(drop);
         }
-
-        staging::Records {
-            lengths: &self.lengths,
-            bytes: &self.bytes,
-        }
+        self.blocks
+            .try_read(|first, records| {
+                assert_eq!(first, self.through + 1);
+                assert_eq!(records.lengths.len(), self.count);
+                self.through += crate::u64_from_usize(self.count);
+                take(records);
+            })
+            .unwrap()
+            .unwrap();
+        self.count = 0;
     }
 }
 
 pub(super) fn check_burst(total: usize, dropped: &[u64; 3]) {
-    let mut tick = Vec::with_capacity(EVENTS_PER_TICK_MAX);
-    let mut counts = Counts::default();
     let mut capture = Capture::new();
     let mut expected = burst(total);
     let mut retained = 0;
 
+    let before = capture.tracker.counts();
     let calls = crate::allocator_count::allocator_calls_in(|| {
-        for input in burst(total) {
-            record_event(&mut tick, &mut counts, input);
-        }
-        assert!(tick.drain(..).eq(burst(EVENTS_PER_TICK_MAX)));
-
         for (index, input) in burst(total).enumerate() {
             capture.push(input);
             if capture.full() || index + 1 == total {
-                let records = capture.drain();
-                assert_eq!(records.lengths.len(), BLOCK.min(total - retained));
-                records
-                    .visit(|output| {
-                        assert_eq!(output, &expected.next().unwrap());
-                        retained += 1;
-                    })
-                    .unwrap();
+                if index + 1 == total {
+                    let prefix = capture.tracker.observations();
+                    assert_eq!(prefix.len(), EVENTS_PER_TICK_MAX);
+                    for (kept, input) in prefix.iter().zip(burst(EVENTS_PER_TICK_MAX)) {
+                        assert_eq!(*kept, input);
+                    }
+                }
+                capture.drain(index + 1 == total, |records| {
+                    assert_eq!(records.lengths.len(), BLOCK.min(total - retained));
+                    records
+                        .visit(|output| {
+                            assert_eq!(output, &expected.next().unwrap());
+                            retained += 1;
+                        })
+                        .unwrap();
+                });
             }
         }
     });
 
+    let counts = capture.tracker.counts().since(&before);
     let [starts, execs, exits] = *dropped;
     assert_eq!(counts.dropped_starts, starts);
     assert_eq!(counts.dropped_execs, execs);

@@ -11,6 +11,7 @@ use recording_files::second::{EventKind, PROGRAM_UNREAD};
 use super::*;
 use crate::identity::{ProcessCreation, ProgramReference};
 use crate::test_process::OwnedChild;
+use crate::tracker::stream::{self, Blocks};
 
 /// No process from the first sweep can keep this program's name alive for the test.
 fn unique_program(path: &Path) {
@@ -67,12 +68,14 @@ const HEADER: OpenHeader<'static> = OpenHeader {
 fn the_next_tick_keeps_one_named_start_for_a_child_reaped_during_a_write() {
     // Goal: disk latency cannot hide a child, even across a program reclaim.
     // Method: stall tick one's write for a child's entire life. Reclaim at the first part,
-    // join the follower, then check the next sweep and the child's start on disk.
+    // join the follower, then match the stream to both samples and check the start on disk.
     let name = format!("held-write-{}", std::process::id());
     let program = scratch::directory().join(&name);
     unique_program(&program);
     let timebase = Timebase::read().unwrap();
-    let (mut collector, _) = Collector::new_with_identity(timebase).unwrap();
+    let (capture, mut blocks) = stream::channel(8).unwrap();
+    let (mut collector, _) = Collector::new_with_event_stream(timebase, capture).unwrap();
+    let mut through = 0;
     let mut meter = Meter::default();
     let mut readings = SecondFill::new(&collector, processes::own_pid().unwrap());
     let mut second = Second::new();
@@ -86,6 +89,7 @@ fn the_next_tick_keeps_one_named_start_for_a_child_reaped_during_a_write() {
         let mut times = crate::recording::observation_times(timebase).unwrap();
         times.wall_ns = tick * 1_000_000_000;
         collector.read(&mut meter).unwrap();
+        through = check_stream(&collector, &mut blocks, through);
         if tick == 2 {
             assert!(
                 !collector.identities.observations().is_empty(),
@@ -113,6 +117,9 @@ fn the_next_tick_keeps_one_named_start_for_a_child_reaped_during_a_write() {
         file = sink.file;
         child = sink.child;
         if tick == 1 {
+            // The child was named after the cut. Its unread block must pin that name
+            // even after a reclaim clears the temporary mark on new entries.
+            collector.reclaim_programs(&second, &readings).unwrap();
             collector.reclaim_programs(&second, &readings).unwrap();
             assert!(!collector.finish_when_drained().unwrap());
         }
@@ -126,6 +133,55 @@ fn the_next_tick_keeps_one_named_start_for_a_child_reaped_during_a_write() {
     assert!(!recovered.stopped_early);
     assert_eq!(decoded.seconds.len(), 2);
     check_child(&decoded, child.unwrap(), name.as_bytes());
+}
+
+fn check_stream(collector: &Collector, blocks: &mut Blocks, before: u64) -> u64 {
+    let interval = collector.event_interval().unwrap();
+    assert_eq!(interval.before, before);
+    assert_eq!(interval.dropped_starts, 0);
+    assert_eq!(interval.dropped_execs, 0);
+    assert_eq!(interval.dropped_exits, 0);
+
+    let swept = collector.swept_chunks();
+    assert_eq!(collector.stream_sweep().len(), swept.len());
+    for (&(pid, through), chunk) in collector.stream_sweep().iter().zip(swept) {
+        assert_eq!(pid, chunk.last_pid);
+        assert_eq!(
+            through,
+            before + crate::u64_from_usize(chunk.events_admitted)
+        );
+    }
+
+    let events = collector.events();
+    let identities = collector.event_identities();
+    assert_eq!(
+        interval.through,
+        before + crate::u64_from_usize(events.len())
+    );
+
+    let mut index = 0;
+    for _ in 0..events.len() {
+        if index == events.len() {
+            break;
+        }
+
+        blocks
+            .try_read(|first, records| {
+                assert_eq!(first, before + crate::u64_from_usize(index) + 1);
+                records
+                    .visit(|observation| {
+                        assert_eq!(observation.event, events[index]);
+                        assert_eq!(observation.identity, identities[index]);
+                        index += 1;
+                    })
+                    .unwrap();
+            })
+            .unwrap()
+            .expect("the sample's events must be available when the read returns");
+    }
+
+    assert_eq!(index, events.len());
+    interval.through
 }
 
 #[test]

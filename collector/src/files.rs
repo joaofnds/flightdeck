@@ -107,10 +107,19 @@ impl FilesDictionary {
     /// outstanding history references. The `named` flag also protects programs a notice
     /// interned since the drain, until the next tick can include them in its own file.
     pub fn reclaim(&mut self, second: &Second, fill: &SecondFill) {
+        self.reclaim_with(second, fill, std::iter::empty());
+    }
+
+    pub(crate) fn reclaim_with(
+        &mut self,
+        second: &Second,
+        fill: &SecondFill,
+        unread: impl Iterator<Item = u32>,
+    ) {
         let programs = second.processes.iter().map(|process| process.program);
         let programs = programs.chain(second.events.iter().map(|event| event.program));
         let programs = programs.chain(second.coalitions.iter().map(|row| row.program));
-        let programs = programs.chain(fill.retained_programs());
+        let programs = programs.chain(fill.retained_programs()).chain(unread);
         for program in programs.filter(|&program| program != PROGRAM_UNREAD) {
             let entry = &mut self.entries[crate::usize_from_u32(program)];
             assert!(entry.held);

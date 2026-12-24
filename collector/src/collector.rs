@@ -20,6 +20,7 @@ use crate::programs::ProgramDictionary;
 use crate::push_without_growing;
 use crate::smc::{FANS_MAX, Smc};
 use crate::system::System;
+use crate::tracker::stream;
 use crate::tracker::{Counts, EVENTS_PER_TICK_MAX, Event, EventIdentity, Limits, Tracker};
 
 mod follower;
@@ -56,6 +57,8 @@ pub struct Collector {
     counts_previous: Counts,
     /// What the tracker counted in the last tick.
     counts_tick: Counts,
+    interval: Option<stream::Interval>,
+    stream_sweep: Vec<(i32, u64)>,
     cpu_limit: usize,
     process_limit: usize,
     coalition_limit: usize,
@@ -90,14 +93,44 @@ pub struct Capacities {
 
 impl Collector {
     pub fn new(timebase: Timebase, look_interval: Duration) -> io::Result<Self> {
-        Self::new_following(timebase, look_interval, None)
+        Self::new_following(timebase, look_interval, None, None)
     }
 
     /// Follows forks from the initial listing through startup and every tick. Return the
     /// original listing too, since the first fork can already have replaced it.
     pub fn new_with_identity(timebase: Timebase) -> io::Result<(Self, Vec<i32>)> {
+        Self::recording(timebase, None)
+    }
+
+    /// Attach the reader before discovery starts. All observations, including
+    /// the sample prefix, enter this stream. Do not append the same events twice.
+    pub fn new_with_event_stream(
+        timebase: Timebase,
+        stream: stream::Capture,
+    ) -> io::Result<(Self, Vec<i32>)> {
+        Self::recording(timebase, Some(stream))
+    }
+
+    /// The last sample's independent stream boundary, including quiet intervals.
+    #[must_use]
+    pub fn event_interval(&self) -> Option<&stream::Interval> {
+        self.interval.as_ref()
+    }
+
+    /// Last PID and inclusive stream sequence at each sweep boundary.
+    /// The sample's own positions stop at its admission limit.
+    #[must_use]
+    pub fn stream_sweep(&self) -> &[(i32, u64)] {
+        &self.stream_sweep
+    }
+
+    fn recording(
+        timebase: Timebase,
+        stream: Option<stream::Capture>,
+    ) -> io::Result<(Self, Vec<i32>)> {
         let mut first_listing = Vec::new();
-        let collector = Self::new_following(timebase, Duration::ZERO, Some(&mut first_listing))?;
+        let collector =
+            Self::new_following(timebase, Duration::ZERO, Some(&mut first_listing), stream)?;
         Ok((collector, first_listing))
     }
 
@@ -105,6 +138,7 @@ impl Collector {
         timebase: Timebase,
         look_interval: Duration,
         first_listing: Option<&mut Vec<i32>>,
+        stream: Option<stream::Capture>,
     ) -> io::Result<Self> {
         let limits = Limits {
             process_limit: processes::process_limit()?,
@@ -118,7 +152,9 @@ impl Collector {
 
         let listing = processes::pid_list(limits.process_limit);
         let dictionary = first_listing.as_ref().map(|_| FilesDictionary::new());
-        let tracker = Tracker::new(timebase, look_interval, limits)?;
+        let chunks = limits.process_limit.div_ceil(PIDS_PER_POLL);
+        let stream_sweep = Vec::with_capacity(if stream.is_some() { chunks } else { 0 });
+        let tracker = Tracker::new_following(timebase, look_interval, limits, stream)?;
         if let Some(first) = first_listing {
             first.extend_from_slice(tracker.last_listing());
         }
@@ -146,9 +182,11 @@ impl Collector {
             // The tracker holds at most this many events a tick, so a tick's events fit.
             events: Vec::with_capacity(limits.events_per_tick_max),
             event_identities: Vec::with_capacity(limits.events_per_tick_max),
-            swept: Vec::with_capacity(limits.process_limit.div_ceil(PIDS_PER_POLL)),
+            swept: Vec::with_capacity(chunks),
+            stream_sweep,
             counts_previous: Counts::default(),
             counts_tick: Counts::default(),
+            interval: None,
             cpu_limit,
             process_limit: limits.process_limit,
             coalition_limit,
@@ -248,7 +286,7 @@ impl Collector {
     /// are any, the acquisition thread must still finish one tick at its deadline.
     pub fn finish_when_drained(&mut self) -> io::Result<bool> {
         self.stop_following()?;
-        Ok(self.follower.acquire()?.tracker.events_admitted() == 0)
+        Ok(self.follower.acquire()?.tracker.drained())
     }
 
     /// What the tracker had counted at the last drain. Later discoveries belong
@@ -274,14 +312,19 @@ impl Collector {
         self.follower.programs()
     }
 
-    /// A program interned since the drain is marked as named until this reclaim. The
-    /// next drain brings its event into a second before another reclaim can take place.
+    /// Keep names in the pending sample and in any blocks still in use by the reader.
     pub fn reclaim_programs(&mut self, second: &Second, fill: &SecondFill) -> io::Result<()> {
         let mut tracking = self.follower.acquire()?;
-        let Some(dictionary) = &mut tracking.dictionary else {
+        // A delayed reader can still be resolving a name absent from the sample.
+        let Tracking {
+            tracker,
+            dictionary,
+            ..
+        } = &mut *tracking;
+        let Some(dictionary) = dictionary else {
             return Err(io::ErrorKind::InvalidInput.into());
         };
-        dictionary.reclaim(second, fill);
+        dictionary.reclaim_with(second, fill, tracker.unread_programs());
         self.coalition_programs.clear();
         Ok(())
     }
@@ -427,6 +470,7 @@ impl Collector {
             self.event_identities.clear();
             self.counts_tick =
                 read_counts_added(&mut self.counts_previous, tracking.tracker.counts());
+            self.interval = tracking.tracker.end_interval()?;
             let drained = tracking.tracker.drain_observations();
             assert!(drained.len() <= self.events.capacity());
             assert!(drained.len() <= self.event_identities.capacity());
@@ -520,6 +564,7 @@ impl Collector {
 
         self.identities.clear();
         self.swept.clear();
+        self.stream_sweep.clear();
         self.processes.run(self.timebase, &self.listing)
     }
 
@@ -562,6 +607,7 @@ impl Collector {
         tracker.observe_with_identity(&self.listing, meter, capture, dictionary)?;
 
         self.swept.clear();
+        self.stream_sweep.clear();
         for chunk in self.listing.chunks(PIDS_PER_POLL) {
             meter.measure(Source::Processes, || {
                 self.identities
@@ -574,6 +620,9 @@ impl Collector {
             if let Some(previous) = self.swept.last() {
                 assert!(previous.last_pid < swept.last_pid);
                 assert!(previous.events_admitted <= swept.events_admitted);
+            }
+            if let Some(position) = tracker.stream_position() {
+                push_without_growing(&mut self.stream_sweep, (swept.last_pid, position));
             }
             push_without_growing(&mut self.swept, swept);
             poll(tracker, capture, meter, dictionary)?;

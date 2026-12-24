@@ -14,8 +14,8 @@ use crate::processes::{self, ExitTimeUnavailable, Unreadable, Usage};
 use crate::programs::{ExitAcquisition, Parent, acquire_exit};
 use crate::push_without_growing;
 
-#[cfg(any(test, feature = "incident-probe"))]
 pub mod staging;
+pub mod stream;
 mod walk;
 mod watches;
 
@@ -42,6 +42,15 @@ pub struct EventObservation {
 }
 
 impl EventObservation {
+    fn program_number(&self) -> Option<u32> {
+        match self.identity.creation {
+            EventCreation::Program(ProcessIdentity::Measured { program, .. }, _) => {
+                Some(program.number())
+            }
+            _ => None,
+        }
+    }
+
     const EMPTY: Self = Self {
         event: Event::Exec { pid: 0 },
         identity: EventIdentity {
@@ -304,6 +313,8 @@ pub struct Tracker {
     events: Vec<EventObservation>,
     /// The most events the tick admits, at most the capacity of `events`.
     event_room: usize,
+    sample_max: usize,
+    stream: Option<Box<stream::Capture>>,
     event_scratch: EventObservation,
     exit_diagnostics: ExitDiagnostics,
     counts: Counts,
@@ -521,6 +532,15 @@ impl Tracker {
     }
 
     pub fn new(timebase: Timebase, look_interval: Duration, limits: Limits) -> io::Result<Self> {
+        Self::new_following(timebase, look_interval, limits, None)
+    }
+
+    pub(crate) fn new_following(
+        timebase: Timebase,
+        look_interval: Duration,
+        limits: Limits,
+        stream: Option<stream::Capture>,
+    ) -> io::Result<Self> {
         assert!(limits.process_limit > 0);
         assert!(limits.events_per_tick_max > 0);
 
@@ -559,7 +579,9 @@ impl Tracker {
             eventlist: vec![Kevent::new(0, 0, 0, 0, 0); capacity.max(EVENTS_PER_WAIT_MAX)],
             starts: Vec::with_capacity(capacity),
             exits: Vec::with_capacity(capacity),
-            events: Vec::with_capacity(limits.events_per_tick_max),
+            events: Vec::new(),
+            sample_max: limits.events_per_tick_max,
+            stream: None,
             event_room: limits.events_per_tick_max,
             event_scratch: EventObservation::EMPTY,
             exit_diagnostics: ExitDiagnostics::default(),
@@ -568,6 +590,11 @@ impl Tracker {
             forks_looked: 0,
             failed: false,
         };
+        if let Some(stream) = stream {
+            tracker.attach(stream);
+        } else {
+            tracker.events.reserve_exact(limits.events_per_tick_max);
+        }
         tracker.rescan(&mut Meter::default(), None)?;
         tracker.newest = walk::newest_listed(timebase, &tracker.listing)?;
 
@@ -736,12 +763,77 @@ impl Tracker {
         )
     }
 
+    // A rescan or a wait can arrive with the sample already full. Reserve
+    // scratch for one such batch, including execs still awaiting identity.
+    fn attach(&mut self, stream: stream::Capture) {
+        assert!(self.events.is_empty());
+        assert!(self.stream.is_none());
+        let batch = self
+            .starts
+            .capacity()
+            .max(self.exits.capacity())
+            .max(EVENTS_PER_WAIT_MAX);
+        self.events.reserve_exact(self.sample_max + batch);
+        self.stream = Some(Box::new(stream));
+    }
+
+    fn batch_room(&self) -> usize {
+        if self.stream.is_some() {
+            self.events.capacity()
+        } else {
+            self.event_room
+        }
+    }
+
+    // Only the ordinary sample discards the suffix. Its drop counts must
+    // continue to describe the bytes that the existing appender can write.
+    fn batch_complete(&mut self, first: usize) -> io::Result<()> {
+        if let Some(stream) = &mut self.stream {
+            for observation in &self.events[first..] {
+                stream.observe(observation)?;
+            }
+            if self.events.len() > self.event_room {
+                self.set_event_room(self.event_room);
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn end_interval(&mut self) -> io::Result<Option<stream::Interval>> {
+        self.stream
+            .as_deref_mut()
+            .map(stream::Capture::cut)
+            .transpose()
+    }
+
+    pub(crate) fn drained(&self) -> bool {
+        self.events.is_empty() && self.stream.as_deref().is_none_or(stream::Capture::drained)
+    }
+
+    pub(crate) fn stream_position(&self) -> Option<u64> {
+        self.stream.as_deref().map(stream::Capture::through)
+    }
+
+    pub(crate) fn unread_programs(&self) -> impl Iterator<Item = u32> + '_ {
+        // The stream can lose an observation or finish reading it before
+        // the next sample. Neither releases the sample's reference.
+        self.stream
+            .as_deref()
+            .into_iter()
+            .flat_map(stream::Capture::unread_programs)
+            .chain(
+                self.events
+                    .iter()
+                    .filter_map(EventObservation::program_number),
+            )
+    }
+
     /// Admits at most `room` events in the tick, and never more than the tick's capacity. The
     /// tracker's start admits the exit of a process that ends before its watch before any room is
     /// given, so a room below the events already admitted drops the newest of them and counts
     /// them by kind.
     pub fn set_event_room(&mut self, room: usize) {
-        self.event_room = room.min(self.events.capacity());
+        self.event_room = room.min(self.sample_max);
 
         let kept = self.events.len().min(self.event_room);
         for dropped in self.events.drain(kept..) {
@@ -907,6 +999,9 @@ impl Tracker {
             meter,
             capture.as_deref_mut(),
         )?;
+        if self.stream.is_some() && self.events.len() > first {
+            meter.measure(Source::Events, || self.batch_complete(first))?;
+        }
         self.read_exits(meter, Noticed::OnExit)?;
         self.throttle.woke(woke);
 
@@ -966,6 +1061,8 @@ impl Tracker {
             return Ok(());
         }
 
+        let first = self.events.len();
+        let room = self.batch_room();
         meter.measure(Source::StartReads, || {
             // A listing that missed a known process, or a walk, can queue it again.
             let mut kept = 0;
@@ -984,7 +1081,7 @@ impl Tracker {
                 assert!(pid >= 0);
                 record(
                     &mut self.events,
-                    self.event_room,
+                    room,
                     &mut self.counts,
                     &mut self.event_scratch,
                     EventKind::Start,
@@ -1000,7 +1097,7 @@ impl Tracker {
                 )?;
             }
 
-            io::Result::Ok(())
+            self.batch_complete(first)
         })?;
 
         assert!(self.starts.is_empty());
@@ -1014,6 +1111,8 @@ impl Tracker {
             return Ok(());
         }
 
+        let first = self.events.len();
+        let room = self.batch_room();
         meter.measure(Source::ExitReads, || {
             for position in self.exits.drain(..) {
                 let notice = &self.eventlist[position];
@@ -1033,7 +1132,7 @@ impl Tracker {
 
                 record(
                     &mut self.events,
-                    self.event_room,
+                    room,
                     &mut self.counts,
                     &mut self.event_scratch,
                     EventKind::Exit,
@@ -1049,7 +1148,7 @@ impl Tracker {
                 )?;
             }
 
-            io::Result::Ok(())
+            self.batch_complete(first)
         })?;
 
         assert!(self.exits.is_empty());
@@ -1129,10 +1228,11 @@ impl Tracker {
                     Err(error) if error.kind() == io::ErrorKind::Interrupted => return Ok(None),
                     result => result?,
                 };
+                let room = self.batch_room();
                 let woke = follow_until_handle(
                     &self.eventlist[..count],
                     &mut self.events,
-                    self.event_room,
+                    room,
                     &mut self.event_scratch,
                     &mut self.counts,
                     &mut self.exits,
@@ -1157,8 +1257,7 @@ impl Tracker {
     ) -> io::Result<usize> {
         for _interrupt in 0..INTERRUPTS_PER_WAIT_MAX {
             match wait(self) {
-                Err(error)
-                    if error.kind() == io::ErrorKind::Interrupted && !self.events.is_empty() => {}
+                Err(error) if error.kind() == io::ErrorKind::Interrupted && !self.drained() => {}
                 waited => return waited,
             }
         }
@@ -1637,6 +1736,7 @@ pub(crate) mod tests {
     mod poll_tests;
     pub(crate) mod replay;
     pub(super) mod start_tests;
+    mod stream_tests;
     mod walk_tests;
     use super::*;
     use crate::clock;
