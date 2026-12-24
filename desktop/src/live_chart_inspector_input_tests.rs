@@ -2,6 +2,7 @@ use gpui::{Modifiers, TestAppContext};
 use recording_files::lifecycle::Recording;
 
 use super::{InputDriver, InputHarness, OPENED_SECOND, PlotExit, append_readings};
+use crate::time_range::Range;
 
 impl InputHarness {
     /// Opens Heat and power over three seconds ending the second before the window's clock: the
@@ -53,6 +54,39 @@ fn a_tooltip_over_a_point_of_several_seconds_names_the_first_that_read_the_highe
     );
     driver.leave_plot("board-power-plot", PlotExit::Top);
     assert!(driver.context.debug_bounds(selector).is_none());
+    harness.teardown();
+}
+
+#[gpui::test]
+fn a_tooltip_over_a_long_range_still_names_the_highest_reading(cx: &mut TestAppContext) {
+    // Goal: a peak shorter than a point stays findable over any range, though the line draws a
+    // mean.
+    // Method: record a minute of 8 W with one second of 20 W, show an hour, whose charts read
+    // spans of seconds, and hover beside that second.
+    static SELECTOR: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let first = OPENED_SECOND - 60;
+    let recording = InputHarness::recording();
+    let mut watts = [[("power_watts", 0, 8.0)]; 60];
+    watts[33] = [("power_watts", 0, 20.0)];
+    append_readings(
+        &Recording::open(&recording).unwrap(),
+        [1; 16],
+        first,
+        &watts.each_ref().map(<[_; 1]>::as_slice),
+    );
+    let mut harness = InputHarness::open_over(cx, "power-dashboard", recording);
+    let driver = &mut harness.driver;
+    driver.show_range(Range::Last(3_600));
+    driver.hover_second_on("board-power-plot", first + 31);
+
+    let selector = SELECTOR.get_or_init(|| {
+        let time = crate::chart_axes::clock(first + 33, true);
+        format!("chart-tooltip-highest:board-power:Highest here 20 W at {time}")
+    });
+    assert!(
+        driver.context.debug_bounds(selector).is_some(),
+        "{selector}"
+    );
     harness.teardown();
 }
 

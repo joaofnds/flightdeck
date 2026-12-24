@@ -27,7 +27,7 @@ pub use board::{
     BoardApp, BoardAsked, BoardLeaders, BoardRanks, BoardTable, Opened, TABLE_MEASURES,
     TableListed, app_measures, board_leader, board_ranked, board_rankings,
 };
-use board::{TableRead, table_ranks_at};
+use board::{TableRead, table_ranks_at, table_ranks_in};
 /// An App as the files key it.
 pub type AppKeyed = (KeyKind, Vec<u8>);
 
@@ -148,6 +148,19 @@ impl AppColors {
     ) -> Result<BoardTable, ReadError> {
         let read = (points, TableRead::Range(shown));
         BoardTable::of(read, Some(ranks), listed, &self.board)
+    }
+
+    /// The means over the point of `points` at wall seconds `span` of what a board's table lists,
+    /// as `board_table` colors them, for the second within it the user points at.
+    pub fn board_table_span(
+        &self,
+        points: &Points,
+        (second, span): (u64, &Range<u64>),
+        listed: &TableListed,
+    ) -> Result<BoardTable, ReadError> {
+        let ranks = table_ranks_in(points, span)?;
+        let read = (points, TableRead::Span(second, span));
+        BoardTable::of(read, Some(&ranks), listed, &self.board)
     }
 
     /// The readings at one second of what a board's table lists, as `board_table` colors them. The

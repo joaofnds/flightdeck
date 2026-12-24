@@ -116,15 +116,21 @@ removes one, and its wake reads the files, so a second reaches the charts as it 
 page reads them at its tick, every 250 ms. Only the charts a frame drew read the files, and
 before the first frame every chart of the page does
 ([`live_files_projection.rs`](../desktop/src/live_files_projection.rs)). A page reaches back up to
-a week from its newest second, subject to retention. Each chart reads the coarsest level the recording
-keeps whose span is no wider than the time one pixel of the chart covers
-([`level.rs`](../recording_files/src/level.rs)). The reads themselves are in
+a week from its newest second, subject to retention. A dashboard reads each second of a range up to
+half an hour, and past it the coarsest level the recording keeps whose span is no wider than the
+time one point of its widest graph stands for, so a week costs about as many points as an hour
+(`board_level` in [`live_files_chart.rs`](../desktop/src/live_files_chart.rs)). The page keeps a
+reader for each level, and each keeps the files of its last read, so a range shown again decodes
+nothing again. The reads themselves are in
 [`read.rs`](../recording_files/src/read.rs), and the lines of the whole Mac each come from one
 function in [`lines.rs`](../recording_files/src/lines.rs), so every reader and every summary
 reads a line the same way.
 
-A hover reads the hovered second's readings from the files, which complete it as the page
-draws its next frame. A held second keeps the charts the page showed when it was held, which
+A hover shows what the charts already hold, in the page's next frame: the hovered second's
+readings where the points are seconds, and the means over the point under the pointer where they
+are spans. The files are read once the pointer rests, for what no point holds, such as This Mac's
+facts and the sensors, which say the second they were read at until then. A read the pointer has
+left behind is thrown away without reading the range again. A held second keeps the charts the page showed when it was held, which
 keep the window they were drawn in, and shows the held second's reading from the files over them
 until the user lets go ([`live_hold.rs`](../desktop/src/live_hold.rs)). File > Open Recording
 draws the window's pages from another recording's files, from its newest second.

@@ -6,7 +6,7 @@ use recording_files::lifecycle::{Appender, Recording};
 
 use super::everything_tests::append_tick;
 use super::tests::{HALF_HOUR_SECONDS, HOUR_SECONDS, MORNING, wall_second, window_from_files_on};
-use super::{Chosen, FilesChart, Level, Points, TooFine};
+use super::{Chosen, ChosenBy, FilesChart, Level, Points, TooFine};
 use crate::live_dashboard::LiveDashboard;
 use crate::live_dashboard::input_tests::close_dashboard_window;
 use crate::live_dashboards::EVERYTHING_ROUTE;
@@ -138,6 +138,7 @@ fn a_read_of_other_charts_first_lets_the_old_rows_go(cx: &mut TestAppContext) {
     let pick = Chosen {
         second: Some(MORNING + 30),
         name: None,
+        by: ChosenBy::Hold,
     };
 
     let kept = board.page.update(&mut board.context, |page, cx| {
@@ -191,21 +192,21 @@ fn moving_to_another_dashboard_first_lets_the_old_rows_go(cx: &mut TestAppContex
 fn a_range_past_one_read_s_memory_stays_coarser_for_a_while() {
     // Goal: a range that took more memory than one read may is not tried at that level again each
     // second, and is once the collector may have summarized it.
-    // Method: note a day refused at minutes, then ask for the level of that day, of a week and of
-    // an hour, and of the day again ten minutes later.
+    // Method: note a day refused at ten minutes, then ask for the level of that day, of a week and
+    // of an hour, and of the day again ten minutes later.
     let mut chart = FilesChart::new(std::path::PathBuf::new());
     chart.read_width = 684;
     let day = 24 * HOUR_SECONDS;
-    assert_eq!(chart.range_level(day, MORNING), Level::Minute);
+    assert_eq!(chart.range_level(day, MORNING), Level::TenMinutes);
 
     chart.too_fine = Some(TooFine {
         seconds: day,
-        level: Level::Minute,
+        level: Level::TenMinutes,
         retried_from: MORNING + 600,
     });
 
-    assert_eq!(chart.range_level(day, MORNING), Level::TenMinutes);
-    assert_eq!(chart.range_level(7 * day, MORNING), Level::TenMinutes);
+    assert_eq!(chart.range_level(day, MORNING), Level::Hour);
+    assert_eq!(chart.range_level(7 * day, MORNING), Level::Hour);
     assert_eq!(chart.range_level(HOUR_SECONDS, MORNING), Level::TenSeconds);
-    assert_eq!(chart.range_level(day, MORNING + 600), Level::Minute);
+    assert_eq!(chart.range_level(day, MORNING + 600), Level::TenMinutes);
 }

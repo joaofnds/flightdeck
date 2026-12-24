@@ -182,7 +182,8 @@ impl FilesChart {
         }
         self.board_apart = self.read_board_apart()?;
         self.summary = Some(self.readouts());
-        self.board.second = self.read_board_second().map_err(FilesError::Read)?;
+        let shown = self.panels_seconds.clone();
+        self.board.second = self.read_board_second(&shown).map_err(FilesError::Read)?;
         self.board.programs.second = self.programs_second().map_err(FilesError::Read)?;
         self.drawn_time(newest_wall_ns_before);
         self.last_read = LastRead::Succeeded;

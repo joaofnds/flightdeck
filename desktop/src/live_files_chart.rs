@@ -70,19 +70,19 @@ fn chart_level(seconds: u64, pixels: u32) -> Level {
 /// App that starts or stops keeps its second.
 const BOARD_SECONDS_MAX: u64 = 1_800;
 
-/// What a board of charts `points_wide` reads: spans no wider than the time one point of its
-/// widest chart stands for. A board ranks every App under four measures each second, and finer
-/// spans would cost more to rank without a difference in what it draws.
+/// What a board of charts `points_wide` reads: the widest spans no wider than the time one point of
+/// its widest chart stands for, so every range past `BOARD_SECONDS_MAX` reads about as many. A
+/// board ranks every App under four measures each second, and finer spans would cost more to rank
+/// without a difference in what it draws.
 fn board_level(seconds: u64, points_wide: u32) -> Level {
     let finest = chart_level(seconds, u32::MAX);
     if seconds <= BOARD_SECONDS_MAX {
         return finest;
     }
     let drawn = crate::charts::board_span_seconds(seconds, points_wide);
-    // An hour's file ranks its Apps by the minute, so spans past one save no reading.
-    [Level::Minute, Level::TenSeconds]
+    Level::ALL
         .into_iter()
-        .find(|level| level.span_seconds() <= drawn)
+        .rfind(|level| level.span_seconds() <= drawn)
         .map_or(finest, |level| level.max(finest))
 }
 
@@ -128,6 +128,9 @@ mod resume_tests;
 #[cfg(test)]
 #[path = "live_files_retention_tests.rs"]
 mod retention_tests;
+#[cfg(test)]
+#[path = "live_files_span_hover_tests.rs"]
+mod span_hover_tests;
 #[cfg(test)]
 #[path = "live_files_chart_tests.rs"]
 mod tests;
@@ -195,7 +198,32 @@ impl LiveDashboard {
     /// decoded of the open files and no other file.
     pub(crate) fn files_reader_beside(&self) -> Option<(PathBuf, Reader)> {
         let chart = self.files_chart.as_ref()?;
-        Some((chart.recording.clone(), chart.reader.beside()))
+        Some((chart.recording.clone(), chart.readers.beside()))
+    }
+
+    /// The highest `source` read within wall seconds `within`, and the second it was read at, where
+    /// the charts read spans, each of which keeps its own.
+    pub(crate) fn files_span_highest(
+        &self,
+        (source, divisor): (Line, f32),
+        within: &std::ops::Range<u64>,
+    ) -> Option<(f32, u64)> {
+        let points = &self.files_chart_shown()?.points;
+        if points.level() == Level::Second || !points.lines().contains(&source) {
+            return None;
+        }
+        let highs = (0..points.count())
+            .filter(|&index| within.contains(&points.wall_second(index)))
+            .filter_map(|index| points.high(index, source));
+        // The first of equals, as over seconds.
+        let highest =
+            highs.reduce(|high, next| if next.value > high.value { next } else { high })?;
+        Some((highest.value.to_f32()? / divisor, highest.name.wall_second))
+    }
+
+    /// The second This Mac's facts and its sensors were read at, none where they follow the newest.
+    pub(crate) fn readouts_second(&self) -> Option<u64> {
+        self.files_chart_shown()?.readouts_second
     }
 
     /// Where the files' readings come from, the live Mac or a recording the user opened, whichever
@@ -935,6 +963,17 @@ struct Chosen {
     second: Option<u64>,
     /// The reading of the held second the hold names, none where it names the second alone.
     name: Option<ReadingName>,
+    by: ChosenBy,
+}
+
+/// What chose the second a page shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ChosenBy {
+    /// The user's hold, or nothing, whose second reads as itself.
+    Hold,
+    /// The pointer or the arrow keys, under which the page shows the point of the charts that
+    /// stands for the second.
+    Pointer,
 }
 
 impl Chosen {
@@ -945,6 +984,10 @@ impl Chosen {
         Self {
             second: shown.map_or(request.second, |target| Some(target.second)),
             name: shown.and_then(Target::name),
+            by: match hover {
+                Some(_) => ChosenBy::Pointer,
+                None => ChosenBy::Hold,
+            },
         }
     }
 }
@@ -1004,7 +1047,7 @@ pub(super) struct Page {
     /// Only the previous page's empty buffers can go to the worker. The
     /// published points must stay readable until a completed request replaces them.
     spare: Option<Box<Points>>,
-    reader: work::Cache,
+    readers: work::LevelCaches,
     /// What the page's board draws.
     graphs: Arc<Graphs>,
     /// Those of `graphs` that stand on the board, in view or not.
@@ -1036,6 +1079,12 @@ pub(super) struct Page {
     /// The reading of the chosen second the hover or hold named that the last read read for, none
     /// where it named the second alone.
     read_name: Option<ReadingName>,
+    /// What chose `read_second`.
+    read_by: ChosenBy,
+    /// The second `summary` and the temperatures read, none where they follow the newest. It is
+    /// `read_second` once the files were read for it, and until then the one before, since no span
+    /// keeps what they read.
+    readouts_second: Option<u64>,
     /// Whether the files were read since macOS last hid the window, so the charts hold no
     /// second older than those the files held when it showed again: false before the first read
     /// and once macOS hides the window, and true from the start of the next read, whether it
@@ -1222,7 +1271,7 @@ impl Page {
         Self {
             recording,
             spare: None,
-            reader: work::Cache::sharing(&opens),
+            readers: work::LevelCaches::sharing(&opens),
             graphs: Arc::clone(&shipped().graphs),
             placed: shipped().placed(),
             retention_seconds: None,
@@ -1235,6 +1284,8 @@ impl Page {
             inspected: None,
             read_second: None,
             read_name: None,
+            read_by: ChosenBy::Hold,
+            readouts_second: None,
             read_since_hidden: false,
             range_readout: false,
             opening_wake: false,
@@ -1305,7 +1356,7 @@ impl FilesChart {
             self.work = work::Queue::default();
             self.opening_wake = true;
         }
-        self.reader.discard_open_parts();
+        self.readers.discard_open_parts();
         self.seconds_reader.discard_open_parts();
         self.owners_reader.discard_open_parts();
         let mut next = Self::new(recording);
@@ -1355,7 +1406,7 @@ impl FilesChart {
     fn coverage_inputs(&self) -> (Option<u64>, u64, u64) {
         (
             self.kept_from,
-            self.reader.files_revision(),
+            self.readers.files_revision(self.points.level()),
             self.seconds_reader.files_revision(),
         )
     }
@@ -1524,6 +1575,8 @@ impl FilesChart {
         self.read_width = self.window.plot_points;
         self.read_second = chosen.second;
         self.read_name = chosen.name;
+        self.read_by = chosen.by;
+        self.readouts_second = chosen.second;
         self.read_since_hidden = true;
         self.opening_wake = false;
         (self.retention_seconds, self.kept_from) = retained_window(&self.recording)
@@ -1650,7 +1703,7 @@ impl FilesChart {
             leader: programs.as_ref().and_then(|programs| programs.app.clone()),
             tables: BoardTables {
                 range: range.transpose()?,
-                second: page.read_board_second()?,
+                second: page.read_board_second(shown)?,
                 programs: BoardPrograms {
                     range: programs,
                     second: page.programs_second()?,
@@ -1787,8 +1840,8 @@ impl FilesChart {
         };
         let read = trailed(seconds);
         let first = read.start;
-        page.reader
-            .get()
+        page.readers
+            .get(level)
             .read_at(&page.recording, read, level, points)
             .map_err(FilesError::Read)?;
         Ok(first)
@@ -1907,7 +1960,7 @@ impl Page {
     /// and otherwise the charts' points where those are seconds and the seconds read apart from
     /// them where they are spans.
     fn seconds_points(&self) -> &Points {
-        if self.range_readout {
+        if self.range_readout && self.points.level() == Level::Second {
             return &self.points;
         }
         seconds_of(&self.points, &self.seconds, self.read_second)
@@ -1924,7 +1977,7 @@ impl Page {
         }
 
         let seconds = self.seconds_points();
-        let shown = shown_of(seconds, self.read_second, self.read_name)?;
+        let shown = shown_of(seconds, self.readouts_second, self.read_name)?;
         seconds.temperatures(shown)
     }
 
@@ -1935,9 +1988,76 @@ impl Page {
         last > 0 && self.points.wall_second(last - 1) == second
     }
 
+    /// The wall seconds of the point that stands for the second the user points at, among the
+    /// charts of wall seconds `shown`: none where a point is one second, where no point stands for
+    /// it and where the user holds it.
+    fn pointed_span(&self, shown: &std::ops::Range<u64>) -> Option<std::ops::Range<u64>> {
+        if self.read_by != ChosenBy::Pointer
+            || self.read_name.is_some()
+            || self.points.level() == Level::Second
+        {
+            return None;
+        }
+        let index = files_point_index(&self.points, shown, self.read_second?, None)?;
+        files_point_seconds(&self.points, shown, index)
+    }
+
+    /// Shows what the user points at from the points the charts draw, so the page keeps up with
+    /// the pointer over any range. A read once the pointer rests completes it. False where the
+    /// points cannot answer.
+    fn select_in_range(&mut self, chosen: &Chosen) -> bool {
+        if self.points.level() == Level::Second {
+            self.select_reading(chosen)
+        } else {
+            self.select_span(chosen)
+        }
+    }
+
+    /// Selects the point that stands for the second pointed at. This Mac's facts and its sensors
+    /// stay at the second last read, and say so, since no span keeps them.
+    fn select_span(&mut self, chosen: &Chosen) -> bool {
+        let Some(second) = chosen.second else {
+            return false;
+        };
+        if chosen.by != ChosenBy::Pointer
+            || chosen.name.is_some()
+            || !self.read_since_hidden
+            || self.opening_wake
+            || self.last_read != LastRead::Succeeded
+            || !self.points.holds_owners()
+            || (self.read_second, self.read_by) == (chosen.second, chosen.by)
+            || files_point_index(&self.points, &self.panels_seconds, second, None).is_none()
+        {
+            return false;
+        }
+        let shown = self.panels_seconds.clone();
+        let before = self.pointed_span(&shown);
+        self.read_second = chosen.second;
+        self.read_name = None;
+        self.read_by = ChosenBy::Pointer;
+        self.range_readout = true;
+        self.board_apart = None;
+        if before == self.pointed_span(&shown)
+            && let Some(table) = &mut self.board.second
+        {
+            // The pointer moved within the point, whose means the table and the facts hold.
+            table.second = chosen.second;
+            return true;
+        }
+        if let Some(mut summary) = self.summary.take() {
+            self.facts_put_span(&mut summary);
+            self.summary = Some(summary);
+        }
+        let Ok(table) = self.read_board_second(&shown) else {
+            return false;
+        };
+        self.board.second = table;
+        true
+    }
+
     /// Second-resolution plots already carry the readouts for every tick.
     /// Resolve a preview against those same rows, including a real gap.
-    fn select_in_range(&mut self, chosen: &Chosen) -> bool {
+    fn select_reading(&mut self, chosen: &Chosen) -> bool {
         if !self.read_since_hidden
             || self.opening_wake
             || self.last_read != LastRead::Succeeded
@@ -1958,21 +2078,35 @@ impl Page {
         }
         self.read_second = chosen.second;
         self.read_name = chosen.name;
+        self.read_by = chosen.by;
+        self.readouts_second = chosen.second;
         self.range_readout = true;
         self.summary = Some(self.readouts());
-        let Ok(table) = self.read_board_second() else {
+        let shown = self.panels_seconds.clone();
+        let Ok(table) = self.read_board_second(&shown) else {
             return false;
         };
         self.board.second = table;
         true
     }
 
-    /// The Apps a board lists at the second the page shows, none where it shows the newest. The
-    /// charts gave the Apps their colors, so this follows them.
-    fn read_board_second(&self) -> Result<Option<BoardTable>, ReadError> {
+    /// The Apps a board lists at the second the page shows, or their means over the point that
+    /// stands for it among the charts of wall seconds `shown` where the user points at it, none
+    /// where the page shows the newest. The charts gave the Apps their colors, so this follows
+    /// them.
+    fn read_board_second(
+        &self,
+        shown: &std::ops::Range<u64>,
+    ) -> Result<Option<BoardTable>, ReadError> {
         let Some(second) = self.read_second else {
             return Ok(None);
         };
+        if let Some(span) = self.pointed_span(shown) {
+            return self
+                .app_colors
+                .board_table_span(&self.points, (second, &span), &self.table_listed)
+                .map(Some);
+        }
         // A read of a second apart asks nothing the charts' read of seconds holds already.
         let asked = if self.points.level() == Level::Second {
             &self.points
@@ -2011,7 +2145,19 @@ impl Page {
 
         let mut summary = readout_summary(seconds, shown);
         self.facts_put(&mut summary, |line| seconds.value(shown, line));
+        self.facts_put_span(&mut summary);
         summary
+    }
+
+    /// Puts the means over the point the user points at in the rows under a board's graphs, as
+    /// the graphs over them read, where they show a span.
+    fn facts_put_span(&self, summary: &mut Value) {
+        let index = (self.pointed_span(&self.panels_seconds)).and_then(|span| {
+            files_point_index(&self.points, &self.panels_seconds, span.start, None)
+        });
+        if let Some(index) = index {
+            self.facts_put(summary, |line| self.points.value(index, line));
+        }
     }
 
     /// Puts what the rows under a board's graphs say in `summary`, in the order of each graph's
@@ -2045,7 +2191,9 @@ impl FilesChart {
     /// as the page scrolls. Summaries read only the visible charts.
     fn range_lines(&self, level: Level) -> Vec<Line> {
         if level != Level::Second {
-            return page_lines(&self.graphs, self.read_charts());
+            let mut lines = page_lines(&self.graphs, self.read_charts());
+            lines_join(&mut lines, self.graphs.fact_lines().collect());
+            return lines;
         }
         let mut lines = page_lines(&self.graphs, Shown::Every);
         lines_join(&mut lines, self.seconds_lines_read());
@@ -2086,7 +2234,9 @@ impl FilesChart {
             return pending.matches(chosen);
         }
 
-        self.read_second == chosen.second && self.read_name == chosen.name
+        // Where a point is one second, it reads the same whatever chose it.
+        let by = self.read_by == chosen.by || self.points.level() == Level::Second;
+        (self.read_second, self.read_name) == (chosen.second, chosen.name) && by
     }
 
     /// Short charts draw only whole spans, including the newest ten-second

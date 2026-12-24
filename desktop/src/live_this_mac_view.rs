@@ -25,7 +25,7 @@ impl LiveDashboard {
         let facts = self.files_summary().into_iter().flat_map(facts);
         let cells = Cells {
             title: self.this_mac_title(),
-            detail: self.board_when(),
+            detail: self.board_readouts_when(),
             listed: facts
                 .map(|(name, reading)| (SharedString::new_static(name), reading))
                 .collect(),

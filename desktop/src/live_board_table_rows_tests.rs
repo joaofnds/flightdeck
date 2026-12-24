@@ -25,6 +25,7 @@ fn table(programs: Option<Vec<BoardApp>>) -> BoardTable {
     let opened = programs.map(|programs| (Opened::App(mail.key.clone()), programs));
     BoardTable {
         second: None,
+        span: None,
         apps: vec![mail, owner(KeyKind::Bundle, "Notes", Some(1.0))],
         opened: BTreeMap::from_iter(opened),
         programs: None,

@@ -30,7 +30,7 @@ impl LiveDashboard {
         let survey = self.files_board_temperatures();
         // Before the first reading the module says nothing, as the graphs do.
         let detail = if self.files_summary().is_some() {
-            sensors_detail(survey, &self.board_when())
+            sensors_detail(survey, &self.board_readouts_when())
         } else {
             String::new()
         };
@@ -60,7 +60,7 @@ impl LiveDashboard {
             .map(|(name, reading)| serde_json::json!({"name": name, "reading": reading}))
             .collect::<Vec<_>>();
         serde_json::json!({
-            "detail": sensors_detail(survey, &self.board_when()),
+            "detail": sensors_detail(survey, &self.board_readouts_when()),
             "sensors": listed,
         })
     }

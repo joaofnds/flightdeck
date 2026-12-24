@@ -25,7 +25,7 @@ use super::hover_tests::hover;
 use super::recordings::recording_of_apps;
 use super::watch::FilesWatch;
 use super::watch::tests::{WAIT, signal_channel, signaled_when};
-use super::{Chosen, Drawn, FilesChart, FilesError, Laid, NEWEST_TRAIL_SECONDS, Page};
+use super::{Chosen, ChosenBy, Drawn, FilesChart, FilesError, Laid, NEWEST_TRAIL_SECONDS, Page};
 use crate::chart_axes::TimeWindow;
 use crate::live_dashboards::{DASHBOARDS, EVERYTHING_ROUTE};
 use crate::live_hover::Target;
@@ -72,8 +72,8 @@ fn a_board_reads_no_finer_than_it_draws() {
         (HOUR_SECONDS, Level::TenSeconds),
         (4 * HOUR_SECONDS, Level::Minute),
         (12 * HOUR_SECONDS, Level::Minute),
-        (DAY_SECONDS, Level::Minute),
-        (7 * DAY_SECONDS, Level::TenMinutes),
+        (DAY_SECONDS, Level::TenMinutes),
+        (7 * DAY_SECONDS, Level::Hour),
     ] {
         let level = super::board_level(duration, 684);
         assert_eq!(level, expected, "{duration} seconds");
@@ -1161,7 +1161,7 @@ fn a_hovered_read_of_spans_finds_the_newest_reading_in_the_newest_minute() {
     // Goal: under a hover, a page finds the newest reading of a range of spans in the
     // newest minute alone. The readouts then read the hovered second.
     // Method: read a recording of a reading at the start of each of 20 minutes over
-    // an hour on a plot 100 pixels wide, which reads ten-second spans, with its oldest
+    // an hour on a plot 100 pixels wide, which reads minutes, with its oldest
     // second hovered, and count the files the readouts opened, one for the newest minute and one
     // for the hovered second.
     let path = recording_each_minute("files-chart-hover-newest-minute", 20);
@@ -1199,7 +1199,7 @@ fn every_dashboard_opens_each_file_once_for_its_charts(cx: &mut TestAppContext) 
         tick_and_read(cx, &page);
         let files = page.read_with(cx, |page, _| {
             page.files_chart_shown()
-                .map(|chart| chart.reader.files_read())
+                .map(|chart| chart.readers.files_read())
         });
         (shipped.route, files)
     });
@@ -1237,13 +1237,13 @@ fn every_chart_of_each_dashboard_draws_its_readings_from_the_files(cx: &mut Test
 
 #[test]
 fn a_narrow_plot_reads_an_hour_at_a_minute() {
-    // Goal: a chart reads no finer than its own plot draws, so an hour over a plot 4 points wide
-    // reads minutes where a plot of an ordinary width reads ten-second spans.
+    // Goal: a chart reads no finer than its own plot draws, so an hour over a plot 100 points
+    // wide reads minutes where a plot of an ordinary width reads ten-second spans.
     // Method: read an hour of a recording of 30 minutes as its newest second ends, over a plot
-    // measured at 4 points.
+    // measured at 100 points.
     let path = recording_each_minute("files-chart-narrow-plot", 30);
     let mut chart = FilesChart::new(path);
-    chart.window.plot_points = 4;
+    chart.window.plot_points = 100;
 
     let read = chart.read(
         Laid::Newest(Range::minutes(60)),
@@ -1259,11 +1259,11 @@ fn a_narrow_plot_reads_an_hour_at_a_minute() {
 fn a_range_that_cuts_a_span_draws_the_spans_it_holds_whole() {
     // Goal: a range need not be a whole number of its level's spans, since the user picks or
     // drags any length, and a span the chart's edge cuts draws nothing.
-    // Method: read 55 and a half minutes over a plot 4 points wide, which reads minutes, so the
+    // Method: read 55 and a half minutes over a plot 100 points wide, which reads minutes, so the
     // range's first second cuts a minute in half.
     let path = recording_each_minute("files-chart-cut-span", 30);
     let mut chart = FilesChart::new(path);
-    chart.window.plot_points = 4;
+    chart.window.plot_points = 100;
 
     let read = chart.read(
         Laid::Newest(Range::Last(55 * 60 + 30)),
@@ -1378,19 +1378,19 @@ fn a_dashboard_reuses_its_sealed_minutes_after_layout_and_scroll() {
     let now = wall_second(MORNING + 121 + NEWEST_TRAIL_SECONDS);
     let chosen = newest_chosen();
     chart.read(range, now, &chosen).unwrap();
-    assert_eq!(chart.reader.files_read(), 3);
+    assert_eq!(chart.readers.files_read(), 3);
     let surge = line_drawn(&chart, "board-disk", "Surge");
     assert_eq!(surge.last(), Some(&Some(2.0)));
 
     chart.window.shown = Some(["board-cpu".into()].into());
     chart.read(range, now, &chosen).unwrap();
     assert_eq!(whole_mac_drawn(&chart).last(), Some(&Some(0.75)));
-    assert_eq!(chart.reader.files_read(), 3);
+    assert_eq!(chart.readers.files_read(), 3);
 
     chart.window.shown = Some(["board-disk".into()].into());
     chart.read(range, now, &chosen).unwrap();
     assert_eq!(line_drawn(&chart, "board-disk", "Surge"), surge);
-    assert_eq!(chart.reader.files_read(), 3);
+    assert_eq!(chart.readers.files_read(), 3);
 }
 
 #[test]
@@ -1640,10 +1640,10 @@ fn a_dragged_range_that_ends_inside_a_span_leaves_that_span_out() {
     // Goal: a range dragged to end inside a span draws the spans before it, though the read
     // gives a point for the span the range's last second lies in.
     // Method: read a range of 50 minutes that ends 30 seconds into a minute of a recording of
-    // 30 minutes, over a plot 4 pixels wide, and look for a point at the range's last second.
+    // 30 minutes, over a plot 100 pixels wide, and look for a point at the range's last second.
     let path = recording_each_minute("files-chart-cut-last-span", 30);
     let mut chart = FilesChart::new(path);
-    chart.window.plot_points = 4;
+    chart.window.plot_points = 100;
     let last = MORNING + 25 * 60 + 30;
 
     let read = chart.read(
@@ -1887,17 +1887,17 @@ fn the_readers_of_a_page_decode_the_open_minute_once() {
             .unwrap();
         points.count()
     };
-    let whole = read(page.reader.get());
+    let whole = read(page.readers.get(Level::Second));
     open_file_damage(&path);
-    let mut lent = page.reader.lend();
+    let mut lent = page.readers.lend();
 
     let counts = [
-        &mut lent,
-        &mut page.reader,
-        &mut page.seconds_reader,
-        &mut page.owners_reader,
+        lent.get(Level::Second),
+        page.readers.get(Level::Second),
+        page.seconds_reader.get(),
+        page.owners_reader.get(),
     ]
-    .map(|reader| read(reader.get()));
+    .map(read);
 
     assert_eq!(counts, [whole; 4]);
     appender.close();
@@ -2081,6 +2081,7 @@ pub(super) fn newest_chosen() -> Chosen {
     Chosen {
         second: None,
         name: None,
+        by: ChosenBy::Hold,
     }
 }
 
@@ -2236,7 +2237,9 @@ fn files_read(cx: &mut TestAppContext, page: &Entity<LiveDashboard>) -> u64 {
 
 /// The files every reader of `chart` has opened, for its charts, readouts and tables.
 pub(super) fn page_files_read(chart: &FilesChart) -> u64 {
-    chart.reader.files_read() + chart.seconds_reader.files_read() + chart.owners_reader.files_read()
+    chart.readers.files_read()
+        + chart.seconds_reader.files_read()
+        + chart.owners_reader.files_read()
 }
 
 /// Why the chart `page` drew from the files may not be current.
@@ -2348,7 +2351,7 @@ fn closing_before_dispatch_cancels_the_page_without_reading_or_starting_a_watch(
         page.files_window_state().unwrap()
     });
     cx.run_until_parked();
-    assert_eq!(closed.reader.files_read(), 0);
+    assert_eq!(closed.readers.files_read(), 0);
     assert!(closed.watch.is_none());
     assert_eq!(
         signaled.recv_timeout(WAIT),

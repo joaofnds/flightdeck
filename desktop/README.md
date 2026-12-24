@@ -185,7 +185,8 @@ closes it. Over the open table `hold-highest ROW_NAME` holds the second the row'
 was read at.
 `hover PANEL_ID SECOND [HEIGHT_PERCENT]` moves the pointer over that second of the chart, that far
 up its plot or halfway. `page` answers the rows of the hover card under `hover_card`, from the top
-down, and the first is what the pointer lies on. As Live advances, the next reading to pass under
+down, and the first is what the pointer lies on, and under `hover_highest` the line that names the
+highest reading of a point of many seconds. As Live advances, the next reading to pass under
 the pointer becomes the hovered one. Use `hold SECOND` to keep a particular reading. `hover none`
 takes the pointer out of the window. The window draws only the charts in view, so it refuses a
 chart below them, which `scroll X Y DELTA_Y` brings up.
@@ -658,9 +659,9 @@ Rendering uses GPUI's Metal backend, canvas paths and a virtualized list of pane
 page settles after a hide, a show or a hover (`src/collector_lifecycle_application.rs`). The page
 reads chart data when the selection changes, when a watch wakes or at each tick without a watch
 (`src/live_files_chart.rs`, `src/live_files_watch.rs`). A page reaches
-back up to a week from its newest second, subject to retention. A chart prefers the coarsest
-level whose span is no wider than the time one pixel covers. It moves to a coarser
-level when needed to fit the chart's 4,096 points
+back up to a week from its newest second, subject to retention. A dashboard reads each
+second up to half an hour. Past that it reads the coarsest level whose span is no wider than the
+time one point of its widest graph covers, and a coarser one where a read would pass its memory
 (`../recording_files/src/level.rs`). A window macOS hides lets go of what its charts read, and the
 frame that shows it again draws the files as read at the show. A held second keeps the charts'
 window and shows the held second's reading from the files over them. A chart breaks its line

@@ -1340,6 +1340,25 @@ fn the_hover_card_puts_first_the_app_under_the_pointer(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn the_page_reports_the_highest_reading_the_hover_card_names(cx: &mut TestAppContext) {
+    // Goal: a command reads the line of the hover card that names a point's highest reading.
+    // Method: record three seconds of every reading, show the hour they end, whose points stand
+    // for many seconds, and hover the processor chart.
+    let mut harness = ControlHarness::setup(cx);
+    let driver = &mut harness.driver;
+    driver.draw_every_reading_to(10_000);
+    driver.result("range 60");
+    driver.draw_frame();
+
+    driver.result("hover board-cpu 9999");
+
+    let highest = driver.page()["hover_highest"].clone();
+    let time = crate::chart_axes::clock(9_999, true);
+    assert_eq!(highest, format!("Highest here 7.2 cores at {time}"));
+    harness.teardown();
+}
+
+#[gpui::test]
 fn hover_reaches_a_chart_of_states(cx: &mut TestAppContext) {
     // Goal: a chart of states takes a hover as a chart of lines does.
     // Method: record three seconds of every reading, open Heat and power, and hover its states.

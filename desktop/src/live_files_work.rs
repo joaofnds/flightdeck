@@ -5,11 +5,12 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant, SystemTime};
 
-use gpui::{BackgroundExecutor, Context};
+use gpui::{BackgroundExecutor, Context, Priority};
+use recording_files::level::Level;
 
 use super::{
-    Chosen, FilesChart, FilesError, FilesWatch, Laid, LiveDashboard, OpenFilesDecoded, Page, Panel,
-    Presence, ProgramsAsked, Reader, ReadingName, Signal,
+    Chosen, ChosenBy, FilesChart, FilesError, FilesWatch, Laid, LiveDashboard, OpenFilesDecoded,
+    Page, Panel, Presence, ProgramsAsked, Reader, ReadingName, Signal,
 };
 use crate::live_graphs::Graphs;
 use crate::live_projection::{AppKeyed, TableListed};
@@ -97,6 +98,7 @@ pub(super) struct Selection {
     pub(super) laid: Laid,
     second: Option<u64>,
     pub(super) name: Option<ReadingName>,
+    by: ChosenBy,
     pub(super) programs: Option<ProgramsAsked>,
     pub(super) table: TableListed,
     pub(super) sensors: SensorsListed,
@@ -161,6 +163,59 @@ impl Cache {
         }
         reader
     }
+}
+
+/// A reader for each level the charts read, since a reader keeps the files of its last read alone.
+/// A range shown again, or moved, then finds what was decoded for it, whatever other level the
+/// charts read in between.
+pub(super) struct LevelCaches([Cache; Level::ALL.len()]);
+
+impl LevelCaches {
+    pub(super) fn sharing(opens: &OpenFilesDecoded) -> Self {
+        Self(Level::ALL.map(|_| Cache::sharing(opens)))
+    }
+
+    pub(super) fn lend(&mut self) -> Self {
+        Self(self.0.each_mut().map(Cache::lend))
+    }
+
+    fn owned_by(&mut self, owner: &Weak<()>) {
+        for cache in &mut self.0 {
+            cache.owner = Some(owner.clone());
+        }
+    }
+
+    pub(super) fn beside(&self) -> Reader {
+        self.0[0].beside()
+    }
+
+    pub(super) fn files_revision(&self, level: Level) -> u64 {
+        self.0[level_index(level)].files_revision()
+    }
+
+    pub(super) fn discard_open_parts(&mut self) {
+        for cache in &mut self.0 {
+            cache.discard_open_parts();
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn files_read(&self) -> u64 {
+        self.0.iter().map(Cache::files_read).sum()
+    }
+
+    pub(super) fn get(&mut self, level: Level) -> &mut Reader {
+        self.0[level_index(level)].get()
+    }
+}
+
+/// The place of `level` among `Level::ALL`.
+fn level_index(level: Level) -> usize {
+    let index = Level::ALL.into_iter().position(|each| each == level);
+    let Some(index) = index else {
+        unreachable!("every level is among them all");
+    };
+    index
 }
 
 pub(super) struct Job {
@@ -229,6 +284,7 @@ impl LiveDashboard {
             laid: self.page_laid(),
             second: chosen.second,
             name: chosen.name,
+            by: chosen.by,
             programs: self.programs_asked(),
             table: self.table_listed(),
             sensors: self.sensors_listed(),
@@ -284,11 +340,14 @@ impl LiveDashboard {
         });
         let owner = Arc::downgrade(&chart.work.owner);
         let executor = cx.background_executor().clone();
-        let worker = cx.background_executor().spawn(async move {
-            owner.upgrade()?;
-            let finished = job.run(executor);
-            owner.upgrade().map(|_| finished)
-        });
+        // The user waits for it, whatever else keeps the Mac busy.
+        let worker = cx
+            .background_executor()
+            .spawn_with_priority(Priority::High, async move {
+                owner.upgrade()?;
+                let finished = job.run(executor);
+                owner.upgrade().map(|_| finished)
+            });
         chart.work.waiting = Some(cx.spawn(async move |view, cx| {
             let Some(finished) = worker.await else { return };
             if let Some(view) = view.upgrade() {
@@ -426,6 +485,7 @@ pub(super) fn open_job(previous: &FilesChart, chart: &mut FilesChart, range: sup
             laid: Laid::Newest(range),
             second: None,
             name: None,
+            by: ChosenBy::Hold,
             programs: None,
             table: TableListed::default(),
             sensors: SensorsListed::None,
@@ -446,7 +506,7 @@ impl Job {
         }
         chart.opening_wake = false;
         let mut next = Page::new(chart.recording.clone());
-        next.reader = chart.reader.lend();
+        next.readers = chart.readers.lend();
         next.seconds_reader = chart.seconds_reader.lend();
         next.owners_reader = chart.owners_reader.lend();
         next.watch = chart.watch.take();
@@ -496,7 +556,7 @@ impl Job {
             unreachable!("the preceding read finished");
         };
         let mut chart = FilesChart::with_page(*self.page);
-        chart.reader.owner = Some(self.owner.clone());
+        chart.readers.owned_by(&self.owner);
         chart.seconds_reader.owner = Some(self.owner.clone());
         chart.owners_reader.owner = Some(self.owner);
         chart.window.signal = self.signal;
@@ -513,6 +573,7 @@ impl Job {
         let chosen = Chosen {
             second: self.selection.second,
             name: self.selection.name,
+            by: self.selection.by,
         };
         let rested = if self.rests && !directories_changed {
             chart.board_rest_read(self.now, &chosen)
@@ -542,8 +603,10 @@ impl Finished {
     fn retarget(&mut self, selection: &Selection, mut wanted: Selection) -> bool {
         let second = wanted.second;
         let name = wanted.name;
+        let by = wanted.by;
         wanted.second = selection.second;
         wanted.name = selection.name;
+        wanted.by = selection.by;
         if wanted != *selection
             || self.read.is_err()
             || self.watched.is_err()
@@ -551,15 +614,18 @@ impl Finished {
         {
             return false;
         }
-        self.page.select_in_range(&Chosen { second, name })
+        self.page.select_in_range(&Chosen { second, name, by })
     }
 
     fn discard(self, chart: &mut FilesChart) {
-        chart.reader = self.page.reader;
+        chart.readers = self.page.readers;
         chart.seconds_reader = self.page.seconds_reader;
         chart.owners_reader = self.page.owners_reader;
         chart.watch = self.page.watch;
-        chart.opening_wake = true;
+        // The watch reports a changed directory once, and a failed read may have missed files, so
+        // the next read takes the whole range. A pointer that moved on needs none of it again.
+        let missed = self.directories_changed || self.watched.is_err() || self.read.is_err();
+        chart.opening_wake |= missed;
     }
 
     pub(super) fn opened(self, chart: &mut FilesChart) -> Result<(), String> {

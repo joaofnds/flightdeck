@@ -459,7 +459,8 @@ things follow, the last two by inference:
      reaches. A board's chart scales to its points instead (Decision 5).
    - The newest point takes one tick to come fully into view. At the other edge, an outgoing
      point can keep the value axis raised while it still shapes the line. The legend, hover,
-     Data table and held readings use the recording's exact values throughout.
+     Data table and held readings use the recording's exact values, but for a hover over a board's
+     long range (Decision 5).
    - A span a missed tick splits draws each side's mean, so a reading alone between two missed
      ticks in one span draws as a curve of one point.
 
@@ -568,6 +569,19 @@ things follow, the last two by inference:
      line, or else the nearest line. The owner asked for it on 2026-12-23 ("I want the top metric of
      the table to be the thing that is under the mouse point"). The other lines keep their order, so
      a row is found where it was. Above a stack the whole Mac stays first, since no App is there.
+   - Over more than half an hour the board reads about one point for each its widest graph draws,
+     whatever the range, and a hover shows the means over the point under the pointer. The owner
+     asked on 2026-12-24 for a long range to load no more than it draws, with peaks kept, so that
+     "the graph feels as smooth as looking at the last minute". Every hovered second was read from
+     the files before, and with the pointer moving no read ended before the next move asked for
+     another second, so 1 of 120 moves over a day got its readings. The table's heading names the
+     stretch it averages, and holding the second gives its exact readings.
+   - The hover card names the highest reading of the point and its second over a long range too.
+     An App's highest is not kept in a span, so only the whole Mac's is named.
+   - A line through each point's highest reading instead of its mean, measured over a day of the
+     owner's Mac on 2026-12-24, stands at 18 cores, all the Mac has, at 56% of its 143 points. Hours
+     of builds then draw as one flat line, where the means run from 2 to 14 cores and tell them
+     apart.
    - A layer keeps its App, its place and its color while the range slides. The board ranked the
      Apps over the visible range every second and stacked them again, so seconds already drawn
      changed color, and the owner rejected it on 2026-12-23 ("a big no. The colours should be

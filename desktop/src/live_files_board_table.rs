@@ -26,6 +26,8 @@ const PROCESSES_REFUSED: &str = "Together, not told apart by macOS";
 pub struct BoardTable {
     /// The second the readings are of, none for means over the range.
     pub second: Option<u64>,
+    /// The wall seconds around `second` the readings are means over, none where they are its own.
+    pub span: Option<Range<u64>>,
     pub apps: Vec<BoardApp>,
     /// What ran under each row opened in the table.
     pub opened: BTreeMap<Opened, Vec<BoardApp>>,
@@ -134,6 +136,8 @@ impl TableListed {
 pub(in super::super) enum TableRead<'a> {
     /// The whole spans of these wall seconds.
     Range(&'a Range<u64>),
+    /// The span of these wall seconds, for that second of it.
+    Span(u64, &'a Range<u64>),
     /// The reading of that second, none where the recording holds none.
     Second(u64, Option<ReadingName>),
 }
@@ -156,7 +160,7 @@ impl BoardTable {
                 TableRead::Second(_, Some(name)) => BoardRanks::each(table_measures(), |measure| {
                     points.ranked_of(question, measure, name)
                 }),
-                TableRead::Range(shown) => {
+                TableRead::Range(shown) | TableRead::Span(_, shown) => {
                     let spans = files_whole_spans(points, shown);
                     BoardRanks::each(table_measures(), |measure| {
                         points.ranked_in(question, measure, spans.clone())
@@ -177,9 +181,13 @@ impl BoardTable {
             }
         }
         Ok(Self {
+            span: match read {
+                TableRead::Range(_) | TableRead::Second(..) => None,
+                TableRead::Span(_, span) => Some(span.clone()),
+            },
             second: match read {
                 TableRead::Range(_) => None,
-                TableRead::Second(second, _) => Some(second),
+                TableRead::Second(second, _) | TableRead::Span(second, _) => Some(second),
             },
             apps: ranks.map_or_else(Vec::new, |ranks| table_owners(ranks, colors, By::App)),
             opened,
@@ -190,6 +198,16 @@ impl BoardTable {
 
 fn table_measures() -> Vec<usize> {
     TABLE_MEASURES.map(measure_index).into()
+}
+
+/// The Apps of the span of wall seconds `span` ranked under each measure of the table.
+pub(in super::super) fn table_ranks_in(
+    points: &Points,
+    span: &Range<u64>,
+) -> Result<BoardRanks, ReadError> {
+    BoardRanks::each(table_measures(), |measure| {
+        points.ranked_apps_in(measure, span.clone())
+    })
 }
 
 /// The Apps of the reading `name` ranked under each measure of the table.

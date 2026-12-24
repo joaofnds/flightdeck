@@ -8,6 +8,7 @@ use gpui::{
     rgb,
 };
 
+use crate::chart_axes::TimeWindow;
 use crate::charts;
 use crate::live_board::ink;
 use crate::live_dashboard::{Ending, LiveDashboard, Move};
@@ -278,20 +279,20 @@ impl LiveDashboard {
     /// The first and last second the charts show.
     pub(crate) fn board_range_text(&self) -> Option<String> {
         let window = self.view_window()?;
-        let seconds = window.span <= SECONDS_SPAN_MAX;
         let last = window.first + window.span - 1;
-        let following = self.following_live_charts();
-        // A clock set before 1970 has no day, so the range's own end stands for today.
-        let today = SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .map_or(last, |now| now.as_secs());
-        Some(crate::chart_axes::stretch_text(
-            window.first,
-            (!following).then_some(last),
-            today,
-            seconds,
-        ))
+        let last_named = (!self.following_live_charts()).then_some(last);
+        Some(board_stretch_text(window, last_named))
     }
+}
+
+/// The ends of `window`, the last being `last` or now where it is none.
+pub(crate) fn board_stretch_text(window: TimeWindow, last: Option<u64>) -> String {
+    let seconds = window.span <= SECONDS_SPAN_MAX;
+    // A clock set before 1970 has no day, so the range's own end stands for today.
+    let today = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(window.first + window.span - 1, |now| now.as_secs());
+    crate::chart_axes::stretch_text(window.first, last, today, seconds)
 }
 
 /// Moves the window by a press on its bar, or zooms it by a double one, as macOS does.

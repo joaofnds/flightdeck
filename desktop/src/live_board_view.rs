@@ -636,6 +636,19 @@ impl LiveDashboard {
             .map_or_else(String::new, |second| format!("at {}", clock(second, true)))
     }
 
+    /// When This Mac's facts and its sensors were read. Over a long range they follow the pointer
+    /// once it rests.
+    pub(super) fn board_readouts_when(&self) -> String {
+        if !self.board_second_named() {
+            return self.board_when();
+        }
+        match self.readouts_second() {
+            Some(second) => format!("at {}", clock(second, true)),
+            None if self.following_live_charts() => "now".into(),
+            None => "at the end".into(),
+        }
+    }
+
     /// What a screen reader reads of a board's chart, and a command replies with.
     pub(super) fn board_chart_reading(&self, panel: &Panel, index: Option<usize>) -> String {
         let text = self.board_chart_text(panel, index);
@@ -715,6 +728,15 @@ impl LiveDashboard {
         Some(rows.collect())
     }
 
+    /// What the tooltip the page shows says of the highest reading under it, none where it says
+    /// nothing of it.
+    #[cfg(feature = "automation")]
+    pub(crate) fn board_tooltip_highest_shown(&self, cx: &gpui::App) -> Option<String> {
+        let id = self.reading_target_source()?;
+        let panel = self.panels.iter().find(|panel| panel.id == id.as_ref())?;
+        self.board_tooltip_highest(panel, self.reading_target()?.second, cx)
+    }
+
     fn board_tooltip(
         &self,
         (panel, bounds): (&Panel, Bounds<Pixels>),
@@ -776,13 +798,15 @@ impl LiveDashboard {
             Keyed::Stacked(layers) => layers,
             _ => return None,
         };
-        if self.files_read_spans() {
-            return None;
-        }
-
         let width = self.plots.last_width(&panel.id, cx)?;
         let newest = self.files_newest_second()?;
-        let (value, read_at) = span_highest((panel, line), width, (newest, second))?;
+        let (value, read_at) = if self.files_read_spans() {
+            let seconds = charts::point_seconds(panel, width)?;
+            let first = second / seconds * seconds; // floors to the span the point is the mean of
+            self.files_span_highest(panel.lines.get(line)?.machine?, &(first..first + seconds))?
+        } else {
+            span_highest((panel, line), width, (newest, second))?
+        };
         let reading = self.board_format(&panel.id).reading(Some(value));
         Some(format!(
             "Highest here {reading} at {}",
