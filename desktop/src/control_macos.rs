@@ -1,10 +1,17 @@
 //! What reaches the app from macOS rather than from its window: a pick in the menus at the top of
 //! the screen, the Open panel, a press on the app's icon, and full screen. Each goes through what
 //! macOS itself would call, outside any GPUI update, since that updates the app.
+use std::cell::Cell;
+
 use gpui::{App, AsyncApp, Window};
 use objc2::rc::Retained;
-use objc2::{MainThreadMarker, msg_send, sel};
-use objc2_app_kit::{NSApplication, NSMenu, NSMenuItem, NSOpenPanel};
+use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol};
+use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2_app_kit::{
+    NSApplication, NSMenu, NSMenuItem, NSOpenPanel, NSWindowDidEnterFullScreenNotification,
+    NSWindowDidExitFullScreenNotification,
+};
+use objc2_foundation::NSNotificationCenter;
 use serde_json::{Value, json};
 
 use super::{READING_POLL, READING_POLLS_MAX, install_window};
@@ -151,12 +158,56 @@ async fn panel_ended(cx: &mut AsyncApp) -> Result<Value, String> {
     Err("the window did not take the Open panel's answer".into())
 }
 
-/// Whether `window` is on the screen. One that macOS is moving to full screen is, though GPUI calls
-/// it hidden on the way.
-pub(super) fn on_screen(window: &Window) -> bool {
-    let view = crate::live_plot_glide::window_view(window);
-    let window = view.ok().and_then(|view| view.window());
-    window.is_some_and(|window| window.isVisible())
+define_class!(
+    // SAFETY: NSObject has no subclassing requirements, and FullScreenMove does not implement Drop.
+    /// A window's way to full screen or back, which macOS says the end of.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "FlightdeckFullScreenMove"]
+    #[ivars = Cell<bool>]
+    pub(super) struct FullScreenMove;
+
+    impl FullScreenMove {
+        #[unsafe(method(end:))]
+        fn end(&self, _notification: &AnyObject) {
+            self.ivars().set(true);
+        }
+    }
+
+    unsafe impl NSObjectProtocol for FullScreenMove {}
+);
+
+impl FullScreenMove {
+    /// Listens for the end of the move `window` is about to make, to full screen where `entering`.
+    pub(super) fn heard(window: &Window, entering: bool) -> Result<Retained<Self>, String> {
+        let main = MainThreadMarker::new().ok_or("a command runs off the main thread")?;
+        let view = crate::live_plot_glide::window_view(window)?;
+        let window = view.window().ok_or("the page is in no window")?;
+        let this = Self::alloc(main).set_ivars(Cell::new(false));
+        // SAFETY: NSObject's init takes nothing and returns the object.
+        let this: Retained<Self> = unsafe { msg_send![super(this), init] };
+
+        // SAFETY: AppKit sets both names before any code runs. The method takes the notification,
+        // and the centre forgets an observer once it is freed.
+        unsafe {
+            let name = if entering {
+                NSWindowDidEnterFullScreenNotification
+            } else {
+                NSWindowDidExitFullScreenNotification
+            };
+            NSNotificationCenter::defaultCenter().addObserver_selector_name_object(
+                &this,
+                sel!(end:),
+                Some(name),
+                Some(&window),
+            );
+        }
+        Ok(this)
+    }
+
+    pub(super) fn ended(&self) -> bool {
+        self.ivars().get()
+    }
 }
 
 /// Presses the app's icon, or opens the app a second time, which macOS tells the app the same way.

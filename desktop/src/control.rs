@@ -539,24 +539,32 @@ async fn respond_full_screen(
             )));
         }
     };
+    let begun = cx
+        .update(|window, _| {
+            if !window.is_visible() {
+                return Err("macOS makes only a shown window full screen".to_owned());
+            }
+            if window.is_fullscreen() == wanted {
+                return Ok(None);
+            }
+            let moved = macos::FullScreenMove::heard(window, wanted)?;
+            window.toggle_fullscreen();
+            Ok(Some(moved))
+        })
+        .ok()?;
+    let moved = match begun {
+        Ok(Some(moved)) => moved,
+        Ok(None) => return Some(success(&Value::Null)),
+        Err(error) => return Some(failure(&error)),
+    };
+
+    // macOS ignores the way back until it has finished the way there.
     for _ in 0..READING_POLLS_MAX {
-        let (shows, done) = cx
-            .update(|window, _| {
-                let (shows, done) = (macos::on_screen(window), window.is_fullscreen() == wanted);
-                // macOS ignores the way back until it has finished the way there, and says of
-                // neither when it ends, so this asks until the window is there.
-                if shows && !done {
-                    window.toggle_fullscreen();
-                }
-                (shows, done)
-            })
-            .ok()?;
-        if done {
+        if moved.ended() {
+            // macOS can call the window hidden for a moment as it arrives.
+            let shown = visibility_reported(dashboard, cx, Settled::Shown).await?;
             cx.update(|window, cx| draw(dashboard, window, cx)).ok()?;
-            return Some(success(&Value::Null));
-        }
-        if !shows {
-            return Some(failure("macOS makes only a shown window full screen"));
+            return Some(answer(shown.map(|()| Value::Null)));
         }
         cx.background_executor().timer(READING_POLL).await;
     }

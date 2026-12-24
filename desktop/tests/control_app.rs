@@ -249,6 +249,22 @@ usage user_ns 300000000
         );
     }
 
+    #[test]
+    #[ignore = "it takes the screen for a moment; run it with just agent-check"]
+    fn a_shown_window_goes_to_full_screen_and_back() {
+        // Goal: a check moves on once the window is where it asked for it. macOS ignores a way back
+        // asked for during the way there, so an early answer would leave the window in full screen.
+        // Method: ask for both one after the other, and read where the window is after each.
+        let app = App::start("full");
+        app.ask("show");
+
+        app.ask("full-screen on");
+        assert_eq!(app.ask("state")["full_screen"], true);
+
+        app.ask("full-screen off");
+        assert_eq!(app.ask("state")["full_screen"], false);
+    }
+
     /// Two seconds of the past, then a spike, two missed ticks and a recorder that stops.
     const EVENTFUL: &str = "\
 cpus 1 1

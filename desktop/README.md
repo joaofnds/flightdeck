@@ -79,9 +79,10 @@ viewport, the scroll position, Settings state and animation counters. Under `plo
 drawn plot reports its fixed `left` and `right` edges in window points and the last painted
 `limits` of each value axis as `[minimum, maximum]`.
 
-`wait` answers once the page has its readings and has drawn them, and an error after five seconds
-without them, so send it between a command that changes the page and the one that reads it. Check
-`error` in `state` if the page fails to load.
+`wait` answers once the page has read what its files hold and has drawn it, and an error after five
+seconds, so send it between a command that changes the page and the one that reads it. A new recording
+holds nothing at first, so ask `state` until its `status` is `Live` where a check needs readings.
+Check `error` in `state` if the page fails to load.
 `worker_reads` counts page jobs started and `watch_joins` counts waits for stopped
 file watchers. Both counters cover the whole app process. The app checks that both
 operations run off the main thread.
@@ -320,9 +321,9 @@ made.
 
 `just agent-check` follows a test build's agent through its life on the real launchd: it records with
 no window, comes back after a crash, stays quit after a Quit until the bundle is opened, and is gone
-once unregistered. It shows a window for a moment, so no other recipe runs it, and CI does. To drive
-such an agent by hand, register it with `--files PATH --control SOCKET`, which a build with the
-feature accepts.
+once unregistered. It also takes a window to full screen and back. No other recipe runs it, since it
+takes the screen, and CI does. To drive such an agent by hand, register it with
+`--files PATH --control SOCKET`, which a build with the feature accepts.
 
 A driven window records the live Mac, whose readings differ on every run. Where a check must
 name the readings it expects, write a recording that states them and open it by command.
