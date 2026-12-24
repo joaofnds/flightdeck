@@ -13,7 +13,7 @@ use std::io::{self, Write};
 mod tests;
 
 // The trial incident reader will inspect at most this many parts.
-pub(super) const PAGES_MAX: usize = 4_096;
+pub(super) const PAGES_MAX: usize = recording_files::read::incident::TRIAL_PARTS_MAX;
 const _: () = assert!(TRIAL_PAGE_EVENTS == crate::tracker::stream::BLOCK_EVENTS);
 const _: () = assert!(PAGES_MAX * TRIAL_PAGE_EVENTS <= 1 << 24);
 

@@ -67,6 +67,10 @@ pub struct Page<'a> {
 
 pub const PAGE_ROWS_MAX: usize = 256;
 
+/// Sample parts and event pages share one incident search budget.
+#[cfg(feature = "fixtures")]
+pub const TRIAL_PARTS_MAX: usize = parts::PARTS_MAX;
+
 /// The isolated replay drains this many events at a time, independently of ticks.
 #[cfg(feature = "fixtures")]
 pub const TRIAL_PAGE_EVENTS: usize = 4_096;
