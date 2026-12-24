@@ -199,10 +199,10 @@ On a summary chart, narrow the range to an hour or less to step by single second
 `page` answers the preview under `step_second`. `step hold` holds that second, as
 Enter does, and `step end` leaves it, as Escape does.
 `range MINUTES` shows that many minutes, and `page` answers them under `range_minutes`.
-`condense average|busiest|highest|steps` has every graph show that of the seconds each of its
-points stands for, as the list beside the strip does. `page` answers the one in use under
-`condense`, and what a graph's points show under its `points`, such as `busiest minute in 10 min`,
-null for a graph whose heading does not say.
+`condense average|busiest|highest` has every graph show that of the seconds each of its points
+stands for, as the list beside the strip does. `page` answers the one in use under `condense`, and
+what a graph's points show under its `points`, such as `busiest minute in 10 min`, null for a graph
+whose heading does not say.
 
 Drag across a line chart, or a chart of states, to zoom to the stretch dragged over. A week is the
 longest range, and the recording's retention period where that is shorter. The default retention is

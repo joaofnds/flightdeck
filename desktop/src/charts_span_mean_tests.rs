@@ -339,7 +339,6 @@ fn reports_ten_seconds_apart_draw_as_the_mean_of_the_whole_reports_each_span_hol
         clock: Some(ReadingClock::of(window, None, 10)),
         line: None,
         partial_spans: &[],
-        steps: None,
         counted: None,
     };
 
@@ -547,7 +546,6 @@ impl Card {
             clock: Some(ReadingClock::of(window, self.thinning, TICK_SECONDS)),
             line: None,
             partial_spans: &[],
-            steps: None,
             counted: None,
         }
     }

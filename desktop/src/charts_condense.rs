@@ -20,24 +20,16 @@ pub(crate) enum Condense {
     BusiestStretch,
     /// The highest reading among them.
     HighestSecond,
-    /// Level stretches that part where the reading changed, whatever points they cross.
-    Steps,
 }
 
 impl Condense {
-    pub(crate) const ALL: [Self; 4] = [
-        Self::Average,
-        Self::BusiestStretch,
-        Self::HighestSecond,
-        Self::Steps,
-    ];
+    pub(crate) const ALL: [Self; 3] = [Self::Average, Self::BusiestStretch, Self::HighestSecond];
 
     pub(crate) const fn name(self) -> &'static str {
         match self {
             Self::Average => "Average",
             Self::BusiestStretch => "Busiest stretch",
             Self::HighestSecond => "Highest second",
-            Self::Steps => "Steps",
         }
     }
 
@@ -47,7 +39,6 @@ impl Condense {
             Self::Average => "How much went on. Short bursts shrink.",
             Self::BusiestStretch => "The highest level that lasted. Blips don't count.",
             Self::HighestSecond => "Every burst at full height, however short.",
-            Self::Steps => "Flat levels that show when a change began and ended.",
         }
     }
 
@@ -57,7 +48,6 @@ impl Condense {
             Self::Average => "average",
             Self::BusiestStretch => "busiest",
             Self::HighestSecond => "highest",
-            Self::Steps => "steps",
         }
     }
 
@@ -69,30 +59,25 @@ impl Condense {
     pub(crate) const fn readings_min(self) -> u64 {
         match self {
             Self::Average => 1,
-            Self::BusiestStretch | Self::HighestSecond | Self::Steps => 3,
+            Self::BusiestStretch | Self::HighestSecond => 3,
         }
     }
 
-    /// How long the stretch is that a point of `span` seconds draws, or the shortest step, where
-    /// its readings stand for `stride` seconds each. None where the point draws all its seconds, as
-    /// it does where it has too few to hold stretches.
+    /// How long the stretch is that a point of `span` seconds draws, where its readings stand for
+    /// `stride` seconds each. None where the point draws all its seconds, as it does where it has
+    /// too few to hold stretches.
     fn stretch_seconds(self, span: u64, stride: u64) -> Option<u64> {
         assert!(span > 0);
         assert!(stride > 0);
         let stretch = match self {
             Self::Average => span,
             Self::HighestSecond => TICK_SECONDS,
-            Self::BusiestStretch | Self::Steps => {
-                if stride > TICK_SECONDS {
-                    stride
-                } else if span < STRETCHES * STRETCH_SECONDS_MIN {
-                    // A stretch of one second would be a blip, and the mean of so short a point
-                    // lasted.
-                    span
-                } else {
-                    assert!(span.is_multiple_of(STRETCHES));
-                    span / STRETCHES
-                }
+            Self::BusiestStretch if stride > TICK_SECONDS => stride,
+            // A stretch of one second would be a blip, and the mean of so short a point lasted.
+            Self::BusiestStretch if span < STRETCHES * STRETCH_SECONDS_MIN => span,
+            Self::BusiestStretch => {
+                assert!(span.is_multiple_of(STRETCHES));
+                span / STRETCHES
             }
         };
         (stretch < span).then_some(stretch)
@@ -114,8 +99,8 @@ pub(crate) struct Stretch {
     pub(crate) value: f32,
 }
 
-/// How long the stretch is that each point of `panel` draws on a plot `width` wide, or how long
-/// its steps last at least, none where a point draws all its seconds.
+/// How long the stretch is that each point of `panel` draws on a plot `width` wide, none where a
+/// point draws all its seconds.
 pub(crate) fn stretch_seconds(panel: &Panel, width: Pixels) -> Option<u64> {
     let clock = panel_clock(panel)?;
     let way = panel.board.condense;
@@ -138,8 +123,8 @@ pub(super) struct Condensed<'a> {
     view: Range<usize>,
     span: u64,
     stretch: u64,
-    /// The stretches of a stack, of steps a list for each side of a break.
-    shared: Option<Vec<Vec<Stretch>>>,
+    /// The stretches of a stack.
+    shared: Option<Vec<Stretch>>,
 }
 
 impl<'a> Condensed<'a> {
@@ -165,10 +150,8 @@ impl<'a> Condensed<'a> {
             shared: None,
         };
         if panel.stack == Some(true) {
-            condensed.shared = Some(match panel.board.condense {
-                Condense::Steps => condensed.step_runs_shared()?,
-                _ => vec![condensed.stretches_of(&whole_of(panel)?)],
-            });
+            let whole = whole_of(panel)?;
+            condensed.shared = Some(condensed.stretches_of(&whole));
         }
         Some(condensed)
     }
@@ -176,18 +159,12 @@ impl<'a> Condensed<'a> {
     /// The stretch each point of line `line` draws, in time order, at that line's own height.
     pub(super) fn stretches(&self, line: usize) -> Vec<Stretch> {
         let own = &self.panel.lines[line];
-        let steps = self.panel.board.condense == Condense::Steps;
         let Some(shared) = &self.shared else {
-            if steps {
-                return self.step_runs(own).concat();
-            }
             return self.stretches_of(own);
         };
 
         let at_own_height = |stretch: &Stretch| {
-            let value = if steps {
-                self.step_height(own, stretch)?
-            } else if stacked(self.panel, own) {
+            let value = if stacked(self.panel, own) {
                 self.mean(own, stretch.readings.clone())?
             } else {
                 let index = stretch.readings.start;
@@ -199,8 +176,7 @@ impl<'a> Condensed<'a> {
                 ..stretch.clone()
             })
         };
-        let shared = shared.iter().flatten();
-        shared.filter_map(at_own_height).collect()
+        shared.iter().filter_map(at_own_height).collect()
     }
 
     /// The readings in view that line `line` draws, each as its top and base out of `values`, and
@@ -231,8 +207,7 @@ impl<'a> Condensed<'a> {
 
     /// Which of the readings in view count toward the points of a stack, none on another chart.
     pub(super) fn counted_shared(&self) -> Option<Vec<bool>> {
-        let shared = self.shared.as_ref()?;
-        Some(self.counted(&shared.concat()))
+        self.shared.as_ref().map(|shared| self.counted(shared))
     }
 
     fn counted(&self, stretches: &[Stretch]) -> Vec<bool> {
@@ -267,7 +242,7 @@ impl<'a> Condensed<'a> {
     fn candidates(&self, line: &Line) -> Vec<Candidate> {
         let mut candidates: Vec<Candidate> = Vec::new();
         let mut side = 0;
-        let mut previous: Option<(u64, _)> = None;
+        let mut previous: Option<(u64, Option<u64>)> = None;
         let mut missed = false;
         for index in self.view.clone() {
             let value = line.values.get(index).copied().flatten();
@@ -281,7 +256,6 @@ impl<'a> Condensed<'a> {
             }
             let segments = self.panel.segments.as_ref();
             let segment = segments.and_then(|segments| segments.get(index).copied());
-            let segment = (segment, self.step_read(index));
             let parted = |(end, last)| missed || covered.start > end || last != segment;
             if previous.is_some_and(parted) {
                 side += 1;
@@ -355,9 +329,6 @@ impl<'a> Condensed<'a> {
         }
     }
 }
-
-#[path = "charts_steps.rs"]
-pub(crate) mod steps;
 
 /// The line whose stretches a stack draws: the whole its layers stand under, or where that has no
 /// reading what the layers add up to.

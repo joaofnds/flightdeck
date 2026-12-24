@@ -790,10 +790,9 @@ impl LiveDashboard {
         self.tooltip_overlay(fraction?, tooltip).into()
     }
 
-    /// The highest reading the drawn point around `second` averages and when it was read, or the
-    /// step around it and when that began and ended. Only a chart with one line to say it of has
-    /// one: its only line, or the whole its layers add up to. The lines of a chart of many each
-    /// reached theirs at another second.
+    /// The highest reading the drawn point around `second` averages, and when it was read, where
+    /// the chart has one line to say it of: its only line, or the whole its layers add up to. The
+    /// lines of a chart of many each reached theirs at another second.
     fn board_tooltip_highest(&self, panel: &Panel, second: u64, cx: &gpui::App) -> Option<String> {
         let line = match keyed(panel) {
             Keyed::Alone => 0,
@@ -802,22 +801,13 @@ impl LiveDashboard {
         };
         let width = self.plots.last_width(&panel.id, cx)?;
         let format = self.board_format(&panel.id);
-        let way = panel.board.condense;
-        if matches!(way, Condense::BusiestStretch | Condense::Steps)
+        if panel.board.condense == Condense::BusiestStretch
             && let Some(seconds) = condense::stretch_seconds(panel, width)
         {
             let stretch = condense::stretch_at((panel, line), width, second)?;
             let reading = format.reading(Some(stretch.value));
-            let from = clock(stretch.seconds.start, true);
-            return Some(if way == Condense::Steps {
-                let to = clock(stretch.seconds.end, true);
-                format!("Step here {reading}, {from} to {to}")
-            } else {
-                format!(
-                    "Busiest {} here {reading} from {from}",
-                    stretch_name(seconds)
-                )
-            });
+            let (name, from) = (stretch_name(seconds), clock(stretch.seconds.start, true));
+            return Some(format!("Busiest {name} here {reading} from {from}"));
         }
         let newest = self.files_newest_second()?;
         let (value, read_at) = if self.files_read_spans() {
@@ -1063,7 +1053,6 @@ fn averages_text(panel: &Panel, width: Pixels) -> Option<String> {
     let highest = match panel.board.condense {
         Condense::HighestSecond => "highest",
         Condense::Average | Condense::BusiestStretch => "busiest",
-        Condense::Steps => return Some(format!("steps to the nearest {}", seconds_text(stretch))),
     };
     Some(format!("{highest} {} in {span}", stretch_name(stretch)))
 }

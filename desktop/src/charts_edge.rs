@@ -2,7 +2,7 @@
 //! the plot. Preserve the completed readings, including breaks and stack bases,
 //! until the left edge passes them.
 use super::{
-    Curve, CurveLook, CurveReading, Geometry, HeldCurves, Panel, paint_line_runs_curves,
+    Curve, CurveLook, CurveReading, Geometry, HeldCurves, Panel, RunPoint, paint_line_runs_curves,
     panel_clock,
 };
 use crate::data::Line;
@@ -42,11 +42,11 @@ impl HeldCurves {
             // Up to two seconds can still be in flight. One extra neighbour
             // keeps the tangent of the crossing segment unchanged.
             let outside = shape.readings[..cut]
-                .partition_point(|reading| clock.stands(reading) <= start.saturating_sub(2));
+                .partition_point(|reading| clock.end(reading.second) <= start.saturating_sub(2));
             let next = shape.readings.get(cut).copied();
             if next.is_none() && outside == cut {
                 // A dot can straddle the edge after its centre has left.
-                let past = start.saturating_sub(2) - clock.stands(&shape.readings[cut - 1]);
+                let past = start.saturating_sub(2) - clock.end(shape.readings[cut - 1].second);
                 if width * super::window_fraction(past, clock.window.span) >= super::DOT_RADIUS {
                     continue;
                 }
@@ -96,7 +96,10 @@ impl LeftEdge {
             return paint_line_runs_curves(values, geometry, draw);
         };
         let identity = line.legend_id.as_ref().unwrap_or(&line.name);
-        let point = |reading: &CurveReading| geometry.clock_point(clock, reading);
+        let point = |reading: &CurveReading| RunPoint {
+            top: geometry.clock_point(clock, reading.second, reading.top),
+            bottom: geometry.clock_point(clock, reading.second, reading.bottom),
+        };
         let span = clock.span_seconds(geometry.bounds.size.width);
         let mut crossing = None;
         for run in &self.runs {
@@ -114,15 +117,9 @@ impl LeftEdge {
             }
         }
 
-        // Steps the window cuts draw as means from its first whole point on, which the last step
-        // drawn before it leads into.
-        let whole = clock.window.first.next_multiple_of(span);
-        let leads =
-            |first: &CurveReading| geometry.steps.is_some() && clock.stands(first) <= whole + span;
         paint_line_runs_curves(values, geometry, |mut curve| {
-            let first = curve.readings.first();
             if let Some(run) = crossing.take()
-                && (run.next.as_ref() == first || first.is_some_and(leads))
+                && run.next.as_ref() == curve.readings.first()
             {
                 curve.readings.splice(..0, run.readings.iter().copied());
                 curve.points.splice(..0, run.readings.iter().map(point));
