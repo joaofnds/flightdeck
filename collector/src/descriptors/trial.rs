@@ -17,6 +17,7 @@ use std::io;
 use std::process::Child;
 use std::sync::Arc;
 
+pub(super) mod early;
 mod latest;
 mod queue;
 use queue::Writer;

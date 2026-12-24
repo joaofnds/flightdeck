@@ -4,6 +4,7 @@ mod native;
 mod selection;
 mod trial;
 
+pub use trial::early::PendingScans;
 pub use trial::{SaveError, Trial};
 #[cfg(test)]
 mod tests;
@@ -109,8 +110,8 @@ impl Control {
 }
 
 #[derive(Clone)]
-struct Snapshot {
-    place: Place,
+struct Snapshot<P = Place> {
+    place: P,
     identity: ProcessIdentity,
     sampled_ns: u64,
     interval: Interval,
@@ -133,6 +134,20 @@ impl Span {
             return Err(gap);
         }
         Ok(coverage)
+    }
+}
+
+impl Snapshot<()> {
+    fn locate(self, place: Place) -> Snapshot {
+        Snapshot {
+            place,
+            identity: self.identity,
+            sampled_ns: self.sampled_ns,
+            interval: self.interval,
+            result: self.result,
+            files: self.files,
+            network: self.network,
+        }
     }
 }
 
@@ -194,13 +209,17 @@ impl Pending {
             })
         };
 
+        Self::at(start, previous.unwrap_or_default())
+    }
+
+    fn at(start: usize, previous: Range<usize>) -> Self {
         Self {
             span: Span {
                 bytes: start..start,
                 count: 0,
                 gap: None,
             },
-            previous: previous.unwrap_or_default(),
+            previous,
             matched: 0,
         }
     }
@@ -438,17 +457,29 @@ impl History {
         place: Place,
         identity: ProcessIdentity,
         sampled: u64,
-        mut check: impl FnMut(ProcessIdentity) -> Result<(), Failure>,
+        check: impl FnMut(ProcessIdentity) -> Result<(), Failure>,
     ) {
-        if self.control.acquiring() == Choices::default() {
-            return;
+        let lists = [
+            Pending::new(self, &place, &identity, Source::Files),
+            Pending::new(self, &place, &identity, Source::Network),
+        ];
+        if let Some(row) = self.scan(identity, sampled, lists, check) {
+            self.snapshots.push(row.locate(place));
         }
+        self.maintain();
+    }
 
-        let Some(first_ns) = self.within_second(sampled) else {
-            return;
-        };
-        let mut files = Pending::new(self, &place, &identity, Source::Files);
-        let mut network = Pending::new(self, &place, &identity, Source::Network);
+    fn scan(
+        &mut self,
+        identity: ProcessIdentity,
+        sampled: u64,
+        [mut files, mut network]: [Pending; 2],
+        mut check: impl FnMut(ProcessIdentity) -> Result<(), Failure>,
+    ) -> Option<Snapshot<()>> {
+        if self.control.acquiring() == Choices::default() {
+            return None;
+        }
+        let first_ns = self.within_second(sampled)?;
         let result = check(identity).and_then(|()| {
             let coverage = self
                 .scanner
@@ -470,8 +501,8 @@ impl History {
         if let Some(last_ns) = end
             && choices != Choices::default()
         {
-            self.snapshots.push(Snapshot {
-                place,
+            return Some(Snapshot {
+                place: (),
                 identity,
                 sampled_ns: sampled,
                 interval: Interval { first_ns, last_ns },
@@ -481,7 +512,7 @@ impl History {
             });
         }
 
-        self.maintain();
+        None
     }
 
     fn readable(&self, source: Source) -> Result<&[u8], Gap> {

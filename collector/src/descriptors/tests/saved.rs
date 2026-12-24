@@ -20,7 +20,7 @@ pub(super) fn grants(name: &str) -> (PathBuf, [Store; 2]) {
     (root, [files, network])
 }
 
-fn reopen(root: &std::path::Path) -> [Store; 2] {
+pub(super) fn reopen(root: &std::path::Path) -> [Store; 2] {
     [(Source::Files, 1), (Source::Network, 2)].map(|(source, grant)| {
         Store::open_minutes(root, source, grant, &now(), RetentionPeriod::DEFAULT).unwrap()
     })

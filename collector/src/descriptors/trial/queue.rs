@@ -371,6 +371,22 @@ impl Writer {
         Ok(())
     }
 
+    pub(super) fn poll_save(&mut self) -> Result<bool, SaveError> {
+        if !self.saving {
+            return Err(SaveError::Gap(Gap::Missed));
+        }
+        match self.replies.try_recv() {
+            Ok(saved) => {
+                self.saving = false;
+                saved.map(|()| true)
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => Ok(false),
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                Err(SaveError::Storage(Error::Storage))
+            }
+        }
+    }
+
     pub(super) fn finish_save(&mut self) -> Reply {
         self.finish_save_within(WAIT)
     }

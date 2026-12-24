@@ -1,5 +1,6 @@
 mod after_scan;
 pub(super) mod child;
+mod early;
 mod rows;
 mod saved;
 mod selection;

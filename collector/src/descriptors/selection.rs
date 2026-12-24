@@ -5,7 +5,7 @@ use recording_files::bounds::{SECOND_EVENTS_MAX, SECOND_PROCESSES_MAX};
 
 pub(super) struct Selection {
     boot: u128,
-    last: Option<Place>,
+    last: Option<([u8; 16], u64)>,
     exits: Vec<(i32, u64)>,
     pub(super) processes: Vec<ProcessIdentity>,
 }
@@ -21,21 +21,35 @@ impl Selection {
     }
 
     pub(super) fn select(&mut self, position: AppendPosition, second: &Second) -> Option<Place> {
+        let Some(place) = place_of(position, second) else {
+            self.processes.clear();
+            self.exits.clear();
+            return None;
+        };
+        self.sample(place.boot, place.run, second).then_some(place)
+    }
+
+    pub(super) fn sample(&mut self, boot: u128, run: [u8; 16], second: &Second) -> bool {
         self.processes.clear();
         self.exits.clear();
-        let place = place_of(position, second)?;
-        if place.boot != self.boot
+        let tick = second.tick.tick;
+        if boot != self.boot
             || self
                 .last
-                .is_some_and(|last| last.run != place.run || place.tick <= last.tick)
+                .is_some_and(|(id, last)| id != run || tick <= last)
         {
-            return None;
+            return false;
         }
+        self.last = Some((run, tick));
+        self.identities(second)
+    }
 
-        self.last = Some(place);
+    pub(super) fn identities(&mut self, second: &Second) -> bool {
+        self.processes.clear();
+        self.exits.clear();
         if second.events.len() > SECOND_EVENTS_MAX || second.processes.len() > SECOND_PROCESSES_MAX
         {
-            return None;
+            return false;
         }
 
         for event in &second.events {
@@ -70,7 +84,7 @@ impl Selection {
         mark_conflicts(&mut self.processes, |row| row.pid);
         self.processes.retain(|row| row.unique_id != 0);
 
-        Some(place)
+        true
     }
 }
 
