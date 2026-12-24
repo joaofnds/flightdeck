@@ -1,5 +1,6 @@
 //! What the charts by owner draw, those of Apps, programs or single processes: each that led the
 //! chart's range on a line of its own, and the others together.
+use std::collections::BTreeSet;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -7,7 +8,7 @@ use num_traits::ToPrimitive;
 use recording_files::ReadError;
 use recording_files::apps::KeyKind;
 use recording_files::read::{
-    Evidence, OwnerLine, OwnerPoints, Points, Question, RankedOwners, ReadingName,
+    By, Evidence, OwnerLine, OwnerPoints, Points, Question, RankedOwners, ReadingName,
 };
 use recording_files::summary::{MEASURES, measure};
 
@@ -41,6 +42,7 @@ pub fn measure_index(name: &str) -> usize {
 }
 
 /// Which of the owners a page's points rank a chart draws.
+#[derive(Clone)]
 enum Owners {
     /// The Apps.
     Apps,
@@ -138,6 +140,19 @@ impl AppColors {
         board::board_apps_beside(graphs, points, shown, &self.board)
     }
 
+    /// The same charts over `points`, whose question `apps` took the Apps alone that
+    /// `apps_question` found drawn, none where it found none.
+    pub fn board_apps_finer(
+        &self,
+        graphs: &Graphs,
+        points: &Points,
+        shown: (Shown<'_>, &BoardAsked),
+        apps: Option<&Question>,
+    ) -> Result<Vec<OwnersDrawn>, ReadError> {
+        let apps = apps.map_or(Owners::Apps, |apps| Owners::Asked(apps.clone()));
+        board::board_apps_of(graphs, (points, &apps), shown, &self.board)
+    }
+
     /// The means over wall seconds `shown` of what a board's table lists, its Apps as `ranks` holds
     /// them, in the colors the board's charts give them.
     pub fn board_table(
@@ -175,6 +190,23 @@ impl AppColors {
         let read = (asked, TableRead::Second(second, name));
         BoardTable::of(read, ranks.as_ref(), listed, &self.board)
     }
+}
+
+/// The question that takes the Apps `drawn` draws apart alone, where the page ranked them all,
+/// under the measures it draws them by. None where it draws none.
+#[must_use]
+pub fn apps_question(drawn: &[OwnersDrawn]) -> Option<Question> {
+    let mut measures = BTreeSet::new();
+    let mut apps = BTreeSet::new();
+    for chart in drawn {
+        if matches!(chart.owners, Owners::Apps) && !chart.points.is_empty() {
+            measures.extend(chart.points.iter().map(|&(measure, _)| measure));
+            apps.extend(chart.keys.iter().cloned());
+        }
+    }
+    let measures: Vec<usize> = measures.into_iter().collect();
+    let apps: Vec<AppKeyed> = apps.into_iter().collect();
+    (!measures.is_empty()).then(|| Question::new(By::App, &measures).apart(&apps))
 }
 
 /// The name of an owner's line named `name`, numbered from 2 where `taken`, which takes at most

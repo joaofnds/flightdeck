@@ -27,6 +27,7 @@ use super::watch::FilesWatch;
 use super::watch::tests::{WAIT, signal_channel, signaled_when};
 use super::{Chosen, ChosenBy, Drawn, FilesChart, FilesError, Laid, NEWEST_TRAIL_SECONDS, Page};
 use crate::chart_axes::TimeWindow;
+use crate::charts::condense::Condense;
 use crate::live_dashboards::{DASHBOARDS, EVERYTHING_ROUTE};
 use crate::live_hover::Target;
 use crate::live_projection::files_projection::tests::{
@@ -75,10 +76,29 @@ fn a_board_reads_no_finer_than_it_draws() {
         (DAY_SECONDS, Level::TenMinutes),
         (7 * DAY_SECONDS, Level::Hour),
     ] {
-        let level = super::board_level(duration, 684);
+        let level = super::board_level(duration, 684, Condense::Average);
         assert_eq!(level, expected, "{duration} seconds");
         let drawn = crate::charts::board_span_seconds(duration, 684);
         assert_eq!(drawn % level.span_seconds(), 0, "{duration} seconds");
+    }
+}
+
+#[test]
+fn a_board_whose_points_draw_a_part_reads_several_readings_a_point() {
+    // Goal: a busiest stretch is picked among at least three, and still costs no more than what
+    // the widest chart needs. Method: ask for the level of each range on the same chart.
+    for (duration, expected) in [
+        (1_800, Level::Second),
+        (HOUR_SECONDS, Level::TenSeconds),
+        (4 * HOUR_SECONDS, Level::TenSeconds),
+        (12 * HOUR_SECONDS, Level::Minute),
+        (DAY_SECONDS, Level::Minute),
+        (7 * DAY_SECONDS, Level::TenMinutes),
+    ] {
+        for condense in [Condense::BusiestStretch, Condense::HighestSecond] {
+            let level = super::board_level(duration, 684, condense);
+            assert_eq!(level, expected, "{duration} seconds");
+        }
     }
 }
 

@@ -106,6 +106,10 @@ pub struct Line {
     /// Points with incomplete evidence, in index order. Complete lines allocate nothing here.
     #[serde(skip)]
     pub losses: Vec<(usize, recording_files::read::Evidence)>,
+    /// Points that hold under half as many readings as the line's fullest, in index order, as
+    /// beside a gap.
+    #[serde(skip)]
+    pub scant: Vec<usize>,
     /// Indices where the counters recorded no work to average.
     #[serde(skip)]
     pub idle: Vec<u16>,

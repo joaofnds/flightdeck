@@ -1,0 +1,94 @@
+//! The finer spans a board's graphs pick from.
+use gpui::TestAppContext;
+use recording_files::level::Level;
+use recording_files::lifecycle::Recording;
+
+use super::super::everything_tests::append_tick;
+use super::super::tests::{HOUR_SECONDS, MORNING, window_from_files_on};
+use super::super::{FilesChart, TOO_FINE_SECONDS, TooFine};
+use crate::charts::condense::Condense;
+use crate::live_dashboard::input_tests::close_dashboard_window;
+use crate::live_dashboards::EVERYTHING_ROUTE;
+use crate::live_projection::files_projection::tests::{appender_start, recording_path};
+use crate::time_range::Range;
+
+const DAY_SECONDS: u64 = 24 * HOUR_SECONDS;
+
+#[gpui::test]
+fn graphs_that_show_a_part_of_a_point_read_spans_shorter_than_the_table_s(cx: &mut TestAppContext) {
+    // Goal: over a long range a point picks its busiest stretch among several readings, the table
+    // keeps every App over its own spans, and a graph draws the readings a hover finds.
+    // Method: show four hours of a recording with one App that starts late, first as averages and
+    // then as busiest stretches, and compare the points with the processor's graph.
+    let path = recording_path("board-finer");
+    let recording = Recording::open(&path).unwrap();
+    let mut appender = appender_start(&recording, [1; 16]);
+    for tick in 0..=120 {
+        append_tick(&mut appender, tick, tick > 90);
+    }
+    let (page, mut context) = window_from_files_on(cx, EVERYTHING_ROUTE, path, MORNING + 121);
+    let levels = |page: &crate::live_dashboard::LiveDashboard| {
+        let chart = page.files_chart_shown().unwrap();
+        (chart.points.level(), chart.graphed().level())
+    };
+
+    page.update(&mut context, |page, cx| {
+        page.set_range(Range::Last(4 * HOUR_SECONDS), cx);
+    });
+    context.run_until_parked();
+    let averages = page.read_with(&context, |page, _| levels(page));
+    page.update(&mut context, |page, cx| {
+        page.board_condense(Condense::BusiestStretch, cx);
+    });
+    context.run_until_parked();
+
+    assert_eq!(averages, (Level::Minute, Level::Minute));
+    page.read_with(&context, |page, _| {
+        assert_eq!(levels(page), (Level::Minute, Level::TenSeconds));
+        let mut names: Vec<_> = page.files_board_table().unwrap().apps.iter().collect();
+        names.sort_by(|one, other| one.name.cmp(&other.name));
+        let names: Vec<_> = names.iter().map(|app| app.name.as_str()).collect();
+        assert_eq!(names, ["Steady", "Surge"]);
+
+        let chart = page.files_chart_shown().unwrap();
+        let panel = chart.panels.iter().find(|panel| panel.id == "board-cpu");
+        let drawn = panel.unwrap().lines[0].values.len();
+        assert!(chart.points.count() < drawn);
+        assert!(page.files_point_span(drawn).is_none());
+        let newest = page.files_point_span(drawn - 1).unwrap();
+        assert_eq!(newest.end - newest.start, 10);
+        assert_eq!(page.files_point_index(newest.start, None), Some(drawn - 1));
+    });
+    close_dashboard_window(&mut context, &page);
+}
+
+#[test]
+fn a_finer_read_past_one_read_s_memory_stays_coarser_for_a_while() {
+    // Goal: a range whose finer spans took more memory than one read may tries the next ones, and
+    // the finest again once the collector may have summarized it.
+    // Method: show a day, refuse its minutes, and ask for the levels then and ten minutes later.
+    let mut chart = FilesChart::new(std::path::PathBuf::new());
+    chart.read_width = 684;
+    chart.condense = Condense::BusiestStretch;
+    let day = chart.range_level(DAY_SECONDS, MORNING);
+    assert_eq!(day, Level::TenMinutes);
+    assert_eq!(
+        chart.board_finer_levels(DAY_SECONDS, MORNING, day),
+        [Level::Minute]
+    );
+    chart.finer.refused = Some(TooFine {
+        seconds: DAY_SECONDS,
+        level: Level::Minute,
+        retried_from: MORNING + TOO_FINE_SECONDS,
+    });
+
+    assert!(
+        chart
+            .board_finer_levels(DAY_SECONDS, MORNING, day)
+            .is_empty()
+    );
+    assert_eq!(
+        chart.board_finer_levels(DAY_SECONDS, MORNING + TOO_FINE_SECONDS, day),
+        [Level::Minute]
+    );
+}

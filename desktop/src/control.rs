@@ -1114,6 +1114,7 @@ const HELP: &[&str] = &[
     "edit add|remove|focus GRAPH_ID|apps",
     "edit drag|hold GRAPH_ID|apps COLUMN ROW",
     "edit size GRAPH_ID|apps COLUMNS ROWS",
+    "condense average|busiest|highest",
     "part processor|memory|power|disk|network|graphics|temperature",
     "happened PLACE",
     "state",

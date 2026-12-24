@@ -41,6 +41,7 @@ const ANSWER_POLLS_MAX: u32 = 200;
 /// process, and a command added to the window is refused here until this list names it.
 const COMMANDS: &[&str] = &[
     "chart",
+    "condense",
     "dashboard",
     "drag-range",
     "happened",

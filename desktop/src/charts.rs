@@ -1,6 +1,7 @@
 //! Draws a chart's readings as lines, each reading its own point while the plot has room for a
 //! point every second. Past that, each span of a few seconds that the window shows whole is one
-//! point at its readings' mean. Live plots keep completed spans until they scroll out.
+//! point at its readings' mean, or at the part of them the user has the charts draw. Live plots
+//! keep completed spans until they scroll out.
 //! Why, and the drawings weighed and ruled out, are in `docs/chart-research.md`;
 //! read it before changing how a chart draws its readings.
 
@@ -9,6 +10,9 @@ pub(crate) mod trend;
 
 #[path = "charts_board.rs"]
 pub(crate) mod board;
+
+#[path = "charts_condense.rs"]
+pub(crate) mod condense;
 
 #[path = "charts_facts.rs"]
 pub(crate) mod facts;
@@ -293,10 +297,24 @@ fn prepare_lines_on_axes(
     mut paint: impl FnMut(&crate::data::Line, &[Option<(f32, f32)>], &Geometry<'_>),
 ) {
     let clock = panel_clock(panel);
+    let view = inspection.lower..inspection.upper + 1;
+    let condensed = condense::Condensed::of(panel, view, bounds.size.width);
+    let counted = condensed
+        .as_ref()
+        .and_then(condense::Condensed::counted_shared);
     let partial_spans = clock.map_or_else(Vec::new, |clock| {
-        prepare_lines_partial_spans(panel, inspection, clock, bounds.size.width)
+        let width = bounds.size.width;
+        prepare_lines_partial_spans(panel, inspection, (clock, width), counted.as_deref())
     });
+    let mut index = 0;
     stacked_lines(panel, inspection, |line, values| {
+        let condensed = condensed.as_ref();
+        let drawn = condensed.map(|condensed| condensed.drawn(index, values));
+        let (values, counted) = match &drawn {
+            Some((values, counted)) => (&values[..], Some(&counted[..])),
+            None => (values, None),
+        };
+        index += 1;
         let geometry = Geometry {
             bounds,
             minimum: scale.minimum,
@@ -309,6 +327,7 @@ fn prepare_lines_on_axes(
             clock,
             line: Some(line),
             partial_spans: &partial_spans,
+            counted,
         };
         paint(line, values, &geometry);
     });
@@ -321,8 +340,8 @@ fn prepare_lines_on_axes(
 fn prepare_lines_partial_spans(
     panel: &Panel,
     inspection: Inspection,
-    clock: ReadingClock,
-    width: Pixels,
+    (clock, width): (ReadingClock, Pixels),
+    counted: Option<&[bool]>,
 ) -> Vec<u64> {
     let Some(positions) = panel.positions.as_deref() else {
         return Vec::new();
@@ -338,7 +357,9 @@ fn prepare_lines_partial_spans(
     }
 
     let span_seconds = clock.span_seconds(width);
+    let counts = |index: &usize| counted.is_none_or(|counted| counted[index - inspection.lower]);
     let spans: Vec<(usize, u64)> = (inspection.lower..=inspection.upper)
+        .filter(counts)
         .filter_map(|index| {
             // An empty chart still has a view at index zero until its readings arrive.
             let second = clock.second_at(positions, panel.places.as_deref(), index)?;
@@ -421,9 +442,16 @@ pub(crate) struct Geometry<'a> {
     /// The spans in which a stacked line has a reading for only some of the seconds, in time
     /// order, which every line draws reading by reading.
     pub(crate) partial_spans: &'a [u64],
+    /// Which of the readings in view a point of the line counts, or `None` where all of them do.
+    pub(crate) counted: Option<&'a [bool]>,
 }
 
 impl Geometry<'_> {
+    /// Whether a point of the line counts the reading in view `index`.
+    fn counts(&self, index: usize) -> bool {
+        self.counted.is_none_or(|counted| counted[index])
+    }
+
     /// Where the chart's readings fall on the clock, or `None` for a chart with no clock.
     fn clock(&self) -> Option<ClockedReadings<'_>> {
         Some(ClockedReadings {
@@ -567,20 +595,20 @@ fn clocked_curves(
         if interval != mean.interval {
             mean.finish(&mut readings);
         }
-        let Some((top, bottom)) = reading else {
-            // The interval includes this second even though its mean has no new term.
+        if reading.is_some() {
+            active_end = Some(covered.end);
+        }
+        let Some((top, bottom)) = reading.filter(|_| geometry.counts(index)) else {
+            // The point includes this second even though its mean has no new term.
             mean.last = second;
             continue;
         };
-
-        active_end = Some(covered.end);
         let point = CurveReading::at(second, top, bottom);
         let Some(bucket) = interval else {
             readings.push(point);
             continue;
         };
-        let start = bucket * span;
-        if start < clock.window.first || start + span > clock.window.first + clock.window.span {
+        if clock.window_cuts(bucket, span) {
             continue;
         }
 
@@ -890,6 +918,8 @@ struct CurveLook {
     layered: bool,
     /// The opacity of the area beneath the curve.
     opacity: f32,
+    /// What its points say of their seconds, so no point of one way joins another's.
+    condense: condense::Condense,
 }
 
 impl CurveLook {
@@ -903,6 +933,7 @@ impl CurveLook {
             width: 1.5,
             layered: false,
             opacity: line.fill.or(panel.fill).unwrap_or_default(),
+            condense: panel.board.condense,
         };
         if stacked(panel, line) {
             return Self {
@@ -1241,6 +1272,13 @@ impl ReadingClock {
         let first = covered.start / span_seconds;
         let last = (covered.end - 1) / span_seconds;
         (first == last).then_some(first)
+    }
+
+    /// Whether the window cuts span `index` of `span_seconds`, which then has no mean.
+    fn window_cuts(&self, index: u64, span_seconds: u64) -> bool {
+        let first = index * span_seconds;
+        let window = &self.window;
+        first < window.first || first + span_seconds > window.first + window.span
     }
 }
 
@@ -1707,6 +1745,7 @@ mod live_tests {
             width: 1.8,
             layered: false,
             opacity: 0.0,
+            condense: condense::Condense::Average,
         };
         let path = curve_paths(look, &points, plot_at(0.0, 0.0))
             .stroke
@@ -1879,6 +1918,7 @@ mod live_tests {
             )),
             line: None,
             partial_spans: &[],
+            counted: None,
         }
     }
 
@@ -2325,6 +2365,7 @@ mod live_tests {
             width: 1.8,
             layered: false,
             opacity: 0.5,
+            condense: condense::Condense::Average,
         };
         curve_paths(look, points, plot_at(0.0, 0.0))
             .area

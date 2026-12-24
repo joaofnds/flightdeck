@@ -289,6 +289,7 @@ fn create_dashboard(
             return;
         }
         dashboard.range_apply(range, cx);
+        dashboard.board.condense = preferences::condense(cx);
         dashboard.native.notice = preferences::unread(cx);
         for shipped in &DASHBOARDS {
             if let Some(kept) = preferences::dashboard(shipped.route, cx) {

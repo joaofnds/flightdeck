@@ -78,6 +78,8 @@ pub(crate) struct BoardState {
     pub(crate) sort: Sort,
     /// The App the graphs color alone, on whichever dashboard is shown.
     pub(crate) singled: Option<AppKeyed>,
+    /// What each point of every graph says of its seconds.
+    pub(crate) condense: crate::charts::condense::Condense,
     /// The part of the Mac the Simple page shows.
     pub(crate) part: crate::live_simple::Part,
     /// The part whose use the dashboard shown splits, where it has that module.
@@ -107,6 +109,7 @@ impl Default for BoardState {
             edit: None,
             sort: Sort::default(),
             singled: None,
+            condense: crate::charts::condense::Condense::default(),
             part: crate::live_simple::Part::default(),
             flow: crate::live_simple::Part::default(),
             scrolled: Pixels::default(),

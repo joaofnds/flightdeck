@@ -248,9 +248,9 @@ impl LiveDashboard {
     }
 
     pub(crate) fn toggle_time_menu(&mut self, cx: &mut Context<Self>) {
-        if self.native.time_menu_open {
-            self.native.close_time_menu();
-        } else {
+        let open = !self.native.time_menu_open;
+        self.native.close_time_menu();
+        if open {
             self.native.time_menu_open = true;
             self.prepare_time_navigation(cx);
         }

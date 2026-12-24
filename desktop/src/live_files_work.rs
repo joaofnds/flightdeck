@@ -12,6 +12,7 @@ use super::{
     Chosen, ChosenBy, FilesChart, FilesError, FilesWatch, Laid, LiveDashboard, OpenFilesDecoded,
     Page, Panel, Presence, ProgramsAsked, Reader, ReadingName, Signal,
 };
+use crate::charts::condense::Condense;
 use crate::live_graphs::Graphs;
 use crate::live_projection::{AppKeyed, TableListed};
 use crate::live_sensors::SensorsListed;
@@ -104,6 +105,7 @@ pub(super) struct Selection {
     pub(super) sensors: SensorsListed,
     /// The App a board's graphs draw apart from every other.
     pub(super) singled: Option<AppKeyed>,
+    pub(super) condense: Condense,
 }
 
 /// Keep the published revisions available while the worker owns the reader.
@@ -289,6 +291,7 @@ impl LiveDashboard {
             table: self.table_listed(),
             sensors: self.sensors_listed(),
             singled: self.board_singled().cloned(),
+            condense: self.board.condense,
         }
     }
 
@@ -490,6 +493,7 @@ pub(super) fn open_job(previous: &FilesChart, chart: &mut FilesChart, range: sup
             table: TableListed::default(),
             sensors: SensorsListed::None,
             singled: None,
+            condense: previous.condense,
         }),
     );
     job.owner = Arc::downgrade(&previous.work.owner);
@@ -514,6 +518,7 @@ impl Job {
         next.graphs = Arc::clone(&selection.graphs);
         next.placed.clone_from(&selection.placed);
         next.too_fine = chart.too_fine;
+        next.finer.refused = chart.finer.refused;
         next.board_newest.clone_from(&chart.board_newest);
         next.inspected.clone_from(&selection.inspected);
         next.panels_seconds.clone_from(&chart.panels_seconds);
@@ -529,6 +534,7 @@ impl Job {
         }
         next.table_listed.clone_from(&selection.table);
         next.sensors_listed = selection.sensors;
+        next.condense = selection.condense;
         if rests {
             chart.board_rest_begin(&mut next);
         }

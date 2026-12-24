@@ -248,5 +248,6 @@ fn sliding_geometry(first: u64, span: u16, card_width: f32, positions: &[f32]) -
         clock: Some(ReadingClock::of(window, None, TICK_SECONDS)),
         line: None,
         partial_spans: &[],
+        counted: None,
     }
 }

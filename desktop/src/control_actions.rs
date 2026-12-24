@@ -11,6 +11,7 @@ use serde_json::Value;
 use super::page::{app_key_word, chart_shown, page_covered};
 use super::word;
 use crate::charts;
+use crate::charts::condense::Condense;
 use crate::live_board::Column as BoardColumn;
 use crate::live_dashboard::LiveDashboard;
 use crate::live_projection::{AppKeyed, Opened};
@@ -43,8 +44,8 @@ pub(super) fn execute(
             dashboard.update(cx, LiveDashboard::open_settings);
             Ok(Value::Null)
         }
-        "drag-range" | "hold" | "hold-highest" | "hover" | "list" | "open-app" | "open-program"
-        | "search-apps" | "single-out" | "sort-apps" | "step" | "table" => {
+        "condense" | "drag-range" | "hold" | "hold-highest" | "hover" | "list" | "open-app"
+        | "open-program" | "search-apps" | "single-out" | "sort-apps" | "step" | "table" => {
             if let Some(refusal) = page_covered(dashboard.read(cx)) {
                 return Err(refusal.into());
             }
@@ -115,6 +116,16 @@ fn execute_page(
     cx: &mut App,
 ) -> Result<Value, String> {
     match words.first().copied().unwrap_or("") {
+        "condense" => {
+            let word = word(words, 1)?;
+            let way = Condense::of_word(word)
+                .ok_or_else(|| format!("condense takes average, busiest or highest, not {word}"))?;
+            if !dashboard.read(cx).board_shown() {
+                return Err("the page shown has no graphs".into());
+            }
+            dashboard.update(cx, |dashboard, cx| dashboard.board_condense(way, cx));
+            Ok(Value::Null)
+        }
         "drag-range" => execute_drag_range(words, dashboard, cx),
         "hold" => {
             let second = second_shown(dashboard.read(cx), word(words, 1)?)?;

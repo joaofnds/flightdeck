@@ -5,6 +5,7 @@ use num_traits::ToPrimitive;
 
 use super::super::{GIBIBYTE, PerformanceLevel, Reading, Specification, level_line_name, reading};
 use crate::charts::board::{BoardForm, BoardPlot, Limit};
+use crate::charts::condense::Condense;
 use crate::charts::cores::CoreLevel;
 use crate::live_graph_readings::{MacReading, Units};
 use crate::live_graphs::{CORE_READING, Drawing, Graph, Graphs, NamedReading, Stand};
@@ -228,6 +229,7 @@ pub(super) fn plot(units: Units) -> BoardPlot {
         all: None,
         mirrored: false,
         form: BoardForm::Lines,
+        condense: Condense::Average,
     }
 }
 

@@ -171,7 +171,8 @@ impl Question {
     /// The question that keeps `owners` apart, and every other owner as one whose key is of kind
     /// `KeyKind::Ungrouped`, for a chart that draws no more. Over the spans of a long range an
     /// answer of every process passes what a read may keep. Where the files keep the sums that
-    /// answer it, it keeps every owner all the same, since they are read together.
+    /// answer it, the others of a span longer than a second are in what everyone read alone, so a
+    /// ranking leaves them out.
     #[must_use]
     pub fn apart(self, owners: &[(KeyKind, Vec<u8>)]) -> Self {
         Self {

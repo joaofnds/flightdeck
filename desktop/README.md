@@ -123,8 +123,9 @@ gives the wall second of the line's highest reading. `highest_tick` also names i
 `part` and `tick` so two readings in the same `second` can be told apart. Both are null without an
 identified highest reading.
 `chart PANEL_ID` answers every point the graph of that `id` draws across the range: the seconds
-it stands for and each line's reading there, in the order of `lines`. A graph of states answers
-each of its cells the same way. It refuses a graph the page does not place.
+it stands for and each line's reading there, in the order of `lines`. Those are the readings the
+graph picks from, so where `condense` is not `average` they can be several to a point it draws. A
+graph of states answers each of its cells the same way. It refuses a graph the page does not place.
 
 `reduce-motion on` stops live chart motion in the driven app. `reduce-motion off` restores
 the macOS preference. Neither command changes system settings. In `state`, `reduce_motion`
@@ -198,6 +199,10 @@ On a summary chart, narrow the range to an hour or less to step by single second
 `page` answers the preview under `step_second`. `step hold` holds that second, as
 Enter does, and `step end` leaves it, as Escape does.
 `range MINUTES` shows that many minutes, and `page` answers them under `range_minutes`.
+`condense average|busiest|highest` has every graph show that of the seconds each of its points
+stands for, as the list beside the strip does. `page` answers the one in use under `condense`, and
+what a graph's points show under its `points`, such as `busiest minute in 10 min`, null for a graph
+whose heading does not say.
 
 Drag across a line chart, or a chart of states, to zoom to the stretch dragged over. A week is the
 longest range, and the recording's retention period where that is shorter. The default retention is
@@ -289,12 +294,12 @@ handling the pointer move to the page holding that second's complete readings. I
 for a hover that ended, or whose read failed, before then. `count` counts every hover since
 launch. The socket answers at the window's own pace, so its round trip cannot time a hover.
 Pointer commands take window coordinates in points, `double-click X Y` among them. `key KEYSTROKE`
-presses one key, such as `key cmd-z`, and `type TEXT` types the rest of the line into whatever has
-the keyboard, which `press` gives a field, and refuses a key that nothing takes. `scroll-x X Y DELTA_X` sends a
-horizontal wheel delta to inspect tables wider than their viewport. A screenshot renders
-GPUI's frame offscreen at its scale factor, and the window draws the charts itself for it, since a
-gliding chart is a surface of its own. The socket screenshot waits
-up to five seconds for the readings and reports in `settled` whether they arrived.
+presses one key, such as `key cmd-z`, and `type TEXT` types the rest of the line into
+whatever has the keyboard, which `press` gives a field, and refuses a key that nothing takes.
+`scroll-x X Y DELTA_X` sends a horizontal wheel delta to inspect tables wider than their viewport. A
+screenshot renders GPUI's frame offscreen at its scale factor, and the window draws the charts
+itself for it, since a gliding chart is a surface of its own. The socket screenshot waits up to
+five seconds for the readings and reports in `settled` whether they arrived.
 `capture PATH` saves the shown window as it stands on the screen, with the gliding charts, at once and without waiting for readings. It refuses a hidden window. Builds without the feature refuse `--control`.
 
 A live window whose readings are known beforehand is one that plays a text.

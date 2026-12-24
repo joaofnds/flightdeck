@@ -9,7 +9,7 @@ use recording_files::lines::Line;
 use recording_files::read::{By, Points, RankedOwners};
 
 use super::super::files_whole_spans;
-use super::{AppKeyed, OwnersDrawn, Shown, measure_index};
+use super::{AppKeyed, Owners, OwnersDrawn, Shown, measure_index};
 use crate::live_graphs::{Graph, Graphs, Split};
 
 #[path = "live_files_board_asked.rs"]
@@ -278,12 +278,23 @@ fn board_apps_room(wanted: &mut Vec<AppKeyed>, app: &AppKeyed) -> bool {
 pub(super) fn board_apps_beside(
     graphs: &Graphs,
     points: &Points,
+    shown: (Shown<'_>, &BoardAsked),
+    colors: &BoardColors,
+) -> Result<Vec<OwnersDrawn>, ReadError> {
+    board_apps_of(graphs, (points, &Owners::Apps), shown, colors)
+}
+
+/// As `board_apps_beside`, where the graphs that ask nothing for themselves draw the Apps `apps`
+/// of `points`.
+pub(super) fn board_apps_of(
+    graphs: &Graphs,
+    (points, apps): (&Points, &Owners),
     (visible, asked): (Shown<'_>, &BoardAsked),
     colors: &BoardColors,
 ) -> Result<Vec<OwnersDrawn>, ReadError> {
     let charts = graphs.splits().map(|split| {
         let visible = visible.shows(&split.0.id);
-        stack::board_stack(split, (points, visible), asked, colors)
+        stack::board_stack(split, (points, apps, visible), asked, colors)
     });
     charts.collect()
 }

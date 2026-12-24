@@ -1,0 +1,160 @@
+//! The one switch for what each point of every graph says of the seconds it stands for.
+use gpui::{Context, IntoElement, Window, canvas, deferred, div, prelude::*, px, rgb};
+
+use crate::charts;
+use crate::charts::condense::Condense;
+use crate::live_board::ink;
+use crate::live_dashboard::LiveDashboard;
+use crate::live_icons::{Icon, icon};
+
+const WIDTH: f32 = 292.0;
+const PICKER_WIDTH: f32 = 128.0;
+/// As tall as the strip beside it.
+const PICKER_HEIGHT: f32 = 26.0;
+
+impl LiveDashboard {
+    /// Has every graph draw `way` from the next read on.
+    pub(crate) fn board_condense(&mut self, way: Condense, cx: &mut Context<Self>) {
+        self.native.close_time_menu();
+        if self.board.condense != way {
+            self.board.condense = way;
+            self.submit();
+        }
+        cx.notify();
+    }
+
+    fn board_condense_toggle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let open = !self.native.condense_menu_open;
+        self.native.close_time_menu();
+        self.native.condense_menu_open = open;
+        if open {
+            let focus = cx.focus_handle();
+            window.focus(&focus, cx);
+            self.native.condense_focus = Some(focus);
+        }
+        cx.notify();
+    }
+
+    /// The control that names the way in use and opens the list of them. It keeps its width, so the
+    /// strip beside it stays as it is whichever way is in use.
+    pub(super) fn board_condense_picker(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let trigger = std::rc::Rc::clone(&self.native.condense_picker_bounds);
+        let open = self.native.condense_menu_open;
+        let button = div()
+            .id("board-condense")
+            .debug_selector(|| "board-condense".into())
+            .role(gpui::Role::Button)
+            .aria_label(format!(
+                "What each point of a graph shows: {}",
+                self.board.condense.name()
+            ))
+            .aria_expanded(open)
+            .relative()
+            .w(px(PICKER_WIDTH))
+            .h(px(PICKER_HEIGHT))
+            .pl(px(10.0))
+            .pr(px(6.0))
+            .flex()
+            .items_center()
+            .justify_between()
+            .rounded(px(6.0))
+            .bg(rgb(ink::MODULE))
+            .hover(|style| style.bg(rgb(ink::RAISED)))
+            .focusable()
+            .tab_stop(true)
+            .focus(charts::focus_ring)
+            .text_size(px(12.0))
+            .text_color(rgb(ink::TEXT))
+            .when(open, |button| button.bg(rgb(ink::RAISED)))
+            .on_click(cx.listener(|page, _, window, cx| page.board_condense_toggle(window, cx)))
+            .child(
+                canvas(move |bounds, _, _| trigger.set(bounds), |_, (), _, _| {})
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full(),
+            )
+            .child(self.board.condense.name())
+            .child(icon(Icon::Chevron));
+        div()
+            .relative()
+            .flex_shrink_0()
+            .ml(px(12.0))
+            .child(button)
+            .children(open.then(|| self.board_condense_menu(cx)))
+    }
+
+    fn board_condense_menu(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let picker = std::rc::Rc::clone(&self.native.condense_picker_bounds);
+        let list = div()
+            .id("board-condense-menu")
+            .debug_selector(|| "board-condense-menu".into())
+            .occlude()
+            .w(px(WIDTH))
+            .p(px(8.0))
+            .flex()
+            .flex_col()
+            .rounded(px(8.0))
+            .bg(rgb(ink::RAISED))
+            .border_1()
+            .border_color(rgb(ink::EDGE))
+            .shadow_lg()
+            .on_mouse_down_out(
+                cx.listener(move |page, event: &gpui::MouseDownEvent, _, cx| {
+                    // The picker toggles on click. Closing here would reopen it on release.
+                    if !picker.get().contains(&event.position) {
+                        page.native.close_time_menu();
+                        cx.notify();
+                    }
+                }),
+            )
+            .child(
+                div()
+                    .px(px(8.0))
+                    .pb(px(6.0))
+                    .text_size(px(12.0))
+                    .text_color(rgb(ink::LABEL))
+                    .child("What each point of a graph shows"),
+            )
+            .children(Condense::ALL.map(|way| self.board_condense_way(way, cx)));
+
+        let place = div()
+            .absolute()
+            .top_full()
+            .right_0()
+            .mt(px(6.0))
+            .child(list);
+        deferred(place).with_priority(1)
+    }
+
+    fn board_condense_way(&self, way: Condense, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let chosen = self.board.condense == way;
+        let focus = self.native.condense_focus.as_ref().filter(|_| chosen);
+        div()
+            .id(way.word())
+            .debug_selector(move || format!("board-condense:{}", way.word()))
+            .role(gpui::Role::Button)
+            .aria_label(format!("{}. {}", way.name(), way.meaning()))
+            .aria_selected(chosen)
+            .px(px(8.0))
+            .py(px(6.0))
+            .rounded(px(5.0))
+            .focusable()
+            .tab_stop(true)
+            .when_some(focus, |row, focus| {
+                row.track_focus(&focus.clone().tab_stop(true))
+            })
+            .focus(charts::focus_ring)
+            .text_color(rgb(ink::TEXT))
+            .when(chosen, |row| row.bg(rgb(ink::EDGE)))
+            .hover(|style| style.bg(rgb(ink::SELECTED)))
+            .on_click(cx.listener(move |page, _, _, cx| page.board_condense(way, cx)))
+            .child(way.name())
+            .child(
+                div()
+                    .text_size(px(12.0))
+                    .text_color(rgb(ink::LABEL))
+                    .child(way.meaning()),
+            )
+    }
+}

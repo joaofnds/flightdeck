@@ -1,7 +1,7 @@
 use gpui::px;
 use serde_json::json;
 
-use super::{BoardForm, BoardPlot, Limit, SEPARATOR};
+use super::{BoardForm, BoardPlot, Condense, Limit, SEPARATOR};
 use crate::charts::{CurveLook, Inspection, LeftEdge, Scale, TimeWindow, plot_scale};
 use crate::data::Panel;
 
@@ -12,6 +12,7 @@ fn plot(limits: &[Limit], top_min: f32) -> BoardPlot {
         all: None,
         mirrored: false,
         form: BoardForm::Lines,
+        condense: Condense::Average,
     }
 }
 

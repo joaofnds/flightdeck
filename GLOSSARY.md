@@ -138,9 +138,10 @@ at the end of the second it was taken in, and a report the collector writes ever
 at the second Flightdeck read it, the end of the seconds it covers. Where a chart's range holds
 more seconds than its plot has room to draw apart, it splits its time into spans of a few seconds,
 so a wider plot draws shorter spans. Each span the chart shows whole draws as one point at the mean
-of its readings, each counted for the seconds it covers. The chart never computes a mean from a
-span the range cuts. A reading that covers more than one span is a point of its own, and so is
-each reading of a span where an App starts or stops on a stacked chart. While the charts follow
+of its readings, each counted for the seconds it covers, or where the user picks it, at the mean of
+the busiest shorter stretch among them or at the highest second. The chart never computes a point
+from a span the range cuts. A reading that covers more than one span is a point of its own, and so
+is each reading of a span where an App starts or stops on a stacked chart. While the charts follow
 the newest second, the line extends to a span's point over the tick that completes it. At the
 left edge the line keeps its completed points until the curve through them scrolls out of view.
 A chart breaks its line where a reading is missing,

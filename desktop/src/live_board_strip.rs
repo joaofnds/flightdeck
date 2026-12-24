@@ -241,6 +241,7 @@ impl LiveDashboard {
             .child(strip_caption(&seconds))
             .child(self.strip_band(strip, shown, cx))
             .children(self.board_single_note(cx))
+            .child(self.board_condense_picker(cx))
     }
 
     /// What the strip draws beside its name: which seconds, or that the files refused them, since

@@ -68,10 +68,12 @@ fn owner_name(by: By, (kind, key): (KeyKind, &[u8])) -> String {
     format!("{program} {}", process.pid)
 }
 
-/// The graph `graph` of `points`, without a reading where no read took it for the page.
+/// The graph `graph` of `points`, without a reading where no read took it for the page. It draws
+/// those of `apps` where it asks nothing for itself, and still looks one second up among every App,
+/// as the page asks each second.
 pub(super) fn board_stack(
     (graph, split): (&Graph, &Split),
-    (points, visible): (&Points, bool),
+    (points, apps, visible): (&Points, &Owners, bool),
     asked: &BoardAsked,
     colors: &BoardColors,
 ) -> Result<OwnersDrawn, ReadError> {
@@ -80,14 +82,18 @@ pub(super) fn board_stack(
         Some((_, question)) => Owners::Asked(question.clone()),
         None => Owners::Apps,
     };
-    let read = match &owners {
+    let source = match &owners {
+        Owners::Apps if split.question().is_none() => apps,
+        Owners::Apps | Owners::Asked(_) => &owners,
+    };
+    let read = match source {
         Owners::Asked(question) => points.asks(question),
         Owners::Apps => {
             split.question().is_none() && points.app_measures().contains(&split.measure)
         }
     };
     let series = if read && visible {
-        vec![(split.measure, owners.points(points, split.measure, keys)?)]
+        vec![(split.measure, source.points(points, split.measure, keys)?)]
     } else {
         Vec::new()
     };

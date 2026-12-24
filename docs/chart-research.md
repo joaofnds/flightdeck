@@ -346,57 +346,91 @@ monitor's readings. What the tools agree on is an average by default, with other
 | metrictank (Graphite) | average, max for counters | min, max, sum |
 | Netflix Atlas | matches how the series were added up | min, max, sum, average |
 
-**What each way says, on a real day.** Each second of the owner's Mac over the 24 hours to 19:20 on
-2026-12-24, 86,363 readings, was condensed into 144 points of ten minutes. The rank correlation
-(Spearman) says how closely the points rise and fall with the fans, where 1 is perfect. It was taken
-against the mean fan speed of the same ten minutes and against their highest fan speed. "At full"
-is the share of points at 17 or more of the Mac's 18 cores, which can no longer be told apart.
+**The owner's decision, on 2026-12-24.** One switch sets how every graph condenses its seconds, and
+it offers the average, the busiest stretch and the highest second, starting on the average. "there
+is no single strategy that fits well every single graph, but I do believe that we should have one
+switch for everything and allow overrides. We can start by just having one single switch for
+everything and then later if we feel like we need to override, then we implement that." The owner
+also finds these three "really simple" and wants "other, more useful ones". Every reading counts the
+same when ways are compared: "let's treat every single metric with the same importance". An earlier
+comparison here ranked the ways by how closely they followed the fan speed, which the owner's own
+fan profile sets from the hottest sensor, so it said little about any other graph.
 
-| Way | Mean fan speed | Highest fan speed | At full |
-|---|---|---|---|
-| Average | 0.96 | 0.83 | 0% |
-| Busiest minute in the point | 0.88 | 0.89 | 10% |
-| Busiest 30 seconds in the point | 0.87 | 0.92 | 25% |
-| 95th percentile | 0.89 | 0.92 | 43% |
-| Highest second | 0.70 | 0.84 | 56% |
-| Median | 0.82 | 0.55 | 1% |
-| First reading, as a sampling tool keeps | 0.48 | 0.37 | 10% |
+**What each way says, on a real day.** The last 23 hours of the owner's Mac on 2026-12-24, 82,763
+seconds, were condensed into 138 points of ten minutes. The first two columns give the share of the
+variation of the ten-second readings the drawing follows, where 1 is all of it. The others count,
+of the day's ten highest separate minutes, those that kept at least 80% of their height. The busiest
+stretch is a minute here, so it keeps all ten by construction. Steps are at most 40 level stretches,
+each at its mean, that part where the reading changed.
 
-It is one day of one Mac, busy with builds, so the order matters more than the figures. In each half
-of the day alone, the average still tracked the mean speed best of these ways (0.96 in both), and
-the highest speed worse than the busiest 30 seconds did (0.86 against 0.89, and 0.74 against 0.91).
+| Reading | Average follows | Steps follow | Average keeps | Highest second keeps | Steps keep |
+|---|---|---|---|---|---|
+| Processor | 0.36 | 0.39 | 1 | 10 | 2 |
+| Memory | 0.78 | 0.90 | 7 | 10 | 10 |
+| Swap | 0.94 | 1.00 | 5 | 10 | 10 |
+| Graphics | 0.32 | 0.51 | 0 | 10 | 7 |
+| Disk | 0.90 | 0.96 | 7 | 10 | 9 |
+| Network | 0.03 | 0.99 | 0 | 10 | 9 |
+| Power | 0.42 | 0.48 | 1 | 10 | 1 |
+| Temperature | 0.64 | 0.68 | 5 | 10 | 5 |
 
-- **Average.** The height is how much work was done, which is what heats the Mac, so it explains the
-  fans best. A one-minute burst in ten quiet minutes shows at a tenth of its height.
-- **Busiest stretch.** The highest average of any shorter stretch inside the point, about a tenth of
-  it, such as the busiest minute of ten. A burst that lasted keeps its height and a blip of a second
-  does not. This is an average and then a maximum, both of which the recording can already give,
-  since hour files keep each minute's sums for the whole Mac and for each App.
-- **Highest second.** No burst is missed, but one second looks the same as ten minutes, and on a
-  busy day the line is flat at the top.
-- **95th percentile.** The level passed for a twentieth of the point. It sits between the two above.
-  Percentiles of short stretches do not combine into the percentile of a long one (Schwartz), and
-  the recording keeps none, so each view would read every second again or the files would have to
-  keep a histogram.
+The highest second pays for keeping them all. In this share of the points it stands more than half
+again above the busiest minute, so it draws a blip as if it had lasted: network 100%, disk 99%,
+graphics 96%, processor 53%, power 44%, temperature 13%, memory 1% and swap 0%. It stands at the
+top of the scale, where points can't be told apart, in 55% of the processor's. It is one day of one
+Mac, busy with builds, so the order matters more than the figures. No way is best for every
+reading, which is the owner's case for a choice.
+
+- **Average.** The height is how much went on. A one-minute burst in ten quiet minutes shows at a
+  tenth of its height.
+- **Busiest stretch.** The highest average of any shorter stretch inside the point, such as the
+  busiest minute of ten. A burst that lasted keeps its height and a blip of a second does not. A
+  line stands above what went on for most of the point, so its area is no longer an amount.
+- **Highest second.** No burst is missed, but one second looks the same as ten minutes.
+- **Steps**, not built. Level stretches that part where the reading changed, however long each is,
+  so a graph says when something began, when it ended and how high it stood. The method is known as
+  change point detection, and Bayesian Blocks (Scargle et al.) is one form of it, made for
+  astronomers' bursts. It suits readings that hold a level and then move, such as memory, swap and
+  a network transfer, and adds little on the processor and power, which seldom hold one.
+- **Time spent high**, not built. The share of each point spent above a level, as CloudWatch's
+  percentile rank gives. It tells one busy minute from ten, and needs a level for each reading.
+- **Quietest stretch**, not built. The lowest average of a shorter stretch, which shows work that
+  never stops, such as memory that is not given back.
+- **95th percentile.** The level passed for a twentieth of the point. Percentiles of short
+  stretches do not combine into the percentile of a long one (Schwartz), and the recording keeps
+  none, so each view would read every second again or the files would have to keep a histogram.
 - **Trend.** A sliding average over a longer window, as Datadog's smoothing draws. It shows
   direction and blurs when a load began (Options ruled out, as the main line).
-- **Time at each level.** A heat map, with a column for each point, a row for each core's worth of
-  load and the shade giving how long the Mac spent there. It alone separates a steady 9 cores from
-  18 half of the time, which is why Gregg and Schwartz recommend heat maps. It needs every second
-  or a histogram, and it cannot show which App did it.
+- **Time at each level.** A heat map, with a column for each point, a row for each level and the
+  shade giving how long the Mac spent there. It alone separates a steady 9 cores from 18 half of
+  the time, which is why Gregg and Schwartz recommend heat maps. It needs every second or a
+  histogram, and it cannot show which App did it.
 - **Every second.** Exact while a point of the plot holds a second. Past that it is the block of The
   problem in numbers.
 - **One reading of each point** is ruled out. It drops what happened between, by chance.
 
 **Only averages stack.** The Apps' averages over the same seconds add up to the Mac's, apart from
-the late readings of Decision 5. Each App's own highest or percentile falls at a different second,
-so those do not add up. The busiest stretch still stacks where every App is averaged over the Mac's
-busiest stretch, and it then answers which App did it. By inference it is the only way of showing
-peaks that keeps the Apps on the chart from what the recording keeps.
+the late readings of Decision 5. Each App's own highest falls at a different second, so those do not
+add up. Under the busiest stretch, a stack averages every App over the Mac's busiest stretch, so its
+layers add up and say which App did it. Under the highest second the Mac's line stands at the second
+while each layer is the App's mean over the reading that holds it, since the recording keeps no
+App's highest over a long range. The line then floats above the layers.
 
-**Open, for the owner:** which ways to offer, and which one a chart starts with. The proposal is to
-start with the average and offer the busiest stretch and the highest second, with the way in use
-named on the chart, since the same line means something else under each.
+**What a busiest stretch is.** Where the recording has each second of a point, the point is cut into
+five, so a stretch is a fifth of it. A point shorter than ten seconds draws its mean, since a
+stretch of it would be a blip. Over a longer range a stretch is one of the spans the page read, and
+it reads at least three to a point, so a day's points of ten minutes pick from minutes. The graph
+names both, as in "busiest minute in 10 min". A stretch a gap cut short gives way to a whole one of
+the same point, and draws only where the point has no whole one.
+
+**Why the graphs read apart from the table.** The table ranks every App, and over a day every App's
+minutes take more memory than one read may. The table therefore keeps the coarse spans, and the
+graphs read shorter ones for the Apps they draw alone, with the others in one sum. On the owner's
+day that took 0.18 s for the busiest stretch against 0.13 s for the average, with a peak of 337 MB
+against 331 MB. Raising the limit was tried at 48 MB and 64 MB, and neither held a day.
+
+**Open, for the owner:** which ways to add, with steps the first proposal, and which graphs, if any,
+should keep a way of their own.
 
 ## Options ruled out
 
@@ -430,9 +464,9 @@ new evidence against what ruled them out.
   page: the owner reaches the Mac 5 to 10 minutes after the fans spin up, so the spike has left a
   2-minute card by then (the card's job, above).
 - **Drawing preferences in the product:** declined by the owner on 2026-12-06, who asked on
-  2026-12-24 for a choice of how points are condensed (Ways to condense many seconds into one point). Any other
-  preference stays ruled out. A study of people choosing their own simplification asks for "strong
-  defaults" (Proma and Rosen, preprint).
+  2026-12-24 for a choice of how points are condensed (Ways to condense many seconds into one
+  point). Any other preference stays ruled out. A study of people choosing their own
+  simplification asks for "strong defaults" (Proma and Rosen, preprint).
 - **A band or faint line of each span's highest readings beside the line:** the owner on
   2026-12-06: "I don't like the ones that have the shadow that peaks only in the shadow. I don't
   know what that means."
@@ -504,7 +538,9 @@ things follow, the last two by inference:
    4 points a second draws each reading as its own point.
 
    Each span the window holds whole draws as one point at the mean of its readings, each counted
-   for the seconds it covers, at the span's end. The line waits for the newest span to finish.
+   for the seconds it covers, at the span's end. Since 2026-12-24 the user can have the point draw
+   the span's busiest stretch or highest second instead (Ways to condense many seconds into one
+   point). The line waits for the newest span to finish.
    A live chart reveals the segment to that point over one tick. Moving the axis alone reveals
    only one second of a span, so the plot uncovers the remaining width over that same tick.
    The left edge clips the previous drawing's completed points as they leave. Recomputing a
@@ -654,7 +690,7 @@ things follow, the last two by inference:
    - A line through each point's highest reading instead of its mean, measured over a day of the
      owner's Mac on 2026-12-24, stands at 18 cores, all the Mac has, at 56% of its 143 points. Hours
      of builds then draw as one flat line, where the means run from 2 to 14 cores and tell them
-     apart.
+     apart. The switch offers it and starts on the mean.
    - A layer keeps its App, its place and its color while the range slides. The board ranked the
      Apps over the visible range every second and stacked them again, so seconds already drawn
      changed color, and the owner rejected it on 2026-12-23 ("a big no. The colours should be
@@ -731,6 +767,7 @@ Read in full or in the cited section:
 - Rosen and Quadri, LineSmooth: https://arxiv.org/abs/2007.13882
 - Van Der Donckt et al.: https://arxiv.org/abs/2304.00900
 - Moritz et al.: https://arxiv.org/abs/2308.03903
+- Scargle, Norris, Jackson and Chiang 2013, Bayesian Blocks: https://arxiv.org/abs/1207.5578
 - Proma, Quadri and Rosen: https://arxiv.org/abs/2510.11912
 - Proma, Correll, Quadri, Rosen: https://arxiv.org/abs/2510.11927
 - Proma and Rosen: https://arxiv.org/abs/2605.16661

@@ -14,6 +14,7 @@ mod large_blocks;
 mod live_board;
 mod live_board_arrange;
 mod live_board_bar;
+mod live_board_condense;
 mod live_board_format;
 mod live_board_ids;
 mod live_board_ranges;

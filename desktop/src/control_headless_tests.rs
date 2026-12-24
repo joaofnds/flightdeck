@@ -383,3 +383,163 @@ fn the_data_table_of_a_long_range_says_how_to_find_an_app_s_highest() {
     assert_eq!(hour["note"], Value::Null);
     assert_eq!(hour["rows"][0]["cells"][3], "0.5 cores");
 }
+
+/// Twenty minutes in which `alpha` uses a tenth of a core, but for three seconds of a whole one.
+fn burst_stated() -> String {
+    burst_stated_over(6_312..6_315, 0..0)
+}
+
+/// As `burst_stated`, with the whole core over the seconds `whole`, and no reading over `missed`.
+fn burst_stated_over(whole: std::ops::Range<u32>, missed: std::ops::Range<u32>) -> String {
+    let mut stated = String::from("cpus 1 1\nsecond 6000\n");
+    for second in (6_001..7_200).filter(|second| !missed.contains(second)) {
+        if missed.end == second {
+            // The seconds of a run follow each other.
+            stated.push_str("run\n");
+        }
+        let burst = whole.contains(&second);
+        let (busy, idle, used) = if burst {
+            (100, 0, 1_000)
+        } else {
+            (10, 90, 100)
+        };
+        for line in [
+            format!("second {second}"),
+            format!("reading cpu_user_ticks.0 {busy}"),
+            "reading cpu_system_ticks.0 0".into(),
+            "reading cpu_nice_ticks.0 0".into(),
+            format!("reading cpu_idle_ticks.0 {idle}"),
+            "reading cpu_user_ticks.1 0".into(),
+            "reading cpu_system_ticks.1 0".into(),
+            "reading cpu_nice_ticks.1 0".into(),
+            "reading cpu_idle_ticks.1 100".into(),
+            "process 100 alpha /Applications/Alpha Two.app".into(),
+            format!("usage user_ns {used}000000"),
+        ] {
+            stated.push_str(&line);
+            stated.push('\n');
+        }
+    }
+    stated
+}
+
+#[test]
+fn condense_says_what_each_graphs_points_show() {
+    // Goal: a check changes what the points show and reads it back from the page, the heading of
+    // a graph and the card under the pointer.
+    // Method: twenty minutes with one burst of three seconds, read under each way.
+    let stated = recording_path("headless-condense");
+    recording_files::stated::write(&burst_stated(), &stated).unwrap();
+    let mut pages = Pages::open(&stated).unwrap();
+    result(&mut pages, "navigate everything");
+    result(&mut pages, "range 20");
+    let mut said = |way: &str| {
+        result(&mut pages, &format!("condense {way}"));
+        result(&mut pages, "hover board-cpu 6313");
+        let page = result(&mut pages, "page");
+        let charts = page["board"]["charts"].as_array().unwrap();
+        let chart = charts.iter().find(|chart| chart["id"] == "board-cpu");
+        assert_eq!(page["condense"], way);
+        let points = chart.unwrap()["points"].as_str().unwrap().to_owned();
+        (points, page["hover_highest"].as_str().unwrap().to_owned())
+    };
+    let clock = |second| crate::chart_axes::clock(second, true);
+
+    let (average, busiest, highest) = (said("average"), said("busiest"), said("highest"));
+
+    assert_eq!(average.0, "10 s averages");
+    let at_highest = format!("Highest here 1.0 cores at {}", clock(6_312));
+    assert_eq!(average.1, at_highest);
+    assert_eq!(busiest.0, "busiest 2 s in 10 s");
+    let from = clock(6_312);
+    assert_eq!(busiest.1, format!("Busiest 2 s here 1.0 cores from {from}"));
+    assert_eq!(highest.0, "highest second in 10 s");
+    assert_eq!(highest.1, at_highest);
+}
+
+#[test]
+fn condense_refuses_a_way_there_is_not() {
+    // Goal: a check with a wrong word fails there rather than read the wrong way.
+    // Method: ask for a way no list offers.
+    let stated = recording_path("headless-condense-refused");
+    recording_files::stated::write(STATED, &stated).unwrap();
+    let mut pages = Pages::open(&stated).unwrap();
+
+    let reply = pages.answer("condense loudest");
+
+    let refused = "condense takes average, busiest or highest, not loudest";
+    assert_eq!(reply, failure(refused));
+}
+
+#[test]
+fn condense_holds_a_lines_highest_over_a_long_range() {
+    // Goal: the Data table holds the highest reading whichever way the points show, over a range
+    // whose graphs read shorter spans than the table.
+    // Method: hold it under each way over two hours, and over each way switched to while it holds.
+    let stated = recording_path("headless-condense-held");
+    recording_files::stated::write(&burst_stated(), &stated).unwrap();
+    let mut pages = Pages::open(&stated).unwrap();
+    result(&mut pages, "navigate everything");
+    result(&mut pages, "range 120");
+
+    for way in ["average", "busiest", "highest"] {
+        result(&mut pages, "live");
+        result(&mut pages, "range 120");
+        result(&mut pages, &format!("condense {way}"));
+        result(&mut pages, "table board-cpu");
+        result(&mut pages, "hold-highest Whole Mac");
+        for next in ["average", "busiest", "highest"] {
+            result(&mut pages, &format!("condense {next}"));
+            let page = result(&mut pages, "page");
+            assert_eq!(page["held_second"], 6_312, "{way}, then {next}");
+        }
+    }
+}
+
+#[test]
+fn condense_gives_the_facts_under_a_graph_the_seconds_the_graph_reads() {
+    // Goal: the row under a graph never contradicts the graph over it.
+    // Method: point at a burst over two hours, where the graph reads ten seconds and the table a
+    // minute, and compare the busiest cores' level with the row's.
+    let stated = recording_path("headless-condense-facts");
+    recording_files::stated::write(&burst_stated(), &stated).unwrap();
+    let mut pages = Pages::open(&stated).unwrap();
+    result(&mut pages, "navigate everything");
+    result(&mut pages, "range 120");
+    result(&mut pages, "condense busiest");
+    result(&mut pages, "hover board-cpu 6313");
+
+    let page = result(&mut pages, "page");
+
+    let charts = page["board"]["charts"].as_array().unwrap();
+    let chart = |id: &str| charts.iter().find(|chart| chart["id"] == id).unwrap();
+    let facts = chart("board-cpu")["facts"].as_array().unwrap();
+    let level = facts.iter().find(|fact| fact["label"] == "Performance");
+    let level = level.unwrap()["reading"].as_str().unwrap();
+    // Three seconds of a whole core among ten, and a tenth of one in the others.
+    assert_eq!(level, "37%");
+    let cores = chart("board-cores")["reading"].as_str().unwrap();
+    assert!(cores.contains(&format!("Performance {level}")), "{cores}");
+}
+
+#[test]
+fn condense_names_no_busiest_stretch_that_was_barely_read() {
+    // Goal: one second read before a gap never passes for ten busy seconds.
+    // Method: read a whole core in the first second of ten and miss the others, over two hours.
+    let stated = recording_path("headless-condense-gap");
+    let text = burst_stated_over(6_310..6_311, 6_311..6_320);
+    recording_files::stated::write(&text, &stated).unwrap();
+    let mut pages = Pages::open(&stated).unwrap();
+    result(&mut pages, "navigate everything");
+    result(&mut pages, "range 120");
+    result(&mut pages, "condense busiest");
+    result(&mut pages, "hover board-cpu 6310");
+
+    let page = result(&mut pages, "page");
+
+    let highest = page["hover_highest"].as_str().unwrap();
+    assert!(
+        highest.starts_with("Busiest 10 s here 0.1 cores"),
+        "{highest}"
+    );
+}

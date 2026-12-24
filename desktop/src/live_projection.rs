@@ -13,8 +13,9 @@ pub(crate) mod files_projection;
 pub use files_projection::{
     AppKeyed, BesideLines, BoardApp, BoardAsked, BoardLeaders, BoardRanks, BoardTable, Opened,
     OwnersDrawn, PLOT_PIXELS, Shown, TABLE_MEASURES, TableListed, app_display_name, app_measures,
-    app_name, board_leader, board_ranked, board_rankings, files_point_index, files_point_seconds,
-    newest_end, page_lines, page_panels, readout_lines, readout_summary, readout_summary_of,
+    app_name, apps_question, board_leader, board_ranked, board_rankings, files_point_index,
+    files_point_seconds, newest_end, page_lines, page_panels, readout_lines, readout_summary,
+    readout_summary_of,
 };
 
 /// The charts of a board, few enough that the lookups of a chart by its id stay short.
@@ -243,8 +244,10 @@ fn panel_lines<O: Observations + ?Sized>(
     for reading in &specification.lines {
         let mut values = Vec::with_capacity(points.count());
         let mut losses = Vec::new();
+        let mut measured = Vec::with_capacity(points.count());
         for index in 0..points.count() {
             let (value, evidence) = points.value(reading, index)?;
+            measured.push(evidence.measured);
             if evidence.incomplete() {
                 losses.push((index, evidence));
             }
@@ -260,6 +263,7 @@ fn panel_lines<O: Observations + ?Sized>(
             fill: reading.fill,
             extremes: panel_extremes(specification, reading, points)?,
             losses,
+            scant: scant(&measured),
             idle: Vec::new(),
             combined: None,
             owner: None,
@@ -270,6 +274,17 @@ fn panel_lines<O: Observations + ?Sized>(
     }
 
     Ok(lines)
+}
+
+/// The points that hold under half as many readings as the fullest of `measured`. A line read every
+/// few seconds holds few in each, so its points are held against each other and not the clock.
+fn scant(measured: &[u64]) -> Vec<usize> {
+    let fullest = measured.iter().copied().max().unwrap_or(0);
+    let counts = measured.iter().enumerate();
+    counts
+        .filter(|&(_, &count)| count > 0 && count.saturating_mul(2) < fullest)
+        .map(|(index, _)| index)
+        .collect()
 }
 
 fn reading(

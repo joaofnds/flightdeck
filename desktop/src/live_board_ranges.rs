@@ -131,7 +131,7 @@ impl LiveDashboard {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.board_shown() || self.native.time_menu_open || self.chart_inspector.is_some() {
+        if !self.board_shown() || self.native.menu_open() || self.chart_inspector.is_some() {
             return;
         }
         let find = self.board.table.find.as_ref();

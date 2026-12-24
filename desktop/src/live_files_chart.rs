@@ -21,6 +21,7 @@ use serde_json::Value;
 use super::hold::Hold;
 use super::{LiveDashboard, Presence, zoom_panel};
 use crate::chart_axes::TimeWindow;
+use crate::charts::condense::Condense;
 use crate::data::Panel;
 use crate::live_graphs::{Graphs, shipped};
 use crate::live_hover::{Preview, Target};
@@ -34,6 +35,7 @@ use crate::live_request::Request;
 use crate::live_sensors::SensorsListed;
 use crate::live_source_mode::SourceMode;
 use crate::time_range::{Anchor, Range};
+use board_finer::Finer;
 use board_owners::BoardOwners;
 use board_programs::{BoardPrograms, ProgramsAsked};
 use board_rest::BoardRest;
@@ -74,7 +76,8 @@ const BOARD_SECONDS_MAX: u64 = 1_800;
 /// its widest chart stands for, so every range past `BOARD_SECONDS_MAX` reads about as many. A
 /// board ranks every App under four measures each second, and finer spans would cost more to rank
 /// without a difference in what it draws.
-fn board_level(seconds: u64, points_wide: u32) -> Level {
+/// A point that draws a part of its seconds needs several readings to pick it from.
+fn board_level(seconds: u64, points_wide: u32, condense: Condense) -> Level {
     let finest = chart_level(seconds, u32::MAX);
     if seconds <= BOARD_SECONDS_MAX {
         return finest;
@@ -82,7 +85,7 @@ fn board_level(seconds: u64, points_wide: u32) -> Level {
     let drawn = crate::charts::board_span_seconds(seconds, points_wide);
     Level::ALL
         .into_iter()
-        .rfind(|level| level.span_seconds() <= drawn)
+        .rfind(|level| level.span_seconds() * condense.readings_min() <= drawn)
         .map_or(finest, |level| level.max(finest))
 }
 
@@ -91,6 +94,8 @@ fn coarser(level: Level) -> Option<Level> {
     Level::ALL.into_iter().find(|coarser| *coarser > level)
 }
 
+#[path = "live_board_finer.rs"]
+mod board_finer;
 #[cfg(test)]
 #[path = "live_board_input_tests.rs"]
 mod board_input_tests;
@@ -208,7 +213,7 @@ impl LiveDashboard {
         (source, divisor): (Line, f32),
         within: &std::ops::Range<u64>,
     ) -> Option<(f32, u64)> {
-        let points = &self.files_chart_shown()?.points;
+        let points = self.files_chart_shown()?.graphed();
         if points.level() == Level::Second || !points.lines().contains(&source) {
             return None;
         }
@@ -556,6 +561,7 @@ impl LiveDashboard {
                 && chart.programs_asked == self.programs_asked()
                 && chart.table_listed == self.table_listed()
                 && chart.sensors_listed == self.sensors_listed()
+                && chart.condense == self.board.condense
                 && chart.app_colors.board_singled() == self.board_singled()
         });
         if !self.settings.open && !read {
@@ -616,7 +622,7 @@ impl LiveDashboard {
             return Some(id);
         }
 
-        let stride = self.files_chart_shown()?.points.level().span_seconds();
+        let stride = self.files_chart_shown()?.graphed().level().span_seconds();
         let view = self.view_window()?;
         (!view.first.is_multiple_of(stride) || !view.span.is_multiple_of(stride)).then_some(id)
     }
@@ -760,7 +766,7 @@ impl LiveDashboard {
         name: Option<ReadingName>,
     ) -> Option<usize> {
         let chart = self.files_chart_shown()?;
-        files_point_index(&chart.points, &chart.panels_seconds, second, name)
+        files_point_index(chart.graphed(), &chart.panels_seconds, second, name)
     }
 
     /// Whether the charts the files drew read spans of more than a second, whose points an arrow
@@ -777,8 +783,8 @@ impl LiveDashboard {
     /// none where no point lies that way.
     pub(crate) fn files_span_step(&self, shown: u64, delta: i64) -> Option<u64> {
         let chart = self.files_chart_shown()?;
-        let spans = |index| files_point_seconds(&chart.points, &chart.panels_seconds, index);
-        let shown_index = files_point_index(&chart.points, &chart.panels_seconds, shown, None);
+        let spans = |index| files_point_seconds(chart.graphed(), &chart.panels_seconds, index);
+        let shown_index = files_point_index(chart.graphed(), &chart.panels_seconds, shown, None);
         let (index, offset) = if let Some(index) = shown_index {
             let offset = shown - spans(index)?.start;
             (
@@ -913,7 +919,7 @@ impl LiveDashboard {
     #[cfg(any(test, feature = "automation"))]
     pub(crate) fn files_point_span(&self, index: usize) -> Option<std::ops::Range<u64>> {
         let chart = self.files_chart_shown()?;
-        files_point_seconds(&chart.points, &chart.panels_seconds, index)
+        files_point_seconds(chart.graphed(), &chart.panels_seconds, index)
     }
 
     /// Whether the files draw the page: in a window macOS shows, from the moment macOS reports it
@@ -1061,6 +1067,8 @@ pub(super) struct Page {
     /// is the second level, the seconds `seconds` would hold too.
     /// A board's page shares them with those that follow it while its charts rest.
     points: Arc<Points>,
+    /// The shorter spans the graphs pick from.
+    finer: Finer,
     /// The plot width in points the last read read for.
     read_width: u32,
     /// The range and the level of a read that took more memory than one may, so the reads after
@@ -1130,6 +1138,8 @@ pub(super) struct Page {
     table_listed: TableListed,
     /// Which temperature sensors the board lists.
     sensors_listed: SensorsListed,
+    /// What each point of the charts says of its seconds.
+    condense: Condense,
     /// What the board's keys read as now where its charts draw means of many seconds, none where
     /// a point is one second.
     board_newest: BoardAlone,
@@ -1277,6 +1287,7 @@ impl Page {
             retention_seconds: None,
             kept_from: None,
             points: Arc::new(Points::new(&page_lines(&shipped().graphs, Shown::Every))),
+            finer: Finer::default(),
             read_width: PLOT_PIXELS,
             too_fine: None,
             rest: None,
@@ -1306,6 +1317,7 @@ impl Page {
             programs_asked: None,
             table_listed: TableListed::default(),
             sensors_listed: SensorsListed::None,
+            condense: Condense::default(),
             board_newest: None,
             board_apart: None,
             watch: None,
@@ -1449,8 +1461,10 @@ impl FilesChart {
         let now_second = since_epoch(now)?.as_secs();
         let (seconds, apps) = self.read_range_led(laid, now_second)?;
 
+        let finer = self.board_finer_read(&seconds, now_second, &apps.drawn)?;
         let summary = Some(self.readouts());
-        let panels_changed = self.draw_panels(&apps.drawn, laid, seconds)?;
+        let drawn = finer.as_ref().unwrap_or(&apps.drawn);
+        let panels_changed = self.draw_panels(drawn, laid, seconds)?;
         let changed = panels_changed || self.board != apps.tables || self.summary != summary;
         self.summary = summary;
         self.board = apps.tables;
@@ -1472,13 +1486,16 @@ impl FilesChart {
         let edges = self.draw_panels_edges(laid, &seconds)?;
         let mut panels = page_panels(
             &self.graphs,
-            &self.points,
+            self.graphed(),
             apps,
             seconds.clone(),
             self.read_charts(),
             self.inspected.as_deref().map(|id| (id, edges.as_slice())),
         )
         .map_err(FilesError::Chart)?;
+        for panel in &mut panels {
+            Rc::make_mut(panel).board.condense = self.condense;
+        }
         // Owner peaks need individual readings. A long overview stays
         // summarized until the reader narrows it to the inspection window.
         if seconds.end - seconds.start <= crate::time_range::LOADED_SECONDS
@@ -1546,7 +1563,7 @@ impl FilesChart {
             }
             _ => seconds.clone(),
         };
-        let whole = files_whole_spans(&self.points, &view);
+        let whole = files_whole_spans(self.graphed(), &view);
         let leading = view.start..whole.start.min(view.end);
         let trailing = whole.end..view.end;
         let lines = page_lines(&self.graphs, Shown::Drawn(&BTreeSet::from([id.clone()])));
@@ -1769,7 +1786,7 @@ impl FilesChart {
     /// The level the page's range of `seconds` reads at the width drawn, past one that took more
     /// memory than a read may.
     fn range_level(&self, seconds: u64, now_second: u64) -> Level {
-        let level = board_level(seconds, self.read_width);
+        let level = board_level(seconds, self.read_width, Condense::Average);
         let too_fine = self
             .too_fine
             .filter(|read| read.seconds <= seconds && now_second < read.retried_from);
@@ -2037,16 +2054,16 @@ impl Page {
         self.read_by = ChosenBy::Pointer;
         self.range_readout = true;
         self.board_apart = None;
-        if before == self.pointed_span(&shown)
-            && let Some(table) = &mut self.board.second
-        {
-            // The pointer moved within the point, whose means the table and the facts hold.
-            table.second = chosen.second;
-            return true;
-        }
         if let Some(mut summary) = self.summary.take() {
             self.facts_put_span(&mut summary);
             self.summary = Some(summary);
+        }
+        if before == self.pointed_span(&shown)
+            && let Some(table) = &mut self.board.second
+        {
+            // The pointer moved within the point, whose means the table holds.
+            table.second = chosen.second;
+            return true;
         }
         let Ok(table) = self.read_board_second(&shown) else {
             return false;
@@ -2152,11 +2169,14 @@ impl Page {
     /// Puts the means over the point the user points at in the rows under a board's graphs, as
     /// the graphs over them read, where they show a span.
     fn facts_put_span(&self, summary: &mut Value) {
-        let index = (self.pointed_span(&self.panels_seconds)).and_then(|span| {
-            files_point_index(&self.points, &self.panels_seconds, span.start, None)
-        });
+        let points = self.graphed();
+        let pointed = self
+            .pointed_span(&self.panels_seconds)
+            .and(self.read_second);
+        let index = pointed
+            .and_then(|second| files_point_index(points, &self.panels_seconds, second, None));
         if let Some(index) = index {
-            self.facts_put(summary, |line| self.points.value(index, line));
+            self.facts_put(summary, |line| points.value(index, line));
         }
     }
 
@@ -2174,9 +2194,10 @@ impl Page {
     /// the minute file of the reading's second, since a span's hour outlives its minutes.
     fn readouts_named_high(&self, line: Line) -> Option<f64> {
         let name = self.read_name?;
-        if self.points.lines().contains(&line) {
-            (0..self.points.count())
-                .filter_map(|index| self.points.high(index, line))
+        let points = self.graphed();
+        if points.lines().contains(&line) {
+            (0..points.count())
+                .filter_map(|index| points.high(index, line))
                 .find(|high| high.name == name)
                 .map(|high| high.value)
         } else {

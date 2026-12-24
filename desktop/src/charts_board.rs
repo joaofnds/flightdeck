@@ -2,6 +2,7 @@
 //! lines between the layers of a stack. A board shows many charts at once, so each draws less
 //! than a chart that has a page to itself.
 use super::Scale;
+use super::condense::Condense;
 use super::cores::CoreLevel;
 use super::states::StateRow;
 
@@ -44,6 +45,8 @@ pub struct BoardPlot {
     /// Whether the chart draws one direction below zero, at the same scale as the one above.
     pub mirrored: bool,
     pub form: BoardForm,
+    /// What each point says of the seconds it stands for.
+    pub condense: Condense,
 }
 
 /// What a board's chart makes of its lines.

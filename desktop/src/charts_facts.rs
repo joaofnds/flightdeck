@@ -3,6 +3,7 @@
 use gpui::Pixels;
 use num_traits::ToPrimitive;
 
+use super::condense::{Condensed, Stretch};
 use super::{ClockedReadings, Panel, panel_clock, span_mean_f32, span_seconds_f64};
 
 /// What one line of a chart comes to over the chart's window.
@@ -23,7 +24,7 @@ pub(crate) struct LineFacts {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Highest {
     pub(crate) value: f32,
-    /// The seconds the point is the mean of.
+    /// The seconds the point is the mean of, which where it draws a stretch are the stretch's.
     pub(crate) seconds: u64,
     /// The second it was read in, or where it is a mean, the end of its seconds, where it stands.
     pub(crate) second: u64,
@@ -71,12 +72,36 @@ pub(crate) fn line_facts(panel: &Panel, line: usize, width: Pixels) -> LineFacts
         }
     }
 
+    let highest = match condensed(panel, line, width) {
+        Some(stretches) => highest_stretch(&stretches),
+        None => points.highest(),
+    };
     LineFacts {
         mean: mean.value(),
-        highest: points.highest(),
+        highest,
         seconds_read,
         seconds_active,
     }
+}
+
+/// The stretch each point of line `line` of `panel` draws on a plot `width` wide, none where each
+/// draws all its seconds.
+fn condensed(panel: &Panel, line: usize, width: Pixels) -> Option<Vec<Stretch>> {
+    let view = 0..panel.lines.get(line)?.values.len();
+    let condensed = Condensed::of(panel, view, width)?;
+    Some(condensed.stretches(line))
+}
+
+fn highest_stretch(stretches: &[Stretch]) -> Option<Highest> {
+    let highest = stretches
+        .iter()
+        .reduce(|high, next| if next.value > high.value { next } else { high })?;
+    let std::ops::Range { start, end } = highest.seconds;
+    Some(Highest {
+        value: highest.value.abs(),
+        seconds: end - start,
+        second: if end - start == 1 { start } else { end },
+    })
 }
 
 /// The mean of what line `line` of `panel` read, as its `LineFacts` give it.
@@ -109,13 +134,21 @@ pub(crate) fn line_reads(panel: &Panel, line: usize) -> Vec<LineStretch> {
     reads.collect()
 }
 
-/// What line `line` of `panel` read over each span a plot `width` wide has room for, as its mean.
-/// A span with a missed second gives a stretch each side of it, and one the window cuts gives
-/// none.
+/// What line `line` of `panel` read over each span a plot `width` wide has room for, as a point of
+/// it draws them. A span with a missed second gives a stretch each side of it, and one the window
+/// cuts gives none.
 pub(super) fn line_stretches(panel: &Panel, line: usize, width: Pixels) -> Vec<LineStretch> {
     let Some(clock) = panel_clock(panel) else {
         return Vec::new();
     };
+
+    if let Some(stretches) = condensed(panel, line, width) {
+        let whole = stretches.into_iter().map(|stretch| LineStretch {
+            seconds: stretch.covered,
+            value: stretch.value,
+        });
+        return whole.collect();
+    }
 
     let window = clock.window.first..clock.window.first + clock.window.span;
     let span_seconds = clock.span_seconds(width);

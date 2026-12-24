@@ -28,7 +28,7 @@ impl LiveDashboard {
         let window = self.view_window();
         let board = match page_covered(self) {
             Some(_) => Value::Null,
-            None => self.board_report(),
+            None => self.board_report(cx),
         };
 
         json!({
@@ -40,6 +40,7 @@ impl LiveDashboard {
             "range": self.range_label(),
             "range_minutes": window.map(|window| window.span.div_ceil(60)),
             "range_moves": self.page_report_moves(),
+            "condense": self.board.condense.word(),
             "strip": self.strip_report(),
             "edit": self.edit_report(),
             "first_second": window.map(|window| window.first),

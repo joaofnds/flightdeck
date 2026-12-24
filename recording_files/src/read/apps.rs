@@ -129,6 +129,11 @@ impl OwnersTotal {
         self.evidence.merge(&summary.evidence)
     }
 
+    fn merge(&mut self, other: &Self) -> Result<(), Refusal> {
+        self.sum = self.sum.strict_add(other.sum);
+        self.evidence.merge(&other.evidence)
+    }
+
     /// The contribution of a drawn owner was counted once in this same point.
     fn remove(&mut self, summary: &AppSummary) {
         self.sum = self.sum.strict_sub(i128::from(summary.sum));
@@ -411,11 +416,13 @@ impl FileOwners {
         let width = level.span_seconds();
         let start = |second: u64| second.strict_sub(second.strict_rem(width));
         let mut totals = BTreeMap::<u64, SpanTotals>::new();
+        // These may have let go of the rows of the owners the question leaves out.
+        let mut owners_totals = BTreeMap::<u64, OwnersTotal>::new();
         for point in &self.points {
-            totals
-                .entry(start(point.second))
-                .or_default()
-                .add(point.totals)?;
+            let second = start(point.second);
+            totals.entry(second).or_default().add(point.totals)?;
+            let owners_total = owners_totals.entry(second).or_default();
+            owners_total.merge(&point.owners_total)?;
         }
         let kind = self.ranking().kind();
         let mut readings = Vec::<(u32, u64, AppSummary)>::new();
@@ -431,12 +438,12 @@ impl FileOwners {
                 Ok(())
             })?;
         }
-        Self::spans(
-            self.ranking(),
-            self.keys.iter().cloned().collect(),
-            totals,
-            readings,
-        )
+        let keys = self.keys.iter().cloned().collect();
+        let mut reduced = Self::spans(self.ranking(), keys, totals, readings)?;
+        for point in &mut reduced.points {
+            point.owners_total = owners_totals[&point.second];
+        }
+        Ok(reduced)
     }
 
     /// Build one point per span for the owners in `ranking`. The first wall second

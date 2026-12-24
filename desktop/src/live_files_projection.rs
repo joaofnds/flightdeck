@@ -30,7 +30,7 @@ use apps::board_total_lines;
 pub use apps::{
     AppColors, AppKeyed, BoardApp, BoardAsked, BoardLeaders, BoardRanks, BoardTable, Opened,
     OwnersDrawn, TABLE_MEASURES, TableListed, app_display_name, app_measures, app_name,
-    board_leader, board_ranked, board_rankings,
+    apps_question, board_leader, board_ranked, board_rankings,
 };
 
 /// The width of a chart's plot at the default window, in a Retina display's device pixels

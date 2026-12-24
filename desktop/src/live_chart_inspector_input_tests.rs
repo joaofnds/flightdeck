@@ -112,9 +112,9 @@ fn chart_data_opens_the_visible_series_statistics_and_closes(cx: &mut TestAppCon
 #[gpui::test]
 fn the_keyboard_opens_the_data_table_from_a_graph_s_title(cx: &mut TestAppContext) {
     // Goal: the table is within reach without a pointer.
-    // Method: tab past the bar's twelve stops to the first graph's title and press Enter.
+    // Method: tab past the bar's thirteen stops to the first graph's title and press Enter.
     let mut harness = InputHarness::setup_power_gap(cx);
-    let keys = "tab ".repeat(13) + "enter";
+    let keys = "tab ".repeat(14) + "enter";
 
     harness.driver.context.simulate_keystrokes(&keys);
     harness.driver.context.run_until_parked();

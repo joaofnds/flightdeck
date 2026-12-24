@@ -130,6 +130,11 @@ pub struct NativeControls {
     opening: Option<Opening>,
     pub notice: Option<String>,
     pub time_menu_open: bool,
+    /// Whether the list of what a graph's points show is open, which closes with the other.
+    pub(crate) condense_menu_open: bool,
+    /// The way in use in that list, which has the keyboard once the list opens.
+    pub(crate) condense_focus: Option<gpui::FocusHandle>,
+    pub(crate) condense_picker_bounds: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
     pub(crate) time_picker_bounds: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
     pub(crate) navigation: Option<crate::live_time_navigation::TimeNavigation>,
 }
@@ -140,8 +145,15 @@ enum Opening {
 }
 
 impl NativeControls {
+    /// Whether a list of the bar lies over the page.
+    pub(crate) fn menu_open(&self) -> bool {
+        self.time_menu_open || self.condense_menu_open
+    }
+
     pub(crate) fn close_time_menu(&mut self) {
         self.time_menu_open = false;
+        self.condense_menu_open = false;
+        self.condense_focus = None;
         self.navigation = None;
     }
 

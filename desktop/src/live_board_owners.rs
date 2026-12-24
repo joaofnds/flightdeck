@@ -100,7 +100,7 @@ impl FilesChart {
     /// set of questions, so once one of these graphs is in view a read of seconds takes all that
     /// stand on the page, and scrolling among them reads no second again. Of a long range it takes
     /// those in view.
-    fn board_owners_shown(&self, level: Level) -> Shown<'_> {
+    pub(super) fn board_owners_shown(&self, level: Level) -> Shown<'_> {
         let Some(drawn) = &self.read_shown else {
             return Shown::Drawn(&self.placed);
         };
@@ -159,6 +159,10 @@ impl FilesChart {
         }
 
         if let Some(points) = Arc::get_mut(&mut self.page.points) {
+            points.let_owners_go();
+        }
+        let finer = self.page.finer.points.as_mut();
+        if let Some(points) = finer.and_then(Arc::get_mut) {
             points.let_owners_go();
         }
     }

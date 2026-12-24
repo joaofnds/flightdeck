@@ -147,6 +147,8 @@ pub(crate) struct WindowState {
     kept: Option<serde_json::Value>,
     /// How the dashboards of the other pages were left.
     left: std::collections::BTreeMap<&'static str, crate::live_dashboards::Left>,
+    /// What the points of its graphs showed.
+    condense: crate::charts::condense::Condense,
     views: board_time::ViewHistory,
     range: crate::time_range::Range,
     pinning: Pinning,
@@ -282,6 +284,7 @@ impl LiveDashboard {
             dashboard: self.board.dashboard.clone(),
             kept: self.board.kept.clone(),
             left: self.board.left.clone(),
+            condense: self.board.condense,
             views: std::mem::take(&mut self.views),
             range: self.range,
             pinning: self.pinning,
@@ -299,6 +302,7 @@ impl LiveDashboard {
         dashboard.board.dashboard = state.dashboard;
         dashboard.board.kept = state.kept;
         dashboard.board.left = state.left;
+        dashboard.board.condense = state.condense;
         dashboard.files_restore(state.files);
         dashboard.process_reads = state.process_reads;
         dashboard.range = state.range;
@@ -783,7 +787,7 @@ impl LiveDashboard {
     }
 
     fn close_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.native.time_menu_open {
+        if self.native.menu_open() {
             self.native.close_time_menu();
             return true;
         }
@@ -885,7 +889,7 @@ impl LiveDashboard {
         if let Some(focus) = &self.root_focus {
             // A submitted date removes the focused field, and the end of an edit the focused
             // module. The keys must still reach the page.
-            if (self.native.time_menu_open || self.board_shown()) && window.focused(cx).is_none() {
+            if (self.native.menu_open() || self.board_shown()) && window.focused(cx).is_none() {
                 window.focus(focus, cx);
             }
             return focus.clone();
@@ -908,7 +912,7 @@ impl LiveDashboard {
     /// a layer leaves room for.
     fn charts_clear(&self, cx: &gpui::App) -> bool {
         !self.settings.open
-            && !self.native.time_menu_open
+            && !self.native.menu_open()
             && self.chart_inspector.is_none()
             && self.board.edit.is_none()
             && !crate::live_plot_glide::Cover::raised(cx)

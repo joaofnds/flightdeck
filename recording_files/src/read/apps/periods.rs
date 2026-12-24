@@ -39,7 +39,9 @@ pub(in super::super) fn read_apps_spans_period(
     let totals = reader.header().totals(period, level).to_vec();
     let groups = matches!(asked, Owners::GroupsOf(_));
 
-    let mut packing = Packing::new(ranking.kind(), (start, level, &totals), drawn)?;
+    let left_out = keys.iter().map(|key| ranking.question.leaves_out(key));
+    let kind = ranking.kind();
+    let mut packing = Packing::new(kind, (start, level, &totals), drawn, left_out.collect())?;
     let mut packed = Ok(());
     reader.owner_summaries_rows(
         file,
@@ -65,6 +67,8 @@ struct Packing<'totals> {
     /// where a run stopped, which is no point.
     indexes: Vec<Option<u32>>,
     points: Vec<FilePoint>,
+    /// Whether the question leaves out each owner, whose rows count in the points' totals alone.
+    left_out: Vec<bool>,
     starts: Vec<u32>,
     bytes: Vec<u8>,
     /// The owner and point of the last span added and their summary so far.
@@ -79,6 +83,7 @@ impl<'totals> Packing<'totals> {
         kind: Kind,
         (start, level, totals): (u64, Level, &'totals [SpanTotals]),
         drawn: Level,
+        left_out: Vec<bool>,
     ) -> Result<Self, ReadError> {
         assert!(level <= drawn);
         let width = drawn.span_seconds();
@@ -107,6 +112,7 @@ impl<'totals> Packing<'totals> {
             totals,
             indexes,
             points,
+            left_out,
             starts: Vec::new(),
             bytes: Vec::new(),
             folding: None,
@@ -151,6 +157,9 @@ impl<'totals> Packing<'totals> {
         self.whole.merge(self.kind, &summary)?;
         let point = usize_from_u32(point);
         self.points[point].owners_total.add(&summary)?;
+        if self.left_out[owner] {
+            return Ok(());
+        }
         packed::write(&mut self.bytes, point, &summary)
     }
 

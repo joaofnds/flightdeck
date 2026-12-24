@@ -187,8 +187,12 @@ impl FileOwners {
 
         let mut bytes = Vec::new();
         let mut starts = Vec::with_capacity(self.keys.len().strict_add(1));
-        for owner in 0..self.keys.len() {
+        for (owner, key) in self.keys.iter().enumerate() {
             starts.push(u32_from_usize(bytes.len()));
+            if self.question.leaves_out(key) {
+                // The points' totals count its rows.
+                continue;
+            }
             if start.is_some() {
                 if let Some(summary) = self.owner_total(owner)? {
                     write(&mut bytes, 0, &summary)?;
@@ -234,8 +238,7 @@ impl FileOwners {
         let mut owners_total = OwnersTotal::default();
         for point in &self.points {
             totals.add(point.totals)?;
-            owners_total.sum = owners_total.sum.strict_add(point.owners_total.sum);
-            owners_total.evidence.merge(&point.owners_total.evidence)?;
+            owners_total.merge(&point.owners_total)?;
         }
         Ok(FilePoint {
             second,

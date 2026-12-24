@@ -14,6 +14,7 @@ use gpui::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::charts::condense::Condense;
 use crate::live_dashboard::LiveDashboard;
 use crate::live_dashboards::EVERYTHING_ROUTE;
 use crate::live_routes::ROUTES;
@@ -124,6 +125,14 @@ pub(super) fn range(named_range: Option<Range>, cx: &App) -> Range {
     store.current.range()
 }
 
+/// What the points of the graphs show: what the user left them showing, and the average where
+/// that is a way this build does not have.
+pub(super) fn condense(cx: &App) -> Condense {
+    let store = cx.try_global::<Store>();
+    let word = store.and_then(|store| store.current.condense.as_deref());
+    word.and_then(Condense::of_word).unwrap_or_default()
+}
+
 /// Where a live window opens: where the last one stood, at its size there, or centered at
 /// `default` when no window was kept. A window whose display is gone, or no longer holds its
 /// corner, opens centered at the size it was kept at.
@@ -207,6 +216,7 @@ pub(super) fn remember(dashboard: &LiveDashboard, cx: &mut App) {
     store
         .current
         .remember_view(&dashboard.request.route, dashboard.range);
+    store.current.remember_condense(dashboard.board.condense);
     for (route, kept) in dashboard.board.kept_each() {
         store.current.remember_dashboard(route, kept);
     }
@@ -258,6 +268,9 @@ struct Preferences {
     /// Resuming after zoom can leave a fraction of a minute.
     #[serde(default)]
     range_remainder_seconds: u64,
+    /// The word of what the graphs' points show, none for the average. It is kept as text, since a
+    /// later Flightdeck may have written one this build does not know.
+    condense: Option<String>,
     /// How the user arranged each dashboard, by its page's route. Each stays as it was found until
     /// the page that shows it reads it, since a later Flightdeck may have written it.
     #[serde(default)]
@@ -281,6 +294,13 @@ impl Preferences {
             }
             // A selection names seconds of this run, which mean nothing to the next.
             Range::Between { .. } => {}
+        }
+    }
+
+    fn remember_condense(&mut self, way: Condense) {
+        let word = (way != Condense::default()).then(|| way.word());
+        if self.condense.as_deref() != word {
+            self.condense = word.map(str::to_owned);
         }
     }
 

@@ -547,7 +547,7 @@ mod in_a_window {
         fn graph(&self) -> Value {
             let report = self
                 .page
-                .read_with(&self.context, |page, _| page.board_report());
+                .read_with(&self.context, LiveDashboard::board_report);
             report["charts"][0].clone()
         }
 

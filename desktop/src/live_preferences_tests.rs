@@ -32,6 +32,38 @@ fn reads_back_what_it_saved() {
     assert_eq!(preferences, load(&directory.file()).unwrap().preferences);
 }
 
+#[gpui::test]
+fn keeps_what_the_points_of_the_graphs_show(cx: &mut TestAppContext) {
+    // Goal: the switch stands where the user left it.
+    // Method: save a way and open a window from the file.
+    let directory = Directory::new("condense");
+    let mut preferences = Preferences::default();
+    preferences.remember_condense(Condense::BusiestStretch);
+    write(&directory.file(), &preferences).unwrap();
+
+    let read = load(&directory.file()).unwrap().preferences;
+    cx.update(|cx| cx.set_global(store(directory.file(), read)));
+
+    assert_eq!(cx.update(|cx| condense(cx)), Condense::BusiestStretch);
+}
+
+#[gpui::test]
+fn a_way_only_a_later_flightdeck_has_draws_averages(cx: &mut TestAppContext) {
+    // Goal: going back to an older Flightdeck keeps the user's other preferences.
+    // Method: read a file whose word this build does not know.
+    let directory = Directory::new("condense-later");
+    let text = r#"{"window":null,"page":"power-dashboard","range_minutes":5,
+        "condense":"a later way"}"#;
+    std::fs::write(directory.file(), text).unwrap();
+
+    let loaded = load(&directory.file()).unwrap();
+
+    assert_eq!(loaded.damage, None);
+    assert_eq!(loaded.preferences.range(), Range::minutes(5));
+    cx.update(|cx| cx.set_global(store(directory.file(), loaded.preferences)));
+    assert_eq!(cx.update(|cx| condense(cx)), Condense::Average);
+}
+
 #[test]
 fn keeps_how_the_user_arranged_a_dashboard() {
     // Goal: an arrangement outlasts the app that made it.

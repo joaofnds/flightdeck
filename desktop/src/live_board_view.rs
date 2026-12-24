@@ -15,6 +15,7 @@ use super::{ChartLook, chart_cursor, chart_line_value};
 use crate::chart_axes::clock;
 use crate::charts;
 use crate::charts::board::BoardForm;
+use crate::charts::condense::{self, Condense};
 use crate::charts::facts::line_mean;
 use crate::charts::trend::span_highest;
 use crate::data::Panel;
@@ -799,6 +800,15 @@ impl LiveDashboard {
             _ => return None,
         };
         let width = self.plots.last_width(&panel.id, cx)?;
+        let format = self.board_format(&panel.id);
+        if panel.board.condense == Condense::BusiestStretch
+            && let Some(seconds) = condense::stretch_seconds(panel, width)
+        {
+            let stretch = condense::stretch_at((panel, line), width, second)?;
+            let reading = format.reading(Some(stretch.value));
+            let (name, from) = (stretch_name(seconds), clock(stretch.seconds.start, true));
+            return Some(format!("Busiest {name} here {reading} from {from}"));
+        }
         let newest = self.files_newest_second()?;
         let (value, read_at) = if self.files_read_spans() {
             let seconds = charts::point_seconds(panel, width)?;
@@ -807,7 +817,7 @@ impl LiveDashboard {
         } else {
             span_highest((panel, line), width, (newest, second))?
         };
-        let reading = self.board_format(&panel.id).reading(Some(value));
+        let reading = format.reading(Some(value));
         Some(format!(
             "Highest here {reading} at {}",
             clock(read_at, true)
@@ -829,7 +839,7 @@ impl LiveDashboard {
 
     /// What each module shows, for a command that reads the page.
     #[cfg(feature = "automation")]
-    pub(crate) fn board_report(&self) -> Value {
+    pub(crate) fn board_report(&self, cx: &gpui::App) -> Value {
         let charts = self
             .board_panels_shown()
             .into_iter()
@@ -839,6 +849,7 @@ impl LiveDashboard {
                     .keys
                     .iter()
                     .map(|key| serde_json::json!({"name": key.name, "reading": key.reading}));
+                let width = self.plots.last_width(&panel.id, cx);
                 let colors = text.keys.iter().map(|key| format!("#{:06x}", key.color));
                 let facts = text.facts.iter().flatten().map(
                     |(label, reading)| serde_json::json!({"label": label, "reading": reading}),
@@ -851,6 +862,7 @@ impl LiveDashboard {
                     "colors": colors.collect::<Vec<_>>(),
                     "facts": facts.collect::<Vec<_>>(),
                     "awaited": self.board_awaits(&panel.id),
+                    "points": width.and_then(|width| averages_text(panel, width)),
                     "notice": self.board_chart_notice(panel),
                 })
             })
@@ -1023,20 +1035,44 @@ fn heading_title(title: &str) -> Div {
         .child(title.to_owned())
 }
 
-/// How long each point of `panel` on a plot `width` wide stands for, so a reading averaged over
-/// half a minute is not taken for the second it is drawn at.
+/// How long each point of `panel` on a plot `width` wide stands for and what of it the point
+/// shows, so a reading averaged over half a minute is not taken for the second it is drawn at.
 fn averages_text(panel: &Panel, width: Pixels) -> Option<String> {
     if panel.lines.is_empty() || matches!(keyed(panel), Keyed::States | Keyed::Cores) {
         return None;
     }
 
     let seconds = charts::point_seconds(panel, width)?;
-    Some(match seconds {
-        1 => "every second".into(),
-        seconds if seconds.is_multiple_of(3600) => format!("{} h averages", seconds / 3600),
-        seconds if seconds.is_multiple_of(60) => format!("{} min averages", seconds / 60),
-        seconds => format!("{seconds} s averages"),
-    })
+    if seconds == 1 {
+        return Some("every second".into());
+    }
+    let span = seconds_text(seconds);
+    let Some(stretch) = condense::stretch_seconds(panel, width) else {
+        return Some(format!("{span} averages"));
+    };
+    let highest = match panel.board.condense {
+        Condense::HighestSecond => "highest",
+        Condense::Average | Condense::BusiestStretch => "busiest",
+    };
+    Some(format!("{highest} {} in {span}", stretch_name(stretch)))
+}
+
+fn seconds_text(seconds: u64) -> String {
+    match seconds {
+        seconds if seconds.is_multiple_of(3600) => format!("{} h", seconds / 3600),
+        seconds if seconds.is_multiple_of(60) => format!("{} min", seconds / 60),
+        seconds => format!("{seconds} s"),
+    }
+}
+
+/// What a stretch of `seconds` is called after "the busiest".
+fn stretch_name(seconds: u64) -> String {
+    match seconds {
+        1 => "second".into(),
+        60 => "minute".into(),
+        3600 => "hour".into(),
+        seconds => seconds_text(seconds),
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

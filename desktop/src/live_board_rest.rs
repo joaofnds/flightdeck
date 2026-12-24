@@ -32,6 +32,7 @@ impl Page {
     /// what a read of the newest second replaces.
     pub(super) fn board_rest_begin(&self, next: &mut Self) {
         next.points = Arc::clone(&self.points);
+        next.finer.points.clone_from(&self.finer.points);
         next.read_shown.clone_from(&self.read_shown);
         next.board.range.clone_from(&self.board.range);
         next.rest.clone_from(&self.rest);
@@ -51,7 +52,7 @@ impl FilesChart {
         let Some(chosen) = self.read_second.filter(|_| self.read_name.is_none()) else {
             return Ok(None);
         };
-        if files_point_index(&self.points, &self.panels_seconds, chosen, None).is_some() {
+        if files_point_index(self.graphed(), &self.panels_seconds, chosen, None).is_some() {
             return Ok(None);
         }
         self.read_board_alone(Some(chosen))
@@ -141,6 +142,7 @@ impl FilesChart {
             && self.programs_serve(selection.programs.as_ref())
             && self.table_listed == selection.table
             && self.sensors_listed == selection.sensors
+            && self.condense == selection.condense
             && self.app_colors.board_singled() == selection.singled.as_ref()
             && selection.name.is_none()
             && selection.inspected.is_none()
