@@ -38,7 +38,7 @@ use crate::time_range::{HISTORY_SECONDS, Range};
 pub(super) const MORNING: u64 = 1_796_119_200;
 pub(super) const HOUR_SECONDS: u64 = 3600;
 /// The longest range offered whose charts read each second.
-const HALF_HOUR_SECONDS: u64 = 1800;
+pub(super) const HALF_HOUR_SECONDS: u64 = 1800;
 const DAY_SECONDS: u64 = 86_400;
 pub(super) const SECOND_NS: u64 = 1_000_000_000;
 

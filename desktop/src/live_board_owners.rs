@@ -2,13 +2,16 @@
 //! They are ranked over spans longer than the graphs' own, since a range has far fewer of them.
 use std::io;
 use std::ops::Range;
+use std::sync::Arc;
 
 use recording_files::ReadError;
 use recording_files::level::Level;
 use recording_files::read::{Points, Question};
 
+use super::work::Selection;
 use super::{FilesChart, FilesError, Laid, LiveDashboard, Page, coarser};
 use crate::live_projection::{AppKeyed, BoardAsked, Shown, board_rankings};
+use crate::live_source_mode::SourceMode;
 
 /// The least spans a range's owners are ranked over, where it has as many seconds.
 const RANKED_SPANS_MIN: u64 = 10;
@@ -125,13 +128,44 @@ impl FilesChart {
     /// Forgets the owners ranked over a range of another length than the one to be read, `laid` as
     /// the page lays it up to `now_second`, since they say little of it.
     pub(super) fn board_owners_begin(&mut self, laid: Laid, now_second: u64) {
-        let next = Ranked::of(&match laid {
-            Laid::Held(window) => window.first..window.first + window.span,
-            Laid::Newest(range) => self.range_seconds(range, now_second),
-        });
+        let next = Ranked::of(&self.laid_seconds(laid, now_second));
         let ranked = self.owners.ranked.as_ref();
         if !ranked.is_some_and(|ranked| ranked.as_long_as(&next)) {
             self.owners = BoardOwners::default();
+        }
+    }
+
+    /// Lets go of the owners' rows of the charts shown where `selection` asks at `now_second` for
+    /// others, or for the same ones over mostly other seconds, since the read would otherwise hold
+    /// them beside the rows that replace them. The charts keep what they drew, and a second picked
+    /// before the read ends waits for it.
+    pub(super) fn board_owners_let_go(&mut self, selection: &Selection, now_second: u64) {
+        let shown = self.panels_seconds.clone();
+        // An opened recording ends where it was read to, however long ago that was.
+        let newest = match self.source() {
+            SourceMode::Live => now_second,
+            SourceMode::Recorded => shown.end.saturating_sub(1),
+        };
+        let next = self.laid_seconds(selection.laid, newest);
+        let shared = next
+            .end
+            .min(shown.end)
+            .saturating_sub(next.start.max(shown.start));
+        let longest = (next.end - next.start).max(shown.end - shown.start);
+        if selection.graphs == self.graphs && shared * 2 > longest {
+            return;
+        }
+
+        if let Some(points) = Arc::get_mut(&mut self.page.points) {
+            points.let_owners_go();
+        }
+    }
+
+    /// The seconds the charts laid against `laid` show where `newest` is the newest second.
+    fn laid_seconds(&self, laid: Laid, newest: u64) -> Range<u64> {
+        match laid {
+            Laid::Held(window) => window.first..window.first + window.span,
+            Laid::Newest(range) => self.range_seconds(range, newest),
         }
     }
 

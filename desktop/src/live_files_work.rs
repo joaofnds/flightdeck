@@ -437,6 +437,9 @@ impl Job {
     fn take(chart: &mut FilesChart, selection: Arc<Selection>) -> Self {
         let now = (chart.window.clock)();
         let rests = chart.board_rests(&selection, now);
+        if let Ok(now) = super::since_epoch(now) {
+            chart.board_owners_let_go(&selection, now.as_secs());
+        }
         chart.opening_wake = false;
         let mut next = Page::new(chart.recording.clone());
         next.reader = chart.reader.lend();

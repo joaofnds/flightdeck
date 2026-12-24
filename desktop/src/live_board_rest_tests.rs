@@ -5,8 +5,8 @@ use gpui::{Entity, TestAppContext, VisualTestContext};
 use recording_files::lifecycle::{Appender, Recording};
 
 use super::everything_tests::append_tick;
-use super::tests::{HOUR_SECONDS, MORNING, wall_second, window_from_files_on};
-use super::{FilesChart, Level, Points, TooFine};
+use super::tests::{HALF_HOUR_SECONDS, HOUR_SECONDS, MORNING, wall_second, window_from_files_on};
+use super::{Chosen, FilesChart, Level, Points, TooFine};
 use crate::live_dashboard::LiveDashboard;
 use crate::live_dashboard::input_tests::close_dashboard_window;
 use crate::live_dashboards::EVERYTHING_ROUTE;
@@ -119,6 +119,46 @@ fn a_long_range_keeps_its_charts_until_the_next_point_and_its_readouts_follow(
 
     assert!(!Arc::ptr_eq(&before, &board.points()));
     assert_eq!(board.names(), ["Steady", "Surge"]);
+    board.close();
+}
+
+#[gpui::test]
+fn a_read_of_other_charts_first_lets_the_old_rows_go(cx: &mut TestAppContext) {
+    // Goal: the app never holds every App's rows of two sets of charts, which was a large part of
+    // its peak, and a second picked meanwhile waits for the read rather than list no App.
+    // Method: show half an hour, whose points are seconds, then ask for an hour and look at the
+    // points and a pick before that read ends. The next second of the half hour, which reads the
+    // same charts, lets nothing go.
+    let mut board = Board::open(cx, "board-rows-let-go");
+    let half_hour = Range::Last(HALF_HOUR_SECONDS);
+    board.page.update(&mut board.context, |page, cx| {
+        page.set_range(half_hour, cx);
+    });
+    board.context.run_until_parked();
+    let pick = Chosen {
+        second: Some(MORNING + 30),
+        name: None,
+    };
+
+    let kept = board.page.update(&mut board.context, |page, cx| {
+        page.files_chart_read(cx);
+        page.files_chart.as_ref().unwrap().points.holds_owners()
+    });
+    board.context.run_until_parked();
+    let let_go = board.page.update(&mut board.context, |page, cx| {
+        page.set_range(Range::Last(HOUR_SECONDS), cx);
+        let chart = page.files_chart.as_mut().unwrap();
+        (
+            chart.points.holds_owners(),
+            chart.points.count(),
+            chart.select_in_range(&pick),
+        )
+    });
+    board.context.run_until_parked();
+
+    assert!(kept);
+    assert_eq!(let_go, (false, 61, false));
+    assert_eq!(board.names(), ["Steady"]);
     board.close();
 }
 

@@ -2051,6 +2051,51 @@ fn a_read_keeps_memory_in_proportion_to_its_apps_readings() {
     assert!(kept < held * BYTES_HELD_MAX, "{kept} bytes kept");
 }
 
+#[test]
+fn points_that_let_their_owners_go_keep_their_seconds_and_none_of_the_rows() {
+    // Goal: a page that moves to other charts frees the Apps' rows of those it shows before it
+    // reads the next, and still knows which second each of its points stands for.
+    // Method: read three minutes of many Apps, free the reader, let the owners go, and compare
+    // the memory that gives back with what the read took.
+    let scratch = Scratch::new("read-owners-let-go");
+    let seconds_of = |points: &Points| -> Vec<u64> {
+        (0..points.count())
+            .map(|index| points.wall_second(index))
+            .collect()
+    };
+    let path = recording_path(&scratch.0);
+    let first = many_apps_recorded(&path);
+    let mut points = Points::with_apps(&[], &[CPU]);
+    let kept = bytes_kept_by(|| {
+        Reader::on_one_thread()
+            .read_at(&path, first..first + 3 * MINUTE, Level::Second, &mut points)
+            .unwrap();
+    });
+    let seconds = seconds_of(&points);
+    assert!(!seconds.is_empty());
+
+    let freed = -bytes_kept_by(|| points.let_owners_go());
+
+    assert!(freed * 10 > kept * 9, "{freed} of {kept} bytes");
+    assert_eq!(seconds_of(&points), seconds);
+    assert!(!points.holds_owners());
+    Reader::on_one_thread()
+        .read_at(&path, first..first + 3 * MINUTE, Level::Second, &mut points)
+        .unwrap();
+    assert!(points.holds_owners());
+}
+
+#[test]
+#[should_panic(expected = "the points let their owners go")]
+fn points_that_let_their_owners_go_refuse_to_rank_them() {
+    // Goal: a page never lists no App for a second whose Apps it only let go.
+    // Method: let the owners of empty points go and rank them.
+    let mut points = Points::with_apps(&[], &[CPU]);
+    points.let_owners_go();
+
+    let _ranked = points.ranked_apps_in(CPU, 0..1);
+}
+
 /// Records four minutes of `MANY_APPS` programs, each its own App and running in one tick a minute,
 /// and seals the ended minutes. The first second recorded.
 fn many_apps_recorded(path: &Path) -> u64 {
