@@ -1,9 +1,12 @@
 //! Open parts can outlive a restart. Bound both the decoded rows and the chart data
 //! kept across all of them, including the keys and readings in each App ranking.
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 
-use super::{FileName, Minute, OpenRead, Points, Reader};
+use super::{FileName, Minute, Points, Reader};
 use crate::ReadError;
+use crate::open_file::OpenRead;
 
 /// Keep the two newest reads in use so a restart with two open runs still reads
 /// incrementally. A third file can reuse the least recently used decoder.
@@ -62,6 +65,38 @@ impl SharedBudget {
     }
 }
 
+/// One open file as far as it was decoded, and the inode it was decoded from, since a file that
+/// replaced it can have the same name, length and tick count.
+pub(super) struct OpenDecoded {
+    pub(super) name: FileName,
+    pub(super) inode: Option<u64>,
+    pub(super) read: OpenRead,
+}
+
+/// The open files decoded last, most recently used last, which the readers of one page share.
+/// Each of them would otherwise keep every row of the open minute and decode each second again.
+/// A read takes them for as long as it lasts, so another at the same time decodes its own.
+#[derive(Clone, Default)]
+pub struct OpenFilesDecoded(Arc<Mutex<Vec<OpenDecoded>>>);
+
+impl OpenFilesDecoded {
+    pub(super) fn take(&self) -> Vec<OpenDecoded> {
+        std::mem::take(&mut *self.held())
+    }
+
+    pub(super) fn give_back(&self, opens: Vec<OpenDecoded>) {
+        assert!(opens.len() <= DECODERS);
+        *self.held() = opens;
+    }
+
+    fn held(&self) -> MutexGuard<'_, Vec<OpenDecoded>> {
+        let Ok(opens) = self.0.lock() else {
+            unreachable!("nothing panics while it holds the open files");
+        };
+        opens
+    }
+}
+
 /// Polling also needs to recognize replacement when the file watch is unavailable.
 /// The live chart and a held tick each reach at most two days.
 #[derive(Default)]
@@ -104,29 +139,23 @@ impl Reader {
 
     /// An atomic replacement can happen after listing. It invalidates a hold
     /// and an incident even when the new ticks have the old names.
-    pub(super) fn opened_generation(&mut self, name: FileName, inode: u64) -> bool {
+    pub(super) fn opened_generation(&mut self, name: FileName, inode: u64) {
         let listed = self.open_inodes.insert(name, inode);
         if listed == Some(inode) {
-            return true;
+            return;
         }
         // A read can fail before the chart takes its cached points.
         // Never leave the previous inode's readings under the new generation.
         self.open_points.retain(|part| part.name != name);
         self.directories.revision = self.directories.revision.strict_add(1);
-        false
     }
 
-    /// An atomic replacement can have the same length and tick count.
-    pub(super) fn keep_open_generations(
-        &mut self,
-        inodes: std::collections::BTreeMap<FileName, u64>,
-    ) {
+    pub(super) fn keep_open_generations(&mut self, inodes: BTreeMap<FileName, u64>) {
         let same = |name: &FileName| {
             inodes
                 .get(name)
                 .is_some_and(|inode| self.open_inodes.get(name) == Some(inode))
         };
-        self.opens.retain(|(name, _)| same(name));
         self.open_points.retain(|part| same(&part.name));
         if self.open_inodes != inodes {
             self.directories.revision = self.directories.revision.strict_add(1);
@@ -137,33 +166,39 @@ impl Reader {
     /// Free cached open rows and rankings before trying another recording.
     /// Keep the revision and the caller's points in case the new page fails.
     pub fn discard_open_parts(&mut self) {
-        self.opens.clear();
+        drop(self.opens.take());
         self.open_points.clear();
     }
+}
 
-    /// Visit both cached runs before a third run can evict one. Keep parts of
-    /// each run together and in order so only its newest part can grow.
-    pub(super) fn open_order(&self, name: &FileName) -> (bool, [u8; 16], u32) {
-        let (run, part) = super::open_part(name);
-        let cached = self
-            .opens
-            .iter()
-            .any(|(file, _)| super::open_part(file).0 == run);
-        (!cached, run, part)
+/// Visit both cached runs before a third run can evict one. Keep parts of each run together and
+/// in order so only its newest part can grow.
+pub(super) fn open_order(opens: &[OpenDecoded], name: &FileName) -> (bool, [u8; 16], u32) {
+    let (run, part) = super::open_part(name);
+    let cached = opens
+        .iter()
+        .any(|open| super::open_part(&open.name).0 == run);
+    (!cached, run, part)
+}
+
+/// What `opens` holds of the open file `name`, or else room to read it into.
+pub(super) fn open_decoder(opens: &mut Vec<OpenDecoded>, name: FileName) -> OpenDecoded {
+    assert!(opens.len() <= DECODERS);
+    if let Some(index) = opens.iter().position(|open| open.name == name) {
+        return opens.remove(index);
     }
-
-    pub(super) fn open_decoder(&mut self, name: FileName) -> OpenRead {
-        assert!(self.opens.len() <= DECODERS);
-        if let Some(index) = self.opens.iter().position(|(kept, _)| *kept == name) {
-            return self.opens.remove(index).1;
-        }
-        if self.opens.len() < DECODERS {
-            return OpenRead::new();
-        }
-
-        let (_, mut read) = self.opens.remove(0);
+    let read = if opens.len() < DECODERS {
+        OpenRead::new()
+    } else {
+        let mut read = opens.remove(0).read;
         read.restart();
         read
+    };
+
+    OpenDecoded {
+        name,
+        inode: None,
+        read,
     }
 }
 

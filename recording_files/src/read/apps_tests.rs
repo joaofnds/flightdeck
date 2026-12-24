@@ -214,7 +214,7 @@ fn a_replacement_between_listing_and_open_changes_the_files_revision() {
         .read_seconds(&path, MORNING..MORNING + 120, &mut points)
         .unwrap();
     let revision = reader.files_revision();
-    let (name, mut decoder) = reader.opens.pop().unwrap();
+    let mut held = reader.opens.take().pop().unwrap();
     let kept = reader.open_points.pop();
     let original = path.join("open");
     let open = crate::directory::Directory::open(&original).unwrap();
@@ -223,7 +223,7 @@ fn a_replacement_between_listing_and_open_changes_the_files_revision() {
 
     let mut left = super::open_cache::POINT_BYTES_MAX;
     let (_, mut updated) = reader
-        .read_opens_file(&open, &name, &points, &mut decoder, &mut left, kept)
+        .read_opens_file(&open, &points, &mut held, &mut left, kept)
         .unwrap()
         .unwrap();
     updated.seconds = MORNING..MORNING + 120;

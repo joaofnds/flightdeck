@@ -2,7 +2,7 @@ use std::io;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
-use super::{FileFacts, Gap, NamedLevel, Points, Reader, recording_check};
+use super::{FileFacts, Gap, NamedLevel, OpenFilesDecoded, Points, Reader, recording_check};
 use crate::ReadError;
 use crate::bounds::FACTS_BYTES_MAX;
 use crate::directory::Directory;
@@ -14,9 +14,7 @@ use crate::lifecycle::{Crash, Outcome, Recording, Step, no_steps};
 use crate::lines::{CpuLevel, Line, SecondReadings, line_value};
 use crate::machine::{CORE_STATE_STRIDE, DisksScan, code};
 use crate::names::{FileName, date_name};
-use crate::open_file::{
-    DecodedFile, OpenFileReader, OpenFileWriter, OpenHeader, OpenRead, OpenTables,
-};
+use crate::open_file::{DecodedFile, OpenFileReader, OpenFileWriter, OpenHeader, OpenTables};
 use crate::second::{Label, MachineValue, Second, Series};
 
 #[test]
@@ -207,8 +205,8 @@ fn an_open_file_a_seal_deleted_after_the_listing_holds_no_second() {
     let points = Points::new(&[Line::CpuBusy]);
 
     let mut left = super::open_cache::POINT_BYTES_MAX;
-    let read =
-        Reader::new().read_opens_file(&open, &gone, &points, &mut OpenRead::new(), &mut left, None);
+    let mut held = super::open_cache::open_decoder(&mut Vec::new(), gone);
+    let read = Reader::new().read_opens_file(&open, &points, &mut held, &mut left, None);
 
     assert!(matches!(read, Ok(None)), "{:?}", read.err());
 }
@@ -813,12 +811,13 @@ fn the_chart_bounds_open_decoders_across_restarts() {
     read();
 
     assert!(kept < 120 * 1_024 * 1_024, "{kept}");
-    assert_eq!(reader.opens.len(), 2);
+    let mut opens = reader.opens.take();
+    assert_eq!(opens.len(), 2);
     // A single ranking fits this allowance. Refuse before retaining all five.
     let open = Directory::open(&path.join("open")).unwrap();
-    let (name, mut decoder) = reader.opens.pop().unwrap();
+    let mut held = opens.pop().unwrap();
     let mut remaining = 10_000;
-    let limited = reader.read_opens_file(&open, &name, &points, &mut decoder, &mut remaining, None);
+    let limited = reader.read_opens_file(&open, &points, &mut held, &mut remaining, None);
     assert!(matches!(
         limited,
         Err(ReadError::Unreadable(io::ErrorKind::OutOfMemory))
@@ -864,6 +863,72 @@ fn a_second_read_goes_on_from_the_seconds_it_read_of_the_open_minute() {
         .unwrap();
 
     assert_eq!(drawn(&points, Line::CpuBusy), written);
+}
+
+#[test]
+fn readers_that_share_open_files_keep_the_open_minute_once() {
+    // Goal: the readers of one page hold the rows of the open minute once, however many of them
+    // read it, since each second they hold counts in the app's memory footprint.
+    // Method: record 30 seconds without a seal, read them on one reader and then on one beside it,
+    // and compare what each keeps.
+    let scratch = Scratch::new("read-beside-kept");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let mut written = Vec::new();
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    record(&mut process, &mut mac, 0..30, &mut written);
+    let newest = written.last().unwrap().0 / SECOND_NS + 1;
+    let mut points = [Line::CpuBusy, Line::CpuBusy].map(|line| Points::new(&[line]));
+    let opens = OpenFilesDecoded::default();
+    let [mut first, mut beside] = [(); 2].map(|()| Reader::sharing(&opens));
+    let mut kept =
+        [&mut first, &mut beside]
+            .into_iter()
+            .zip(&mut points)
+            .map(|(reader, points)| {
+                crate::allocator_count::bytes_kept_by(|| {
+                    reader.read_seconds(&path, MORNING..newest, points).unwrap();
+                })
+            });
+
+    let [alone, second] = [kept.next().unwrap(), kept.next().unwrap()];
+
+    assert!(second * 10 < alone, "{second} of {alone}");
+    drop(kept);
+    assert_eq!(drawn(&points[1], Line::CpuBusy), written);
+}
+
+#[test]
+fn readers_that_share_open_files_each_draw_every_second_appended_since_their_own_last_read() {
+    // Goal: a second one reader decoded still reaches the points of the reader beside it.
+    // Method: read a growing open minute on two readers in turns that skip some of its appends,
+    // and compare what each draws with what was written.
+    let scratch = Scratch::new("read-beside-turns");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let mut written = Vec::new();
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    let opens = OpenFilesDecoded::default();
+    let [mut first, mut beside] = [(); 2].map(|()| Reader::sharing(&opens));
+    let mut points = Points::new(&[Line::CpuBusy]);
+    let mut points_beside = Points::new(&[Line::CpuBusy]);
+    let read = |reader: &mut Reader, points: &mut Points, written: &[(u64, Option<f64>)]| {
+        let newest = written.last().unwrap().0 / SECOND_NS + 1;
+        reader
+            .read_at(&path, newest - 960..newest, Level::Second, points)
+            .unwrap();
+        assert_eq!(drawn(points, Line::CpuBusy), written);
+    };
+
+    record(&mut process, &mut mac, 0..10, &mut written);
+    read(&mut first, &mut points, &written);
+    read(&mut beside, &mut points_beside, &written);
+    record(&mut process, &mut mac, 10..20, &mut written);
+    read(&mut first, &mut points, &written);
+    record(&mut process, &mut mac, 20..30, &mut written);
+
+    read(&mut beside, &mut points_beside, &written);
+    read(&mut first, &mut points, &written);
 }
 
 #[test]

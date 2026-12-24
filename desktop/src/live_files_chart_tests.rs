@@ -11,18 +11,21 @@ use recording_files::level::Level;
 use recording_files::lifecycle::{
     Appender, Build, BuildRequest, Outcome, Recording, Run, Sealer, Shared, no_steps,
 };
+use recording_files::lines::Line;
 use recording_files::machine::code;
 use recording_files::names::open_name;
 use recording_files::period::LeftOut;
+use recording_files::read::{Points, Reader};
 use recording_files::retention::{ClockReading, RetentionPeriod};
 use recording_files::second::{DISK_READ_BYTES, MachineValue, Second, Series};
 
 use super::super::{LiveDashboard, Presence};
+use super::everything_tests::append_tick;
 use super::hover_tests::hover;
 use super::recordings::recording_of_apps;
 use super::watch::FilesWatch;
 use super::watch::tests::{WAIT, signal_channel, signaled_when};
-use super::{Chosen, Drawn, FilesChart, FilesError, Laid, NEWEST_TRAIL_SECONDS};
+use super::{Chosen, Drawn, FilesChart, FilesError, Laid, NEWEST_TRAIL_SECONDS, Page};
 use crate::chart_axes::TimeWindow;
 use crate::live_dashboards::{DASHBOARDS, EVERYTHING_ROUTE};
 use crate::live_hover::Target;
@@ -1862,6 +1865,46 @@ pub(super) fn window_opened_again(
     let page = window.root(cx).unwrap();
     let context = gpui::VisualTestContext::from_window(window.into(), cx);
     (page, context)
+}
+
+#[test]
+fn the_readers_of_a_page_decode_the_open_minute_once() {
+    // Goal: the charts, the readouts and the owners hold the open minute's rows once and decode
+    // each second of it once, also while a worker holds one of their readers.
+    // Method: read the minute on the charts' reader, damage the middle of its file, which a read
+    // from the file's start stops at, lend that reader, and read it on each of the others.
+    let path = recording_path("page-readers-open");
+    let recording = Recording::open(&path).unwrap();
+    let mut appender = appender_start(&recording, [1; 16]);
+    for tick in 0..30 {
+        append_tick(&mut appender, tick, false);
+    }
+    let mut page = Page::new(path.clone());
+    let read = |reader: &mut Reader| {
+        let mut points = Points::new(&[Line::CpuBusy]);
+        reader
+            .read_seconds(&path, MORNING..MORNING + 60, &mut points)
+            .unwrap();
+        points.count()
+    };
+    let whole = read(page.reader.get());
+    let open = open_file_of(&path);
+    let mut bytes = std::fs::read(&open).unwrap();
+    let middle = bytes.len() / 2;
+    bytes[middle] ^= 0xFF;
+    std::fs::write(&open, bytes).unwrap();
+    let mut lent = page.reader.lend();
+
+    let counts = [
+        &mut lent,
+        &mut page.reader,
+        &mut page.seconds_reader,
+        &mut page.owners_reader,
+    ]
+    .map(|reader| read(reader.get()));
+
+    assert_eq!(counts, [whole; 4]);
+    appender.close();
 }
 
 /// The one open file of `recording`, the one its run appends to.

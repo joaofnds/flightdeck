@@ -13,7 +13,8 @@ use recording_files::ReadError;
 use recording_files::level::{Level, level_for};
 use recording_files::lines::Line;
 use recording_files::read::{
-    Points, Question, Reader, ReadingName, Temperatures, recording_check, retained_window,
+    OpenFilesDecoded, Points, Question, Reader, ReadingName, Temperatures, recording_check,
+    retained_window,
 };
 use serde_json::Value;
 
@@ -1210,10 +1211,11 @@ impl Page {
     }
 
     fn new(recording: PathBuf) -> Self {
+        let opens = OpenFilesDecoded::default();
         Self {
             recording,
             spare: None,
-            reader: work::Cache::default(),
+            reader: work::Cache::sharing(&opens),
             graphs: Arc::clone(&shipped().graphs),
             placed: shipped().placed(),
             retention_seconds: None,
@@ -1235,11 +1237,11 @@ impl Page {
             latest_values: Vec::new(),
             app_colors: AppColors::default(),
             owners: BoardOwners::default(),
-            owners_reader: work::Cache::default(),
+            owners_reader: work::Cache::sharing(&opens),
             panels_seconds: 0..0,
             #[cfg(feature = "automation")]
             laid: None,
-            seconds_reader: work::Cache::default(),
+            seconds_reader: work::Cache::sharing(&opens),
             seconds: Points::new(&readout_lines()),
             summary: None,
             board: BoardTables::default(),

@@ -23,7 +23,7 @@ pub use crate::lines::states::States;
 use crate::lines::{Line, Sample, SecondReadings, line_readings, line_reads_labels, line_sample};
 use crate::machine::DisksScan;
 use crate::names::{FileName, Name, WALL_DAY_END, date_name, day_of_date, name_parse};
-use crate::open_file::{DecodedFile, OpenFileReader, OpenRead, OpenTables};
+use crate::open_file::{DecodedFile, OpenFileReader, OpenTables};
 use crate::period::Period;
 use crate::retention::{Clock, RetentionPeriod, stamp_of};
 
@@ -44,7 +44,8 @@ pub use temperatures::{Temperature, Temperatures};
 use apps::{FileOwners, row_owners_bytes};
 pub use apps::{OwnerLine, OwnerPoints, OwnerProcess, OwnerReading, RankedOwner, RankedOwners};
 use decoder::{FileDecoder, rows_owners};
-use open_cache::SharedBudget;
+pub use open_cache::OpenFilesDecoded;
+use open_cache::{OpenDecoded, SharedBudget};
 use plan::{Plan, Runs};
 use question::{Asked, Ranking};
 pub use question::{By, Question};
@@ -1049,8 +1050,7 @@ pub struct Reader {
     row_bytes_max: usize,
     open: OpenFileReader,
     open_window: ReadWindow,
-    /// Most recently used last. A read evicts old decoders before allocating another.
-    opens: Vec<(FileName, OpenRead)>,
+    opens: OpenFilesDecoded,
     open_inodes: BTreeMap<FileName, u64>,
     directories: open_cache::Directories,
     /// Points of the open parts in the last read, charged together to one budget.
@@ -1231,7 +1231,7 @@ impl Reader {
             row_bytes_max: open_cache::POINT_BYTES_MAX,
             open: OpenFileReader::new(),
             open_window: ReadWindow::default(),
-            opens: Vec::new(),
+            opens: OpenFilesDecoded::default(),
             open_points: Vec::new(),
             files_read: 0,
             sealed: Vec::new(),
@@ -1244,6 +1244,16 @@ impl Reader {
                 open_entries: OPEN_ENTRIES_MAX,
                 day_entries: DAY_ENTRIES_MAX,
             },
+        }
+    }
+
+    /// A reader that keeps what it decodes of the open files in `opens`, with every other reader
+    /// made from it.
+    #[must_use]
+    pub fn sharing(opens: &OpenFilesDecoded) -> Self {
+        Self {
+            opens: opens.clone(),
+            ..Self::new()
         }
     }
 
@@ -1675,12 +1685,25 @@ impl Reader {
         plan: &Plan,
         points: &Points,
     ) -> Result<OpenParts, ReadError> {
+        let mut opens = self.opens.take();
+        let read = self.read_opens_into(&mut opens, root, plan, points);
+        self.opens.give_back(opens);
+        read
+    }
+
+    fn read_opens_into(
+        &mut self,
+        opens: &mut Vec<OpenDecoded>,
+        root: &Directory,
+        plan: &Plan,
+        points: &Points,
+    ) -> Result<OpenParts, ReadError> {
         let open = root
             .open_directory(&Name::text("open"))
             .map_err(|error| ReadError::of(&error))?;
         let (mut names, past_bound) = self.read_opens_names(&open, plan)?;
         // Earlier parts of one run cannot grow. Only their points need to survive.
-        names.sort_by_key(|name| self.open_order(name));
+        names.sort_by_key(|name| open_cache::open_order(opens, name));
         let mut left = open_cache::POINT_BYTES_MAX;
         let mut previous = std::mem::take(&mut self.open_points);
         for (index, name) in names.iter().enumerate() {
@@ -1699,11 +1722,11 @@ impl Reader {
                 continue;
             }
 
-            let mut read = self.open_decoder(*name);
-            let file = self.read_opens_file(&open, name, points, &mut read, &mut left, kept);
-            let ticks_read = read.file().seconds.len();
-            let labels = read.file().tables.labels.len();
-            self.opens.push((*name, read));
+            let mut decoded = open_cache::open_decoder(opens, *name);
+            let file = self.read_opens_file(&open, points, &mut decoded, &mut left, kept);
+            let ticks_read = decoded.read.file().seconds.len();
+            let labels = decoded.read.file().tables.labels.len();
+            opens.push(decoded);
             match file {
                 Ok(Some((minute, part_points))) => self.open_points.push(OpenPart {
                     name: *name,
@@ -1723,28 +1746,28 @@ impl Reader {
             }
         }
         self.open_points.sort_by_key(|part| part.closed);
-        self.opens.retain(|(name, _)| names.contains(name));
+        opens.retain(|open| names.contains(&open.name));
         Ok(OpenParts { names, past_bound })
     }
 
-    /// The minute and the points of the open file `name` in `open`, of the lines of `points`,
-    /// none where the file holds nothing, read on from what `read` holds of it.
+    /// The minute and the points of the file of `open` that `held` names, of the lines of
+    /// `points`, none where the file holds nothing, read on from what `held` holds of it.
     fn read_opens_file(
         &mut self,
         open: &Directory,
-        name: &FileName,
         points: &Points,
-        read: &mut OpenRead,
+        held: &mut OpenDecoded,
         left: &mut usize,
         kept: Option<OpenPart>,
     ) -> Result<Option<(Minute, Points)>, ReadError> {
-        let listed = self.open_inodes.get(name).copied();
-        let Some((minute, stopped)) = self.read_opens_file_decode(open, name, read)? else {
+        let name = held.name;
+        let listed = self.open_inodes.get(&name).copied();
+        let Some((minute, stopped)) = self.read_opens_file_decode(open, held)? else {
             return Ok(None);
         };
-        let decoded = read.file();
+        let decoded = held.read.file();
         let prefix = kept.filter(|part| {
-            listed == self.open_inodes.get(name).copied()
+            listed == self.open_inodes.get(&name).copied()
                 && part.minute == minute
                 && !part.points.incomplete()
                 && part.ticks <= decoded.seconds.len()
@@ -1776,14 +1799,14 @@ impl Reader {
         Ok(Some((minute, file)))
     }
 
-    /// Reads on the open file `name` in `open` into `read` and returns its minute, none where it
-    /// holds nothing.
+    /// Reads on the file of `open` that `held` names and returns its minute, none where it holds
+    /// nothing.
     fn read_opens_file_decode(
         &mut self,
         open: &Directory,
-        name: &FileName,
-        read: &mut OpenRead,
+        held: &mut OpenDecoded,
     ) -> Result<Option<(Minute, bool)>, ReadError> {
+        let OpenDecoded { name, inode, read } = held;
         let file = match self.file_opened(open, name) {
             Ok(file) => file,
             // A seal deleted the file after the listing, once it had renamed in the minute file
@@ -1791,11 +1814,12 @@ impl Reader {
             Err(ReadError::Unreadable(io::ErrorKind::NotFound)) => return Ok(None),
             Err(error) => return Err(error),
         };
-        let inode = file
+        let opened = file
             .metadata()
             .map_err(|error| ReadError::of(&error))?
             .ino();
-        if !self.opened_generation(*name, inode) {
+        self.opened_generation(*name, opened);
+        if inode.replace(opened) != Some(opened) {
             read.restart();
         }
         let recovered = self.open.read_on(&file, read);

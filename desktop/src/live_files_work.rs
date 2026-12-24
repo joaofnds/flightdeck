@@ -8,8 +8,8 @@ use std::time::{Duration, Instant, SystemTime};
 use gpui::{BackgroundExecutor, Context};
 
 use super::{
-    Chosen, FilesChart, FilesError, FilesWatch, Laid, LiveDashboard, Page, Panel, Presence,
-    ProgramsAsked, Reader, ReadingName, Signal,
+    Chosen, FilesChart, FilesError, FilesWatch, Laid, LiveDashboard, OpenFilesDecoded, Page, Panel,
+    Presence, ProgramsAsked, Reader, ReadingName, Signal,
 };
 use crate::live_graphs::Graphs;
 use crate::live_projection::{AppKeyed, TableListed};
@@ -105,19 +105,29 @@ pub(super) struct Selection {
 }
 
 /// Keep the published revisions available while the worker owns the reader.
-#[derive(Default)]
 pub(super) struct Cache {
     reader: Option<Box<Reader>>,
+    /// What the page's readers decoded of the open files, which each of them keeps in here.
+    opens: OpenFilesDecoded,
     owner: Option<Weak<()>>,
     files: u64,
 }
 
 impl Cache {
-    fn lend(&mut self) -> Self {
+    pub(super) fn sharing(opens: &OpenFilesDecoded) -> Self {
+        Self {
+            reader: None,
+            opens: opens.clone(),
+            owner: None,
+            files: 0,
+        }
+    }
+
+    pub(super) fn lend(&mut self) -> Self {
         self.files = self.files_revision();
         Self {
             reader: self.reader.take(),
-            ..Self::default()
+            ..Self::sharing(&self.opens)
         }
     }
 
@@ -139,7 +149,9 @@ impl Cache {
     }
 
     pub(super) fn get(&mut self) -> &mut Reader {
-        let reader = self.reader.get_or_insert_with(|| Box::new(Reader::new()));
+        let reader = self
+            .reader
+            .get_or_insert_with(|| Box::new(Reader::sharing(&self.opens)));
         if let Some(owner) = self.owner.take() {
             reader.cancel_with(owner);
         }
