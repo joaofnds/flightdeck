@@ -408,6 +408,7 @@ impl Collector {
         meter.measure(Source::Coalitions, || {
             self.read_coalition_programs(dictionary)
         })?;
+        self.read_sensors(meter)?;
 
         assert!(!self.listing.is_empty());
         assert!(self.events.len() <= EVENTS_PER_TICK_MAX);
@@ -492,24 +493,24 @@ impl Collector {
                 }
                 Ok(())
             })?;
-            self.follower
-                .poll_borrowed(meter, dictionary.as_deref_mut())?;
-        }
-        if let Some(smc) = &mut self.smc {
-            let mut status = Ok(());
-            let batches = meter.measure(Source::Smc, || Ok(smc.begin_read(&mut status)))?;
-            for batch in 0..batches {
-                self.follower
-                    .poll_borrowed(meter, dictionary.as_deref_mut())?;
-                meter.measure(Source::Smc, || {
-                    smc.read_batch(batch, &mut status);
-                    Ok(())
-                })?;
-            }
-            if let Err(error) = status {
-                crate::diagnostics::error(format_args!("collector: SMC read failed: {error:?}"));
-            }
             self.follower.poll_borrowed(meter, dictionary)?;
+        }
+        Ok(())
+    }
+
+    /// The SMC takes about 52 ms to answer for the 268 temperatures of an M5 Pro, and longer on
+    /// a busy Mac. It gives no counters, so a late reading of it is still right, while a counter
+    /// read after it would hold work of the next second.
+    fn read_sensors(&mut self, meter: &mut Meter) -> io::Result<()> {
+        if let Some(smc) = &mut self.smc {
+            meter.measure(Source::Smc, || {
+                if let Err(error) = smc.read() {
+                    crate::diagnostics::error(format_args!(
+                        "collector: SMC read failed: {error:?}"
+                    ));
+                }
+                Ok(())
+            })?;
         }
         Ok(())
     }
@@ -671,6 +672,9 @@ fn add_listed_coalitions(listing: &[i32], coalitions: &mut Coalitions) -> io::Re
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
     use super::*;
     use crate::files::FilesDictionary;
     use crate::identity::ProcessIdentity;
@@ -1138,6 +1142,57 @@ mod tests {
             let cost = pair[1].cost_since(&pair[0]).unwrap();
             assert!(cost.ms_per_second(Source::Processes) > 0.0);
         }
+    }
+
+    #[test]
+    fn slow_sensors_delay_no_reading_of_a_process_or_a_coalition() {
+        // Goal: each counter is read close to the tick's clock however long the SMC takes, since
+        // a counter read late holds work of the next second and its rate is wrong in both.
+        // Method: have the SMC note the CPU time this process and its coalition have used and
+        // answer only once both have used more, then check the tick read neither past the note.
+        let timebase = Timebase::read().unwrap();
+        let own_pid = processes::own_pid().unwrap();
+        let own_coalition = coalitions::coalition_of(own_pid).unwrap().unwrap();
+        let used_ns = move || {
+            let own = processes::read_usage(timebase, own_pid).unwrap().unwrap();
+            let mut coalitions = Coalitions::new(timebase, 1);
+            coalitions.add(own_coalition).unwrap();
+            coalitions.read().unwrap();
+            [own.user_ns + own.system_ns, coalitions.readings[0].cpu_ns]
+        };
+        let noted = Rc::new(Cell::new([0; 2]));
+        let mut collector = collector_now();
+        collector.smc = Some(crate::smc::tests::m5_pro_smc({
+            let noted = Rc::clone(&noted);
+            move || {
+                let before = used_ns();
+                noted.set(before);
+                let grown = (0..POLLS_MAX * 1_000).any(|_| {
+                    let after = used_ns();
+                    after[0] > before[0] && after[1] > before[1]
+                });
+                assert!(grown);
+            }
+        }));
+
+        collector.read(&mut Meter::default()).unwrap();
+
+        let [own_ns, coalition_ns] = noted.get();
+        let own = collector
+            .processes
+            .readings
+            .iter()
+            .find(|process| process.pid == own_pid)
+            .unwrap();
+        let coalition = collector
+            .coalitions
+            .readings
+            .iter()
+            .find(|coalition| coalition.id == own_coalition)
+            .unwrap();
+        assert!(own.usage.user_ns + own.usage.system_ns <= own_ns);
+        assert!(coalition.cpu_ns <= coalition_ns);
+        assert!(collector.smc.unwrap().reading().is_some());
     }
 
     #[test]

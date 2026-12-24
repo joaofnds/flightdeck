@@ -639,9 +639,6 @@ const SUCCESS: u8 = 0;
 const KEY_NOT_FOUND: u8 = 132;
 
 const RETRY_TICKS: u8 = 60;
-// Reading the 268 temperature keys of an M5 Pro takes about 43 ms. Give the
-// collector a chance to follow short jobs between batches of about 3 ms.
-const SENSORS_PER_BATCH: usize = 16;
 
 impl Smc {
     pub fn open() -> io::Result<Self> {
@@ -718,29 +715,6 @@ impl Smc {
         &mut self,
         connect: impl FnOnce() -> Result<Controller, ReadError>,
     ) -> Result<(), ReadError> {
-        let mut status = Ok(());
-        for batch in 0..self.begin(connect, &mut status)? {
-            self.read_batch(batch, &mut status);
-        }
-        status
-    }
-
-    /// Read power and fans and return the number of temperature batches to finish this tick.
-    pub(crate) fn begin_read(&mut self, status: &mut Result<(), ReadError>) -> usize {
-        match self.begin(Controller::open, status) {
-            Ok(count) => count,
-            Err(error) => {
-                *status = Err(error);
-                0
-            }
-        }
-    }
-
-    fn begin(
-        &mut self,
-        connect: impl FnOnce() -> Result<Controller, ReadError>,
-        status: &mut Result<(), ReadError>,
-    ) -> Result<usize, ReadError> {
         self.retry_ticks -= 1;
         if self.retry_ticks == 0 {
             self.retry_ticks = RETRY_TICKS;
@@ -761,43 +735,35 @@ impl Smc {
         }
 
         let Some(controller) = &self.controller else {
-            return Ok(0);
+            return Ok(());
         };
 
+        let mut status = Ok(());
         self.power_watts = self
             .power
-            .and_then(|key| read_channel(controller, key, status));
+            .and_then(|key| read_channel(controller, key, &mut status));
 
         self.fan_rpm.clear();
         for &fan in &self.fans {
-            let rpm = fan.and_then(|key| read_channel(controller, key, status));
+            let rpm = fan.and_then(|key| read_channel(controller, key, &mut status));
             push_without_growing(&mut self.fan_rpm, rpm);
         }
 
         self.hottest = Hottest::default();
         self.temperatures.clear();
-        // Even a controller with only power or fans needs the final connection check.
-        Ok(self.sensors.len().div_ceil(SENSORS_PER_BATCH).max(1))
-    }
-
-    pub(crate) fn read_batch(&mut self, batch: usize, status: &mut Result<(), ReadError>) {
-        let Some(controller) = self.controller.as_ref() else {
-            unreachable!("only a connected controller returned a batch");
-        };
-        let start = batch.strict_mul(SENSORS_PER_BATCH);
-        let end = start.strict_add(SENSORS_PER_BATCH).min(self.sensors.len());
-        for &sensor in &self.sensors[start..end] {
-            let celsius = read_channel(controller, sensor, status).and_then(usable_celsius);
+        for &sensor in &self.sensors {
+            let celsius = read_channel(controller, sensor, &mut status).and_then(usable_celsius);
             if sensor.0.is_soc_temperature() {
                 self.hottest.include(sensor, celsius);
             }
             push_without_growing(&mut self.temperatures, (sensor.0.0, celsius));
         }
-        if end == self.sensors.len() && self.reading().is_none() {
+        if self.reading().is_none() {
             self.controller = None;
             self.sensors.clear();
             self.retry_ticks = RETRY_TICKS;
         }
+        status
     }
 
     #[must_use]
@@ -1355,6 +1321,8 @@ pub(crate) mod tests {
         keys: Vec<Key>,
         answers: Vec<Answer>,
         failure: Option<(Key, read_tests::Failure)>,
+        /// Runs before each answer about the Mac's power, the first reading of a tick.
+        power_asked: Box<dyn Fn()>,
     }
 
     /// The info and the bytes of a key the collector asks about.
@@ -1369,6 +1337,15 @@ pub(crate) mod tests {
 
     const _: () =
         assert!(ANSWER_SIZE == size_of::<u32>() + size_of::<KeyInfo>() + MESSAGE_BYTES_SIZE);
+
+    /// The M5 Pro's SMC, which runs `power_asked` as each tick begins to read it.
+    pub(crate) fn m5_pro_smc(power_asked: impl Fn() + 'static) -> Smc {
+        let fake = FakeSmc {
+            power_asked: Box::new(power_asked),
+            ..FakeSmc::m5_pro()
+        };
+        Smc::open_with(Controller::Fake(fake)).unwrap()
+    }
 
     impl FakeSmc {
         fn m5_pro() -> Self {
@@ -1408,6 +1385,7 @@ pub(crate) mod tests {
                 keys,
                 answers,
                 failure: None,
+                power_asked: Box::new(|| {}),
             }
         }
 
@@ -1429,6 +1407,9 @@ pub(crate) mod tests {
 
         pub(super) fn ask(&self, question: &Message) -> Result<Message, ReadError> {
             if question.command == READ_BYTES {
+                if question.key == SYSTEM_POWER.0 {
+                    (self.power_asked)();
+                }
                 if let Some((key, failure)) = self.failure {
                     if question.key == key.0 {
                         return failure.answer(question);

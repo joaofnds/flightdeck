@@ -91,9 +91,9 @@ sequenceDiagram
   C->>K: read final usage if the event fits
   Note over C: asleep in kevent
   K-->>C: timer: the tick's deadline
-  par Sensor reads
+  par Reads of the whole Mac
     C->>K: read battery, disks, system readings
-    C->>K: read machine, interfaces, IOReport, SMC
+    C->>K: read machine, interfaces, IOReport
   and Process discovery
     D->>K: handle ready batches
   end
@@ -104,7 +104,7 @@ sequenceDiagram
   end
   Note over C,D: drain events and counts for this tick
   par Finish this tick
-    C->>K: read the coalitions
+    C->>K: read the coalitions, then the SMC
     C->>F: fill the tick's second and append it
   and Start the next tick
     D->>K: handle ready batches
@@ -123,16 +123,23 @@ handle that event, and it goes back to sleep until the deadline.
 When the deadline fires, the collector takes the tick's clocks and reads, in this order: the
 battery, which it refreshes only once every 60 seconds; the disks; the system readings, such
 as the load average, open files, thermal pressure, GPU driver statistics and each core's clocks;
-the machine's counters; the network interfaces; IOReport's frequency
-states and the GPU's energy; and the SMC's temperatures and fans. Then it lists every pid
-and reconciles that listing with the tracker before reading the processes in PID order.
-Otherwise a listing taken before a fork could undo a later discovery and cause a second
-start for the same process on the next tick. The collector drains the tick's events and
+the machine's counters; the network interfaces; and IOReport's frequency states and the GPU's
+energy. Then it lists every pid and reconciles that listing with the tracker before reading the
+processes in PID order. Otherwise a listing taken before a fork could undo a later discovery and
+cause a second start for the same process on the next tick. The collector drains the tick's events and
 reads the resource coalitions those processes belong to. It names a program for each coalition
 none of whose processes gave the tick a reading, so that the coalition's totals count for that
-program's App ([recording-format.md](recording-format.md), What one second holds). Every reading
-of the tick carries the same tick number and the clocks taken at its start, so readings of one
-second join on equality.
+program's App ([recording-format.md](recording-format.md), What one second holds).
+
+It reads the SMC's temperatures, fans and power last. The SMC takes about 52 ms to answer, and
+none of its readings is a counter, so reading it late harms none of them. A rate divides a
+counter's change by the time between two ticks' clocks, so a counter read late holds work of the
+next second, and its rate reads too high in this one and too low in the next. With the SMC read
+before the processes, a program using one core read 1.35 cores and then 0.64 wherever the SMC
+stalled for 350 ms, and with it read last it read 1.00 in both.
+
+Every reading of the tick carries the same tick number and the clocks taken at its start, so
+readings of one second join on equality.
 
 A fork notice identifies the parent. The recorder has to find the child before it
 disappears. While acquisition reads sensors, reads coalitions or appends a second,
@@ -307,7 +314,7 @@ checks for the battery again after 60 seconds of continuous time, including slee
 
 The SMC reader reads every four-byte float key beginning with `T` once each tick. On an
 M5 Pro the reader takes about 5.5 ms of CPU a second for 268 keys, of which reading the
-103 outside the chip each second rather than every ten costs 1.4. The collector polls for process events between batches of 16 keys. A failed key
+103 outside the chip each second rather than every ten costs 1.4. A failed key
 leaves other temperatures, fan slots and power readings intact. Every 60 ticks the reader
 retries a lost connection or incomplete discovery.
 

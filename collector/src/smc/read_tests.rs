@@ -324,15 +324,6 @@ fn a_temperature_outside_the_chip_is_read_but_cannot_win_a_peak() {
     assert_eq!(Some(60.253_124), smc.reading().unwrap().soc_celsius);
 }
 
-fn tick(smc: &mut Smc) -> Result<(), ReadError> {
-    let mut status = Ok(());
-    let batches = smc.begin_read(&mut status);
-    for batch in 0..batches {
-        smc.read_batch(batch, &mut status);
-    }
-    status
-}
-
 #[test]
 fn every_sensor_follows_each_tick() {
     // Goal: a second's own temperatures are recorded with it, whether or not a sensor is the
@@ -342,7 +333,7 @@ fn every_sensor_follows_each_tick() {
     let mut smc = with_extra_sensor();
     let extra = u32::from_be_bytes(*b"TB0T");
     let core = u32::from_be_bytes(*b"Tp0C");
-    tick(&mut smc).unwrap();
+    smc.read().unwrap();
     let first = smc.reading().unwrap().temperatures;
     assert_eq!(166, first.len());
     assert!(first.contains(&(extra, Some(91.0))));
@@ -354,7 +345,7 @@ fn every_sensor_follows_each_tick() {
     fake.set_value(Key(core), 80.0_f32.to_ne_bytes());
 
     let calls = allocator_calls_in(|| {
-        assert_eq!(Err(ReadError::Controller(135)), tick(&mut smc));
+        assert_eq!(Err(ReadError::Controller(135)), smc.read());
     });
 
     assert_eq!(0, calls);
@@ -370,7 +361,7 @@ fn losing_the_controller_also_loses_its_temperatures() {
     // Goal: the tick before cannot stand in for a controller that answers nothing usable.
     // Method: make every float unusable after one good tick.
     let mut smc = with_extra_sensor();
-    tick(&mut smc).unwrap();
+    smc.read().unwrap();
     let Some(Controller::Fake(fake)) = &mut smc.controller else {
         panic!("expected native-answer fixture");
     };
@@ -380,7 +371,7 @@ fn losing_the_controller_also_loses_its_temperatures() {
         }
     }
 
-    tick(&mut smc).unwrap();
+    smc.read().unwrap();
 
     assert!(smc.reading().is_none());
 }
@@ -398,7 +389,7 @@ fn a_sensor_outside_the_chip_keeps_the_controller_connected() {
     fake.set_value(KEY_COUNT, 2_u32.to_be_bytes());
     let mut smc = Smc::open_with(Controller::Fake(fake)).unwrap();
 
-    tick(&mut smc).unwrap();
+    smc.read().unwrap();
 
     let reading = smc.reading().unwrap();
     assert_eq!(None, reading.soc_celsius);
