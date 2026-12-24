@@ -23,6 +23,9 @@ const REPLY_LIMIT: u64 = 4 << 20;
 const CONNECT_ATTEMPTS_MAX: u32 = 50;
 /// How long a run waits between two tries of the control socket.
 const CONNECT_PAUSE: Duration = Duration::from_millis(100);
+/// How long an app may take to exit once it has answered `quit`, past the five seconds it gives
+/// its recorder to end.
+const QUIT_TIMEOUT: Duration = Duration::from_secs(10);
 
 fn main() -> ExitCode {
     match run() {
@@ -66,19 +69,37 @@ fn run_socket(socket: &str, commands: &[String]) -> Result<bool, String> {
         std::thread::sleep(CONNECT_PAUSE);
         Ok(())
     })?;
-    run_socket_ask(stream, commands)
+    run_socket_ask(&stream, commands)
 }
 
-/// Asks the app on `stream` each command in order.
-fn run_socket_ask(stream: UnixStream, commands: &[String]) -> Result<bool, String> {
-    let writer = stream.try_clone().map_err(|error| error.to_string())?;
-
-    run_ask(
+/// Asks the app on `stream` each command in order, and after a last `quit` waits until the app has
+/// exited, so whoever sent it may remove the app's folder or start another there.
+fn run_socket_ask(stream: &UnixStream, commands: &[String]) -> Result<bool, String> {
+    let accepted = run_ask(
         commands,
-        writer,
+        stream,
         BufReader::new(stream),
         "the app closed the socket",
-    )
+    )?;
+    if accepted && commands.last().is_some_and(|command| command == "quit") {
+        run_socket_ask_exited(stream, QUIT_TIMEOUT)?;
+    }
+    Ok(accepted)
+}
+
+/// Waits until the app closes `stream`, which it holds open for as long as it runs. The app sends
+/// nothing unasked, so the one read ends with the app or at `timeout`.
+fn run_socket_ask_exited(mut stream: &UnixStream, timeout: Duration) -> Result<(), String> {
+    let limited = stream.set_read_timeout(Some(timeout));
+    limited.map_err(|error| error.to_string())?;
+    match stream.read(&mut [0]) {
+        Ok(0) => Ok(()),
+        Err(error) if error.kind() == ErrorKind::ConnectionReset => Ok(()),
+        Ok(_) => Err("the app answered more than it was asked".into()),
+        Err(error) => Err(format!(
+            "the app still ran {timeout:?} after it took quit: {error}"
+        )),
+    }
 }
 
 /// Connects to the control socket an app listens on. An app started a moment ago has not made
@@ -168,7 +189,7 @@ fn run_start_with(
     let started =
         serde_json::json!({"ok": true, "result": {"socket": socket_text, "pid": app.id()}});
     write_reply(std::io::stdout(), &started.to_string())?;
-    run_socket_ask(stream, commands)
+    run_socket_ask(&stream, commands)
 }
 
 /// Asks the app on `stream` for its commands and says where it did not answer, since an app
@@ -335,10 +356,11 @@ mod tests {
 
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
+    use std::time::Duration;
 
     use super::{
-        CONNECT_ATTEMPTS_MAX, REPLY_LIMIT, run_ask, run_socket_connect, run_start_answering,
-        run_start_with,
+        CONNECT_ATTEMPTS_MAX, REPLY_LIMIT, run_ask, run_socket_ask, run_socket_ask_exited,
+        run_socket_connect, run_start_answering, run_start_with,
     };
 
     /// A stand-in for `flightdeck` at `folder`, which logs the arguments it was given and ends
@@ -498,6 +520,31 @@ mod tests {
         assert_eq!(all, Ok(true));
         assert_eq!(one, Ok(false));
         assert_eq!(sent, b"live\npage\nlive\nquit\n");
+    }
+
+    #[test]
+    fn run_socket_ask_returns_from_quit_once_the_app_has_exited() {
+        // Goal: whoever quits an app may remove its folder at once, since an app still ending
+        // writes its preferences there, and an app that never exits is an error.
+        // Method: answer quit as the app does, hold the socket open a while as an app that is
+        // ending does, and see that the asking ends after it. Then wait on one that stays open.
+        let (app, asking) = UnixStream::pair().unwrap();
+        let exiting = std::thread::spawn(move || {
+            let mut asked = String::new();
+            BufReader::new(&app).read_line(&mut asked).unwrap();
+            writeln!(&app, r#"{{"ok":true,"result":null}}"#).unwrap();
+            std::thread::sleep(Duration::from_millis(200));
+            std::time::Instant::now()
+        });
+        let (_running, waiting) = UnixStream::pair().unwrap();
+
+        let quit = run_socket_ask(&asking, &commands(&["quit"]));
+        let returned = std::time::Instant::now();
+        let stays = run_socket_ask_exited(&waiting, Duration::from_millis(10)).unwrap_err();
+
+        assert_eq!(quit, Ok(true));
+        assert!(returned >= exiting.join().unwrap());
+        assert!(stays.starts_with("the app still ran 10ms"), "{stays}");
     }
 
     #[test]

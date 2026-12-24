@@ -59,7 +59,8 @@ the page, the range, the window's place and the arranged dashboards in `FOLDER/p
 a second start in the same folder opens as the first was left. It answers the socket and the app's
 pid, then the replies to any commands given with it, and leaves the app running, so later runs drive
 it through `--socket` until `quit`. It refuses a folder whose app still takes commands, and a folder
-whose socket path is longer than macOS allows. Remove the folder once the app has quit:
+whose socket path is longer than macOS allows. A run that ends in `quit` returns once the app has
+exited, so the folder can go, or hold another start, as soon as it does:
 
 ```sh
 just desktop-automation
