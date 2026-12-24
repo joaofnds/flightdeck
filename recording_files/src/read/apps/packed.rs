@@ -245,6 +245,11 @@ impl FileOwners {
     }
 }
 
+/// The most bytes a row takes after the byte that gives its length: its point, its summary and the
+/// four counts of its evidence.
+const ROW_BYTES_MAX: usize = (1 + APP_SUMMARY_VALUES_MAX + 4) * VARINT_BYTES_MAX;
+const _: () = assert!(ROW_BYTES_MAX <= 0xFF);
+
 pub(super) fn write(
     bytes: &mut Vec<u8>,
     point: usize,
@@ -252,7 +257,7 @@ pub(super) fn write(
 ) -> Result<(), Refusal> {
     // The low bit of the point index says whether the three loss counts
     // follow the measured count. Most rows need only that first count.
-    let mut buffer = [0; (1 + APP_SUMMARY_VALUES_MAX + 4) * VARINT_BYTES_MAX];
+    let mut buffer = [0; ROW_BYTES_MAX];
     let mut row = Writer::new(&mut buffer);
     let losses = summary.evidence.incomplete();
     row.unsigned(
@@ -268,6 +273,7 @@ pub(super) fn write(
         row.unsigned(summary.evidence.dropped)?;
     }
     let end = row.length();
+    bytes.push(u8::try_from(end).unwrap_or_else(|_| unreachable!("a row's length fits a byte")));
     bytes.extend_from_slice(&buffer[..end]);
     Ok(())
 }
@@ -283,16 +289,28 @@ impl Rows {
         self.0.len()
     }
 
+    /// Gives `each` the summaries of `bytes`, one owner's, whose points are among `taken`. A
+    /// pointer that moves along a chart takes one point of each owner at every move, so a row's
+    /// length passes over it unread, and as an owner's points ascend, none past `taken` is reached.
     pub(super) fn read(
         &self,
         bytes: Range<usize>,
         taken: Range<usize>,
         mut each: impl FnMut(usize, &AppSummary) -> Result<(), Refusal>,
     ) -> Result<(), Refusal> {
-        let mut cursor = Cursor::new(&self.0[bytes]);
-        while !cursor.is_empty() {
+        let mut rows = Cursor::new(&self.0[bytes]);
+        while !rows.is_empty() {
+            let length = usize::from(rows.byte()?);
+            let mut cursor = Cursor::new(rows.take(length)?);
             let tag = cursor.unsigned()?;
             let point = usize_from_u64(tag >> 1);
+            if point >= taken.end {
+                return Ok(());
+            }
+            if point < taken.start {
+                continue;
+            }
+
             let (mut summary, _) = app_summary_decode(&mut cursor)?;
             summary.evidence.measured = cursor.unsigned()?;
             if tag & 1 != 0 {
@@ -300,9 +318,7 @@ impl Rows {
                 summary.evidence.refused = cursor.unsigned()?;
                 summary.evidence.dropped = cursor.unsigned()?;
             }
-            if taken.contains(&point) {
-                each(point, &summary)?;
-            }
+            each(point, &summary)?;
         }
         Ok(())
     }

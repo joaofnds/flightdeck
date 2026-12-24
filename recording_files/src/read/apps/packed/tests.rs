@@ -17,7 +17,8 @@ const PEAK: Named = Named {
 #[test]
 fn loss_counts_and_their_points_survive_a_whole_and_a_partial_read() {
     // Alternate complete and incomplete points. Read again without the first
-    // point so a skipped row must still consume exactly its own counts.
+    // point so a skipped row must still consume exactly its own counts, and then
+    // without the last one too.
     let clean = AppSummary {
         sum: PEAK.reading.value,
         high: Some(PEAK),
@@ -43,9 +44,13 @@ fn loss_counts_and_their_points_survive_a_whole_and_a_partial_read() {
     }
     let rows = super::Rows(bytes.into_boxed_slice());
 
-    for (start, remaining) in [(0, &expected[..]), (1, &expected[1..])] {
+    for (taken, remaining) in [
+        (0..6, &expected[..]),
+        (1..6, &expected[1..]),
+        (1..5, &expected[1..2]),
+    ] {
         let mut actual = Vec::new();
-        rows.read(0..rows.kept_bytes(), start..6, |point, value| {
+        rows.read(0..rows.kept_bytes(), taken, |point, value| {
             actual.push((point, *value));
             Ok(())
         })
