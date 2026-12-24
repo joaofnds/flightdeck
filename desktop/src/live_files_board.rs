@@ -23,7 +23,7 @@ mod table;
 
 pub use asked::{BoardAsked, board_rankings};
 use leaders::Leaders;
-pub(super) use stack::{NO_OWNER_KEY, Passed, StackObservations, StackPoint};
+pub(super) use stack::{NO_OWNER_KEY, StackObservations, StackPoint};
 pub use table::{BoardApp, BoardTable, Opened, TABLE_MEASURES, TableListed};
 pub(super) use table::{TableRead, table_ranks_at};
 

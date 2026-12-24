@@ -7,7 +7,7 @@ use recording_files::level::Level;
 use recording_files::lines::Line;
 use recording_files::read::{High, OwnerReading, RankedOwner, RankedOwners, ReadingName};
 
-use super::board::{NO_OWNER_KEY, Passed, StackPoint};
+use super::board::{NO_OWNER_KEY, StackPoint};
 use super::{
     OwnerLine, OwnerPoints, Owners, OwnersDrawn, Panel, Points, ReadError, Reading, measure,
     owner_line,
@@ -89,7 +89,7 @@ impl OwnersDrawn {
             }
             let read = (0..exact.count()).find(|&index| exact.place(index).name() == *name);
             if let Some(read) = read {
-                self.observe_stack((exact, read), everyone, &mut readings);
+                self.observe_no_owner((exact, read), everyone, &mut readings);
             }
 
             for (line, reading) in panel.lines.iter_mut().zip(&self.specification.lines) {
@@ -161,7 +161,7 @@ impl OwnersDrawn {
                     }
                     Some(place) => self.observe_point((owners, place), &name, &mut readings),
                 };
-                self.observe_stack((exact, index), everyone, &mut readings);
+                self.observe_no_owner((exact, index), everyone, &mut readings);
             }
 
             for (line, reading) in panel.lines.iter_mut().zip(&self.specification.lines) {
@@ -192,9 +192,9 @@ impl OwnersDrawn {
         owners.value(place, OwnerLine::Everyone)
     }
 
-    /// Observes what a stack that ends at the whole Mac's reading drew of the tick at `index` of
+    /// Observes what no owner accounts for of the whole Mac's reading in the tick at `index` of
     /// `exact`, in which everyone together read `everyone`.
-    fn observe_stack(
+    fn observe_no_owner(
         &self,
         (exact, index): (&Points, usize),
         everyone: Option<f64>,
@@ -207,22 +207,17 @@ impl OwnersDrawn {
         let point = StackPoint {
             owners: on_chart(everyone, self.specification.lines[0].divisor),
             total: on_chart(exact.value(index, line), total.divisor),
-            passed: Passed::of(total),
         };
 
-        let name = exact.place(index).name();
-        let partial = exact.evidence(index, line).incomplete();
-        if let Some(whole) = point.whole() {
-            readings[self.row_whole()].observe(&name, whole.into(), partial);
-        }
         if let Some(no_owner) = point.no_owner() {
+            let name = exact.place(index).name();
             readings[self.row_no_owner()].observe(&name, no_owner.into(), false);
         }
     }
 
     /// The line of the whole Mac's own reading the stack ends at, none where it ends at what
     /// everyone read.
-    fn mac(&self) -> Option<(&Reading, Line)> {
+    pub(super) fn mac(&self) -> Option<(&Reading, Line)> {
         let total = self.specification.lines.last()?;
         let owners = |(index, _): &(usize, OwnerPoints)| measure(*index).name == total.key;
         (!self.points.iter().any(owners)).then(|| (total, total.file_line(&total.key)))
@@ -286,29 +281,23 @@ impl OwnersDrawn {
             .position(|(kind, key)| *kind == owner.kind && *key == owner.key)
     }
 
-    /// The rows of the chart: each owner it draws, then the others, everyone, the whole Mac and
-    /// what no owner accounts for.
+    /// The rows of the chart: each owner it draws, then the others, everyone and what no owner
+    /// accounts for.
     fn rows(&self) -> usize {
-        self.keys.len() + 4
-    }
-
-    fn row_whole(&self) -> usize {
-        self.keys.len() + 2
-    }
-
-    fn row_no_owner(&self) -> usize {
         self.keys.len() + 3
     }
 
+    fn row_no_owner(&self) -> usize {
+        self.keys.len() + 2
+    }
+
     /// The row the line `reading` reads where its owners' lines are keyed `key`, and what turns
-    /// the row's readings into the chart's unit.
+    /// the row's readings into the chart's unit, none for the whole Mac's own line.
     fn row_of(&self, reading: &Reading, key: &str) -> Option<(usize, f32)> {
         if reading.key == key {
             Some((self.row(owner_line(reading)), reading.divisor))
         } else if reading.key == NO_OWNER_KEY {
             Some((self.row_no_owner(), 1.0))
-        } else if reading.stack == Some(false) {
-            Some((self.row_whole(), 1.0))
         } else {
             None
         }

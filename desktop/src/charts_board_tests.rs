@@ -70,16 +70,16 @@ fn a_mirrored_chart_gives_both_directions_the_same_scale() {
 }
 
 #[test]
-fn a_chart_ends_at_all_the_mac_has_when_a_late_second_reads_past_it() {
-    // Goal: 18 cores never look like 30, while a reading far past all of them still shows.
-    // Method: read a second that came a little late, and one no lateness explains.
+fn a_chart_ends_at_all_the_mac_has_whatever_its_layers_add_up_to() {
+    // Goal: 18 cores never look like 30, however far a stalled second puts the Apps past them.
+    // Method: read a second a little past all the cores, and one a third past them.
     let cores = BoardPlot {
         all: Some(18.0),
         ..plot(&[Limit::of(12.0, 4.0), Limit::of(18.0, 6.0)], 0.0)
     };
 
     assert_eq!(stepped(&cores, 0.0, 19.5), scale(0.0, 18.0, 6.0));
-    assert_eq!(stepped(&cores, 0.0, 25.0), scale(0.0, 30.0, 10.0));
+    assert_eq!(stepped(&cores, 0.0, 25.0), scale(0.0, 18.0, 6.0));
 }
 
 #[test]

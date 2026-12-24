@@ -1,4 +1,4 @@
-use super::{Passed, StackPoint, core_limits, memory_limits};
+use super::{StackPoint, core_limits, memory_limits};
 use crate::charts::board::Limit;
 
 fn tops(limits: &[Limit]) -> Vec<f32> {
@@ -25,16 +25,11 @@ fn a_memory_chart_ends_at_the_memory_the_mac_has() {
 
 #[test]
 fn what_nobody_used_is_never_below_zero_and_never_guessed() {
-    // Goal: counters read a moment apart draw no negative layer, and a missing one draws none.
+    // Goal: layers that pass the Mac leave no negative layer, and a missing reading leaves none.
     // Method: read the layers above the Mac, then each of the two missing.
-    let point = |owners, total| StackPoint {
-        owners,
-        total,
-        passed: Passed::ByCounters,
-    };
+    let point = |owners, total| StackPoint { owners, total };
 
     assert_eq!(point(Some(3.0), Some(2.0)).no_owner(), Some(0.0));
-    assert_eq!(point(Some(3.0), Some(2.0)).whole(), Some(3.0));
     assert_eq!(point(None, Some(2.0)).no_owner(), None);
     assert_eq!(point(Some(3.0), None).no_owner(), None);
 }

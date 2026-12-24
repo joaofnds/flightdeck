@@ -574,7 +574,7 @@ graph_readings_case!(
     page_answers_a_graph_by_app,
     "apps-dashboard",
     "board-disk",
-    json!("18 MB/s"),
+    json!("6.4 MB/s"),
     json!([
         {"name": "Alpha", "reading": "12 MB/s"},
         {"name": "Every", "reading": "6.0 MB/s"},

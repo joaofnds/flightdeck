@@ -14,7 +14,7 @@ use recording_files::summary::{MEASURES, measure};
 use super::super::{
     Coordinates, Domain, Observations, Panel, Reading, Specification, empty_panel, panels_panel,
 };
-use super::{FilesPoints, Shown, line_of};
+use super::{FilesPoints, Shown};
 use crate::live_graphs::Graphs;
 
 #[path = "live_files_board.rs"]
@@ -235,16 +235,12 @@ impl OwnersDrawn {
         let stack = board::StackObservations::of(observations, lines)?;
         let mut panel = panels_panel(&self.specification, domain, &stack, coordinates)?;
         stack.owners().mark_combined(&mut panel, lines);
-        for (line, reading) in panel.lines.iter_mut().zip(lines) {
+        for line in &mut panel.lines {
             line.owner = Some(crate::data::OwnerData::default());
-            if self
-                .points
-                .iter()
-                .all(|(index, _)| measure(*index).name != reading.key)
-            {
-                let key = line_of(reading.resource, &reading.key, reading.channel);
-                line.machine = key.map(|key| (key, reading.divisor));
-            }
+        }
+        if let (Some((total, source)), Some(line)) = (self.mac(), panel.lines.last_mut()) {
+            line.owner = None;
+            line.machine = Some((source, total.divisor));
         }
         self.own_put(&mut panel);
         Ok(panel)

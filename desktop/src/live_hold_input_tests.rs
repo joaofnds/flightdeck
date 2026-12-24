@@ -939,10 +939,10 @@ fn memory_peak_at_held() -> Vec<(u64, Reading)> {
 fn holding_a_maximum_ranks_the_short_lived_app_no_chart_draws(cx: &mut TestAppContext) {
     // Goal: an App that ran for the one second of a peak is found from the peak, though its mean
     // over the range puts it on no line of a chart by App.
-    // Method: on Everything over twenty seconds of eight Apps at a tenth of a core each, but for
-    // the held second, where the CPU reads 95%, the eight a fiftieth of a core, and Brief, which
-    // ran then alone, three tenths. Read the lines of the chart by App, hold the CPU's maximum,
-    // then read the second the table of Apps reads and the App the CPU ranking leads with.
+    // Method: on Everything over twenty seconds of eight Apps at half a core each, but for the held
+    // second, where the CPU reads 95%, the eight a tenth of a core, and Brief, which ran then
+    // alone, three tenths. Read the lines of the chart by App, hold the CPU's maximum, then read
+    // the second the table of Apps reads and the App the CPU ranking leads with.
     let mut harness = open_over_readings(cx, EVERYTHING_ROUTE, &brief_app_at_held());
     let drawn = harness.driver.chart_line_names("board-cpu");
     assert!(drawn.iter().any(|name| name == "A"), "{drawn:?}");
@@ -1007,15 +1007,15 @@ fn holding_an_apps_maximum_holds_its_run_where_another_read_the_same_second(
     harness.teardown();
 }
 
-/// Twenty seconds ending the second before the window opens of eight Apps of `APPS` at a tenth of
-/// a core each and the CPUs at 50%, but for `HELD`, where the CPUs read 95%, the eight a fiftieth
-/// of a core, and Brief, which ran then alone, three tenths.
+/// Twenty seconds ending the second before the window opens of eight Apps of `APPS` at half a
+/// core each and the CPUs at 10%, but for `HELD`, where the CPUs read 95%, the eight a tenth of a
+/// core, and Brief, which ran then alone, three tenths.
 fn brief_app_at_held() -> Vec<(u64, Reading)> {
-    let mut steady = cpu_at(50);
-    steady.apps_cpu_ms = [Some(100); APPS.len()];
+    let mut steady = cpu_at(10);
+    steady.apps_cpu_ms = [Some(500); APPS.len()];
     steady.apps_cpu_ms[8] = None;
     let mut peak = cpu_at(95);
-    peak.apps_cpu_ms = [Some(20); APPS.len()];
+    peak.apps_cpu_ms = [Some(100); APPS.len()];
     peak.apps_cpu_ms[8] = Some(300);
 
     (OPENED_SECOND - 20..OPENED_SECOND)

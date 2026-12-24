@@ -177,44 +177,58 @@ fn line_reading(graph: &Value, name: &str) -> Value {
 }
 
 #[test]
-fn the_mac_s_highest_is_the_apps_sum_where_they_read_more() {
-    // Goal: the Data table's highest is the highest the graph drew, which follows the Apps where
-    // their counters read more than the Mac's.
-    // Method: have Alpha read more than the Mac in one second, and open the table over seconds and
-    // over an hour's minutes.
-    let mut pages = pages_with_alpha_over("over-highest", &(6_030..6_031));
-    result(&mut pages, "range 15");
+fn the_mac_s_highest_is_its_own_reading_where_the_apps_read_more() {
+    // Goal: the Data table never gives the Mac more than the Mac itself read, however long the
+    // range is and however long the Apps read more.
+    // Method: have Alpha read more than the Mac for a whole minute, which also holds the Mac's
+    // busiest second, and open the table over seconds, over an hour's minutes, and over two hours,
+    // which look no second up.
+    let mut pages = pages_with_alpha_over("over-highest", &(6_060..6_120));
     result(&mut pages, "table board-cpu");
-    let seconds = result(&mut pages, "page");
 
-    result(&mut pages, "range 60");
-    let minutes = result(&mut pages, "page");
+    let read = ["range 15", "range 60", "range 120"].map(|range| {
+        result(&mut pages, range);
+        highest(&result(&mut pages, "page"), "Whole Mac")
+    });
 
-    for page in [seconds, minutes] {
-        assert_eq!(
-            highest(&page, "Whole Mac"),
-            (json!("1.5 cores"), json!(6_030))
-        );
-        assert_eq!(
-            highest(&page, "No app"),
-            (json!("0.7 cores"), json!(MAC_BUSIEST))
-        );
-    }
+    let expected = (json!("1.2 cores"), json!(MAC_BUSIEST));
+    assert_eq!(read, [expected.clone(), expected.clone(), expected]);
 }
 
 #[test]
-fn a_highest_held_over_minutes_reads_the_apps_sum_where_they_read_more() {
-    // Goal: a highest reading picked in the table reads the same however long the range is.
+fn the_highest_of_what_no_app_used_is_the_same_over_minutes() {
+    // Goal: the most that no App accounts for is found second by second, and a second the Apps
+    // read more than the Mac in is never it.
+    // Method: have Alpha read more than the Mac in one second, and open the table over seconds and
+    // over an hour's minutes.
+    let mut pages = pages_with_alpha_over("over-no-app", &(6_030..6_031));
+    result(&mut pages, "table board-cpu");
+
+    let read = ["range 15", "range 60"].map(|range| {
+        result(&mut pages, range);
+        highest(&result(&mut pages, "page"), "No app")
+    });
+
+    let expected = (json!("0.7 cores"), json!(MAC_BUSIEST));
+    assert_eq!(read, [expected.clone(), expected]);
+}
+
+#[test]
+fn a_held_second_reads_the_mac_s_own_total_where_the_apps_read_more() {
+    // Goal: a highest reading picked in the table shows the Mac's own total beside it, and the same
+    // one however long the range is.
     // Method: hold Alpha's highest, read in the second it read more than the Mac, over seconds and
     // over an hour's minutes, and read the processor's graph.
     let mut pages = pages_with_alpha_over("over-held", &(6_030..6_031));
-    let seconds = graph_at_alphas_highest(&mut pages, "range 15");
-    let minutes = graph_at_alphas_highest(&mut pages, "range 60");
 
-    assert_eq!(line_reading(&minutes, "No app"), "0");
-    let whole = minutes["reading"].as_str().unwrap();
-    assert!(whole.starts_with("1.5 of 2 cores"));
-    assert_eq!(minutes["reading"], seconds["reading"]);
+    let graphs = ["range 15", "range 60"].map(|range| graph_at_alphas_highest(&mut pages, range));
+
+    for graph in graphs {
+        let whole = graph["reading"].as_str().unwrap();
+        assert!(whole.starts_with("0.9 of 2 cores"), "{whole}");
+        assert_eq!(line_reading(&graph, "Alpha"), "1.5");
+        assert_eq!(line_reading(&graph, "No app"), "0");
+    }
 }
 
 #[test]
@@ -243,39 +257,6 @@ fn an_app_that_ran_unread_in_a_held_second_reads_a_dash_over_minutes() {
     let minutes = graph_at_alphas_highest(&mut pages, "range 60");
 
     assert_eq!(line_reading(&minutes, "Beta"), "–");
-}
-
-#[test]
-fn the_mac_s_own_highest_stands_over_a_range_too_long_to_look_the_apps_up() {
-    // Goal: a long range still names the second in which the Mac was busiest.
-    // Method: open the table over two hours, whose graph draws nothing above the Mac's highest.
-    let mut pages = pages_with_alpha_over("over-long", &(6_030..6_031));
-    result(&mut pages, "range 120");
-
-    result(&mut pages, "table board-cpu");
-
-    let page = result(&mut pages, "page");
-    assert_eq!(
-        highest(&page, "Whole Mac"),
-        (json!("1.2 cores"), json!(MAC_BUSIEST))
-    );
-}
-
-#[test]
-fn a_highest_the_graph_passes_is_not_given() {
-    // Goal: the table never gives a highest reading below what the graph draws.
-    // Method: have Alpha read more than the Mac's highest for a whole minute, and open the table
-    // over two hours, which look up no second of it.
-    let mut pages = pages_with_alpha_over("over-minute", &(6_060..6_120));
-    result(&mut pages, "range 120");
-
-    result(&mut pages, "table board-cpu");
-
-    let page = result(&mut pages, "page");
-    assert_eq!(
-        highest(&page, "Whole Mac"),
-        (json!("Not looked up"), Value::Null)
-    );
 }
 
 #[test]

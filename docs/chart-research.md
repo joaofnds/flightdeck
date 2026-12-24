@@ -514,16 +514,20 @@ things follow, the last two by inference:
      had rejected. The third layer alone is amber, so that it shows between two grays.
    - A chart by App is a stack of opaque layers with the whole Mac's reading as its top line. What
      no App accounts for is a layer of its own, so the stack never leaves part of the Mac out
-     unsaid. The Apps' sum and the Mac's reading come from counters read a moment apart. Where the
-     Apps add up to more, the top line follows them, as the owner agreed on 2026-12-23, and so do
-     the Data table's highest reading and a second it holds. A range over an hour looks no second
-     up for the table, so there it gives the Mac's own highest, and none where the graph drew
-     higher.
-   - Memory is the exception, as the owner agreed on 2026-12-24. Its top line stays at what the Mac
-     has in use, and the layers pass it. The two measure different things there, since a footprint
-     counts what macOS compressed or moved to swap, and the Mac's reading only what is in RAM. The
-     Apps' sum was above the Mac's in 879 of 900 seconds of a busy quarter hour, and following it
-     the heading read 77 of 48 GB.
+     unsaid. The top line, the heading, the Data table's highest reading and a held second always
+     give the Mac's own reading, as the owner agreed on 2026-12-24, and the layers pass the line
+     where the Apps add up to more. A line that followed the Apps' sum gave a Mac of 18 cores a
+     highest of 24.2. Where the collector stalls between reading the Mac's CPU and reading the
+     processes, they keep running, so that second counts more than a second of their work and the
+     next one less. Stalling a copy of it for 350 ms made one busy process read 1.32 cores and then
+     0.68. In that second of 24.2 cores the processes were read at least 236 ms late, which accounts
+     for about 4 of the 7.6 cores over the Mac, and the next second read 8.5 under it. Disk passes
+     the Mac too, in 178 of 900 seconds, and what else puts it there is not known.
+   - The processor's graph ends at the Mac's cores however far the layers pass them, since no App
+     uses more than there are. Memory has no such end. A footprint counts what macOS compressed or
+     moved to swap, and the Mac's reading only what is in RAM, so the Apps can hold more than the
+     Mac has. Their sum was above the Mac's in 879 of 900 seconds of a busy quarter hour, and once
+     read 77 of 48 GB.
    - One App can be singled out by a press on its name. Every chart by App then draws it as the lowest
      layer with all the others in gray over it, and its heading reads that App instead of the Mac.
      Only its own place at the bottom shows an App's shape, since a layer over others takes theirs.

@@ -149,24 +149,29 @@ fn stack_lines(
 }
 
 /// The Mac that recorded `points` sets where a graph of all its processor work or its memory
-/// ends.
+/// ends. No App can use more than every core, but macOS may charge the Apps for more memory than
+/// the Mac has, so only the processor's graph never ends past that.
 fn stack_plot(split: &Split, points: &Points) -> BoardPlot {
-    let limits = match split.whole.as_ref().map(|whole| whole.line) {
+    let plot = plot(split.units);
+    match split.whole.as_ref().map(|whole| whole.line) {
         Some(Line::CpuBusySum) => {
             let newest = points.count().checked_sub(1);
             let cores = newest.and_then(|newest| cpu_count(points, newest));
-            cores.map_or_else(Vec::new, core_limits)
+            let limits = cores.map_or_else(Vec::new, core_limits);
+            BoardPlot {
+                all: limits.last().map(|limit| limit.top),
+                limits,
+                ..plot
+            }
         }
         Some(Line::MemoryUsed) => {
             let installed = points.facts().and_then(|facts| facts.memory_bytes);
-            installed.map_or_else(Vec::new, memory_limits)
+            BoardPlot {
+                limits: installed.map_or_else(Vec::new, memory_limits),
+                ..plot
+            }
         }
-        _ => return plot(split.units),
-    };
-    BoardPlot {
-        all: limits.last().map(|limit| limit.top),
-        limits,
-        ..plot(split.units)
+        _ => plot,
     }
 }
 
@@ -196,46 +201,17 @@ pub(in super::super) struct StackObservations<'drawn> {
     everyone: bool,
 }
 
-/// What the top line of a stack reads where its layers add up to more than the whole Mac's
-/// reading.
-#[derive(Clone, Copy)]
-pub(in super::super) enum Passed {
-    /// The layers' sum. Both measure the same thing, by counters read a moment apart.
-    ByCounters,
-    /// The Mac's reading. macOS charges a process for memory it compressed or moved to swap, and
-    /// the Mac's reading counts what is in RAM, which the layers' sum would put past what the Mac
-    /// has.
-    ByCharges,
-}
-
-impl Passed {
-    /// How the layers can pass the line `total` a stack ends at.
-    pub(in super::super) fn of(total: &Reading) -> Self {
-        match total.file_line(&total.key) {
-            Line::MemoryUsed => Self::ByCharges,
-            _ => Self::ByCounters,
-        }
-    }
-}
-
-/// The sum of the layers at one point or in one tick, and what the stack ends at, in the chart's
-/// unit.
+/// The sum of the layers at one point or in one tick, and what the stack's top line reads, in the
+/// chart's unit. The layers can pass the whole Mac's reading, since a recorder that stalls between
+/// reading the Mac and its processes counts their work in the wrong second, and macOS charges a
+/// process for memory that is not in RAM.
 #[derive(Clone, Copy)]
 pub(in super::super) struct StackPoint {
     pub(in super::super) owners: Option<f32>,
     pub(in super::super) total: Option<f32>,
-    pub(in super::super) passed: Passed,
 }
 
 impl StackPoint {
-    pub(in super::super) fn whole(self) -> Option<f32> {
-        let total = self.total?;
-        Some(match (self.passed, self.owners) {
-            (Passed::ByCounters, Some(owners)) => total.max(owners),
-            (Passed::ByCounters, None) | (Passed::ByCharges, _) => total,
-        })
-    }
-
     pub(in super::super) fn no_owner(self) -> Option<f32> {
         Some((self.total? - self.owners?).max(0.0))
     }
@@ -250,11 +226,6 @@ impl<'drawn> StackObservations<'drawn> {
             unreachable!("a stack draws the line it ends at");
         };
         let everyone = layers.iter().any(|layer| layer.key == total.key);
-        let passed = if everyone {
-            Passed::ByCounters
-        } else {
-            Passed::of(total)
-        };
         let mut points = Vec::with_capacity(owners.count());
         for index in 0..owners.count() {
             let mut sum = owners.holds(index).then_some(0.0);
@@ -268,7 +239,6 @@ impl<'drawn> StackObservations<'drawn> {
                 owners: sum,
                 // Where nobody the graph asks about ran, everyone together used nothing.
                 total: read.or(sum.filter(|_| everyone)),
-                passed,
             });
         }
         Ok(Self {
@@ -300,7 +270,7 @@ impl Observations for StackObservations<'_> {
 
         let (value, evidence) = self.owners.value(reading, index)?;
         if reading.stack == Some(false) {
-            return Ok((point.whole().map(|whole| whole * reading.divisor), evidence));
+            return Ok((point.total.map(|total| total * reading.divisor), evidence));
         }
         // One that was not running used nothing, which the second's own reading shows.
         Ok((value.or_else(|| point.owners.map(|_| 0.0)), evidence))

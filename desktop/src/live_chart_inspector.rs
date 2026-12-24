@@ -8,7 +8,7 @@ use gpui::{
 use num_traits::ToPrimitive;
 
 use crate::chart_axes::{TimeWindow, clock};
-use crate::data::{Line, LineExtremes, NamedReading, Panel, Peak};
+use crate::data::{LineExtremes, NamedReading, Panel, Peak};
 use crate::live_board::{MODULE_RADIUS, ink};
 use crate::live_board_format::Format;
 use crate::live_controls::action;
@@ -608,7 +608,6 @@ fn chart_summaries(panel: &Panel, view: Option<TimeWindow>) -> Vec<SampleSummary
             assert!(line.values.len() <= crate::data::LIVE_SAMPLE_LIMIT);
             let mut sum = 0.0_f64;
             let mut maximum = None;
-            let mut drawn_highest = f64::NEG_INFINITY;
             let mut available = 0_u32;
             let mut partial = 0_u32;
             let mut total = 0_usize;
@@ -628,7 +627,6 @@ fn chart_summaries(panel: &Panel, view: Option<TimeWindow>) -> Vec<SampleSummary
                 }
                 if let Some(value) = value {
                     sum += f64::from(value);
-                    drawn_highest = drawn_highest.max(f64::from(value));
                     available += 1;
                     partial += u32::from(incomplete);
                 }
@@ -638,7 +636,10 @@ fn chart_summaries(panel: &Panel, view: Option<TimeWindow>) -> Vec<SampleSummary
                 let reading = chart_data_highest(panel, extremes, index, own, view, incomplete);
                 maximum = chart_data_higher(maximum, reading);
             }
-            maximum = chart_summaries_highest(line, maximum, drawn_highest, view);
+            maximum = match &line.owner {
+                Some(owner) => chart_data_named(None, owner.peak.as_ref(), view),
+                None => chart_data_named(maximum, line.edge_peak.as_ref(), view),
+            };
             // No App stands behind an empty Other apps to name a peak, and its zero is measured.
             if maximum.is_none() && available > 0 && sum == 0.0 {
                 maximum = Some(SampleMaximum {
@@ -662,28 +663,6 @@ fn chart_summaries(panel: &Panel, view: Option<TimeWindow>) -> Vec<SampleSummary
             }
         })
         .collect()
-}
-
-/// The highest reading of `line`, whose own readings reach `maximum` and which the chart drew as
-/// high as `drawn_highest`. A line by App answers with the reading looked up second by second.
-fn chart_summaries_highest(
-    line: &Line,
-    maximum: Option<SampleMaximum>,
-    drawn_highest: f64,
-    view: Option<TimeWindow>,
-) -> Option<SampleMaximum> {
-    let Some(owner) = &line.owner else {
-        return chart_data_named(maximum, line.edge_peak.as_ref(), view);
-    };
-    if owner.peak.is_some() || line.machine.is_none() {
-        return chart_data_named(None, owner.peak.as_ref(), view);
-    }
-
-    // The Mac's own highest is not the line's where the Apps' sum, which it follows, drew higher.
-    // The chart rounds its readings to an `f32`, which can put the very same one above it.
-    let rounded = drawn_highest * (1.0 - 4.0 * f64::from(f32::EPSILON));
-    chart_data_named(maximum, line.edge_peak.as_ref(), view)
-        .filter(|maximum| maximum.value >= rounded)
 }
 
 /// Whether the plot of `panel` paints its reading at `index`. A chart with no clock paints them
@@ -927,27 +906,6 @@ mod tests {
 
         assert_eq!(awaited[3], "Not looked up");
         assert_eq!(missing[3], "No reading");
-    }
-
-    #[test]
-    fn the_mac_s_highest_stands_where_the_graph_only_rounds_it_up() {
-        // Goal: the table gives the Mac's own highest while the Apps' are not looked up yet, though
-        // the graph keeps its readings in fewer digits, some of which round up.
-        // Method: draw 16.2 as the reading that reached 16.2, then a reading truly above it.
-        let mut same = reaching_panel(false);
-        let line = &mut same.lines[0];
-        line.owner = Some(crate::data::OwnerData::default());
-        line.machine = Some((recording_files::lines::Line::CpuBusySum, 1.0));
-        line.values[1] = Some(16.2);
-        line.extremes.as_mut().unwrap()[1].as_mut().unwrap().high = 16.2;
-        let mut above = same.clone();
-        above.lines[0].values[1] = Some(16.3);
-
-        let summaries = [&same, &above].map(|panel| chart_summaries(panel, REACHING_VIEW));
-
-        assert!(f64::from(16.2_f32) > 16.2);
-        assert_eq!(highest(&summaries[0][0]), Some(16.2));
-        assert_eq!(highest(&summaries[1][0]), None);
     }
 
     #[test]

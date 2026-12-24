@@ -76,7 +76,7 @@
       "id": "board-cpu",
       "title": "Processor",
       "group": "Processor",
-      "help": "How many cores' worth of CPU time each App's processes used.",
+      "help": "How many cores' worth of CPU time each App's processes used. When Flightdeck is held up while it reads them, the Apps can pass the line of what the Mac used for a second.",
       "reading": "cpu_ns",
       "by": "app",
       "apart": 6,
