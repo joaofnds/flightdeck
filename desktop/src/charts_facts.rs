@@ -3,7 +3,7 @@
 use gpui::Pixels;
 use num_traits::ToPrimitive;
 
-use super::condense::{Condensed, Stretch};
+use super::condense::{Condense, Condensed, Stretch};
 use super::{ClockedReadings, Panel, panel_clock, span_mean_f32, span_seconds_f64};
 
 /// What one line of a chart comes to over the chart's window.
@@ -26,7 +26,8 @@ pub(crate) struct Highest {
     pub(crate) value: f32,
     /// The seconds the point is the mean of, which where it draws a stretch are the stretch's.
     pub(crate) seconds: u64,
-    /// The second it was read in, or where it is a mean, the end of its seconds, where it stands.
+    /// The second it was read in, or where it is a mean, the end of its seconds, where it stands,
+    /// and of a step its first second.
     pub(crate) second: u64,
 }
 
@@ -73,7 +74,7 @@ pub(crate) fn line_facts(panel: &Panel, line: usize, width: Pixels) -> LineFacts
     }
 
     let highest = match condensed(panel, line, width) {
-        Some(stretches) => highest_stretch(&stretches),
+        Some(stretches) => highest_stretch(&stretches, panel.board.condense),
         None => points.highest(),
     };
     LineFacts {
@@ -92,7 +93,7 @@ fn condensed(panel: &Panel, line: usize, width: Pixels) -> Option<Vec<Stretch>> 
     Some(condensed.stretches(line))
 }
 
-fn highest_stretch(stretches: &[Stretch]) -> Option<Highest> {
+fn highest_stretch(stretches: &[Stretch], way: Condense) -> Option<Highest> {
     let highest = stretches
         .iter()
         .reduce(|high, next| if next.value > high.value { next } else { high })?;
@@ -100,7 +101,12 @@ fn highest_stretch(stretches: &[Stretch]) -> Option<Highest> {
     Some(Highest {
         value: highest.value.abs(),
         seconds: end - start,
-        second: if end - start == 1 { start } else { end },
+        second: match way {
+            // A step can last for hours, and its line reaches the level where it begins.
+            Condense::Steps => start,
+            _ if end - start == 1 => start,
+            _ => end,
+        },
     })
 }
 

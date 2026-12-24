@@ -118,8 +118,9 @@ fn execute_page(
     match words.first().copied().unwrap_or("") {
         "condense" => {
             let word = word(words, 1)?;
-            let way = Condense::of_word(word)
-                .ok_or_else(|| format!("condense takes average, busiest or highest, not {word}"))?;
+            let way = Condense::of_word(word).ok_or_else(|| {
+                format!("condense takes average, busiest, highest or steps, not {word}")
+            })?;
             if !dashboard.read(cx).board_shown() {
                 return Err("the page shown has no graphs".into());
             }

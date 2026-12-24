@@ -446,6 +446,7 @@ fn condense_says_what_each_graphs_points_show() {
     let clock = |second| crate::chart_axes::clock(second, true);
 
     let (average, busiest, highest) = (said("average"), said("busiest"), said("highest"));
+    let steps = said("steps");
 
     assert_eq!(average.0, "10 s averages");
     let at_highest = format!("Highest here 1.0 cores at {}", clock(6_312));
@@ -455,6 +456,9 @@ fn condense_says_what_each_graphs_points_show() {
     assert_eq!(busiest.1, format!("Busiest 2 s here 1.0 cores from {from}"));
     assert_eq!(highest.0, "highest second in 10 s");
     assert_eq!(highest.1, at_highest);
+    assert_eq!(steps.0, "steps to the nearest 2 s");
+    let step = format!("Step here 1.0 cores, {} to {}", clock(6_312), clock(6_314));
+    assert_eq!(steps.1, step);
 }
 
 #[test]
@@ -467,7 +471,7 @@ fn condense_refuses_a_way_there_is_not() {
 
     let reply = pages.answer("condense loudest");
 
-    let refused = "condense takes average, busiest or highest, not loudest";
+    let refused = "condense takes average, busiest, highest or steps, not loudest";
     assert_eq!(reply, failure(refused));
 }
 

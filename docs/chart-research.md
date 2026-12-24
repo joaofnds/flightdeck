@@ -348,14 +348,15 @@ monitor's readings. What the tools agree on is an average by default, with other
 | Netflix Atlas | matches how the series were added up | min, max, sum, average |
 
 **The owner's decision, on 2026-12-24.** One switch sets how every graph condenses its seconds, and
-it offers the average, the busiest stretch and the highest second, starting on the average. "there
-is no single strategy that fits well every single graph, but I do believe that we should have one
-switch for everything and allow overrides. We can start by just having one single switch for
-everything and then later if we feel like we need to override, then we implement that." The owner
-also finds these three "really simple" and wants "other, more useful ones". Every reading counts the
-same when ways are compared: "let's treat every single metric with the same importance". An earlier
-comparison here ranked the ways by how closely they followed the fan speed, which the owner's own
-fan profile sets from the hottest sensor, so it said little about any other graph.
+it offers the average, the busiest stretch and the highest second, starting on the average. Steps
+joined them the same day. "there is no single strategy that fits well every single graph, but I do
+believe that we should have one switch for everything and allow overrides. We can start by just
+having one single switch for everything and then later if we feel like we need to override, then we
+implement that." The owner also finds these three "really simple" and wants "other, more useful
+ones". Every reading counts the same when ways are compared: "let's treat every single metric with
+the same importance". An earlier comparison here ranked the ways by how closely they followed the
+fan speed, which the owner's own fan profile sets from the hottest sensor, so it said little about
+any other graph.
 
 **What each way says, on a real day.** The last 23 hours of the owner's Mac on 2026-12-24, 82,763
 seconds, were condensed into 138 points of ten minutes. The first two columns give the share of the
@@ -398,14 +399,44 @@ reading, which is the owner's case for a choice.
   noise variance, read from the median change between neighbours, times the logarithm of the count,
   and rises until 40 stretches or fewer are left.
 
-**What the figures don't settle about steps.** Steps are fitted to the very ten-second means they
-are scored on, while the other ways cut the day into even points, so part of their lead is the
-fitting. The network's 0.99 says that nearly all of its variation was in a few transfers, which
-steps can frame and even points cut across. The comparison also filled a missed second with the
-reading before it, which the app may not do, since the line has to break there. Two things were not
-tried, and the drawing of Decision 1 depends on both. Fitting again as each second arrives may move
-steps already drawn, which principle 4 rules out. A stack needs every App to step at the same
-moments, and only the whole Mac's were fitted.
+**Steps drawn as measured above would move.** Every second of the owner's Mac from 21 to
+22 December was fitted again as each new point arrived, over 30 minutes, an hour, 4 hours and 23
+hours. Levels far from the newest second shifted in 4% to 100% of the updates, mostly in a fifth or
+more, which principle 4 rules out. A fit over the whole window depends on every reading in it.
+
+**So the clock is cut into blocks of six points, and each is fitted alone.** Each unbroken side of
+a block parts into at most four steps once the window holds all of the block, and they hold still
+until the window cuts it again. A block the window cuts draws its points' averages. Up to six points
+at the newest end therefore turn into steps together when their block ends, and as many at the
+oldest end turn back into averages as the window leaves them behind. A block of ten-second readings
+waits for the reading after it, since its last one may still be filling. A step starts and ends on
+pieces of a fifth of a point, or on the readings the page read where those are longer, and always
+ends with its block. Where a point stands for under ten seconds, or for under three readings of ten
+seconds, the line draws averages.
+
+Part of the steps' lead in the table above was their being scored on the readings they were fitted
+to. Fitting the pieces to every other second and scoring on the seconds left out gives the share of
+those seconds' variation each drawing follows, the median of 40 windows of an hour and of 6 of 23
+hours. Swap stayed at zero that day.
+
+| Reading | 1 h, average | 1 h, steps | 23 h, average | 23 h, steps |
+|---|---|---|---|---|
+| Processor | 0.75 | 0.82 | 0.46 | 0.61 |
+| Memory | 0.74 | 0.87 | 0.90 | 0.93 |
+| Graphics | 0.38 | 0.79 | 0.71 | 0.82 |
+| Disk | 0.38 | 0.54 | 0.35 | 0.67 |
+| Network | -0.02 | -0.34 | 0.16 | 0.89 |
+| Power | 0.73 | 0.83 | 0.53 | 0.66 |
+| Temperature | 0.89 | 0.93 | 0.76 | 0.83 |
+
+Steps draw about seven levels where the average draws twelve points. Network traffic within an hour
+comes in bursts of a second that neither drawing follows. Blocks of twelve points with eight steps
+gained up to 0.12 more, and were turned down because twice as much of the graph would redraw at once.
+
+**On the live app the steps hold still.** Two pictures of the owner's hour, taken 62 seconds apart in
+the release build, had the Mac's line at the same height in all but 21 of 1,339 columns of pixels.
+Those 21 were in the blocks the window cut at the two ends. At 30 minutes the app took 3.6% and 3.1%
+of a core drawing steps, and 3.7% and 3.9% drawing averages, in turns of 22 seconds on a busy Mac.
 
 - **Average.** The height is how much went on. A one-minute burst in ten quiet minutes shows at a
   tenth of its height.
@@ -413,11 +444,13 @@ moments, and only the whole Mac's were fitted.
   busiest minute of ten. A burst that lasted keeps its height and a blip of a second does not. A
   line stands above what went on for most of the point, so its area is no longer an amount.
 - **Highest second.** No burst is missed, but one second looks the same as ten minutes.
-- **Steps**, not built. Level stretches that part where the reading changed, however long each is,
-  so a graph says when something began, when it ended and how high it stood. The method is known as
-  change point detection, and Bayesian Blocks (Scargle et al.) is one form of it, made for
-  astronomers' bursts. It suits readings that hold a level and then move, such as memory, swap and
-  a network transfer, and adds little on the processor and power, which seldom hold one.
+- **Steps.** Level stretches that part where the reading changed, however long each is, so a graph
+  says when something began, when it ended and how high it stood. The method is known as change
+  point detection, and Bayesian Blocks (Scargle et al.) is one form of it, made for astronomers'
+  bursts. It suits readings that hold a level and then move, such as memory, swap and a network
+  transfer. The owner does not like the look and asked for it as a choice all the same: "what matters
+  more than that is us having the ability to change that and allow users to actually choose that,
+  even though I won't use it".
 - **Time spent high**, not built. The share of each point spent above a level, as CloudWatch's
   percentile rank gives. It tells one busy minute from ten, and needs a level for each reading.
 - **Quietest stretch**, not built. The lowest average of a shorter stretch, which shows work that
@@ -454,6 +487,10 @@ layers add up and say which App did it. Under the highest second the Mac's line 
 while each layer is the App's mean over the reading that holds it, since the recording keeps no
 App's highest over a long range. The line then floats above the layers.
 
+The Apps share the steps of the Mac's line. A step one of them ran for part of spreads its work over
+the whole step, since the layers would not add up otherwise, and an App that read nothing in a step
+has no layer there.
+
 **What a busiest stretch is.** Where the recording has each second of a point, the point is cut into
 five, so a stretch is a fifth of it. A point shorter than ten seconds draws its mean, since a
 stretch of it would be a blip. Over a longer range a stretch is one of the spans the page read, and
@@ -467,9 +504,8 @@ graphs read shorter ones for the Apps they draw alone, with the others in one su
 day that took 0.18 s for the busiest stretch against 0.13 s for the average, with a peak of 337 MB
 against 331 MB. Raising the limit was tried at 48 MB and 64 MB, and neither held a day.
 
-**Open, for the owner:** which ways to add, with steps the first proposal, and which graphs, if any,
-should keep a way of their own. Before steps are built, check on the live app that the steps already
-drawn hold still as new seconds arrive.
+**Open, for the owner:** which of the ways not built to add, if any, and which graphs, if any, should
+keep a way of their own.
 
 ## Options ruled out
 
@@ -578,8 +614,8 @@ things follow, the last two by inference:
 
    Each span the window holds whole draws as one point at the mean of its readings, each counted
    for the seconds it covers, at the span's end. Since 2026-12-24 the user can have the point draw
-   the span's busiest stretch or highest second instead (Ways to condense many seconds into one
-   point). The line waits for the newest span to finish.
+   the span's busiest stretch or highest second, or have the line go in steps (Ways to condense many
+   seconds into one point). The line waits for the newest span to finish.
    A live chart reveals the segment to that point over one tick. Moving the axis alone reveals
    only one second of a span, so the plot uncovers the remaining width over that same tick.
    The left edge clips the previous drawing's completed points as they leave. Recomputing a

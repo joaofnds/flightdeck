@@ -76,6 +76,8 @@ Add to this list when the owner rejects a look.
 - Lines that nearly overlap, graphs that don't name their colors, values far from the pointer, and
   gray bands behind lines.
 - A graph that steps under the pointer instead of gliding, and colors that change as it moves.
+- Flat steps in place of a line. The owner keeps them as a way users may pick for the graphs, so
+  they are never what a graph starts with.
 
 Linear, Resend and Raycast are the level of quality to reach. The owner asked not to copy their
 look.

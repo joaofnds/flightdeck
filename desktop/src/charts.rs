@@ -306,6 +306,11 @@ fn prepare_lines_on_axes(
         let width = bounds.size.width;
         prepare_lines_partial_spans(panel, inspection, (clock, width), counted.as_deref())
     });
+    let steps = condensed
+        .as_ref()
+        .and_then(condense::Condensed::step_curves);
+    // Steps have heights of their own, so no reading is picked for them.
+    let condensed = condensed.filter(|_| steps.is_none());
     let mut index = 0;
     stacked_lines(panel, inspection, |line, values| {
         let condensed = condensed.as_ref();
@@ -314,6 +319,7 @@ fn prepare_lines_on_axes(
             Some((values, counted)) => (&values[..], Some(&counted[..])),
             None => (values, None),
         };
+        let steps = steps.as_ref().map(|lines| &lines[index][..]);
         index += 1;
         let geometry = Geometry {
             bounds,
@@ -328,6 +334,7 @@ fn prepare_lines_on_axes(
             line: Some(line),
             partial_spans: &partial_spans,
             counted,
+            steps,
         };
         paint(line, values, &geometry);
     });
@@ -444,6 +451,8 @@ pub(crate) struct Geometry<'a> {
     pub(crate) partial_spans: &'a [u64],
     /// Which of the readings in view a point of the line counts, or `None` where all of them do.
     pub(crate) counted: Option<&'a [bool]>,
+    /// The unbroken curves of a line drawn in steps, or `None` for one drawn through its points.
+    steps: Option<&'a [Vec<CurveReading>]>,
 }
 
 impl Geometry<'_> {
@@ -462,14 +471,17 @@ impl Geometry<'_> {
         })
     }
 
-    /// Where a curve's point for the reading taken in `second` sits at height `value`.
-    fn clock_point(&self, clock: ReadingClock, second: u64, value: f32) -> gpui::Point<Pixels> {
-        point(
-            self.bounds.origin.x + self.bounds.size.width * clock.fraction(clock.end(second)),
-            // While the axis expands the new endpoint is still offscreen.
-            // Keep its entering segment within the height of the moving plot.
-            self.y(value.clamp(self.minimum, self.maximum)),
-        )
+    /// Where a curve's point for `reading` sits.
+    fn clock_point(&self, clock: ReadingClock, reading: &CurveReading) -> RunPoint {
+        let x = self.bounds.size.width * clock.fraction(clock.stands(reading));
+        let x = self.bounds.origin.x + x;
+        // While the axis expands the new endpoint is still offscreen.
+        // Keep its entering segment within the height of the moving plot.
+        let y = |value: f32| self.y(value.clamp(self.minimum, self.maximum));
+        RunPoint {
+            top: point(x, y(reading.top)),
+            bottom: point(x, y(reading.bottom)),
+        }
     }
 
     fn y(&self, value: f32) -> Pixels {
@@ -496,6 +508,18 @@ fn paint_line_runs_curves(
     geometry: &Geometry<'_>,
     mut visit: impl FnMut(Curve),
 ) {
+    if let Some((curves, clock)) = geometry.steps.zip(geometry.clock) {
+        for readings in curves {
+            let points = readings.iter();
+            let points = points.map(|reading| geometry.clock_point(clock, reading));
+            visit(Curve {
+                points: points.collect(),
+                readings: readings.clone(),
+            });
+        }
+        return;
+    }
+
     // With a clock, the curves of a run break where a stretch of the clock holds no reading,
     // which `run_curves` finds, so only a change of segment ends a run. Without one, a missing
     // reading breaks the line.
@@ -654,10 +678,7 @@ fn finish_curve(
     };
     let points = readings
         .iter()
-        .map(|reading| RunPoint {
-            top: geometry.clock_point(clock, reading.second, reading.top),
-            bottom: geometry.clock_point(clock, reading.second, reading.bottom),
-        })
+        .map(|reading| geometry.clock_point(clock, reading))
         .collect();
 
     curves.push(Curve {
@@ -1194,6 +1215,15 @@ impl ReadingClock {
         }
     }
 
+    /// Where a curve's point for `reading` stands on the clock.
+    fn stands(&self, reading: &CurveReading) -> u64 {
+        if reading.opens {
+            self.covered(reading.second).start
+        } else {
+            self.end(reading.second)
+        }
+    }
+
     /// Where `second` sits across the window, from 0 at its first second to 1 past its newest.
     fn fraction(&self, second: u64) -> f32 {
         let offset = window_fraction(second.abs_diff(self.window.first), self.window.span);
@@ -1325,6 +1355,8 @@ impl ClockedReadings<'_> {
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct CurveReading {
     second: u64,
+    /// Whether a step begins with that second, so the point stands at its start and not its end.
+    opens: bool,
     top: f32,
     bottom: f32,
 }
@@ -1333,8 +1365,17 @@ impl CurveReading {
     fn at(second: u64, top: f32, bottom: f32) -> Self {
         Self {
             second,
+            opens: false,
             top,
             bottom,
+        }
+    }
+
+    /// The point a step begins at.
+    fn opening(second: u64, top: f32, bottom: f32) -> Self {
+        Self {
+            opens: true,
+            ..Self::at(second, top, bottom)
         }
     }
 }
@@ -1918,6 +1959,7 @@ mod live_tests {
             )),
             line: None,
             partial_spans: &[],
+            steps: None,
             counted: None,
         }
     }
