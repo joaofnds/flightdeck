@@ -20,6 +20,41 @@ const EXEC: u8 = 2;
 const ON_EXIT: u8 = 3;
 const ALREADY_EXITED: u8 = 4;
 
+pub struct Records<'a> {
+    pub lengths: &'a [u8],
+    pub bytes: &'a [u8],
+}
+
+impl Records<'_> {
+    /// A later record can fail. Publish the page only after the whole block succeeds.
+    pub fn visit(self, mut take: impl FnMut(&EventObservation)) -> Result<(), Refusal> {
+        let mut bytes = self.bytes;
+        for &length in self.lengths {
+            let (record, rest) = bytes.split_at_checked(usize::from(length)).ok_or(Refusal)?;
+            // Borrow the decoder's result in place. Moving it copies even the unused counters.
+            let Ok(observation) = &decode(record) else {
+                return Err(Refusal);
+            };
+            if let EventCreation::Program(ProcessIdentity::Measured { program, .. }, _) =
+                observation.identity.creation
+                && crate::usize_from_u32(program.number())
+                    >= recording_files::bounds::RUN_PROGRAMS_MAX
+            {
+                return Err(Refusal);
+            }
+
+            take(observation);
+            bytes = rest;
+        }
+
+        if !bytes.is_empty() {
+            return Err(Refusal);
+        }
+
+        Ok(())
+    }
+}
+
 /// A start replaces the previous owner of the PID even without a known coalition.
 /// An exit with a final reading affects which member can account for the coalition.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

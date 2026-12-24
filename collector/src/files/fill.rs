@@ -779,42 +779,82 @@ impl SecondFill {
         assert!(second.events.is_empty());
         assert!(read.events.len() <= second.events.capacity());
         for (event, source) in read.events.iter().zip(read.event_identities) {
-            self.event_number += 1;
-            self.processes.events_seen += 1;
-            let mut started =
-                |pid| self.fill_processes_started(pid, source.creation, tick, program_number);
-            let (kind, (identity, program)) = match event {
-                Event::Start { pid, coalition } => {
-                    let kind = EventKind::Start {
-                        coalition: coalition.unwrap_or(0),
-                    };
-                    (kind, started(*pid))
-                }
-                Event::Exec { pid } => (EventKind::Exec, started(*pid)),
-                Event::Exit { pid, last, noticed } => {
-                    assert_eq!(*pid, source.pid);
-                    let EventCreation::Exit(exit) = source.creation else {
-                        unreachable!("an exit's identity is an exit's");
-                    };
-                    let exited = (*pid, *noticed, last);
-                    self.fill_processes_events_exit(
-                        second,
-                        read,
-                        exited,
-                        (&exit, tick),
-                        program_number,
-                    );
-                    continue;
-                }
-            };
-            second.events.push(SecondEvent {
-                number: self.event_number,
-                kind,
-                identity,
-                program,
-                exit: None,
-            });
+            self.receive_event(second, read, tick, (event, source), program_number);
         }
+    }
+
+    /// A refusal ends the sweep. Discard its unpublished page and identity state together.
+    #[cfg(test)]
+    pub(crate) fn receive_staged(
+        &mut self,
+        second: &mut Second,
+        read: &ProcessesRead<'_>,
+        tick: u64,
+        records: crate::tracker::staging::Records<'_>,
+        program_number: &impl Fn(ProgramReference) -> u32,
+    ) -> Result<(), recording_files::Refusal> {
+        if records.lengths.len() > self.exit_cpu.capacity()
+            || records.lengths.len() > second.events.capacity()
+        {
+            return Err(recording_files::Refusal);
+        }
+
+        assert!(second.events.is_empty());
+        self.exit_cpu.clear();
+        records.visit(|observation| {
+            self.receive_event(
+                second,
+                read,
+                tick,
+                (&observation.event, &observation.identity),
+                program_number,
+            );
+        })
+    }
+
+    fn receive_event(
+        &mut self,
+        second: &mut Second,
+        read: &ProcessesRead<'_>,
+        tick: u64,
+        (event, source): (&Event, &EventIdentity),
+        program_number: &impl Fn(ProgramReference) -> u32,
+    ) {
+        self.event_number += 1;
+        self.processes.events_seen += 1;
+        let mut started =
+            |pid| self.fill_processes_started(pid, source.creation, tick, program_number);
+        let (kind, (identity, program)) = match event {
+            Event::Start { pid, coalition } => {
+                let kind = EventKind::Start {
+                    coalition: coalition.unwrap_or(0),
+                };
+                (kind, started(*pid))
+            }
+            Event::Exec { pid } => (EventKind::Exec, started(*pid)),
+            Event::Exit { pid, last, noticed } => {
+                assert_eq!(*pid, source.pid);
+                let EventCreation::Exit(exit) = source.creation else {
+                    unreachable!("an exit's identity is an exit's");
+                };
+                let exited = (*pid, *noticed, last);
+                self.fill_processes_events_exit(
+                    second,
+                    read,
+                    exited,
+                    (&exit, tick),
+                    program_number,
+                );
+                return;
+            }
+        };
+        second.events.push(SecondEvent {
+            number: self.event_number,
+            kind,
+            identity,
+            program,
+            exit: None,
+        });
     }
 
     /// Publish the sweep's names only after all blocks have had the chance

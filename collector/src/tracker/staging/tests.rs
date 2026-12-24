@@ -1,5 +1,18 @@
 use super::*;
 
+#[test]
+fn a_block_refuses_bytes_past_the_last_indexed_event() {
+    // Index just the first of two valid execs so neither decoder can rely on a bad tag.
+    let records = Records {
+        lengths: &[3],
+        bytes: &[EXEC, 2, 0, EXEC, 4, 0],
+    };
+
+    let result = records.visit(|_| {});
+
+    assert_eq!(result, Err(Refusal));
+}
+
 fn encode(output: &mut Vec<u8>, event: &Event, identity: &EventIdentity) {
     let mut scratch = [0; BYTES_MAX];
     let length = encode_into(event, identity, &mut scratch).unwrap();
@@ -314,4 +327,31 @@ fn refuses_a_pid_outside_the_history_table() {
 
     assert_eq!(decode(&bytes), Err(Refusal));
     assert_eq!(membership(&bytes), Err(Refusal));
+}
+
+#[test]
+fn a_block_refuses_programs_outside_the_run_before_resolving_the_event() {
+    // Put the first out-of-range program before a short exec. Neither can reach the page.
+    let records = Records {
+        lengths: &[9, 2],
+        bytes: &[EXEC, 2, 1, 1, 2, 0xc1, 0, 0, 0, EXEC, 4],
+    };
+    let mut seen = 0;
+    let result = records.visit(|_| seen += 1);
+
+    assert_eq!(result, Err(Refusal));
+    assert_eq!(seen, 0);
+}
+
+#[test]
+fn a_block_keeps_the_last_program_in_the_run() {
+    // Resolve the high end of the run's program table, including the final slot.
+    let records = Records {
+        lengths: &[9],
+        bytes: &[EXEC, 2, 1, 1, 2, 0xc0, 0xff, 0xff, 0],
+    };
+    let mut seen = 0;
+
+    records.visit(|_| seen += 1).unwrap();
+    assert_eq!(seen, 1);
 }

@@ -19,6 +19,26 @@ fn the_same_exit_after_the_sweep_keeps_one_row() {
     assert_eq!(result.events[0].program, 2);
 }
 
+#[test]
+fn a_late_refusal_stops_the_page_after_the_last_whole_event() {
+    // Let one exec reach the page, then cut the second inside its identity.
+    let mut run = fill();
+    let mut page = Second::new();
+    let input = TickRead::default();
+    let read = input.as_read();
+    let number = |reference: ProgramReference| reference.number();
+    run.begin_sweep(&mut page, &read, 1, &number);
+    let records = staging::Records {
+        lengths: &[3, 2],
+        bytes: &[2, 2, 0, 2, 4],
+    };
+
+    let result = run.receive_staged(&mut page, &read, 1, records, &number);
+
+    assert_eq!(result, Err(recording_files::Refusal));
+    assert_eq!(page.events.len(), 1);
+}
+
 fn split_at(
     run: &mut SecondFill,
     read: &TickRead,
@@ -29,29 +49,28 @@ fn split_at(
     let mut result = Second::new();
     let mut block = Second::new();
     let read = read.as_read();
-    let mut events = Vec::with_capacity(read.events.len());
-    let mut identities = Vec::with_capacity(read.events.len());
+    let mut lengths = Vec::with_capacity(read.events.len());
+    let mut bytes = Vec::with_capacity(read.events.len() * staging::BYTES_MAX);
     let mut record = [0; staging::BYTES_MAX];
     let number = |reference: ProgramReference| reference.number();
     let calls = crate::allocator_count::allocator_calls_in(|| {
         run.begin_sweep(&mut block, &read, tick, &number);
         for indices in [0..cut, cut..read.events.len()] {
-            events.clear();
-            identities.clear();
+            lengths.clear();
+            bytes.clear();
             for i in indices {
                 let length =
                     staging::encode_into(&read.events[i], &read.event_identities[i], &mut record)
                         .unwrap();
-                let observation = staging::decode(&record[..length]).unwrap();
-                events.push(observation.event);
-                identities.push(observation.identity);
+                lengths.push(u8::try_from(length).unwrap());
+                bytes.extend_from_slice(&record[..length]);
             }
-            let part = ProcessesRead {
-                events: &events,
-                event_identities: &identities,
-                ..read
+            let records = staging::Records {
+                lengths: &lengths,
+                bytes: &bytes,
             };
-            run.receive_block(&mut block, &part, tick, &number);
+            run.receive_staged(&mut block, &read, tick, records, &number)
+                .unwrap();
             exits(run.exit_cpu());
             result.processes.append(&mut block.processes);
             result.events.append(&mut block.events);
