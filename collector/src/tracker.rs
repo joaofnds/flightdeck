@@ -14,6 +14,8 @@ use crate::processes::{self, ExitTimeUnavailable, Unreadable, Usage};
 use crate::programs::{ExitAcquisition, Parent, acquire_exit};
 use crate::push_without_growing;
 
+#[cfg(any(test, feature = "incident-probe"))]
+pub mod staging;
 mod walk;
 mod watches;
 

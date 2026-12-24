@@ -1,0 +1,317 @@
+use super::*;
+
+fn encode(output: &mut Vec<u8>, event: &Event, identity: &EventIdentity) {
+    let mut scratch = [0; BYTES_MAX];
+    let length = encode_into(event, identity, &mut scratch).unwrap();
+    output.extend_from_slice(&scratch[..length]);
+}
+
+#[test]
+fn a_full_width_exit_fits_in_one_record() {
+    // Give each counter, creation, watch and time its longest encoding.
+    let pid = crate::processes::PID_MAX;
+    let event = Event::Exit {
+        pid,
+        noticed: Noticed::OnExit,
+        last: Ok(Usage {
+            awake_ns_at_start: u64::MAX,
+            user_ns: u64::MAX,
+            system_ns: u64::MAX,
+            energy_nj: u64::MAX,
+            instructions: u64::MAX,
+            super_instructions: u64::MAX,
+            cycles: u64::MAX,
+            idle_wakeups: u64::MAX,
+            interrupt_wakeups: u64::MAX,
+            pageins: u64::MAX,
+            resident_bytes: u64::MAX,
+            footprint_bytes: u64::MAX,
+            disk_read_bytes: u64::MAX,
+            disk_written_bytes: u64::MAX,
+        }),
+    };
+    let identity = EventIdentity {
+        pid,
+        creation: EventCreation::Exit(ExitSource {
+            creation: Ok(ProcessCreation {
+                unique_id: u64::MAX,
+                pid_version: i32::MIN,
+            }),
+            parent: Some(Parent {
+                unique_id: NonZeroU64::MAX,
+                original_pid_version: i32::MAX,
+            }),
+            watched_unique_id: Some(u64::MAX),
+            exit_awake_ns: Ok(u64::MAX),
+            overflow: UsageOverflow {
+                start: false,
+                user: true,
+                system: true,
+            },
+        }),
+    };
+    let mut buffer = [0; BYTES_MAX];
+
+    let length = encode_into(&event, &identity, &mut buffer).unwrap();
+
+    let restored = decode(&buffer[..length]).unwrap();
+    assert_eq!(restored.event, event);
+    assert_eq!(restored.identity, identity);
+    let other = EventIdentity {
+        pid: pid - 1,
+        ..identity
+    };
+    assert_eq!(encode_into(&event, &other, &mut buffer), Err(Refusal));
+}
+
+#[test]
+fn restores_each_exit_reading_without_allocating() {
+    // Distinguish every counter and keep the watch separate from the final creation.
+    let mut output = Vec::with_capacity(BYTES_MAX);
+    let expected = EventObservation {
+        event: Event::Exit {
+            pid: 64_000,
+            noticed: Noticed::OnExit,
+            last: Ok(Usage {
+                awake_ns_at_start: 1,
+                user_ns: 2,
+                system_ns: 3,
+                energy_nj: 4,
+                instructions: 5,
+                super_instructions: 6,
+                cycles: 7,
+                idle_wakeups: 8,
+                interrupt_wakeups: 9,
+                pageins: 10,
+                resident_bytes: 11,
+                footprint_bytes: 12,
+                disk_read_bytes: 13,
+                disk_written_bytes: u64::MAX,
+            }),
+        },
+        identity: EventIdentity {
+            pid: 64_000,
+            creation: EventCreation::Exit(ExitSource {
+                creation: Ok(ProcessCreation {
+                    unique_id: 17,
+                    pid_version: i32::MIN,
+                }),
+                parent: Some(Parent {
+                    unique_id: NonZeroU64::MAX,
+                    original_pid_version: -8,
+                }),
+                watched_unique_id: Some(0),
+                exit_awake_ns: Ok(123_456_789),
+                overflow: UsageOverflow {
+                    start: true,
+                    user: false,
+                    system: true,
+                },
+            }),
+        },
+    };
+
+    let calls = crate::allocator_count::allocator_calls_in(|| {
+        encode(&mut output, &expected.event, &expected.identity);
+        assert_eq!(
+            membership(&output).unwrap(),
+            Some(Change {
+                pid: 64_000,
+                read: true,
+                start: None
+            })
+        );
+        let bytes = output.as_slice();
+        assert_eq!(decode(bytes).unwrap(), expected);
+    });
+
+    assert_eq!(calls, 0);
+}
+
+#[test]
+fn restores_programs_in_order_across_an_exec() {
+    // Change the observed program from measured to unavailable while preserving the creation.
+    let mut output = Vec::with_capacity(2 * BYTES_MAX);
+    let creation = ProcessCreation {
+        unique_id: 45,
+        pid_version: 1,
+    };
+    let start = EventObservation {
+        event: Event::Start {
+            pid: 72,
+            coalition: Some(987_654_321),
+        },
+        identity: EventIdentity {
+            pid: 72,
+            creation: EventCreation::Program(
+                ProcessIdentity::Measured {
+                    creation,
+                    program: ProgramReference::entry(u32::MAX),
+                },
+                None,
+            ),
+        },
+    };
+    let exec = EventObservation {
+        event: Event::Exec { pid: 72 },
+        identity: EventIdentity {
+            pid: 72,
+            creation: EventCreation::Program(
+                ProcessIdentity::Unavailable {
+                    creation: Some(ProcessCreation {
+                        pid_version: 2,
+                        ..creation
+                    }),
+                    reason: IdentityUnavailable::Exhausted,
+                },
+                Some(Parent {
+                    unique_id: NonZeroU64::MIN,
+                    original_pid_version: -1,
+                }),
+            ),
+        },
+    };
+
+    encode(&mut output, &start.event, &start.identity);
+    assert_eq!(
+        membership(&output).unwrap(),
+        Some(Change {
+            pid: 72,
+            read: false,
+            start: Some((987_654_321, Some(creation)))
+        })
+    );
+    let offset = output.len();
+    encode(&mut output, &exec.event, &exec.identity);
+    assert_eq!(membership(&output[offset..]).unwrap(), None);
+    let bytes = output.as_slice();
+
+    assert_eq!(decode(&bytes[..offset]).unwrap(), start);
+    assert_eq!(decode(&bytes[offset..]).unwrap(), exec);
+}
+
+#[test]
+fn an_unavailable_program_can_still_name_a_coalition_member() {
+    // The creation survived the failed program lookup.
+    let creation = ProcessCreation {
+        unique_id: 45,
+        pid_version: 2,
+    };
+    let event = Event::Start {
+        pid: 72,
+        coalition: Some(0),
+    };
+    let identity = EventIdentity {
+        pid: 72,
+        creation: EventCreation::Program(
+            ProcessIdentity::Unavailable {
+                creation: Some(creation),
+                reason: IdentityUnavailable::Exhausted,
+            },
+            None,
+        ),
+    };
+    let mut output = Vec::with_capacity(BYTES_MAX);
+    encode(&mut output, &event, &identity);
+
+    assert_eq!(
+        membership(&output).unwrap(),
+        Some(Change {
+            pid: 72,
+            read: false,
+            start: Some((0, Some(creation)))
+        })
+    );
+    assert_eq!(
+        decode(&output).unwrap(),
+        EventObservation { event, identity }
+    );
+}
+
+#[test]
+fn rejects_every_incomplete_exit() {
+    // Cut an exit with missing readings at each byte and retry with the full record.
+    let mut output = Vec::with_capacity(BYTES_MAX);
+    let expected = EventObservation {
+        event: Event::Exit {
+            pid: 1234,
+            noticed: Noticed::AlreadyExited,
+            last: Err(Unreadable::Gone),
+        },
+        identity: EventIdentity {
+            pid: 1234,
+            creation: EventCreation::Exit(ExitSource {
+                creation: Err(IdentityUnavailable::Changed),
+                parent: None,
+                watched_unique_id: None,
+                exit_awake_ns: Err(ExitTimeUnavailable::Overflow),
+                overflow: UsageOverflow::default(),
+            }),
+        },
+    };
+    encode(&mut output, &expected.event, &expected.identity);
+
+    for length in 0..output.len() {
+        let prefix = &output[..length];
+        assert_eq!(decode(prefix).unwrap_err(), Refusal, "cut at {length}");
+    }
+
+    assert_eq!(decode(&output).unwrap(), expected);
+    assert_eq!(
+        membership(&output).unwrap(),
+        Some(Change {
+            pid: 1234,
+            read: false,
+            start: None
+        })
+    );
+}
+
+#[test]
+fn rejects_an_unknown_event_kind() {
+    // Replace the kind of a complete start so a short input cannot explain the refusal.
+    let mut output = Vec::with_capacity(BYTES_MAX);
+    let event = Event::Start {
+        pid: 42,
+        coalition: None,
+    };
+    let identity = EventIdentity {
+        pid: 42,
+        creation: EventCreation::NotApplicable,
+    };
+    encode(&mut output, &event, &identity);
+    assert_eq!(
+        decode(&output).unwrap(),
+        EventObservation { event, identity }
+    );
+    assert_eq!(
+        membership(&output).unwrap(),
+        Some(Change {
+            pid: 42,
+            read: false,
+            start: None
+        })
+    );
+
+    output[0] = u8::MAX;
+
+    assert_eq!(decode(&output).unwrap_err(), Refusal);
+    assert_eq!(membership(&output), Err(Refusal));
+}
+
+#[test]
+fn rejects_a_record_with_trailing_bytes() {
+    // A corrupt length must not consume the next event.
+    let bytes = [EXEC, 2, 0, 1];
+
+    assert_eq!(decode(&bytes), Err(Refusal));
+}
+
+#[test]
+fn refuses_a_pid_outside_the_history_table() {
+    // A staged PID must fit the table even when its integer encoding is valid.
+    let bytes = [EXEC, 1, 0];
+
+    assert_eq!(decode(&bytes), Err(Refusal));
+    assert_eq!(membership(&bytes), Err(Refusal));
+}
