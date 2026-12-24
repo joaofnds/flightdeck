@@ -1,7 +1,7 @@
 //! A trial publishes the pages of one sweep together, independently of the
 //! ordinary sample. Each page uses the open codec with its own dictionary.
-//! Headers keep the original part. The directory declares the total number of
-//! events. Their sequence numbers check both the file order and the tail.
+//! Headers keep the original part. A directory names its tick and event count.
+//! Event numbers continue across ticks and parts until the run changes.
 use super::super::TRIAL_PAGE_EVENTS;
 use super::{
     DecodedFile, Directory, File, FileName, Listing, Name, PARTS_MAX, Part, Parts, Plan, ReadError,
@@ -13,7 +13,9 @@ use std::io;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Page {
+    tick: u64,
     index: u32,
+    prior: u64,
     total: u32,
 }
 
@@ -32,7 +34,11 @@ impl Parts {
         let groups = listed_groups(&journal, listing)?;
         let mut reader = OpenFileReader::new();
         let mut tables = OpenTables::new();
-        for (name, total) in groups {
+        // A selected page depends on every earlier event number in its run.
+        // Walk backwards so each required prefix enters the bounded list once.
+        let mut required = None;
+        for (name, group) in groups.into_iter().rev() {
+            let total = group.total;
             let count = usize_from_u32(total).div_ceil(TRIAL_PAGE_EVENTS);
             let FileName::Open {
                 minute_of_day,
@@ -45,9 +51,9 @@ impl Parts {
             // A renamed directory must not hide an exit from a held search.
             // Check the first header before trusting the name to skip this group.
             let pages = journal
-                .open_real_directory(&directory(name, total))
+                .open_real_directory(&directory(name, group.tick, total))
                 .map_err(|error| ReadError::of(&error))?;
-            let first = Page { index: 0, total }.file(&pages)?;
+            let first = group.file(&pages)?;
             if !reader
                 .read_header(&first, &mut tables)
                 .map_err(ReadError::Unreadable)?
@@ -55,8 +61,10 @@ impl Parts {
                 return Err(ReadError::Refused);
             }
             name.open_check(&tables)?;
-            if !plan.takes_open(minute_of_day) || self.held.is_some_and(|held| held != (run, part))
-            {
+            if plan.takes_open(minute_of_day) && self.held.is_none_or(|held| held == (run, part)) {
+                required = Some(run);
+            }
+            if required != Some(run) {
                 continue;
             }
             if count > PARTS_MAX.strict_sub(self.files.len()) {
@@ -64,7 +72,7 @@ impl Parts {
             }
             check_count(&pages, listing, count)?;
             for index in 0..u32_from_usize(count) {
-                let page = Page { index, total };
+                let page = Page { index, ..group };
                 let file = page.file(&pages)?;
                 self.files.push(Part {
                     name,
@@ -75,14 +83,6 @@ impl Parts {
         }
         self.files
             .sort_unstable_by_key(|part| (identity(&part.name), part.page));
-        for pair in self.files.windows(2) {
-            if identity(&pair[0].name) == identity(&pair[1].name)
-                && let (Some(a), Some(b)) = (pair[0].page, pair[1].page)
-                && a.index == b.index
-            {
-                return Err(ReadError::Refused);
-            }
-        }
         Ok(())
     }
 }
@@ -105,7 +105,7 @@ fn check_count(pages: &Directory, listing: &mut Listing, count: usize) -> Result
 fn listed_groups(
     journal: &Directory,
     listing: &mut Listing,
-) -> Result<Vec<(FileName, u32)>, ReadError> {
+) -> Result<Vec<(FileName, Page)>, ReadError> {
     let mut groups = Vec::new();
     let listed = listing
         .list(journal, PARTS_MAX, |entry| {
@@ -117,23 +117,57 @@ fn listed_groups(
     if listed.past_bound || listed.not_text != 0 {
         return Err(ReadError::Refused);
     }
-    groups
-        .into_iter()
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(Into::into)
+    let mut groups = groups.into_iter().collect::<Result<Vec<_>, _>>()?;
+    groups.sort_unstable_by_key(|(name, page)| (identity(name), page.tick));
+
+    // The trial publishes one nonempty sweep per tick from run start. Check
+    // continuity before a hold filters out earlier parts of this run.
+    let mut run = None;
+    let mut tick = 0_u64;
+    let mut prior = 0_u64;
+    for (name, page) in &mut groups {
+        let (id, _) = identity(name);
+        if run != Some(id) {
+            run = Some(id);
+            tick = 0;
+            prior = 0;
+        }
+        tick = tick.strict_add(1);
+        if page.tick != tick {
+            return Err(ReadError::Refused);
+        }
+        page.prior = prior;
+        prior = prior.strict_add(u64::from(page.total));
+    }
+    Ok(groups)
 }
 
-fn group(entry: &str) -> Result<(FileName, u32), Refusal> {
-    let (file, suffix) = entry.rsplit_once('.').ok_or(Refusal)?;
-    let count = suffix.parse::<u32>().map_err(|_| Refusal)?;
-    if count == 0 || count.to_string() != suffix {
+fn group(entry: &str) -> Result<(FileName, Page), Refusal> {
+    let (prefix, suffix) = entry.rsplit_once('.').ok_or(Refusal)?;
+    let (file, number) = prefix.rsplit_once('.').ok_or(Refusal)?;
+    let tick = number.parse::<u64>().map_err(|_| Refusal)?;
+    let total = suffix.parse::<u32>().map_err(|_| Refusal)?;
+    let name = name_parse("open", file)?;
+    if !matches!(name, FileName::Open { .. })
+        || total == 0
+        || total.to_string() != suffix
+        || tick.to_string() != number
+    {
         return Err(Refusal);
     }
-    Ok((name_parse("open", file)?, count))
+    Ok((
+        name,
+        Page {
+            tick,
+            index: 0,
+            prior: 0,
+            total,
+        },
+    ))
 }
 
-fn directory(name: FileName, total: u32) -> Name {
-    Name::text(&format!("{}.{total}", name.name().as_str()))
+fn directory(name: FileName, tick: u64, total: u32) -> Name {
+    Name::text(&format!("{}.{tick}.{total}", name.name().as_str()))
 }
 
 impl Page {
@@ -146,13 +180,14 @@ impl Page {
     pub(super) fn open(self, root: &Directory, name: FileName) -> Result<File, ReadError> {
         let pages = root
             .open_real_directory(&Name::text("trial-events"))
-            .and_then(|journal| journal.open_real_directory(&directory(name, self.total)))
+            .and_then(|journal| {
+                journal.open_real_directory(&directory(name, self.tick, self.total))
+            })
             .map_err(|error| ReadError::of(&error))?;
         self.file(&pages)
     }
 
     pub(super) fn check(self, decoded: &DecodedFile) -> Result<(), Refusal> {
-        // This fixture writes the first sweep of each run, numbered from one.
         let prior = self
             .index
             .checked_mul(u32_from_usize(TRIAL_PAGE_EVENTS))
@@ -163,7 +198,7 @@ impl Page {
             .ok_or(Refusal)?
             .min(u32_from_usize(TRIAL_PAGE_EVENTS));
         if decoded.seconds.len() != 1
-            || decoded.tables.ticks[0].tick != 1
+            || decoded.tables.ticks[0].tick != self.tick
             || decoded.events.len() != usize_from_u32(count)
             || !decoded.process_rows.is_empty()
             || !decoded.coalition_rows.is_empty()
@@ -171,7 +206,7 @@ impl Page {
         {
             return Err(Refusal);
         }
-        let numbers = u64::from(prior).strict_add(1)..;
+        let numbers = self.prior.strict_add(u64::from(prior)).strict_add(1)..;
         if !decoded
             .events
             .iter()

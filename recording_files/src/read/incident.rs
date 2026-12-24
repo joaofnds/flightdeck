@@ -286,6 +286,12 @@ impl<'a> Incident<'a> {
         let file = &self.file;
         let tables = &file.tables;
         let position = &mut self.position;
+        // Event pages extend an existing tick. They cannot establish a CPU
+        // baseline or replace the last sample before a part change.
+        #[cfg(feature = "fixtures")]
+        let sampling = self.parts.is_sample_part(position.part);
+        #[cfg(not(feature = "fixtures"))]
+        let sampling = true;
         for index in position.tick..file.seconds.len() {
             if rows.len() == PAGE_ROWS_MAX {
                 return Ok(());
@@ -297,7 +303,8 @@ impl<'a> Incident<'a> {
                 && stamp_of(tables.retention_offset_ns, tick.continuous_ns)
                     >= self.parts.kept_from()
             {
-                if position.row == 0
+                if sampling
+                    && position.row == 0
                     && let Some(focus) = &mut self.focus
                 {
                     focus.tick(&place, tick);
@@ -328,7 +335,9 @@ impl<'a> Incident<'a> {
                 }
             }
 
-            self.previous.remember(file, index, &self.selection);
+            if sampling {
+                self.previous.remember(file, index, &self.selection);
+            }
             position.tick = index.strict_add(1);
             position.row = 0;
             position.duration_counted = false;

@@ -126,6 +126,11 @@ impl Parts {
         self.files.len()
     }
 
+    #[cfg(feature = "fixtures")]
+    pub(super) fn is_sample_part(&self, index: usize) -> bool {
+        self.files[index].page.is_none()
+    }
+
     /// Growth warrants a fresh search. It cannot validate any rows already read.
     pub(super) fn only_open_files_grew_since(&self, before: &Self) -> bool {
         if self.root != before.root
@@ -158,6 +163,12 @@ impl Parts {
     }
 
     pub(super) fn is_predecessor(&self, index: usize) -> bool {
+        // Earlier journal pages establish event continuity. Unlike the
+        // optional preceding sample, they must decode even for a hold.
+        #[cfg(feature = "fixtures")]
+        if !self.is_sample_part(index) {
+            return false;
+        }
         self.held
             .is_some_and(|(_, part)| identity(&self.files[index].name).1 < part)
     }

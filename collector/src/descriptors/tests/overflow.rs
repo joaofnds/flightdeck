@@ -1,5 +1,5 @@
 use super::*;
-use crate::files::tests::overflow::{IMAGE, TOTAL, sweep};
+use crate::files::tests::overflow::{IMAGE, Replay, TOTAL};
 use crate::tracker::tests::replay::BLOCK;
 use model::programs::Program;
 use recording_files::directory::Directory;
@@ -12,6 +12,8 @@ use recording_files::names::{Name, open_name};
 use recording_files::open_file::{Appended, OpenFileWriter, OpenHeader};
 use recording_files::read::incident::{Incident, Record, Selection, search::search};
 use std::path::Path;
+
+mod consecutive;
 
 #[test]
 fn an_overflowing_exit_survives_restart_with_only_its_observed_resources() {
@@ -35,7 +37,7 @@ fn an_overflowing_exit_survives_restart_with_only_its_observed_resources() {
     assert_eq!(place.part, later.part);
     inspect(&root, Some(&child), place, identity);
     inspect(&root, None, later, other);
-    check_transition(&path, place, identity);
+    check_transition(&path, &[place], identity);
     check_damage(&path, place);
 }
 
@@ -85,7 +87,7 @@ fn record_burst(
     };
     let mut appender = Appender::new(recording, run, &start).unwrap();
     let mut journal = Journal::new(path);
-    sweep(
+    Replay::new(1).sweep(
         &mut sample,
         identity,
         usage,
@@ -95,7 +97,7 @@ fn record_burst(
             }
             child.finish();
         },
-        |page| journal.append(position, &start, page),
+        |_, page| journal.append(position, &start, page),
     );
     journal.publish(position, &sample);
     // The published journal must already be searchable without an ordinary sample.
@@ -251,7 +253,7 @@ impl Journal {
             position.run,
             position.part.unwrap(),
         );
-        let published = Name::text(&format!("{}.{TOTAL}", logical.as_str()));
+        let published = Name::text(&format!("{}.{}.{TOTAL}", logical.as_str(), position.tick));
         self.root
             .rename_exclusive(&Name::text("pending"), &published)
             .unwrap();
@@ -261,57 +263,63 @@ impl Journal {
 fn group_path(path: &Path, place: Place) -> std::path::PathBuf {
     let name = open_name(place.name().wall_second / 60, place.run, place.part);
     path.join("trial-events")
-        .join(format!("{}.{TOTAL}", name.as_str()))
+        .join(format!("{}.{}.{TOTAL}", name.as_str(), place.tick))
 }
 
 // Check the transition itself. The sample alone could supply the exit's program.
-fn check_transition(path: &Path, place: Place, identity: ProcessIdentity) {
+fn check_transition(path: &Path, places: &[Place], identity: ProcessIdentity) {
     use recording_files::open_file::{DecodedFile, OpenFileReader};
     let mut reader = OpenFileReader::new();
     let mut decoded = DecodedFile::new();
     let mut seen = 0;
-    for index in 0..TOTAL.div_ceil(BLOCK) {
-        let file = std::fs::File::open(group_path(path, place).join(index.to_string())).unwrap();
-        let recovered = reader.read(&file, &mut decoded);
-        assert!(recovered.header);
-        assert!(!recovered.stopped_early);
-        assert_eq!(recovered.whole_length, file.metadata().unwrap().len());
-        let tables = &decoded.tables;
-        assert_eq!(tables.run, place.run);
-        assert_eq!(tables.boot, place.boot);
-        assert_eq!(tables.ticks[0].wall_ns, place.wall_ns);
-        for event in &decoded.events {
-            seen += 1;
-            assert_eq!(event.number, u64::try_from(seen).unwrap());
-            let process = tables.processes[usize::try_from(event.process).unwrap()];
-            let (kind, version, program_number) = match seen {
-                BLOCK => (1, identity.pid_version - 1, 1),
-                n if n == BLOCK + 1 => (2, identity.pid_version, IMAGE),
-                TOTAL => (3, identity.pid_version, IMAGE),
-                _ => {
-                    let pid = i32::try_from(seen).unwrap();
-                    assert_eq!(
-                        process.identity.pid,
-                        if pid >= identity.pid { pid + 1 } else { pid }
-                    );
-                    assert_eq!(event.kind, 1);
-                    continue;
-                }
-            };
-            assert_eq!(event.kind, kind);
-            assert_eq!(process.identity.pid, identity.pid);
-            assert_eq!(process.identity.unique_id, identity.unique_id);
-            assert_eq!(process.identity.pid_version, version);
-            let name = &tables.programs[usize::try_from(process.program.unwrap()).unwrap()]
-                .executable_name;
-            let range = usize::try_from(name.start).unwrap()..usize::try_from(name.end).unwrap();
-            assert_eq!(
-                &tables.program_text[range],
-                program(program_number).executable_name
-            );
+    for &place in places {
+        for index in 0..TOTAL.div_ceil(BLOCK) {
+            let file =
+                std::fs::File::open(group_path(path, place).join(index.to_string())).unwrap();
+            let recovered = reader.read(&file, &mut decoded);
+            assert!(recovered.header);
+            assert!(!recovered.stopped_early);
+            assert_eq!(recovered.whole_length, file.metadata().unwrap().len());
+            let tables = &decoded.tables;
+            assert_eq!(tables.run, place.run);
+            assert_eq!(tables.boot, place.boot);
+            assert_eq!(tables.part, place.part);
+            assert_eq!(tables.ticks[0].tick, place.tick);
+            assert_eq!(tables.ticks[0].wall_ns, place.wall_ns);
+            for event in &decoded.events {
+                seen += 1;
+                assert_eq!(event.number, u64::try_from(seen).unwrap());
+                let process = tables.processes[usize::try_from(event.process).unwrap()];
+                let (kind, version, program_number) = match seen {
+                    BLOCK => (1, identity.pid_version - 1, 1),
+                    n if n == BLOCK + 1 => (2, identity.pid_version, IMAGE),
+                    n if n == TOTAL * places.len() => (3, identity.pid_version, IMAGE),
+                    _ => {
+                        let pid = i32::try_from(seen).unwrap();
+                        assert_eq!(
+                            process.identity.pid,
+                            if pid >= identity.pid { pid + 1 } else { pid }
+                        );
+                        assert_eq!(event.kind, 1);
+                        continue;
+                    }
+                };
+                assert_eq!(event.kind, kind);
+                assert_eq!(process.identity.pid, identity.pid);
+                assert_eq!(process.identity.unique_id, identity.unique_id);
+                assert_eq!(process.identity.pid_version, version);
+                let name = &tables.programs[usize::try_from(process.program.unwrap()).unwrap()]
+                    .executable_name;
+                let range =
+                    usize::try_from(name.start).unwrap()..usize::try_from(name.end).unwrap();
+                assert_eq!(
+                    &tables.program_text[range],
+                    program(program_number).executable_name
+                );
+            }
         }
+        assert_eq!(seen, TOTAL * usize::try_from(place.tick).unwrap());
     }
-    assert_eq!(seen, TOTAL);
 }
 
 fn check_damage(path: &Path, place: Place) {
@@ -334,10 +342,11 @@ fn check_damage(path: &Path, place: Place) {
     let wrong = open_name(minute, place.run, place.part + 1);
     let count = TOTAL.div_ceil(BLOCK);
     for changed in [
-        format!("{}.{}", name.as_str(), (count - 1) * BLOCK),
-        format!("{}.{TOTAL}", wrong.as_str()),
+        format!("{}.1.{}", name.as_str(), (count - 1) * BLOCK),
+        format!("{}.1.{TOTAL}", wrong.as_str()),
+        format!("{}.2.{TOTAL}", name.as_str()),
         format!(
-            "{}.{TOTAL}",
+            "{}.1.{TOTAL}",
             open_name(minute, [9; 16], place.part).as_str()
         ),
     ] {

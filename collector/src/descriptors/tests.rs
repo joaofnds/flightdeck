@@ -189,8 +189,18 @@ fn check_network_rows(
     other: Option<&Workload>,
     read: impl FnOnce(&mut dyn FnMut(i32, Detail<'_>)) -> Reading,
 ) {
+    check_endpoints(child.listener(), child.peer(), other, read);
+}
+
+fn check_endpoints(
+    address: std::net::SocketAddr,
+    connected_peer: std::net::SocketAddr,
+    other: Option<&Workload>,
+    read: impl FnOnce(&mut dyn FnMut(i32, Detail<'_>)) -> Reading,
+) {
     let mut listener = false;
     let mut connected = false;
+    let mut client = false;
     let report = read(&mut |_, detail| {
         let Detail::Internet {
             local,
@@ -205,13 +215,16 @@ fn check_network_rows(
             assert!(!local.eq(&other.listener()));
         }
         assert_eq!(transport, 6);
-        if local == child.listener() {
+        if local == address {
             listener |= peer.is_none() && state == Some(1);
-            connected |= peer == Some(child.peer()) && state == Some(4);
+            connected |= peer == Some(connected_peer) && state == Some(4);
+        } else {
+            client |= local == connected_peer && peer == Some(address) && state == Some(4);
         }
     });
     assert!(listener);
     assert!(connected);
+    assert!(client);
     assert_eq!(report.count, 3);
 }
 

@@ -73,8 +73,8 @@ impl Workload {
                 .stderr(Stdio::null()),
         );
         let descriptor = i32::from_ne_bytes(receive(&mut control));
-        let listener = u16::from_ne_bytes(receive(&mut control));
-        let peer = u16::from_ne_bytes(receive(&mut control));
+        let listener = receive_address(&mut control);
+        let peer = receive_address(&mut control);
         Self {
             process,
             control,
@@ -82,8 +82,8 @@ impl Workload {
             path: root.join(FIRST),
             transient: root.join(TRANSIENT),
             local: root.join(LOCAL),
-            listener: (Ipv4Addr::LOCALHOST, listener).into(),
-            peer: (Ipv4Addr::LOCALHOST, peer).into(),
+            listener,
+            peer,
         }
     }
 
@@ -120,6 +120,12 @@ impl Workload {
         self.peer
     }
 
+    pub(super) fn relisten(&mut self) {
+        self.change(b'l');
+        self.listener = receive_address(&mut self.control);
+        self.peer = receive_address(&mut self.control);
+    }
+
     pub(super) fn rename(&mut self) {
         self.change(b'r');
         self.path.set_file_name(RENAMED);
@@ -149,6 +155,11 @@ impl Workload {
         self.control.write_all(b"q").unwrap();
         assert!(self.process.wait(WITHIN).success());
     }
+}
+
+fn receive_address(stream: &mut UnixStream) -> SocketAddr {
+    let port = u16::from_ne_bytes(receive(stream));
+    (Ipv4Addr::LOCALHOST, port).into()
 }
 
 fn receive<const N: usize>(stream: &mut impl Read) -> [u8; N] {
@@ -203,20 +214,14 @@ fn worker() {
     let Ok(mode) = std::env::var(CHILD) else {
         return;
     };
-    let mut control = UnixStream::from(io::stdin().as_fd().try_clone_to_owned().unwrap());
-    control.set_write_timeout(Some(WITHIN)).unwrap();
-    control
-        .set_read_timeout(Some(Duration::from_millis(100)))
-        .unwrap();
+
+    let mut control = worker_control();
     let _local = UnixListener::bind(std::env::current_dir().unwrap().join(LOCAL)).unwrap();
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-    let address = listener.local_addr().unwrap();
-    let mut client = TcpStream::connect_timeout(&address, WITHIN).unwrap();
-    let (mut server, peer) = accepted(&listener);
-    assert!(peer.eq(&client.local_addr().unwrap()));
-    client.set_write_timeout(Some(WITHIN)).unwrap();
+
+    // Closing the old sockets must leave no lower number for the replacement file.
     let mut name = FIRST;
     let mut file = File::create_new(name).unwrap();
+    let (mut listener, mut client, mut server) = worker_listen();
     let mut another = None;
     let mut source = (mode == "copy").then(|| {
         fs::write("source", vec![42; CHUNK * CHUNKS]).unwrap();
@@ -226,22 +231,18 @@ fn worker() {
     // At most one MiB and about 410 seconds, long enough for a five-minute measurement.
     for index in 0..CHUNKS {
         if let Some(source) = &mut source {
-            let bytes = receive::<CHUNK>(source);
-            client.write_all(&bytes).unwrap();
-            let received = receive::<CHUNK>(&mut server);
-            assert_eq!(received, bytes);
-            file.write_all(&received).unwrap();
+            worker_copy(source, &mut client, &mut server, &mut file);
         }
         if index == 0 {
             control.write_all(&file.as_raw_fd().to_ne_bytes()).unwrap();
-            control.write_all(&address.port().to_ne_bytes()).unwrap();
-            control.write_all(&peer.port().to_ne_bytes()).unwrap();
+            worker_send_ports(&mut control, &listener, &server);
         }
         let Some(command) = next_command(&mut control) else {
             continue;
         };
         match command {
             b'q' => return,
+            b'l' => (listener, client, server) = worker_listen(),
             b'o' => another = Some(File::open(name).unwrap()),
             b'c' => drop(another.take().unwrap()),
             b'r' => {
@@ -258,8 +259,51 @@ fn worker() {
             other => panic!("unexpected command {other}"),
         }
         control.write_all(&file.as_raw_fd().to_ne_bytes()).unwrap();
+        if command == b'l' {
+            worker_send_ports(&mut control, &listener, &server);
+        }
     }
     panic!("worker exceeded its observation window");
+}
+
+fn worker_control() -> UnixStream {
+    let control = UnixStream::from(io::stdin().as_fd().try_clone_to_owned().unwrap());
+
+    control.set_write_timeout(Some(WITHIN)).unwrap();
+    control
+        .set_read_timeout(Some(Duration::from_millis(100)))
+        .unwrap();
+
+    control
+}
+
+fn worker_listen() -> (TcpListener, TcpStream, TcpStream) {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let address = listener.local_addr().unwrap();
+    let client = TcpStream::connect_timeout(&address, WITHIN).unwrap();
+    let (server, peer) = accepted(&listener);
+
+    assert!(peer.eq(&client.local_addr().unwrap()));
+    client.set_write_timeout(Some(WITHIN)).unwrap();
+
+    (listener, client, server)
+}
+
+fn worker_send_ports(control: &mut UnixStream, listener: &TcpListener, server: &TcpStream) {
+    let address = listener.local_addr().unwrap();
+    let peer = server.peer_addr().unwrap();
+
+    control.write_all(&address.port().to_ne_bytes()).unwrap();
+    control.write_all(&peer.port().to_ne_bytes()).unwrap();
+}
+
+fn worker_copy(source: &mut File, client: &mut TcpStream, server: &mut TcpStream, file: &mut File) {
+    let bytes = receive::<CHUNK>(source);
+    client.write_all(&bytes).unwrap();
+    let received = receive::<CHUNK>(server);
+    assert_eq!(received, bytes);
+
+    file.write_all(&received).unwrap();
 }
 
 #[test]
@@ -279,6 +323,9 @@ fn two_children_hold_distinct_files_and_one_reuses_its_number() {
     assert!(!first.exists());
     assert!(held.path().is_file());
     assert!(!held.transient_path().exists());
+    let listener = held.listener();
+    held.relisten();
+    assert_ne!(held.listener(), listener);
     held.replace();
     assert_eq!(held.descriptor(), number);
     assert!(held.transient_path().is_file());
