@@ -1420,6 +1420,8 @@ fn state(dashboard: &LiveDashboard, window: &Window, cx: &App) -> Value {
         "target_second": dashboard.reading_target().map(|target| target.second),
         "viewport": {"width": f32::from(viewport.width), "height": f32::from(viewport.height)},
         "scale": window.scale_factor(),
+        "screen_buffers": crate::live_launch::screen_buffers(window)
+            .map_or_else(Value::from, Value::from),
         "scroll": f32::from(dashboard.list.logical_scroll_top().offset_in_item),
         "renders": dashboard.renders,
         "plot_renders": dashboard.plots.renders(),

@@ -25,7 +25,7 @@ objc2-core-graphics = { version = "0.3.2", default-features = false, features = 
     "CGDataProvider", "CGGradient", "CGImage", "CGPath", "CGWindow",
 ] }
 objc2-quartz-core = { version = "0.3.2", default-features = false, features = [
-    "std", "CAAnimation", "CALayer", "CAMediaTiming", "CAShapeLayer",
+    "std", "CAAnimation", "CALayer", "CAMediaTiming", "CAMetalLayer", "CAShapeLayer",
     "CATransaction", "CATransform3D", "objc2-core-foundation", "objc2-core-graphics",
 ] }
 num-traits = "0.2"

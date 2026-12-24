@@ -16,7 +16,6 @@ use crate::live_plot::{Frame, Look};
 #[path = "live_plot_glide_layer.rs"]
 mod layer;
 pub(crate) use layer::NativeLayer;
-#[cfg(feature = "automation")]
 pub(crate) use layer::window_view;
 
 /// How many times a second a moving chart steps at most. Each step has macOS put the window

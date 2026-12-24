@@ -16,6 +16,8 @@ mod agent;
 mod app_nap;
 #[path = "live_background.rs"]
 mod background;
+#[path = "live_launch_buffers.rs"]
+mod buffers;
 #[path = "collector_lifecycle_application.rs"]
 mod collection;
 #[path = "live_preferences.rs"]
@@ -27,6 +29,8 @@ mod recording_process;
 pub(crate) use background::menu_bar_controls;
 #[cfg(feature = "automation")]
 pub(crate) use background::shown;
+#[cfg(feature = "automation")]
+pub(crate) use buffers::screen_buffers;
 pub use collection::{
     collector_cleanup, collector_progress, collector_runs, collector_status, retry_collector,
 };
@@ -179,6 +183,10 @@ fn open_window(opening: Opening, cx: &mut App) -> Result<(), String> {
     };
 
     cx.open_window(window, move |window, cx| {
+        // A window that keeps a third buffer draws all the same.
+        if let Err(error) = buffers::limit(window) {
+            eprintln!("Flightdeck could not limit its screen buffers: {error}");
+        }
         let restored = state.is_some();
         let dashboard = create_dashboard(start, state, cx);
         if restored && !hidden {

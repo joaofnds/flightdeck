@@ -121,6 +121,7 @@ time. An early reading can carry up to one unfinished second into the next slide
 chart leaves the list. `gliding` gives the points left to travel now for each line chart a
 macOS layer carries, which requests no animation frame. The window draws the charts itself
 while something other than the pointer's line and card lies over the page.
+`screen_buffers` gives how many buffers the window draws into in turn, or why it cannot tell.
 A named action does what a press on its control does and takes no coordinates. While Settings
 or the process search stands in the page's place the window draws none of the page, so `chart`
 refuses, and an action on the page refuses and names the command that leaves. The table of Apps
