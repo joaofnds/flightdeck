@@ -100,20 +100,49 @@ impl Follower {
     }
 }
 
+#[cfg(any(test, feature = "incident-probe"))]
+impl Follower {
+    pub(super) fn shared_programs(&self) -> impl Programs + Send + 'static + use<> {
+        SharedPrograms(Arc::clone(&self.shared))
+    }
+}
+
+#[cfg(any(test, feature = "incident-probe"))]
+struct SharedPrograms(Arc<Mutex<Tracking>>);
+
 impl Programs for Follower {
     fn with_program<T>(
         &self,
         entry: u32,
         read: impl FnOnce(model::programs::Program<'_>) -> T,
     ) -> T {
-        let Ok(tracking) = self.shared.lock() else {
-            unreachable!("process discovery panicked while holding the program dictionary");
-        };
-        let Some(dictionary) = &tracking.dictionary else {
-            unreachable!("only a recording accesses its program dictionary");
-        };
-        read(dictionary.program(entry))
+        read_program(&self.shared, entry, read)
     }
+}
+
+#[cfg(any(test, feature = "incident-probe"))]
+impl Programs for SharedPrograms {
+    fn with_program<T>(
+        &self,
+        entry: u32,
+        read: impl FnOnce(model::programs::Program<'_>) -> T,
+    ) -> T {
+        read_program(&self.0, entry, read)
+    }
+}
+
+fn read_program<T>(
+    shared: &Mutex<Tracking>,
+    entry: u32,
+    read: impl FnOnce(model::programs::Program<'_>) -> T,
+) -> T {
+    let Ok(tracking) = shared.lock() else {
+        unreachable!("process discovery panicked while holding the program dictionary");
+    };
+    let Some(dictionary) = &tracking.dictionary else {
+        unreachable!("only a recording accesses its program dictionary");
+    };
+    read(dictionary.program(entry))
 }
 
 impl Drop for Follower {

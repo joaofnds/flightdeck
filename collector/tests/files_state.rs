@@ -48,6 +48,62 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "incident-probe")]
+    #[test]
+    fn the_event_trial_seals_only_samples_and_publishes_each_sweep() {
+        // Run the real CLI and read both sides after shutdown, including quiet groups.
+        use recording_files::minute::MinuteFile;
+        use recording_files::open_file::DecodedFile;
+        use std::fs::{File, read_dir};
+
+        let scratch = Scratch::new("trial-event-writer");
+        let recording = scratch.path.join("files");
+        let output = timed(&recording, 2).arg("--trial-events").output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+
+        let mut decoded = DecodedFile::new();
+        let mut samples = Vec::new();
+        for day in read_dir(&recording).unwrap() {
+            let path = day.unwrap().path();
+            if !path.is_dir() {
+                continue;
+            }
+            for entry in read_dir(path).unwrap() {
+                let part = entry.unwrap().path();
+                if part.extension().is_some_and(|ext| ext == "minute") {
+                    let file = File::open(part).unwrap();
+                    let mut minute = MinuteFile::read(&file).unwrap();
+                    minute.decode_whole(&file, &mut decoded).unwrap();
+                    assert!(decoded.events.is_empty());
+                    samples.extend(decoded.tables.ticks.iter().map(|tick| tick.tick));
+                }
+            }
+        }
+        let mut groups = Vec::new();
+        for group in read_dir(recording.join("trial-events")).unwrap() {
+            let name = group.unwrap().file_name().into_string().unwrap();
+            let prefix = name.rsplit_once('.').unwrap().0;
+            let tick = prefix
+                .rsplit_once('.')
+                .unwrap()
+                .1
+                .rsplit('+')
+                .next()
+                .unwrap();
+            groups.push(tick.parse::<u64>().unwrap());
+        }
+        samples.sort_unstable();
+        groups.sort_unstable();
+        assert!(!samples.is_empty());
+        assert!(samples.last().is_some_and(|tick| *tick >= 2));
+        assert_eq!(groups, samples);
+        assert!(!recording.join("event-buffer").exists());
+    }
+
     #[test]
     fn progress_distinguishes_sampling_appending_and_the_final_flush() {
         // Goal: a supervisor can tell which work is still in flight after a good tick.

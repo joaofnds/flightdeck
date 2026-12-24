@@ -266,6 +266,13 @@ impl Recording {
         Ok(!self.root.is_at(&self.path_name)?)
     }
 
+    /// The private trial must use the directory whose lock it holds, even if it moves.
+    #[cfg(feature = "fixtures")]
+    #[must_use]
+    pub fn trial_directory(&self) -> &Directory {
+        self.root()
+    }
+
     pub(crate) fn root(&self) -> &Directory {
         &self.root
     }

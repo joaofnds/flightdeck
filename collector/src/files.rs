@@ -9,8 +9,12 @@ use recording_files::second::{PROGRAM_UNREAD, Second};
 use crate::identity::{IdentityAvailability, ProgramBytes, ProgramReference};
 use crate::programs::ProgramDictionary;
 
+#[cfg(any(test, feature = "incident-probe"))]
+pub mod events;
 mod exit;
 mod fill;
+#[cfg(any(test, feature = "incident-probe"))]
+pub(crate) mod journal;
 pub use crate::tracker::FinalCPUUnavailable;
 pub use exit::{ExitCPU, FinalCPU, TimeOverflow};
 pub mod told;

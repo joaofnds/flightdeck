@@ -11,11 +11,15 @@ use crate::convert::{u32_from_usize, usize_from_u32};
 use crate::open_file::{OpenFileReader, OpenTables};
 use std::io;
 
+#[cfg(test)]
+mod tests;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Page {
     tick: u64,
+    skipped: u32,
     index: u32,
-    prior: u64,
+    prior: u32,
     total: u32,
 }
 
@@ -51,8 +55,13 @@ impl Parts {
             // A renamed directory must not hide an exit from a held search.
             // Check the first header before trusting the name to skip this group.
             let pages = journal
-                .open_real_directory(&directory(name, group.tick, total))
+                .open_real_directory(&group.directory(name))
                 .map_err(|error| ReadError::of(&error))?;
+            // A quiet tick proves continuity but has no page or first header.
+            if count == 0 {
+                check_count(&pages, listing, 0)?;
+                continue;
+            }
             let first = group.file(&pages)?;
             if !reader
                 .read_header(&first, &mut tables)
@@ -120,11 +129,11 @@ fn listed_groups(
     let mut groups = groups.into_iter().collect::<Result<Vec<_>, _>>()?;
     groups.sort_unstable_by_key(|(name, page)| (identity(name), page.tick));
 
-    // The trial publishes one nonempty sweep per tick from run start. Check
+    // The trial publishes one sweep per tick, including quiet ticks. Check
     // continuity before a hold filters out earlier parts of this run.
     let mut run = None;
     let mut tick = 0_u64;
-    let mut prior = 0_u64;
+    let mut prior = 0_u32;
     for (name, page) in &mut groups {
         let (id, _) = identity(name);
         if run != Some(id) {
@@ -132,24 +141,40 @@ fn listed_groups(
             tick = 0;
             prior = 0;
         }
-        tick = tick.strict_add(1);
-        if page.tick != tick {
+        if page.previous() != tick {
             return Err(ReadError::Refused);
         }
+        tick = page.tick;
         page.prior = prior;
-        prior = prior.strict_add(u64::from(page.total));
+        prior = prior.checked_add(page.total).ok_or(ReadError::Refused)?;
     }
     Ok(groups)
 }
 
 fn group(entry: &str) -> Result<(FileName, Page), Refusal> {
+    if entry.len() > crate::names::WRITTEN_NAME_BYTES_MAX {
+        return Err(Refusal);
+    }
     let (prefix, suffix) = entry.rsplit_once('.').ok_or(Refusal)?;
     let (file, number) = prefix.rsplit_once('.').ok_or(Refusal)?;
+    let (previous, number) = match number.split_once('+') {
+        Some((text, tick)) => {
+            let previous = text.parse::<u64>().map_err(|_| Refusal)?;
+            if previous.to_string() != text {
+                return Err(Refusal);
+            }
+            (Some(previous), tick)
+        }
+        None => (None, number),
+    };
     let tick = number.parse::<u64>().map_err(|_| Refusal)?;
+    let prior = tick.checked_sub(1).ok_or(Refusal)?;
+    if previous.is_some_and(|value| value >= prior) {
+        return Err(Refusal);
+    }
     let total = suffix.parse::<u32>().map_err(|_| Refusal)?;
     let name = name_parse("open", file)?;
     if !matches!(name, FileName::Open { .. })
-        || total == 0
         || total.to_string() != suffix
         || tick.to_string() != number
     {
@@ -159,6 +184,8 @@ fn group(entry: &str) -> Result<(FileName, Page), Refusal> {
         name,
         Page {
             tick,
+            skipped: u32::try_from(prior.strict_sub(previous.unwrap_or(prior)))
+                .map_err(|_| Refusal)?,
             index: 0,
             prior: 0,
             total,
@@ -166,11 +193,23 @@ fn group(entry: &str) -> Result<(FileName, Page), Refusal> {
     ))
 }
 
-fn directory(name: FileName, tick: u64, total: u32) -> Name {
-    Name::text(&format!("{}.{tick}.{total}", name.name().as_str()))
-}
-
 impl Page {
+    fn previous(self) -> u64 {
+        self.tick.strict_sub(1).strict_sub(u64::from(self.skipped))
+    }
+
+    fn directory(self, name: FileName) -> Name {
+        let file = name.name();
+        let file = file.as_str();
+        let Self { tick, total, .. } = self;
+        let previous = self.previous();
+        if self.skipped == 0 {
+            Name::text(&format!("{file}.{tick}.{total}"))
+        } else {
+            Name::text(&format!("{file}.{previous}+{tick}.{total}"))
+        }
+    }
+
     fn file(self, pages: &Directory) -> Result<File, ReadError> {
         pages
             .open_regular(&Name::decimal(u64::from(self.index)))
@@ -180,9 +219,7 @@ impl Page {
     pub(super) fn open(self, root: &Directory, name: FileName) -> Result<File, ReadError> {
         let pages = root
             .open_real_directory(&Name::text("trial-events"))
-            .and_then(|journal| {
-                journal.open_real_directory(&directory(name, self.tick, self.total))
-            })
+            .and_then(|journal| journal.open_real_directory(&self.directory(name)))
             .map_err(|error| ReadError::of(&error))?;
         self.file(&pages)
     }
@@ -206,7 +243,9 @@ impl Page {
         {
             return Err(Refusal);
         }
-        let numbers = self.prior.strict_add(u64::from(prior)).strict_add(1)..;
+        let numbers = u64::from(self.prior)
+            .strict_add(u64::from(prior))
+            .strict_add(1)..;
         if !decoded
             .events
             .iter()

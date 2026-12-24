@@ -2,14 +2,12 @@ use super::*;
 use crate::files::tests::overflow::{IMAGE, Replay, TOTAL};
 use crate::tracker::tests::replay::BLOCK;
 use model::programs::Program;
-use recording_files::directory::Directory;
 use recording_files::facts::{Facts, facts_encode};
 use recording_files::lifecycle::sensitive::Error;
 use recording_files::lifecycle::{
     Appender, AppenderStart, InProcessBuild, Outcome, Recording, Run, Sealer, Shared, no_steps,
 };
-use recording_files::names::{Name, open_name};
-use recording_files::open_file::{Appended, OpenFileWriter, OpenHeader};
+use recording_files::names::open_name;
 use recording_files::read::incident::{Incident, Record, Selection, search::search};
 use std::path::Path;
 
@@ -196,86 +194,41 @@ fn inspect(root: &Path, observed: Option<&Workload>, place: Place, identity: Pro
     panic!("incident did not finish");
 }
 
-struct Journal {
-    root: Directory,
-    pages: Directory,
-    writer: OpenFileWriter,
-    count: u32,
-    bytes: u64,
+// The crash test cuts the writer after a specific page. Give it that
+// counter while the collector's own journal handles every filesystem step.
+struct Journal<'recording> {
+    recording: &'recording Recording,
+    sink: Option<crate::files::journal::Journal>,
+    count: usize,
 }
 
-impl Journal {
-    fn new(recording: &Recording) -> Self {
-        let directory = Directory::open(recording.path()).unwrap();
-        let name = Name::text("trial-events");
-        if let Err(error) = directory.make_directory(&name) {
-            assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
-        }
-        let root = directory.open_real_directory(&name).unwrap();
-        let pending = Name::text("pending");
-        if let Err(error) = root.make_directory(&pending) {
-            assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
-            Self::discard_unpublished(&root, &pending).unwrap();
-            root.make_directory(&pending).unwrap();
-        }
-        let pages = root.open_real_directory(&pending).unwrap();
+impl<'recording> Journal<'recording> {
+    fn new(recording: &'recording Recording) -> Self {
         Self {
-            root,
-            pages,
-            writer: OpenFileWriter::new(),
+            recording,
+            sink: None,
             count: 0,
-            bytes: 0,
         }
-    }
-
-    // The recording lock excludes the old writer. Only the rename commits a
-    // sweep, even if the last page reached disk. Cleanup can itself be interrupted.
-    fn discard_unpublished(root: &Directory, pending: &Name) -> io::Result<()> {
-        let pages = root.open_real_directory(pending)?;
-        for index in 0..TOTAL.div_ceil(BLOCK) {
-            let name = Name::decimal(u64::try_from(index).unwrap());
-            match pages.open_regular(&name) {
-                Ok(_) => pages.remove(&name)?,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => (),
-                Err(error) => return Err(error),
-            }
-        }
-        root.remove_directory(pending)
     }
 
     fn append(&mut self, position: AppendPosition, start: &AppenderStart<'_>, page: &Second) {
-        let minute = page.tick.wall_ns / 60_000_000_000;
-        let name = Name::decimal(u64::from(self.count));
-        let mut file = self.pages.create_file(&name).unwrap();
-        let header = OpenHeader {
-            run: position.run,
-            part: position.part.unwrap(),
-            wall_minute: minute,
-            boot: position.boot,
-            retention_offset_ns: start.retention_offset_ns,
-            facts: start.facts,
-        };
-        self.writer.begin(&header, &mut file).unwrap();
-        let result = self.writer.append(page, program, &mut file).unwrap();
-        assert!(matches!(result, Appended::Written));
+        let sink = self.sink.get_or_insert_with(|| {
+            crate::files::journal::Journal::new(self.recording, start).unwrap()
+        });
+        sink.append(position, page, &program).unwrap();
         self.count += 1;
-        self.bytes += self.writer.whole_length();
     }
 
     fn publish(self, position: AppendPosition, sample: &Second) {
-        assert_eq!(usize::try_from(self.count).unwrap(), TOTAL.div_ceil(BLOCK));
-        eprintln!(
-            "overflow: events={TOTAL} pages={} bytes={}",
-            self.count, self.bytes
-        );
-        let logical = open_name(
-            sample.tick.wall_ns / 60_000_000_000,
-            position.run,
-            position.part.unwrap(),
-        );
-        let published = Name::text(&format!("{}.{}.{TOTAL}", logical.as_str(), position.tick));
-        self.root
-            .rename_exclusive(&Name::text("pending"), &published)
+        assert_eq!(self.count, TOTAL.div_ceil(BLOCK));
+        self.sink
+            .unwrap()
+            .publish(
+                position,
+                &sample.tick,
+                u32::try_from(TOTAL).unwrap(),
+                sample.tick.tick - 1,
+            )
             .unwrap();
     }
 }

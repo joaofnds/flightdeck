@@ -784,7 +784,7 @@ impl SecondFill {
     }
 
     /// A refusal ends the sweep. Discard its unpublished page and identity state together.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "incident-probe"))]
     pub(crate) fn receive_staged(
         &mut self,
         second: &mut Second,

@@ -2,6 +2,8 @@
 //! `collector --files PATH [--seconds N] [--until-input-ends]` records into the recording
 //! at `PATH`. Either `--trial-exit-cpu` or `--trial-network` requires a fresh private
 //! recording named `files`. Each adds only the evidence it names.
+//! With incident-probe, `--trial-events` records exit evidence and moves the
+//! event list into a separate private journal in a fresh recording.
 //! The acquisition thread appends each tick's second to the open file, and a seal thread passes
 //! once a minute. The app passes `--files` where its launch is given `--files`.
 use std::io;
@@ -93,6 +95,11 @@ pub fn run(options: &FilesOptions) -> io::Result<()> {
             .inspect_err(|_| acquisition.reporter.checkpoint_failed())?;
         run.and(stopped).map(|()| (meter, last))
     });
+    #[cfg(feature = "incident-probe")]
+    let recorded = match acquisition.events.take() {
+        Some(writer) => writer.finish().and(recorded),
+        None => recorded,
+    };
     appender.end();
     acquisition.append_times.report(timebase);
     let (passes, sealing_meter) = seal_thread
@@ -120,7 +127,7 @@ pub fn run(options: &FilesOptions) -> io::Result<()> {
 /// What a run holds from its start to its end. Its buffers are all allocated as it starts, so
 /// what they reserve bounds the process's memory (docs/coding-style.md, Memory).
 struct Started {
-    recording: Recording,
+    recording: RunRecording,
     first_marker: io::Result<i32>,
     collector: Collector,
     live_at_first_scan: Vec<i32>,
@@ -128,6 +135,30 @@ struct Started {
     unsaved_told: bool,
     appender: Appender,
     acquisition: Acquisition,
+}
+
+#[cfg(feature = "incident-probe")]
+type RunRecording = Arc<Recording>;
+#[cfg(not(feature = "incident-probe"))]
+type RunRecording = Recording;
+
+#[cfg(feature = "incident-probe")]
+fn start_tracker(
+    timebase: Timebase,
+    events: bool,
+) -> io::Result<(
+    Collector,
+    Vec<i32>,
+    Option<collector::tracker::stream::Blocks>,
+)> {
+    if events {
+        let (capture, blocks) = collector::tracker::stream::channel(8)?;
+        let (collector, listing) = Collector::new_with_event_stream(timebase, capture)?;
+        Ok((collector, listing, Some(blocks)))
+    } else {
+        let (collector, listing) = Collector::new_with_identity(timebase)?;
+        Ok((collector, listing, None))
+    }
 }
 
 /// Opens the recording, a fresh private one where a trial flag asks or the incident
@@ -145,14 +176,16 @@ fn run_start(
     #[cfg(not(any(test, feature = "incident-probe")))]
     let probe_configured = false;
     let path = options.path.as_path();
-    let isolation = Isolation::of(
-        options.trial_exit_cpu,
-        probe_configured,
-        options.trial_network,
-    );
+    let isolation = options.isolation(probe_configured);
     let recording = recording_open(path, isolation).map_err(recording_error)?;
     let first_marker = run_report::marker_child().map(|marker| marker.pid);
     let mut meter = Meter::default();
+    #[cfg(feature = "incident-probe")]
+    let recording = Arc::new(recording);
+    #[cfg(feature = "incident-probe")]
+    let (mut collector, first_listing, blocks) =
+        start_tracker(timebase, options.events == Events::Journal)?;
+    #[cfg(not(feature = "incident-probe"))]
     let (mut collector, first_listing) = Collector::new_with_identity(timebase)?;
     let live_at_first_scan = run_report::live_at_first_scan(first_listing);
     collector.read_system(&mut meter)?;
@@ -174,13 +207,10 @@ fn run_start(
         facts: &facts[..facts_length],
     };
     let appender = Appender::new(&recording, run, &start)?;
-    let acquisition = Acquisition::new(
-        &collector,
-        meter,
-        processes::own_pid()?,
-        isolation,
-        options.seconds,
-    );
+    let pid = processes::own_pid()?;
+    let acquisition = Acquisition::new(&collector, meter, pid, isolation, options.seconds);
+    #[cfg(feature = "incident-probe")]
+    let acquisition = acquisition.with_events(blocks, &recording, &start, &collector)?;
     acquisition
         .reporter
         .seals
@@ -345,6 +375,8 @@ fn input_watch() {
 struct Acquisition {
     #[cfg(any(test, feature = "incident-probe"))]
     probe: Option<incident::Probe>,
+    #[cfg(feature = "incident-probe")]
+    events: Option<collector::files::events::Writer>,
     reporter: progress::Reporter,
     append_times: progress::AppendTimes,
     fill: SecondFill,
@@ -402,6 +434,8 @@ impl Acquisition {
             network: matches!(isolation, Isolation::Trial { network: true, .. }).then(Network::new),
             #[cfg(any(test, feature = "incident-probe"))]
             probe: None,
+            #[cfg(feature = "incident-probe")]
+            events: None,
             second: Second::new(),
             meter,
             whole: None,
@@ -417,6 +451,22 @@ impl Acquisition {
     fn with_probe(mut self, probe: Option<incident::Probe>) -> Self {
         self.probe = probe;
         self
+    }
+
+    #[cfg(feature = "incident-probe")]
+    fn with_events(
+        mut self,
+        blocks: Option<collector::tracker::stream::Blocks>,
+        recording: &Arc<Recording>,
+        start: &AppenderStart<'_>,
+        collector: &Collector,
+    ) -> io::Result<Self> {
+        if let Some(blocks) = blocks {
+            self.events = Some(collector::files::events::Writer::start(
+                recording, start, collector, blocks,
+            )?);
+        }
+        Ok(self)
     }
 
     /// Reads and appends a second each tick until `seconds` ticks, a stop, the end of the seal
@@ -551,6 +601,12 @@ impl Acquisition {
                 checkpoint,
             )?;
             let start = clock::now();
+            #[cfg(feature = "incident-probe")]
+            let prepared = self
+                .events
+                .as_mut()
+                .map(|writer| writer.prepare(collector, *part_last, second))
+                .transpose()?;
             let outcome = appender.append_from(second, collector.programs()?);
             append_times.observe(start, clock::now(), due.next_deadline);
             reporter.outcome(
@@ -560,7 +616,14 @@ impl Acquisition {
             let position = appender.position(tick);
             assert_eq!(position.part.is_some(), outcome == Outcome::Written);
             fill.locate(position);
-            if position.part.is_some() && *part_last != position.part {
+            let reclaim = position.part.is_some() && *part_last != position.part;
+            #[cfg(feature = "incident-probe")]
+            if let (Some(writer), Some(prepared)) = (&mut self.events, prepared) {
+                writer.submit(prepared, collector, position, second, fill, reclaim)?;
+                *part_last = position.part;
+                return Ok(outcome);
+            }
+            if reclaim {
                 collector.reclaim_programs(second, fill)?;
                 *part_last = position.part;
             }
@@ -906,6 +969,12 @@ fn run_identity() -> io::Result<[u8; 16]> {
     Ok(run)
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum Events {
+    Inline,
+    Journal,
+}
+
 /// What a run of the files mode is asked to do.
 #[derive(Debug, PartialEq, Eq)]
 pub struct FilesOptions {
@@ -919,6 +988,17 @@ pub struct FilesOptions {
     pub trial_exit_cpu: bool,
     /// Record per-process socket byte deltas in a fresh private recording.
     pub trial_network: bool,
+    events: Events,
+}
+
+impl FilesOptions {
+    fn isolation(&self, probe: bool) -> Isolation {
+        Isolation::of(
+            self.trial_exit_cpu || self.events == Events::Journal,
+            probe,
+            self.trial_network,
+        )
+    }
 }
 
 /// The options in `arguments`: the recording `--files` names, the ticks `--seconds` asks for,
@@ -926,17 +1006,22 @@ pub struct FilesOptions {
 /// once, and `--seconds` asks for at least one tick.
 pub fn options(arguments: &[String]) -> Result<FilesOptions, String> {
     let usage = || {
-        concat!(
-            "usage: collector --files PATH [--seconds N] [--until-input-ends] ",
-            "[--trial-exit-cpu] [--trial-network], N at least 1"
+        let events = if cfg!(feature = "incident-probe") {
+            " [--trial-events]"
+        } else {
+            ""
+        };
+        format!(
+            "usage: collector --files PATH [--seconds N] [--until-input-ends] \
+            [--trial-exit-cpu] [--trial-network]{events}, N at least 1"
         )
-        .to_owned()
     };
     let mut path = None;
     let mut seconds = None;
     let mut until_input_ends = false;
     let mut trial_exit_cpu = false;
     let mut trial_network = false;
+    let mut events = Events::Inline;
     let mut words = arguments.iter();
     for _word in 0..arguments.len() {
         let Some(flag) = words.next() else {
@@ -953,6 +1038,9 @@ pub fn options(arguments: &[String]) -> Result<FilesOptions, String> {
             "--until-input-ends" if !until_input_ends => until_input_ends = true,
             "--trial-exit-cpu" if !trial_exit_cpu => trial_exit_cpu = true,
             "--trial-network" if !trial_network => trial_network = true,
+            "--trial-events" if cfg!(feature = "incident-probe") && events == Events::Inline => {
+                events = Events::Journal;
+            }
             _ => return Err(usage()),
         }
     }
@@ -962,5 +1050,6 @@ pub fn options(arguments: &[String]) -> Result<FilesOptions, String> {
         until_input_ends,
         trial_exit_cpu,
         trial_network,
+        events,
     })
 }

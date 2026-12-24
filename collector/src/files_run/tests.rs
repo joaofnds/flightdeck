@@ -82,6 +82,7 @@ fn the_files_mode_takes_a_recording_and_its_seconds() {
             until_input_ends: false,
             trial_exit_cpu: false,
             trial_network: false,
+            events: super::Events::Inline,
         })
     );
 }
@@ -100,6 +101,7 @@ fn the_files_mode_takes_a_stop_at_the_end_of_its_input() {
             until_input_ends: true,
             trial_exit_cpu: false,
             trial_network: false,
+            events: super::Events::Inline,
         })
     );
 }
@@ -119,6 +121,7 @@ fn the_files_mode_takes_a_trial_of_exit_cpu() {
             until_input_ends: false,
             trial_exit_cpu: true,
             trial_network: false,
+            events: super::Events::Inline,
         })
     );
 }
@@ -760,7 +763,7 @@ fn network_is_an_independent_private_trial() {
     // Goal: no network evidence reaches an ordinary recording or turns on exit CPU.
     // Method: parse a trial, check its isolation and refuse a repeated flag.
     let parsed = options_of(&["--files", "test/files", "--trial-network"]).unwrap();
-    let isolation = super::Isolation::of(parsed.trial_exit_cpu, false, parsed.trial_network);
+    let isolation = parsed.isolation(false);
     assert_eq!(
         isolation,
         super::Isolation::Trial {
@@ -784,4 +787,16 @@ fn network_is_an_independent_private_trial() {
         matches!(super::recording_open(&path, isolation), Err(super::StartRefusal::Io(error))
         if error.kind() == std::io::ErrorKind::AlreadyExists)
     );
+}
+
+#[test]
+fn the_trial_event_writer_requires_the_probe_and_an_explicit_flag() {
+    // Check both builds and make sure an accidental duplicate flag fails.
+    let parsed = options_of(&["--files", "a/files", "--trial-events"]);
+    if cfg!(feature = "incident-probe") {
+        assert_eq!(parsed.unwrap().events, super::Events::Journal);
+    } else {
+        assert!(parsed.is_err());
+    }
+    assert!(options_of(&["--files", "a/files", "--trial-events", "--trial-events"]).is_err());
 }

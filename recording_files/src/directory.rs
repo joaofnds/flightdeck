@@ -167,6 +167,18 @@ impl Directory {
         )
     }
 
+    /// Only the creating process should have a handle to temporary event bytes.
+    #[cfg(feature = "fixtures")]
+    pub fn temporary(&self, name: &Name) -> io::Result<File> {
+        let file = self.open_at(
+            name,
+            O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
+            FILE_MODE,
+        )?;
+        self.remove(name)?;
+        Ok(file)
+    }
+
     /// Opens the file `name` for reading, refusing a link and never waiting on a FIFO.
     pub fn open_file(&self, name: &Name) -> io::Result<File> {
         self.open_at(name, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC, 0)

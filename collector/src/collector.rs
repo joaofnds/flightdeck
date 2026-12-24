@@ -312,8 +312,24 @@ impl Collector {
         self.follower.programs()
     }
 
+    #[cfg(any(test, feature = "incident-probe"))]
+    pub(crate) fn shared_programs(
+        &self,
+    ) -> impl recording_files::open_file::Programs + Send + 'static + use<> {
+        self.follower.shared_programs()
+    }
+
     /// Keep names in the pending sample and in any blocks still in use by the reader.
     pub fn reclaim_programs(&mut self, second: &Second, fill: &SecondFill) -> io::Result<()> {
+        self.reclaim_with(second, fill, std::iter::empty())
+    }
+
+    pub(crate) fn reclaim_with(
+        &mut self,
+        second: &Second,
+        fill: &SecondFill,
+        retained: impl Iterator<Item = u32>,
+    ) -> io::Result<()> {
         let mut tracking = self.follower.acquire()?;
         // A delayed reader can still be resolving a name absent from the sample.
         let Tracking {
@@ -324,7 +340,7 @@ impl Collector {
         let Some(dictionary) = dictionary else {
             return Err(io::ErrorKind::InvalidInput.into());
         };
-        dictionary.reclaim_with(second, fill, tracker.unread_programs());
+        dictionary.reclaim_with(second, fill, tracker.unread_programs().chain(retained));
         self.coalition_programs.clear();
         Ok(())
     }

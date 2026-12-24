@@ -41,6 +41,9 @@ pub struct Blocks {
 struct Progress {
     through: AtomicU64,
     closed: AtomicBool,
+    worker: std::sync::OnceLock<std::thread::Thread>,
+    #[cfg(test)]
+    recycled: AtomicU64,
 }
 
 struct Block {
@@ -84,7 +87,7 @@ pub fn channel(count: usize) -> io::Result<(Capture, Blocks)> {
 }
 
 impl Capture {
-    pub(super) fn observe(&mut self, observation: &EventObservation) -> io::Result<()> {
+    pub(crate) fn observe(&mut self, observation: &EventObservation) -> io::Result<()> {
         self.interval.through += 1;
         if self.current.is_none() {
             match self.free.try_recv() {
@@ -133,17 +136,25 @@ impl Capture {
         Ok(())
     }
 
+    #[cfg(test)]
+    pub(crate) fn recycled(&self) -> bool {
+        self.progress.recycled.load(Ordering::Acquire) == self.interval.through
+    }
+
     fn publish(&mut self) -> io::Result<()> {
         if let Some(block) = self.current.take() {
             // Each channel holds the entire pool. Owning a block guarantees a slot.
             self.ready
                 .try_send(block)
                 .map_err(|_| io::ErrorKind::BrokenPipe)?;
+            if let Some(worker) = self.progress.worker.get() {
+                worker.unpark();
+            }
         }
         Ok(())
     }
 
-    pub(super) fn cut(&mut self) -> io::Result<Interval> {
+    pub(crate) fn cut(&mut self) -> io::Result<Interval> {
         self.publish()?;
         // A full block may already have left the tracker before the reader quit.
         if self.progress.closed.load(Ordering::Acquire) {
@@ -183,6 +194,28 @@ impl Blocks {
         &mut self,
         take: impl FnOnce(u64, Records<'_>) -> T,
     ) -> io::Result<Option<T>> {
+        let result = self.take(take)?;
+        if let Some((last, value)) = result {
+            self.acknowledge(last);
+            return Ok(Some(value));
+        }
+        Ok(None)
+    }
+
+    #[cfg(any(test, feature = "incident-probe"))]
+    pub(crate) fn wake_on_publish(&self) {
+        assert!(self.progress.worker.set(std::thread::current()).is_ok());
+    }
+
+    // A disk writer can return the storage before it finishes with the names.
+    pub(crate) fn acknowledge(&self, last: u64) {
+        self.progress.through.store(last, Ordering::Release);
+    }
+
+    pub(crate) fn take<T>(
+        &mut self,
+        take: impl FnOnce(u64, Records<'_>) -> T,
+    ) -> io::Result<Option<(u64, T)>> {
         let block = match self.ready.try_recv() {
             Ok(block) => block,
             Err(TryRecvError::Empty) => return Ok(None),
@@ -196,12 +229,13 @@ impl Blocks {
             },
         );
         let last = block.first + crate::u64_from_usize(block.lengths.len() - 1);
-        self.progress.through.store(last, Ordering::Release);
         // The producer can have ended during the callback. Its final records still count.
         if let Err(std::sync::mpsc::TrySendError::Full(_)) = self.free.try_send(block) {
             unreachable!("the borrowed block leaves room for its return");
         }
-        Ok(Some(result))
+        #[cfg(test)]
+        self.progress.recycled.store(last, Ordering::Release);
+        Ok(Some((last, result)))
     }
 }
 
