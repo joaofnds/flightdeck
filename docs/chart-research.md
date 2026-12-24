@@ -4,8 +4,8 @@ This document holds what is known about drawing Flightdeck's line charts so they
 covers how other monitors and dashboards draw, what visualization research and critical-system
 practice say, what was measured, which drawings were tried and ruled out, which decisions were
 taken, and which are still open. Read it before you change how a chart draws its readings. Sources
-were read on 2026-12-05 and 2026-12-06. A claim that is reasoning rather than a source or a
-measurement is labelled as inference.
+were read on 2026-12-05 and 2026-12-06 unless a section says otherwise. A claim that is reasoning
+rather than a source or a measurement is labelled as inference.
 
 ## The problem in numbers
 
@@ -325,6 +325,79 @@ Seen at 270 × 180 points: TMOG's drawing is a block on its left, Grafana's colu
 the every-reading block, the squeezed axis with older quarters averaged is clean, and the
 every-reading drawing over 1 minute is smooth with no filter.
 
+## Ways to condense many seconds into one point
+
+The owner asked on 2026-12-24 which ways of condensing suit Flightdeck, and for the user to be able
+to switch between them. Sources in this section were read that day.
+
+**No study or vendor names one best way.** Albers, Correll and Gleicher tested eight drawings on six
+tasks and found that "different designs support different tasks". Drawings that mark the statistic
+asked about mostly did best at it, such as monthly averages for comparing averages and marked
+outliers for finding outliers, though box plots mark the highest day and were worse than a plain
+line at finding it. The search found no study that compares averages, peaks, percentiles and heat maps on a
+monitor's readings. What the tools agree on is an average by default, with others to pick:
+
+| Tool | Default | Others offered |
+|---|---|---|
+| Datadog | average | min, max, sum, count, plus smoothing (`autosmooth`, moving averages, medians) and heat maps |
+| Splunk Observability | average for a gauge | min, max, latest, sum, count, rate, lag |
+| Sysdig | average | rate, max, min, sum. Its guide uses max to find short spikes over long periods |
+| CloudWatch | chosen per graph | average, min, max, percentiles, trimmed means, share of readings within bounds |
+| metrictank (Graphite) | average, max for counters | min, max, sum |
+| Netflix Atlas | matches how the series were added up | min, max, sum, average |
+
+**What each way says, on a real day.** Each second of the owner's Mac over the 24 hours to 19:20 on
+2026-12-24, 86,363 readings, was condensed into 144 points of ten minutes. The rank correlation
+(Spearman) says how closely the points rise and fall with the fans, where 1 is perfect. It was taken
+against the mean fan speed of the same ten minutes and against their highest fan speed. "At full"
+is the share of points at 17 or more of the Mac's 18 cores, which can no longer be told apart.
+
+| Way | Mean fan speed | Highest fan speed | At full |
+|---|---|---|---|
+| Average | 0.96 | 0.83 | 0% |
+| Busiest minute in the point | 0.88 | 0.89 | 10% |
+| Busiest 30 seconds in the point | 0.87 | 0.92 | 25% |
+| 95th percentile | 0.89 | 0.92 | 43% |
+| Highest second | 0.70 | 0.84 | 56% |
+| Median | 0.82 | 0.55 | 1% |
+| First reading, as a sampling tool keeps | 0.48 | 0.37 | 10% |
+
+It is one day of one Mac, busy with builds, so the order matters more than the figures. In each half
+of the day alone, the average still tracked the mean speed best of these ways (0.96 in both), and
+the highest speed worse than the busiest 30 seconds did (0.86 against 0.89, and 0.74 against 0.91).
+
+- **Average.** The height is how much work was done, which is what heats the Mac, so it explains the
+  fans best. A one-minute burst in ten quiet minutes shows at a tenth of its height.
+- **Busiest stretch.** The highest average of any shorter stretch inside the point, about a tenth of
+  it, such as the busiest minute of ten. A burst that lasted keeps its height and a blip of a second
+  does not. This is an average and then a maximum, both of which the recording can already give,
+  since hour files keep each minute's sums for the whole Mac and for each App.
+- **Highest second.** No burst is missed, but one second looks the same as ten minutes, and on a
+  busy day the line is flat at the top.
+- **95th percentile.** The level passed for a twentieth of the point. It sits between the two above.
+  Percentiles of short stretches do not combine into the percentile of a long one (Schwartz), and
+  the recording keeps none, so each view would read every second again or the files would have to
+  keep a histogram.
+- **Trend.** A sliding average over a longer window, as Datadog's smoothing draws. It shows
+  direction and blurs when a load began (Options ruled out, as the main line).
+- **Time at each level.** A heat map, with a column for each point, a row for each core's worth of
+  load and the shade giving how long the Mac spent there. It alone separates a steady 9 cores from
+  18 half of the time, which is why Gregg and Schwartz recommend heat maps. It needs every second
+  or a histogram, and it cannot show which App did it.
+- **Every second.** Exact while a point of the plot holds a second. Past that it is the block of The
+  problem in numbers.
+- **One reading of each point** is ruled out. It drops what happened between, by chance.
+
+**Only averages stack.** The Apps' averages over the same seconds add up to the Mac's, apart from
+the late readings of Decision 5. Each App's own highest or percentile falls at a different second,
+so those do not add up. The busiest stretch still stacks where every App is averaged over the Mac's
+busiest stretch, and it then answers which App did it. By inference it is the only way of showing
+peaks that keeps the Apps on the chart from what the recording keeps.
+
+**Open, for the owner:** which ways to offer, and which one a chart starts with. The proposal is to
+start with the average and offer the busiest stretch and the highest second, with the way in use
+named on the chart, since the same line means something else under each.
+
 ## Options ruled out
 
 Each of these was tried in the lab or weighed against the sources. Don't try them again without
@@ -356,10 +429,10 @@ new evidence against what ruled them out.
 - **An Overview card that always shows the last 2 minutes**, with the picked range only on the CPU
   page: the owner reaches the Mac 5 to 10 minutes after the fans spin up, so the spike has left a
   2-minute card by then (the card's job, above).
-- **Drawing preferences in the product:** declined by the owner on 2026-12-06. Flightdeck ships one
-  drawing chosen with evidence, and a click on a legend entry hides a line or shows it alone. A
-  study of people choosing their own simplification asks for "strong defaults" (Proma and Rosen,
-  preprint).
+- **Drawing preferences in the product:** declined by the owner on 2026-12-06, who asked on
+  2026-12-24 for a choice of how points are condensed (Ways to condense many seconds into one point). Any other
+  preference stays ruled out. A study of people choosing their own simplification asks for "strong
+  defaults" (Proma and Rosen, preprint).
 - **A band or faint line of each span's highest readings beside the line:** the owner on
   2026-12-06: "I don't like the ones that have the shadow that peaks only in the shadow. I don't
   know what that means."
@@ -636,6 +709,13 @@ Read in full or in the cited section:
 - Datadog rollup: https://docs.datadoghq.com/dashboards/functions/rollup/
 - Datadog smoothing: https://docs.datadoghq.com/dashboards/functions/smoothing/
 - Datadog granularity guide: https://docs.datadoghq.com/metrics/guide/what-is-the-granularity-of-my-graphs-am-i-seeing-raw-data-or-aggregates-on-my-graph/
+- Datadog, why zooming out smooths a graph: https://docs.datadoghq.com/metrics/guide/why-does-zooming-out-a-timeframe-also-smooth-out-my-graphs/
+- Splunk rollups: https://help.splunk.com/en/splunk-observability-cloud/create-dashboards-and-charts/create-charts/data-resolution-and-rollups-in-charts
+- Sysdig data aggregation: https://docs.sysdig.com/en/sysdig-monitor/data-aggregation/
+- CloudWatch statistics: https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/Statistics-definitions.html
+- metrictank consolidation: https://github.com/grafana/metrictank/blob/master/docs/consolidation.md
+- Netflix Atlas consolidation: https://netflix.github.io/atlas-docs/concepts/consolidation
+- Schwartz, "Why Percentiles Don't Work the Way You Think": https://www.solarwinds.com/blog/why-percentiles-dont-work-the-way-you-think
 - Netdata queries: https://learn.netdata.cloud/docs/developer-and-contributor-corner/rest-api/queries
 - Prometheus UI, `web/ui/mantine-ui/src/state/queryPageSlice.ts`: https://github.com/prometheus/prometheus
 - FAA AC 25-11B: https://www.faa.gov/documentlibrary/media/advisory_circular/ac_25-11b.pdf
