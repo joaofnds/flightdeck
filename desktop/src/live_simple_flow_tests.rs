@@ -1,4 +1,5 @@
-use super::{Band, Inner, REST, Share, bands, beside, busiest, inner, shares};
+use super::{Band, Inner, REST, Share, bands, beside, busiest, inner, keyed, shares};
+use crate::charts::board::OwnerLayers;
 use crate::charts::facts::LineFacts;
 use crate::live_board::ink;
 use crate::live_simple::Heard;
@@ -48,8 +49,28 @@ fn drawn(values: &[f32], room: f32, calm: f32) -> Vec<Band> {
 }
 
 #[test]
-fn the_module_names_what_the_chart_names_in_its_order() {
-    // Goal: a band is found by the name and the place its layer has beside the chart.
+fn the_module_lists_the_apps_as_the_key_beside_it_does() {
+    // Goal: two lists of the same Apps on one page agree on who comes first.
+    // Method: order a chart whose lowest layer used least, as its key does, which names two of its
+    // three Apps, with one more that the chart draws among the others.
+    let mut lines = chart(&[("link", 1.0), ("unnamed", 2.0), ("rustc", 3.0)], 1.0, 0.5);
+    lines.insert(3, heard("fseventsd", 0.5));
+    let owners = OwnerLayers {
+        count: 3,
+        named: vec![2, 0],
+    };
+
+    let listed = keyed(lines, &owners);
+
+    let listed: Vec<_> = listed.iter().map(|heard| heard.name.as_str()).collect();
+    let apps = ["rustc", "link", "unnamed", "fseventsd"];
+    let rest = ["Other apps", "Rest of the Mac", "Whole Mac"];
+    assert_eq!(listed, [&apps[..], &rest].concat());
+}
+
+#[test]
+fn the_module_leaves_out_an_app_that_used_almost_nothing() {
+    // Goal: every band is tall enough to see.
     // Method: split a chart in which one App used nothing worth a band.
     let lines = chart(&[("node", 2.0), ("idle", 0.001), ("rustc", 3.0)], 1.0, 0.5);
 

@@ -6,6 +6,7 @@ use std::ops::Range;
 
 use num_traits::ToPrimitive;
 
+use crate::charts::board::OwnerLayers;
 use crate::live_board::ink;
 use crate::live_projection::REST_OF_MAC;
 use crate::live_simple::Heard;
@@ -74,7 +75,19 @@ pub(crate) struct Inner {
     programs: Vec<Share>,
 }
 
-/// The shares of a chart by App, `lines`, that a module `room` tall can name, in the chart's order.
+/// `lines`, those of a chart by App, with the Apps its key names first and in its order, so the two
+/// lists on one page agree on who comes first. The chart itself draws an App where it first stood.
+pub(crate) fn keyed(lines: Vec<Heard>, owners: &OwnerLayers) -> Vec<Heard> {
+    let place = |line: usize| {
+        let named = owners.named.iter().position(|&named| named == line);
+        (line >= owners.count, named.unwrap_or(owners.count + line))
+    };
+    let mut placed: Vec<_> = lines.into_iter().enumerate().collect();
+    placed.sort_by_key(|(line, _)| place(*line));
+    placed.into_iter().map(|(_, heard)| heard).collect()
+}
+
+/// The shares of a chart by App, `lines`, that a module `room` tall can name, in their order.
 pub(crate) fn shares(lines: &[Heard], room: f32) -> Vec<Share> {
     let share = |heard: &Heard| Share {
         name: heard.name.clone(),

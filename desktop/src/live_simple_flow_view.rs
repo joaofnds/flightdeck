@@ -120,7 +120,8 @@ impl LiveDashboard {
         self.files_summary()?;
         let when = self.simple_when()?;
         let panel = self.board_panel(part.chart())?;
-        Some((self.simple_heard(panel, &when), when))
+        let lines = self.simple_heard(panel, &when);
+        Some((flow::keyed(lines, &panel.board.owners), when))
     }
 
     /// Where what the Mac used of a part went, over the time the page speaks of.
