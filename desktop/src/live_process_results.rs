@@ -17,6 +17,7 @@ use crate::chart_axes::{
 };
 use crate::charts::paint_time_grid;
 use crate::live_board::ink;
+use crate::live_board_table::rows_fade;
 use crate::live_controls::surface;
 use crate::live_projection::app_name;
 use crate::live_projection::files_projection::AppColors;
@@ -30,6 +31,7 @@ const AROUND_SECONDS_MIN: u64 = 60;
 const RAN_ON_SECONDS: u64 = 3;
 const ROW_HEIGHT: f32 = 26.0;
 const ROW_PADDING: f32 = 12.0;
+const NAME_HEIGHT: f32 = 18.0;
 const PID_WIDTH: f32 = 52.0;
 const USE_WIDTH: f32 = 88.0;
 const SEEN_WIDTH: f32 = 150.0;
@@ -58,6 +60,7 @@ impl Inspection {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
+            .track_scroll(&listed.scroll)
             .children(rows);
         surface()
             .flex_1()
@@ -66,6 +69,7 @@ impl Inspection {
             .flex()
             .flex_col()
             .overflow_hidden()
+            .relative()
             .child(
                 note(self.results_caption(listed))
                     .flex_shrink_0()
@@ -74,6 +78,7 @@ impl Inspection {
             )
             .children((!matches.members.is_empty()).then(|| self.result_headings()))
             .child(list)
+            .child(rows_fade(listed.scroll.clone()))
     }
 
     fn result_headings(&self) -> Div {
@@ -236,7 +241,7 @@ pub(super) fn result_row_context(member: &Member) -> [String; 2] {
         kind => app_name(kind, &member.group.app),
     };
     // Most Apps run a program of their own name, which the row then gives already.
-    let app = if app == group_name(&member.group) {
+    let app = if app.eq_ignore_ascii_case(&group_name(&member.group)) {
         String::new()
     } else {
         app
@@ -292,17 +297,22 @@ fn result_cells(cells: ResultCells) -> Div {
         .child(quiet(PID_WIDTH).child(pid))
 }
 
-/// The program a process ran and, quieter, the App it ran for.
+/// The program a process ran and, quieter, the App it ran for where the row has room for all of it.
 fn result_named(program: String, app: String) -> Div {
     div()
         .flex()
-        .gap(px(8.0))
-        .child(div().min_w_0().truncate().child(program))
+        // An App without room beside the program goes to a line below, which the height hides.
+        .flex_wrap()
+        .h(px(NAME_HEIGHT))
+        .line_height(px(NAME_HEIGHT))
+        .overflow_hidden()
+        .gap_x(px(8.0))
+        .child(div().max_w_full().truncate().child(program))
         .children((!app.is_empty()).then(|| {
             div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
+                .debug_selector(|| "process-app".into())
+                .flex_shrink_0()
+                .whitespace_nowrap()
                 .text_color(rgb(ink::LABEL))
                 .child(app)
         }))
@@ -438,6 +448,39 @@ mod tests {
                 "The busiest 128 that match. Type more of the name or a PID to find others.",
             ]
         );
+    }
+
+    #[gpui::test]
+    fn an_app_that_does_not_fit_beside_its_program_drops_out_whole(cx: &mut gpui::TestAppContext) {
+        // Goal: no row shows the first letter of an App's name.
+        // Method: draw a program and its App in a wide column and in one too narrow for both, and
+        // look for the App in the height the column shows.
+        let cx = cx.add_empty_window();
+        let mut shows = |width: f32| {
+            let room = gpui::size(px(width), px(NAME_HEIGHT));
+            cx.draw(point(px(0.0), px(0.0)), room, |_, _| {
+                result_named("Brave Browser Helper".into(), "Brave Browser".into()).size_full()
+            });
+            cx.debug_bounds("process-app").unwrap().top() < px(NAME_HEIGHT)
+        };
+
+        assert_eq!([600.0, 160.0].map(&mut shows), [true, false]);
+    }
+
+    #[test]
+    fn a_program_with_its_apps_name_never_says_that_name_twice() {
+        // Goal: a row names the App only where that says more than the program does.
+        // Method: ask what stands beside two programs of one App, one named as the App but for a
+        // capital.
+        let beside = ["trunk", "Trunk Helper"].map(|executable| {
+            let mut member = member(executable, 10);
+            member.group.kind = KeyKind::Bundle;
+            member.group.app = "/Applications/Trunk.app".into();
+            let [app, _] = result_row_context(&member);
+            app
+        });
+
+        assert_eq!(beside, ["", "Trunk"]);
     }
 
     #[test]

@@ -844,9 +844,7 @@ impl LiveDashboard {
             }))
             .on_key_down(cx.listener(|page, event: &gpui::KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" && page.inspecting_processes() {
-                    if !page.process_card_close(cx) {
-                        page.process_back(window, cx);
-                    }
+                    page.process_escape(window, cx);
                     cx.stop_propagation();
                 }
             }))

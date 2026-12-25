@@ -132,6 +132,27 @@ impl LiveDashboard {
         cx.notify();
     }
 
+    /// Undoes the last thing the page was asked for, as Escape does: the card, then the text
+    /// searched for, then the page itself.
+    pub(crate) fn process_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.process_card_close(cx) || self.process_search_empty(window, cx) {
+            return;
+        }
+        self.process_back(window, cx);
+    }
+
+    /// Empties the search field. Whether it held a text.
+    fn process_search_empty(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let reads = self.process_reads.borrow();
+        let field = reads.inspection.as_ref().map(|panel| panel.field.clone());
+        drop(reads);
+        let typed = field.filter(|field| !field.read(cx).text.content.is_empty());
+        if let Some(field) = &typed {
+            field.update(cx, |field, cx| field.replace("", window, cx));
+        }
+        typed.is_some()
+    }
+
     /// Searches again after a read that failed, as Retry does.
     pub(crate) fn process_retry(&mut self, cx: &mut Context<Self>) {
         self.process_change(cx, Inspection::reset);

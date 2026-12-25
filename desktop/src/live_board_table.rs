@@ -4,8 +4,8 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, Bounds, Context, Div, Entity, Focusable, IntoElement, Pixels, ScrollWheelEvent,
-    Window, div, point, prelude::*, px, rgb, size, uniform_list,
+    AnyElement, Bounds, Context, Div, Entity, Focusable, IntoElement, Pixels, ScrollHandle,
+    ScrollWheelEvent, Window, canvas, div, point, prelude::*, px, rgb, size, uniform_list,
 };
 use num_traits::ToPrimitive;
 use recording_files::apps::KeyKind;
@@ -270,7 +270,7 @@ impl LiveDashboard {
                     .on_scroll_wheel(cx.listener(Self::board_table_scrolled))
                     .child(rows),
             )
-            .children(rows_go_on(&self.board.table.scroll).then(rows_fade))
+            .child(rows_fade(rows_scroll(&self.board.table.scroll)))
             .children(notice)
             .into_any_element()
     }
@@ -814,10 +814,9 @@ impl LiveDashboard {
     }
 }
 
-/// Whether a module's list has rows under its last one in view.
-pub(crate) fn rows_go_on(scroll: &gpui::UniformListScrollHandle) -> bool {
-    let handle = scroll.0.borrow().base_handle.clone();
-    rows_end_below(handle.offset().y, handle.max_offset().y)
+/// How far a module's list is scrolled.
+pub(crate) fn rows_scroll(list: &gpui::UniformListScrollHandle) -> ScrollHandle {
+    list.0.borrow().base_handle.clone()
 }
 
 /// Whether a list scrolled to `offset` ends below its module, where `offset_max` is how far it
@@ -834,7 +833,7 @@ pub(crate) fn rows_keep_wheel(
     window: &gpui::Window,
     cx: &mut gpui::App,
 ) {
-    let handle = scroll.0.borrow().base_handle.clone();
+    let handle = rows_scroll(scroll);
     let distance = event.delta.pixel_delta(window.line_height()).y;
     let after = handle.offset().y;
     let before = after - distance;
@@ -848,15 +847,36 @@ pub(crate) fn rows_keep_wheel(
     }
 }
 
-/// Fades the last row in view, so a row the module cuts reads as one more to scroll to.
-pub(crate) fn rows_fade() -> Div {
+/// Fades the last row in view of the list `rows` scrolls while more stand under it, so a row the
+/// module cuts reads as one to scroll to. Only the frame that has placed the rows can tell.
+pub(crate) fn rows_fade(rows: ScrollHandle) -> impl IntoElement {
+    canvas(
+        move |bounds, window, cx| {
+            let goes_on = rows_end_below(rows.offset().y, rows.max_offset().y);
+            let mut fade = goes_on.then(|| rows_fade_drawn().into_any_element());
+            if let Some(fade) = &mut fade {
+                fade.prepaint_as_root(bounds.origin, bounds.size.into(), window, cx);
+            }
+            fade
+        },
+        |_, fade, window, cx| {
+            if let Some(mut fade) = fade {
+                fade.paint(window, cx);
+            }
+        },
+    )
+    .absolute()
+    .left_0()
+    .right_0()
+    .bottom_0()
+    .h(px(FADE_HEIGHT))
+}
+
+fn rows_fade_drawn() -> Div {
     let module: gpui::Hsla = rgb(ink::MODULE).into();
     div()
         .debug_selector(|| "rows-fade".into())
-        .absolute()
-        .left_0()
-        .right_0()
-        .bottom_0()
+        .w_full()
         .h(px(FADE_HEIGHT))
         // A module does not clip what it holds to its round corners.
         .rounded_b(px(MODULE_RADIUS))

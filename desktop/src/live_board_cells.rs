@@ -11,7 +11,7 @@ use num_traits::ToPrimitive;
 use super::board_view::module_heading;
 use super::edit_view::REMOVE_ROOM;
 use crate::live_board::{MODULE_PADDING, ink};
-use crate::live_board_table::{rows_fade, rows_go_on, rows_keep_wheel};
+use crate::live_board_table::{rows_fade, rows_keep_wheel, rows_scroll};
 use crate::live_dashboard::LiveDashboard;
 
 #[cfg(test)]
@@ -83,7 +83,7 @@ impl LiveDashboard {
         )
         .track_scroll(&cells.scroll)
         .size_full();
-        let goes_on = rows_go_on(&cells.scroll);
+        let fade = rows_fade(rows_scroll(&cells.scroll));
         let scroll = cells.scroll;
 
         div()
@@ -115,7 +115,7 @@ impl LiveDashboard {
                     ))
                     .child(rows),
             )
-            .children(goes_on.then(rows_fade))
+            .child(fade)
             .into_any_element()
     }
 }

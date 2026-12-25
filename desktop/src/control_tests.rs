@@ -2065,7 +2065,7 @@ fn process_find_lists_the_processes_of_the_range(cx: &mut TestAppContext) {
             {
                 "process": "00000000000000000000000000000001:101",
                 "name": "alpha",
-                "context": "Alpha",
+                "context": "",
                 "cpu_time": "20 ms",
                 "memory_highest": "6 MB",
                 "seen": seen,
@@ -2076,7 +2076,7 @@ fn process_find_lists_the_processes_of_the_range(cx: &mut TestAppContext) {
             {
                 "process": "00000000000000000000000000000001:100",
                 "name": "every",
-                "context": "Every",
+                "context": "",
                 "cpu_time": "10 ms",
                 "memory_highest": "3 MB",
                 "seen": seen,

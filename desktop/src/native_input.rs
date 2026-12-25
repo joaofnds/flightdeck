@@ -17,6 +17,8 @@ const TEXT_HEIGHT: f32 = 17.0;
 /// What stands behind the text selected.
 const SELECTION: u32 = 0x32_46_61;
 const CARET_WIDTH: f32 = 1.5;
+/// Where the hint of an empty field starts, clear of the caret.
+const HINT_LEFT: f32 = 2.5;
 /// The button that empties a field, which its text gives room to only while there is some.
 const CLEAR_SIZE: f32 = 16.0;
 /// The background of a field on a page that is no board.
@@ -180,8 +182,10 @@ impl TextInput {
             .shape_line(text, px(11.0), &[run], None);
         let bounds = self.follow_caret(&line, bounds);
         self.paint_selection(&line, &bounds, window);
+        let hinted = self.text.content.is_empty();
+        let past_caret = if hinted { HINT_LEFT } else { 0.0 };
         if let Err(error) = line.paint(
-            bounds.origin,
+            bounds.origin + point(px(past_caret), px(0.0)),
             bounds.size.height,
             gpui::TextAlign::Left,
             None,

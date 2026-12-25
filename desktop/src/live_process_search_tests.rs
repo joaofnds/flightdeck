@@ -100,6 +100,38 @@ fn a_search_that_opens_says_that_it_searches_only_once_that_takes_long(cx: &mut 
 }
 
 #[gpui::test]
+fn a_list_the_window_cuts_fades_where_it_goes_on_and_each_search_starts_at_its_top(
+    cx: &mut TestAppContext,
+) {
+    // Goal: a row cut by the window's edge reads as one to scroll to, the last one never does, and
+    // the busiest process a search finds is in view.
+    // Method: list three processes in a window with room for less than two, turn the wheel to the
+    // last of them, then search for a text that all three match.
+    const FIRST: &str = "process-member:worker:10:1:10";
+    let mut harness = open_example(cx);
+    let driver = &mut harness.driver;
+    open_search(driver);
+    let tall = driver.context.debug_bounds(FIRST).unwrap();
+    driver.resize_window(1200.0, f32::from(tall.bottom()) + 30.0);
+    let top = driver.context.debug_bounds(FIRST).unwrap();
+    let mut fades = vec![driver.context.debug_bounds("rows-fade").is_some()];
+
+    driver.scroll_at(top.center(), -400.0);
+    driver.context.run_until_parked();
+    let scrolled = driver.context.debug_bounds(FIRST).unwrap();
+    fades.push(driver.context.debug_bounds("rows-fade").is_some());
+    type_at_once(driver, "er");
+    driver.context.run_until_parked();
+    let searched = driver.context.debug_bounds(FIRST).unwrap();
+    fades.push(driver.context.debug_bounds("rows-fade").is_some());
+
+    assert_eq!(fades, [true, false, true]);
+    assert!(scrolled.top() < top.top());
+    assert_eq!(searched, top);
+    harness.teardown();
+}
+
+#[gpui::test]
 fn a_card_that_opens_says_that_it_reads_only_once_that_takes_long(cx: &mut TestAppContext) {
     // Goal: a word never flickers in the card of a process that is read at once.
     // Method: open the card of a result, and tick the window just before the wait is long, at it,
@@ -149,6 +181,28 @@ fn a_text_typed_and_taken_back_never_leaves_the_page_searching(cx: &mut TestAppC
 
     assert_eq!(back[1], "3 processes, the busiest first");
     assert_eq!(shown(driver), back);
+    harness.teardown();
+}
+
+#[gpui::test]
+fn escape_empties_the_search_and_then_goes_back(cx: &mut TestAppContext) {
+    // Goal: the user gets every process back without deleting a name letter by letter, as in the
+    // table of Apps.
+    // Method: search for the one process of three named helper, then press Escape twice.
+    let mut harness = open_example(cx);
+    let driver = &mut harness.driver;
+    open_search(driver);
+    type_at_once(driver, "helper");
+    driver.context.run_until_parked();
+    let found = shown(driver)[2].clone();
+
+    driver.press("escape");
+    let emptied = shown(driver)[2].clone();
+    driver.press("escape");
+
+    assert_eq!([found, emptied], [json!([12]), json!([10, 11, 12])]);
+    let inspecting = |page: &LiveDashboard, _: &gpui::App| page.inspecting_processes();
+    assert!(!driver.view.read_with(&driver.context, inspecting));
     harness.teardown();
 }
 

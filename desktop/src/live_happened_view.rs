@@ -17,7 +17,7 @@ use crate::charts::states::StateRow;
 use crate::data::Panel;
 use crate::live_board::{MODULE_PADDING, Module, ink};
 use crate::live_board_ids as id;
-use crate::live_board_table::{rows_fade, rows_go_on, rows_keep_wheel};
+use crate::live_board_table::{rows_fade, rows_keep_wheel, rows_scroll};
 use crate::live_dashboard::LiveDashboard;
 use crate::live_happened::{Happening, Line, Lines, happened, length_text};
 
@@ -149,7 +149,7 @@ impl LiveDashboard {
                     ))
                     .child(rows),
             )
-            .children(rows_go_on(&self.board.happened).then(rows_fade))
+            .child(rows_fade(rows_scroll(&self.board.happened)))
             .children(notice)
             .into_any_element()
     }

@@ -115,6 +115,8 @@ struct Inspection {
 struct Listed {
     matches: Rc<Matches>,
     text: String,
+    /// How far the list is scrolled, from its top for each search.
+    scroll: gpui::ScrollHandle,
 }
 
 struct Detail {
@@ -700,6 +702,7 @@ impl Inspection {
         self.listed = Some(Listed {
             matches: Rc::new(matches),
             text: self.text.clone(),
+            scroll: gpui::ScrollHandle::new(),
         });
         self.long = false;
         if let Some(place) = place {
