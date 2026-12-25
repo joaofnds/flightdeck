@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 use gpui::{App, Entity, Modifiers, MouseButton, PlatformInput, Window, point, px, size};
 use serde_json::{Value, json};
 
+use crate::live_board::WINDOW_SIZE_MIN;
 use crate::live_dashboard::{LiveDashboard, Move, StripPull};
 use crate::live_routes::ROUTES;
 use crate::live_simple::Part;
@@ -975,7 +976,12 @@ pub(crate) fn execute(
             Ok(Value::Null)
         }
         "resize" => {
-            window.resize(size(px(number(words, 1)?), px(number(words, 2)?)));
+            let asked = size(px(number(words, 1)?), px(number(words, 2)?));
+            // macOS holds only the user's own resizing to the least window.
+            if asked.max(&WINDOW_SIZE_MIN) != asked {
+                return Err("the window can't be that small".to_owned());
+            }
+            window.resize(asked);
             Ok(Value::Null)
         }
         "key" => execute_key(word(words, 1)?, window, cx),

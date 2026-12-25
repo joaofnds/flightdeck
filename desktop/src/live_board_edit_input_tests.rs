@@ -604,7 +604,7 @@ fn the_others_glide_to_the_places_a_change_gives_them(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_window_too_narrow_for_the_columns_offers_no_edit(cx: &mut TestAppContext) {
     // Goal: the user never arranges a page they can't see as it stands.
-    // Method: press the edit's key and its button in a window 900 points wide.
+    // Method: press the edit's key and look for its button in a window 900 points wide.
     let mut board = Board::wide(cx, "edit-narrow");
     board
         .context()
@@ -612,8 +612,8 @@ fn a_window_too_narrow_for_the_columns_offers_no_edit(cx: &mut TestAppContext) {
     board.context().run_until_parked();
 
     board.keys("e");
-    board.press("board-edit");
 
+    assert!(!board.shows("board-edit"));
     assert!(!board.shows("edit-drawer"));
     board.close();
 }

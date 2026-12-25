@@ -5,8 +5,8 @@ use std::rc::Rc;
 use std::time::SystemTime;
 
 use gpui::{
-    Context, Div, IntoElement, MouseButton, SharedString, Stateful, canvas, div, prelude::*, px,
-    rgb,
+    Context, Div, IntoElement, MouseButton, ScrollHandle, SharedString, Stateful, canvas, div,
+    prelude::*, px, rgb,
 };
 
 use crate::chart_axes::{TO_SECOND_MAX, ends_to_second, interval_text, stretch_text};
@@ -43,7 +43,7 @@ impl LiveDashboard {
             .flex()
             .items_center()
             .text_color(rgb(ink::VALUE))
-            .child(window_handle().w(px(WINDOW_BUTTONS_WIDTH)))
+            .child(window_handle().w(px(WINDOW_BUTTONS_WIDTH)).flex_shrink_0())
             .child(self.board_tabs(cx))
             // Beside the page it arranges, where no change of the range moves it.
             .children(self.board_shown().then(|| self.board_edit(cx)))
@@ -55,16 +55,12 @@ impl LiveDashboard {
     /// The tabs of the pages, which scroll under each other where the window is too narrow, and
     /// fade out at the end more of them stand past.
     fn board_tabs(&self, cx: &mut Context<Self>) -> Div {
-        let (offset, offset_max) = (self.board.tabs.offset().x, self.board.tabs.max_offset().x);
-        let before = offset < px(0.0);
-        let after = offset + offset_max > px(0.0);
         div()
             .relative()
             .flex()
             .min_w_0()
             .child(self.board_tabs_listed(cx))
-            .children(before.then(|| tabs_fade("tabs-fade-before", 270.0).left_0()))
-            .children(after.then(|| tabs_fade("tabs-fade-after", 90.0).right_0()))
+            .child(tabs_fades(self.board.tabs.clone()))
     }
 
     fn board_tabs_listed(&self, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -201,11 +197,9 @@ impl LiveDashboard {
         }
         if self.edit().is_none() {
             let button = control("board-edit", "Edit").px(px(self.bar_padding()));
-            let button = button.child("Edit");
-            if !self.edit_allowed() {
-                return vec![button.tab_stop(false).opacity(0.35)];
-            }
-            return vec![button.on_click(cx.listener(|page, _, _, cx| page.edit_begin(cx)))];
+            let button = button.on_click(cx.listener(|page, _, _, cx| page.edit_begin(cx)));
+            // A window too narrow to arrange a page in leaves its room to the tabs.
+            return Vec::from_iter(self.edit_allowed().then(|| button.child("Edit")));
         }
         let end = |ending| {
             cx.listener(move |page: &mut Self, _: &gpui::ClickEvent, _, cx| {
@@ -369,6 +363,30 @@ fn move_window(event: &gpui::MouseDownEvent, window: &mut gpui::Window, _: &mut 
 /// A stretch of the bar that moves the window.
 fn window_handle() -> Div {
     div().h_full().on_mouse_down(MouseButton::Left, move_window)
+}
+
+/// The fades over the ends that more of the `tabs` stand past, which only the frame that has placed
+/// the tabs in the window's width can tell.
+fn tabs_fades(tabs: ScrollHandle) -> impl IntoElement {
+    canvas(
+        move |bounds, window, cx| {
+            // As numbers, since tabs scrolled back stand at minus zero, which Pixels count as less.
+            let offset = f32::from(tabs.offset().x);
+            let before = offset < 0.0;
+            let after = offset + f32::from(tabs.max_offset().x) > 0.0;
+            let mut fades = div()
+                .relative()
+                .size_full()
+                .children(before.then(|| tabs_fade("tabs-fade-before", 270.0).left_0()))
+                .children(after.then(|| tabs_fade("tabs-fade-after", 90.0).right_0()))
+                .into_any_element();
+            fades.prepaint_as_root(bounds.origin, bounds.size.into(), window, cx);
+            fades
+        },
+        |_, mut fades, window, cx| fades.paint(window, cx),
+    )
+    .absolute()
+    .inset_0()
 }
 
 /// Fades a tab toward the end of the bar at `angle` that cuts it, so it reads as one to scroll to.

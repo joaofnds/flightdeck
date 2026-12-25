@@ -5,6 +5,7 @@ use gpui::{Entity, Modifiers, MouseButton, Pixels, Point, TestAppContext, Visual
 
 use super::everything_tests::recording;
 use super::tests::{MORNING, window_from_files_on};
+use crate::live_board::WINDOW_SIZE_MIN;
 use crate::live_dashboard::LiveDashboard;
 use crate::live_dashboard::input_tests::close_dashboard_window;
 use crate::live_dashboards::EVERYTHING_ROUTE;
@@ -395,11 +396,10 @@ fn a_tab_turns_to_its_dashboard(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_narrow_window_shows_the_whole_tab_of_its_page(cx: &mut TestAppContext) {
     // Goal: the bar never cuts the name of the page the user is on.
-    // Method: turn to the last dashboard in a narrow window as the menu does, and compare its tab
-    // with what stands beside it.
+    // Method: turn to the last dashboard in the narrowest window as the menu does, and compare its
+    // tab with what stands beside it.
     let mut board = Board::open(cx, "board-tab-narrow");
-    let narrow = gpui::size(gpui::px(900.0), gpui::px(900.0));
-    board.context.simulate_resize(narrow);
+    board.context.simulate_resize(WINDOW_SIZE_MIN);
 
     board.page.update(&mut board.context, |page, cx| {
         page.navigate("power-dashboard", cx);
@@ -413,14 +413,29 @@ fn a_narrow_window_shows_the_whole_tab_of_its_page(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn no_tab_stands_under_the_window_buttons(cx: &mut TestAppContext) {
+    // Goal: the buttons that close and resize the window stay readable however narrow it is.
+    // Method: compare where the first tab stands in the narrowest window and in a wide one.
+    let mut board = Board::open(cx, "board-tab-buttons");
+    let first = |board: &mut Board| {
+        let tabs = board.context.debug_bounds("board-tab-simple");
+        tabs.unwrap().left()
+    };
+    let wide = first(&mut board);
+
+    board.context.simulate_resize(WINDOW_SIZE_MIN);
+
+    assert_eq!(first(&mut board), wide);
+    board.close();
+}
+
+#[gpui::test]
 fn a_tab_the_bar_cuts_fades_out(cx: &mut TestAppContext) {
     // Goal: a tab cut by a narrow window reads as one more to scroll to, not as a broken name.
-    // Method: look for the fades at both ends of the tabs in a wide window, then in a narrow one
-    // on the first page and on the last.
+    // Method: look for the fades at both ends of the tabs in a wide window, then in the first frame
+    // of a narrow one on the first page and on the last, and of a wide one again.
     let mut board = Board::open(cx, "board-tab-fade");
     let fades = |board: &mut Board| {
-        board.page.update(&mut board.context, |_, cx| cx.notify());
-        board.context.run_until_parked();
         [
             board.shows("tabs-fade-before"),
             board.shows("tabs-fade-after"),
@@ -428,17 +443,20 @@ fn a_tab_the_bar_cuts_fades_out(cx: &mut TestAppContext) {
     };
     let wide = fades(&mut board);
 
-    let narrow = gpui::size(gpui::px(900.0), gpui::px(900.0));
-    board.context.simulate_resize(narrow);
+    board.context.simulate_resize(WINDOW_SIZE_MIN);
     let first = fades(&mut board);
     board.page.update(&mut board.context, |page, cx| {
         page.navigate("power-dashboard", cx);
     });
     board.context.run_until_parked();
     let last = fades(&mut board);
+    let room = gpui::size(gpui::px(1600.0), gpui::px(900.0));
+    board.context.simulate_resize(room);
+    let widened = fades(&mut board);
 
     assert_eq!(wide, [false, false]);
     assert_eq!(first, [false, true]);
     assert_eq!(last, [true, false]);
+    assert_eq!(widened, [false, false]);
     board.close();
 }

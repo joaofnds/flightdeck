@@ -368,6 +368,26 @@ fn opens_a_window_whose_display_is_gone_at_its_size(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn opens_no_window_too_small_for_its_page(cx: &mut TestAppContext) {
+    // Goal: a frame kept while Flightdeck allowed smaller windows opens at the least one of now.
+    // Method: keep a frame shorter and narrower than that, and place a window.
+    let preferences = Preferences {
+        window: Some(frame(500.0, 400.0)),
+        ..Preferences::default()
+    };
+
+    let (bounds, _) = cx.update(|cx| {
+        cx.set_global(store(PathBuf::from("/nonexistent"), preferences));
+        placement(size(px(1320.0), px(900.0)), cx)
+    });
+
+    let WindowBounds::Windowed(bounds) = bounds else {
+        panic!("{bounds:?}");
+    };
+    assert_eq!(bounds.size, WINDOW_SIZE_MIN);
+}
+
+#[gpui::test]
 fn opens_on_the_page_the_user_left_open(cx: &mut TestAppContext) {
     // Goal: a launch that names no page opens the window on the page last shown.
     // Method: keep a page, then ask for the page of a launch that named none.

@@ -3,6 +3,7 @@ use std::path::PathBuf;
 
 use gpui::{App, WindowOptions, px, size};
 
+use crate::live_board::WINDOW_SIZE_MIN;
 use crate::live_dashboard::LiveDashboard;
 use crate::live_dashboards::DASHBOARDS;
 use crate::live_plot::MacMotion;
@@ -188,10 +189,7 @@ fn open_window(opening: Opening, cx: &mut App) -> Result<(), String> {
     let window = WindowOptions {
         window_bounds: Some(bounds),
         display_id,
-        window_min_size: Some(size(
-            px(preferences::WINDOW_SIDE_MIN),
-            px(preferences::WINDOW_SIDE_MIN),
-        )),
+        window_min_size: Some(WINDOW_SIZE_MIN),
         // A controlled window starts hidden until an explicit show command.
         show: !hidden,
         focus: !hidden,

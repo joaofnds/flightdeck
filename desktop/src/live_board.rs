@@ -1,6 +1,6 @@
 //! The board's layout and colors, and the columns of its table. A board shows the whole Mac on
 //! one page, so its modules stand close together.
-use gpui::{Bounds, Pixels, SharedString, point, px, size};
+use gpui::{Bounds, Pixels, SharedString, Size, point, px, size};
 use num_traits::ToPrimitive;
 
 use crate::live_board_format::{decimal_bytes, hundredths, number, whole};
@@ -47,6 +47,9 @@ pub(crate) const ROW_LAST: u16 = 240;
 pub(crate) const ROW_PITCH: f32 = 30.0;
 pub(crate) const GAP: f32 = 8.0;
 pub(crate) const PAGE_PADDING: f32 = 12.0;
+/// The least live window, which macOS holds the window to. Every page is whole in it, and half of
+/// the narrowest display of a Mac laptop is as wide.
+pub(crate) const WINDOW_SIZE_MIN: Size<Pixels> = size(px(720.0), px(480.0));
 /// The window's width under which the modules flow in two columns, since a quarter of a narrower
 /// one leaves a chart no room.
 pub(crate) const FLOW_WIDTH: f32 = 1000.0;

@@ -15,6 +15,7 @@ use gpui::{
 use serde::{Deserialize, Serialize};
 
 use crate::charts::condense::Condense;
+use crate::live_board::WINDOW_SIZE_MIN;
 use crate::live_dashboard::LiveDashboard;
 use crate::live_dashboards::EVERYTHING_ROUTE;
 use crate::live_projection::files_projection::{COLORS_KEPT_BYTES_MAX, ColorsKept, SizesKept};
@@ -30,9 +31,8 @@ pub(super) const FILE_NAME: &str = "preferences.json";
 pub(super) const DIRECTORY_MODE: u32 = 0o700;
 /// The largest file read.
 const FILE_BYTES_MAX: usize = 2 * 1024 * 1024;
-/// The shortest side of a live window in points, which macOS holds the window to.
-pub(super) const WINDOW_SIDE_MIN: f32 = 200.0;
-/// The longest side of a frame in points. Past it the frame is damaged.
+/// The shortest and the longest side of a frame in points, past which the frame is damaged.
+const WINDOW_SIDE_MIN: f32 = 200.0;
 const WINDOW_SIDE_MAX: f32 = 32_768.0;
 
 /// The most kept of how the user arranged the dashboards, as the file holds it.
@@ -417,7 +417,7 @@ impl Frame {
 
     fn size(&self) -> Size<Pixels> {
         assert!(self.fits());
-        size(px(self.width), px(self.height))
+        size(px(self.width), px(self.height)).max(&WINDOW_SIZE_MIN)
     }
 }
 
