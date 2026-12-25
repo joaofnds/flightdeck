@@ -11,8 +11,8 @@ use crate::live_inventory::PerformanceLevel;
 #[path = "live_files_projection.rs"]
 pub(crate) mod files_projection;
 pub use files_projection::{
-    AppKeyed, BesideLines, BoardApp, BoardAsked, BoardLeaders, BoardRanks, BoardTable, NO_APP,
-    Opened, OwnersDrawn, PLOT_PIXELS, Shown, TABLE_MEASURES, TableList, TableListed,
+    AppKeyed, BesideLines, BoardApp, BoardAsked, BoardLeaders, BoardRanks, BoardTable, Opened,
+    OwnersDrawn, PLOT_PIXELS, REST_OF_MAC, Shown, TABLE_MEASURES, TableList, TableListed,
     app_display_name, app_measures, app_name, apps_question, board_asks, board_leader,
     board_ranked, board_rankings, files_point_index, files_point_seconds, newest_end, owner_name,
     page_lines, page_panels, readout_lines, readout_summary, readout_summary_of,

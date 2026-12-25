@@ -52,7 +52,7 @@ fn stack(apps: &[(&str, f32)], no_app: f32, whole: f32) -> Vec<Heard> {
         .map(|(name, value)| heard(name, *value))
         .collect();
     lines.push(heard("Other apps", 0.0));
-    lines.push(heard("No app", no_app));
+    lines.push(heard("Rest of the Mac", no_app));
     lines.push(heard("Whole Mac", whole));
     lines
 }
@@ -434,7 +434,7 @@ mod by_app {
                 ("oracle", Some(6.25)),
                 ("git", Some(1.5)),
                 ("All other apps", Some(0.25)),
-                ("No app", Some(1.0)),
+                ("Rest of the Mac", Some(1.0)),
                 ("Whole Mac", Some(10.0)),
             ]
         );

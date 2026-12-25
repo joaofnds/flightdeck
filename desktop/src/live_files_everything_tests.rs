@@ -98,7 +98,13 @@ fn a_board_s_processor_chart_accounts_for_the_whole_mac() {
     let names: Vec<_> = cpu.lines.iter().map(|line| line.name.as_str()).collect();
     assert_eq!(
         names,
-        ["Steady", "Surge", "Other apps", "No app", "Whole Mac"]
+        [
+            "Steady",
+            "Surge",
+            "Other apps",
+            "Rest of the Mac",
+            "Whole Mac"
+        ]
     );
     assert_eq!(values(cpu, "Steady"), [Some(0.25); 4]);
     assert_eq!(
@@ -107,7 +113,7 @@ fn a_board_s_processor_chart_accounts_for_the_whole_mac() {
     );
     assert_eq!(values(cpu, "Other apps"), [Some(0.0); 4]);
     assert_eq!(
-        values(cpu, "No app"),
+        values(cpu, "Rest of the Mac"),
         [Some(0.5), Some(0.5), Some(0.5), Some(0.0)]
     );
     assert_eq!(values(cpu, "Whole Mac"), [Some(0.75); 4]);
@@ -184,7 +190,7 @@ fn a_reading_the_mac_does_not_have_leaves_its_apps_and_no_total() {
     let memory = panel(&chart, "board-memory");
 
     assert_eq!(values(memory, "Steady"), [Some(1.0); 4]);
-    assert_eq!(values(memory, "No app"), [None; 4]);
+    assert_eq!(values(memory, "Rest of the Mac"), [None; 4]);
     assert_eq!(values(memory, "Whole Mac"), [None; 4]);
 }
 

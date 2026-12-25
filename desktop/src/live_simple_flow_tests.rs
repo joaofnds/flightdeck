@@ -22,7 +22,7 @@ fn chart(apps: &[(&str, f32)], other: f32, no_app: f32) -> Vec<Heard> {
         .map(|(name, value)| heard(name, *value))
         .collect();
     lines.push(heard("Other apps", other));
-    lines.push(heard("No app", no_app));
+    lines.push(heard("Rest of the Mac", no_app));
     lines.push(heard("Whole Mac", sum + other + no_app));
     lines
 }
@@ -61,7 +61,7 @@ fn the_module_names_what_the_chart_names_in_its_order() {
             ("node", 2.0),
             ("rustc", 3.0),
             ("Other apps", 1.0),
-            ("No app", 0.5)
+            ("Rest of the Mac", 0.5)
         ]
     );
 }
@@ -101,7 +101,7 @@ fn a_short_module_adds_the_smallest_apps_to_the_others() {
             ("c", 4.0),
             ("e", 3.0),
             ("All other apps", 4.0),
-            ("No app", 1.0)
+            ("Rest of the Mac", 1.0)
         ]
     );
 }
@@ -355,7 +355,10 @@ fn what_no_app_accounts_for_stands_beside_the_one_singled_out() {
         panic!("{large:?}");
     };
     assert_eq!((rustc.name.as_str(), rustc.value), ("rustc", 1.0));
-    assert_eq!((no_app.name.as_str(), no_app.value), ("No app", 3.0));
-    assert_eq!(no_app.color, ink::NO_APP);
+    assert_eq!(
+        (no_app.name.as_str(), no_app.value),
+        ("Rest of the Mac", 3.0)
+    );
+    assert_eq!(no_app.color, ink::REST_OF_MAC);
     assert_eq!(passed.len(), 1);
 }

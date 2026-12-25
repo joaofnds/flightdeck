@@ -579,7 +579,7 @@ graph_readings_case!(
         {"name": "Alpha", "reading": "12 MB/s"},
         {"name": "Every", "reading": "6.0 MB/s"},
         {"name": "Other apps", "reading": "0 KB/s"},
-        {"name": "No app", "reading": "0 KB/s"},
+        {"name": "Rest of the Mac", "reading": "0 KB/s"},
     ])
 );
 
@@ -780,7 +780,13 @@ fn chart_answers_every_point_a_chart_draws_across_its_range(cx: &mut TestAppCont
     assert_eq!(chart["title"], "Processor");
     assert_eq!(
         chart["lines"],
-        json!(["Alpha", "Every", "Other apps", "No app", "Whole Mac"])
+        json!([
+            "Alpha",
+            "Every",
+            "Other apps",
+            "Rest of the Mac",
+            "Whole Mac"
+        ])
     );
     assert_eq!(
         chart["points"],
@@ -1352,7 +1358,7 @@ fn the_hover_card_puts_first_the_app_under_the_pointer(cx: &mut TestAppContext) 
     assert_eq!(driver.page()["hover_card_unit"], "cores");
 
     let others = ["Other apps 0", "Every <0.1", "Alpha <0.1"];
-    let [unnamed, whole] = ["No app 7.2", "Whole Mac 7.2"];
+    let [unnamed, whole] = ["Rest of the Mac 7.2", "Whole Mac 7.2"];
     assert_eq!(low, json!([&[unnamed, whole][..], &others].concat()));
     assert_eq!(high, json!([&[whole, unnamed][..], &others].concat()));
     harness.teardown();

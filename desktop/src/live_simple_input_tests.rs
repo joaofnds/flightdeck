@@ -262,7 +262,7 @@ fn the_split_names_where_the_work_went_and_opens_every_app(cx: &mut TestAppConte
     // sorted by it, and press through.
     let mut board = Board::open_simple(cx, "simple-split");
     assert!(board.shows("flow:Steady:1.5 cores"));
-    assert!(board.shows("flow:No app:0.5 cores"));
+    assert!(board.shows("flow:Rest of the Mac:0.5 cores"));
     board.press("simple-part:Memory:–");
 
     board.press("simple-see-all");

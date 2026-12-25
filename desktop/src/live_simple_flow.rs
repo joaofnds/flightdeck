@@ -7,7 +7,7 @@ use std::ops::Range;
 use num_traits::ToPrimitive;
 
 use crate::live_board::ink;
-use crate::live_projection::NO_APP;
+use crate::live_projection::REST_OF_MAC;
 use crate::live_simple::Heard;
 
 /// What the smallest Apps are called together, where the module has no room to name each.
@@ -140,11 +140,11 @@ pub(crate) fn beside(
     }
 
     let gray = |color: u32| move |(name, value)| Share { name, color, value };
-    let no_app = (no_app > least).then(|| (NO_APP.to_owned(), no_app));
+    let no_app = (no_app > least).then(|| (REST_OF_MAC.to_owned(), no_app));
     others
         .into_iter()
         .map(gray(ink::OTHER_APPS))
-        .chain(no_app.map(gray(ink::NO_APP)))
+        .chain(no_app.map(gray(ink::REST_OF_MAC)))
         .collect()
 }
 

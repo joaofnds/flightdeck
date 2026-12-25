@@ -19,7 +19,7 @@ pub(crate) mod ink {
     pub(crate) const LABEL: u32 = 0x0097_9ca8;
     pub(crate) const LIVE: u32 = 0x004c_c38a;
     pub(crate) const OTHER_APPS: u32 = 0x006d_7380;
-    pub(crate) const NO_APP: u32 = 0x0045_4a55;
+    pub(crate) const REST_OF_MAC: u32 = 0x0045_4a55;
 }
 
 pub(crate) const COLUMNS: u16 = 12;

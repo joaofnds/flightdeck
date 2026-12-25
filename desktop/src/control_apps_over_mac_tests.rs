@@ -206,7 +206,7 @@ fn the_highest_of_what_no_app_used_is_the_same_over_minutes() {
 
     let read = ["range 15", "range 60"].map(|range| {
         result(&mut pages, range);
-        highest(&result(&mut pages, "page"), "No app")
+        highest(&result(&mut pages, "page"), "Rest of the Mac")
     });
 
     let expected = (json!("0.7"), json!(MAC_BUSIEST));
@@ -227,7 +227,7 @@ fn a_held_second_reads_the_mac_s_own_total_where_the_apps_read_more() {
         let whole = graph["reading"].as_str().unwrap();
         assert!(whole.starts_with("0.9 of 2 cores"), "{whole}");
         assert_eq!(line_reading(&graph, "Alpha"), "1.5");
-        assert_eq!(line_reading(&graph, "No app"), "0");
+        assert_eq!(line_reading(&graph, "Rest of the Mac"), "0");
     }
 }
 
@@ -294,5 +294,5 @@ fn a_held_second_of_memory_reads_what_the_mac_had_in_use() {
     let whole = memory["reading"].as_str().unwrap();
     assert!(whole.starts_with("3.0 GB"), "{whole}");
     assert_eq!(line_reading(&memory, "Alpha"), "5.0");
-    assert_eq!(line_reading(&memory, "No app"), "0");
+    assert_eq!(line_reading(&memory, "Rest of the Mac"), "0");
 }

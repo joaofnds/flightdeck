@@ -125,7 +125,7 @@
       "id": "board-power",
       "title": "Power",
       "group": "Heat and power",
-      "help": "The power each App's processes drew. No app is what the display, the memory and the rest of the Mac drew.",
+      "help": "The power each App's processes drew. The rest of the Mac is what the display, the memory and its other parts drew.",
       "reading": "energy_nj",
       "by": "app",
       "apart": 2,

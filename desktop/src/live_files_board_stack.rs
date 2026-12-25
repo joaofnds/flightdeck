@@ -27,8 +27,8 @@ const OTHERS_COLOR: &str = "#6d7380";
 const NO_OWNER_COLOR: &str = "#454a55";
 const TOTAL_COLOR: &str = "#e9edf3";
 const WHOLE_MAC: &str = "Whole Mac";
-/// What the whole Mac's reading leaves once every App is taken from it.
-pub const NO_APP: &str = "No app";
+/// What the whole Mac's reading leaves once every owner is taken from it.
+pub const REST_OF_MAC: &str = "Rest of the Mac";
 /// The opacity of the area under the line of one App or process alone.
 const FILL_ALONE: f32 = 0.24;
 
@@ -36,7 +36,6 @@ const FILL_ALONE: f32 = 0.24;
 /// what everyone read.
 struct StackNames {
     others: &'static str,
-    none: &'static str,
     everyone: &'static str,
 }
 
@@ -45,17 +44,14 @@ impl StackNames {
         match by {
             By::App => Self {
                 others: "Other apps",
-                none: NO_APP,
                 everyone: "All apps",
             },
             By::Executable => Self {
                 others: "Other programs",
-                none: "No program",
                 everyone: "All programs",
             },
             By::Process => Self {
                 others: "Other processes",
-                none: "No process",
                 everyone: "All processes",
             },
         }
@@ -161,7 +157,7 @@ fn stack_lines(
     let called = StackNames::of(split.by);
     let key = measure(split.measure).name;
     let divisor = split.units.divisor;
-    let mut names = [called.others, called.none, called.everyone, WHOLE_MAC]
+    let mut names = [called.others, REST_OF_MAC, called.everyone, WHOLE_MAC]
         .map(str::to_owned)
         .to_vec();
     let mut lines = Vec::with_capacity(keys.len() + names.len());
@@ -182,7 +178,7 @@ fn stack_lines(
     lines.push(reading(key, called.others, OTHERS_COLOR, divisor));
     let total = match &split.whole {
         Some(whole) => {
-            lines.push(reading(NO_OWNER_KEY, called.none, NO_OWNER_COLOR, 1.0));
+            lines.push(reading(NO_OWNER_KEY, REST_OF_MAC, NO_OWNER_COLOR, 1.0));
             mac_line(whole, WHOLE_MAC, TOTAL_COLOR)
         }
         None => reading(key, called.everyone, TOTAL_COLOR, divisor),

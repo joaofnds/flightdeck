@@ -45,7 +45,7 @@ fn answer_reads_the_chart_a_window_over_the_recording_shows() {
 
     assert_eq!(
         chart["lines"],
-        json!(["Alpha Two", "Other apps", "No app", "Whole Mac"])
+        json!(["Alpha Two", "Other apps", "Rest of the Mac", "Whole Mac"])
     );
     assert_eq!(
         chart["points"],

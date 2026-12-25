@@ -1105,9 +1105,11 @@ pub(super) fn line_state(panel: &Panel, line: usize, state: Option<f32>) -> Opti
 pub(super) fn line_color(panel: &Panel, line: usize, state: Option<f32>) -> u32 {
     let row = panel.board.form.states().get(line);
     match row {
-        Some(row) => row.shown(state).map_or(ink::NO_APP, |(_, color)| color),
+        Some(row) => row
+            .shown(state)
+            .map_or(ink::REST_OF_MAC, |(_, color)| color),
         None if keyed(panel) == Keyed::Cores => {
-            state.map_or(ink::NO_APP, charts::cores::core_color)
+            state.map_or(ink::REST_OF_MAC, charts::cores::core_color)
         }
         None => charts::color(&panel.lines[line].color),
     }

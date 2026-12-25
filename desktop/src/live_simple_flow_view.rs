@@ -523,7 +523,7 @@ fn band_paint(band: &Band, (bounds, reach): (Bounds<Pixels>, Reach), window: &mu
         window.paint_path(path, rgba(color << 8 | BAND_OPACITY));
     }
     // A gray band needs an outline to be found on the module's own dark.
-    if [ink::OTHER_APPS, ink::NO_APP].contains(&color)
+    if [ink::OTHER_APPS, ink::REST_OF_MAC].contains(&color)
         && let Some(path) = band_path(PathBuilder::stroke(px(0.75)), band, (bounds, reach))
     {
         window.paint_path(path, rgb(ink::LABEL));

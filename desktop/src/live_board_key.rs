@@ -263,7 +263,7 @@ fn swatch(color: u32, shape: Swatch) -> Div {
         .rounded(px(2.0))
         .bg(rgb(color))
         // A dark layer needs an outline to be found on the module's own dark.
-        .when(color == ink::NO_APP, |swatch| {
+        .when(color == ink::REST_OF_MAC, |swatch| {
             swatch.border_1().border_color(rgb(ink::LABEL))
         })
 }

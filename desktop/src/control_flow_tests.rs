@@ -76,7 +76,7 @@ fn where_it_went_beside_an_app_singled_out_adds_up_to_the_whole_mac() {
         [
             ("Alpha", alpha),
             ("Beta", "0.20 cores"),
-            ("No app", "0.10 cores"),
+            ("Rest of the Mac", "0.10 cores"),
         ]
         .map(|(name, reading)| (name.to_owned(), reading.to_owned()))
     };
