@@ -1,8 +1,12 @@
 //! At most one page being decoded and one request to read again. The current
 //! controls are the pending request, so repeated wakes never queue snapshots.
+use std::cell::RefCell;
 use std::collections::BTreeSet;
+use std::future::{Future, poll_fn};
+use std::pin::pin;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, Weak};
+use std::task::Poll;
 use std::time::{Duration, Instant, SystemTime};
 
 use gpui::{BackgroundExecutor, Context, Priority};
@@ -25,6 +29,9 @@ const FAILED_REST_MAX: Duration = Duration::from_secs(60);
 /// How long a read goes on before the page says so. Most end sooner, and a word that shows for a
 /// moment flickers.
 pub(super) const LONG_READ: Duration = Duration::from_millis(500);
+/// How long the page the user leaves stays while the one asked for is read. Every range up to an
+/// hour takes less, and a longer wait reads as a click that did nothing.
+const ASKED_WAIT_MAX: Duration = Duration::from_millis(200);
 
 #[derive(Default)]
 pub(super) struct Queue {
@@ -38,9 +45,14 @@ pub(super) struct Queue {
 struct Active {
     selection: Arc<Selection>,
     started: Instant,
+    worker: Worker,
     /// Whether the window's last tick found it going on for `LONG_READ`.
     long: bool,
 }
+
+/// The read that goes on, which gives nothing once the page let go of it. The page takes what it
+/// gives once it is there, or waits for it.
+type Worker = Rc<RefCell<gpui::Task<Option<Finished>>>>;
 
 /// The selection the last read failed for, which is not read again before `rests_until`.
 struct Failed {
@@ -336,11 +348,6 @@ impl LiveDashboard {
         }
 
         let job = Job::take(chart, Arc::clone(&selection));
-        chart.work.active = Some(Active {
-            selection: Arc::clone(&selection),
-            started,
-            long: false,
-        });
         let owner = Arc::downgrade(&chart.work.owner);
         let executor = cx.background_executor().clone();
         // The user waits for it, whatever else keeps the Mac busy.
@@ -351,13 +358,52 @@ impl LiveDashboard {
                 let finished = job.run(executor);
                 owner.upgrade().map(|_| finished)
             });
-        chart.work.waiting = Some(cx.spawn(async move |view, cx| {
-            let Some(finished) = worker.await else { return };
-            if let Some(view) = view.upgrade() {
-                view.update(cx, |page, cx| page.page_ready(&selection, finished, cx));
-            }
-        }));
+        let worker = Rc::new(RefCell::new(worker));
+        chart.work.waiting = Some(page_wait(&selection, &worker, cx));
+        chart.work.active = Some(Active {
+            selection,
+            started,
+            worker,
+            long: false,
+        });
         true
+    }
+
+    /// Waits up to `ASKED_WAIT_MAX` for what the user just asked the page to show, so the first
+    /// frame that shows it has its readings. Any longer read goes on while the page draws without
+    /// them.
+    pub(crate) fn files_asked_wait(&mut self, cx: &mut Context<Self>) {
+        let deadline = cx.background_executor().now() + ASKED_WAIT_MAX;
+        // A read that was going on for what the page showed before has to end first, and one more
+        // follows for the graphs that rank owners themselves.
+        for _ in 0..3 {
+            let asked = self.page_selection();
+            let Some(chart) = &mut self.files_chart else {
+                return;
+            };
+            let Some(active) = &chart.work.active else {
+                return;
+            };
+            let (selection, worker) = (Arc::clone(&active.selection), Rc::clone(&active.worker));
+            let answers = *selection == asked;
+            let left = deadline.saturating_duration_since(cx.background_executor().now());
+            let read = cx
+                .foreground_executor()
+                .block_with_timeout(left, poll_fn(|cx| worker_poll(&worker, cx)));
+            match read {
+                Ok(Some(finished)) => self.page_ready(&selection, finished, cx),
+                Ok(None) => unreachable!("the page still owns the read"),
+                Err(_) => {
+                    // A read wakes only the last that waited for it.
+                    chart.work.waiting = Some(page_wait(&selection, &worker, cx));
+                    return;
+                }
+            }
+            let chart = self.files_chart.as_ref();
+            if answers && !chart.is_some_and(|chart| chart.owners.awaited) {
+                return;
+            }
+        }
     }
 
     fn page_ready(
@@ -471,6 +517,27 @@ impl LiveDashboard {
             .spawn(async move { job.run(executor) });
         self.publish_page(cx.foreground_executor().block_on(worker))
     }
+}
+
+/// Hands what `worker` reads for `selection` to the page once it is there.
+fn page_wait(
+    selection: &Arc<Selection>,
+    worker: &Worker,
+    cx: &Context<LiveDashboard>,
+) -> gpui::Task<()> {
+    let (selection, worker) = (Arc::clone(selection), Rc::clone(worker));
+    cx.spawn(async move |view, cx| {
+        let Some(finished) = poll_fn(|cx| worker_poll(&worker, cx)).await else {
+            return;
+        };
+        if let Some(view) = view.upgrade() {
+            view.update(cx, |page, cx| page.page_ready(&selection, finished, cx));
+        }
+    })
+}
+
+fn worker_poll(worker: &Worker, cx: &mut std::task::Context<'_>) -> Poll<Option<Finished>> {
+    pin!(&mut *worker.borrow_mut()).poll(cx)
 }
 
 /// The room of `points` for the next read, none while another page draws them.

@@ -726,7 +726,8 @@ impl Plots {
         };
         if let Some(last) = last.as_mut().filter(alike) {
             let scales = last.content.scale.zip(next.content.scale);
-            let scales = scales.filter(|_| self.eases);
+            // A chart without a curve yet shows none on its scale, so none leaves it.
+            let scales = scales.filter(|_| self.eases && last.content.curves());
             let easing = |scales| Easing::between(last.easing, scales, self.now);
             next.easing = scales.and_then(easing);
             #[cfg(feature = "automation")]

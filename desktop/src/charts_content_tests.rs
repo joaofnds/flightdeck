@@ -11,7 +11,7 @@ const FIRST: u64 = 1000;
 
 /// The chart `json` describes, 60 readings a line, one a second from `FIRST` on, whose values stand
 /// on a scale to 100.
-pub(in crate::charts) fn panel_of(json: &serde_json::Value) -> Panel {
+pub(crate) fn panel_of(json: &serde_json::Value) -> Panel {
     let mut panel: Panel = serde_json::from_value(json.clone()).unwrap();
     panel.window = Some(TimeWindow {
         first: FIRST,

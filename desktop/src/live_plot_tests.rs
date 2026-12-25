@@ -4,6 +4,7 @@
 use std::time::Duration;
 
 use super::*;
+use crate::charts::content::tests::panel_of;
 
 const WALL: u64 = 1_796_119_200;
 /// A plot this wide has room for a point every second of a minute.
@@ -118,4 +119,37 @@ fn charts_trail_by_what_the_narrowest_of_them_waits_for() {
 
     let trail = seconds_f64(WALL) - together;
     assert!((15.0..=20.0).contains(&trail), "{trail}");
+}
+
+#[test]
+fn a_first_curve_comes_in_on_its_own_scale() {
+    // Goal: a chart that waited for its readings never shows them stretched on the way to their
+    // scale, and one whose readings outgrow its scale still glides to the next. Method: draw a
+    // chart without a reading, then with some that need a taller scale, then with taller ones.
+    let panel = |reading: Option<f32>| {
+        let mut panel = panel_of(&serde_json::json!({
+            "id": "cpu", "title": "CPU", "unit": "%",
+            "lines": [{"name": "Busy", "color": "#4080c0", "values": vec![reading; 60]}],
+        }));
+        panel.window = Some(TimeWindow {
+            first: WALL - 60,
+            span: 60,
+        });
+        panel
+    };
+    let mut plots = Plots::new();
+    plots.begin_frame(&begin(Motion::Glides, (Instant::now(), WALL), 60));
+    let eases = |reading: Option<f32>| {
+        plots.plot(&Shown {
+            panel: Rc::new(panel(reading)),
+            look: Look::Page,
+            size: size(WIDE, px(100.0)),
+        });
+        let charts = plots.charts.borrow();
+        charts["cpu"].plotted.as_ref().unwrap().easing.is_some()
+    };
+
+    assert!(!eases(None));
+    assert!(!eases(Some(900.0)));
+    assert!(eases(Some(5000.0)));
 }

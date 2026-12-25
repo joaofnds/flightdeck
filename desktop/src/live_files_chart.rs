@@ -409,6 +409,15 @@ impl LiveDashboard {
         }
     }
 
+    /// Has the next read take every chart that stands on the page, since which of them lie in view
+    /// is known only once a frame has shown it.
+    pub(crate) fn files_chart_unlaid(&mut self) {
+        let placed = self.board_placed();
+        if let Some(chart) = &mut self.files_chart {
+            chart.window.shown = Some(placed);
+        }
+    }
+
     /// Queue the latest controls. Wake the window to show pending selections.
     /// The worker requests another frame only when the answer changed.
     pub(crate) fn files_chart_read(&mut self, cx: &mut Context<Self>) -> bool {

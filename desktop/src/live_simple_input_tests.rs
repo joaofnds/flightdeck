@@ -1,6 +1,7 @@
 //! What a press, a key and the pointer do on the Simple page.
 use std::collections::BTreeSet;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use gpui::{Modifiers, TestAppContext};
 use num_traits::ToPrimitive;
@@ -18,7 +19,7 @@ use crate::live_board_ids as id;
 use crate::live_projection::files_projection::tests::{
     appender_start, files_value, recording_path, tick_at,
 };
-use crate::live_simple::{Part, SIMPLE_ROUTE};
+use crate::live_simple::{Part, SIMPLE_ROUTE, Spoken};
 
 /// The six seconds from `MORNING`, the fourth missed, of a Mac whose two cores are busy, one and
 /// a half of them with Steady's work.
@@ -125,9 +126,18 @@ impl Board {
 
     /// What the page says over its chart.
     fn said(&self) -> String {
-        self.page.read_with(&self.context, |page, _| {
-            page.simple_spoken().unwrap().headline
-        })
+        self.spoken().headline
+    }
+
+    fn spoken(&self) -> Spoken {
+        self.page
+            .read_with(&self.context, |page, _| page.simple_spoken().unwrap())
+    }
+
+    fn navigate(&mut self, route: &str) {
+        self.page
+            .update(&mut self.context, |page, cx| page.navigate(route, cx));
+        self.context.run_until_parked();
     }
 }
 
@@ -144,6 +154,65 @@ fn the_first_tab_opens_it_from_another_page(cx: &mut TestAppContext) {
 
     board.press("board-tab-everything");
     assert!(board.shows("board-app:Steady"));
+    board.close();
+}
+
+#[gpui::test]
+fn its_first_frame_shows_what_the_files_say(cx: &mut TestAppContext) {
+    // Goal: a page the user moves to appears once, with its readings, and not empty first. Method:
+    // move to it from one without its chart, and read it before anything else runs.
+    let mut board = Board::open(cx, "simple-first-frame");
+    board.navigate("memory-dashboard");
+
+    let first = board.page.update(&mut board.context, |page, cx| {
+        page.navigate(SIMPLE_ROUTE, cx);
+        (page.files_loading(), page.simple_spoken())
+    });
+    board.context.run_until_parked();
+
+    let spoken = board.spoken();
+    assert_eq!(spoken.headline, "This Mac was quiet in the last 6 seconds");
+    assert_eq!(first, (false, Some(spoken)));
+    board.close();
+}
+
+#[gpui::test]
+fn the_first_frame_of_a_page_shows_the_graphs_that_ask_for_themselves(cx: &mut TestAppContext) {
+    // Goal: a page never appears with a hole where such a graph draws a moment later. Method: move
+    // to the Memory page, whose Threads graph ranks its own Apps, and read the graph before
+    // anything else runs.
+    let mut board = Board::open(cx, "threads-first-frame");
+    board.context.executor().set_block_on_ticks(1_000..=1_000);
+    board.page.update(&mut board.context, |page, _| {
+        page.files_chart_wake_with(Arc::new(|| {}));
+    });
+
+    let awaits = board.page.update(&mut board.context, |page, cx| {
+        page.navigate("memory-dashboard", cx);
+        page.board_awaits("board-threads")
+    });
+
+    assert!(!awaits);
+    board.close();
+}
+
+#[gpui::test]
+fn it_says_nothing_of_a_part_the_files_are_still_read_for(cx: &mut TestAppContext) {
+    // Goal: a long read never looks like a stretch without readings. Method: move to the page from
+    // one without its chart while the files take longer than a move waits, and read it before and
+    // after they were read.
+    let mut board = Board::open(cx, "simple-slow");
+    board.navigate("memory-dashboard");
+    board.context.executor().set_block_on_ticks(0..=0);
+
+    let meanwhile = board.page.update(&mut board.context, |page, cx| {
+        page.navigate(SIMPLE_ROUTE, cx);
+        (page.files_loading(), page.simple_spoken())
+    });
+    board.context.run_until_parked();
+
+    assert_eq!(meanwhile, (true, None));
+    assert_eq!(board.said(), "This Mac was quiet in the last 6 seconds");
     board.close();
 }
 

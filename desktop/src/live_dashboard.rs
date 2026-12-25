@@ -424,6 +424,9 @@ impl LiveDashboard {
         }
 
         self.switch_route(route);
+        self.files_chart_unlaid();
+        self.files_chart_read(cx);
+        self.files_asked_wait(cx);
         cx.notify();
     }
 

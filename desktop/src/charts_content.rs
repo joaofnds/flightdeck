@@ -239,6 +239,11 @@ impl Content {
         !self.labels.is_empty()
     }
 
+    /// Whether it draws a curve, whose height tells the scale it is on.
+    pub(crate) fn curves(&self) -> bool {
+        !self.traces.is_empty()
+    }
+
     pub(super) fn traces(&self) -> &[Trace] {
         &self.traces
     }

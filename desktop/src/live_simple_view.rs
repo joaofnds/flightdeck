@@ -289,7 +289,7 @@ impl LiveDashboard {
             .into_any_element()
     }
 
-    /// What the page says of the part it shows, none before the files gave a reading of it.
+    /// What the page says of the part it shows, none before the files were read for it.
     pub(crate) fn simple_spoken(&self) -> Option<Spoken> {
         self.files_summary()?;
         if self.files_begin() {
@@ -297,6 +297,9 @@ impl LiveDashboard {
             return self.files_newest_second().map(|_| live_simple::begun());
         }
         let part = self.board.part;
+        if self.board_awaits(part.chart()) {
+            return None;
+        }
         Some(live_simple::spoken(part, &self.simple_readings(part)?))
     }
 
