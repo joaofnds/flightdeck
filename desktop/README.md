@@ -119,7 +119,8 @@ screenshot: the range and the second the window shows, then the dashboard under 
 row of each App, program and process the table lists. The other modules answer under names of their
 own, which the sections on them below give, each null where the page has no such module. While a
 graph's Data table is open, `table` gives its chart, headings and rows. A row's `highest_second`
-gives the wall second of the line's highest reading. `highest_tick` also names its `run` (16 bytes),
+gives the wall second of the line's highest reading, and `partial_readings` counts the readings some
+of its processes gave nothing for. `highest_tick` also names its `run` (16 bytes),
 `part` and `tick` so two readings in the same `second` can be told apart. Both are null without an
 identified highest reading.
 `chart PANEL_ID` answers every point the graph of that `id` draws across the range: the seconds

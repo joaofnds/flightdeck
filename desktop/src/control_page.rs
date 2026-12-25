@@ -108,6 +108,7 @@ impl LiveDashboard {
             .map(|row| {
                 json!({
                     "cells": row.cells,
+                    "partial_readings": row.partial,
                     "highest_second": row.place.map(|place| place.wall_second),
                     "highest_tick": row.place.map(|place| json!({
                         "second": place.wall_second,

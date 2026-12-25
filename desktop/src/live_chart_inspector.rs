@@ -62,15 +62,31 @@ pub(crate) struct ChartDataRow {
     color: u32,
     /// The reading the row's maximum names, which its control holds.
     pub(crate) place: Option<Peak>,
+    /// How many of the row's readings only some of their processes gave.
+    pub(crate) partial: u32,
+}
+
+impl ChartDataRow {
+    /// Whether a cell of the row reads only some of its parts.
+    fn marked(&self) -> bool {
+        self.cells[1..]
+            .iter()
+            .any(|cell| cell.starts_with(CHART_DATA_PARTIAL_MARK))
+    }
 }
 
 /// The heading of each column of the table. The heading of the second says which second it reads.
-pub(crate) const CHART_DATA_HEADINGS: [&str; 6] =
-    ["Line", "Selected", "Mean", "Highest", "Read at", "Readings"];
+pub(crate) const CHART_DATA_HEADINGS: [&str; 6] = [
+    "Line", "Selected", "Average", "Highest", "Read at", "Readings",
+];
 /// How wide each column past the first is.
-const CHART_DATA_COLUMN_WIDTH: f32 = 116.0;
+const CHART_DATA_COLUMN_WIDTH: f32 = 112.0;
 /// How wide the dialog is, where the window has the room.
 const CHART_DATA_WIDTH: f32 = 860.0;
+/// What stands before a reading of only some of its parts.
+const CHART_DATA_PARTIAL_MARK: char = '≥';
+const CHART_DATA_PARTIAL_NOTE: &str =
+    "≥ marks a total that some processes gave no reading for, so it was at least this much.";
 
 /// The most lines a chart's table gives a row.
 const CHART_LINES_MAX: usize = 16;
@@ -187,11 +203,7 @@ impl LiveDashboard {
             .text_size(px(12.0))
             .line_height(px(16.0))
             .text_color(rgb(ink::TEXT))
-            .child(Self::chart_inspector_heading(
-                panel,
-                &inspector.close_stop,
-                cx,
-            ))
+            .child(self.chart_inspector_heading(panel, &inspector.close_stop, cx))
             .children(
                 panel
                     .help
@@ -233,6 +245,7 @@ impl LiveDashboard {
     }
 
     fn chart_inspector_heading(
+        &self,
         panel: &Panel,
         close_stop: &ChartDataStop,
         cx: &mut Context<Self>,
@@ -243,9 +256,19 @@ impl LiveDashboard {
             .justify_between()
             .child(
                 div()
-                    .text_size(px(15.0))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(panel.title.clone()),
+                    .flex()
+                    .items_baseline()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .text_size(px(15.0))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(panel.title.clone()),
+                    )
+                    .children(
+                        self.board_range_text()
+                            .map(|range| div().text_color(rgb(ink::LABEL)).child(range)),
+                    ),
             )
             .child(
                 action("Close")
@@ -392,8 +415,9 @@ impl LiveDashboard {
     ) -> impl IntoElement {
         let mut headings = CHART_DATA_HEADINGS.map(String::from);
         headings[1] = self.chart_inspector_selected();
-        let rows = self.chart_inspector_rows(panel, inspector).into_iter();
-        let rows = rows.zip(&inspector.maximum_stops);
+        let rows = self.chart_inspector_rows(panel, inspector);
+        let marked = rows.iter().any(ChartDataRow::marked);
+        let rows = rows.into_iter().zip(&inspector.maximum_stops);
         let rows = rows.map(|(row, stop)| Self::chart_inspector_table_row(panel, row, stop, cx));
 
         div()
@@ -401,6 +425,12 @@ impl LiveDashboard {
             .mt(px(8.0))
             .child(chart_data_row(headings, None, None).text_color(rgb(ink::LABEL)))
             .children(rows.collect::<Vec<_>>())
+            .children(marked.then(|| {
+                div()
+                    .mt(px(8.0))
+                    .text_color(rgb(ink::LABEL))
+                    .child(CHART_DATA_PARTIAL_NOTE)
+            }))
     }
 
     /// One row of the table, with the control that holds its maximum where it names a reading.
@@ -433,6 +463,7 @@ impl LiveDashboard {
                     color: line_color(panel, line, value),
                     cells: chart_data_cells((panel, line, format), selected, summary),
                     place: summary.maximum.and_then(|maximum| maximum.place),
+                    partial: summary.partial,
                 }
             })
             .collect()
@@ -492,12 +523,6 @@ fn chart_data_cells(
     summary: &SampleSummary,
 ) -> [String; 6] {
     let of = (panel, line, format);
-    let available = format!("{} of {}", summary.available, summary.total);
-    let available = if summary.partial > 0 {
-        format!("{available}, {} partial", summary.partial)
-    } else {
-        available
-    };
     let mean = if line_state(panel, line, None).is_some() {
         String::new()
     } else {
@@ -517,7 +542,7 @@ fn chart_data_cells(
         mean,
         highest_reading,
         chart_data_read_at(highest),
-        available,
+        format!("{} of {}", summary.available, summary.total),
     ]
 }
 
@@ -533,7 +558,7 @@ fn chart_data_reading(
 
 fn chart_data_partial(reading: String, partial: bool) -> String {
     if partial {
-        return format!("{reading} partial");
+        return format!("{CHART_DATA_PARTIAL_MARK} {reading}");
     }
     reading
 }
@@ -806,7 +831,7 @@ mod tests {
     }
 
     #[test]
-    fn a_partial_zero_qualifies_the_data_row_and_its_available_count() {
+    fn a_partial_zero_reads_as_at_least_that_much_and_counts_in_its_row() {
         // Goal: a zero from only some contributors is distinguishable from measured inactivity.
         // Method: inspect a line with a measured zero and a refused contribution at one tick.
         let mut panel = clocked_panel(1000, &[Some(0.0)]);
@@ -820,9 +845,10 @@ mod tests {
         let summaries = chart_summaries(&panel, panel.window);
         let cells = chart_data_cells((&panel, 0, Format::Percent), String::new(), &summaries[0]);
 
-        assert_eq!(cells[2], "0% partial");
-        assert_eq!(cells[3], "0% partial");
-        assert_eq!(cells[5], "1 of 1, 1 partial");
+        assert_eq!(cells[2], "≥ 0%");
+        assert_eq!(cells[3], "≥ 0%");
+        assert_eq!(cells[5], "1 of 1");
+        assert_eq!(summaries[0].partial, 1);
     }
 
     #[test]
@@ -840,9 +866,10 @@ mod tests {
         let summaries = chart_summaries(&panel, panel.window);
         let cells = chart_data_cells((&panel, 0, Format::Percent), String::new(), &summaries[0]);
 
-        assert_eq!(cells[2], "10% partial");
+        assert_eq!(cells[2], "≥ 10%");
         assert_eq!(cells[3], "20%");
-        assert_eq!(cells[5], "2 of 3, 1 partial");
+        assert_eq!(cells[5], "2 of 3");
+        assert_eq!(summaries[0].partial, 1);
     }
 
     #[test]

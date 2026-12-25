@@ -98,7 +98,7 @@ fn chart_data_opens_the_visible_series_statistics_and_closes(cx: &mut TestAppCon
     harness.driver.click("board-title:board-power");
 
     let cells = [
-        "chart-data:Whole Mac:Mean:49 W",
+        "chart-data:Whole Mac:Average:49 W",
         "chart-data:Whole Mac:Highest:90 W",
         "chart-data:Whole Mac:Readings:2 of 3",
     ]
