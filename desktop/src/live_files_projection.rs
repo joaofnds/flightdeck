@@ -292,10 +292,7 @@ pub fn page_panels(
     let mac = board_charts::Mac {
         levels: levels.as_ref(),
         memory_bytes: points.facts().and_then(|facts| facts.memory_bytes),
-        cores: points
-            .count()
-            .checked_sub(1)
-            .and_then(|newest| cpu_count(points, newest)),
+        cores: cpu_count(points),
     };
     let specifications = board_charts::board_specifications(graphs, mac);
 
@@ -367,15 +364,18 @@ fn files_levels(points: &Points) -> Option<[PerformanceLevel; 2]> {
         name: level.name.clone(),
         logical_cpus: level.logical_cpus,
     });
-    let newest = points.count().checked_sub(1)?;
-    crate::live_inventory::checked_levels(levels, cpu_count(points, newest))
+    crate::live_inventory::checked_levels(levels, cpu_count(points))
 }
 
-fn cpu_count(points: &Points, index: usize) -> Option<u64> {
+/// How many logical CPUs the newest of `points` that counts them has. The first tick after a missed
+/// one counts none, since they are counted by how far their readings changed.
+fn cpu_count(points: &Points) -> Option<u64> {
     if !points.lines().contains(&Line::LogicalCpus) {
         return None;
     }
-    points.value(index, Line::LogicalCpus)?.to_u64()
+    let mut newest_first = (0..points.count()).rev();
+    let count = newest_first.find_map(|index| points.value(index, Line::LogicalCpus))?;
+    count.to_u64()
 }
 
 /// The charts drawn over wall seconds that hold those of others to draw.

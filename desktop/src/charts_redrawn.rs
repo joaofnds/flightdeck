@@ -4,7 +4,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
-use super::content::{Content, Dot};
+use gpui::{Pixels, px};
+use num_traits::ToPrimitive;
+
+use super::content::{Content, Dot, Fill, Strip};
 use crate::live_plot::time::seconds_f64;
 
 /// What is drawn of the seconds one point stands for.
@@ -27,6 +30,10 @@ struct Layer {
 /// How many of the seconds within `seen` look another way in `after` than in `before`. The layers
 /// of a stack do where a stretch taller than a point has another color, since nobody sees less.
 pub(crate) fn redrawn(before: &Content, after: &Content, seen: &Range<f64>) -> usize {
+    redrawn_curves(before, after, seen) + redrawn_fills(before, after, seen)
+}
+
+fn redrawn_curves(before: &Content, after: &Content, seen: &Range<f64>) -> usize {
     let point = after.scale.map_or(0.0, |scale| {
         (scale.maximum - scale.minimum) / f32::from(after.strip.height)
     });
@@ -106,6 +113,60 @@ fn redrawn_layers(before: &[Layer], after: &[Layer], least: f32) -> bool {
         }
     }
     false
+}
+
+/// How many of the seconds within `seen` have a row in another color. Where a pixel of the screen
+/// holds several, one of them stands for all.
+fn redrawn_fills(before: &Content, after: &Content, seen: &Range<f64>) -> usize {
+    let within = (seen.start.ceil().to_u64(), seen.end.floor().to_u64());
+    let every = (1.0 / after.strip.pixels_per_second).ceil().to_usize();
+    let ((Some(first), Some(end)), Some(every)) = (within, every) else {
+        unreachable!("a chart's seconds fit the clock");
+    };
+    let colors = |content: &Content, row: u32| {
+        let fills = content.fills.iter();
+        let fills: Vec<_> = fills.filter(|fill| fill_row(fill) == row).collect();
+        let seconds = (first..end).step_by(every);
+        redrawn_fills_colors(&fills, seconds.map(|second| middle(content.strip, second)))
+    };
+    let fills = before.fills.iter().chain(&after.fills);
+    let rows: BTreeSet<u32> = fills.map(fill_row).collect();
+    let mut parted = BTreeSet::new();
+    for row in rows {
+        let (before, after) = (colors(before, row), colors(after, row));
+        let places = before.iter().zip(&after).enumerate();
+        parted.extend(
+            places
+                .filter(|(_, (before, after))| before != after)
+                .map(|(at, _)| at),
+        );
+    }
+    parted.len() * every
+}
+
+/// What tells the row of `fill` from the others of its chart.
+fn fill_row(fill: &Fill) -> u32 {
+    f32::from(fill.down.start).to_bits()
+}
+
+/// Where the middle of `second` lies from the left edge of `strip`.
+fn middle(strip: Strip, second: u64) -> Pixels {
+    let half = strip.pixels_per_second / f64::from(strip.scale) / 2.0;
+    strip.x(second) + px(half.to_f32().unwrap_or(f32::MAX))
+}
+
+/// The color at each of `places`, which go up, in a row filled with `fills`, none where it is
+/// empty.
+fn redrawn_fills_colors(fills: &[&Fill], places: impl Iterator<Item = Pixels>) -> Vec<Option<u32>> {
+    let mut left = fills;
+    let color = |place: Pixels| {
+        // Those that end before this place are done with.
+        let past = left.iter().take_while(|fill| fill.across.end <= place);
+        left = &left[past.count()..];
+        let here = left.first().filter(|fill| fill.across.start <= place);
+        here.map(|fill| fill.color)
+    };
+    places.map(color).collect()
 }
 
 #[cfg(test)]

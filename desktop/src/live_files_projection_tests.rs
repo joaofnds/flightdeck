@@ -137,6 +137,39 @@ fn a_frequency_line_distinguishes_idle_cores_from_missing_clocks_in_the_visible_
 }
 
 #[test]
+fn a_second_that_counts_no_cores_leaves_the_rows_of_the_cores_as_they_were() {
+    // Goal: the first second after a missed one, which has no change of any CPU's ticks to count
+    // the CPUs by, does not lay the graph of the cores out again. Method: chart three seconds of
+    // a Mac of two CPUs, then those and one after a missed second.
+    let path = recording_path("files-cores-uncounted");
+    let recording = Recording::open(&path).unwrap();
+    let mut appender = appender_start(&recording, [1; 16]);
+    let mut second = Second::new();
+    for tick in 0..4 {
+        cpu_second_at(&mut second, MORNING + tick, tick);
+        if tick == 3 {
+            second.tick.elapsed_ns = None;
+        }
+        let outcome = appender.append(&second, |_| unreachable!("no process is appended"));
+        assert_eq!(outcome, Outcome::Written);
+    }
+    appender.close();
+    let form = |seconds: Range<u64>| {
+        let mut points = Points::new(&page_lines(&shipped().graphs, Shown::Every));
+        Reader::new()
+            .read(&path, seconds.clone(), PLOT_PIXELS, &mut points)
+            .unwrap();
+        chart(&points, seconds, "board-cores").board.form.clone()
+    };
+
+    let counted = form(MORNING..MORNING + 3);
+
+    let cores = counted.core_levels().iter().map(|level| level.cores);
+    assert_eq!(cores.sum::<usize>(), 2);
+    assert_eq!(form(MORNING..MORNING + 4), counted);
+}
+
+#[test]
 fn the_chart_draws_every_second_of_its_range() {
     // Goal: a chart draws the seconds its range covers, so a range past the sixteen minutes a
     // chart once drew in full detail shows every second read for it.

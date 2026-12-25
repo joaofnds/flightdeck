@@ -4,8 +4,10 @@ use gpui::px;
 use serde_json::json;
 
 use super::redrawn;
+use crate::charts::board::BoardForm;
 use crate::charts::content::Content;
 use crate::charts::content::tests::{panel_of, whole};
+use crate::charts::cores::CoreLevel;
 use crate::data::Panel;
 use crate::live_plot::Look;
 
@@ -82,4 +84,57 @@ fn a_layer_that_reads_nothing_is_no_change() {
     let after = stack(&[(BLUE, 20.0), (AMBER, 30.0)]);
 
     assert_eq!(redrawn(&before, &after, &SEEN), 0);
+}
+
+/// Two cores over the minute, on a plot `width` points wide. The first reads `readings`, and the
+/// second is a tenth busy all along.
+fn cores(readings: &[Option<f32>], width: f32) -> Content {
+    let mut panel = panel_of(&json!({
+        "id": "cores", "title": "Cores", "unit": "%",
+        "lines": [
+            {"name": "Core 1", "color": BLUE, "values": readings},
+            {"name": "Core 2", "color": BLUE, "values": vec![10.0; 60]},
+        ],
+    }));
+    let level = CoreLevel {
+        name: "Super".into(),
+        cores: 2,
+    };
+    panel.board.form = BoardForm::Cores(vec![level]);
+    whole((&panel, Look::Page), px(width))
+}
+
+#[test]
+fn a_cell_that_leaves_comes_or_turns_is_redrawn() {
+    // Goal: a graph of cells that loses a column for a second, as the cores' once did at both
+    // ends, does not pass for one that goes on. Method: change one core's reading at both ends of
+    // the minute, once to none and once to another, and compare each way round.
+    let full = vec![Some(40.0); 60];
+    let mut cut = full.clone();
+    (cut[0], cut[59]) = (None, None);
+    let mut busier = full.clone();
+    (busier[0], busier[59]) = (Some(90.0), Some(90.0));
+    let [full, cut, busier] = [full, cut, busier].map(|readings| cores(&readings, 480.0));
+
+    assert_eq!(redrawn(&full, &full, &SEEN), 0);
+    assert_eq!(redrawn(&full, &cut, &SEEN), 2);
+    assert_eq!(redrawn(&cut, &full, &SEEN), 2);
+    assert_eq!(redrawn(&full, &busier, &SEEN), 2);
+    assert_eq!(redrawn(&full, &cut, &(1001.0..1059.0)), 0);
+}
+
+#[test]
+fn cells_of_less_than_a_pixel_are_compared_a_pixel_at_a_time() {
+    // Goal: comparing a graph of a day costs no more than the graph is wide. Method: draw the
+    // minute 32 pixels wide, two seconds a pixel, in cells a few pixels wide, and lose the second
+    // half of it. The pixel between two cells is empty either way.
+    let full = vec![Some(40.0); 60];
+    let mut half = full.clone();
+    half[30..].fill(None);
+
+    let [full, half] = [full, half].map(|readings| cores(&readings, 16.0));
+
+    let changed = redrawn(&full, &half, &SEEN);
+    assert_eq!(changed % 2, 0);
+    assert!((15..=30).contains(&changed), "{changed}");
 }
