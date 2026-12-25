@@ -1,6 +1,6 @@
 //! The Apps of a board, in its stacked graphs and its table. The graphs share one color for each
 //! App, so a color means the same App in every graph and in the table.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::ops::Range;
 
 use recording_files::ReadError;
@@ -143,10 +143,16 @@ impl BoardColors {
     }
 }
 
+/// The most owners whose last color a palette remembers after another took it.
+const LEFT_MAX: usize = 100;
+
 /// Who holds each color of a palette, in the palette's order.
 #[derive(Clone, Default)]
 struct Holders {
     held: Vec<Holder>,
+    /// Those another owner took the color of, with its place in the palette, the last to lose it
+    /// at the end.
+    left: VecDeque<(AppKeyed, usize)>,
     /// How many times colors were given out.
     turns: u64,
 }
@@ -165,36 +171,62 @@ impl Holders {
         Some(colors[slot])
     }
 
-    /// Gives each of `wanted` one of `count` colors. One that has a color keeps it. The others take
-    /// a free one, or that of the owner no chart has drawn for longest, so an App that comes back
-    /// soon has its own again.
+    fn holds(&self, owner: &AppKeyed) -> bool {
+        self.held.iter().any(|holder| holder.owner == *owner)
+    }
+
+    /// Gives each of `wanted` one of `count` colors. One that has a color keeps it, and one that
+    /// lost its own has it again unless its holder is wanted too, so a look at another range
+    /// leaves the colors of this one as they were. The others take a free one, or that of the
+    /// owner no chart has drawn for longest.
     fn give(&mut self, wanted: &[AppKeyed], count: usize) {
         assert!(wanted.len() <= count);
         self.turns += 1;
-        let drawn = self.turns;
         for holder in &mut self.held {
             if wanted.contains(&holder.owner) {
-                holder.drawn = drawn;
+                holder.drawn = self.turns;
             }
         }
         for owner in wanted {
-            if self.held.iter().any(|holder| holder.owner == *owner) {
+            let left = self.left.iter().find(|(left, _)| left == owner);
+            let slot = left.map(|&(_, slot)| slot);
+            if let Some(slot) = slot.filter(|&slot| self.held[slot].drawn < self.turns) {
+                self.take(slot, owner);
+            }
+        }
+        for owner in wanted {
+            if self.holds(owner) {
                 continue;
             }
-            let holder = Holder {
-                owner: owner.clone(),
-                drawn,
-            };
             if self.held.len() < count {
-                self.held.push(holder);
+                self.held.push(Holder {
+                    owner: owner.clone(),
+                    drawn: self.turns,
+                });
                 continue;
             }
-            let Some(oldest) = self.held.iter_mut().min_by_key(|holder| holder.drawn) else {
+            let holders = self.held.iter().enumerate();
+            let Some((oldest, _)) = holders.min_by_key(|(_, holder)| holder.drawn) else {
                 unreachable!("a palette has colors");
             };
-            assert!(oldest.drawn < drawn);
-            *oldest = holder;
+            self.take(oldest, owner);
         }
+    }
+
+    /// Gives `owner` the color at `slot` of the palette, whose holder no chart draws now.
+    fn take(&mut self, slot: usize, owner: &AppKeyed) {
+        let holder = Holder {
+            owner: owner.clone(),
+            drawn: self.turns,
+        };
+        let before = std::mem::replace(&mut self.held[slot], holder);
+        assert!(before.drawn < self.turns);
+        self.left.retain(|(left, _)| left != owner);
+        self.left.push_back((before.owner, slot));
+        if self.left.len() > LEFT_MAX {
+            self.left.pop_front();
+        }
+        assert!(self.left.len() <= LEFT_MAX);
     }
 }
 

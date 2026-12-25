@@ -68,3 +68,49 @@ fn the_app_gone_for_longest_gives_its_color_up_first() {
     assert_eq!(colors.color((names[0].0, &names[0].1)), Some(COLORS[0]));
     assert_eq!(colors.color((late.0, &late.1)), Some(COLORS[1]));
 }
+
+#[test]
+fn a_look_at_another_range_leaves_every_app_its_color() {
+    // Goal: the Apps of a range have the colors they had once the user comes back to it.
+    // Method: fill every color, show another range whose Apps take most of them, and come back.
+    let mut colors = BoardColors::default();
+    let names: Vec<_> = (0..COLORS.len())
+        .map(|index| app(&index.to_string()))
+        .collect();
+    colors.apps.give(&names, COLORS.len());
+    let others: Vec<_> = (0..COLORS.len() - 1)
+        .map(|index| app(&format!("other {index}")))
+        .collect();
+    let elsewhere = [&names[3..4], others.as_slice()].concat();
+    colors.apps.give(&elsewhere, COLORS.len());
+    assert_eq!(colors.color((names[0].0, &names[0].1)), None);
+
+    let back: Vec<_> = names.iter().rev().cloned().collect();
+    colors.apps.give(&back, COLORS.len());
+
+    let held: Vec<_> = names
+        .iter()
+        .map(|app| colors.color((app.0, &app.1)))
+        .collect();
+    assert_eq!(held, COLORS.map(Some));
+}
+
+#[test]
+fn a_returning_app_leaves_a_color_that_is_drawn() {
+    // Goal: an App never takes its old color from one a chart draws at the same time.
+    // Method: fill every color, let another App take the first, and ask for both.
+    let mut colors = BoardColors::default();
+    let names: Vec<_> = (0..COLORS.len())
+        .map(|index| app(&index.to_string()))
+        .collect();
+    colors.apps.give(&names, COLORS.len());
+    let late = app("late");
+    let without_first = [&names[1..], std::slice::from_ref(&late)].concat();
+    colors.apps.give(&without_first, COLORS.len());
+
+    let both = [names[0].clone(), late.clone()];
+    colors.apps.give(&both, COLORS.len());
+
+    assert_eq!(colors.color((late.0, &late.1)), Some(COLORS[0]));
+    assert_eq!(colors.color((names[0].0, &names[0].1)), Some(COLORS[1]));
+}
