@@ -590,13 +590,19 @@ impl Inspection {
         self.error = None;
     }
 
+    /// Opens the card of the result at `index`, beside the results.
     fn select(&mut self, index: usize) {
-        // A fresh detail may already include an exit or retention change
-        // since this list was read. Never present the two generations together.
-        let Some(list) = self.matches.take() else {
+        let Some(list) = &self.matches else {
             return;
         };
-        self.selected = Some(list.members[index].clone());
+        let member = list.members[index].clone();
+        self.deselect();
+        self.selected = Some(member);
+    }
+
+    /// Closes the card, which leaves the results as they are.
+    fn deselect(&mut self) {
+        self.selected = None;
         #[cfg(feature = "automation")]
         {
             self.reveal = None;
@@ -605,25 +611,25 @@ impl Inspection {
         self.error = None;
     }
 
-    /// The oldest second the list or the card was read from, on the recording's clock.
+    /// The oldest second the list and the card were read from, on the recording's clock.
     fn first_stamp(&self) -> Option<u64> {
         let detail = self.detail.as_ref().and_then(|detail| detail.first_stamp);
-        detail.or_else(|| self.matches.as_ref()?.first_stamp)
+        let list = self.matches.as_ref().and_then(|list| list.first_stamp);
+        detail.into_iter().chain(list).min()
     }
 
     fn request(&self) -> Option<Request> {
         if self.window.is_some() && self.held.is_none() {
             return None;
         }
-        if self.error.is_some() || self.detail.is_some() {
+        if self.error.is_some() {
             return None;
         }
-        if let Some(selected) = &self.selected {
-            return Some(Request::Inspect(selected.clone()));
+        if self.matches.is_none() {
+            return Some(Request::Find(self.text.clone()));
         }
-        self.matches
-            .is_none()
-            .then(|| Request::Find(self.text.clone()))
+        let selected = self.selected.as_ref().filter(|_| self.detail.is_none())?;
+        Some(Request::Inspect(selected.clone()))
     }
 }
 
@@ -638,7 +644,10 @@ impl Work {
         let cutoff = recording_files::read::kept_from(&self.path);
         let first_stamp = match &answer {
             Ok(Some(Answer::Found(matches))) => matches.first_stamp,
-            Ok(Some(Answer::Inspected(detail))) => detail.first_stamp,
+            // The list the card was picked from stays beside it.
+            Ok(Some(Answer::Inspected(detail))) => detail
+                .first_stamp
+                .map(|first| self.first_stamp.map_or(first, |list| list.min(first))),
             Ok(Some(Answer::Retained)) => self.first_stamp,
             Ok(Some(Answer::Changed(_)) | None) | Err(_) => None,
         };

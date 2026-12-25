@@ -2005,8 +2005,8 @@ fn process_find_lists_the_processes_of_the_range(cx: &mut TestAppContext) {
 #[gpui::test]
 fn process_open_shows_the_counters_of_a_listed_process(cx: &mut TestAppContext) {
     // Goal: process open presses Details of the result with the key page answers, so page
-    // answers the process's card, and process results goes back to the list it was picked
-    // from.
+    // answers the process's card beside the list it was picked from, and process results closes
+    // the card.
     // Method: record three seconds of every reading, whose process 101 runs on with no exit
     // recorded, open the process search, send process open with that process's key, read the
     // card from page, send process results, and read the list.
@@ -2022,7 +2022,7 @@ fn process_open_shows_the_counters_of_a_listed_process(cx: &mut TestAppContext) 
     let listed = harness.driver.page()["process"].clone();
 
     assert_eq!(opened["controls"], json!(["apps", "graphs", "results"]));
-    assert_eq!(opened["results"], json!([]));
+    assert_eq!(opened["results"], listed["results"]);
     assert_eq!(
         opened["detail"],
         json!({

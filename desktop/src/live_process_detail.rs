@@ -16,9 +16,10 @@ use recording_files::read::incident::search::{Group, Matches, Member};
 use super::{ConnectionPage, Detail, HeldSample, Inspection, LiveDashboard, Transfer};
 use crate::chart_axes::{clock, date_with_zone};
 use crate::charts::{BLUE, FOCUS_RING, ORANGE};
-use crate::live_board::{PAGE_PADDING, ink};
+use crate::live_board::{GAP, PAGE_PADDING, ink};
 use crate::live_controls::{action, surface};
 use crate::live_dashboards::Shipped;
+use crate::live_icons::{Icon, icon};
 use crate::live_projection::AppKeyed;
 use num_traits::ToPrimitive;
 
@@ -32,7 +33,7 @@ mod results;
 const PAGE: usize = 8;
 const UNKNOWN_APP: &str = "Unknown App";
 const FACT_LABEL_WIDTH: f32 = 112.0;
-const CARD_WIDTH_MAX: f32 = 760.0;
+const CARD_WIDTH: f32 = 380.0;
 const NO_READING: &str = "No reading at this second. Go back to pick another.";
 /// What a search of a longer range than it reads says of the hour it covers.
 const NEWEST_HOUR: &str = "Only the newest hour of the range is searched. To search another \
@@ -46,10 +47,17 @@ enum Body<'panel> {
     NoReading,
     /// The read failed, for the reason given.
     Failed(String),
-    /// The process picked from the results, and its counters once they are read.
-    Process(&'panel Member, Option<&'panel Detail>),
     Results(&'panel Rc<Matches>),
     Searching,
+}
+
+/// What the card of the process picked from the results shows.
+enum Card<'panel> {
+    /// The read failed, for the reason given.
+    Failed(&'panel Member, &'static str),
+    /// Its counters are being read.
+    Reading(&'panel Member),
+    Read(&'panel Member, &'panel Detail),
 }
 
 impl LiveDashboard {
@@ -100,15 +108,15 @@ impl LiveDashboard {
                     })))
                     .child(reason),
             ),
-            Body::Process(member, detail) => body.child(
+            Body::Results(matches) => body.child(
                 div()
-                    .id("process-card")
+                    .flex()
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
-                    .child(process_detail(member, detail, cx)),
+                    .gap(px(GAP))
+                    .child(panel.results(matches, cx))
+                    .children(panel.card().map(|card| process_card(&card, cx))),
             ),
-            Body::Results(matches) => body.child(panel.results(matches, cx)),
             Body::Searching => body.child(note(SEARCHING)),
         };
         Some(body.into_any_element())
@@ -127,10 +135,22 @@ impl LiveDashboard {
         self.process_change(cx, Inspection::reset);
     }
 
-    /// Leaves the process shown for the results it was picked from, as Back to results does.
+    /// Closes the card beside the results, as Close does.
     pub(crate) fn process_results_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.process_search_focus(window, cx);
-        self.process_change(cx, Inspection::reset);
+        self.process_card_close(cx);
+    }
+
+    /// Closes the card beside the results. Whether one was open.
+    pub(crate) fn process_card_close(&mut self, cx: &mut Context<Self>) -> bool {
+        let reads = self.process_reads.borrow();
+        let panel = reads.inspection.as_ref();
+        let open = panel.is_some_and(|panel| panel.selected.is_some());
+        drop(reads);
+        if open {
+            self.process_change(cx, Inspection::deselect);
+        }
+        open
     }
 
     /// Searches the whole range the charts showed and no longer the held second alone, as Whole
@@ -257,15 +277,6 @@ impl Inspection {
     /// The controls of the search, its field at the end, where the table of Apps has its own.
     fn filters(&self, cx: &mut Context<LiveDashboard>) -> Div {
         let mut filters = div().flex().items_center().flex_shrink_0().gap(px(8.0));
-        if self.results_back_shown() {
-            filters = filters
-                .child(action("Show in graphs").on_click(
-                    cx.listener(|page, _, window, cx| page.process_follow_shown(window, cx)),
-                ))
-                .child(action("Back to results").on_click(
-                    cx.listener(|page, _, window, cx| page.process_results_back(window, cx)),
-                ));
-        }
         if self.whole_range_available() {
             filters =
                 filters.child(action("Whole range").on_click(
@@ -276,34 +287,39 @@ impl Inspection {
         filters.child(self.field.clone())
     }
 
-    /// Whether the page shows Back to results and Show in graphs, which it does over a process it
-    /// read.
-    fn results_back_shown(&self) -> bool {
-        self.selected.is_some() && self.error.is_none()
-    }
-
     /// What the page shows under the search's controls.
     fn body(&self) -> Body<'_> {
         if self.window.is_some() && self.held.is_none() {
             return Body::NoReading;
         }
-        if let Some(error) = &self.error {
-            return Body::Failed(match error {
-                ReadError::Refused if self.selected.is_some() => {
-                    "The recording no longer gives this process.".into()
-                }
-                ReadError::Refused => "The recording changed while its processes were read.".into(),
-                ReadError::Unreadable(kind) => format!("macOS cannot read the recording: {kind}."),
-            });
+        match (&self.matches, &self.error) {
+            // The card says why its own read failed.
+            (Some(matches), _) => Body::Results(matches),
+            (None, Some(ReadError::Refused)) => {
+                Body::Failed("The recording changed while its processes were read.".into())
+            }
+            (None, Some(ReadError::Unreadable(kind))) => {
+                Body::Failed(format!("macOS cannot read the recording: {kind}."))
+            }
+            (None, None) => Body::Searching,
         }
-        if let Some(member) = &self.selected {
-            return Body::Process(member, self.detail.as_deref());
-        }
+    }
 
-        match &self.matches {
-            Some(matches) => Body::Results(matches),
-            None => Body::Searching,
-        }
+    /// The card beside the results, none while no process is picked and while the results
+    /// themselves are not read.
+    fn card(&self) -> Option<Card<'_>> {
+        self.matches.as_ref()?;
+        let member = self.selected.as_ref()?;
+        Some(match (&self.error, &self.detail) {
+            (Some(ReadError::Refused), _) => {
+                Card::Failed(member, "The recording no longer gives this process.")
+            }
+            (Some(ReadError::Unreadable(_)), _) => {
+                Card::Failed(member, "macOS cannot read the recording.")
+            }
+            (None, None) => Card::Reading(member),
+            (None, Some(detail)) => Card::Read(member, detail),
+        })
     }
 }
 
@@ -334,34 +350,80 @@ pub(super) fn note(text: impl Into<gpui::SharedString>) -> Div {
         .child(text.into())
 }
 
-fn process_detail(
-    member: &Member,
-    detail: Option<&Detail>,
-    cx: &mut Context<LiveDashboard>,
-) -> Div {
-    let Some(detail) = detail else {
-        // A refresh may find that even the selected identity has expired.
-        return div().child(note(READING_COUNTERS));
+/// The card of a process beside the results it was picked from.
+fn process_card(card: &Card<'_>, cx: &mut Context<LiveDashboard>) -> Div {
+    let (Card::Failed(member, _) | Card::Reading(member) | Card::Read(member, _)) = card;
+    let name = group_name(&member.group);
+    let owner = owner_name(&member.group);
+    let close = div()
+        .id("process-card-close")
+        .debug_selector(|| "Close".into())
+        .role(gpui::Role::Button)
+        .aria_label("Close")
+        .p(px(4.0))
+        .rounded(px(5.0))
+        .cursor_pointer()
+        .focusable()
+        .tab_stop(true)
+        .focus_visible(crate::charts::focus_ring)
+        .text_color(rgb(ink::LABEL))
+        .hover(|style| style.bg(rgb(ink::RAISED)).text_color(rgb(ink::TEXT)))
+        .on_click(cx.listener(|page, _, window, cx| page.process_results_back(window, cx)))
+        .child(icon(Icon::Close));
+    let heading = div()
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .gap(px(8.0))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(px(15.0))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child(name.clone()),
+        )
+        .child(close);
+    let shown = match card {
+        Card::Failed(_, reason) => {
+            let reason = *reason;
+            note(reason).debug_selector(move || reason.into())
+        }
+        Card::Reading(_) => note(READING_COUNTERS),
+        Card::Read(member, detail) => process_detail(member, detail, cx),
     };
+    surface()
+        .w(px(CARD_WIDTH))
+        .flex_shrink_0()
+        .flex()
+        .flex_col()
+        .overflow_hidden()
+        .p(px(16.0))
+        .gap(px(12.0))
+        .child(heading)
+        .children((owner != name).then(|| note(owner).truncate()))
+        .child(
+            div()
+                .id("process-card")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .child(shown),
+        )
+}
+
+fn process_detail(member: &Member, detail: &Detail, cx: &mut Context<LiveDashboard>) -> Div {
     let name = group_name(&member.group);
     let pid = member.identity.pid;
     let selector = format!(
         "process-detail:{name}:{pid}:{}:{}",
         member.boot, member.identity.unique_id
     );
-    let owner = owner_name(&member.group);
-    surface()
-        .max_w(px(CARD_WIDTH_MAX))
+    div()
         .flex()
         .flex_col()
-        .p(px(16.0))
-        .gap(px(8.0))
-        .child(
-            div()
-                .text_size(px(16.0))
-                .child(process_detail_title(member)),
-        )
-        .when(owner != name, |card| card.child(note(owner)))
+        .gap(px(12.0))
         .debug_selector(move || selector.clone())
         .child(
             facts()
@@ -369,7 +431,17 @@ fn process_detail(
                 .children(detail.held.as_ref().map(|held| held.view(cx))),
         )
         .children(lifetime_known(detail).then(|| process_lifetime(detail)))
-        .child(note(process_detail_identity(member)))
+        .child(
+            facts()
+                .child(fact("PID", pid.to_string()))
+                .child(fact("Kernel ID", member.identity.unique_id.to_string()))
+                .child(fact("Boot", format!("{:032x}", member.boot)).text_size(px(11.0))),
+        )
+        .child(
+            div().flex().child(action("Show in graphs").on_click(
+                cx.listener(|page, _, window, cx| page.process_follow_shown(window, cx)),
+            )),
+        )
 }
 
 fn process_memory(bytes: Option<u64>) -> String {
@@ -675,21 +747,6 @@ impl NetworkReading {
             .child(div().flex_1().child(format!("Received {received}")))
             .child(div().flex_1().child(format!("Sent {sent}")))
     }
-}
-
-/// The process's executable and PID, which head its card.
-fn process_detail_title(member: &Member) -> String {
-    let name = group_name(&member.group);
-
-    format!("{name} · PID {}", member.identity.pid)
-}
-
-/// The identity the kernel gave the process and the boot it ran in.
-fn process_detail_identity(member: &Member) -> String {
-    format!(
-        "Kernel ID {} · Boot {:032x}",
-        member.identity.unique_id, member.boot
-    )
 }
 
 /// What the recording read of the process in the stretch searched, or at the second held.

@@ -5,11 +5,10 @@ use recording_files::read::incident::search::{Matches, Member};
 use serde_json::{Value, json};
 
 use super::{
-    Body, Detail, Inspection, LifetimeAmount, LiveDashboard, MINIMUM_REASON, NO_READING,
+    Body, Card, Detail, Inspection, LifetimeAmount, LiveDashboard, MINIMUM_REASON, NO_READING,
     READING_COUNTERS, SEARCHING, counter_values_texts, duration, group_name, owner_name,
-    placement_labels, placement_split, process_detail_identity, process_detail_title,
-    process_memory, process_summary_minimum, process_summary_ran, process_summary_rate,
-    process_summary_status, process_summary_total,
+    placement_labels, placement_split, process_memory, process_summary_minimum,
+    process_summary_ran, process_summary_rate, process_summary_status, process_summary_total,
     results::{result_row_context, result_row_use, results_caption},
     time_exact,
 };
@@ -37,13 +36,18 @@ impl LiveDashboard {
         match panel.body() {
             Body::NoReading => report["notice"] = json!(NO_READING),
             Body::Failed(reason) => report["notice"] = json!(reason),
-            Body::Process(member, detail) => report["detail"] = report_detail(member, detail),
             Body::Results(matches) => {
                 report["caption"] = json!(results_caption(matches, &panel.text));
                 report["results"] = report_results(matches);
             }
             Body::Searching => report["notice"] = json!(SEARCHING),
         }
+        report["detail"] = match panel.card() {
+            None => Value::Null,
+            Some(Card::Failed(_, reason)) => json!({"notice": reason}),
+            Some(Card::Reading(_)) => json!({"notice": READING_COUNTERS}),
+            Some(Card::Read(member, detail)) => report_detail(member, detail),
+        };
         report
     }
 
@@ -132,8 +136,11 @@ impl Inspection {
         let body = self.body();
         let shown = [
             ("apps", true),
-            ("graphs", self.results_back_shown()),
-            ("results", self.results_back_shown()),
+            (
+                "graphs",
+                matches!(self.card(), Some(Card::Reading(_) | Card::Read(..))),
+            ),
+            ("results", self.selected.is_some()),
             ("whole-range", self.whole_range_available()),
             ("retry", matches!(body, Body::Failed(_))),
         ];
@@ -172,12 +179,8 @@ fn report_key(member: &Member) -> String {
     format!("{:032x}:{}", member.boot, member.identity.unique_id)
 }
 
-/// The card of the process picked from the results, line by line, or the notice that stands
-/// for it until its counters are read.
-fn report_detail(member: &Member, detail: Option<&Detail>) -> Value {
-    let Some(detail) = detail else {
-        return json!({"notice": READING_COUNTERS});
-    };
+/// The card of the process picked from the results, line by line.
+fn report_detail(member: &Member, detail: &Detail) -> Value {
     let name = group_name(&member.group);
     let owner = owner_name(&member.group);
     let total = process_summary_total(detail);
@@ -224,4 +227,19 @@ fn report_detail(member: &Member, detail: Option<&Detail>) -> Value {
         report["descriptors"] = page.counts();
     }
     report
+}
+
+/// The process's executable and PID, as one line.
+fn process_detail_title(member: &Member) -> String {
+    let name = group_name(&member.group);
+
+    format!("{name} · PID {}", member.identity.pid)
+}
+
+/// The identity the kernel gave the process and the boot it ran in.
+fn process_detail_identity(member: &Member) -> String {
+    format!(
+        "Kernel ID {} · Boot {:032x}",
+        member.identity.unique_id, member.boot
+    )
 }

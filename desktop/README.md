@@ -157,12 +157,13 @@ gives the key of a process.
 `process details` presses Details beside the process singled out, which opens the search at its
 card. While the search is open `page` answers under `process` the stretch it
 searches, its text, the controls it shows, then its notice, the results it lists, the busiest
-first with the CPU time and the most memory of each, or the card of the process picked from them. `process search TEXT` leaves the search field holding the
+first with the CPU time and the most memory of each, and the card of the process picked from them,
+which stands beside them. `process search TEXT` leaves the search field holding the
 text. `process follow PROCESS_KEY` presses the row of the result with the key it answers under
 `process`, which goes back to a page of graphs with that process alone in them, and `process open
 PROCESS_KEY` presses the row's Details, which opens the card. `process` with a word of `controls`
-presses that control: `apps` goes back to the page behind, `results` to the results, `graphs` from
-the card to the graphs, `whole-range` searches past the held second, and `retry` reads again.
+presses that control: `apps` goes back to the page behind, `results` closes the card, `graphs` goes
+from the card to the graphs, `whole-range` searches past the held second, and `retry` reads again.
 
 With a second held, `page` reports the process card's `process.detail.memory`.
 `resident` and `footprint` give the displayed readings. `resident_bytes` and
@@ -642,14 +643,14 @@ than an hour it covers the newest hour and says so. With a second held it covers
 **Whole range** goes back to the range. The interval stays fixed while you search. The list
 shows up to 128 matches, the ones that used most CPU, with a bar for when each ran. Narrow the search
 to find a job beyond the limit. Press a match to follow that process alone through every graph, or
-its **Details** to open its card, where **Show in graphs** does the same. On the card the
+its **Details** to open its card beside the list, where **Show in graphs** does the same. On the card the
 boot and kernel ID distinguish processes that reused a PID. A recorded start or executable change can
 identify a short job even if it ended before the next sample.
 
 To find which instance of a program grew, hold a second and open a result's **Details**.
 **Resident memory** shows the memory it had in RAM and **Memory footprint** the
 memory macOS charged to it. Both can be read on the first sample.
-Use **Back to results** to compare another instance at the same second.
+Open another result's **Details** to compare another instance at the same second.
 To compare across seconds, check that the boot and kernel ID still match.
 
 The card shows when the process ran in the interval, the CPU it used while it ran and its most
@@ -664,9 +665,9 @@ when it collects the exit status. **At least** gives the last observed cumulativ
 the final reading could not be verified. The process may have run longer. This minimum can
 include work outside the selected range. It never contributes to **Unplaced**, rates or App
 totals. **Unavailable** means there is no trustworthy value to show. Ordinary recordings
-hold no lifetime evidence, so their cards leave it out. **Back to results** reads the
-interval again. **Back to** the page behind, or Escape, returns to the charts. Search and
-inspection share one background worker.
+hold no lifetime evidence, so their cards leave it out. Escape closes the card, and then, as
+**Back to** the page behind does, returns to the charts. Search and inspection share one
+background worker.
 
 Live charts keep scrolling under the pointer. The cursor stays with the pointer and every module
 shows the reading passing beneath it. The card beside the pointer starts with the layer or line

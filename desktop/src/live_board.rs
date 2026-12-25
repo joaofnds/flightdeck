@@ -28,7 +28,7 @@ pub(crate) const ROWS_MAX: u16 = 24;
 /// The last row a module may end on, so a page has an end.
 pub(crate) const ROW_LAST: u16 = 240;
 pub(crate) const ROW_PITCH: f32 = 30.0;
-const GAP: f32 = 8.0;
+pub(crate) const GAP: f32 = 8.0;
 pub(crate) const PAGE_PADDING: f32 = 12.0;
 /// The window's width under which the modules flow in two columns, since a quarter of a narrower
 /// one leaves a chart no room.

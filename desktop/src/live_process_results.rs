@@ -41,6 +41,7 @@ impl Inspection {
             .children(rows);
         surface()
             .flex_1()
+            .min_w_0()
             .min_h_0()
             .flex()
             .flex_col()
@@ -66,7 +67,7 @@ impl Inspection {
             } else {
                 ["CPU time", "Memory", "PID"].map(str::to_owned)
             },
-            seen: self.results_compare().then(|| "Seen".into()),
+            seen: self.results_seen().then(|| "Seen".into()),
             details: div().into_any_element(),
         })
         .flex_shrink_0()
@@ -77,6 +78,11 @@ impl Inspection {
     /// Whether the results ran at different times, which those of one held second cannot have.
     fn results_compare(&self) -> bool {
         self.window.is_none()
+    }
+
+    /// Whether each row says when its process was seen, which gives way to the card beside them.
+    fn results_seen(&self) -> bool {
+        self.results_compare() && self.selected.is_none()
     }
 
     fn searched(&self) -> TimeWindow {
@@ -114,7 +120,7 @@ impl Inspection {
                 .results_compare()
                 .then(|| result_ran(&member.seen, self.searched())),
             readings: [cpu, memory, pid.to_string()],
-            seen: self.results_compare().then_some(seen),
+            seen: self.results_seen().then_some(seen),
             details: details.into_any_element(),
         });
         let row = row
@@ -129,7 +135,10 @@ impl Inspection {
             .cursor_pointer()
             .rounded(px(5.0))
             .text_color(rgb(ink::TEXT))
-            .hover(|style| style.bg(rgb(ink::RAISED)));
+            .hover(|style| style.bg(rgb(ink::RAISED)))
+            .when(self.selected.as_ref() == Some(member), |row| {
+                row.bg(rgb(ink::SELECTED))
+            });
         Self::choice(
             matches,
             cx,

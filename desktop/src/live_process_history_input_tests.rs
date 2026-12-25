@@ -151,11 +151,10 @@ fn a_tick_before_the_redraw_does_not_strand_a_process_search(cx: &mut TestAppCon
     let mut harness = open_example(cx);
     let driver = &mut harness.driver;
     open_search(driver);
-    open_card(driver, "worker:10:1:10");
 
-    driver.context.update(|window, cx| {
+    driver.context.update(|_, cx| {
         driver.view.update(cx, |page, cx| {
-            page.process_results_back(window, cx);
+            page.process_retry(cx);
             page.tick(cx);
         });
     });
@@ -206,6 +205,7 @@ fn a_process_detail_stops_showing_an_expired_process(cx: &mut TestAppContext) {
 
     assert!(!driver.reading_is_visible("process-detail:worker:10:1:10"));
     assert!(!driver.reading_is_visible("process-member:worker:10:1:10"));
+    driver.expect_readings(&["The recording no longer gives this process."]);
     harness.teardown();
 }
 
@@ -282,7 +282,8 @@ fn the_page_keeps_both_workers_after_the_last_second_they_ran(cx: &mut TestAppCo
 #[gpui::test]
 fn a_new_search_includes_a_program_change_since_the_previous_list(cx: &mut TestAppContext) {
     // The same creation exits as a helper after the worker list is on screen.
-    // The card reads the exit, and returning searches the recording again.
+    // The card reads the exit beside a list that stays as it was, and typing the PID again
+    // searches the recording again.
     use recording_files::second::{EventKind, ExitNoticed, SecondEvent};
     let mut harness = open_example(cx);
     let driver = &mut harness.driver;
@@ -312,8 +313,12 @@ fn a_new_search_includes_a_program_change_since_the_previous_list(cx: &mut TestA
         "process-detail:worker:10:1:10",
         "process-ran:10:59:55 – 10:59:59, then exited",
     ]);
-    assert!(!driver.reading_is_visible("process-member:worker:10:1:10"));
-    driver.click("Back to results");
+    driver.click("Close");
+    assert!(!driver.reading_is_visible("process-detail:worker:10:1:10"));
+    assert!(!driver.reading_is_visible("process-member:helper:10:1:10"));
+    driver.context.simulate_keystrokes("backspace");
+    driver.context.simulate_input("0");
+    driver.context.run_until_parked();
     driver.expect_readings(&[
         "process-member:worker:10:1:10",
         "process-member:helper:10:1:10",
@@ -363,6 +368,9 @@ fn process_search_keeps_the_run_of_the_pinned_reading(cx: &mut TestAppContext) {
     assert!(driver.reading_is_visible("process-member:helper:12:1:12"));
     open_card(driver, "worker:10:1:17");
     assert!(driver.reading_is_visible("process-detail:worker:10:1:17"));
+    driver.press("escape");
+    assert!(!driver.reading_is_visible("process-detail:worker:10:1:17"));
+    assert!(driver.reading_is_visible("process-member:worker:10:1:17"));
     driver.press("escape");
     assert!(driver.reading_is_visible(PROCESSES));
     harness.teardown();

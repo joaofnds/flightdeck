@@ -7,6 +7,7 @@ const ICON_SIZE: f32 = 16.0;
 pub(crate) enum Icon {
     Back,
     Chevron,
+    Close,
     Earlier,
     Follow,
     Forward,
@@ -33,6 +34,12 @@ pub(crate) fn icon(shape: Icon) -> AnyElement {
                 }
                 Icon::Chevron => {
                     icon_line(&mut path, [at(6.5, 9.5), at(12.0, 15.0), at(17.5, 9.5)]);
+                }
+                Icon::Close => {
+                    for (start, end) in [(6.5, 17.5), (17.5, 6.5)] {
+                        path.move_to(at(start, 6.5));
+                        path.line_to(at(end, 17.5));
+                    }
                 }
                 Icon::Later => icon_line(&mut path, [at(9.5, 6.5), at(15.0, 12.0), at(9.5, 17.5)]),
                 Icon::Follow => {
