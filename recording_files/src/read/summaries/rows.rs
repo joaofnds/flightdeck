@@ -4,13 +4,14 @@
 use std::io;
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use super::{Asked, DayListing, FileDecoder, Plan, Reader, SummarizedFile};
+use super::{Asked, DayListing, FileDecoder, FileOwners, Plan, Reader, SummarizedFile};
 use crate::ReadError;
 use crate::names::FileName;
 use crate::read::apps::row_owners_bytes;
 use crate::read::open_cache::{SharedBudget, charge};
+use crate::read::question::Question;
 use crate::read::{MINUTE_SECONDS, minute_seconds};
 
 mod file_rows;
@@ -22,6 +23,10 @@ use file_rows::FileRows;
 /// the app peaked at 403 to 422 MiB while six threads read a day of builds, and at 393 to 402
 /// while five did, in 3.6 s.
 const ROWS_THREADS_MAX: usize = 5;
+/// The threads of a read about one process alone, whose minutes name few owners. Following a
+/// process over the same day took 1.3 to 2.1 s on five threads and 0.8 to 1.5 s on eight, where the
+/// app peaked at 389 to 393 MiB. Twelve were little faster, and once peaked at 423.
+const ONE_PROCESS_THREADS_MAX: usize = 8;
 
 /// A minute file whose rows count for file `file` of those a pass answers.
 struct RowMinute {
@@ -46,6 +51,29 @@ impl SummarizedFile {
     pub(super) fn rows_reach(&self, plan: &Plan) -> bool {
         let (asked, read) = (self.rows_asked(plan), &self.spans.rows);
         read.start <= asked.start && asked.end <= read.end
+    }
+
+    /// What the rows of this file answer of `question`, none where it was not asked or where they
+    /// lost more than the sums of `file`, a later read of the same file, did.
+    fn rows_answer(&self, question: &Question, file: &Self) -> Option<Vec<Arc<FileOwners>>> {
+        if !(self.spans.questions.iter()).any(|asked| **asked == *question) {
+            return None;
+        }
+        let lost = self.owners_of(question).filter_map(|owners| owners.lost());
+        if !lost.eq((file.owners_of(question)).filter_map(|owners| owners.lost())) {
+            return None;
+        }
+        let owners = self.owners_of(question);
+        Some(
+            owners
+                .filter(|owners| owners.lost().is_none())
+                .cloned()
+                .collect(),
+        )
+    }
+
+    fn owners_of(&self, question: &Question) -> impl Iterator<Item = &Arc<FileOwners>> {
+        (self.spans.owners.iter()).filter(move |owners| owners.answers(question))
     }
 
     /// The minute files whose rows this file adds up, as file `file` of a pass.
@@ -83,25 +111,22 @@ impl Reader {
         if asked.unsaved().next().is_none() {
             return Ok(true);
         }
-        let mut minutes = Vec::new();
-        let mut answers = Vec::new();
-        for (place, file) in files.iter().enumerate() {
-            // The caller charged what every file but a day's holds already, a kept answer or the
-            // losses its sums count.
-            if matches!(file.name, FileName::Day { .. }) {
-                charge(left, row_owners_bytes(&file.spans.owners))?;
-            }
-            if file.rows_reach(plan) {
-                continue;
-            }
-            let own = file.row_minutes(answers.len(), &file.rows_asked(plan));
-            answers.push(FileRows::new(place, asked, own.len()));
-            minutes.extend(own);
+        let (minutes, answers) =
+            self.read_summaries_rows_unread((listing, plan), asked, files, left)?;
+        if minutes.is_empty() {
+            return Ok(true);
         }
+        let one_process =
+            (answers.iter().flat_map(FileRows::questions)).all(|question| question.pid().is_some());
+        let threads_max = if one_process {
+            ONE_PROCESS_THREADS_MAX
+        } else {
+            ROWS_THREADS_MAX
+        };
+        let threads = self.decode_threads.min(threads_max);
 
         let pass = RowPass {
             listing,
-            asked,
             files,
             answers: answers.into_iter().map(Mutex::new).collect(),
             kept: SharedBudget::new(*left),
@@ -109,7 +134,6 @@ impl Reader {
             stopped: AtomicBool::new(false),
             opened: AtomicU64::new(0),
         };
-        let threads = self.decode_threads.min(ROWS_THREADS_MAX);
         let read = self.files_decoded((minutes.len(), threads), |decoder, index| {
             pass.minute_read(decoder, &minutes[index])
         });
@@ -132,19 +156,79 @@ impl Reader {
         for answer in answers {
             assert_eq!(answer.minutes, 0);
             let file = &mut files[answer.place];
-            file.spans.rows = file.rows_asked(plan);
             file.spans.incomplete |= answer.incomplete;
             file.spans.owners.reserve_exact(answer.kept.len());
             file.spans.owners.extend(answer.kept);
         }
         Ok(true)
     }
+
+    /// Gives each of `files` what the last read kept of it, charged to `left`, and returns the
+    /// minutes whose rows are still to read and the answers they add up to.
+    fn read_summaries_rows_unread(
+        &self,
+        (listing, plan): (&DayListing<'_>, &Plan),
+        asked: Asked<'_>,
+        files: &mut [SummarizedFile],
+        left: &mut usize,
+    ) -> Result<(Vec<RowMinute>, Vec<FileRows>), ReadError> {
+        let mut minutes = Vec::new();
+        let mut answers = Vec::new();
+        for (place, file) in files.iter_mut().enumerate() {
+            // The caller charged what every file but a day's holds already, a kept answer or the
+            // losses its sums count.
+            if matches!(file.name, FileName::Day { .. }) {
+                charge(left, row_owners_bytes(&file.spans.owners))?;
+            }
+            if file.rows_reach(plan) {
+                continue;
+            }
+            let questions = self.read_summaries_rows_kept((listing, plan), asked, file, left)?;
+            file.spans.rows = file.rows_asked(plan);
+            if questions.is_empty() {
+                continue;
+            }
+            let own = file.row_minutes(answers.len(), &file.spans.rows);
+            answers.push(FileRows::new(place, &questions, own.len()));
+            minutes.extend(own);
+        }
+        Ok((minutes, answers))
+    }
+
+    /// Gives `file` the answers the last read kept of the same file to the questions of `asked`
+    /// only rows answer, charges `left` for them, and returns the questions still to answer.
+    /// Following one process over a day would otherwise list the day's processes again, and so
+    /// would letting go of it.
+    fn read_summaries_rows_kept(
+        &self,
+        (listing, plan): (&DayListing<'_>, &Plan),
+        asked: Asked<'_>,
+        file: &mut SummarizedFile,
+        left: &mut usize,
+    ) -> Result<Vec<Arc<Question>>, ReadError> {
+        let kept = (self.summarized.iter()).find(|kept| {
+            kept.spans.level == file.spans.level
+                && kept.spans.incomplete == file.spans.incomplete
+                && kept.stands(listing, plan, file.name)
+                && kept.rows_reach(plan)
+        });
+        let mut questions = Vec::new();
+        for question in asked.unsaved() {
+            let Some(answer) = kept.and_then(|kept| kept.rows_answer(question, file)) else {
+                questions.push(Arc::clone(question));
+                continue;
+            };
+            charge(left, row_owners_bytes(&answer))?;
+            charge(left, size_of::<Arc<FileOwners>>().strict_mul(answer.len()))?;
+            file.spans.owners.extend(answer);
+        }
+        Ok(questions)
+    }
 }
 
 /// What the threads that read the minutes of one pass share.
 struct RowPass<'a> {
     listing: &'a DayListing<'a>,
-    asked: Asked<'a>,
     files: &'a [SummarizedFile],
     answers: Vec<Mutex<FileRows>>,
     /// Bounds the answers the read keeps.
@@ -174,10 +258,21 @@ impl RowPass<'_> {
         decoder: &mut FileDecoder,
         minute: &RowMinute,
     ) -> Result<(), ReadError> {
-        let file = &self.files[self.answer(minute).place];
+        let (place, questions) = {
+            let answer = self.answer(minute);
+            (
+                answer.place,
+                answer.questions().cloned().collect::<Vec<_>>(),
+            )
+        };
+        let file = &self.files[place];
+        let asked = Asked {
+            lines: &[],
+            questions: &questions,
+        };
         let read = self.listing.opened(&minute.name).and_then(|opened| {
             self.opened.fetch_add(1, Ordering::Relaxed);
-            decoder.read_rows_spans(&opened, &minute.name, self.asked, file.spans.level)
+            decoder.read_rows_spans(&opened, &minute.name, asked, file.spans.level)
         });
         let rows = match read {
             Ok(rows) => Some(rows),
@@ -188,7 +283,7 @@ impl RowPass<'_> {
 
         let mut answer = self.answer(minute);
         if let Some(rows) = rows {
-            answer.minute_add(self.asked, rows)?;
+            answer.minute_add(rows)?;
         } else {
             answer.minute_refused(file, minute.wall_minute);
         }
@@ -197,7 +292,7 @@ impl RowPass<'_> {
         answer.bytes = bytes;
         answer.minutes = answer.minutes.strict_sub(1);
         if answer.minutes == 0 {
-            answer.finish(self.asked, &self.kept)?;
+            answer.finish(&self.kept)?;
             self.adding.give_back(bytes);
         }
         Ok(())

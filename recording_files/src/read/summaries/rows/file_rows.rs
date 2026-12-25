@@ -2,7 +2,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use super::super::{Asked, FileOwners, SummarizedFile};
+use super::super::{FileOwners, SummarizedFile};
 use crate::apps::KeyKind;
 use crate::convert::{u32_from_usize, usize_from_u32};
 use crate::minute::SpanTotals;
@@ -30,6 +30,7 @@ pub(super) struct FileRows {
 
 /// One question's owners over the spans of a file.
 struct QuestionSpans {
+    question: Arc<Question>,
     /// Each owner, numbered in the order the minutes named them.
     owners: BTreeMap<(KeyKind, Vec<u8>), u32>,
     owners_text_bytes: usize,
@@ -46,31 +47,28 @@ struct RankingSpans {
 }
 
 impl FileRows {
-    pub(super) fn new(place: usize, asked: Asked<'_>, minutes: usize) -> Self {
+    pub(super) fn new(place: usize, questions: &[Arc<Question>], minutes: usize) -> Self {
         // A file the read takes holds a second the plan asks.
         assert!(minutes > 0);
         Self {
             place,
             minutes,
-            questions: asked
-                .unsaved()
-                .map(|asked| QuestionSpans::new(asked))
-                .collect(),
+            questions: questions.iter().map(QuestionSpans::new).collect(),
             bytes: 0,
             kept: Vec::new(),
             incomplete: false,
         }
     }
 
-    pub(super) fn minute_add(
-        &mut self,
-        asked: Asked<'_>,
-        minute: MinuteRows,
-    ) -> Result<(), Refusal> {
-        let questions = asked.unsaved().zip(&mut self.questions);
-        for ((question, spans), rows) in questions.zip(minute.questions) {
+    /// The questions the rows are to answer.
+    pub(super) fn questions(&self) -> impl Iterator<Item = &Arc<Question>> {
+        self.questions.iter().map(|spans| &spans.question)
+    }
+
+    pub(super) fn minute_add(&mut self, minute: MinuteRows) -> Result<(), Refusal> {
+        for (spans, rows) in self.questions.iter_mut().zip(minute.questions) {
             let owners: Vec<u32> = rows.keys.into_iter().map(|key| spans.owner(key)).collect();
-            let rankings = Question::rankings(question).zip(&mut spans.rankings);
+            let rankings = Question::rankings(&spans.question).zip(&mut spans.rankings);
             for ((ranking, spans), rows) in rankings.zip(rows.rankings) {
                 let Some(rows) = rows else {
                     self.incomplete = true;
@@ -119,13 +117,10 @@ impl FileRows {
     }
 
     /// Packs the answer as a read keeps it and charges `left` for it.
-    pub(super) fn finish(
-        &mut self,
-        asked: Asked<'_>,
-        left: &SharedBudget,
-    ) -> Result<(), ReadError> {
-        for (question, mut spans) in asked.unsaved().zip(std::mem::take(&mut self.questions)) {
-            let (keys, places) = spans.keys_kept(question);
+    pub(super) fn finish(&mut self, left: &SharedBudget) -> Result<(), ReadError> {
+        for mut spans in std::mem::take(&mut self.questions) {
+            let (keys, places) = spans.keys_kept();
+            let question = &spans.question;
             let together = question
                 .ranks_biggest()
                 .then(|| keys.binary_search(&others()).ok())
@@ -180,8 +175,9 @@ impl FileRows {
 }
 
 impl QuestionSpans {
-    fn new(question: &Question) -> Self {
+    fn new(question: &Arc<Question>) -> Self {
         Self {
+            question: Arc::clone(question),
             owners: BTreeMap::new(),
             owners_text_bytes: 0,
             rankings: vec![RankingSpans::default(); question.measures().len()],
@@ -190,9 +186,9 @@ impl QuestionSpans {
 
     /// The keys the file keeps, sorted, as every list of owners keeps them, and the place among
     /// them of the one each owner's number counts for.
-    fn keys_kept(&mut self, question: &Question) -> (Vec<(KeyKind, Vec<u8>)>, Vec<u32>) {
+    fn keys_kept(&mut self) -> (Vec<(KeyKind, Vec<u8>)>, Vec<u32>) {
         let mut apart = vec![true; self.owners.len()];
-        if question.ranks_biggest() {
+        if self.question.ranks_biggest() {
             let rankings = self.rankings.iter().map(|spans| {
                 let summaries = spans.summaries.iter();
                 summaries.map(|(&(owner, _), read)| (owner, read.sum))

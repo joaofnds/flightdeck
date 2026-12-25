@@ -590,6 +590,26 @@ impl FileOwners {
         }
     }
 
+    /// Whether these are owners `question` asks, under any of its measures.
+    pub(super) fn answers(&self, question: &Question) -> bool {
+        *self.question == *question
+    }
+
+    /// What was lost, the wall second and the tick it was of and the measure it was lost to, none
+    /// where these are owners.
+    pub(super) fn lost(&self) -> Option<(usize, u64, Option<u64>, &Losses)> {
+        match &self.readings {
+            FileReadings::Loss {
+                second,
+                tick,
+                losses,
+            } => Some((self.measure, *second, *tick, losses)),
+            FileReadings::Seconds { .. } | FileReadings::Spans { .. } | FileReadings::Packed(_) => {
+                None
+            }
+        }
+    }
+
     /// Whether the run and part these owners' points are of read the reading `name` names.
     pub(super) fn read(&self, name: &ReadingName) -> bool {
         self.run_part == Some((name.run, name.part))

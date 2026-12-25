@@ -596,6 +596,16 @@ impl SummarizedFile {
         self.spans.owners.iter().all(|owner| owner.is_packed())
     }
 
+    /// Whether this is the file `name` as `listing` holds it, read for the spans of `plan` or finer
+    /// ones.
+    fn stands(&self, listing: &DayListing<'_>, plan: &Plan, name: FileName) -> bool {
+        let cutoff = plan.stamp_kept_min;
+        self.name == name
+            && self.level == plan.spans_level(&name)
+            && (self.spans.kept_from..=self.spans.first_stamp).contains(&cutoff)
+            && self.coverage.matches(name, listing, cutoff)
+    }
+
     /// Folds these into the spans a read at `level` draws, and packs their owners.
     fn fold(&mut self, level: Level) -> Result<(), ReadError> {
         let minute = matches!(self.name, FileName::Minute { .. });
@@ -930,15 +940,10 @@ impl Reader {
         asked: Asked<'_>,
         name: FileName,
     ) -> Option<SummarizedFile> {
-        let level = plan.spans_level(&name);
-        let cutoff = plan.stamp_kept_min;
         let kept = self.summarized.iter().position(|file| {
-            file.name == name
-                && file.level == level
+            file.stands(listing, plan, name)
                 && file.spans.level <= plan.level()
                 && file.spans.asked() == asked
-                && (file.spans.kept_from..=file.spans.first_stamp).contains(&cutoff)
-                && file.coverage.matches(name, listing, cutoff)
                 && (file.spans.rows.is_empty() || file.rows_reach(plan))
         })?;
         Some(self.summarized.swap_remove(kept))
