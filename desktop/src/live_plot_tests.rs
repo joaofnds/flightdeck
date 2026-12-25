@@ -215,14 +215,22 @@ fn a_first_curve_comes_in_on_its_own_scale() {
 #[test]
 fn a_scale_many_times_taller_comes_at_once() {
     // Goal: the traffic before a download never fills its chart as a blur on the way to the scale
-    // of the download. Method: draw readings that need a scale fifty times as tall, then small
-    // ones again, whose picture is squeezed on its way and stays sharp.
+    // of the download, and the curve on it never stands beside the values of the last one. Method:
+    // draw readings that need a scale fifty times as tall, then small ones again, whose picture is
+    // squeezed on its way and stays sharp. Only the scale that comes at once begins something new,
+    // which has the window draw the curve with the values.
     let mut plots = Plots::new();
     plots.begin_frame(&begin(Motion::Glides, (Instant::now(), WALL), 60));
+    let began = |plots: &Plots| plots.charts.borrow()["cpu"].plotted.as_ref().unwrap().began;
 
-    assert!(!eases(&plots, panel_busy(Some(90.0))));
-    assert!(!eases(&plots, panel_busy(Some(4500.0))));
-    assert!(eases(&plots, panel_busy(Some(90.0))));
+    assert!(!eases(&plots, panel_newest(1.0)));
+    let small = began(&plots);
+    assert!(!eases(&plots, panel_newest(50.0)));
+    let tall = began(&plots);
+    assert!(eases(&plots, panel_newest(1.0)));
+
+    assert_ne!(tall, small);
+    assert_eq!(began(&plots), tall);
 }
 
 #[test]
@@ -238,11 +246,24 @@ fn a_chart_that_jumps_takes_its_next_scale_at_once() {
     assert!(!eases(&plots, panel_busy(Some(1900.0))));
 }
 
-/// A chart of the minute before `WALL` whose line reads `reading` at each second.
+/// A chart whose line reads `reading` at each second.
 fn panel_busy(reading: Option<f32>) -> Panel {
+    panel_reading(&[reading; 60])
+}
+
+/// A chart whose line reads a hundred `times` what it did, but only in the last two seconds, which
+/// the edge has not reached yet.
+fn panel_newest(times: f32) -> Panel {
+    let mut readings = [Some(90.0); 60];
+    readings[58..].fill(Some(90.0 * times));
+    panel_reading(&readings)
+}
+
+/// A chart whose line has `readings` in the minute before `WALL`.
+fn panel_reading(readings: &[Option<f32>; 60]) -> Panel {
     let mut panel = panel_of(&serde_json::json!({
         "id": "cpu", "title": "CPU", "unit": "%",
-        "lines": [{"name": "Busy", "color": "#4080c0", "values": vec![reading; 60]}],
+        "lines": [{"name": "Busy", "color": "#4080c0", "values": readings.as_slice()}],
     }));
     panel.window = Some(TimeWindow {
         first: WALL - 60,

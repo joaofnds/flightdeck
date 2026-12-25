@@ -778,24 +778,31 @@ impl Plots {
             redrawn: 0,
         };
         if let Some(last) = last.as_mut().filter(alike) {
-            let scales = last.content.scale.zip(next.content.scale);
-            // A chart without a curve yet shows none on its scale, so none leaves it. Neither does
-            // one whose edge jumped, since its curves then stand somewhere else at once.
-            let goes_on = last.edge_began == edge.began && last.content.curves();
-            let scales = scales.filter(|_| self.eases && goes_on);
-            let easing = |scales| Easing::between(last.easing, scales, self.now);
-            next.easing = scales.and_then(easing);
-            let seen = view.start..edge.right(self.now);
-            let changed = redrawn(&last.content, &next.content, &seen);
-            if changed == 0 {
-                next.began = last.began;
-            }
-            #[cfg(feature = "automation")]
-            {
-                next.redrawn = last.redrawn + changed;
-            }
+            self.plot_again_after(&mut next, last, edge);
         }
         *last = Some(next);
+    }
+
+    /// Has `next` go on from `last`, which showed the same chart as large, where the chart does.
+    fn plot_again_after(&self, next: &mut Plotted, last: &Plotted, edge: &Edge) {
+        // A chart without a curve yet shows none on its scale, so none leaves it. Neither does one
+        // whose edge jumped, since its curves then stand somewhere else at once.
+        let goes_on = last.edge_began == edge.began && last.content.curves();
+        let scales = last.content.scale.zip(next.content.scale);
+        let scales = scales.filter(|_| self.eases && goes_on);
+        next.easing = scales.and_then(|scales| Easing::between(last.easing, scales, self.now));
+
+        let seen = edge.view().start..edge.right(self.now);
+        let changed = redrawn(&last.content, &next.content, &seen);
+        // A scale that comes at once moves every curve in the frame that writes its values.
+        let moves = next.content.scale != last.content.scale && next.easing.is_none();
+        if changed == 0 && !moves {
+            next.began = last.began;
+        }
+        #[cfg(feature = "automation")]
+        {
+            next.redrawn = last.redrawn + changed;
+        }
     }
 
     /// What ends a frame. Once everything was laid out it settles what the charts are drawn on, and
