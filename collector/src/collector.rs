@@ -21,7 +21,9 @@ use crate::push_without_growing;
 use crate::smc::{FANS_MAX, Smc};
 use crate::system::System;
 use crate::tracker::stream;
-use crate::tracker::{Counts, EVENTS_PER_TICK_MAX, Event, EventIdentity, Limits, Tracker};
+use crate::tracker::{
+    Counts, EVENTS_PER_TICK_MAX, Event, EventIdentity, Limits, SampleTimer, Tracker,
+};
 
 mod follower;
 #[cfg(test)]
@@ -58,6 +60,7 @@ pub struct Collector {
     /// What the tracker counted in the last tick.
     counts_tick: Counts,
     interval: Option<stream::Interval>,
+    sample_timer: Option<SampleTimer>,
     stream_sweep: Vec<(i32, u64)>,
     cpu_limit: usize,
     process_limit: usize,
@@ -154,6 +157,7 @@ impl Collector {
         let dictionary = first_listing.as_ref().map(|_| FilesDictionary::new());
         let chunks = limits.process_limit.div_ceil(PIDS_PER_POLL);
         let stream_sweep = Vec::with_capacity(if stream.is_some() { chunks } else { 0 });
+        let sample_timer = stream.as_ref().map(|_| SampleTimer::new()).transpose()?;
         let tracker = Tracker::new_following(timebase, look_interval, limits, stream)?;
         if let Some(first) = first_listing {
             first.extend_from_slice(tracker.last_listing());
@@ -184,6 +188,7 @@ impl Collector {
             event_identities: Vec::with_capacity(limits.events_per_tick_max),
             swept: Vec::with_capacity(chunks),
             stream_sweep,
+            sample_timer,
             counts_previous: Counts::default(),
             counts_tick: Counts::default(),
             interval: None,
@@ -260,6 +265,19 @@ impl Collector {
         event_room: usize,
         meter: &mut Meter,
     ) -> io::Result<()> {
+        // The journal needs the dictionary throughout the wait. Let the follower handle
+        // process notices, then poll for a batch that raced the timer.
+        if let Some(timer) = &mut self.sample_timer {
+            self.follower.acquire()?.tracker.set_event_room(event_room);
+            self.identities.clear();
+            let due = meter.measure(Source::Events, || {
+                timer.wait(deadline, || Ok(self.follower.acquire()?.tracker.drained()))
+            })?;
+            if !due {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            return self.follower.acquire()?.poll();
+        }
         let mut tracking = self.follower.acquire()?;
         let Tracking {
             tracker,
@@ -279,6 +297,8 @@ impl Collector {
 
     /// Stop discovery before the last marker and the final seal.
     pub fn stop_following(&mut self) -> io::Result<()> {
+        // A final wait after the join must service the process queue itself.
+        self.sample_timer = None;
         self.follower.stop()
     }
 

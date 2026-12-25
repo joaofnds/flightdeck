@@ -13,6 +13,87 @@ use crate::identity::{ProcessCreation, ProgramReference};
 use crate::test_process::OwnedChild;
 use crate::tracker::stream::{self, Blocks};
 
+#[test]
+fn the_journal_can_read_a_program_while_the_sampler_waits() {
+    // Goal: a writer resolving a name can recycle blocks before the next tick.
+    // Method: hold the blocking call until the writer has read an enrolled name.
+    let timebase = Timebase::read().unwrap();
+    let (capture, _blocks) = stream::channel(8).unwrap();
+    let (mut collector, _) = Collector::new_with_event_stream(timebase, capture).unwrap();
+    let name = crate::identity::ProgramBytes {
+        executable_name: b"journal-reader",
+        app_path: None,
+    };
+    let mut entry = None;
+    {
+        let mut tracking = collector.follower.acquire().unwrap();
+        let dictionary = tracking.dictionary.as_mut().unwrap();
+        dictionary.intern_program(&name, &mut entry).unwrap();
+    }
+    let number = entry.unwrap().number();
+    let programs = collector.shared_programs();
+    let (ready, start) = std::sync::mpsc::sync_channel(0);
+    let (finished, reply) = std::sync::mpsc::sync_channel(1);
+    let writer = std::thread::spawn(move || {
+        start.recv().unwrap();
+        programs.with_program(number, |program| {
+            assert_eq!(program.executable_name, b"journal-reader");
+        });
+        finished.send(()).unwrap();
+    });
+    crate::tracker::tests::BEFORE_WAIT.set(Some(Box::new(move |_| {
+        ready.send(()).unwrap();
+        reply.recv_timeout(Duration::from_secs(2)).unwrap();
+    })));
+
+    let mut meter = Meter::default();
+    let deadline = crate::clock::now() + timebase.ticks(20_000_000).unwrap();
+    collector
+        .wait_until(deadline, EVENTS_PER_TICK_MAX, &mut meter)
+        .unwrap();
+
+    assert!(crate::clock::now() >= deadline);
+    assert!(crate::tracker::tests::BEFORE_WAIT.take().is_none());
+    writer.join().unwrap();
+    let calls = crate::allocator_count::allocator_calls_in(|| {
+        collector
+            .wait_until(crate::clock::now(), EVENTS_PER_TICK_MAX, &mut meter)
+            .unwrap();
+    });
+    assert_eq!(calls, 0);
+}
+
+#[test]
+fn the_final_wait_takes_process_notices_after_discovery_joins() {
+    // Goal: a final wait with events to drain still discovers short-lived children.
+    // Method: check which queue receives the deadline after the follower stops.
+    use std::os::fd::AsRawFd;
+    let timebase = Timebase::read().unwrap();
+    let (capture, _blocks) = stream::channel(8).unwrap();
+    let (mut collector, _) = Collector::new_with_event_stream(timebase, capture).unwrap();
+    collector.stop_following().unwrap();
+    let queue = collector
+        .follower
+        .acquire()
+        .unwrap()
+        .tracker
+        .queue()
+        .as_raw_fd();
+    crate::tracker::tests::BEFORE_WAIT.set(Some(Box::new(move |waiting| {
+        assert_eq!(waiting, queue);
+    })));
+
+    collector
+        .wait_until(
+            crate::clock::now(),
+            EVENTS_PER_TICK_MAX,
+            &mut Meter::default(),
+        )
+        .unwrap();
+
+    assert!(crate::tracker::tests::BEFORE_WAIT.take().is_none());
+}
+
 /// No process from the first sweep can keep this program's name alive for the test.
 fn unique_program(path: &Path) {
     std::fs::copy("/bin/cat", path).unwrap();

@@ -542,6 +542,56 @@ unsafe extern "C" {
     ) -> c_int;
 }
 
+fn event_queue() -> io::Result<OwnedFd> {
+    let queue = unsafe { kqueue() };
+    if queue < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: a successful kqueue call returns a fresh descriptor owned by the caller.
+    Ok(unsafe { OwnedFd::from_raw_fd(queue) })
+}
+
+/// Only the sampler can take this wake. The follower has its own process queue.
+pub(crate) struct SampleTimer(OwnedFd);
+
+impl SampleTimer {
+    pub(crate) fn new() -> io::Result<Self> {
+        event_queue().map(Self)
+    }
+
+    /// False means an interrupted, drained wait. Charge its time before reporting the signal.
+    pub(crate) fn wait(
+        &mut self,
+        deadline: u64,
+        mut drained: impl FnMut() -> io::Result<bool>,
+    ) -> io::Result<bool> {
+        let timer = follow_until_timer(DEADLINE_TIMER, deadline)?;
+        let mut wake = [timer];
+        // As in the tracker wait, an interruption can end a drained run immediately.
+        // Otherwise rearm the same absolute deadline to finish the pending sample.
+        for _attempt in 0..INTERRUPTS_PER_WAIT_MAX {
+            match take_events(self.0.as_raw_fd(), &[timer], &mut wake, None) {
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {
+                    if drained()? {
+                        return Ok(false);
+                    }
+                }
+                Err(error) => return Err(error),
+                Ok(1) if wake[0].flags & EV_ERROR != 0 => {
+                    return Err(io::Error::from_raw_os_error(errno_of(wake[0].data)?));
+                }
+                Ok(1) if wake[0].filter == EVFILT_TIMER && wake[0].ident == DEADLINE_TIMER => {
+                    return Ok(true);
+                }
+                Ok(_) => return Err(io::ErrorKind::InvalidData.into()),
+            }
+        }
+        Err(io::Error::other(
+            "signals repeatedly interrupted the sample timer",
+        ))
+    }
+}
+
 impl Tracker {
     /// The follower waits for readiness without consuming events. Only the owner
     /// of the tracker can take a batch or change the watches.
@@ -580,11 +630,7 @@ impl Tracker {
         let capacity = listing.capacity();
         let known_count = usize::try_from(processes::PID_MAX).map_err(io::Error::other)? + 1;
 
-        let queue = unsafe { kqueue() };
-        if queue < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let queue = unsafe { OwnedFd::from_raw_fd(queue) };
+        let queue = event_queue()?;
 
         let mut tracker = Self {
             queue,
@@ -1306,10 +1352,17 @@ fn take_events(
     wait_limit: Option<&Timespec>,
 ) -> io::Result<usize> {
     assert!(changes.len() <= TIMER_COUNT_MAX);
-    assert!(EVENTS_PER_WAIT_MAX <= eventlist.len());
+    assert!(!eventlist.is_empty());
+    let room = EVENTS_PER_WAIT_MAX.min(eventlist.len());
     let change_count = c_int::try_from(changes.len()).map_err(io::Error::other)?;
-    let event_count_max = c_int::try_from(EVENTS_PER_WAIT_MAX).map_err(io::Error::other)?;
+    let event_count_max = c_int::try_from(room).map_err(io::Error::other)?;
 
+    #[cfg(test)]
+    if wait_limit.is_none()
+        && let Some(check) = tests::BEFORE_WAIT.take()
+    {
+        check(queue);
+    }
     let count = unsafe {
         kevent(
             queue,
@@ -1324,14 +1377,14 @@ fn take_events(
         return Err(io::Error::last_os_error());
     };
 
-    if count <= EVENTS_PER_WAIT_MAX {
+    if count <= room {
         // The caller reads the events up to `count`, which the list holds.
         assert!(count <= eventlist.len());
         Ok(count)
     } else {
         Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            format!("kevent returned {count} events for room of {EVENTS_PER_WAIT_MAX}"),
+            format!("kevent returned {count} events for room of {room}"),
         ))
     }
 }
@@ -1731,6 +1784,13 @@ fn follow_until_timer(ident: usize, deadline_ticks: u64) -> io::Result<Kevent> {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    type BeforeWait = Box<dyn FnOnce(c_int)>;
+    thread_local! {
+        pub(crate) static BEFORE_WAIT: std::cell::Cell<Option<BeforeWait>> = const {
+            std::cell::Cell::new(None)
+        };
+    }
+
     mod admission_tests;
     mod interrupt_tests;
     mod poll_tests;

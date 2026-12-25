@@ -162,7 +162,7 @@ impl Tracking {
         Ok(())
     }
 
-    fn poll(&mut self) -> io::Result<()> {
+    pub(super) fn poll(&mut self) -> io::Result<()> {
         let Some(dictionary) = &mut self.dictionary else {
             unreachable!("only a recording starts a follower");
         };
