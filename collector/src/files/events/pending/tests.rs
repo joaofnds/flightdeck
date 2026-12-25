@@ -31,13 +31,11 @@ fn spill_across_the_end_leaves_the_head_and_following_block_in_order() {
     pending.offset = BYTES - 3;
     recycler.offset = BYTES - 3;
 
+    let mut packed = buffer();
     let calls = allocator_calls_in(|| {
         for number in 1..=3_u8 {
-            let records = Records {
-                lengths: &[4],
-                bytes: &[number; 4],
-            };
-            recycler.push(u64::from(number), &records).unwrap();
+            packed[..5].copy_from_slice(&[4, number, number, number, number]);
+            recycler.push(u64::from(number), &mut packed, 1, 5).unwrap();
             recycler.through = u64::from(number);
         }
         assert_eq!(pending.store.lock().used, 10);
@@ -65,18 +63,17 @@ fn a_full_spill_file_refuses_the_next_block_without_overwriting_unread_bytes() {
     let recording = super::super::tests::trial("full");
     let (mut pending, mut recycler) =
         Pending::pair(temporary(recording.trial_directory()).unwrap());
-    let records = Records {
-        lengths: &[1],
-        bytes: &[42],
-    };
-    recycler.push(1, &records).unwrap();
+    let mut packed = buffer();
+    packed[..2].copy_from_slice(&[1, 42]);
+    recycler.push(1, &mut packed, 1, 2).unwrap();
     recycler.through = 1;
     pending.store.file.write_all_at(&[1, 17], 2).unwrap();
     pending.store.lock().used = BYTES - 2;
-    recycler.push(2, &records).unwrap();
+    packed[..2].copy_from_slice(&[1, 42]);
+    recycler.push(2, &mut packed, 1, 2).unwrap();
     recycler.through = 2;
 
-    let refused = recycler.push(3, &records).unwrap_err();
+    let refused = recycler.push(3, &mut packed, 1, 2).unwrap_err();
 
     assert!(refused.to_string().contains("buffer is full"));
     let mut oldest = [0; 2];

@@ -22,6 +22,22 @@ fn encode(output: &mut Vec<u8>, event: &Event, identity: &EventIdentity) {
 #[test]
 fn a_full_width_exit_fits_in_one_record() {
     // Give each counter, creation, watch and time its longest encoding.
+    let EventObservation { event, identity } = full_width_exit();
+    let mut buffer = [0; BYTES_MAX];
+
+    let length = encode_into(&event, &identity, &mut buffer).unwrap();
+
+    let restored = decode(&buffer[..length]).unwrap();
+    assert_eq!(restored.event, event);
+    assert_eq!(restored.identity, identity);
+    let other = EventIdentity {
+        pid: identity.pid - 1,
+        ..identity
+    };
+    assert_eq!(encode_into(&event, &other, &mut buffer), Err(Refusal));
+}
+
+fn full_width_exit() -> EventObservation {
     let pid = crate::processes::PID_MAX;
     let event = Event::Exit {
         pid,
@@ -63,18 +79,125 @@ fn a_full_width_exit_fits_in_one_record() {
             },
         }),
     };
-    let mut buffer = [0; BYTES_MAX];
+    EventObservation { event, identity }
+}
 
-    let length = encode_into(&event, &identity, &mut buffer).unwrap();
+#[test]
+fn a_stalled_reader_keeps_every_full_width_exit_across_a_sample_cut() {
+    // At 3,000 arrivals every 9 ms, 26 groups cover 220 ms including both edges.
+    let exit = full_width_exit();
+    stalled_reader(78_000, |_| &exit);
+}
 
-    let restored = decode(&buffer[..length]).unwrap();
-    assert_eq!(restored.event, event);
-    assert_eq!(restored.identity, identity);
-    let other = EventIdentity {
-        pid: pid - 1,
-        ..identity
+#[test]
+fn a_stalled_reader_keeps_a_whole_burst_averaging_up_to_48_bytes() {
+    // One long exit followed by three short execs.
+    let exit = full_width_exit();
+    let exec = EventObservation::from(Event::Exec { pid: 1 });
+    let mut group = Vec::new();
+    for record in [&exit, &exec, &exec, &exec] {
+        encode(&mut group, &record.event, &record.identity);
+    }
+    assert!(group.len() <= 4 * 48);
+
+    stalled_reader(300_000, |i| if i % 4 == 0 { &exit } else { &exec });
+}
+
+fn stalled_reader<'a>(burst: usize, arrival: impl Fn(usize) -> &'a EventObservation) {
+    use crate::tracker::stream::{BLOCK_EVENTS, journal};
+    // Start with one full block in the queue and another one event short.
+    // Split the burst after 9,000 more, leaving both sides of the cut partial.
+    let (mut capture, mut blocks) = journal();
+    let previous = full_width_exit();
+    let backlog = 2 * BLOCK_EVENTS - 1;
+    let total = backlog + burst;
+    let expected = |i| {
+        if i < backlog {
+            &previous
+        } else {
+            arrival(i - backlog)
+        }
     };
-    assert_eq!(encode_into(&event, &other, &mut buffer), Err(Refusal));
+    let mut seen = 0;
+
+    let calls = crate::allocator_count::allocator_calls_in(|| {
+        for pass in 0..2 {
+            for range in [0..backlog + 9_000, backlog + 9_000..total] {
+                let count = range.len();
+                for i in range {
+                    capture.observe(expected(i)).unwrap();
+                }
+                let interval = capture.cut().unwrap();
+                assert_eq!(interval.dropped_exits, 0);
+                assert_eq!(interval.dropped_execs, 0);
+                assert_eq!(
+                    interval.through - interval.before,
+                    crate::u64_from_usize(count)
+                );
+            }
+            for _ in 0..=total.div_ceil(BLOCK_EVENTS) {
+                let next = blocks
+                    .try_read(|first, records| {
+                        assert_eq!(first, crate::u64_from_usize(seen + 1));
+                        records
+                            .visit(|event| {
+                                assert_eq!(event, expected(seen - pass * total));
+                                seen += 1;
+                            })
+                            .unwrap();
+                    })
+                    .unwrap();
+                if next.is_none() {
+                    break;
+                }
+            }
+            assert_eq!(seen, (pass + 1) * total);
+        }
+    });
+    assert_eq!(calls, 0);
+}
+
+#[test]
+fn exhausting_bytes_mid_block_keeps_the_gap_when_storage_resumes() {
+    use crate::tracker::stream::{BLOCK_EVENTS, journal};
+    let (mut capture, mut blocks) = journal();
+    let exit = full_width_exit();
+    for _ in 0..110_000 {
+        capture.observe(&exit).unwrap();
+    }
+    // Return just one block before the next observation in this same interval.
+    let mut seen = blocks
+        .try_read(|first, records| {
+            assert_eq!(first, 1);
+            assert_eq!(records.lengths.len(), BLOCK_EVENTS);
+            crate::u64_from_usize(BLOCK_EVENTS)
+        })
+        .unwrap()
+        .unwrap();
+    capture.observe(&exit).unwrap();
+    let interval = capture.cut().unwrap();
+
+    assert!(interval.dropped_exits > 0);
+    assert_eq!(interval.through, 110_001);
+    for _ in 0..110_000_usize.div_ceil(BLOCK_EVENTS) {
+        let next = blocks
+            .try_read(|first, records| {
+                if first == 110_001 {
+                    assert_eq!(seen + interval.dropped_exits, 110_000);
+                    assert_eq!(records.lengths.len(), 1);
+                } else {
+                    assert_eq!(first, seen + 1);
+                }
+                seen += crate::u64_from_usize(records.lengths.len());
+                first
+            })
+            .unwrap()
+            .unwrap();
+        if next == 110_001 {
+            return;
+        }
+    }
+    panic!("the observation after storage resumed was lost");
 }
 
 #[test]

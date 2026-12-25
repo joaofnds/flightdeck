@@ -6,6 +6,38 @@ use recording_files::open_file::{DecodedFile, OpenFileReader};
 use std::fs::File;
 
 #[test]
+fn a_large_sweep_respects_the_process_row_limit() {
+    let limit = recording_files::bounds::SECOND_PROCESSES_MAX;
+    assert_eq!(event_page(limit + 1).processes.capacity(), limit);
+}
+
+#[test]
+fn a_whole_burst_awaits_the_writer_and_reaches_disk_in_order() {
+    // Withhold the reader until the entire burst is queued. Reuse PIDs
+    // and check the number and PID of every event in every published page.
+    let recording = trial("stalled");
+    let (mut capture, blocks) = stream::journal();
+    let total = 300_000;
+
+    let calls = crate::allocator_count::allocator_calls_in(|| {
+        for number in 1..=total {
+            send_exec(&mut capture, exec_pid(number));
+        }
+    });
+    let mut writer = start(&recording, blocks);
+    submit(&mut writer, &mut capture, 1, 0).unwrap();
+    writer.finish().unwrap();
+
+    assert_eq!(calls, 0);
+    check(&recording, 1, 0, total, 0);
+}
+
+fn exec_pid(number: usize) -> usize {
+    let limit = usize::try_from(crate::processes::PID_MAX).unwrap();
+    (number - 1) % limit + 1
+}
+
+#[test]
 fn the_writer_reuses_one_block_before_the_cut_and_publishes_the_whole_burst() {
     // Withhold the sweep until the writer has returned five full blocks.
     // Read every event back across a quiet tick and a part change.
@@ -169,13 +201,15 @@ fn check(recording: &Recording, tick: u64, part: u32, count: usize, before: usiz
         let file = File::open(path.join(index.to_string())).unwrap();
         let recovered = reader.read(&file, &mut decoded);
         assert!(recovered.header);
+        assert_eq!(recovered.unreadable, None);
         assert!(!recovered.stopped_early);
         assert_eq!(decoded.tables.part, part);
         assert_eq!(decoded.tables.ticks[0].tick, tick);
         for event in &decoded.events {
             seen += 1;
+            assert_eq!(event.kind, recording_files::second::EventKind::Exec.code());
             let process = decoded.tables.processes[crate::usize_from_u32(event.process)];
-            assert_eq!(process.identity.pid, i32::try_from(seen).unwrap());
+            assert_eq!(process.identity.pid, i32::try_from(exec_pid(seen)).unwrap());
             assert_eq!(event.number, crate::u64_from_usize(before + seen));
         }
     }

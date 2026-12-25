@@ -92,13 +92,14 @@ impl Writer {
             tick: 0,
             held: vec![false; recording_files::bounds::RUN_PROGRAMS_MAX],
         }));
-        let mut fill = SecondFill::with_room(
+        let mut fill = SecondFill::with_event_room(
             Room {
                 cpus: 1,
                 coalitions: 1,
                 processes,
             },
             0,
+            BLOCK_EVENTS,
         );
         fill.enable_exit_evidence();
         let rows = Rows::new(processes);
@@ -106,7 +107,7 @@ impl Writer {
             publication: blocks.publication(),
             pending: pending::Pending::start(recording.trial_directory(), blocks)?,
             journal,
-            page: Second::new(),
+            page: event_page(processes),
             fill,
             previous: None,
             through: 0,
@@ -265,6 +266,30 @@ impl Drop for Writer {
         if let Err(error) = self.join() {
             crate::diagnostics::error(format_args!("collector: event writer stopped with {error}"));
         }
+    }
+}
+
+// The sweep and each page of exits use the same process space in turn.
+// Machine readings, labels, network and coalitions stay in the ordinary sample.
+fn event_page(processes: usize) -> Second {
+    Second {
+        tick: Tick {
+            tick: 0,
+            wall_ns: 0,
+            continuous_ns: 0,
+            awake_ns: 0,
+            elapsed_ns: None,
+            sources: 0,
+        },
+        machine: Vec::new(),
+        labels: Vec::new(),
+        label_text: Vec::new(),
+        processes: Vec::with_capacity(
+            processes.clamp(BLOCK_EVENTS, recording_files::bounds::SECOND_PROCESSES_MAX),
+        ),
+        network: Vec::new(),
+        coalitions: Vec::new(),
+        events: Vec::with_capacity(BLOCK_EVENTS),
     }
 }
 

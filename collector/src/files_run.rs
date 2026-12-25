@@ -152,7 +152,7 @@ fn start_tracker(
     Option<collector::tracker::stream::Blocks>,
 )> {
     if events {
-        let (capture, blocks) = collector::tracker::stream::channel(8)?;
+        let (capture, blocks) = collector::tracker::stream::journal();
         let (collector, listing) = Collector::new_with_event_stream(timebase, capture)?;
         Ok((collector, listing, Some(blocks)))
     } else {

@@ -1,8 +1,8 @@
 //! Recycle capture blocks even while the journal is syncing an earlier tick.
 //! Swap buffers for the first queued block. Spill later ones to an unlinked
 //! file. The queue lock never covers file I/O, decoding or publication.
-use super::{BLOCK_EVENTS, Blocks, PAGES_MAX, Records};
-use crate::tracker::staging::BYTES_MAX;
+use super::{Blocks, PAGES_MAX, Records};
+use crate::tracker::stream::{BLOCK_BYTES, JOURNAL_BLOCKS};
 use recording_files::directory::Directory;
 use recording_files::names::Name;
 use std::collections::VecDeque;
@@ -12,9 +12,11 @@ use std::os::unix::fs::FileExt;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 
-const BLOCK_BYTES: usize = BLOCK_EVENTS * (BYTES_MAX + 1);
 const BYTES: usize = 64 * 1024 * 1024;
-const _: () = assert!(BLOCK_BYTES * 74 < BYTES);
+const _: () = {
+    assert!(BLOCK_BYTES * JOURNAL_BLOCKS <= BYTES);
+    assert!(JOURNAL_BLOCKS <= PAGES_MAX);
+};
 
 pub(super) struct Pending {
     store: Arc<Store>,
@@ -25,7 +27,6 @@ pub(super) struct Pending {
 
 struct Recycler {
     store: Arc<Store>,
-    buffer: Box<[u8]>,
     offset: usize,
     through: u64,
 }
@@ -112,7 +113,6 @@ impl Pending {
         drop(store.lock());
         let recycler = Recycler {
             store: Arc::clone(&store),
-            buffer: buffer(),
             offset: 0,
             through: 0,
         };
@@ -218,7 +218,8 @@ impl Recycler {
             // means a missing block. A later request leaves an unpark token.
             let requested = queue.waiting.is_some();
             drop(queue);
-            match blocks.take(|first, records| self.push(first, &records)) {
+            match blocks.take(|first, buffer, count, bytes| self.push(first, buffer, count, bytes))
+            {
                 Ok(Some((last, result))) => {
                     result?;
                     self.through = last;
@@ -233,25 +234,27 @@ impl Recycler {
         unreachable!("event recycler exceeded its wake bound")
     }
 
-    fn push(&mut self, first: u64, records: &Records<'_>) -> io::Result<()> {
+    fn push(
+        &mut self,
+        first: u64,
+        packed: &mut Box<[u8]>,
+        count: usize,
+        bytes: usize,
+    ) -> io::Result<()> {
         if first != self.through.strict_add(1) {
             return Err(io::ErrorKind::InvalidData.into());
         }
-        let count = records.lengths.len();
-        let bytes = count + records.bytes.len();
-        self.buffer[..count].copy_from_slice(records.lengths);
-        self.buffer[count..bytes].copy_from_slice(records.bytes);
         let mut queue = self.store.lock();
         let memory = queue.entries.is_empty();
         if memory {
-            std::mem::swap(&mut self.buffer, &mut queue.head);
+            std::mem::swap(packed, &mut queue.head);
         } else {
             if queue.entries.len() == PAGES_MAX || bytes > BYTES - queue.used {
                 return Err(io::Error::other("the trial event buffer is full"));
             }
             // Only this thread appends. The reader can only free space.
             drop(queue);
-            self.write(bytes)?;
+            self.write(&packed[..bytes])?;
             queue = self.store.lock();
             queue.used += bytes;
             assert!(queue.used <= BYTES);
@@ -267,8 +270,9 @@ impl Recycler {
         Ok(())
     }
 
-    fn write(&mut self, bytes: usize) -> io::Result<()> {
-        let (left, right) = self.buffer[..bytes].split_at(bytes.min(BYTES - self.offset));
+    fn write(&mut self, packed: &[u8]) -> io::Result<()> {
+        let bytes = packed.len();
+        let (left, right) = packed.split_at(bytes.min(BYTES - self.offset));
         self.store
             .file
             .write_all_at(left, crate::u64_from_usize(self.offset))?;

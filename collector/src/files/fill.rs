@@ -201,6 +201,11 @@ impl SecondFill {
 
     #[must_use]
     pub fn with_room(room: Room, recording_pid: i32) -> Self {
+        Self::with_event_room(room, recording_pid, EVENTS_PER_TICK_MAX)
+    }
+
+    pub(super) fn with_event_room(room: Room, recording_pid: i32, events: usize) -> Self {
+        assert!(events <= EVENTS_PER_TICK_MAX);
         assert!(recording_pid >= 0);
         assert!(recording_pid <= crate::processes::PID_MAX);
         // A state's instance holds the most states the IOReport reader reads. The two bounds
@@ -213,7 +218,7 @@ impl SecondFill {
         Self {
             processes: ProcessTables::with_room(room.processes),
             position: None,
-            exit_cpu: Vec::with_capacity(EVENTS_PER_TICK_MAX),
+            exit_cpu: Vec::with_capacity(events),
             record_exit_evidence: false,
             previous: None,
             cpus: vec![[0; 4]; room.cpus],
