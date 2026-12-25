@@ -57,7 +57,7 @@ pub(crate) const TIME_LABEL_TOP: f32 = 8.5;
 pub(crate) const LABEL_LINE: f32 = 15.0;
 pub(crate) const TIME_LABEL_WIDTH: f32 = 60.0;
 /// The room a label with seconds takes, which is longer.
-const TIME_LABEL_WIDTH_SECONDS: f32 = 84.0;
+const TIME_LABEL_WIDTH_SECONDS: f32 = 78.0;
 /// The room a label without seconds takes in a plot too narrow for three at `TIME_LABEL_WIDTH`.
 const TIME_LABEL_WIDTH_CLOSE: f32 = 40.0;
 const SLOTS_CLOSE: u64 = 3;
@@ -67,12 +67,13 @@ const SLOTS_MAX: u64 = 16;
 /// The shortest window whose ticks always land on whole minutes in three slots.
 const SPAN_CLOSE_MIN: u64 = 180;
 const DAY: u64 = 86_400;
-const TIME_INTERVALS: [u64; 25] = [
+const TIME_INTERVALS: [u64; 26] = [
     1,
     2,
     5,
     10,
     15,
+    20,
     30,
     60,
     120,
@@ -448,7 +449,8 @@ mod tests {
         // Goal: a small graph shows how much time lies across it, not one lone label.
         // Method: tick plots with room for two labels at the usual spacing over fifteen minutes,
         // the narrower as wide as that of the cores in a small window, and over one minute, whose
-        // labels carry seconds and are too long to stand closer.
+        // labels carry seconds and are too long to stand closer, as wide as a quarter of the
+        // window and narrower.
         let time = |span| TimeWindow {
             first: 1_792_410_000,
             span,
@@ -460,6 +462,7 @@ mod tests {
 
         assert_eq!(interval(900, 150.0), 300);
         assert_eq!(interval(900, 120.0), 300);
+        assert_eq!(interval(60, 250.0), 20);
         assert_eq!(interval(60, 150.0), 30);
     }
 
