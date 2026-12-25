@@ -41,6 +41,10 @@ const TOOLTIP_WIDTH: f32 = 216.0;
 const HEADING_GAP: f32 = 8.0;
 const TITLE_PADDING: f32 = 5.0;
 const KEY_ROW_GAP: f32 = 8.0;
+/// The narrowest a long name is cut to in a row of names alone, about twelve characters.
+const KEY_NAME_WIDTH_MIN: f32 = 74.0;
+/// The line over the row of facts.
+const FACTS_BORDER: f32 = 1.0;
 const SWATCH_GAP: f32 = 5.0;
 const SWATCH_WIDTH: f32 = 8.0;
 const SWATCH_LINE_WIDTH: f32 = 10.0;
@@ -590,7 +594,13 @@ impl LiveDashboard {
         // The tooltip has the readings too, and a line whose name is cut to a letter has no other
         // name.
         let readings = readings && names_readable(&names, name_max(true));
-        let name_max = px(name_max(readings));
+        let name_max = if readings {
+            name_max(readings)
+        } else {
+            // Cut any shorter, two names may read the same, so the last of them drop out instead.
+            name_max(readings).max(KEY_NAME_WIDTH_MIN)
+        };
+        let name_max = px(name_max);
 
         div()
             .absolute()
@@ -599,6 +609,8 @@ impl LiveDashboard {
             .top(px(30.0))
             .h(px(LABEL_LINE))
             .flex()
+            // A name that does not fit wraps out of sight whole. The card at the pointer has it.
+            .flex_wrap()
             .gap(px(KEY_ROW_GAP))
             .overflow_hidden()
             .whitespace_nowrap()
@@ -1221,8 +1233,9 @@ fn board_facts(facts: &[(String, String)]) -> Div {
         .bottom_0()
         .h(px(FACTS_HEIGHT))
         .flex()
-        .items_center()
-        .gap(px(12.0))
+        // A fact that does not fit wraps out of sight whole.
+        .flex_wrap()
+        .gap_x(px(12.0))
         .overflow_hidden()
         .whitespace_nowrap()
         .border_t_1()
@@ -1232,7 +1245,9 @@ fn board_facts(facts: &[(String, String)]) -> Div {
             let selector = format!("board-fact:{label}:{reading}");
             div()
                 .debug_selector(move || selector)
+                .h(px(FACTS_HEIGHT - FACTS_BORDER))
                 .flex()
+                .items_center()
                 .gap(px(4.0))
                 .child(div().text_color(rgb(ink::LABEL)).child(label.clone()))
                 .child(div().text_color(rgb(ink::VALUE)).child(reading.clone()))
