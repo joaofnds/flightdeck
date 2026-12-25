@@ -341,13 +341,17 @@ impl Prop {
         self.eased = began;
         let stretched = &self.plot.stretched;
         let Some(easing) = easing else {
+            // A scale that comes at once ends the way to the one before it.
+            for path in [GROWS, DOWN] {
+                stretched.removeAnimationForKey(&NSString::from_str(path));
+            }
             return;
         };
 
         let (grows, down) = easing.begins();
         let down = down * stretched.bounds().size.height;
         let passed = now.saturating_duration_since(easing.began).as_secs_f64();
-        for (path, from, to) in [("transform.scale.y", grows, 1.0), (DOWN, down, 0.0)] {
+        for (path, from, to) in [(GROWS, grows, 1.0), (DOWN, down, 0.0)] {
             let motion = CABasicAnimation::animationWithKeyPath(Some(&NSString::from_str(path)));
             // SAFETY: Both key paths name a number, and so do the values. QuartzCore exports the
             // function's name for the life of the process.
@@ -364,6 +368,7 @@ impl Prop {
     }
 }
 
+const GROWS: &str = "transform.scale.y";
 const DOWN: &str = "position.y";
 
 impl Clip {
