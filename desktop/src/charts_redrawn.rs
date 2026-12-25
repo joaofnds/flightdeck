@@ -1,4 +1,5 @@
-//! How much of what a plot shows a later drawing of it changes, so a command can prove that the
+//! How much of what a plot shows a later drawing of it changes. That tells a chart that goes on
+//! with its next readings from one that shows something else, and lets a command prove that the
 //! seconds a user follows stay as they are.
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;

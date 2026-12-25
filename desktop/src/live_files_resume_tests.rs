@@ -314,8 +314,8 @@ fn a_range_switch_is_measured_to_the_frame_of_the_range_picked(cx: &mut TestAppC
     // Goal: profile-range times what the user waits for after a pick on the range picker, the
     // charts of the range picked, not the frames that draw the range before it meanwhile.
     // Method: draw Memory of a run of three seconds, begin the measurement a range switch
-    // begins and pick five minutes, which draws a frame while the files are read, then let the
-    // read end and its frame draw, and read the sample at each.
+    // begins and pick five minutes, which draws a frame while the files are read for longer than
+    // one waits, then let the read end and its frame draw, and read the sample at each.
     let (recording, newest) = recording_of_a_morning_run("files-resume-switch");
     let (page, mut context) = window_from_files_on(
         cx,
@@ -330,6 +330,7 @@ fn a_range_switch_is_measured_to_the_frame_of_the_range_picked(cx: &mut TestAppC
         })
     };
 
+    context.executor().set_block_on_ticks(0..=0);
     let before = page.update(&mut context, |page, cx| {
         assert!(page.resume_metrics.enable());
         let before = page.resume_begin_switch();

@@ -165,9 +165,11 @@ fn choosing_a_shorter_range_shows_the_last_minutes(cx: &mut TestAppContext) {
 fn the_page_keeps_the_old_range_until_the_new_one_is_read(cx: &mut TestAppContext) {
     // Goal: a longer range never shows the old readings squeezed into its end, or names a range
     // the graphs don't show, while the files are read for it.
-    // Method: choose an hour, and read the stretch the charts show and the graph's own before the
-    // files are read and after.
+    // Method: choose an hour while the files take longer than a frame waits, and read the stretch
+    // the charts show and the graph's own before they are read and after.
     let mut harness = InputHarness::setup_route(cx, "everything");
+    let executor = harness.driver.context.executor();
+    executor.set_block_on_ticks(0..=0);
     let shown = |harness: &InputHarness| {
         let (graph, _) = harness.driver.cpu_chart();
         (harness.driver.view_window(), graph)

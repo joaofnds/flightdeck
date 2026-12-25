@@ -8,6 +8,11 @@ use crate::live_dashboard::LiveDashboard;
 use crate::live_projection::{AppKeyed, Opened, TableList};
 
 impl Board {
+    /// Has every read take longer than a frame waits for one.
+    fn reads_take_long(&self) {
+        self.context.executor().set_block_on_ticks(0..=0);
+    }
+
     /// Moves the clock on by `passed` and ticks the window, while what it reads goes on.
     fn time_passes(&mut self, passed: Duration) {
         let scheduler = self.context.dispatcher.scheduler();
@@ -44,6 +49,7 @@ fn the_table_keeps_its_rows_until_those_of_the_list_picked_are_read(cx: &mut Tes
     // Method: pick each list in turn, and read the rows before the files are read for it and
     // after.
     let mut board = Board::open(cx, "between-lists");
+    board.reads_take_long();
     let mut shown = Vec::new();
 
     for list in [TableList::Programs, TableList::Processes, TableList::Apps] {
@@ -63,10 +69,30 @@ fn the_table_keeps_its_rows_until_those_of_the_list_picked_are_read(cx: &mut Tes
 }
 
 #[gpui::test]
+fn the_first_frame_of_a_list_picked_has_its_rows(cx: &mut TestAppContext) {
+    // Goal: a list that is quick to read never follows the tab that picks it a moment later.
+    // Method: pick each list in turn, and read the rows of the very next frame.
+    let mut board = Board::open(cx, "between-lists-quick");
+    board.context.executor().set_block_on_ticks(1_000..=1_000);
+    let mut shown = Vec::new();
+
+    for list in [TableList::Programs, TableList::Processes, TableList::Apps] {
+        board.list_at_once(list);
+        shown.push(table_names(&board));
+    }
+
+    let programs = ["steady", "surge"].as_slice();
+    let processes = ["steady", "surge", "Search"].as_slice();
+    assert_eq!(shown, [programs, processes, &["Steady", "Surge"]]);
+    board.close();
+}
+
+#[gpui::test]
 fn a_list_that_is_long_to_read_says_so(cx: &mut TestAppContext) {
     // Goal: the rows of another list never pass for those picked once the user waits for them.
     // Method: pick the programs, and tick the window just before the wait is long and at it.
     let mut board = Board::open(cx, "between-long-list");
+    board.reads_take_long();
     board.list_at_once(TableList::Programs);
 
     board.time_passes(Duration::from_millis(499));
@@ -84,6 +110,7 @@ fn an_app_opened_says_that_it_loads_only_once_that_takes_long(cx: &mut TestAppCo
     // Goal: a row that is gone again a moment later never flickers under an App just opened.
     // Method: open Surge, and tick the window just before the wait is long and at it.
     let mut board = Board::open(cx, "between-opened");
+    board.reads_take_long();
     let opened = Opened::App(board.surge());
     board
         .page
@@ -108,6 +135,7 @@ fn a_graph_that_is_to_follow_an_app_never_says_it_shows_the_whole_mac(cx: &mut T
     // Method: single Surge out, and look at a graph of each kind before the files are read for it
     // and after.
     let mut board = Board::open(cx, "between-singled");
+    board.reads_take_long();
     let surge = board.surge();
     let says = |board: &mut Board| {
         ["board-whole-mac:board-cores", "board-whole-mac:board-cpu"]

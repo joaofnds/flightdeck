@@ -90,7 +90,8 @@ This document holds the rules they came down to. Check a page you build or chang
 - Draw the surfaces of a page or a card from its first frame, so that its readings fill it and never
   move it. Judge whether the recording is late only once the page has read it again.
 - Change everything a press or a step asks for in one frame, and hold that frame up to a fifth of a
-  second for its readings. A part of the page that catches up a moment later reads as a flash.
+  second for its readings. A part of the page that catches up a moment later reads as a flash. Have
+  the window draw the graphs of that frame too, since those macOS moves reach the screen before it.
 - Count a press of Enter made before the results came, and act on it when they do.
 - Settle within a tenth of a second at a quarter hour and within half a second over a day, and name
   each action that takes longer.

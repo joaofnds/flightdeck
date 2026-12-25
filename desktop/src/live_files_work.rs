@@ -13,8 +13,8 @@ use gpui::{BackgroundExecutor, Context, Priority};
 use recording_files::level::Level;
 
 use super::{
-    Chosen, ChosenBy, FilesChart, FilesError, FilesWatch, Laid, LiveDashboard, OpenFilesDecoded,
-    Page, Panel, Presence, ProgramsAsked, Reader, ReadingName, Signal,
+    Chosen, ChosenBy, FilesChart, FilesError, FilesWatch, Laid, LastRead, LiveDashboard,
+    OpenFilesDecoded, Page, Panel, Presence, ProgramsAsked, Reader, ReadingName, Signal,
 };
 use crate::charts::condense::Condense;
 use crate::live_graphs::Graphs;
@@ -291,6 +291,16 @@ impl LiveDashboard {
 
     fn page_selection(&self) -> Selection {
         let chosen = Chosen::of(&self.request, self.preview.as_ref(), self.hold.as_ref());
+        self.page_selection_of(&chosen)
+    }
+
+    /// What the user asked the page to show, which the pointer changes nothing of.
+    fn page_asked(&self) -> Selection {
+        let chosen = Chosen::of(&self.request, None, self.hold.as_ref());
+        self.page_selection_of(&chosen)
+    }
+
+    fn page_selection_of(&self, chosen: &Chosen) -> Selection {
         Selection {
             graphs: Arc::clone(self.board_graphs()),
             placed: self.board_placed(),
@@ -369,10 +379,28 @@ impl LiveDashboard {
         true
     }
 
-    /// Waits up to `ASKED_WAIT_MAX` for what the user just asked the page to show, so the first
-    /// frame that shows it has its readings. Any longer read goes on while the page draws without
-    /// them.
-    pub(crate) fn files_asked_wait(&mut self, cx: &mut Context<Self>) {
+    /// Has the frame about to be drawn show everything the user asked for since the last one, since
+    /// a page that shows a part of it a moment before the rest flashes. The frame waits where the
+    /// page still lacks some of it, and no later frame waits for the same, so a long read holds up
+    /// one frame alone, and so do several presses made before it.
+    pub(super) fn files_asked_ready(&mut self, cx: &mut Context<Self>) {
+        let asked = self.page_asked();
+        let Some(chart) = &mut self.files_chart else {
+            return;
+        };
+        // Before the first read a window shows the surfaces of its page at once.
+        if chart.last_read == LastRead::Pending || chart.asked.as_ref() == Some(&asked) {
+            return;
+        }
+        chart.asked = Some(asked);
+        if !self.files_answer_shown() {
+            self.files_asked_wait(cx);
+        }
+    }
+
+    /// Waits up to `ASKED_WAIT_MAX` for what the user just asked the page to show. Any longer read
+    /// goes on while the page draws without its readings.
+    fn files_asked_wait(&mut self, cx: &mut Context<Self>) {
         let deadline = cx.background_executor().now() + ASKED_WAIT_MAX;
         // A read that was going on for what the page showed before has to end first, and one more
         // follows for the graphs that rank owners themselves.

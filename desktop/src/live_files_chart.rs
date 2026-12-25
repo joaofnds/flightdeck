@@ -584,8 +584,21 @@ impl LiveDashboard {
     pub(crate) fn files_chart_measure(&mut self, window: &Window, cx: &mut Context<Self>) {
         // The first frame after a retarget must not put a new cursor over
         // the old values or links. Plot geometry alone can wait for layout.
+        if !self.settings.open {
+            if !self.files_chart_measure_read() {
+                self.files_schedule(false, cx);
+                self.programs_ready();
+            }
+            self.files_asked_ready(cx);
+        }
+
+        cx.defer_in(window, Self::files_chart_measure_drawn);
+    }
+
+    /// Whether the files were read for what the page shows, or are being read for it.
+    fn files_chart_measure_read(&self) -> bool {
         let chosen = Chosen::of(&self.request, self.preview.as_ref(), self.hold.as_ref());
-        let read = self.files_chart.as_ref().is_some_and(|chart| {
+        self.files_chart.as_ref().is_some_and(|chart| {
             chart.read_since_hidden
                 && chart.read_for_selection(&chosen)
                 && chart.programs_asked == self.programs_asked()
@@ -593,13 +606,18 @@ impl LiveDashboard {
                 && chart.sensors_listed == self.sensors_listed()
                 && chart.condense == self.board.condense
                 && chart.app_colors.board_singled() == self.board_singled()
-        });
-        if !self.settings.open && !read {
-            self.files_schedule(false, cx);
-            self.programs_ready(cx);
-        }
+        })
+    }
 
-        cx.defer_in(window, Self::files_chart_measure_drawn);
+    /// Whether the page holds the readings of everything it was asked for.
+    fn files_answer_shown(&self) -> bool {
+        // The dashboards the app comes with share their graphs, and each places others.
+        let placed = self.board_placed();
+        let shown = self.files_chart_shown();
+        shown.is_some_and(|chart| chart.placed == placed)
+            && !self.page_updating()
+            && self.files_chart_measure_read()
+            && (self.programs_asked().is_none() || self.board_programs().is_some())
     }
 
     /// Has the files read for the charts the frame that just ended drew, those in view and the
@@ -1151,8 +1169,8 @@ pub(super) struct FilesChart {
     /// and nothing was read for them since. Their newest second is then as old as that, whatever
     /// the recording goes on to hold.
     covered: bool,
-    /// The programs a frame last waited for.
-    programs_waited: Option<ProgramsAsked>,
+    /// What the user asked for by the last frame, none before a read.
+    asked: Option<work::Selection>,
 }
 
 impl std::ops::Deref for FilesChart {
@@ -1488,7 +1506,7 @@ impl FilesChart {
             panels: Vec::new(),
             work: work::Queue::default(),
             covered: false,
-            programs_waited: None,
+            asked: None,
             controls: None,
             pending: None,
             page,

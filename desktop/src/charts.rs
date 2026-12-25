@@ -25,7 +25,6 @@ pub(crate) mod cores;
 #[path = "charts_pointed.rs"]
 pub(crate) mod pointed;
 
-#[cfg(any(test, feature = "automation"))]
 #[path = "charts_redrawn.rs"]
 pub(crate) mod redrawn;
 

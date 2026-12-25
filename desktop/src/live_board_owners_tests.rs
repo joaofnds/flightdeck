@@ -551,6 +551,8 @@ mod in_a_window {
             let (page, mut context) =
                 window_from_files_on(cx, EVERYTHING_ROUTE, path.clone(), clock);
             let dashboard = own_dashboard(5);
+            // Every read takes longer than a frame waits for one.
+            context.executor().set_block_on_ticks(0..=0);
             page.update(&mut context, |page, cx| {
                 page.files_chart_wake_with(Arc::new(|| {}));
                 page.set_range(time_range::Range::Last(HOUR_SECONDS), cx);

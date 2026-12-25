@@ -214,6 +214,47 @@ fn a_new_reading_moves_no_chart_off_its_way(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_new_reading_leaves_the_charts_to_the_layers(cx: &mut TestAppContext) {
+    // Goal: a chart that only goes on costs the window no frame of its own, second after second.
+    // Method: pass three seconds in tenths, and read what the charts are drawn on after each.
+    let (mut harness, _) = layered(cx);
+    let mut layers = vec![harness.driver.layers_draw()];
+
+    for _ in 0..3 {
+        let driver = &mut harness.driver;
+        driver.glide_a_second(|driver| layers.push(driver.layers_draw()));
+    }
+
+    assert!(layers.len() > 3);
+    assert!(layers.iter().all(|drawn| *drawn), "{layers:?}");
+    harness.teardown();
+}
+
+#[gpui::test]
+fn a_chart_of_another_range_comes_with_the_words_of_its_frame(cx: &mut TestAppContext) {
+    // Goal: the window draws the first frame of a range whole, since macOS would show a layer's
+    // chart before the words beside it. Method: ask for a quarter hour, read what the charts of the
+    // very next frame are drawn on, and again once the page has settled.
+    let (mut harness, _) = layered(cx);
+    let versions = harness.driver.draws().plots;
+
+    let driver = &mut harness.driver;
+    driver.context.executor().set_block_on_ticks(1_000..=1_000);
+    driver.view.update(&mut driver.context, |page, cx| {
+        page.set_range(crate::time_range::Range::minutes(15), cx);
+    });
+    let changed = driver.draws().plots > versions;
+    let first = driver.layers_draw();
+    driver.context.run_until_parked();
+    let settled = driver.layers_draw();
+
+    assert!(changed);
+    assert!(!first);
+    assert!(settled);
+    harness.teardown();
+}
+
+#[gpui::test]
 fn the_layers_let_go_of_a_page_the_user_left(cx: &mut TestAppContext) {
     // Goal: no chart of one page shows through another. Method: go to another page and to Settings,
     // and read which charts the layers are told to show.
@@ -242,6 +283,13 @@ impl InputDriver {
         self.view.read_with(&self.context, |dashboard, _| Draws {
             page: dashboard.renders,
             plots: dashboard.plots.versions(),
+        })
+    }
+
+    /// Whether the layers alone drew the charts of the last frame.
+    fn layers_draw(&self) -> bool {
+        self.view.read_with(&self.context, |dashboard, _| {
+            !dashboard.plots.window_draws()
         })
     }
 

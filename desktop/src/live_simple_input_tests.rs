@@ -164,33 +164,38 @@ fn its_first_frame_shows_what_the_files_say(cx: &mut TestAppContext) {
     let mut board = Board::open(cx, "simple-first-frame");
     board.navigate("memory-dashboard");
 
-    let first = board.page.update(&mut board.context, |page, cx| {
+    board.context.executor().set_block_on_ticks(1_000..=1_000);
+    board.page.update(&mut board.context, |page, cx| {
         page.navigate(SIMPLE_ROUTE, cx);
-        (page.files_loading(), page.simple_spoken())
     });
+    let first = board
+        .page
+        .read_with(&board.context, |page, _| page.simple_spoken());
     board.context.run_until_parked();
 
     let spoken = board.spoken();
     assert_eq!(spoken.headline, "This Mac was quiet in the last 6 seconds");
-    assert_eq!(first, (false, Some(spoken)));
+    assert_eq!(first, Some(spoken));
     board.close();
 }
 
 #[gpui::test]
 fn the_first_frame_of_a_page_shows_the_graphs_that_ask_for_themselves(cx: &mut TestAppContext) {
     // Goal: a page never appears with a hole where such a graph draws a moment later. Method: move
-    // to the Memory page, whose Threads graph ranks its own Apps, and read the graph before
-    // anything else runs.
+    // to the Memory page, whose Threads graph ranks its own Apps, and read whether it still waits
+    // in the very next frame.
     let mut board = Board::open(cx, "threads-first-frame");
     board.context.executor().set_block_on_ticks(1_000..=1_000);
     board.page.update(&mut board.context, |page, _| {
         page.files_chart_wake_with(Arc::new(|| {}));
     });
 
-    let awaits = board.page.update(&mut board.context, |page, cx| {
+    board.page.update(&mut board.context, |page, cx| {
         page.navigate("memory-dashboard", cx);
-        page.board_awaits("board-threads")
     });
+    let awaits = board
+        .page
+        .read_with(&board.context, |page, _| page.board_awaits("board-threads"));
 
     assert!(!awaits);
     board.close();
@@ -199,14 +204,16 @@ fn the_first_frame_of_a_page_shows_the_graphs_that_ask_for_themselves(cx: &mut T
 #[gpui::test]
 fn it_says_nothing_of_a_part_the_files_are_still_read_for(cx: &mut TestAppContext) {
     // Goal: a long read never looks like a stretch without readings. Method: move to the page from
-    // one without its chart while the files take longer than a move waits, and read it before and
+    // one without its chart while the files take longer than a frame waits, and read it before and
     // after they were read.
     let mut board = Board::open(cx, "simple-slow");
     board.navigate("memory-dashboard");
     board.context.executor().set_block_on_ticks(0..=0);
 
-    let meanwhile = board.page.update(&mut board.context, |page, cx| {
+    board.page.update(&mut board.context, |page, cx| {
         page.navigate(SIMPLE_ROUTE, cx);
+    });
+    let meanwhile = board.page.read_with(&board.context, |page, _| {
         (page.files_loading(), page.simple_spoken())
     });
     board.context.run_until_parked();

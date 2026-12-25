@@ -20,7 +20,6 @@ use num_traits::ToPrimitive;
 use crate::chart_axes::{LABEL_LINE, TIME_LABEL_TOP, TimeWindow, tick_seconds};
 use crate::charts::content::{Content, Strip, TIMES_REACH, Times};
 use crate::charts::picture::{self, Bitmap, Spaces};
-#[cfg(feature = "automation")]
 use crate::charts::redrawn::redrawn;
 use crate::charts::{self, Scale};
 use crate::data::Panel;
@@ -412,11 +411,13 @@ struct Chart {
 
 impl Chart {
     fn lying(&self, key: &str) -> Lying {
+        let plotted = self.plotted.as_ref().filter(|_| self.plots);
         Lying {
             key: key.to_owned(),
             card: self.placed.card.get(),
             mask: self.placed.mask.get(),
-            plot: (self.plots && self.plotted.is_some()).then(|| self.placed.plot.get()),
+            plot: plotted.map(|_| self.placed.plot.get()),
+            began: plotted.map(|plotted| plotted.began),
         }
     }
 }
@@ -430,6 +431,8 @@ struct Plotted {
     pictures: Rc<Pictures>,
     /// Counts the contents drawn, so a layer knows a new one.
     version: u64,
+    /// The version that began what it shows, which the readings that follow only go on with.
+    began: u64,
     easing: Option<Easing>,
     /// How many seconds in view changed how they look while the chart moved on.
     #[cfg(feature = "automation")]
@@ -736,6 +739,7 @@ impl Plots {
                 retired: Rc::clone(&self.retired),
             }),
             version: self.versions.get(),
+            began: self.versions.get(),
             easing: None,
             #[cfg(feature = "automation")]
             redrawn: 0,
@@ -746,10 +750,14 @@ impl Plots {
             let scales = scales.filter(|_| self.eases && last.content.curves());
             let easing = |scales| Easing::between(last.easing, scales, self.now);
             next.easing = scales.and_then(easing);
+            let seen = view.start..edge.right(self.now);
+            let changed = redrawn(&last.content, &next.content, &seen);
+            if changed == 0 {
+                next.began = last.began;
+            }
             #[cfg(feature = "automation")]
             {
-                let seen = view.start..edge.right(self.now);
-                next.redrawn = last.redrawn + redrawn(&last.content, &next.content, &seen);
+                next.redrawn = last.redrawn + changed;
             }
         }
         *last = Some(next);
@@ -921,6 +929,12 @@ impl Plots {
     /// How many times a chart of the page changed what it shows so far, which its reports give.
     pub(crate) fn versions(&self) -> u64 {
         self.versions.get()
+    }
+
+    /// Whether the window drew the charts of the last frame itself.
+    #[cfg(test)]
+    pub(crate) fn window_draws(&self) -> bool {
+        self.surface.get().window_draws()
     }
 
     /// How many plots the page holds.

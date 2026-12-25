@@ -7,6 +7,10 @@ use gpui::{Bounds, point, px, size};
 use super::{Layout, Lying, Settling, Surface};
 
 fn page(top: f32) -> Layout {
+    page_of(top, 1)
+}
+
+fn page_of(top: f32, began: u64) -> Layout {
     let bounds = Bounds::new(point(px(10.0), px(top)), size(px(300.0), px(120.0)));
     Layout {
         viewport: size(px(1000.0), px(800.0)),
@@ -16,6 +20,7 @@ fn page(top: f32) -> Layout {
             card: Some(bounds),
             mask: bounds,
             plot: Some(bounds),
+            began: Some(began),
         }],
     }
 }
@@ -47,6 +52,16 @@ fn a_page_that_scrolls_is_the_windows_from_its_first_frame_on() {
     let drawn = surfaces(&mut settling, &[4.0, 3.0, 2.0, 1.0, 0.0]);
 
     assert_eq!(drawn, [Surface::Window; 5]);
+}
+
+#[test]
+fn a_chart_that_shows_something_else_is_the_windows_from_that_frame_on() {
+    let mut settling = Settling::default();
+    surfaces(&mut settling, &[5.0; 8]);
+
+    let drawn = [1, 2, 2].map(|began| settling.next(Some(page_of(5.0, began))));
+
+    assert_eq!(drawn, [Surface::Layers, Surface::Window, Surface::Window]);
 }
 
 #[test]

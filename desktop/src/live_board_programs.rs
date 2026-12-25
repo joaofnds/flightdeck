@@ -3,7 +3,6 @@
 //! selection, so a read of them alone would decode every file twice.
 use std::ops::Range;
 
-use gpui::Context;
 use num_traits::ToPrimitive;
 use recording_files::ReadError;
 use recording_files::level::Level;
@@ -133,31 +132,23 @@ impl LiveDashboard {
         programs.as_ref().filter(|read| read.asked == asked)
     }
 
-    /// Has the frame about to be drawn show the programs of a part or a second the page just turned
-    /// to. An App split into its programs lies otherwise than a whole one, so a frame without them
-    /// would flash another layout. The charts mostly hold those of a second. The frame waits for a
-    /// read of any others, and no later frame waits for the same ones, so a long read holds up one
-    /// frame alone.
-    pub(super) fn programs_ready(&mut self, cx: &mut Context<Self>) {
+    /// Has the page show the programs of a second it just turned to where its charts hold them, as
+    /// they mostly do, so its frame waits for no read. An App split into its programs lies
+    /// otherwise than a whole one, so a frame without them would flash another layout.
+    pub(super) fn programs_ready(&mut self) {
         let Some(asked) = self.programs_asked() else {
             return;
         };
-        if self.files_chart_shown().is_none() {
+        if self.files_chart_shown().is_none() || self.board_programs().is_some() {
             return;
         }
-        let had = self.board_programs().is_some();
         let Some(chart) = &mut self.files_chart else {
             unreachable!("a page shows the charts it has");
         };
         // The read that follows gives the error of points that cannot be ranked.
-        if !had && let Ok(Some(programs)) = chart.programs_drawn(&asked) {
+        if let Ok(Some(programs)) = chart.programs_drawn(&asked) {
             chart.board.programs.second = Some(programs);
-        } else if !had && chart.programs_waited.as_ref() != Some(&asked) {
-            chart.programs_waited = Some(asked);
-            self.files_asked_wait(cx);
-            return;
         }
-        chart.programs_waited.take_if(|waited| *waited != asked);
     }
 }
 
