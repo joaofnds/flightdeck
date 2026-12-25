@@ -12,7 +12,6 @@ use recording_files::read::OwnerProcess;
 
 use super::super::board_view::{board_notice, module_heading};
 use crate::charts;
-#[cfg(feature = "automation")]
 use crate::live_board::{MODULE_PADDING, Module, Sort, ink};
 use crate::live_board_format::ChartFormat;
 use crate::live_chart_view::edit_view::REMOVE_ROOM;

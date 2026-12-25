@@ -70,6 +70,7 @@ pub(crate) struct ChartDataRow {
     /// The reading the row's maximum names, which its control holds.
     pub(crate) place: Option<Peak>,
     /// How many of the row's readings only some of their processes gave.
+    #[cfg(feature = "automation")]
     pub(crate) partial: u32,
 }
 
@@ -504,6 +505,7 @@ impl LiveDashboard {
                     color: line_color(panel, line, value),
                     cells: chart_data_cells((panel, line, format), selected, summary),
                     place: summary.maximum.and_then(|maximum| maximum.place),
+                    #[cfg(feature = "automation")]
                     partial: summary.partial,
                 }
             })

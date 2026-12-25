@@ -23,7 +23,9 @@ use crate::live_chart_view::board_view::{
     BOARD_TEXT_SIZE, HEADING_GAP, TITLE_SIZE, board_notice, heading_row, module_heading,
 };
 use crate::live_chart_view::edit_view::REMOVE_ROOM;
-use crate::live_dashboard::{LiveDashboard, Wanted};
+use crate::live_dashboard::LiveDashboard;
+#[cfg(feature = "automation")]
+use crate::live_dashboard::Wanted;
 use crate::live_dashboards::{DASHBOARDS, Left, Shipped};
 use crate::live_graphs::{Dashboard, shipped};
 use crate::live_icons::{Icon, icon};

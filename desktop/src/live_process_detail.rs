@@ -529,6 +529,7 @@ impl HeldSample {
 struct TransferReading {
     unattributed_received: String,
     unattributed_sent: String,
+    #[cfg(feature = "automation")]
     disk_written: String,
     connections: usize,
 }
@@ -550,6 +551,7 @@ impl Transfer {
                     + u128::from(counts.other_tx)
                     + u128::from(counts.unknown_tx)
             })),
+            #[cfg(feature = "automation")]
             disk_written: bytes(self.disk_written.map(u128::from)),
             connections: self.report.flows.len(),
         }

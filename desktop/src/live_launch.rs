@@ -33,9 +33,10 @@ pub(crate) use background::shown;
 pub(crate) use buffers::screen_buffers;
 #[cfg(feature = "automation")]
 pub(crate) use collection::collector_pid;
+#[cfg(any(test, feature = "automation"))]
+pub(crate) use collection::collector_status;
 pub use collection::{
-    collector_cleanup, collector_notice, collector_progress, collector_runs, collector_status,
-    retry_collector,
+    collector_cleanup, collector_notice, collector_progress, collector_runs, retry_collector,
 };
 #[cfg(feature = "automation")]
 pub(crate) use recording_process::exited_unreaped;

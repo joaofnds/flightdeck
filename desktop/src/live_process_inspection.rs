@@ -199,6 +199,7 @@ struct HeldSample {
 struct Transfer {
     report: flow::Report,
     page: Arc<ConnectionPage>,
+    #[cfg(feature = "automation")]
     disk_written: Option<u64>,
     end_ns: u64,
 }
@@ -224,13 +225,6 @@ impl HeldSample {
             return Ok(());
         }
         self.sampled = true;
-        let bytes = |field| {
-            if usage.has(field) {
-                u64::try_from(usage.values[field]).ok()
-            } else {
-                None
-            }
-        };
         // Memory is a snapshot even when the first tick gives no counter changes.
         let memory = |field| {
             let bytes = usage.memory_bytes(field)?;
@@ -239,13 +233,15 @@ impl HeldSample {
         self.resident_bytes = memory(RESIDENT_BYTES);
         self.footprint_bytes = memory(FOOTPRINT_BYTES);
         self.network = row.network;
+        #[cfg(feature = "automation")]
         let disk_written = row
             .elapsed_ns
-            .filter(|&elapsed| elapsed > 0)
-            .and_then(|_| bytes(DISK_WRITTEN_BYTES));
+            .filter(|&elapsed| elapsed > 0 && usage.has(DISK_WRITTEN_BYTES))
+            .and_then(|_| u64::try_from(usage.values[DISK_WRITTEN_BYTES]).ok());
         self.transfer = Some(Transfer {
             report: flow::reconcile(row, flows)?,
             page: Arc::default(),
+            #[cfg(feature = "automation")]
             disk_written,
             end_ns: row.continuous_ns,
         });
