@@ -58,8 +58,8 @@ enum Body<'panel> {
 enum Card<'panel> {
     /// The read failed, for the reason given.
     Failed(&'panel Member, &'static str),
-    /// Its counters are being read.
-    Reading(&'panel Member),
+    /// Its counters are being read, and the notice says so once that takes long.
+    Reading(&'panel Member, Option<&'static str>),
     Read(&'panel Member, &'panel Detail),
 }
 
@@ -119,7 +119,7 @@ impl LiveDashboard {
                     .child(panel.results(listed, self.files_app_colors(), cx))
                     .children(panel.card().map(|card| process_card(&card, cx))),
             ),
-            Body::Searching => body.children(panel.long.then(|| note(SEARCHING))),
+            Body::Searching => body.child(panel.awaited()),
         };
         Some(body.into_any_element())
     }
@@ -325,6 +325,20 @@ impl Inspection {
         }
     }
 
+    /// The surfaces the results stand on, and the card of the process the search was opened for, so
+    /// that both fill in place once they are read.
+    fn awaited(&self) -> Div {
+        let notice = self.long.then(|| note(SEARCHING).pt(px(8.0)).px(px(12.0)));
+        let card = self.wanted.as_ref().map(|_| card_surface());
+        div()
+            .flex()
+            .flex_1()
+            .min_h_0()
+            .gap(px(GAP))
+            .child(surface().flex_1().min_w_0().children(notice))
+            .children(card)
+    }
+
     /// The card beside the results, none while no process is picked and while the results
     /// themselves are not read.
     fn card(&self) -> Option<Card<'_>> {
@@ -337,7 +351,7 @@ impl Inspection {
             (Some(ReadError::Unreadable(_)), _) => {
                 Card::Failed(member, "macOS cannot read the recording.")
             }
-            (None, None) => Card::Reading(member),
+            (None, None) => Card::Reading(member, self.long.then_some(READING_COUNTERS)),
             (None, Some(detail)) => Card::Read(member, detail),
         })
     }
@@ -370,9 +384,13 @@ pub(super) fn note(text: impl Into<gpui::SharedString>) -> Div {
         .child(text.into())
 }
 
+fn card_surface() -> Div {
+    surface().w(px(CARD_WIDTH)).flex_shrink_0()
+}
+
 /// The card of a process beside the results it was picked from.
 fn process_card(card: &Card<'_>, cx: &mut Context<LiveDashboard>) -> Div {
-    let (Card::Failed(member, _) | Card::Reading(member) | Card::Read(member, _)) = card;
+    let (Card::Failed(member, _) | Card::Reading(member, _) | Card::Read(member, _)) = card;
     let name = group_name(&member.group);
     let owner = owner_name(&member.group);
     let close = div()
@@ -409,12 +427,10 @@ fn process_card(card: &Card<'_>, cx: &mut Context<LiveDashboard>) -> Div {
             let reason = *reason;
             note(reason).debug_selector(move || reason.into())
         }
-        Card::Reading(_) => note(READING_COUNTERS),
+        Card::Reading(_, notice) => note(notice.unwrap_or_default()),
         Card::Read(member, detail) => process_detail(member, detail, cx),
     };
-    surface()
-        .w(px(CARD_WIDTH))
-        .flex_shrink_0()
+    card_surface()
         .flex()
         .flex_col()
         .overflow_hidden()

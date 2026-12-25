@@ -1,4 +1,5 @@
 //! The processes a search found, the busiest first, each with what it used and when it ran.
+use std::collections::BTreeSet;
 use std::ops::RangeInclusive;
 use std::rc::Rc;
 
@@ -96,7 +97,7 @@ impl Inspection {
     /// The line over the results `listed`, which says so once the search for others goes on for
     /// long.
     pub(super) fn results_caption(&self, listed: &Listed) -> String {
-        if self.long {
+        if self.long && !self.found() {
             return SEARCHING.into();
         }
         results_caption(&listed.matches, &listed.text)
@@ -204,7 +205,18 @@ fn results_caption(matches: &Matches, text: &str) -> String {
                 "The busiest {count} that match. Type more of the name or a PID to find others."
             )
         }
-        count => format!("{count} processes, the busiest first"),
+        count => {
+            // One that turned into another program has a result for each.
+            let ran = matches.members.iter();
+            let ran = ran.map(|member| (member.boot, member.identity.unique_id));
+            match ran.collect::<BTreeSet<_>>().len() {
+                processes if processes == count => format!("{count} processes, the busiest first"),
+                1 => format!("{count} programs one process ran, the busiest first"),
+                processes => {
+                    format!("{count} programs {processes} processes ran, the busiest first")
+                }
+            }
+        }
     };
     if matches.unidentified {
         let sentence = if caption.ends_with('.') { " " } else { ". " };
@@ -414,29 +426,8 @@ mod tests {
     fn a_list_cut_short_says_how_to_reach_the_rest_of_what_was_typed() {
         // Goal: the line over the list never asks for a name the reader already typed.
         // Method: caption a list the search cut short, before and after typing a name.
-        let member = Member {
-            group: Group {
-                kind: KeyKind::Executable,
-                app: b"node".to_vec(),
-                executable: b"node".to_vec(),
-            },
-            boot: 1,
-            identity: ProcessIdentity {
-                pid: 10,
-                unique_id: 10,
-                pid_version: 0,
-                start_awake_ns: 0,
-            },
-            seen: 0..=1,
-            cpu_ns: None,
-            memory_bytes: None,
-        };
-        let matches = Matches {
-            members: vec![member; MEMBERS_MAX],
-            truncated: true,
-            unidentified: false,
-            first_stamp: Some(0),
-        };
+        let members = vec![member("node", 10); MEMBERS_MAX];
+        let matches = matches(members, true);
 
         let captions = [" ", "node"].map(|text| results_caption(&matches, text));
 
@@ -447,6 +438,55 @@ mod tests {
                 "The busiest 128 that match. Type more of the name or a PID to find others.",
             ]
         );
+    }
+
+    #[test]
+    fn a_process_that_ran_several_programs_counts_once() {
+        // Goal: a shell that turned into the program it was to run reads as one process.
+        // Method: caption three programs of one process, then two programs of one beside another
+        // process, then two processes of one program.
+        let turned = [member("env", 10), member("bash", 10), member("node", 10)];
+        let beside = [member("env", 10), member("node", 10), member("node", 11)];
+        let caption = |members: &[Member]| results_caption(&matches(members.to_vec(), false), "");
+
+        assert_eq!(
+            caption(&turned),
+            "3 programs one process ran, the busiest first"
+        );
+        assert_eq!(
+            caption(&beside),
+            "3 programs 2 processes ran, the busiest first"
+        );
+        assert_eq!(caption(&beside[1..]), "2 processes, the busiest first");
+    }
+
+    fn member(executable: &str, id: u8) -> Member {
+        Member {
+            group: Group {
+                kind: KeyKind::Executable,
+                app: executable.into(),
+                executable: executable.into(),
+            },
+            boot: 1,
+            identity: ProcessIdentity {
+                pid: id.into(),
+                unique_id: id.into(),
+                pid_version: 0,
+                start_awake_ns: 0,
+            },
+            seen: 0..=1,
+            cpu_ns: None,
+            memory_bytes: None,
+        }
+    }
+
+    fn matches(members: Vec<Member>, truncated: bool) -> Matches {
+        Matches {
+            members,
+            truncated,
+            unidentified: false,
+            first_stamp: Some(0),
+        }
     }
 
     #[test]

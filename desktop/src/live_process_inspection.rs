@@ -101,7 +101,8 @@ struct Inspection {
     listed: Option<Listed>,
     /// Whether Enter was pressed since `text` was typed, which follows the first result it finds.
     entered: bool,
-    /// Whether the window's last tick found the search still going on after `LONG_READ`.
+    /// Whether the window's last tick found the search, or the read of the process picked, still
+    /// going on after `LONG_READ`.
     long: bool,
     selected: Option<Member>,
     #[cfg(feature = "automation")]
@@ -631,13 +632,14 @@ impl ProcessReads {
         }
     }
 
-    /// At a tick of the window at `now`, whether the search that goes on became long since the
-    /// last.
+    /// At a tick of the window at `now`, whether the search or the read of the process picked
+    /// became long since the last.
     pub(super) fn long_begins(&mut self, now: Instant) -> bool {
         let (Some(active), Some(panel)) = (&self.active, &mut self.inspection) else {
             return false;
         };
-        let long = !panel.found() && now.duration_since(active.started) >= LONG_READ;
+        let awaited = !panel.found() || panel.selected.is_some() && panel.detail.is_none();
+        let long = awaited && now.duration_since(active.started) >= LONG_READ;
         long && !std::mem::replace(&mut panel.long, true)
     }
 
@@ -724,6 +726,7 @@ impl Inspection {
         };
         let member = listed.matches.members[index].clone();
         self.deselect();
+        self.long = false;
         self.selected = Some(member);
     }
 

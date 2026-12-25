@@ -6,10 +6,10 @@ use serde_json::{Value, json};
 
 use super::{
     Body, Card, Detail, Inspection, LifetimeAmount, LiveDashboard, MINIMUM_REASON, NO_READING,
-    READING_COUNTERS, SEARCHING, counter_values_texts, duration, group_name, owner_name,
-    placement_labels, placement_split, process_memory, process_summary_disk,
-    process_summary_minimum, process_summary_power, process_summary_ran, process_summary_rate,
-    process_summary_status, process_summary_time, process_summary_total,
+    SEARCHING, counter_values_texts, duration, group_name, owner_name, placement_labels,
+    placement_split, process_memory, process_summary_disk, process_summary_minimum,
+    process_summary_power, process_summary_ran, process_summary_rate, process_summary_status,
+    process_summary_time, process_summary_total,
     results::{result_color, result_row_context, result_row_use},
     time_exact,
 };
@@ -47,7 +47,7 @@ impl LiveDashboard {
         report["detail"] = match panel.card() {
             None => Value::Null,
             Some(Card::Failed(_, reason)) => json!({"notice": reason}),
-            Some(Card::Reading(_)) => json!({"notice": READING_COUNTERS}),
+            Some(Card::Reading(_, notice)) => json!({"notice": notice}),
             Some(Card::Read(member, detail)) => report_detail(member, detail),
         };
         report
@@ -140,7 +140,7 @@ impl Inspection {
             ("apps", true),
             (
                 "graphs",
-                matches!(self.card(), Some(Card::Reading(_) | Card::Read(..))),
+                matches!(self.card(), Some(Card::Reading(..) | Card::Read(..))),
             ),
             ("results", self.selected.is_some()),
             ("whole-range", self.whole_range_available()),

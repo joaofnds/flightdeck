@@ -100,6 +100,39 @@ fn a_search_that_opens_says_that_it_searches_only_once_that_takes_long(cx: &mut 
 }
 
 #[gpui::test]
+fn a_card_that_opens_says_that_it_reads_only_once_that_takes_long(cx: &mut TestAppContext) {
+    // Goal: a word never flickers in the card of a process that is read at once.
+    // Method: open the card of a result, and tick the window just before the wait is long, at it,
+    // and once the process is read.
+    let mut harness = open_example(cx);
+    let driver = &mut harness.driver;
+    open_search(driver);
+    driver
+        .view
+        .update_in(&mut driver.context, |page, window, cx| {
+            page.process_open(0, window, cx);
+        });
+    let card = |driver: &InputDriver| {
+        let page = &driver.view;
+        page.read_with(&driver.context, |page, _| {
+            page.process_report()["detail"].clone()
+        })
+    };
+
+    time_passes(driver, Duration::from_millis(499));
+    let brief = card(driver);
+    time_passes(driver, Duration::from_millis(1));
+    let long = [card(driver), shown(driver)[1].clone()];
+    driver.context.run_until_parked();
+
+    assert_eq!(brief, json!({"notice": null}));
+    let reading = json!({"notice": "Reading process counters…"});
+    assert_eq!(long, [reading, json!("3 processes, the busiest first")]);
+    assert_eq!(card(driver)["title"], "worker · PID 10");
+    harness.teardown();
+}
+
+#[gpui::test]
 fn a_text_typed_and_taken_back_never_leaves_the_page_searching(cx: &mut TestAppContext) {
     // Goal: the line over the results counts them again once they are those searched for.
     // Method: let the search for a name take long, then empty the field again.
