@@ -2,7 +2,7 @@
 use model::programs::AppKey;
 
 use super::super::owners_asked_group_key;
-use super::super::processes::process_key;
+use super::super::processes::ProcessNamed;
 use super::RowOwners;
 use crate::apps::{AppGrouping, KeyKind, slice};
 use crate::convert::{u32_from_usize, usize_from_u32};
@@ -30,20 +30,28 @@ impl RowOwners {
         assert_eq!(grouping.coalition_group.len(), tables.coalitions.len());
         let (processes, coalitions) = new_counted(question, grouping, tables);
         let mut numbers = Numbers::new(grouping);
-        let mut keyed = Vec::new();
-        for &owner in processes.iter().chain(&coalitions).flatten() {
+        let mut met: Vec<_> = (processes.iter().chain(&coalitions).flatten())
             // Any number marks it as met until its key has one.
-            if numbers.of(owner).replace(0).is_none() {
+            .filter(|&&owner| numbers.of(owner).replace(0).is_none())
+            .map(|&owner| match owner {
+                Counted::Group(_) => (None, owner),
+                Counted::Process(number) => (Some(new_process(number, grouping, tables)), owner),
+            })
+            .collect();
+        met.sort_unstable();
+        let mut keyed: Vec<_> = (met.into_iter())
+            .map(|(_, owner)| {
                 let key = new_key(question, owner, grouping, tables);
                 let key = if question.leaves_out(&key) {
                     (KeyKind::Ungrouped, Vec::new())
                 } else {
                     key
                 };
-                keyed.push((key, owner));
-            }
-        }
-        keyed.sort_unstable();
+                (key, owner)
+            })
+            .collect();
+        // A stable sort takes a run already in order as it is, and the processes are one.
+        keyed.sort();
         let mut keys: Vec<(KeyKind, Vec<u8>)> = Vec::new();
         for (key, owner) in keyed {
             if keys.last() != Some(&key) {
@@ -154,6 +162,19 @@ fn shows(name: &[u8], text: &str) -> bool {
     shown.to_lowercase().contains(text)
 }
 
+/// What names the process of this number. A busy minute has thousands, and sorting their keys
+/// byte by byte took a quarter of the time its rows did.
+fn new_process<'tables>(
+    number: u32,
+    grouping: &AppGrouping,
+    tables: &'tables OpenTables,
+) -> ProcessNamed<'tables> {
+    let number = usize_from_u32(number);
+    let group = &grouping.groups[usize_from_u32(grouping.process_group[number])];
+    let name = slice(&tables.program_text, &group.name);
+    ProcessNamed::new(&tables.processes[number].identity, name)
+}
+
 /// The key of `owner`, which `question` ranks.
 fn new_key(
     question: &Question,
@@ -161,20 +182,14 @@ fn new_key(
     grouping: &AppGrouping,
     tables: &OpenTables,
 ) -> (KeyKind, Vec<u8>) {
-    let text = &tables.program_text;
     let group = match owner {
-        Counted::Group(group) => group,
-        Counted::Process(number) => grouping.process_group[usize_from_u32(number)],
+        Counted::Group(group) => &grouping.groups[usize_from_u32(group)],
+        Counted::Process(number) => return new_process(number, grouping, tables).key(tables.boot),
     };
-    let group = &grouping.groups[usize_from_u32(group)];
+    let text = &tables.program_text;
     let app = &grouping.apps[usize_from_u32(group.app)];
-    let name = slice(text, &group.name);
-    match (owner, question.by()) {
-        (Counted::Process(number), _) => {
-            let identity = &tables.processes[usize_from_u32(number)].identity;
-            process_key(tables.boot, identity, name)
-        }
-        (Counted::Group(_), By::App) => (app.kind, slice(text, &app.key).to_vec()),
-        (Counted::Group(_), By::Executable | By::Process) => owners_asked_group_key(app.kind, name),
+    match question.by() {
+        By::App => (app.kind, slice(text, &app.key).to_vec()),
+        By::Executable | By::Process => owners_asked_group_key(app.kind, slice(text, &group.name)),
     }
 }

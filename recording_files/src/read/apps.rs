@@ -210,17 +210,17 @@ impl Observed {
         }
     }
 
-    /// The summary of this second alone, `elapsed_ns` after the tick before it.
-    fn summary(
+    /// Adds this second, `elapsed_ns` after the tick before it, to the summary of its span.
+    fn summary_add(
         &self,
+        summary: &mut AppSummary,
         kind: Kind,
         elapsed_ns: Option<u64>,
         name: Name,
-    ) -> Result<AppSummary, Refusal> {
-        let mut summary = AppSummary::default();
+    ) -> Result<(), Refusal> {
         summary.add(kind, self.second, elapsed_ns, name)?;
-        summary.evidence = self.evidence(kind == Kind::Counter && elapsed_ns.is_none())?;
-        Ok(summary)
+        let evidence = self.evidence(kind == Kind::Counter && elapsed_ns.is_none())?;
+        summary.evidence.merge(&evidence)
     }
 
     fn evidence(&self, baseline: bool) -> Result<Evidence, Refusal> {
@@ -683,7 +683,8 @@ impl FileOwners {
                         continue;
                     }
                     let second = seconds.at(reading_index);
-                    let summary = second.summary(kind, file_tick.elapsed_ns, file_tick.name)?;
+                    let mut summary = AppSummary::default();
+                    second.summary_add(&mut summary, kind, file_tick.elapsed_ns, file_tick.name)?;
                     let point_index = usize_from_u32(file_tick.point_index);
                     each(point_index, &summary)?;
                 }

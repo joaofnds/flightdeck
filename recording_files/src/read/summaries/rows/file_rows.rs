@@ -7,7 +7,7 @@ use crate::apps::KeyKind;
 use crate::convert::{u32_from_usize, usize_from_u32};
 use crate::minute::SpanTotals;
 use crate::read::biggest::{biggest, others};
-use crate::read::decoder::{MinuteRows, QuestionRows};
+use crate::read::decoder::MinuteRows;
 use crate::read::open_cache::SharedBudget;
 use crate::read::question::Question;
 use crate::read::{Evidence, Losses, minute_seconds};
@@ -68,8 +68,8 @@ impl FileRows {
         minute: MinuteRows,
     ) -> Result<(), Refusal> {
         let questions = asked.unsaved().zip(&mut self.questions);
-        for ((question, spans), mut rows) in questions.zip(minute.questions) {
-            let owners = spans.minute_owners(question, &mut rows);
+        for ((question, spans), rows) in questions.zip(minute.questions) {
+            let owners: Vec<u32> = rows.keys.into_iter().map(|key| spans.owner(key)).collect();
             let rankings = Question::rankings(question).zip(&mut spans.rankings);
             for ((ranking, spans), rows) in rankings.zip(rows.rankings) {
                 let Some(rows) = rows else {
@@ -186,21 +186,6 @@ impl QuestionSpans {
             owners_text_bytes: 0,
             rankings: vec![RankingSpans::default(); question.measures().len()],
         }
-    }
-
-    /// The number of the owner each of the keys a minute's `rows` give up counts for.
-    fn minute_owners(&mut self, question: &Question, rows: &mut QuestionRows) -> Vec<u32> {
-        let keys = std::mem::take(&mut rows.keys);
-        let mut apart = vec![true; keys.len()];
-        if question.ranks_biggest() {
-            let rankings = rows.rankings.iter().flatten();
-            let rankings =
-                rankings.map(|rows| rows.iter().map(|(owner, _, read)| (*owner, read.sum)));
-            apart = biggest(keys.len(), rankings);
-        }
-        (keys.into_iter().zip(apart))
-            .map(|(key, apart)| self.owner(if apart { key } else { others() }))
-            .collect()
     }
 
     /// The keys the file keeps, sorted, as every list of owners keeps them, and the place among

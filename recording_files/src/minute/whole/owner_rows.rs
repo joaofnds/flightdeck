@@ -1,6 +1,8 @@
 //! Reads the rows of a minute's processes and coalitions with the few readings a question adds
 //! up, each reading's values together. A minute's rows with every reading take about 10 MB, so
 //! threads that decode them side by side spend most of their time waiting on memory.
+use std::ops::Range;
+
 use super::row_columns::{ReadingValues, absences_each, attributions_each};
 use super::{DecodedCoalition, DecodedFile, DecodedProcess, OwnerRow, bitmap_read, seconds_of};
 use crate::bounds::SECONDS_MAX;
@@ -85,8 +87,12 @@ pub(crate) struct ReadingRows<const READINGS: usize> {
     values: [Vec<i64>; READINGS],
     /// Each reading a row lacks, by row.
     absences: Vec<(u32, usize, Absence)>,
+    /// Where the absences of each owner's rows start in `absences`.
+    absence_starts: Vec<u32>,
     /// What each row that does not count for its App does, by row.
     attributions: Vec<(u32, Attribution)>,
+    /// Where the attributions of each owner's rows start in `attributions`.
+    attribution_starts: Vec<u32>,
     /// The readings asked whose columns passed their checks, a bit for each.
     held: u32,
 }
@@ -98,7 +104,9 @@ impl<const READINGS: usize> Default for ReadingRows<READINGS> {
             seconds: Vec::new(),
             values: std::array::from_fn(|_| Vec::new()),
             absences: Vec::new(),
+            absence_starts: Vec::new(),
             attributions: Vec::new(),
+            attribution_starts: Vec::new(),
             held: 0,
         }
     }
@@ -109,8 +117,22 @@ impl<const READINGS: usize> ReadingRows<READINGS> {
         self.starts.clear();
         self.seconds.clear();
         self.absences.clear();
+        self.absence_starts.clear();
         self.attributions.clear();
+        self.attribution_starts.clear();
         self.held = 0;
+    }
+
+    /// The seconds from the first to the last that holds a row of `owner`, by index, empty where
+    /// none does.
+    pub(crate) fn seconds(&self, owner: u32) -> Range<usize> {
+        let owner = usize_from_u32(owner);
+        let (start, end) = (self.starts[owner], self.starts[owner.strict_add(1)]);
+        match &self.seconds[usize_from_u32(start)..usize_from_u32(end)] {
+            [] => 0..0,
+            [first, .., last] => usize::from(*first)..usize::from(*last).strict_add(1),
+            [only] => usize::from(*only)..usize::from(*only).strict_add(1),
+        }
     }
 
     /// Hands `each` the rows of `owner`, each by the index of its second, with its `readings`.
@@ -128,10 +150,10 @@ impl<const READINGS: usize> ReadingRows<READINGS> {
         );
         let owner = usize_from_u32(owner);
         let (start, end) = (self.starts[owner], self.starts[owner.strict_add(1)]);
-        let first = self.absences.partition_point(|&(row, ..)| row < start);
-        let mut absences = self.absences[first..].iter().peekable();
-        let first = self.attributions.partition_point(|&(row, _)| row < start);
-        let mut attributions = self.attributions[first..].iter().peekable();
+        let absences = &self.absences[usize_from_u32(self.absence_starts[owner])..];
+        let mut absences = absences.iter().peekable();
+        let attributions = &self.attributions[usize_from_u32(self.attribution_starts[owner])..];
+        let mut attributions = attributions.iter().peekable();
         let mut usage = Usage::read([0; READINGS]);
         for row in start..end {
             let at = usize_from_u32(row);
@@ -172,6 +194,8 @@ impl<const READINGS: usize> ReadingRows<READINGS> {
         absences_each::<READINGS>(column, rows, |place, reading, absence| {
             absences.push((u32_from_usize(place), reading, absence));
         })?;
+        let absent = self.absences.iter().map(|&(row, ..)| row);
+        starts_among(&self.starts, absent, &mut self.absence_starts);
         for reading in (0..READINGS).filter(|&reading| wanted & (1 << reading) != 0) {
             match self.read_values::<Row>(minute, source, reading) {
                 Ok(()) => self.held |= 1 << reading,
@@ -180,6 +204,12 @@ impl<const READINGS: usize> ReadingRows<READINGS> {
             }
         }
         Ok(())
+    }
+
+    /// Finds where each owner's attributions start, once every one is in.
+    fn attributed(&mut self) {
+        let rows = self.attributions.iter().map(|&(row, _)| row);
+        starts_among(&self.starts, rows, &mut self.attribution_starts);
     }
 
     /// Reads which seconds hold a row of each owner.
@@ -245,6 +275,21 @@ impl<const READINGS: usize> ReadingRows<READINGS> {
     }
 }
 
+/// Puts into `found`, for each of the owners whose rows start at `starts`, how many of `rows`,
+/// which rise, come before its own. Searching for them would cost a process of one row more than
+/// adding the row up does.
+fn starts_among(starts: &[u32], rows: impl Iterator<Item = u32>, found: &mut Vec<u32>) {
+    found.clear();
+    let mut rows = rows.peekable();
+    let mut before = 0_u32;
+    for &start in starts {
+        while rows.next_if(|&row| row < start).is_some() {
+            before = before.strict_add(1);
+        }
+        found.push(before);
+    }
+}
+
 impl MinuteFile {
     /// Adds to `file`, whose seconds `decode_machine` read, the file's programs, processes and
     /// coalitions, and reads into `rows` the rows of both with the readings `wanted` of each.
@@ -294,10 +339,12 @@ impl MinuteFile {
         attributions_each(column, processes.seconds.len(), |place, attribution| {
             (processes.attributions).push((u32_from_usize(place), attribution));
         })?;
+        processes.attributed();
         // Most readings of a process have no total of its coalition beside them.
         if wanted.coalitions != 0 {
             let owners = (tables.coalitions.len(), seconds);
             coalitions.read::<DecodedCoalition>(self, source, owners, wanted.coalitions)?;
+            coalitions.attributed();
         }
         Ok(())
     }

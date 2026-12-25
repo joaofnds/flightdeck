@@ -19,26 +19,53 @@ pub struct OwnerProcess<'key> {
 const IDENTITY_BYTES: usize = 16 + 8 + 8 + 4;
 
 /// The key of the process `identity` names in boot `boot` while it ran the executable `name`.
-/// One pid names many processes over a week, and one unique ID one process in a boot. Where macOS
-/// gave no unique ID, the start keeps two processes of one pid apart.
 pub(in super::super) fn process_key(
     boot: u128,
     identity: &ProcessIdentity,
     name: &[u8],
 ) -> (KeyKind, Vec<u8>) {
-    let start = if identity.unique_id == 0 {
-        identity.start_awake_ns
-    } else {
-        0
-    };
-    let mut key = Vec::with_capacity(IDENTITY_BYTES.strict_add(name.len()));
-    key.extend(boot.to_be_bytes());
-    key.extend(identity.unique_id.to_be_bytes());
-    key.extend(start.to_be_bytes());
-    key.extend(identity.pid.to_be_bytes());
-    assert_eq!(key.len(), IDENTITY_BYTES);
-    key.extend(name);
-    (KeyKind::Process, key)
+    ProcessNamed::new(identity, name).key(boot)
+}
+
+/// What names a process in the key that ranks it, but for its boot, in the order the bytes of the
+/// key keep it. One pid names many processes over a week, and one unique ID one process in a boot.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(in super::super) struct ProcessNamed<'name> {
+    unique_id: u64,
+    /// Keeps two processes of one pid apart where macOS gave no unique ID, and is zero where it
+    /// gave one.
+    start_awake_ns: u64,
+    pid: u32,
+    executable_name: &'name [u8],
+}
+
+impl<'name> ProcessNamed<'name> {
+    /// The process of `identity` while it ran the executable `executable_name`.
+    pub(in super::super) fn new(identity: &ProcessIdentity, executable_name: &'name [u8]) -> Self {
+        Self {
+            unique_id: identity.unique_id,
+            start_awake_ns: if identity.unique_id == 0 {
+                identity.start_awake_ns
+            } else {
+                0
+            },
+            pid: identity.pid.cast_unsigned(),
+            executable_name,
+        }
+    }
+
+    /// The key of this process in boot `boot`.
+    pub(in super::super) fn key(self, boot: u128) -> (KeyKind, Vec<u8>) {
+        let length = IDENTITY_BYTES.strict_add(self.executable_name.len());
+        let mut key = Vec::with_capacity(length);
+        key.extend(boot.to_be_bytes());
+        key.extend(self.unique_id.to_be_bytes());
+        key.extend(self.start_awake_ns.to_be_bytes());
+        key.extend(self.pid.to_be_bytes());
+        assert_eq!(key.len(), IDENTITY_BYTES);
+        key.extend(self.executable_name);
+        (KeyKind::Process, key)
+    }
 }
 
 impl<'key> OwnerProcess<'key> {

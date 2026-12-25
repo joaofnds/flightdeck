@@ -5,11 +5,12 @@ use std::sync::Arc;
 
 use super::Points;
 use super::apps::{FileOwners, RowOwners, owners_kept, row_totals};
+use super::biggest::{biggest, others};
 use super::question::{Asked, Question, Ranking};
 use super::room::Room;
 use crate::ReadAt;
-use crate::ReadError;
 use crate::apps::{AppGrouping, KeyKind};
+use crate::convert::{u32_from_usize, usize_from_u32};
 use crate::level::Level;
 use crate::minute::members::SelectedStatuses;
 use crate::minute::{MinuteFile, OwnerRows, RowReadings, SpanTotals, ids};
@@ -17,6 +18,7 @@ use crate::names::FileName;
 use crate::open_file::DecodedFile;
 use crate::period::{Period, PeriodFile};
 use crate::summary::AppSummary;
+use crate::{ReadError, Refusal};
 
 /// The buffers one file decodes through: a minute file's prefix, header and columns, the seconds
 /// and rows of a minute file, the header of an open file, and an hour and a day file's columns.
@@ -151,16 +153,22 @@ impl FileDecoder {
         let mut questions = Vec::new();
         for (question, owners) in asked.unsaved().zip(owners) {
             let mut rankings = Vec::new();
+            let counted = owners.minute_counted();
             for ranking in Question::rankings(question) {
                 rankings.push(if rows.hold(ranking.measured()) {
-                    Some(owners.minute_spans(tables, rows, ranking, level)?)
+                    Some(owners.minute_spans(tables, (&counted, rows), ranking, level)?)
                 } else {
                     None
                 });
             }
-            questions.push(QuestionRows {
+            let rows = QuestionRows {
                 keys: owners.into_keys(),
                 rankings,
+            };
+            questions.push(if question.ranks_biggest() {
+                rows.folded(question)?
+            } else {
+                rows
             });
         }
         Ok(MinuteRows {
@@ -207,6 +215,53 @@ pub(super) struct QuestionRows {
     /// Under each of the question's measures, the summary of each owner, by its index in `keys`,
     /// over each span it had a member in, none under a measure whose readings failed their checks.
     pub(super) rankings: Vec<Option<Vec<(u32, u64, AppSummary)>>>,
+}
+
+impl QuestionRows {
+    /// These rows under `question`, which ranks the biggest, with the owners that did little over
+    /// the minute counted together. The thread that read the minute does this, since it adds the
+    /// rows to its file's answer while the threads of the file's other minutes wait.
+    fn folded(self, question: &Arc<Question>) -> Result<Self, Refusal> {
+        assert!(question.ranks_biggest());
+        let sums = (self.rankings.iter().flatten())
+            .map(|rows| rows.iter().map(|(owner, _, read)| (*owner, read.sum)));
+        let apart = biggest(self.keys.len(), sums);
+
+        let mut keys = Vec::new();
+        let mut owner_of = Vec::with_capacity(self.keys.len());
+        for (key, apart) in self.keys.into_iter().zip(apart) {
+            owner_of.push(apart.then_some(u32_from_usize(keys.len())));
+            if apart {
+                keys.push(key);
+            }
+        }
+        let together = u32_from_usize(keys.len());
+        if keys.len() < owner_of.len() {
+            keys.push(others());
+        }
+
+        let mut rankings = Vec::new();
+        for (ranking, rows) in Question::rankings(question).zip(self.rankings) {
+            let Some(rows) = rows else {
+                rankings.push(None);
+                continue;
+            };
+            let mut kept = Vec::new();
+            let mut little = BTreeMap::<u64, AppSummary>::new();
+            for (owner, span, summary) in rows {
+                match owner_of[usize_from_u32(owner)] {
+                    Some(owner) => kept.push((owner, span, summary)),
+                    None => little
+                        .entry(span)
+                        .or_default()
+                        .merge(ranking.kind(), &summary)?,
+                }
+            }
+            kept.extend((little.into_iter()).map(|(span, summary)| (together, span, summary)));
+            rankings.push(Some(kept));
+        }
+        Ok(Self { keys, rankings })
+    }
 }
 
 /// The ids of the columns of a minute file that hold the seconds of the owners the files keep sums
