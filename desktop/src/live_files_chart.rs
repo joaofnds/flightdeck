@@ -440,6 +440,7 @@ impl LiveDashboard {
 
         let preview = self.preview_awaiting_reply();
         let chosen = Chosen::of(&self.request, self.preview.as_ref(), self.hold.as_ref());
+        let range = self.laid_range();
         if let Some(chart) = &mut self.files_chart {
             if !chart.read_since_hidden && chart.last_read != LastRead::Pending {
                 // A wake before the first frame just requests that frame.
@@ -458,7 +459,7 @@ impl LiveDashboard {
                     return true;
                 }
             } else {
-                chart.begin_page_update(&chosen);
+                chart.begin_page_update(&chosen, range);
             }
         }
         self.schedule_page(refresh, cx)

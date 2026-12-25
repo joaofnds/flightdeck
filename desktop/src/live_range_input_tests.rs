@@ -161,6 +161,35 @@ fn choosing_a_shorter_range_shows_the_last_minutes(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_page_keeps_the_old_range_until_the_new_one_is_read(cx: &mut TestAppContext) {
+    // Goal: a longer range never shows the old readings squeezed into its end, or names a range
+    // the graphs don't show, while the files are read for it.
+    // Method: choose an hour, and read the stretch the charts show and the graph's own before the
+    // files are read and after.
+    let mut harness = InputHarness::setup_route(cx, "everything");
+    let shown = |harness: &InputHarness| {
+        let (graph, _) = harness.driver.cpu_chart();
+        (harness.driver.view_window(), graph)
+    };
+    let before = shown(&harness);
+
+    let driver = &mut harness.driver;
+    driver.view.update(&mut driver.context, |dashboard, cx| {
+        dashboard.set_range(Range::Last(3_600), cx);
+    });
+    let meanwhile = shown(&harness);
+    harness.driver.context.run_until_parked();
+
+    let hour = Some(TimeWindow {
+        first: OPENED_SECOND - 3_600,
+        span: 3_600,
+    });
+    assert_eq!(meanwhile, before);
+    assert_eq!(shown(&harness), (hour, hour));
+    harness.teardown();
+}
+
+#[gpui::test]
 fn choosing_thirty_minutes_or_an_hour_shows_that_stretch(cx: &mut TestAppContext) {
     // Goal: the longer ranges of the menu can be chosen.
     // Method: choose 30 minutes and then 60 minutes, and read the view after each.
