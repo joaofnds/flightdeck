@@ -169,7 +169,8 @@ With a second held, `page` reports the process card's `process.detail.memory`.
 `resident` and `footprint` give the displayed readings. `resident_bytes` and
 `footprint_bytes` give exact byte counts, including zero, or null for each
 missing reading. Both are unavailable if the selection has no sample or more
-than one at that tick. Without a hold, `memory` is null.
+than one at that tick, and if macOS gave its memory only after it had exited.
+Without a hold, `memory` is null.
 
 The held card also includes `process.detail.network`.
 In a [network trial](../docs/recording-research.md#c5-process-network-bytes),

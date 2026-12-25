@@ -205,11 +205,8 @@ impl Observed {
         } else {
             None
         };
-        let memory_bytes = if usage.has(FOOTPRINT_BYTES) {
-            Some(reading(usage.values[FOOTPRINT_BYTES])?)
-        } else {
-            None
-        };
+        let memory_bytes = usage.memory_bytes(FOOTPRINT_BYTES);
+        let memory_bytes = memory_bytes.map(reading).transpose()?;
         Ok(Self {
             cpu_ns,
             memory_bytes,

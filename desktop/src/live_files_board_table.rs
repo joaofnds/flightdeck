@@ -424,7 +424,7 @@ fn table_owners(
             match measure {
                 "cpu_ns" => app.cores = reading.value.map(|value| value / 1e9),
                 "footprint_bytes" => {
-                    app.memory_bytes = seconds.and_then(|seconds| mean(&reading, seconds));
+                    app.memory_bytes = seconds.and_then(|seconds| memory(&reading, seconds));
                     app.processes = seconds.and_then(|seconds| processes(&reading, seconds));
                 }
                 "disk_bytes" => app.disk_bytes = reading.value,
@@ -435,8 +435,11 @@ fn table_owners(
     apps.into_values().collect()
 }
 
-fn mean(reading: &OwnerReading, seconds: f64) -> Option<f64> {
-    reading.value?;
+/// The memory the App held on average over `seconds`. None where the readings give none, as where
+/// each of its processes had exited by the tick that read it, which then holds nothing and says
+/// nothing of what it held while it ran.
+fn memory(reading: &OwnerReading, seconds: f64) -> Option<f64> {
+    reading.value.filter(|highest| *highest > 0.0)?;
     Some(reading.sum.to_f64()? / seconds)
 }
 

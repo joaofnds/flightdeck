@@ -5,8 +5,8 @@ use recording_files::lifecycle::{Outcome, Recording};
 use recording_files::machine::code;
 use recording_files::minute::ids;
 use recording_files::second::{
-    COALITION_CPU_NS, COALITION_READINGS, MachineValue, PROCESS_READINGS, Second, SecondCoalition,
-    Series, USER_NS, Usage,
+    COALITION_CPU_NS, COALITION_READINGS, FOOTPRINT_BYTES, MachineValue, PROCESS_READINGS, Second,
+    SecondCoalition, Series, USER_NS, Usage,
 };
 use recording_files::summary::MEASURES;
 
@@ -19,6 +19,8 @@ use crate::live_projection::files_projection::tests::{appender_start, recording_
 
 const STEADY_PROGRAM: u32 = 0;
 const SURGE_PROGRAM: u32 = 1;
+/// The memory each idle process holds, since macOS charges every running process for some.
+const IDLE_BYTES: i32 = 1 << 20;
 
 /// A recording of six ticks with an idle process of each of `read` and a coalition of `program`
 /// none of whose processes macOS let a tick read, which used one core. macOS refused eight
@@ -30,12 +32,12 @@ fn recording_of_coalition(label: &str, read: &[u32], program: u32) -> PathBuf {
     let mut second = Second::new();
     let mut totals = [0; COALITION_READINGS];
     totals[COALITION_CPU_NS] = 1_000_000_000;
+    let mut idle = [0; PROCESS_READINGS];
+    idle[FOOTPRINT_BYTES] = i64::from(IDLE_BYTES);
     for tick in 0..6 {
         tick_at(&mut second, MORNING + tick, tick);
         for &program in read {
-            second
-                .processes
-                .push(app_process(program, [0; PROCESS_READINGS]));
+            second.processes.push(app_process(program, idle));
         }
         second.coalitions.push(SecondCoalition {
             coalition: 9,
@@ -96,7 +98,7 @@ fn an_app_macos_let_flightdeck_read_whole_keeps_its_zeros(cx: &mut TestAppContex
 
     assert_eq!(
         read_of(&listed, "Steady"),
-        [Some(0.0), Some(0.0), Some(1.0)]
+        [Some(0.0), Some(f64::from(IDLE_BYTES)), Some(1.0)]
     );
 }
 
@@ -111,7 +113,7 @@ fn an_app_counts_the_process_macos_let_a_tick_read_and_not_its_coalition(cx: &mu
 
     assert_eq!(
         read_of(&listed, "Steady"),
-        [Some(1.0), Some(0.0), Some(1.0)]
+        [Some(1.0), Some(f64::from(IDLE_BYTES)), Some(1.0)]
     );
 }
 

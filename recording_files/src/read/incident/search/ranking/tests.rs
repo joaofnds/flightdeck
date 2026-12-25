@@ -91,8 +91,9 @@ fn a_process_counts_the_cpu_time_of_every_file_that_names_it() {
 #[test]
 fn a_process_no_reading_gave_a_cpu_time_comes_last_and_never_reads_zero() {
     // Goal: a missing reading never looks like a zero.
-    // Method: read one process that did nothing, one macOS refused, and one whose change was
-    // withheld because an exec came between its readings.
+    // Method: read one process that did nothing and whose memory macOS gave only after it had
+    // exited, one macOS refused, and one whose change was withheld because an exec came between
+    // its readings.
     let scratch = Scratch::new("ranking-missing");
     let (path, mac, mut process) = start(&scratch);
     let mut second = Second::new();
@@ -105,6 +106,7 @@ fn a_process_no_reading_gave_a_cpu_time_comes_last_and_never_reads_zero() {
     second.processes[1].attribution = Attribution::WithheldAcrossExec;
     second.processes[2].usage.values[USER_NS] = 0;
     second.processes[2].usage.values[SYSTEM_NS] = 0;
+    second.processes[2].usage.values[FOOTPRINT_BYTES] = 0;
     assert_eq!(process.append(&second), Outcome::Written);
 
     let found = searched(&path, START + 60, "");
@@ -113,7 +115,7 @@ fn a_process_no_reading_gave_a_cpu_time_comes_last_and_never_reads_zero() {
     let used: Vec<_> = used.map(|one| (one.identity.pid, one.cpu_ns)).collect();
     assert_eq!(used, [(3, Some(0)), (1, None), (2, None)]);
     assert_eq!(found.members[1].memory_bytes, None);
-    assert_eq!(found.members[2].memory_bytes, Some(0));
+    assert_eq!(found.members[2].memory_bytes, None);
 }
 
 #[test]

@@ -123,8 +123,8 @@ impl Observed {
             Some(seconds) => second.min(*seconds.start())..=second.max(*seconds.end()),
             None => second..=second,
         });
-        if usage.has(FOOTPRINT_BYTES)
-            && let Ok(bytes) = u64::try_from(usage.values[FOOTPRINT_BYTES])
+        if let Some(bytes) = usage.memory_bytes(FOOTPRINT_BYTES)
+            && let Ok(bytes) = u64::try_from(bytes)
         {
             self.memory_highest = self.memory_highest.max(Some(bytes));
         }
@@ -178,8 +178,12 @@ impl HeldSample {
             }
         };
         // Memory is a snapshot even when the first tick gives no counter changes.
-        self.resident_bytes = bytes(RESIDENT_BYTES);
-        self.footprint_bytes = bytes(FOOTPRINT_BYTES);
+        let memory = |field| {
+            let bytes = usage.memory_bytes(field)?;
+            u64::try_from(bytes).ok()
+        };
+        self.resident_bytes = memory(RESIDENT_BYTES);
+        self.footprint_bytes = memory(FOOTPRINT_BYTES);
         self.network = row.network;
         let disk_written = row
             .elapsed_ns

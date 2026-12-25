@@ -1,6 +1,8 @@
 use recording_files::apps::KeyKind;
 
-use super::{BoardApp, PROCESSES_APART_MAX, TableList};
+use recording_files::read::{Evidence, OwnerReading};
+
+use super::{BoardApp, PROCESSES_APART_MAX, TableList, memory, processes};
 
 /// A process of PID `pid` that kept a tenth of a core busy and holds `memory_bytes`.
 fn process(pid: i32, memory_bytes: f64) -> BoardApp {
@@ -44,4 +46,24 @@ fn a_few_processes_all_stand_apart() {
     let few = vec![process(1, 1.0), process(2, 2.0)];
 
     assert_eq!(TableList::Processes.kept(few.clone()), few);
+}
+
+#[test]
+fn memory_read_only_after_the_processes_exited_is_no_reading() {
+    // Goal: a short App never looks like one that used no memory.
+    // Method: read an App twice in four seconds, each time as its process exits, then one that
+    // held a gigabyte at one of the two.
+    let read = |highest: f64, sum: i64| OwnerReading {
+        value: Some(highest),
+        sum,
+        known: Some(2),
+        unknown: 0,
+        evidence: Evidence::default(),
+    };
+
+    let exited = read(0.0, 0);
+
+    assert_eq!(memory(&exited, 4.0), None);
+    assert_eq!(processes(&exited, 4.0), Some(0.5));
+    assert_eq!(memory(&read(1e9, 1_000_000_000), 4.0), Some(2.5e8));
 }

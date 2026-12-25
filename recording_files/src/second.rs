@@ -198,6 +198,18 @@ impl<const READINGS: usize> Usage<READINGS> {
     }
 }
 
+impl Usage<PROCESS_READINGS> {
+    /// The memory the process had while it ran, as `reading` counts it. None where the sample read
+    /// no such memory, and where macOS answered after the process had exited, when it gives a
+    /// footprint of zero, which no running process has and which says nothing of what it held.
+    #[must_use]
+    pub fn memory_bytes(&self, reading: usize) -> Option<i64> {
+        assert!([RESIDENT_BYTES, FOOTPRINT_BYTES].contains(&reading));
+        let exited = self.has(FOOTPRINT_BYTES) && self.values[FOOTPRINT_BYTES] == 0;
+        (self.has(reading) && !exited).then(|| self.values[reading])
+    }
+}
+
 /// The boot and kernel unique ID name a lifetime. Check PID and start before joining
 /// observations. The PID version changes on exec. With no unique ID (zero), a writer
 /// gives each observation its own entry.
