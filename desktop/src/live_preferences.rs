@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use crate::charts::condense::Condense;
 use crate::live_dashboard::LiveDashboard;
 use crate::live_dashboards::EVERYTHING_ROUTE;
-use crate::live_projection::files_projection::{COLORS_KEPT_BYTES_MAX, ColorsKept};
+use crate::live_projection::files_projection::{COLORS_KEPT_BYTES_MAX, ColorsKept, SizesKept};
 use crate::live_routes::ROUTES;
 use crate::performance::DEFAULT_PAGE;
 use crate::time_range::Range;
@@ -29,7 +29,7 @@ mod tests;
 pub(super) const FILE_NAME: &str = "preferences.json";
 pub(super) const DIRECTORY_MODE: u32 = 0o700;
 /// The largest file read.
-const FILE_BYTES_MAX: usize = 1024 * 1024;
+const FILE_BYTES_MAX: usize = 2 * 1024 * 1024;
 /// The shortest side of a live window in points, which macOS holds the window to.
 pub(super) const WINDOW_SIDE_MIN: f32 = 200.0;
 /// The longest side of a frame in points. Past it the frame is damaged.
@@ -134,10 +134,14 @@ pub(super) fn condense(cx: &App) -> Condense {
     word.and_then(Condense::of_word).unwrap_or_default()
 }
 
-/// The color each App had first, by the App's name, none where no run drew one.
-pub(super) fn app_colors(cx: &App) -> ColorsKept {
-    let store = cx.try_global::<Store>();
-    store.map_or_else(ColorsKept::new, |store| store.current.app_colors.clone())
+/// The color each App had first and how large it was, by the App's name, none where no run drew
+/// one.
+pub(super) fn app_colors(cx: &App) -> (ColorsKept, SizesKept) {
+    let kept = |store: &Store| {
+        let current = &store.current;
+        (current.app_colors.clone(), current.app_sizes.clone())
+    };
+    cx.try_global::<Store>().map_or_else(Default::default, kept)
 }
 
 /// Where a live window opens: where the last one stood, at its size there, or centered at
@@ -225,7 +229,12 @@ pub(super) fn remember(dashboard: &LiveDashboard, cx: &mut App) {
         .remember_view(&dashboard.request.route, dashboard.range);
     store.current.remember_condense(dashboard.board.condense);
     if let Some(colors) = dashboard.files_app_colors() {
-        store.current.app_colors = colors.board_kept();
+        let kept = colors.board_kept();
+        // Sizes change with every reading, so the file takes them only as an App joins or leaves.
+        if store.current.app_colors != kept {
+            store.current.app_colors = kept;
+            store.current.app_sizes = colors.board_kept_sizes();
+        }
     }
     for (route, kept) in dashboard.board.kept_each() {
         store.current.remember_dashboard(route, kept);
@@ -287,6 +296,8 @@ struct Preferences {
     dashboards: BTreeMap<String, serde_json::Value>,
     #[serde(default)]
     app_colors: ColorsKept,
+    #[serde(default)]
+    app_sizes: SizesKept,
 }
 
 impl Preferences {

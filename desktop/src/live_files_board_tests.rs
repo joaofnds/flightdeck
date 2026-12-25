@@ -1,4 +1,4 @@
-use super::{AppKeyed, BoardColors, COLORS, KeyKind, Layer};
+use super::{AppKeyed, BoardColors, COLORS, KeyKind, Layer, SizesKept};
 
 fn app(name: &str) -> AppKeyed {
     (KeyKind::Bundle, name.as_bytes().to_vec())
@@ -49,7 +49,7 @@ fn an_app_has_its_color_again_in_the_next_run() {
     let names = apps();
     colors.apps.give(&[stack(&names)]);
 
-    let mut next = BoardColors::of_kept(&colors.kept());
+    let mut next = BoardColors::of_kept(&colors.kept(), &colors.kept_sizes());
     let reversed: Vec<_> = names.iter().rev().cloned().collect();
     next.apps.give(&[stack(&reversed)]);
 
@@ -68,7 +68,7 @@ fn a_color_only_a_later_flightdeck_has_is_given_anew() {
     ];
     let kept = kept.map(|(name, color)| (name.to_owned(), color.to_owned()));
 
-    let mut colors = BoardColors::of_kept(&kept.into());
+    let mut colors = BoardColors::of_kept(&kept.into(), &SizesKept::new());
     colors.apps.give(&[stack(&[app("Mail"), app("Safari")])]);
 
     assert_eq!(colors.color((KeyKind::Bundle, b"Safari")), Some(COLORS[3]));

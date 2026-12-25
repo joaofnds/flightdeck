@@ -132,3 +132,80 @@ fn an_app_drawn_often_outlives_the_many_drawn_once() {
     assert_eq!(palette.owned().count(), OWNERS_MAX);
     assert_eq!(color(&palette, "often"), first);
 }
+
+/// A palette whose Apps `known` have their color and their size from an earlier run.
+fn remembered(known: &[(&str, &str, f64)]) -> Palette {
+    let mut palette = Palette::of(&COLORS);
+    for &(name, color, size) in known {
+        palette.own(&app(name), (color, size));
+    }
+    palette
+}
+
+#[test]
+fn two_large_apps_of_one_color_part_ways_before_either_is_drawn() {
+    // Goal: two Apps that got one color while apart never stand in a graph alike, and the one the
+    // user knows better keeps it.
+    // Method: remember two of a color, the larger of them small in the graph, and draw both.
+    let mut palette = remembered(&[
+        ("large", "#222222", 0.9),
+        ("other", "#222222", 0.3),
+        ("apart", "#333333", 0.1),
+    ]);
+
+    palette.give(&[stack(&[("other", 0.5), ("large", 0.2), ("apart", 0.1)])]);
+
+    let given = ["large", "apart", "other"].map(|name| color(&palette, name));
+    assert_eq!(given, ["#222222", "#333333", "#111111"]);
+}
+
+#[test]
+fn an_app_this_run_drew_keeps_its_color_beside_another_of_it() {
+    // Goal: no color changes under the reader, even where two Apps then look alike.
+    // Method: draw the smaller of two remembered Apps of one color alone, and then both.
+    let mut palette = remembered(&[("large", "#222222", 0.9), ("other", "#222222", 0.3)]);
+    palette.give(&[stack(&[("other", 0.5)])]);
+
+    palette.give(&[stack(&[("other", 0.5), ("large", 0.2)])]);
+
+    assert_eq!(color(&palette, "other"), "#222222");
+    assert_eq!(color(&palette, "large"), "#222222");
+}
+
+#[test]
+fn a_newcomer_keeps_clear_of_a_large_app_out_of_view() {
+    // Goal: an App that starts while a large one rests does not look like it once both work.
+    // Method: remember an App of each color but one large, draw a newcomer beside a small one, and
+    // read whose color it takes.
+    let mut palette = remembered(&[
+        ("resting", "#111111", 0.8),
+        ("large", "#222222", 0.7),
+        ("small", "#333333", 0.0),
+        ("larger", "#444444", 0.9),
+    ]);
+
+    palette.give(&[stack(&[("small", 0.05), ("late", 0.5)])]);
+
+    assert_eq!(color(&palette, "small"), "#333333");
+    assert_eq!(color(&palette, "late"), "#222222");
+}
+
+#[test]
+fn one_burst_does_not_count_for_good() {
+    // Goal: a color taken by a tool that ran once is free again for the Apps that work all day.
+    // Method: draw a burst once and a steady App a thousand times, and read their sizes.
+    let mut palette = Palette::of(&COLORS);
+    palette.give(&[stack(&[("burst", 1.0), ("steady", 0.4)])]);
+
+    for _ in 0..2_000 {
+        palette.give(&[stack(&[("steady", 0.4)])]);
+    }
+
+    let size = |name: &str| {
+        let mut owned = palette.owned();
+        let (_, _, size) = owned.find(|(owner, _, _)| **owner == app(name)).unwrap();
+        size
+    };
+    assert!(size("burst") < 0.05);
+    assert!(size("steady") > 0.39);
+}

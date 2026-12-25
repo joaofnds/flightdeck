@@ -294,7 +294,8 @@ fn create_dashboard(
             return;
         }
         // Before the range has the files read, since a read under way holds colors of its own.
-        dashboard.files_colors_restore(&preferences::app_colors(cx));
+        let (colors, sizes) = preferences::app_colors(cx);
+        dashboard.files_colors_restore(&colors, &sizes);
         dashboard.range_apply(range, cx);
         dashboard.board.condense = preferences::condense(cx);
         dashboard.native.notice = preferences::unread(cx);

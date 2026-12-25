@@ -360,6 +360,7 @@ fn a_launch_draws_each_app_in_the_color_of_the_last_run(cx: &mut TestAppContext)
     assert_eq!(drawn, [amber, blue]);
     harness.remember();
     assert_eq!(harness.saved_preferences()["app_colors"], traded);
+    assert!(harness.saved_preferences()["app_sizes"].is_object());
     harness.teardown();
 }
 

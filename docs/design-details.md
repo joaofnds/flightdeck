@@ -21,6 +21,8 @@ This document holds the rules they came down to. Check a page you build or chang
 ## An App has one color, everywhere and for good
 
 - Keep it over every page, range and run. A color that moved was the detail the owner minded most.
+- Let two large Apps that got one color while apart part ways as Flightdeck starts, before either is
+  drawn. Side by side under one color they read as one App, in the graph, its key and the list.
 - Give every App one can see in a graph its own layer. A graph that names six and grays the rest has
   to pick again as they change, and each pick repaints what is already drawn.
 - Let the color mean the App. What has no App of its own stays gray, a sum of several Apps has a

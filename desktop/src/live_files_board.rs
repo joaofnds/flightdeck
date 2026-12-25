@@ -28,7 +28,7 @@ mod stack;
 mod table;
 
 pub use asked::{BoardAsked, board_asks, board_rankings};
-pub use kept::{COLORS_KEPT_BYTES_MAX, ColorsKept};
+pub use kept::{COLORS_KEPT_BYTES_MAX, ColorsKept, SizesKept};
 use layers::{Layers, Sizes};
 use leaders::Leaders;
 use palette::{Layer, OWNERS_MAX, Palette};

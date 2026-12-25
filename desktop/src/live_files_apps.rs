@@ -27,8 +27,8 @@ mod peaks;
 pub(super) use board::board_total_lines;
 pub use board::{
     BoardApp, BoardAsked, BoardLeaders, BoardRanks, BoardTable, CHART_LINES_MAX,
-    COLORS_KEPT_BYTES_MAX, ColorsKept, Opened, REST_OF_MAC, TABLE_MEASURES, TableList, TableListed,
-    app_measures, board_asks, board_leader, board_ranked, board_rankings, owner_name,
+    COLORS_KEPT_BYTES_MAX, ColorsKept, Opened, REST_OF_MAC, SizesKept, TABLE_MEASURES, TableList,
+    TableListed, app_measures, board_asks, board_leader, board_ranked, board_rankings, owner_name,
 };
 use board::{TableRead, table_ranks_at, table_ranks_in};
 /// An App as the files key it.
@@ -106,11 +106,17 @@ impl AppColors {
         self.board.kept()
     }
 
-    /// The colors of charts that drew nothing yet, with each App of `kept` to have its own.
+    /// How large the board's Apps were, for the next run to know them by.
+    pub fn board_kept_sizes(&self) -> SizesKept {
+        self.board.kept_sizes()
+    }
+
+    /// The colors of charts that drew nothing yet, with each App of `colors` to have its own, as
+    /// large as `sizes` has it.
     #[must_use]
-    pub fn of_kept(kept: &ColorsKept) -> Self {
+    pub fn of_kept(colors: &ColorsKept, sizes: &SizesKept) -> Self {
         Self {
-            board: board::BoardColors::of_kept(kept),
+            board: board::BoardColors::of_kept(colors, sizes),
         }
     }
 
