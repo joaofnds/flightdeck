@@ -255,7 +255,7 @@ fn chart_accessibility_metadata_matches_the_hovered_reading_and_gap(cx: &mut Tes
     let (second, reading) = harness.driver.chart_accessibility_reading("board-power");
     assert_eq!(second, Some(OPENED_SECOND - 2));
     assert!(reading.contains(&format!("Unix second {}", OPENED_SECOND - 2)));
-    assert!(reading.ends_with("90 W"));
+    assert!(reading.contains("90 W;"));
 
     let gap = harness
         .driver
@@ -267,7 +267,7 @@ fn chart_accessibility_metadata_matches_the_hovered_reading_and_gap(cx: &mut Tes
     harness.driver.leave_plot("board-power-plot", PlotExit::Bar);
     let (second, reading) = harness.driver.chart_accessibility_reading("board-power");
     assert_eq!(second, Some(OPENED_SECOND - 1));
-    assert!(reading.ends_with("8.0 W"));
+    assert!(reading.contains("8.0 W;"));
     harness.teardown();
 }
 

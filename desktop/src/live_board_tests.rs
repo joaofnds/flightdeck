@@ -201,6 +201,7 @@ fn a_missing_reading_never_reads_as_a_zero() {
     // Method: read a missing reading and a zero in each place that shows one.
     assert_eq!(Format::Watts.reading(None), "No reading");
     assert_eq!(Format::Watts.short(None), "–");
+    assert_eq!(Format::Watts.short(Some(8.0)), "8.0");
     assert_eq!(Column::Processor.reading(&app("a", None)), "–");
     assert_eq!(Format::Watts.reading(Some(0.0)), "0 W");
     assert_eq!(Column::Processor.reading(&app("a", Some(0.0))), "0");

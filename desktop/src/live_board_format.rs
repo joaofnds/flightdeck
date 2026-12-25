@@ -161,7 +161,7 @@ impl Format {
         };
         match self {
             Self::Cores => cores(value),
-            Self::Gigabytes => number(value),
+            Self::Gigabytes | Self::Watts => number(value),
             Self::Degrees => format!("{}°", whole(value)),
             Self::Clock => format!("{value:.1}"),
             _ => self.reading(Some(value)),
