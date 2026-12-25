@@ -35,7 +35,7 @@ impl LiveDashboard {
             "error": self.page_error(cx),
             "notice": self.native.notice,
             "recording": page_report_recording(cx),
-            "range": self.range_label(),
+            "range": self.board_range_label(),
             "range_minutes": window.map(|window| window.span.div_ceil(60)),
             "range_moves": self.page_report_moves(),
             "condense": self.board.condense.word(),

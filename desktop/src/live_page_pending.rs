@@ -11,19 +11,20 @@ pub(super) struct PageControls {
     range: Range,
     pin: Option<u64>,
     paused: bool,
+    /// Whether the user pointed at the second the page is about, or picked it.
+    named: bool,
     dragged: bool,
 }
 
 impl PageControls {
     pub(super) fn of(page: &LiveDashboard) -> Self {
         let pin = page.pinned_second();
+        let named = page.preview.is_some() || pin.is_some();
         Self {
             range: page.laid_range(),
             pin,
-            dragged: matches!(page.range, Range::Between { .. })
-                && page.hold.is_some()
-                && page.preview.is_none()
-                && pin.is_none(),
+            named,
+            dragged: matches!(page.range, Range::Between { .. }) && page.hold.is_some() && !named,
             paused: page.request.second.is_some(),
         }
     }
@@ -98,6 +99,14 @@ impl LiveDashboard {
         }
 
         self.shown_preview().map(|preview| &preview.target)
+    }
+
+    /// Where the cursor stood when the read that goes on began, none while none goes on. A pause
+    /// and a range hold a second nobody named, and it would mark the end of every chart.
+    pub(crate) fn pending_cursor(&self) -> Option<u64> {
+        let pending = self.page_pending()?;
+        let displayed = pending.displayed.as_ref()?;
+        pending.controls.named.then_some(displayed.second)
     }
 
     pub(crate) fn displayed_pin(&self) -> Option<u64> {

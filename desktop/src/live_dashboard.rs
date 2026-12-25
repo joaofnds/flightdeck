@@ -802,7 +802,7 @@ impl LiveDashboard {
             return false;
         }
 
-        let dragging = self.drag.take().is_some() || self.strip_let_go();
+        let dragging = self.drag.take().is_some() || self.strip_let_go(cx);
         dragging
             || self.board_find_escape(window, cx)
             || self.edit_escape(window, cx)
@@ -912,13 +912,22 @@ impl LiveDashboard {
     }
 
     pub(crate) fn following_live_charts(&self) -> bool {
-        self.source() == crate::live_source_mode::SourceMode::Live && self.charts_follow_newest()
+        self.live_followed() && !self.displayed_pause()
+    }
+
+    /// Whether the user asked the charts to follow the live Mac, which they do once they are read.
+    pub(crate) fn live_followed(&self) -> bool {
+        self.source() == crate::live_source_mode::SourceMode::Live && self.newest_followed()
     }
 
     /// Whether each new second moves the charts, as one does in a recording opened while it is
     /// still written.
     pub(crate) fn charts_follow_newest(&self) -> bool {
-        self.request.second.is_none() && !self.displayed_pause() && self.drag.is_none()
+        self.newest_followed() && !self.displayed_pause()
+    }
+
+    fn newest_followed(&self) -> bool {
+        self.request.second.is_none() && self.drag.is_none()
     }
 }
 

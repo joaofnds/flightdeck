@@ -847,7 +847,7 @@ impl LiveDashboard {
         if self.source() == SourceMode::Recorded {
             return "Recorded".into();
         }
-        if self.displayed_pause() {
+        if self.request.second.is_some() {
             return "Paused".into();
         }
         let Some(anchor) = self.files_anchor() else {
@@ -855,7 +855,8 @@ impl LiveDashboard {
         };
         // The read that follows says whether the recording is late, a moment after the page is
         // back, and a word that flashes past meanwhile would read as a fault.
-        if self.files_chart.as_ref().is_some_and(|chart| chart.covered) {
+        let covered = self.files_chart.as_ref().is_some_and(|chart| chart.covered);
+        if covered || self.displayed_pause() {
             return super::STATUS_LIVE.into();
         }
         super::status_at_newest(anchor.selected, now)

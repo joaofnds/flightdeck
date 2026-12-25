@@ -383,7 +383,12 @@ impl LiveDashboard {
     /// a page that shows a part of it a moment before the rest flashes. The frame waits where the
     /// page still lacks some of it, and no later frame waits for the same, so a long read holds up
     /// one frame alone, and so do several presses made before it.
+    ///
+    /// A strip held by the pointer waits for nothing, so that it keeps up with the pointer.
     pub(super) fn files_asked_ready(&mut self, cx: &mut Context<Self>) {
+        if self.strip_stretch().is_some() {
+            return;
+        }
         let asked = self.page_asked();
         let Some(chart) = &mut self.files_chart else {
             return;
@@ -499,6 +504,7 @@ impl LiveDashboard {
                 self.check_after_preview(cx);
             }
         }
+        self.strip_follow(cx);
     }
 
     /// Whether the last frame drew charts the last read did not read. A frame can draw other charts

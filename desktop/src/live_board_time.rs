@@ -19,15 +19,15 @@ const WHOLE_MINUTES_MIN: u64 = 600;
 /// What the charts show of the recording: a range that follows the newest second, or one that
 /// stays with a held second.
 #[derive(Clone)]
-struct View {
+pub(super) struct View {
     range: Range,
-    held: Option<Held>,
+    pub(super) held: Option<Held>,
     /// Whether the range is the whole recording's, and grows as a young recording does.
     whole: bool,
 }
 
 #[derive(Clone)]
-struct Held {
+pub(super) struct Held {
     target: Target,
     pinning: Pinning,
     /// The last second the charts reached when the hold began.
@@ -45,6 +45,15 @@ pub(crate) struct ViewHistory {
 }
 
 impl View {
+    /// The last `seconds`, which go on as the newest one does.
+    pub(super) fn following(seconds: u64) -> Self {
+        Self {
+            range: Range::seconds(seconds),
+            held: None,
+            whole: false,
+        }
+    }
+
     /// Whether the recording still holds what the view showed.
     fn kept(&self, oldest: u64) -> bool {
         let last = match (self.range, &self.held) {
@@ -126,7 +135,7 @@ impl Move {
 }
 
 impl LiveDashboard {
-    fn view(&self) -> View {
+    pub(super) fn view(&self) -> View {
         View {
             range: self.range,
             held: self.hold.as_ref().map(|hold| Held {
@@ -147,12 +156,18 @@ impl LiveDashboard {
     ) {
         let before = self.view();
         change(self, cx);
+        self.view_left(before);
+    }
+
+    /// Keeps `before`, the view the charts showed, to go back to where they show another range.
+    pub(super) fn view_left(&mut self, before: View) {
         if before.range != self.range {
             self.views.left(before);
         }
     }
 
-    fn view_show(&mut self, view: View, cx: &mut Context<Self>) {
+    /// Shows `view` and keeps nothing to go back to, which `view_visit` does.
+    pub(super) fn view_show(&mut self, view: View, cx: &mut Context<Self>) {
         self.hold_let_go();
         self.request.second = None;
         self.pinning = Pinning::Unpinned;
@@ -201,7 +216,7 @@ impl LiveDashboard {
 
     /// The seconds the user asked for last, which the charts still show the ones before while the
     /// files are read for them, so two quick steps move twice.
-    pub(super) fn asked_window(&self) -> Option<TimeWindow> {
+    pub(crate) fn asked_window(&self) -> Option<TimeWindow> {
         let window = self.held_window();
         window.or_else(|| Some(self.laid_range().window(&self.files_anchor()?)))
     }
@@ -250,56 +265,50 @@ impl LiveDashboard {
 
     /// Follows the newest second over the last `seconds`.
     pub(crate) fn follow_seconds(&mut self, seconds: u64, cx: &mut Context<Self>) {
-        let view = View {
-            range: Range::seconds(seconds),
-            held: None,
-            whole: false,
-        };
-        self.view_visit(view, cx);
+        self.view_visit(View::following(seconds), cx);
     }
 
     /// Shows the `span` seconds from `first`, moved inside the recording, and follows the newest
     /// second where they reach it. A second the user picked stays picked while they hold it.
     pub(crate) fn show_seconds(&mut self, first: u64, span: u64, cx: &mut Context<Self>) {
+        let held = self.view().held;
+        if let Some(view) = self.view_of_seconds(first, span, held.as_ref()) {
+            self.view_visit(view, cx);
+        }
+    }
+
+    /// The view `show_seconds` shows from one that held `held`, none before the first reading.
+    pub(super) fn view_of_seconds(
+        &self,
+        first: u64,
+        span: u64,
+        held: Option<&Held>,
+    ) -> Option<View> {
         assert!(span > 0);
-        let (Some(oldest), Some(newest)) = (self.oldest_second(), self.newest_second()) else {
-            return;
-        };
+        let (oldest, newest) = (self.oldest_second()?, self.newest_second()?);
         let span = span.min(newest - oldest + 1);
         let first = first.clamp(oldest, newest + 1 - span);
         let last = first + span - 1;
         if last == newest {
-            self.follow_seconds(followed_length(span), cx);
-            return;
+            return Some(View::following(followed_length(span)));
         }
 
-        let picked = self
-            .hold
-            .as_ref()
-            .filter(|_| self.pinning == Pinning::Pinned)
-            .map(|hold| hold.reading.target.clone())
-            .filter(|target| (first..=last).contains(&target.second));
-        let held = match picked {
-            Some(target) => Held {
-                target,
-                pinning: Pinning::Pinned,
-                last: newest,
-            },
-            None => Held {
-                target: Target::of_second(last),
-                pinning: Pinning::Unpinned,
-                last: newest,
-            },
+        let picked = held
+            .filter(|held| held.pinning == Pinning::Pinned)
+            .filter(|held| (first..=last).contains(&held.target.second));
+        let (target, pinning) = match picked {
+            Some(held) => (held.target.clone(), Pinning::Pinned),
+            None => (Target::of_second(last), Pinning::Unpinned),
         };
-        let range = Range::Between { first, last };
-        self.view_visit(
-            View {
-                range,
-                held: Some(held),
-                whole: false,
-            },
-            cx,
-        );
+        Some(View {
+            range: Range::Between { first, last },
+            held: Some(Held {
+                target,
+                pinning,
+                last: newest,
+            }),
+            whole: false,
+        })
     }
 
     /// Moves the range by half its length, or halves or doubles it. A range that follows the
@@ -385,15 +394,17 @@ impl LiveDashboard {
 
     /// Follows the newest second over everything the recording holds.
     pub(crate) fn follow_everything(&mut self, cx: &mut Context<Self>) {
-        let Some(range) = self.whole_range() else {
-            return;
-        };
-        let view = View {
-            range,
+        if let Some(view) = self.view_of_everything() {
+            self.view_visit(view, cx);
+        }
+    }
+
+    pub(super) fn view_of_everything(&self) -> Option<View> {
+        Some(View {
+            range: self.whole_range()?,
             held: None,
             whole: true,
-        };
-        self.view_visit(view, cx);
+        })
     }
 
     /// The range that follows the newest second over everything the recording holds. One whose

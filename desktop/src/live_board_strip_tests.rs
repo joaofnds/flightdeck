@@ -2,6 +2,7 @@
 use gpui::{Modifiers, MouseButton, TestAppContext};
 
 use super::{Board, MORNING};
+use crate::live_dashboard::Move;
 use crate::live_dashboard::files_chart::tests::open_file_damage;
 use crate::time_range::Range;
 
@@ -34,13 +35,25 @@ impl Board {
     /// Presses the strip `from` seconds after its first and lets go `to` seconds after it. It
     /// starts at the recording's first tick, which knows no rate yet.
     fn drag_strip(&mut self, from: f32, to: f32) {
-        let (left, keys) = (MouseButton::Left, Modifiers::none());
-        let (from, to) = (self.strip_at(from), self.strip_at(to));
-        self.context.simulate_mouse_down(from, left, keys);
+        self.press_strip(from);
+        self.pull_strip(to);
+        let to = self.strip_at(to);
+        self.context
+            .simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
         self.context.run_until_parked();
-        self.context.simulate_mouse_move(to, Some(left), keys);
+    }
+
+    fn press_strip(&mut self, at: f32) {
+        let at = self.strip_at(at);
+        self.context
+            .simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
         self.context.run_until_parked();
-        self.context.simulate_mouse_up(to, left, keys);
+    }
+
+    fn pull_strip(&mut self, to: f32) {
+        let to = self.strip_at(to);
+        self.context
+            .simulate_mouse_move(to, Some(MouseButton::Left), Modifiers::none());
         self.context.run_until_parked();
     }
 
@@ -149,23 +162,45 @@ fn a_drag_on_the_strip_is_one_step_back(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_charts_follow_a_drag_on_the_strip(cx: &mut TestAppContext) {
+    // Goal: the user sees what they drag past, and finds a time by its charts.
+    // Method: hold the range of the newest two seconds, pull it to two places and read the seconds
+    // the charts show at each, before the pointer lets go.
+    let mut board = Board::open_with_strip(cx, "strip-follow", 2);
+    let updating =
+        |board: &Board| (board.page).read_with(&board.context, |page, _| page.page_updating());
+
+    board.press_strip(5.0);
+    assert_eq!(board.stands(), (4, 5, true));
+
+    board.pull_strip(2.0);
+    assert_eq!((board.stands(), updating(&board)), ((1, 2, false), false));
+
+    board.pull_strip(1.0);
+    assert_eq!((board.stands(), updating(&board)), ((0, 1, false), false));
+    board.close();
+}
+
+#[gpui::test]
 fn escape_lets_go_of_the_strip(cx: &mut TestAppContext) {
-    // Goal: a drag begun by mistake changes nothing.
+    // Goal: a drag begun by mistake changes nothing, back included.
     // Method: press the range, move it, press Escape, then let go.
     let mut board = Board::open_with_strip(cx, "strip-escape", 2);
-    let (left, keys) = (MouseButton::Left, Modifiers::none());
-    let (from, to) = (board.strip_at(5.0), board.strip_at(2.0));
+    let leads_back = |board: &Board| {
+        (board.page).read_with(&board.context, |page, _| page.time_move_leads(Move::Back))
+    };
+    let led_back = leads_back(&board);
 
-    board.context.simulate_mouse_down(from, left, keys);
-    board.context.run_until_parked();
-    board.context.simulate_mouse_move(to, Some(left), keys);
-    board.context.run_until_parked();
+    board.press_strip(5.0);
+    board.pull_strip(2.0);
     board.context.simulate_keystrokes("escape");
     board.context.run_until_parked();
-    board.context.simulate_mouse_up(to, left, keys);
+    let to = board.strip_at(2.0);
+    (board.context).simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
     board.context.run_until_parked();
 
     assert_eq!(board.stands(), (4, 5, true));
+    assert_eq!(leads_back(&board), led_back);
     board.close();
 }
 

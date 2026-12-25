@@ -12,7 +12,7 @@ use num_traits::ToPrimitive;
 #[cfg(feature = "automation")]
 use serde_json::{Value, json};
 
-use super::board_time::followed_length;
+use super::board_time::{Held, View, followed_length};
 use super::files_chart::FilesError;
 use super::{LiveDashboard, Presence};
 use crate::chart_axes::{TimeWindow, paint_time_labels, time_ticks};
@@ -51,10 +51,19 @@ pub(crate) struct StripState {
     asked: Option<u64>,
     reading: Option<Task<()>>,
     error: Option<String>,
-    drag: Option<StripDrag>,
+    held: Option<StripHeld>,
     /// Where the last frame drew the band.
     band: Rc<Cell<Bounds<Pixels>>>,
     drawn: Rc<RefCell<Option<StripDrawn>>>,
+}
+
+/// A drag that holds the strip.
+struct StripHeld {
+    drag: StripDrag,
+    /// What the charts showed when it began, which Escape goes back to.
+    left: View,
+    /// The stretch the charts were last asked to show, none before the pointer moved.
+    followed: Option<TimeWindow>,
 }
 
 /// The areas under the readings of a strip as they were drawn in a band. Working them out takes
@@ -95,7 +104,7 @@ impl LiveDashboard {
         if !self.board_shown()
             || matches!(self.presence, Presence::Hidden | Presence::Hiding)
             || strip.reading.is_some()
-            || strip.drag.is_some()
+            || strip.held.is_some()
         {
             return;
         }
@@ -160,12 +169,18 @@ impl LiveDashboard {
 
     /// The stretch a drag on the strip leaves shown when it is let go, none while none holds it.
     pub(crate) fn strip_stretch(&self) -> Option<TimeWindow> {
-        Some(self.board.strip.drag.as_ref()?.stretch())
+        Some(self.board.strip.held.as_ref()?.drag.stretch())
     }
 
-    /// Lets go of the strip and leaves the charts as they are. False where nothing holds it.
-    pub(super) fn strip_let_go(&mut self) -> bool {
-        self.board.strip.drag.take().is_some()
+    /// Lets go of the strip and leaves the charts as they were. False where nothing holds it.
+    pub(super) fn strip_let_go(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(held) = self.board.strip.held.take() else {
+            return false;
+        };
+        if held.followed.is_some() {
+            self.view_show(held.left, cx);
+        }
+        true
     }
 
     fn strip_press(&mut self, x: Pixels, cx: &mut Context<Self>) {
@@ -181,20 +196,24 @@ impl LiveDashboard {
             band.size.width.into(),
             (x - band.left()).into(),
         );
-        self.board.strip.drag = Some(StripDrag {
-            grip,
-            strip: strip.seconds,
-            shown,
-            from,
-            to: from,
-            moved: false,
+        self.board.strip.held = Some(StripHeld {
+            drag: StripDrag {
+                grip,
+                strip: strip.seconds,
+                shown,
+                from,
+                to: from,
+                moved: false,
+            },
+            left: self.view(),
+            followed: None,
         });
         cx.notify();
     }
 
     fn strip_move(&mut self, x: Pixels, cx: &mut Context<Self>) {
         let band = self.board.strip.band.get();
-        let Some(drag) = &mut self.board.strip.drag else {
+        let Some(StripHeld { drag, .. }) = &mut self.board.strip.held else {
             return;
         };
         let to = strip_offset(drag.strip, band, x);
@@ -203,28 +222,70 @@ impl LiveDashboard {
         drag.moved |= travel > DRAG_TRAVEL_MIN;
         drag.to = to;
         cx.notify();
+        self.strip_follow(cx);
+    }
+
+    /// Has the charts show the stretch the drag that holds the strip reached. A pointer moves
+    /// faster than the files are read, so each stretch waits for the read of the one before it,
+    /// and the charts leave out those the pointer passed meanwhile.
+    pub(super) fn strip_follow(&mut self, cx: &mut Context<Self>) {
+        if self.files_loading() {
+            return;
+        }
+        let Some(held) = self
+            .board
+            .strip
+            .held
+            .as_mut()
+            .filter(|held| held.drag.moved)
+        else {
+            return;
+        };
+        let stretch = held.drag.stretch();
+        if held.followed.replace(stretch) == Some(stretch) {
+            return;
+        }
+        let (drag, picked) = (held.drag, held.left.held.clone());
+        if let Some(view) = self.strip_view(&drag, picked.as_ref()) {
+            self.view_show(view, cx);
+        }
     }
 
     fn strip_release(&mut self, cx: &mut Context<Self>) {
-        let Some(drag) = self.board.strip.drag.take() else {
+        let Some(StripHeld {
+            drag,
+            left,
+            followed,
+        }) = self.board.strip.held.take()
+        else {
             return;
         };
         cx.notify();
         if !drag.moved && drag.grip != Grip::Strip {
             return;
         }
+        if followed != Some(drag.stretch())
+            && let Some(view) = self.strip_view(&drag, left.held.as_ref())
+        {
+            self.view_show(view, cx);
+        }
+        self.view_left(left);
+    }
+
+    /// What the charts show once `drag` lets go of the strip, where `held` was held before it.
+    fn strip_view(&self, drag: &StripDrag, held: Option<&Held>) -> Option<View> {
         let TimeWindow { first, span } = drag.stretch();
         if !drag.reaches_newest() {
             let first = match drag.grip {
                 Grip::Range => self.following_first(first, span),
                 Grip::Start | Grip::End | Grip::Strip => first,
             };
-            self.show_seconds(first, span, cx);
-        } else if first == drag.strip.first {
-            self.follow_everything(cx);
-        } else {
-            self.follow_seconds(followed_length(span), cx);
+            return self.view_of_seconds(first, span, held);
         }
+        if first == drag.strip.first {
+            return self.view_of_everything();
+        }
+        Some(View::following(followed_length(span)))
     }
 
     pub(super) fn board_strip(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -274,7 +335,7 @@ impl LiveDashboard {
     ) -> impl IntoElement + use<> {
         let band = Rc::clone(&self.board.strip.band);
         let drawn = Rc::clone(&self.board.strip.drawn);
-        let held = self.board.strip.drag.map(|drag| drag.grip);
+        let held = self.board.strip.held.as_ref().map(|held| held.drag.grip);
         let view = cx.weak_entity();
         let band_view = canvas(
             move |bounds, window, _| {

@@ -1,9 +1,9 @@
 //! What the page shows between a press and the read that answers it.
 use std::time::Duration;
 
-use gpui::TestAppContext;
+use gpui::{Context, TestAppContext, px};
 
-use super::{Board, table_names};
+use super::{Board, MORNING, table_names};
 use crate::live_dashboard::LiveDashboard;
 use crate::live_projection::{AppKeyed, Opened, TableList};
 
@@ -33,6 +33,17 @@ impl Board {
             let apps = &page.files_board_table().unwrap().apps;
             let surge = apps.iter().find(|app| app.name == "Surge").unwrap();
             surge.key.clone()
+        })
+    }
+
+    /// How many lines mark a second across the charts.
+    fn cursors(&mut self) -> usize {
+        self.context.update(|window, _| {
+            let ink = gpui::Background::from(crate::charts::cursor_color());
+            let width = px(1.0).scale(window.scale_factor());
+            let quads = window.painted_quads().into_iter();
+            let lines = quads.filter(|quad| quad.background == ink);
+            lines.filter(|quad| quad.bounds.size.width == width).count()
         })
     }
 
@@ -84,6 +95,78 @@ fn the_first_frame_of_a_list_picked_has_its_rows(cx: &mut TestAppContext) {
     let programs = ["steady", "surge"].as_slice();
     let processes = ["steady", "surge", "Search"].as_slice();
     assert_eq!(shown, [programs, processes, &["Steady", "Surge"]]);
+    board.close();
+}
+
+#[gpui::test]
+fn the_bar_names_the_range_picked_while_the_charts_are_read_for_it(cx: &mut TestAppContext) {
+    // Goal: a press on a range is never answered by the name of the range before it, however long
+    // the files take to read.
+    // Method: hold two seconds and then follow the last minute, and in the frame after each read the
+    // bar, and whether the charts still wait for their readings. The recording is an old one, so
+    // the bar would say that it waits for readings had they been read.
+    let mut board = Board::open(cx, "between-ranges");
+    board.reads_take_long();
+    let names = |board: &Board| {
+        board.page.read_with(&board.context, |page, _| {
+            (
+                page.board_range_label(),
+                page.status(),
+                page.page_updating(),
+            )
+        })
+    };
+    let newest = MORNING + 5;
+    let mut shown = Vec::new();
+
+    let held = |page: &mut LiveDashboard, cx: &mut Context<LiveDashboard>| {
+        page.show_seconds(newest - 2, 2, cx);
+    };
+    board.page.update(&mut board.context, held);
+    shown.push(names(&board));
+    board.context.run_until_parked();
+    board
+        .page
+        .update(&mut board.context, |page, cx| page.follow_seconds(60, cx));
+    shown.push(names(&board));
+    board.context.run_until_parked();
+
+    let stretch = crate::chart_axes::interval_text(&(newest - 2..newest));
+    let paused = (stretch, "Paused".to_owned(), true);
+    let live = ("Last minute".to_owned(), "Live".to_owned(), true);
+    assert_eq!(shown, [paused, live]);
+    board.close();
+}
+
+#[gpui::test]
+fn no_line_marks_a_second_nobody_picked_while_another_range_is_read(cx: &mut TestAppContext) {
+    // Goal: a range ends in no line that is gone again once the next range is read, which flickered
+    // on every chart as the strip was dragged.
+    // Method: hold two ranges in turn, and count the lines in the frame after the second. Then
+    // pick a second and hold the first range again, whose charts keep its line until they are read.
+    let mut board = Board::open(cx, "between-cursor");
+    board.reads_take_long();
+    let show = |board: &mut Board, first: u64| {
+        board.page.update(&mut board.context, |page, cx| {
+            page.show_seconds(first, 2, cx);
+        });
+    };
+
+    show(&mut board, MORNING + 2);
+    board.context.run_until_parked();
+    show(&mut board, MORNING + 1);
+    assert_eq!(board.cursors(), 0);
+    board.context.run_until_parked();
+    assert_eq!(board.cursors(), 0);
+
+    board.page.update(&mut board.context, |page, cx| {
+        page.pin_second(MORNING + 1, cx);
+    });
+    board.context.run_until_parked();
+    let picked = board.cursors();
+    show(&mut board, MORNING + 3);
+    assert_eq!(board.cursors(), picked);
+    assert!(picked > 0);
     board.close();
 }
 

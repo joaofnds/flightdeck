@@ -9,7 +9,7 @@ use gpui::{
     prelude::*, px, rgb,
 };
 
-use crate::chart_axes::{TO_SECOND_MAX, ends_to_second, interval_text, stretch_text};
+use crate::chart_axes::{TO_SECOND_MAX, TimeWindow, ends_to_second, interval_text, stretch_text};
 use crate::charts;
 use crate::live_board::ink;
 use crate::live_controls::{Ground, Lit};
@@ -254,7 +254,7 @@ impl LiveDashboard {
     /// Whether the charts follow the newest second, which a press starts or stops.
     fn board_follow(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let status = self.status_at(SystemTime::now());
-        let paused = self.displayed_pause();
+        let paused = self.request.second.is_some();
         let label = if paused {
             "Go to latest reading"
         } else {
@@ -322,34 +322,49 @@ impl LiveDashboard {
         cx.notify();
     }
 
-    /// The range the charts show, or the one a drag on the strip would leave them showing.
-    fn board_range_label(&self) -> String {
-        match self.strip_stretch() {
-            Some(stretch) => interval_text(&stretch.seconds()),
-            None => self.range_label(),
+    /// The range the user asked for last, which the charts still lack while a long read goes on. A
+    /// bar that named the range before it would read as a press that did nothing.
+    pub(crate) fn board_range_label(&self) -> String {
+        if let Some(stretch) = self.strip_stretch() {
+            return interval_text(&stretch.seconds());
         }
+        let Some(anchor) = self.range_anchor().filter(|_| !self.shows_everything()) else {
+            return self.range_label();
+        };
+        let range = self.laid_range();
+        if self.request.second.is_some() {
+            return range.length_label(&anchor);
+        }
+        range.label(&anchor)
     }
 
     /// The ends of the range beside its name, none where its name already gives them.
     fn board_range_ends(&self) -> Option<String> {
-        if self.strip_stretch().is_some() || matches!(self.displayed_range(), Range::Between { .. })
-        {
+        if self.strip_stretch().is_some() || matches!(self.laid_range(), Range::Between { .. }) {
             return None;
         }
-        self.board_range_text()
+        let follows = self.live_followed();
+        Some(range_text(self.asked_window()?, follows))
     }
 
     /// The times the charts start and end at, the end being now where they follow the Mac.
     pub(crate) fn board_range_text(&self) -> Option<String> {
-        let window = self.view_window()?;
-        if !self.following_live_charts() {
-            return Some(board_span_text(&window.seconds()));
-        }
-        // The seconds stay when the start of a range that moves passes a whole minute.
-        let to_second = window.span <= TO_SECOND_MAX;
-        let today = today_or(window.first + window.span - 1);
-        Some(stretch_text(window.first, None, today, to_second))
+        Some(range_text(
+            self.view_window()?,
+            self.following_live_charts(),
+        ))
     }
+}
+
+/// The times `window` starts and ends at, the end being now where it `follows` the Mac.
+fn range_text(window: TimeWindow, follows: bool) -> String {
+    if !follows {
+        return board_span_text(&window.seconds());
+    }
+    // The seconds stay when the start of a range that moves passes a whole minute.
+    let to_second = window.span <= TO_SECOND_MAX;
+    let today = today_or(window.first + window.span - 1);
+    stretch_text(window.first, None, today, to_second)
 }
 
 /// The clock's second, or `last` under a clock set before 1970, which has no day.
