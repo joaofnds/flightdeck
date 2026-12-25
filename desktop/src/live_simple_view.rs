@@ -101,7 +101,8 @@ impl LiveDashboard {
         behind.into_iter().map(str::to_owned).collect()
     }
 
-    /// The charts that stand on the dashboard, with those its other modules read.
+    /// The charts that stand on the dashboard, with those its other modules read and those the user
+    /// may add while they edit it.
     pub(crate) fn board_placed(&self) -> BTreeSet<String> {
         let mut placed = self.board.dashboard.placed();
         if self.simple_shown() {
@@ -109,6 +110,7 @@ impl LiveDashboard {
         } else {
             placed.extend(self.board_charts_behind());
         }
+        placed.extend(self.edit_charts());
         placed
     }
 

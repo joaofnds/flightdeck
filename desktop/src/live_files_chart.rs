@@ -607,9 +607,11 @@ impl LiveDashboard {
     }
 
     /// The charts the page needs the readings of wherever their plots lie, in view or not: those
-    /// its other modules tell of, and the one whose readings the Data dialog shows.
+    /// its other modules tell of, those the drawer offers, and the one whose readings the Data
+    /// dialog shows.
     fn files_charts_needed(&self) -> BTreeSet<String> {
         let mut needed = self.board_charts_behind();
+        needed.extend(self.edit_charts());
         needed.extend(self.chart_inspector_panel_id().map(str::to_owned));
         needed
     }
@@ -646,13 +648,12 @@ impl LiveDashboard {
             && (self.programs_asked().is_none() || self.board_programs().is_some())
     }
 
-    /// Has the files read for every chart of the dashboard, those out of view too, since a scroll
-    /// would show them empty until they were read, and reading them costs little beside those in
-    /// view. Those the last frame drew elsewhere, as the drawer does, are read too. They are read
-    /// for the widest of the plots drawn, in points, since the charts place their readings by
-    /// points, at once where they were read for others, since nothing else may ask for the next
-    /// frame. A frame that drew no chart, such as one of the settings, and a width no count holds
-    /// leave what the files are read for.
+    /// Has the files read for every chart of the dashboard and of the drawer beside it, those out
+    /// of view too, since a scroll would show them empty until they were read, and reading them
+    /// costs little beside those in view. They are read for the widest of the plots drawn, in
+    /// points, since the charts place their readings by points, at once where they were read for
+    /// others, since nothing else may ask for the next frame. A frame that drew no chart, such as
+    /// one of the settings, and a width no count holds leave what the files are read for.
     fn files_chart_measure_drawn(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         if self.settings.open {
             return;

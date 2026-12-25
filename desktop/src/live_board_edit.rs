@@ -112,6 +112,21 @@ impl LiveDashboard {
         self.board.edit.as_deref()
     }
 
+    /// The graphs the drawer offers, none while no edit is open.
+    pub(crate) fn edit_charts(&self) -> impl Iterator<Item = String> {
+        let modules = self.edit().into_iter().flat_map(Edit::modules);
+        modules.filter_map(|module| match module {
+            Module::Chart(id) => Some(id.to_string()),
+            Module::Apps
+            | Module::Parts
+            | Module::Answer
+            | Module::Flow
+            | Module::Happened
+            | Module::ThisMac
+            | Module::Sensors => None,
+        })
+    }
+
     /// How wide the page draws its modules, beside the graphs to add while the user edits it.
     pub(crate) fn board_width(&self) -> Pixels {
         if self.edit().is_none() {

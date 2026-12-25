@@ -602,6 +602,33 @@ fn the_others_glide_to_the_places_a_change_gives_them(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_drawer_opens_with_the_readings_of_every_graph_it_offers(cx: &mut TestAppContext) {
+    // Goal: no graph of the drawer is empty for a moment, as it opens or as the user scrolls it.
+    // Method: open it where the files are quick to read, and count in the very next frame the
+    // graphs it offers that the files were not read for.
+    let mut board = Board::wide(cx, "edit-drawer-read");
+    let executor = board.context().executor();
+    executor.set_block_on_ticks(1_000..=1_000);
+
+    (board.page).update(
+        &mut board.context,
+        crate::live_dashboard::LiveDashboard::edit_begin,
+    );
+
+    let [offered, unread] = board.page.read_with(&board.context, |page, _| {
+        let read = |id: &String| {
+            let mut panels = page.panels.iter();
+            panels.any(|panel| panel.id == *id && panel.window.is_some())
+        };
+        let unread = page.edit_charts().filter(|id| !read(id));
+        [page.edit_charts().count(), unread.count()]
+    });
+    assert!(offered > 0);
+    assert_eq!(unread, 0);
+    board.close();
+}
+
+#[gpui::test]
 fn a_window_too_narrow_for_the_columns_offers_no_edit(cx: &mut TestAppContext) {
     // Goal: the user never arranges a page they can't see as it stands.
     // Method: press the edit's key and look for its button in a window 900 points wide.
