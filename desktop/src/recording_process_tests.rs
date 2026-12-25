@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use super::{Configuration, RecordingProcess};
+use crate::live_dashboard::LiveDashboard;
 
 #[test]
 fn a_started_recording_shows_no_notice_once_the_process_records() {
@@ -673,6 +674,48 @@ fn the_window_shows_hidden_recording_failures_and_the_latest_progress(
             .debug_bounds("1 second and 32 readings lost.")
             .is_some()
     );
+    cx.update(gpui::App::shutdown);
+}
+
+#[gpui::test]
+fn settings_over_an_opened_recording_leaves_out_what_this_run_recorded_and_deleted(
+    cx: &mut gpui::TestAppContext,
+) {
+    // Goal: this run writes no recording the user opened, so Settings never states what the run
+    // recorded and deleted beside the space the opened recording takes.
+    // Method: feed the supervisor a cleanup and a sample, open Settings and look for both, then
+    // open another recording and look again.
+    let scratch = Scratch::new("opened-progress");
+    let mut context = open_after_reports(
+        cx,
+        &scratch,
+        &[
+            "recording",
+            "cleanup 1 12 3 1 0",
+            "progress 1 recording 9 9 8 7 1250000000 1 32 0 1",
+        ],
+    );
+    let page = context.update(|window, _| window.root::<LiveDashboard>().flatten().unwrap());
+    let stated = |context: &mut gpui::VisualTestContext| {
+        page.update(context, LiveDashboard::open_settings);
+        context.run_until_parked();
+        [
+            "recording-progress",
+            "The last cleanup deleted 12 old files. At least 3 are still to go.",
+        ]
+        .map(|selector| context.debug_bounds(selector).is_some())
+    };
+    let opened = scratch.path.join("opened");
+    recording_files::lifecycle::Recording::open(&opened).unwrap();
+
+    let live = stated(&mut context);
+    page.update(&mut context, |page, cx| {
+        page.begin_recording(opened, cx).detach();
+    });
+    context.run_until_parked();
+    let recorded = stated(&mut context);
+
+    assert_eq!((live, recorded), ([true, true], [false, false]));
     cx.update(gpui::App::shutdown);
 }
 

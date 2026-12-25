@@ -13,7 +13,6 @@ use crate::live_dashboard::{LiveDashboard, Move};
 use crate::live_projection::AppKeyed;
 use crate::live_request::app_key_bytes_hex;
 use crate::live_settings::settings_progress_text;
-use crate::live_settings_retention::settings_retention_cleanup_text;
 
 /// The lines one chart's answer lists, as many as its legend shows.
 const LINES_MAX: usize = 16;
@@ -91,11 +90,10 @@ impl LiveDashboard {
                 "unit": retention.as_ref().map(|shown| shown.unit),
                 "changeable": self.settings_retention_changeable(),
                 "notice": self.settings_retention_notice(),
-                "cleanup": crate::live_launch::collector_cleanup(cx)
-                    .and_then(settings_retention_cleanup_text),
+                "cleanup": self.settings_cleanup(cx),
             },
             "space": self.settings.space.stated(),
-            "progress": crate::live_launch::collector_progress(cx).map(page_report_progress),
+            "progress": self.settings_progress(cx).map(page_report_progress),
             "version": crate::live_settings::version(),
         })
     }

@@ -275,7 +275,8 @@ Holding a second still gives that tick's readings on a longer chart.
 under `settings` the period the recording keeps its readings for, with the line Settings draws of
 the last cleanup under `cleanup`, the room the recording takes under `space`, the version under
 `version`, and under `progress` what this run recorded and lost, with how far each stage of the
-recording got, which Settings leaves out.
+recording got, which Settings leaves out. Over a recording the user opened, `cleanup` and
+`progress` are null, since this run writes no such recording.
 `retention less|more` presses the
 control before or after the period's amount, and `retention minutes|hours|days` states the period
 in that unit. A window opened with `--files` keeps what is set in it only where `--preferences

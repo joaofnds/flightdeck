@@ -1,11 +1,12 @@
 //! The Settings page: how long the recording keeps its readings, how much of the disk they take,
 //! what this run recorded, and which Flightdeck this is.
-use gpui::{Context, IntoElement, SharedString, div, prelude::*, px, rgb};
+use gpui::{App, Context, IntoElement, SharedString, div, prelude::*, px, rgb};
 
 use crate::live_board::{PAGE_PADDING, ink};
 use crate::live_controls::surface;
 use crate::live_dashboard::LiveDashboard;
 use crate::live_happened::length_text;
+use crate::live_source_mode::SourceMode;
 
 /// The widest a section of the page is drawn, so its sentences stay short enough to read and each
 /// row's value stays near its name.
@@ -65,8 +66,7 @@ impl LiveDashboard {
     }
 
     fn settings_view_recording(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let deleted = crate::live_launch::collector_cleanup(cx)
-            .and_then(crate::live_settings_retention::settings_retention_cleanup_text);
+        let deleted = self.settings_cleanup(cx);
         let space = self
             .settings
             .space
@@ -76,7 +76,7 @@ impl LiveDashboard {
         settings_section("Recording")
             .child(self.settings_view_retention(cx))
             .child(settings_row("space", "Space used", deleted).child(settings_value(space)))
-            .children(crate::live_launch::collector_progress(cx).map(|report| {
+            .children(self.settings_progress(cx).map(|report| {
                 let [recorded, lost] = settings_progress_text(report);
                 settings_row(
                     "recording-progress",
@@ -85,6 +85,30 @@ impl LiveDashboard {
                 )
                 .child(settings_value(recorded))
             }))
+    }
+
+    /// What this run recorded, where the window shows the recording it writes. A recording the
+    /// user opened has no part in it.
+    pub(crate) fn settings_progress<'a>(
+        &self,
+        cx: &'a App,
+    ) -> Option<&'a collector::files::told::Progress> {
+        if self.source() == SourceMode::Live {
+            crate::live_launch::collector_progress(cx)
+        } else {
+            None
+        }
+    }
+
+    /// What the last cleanup deleted from the recording this run writes, where the window shows
+    /// that recording.
+    pub(crate) fn settings_cleanup(&self, cx: &App) -> Option<String> {
+        if self.source() == SourceMode::Live {
+            crate::live_launch::collector_cleanup(cx)
+                .and_then(crate::live_settings_retention::settings_retention_cleanup_text)
+        } else {
+            None
+        }
     }
 }
 
