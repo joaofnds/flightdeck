@@ -149,6 +149,31 @@ fn two_apps_of_one_color_trade_it_no_more_once_they_met() {
 }
 
 #[test]
+fn an_app_that_gave_way_on_another_page_keeps_the_color_it_got_there() {
+    // Goal: an App has one color, not one for each page and range it is drawn in.
+    // Method: have an earlier run give two Apps one color, draw one, add the other over the same
+    // seconds as another page does, then draw both in another range and the other alone in a third.
+    let kept = ["bundle:kernel", "bundle:tool"].map(|name| (name.to_owned(), COLORS[4].to_owned()));
+    let mut colors = BoardColors::of_kept(&kept.into());
+    let (kernel, tool) = (app("kernel"), app("tool"));
+    let both = [tool.clone(), kernel.clone()];
+    let drawn = |colors: &BoardColors, app: &AppKeyed| colors.color((app.0, &app.1));
+    let alone = std::slice::from_ref(&kernel);
+    colors.apps.give(alone, COLORS.len(), false);
+    colors.apps.give(&both, COLORS.len(), true);
+    let gave_way = drawn(&colors, &tool);
+    assert_eq!(drawn(&colors, &kernel), Some(COLORS[4]));
+    assert_ne!(gave_way, Some(COLORS[4]));
+
+    colors.apps.give(&both, COLORS.len(), false);
+    assert_eq!(drawn(&colors, &kernel), Some(COLORS[4]));
+    assert_eq!(drawn(&colors, &tool), gave_way);
+
+    colors.apps.give(&both[..1], COLORS.len(), false);
+    assert_eq!(drawn(&colors, &tool), gave_way);
+}
+
+#[test]
 fn an_app_known_for_longer_keeps_the_color_another_has_too() {
     // Goal: a tool that ran once doesn't recolor an App the user has seen since the start.
     // Method: fill every color, let a late App take the first's while that one rests, and draw

@@ -796,10 +796,14 @@ things follow, the last two by inference:
      those drawn have read under a third of what the biggest did for a minute, as when a build
      ends, the biggest take the layers at once. Another range starts anew with the biggest at the
      bottom, so a stack is no longer always in the order of its readings. Its Apps keep their
-     colors, whichever range the user comes from. There are ten colors and more Apps, so two can
-     own one, and where both are drawn the one known for longer keeps it and the other moves for
-     good. Whoever drew it at the time kept it at first, and a look at a day and back traded the
-     colors of two Apps in the quarter hour every time.
+     colors, whichever page or range the user comes from. A Mac that builds software can have more
+     Apps than colors, so two can own one, and where both are drawn the one known for longer keeps
+     it and the other moves for good. Whoever drew it at the time kept it at first, and a look at a
+     day and back traded the colors of two Apps in the quarter hour every time. Ten colors were too
+     few. On 2026-12-25 27 Apps of the owner's Mac owned them, and five pages over ten ranges
+     changed an App's color 13 times, Brave Browser's among three. With twenty, none
+     changes once each has its own. The second ten are deeper shades, at least 17 apart by
+     CIEDE2000 from each other and from the first, whose closest two are 13 apart.
      Replayed second by second over a busy hour of the owner's recording at a one-minute range,
      the past of the Processor chart changed color 10 times instead of 475, Disk 6 instead of 109,
      Memory once instead of 64 times and Power 15 instead of 128. Each change left is one App

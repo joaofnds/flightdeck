@@ -32,10 +32,12 @@ pub use table::{BoardApp, BoardTable, Opened, TABLE_MEASURES, TableList, TableLi
 pub(super) use table::{TableRead, table_ranks_at, table_ranks_in};
 
 /// The colors the Apps of a board share, the first for the App that led its first chart the first
-/// time the user saw one.
-const COLORS: [&str; 10] = [
+/// time the user saw one. The second ten are deeper, for the Apps met once the first ten have
+/// owners. No two are closer to each other than the closest two of the first ten.
+const COLORS: [&str; 20] = [
     "#5b9bff", "#ffb552", "#4fd0e0", "#e79be8", "#a9cc62", "#ff8b61", "#b58cff", "#e6d56a",
-    "#79dcae", "#c9a27a",
+    "#79dcae", "#c9a27a", "#b03968", "#66733b", "#2e8f83", "#9656ba", "#8f5f3c", "#3a65c7",
+    "#9b7802", "#b47579", "#16a356", "#048aad",
 ];
 /// The colors of a graph's programs or processes, paler than the Apps' own, since a full color on
 /// a board names an App.
@@ -191,16 +193,18 @@ impl Holders {
 
     /// Gives each of `wanted` one of `count` colors. While the range slides, one that has a color
     /// keeps it, since a color that changed would repaint what the reader follows. In another
-    /// range each has its own again. There are more Apps than colors, so two can own one, and where
-    /// both are wanted the one known for longer keeps it. The other's own is from then on the one
-    /// it gets, so the two never trade again and coming back to a range finds it as it was. Those
-    /// without one take the color no chart has drawn for longest.
+    /// range each has its own again. There can be more Apps than colors, so two can own one, and
+    /// where both are wanted the one known for longer keeps it. The other's own is from then on the
+    /// one it gets, so the two never trade again and coming back to a range finds it as it was.
+    /// Those without one take the color no chart has drawn for longest.
     fn give(&mut self, wanted: &[AppKeyed], count: usize, slides: bool) {
         assert!(wanted.len() <= count);
         self.turns += 1;
         self.held.resize_with(count, || None);
 
         let places = self.give_places(wanted, slides);
+        let settles = |owner: &AppKeyed| !slides || self.give_yields(owner, (wanted, &places));
+        let settled: Vec<bool> = wanted.iter().map(settles).collect();
         for holder in &mut self.held {
             if holder
                 .as_ref()
@@ -209,7 +213,7 @@ impl Holders {
                 *holder = None;
             }
         }
-        for (owner, place) in wanted.iter().zip(places) {
+        for ((owner, place), settled) in wanted.iter().zip(places).zip(settled) {
             self.held[place] = Some(Holder {
                 owner: owner.clone(),
                 drawn: self.turns,
@@ -220,7 +224,7 @@ impl Holders {
                 drawn: 0,
             });
             first.drawn = self.turns;
-            if !slides {
+            if settled {
                 first.place = place;
             }
         }
@@ -271,6 +275,20 @@ impl Holders {
         let places: Vec<usize> = places.into_iter().flatten().collect();
         assert_eq!(places.len(), wanted.len());
         places
+    }
+
+    /// Whether `owner` leaves its own color for good to the one of `wanted` that draws in it, each
+    /// in the color at its index of `places`. It does where the other was known for as long, and
+    /// else has it back in another range.
+    fn give_yields(&self, owner: &AppKeyed, (wanted, places): (&[AppKeyed], &[usize])) -> bool {
+        assert_eq!(wanted.len(), places.len());
+        let Some(own) = self.firsts.get(owner) else {
+            return true;
+        };
+        let mut drawn = wanted.iter().zip(places);
+        let drawn = drawn.find(|(_, place)| **place == own.place);
+        let other = drawn.and_then(|(other, _)| self.firsts.get(other));
+        other.is_some_and(|other| other.given <= own.given)
     }
 
     /// The turn a chart last drew the color at `place` in, and how many own it.
