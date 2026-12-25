@@ -153,7 +153,7 @@ impl LiveDashboard {
             .hover(|style| style.bg(rgb(ink::RAISED)))
             .focusable()
             .tab_stop(true)
-            .focus(charts::focus_ring)
+            .focus_visible(charts::focus_ring)
             .on_click(cx.listener(move |page, _, window, cx| page.edit_add(&added, window, cx)))
             .child(
                 div()
@@ -187,7 +187,7 @@ impl LiveDashboard {
             .text_color(rgb(ink::TEXT))
             .focusable()
             .tab_stop(differs)
-            .focus(charts::focus_ring)
+            .focus_visible(charts::focus_ring)
             .child("Put back the first arrangement");
         if !differs {
             return button.opacity(0.35);

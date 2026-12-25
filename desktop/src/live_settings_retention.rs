@@ -424,7 +424,7 @@ fn settings_retention_control(id: &'static str, label: &'static str) -> Stateful
         .aria_label(label)
         .focusable()
         .tab_stop(true)
-        .focus(charts::focus_ring)
+        .focus_visible(charts::focus_ring)
         .cursor_pointer()
         .min_w(px(24.0))
         .h(px(24.0))

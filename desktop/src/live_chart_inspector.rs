@@ -420,7 +420,7 @@ impl LiveDashboard {
             .cursor_pointer()
             .focusable()
             .tab_stop(true)
-            .focus(crate::charts::focus_ring)
+            .focus_visible(crate::charts::focus_ring)
             .hover(|style| style.bg(rgb(ink::SELECTED)))
             .track_focus(&stop.focus)
             .anchor_scroll(Some(stop.anchor.clone()))

@@ -346,7 +346,7 @@ fn flow_button(id: String, label: &'static str) -> Stateful<Div> {
         .px(px(BUTTON_PADDING))
         .rounded(px(5.0))
         .focusable()
-        .focus(charts::focus_ring)
+        .focus_visible(charts::focus_ring)
         .text_color(rgb(ink::LABEL))
         .hover(|style| style.bg(rgb(ink::RAISED)).text_color(rgb(ink::TEXT)))
         .child(label)

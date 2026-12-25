@@ -117,7 +117,7 @@ impl Inspection {
             .debug_selector(move || selector.clone())
             .focusable()
             .tab_stop(true)
-            .focus(crate::charts::focus_ring)
+            .focus_visible(crate::charts::focus_ring)
             .cursor_pointer()
             .rounded(px(5.0))
             .text_color(rgb(ink::TEXT))

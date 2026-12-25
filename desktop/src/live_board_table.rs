@@ -278,7 +278,7 @@ impl LiveDashboard {
                 .rounded(px(5.0))
                 .focusable()
                 .tab_stop(true)
-                .focus(charts::focus_ring)
+                .focus_visible(charts::focus_ring)
                 .text_color(rgb(ink::LABEL))
                 .hover(|style| style.bg(rgb(ink::RAISED)).text_color(rgb(ink::TEXT)))
                 .when(picked, |tab| {
@@ -451,7 +451,7 @@ impl LiveDashboard {
                 .rounded(px(4.0))
                 .focusable()
                 .tab_stop(!editing)
-                .focus(charts::focus_ring)
+                .focus_visible(charts::focus_ring)
                 .text_color(rgb(if sorted { ink::TEXT } else { ink::LABEL }))
                 .hover(|style| style.text_color(rgb(ink::TEXT)))
                 .on_click(cx.listener(move |page, _, _, cx| page.board_sort(column, cx)))
@@ -548,7 +548,7 @@ impl LiveDashboard {
             .rounded(px(4.0))
             .focusable()
             .tab_stop(self.edit().is_none())
-            .focus(charts::focus_ring)
+            .focus_visible(charts::focus_ring)
             .text_color(rgb(ink::LABEL))
             .hover(|style| style.text_color(rgb(ink::TEXT)))
             // The press is not one on the row, which singles an App out.
@@ -628,7 +628,7 @@ impl LiveDashboard {
             .role(gpui::Role::Button)
             .focusable()
             .tab_stop(self.edit().is_none())
-            .focus(charts::focus_ring)
+            .focus_visible(charts::focus_ring)
             .when(selected, |row| row.bg(rgb(ink::SELECTED)))
             .when(!selected, |row| {
                 row.hover(|style| style.bg(rgb(ink::RAISED)))

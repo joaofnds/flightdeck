@@ -222,7 +222,7 @@ impl LiveDashboard {
         chart
             .focusable()
             .tab_stop(true)
-            .focus(crate::charts::focus_ring)
+            .focus_visible(crate::charts::focus_ring)
             .on_key_down(cx.listener(Self::chart_keyboard))
             .child(hover)
     }

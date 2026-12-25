@@ -122,7 +122,7 @@ impl LiveDashboard {
             .rounded(px(8.0))
             .focusable()
             .tab_stop(true)
-            .focus(charts::focus_ring)
+            .focus_visible(charts::focus_ring)
             .on_key_down(cx.listener(|page, event: &gpui::KeyDownEvent, window, cx| {
                 let down = match event.keystroke.key.as_str() {
                     "down" => true,

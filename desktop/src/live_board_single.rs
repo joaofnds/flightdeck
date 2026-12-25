@@ -128,7 +128,7 @@ impl LiveDashboard {
             .hover(|style| style.bg(rgb(ink::EDGE)))
             .focusable()
             .tab_stop(true)
-            .focus(charts::focus_ring)
+            .focus_visible(charts::focus_ring)
             .text_size(px(12.0))
             .text_color(rgb(ink::TEXT))
             .on_click(cx.listener(|page, _, _, cx| {
@@ -175,7 +175,7 @@ impl LiveDashboard {
             .hover(|style| style.bg(rgb(ink::SELECTED)))
             .focusable()
             .tab_stop(true)
-            .focus(charts::focus_ring)
+            .focus_visible(charts::focus_ring)
             .text_size(px(12.0))
             .text_color(rgb(ink::VALUE))
             .on_click(cx.listener(|page, _, window, cx| {

@@ -257,7 +257,7 @@ fn happened_row(
         .flex()
         .items_center()
         .focusable()
-        .focus(charts::focus_ring)
+        .focus_visible(charts::focus_ring)
         .hover(|style| style.bg(rgb(ink::RAISED)))
         .child(
             div()

@@ -26,7 +26,7 @@ pub(crate) fn action(label: &str) -> gpui::Stateful<gpui::Div> {
         .cursor_pointer()
         .focusable()
         .tab_stop(true)
-        .focus(crate::charts::focus_ring)
+        .focus_visible(crate::charts::focus_ring)
         .hover(|style| style.bg(rgb(ink::SELECTED)))
         .child(label.to_owned())
 }

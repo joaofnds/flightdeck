@@ -417,7 +417,7 @@ impl LiveDashboard {
             .cursor_pointer()
             .focusable()
             .tab_stop(true)
-            .focus(charts::focus_ring)
+            .focus_visible(charts::focus_ring)
             .hover(|style| style.bg(rgb(ink::SELECTED)))
             .on_click(cx.listener(move |page, _, window, cx| pressed(page, window, cx)))
             .on_key_down(cx.listener(move |page, event: &KeyDownEvent, window, cx| {

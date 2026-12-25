@@ -60,7 +60,7 @@ impl LiveDashboard {
             .hover(|style| style.bg(rgb(ink::RAISED)))
             .focusable()
             .tab_stop(true)
-            .focus(charts::focus_ring)
+            .focus_visible(charts::focus_ring)
             .text_size(px(12.0))
             .line_height(px(PICKER_HEIGHT / 2.0))
             .when(open, |button| button.bg(rgb(ink::RAISED)))
@@ -150,7 +150,7 @@ impl LiveDashboard {
             .when_some(focus, |row, focus| {
                 row.track_focus(&focus.clone().tab_stop(true))
             })
-            .focus(charts::focus_ring)
+            .focus_visible(charts::focus_ring)
             .text_color(rgb(ink::TEXT))
             .when(chosen, |row| row.bg(rgb(ink::EDGE)))
             .hover(|style| style.bg(rgb(ink::SELECTED)))

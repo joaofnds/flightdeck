@@ -356,5 +356,5 @@ fn control_still(id: impl Into<SharedString>, label: &'static str) -> Stateful<D
         .rounded(px(6.0))
         .focusable()
         .tab_stop(true)
-        .focus(charts::focus_ring)
+        .focus_visible(charts::focus_ring)
 }

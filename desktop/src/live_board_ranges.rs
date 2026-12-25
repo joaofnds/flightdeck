@@ -109,7 +109,7 @@ impl LiveDashboard {
             .rounded(px(5.0))
             .focusable()
             .tab_stop(true)
-            .focus(charts::focus_ring)
+            .focus_visible(charts::focus_ring)
             .text_color(rgb(ink::TEXT))
             .when(chosen, |row| row.bg(rgb(ink::EDGE)))
             .hover(|style| style.bg(rgb(ink::SELECTED)))
