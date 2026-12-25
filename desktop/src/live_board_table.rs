@@ -392,9 +392,8 @@ impl LiveDashboard {
 
         match table.and_then(|table| table.second) {
             Some(second) => format!("at {}", clock(second, true)),
-            None => self
-                .board_range_text()
-                .map_or_else(|| "average".into(), |range| format!("average, {range}")),
+            // The bar over it gives the range.
+            None => "average over the range".into(),
         }
     }
 
