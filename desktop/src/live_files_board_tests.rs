@@ -100,7 +100,7 @@ fn a_look_at_another_range_leaves_every_app_its_color() {
 #[test]
 fn an_app_has_its_own_color_again_after_two_other_ranges() {
     // Goal: the way through other ranges back to one doesn't recolor it, though an App took
-    // another's color in one of them.
+    // another's color in one of them. The late one is what moves where the two meet.
     // Method: fill every color, give the second App's to a late one in the next range, draw both
     // without the first in the one after, and come back.
     let mut colors = BoardColors::default();
@@ -118,10 +118,56 @@ fn an_app_has_its_own_color_again_after_two_other_ranges() {
 
     colors.apps.give(&without_second, COLORS.len(), false);
     colors.apps.give(&with_late(1), COLORS.len(), false);
-    assert_eq!(held(&colors)[1], Some(COLORS[0]));
+    assert_eq!(held(&colors)[1], Some(COLORS[1]));
+    assert_eq!(colors.color((late.0, &late.1)), Some(COLORS[0]));
     colors.apps.give(&names, COLORS.len(), false);
 
     assert_eq!(held(&colors), COLORS.map(Some));
+}
+
+#[test]
+fn two_apps_of_one_color_trade_it_no_more_once_they_met() {
+    // Goal: a range looks the same whichever range the user comes back from.
+    // Method: have an earlier run give two Apps one color, draw both, then each alone in another
+    // range, and both again after each.
+    let kept = ["bundle:kernel", "bundle:tool"].map(|name| (name.to_owned(), COLORS[4].to_owned()));
+    let mut colors = BoardColors::of_kept(&kept.into());
+    let both = [app("tool"), app("kernel")];
+    let drawn = |colors: &mut BoardColors, wanted: &[AppKeyed]| -> Vec<_> {
+        colors.apps.give(wanted, COLORS.len(), false);
+        let drawn = wanted.iter().map(|app| colors.color((app.0, &app.1)));
+        drawn.collect()
+    };
+    let met = drawn(&mut colors, &both);
+    assert_eq!(met[0], Some(COLORS[4]));
+    assert_ne!(met[1], Some(COLORS[4]));
+
+    for (alone, app) in both.iter().enumerate() {
+        assert_eq!(drawn(&mut colors, std::slice::from_ref(app)), [met[alone]]);
+        assert_eq!(drawn(&mut colors, &both), met);
+    }
+}
+
+#[test]
+fn an_app_known_for_longer_keeps_the_color_another_has_too() {
+    // Goal: a tool that ran once doesn't recolor an App the user has seen since the start.
+    // Method: fill every color, let a late App take the first's while that one rests, and draw
+    // both in another range, the late one leading.
+    let mut colors = BoardColors::default();
+    let names: Vec<_> = (0..COLORS.len())
+        .map(|index| app(&index.to_string()))
+        .collect();
+    let late = app("late");
+    colors.apps.give(&names, COLORS.len(), true);
+    let without_first = [&names[1..], std::slice::from_ref(&late)].concat();
+    colors.apps.give(&without_first, COLORS.len(), true);
+    assert_eq!(colors.color((late.0, &late.1)), Some(COLORS[0]));
+
+    let both = [late.clone(), names[0].clone()];
+    colors.apps.give(&both, COLORS.len(), false);
+
+    assert_eq!(colors.color((names[0].0, &names[0].1)), Some(COLORS[0]));
+    assert_ne!(colors.color((late.0, &late.1)), Some(COLORS[0]));
 }
 
 #[test]

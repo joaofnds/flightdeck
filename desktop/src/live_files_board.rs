@@ -157,8 +157,8 @@ const FIRSTS_MAX: usize = 100;
 struct Holders {
     /// By the color's place in the palette, none for one nobody holds.
     held: Vec<Option<Holder>>,
-    /// The color each owner had first. It is the owner's own, to have again wherever another isn't
-    /// using it.
+    /// The color each owner had first, or was moved to since. It is the owner's own, to have again
+    /// wherever another isn't using it.
     firsts: BTreeMap<AppKeyed, First>,
     /// How many times colors were given out.
     turns: u64,
@@ -175,6 +175,8 @@ struct Holder {
 struct First {
     /// The color's place in the palette.
     place: usize,
+    /// The turn the owner had it first in, zero where an earlier run gave it.
+    given: u64,
     /// The turn a chart last drew the owner in, zero where none has since the app started.
     drawn: u64,
 }
@@ -189,8 +191,10 @@ impl Holders {
 
     /// Gives each of `wanted` one of `count` colors. While the range slides, one that has a color
     /// keeps it, since a color that changed would repaint what the reader follows. In another
-    /// range each has its own again unless who holds it is wanted too, so coming back to a range
-    /// finds it as it was. The others take the color no chart has drawn for longest.
+    /// range each has its own again. There are more Apps than colors, so two can own one, and where
+    /// both are wanted the one known for longer keeps it. The other's own is from then on the one
+    /// it gets, so the two never trade again and coming back to a range finds it as it was. Those
+    /// without one take the color no chart has drawn for longest.
     fn give(&mut self, wanted: &[AppKeyed], count: usize, slides: bool) {
         assert!(wanted.len() <= count);
         self.turns += 1;
@@ -210,8 +214,15 @@ impl Holders {
                 owner: owner.clone(),
                 drawn: self.turns,
             });
-            let first = First { place, drawn: 0 };
-            self.firsts.entry(owner.clone()).or_insert(first).drawn = self.turns;
+            let first = self.firsts.entry(owner.clone()).or_insert(First {
+                place,
+                given: self.turns,
+                drawn: 0,
+            });
+            first.drawn = self.turns;
+            if !slides {
+                first.place = place;
+            }
         }
         self.give_forgets();
         assert!(self.firsts.len() <= FIRSTS_MAX);
@@ -231,9 +242,14 @@ impl Holders {
     /// The place in the palette of the color each of `wanted` gets, no two the same.
     fn give_places(&self, wanted: &[AppKeyed], slides: bool) -> Vec<usize> {
         let mut places: Vec<Option<usize>> = vec![None; wanted.len()];
+        let mut longest_known: Vec<usize> = (0..wanted.len()).collect();
+        longest_known.sort_by_key(|&index| {
+            let first = self.firsts.get(&wanted[index]);
+            first.map_or(self.turns, |first| first.given)
+        });
         let settle = |places: &mut Vec<Option<usize>>, of: &dyn Fn(&AppKeyed) -> Option<usize>| {
-            for (index, owner) in wanted.iter().enumerate() {
-                let place = of(owner).filter(|place| !places.contains(&Some(*place)));
+            for &index in &longest_known {
+                let place = of(&wanted[index]).filter(|place| !places.contains(&Some(*place)));
                 places[index] = places[index].or(place);
             }
         };
@@ -243,21 +259,25 @@ impl Holders {
             settle(&mut places, &holds);
             settle(&mut places, &first);
         } else {
-            settle(&mut places, &|owner| {
-                holds(owner).filter(|place| first(owner) == Some(*place))
-            });
             settle(&mut places, &first);
             settle(&mut places, &holds);
         }
 
-        let drawn = |place: &usize| self.held[*place].as_ref().map_or(0, |holder| holder.drawn);
         for index in 0..places.len() {
             let free = (0..self.held.len()).filter(|place| !places.contains(&Some(*place)));
-            places[index] = places[index].or(free.min_by_key(drawn));
+            let longest_free = free.min_by_key(|&place| self.give_places_used(place));
+            places[index] = places[index].or(longest_free);
         }
         let places: Vec<usize> = places.into_iter().flatten().collect();
         assert_eq!(places.len(), wanted.len());
         places
+    }
+
+    /// The turn a chart last drew the color at `place` in, and how many own it.
+    fn give_places_used(&self, place: usize) -> (u64, usize) {
+        let drawn = self.held[place].as_ref().map_or(0, |holder| holder.drawn);
+        let own = self.firsts.values().filter(|first| first.place == place);
+        (drawn, own.count())
     }
 
     /// The place of the color `owner` holds.
@@ -266,7 +286,7 @@ impl Holders {
         held.position(|holder| holder.as_ref().is_some_and(|holder| holder.owner == *owner))
     }
 
-    /// The place of the color `owner` had first.
+    /// The place of the color that is `owner`'s own.
     fn first(&self, owner: &AppKeyed) -> Option<usize> {
         self.firsts.get(owner).map(|first| first.place)
     }

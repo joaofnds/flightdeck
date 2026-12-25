@@ -795,7 +795,11 @@ things follow, the last two by inference:
      takes the layer of the least one only once its mean over about 15 minutes is 25% higher. Where
      those drawn have read under a third of what the biggest did for a minute, as when a build
      ends, the biggest take the layers at once. Another range starts anew with the biggest at the
-     bottom, so a stack is no longer always in the order of its readings.
+     bottom, so a stack is no longer always in the order of its readings. Its Apps keep their
+     colors, whichever range the user comes from. There are ten colors and more Apps, so two can
+     own one, and where both are drawn the one known for longer keeps it and the other moves for
+     good. Whoever drew it at the time kept it at first, and a look at a day and back traded the
+     colors of two Apps in the quarter hour every time.
      Replayed second by second over a busy hour of the owner's recording at a one-minute range,
      the past of the Processor chart changed color 10 times instead of 475, Disk 6 instead of 109,
      Memory once instead of 64 times and Power 15 instead of 128. Each change left is one App

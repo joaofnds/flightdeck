@@ -12,7 +12,7 @@ const NAME_BYTES_MAX: usize = 1024;
 /// The most the colors take in the file that keeps them, where every byte of a name is escaped.
 pub const COLORS_KEPT_BYTES_MAX: usize = FIRSTS_MAX * (NAME_BYTES_MAX * 6 + 64);
 
-/// The color each App had first, by the App's name. The colors stand as they are drawn, since a
+/// The color that is each App's own, by the App's name. The colors stand as they are drawn, since a
 /// later Flightdeck may order its own otherwise.
 pub type ColorsKept = BTreeMap<String, String>;
 
@@ -28,7 +28,12 @@ impl BoardColors {
     pub(in super::super) fn of_kept(kept: &ColorsKept) -> Self {
         let firsts = kept.iter().filter_map(|(name, color)| {
             let place = COLORS.iter().position(|own| own == color)?;
-            Some((kept_app(name)?, First { place, drawn: 0 }))
+            let first = First {
+                place,
+                given: 0,
+                drawn: 0,
+            };
+            Some((kept_app(name)?, first))
         });
         let apps = Holders {
             firsts: firsts.take(FIRSTS_MAX).collect(),
