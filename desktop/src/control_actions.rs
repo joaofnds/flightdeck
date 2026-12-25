@@ -14,7 +14,7 @@ use crate::charts;
 use crate::charts::condense::Condense;
 use crate::live_board::Column as BoardColumn;
 use crate::live_dashboard::LiveDashboard;
-use crate::live_projection::{AppKeyed, Opened};
+use crate::live_projection::{AppKeyed, Opened, TableList};
 use crate::live_range::CLICK_TRAVEL_MAX;
 use crate::live_settings_retention::RetentionUnit;
 use crate::time_range::SHORTEST_SECONDS;
@@ -135,13 +135,18 @@ fn execute_page(
         "hold-highest" => execute_hold_highest(words, dashboard, window, cx),
         "hover" => execute_hover(words, dashboard, window, cx),
         "list" => {
-            let programs = match word(words, 1)? {
-                "apps" => false,
-                "programs" => true,
-                other => return Err(format!("a table lists apps or programs, not {other}")),
+            let list = match word(words, 1)? {
+                "apps" => TableList::Apps,
+                "programs" => TableList::Programs,
+                "processes" => TableList::Processes,
+                other => {
+                    return Err(format!(
+                        "a table lists apps, programs or processes, not {other}"
+                    ));
+                }
             };
             table_stands(dashboard.read(cx))?;
-            dashboard.update(cx, |dashboard, cx| dashboard.board_list(programs, cx));
+            dashboard.update(cx, |dashboard, cx| dashboard.board_list(list, cx));
             Ok(Value::Null)
         }
         "open-app" => execute_open_app(word(words, 1)?, dashboard, cx),
@@ -432,7 +437,11 @@ fn execute_sort_apps(
     cx: &mut App,
 ) -> Result<Value, String> {
     table_stands(dashboard.read(cx))?;
-    let column = board_column_word(word(words, 1)?)?;
+    let word = word(words, 1)?;
+    let column = board_column_word(word)?;
+    if !dashboard.read(cx).board_table_sorts_by(column) {
+        return Err(format!("the list shown has no column {word}"));
+    }
 
     dashboard.update(cx, |dashboard, cx| dashboard.board_sort(column, cx));
     Ok(Value::Null)
@@ -527,8 +536,9 @@ fn board_column_word(word: &str) -> Result<BoardColumn, String> {
         "disk" => Ok(BoardColumn::Disk),
         "power" => Ok(BoardColumn::Power),
         "processes" => Ok(BoardColumn::Processes),
+        "pid" => Ok(BoardColumn::Pid),
         _ => Err(format!(
-            "column must be app, cpu, memory, disk, power or processes, not {word}"
+            "column must be app, cpu, memory, disk, power, processes or pid, not {word}"
         )),
     }
 }

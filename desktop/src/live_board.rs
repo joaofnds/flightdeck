@@ -4,7 +4,7 @@ use gpui::{Bounds, Pixels, SharedString, point, px, size};
 use num_traits::ToPrimitive;
 
 use crate::live_board_format::{decimal_bytes, number, whole};
-use crate::live_projection::BoardApp;
+use crate::live_projection::{BoardApp, TableList};
 
 /// The colors of a board. Color names an App or a direction, so the board itself takes none.
 pub(crate) mod ink {
@@ -346,17 +346,28 @@ pub(crate) enum Column {
     Disk,
     Power,
     Processes,
+    Pid,
 }
 
-pub(crate) const COLUMNS_MEASURED: [Column; 5] = [
-    Column::Processor,
-    Column::Memory,
-    Column::Disk,
-    Column::Power,
-    Column::Processes,
-];
+pub(crate) const COLUMNS_MEASURED_MAX: usize = 5;
 
 impl Column {
+    /// The columns of `list` after the names. A process is one, so its PID stands where the others
+    /// count theirs.
+    pub(crate) fn measured(list: TableList) -> [Self; COLUMNS_MEASURED_MAX] {
+        let of_its_own = match list {
+            TableList::Apps | TableList::Programs => Self::Processes,
+            TableList::Processes => Self::Pid,
+        };
+        [
+            Self::Processor,
+            Self::Memory,
+            Self::Disk,
+            Self::Power,
+            of_its_own,
+        ]
+    }
+
     pub(crate) fn title(self) -> &'static str {
         match self {
             Self::Name => "Name",
@@ -365,6 +376,7 @@ impl Column {
             Self::Disk => "Disk/s",
             Self::Power => "Power",
             Self::Processes => "Processes",
+            Self::Pid => "PID",
         }
     }
 
@@ -377,6 +389,7 @@ impl Column {
             Self::Disk => app.disk_bytes,
             Self::Power => app.watts,
             Self::Processes => app.processes,
+            Self::Pid => app.pid.map(f64::from),
         }
     }
 
@@ -398,6 +411,8 @@ impl Column {
             Self::Power => format!("{} W", number(small)),
             Self::Processes if value < 0.95 => "<1".into(),
             Self::Processes => whole(small),
+            // Its digits name the process, so nothing groups or rounds them.
+            Self::Pid => value.to_string(),
         }
     }
 }

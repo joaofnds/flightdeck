@@ -29,7 +29,7 @@ pub(crate) mod tests;
 use apps::board_total_lines;
 pub use apps::{
     AppColors, AppKeyed, BoardApp, BoardAsked, BoardLeaders, BoardRanks, BoardTable, Opened,
-    OwnersDrawn, TABLE_MEASURES, TableListed, app_display_name, app_measures, app_name,
+    OwnersDrawn, TABLE_MEASURES, TableList, TableListed, app_display_name, app_measures, app_name,
     apps_question, board_leader, board_ranked, board_rankings,
 };
 

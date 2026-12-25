@@ -6,6 +6,7 @@ use super::tests::{MORNING, window_from_files_on};
 use crate::live_dashboard::LiveDashboard;
 use crate::live_dashboard::input_tests::close_dashboard_window;
 use crate::live_dashboards::EVERYTHING_ROUTE;
+use crate::live_projection::TableList;
 
 #[path = "live_board_condense_tests.rs"]
 mod condense;
@@ -256,6 +257,50 @@ fn the_table_lists_every_program_and_finds_one_by_name(cx: &mut TestAppContext) 
     board.keys("backspace backspace");
     board.press("board-lists:Apps");
     assert_eq!(table_names(&board), ["Steady", "Surge"]);
+    board.close();
+}
+
+#[gpui::test]
+fn the_table_lists_every_process_and_leads_to_those_it_leaves_out(cx: &mut TestAppContext) {
+    // Goal: the user reads which process works most without opening its App and its program first.
+    // Method: press Processes, look for a name no process has, then press the row that is left.
+    let mut board = Board::open(cx, "board-input-processes");
+
+    board.press("board-lists:Processes");
+    assert_eq!(table_names(&board), ["steady", "surge", "Search"]);
+
+    board.press("board-find");
+    board.context.simulate_input("nobody");
+    board.context.run_until_parked();
+    assert_eq!(table_names(&board), ["Search"]);
+
+    board.press("board-search");
+    let searched = |page: &LiveDashboard, _: &_| page.inspecting_processes();
+    assert!(board.page.read_with(&board.context, searched));
+    board.close();
+}
+
+#[gpui::test]
+fn the_list_of_every_process_reads_the_second_held(cx: &mut TestAppContext) {
+    // Goal: the user reads what every process did at a peak, and no row moves away under a pointer
+    // that only crosses the graphs.
+    // Method: list the processes, one of which ran in the last second alone, point at a second
+    // before it, then press it.
+    let mut board = Board::open(cx, "board-input-processes-second");
+    board.press("board-lists:Processes");
+    let read = |board: &Board| {
+        board.page.read_with(&board.context, |page, _| {
+            let table = page.files_board_table().unwrap();
+            let every = table.owners(TableList::Processes).unwrap();
+            (table.second, every.len())
+        })
+    };
+
+    board.point_at("board-cpu-plot", MORNING + 2);
+    assert_eq!(read(&board), (None, 2));
+
+    board.drag("board-cpu-plot", MORNING + 2, MORNING + 2);
+    assert_eq!(read(&board), (Some(MORNING + 2), 1));
     board.close();
 }
 

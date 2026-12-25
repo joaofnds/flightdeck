@@ -30,13 +30,13 @@ pub(super) struct BoardOwners {
 /// The spans of a range that rank its owners, those that start within `seconds`. The one the
 /// range's start cuts is left out, and the newest counts though it has not ended.
 #[derive(Clone, PartialEq)]
-struct Ranked {
+pub(super) struct Ranked {
     level: Level,
     seconds: Range<u64>,
 }
 
 impl Ranked {
-    fn of(seconds: &Range<u64>) -> Self {
+    pub(super) fn of(seconds: &Range<u64>) -> Self {
         let length = seconds.end - seconds.start;
         let fits = |level: &Level| level.span_seconds() * RANKED_SPANS_MIN <= length;
         let level = Level::ALL.into_iter().rfind(fits);
@@ -215,12 +215,27 @@ impl FilesChart {
             return Ok(BoardAsked::default());
         }
 
+        let (points, ranked) = self.read_ranked(seconds, &questions)?;
+        let shown = self.board_owners_shown(self.points.level());
+        let singled = self.app_colors.board_singled();
+        let asked = &self.owners.asked;
+        asked
+            .ranked((&self.graphs, shown), (&points, &ranked), singled)
+            .map_err(FilesError::Read)
+    }
+
+    /// Whom `questions` rank over `seconds`, and the wall seconds of the spans that rank them,
+    /// which are longer than those that suit the range where these hold more owners than one read
+    /// may.
+    pub(super) fn read_ranked(
+        &mut self,
+        seconds: &Range<u64>,
+        questions: &[Question],
+    ) -> Result<(Points, Range<u64>), FilesError> {
         let mut ranked = Ranked::of(seconds);
         for _ in Level::ALL {
-            let mut points = Points::new(&[]);
-            for question in &questions {
-                points = points.asking(question.clone());
-            }
+            let questions = questions.iter().cloned();
+            let mut points = questions.fold(Points::new(&[]), Points::asking);
             let page = &mut self.page;
             let read = page.owners_reader.get().read_at(
                 &page.recording,
@@ -229,14 +244,7 @@ impl FilesChart {
                 &mut points,
             );
             let refused = match read {
-                Ok(()) => {
-                    let shown = self.board_owners_shown(self.points.level());
-                    let asked = &self.owners.asked;
-                    let singled = self.app_colors.board_singled();
-                    let read = (&points, &ranked.seconds);
-                    let asked = asked.ranked((&self.graphs, shown), read, singled);
-                    return asked.map_err(FilesError::Read);
-                }
+                Ok(()) => return Ok((points, ranked.seconds)),
                 Err(error) => error,
             };
             let too_large = ReadError::Unreadable(io::ErrorKind::OutOfMemory);

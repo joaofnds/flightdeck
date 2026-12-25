@@ -16,6 +16,7 @@ fn app(name: &str, cores: Option<f64>) -> BoardApp {
         disk_bytes: None,
         watts: None,
         processes: None,
+        pid: None,
     }
 }
 

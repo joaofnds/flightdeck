@@ -281,6 +281,27 @@ impl LiveDashboard {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The PID leads the results whatever else holds its digits.
+        let text = wanted.as_ref().map(|wanted| wanted.pid.to_string());
+        self.open_search((text.unwrap_or_default(), wanted), window, cx);
+    }
+
+    /// Opens the search of every process with `text` in its field.
+    pub(crate) fn search_processes(
+        &mut self,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_search((text.to_owned(), None), window, cx);
+    }
+
+    fn open_search(
+        &mut self,
+        (text, wanted): (String, Option<Wanted>),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(stretch) = self.process_stretch() else {
             return;
         };
@@ -296,11 +317,8 @@ impl LiveDashboard {
             chart.opening_wake = true;
         }
         let field = cx.new(|cx| TextInput::new(SEARCH, cx));
-        if let Some(wanted) = &wanted {
-            // The PID leads the results whatever else holds its digits.
-            field.update(cx, |field, cx| {
-                field.replace(&wanted.pid.to_string(), window, cx);
-            });
+        if !text.is_empty() {
+            field.update(cx, |field, cx| field.replace(&text, window, cx));
         }
         let subscription = cx.observe(&field, |page, field, cx| {
             page.process_search_changed(&field, cx);
@@ -314,9 +332,7 @@ impl LiveDashboard {
             newest_alone: stretch.newest_alone,
             field,
             _subscription: subscription,
-            text: wanted
-                .as_ref()
-                .map_or_else(String::new, |wanted| wanted.pid.to_string()),
+            text,
             wanted,
             #[cfg(all(test, feature = "automation"))]
             test_flows: None,

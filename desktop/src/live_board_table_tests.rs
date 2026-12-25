@@ -2,9 +2,12 @@ use gpui::px;
 
 use super::{NAME_WIDTH_MIN, Widths};
 use crate::live_board::Column;
+use crate::live_projection::TableList;
 
 fn columns(table: f32, sorted: Column) -> Vec<Column> {
-    Widths::of(px(table), sorted).columns().collect()
+    Widths::of(px(table), TableList::Apps, sorted)
+        .columns()
+        .collect()
 }
 
 #[test]
@@ -21,7 +24,7 @@ fn a_table_with_room_shows_every_reading() {
 fn a_narrow_table_leaves_out_its_last_readings_before_its_names() {
     // Goal: the user can tell which App a row is of in a table of any width.
     // Method: lay out the narrowest table a dashboard being edited can have.
-    let widths = Widths::of(px(275.0), Column::Processor);
+    let widths = Widths::of(px(275.0), TableList::Apps, Column::Processor);
 
     assert!(widths.name(px(275.0)) >= px(NAME_WIDTH_MIN));
     assert_eq!(widths.columns().next(), Some(Column::Processor));

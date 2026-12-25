@@ -1,11 +1,11 @@
 //! The readings of a board's table of Apps.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
 use num_traits::ToPrimitive;
 use recording_files::ReadError;
 use recording_files::apps::KeyKind;
-use recording_files::read::{By, OwnerReading, Points, Question, ReadingName};
+use recording_files::read::{By, OwnerReading, Points, Question, RankedOwner, ReadingName};
 
 use super::super::{AppKeyed, app_name, measure_index};
 use super::{BoardColors, BoardRanks, files_whole_spans};
@@ -16,29 +16,43 @@ pub const TABLE_MEASURES: [&str; 4] = ["cpu_ns", "footprint_bytes", "disk_bytes"
 /// What the programs that did too little to keep apart are called together.
 const OTHER_PROGRAMS: &str = "Other programs";
 const OTHER_PROCESSES: &str = "Other processes";
+/// The most processes the list of every one keeps apart for each measure, more than a reader
+/// scrolls through.
+const PROCESSES_APART_MAX: usize = 100;
 /// What stands for the processes macOS refuses, since it gives what they did together and none of
 /// them by itself.
 const PROCESSES_REFUSED: &str = "Together, not told apart by macOS";
 
-/// The Apps and programs of a board's table: their means over the range shown, or their readings at
-/// the second the page shows.
+/// The Apps, programs or processes of a board's table: their means over the range shown, or their
+/// readings at the second the page shows.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BoardTable {
     /// The second the readings are of, none for means over the range.
     pub second: Option<u64>,
-    /// The wall seconds around `second` the readings are means over, none where they are its own.
+    /// The wall seconds the readings are means over where those are not the range shown, none where
+    /// they are.
     pub span: Option<Range<u64>>,
     pub apps: Vec<BoardApp>,
     /// What ran under each row opened in the table.
     pub opened: BTreeMap<Opened, Vec<BoardApp>>,
-    /// Every program, none where the table lists the Apps.
-    pub programs: Option<Vec<BoardApp>>,
+    /// Every program or every process, whichever the read asked for, none where it asked for the
+    /// Apps alone.
+    pub every: Option<(TableList, Vec<BoardApp>)>,
 }
 
-/// What a board's table lists: the Apps or every program, some opened into what ran under them.
+/// The lists a board's table can show.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TableList {
+    #[default]
+    Apps,
+    Programs,
+    Processes,
+}
+
+/// What a board's table lists, and the rows of it opened into what ran under them.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TableListed {
-    pub programs: bool,
+    pub list: TableList,
     /// The one opened last at the end. Those of the list that is not shown stay with it.
     pub opened: Vec<Opened>,
 }
@@ -84,9 +98,25 @@ impl Opened {
         }
     }
 
-    /// Whether it stands in the list of every program.
-    fn of_programs(&self) -> bool {
-        matches!(self, Self::Program { app: None, .. })
+    /// The list it stands in.
+    fn list(&self) -> TableList {
+        match self {
+            Self::Program { app: None, .. } => TableList::Programs,
+            Self::App(_) | Self::Program { .. } => TableList::Apps,
+        }
+    }
+
+    /// What the row under it that reads `owner` is called.
+    fn name_under(&self, owner: &RankedOwner) -> String {
+        match (self.by(), owner.kind) {
+            (By::Process, KeyKind::Ungrouped) => OTHER_PROCESSES.into(),
+            (By::Process, _) => owner.process().map_or_else(
+                || PROCESSES_REFUSED.into(),
+                |process| process_name(process.pid),
+            ),
+            (By::App | By::Executable, KeyKind::Ungrouped) => OTHER_PROGRAMS.into(),
+            (By::App | By::Executable, kind) => app_name(kind, &owner.key),
+        }
     }
 
     /// Whether it stands under the row of the App `app`.
@@ -96,7 +126,8 @@ impl Opened {
     }
 }
 
-/// One App or program of a board's table, each reading none where the recording holds none of it.
+/// One App, program or process of a board's table, each reading none where the recording holds none
+/// of it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BoardApp {
     pub key: AppKeyed,
@@ -108,26 +139,124 @@ pub struct BoardApp {
     pub disk_bytes: Option<f64>,
     pub watts: Option<f64>,
     pub processes: Option<f64>,
+    /// The PID of a process, none for any other owner.
+    pub pid: Option<i32>,
+}
+
+impl BoardApp {
+    /// What `owners` read together, each reading none where none of them has it.
+    pub fn together(name: String, owners: &[&Self]) -> Self {
+        let mut together = Self {
+            key: (KeyKind::Ungrouped, Vec::new()),
+            name,
+            color: None,
+            cores: None,
+            memory_bytes: None,
+            disk_bytes: None,
+            watts: None,
+            processes: None,
+            pid: None,
+        };
+        let add = |sum: &mut Option<f64>, reading: Option<f64>| {
+            if let Some(reading) = reading {
+                *sum = Some(sum.unwrap_or(0.0) + reading);
+            }
+        };
+        for owner in owners {
+            add(&mut together.cores, owner.cores);
+            add(&mut together.memory_bytes, owner.memory_bytes);
+            add(&mut together.disk_bytes, owner.disk_bytes);
+            add(&mut together.watts, owner.watts);
+            add(&mut together.processes, owner.processes);
+        }
+        together
+    }
+
+    /// Its reading of each of `TABLE_MEASURES`.
+    fn readings(&self) -> [Option<f64>; TABLE_MEASURES.len()] {
+        [self.cores, self.memory_bytes, self.disk_bytes, self.watts]
+    }
+}
+
+impl TableList {
+    /// What a read asks for the list, none for the Apps, which every read of a board ranks.
+    pub fn question(self) -> Option<Question> {
+        let by = match self {
+            Self::Apps => return None,
+            Self::Programs => By::Executable,
+            Self::Processes => By::Process,
+        };
+        // Over a long range a Mac runs more of them than one read may keep, so it takes those that
+        // did little together.
+        Some(Question::new(by, &table_measures()).biggest())
+    }
+
+    /// The `owners` the list keeps apart. A quarter of an hour can run thousands of processes, too
+    /// many to sort at each redraw, so of those it keeps the ones that read most of something, and
+    /// the others together.
+    fn kept(self, owners: Vec<BoardApp>) -> Vec<BoardApp> {
+        if self != Self::Processes {
+            return owners;
+        }
+        let apart = biggest_of_each(&owners);
+        if apart.len() == owners.len() {
+            return owners;
+        }
+
+        let (kept, others): (Vec<_>, Vec<_>) = owners
+            .into_iter()
+            .enumerate()
+            .partition(|(index, _)| apart.contains(index));
+        let others: Vec<&BoardApp> = others.iter().map(|(_, other)| other).collect();
+        let together = BoardApp::together(OTHER_PROCESSES.into(), &others);
+        let kept = kept.into_iter().map(|(_, owner)| owner);
+        kept.chain([together]).collect()
+    }
+
+    /// What the list calls `owner`, none for one it leaves out.
+    fn name(self, owner: &RankedOwner) -> Option<String> {
+        if owner.kind == KeyKind::Ungrouped {
+            return match self {
+                // The processes that show no App are no App.
+                Self::Apps => None,
+                Self::Programs => Some(OTHER_PROGRAMS.into()),
+                Self::Processes => Some(OTHER_PROCESSES.into()),
+            };
+        }
+        let Some(process) = owner.process() else {
+            return Some(app_name(owner.kind, &owner.key));
+        };
+        Some(if process.executable_name.is_empty() {
+            process_name(process.pid)
+        } else {
+            app_name(KeyKind::Executable, process.executable_name)
+        })
+    }
 }
 
 impl TableListed {
-    fn every_program() -> Question {
-        // Over a long range the programs of a Mac are more than one read may keep, so it takes
-        // those that did little together.
-        Question::new(By::Executable, &table_measures()).biggest()
+    pub(in super::super) fn every_process() -> Self {
+        Self {
+            list: TableList::Processes,
+            opened: Vec::new(),
+        }
     }
 
     /// The rows opened in the list shown.
     fn opened_shown(&self) -> impl Iterator<Item = &Opened> {
         let opened = self.opened.iter();
-        opened.filter(|opened| opened.of_programs() == self.programs)
+        opened.filter(|opened| opened.list() == self.list)
     }
 
-    /// What the read of the charts asks for the table beside the Apps.
+    /// What the read of the charts asks for the table beside the Apps. Every process takes a read
+    /// of its own.
     pub fn questions(&self) -> Vec<Question> {
-        let programs = self.programs.then(Self::every_program);
+        let every = match self.list {
+            TableList::Processes => None,
+            list => list.question(),
+        };
         let opened = self.opened_shown().map(Opened::question);
-        programs.into_iter().chain(opened).collect()
+        every.into_iter().chain(opened).collect()
     }
 }
 
@@ -143,15 +272,25 @@ pub(in super::super) enum TableRead<'a> {
 }
 
 impl BoardTable {
-    /// The table that lists `listed`, whose Apps are `ranks`, without the programs `points` were
-    /// not made to ask for.
+    /// What `list` lists, none where the read did not ask for it.
+    #[must_use]
+    pub fn owners(&self, list: TableList) -> Option<&[BoardApp]> {
+        match &self.every {
+            _ if list == TableList::Apps => Some(&self.apps),
+            Some((every, owners)) if *every == list => Some(owners),
+            _ => None,
+        }
+    }
+
+    /// The table that lists `listed`, whose Apps are `ranks`, without the owners `points` were not
+    /// made to ask for.
     pub(in super::super) fn of(
         (points, read): (&Points, TableRead<'_>),
         ranks: Option<&BoardRanks>,
         listed: &TableListed,
         colors: &BoardColors,
     ) -> Result<Self, ReadError> {
-        let owners = |question: &Question, by| {
+        let owners = |question: &Question, name: &dyn Fn(&RankedOwner) -> Option<String>| {
             if !points.asks(question) {
                 return Ok(None);
             }
@@ -167,16 +306,15 @@ impl BoardTable {
                     })
                 }
             };
-            ranks.map(|ranks| Some(table_owners(&ranks, colors, by)))
+            ranks.map(|ranks| Some(table_owners(&ranks, colors, name)))
         };
-        let programs = if listed.programs {
-            owners(&TableListed::every_program(), By::Executable)?
-        } else {
-            None
+        let every = match listed.list.question() {
+            Some(question) => owners(&question, &|owner| listed.list.name(owner))?,
+            None => None,
         };
         let mut opened = BTreeMap::new();
         for row in listed.opened_shown() {
-            if let Some(read) = owners(&row.question(), row.by())? {
+            if let Some(read) = owners(&row.question(), &|owner| Some(row.name_under(owner)))? {
                 opened.insert(row.clone(), read);
             }
         }
@@ -189,9 +327,11 @@ impl BoardTable {
                 TableRead::Range(_) => None,
                 TableRead::Second(second, _) | TableRead::Span(second, _) => Some(second),
             },
-            apps: ranks.map_or_else(Vec::new, |ranks| table_owners(ranks, colors, By::App)),
+            apps: ranks.map_or_else(Vec::new, |ranks| {
+                table_owners(ranks, colors, &|owner| TableList::Apps.name(owner))
+            }),
             opened,
-            programs,
+            every: every.map(|every| (listed.list, listed.list.kept(every))),
         })
     }
 }
@@ -220,23 +360,39 @@ pub(in super::super) fn table_ranks_at(
     })
 }
 
-/// The owners `ranks` ranks `by`, with the programs or processes it kept together as one.
-fn table_owners(ranks: &BoardRanks, colors: &BoardColors, by: By) -> Vec<BoardApp> {
+/// The places in `owners` of the processes that read most under each measure of the table.
+fn biggest_of_each(owners: &[BoardApp]) -> BTreeSet<usize> {
+    let mut biggest = BTreeSet::new();
+    for measure in 0..TABLE_MEASURES.len() {
+        let read = owners.iter().enumerate();
+        let read = read.filter(|(_, owner)| owner.key.0 != KeyKind::Ungrouped);
+        let mut read: Vec<(f64, usize)> = read
+            .filter_map(|(index, owner)| Some((owner.readings()[measure]?, index)))
+            .collect();
+        read.sort_by(|(left, _), (right, _)| right.total_cmp(left));
+        read.truncate(PROCESSES_APART_MAX);
+        biggest.extend(read.into_iter().map(|(_, index)| index));
+    }
+    biggest
+}
+
+fn process_name(pid: i32) -> String {
+    format!("PID {pid}")
+}
+
+/// The owners `ranks` ranks, each called what `name` calls it, without those it gives no name.
+fn table_owners(
+    ranks: &BoardRanks,
+    colors: &BoardColors,
+    name: &dyn Fn(&RankedOwner) -> Option<String>,
+) -> Vec<BoardApp> {
     let mut apps = BTreeMap::<AppKeyed, BoardApp>::new();
     for measure in TABLE_MEASURES {
         let ranked = &ranks.by_measure[&measure_index(measure)];
         let seconds = ranked.seconds().to_f64().filter(|seconds| *seconds > 0.0);
         for owner in ranked.ranked() {
-            let name = match (by, owner.kind) {
-                // The processes that show no App are no App.
-                (By::App, KeyKind::Ungrouped) => continue,
-                (By::Executable, KeyKind::Ungrouped) => OTHER_PROGRAMS.into(),
-                (By::Process, KeyKind::Ungrouped) => OTHER_PROCESSES.into(),
-                (By::Process, _) => match owner.process() {
-                    Some(process) => format!("PID {}", process.pid),
-                    None => PROCESSES_REFUSED.into(),
-                },
-                (By::App | By::Executable, kind) => app_name(kind, &owner.key),
+            let Some(name) = name(owner) else {
+                continue;
             };
             let key = (owner.kind, owner.key.clone());
             let app = apps.entry(key.clone()).or_insert_with(|| BoardApp {
@@ -248,6 +404,7 @@ fn table_owners(ranks: &BoardRanks, colors: &BoardColors, by: By) -> Vec<BoardAp
                 disk_bytes: None,
                 watts: None,
                 processes: None,
+                pid: owner.process().map(|process| process.pid),
             });
             let reading = ranked.reading(owner);
             match measure {
@@ -274,3 +431,7 @@ fn processes(reading: &OwnerReading, seconds: f64) -> Option<f64> {
     let counted = reading.known?.checked_add(reading.unknown)?;
     Some(counted.to_f64()? / seconds)
 }
+
+#[cfg(test)]
+#[path = "live_files_board_table_tests.rs"]
+mod tests;

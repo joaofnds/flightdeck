@@ -1,0 +1,47 @@
+use recording_files::apps::KeyKind;
+
+use super::{BoardApp, PROCESSES_APART_MAX, TableList};
+
+/// A process of PID `pid` that kept a tenth of a core busy and holds `memory_bytes`.
+fn process(pid: i32, memory_bytes: f64) -> BoardApp {
+    BoardApp {
+        key: (KeyKind::Process, pid.to_be_bytes().to_vec()),
+        name: "worker".into(),
+        color: None,
+        cores: Some(0.1),
+        memory_bytes: Some(memory_bytes),
+        disk_bytes: None,
+        watts: None,
+        processes: None,
+        pid: Some(pid),
+    }
+}
+
+#[test]
+fn the_list_of_processes_keeps_the_biggest_of_each_reading_and_the_work_of_the_others() {
+    // Goal: a Mac that ran thousands of processes shows the big ones at once and hides no work.
+    // Method: list three times as many as it keeps apart for one reading, alike in processor use,
+    // the last of which holds the most memory.
+    let count = i32::try_from(3 * PROCESSES_APART_MAX).unwrap();
+    let every: Vec<_> = (1..=count)
+        .map(|pid| process(pid, f64::from(pid)))
+        .collect();
+
+    let kept = TableList::Processes.kept(every);
+
+    let (together, apart) = kept.split_last().unwrap();
+    assert_eq!(together.key.0, KeyKind::Ungrouped);
+    assert!(apart.iter().any(|owner| owner.pid == Some(count)));
+    assert!(apart.len() < usize::try_from(count).unwrap());
+    let cores = kept.iter().filter_map(|owner| owner.cores).sum::<f64>();
+    assert!((cores - 0.1 * f64::from(count)).abs() < 1e-9);
+}
+
+#[test]
+fn a_few_processes_all_stand_apart() {
+    // Goal: no row of others stands under a list that leaves none out.
+    // Method: list two processes.
+    let few = vec![process(1, 1.0), process(2, 2.0)];
+
+    assert_eq!(TableList::Processes.kept(few.clone()), few);
+}

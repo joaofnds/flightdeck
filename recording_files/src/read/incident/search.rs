@@ -1,5 +1,5 @@
 //! Find process lifetimes named by samples, starts, execs or exits in the displayed interval.
-use std::ops::Range;
+use std::ops::{Range, RangeInclusive};
 use std::path::Path;
 
 use super::{
@@ -23,6 +23,8 @@ pub struct Member {
     pub group: Group,
     pub boot: u128,
     pub identity: ProcessIdentity,
+    /// The first and the last wall second of the search that name it.
+    pub seen: RangeInclusive<u64>,
 }
 
 #[derive(Debug, Default)]
@@ -39,6 +41,13 @@ pub struct Matches {
 struct Found {
     matches: Matches,
     image_started: Vec<bool>,
+}
+
+/// One observation of a process: when, and whether only a start or exec named it.
+#[derive(Clone, Copy)]
+struct Seen {
+    wall_second: u64,
+    image_started: bool,
 }
 
 pub const MEMBERS_MAX: usize = 128;
@@ -150,7 +159,7 @@ fn search_parts(
                 return Ok(None);
             }
             if includes(tables, tick, seconds, held, parts.kept_from()) {
-                found.observe_second(&file, second, &groups, unnamed, pid);
+                found.observe_second((&file, tick, second), &groups, unnamed, pid);
             }
         }
     }
@@ -273,18 +282,22 @@ impl Found {
 
     fn observe_second(
         &mut self,
-        file: &DecodedFile,
-        second: &DecodedSecond,
+        (file, tick, second): (&DecodedFile, &Tick, &DecodedSecond),
         groups: &[Candidate<'_>],
         unnamed: Candidate<'_>,
         pid: Option<i32>,
     ) {
+        let wall_second = super::place_of(&file.tables, tick).name().wall_second;
         for (FileProcess { identity, program }, image_started) in search_processes(file, second) {
             let candidate = program.map_or(unnamed, |index| groups[usize_from_u32(index)]);
             if let Some((key, name_matches)) = candidate
                 && (name_matches || pid == Some(identity.pid))
             {
-                self.observe(key, file.tables.boot, identity, pid, image_started);
+                let seen = Seen {
+                    wall_second,
+                    image_started,
+                };
+                self.observe(key, (file.tables.boot, identity), pid, seen);
             }
         }
     }
@@ -292,10 +305,12 @@ impl Found {
     fn observe(
         &mut self,
         key: GroupKey<'_>,
-        boot: u128,
-        identity: ProcessIdentity,
+        (boot, identity): (u128, ProcessIdentity),
         pid: Option<i32>,
-        image_started: bool,
+        Seen {
+            wall_second,
+            image_started,
+        }: Seen,
     ) {
         if identity.unique_id == 0 {
             self.matches.unidentified = true;
@@ -308,8 +323,10 @@ impl Found {
             .binary_search_by_key(&(boot, identity.unique_id, key), |member| {
                 (member.boot, member.identity.unique_id, member.group.key())
             });
-        let mut index = match position {
+        let index = match position {
             Ok(index) => {
+                let seen = &mut self.matches.members[index].seen;
+                *seen = wall_second.min(*seen.start())..=wall_second.max(*seen.end());
                 if self.image_started[index] && !image_started {
                     self.matches.members[index].identity = identity;
                     self.image_started[index] = false;
@@ -319,27 +336,9 @@ impl Found {
             Err(index) => index,
         };
 
-        // Keep exact PID matches reachable even when many names contain the same digits.
-        if self.matches.members.len() == MEMBERS_MAX {
-            self.matches.truncated = true;
-            if pid != Some(identity.pid) {
-                return;
-            }
-            let Some(replaced) = self
-                .matches
-                .members
-                .iter()
-                .rposition(|member| member.identity.pid != identity.pid)
-            else {
-                return;
-            };
-            self.matches.members.remove(replaced);
-            self.image_started.remove(replaced);
-            if replaced < index {
-                index = index.strict_sub(1);
-            }
-        }
-
+        let Some(index) = self.observe_room(index, identity, pid) else {
+            return;
+        };
         self.image_started.insert(index, image_started);
         let (kind, app, executable) = key;
         self.matches.members.insert(
@@ -352,8 +351,37 @@ impl Found {
                 },
                 boot,
                 identity,
+                seen: wall_second..=wall_second,
             },
         );
+    }
+
+    /// Where a new member that would stand at `index` goes once there is room for it, none where
+    /// the full list keeps those it has. A PID searched for stays within reach even when many
+    /// names contain the same digits.
+    fn observe_room(
+        &mut self,
+        index: usize,
+        identity: ProcessIdentity,
+        pid: Option<i32>,
+    ) -> Option<usize> {
+        if self.matches.members.len() < MEMBERS_MAX {
+            return Some(index);
+        }
+        self.matches.truncated = true;
+        if pid != Some(identity.pid) {
+            return None;
+        }
+
+        let mut members = self.matches.members.iter();
+        let replaced = members.rposition(|member| member.identity.pid != identity.pid)?;
+        self.matches.members.remove(replaced);
+        self.image_started.remove(replaced);
+        Some(if replaced < index {
+            index.strict_sub(1)
+        } else {
+            index
+        })
     }
 }
 
@@ -759,6 +787,7 @@ mod tests {
                 },
                 boot: mac.boot,
                 identity: job.identity,
+                seen: START..=START,
             }]
         );
         assert_eq!(open.members, sealed.members);

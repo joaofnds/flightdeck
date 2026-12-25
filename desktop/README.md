@@ -143,15 +143,15 @@ or the process search stands in the page's place the window draws none of the pa
 refuses, and an action on the page refuses and names the command that leaves. The table of Apps
 takes `sort-apps COLUMN`, which presses a heading, so a second press on the column the Apps are
 sorted by turns the order around. The columns are `app`, `cpu`, `memory`, `disk`, `power` and
-`processes`. `open-app APP_KEY` opens the App with that key into its programs, or into its
+`processes`, or `pid` in the list of processes. `open-app APP_KEY` opens the App with that key into its programs, or into its
 processes where it is one program, and closes it, `open-program PROGRAM_KEY` does so for the row of
 a program whose key `page` gives under `program`, `search-apps TEXT` leaves the table's Find field
-holding the text, and `list apps` and `list programs` press the table's two lists.
+holding the text, and `list apps`, `list programs` and `list processes` press the table's lists.
 `single-out APP_KEY` presses the App's name, so the graphs by App color it alone, a second
 one on the same App or `single-out none` shows them all again, and `page` gives its key
 under `singled`. In the table's report `depth` counts the rows opened over a row and `process`
 gives the key of a process.
-`process find` presses Processes on the table, and
+`process find` opens the process search, as the last row of the list of processes does, and
 `process of PROCESS_KEY` presses the table's row of a process, which opens the search at its
 card. While the search is open `page` answers under `process` the stretch it
 searches, its text, the controls it shows, then its notice, the results it lists or the card
@@ -617,7 +617,7 @@ it needs to hold all of it. The strip under the bar holds the whole recording: d
 pick a range, drag the marked range or its ends to move or resize it, and press beside it to bring
 it there. An App keeps one color in every chart, legend and row, and its layer in a chart keeps its
 place while the range moves on. Pressing its row lists the programs it runs under it. The table can
-list every program instead, and finds either by part of its name. A press on a graph's title opens
+list every program or every process instead, and finds a row by part of its name. A press on a graph's title opens
 its Data table, which gives each line's mean and highest over the range. Each App's highest needs a
 range of an hour or less.
 
@@ -625,12 +625,17 @@ Click a chart to pause at a second, use the arrow keys to step between seconds,
 and Go to latest reading to follow the live Mac again.
 
 Open an App in the table into its programs and a program into its processes, each with the
-readings of the table's columns, and press a process for its card. **Processes** searches every
-process by executable name or exact PID, those too short for a sample too. Over a range longer
+readings of the table's columns, and press a process for its card. **Processes** lists the
+processes that read most under any column, their means over the range or their readings at a
+second you hold, and keeps the others together in one row. It is read over spans of up to an hour
+apart from the graphs, so its heading names the stretch it covers.
+
+The last row of that list searches every process by executable name or exact PID, those too short
+for a sample too, and says when each was seen. Over a range longer
 than an hour it covers the newest hour and says so. With a second held it covers that second, and
 **Whole range** goes back to the range. The interval stays fixed while you search. The list
-shows up to 128 matches. Narrow the search to find a job beyond the limit. The boot and
-kernel ID distinguish processes that reused a PID. A recorded start or executable change can
+shows up to 128 matches. Narrow the search to find a job beyond the limit. On a process's card the
+boot and kernel ID distinguish processes that reused a PID. A recorded start or executable change can
 identify a short job even if it ended before the next sample.
 
 To find which instance of a program grew, hold a second and select a result.

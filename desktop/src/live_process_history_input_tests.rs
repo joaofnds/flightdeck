@@ -16,13 +16,19 @@ use crate::live_projection::files_projection::tests::{appender_start, tick_at};
 
 const PROCESSES: &str = "board-lists:Processes";
 
+/// Opens the search from the row that ends the table's list of every process.
+fn open_search(driver: &mut InputDriver) {
+    driver.click(PROCESSES);
+    driver.click("board-search");
+}
+
 #[gpui::test]
 fn a_tick_checks_process_retention_in_the_background(cx: &mut TestAppContext) {
     // Leave the search before the executor runs the tick's retention check.
     // A late answer must release the worker without restoring the search.
     let mut harness = open_example(cx);
     let driver = &mut harness.driver;
-    driver.click(PROCESSES);
+    open_search(driver);
 
     driver.context.update(|window, cx| {
         driver.view.update(cx, LiveDashboard::tick);
@@ -65,7 +71,7 @@ fn back_to_the_dashboard_draws_before_the_new_readings_arrive(cx: &mut TestAppCo
     // can run, then let the refresh replace the previous chart.
     let mut harness = open_example(cx);
     let driver = &mut harness.driver;
-    driver.click(PROCESSES);
+    open_search(driver);
     driver.collect_helper_alone(2);
 
     driver.context.update(|window, cx| {
@@ -92,7 +98,7 @@ fn a_tick_before_the_redraw_does_not_strand_a_process_search(cx: &mut TestAppCon
     // can start the search. Both need the same worker slot.
     let mut harness = open_example(cx);
     let driver = &mut harness.driver;
-    driver.click(PROCESSES);
+    open_search(driver);
     driver.click("process-member:worker:10:1:10");
 
     driver.context.update(|window, cx| {
@@ -133,7 +139,7 @@ fn a_process_detail_stops_showing_an_expired_process(cx: &mut TestAppContext) {
     // Method: expire one sample, then the whole run, ticking the same open detail.
     let mut harness = open_example(cx);
     let driver = &mut harness.driver;
-    driver.click(PROCESSES);
+    open_search(driver);
     driver.click("process-member:worker:10:1:10");
     driver.expect_readings(&["process-detail:worker:10:1:10", "process-coverage:2:2"]);
 
@@ -179,7 +185,7 @@ fn the_page_keeps_both_workers_after_the_last_second_they_ran(cx: &mut TestAppCo
     let driver = &mut harness.driver;
     driver.collect_helper_alone(2);
 
-    driver.click(PROCESSES);
+    open_search(driver);
     assert!(driver.reading_is_visible("process-member:worker:10:1:10"));
     assert!(driver.reading_is_visible("process-member:worker:11:1:11"));
 
@@ -200,7 +206,7 @@ fn a_new_search_includes_a_program_change_since_the_previous_list(cx: &mut TestA
     let mut harness = open_example(cx);
     let driver = &mut harness.driver;
     let recording = Recording::open(&driver.shown_recording()).unwrap();
-    driver.click(PROCESSES);
+    open_search(driver);
     driver.context.simulate_input("10");
     driver.context.run_until_parked();
     assert!(!driver.reading_is_visible("process-member:helper:10:1:10"));
@@ -266,7 +272,7 @@ fn process_search_keeps_the_run_of_the_pinned_reading(cx: &mut TestAppContext) {
     });
     driver.context.run_until_parked();
 
-    driver.click(PROCESSES);
+    open_search(driver);
     assert!(driver.reading_is_visible("process-member:worker:10:1:10"));
     assert!(!driver.reading_is_visible("process-member:helper:12:1:12"));
     driver.click("Whole range");
@@ -440,7 +446,7 @@ fn inspect_exited_worker(cx: &mut TestAppContext, cpu: ExitCPU) -> InputHarness 
     writer.close();
     let mut harness = InputHarness::open_over(cx, "apps-dashboard", path);
     let driver = &mut harness.driver;
-    driver.click(PROCESSES);
+    open_search(driver);
     driver.context.simulate_input("WORK");
     driver.context.run_until_parked();
     driver.click("process-member:worker:42:1:42");

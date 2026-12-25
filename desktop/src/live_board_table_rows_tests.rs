@@ -4,7 +4,7 @@ use recording_files::apps::KeyKind;
 
 use super::{Shows, TableRow, table_rows};
 use crate::live_board::Sort;
-use crate::live_projection::{BoardApp, BoardTable, Opened};
+use crate::live_projection::{BoardApp, BoardTable, Opened, TableList, TableListed};
 
 fn owner(kind: KeyKind, name: &str, cores: Option<f64>) -> BoardApp {
     BoardApp {
@@ -16,6 +16,14 @@ fn owner(kind: KeyKind, name: &str, cores: Option<f64>) -> BoardApp {
         disk_bytes: None,
         watts: None,
         processes: None,
+        pid: None,
+    }
+}
+
+fn apps(opened: &[Opened]) -> TableListed {
+    TableListed {
+        list: TableList::Apps,
+        opened: opened.to_vec(),
     }
 }
 
@@ -28,9 +36,18 @@ fn table(programs: Option<Vec<BoardApp>>) -> BoardTable {
         span: None,
         apps: vec![mail, owner(KeyKind::Bundle, "Notes", Some(1.0))],
         opened: BTreeMap::from_iter(opened),
-        programs: None,
+        every: None,
     }
 }
+
+const PROGRAMS: TableListed = TableListed {
+    list: TableList::Programs,
+    opened: Vec::new(),
+};
+const PROCESSES: TableListed = TableListed {
+    list: TableList::Processes,
+    opened: Vec::new(),
+};
 
 fn program(name: &str, cores: Option<f64>) -> BoardApp {
     owner(KeyKind::Executable, name, cores)
@@ -38,8 +55,15 @@ fn program(name: &str, cores: Option<f64>) -> BoardApp {
 
 /// The names of the rows of `table` with Mail opened, under `find`.
 fn names(table: &BoardTable, find: &str) -> Vec<String> {
-    let opened = [Opened::App(table.apps[0].key.clone())];
-    let rows = table_rows(table, Sort::default(), find, &opened);
+    names_listed(
+        table,
+        find,
+        &apps(&[Opened::App(table.apps[0].key.clone())]),
+    )
+}
+
+fn names_listed(table: &BoardTable, find: &str, asked: &TableListed) -> Vec<String> {
+    let rows = table_rows(table, Sort::default(), find, asked);
     let name = |row: &TableRow| {
         let owner = row.owner(table);
         owner.map_or_else(|| "Loading".into(), |owner| owner.name.clone())
@@ -80,7 +104,7 @@ fn programs_past_the_ninth_add_up_in_one_row() {
         &table,
         Sort::default(),
         "",
-        &[Opened::App(table.apps[0].key.clone())],
+        &apps(&[Opened::App(table.apps[0].key.clone())]),
     );
 
     let Shows::Rest(sum) = &rows[10].shows else {
@@ -122,12 +146,15 @@ fn a_table_of_every_program_lists_no_app() {
     // Goal: Programs ranks programs whichever App ran them.
     // Method: give the table two programs beside its Apps.
     let table = BoardTable {
-        programs: Some(vec![program("git", Some(0.1)), program("rustc", Some(3.0))]),
+        every: Some((
+            TableList::Programs,
+            vec![program("git", Some(0.1)), program("rustc", Some(3.0))],
+        )),
         ..table(None)
     };
 
-    assert_eq!(names(&table, ""), ["rustc", "git"]);
-    assert_eq!(names(&table, "gi"), ["git"]);
+    assert_eq!(names_listed(&table, "", &PROGRAMS), ["rustc", "git"]);
+    assert_eq!(names_listed(&table, "gi", &PROGRAMS), ["git"]);
 }
 
 #[test]
@@ -135,15 +162,84 @@ fn programs_kept_together_end_the_list_whatever_they_add_up_to() {
     // Goal: the user never reads many small programs as one of the busiest.
     // Method: give the table a sum above one of its programs.
     let table = BoardTable {
-        programs: Some(vec![
-            owner(KeyKind::Ungrouped, "Other programs", Some(2.0)),
-            program("git", Some(0.1)),
-            program("rustc", Some(3.0)),
-        ]),
+        every: Some((
+            TableList::Programs,
+            vec![
+                owner(KeyKind::Ungrouped, "Other programs", Some(2.0)),
+                program("git", Some(0.1)),
+                program("rustc", Some(3.0)),
+            ],
+        )),
         ..table(None)
     };
 
-    assert_eq!(names(&table, ""), ["rustc", "git", "Other programs"]);
+    assert_eq!(
+        names_listed(&table, "", &PROGRAMS),
+        ["rustc", "git", "Other programs"]
+    );
+}
+
+/// A table of every process: two that ran Engine, and those too small to list.
+fn table_of_every_process() -> BoardTable {
+    let engine = |pid: u8, cores| BoardApp {
+        key: (KeyKind::Process, process_key(pid)),
+        pid: Some(i32::from(pid)),
+        ..program("Engine", Some(cores))
+    };
+    BoardTable {
+        every: Some((
+            TableList::Processes,
+            vec![
+                owner(KeyKind::Ungrouped, "Other processes", Some(0.2)),
+                engine(7, 0.5),
+                engine(65, 1.0),
+            ],
+        )),
+        ..table(None)
+    }
+}
+
+#[test]
+fn a_table_of_every_process_ends_with_the_way_to_those_it_leaves_out() {
+    // Goal: the user reads which process works most, and reaches one the list keeps with others.
+    // Method: list two processes of one program and the others together, find one by its PID, then
+    // look for a name the list has not.
+    let table = table_of_every_process();
+    let rows = |find| table_rows(&table, Sort::default(), find, &PROCESSES);
+    let pids = |rows: &[TableRow]| {
+        let pids = rows.iter().map(|row| row.owner(&table)?.pid);
+        pids.collect::<Vec<_>>()
+    };
+
+    assert_eq!(pids(&rows("")), [Some(65), Some(7), None, None]);
+    assert_eq!(pids(&rows("65")), [Some(65), None]);
+    assert_eq!(rows("safari").len(), 1);
+    assert_eq!(rows("safari")[0].shows, Shows::Search);
+}
+
+#[test]
+fn a_row_of_every_process_leads_to_its_process_and_opens_into_nothing() {
+    // Goal: a press on a process shows its card, as it does under its program.
+    // Method: take the first row of the list.
+    let table = table_of_every_process();
+    let rows = table_rows(&table, Sort::default(), "", &PROCESSES);
+
+    assert_eq!(rows[0].process(&table).unwrap().pid, 65);
+    assert_eq!(rows[0].opens(&table), None);
+    assert_eq!(rows[3].process(&table), None);
+}
+
+#[test]
+fn a_list_no_read_has_brought_shows_no_row_of_another() {
+    // Goal: programs never stand under the name of processes while the processes are read.
+    // Method: ask for the processes of a table that a read brought programs for.
+    let table = BoardTable {
+        every: Some((TableList::Programs, vec![program("git", Some(0.1))])),
+        ..table(None)
+    };
+
+    assert_eq!(table.owners(TableList::Processes), None);
+    assert!(table_rows(&table, Sort::default(), "", &PROCESSES).is_empty());
 }
 
 /// The table of Mail and Notes with Mail's Engine opened into the processes 7 and 65, and git as an
@@ -185,7 +281,7 @@ fn process_key(pid: u8) -> Vec<u8> {
 
 /// Each row's name after as many dashes as rows opened over it.
 fn outline(table: &BoardTable, find: &str, opened: &[Opened]) -> Vec<String> {
-    let rows = table_rows(table, Sort::default(), find, opened);
+    let rows = table_rows(table, Sort::default(), find, &apps(opened));
     let named = |row: &TableRow| {
         let name = &row.owner(table).unwrap().name;
         format!("{}{name}", "-".repeat(row.depth))
@@ -225,7 +321,7 @@ fn a_row_of_a_process_leads_to_that_process_while_it_ran_that_program() {
     // Goal: a shell that became another program opens the card of the program the row reads.
     // Method: take the process of the first row under Engine, and that of Engine's own row.
     let (table, opened) = table_of_processes();
-    let rows = table_rows(&table, Sort::default(), "", &opened);
+    let rows = table_rows(&table, Sort::default(), "", &apps(&opened));
 
     let process = rows[2].process(&table).unwrap();
 

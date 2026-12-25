@@ -24,7 +24,7 @@ mod table;
 pub use asked::{BoardAsked, board_rankings};
 use leaders::Leaders;
 pub(super) use stack::{NO_OWNER_KEY, StackObservations, StackPoint};
-pub use table::{BoardApp, BoardTable, Opened, TABLE_MEASURES, TableListed};
+pub use table::{BoardApp, BoardTable, Opened, TABLE_MEASURES, TableList, TableListed};
 pub(super) use table::{TableRead, table_ranks_at, table_ranks_in};
 
 /// The colors the Apps of a board share, the first for the App that leads its first chart.

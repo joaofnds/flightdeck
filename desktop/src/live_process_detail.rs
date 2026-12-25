@@ -18,6 +18,7 @@ use crate::charts::{BLUE, FOCUS_RING, ORANGE};
 use crate::live_board::{PAGE_PADDING, ink};
 use crate::live_controls::{action, surface};
 use crate::live_dashboards::Shipped;
+use crate::live_projection::app_name;
 use num_traits::ToPrimitive;
 
 #[cfg(feature = "automation")]
@@ -29,7 +30,8 @@ const PAGE: usize = 8;
 const ROW_HEIGHT: f32 = 26.0;
 const ROW_PADDING: f32 = 12.0;
 const PID_WIDTH: f32 = 72.0;
-const KERNEL_ID_WIDTH: f32 = 110.0;
+const SEEN_WIDTH: f32 = 150.0;
+const UNKNOWN_APP: &str = "Unknown App";
 const FACT_LABEL_WIDTH: f32 = 100.0;
 const NO_READING: &str = "No reading at this second. Go back to pick another.";
 /// What a search of a longer range than it reads says of the hour it covers.
@@ -280,36 +282,20 @@ impl Inspection {
             "process-member:{name}:{pid}:{}:{}",
             member.boot, member.identity.unique_id
         );
-        let owner = owner_name(&member.group);
-        let label = format!(
-            "{name} · {owner} · PID {pid} · ID {} · boot {:032x}",
-            member.identity.unique_id, member.boot
-        );
-        result_cells([
-            name,
-            Self::result_row_context(member),
-            pid.to_string(),
-            member.identity.unique_id.to_string(),
-        ])
-        .id(("process", index))
-        .role(gpui::Role::Button)
-        .aria_label(label)
-        .debug_selector(move || selector.clone())
-        .focusable()
-        .tab_stop(true)
-        .focus(crate::charts::focus_ring)
-        .cursor_pointer()
-        .rounded(px(5.0))
-        .text_color(rgb(ink::TEXT))
-        .hover(|style| style.bg(rgb(ink::RAISED)))
-    }
-
-    /// The App that owns a result's process, nothing where the program is an App of its own.
-    fn result_row_context(member: &Member) -> String {
-        if member.group.kind == KeyKind::Executable {
-            return String::new();
-        }
-        owner_name(&member.group)
+        let [app, seen] = result_row_context(member);
+        let label = format!("{name}, PID {pid}, seen {seen}");
+        result_cells([name, app, seen, pid.to_string()])
+            .id(("process", index))
+            .role(gpui::Role::Button)
+            .aria_label(label)
+            .debug_selector(move || selector.clone())
+            .focusable()
+            .tab_stop(true)
+            .focus(crate::charts::focus_ring)
+            .cursor_pointer()
+            .rounded(px(5.0))
+            .text_color(rgb(ink::TEXT))
+            .hover(|style| style.bg(rgb(ink::RAISED)))
     }
 
     fn results(matches: &Rc<Matches>, cx: &mut Context<LiveDashboard>) -> Div {
@@ -341,7 +327,7 @@ impl Inspection {
                     .pt(px(8.0)),
             )
             .children((!matches.members.is_empty()).then(|| {
-                let headings = ["Program", "App", "PID", "Kernel ID"].map(str::to_owned);
+                let headings = ["Name", "App", "Seen", "PID"].map(str::to_owned);
                 result_cells(headings)
                     .flex_shrink_0()
                     .text_size(px(11.0))
@@ -372,7 +358,7 @@ fn results_caption(matches: &Matches) -> String {
         0 => "No matching processes in this interval".into(),
         1 => "1 process".into(),
         count if matches.truncated => {
-            format!("The first {count} processes · narrow by name or PID")
+            format!("The first {count} processes. Type a name or a PID to find others.")
         }
         count => format!("{count} processes"),
     };
@@ -383,9 +369,27 @@ fn results_caption(matches: &Matches) -> String {
     caption
 }
 
-/// A row of the results, or the headings over them: the program, its App, its PID and the
-/// kernel's ID.
-fn result_cells([program, app, pid, kernel_id]: [String; 4]) -> Div {
+/// The App that owns a result's process, nothing where the program is an App of its own, and when
+/// the search found it.
+fn result_row_context(member: &Member) -> [String; 2] {
+    let app = match member.group.kind {
+        KeyKind::Executable => String::new(),
+        KeyKind::Ungrouped => UNKNOWN_APP.into(),
+        kind => app_name(kind, &member.group.app),
+    };
+    let [first, last] = [member.seen.start(), member.seen.end()].map(|&second| clock(second, true));
+    let seen = if first == last {
+        first
+    } else {
+        format!("{first} – {last}")
+    };
+    [app, seen]
+}
+
+/// A row of the results, or the headings over them: the program, its App, when it was seen and
+/// its PID.
+fn result_cells([program, app, seen, pid]: [String; 4]) -> Div {
+    let cell = |width: f32| div().w(px(width)).flex_shrink_0().text_right();
     div()
         .w_full()
         .h(px(ROW_HEIGHT))
@@ -402,21 +406,8 @@ fn result_cells([program, app, pid, kernel_id]: [String; 4]) -> Div {
                 .text_color(rgb(ink::LABEL))
                 .child(app),
         )
-        .child(
-            div()
-                .w(px(PID_WIDTH))
-                .flex_shrink_0()
-                .text_right()
-                .child(pid),
-        )
-        .child(
-            div()
-                .w(px(KERNEL_ID_WIDTH))
-                .flex_shrink_0()
-                .text_right()
-                .text_color(rgb(ink::LABEL))
-                .child(kernel_id),
-        )
+        .child(cell(SEEN_WIDTH).child(seen))
+        .child(cell(PID_WIDTH).child(pid))
 }
 
 fn group_name(group: &Group) -> String {
@@ -432,7 +423,7 @@ fn executable_name(executable: &[u8]) -> String {
 
 fn owner_name(group: &Group) -> String {
     if group.kind == KeyKind::Ungrouped {
-        return "Unknown App".into();
+        return UNKNOWN_APP.into();
     }
     let mut name = String::new();
     model::byte_display::append(&mut name, &group.app);

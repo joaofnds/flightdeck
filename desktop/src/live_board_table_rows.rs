@@ -1,11 +1,11 @@
-//! Which rows the board's table lists: the Apps or every program, and under each row opened the
-//! programs or the processes that ran in it. It draws nothing.
+//! Which rows the board's table lists: the Apps, every program or every process, and under each row
+//! opened the programs or the processes that ran in it. It draws nothing.
 use recording_files::apps::KeyKind;
 use recording_files::read::OwnerProcess;
 
 use crate::live_board::Sort;
 use crate::live_dashboard::Wanted;
-use crate::live_projection::{BoardApp, BoardTable, Opened};
+use crate::live_projection::{BoardApp, BoardTable, Opened, TableList, TableListed};
 
 /// The most rows listed apart under one opened, past which none is large. A search lists all it
 /// names.
@@ -15,7 +15,7 @@ const UNDER_SHOWN_MAX: usize = 9;
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct TableRow {
     pub(crate) depth: usize,
-    /// The place of the App it stands for or under, none in the list of every program.
+    /// The place of the App it stands for or under, none in any other list than the Apps'.
     app: Option<usize>,
     pub(crate) shows: Shows,
 }
@@ -24,46 +24,50 @@ pub(crate) struct TableRow {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Shows {
     App,
-    /// One of every program.
-    Program(usize),
+    /// One of every program or every process, whichever the table lists.
+    Every(TableList, usize),
     /// A program or a process under the row opened.
     Under(Opened, usize),
     /// What the rows under one opened that no row lists read together.
     Rest(Box<BoardApp>),
     /// What ran under a row opened, which no read has brought yet.
     Awaited,
+    /// The way to the processes too small for the list of them, and those it finds none of.
+    Search,
 }
 
-/// The rows of `table` in the order of `sort`, of what `find` names where it holds text, each
-/// followed by what ran under it where it is among those `opened`.
+/// The rows of `table` that lists `asked` in the order of `sort`, of what `find` names where it
+/// holds text, each followed by what ran under it where it is opened. None where no read has
+/// brought the list yet.
 pub(crate) fn table_rows(
     table: &BoardTable,
     sort: Sort,
     find: &str,
-    opened: &[Opened],
+    asked: &TableListed,
 ) -> Vec<TableRow> {
+    let Some(owners) = table.owners(asked.list) else {
+        return Vec::new();
+    };
     let find = find.trim().to_lowercase();
     let listed = Listed {
         table,
         sort,
         find: &find,
-        opened,
+        opened: &asked.opened,
     };
-    let owners = table.programs.as_ref().unwrap_or(&table.apps);
     let mut rows = Vec::with_capacity(owners.len());
     for index in order(sort, owners) {
-        let row = if table.programs.is_some() {
-            TableRow {
-                depth: 0,
-                app: None,
-                shows: Shows::Program(index),
-            }
-        } else {
-            TableRow {
+        let row = match asked.list {
+            TableList::Apps => TableRow {
                 depth: 0,
                 app: Some(index),
                 shows: Shows::App,
-            }
+            },
+            list => TableRow {
+                depth: 0,
+                app: None,
+                shows: Shows::Every(list, index),
+            },
         };
         let named = listed.names(&owners[index]);
         let mut under = Vec::new();
@@ -77,6 +81,13 @@ pub(crate) fn table_rows(
             rows.push(row);
             rows.extend(under);
         }
+    }
+    if asked.list == TableList::Processes {
+        rows.push(TableRow {
+            depth: 0,
+            app: None,
+            shows: Shows::Search,
+        });
     }
     rows
 }
@@ -99,7 +110,11 @@ struct Listed<'a> {
 
 impl Listed<'_> {
     fn names(&self, owner: &BoardApp) -> bool {
-        self.find.is_empty() || owner.name.to_lowercase().contains(self.find)
+        self.find.is_empty()
+            || owner.name.to_lowercase().contains(self.find)
+            || owner
+                .pid
+                .is_some_and(|pid| pid.to_string().contains(self.find))
     }
 
     /// Whether it names something read under `row`, so a process is found by its PID.
@@ -158,37 +173,11 @@ impl Listed<'_> {
             .collect();
         if !rest.is_empty() {
             let rest: Vec<&BoardApp> = rest.iter().map(|&index| &owners[index]).collect();
-            rows.push(stands(Shows::Rest(Box::new(sum(&rest)))));
+            let together = BoardApp::together(sum_name(&rest), &rest);
+            rows.push(stands(Shows::Rest(Box::new(together))));
         }
         rows
     }
-}
-
-/// What `owners` read together, each reading none where none of them has it.
-fn sum(owners: &[&BoardApp]) -> BoardApp {
-    let add = |sum: &mut Option<f64>, reading: Option<f64>| {
-        if let Some(reading) = reading {
-            *sum = Some(sum.unwrap_or(0.0) + reading);
-        }
-    };
-    let mut together = BoardApp {
-        key: (KeyKind::Ungrouped, Vec::new()),
-        name: sum_name(owners),
-        color: None,
-        cores: None,
-        memory_bytes: None,
-        disk_bytes: None,
-        watts: None,
-        processes: None,
-    };
-    for owner in owners {
-        add(&mut together.cores, owner.cores);
-        add(&mut together.memory_bytes, owner.memory_bytes);
-        add(&mut together.disk_bytes, owner.disk_bytes);
-        add(&mut together.watts, owner.watts);
-        add(&mut together.processes, owner.processes);
-    }
-    together
 }
 
 /// What the row of `owners` together is called. Where a read already kept some together, no count
@@ -206,14 +195,14 @@ impl TableRow {
     pub(crate) fn owner<'a>(&'a self, table: &'a BoardTable) -> Option<&'a BoardApp> {
         match &self.shows {
             Shows::App => self.app(table),
-            Shows::Program(program) => table.programs.as_ref()?.get(*program),
+            Shows::Every(list, index) => table.owners(*list)?.get(*index),
             Shows::Under(opened, index) => table.opened.get(opened)?.get(*index),
             Shows::Rest(sum) => Some(sum),
-            Shows::Awaited => None,
+            Shows::Awaited | Shows::Search => None,
         }
     }
 
-    /// The App the row stands for or under, none for one of every program.
+    /// The App the row stands for or under, none in any other list than the Apps'.
     pub(crate) fn app<'a>(&self, table: &'a BoardTable) -> Option<&'a BoardApp> {
         table.apps.get(self.app?)
     }
@@ -223,11 +212,13 @@ impl TableRow {
         let key = &self.owner(table)?.key;
         let app = match &self.shows {
             Shows::App => return Some(Opened::App(key.clone())),
-            Shows::Program(_) => None,
+            Shows::Every(TableList::Programs, _) => None,
             Shows::Under(Opened::App(app), _) => Some(app.clone()),
-            Shows::Under(Opened::Program { .. }, _) | Shows::Rest(_) | Shows::Awaited => {
-                return None;
-            }
+            Shows::Every(TableList::Apps | TableList::Processes, _)
+            | Shows::Under(Opened::Program { .. }, _)
+            | Shows::Rest(_)
+            | Shows::Awaited
+            | Shows::Search => return None,
         };
         // The rows under an App of one program are its processes, and those macOS refuses are
         // together already.

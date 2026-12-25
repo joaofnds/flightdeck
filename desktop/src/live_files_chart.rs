@@ -27,9 +27,9 @@ use crate::live_graphs::{Graphs, shipped};
 use crate::live_hover::{Preview, Target};
 use crate::live_projection::files_projection::{AppColors, files_whole_spans};
 use crate::live_projection::{
-    AppKeyed, BesideLines, BoardLeaders, BoardTable, OwnersDrawn, PLOT_PIXELS, Shown, TableListed,
-    app_measures, board_ranked, files_point_index, files_point_seconds, newest_end, page_lines,
-    page_panels, readout_lines, readout_summary, readout_summary_of,
+    AppKeyed, BesideLines, BoardLeaders, BoardTable, OwnersDrawn, PLOT_PIXELS, Shown, TableList,
+    TableListed, app_measures, board_ranked, files_point_index, files_point_seconds, newest_end,
+    page_lines, page_panels, readout_lines, readout_summary, readout_summary_of,
 };
 use crate::live_request::Request;
 use crate::live_sensors::SensorsListed;
@@ -37,6 +37,7 @@ use crate::live_source_mode::SourceMode;
 use crate::time_range::{Anchor, Range};
 use board_finer::Finer;
 use board_owners::BoardOwners;
+use board_processes::BoardProcesses;
 use board_programs::{BoardPrograms, ProgramsAsked};
 use board_rest::BoardRest;
 pub(super) use inspection::ProcessReads;
@@ -101,6 +102,8 @@ mod board_finer;
 mod board_input_tests;
 #[path = "live_board_owners.rs"]
 mod board_owners;
+#[path = "live_board_processes.rs"]
+mod board_processes;
 #[path = "live_board_programs.rs"]
 pub(crate) mod board_programs;
 #[path = "live_board_rest.rs"]
@@ -701,6 +704,10 @@ impl LiveDashboard {
     /// user points at or picked, and otherwise the means over the range.
     pub(crate) fn files_board_table(&self) -> Option<&BoardTable> {
         let chart = self.files_chart_shown()?;
+        if self.board_lists() == TableList::Processes {
+            return chart.board.processes.table(self.board_second_named());
+        }
+
         let second = chart.board.second.as_ref();
         second
             .filter(|_| self.board_second_named())
@@ -952,6 +959,8 @@ struct BoardTables {
     second: Option<BoardTable>,
     /// The programs of the App that leads the chart the Simple page shows large.
     programs: BoardPrograms,
+    /// Every process, where the table lists them.
+    processes: BoardProcesses,
 }
 
 /// The Apps one read of the charts gives.
@@ -1462,7 +1471,8 @@ impl FilesChart {
         self.read_for(chosen)?;
         let newest_wall_ns_before = self.newest_wall_ns;
         let now_second = since_epoch(now)?.as_secs();
-        let (seconds, apps) = self.read_range_led(laid, now_second)?;
+        let (seconds, mut apps) = self.read_range_led(laid, now_second)?;
+        apps.tables.processes = self.read_processes(&seconds)?;
 
         let finer = self.board_finer_read(&seconds, now_second, &apps.drawn)?;
         let summary = Some(self.readouts());
@@ -1728,6 +1738,7 @@ impl FilesChart {
                     range: programs,
                     second: page.programs_second()?,
                 },
+                processes: BoardProcesses::default(),
             },
         })
     }
@@ -2258,8 +2269,11 @@ impl FilesChart {
             return pending.matches(chosen);
         }
 
-        // Where a point is one second, it reads the same whatever chose it.
-        let by = self.read_by == chosen.by || self.points.level() == Level::Second;
+        // Where a point is one second, it reads the same whatever chose it, except in the list of
+        // every process, which takes a second only once the user holds it.
+        let same =
+            self.points.level() == Level::Second && self.table_listed.list != TableList::Processes;
+        let by = self.read_by == chosen.by || same;
         (self.read_second, self.read_name) == (chosen.second, chosen.name) && by
     }
 

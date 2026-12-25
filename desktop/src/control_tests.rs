@@ -1929,8 +1929,9 @@ fn a_range_stops_at_the_oldest_second_kept(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn process_find_lists_the_processes_of_the_range(cx: &mut TestAppContext) {
-    // Goal: process find opens the process search, as Processes on the table does, and page
-    // answers what the search shows: what it covers, its controls and the processes it lists.
+    // Goal: process find opens the process search, as the last row of the table's processes does,
+    // and page answers what the search shows: what it covers, its controls and the processes it
+    // lists.
     // Method: record three seconds of every reading, whose two Apps run one process each, send
     // process find, and read the search from page.
     let mut harness = ControlHarness::setup(cx);
@@ -1950,14 +1951,16 @@ fn process_find_lists_the_processes_of_the_range(cx: &mut TestAppContext) {
             {
                 "process": "00000000000000000000000000000001:100",
                 "name": "every",
-                "context": "/Applications/Every.app",
+                "context": "Every",
+                "seen": "03:46:38 – 03:46:40",
                 "pid": 100,
                 "id": 100,
             },
             {
                 "process": "00000000000000000000000000000001:101",
                 "name": "alpha",
-                "context": "/Applications/Alpha.app",
+                "context": "Alpha",
+                "seen": "03:46:38 – 03:46:40",
                 "pid": 101,
                 "id": 101,
             },

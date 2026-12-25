@@ -9,7 +9,7 @@ use super::{
     READING_COUNTERS, SEARCHING, counter_values_texts, duration, group_name, owner_name,
     placement_labels, placement_split, process_detail_identity, process_detail_title,
     process_summary_minimum, process_summary_rate, process_summary_status, process_summary_total,
-    results_caption, time_exact,
+    result_row_context, results_caption, time_exact,
 };
 
 impl LiveDashboard {
@@ -142,10 +142,12 @@ fn report_results(matches: &Matches) -> Value {
     let members = matches.members.iter();
     members
         .map(|member| {
+            let [app, seen] = result_row_context(member);
             json!({
                 "process": report_key(member),
                 "name": group_name(&member.group),
-                "context": Inspection::result_row_context(member),
+                "context": app,
+                "seen": seen,
                 "pid": member.identity.pid,
                 "id": member.identity.unique_id,
             })

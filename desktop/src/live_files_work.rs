@@ -527,6 +527,7 @@ impl Job {
         next.owners.clone_from(&chart.owners);
         next.board_single_out(selection.singled.as_ref());
         next.board.programs.clone_from(&chart.board.programs);
+        next.board.processes.clone_from(&chart.board.processes);
         next.programs_asked.clone_from(&selection.programs);
         #[cfg(feature = "automation")]
         {

@@ -25,7 +25,7 @@ mod peaks;
 
 pub(super) use board::board_total_lines;
 pub use board::{
-    BoardApp, BoardAsked, BoardLeaders, BoardRanks, BoardTable, Opened, TABLE_MEASURES,
+    BoardApp, BoardAsked, BoardLeaders, BoardRanks, BoardTable, Opened, TABLE_MEASURES, TableList,
     TableListed, app_measures, board_leader, board_ranked, board_rankings,
 };
 use board::{TableRead, table_ranks_at, table_ranks_in};
@@ -163,6 +163,34 @@ impl AppColors {
     ) -> Result<BoardTable, ReadError> {
         let read = (points, TableRead::Range(shown));
         BoardTable::of(read, Some(ranks), listed, &self.board)
+    }
+
+    /// The means over wall seconds `shown` of every process, which `points` hold alone.
+    pub fn process_table(
+        &self,
+        points: &Points,
+        shown: &Range<u64>,
+    ) -> Result<BoardTable, ReadError> {
+        let table = BoardTable::of(
+            (points, TableRead::Range(shown)),
+            None,
+            &TableListed::every_process(),
+            &self.board,
+        )?;
+        Ok(BoardTable {
+            span: Some(shown.clone()),
+            ..table
+        })
+    }
+
+    /// The readings of every process at one second, which `points` hold alone.
+    pub fn process_table_at(
+        &self,
+        points: &Points,
+        (second, name): (u64, Option<ReadingName>),
+    ) -> Result<BoardTable, ReadError> {
+        let read = (points, TableRead::Second(second, name));
+        BoardTable::of(read, None, &TableListed::every_process(), &self.board)
     }
 
     /// The means over the point of `points` at wall seconds `span` of what a board's table lists,

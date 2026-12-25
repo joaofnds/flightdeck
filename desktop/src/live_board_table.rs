@@ -1,4 +1,4 @@
-//! The board's table of Apps, each with the color the charts give it, and of their programs.
+//! The board's table of Apps, each with the color the charts give it, of programs and of processes.
 use std::collections::BTreeMap;
 use std::ops::Range;
 use std::rc::Rc;
@@ -8,12 +8,13 @@ use gpui::{
     prelude::*, px, rgb, size, uniform_list,
 };
 use num_traits::ToPrimitive;
+use recording_files::apps::KeyKind;
 #[cfg(feature = "automation")]
 use serde_json::{Value, json};
 
 use crate::chart_axes::{TimeWindow, clock};
 use crate::charts;
-use crate::live_board::{COLUMNS_MEASURED, Column, MODULE_RADIUS, Module, Sort, ink};
+use crate::live_board::{COLUMNS_MEASURED_MAX, Column, MODULE_RADIUS, Module, Sort, ink};
 use crate::live_board_bar::board_stretch_text;
 use crate::live_chart_view::board_view::{board_notice, module_heading};
 use crate::live_chart_view::edit_view::REMOVE_ROOM;
@@ -21,7 +22,7 @@ use crate::live_dashboard::{LiveDashboard, Wanted};
 use crate::live_dashboards::{DASHBOARDS, Left, Shipped};
 use crate::live_graphs::{Dashboard, shipped};
 use crate::live_icons::{Icon, icon};
-use crate::live_projection::{AppKeyed, BoardApp, BoardTable, Opened, TableListed};
+use crate::live_projection::{AppKeyed, BoardApp, BoardTable, Opened, TableList, TableListed};
 use crate::live_simple::flow::tint;
 use crate::native_input::{Field, TextInput};
 
@@ -51,7 +52,7 @@ const OPENED_MAX: usize = 6;
 const FIND_FIELD: Field = Field {
     id: "board-find",
     accessibility_id: "flightdeck.board-find",
-    label: "Find an app or a program",
+    label: "Find an app, a program or a process",
     placeholder: "Part of a name",
     hint: "Find",
     width: 84.0,
@@ -128,7 +129,7 @@ impl Default for BoardState {
 #[derive(Default)]
 pub(crate) struct TableState {
     listed: TableListed,
-    /// The field that finds an App, none until the window has one.
+    /// The field that finds a row, none until the window has one.
     pub(crate) find: Option<Entity<TextInput>>,
     find_text: String,
     scroll: gpui::UniformListScrollHandle,
@@ -139,14 +140,15 @@ pub(crate) struct TableState {
 struct Widths {
     meter: f32,
     extra: f32,
-    /// Whether each of `COLUMNS_MEASURED` is shown.
-    shown: [bool; COLUMNS_MEASURED.len()],
+    measured: [Column; COLUMNS_MEASURED_MAX],
+    /// Whether each of `measured` is shown.
+    shown: [bool; COLUMNS_MEASURED_MAX],
 }
 
 impl Widths {
-    /// Leaves out the last readings of a table `table` wide where the names would stand narrower
-    /// than they can be read, but never the one the rows are `sorted` by.
-    fn of(table: Pixels, sorted: Column) -> Self {
+    /// Leaves out the last readings of a table `table` wide that shows `list` where the names would
+    /// stand narrower than they can be read, but never the one the rows are `sorted` by.
+    fn of(table: Pixels, list: TableList, sorted: Column) -> Self {
         let (meter, extra) = if table >= px(WIDE) {
             (92.0, WIDE_COLUMN_EXTRA)
         } else {
@@ -155,9 +157,10 @@ impl Widths {
         let mut widths = Self {
             meter,
             extra,
-            shown: [true; COLUMNS_MEASURED.len()],
+            measured: Column::measured(list),
+            shown: [true; COLUMNS_MEASURED_MAX],
         };
-        for (index, column) in COLUMNS_MEASURED.into_iter().enumerate().rev() {
+        for (index, column) in widths.measured.into_iter().enumerate().rev() {
             if widths.name(table) >= px(NAME_WIDTH_MIN) {
                 break;
             }
@@ -174,7 +177,7 @@ impl Widths {
     }
 
     fn columns(self) -> impl Iterator<Item = Column> {
-        let columns = COLUMNS_MEASURED.into_iter().zip(self.shown);
+        let columns = self.measured.into_iter().zip(self.shown);
         columns.filter_map(|(column, shown)| shown.then_some(column))
     }
 
@@ -184,7 +187,7 @@ impl Widths {
             Column::Processor => 44.0,
             Column::Memory | Column::Disk => 60.0,
             Column::Power => 56.0,
-            Column::Processes => 66.0,
+            Column::Processes | Column::Pid => 66.0,
         };
         px(width + self.extra)
     }
@@ -193,9 +196,11 @@ impl Widths {
 impl LiveDashboard {
     pub(crate) fn board_table(&self, width: Pixels, cx: &mut Context<Self>) -> AnyElement {
         let table = self.files_board_table();
-        let widths = Widths::of(width, self.board_meter());
+        let list = self.board.table.listed.list;
+        let widths = Widths::of(width, list, self.board_table_sort().column);
         let listed = Rc::new(self.board_table_listed());
-        let biggest = table.map_or(0.0, |table| biggest(table, self.board_meter()));
+        let owners = table.and_then(|table| table.owners(list));
+        let biggest = owners.map_or(0.0, |owners| biggest(owners, self.board_meter()));
         let notice = self.board_table_notice().map(|text| {
             let area = Bounds::new(
                 point(px(0.0), px(HEADINGS_TOP + ROW_HEIGHT)),
@@ -247,22 +252,22 @@ impl LiveDashboard {
     }
 
     fn board_table_title(&self) -> &'static str {
-        if self.board.table.listed.programs {
-            "Programs"
-        } else {
-            "Apps"
-        }
+        list_title(self.board.table.listed.list)
     }
 
-    /// The field that finds an App and the choice of what the table lists.
+    /// The field that finds a row and the choice of what the table lists.
     fn board_table_controls(&self, cx: &mut Context<Self>) -> Div {
         let find = self.board.table.find.clone();
-        let programs = self.board.table.listed.programs;
-        let button = |name: &'static str| {
+        let list = self.board.table.listed.list;
+        let choice = [TableList::Apps, TableList::Programs, TableList::Processes].map(|wanted| {
+            let name = list_title(wanted);
+            let picked = list == wanted;
             div()
                 .id(name)
                 .debug_selector(move || format!("board-lists:{name}"))
+                .role(gpui::Role::Tab)
                 .aria_label(name)
+                .aria_selected(picked)
                 .flex_shrink_0()
                 .px(px(BUTTON_PADDING))
                 .rounded(px(5.0))
@@ -271,22 +276,12 @@ impl LiveDashboard {
                 .focus(charts::focus_ring)
                 .text_color(rgb(ink::LABEL))
                 .hover(|style| style.bg(rgb(ink::RAISED)).text_color(rgb(ink::TEXT)))
-                .child(name)
-        };
-        let choice = [("Apps", false), ("Programs", true)].map(|(name, wanted)| {
-            let picked = programs == wanted;
-            button(name)
-                .role(gpui::Role::Tab)
-                .aria_selected(picked)
                 .when(picked, |tab| {
                     tab.bg(rgb(ink::SELECTED)).text_color(rgb(ink::TEXT))
                 })
+                .child(name)
                 .on_click(cx.listener(move |page, _, _, cx| page.board_list(wanted, cx)))
         });
-        // It leads to a page of its own, since a read of the charts cannot hold every process.
-        let processes = button("Processes")
-            .role(gpui::Role::Button)
-            .on_click(cx.listener(|page, _, window, cx| page.find_every_process(None, window, cx)));
         div()
             .ml_auto()
             .flex_shrink_0()
@@ -297,15 +292,34 @@ impl LiveDashboard {
             .children(find)
             .child(div().w(px(4.0)))
             .children(choice)
-            .child(processes)
     }
 
-    /// Has the table list every program, or the Apps.
-    pub(crate) fn board_list(&mut self, programs: bool, cx: &mut Context<Self>) {
-        self.board.table.listed.programs = programs;
+    /// Has the table list the Apps, every program or every process.
+    pub(crate) fn board_list(&mut self, list: TableList, cx: &mut Context<Self>) {
+        self.board.table.listed.list = list;
         self.board.table.scroll = gpui::UniformListScrollHandle::default();
         self.submit();
         cx.notify();
+    }
+
+    pub(crate) fn board_lists(&self) -> TableList {
+        self.board.table.listed.list
+    }
+
+    /// How the rows are sorted, which is by the first reading where the page was left sorted by one
+    /// that the list shown has not.
+    fn board_table_sort(&self) -> Sort {
+        let sort = self.board.sort;
+        if self.board_table_sorts_by(sort.column) {
+            sort
+        } else {
+            Sort::default()
+        }
+    }
+
+    pub(crate) fn board_table_sorts_by(&self, column: Column) -> bool {
+        let measured = Column::measured(self.board.table.listed.list);
+        column == Column::Name || measured.contains(&column)
     }
 
     /// Whether the page shows the table.
@@ -331,14 +345,14 @@ impl LiveDashboard {
         self.files_board_table().map_or_else(Vec::new, |table| {
             table_rows(
                 table,
-                self.board.sort,
+                self.board_table_sort(),
                 &state.find_text,
-                &state.listed.opened,
+                &state.listed,
             )
         })
     }
 
-    /// Gives the table its field that finds an App.
+    /// Gives the table its field that finds a row.
     pub(crate) fn board_find_begin(&mut self, cx: &mut Context<Self>) {
         let find = cx.new(|cx| TextInput::new(FIND_FIELD, cx));
         cx.observe(&find, |page, find, cx| page.board_find_changed(&find, cx))
@@ -346,7 +360,7 @@ impl LiveDashboard {
         self.board.table.find = Some(find);
     }
 
-    /// Follows the text of the field that finds an App.
+    /// Follows the text of the field that finds a row.
     fn board_find_changed(&mut self, find: &Entity<TextInput>, cx: &mut Context<Self>) {
         let text = &find.read(cx).text.content;
         if *text != self.board.table.find_text {
@@ -355,10 +369,11 @@ impl LiveDashboard {
         }
     }
 
-    /// The column the meters show, which is the processor's while the names are sorted.
+    /// The column the meters show, which is the processor's while the rows are sorted by what no
+    /// meter can show.
     fn board_meter(&self) -> Column {
-        match self.board.sort.column {
-            Column::Name => Column::Processor,
+        match self.board_table_sort().column {
+            Column::Name | Column::Pid => Column::Processor,
             column => column,
         }
     }
@@ -382,20 +397,14 @@ impl LiveDashboard {
         }
     }
 
-    /// Why the table lists no App, none where it lists some.
+    /// Why the table has no row, none where it has some.
     fn board_table_notice(&self) -> Option<String> {
         let Some(table) = self.files_board_table() else {
             return Some("Loading".into());
         };
         let state = &self.board.table;
-        let owners = if state.listed.programs {
-            // The Apps' rows stay out of a table that waits for its programs.
-            match &table.programs {
-                Some(programs) => programs,
-                None => return Some("Loading".into()),
-            }
-        } else {
-            &table.apps
+        let Some(owners) = table.owners(state.listed.list) else {
+            return Some("Loading".into());
         };
         if !owners.is_empty() {
             let found = state.find_text.is_empty() || !self.board_table_listed().is_empty();
@@ -419,11 +428,11 @@ impl LiveDashboard {
     fn board_table_headings(&self, widths: Widths, cx: &mut Context<Self>) -> Div {
         let editing = self.edit().is_some();
         let heading = |column: Column, cx: &mut Context<Self>| {
-            let sort = self.board.sort;
+            let sort = self.board_table_sort();
             let sorted = sort.column == column;
             let arrow = if sort.ascending() { "↑" } else { "↓" };
             div()
-                // The table has a button called Processes too.
+                // The table has a tab called Processes too.
                 .id(format!("board-sort-{}", column.title()))
                 .debug_selector(move || format!("board-sort:{}", column.title()))
                 .role(gpui::Role::Button)
@@ -469,7 +478,7 @@ impl LiveDashboard {
     }
 
     pub(crate) fn board_sort(&mut self, column: Column, cx: &mut Context<Self>) {
-        self.board.sort = self.board.sort.pressed(column);
+        self.board.sort = self.board_table_sort().pressed(column);
         cx.notify();
     }
 
@@ -487,8 +496,12 @@ impl LiveDashboard {
         shown
             .iter()
             .filter_map(|row| {
-                if row.shows == Shows::Awaited {
-                    return Some(board_table_awaited(row.depth).into_any_element());
+                match row.shows {
+                    Shows::Awaited => {
+                        return Some(board_table_awaited(row.depth).into_any_element());
+                    }
+                    Shows::Search => return Some(self.board_table_search(cx)),
+                    Shows::App | Shows::Every(..) | Shows::Under(..) | Shows::Rest(_) => {}
                 }
                 let look = RowLook::of(row, table)?;
                 let id = board_table_row_id(row, table);
@@ -589,6 +602,32 @@ impl LiveDashboard {
             .into_any_element()
     }
 
+    /// The row that leads to the search of every process the recording holds, with what the user
+    /// looks for in the table already in its field.
+    fn board_table_search(&self, cx: &Context<Self>) -> AnyElement {
+        let text = self.board.table.find_text.trim().to_owned();
+        let words = search_words(&text);
+        let row = div()
+            .id("board-search")
+            .debug_selector(|| "board-search".into())
+            .aria_label(words.clone())
+            .w_full()
+            .h(px(ROW_HEIGHT))
+            .pr(px(ROW_PADDING))
+            // It stands under the names.
+            .pl(px(ROW_PADDING + CHEVRON + NAME_GAP))
+            .flex()
+            .items_center()
+            .text_color(rgb(ink::LABEL))
+            .child(div().min_w_0().truncate().child(words))
+            .child(icon(Icon::Later));
+        self.board_table_button(row, false)
+            .on_click(cx.listener(move |page, _, window, cx| {
+                page.search_processes(&text, window, cx);
+            }))
+            .into_any_element()
+    }
+
     /// The row `drawn` as a button, marked where it is `selected`.
     fn board_table_button(
         &self,
@@ -631,7 +670,10 @@ impl LiveDashboard {
         };
         let listed = self.board_table_listed();
         let names = listed.iter().map(|row| {
-            let name = row.owner(table).map_or("Loading", |owner| &owner.name);
+            let name = match row.shows {
+                Shows::Search => "Search",
+                _ => row.owner(table).map_or("Loading", |owner| &owner.name),
+            };
             format!("{}{name}", "- ".repeat(row.depth))
         });
         names.collect()
@@ -657,14 +699,12 @@ impl LiveDashboard {
 
     #[cfg(feature = "automation")]
     pub(crate) fn board_table_report(&self) -> Value {
-        let sort = self.board.sort;
+        let sort = self.board_table_sort();
         let table = self.files_board_table();
         let rows: Vec<Value> = table.map_or_else(Vec::new, |table| {
             let listed = self.board_table_listed();
-            let opened = &self.board.table.listed.opened;
-            let rows = listed
-                .iter()
-                .map(|row| table_row_report(row, table, opened));
+            let asked = &self.board.table.listed;
+            let rows = listed.iter().map(|row| table_row_report(row, table, asked));
             rows.collect()
         });
         json!({
@@ -725,9 +765,30 @@ pub(crate) fn rows_fade() -> Div {
         ))
 }
 
-fn biggest(table: &BoardTable, column: Column) -> f64 {
-    let owners = table.programs.as_ref().unwrap_or(&table.apps).iter();
+fn list_title(list: TableList) -> &'static str {
+    match list {
+        TableList::Apps => "Apps",
+        TableList::Programs => "Programs",
+        TableList::Processes => "Processes",
+    }
+}
+
+/// What the row that leads to the search of every process says while the user looks for `text` in
+/// the table.
+fn search_words(text: &str) -> String {
+    if text.is_empty() {
+        "Search every process by name or PID".into()
+    } else {
+        format!("Look for “{text}” among every process")
+    }
+}
+
+/// The biggest reading in `column` that one of `owners` has. Those kept together are no owner, so
+/// their sum shortens no bar.
+fn biggest(owners: &[BoardApp], column: Column) -> f64 {
+    let owners = owners.iter();
     owners
+        .filter(|owner| owner.key.0 != KeyKind::Ungrouped)
         .filter_map(|owner| column.value(owner))
         .fold(0.0, f64::max)
 }
@@ -747,23 +808,24 @@ fn program_word(opens: &Opened) -> Option<String> {
 }
 
 #[cfg(feature = "automation")]
-fn table_row_report(row: &TableRow, table: &BoardTable, opened: &[Opened]) -> Value {
+fn table_row_report(row: &TableRow, table: &BoardTable, asked: &TableListed) -> Value {
     let app = row.app(table);
     let opens = row.opens(table);
     let mut said = json!({
         "app": app.map(|app| crate::control::page::app_key_word(&app.key)),
         "depth": row.depth,
-        "opened": opens.as_ref().map(|opens| opened.contains(opens)),
+        "opened": opens.as_ref().map(|opens| asked.opened.contains(opens)),
         "program": opens.as_ref().and_then(program_word),
         "process": row.process(table).as_ref().map(Wanted::word),
         "awaited": row.shows == Shows::Awaited,
+        "searches": row.shows == Shows::Search,
     });
     let Some(owner) = row.owner(table) else {
         return said;
     };
     said["name"] = json!(owner.name);
     said["color"] = json!(owner.color);
-    for column in COLUMNS_MEASURED {
+    for column in Column::measured(asked.list) {
         said[column.title()] = json!(column.reading(owner));
     }
     said
@@ -780,6 +842,8 @@ fn opened_close(opened: &mut Vec<Opened>, place: usize) {
 struct RowLook<'a> {
     owner: &'a BoardApp,
     color: u32,
+    /// Whether the charts may draw it, so its color says which band of them it is.
+    keyed: bool,
     depth: usize,
 }
 
@@ -795,6 +859,7 @@ impl<'a> RowLook<'a> {
                 Some(app) if row.depth > 0 => tint(color(app), 1, 2),
                 _ => color(owner),
             },
+            keyed: row.app(table).is_some(),
             depth: row.depth,
         })
     }
@@ -833,6 +898,8 @@ fn board_table_row(
 ) -> Div {
     let RowLook { owner, color, .. } = *look;
     let share = match meter.value(owner) {
+        // Many small owners together would fill a bar beside those of the biggest alone.
+        _ if look.depth == 0 && owner.key.0 == KeyKind::Ungrouped => 0.0,
         Some(value) if biggest > 0.0 => (value / biggest).to_f32().unwrap_or(0.0).min(1.0),
         _ => 0.0,
     };
@@ -871,7 +938,7 @@ fn board_table_row(
                 .flex_shrink_0()
                 .size(px(SWATCH))
                 .rounded(px(2.0))
-                .bg(rgb(color)),
+                .when(look.keyed, |swatch| swatch.bg(rgb(color))),
         )
         .child(
             div()
