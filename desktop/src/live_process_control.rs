@@ -10,9 +10,10 @@ use super::{
     placement_labels, placement_split, process_memory, process_summary_minimum,
     process_summary_ran, process_summary_rate, process_summary_status, process_summary_time,
     process_summary_total,
-    results::{result_row_context, result_row_use, results_caption},
+    results::{result_color, result_row_context, result_row_use, results_caption},
     time_exact,
 };
+use crate::live_projection::files_projection::AppColors;
 
 impl LiveDashboard {
     /// What the process search shows, null while the page shows none: the stretch it searches,
@@ -39,7 +40,7 @@ impl LiveDashboard {
             Body::Failed(reason) => report["notice"] = json!(reason),
             Body::Results(matches) => {
                 report["caption"] = json!(results_caption(matches, &panel.text));
-                report["results"] = report_results(matches);
+                report["results"] = report_results(matches, self.files_app_colors());
             }
             Body::Searching => report["notice"] = json!(SEARCHING),
         }
@@ -154,7 +155,7 @@ impl Inspection {
 }
 
 /// The results the page lists, each with the key that opens it.
-fn report_results(matches: &Matches) -> Value {
+fn report_results(matches: &Matches, colors: Option<&AppColors>) -> Value {
     let members = matches.members.iter();
     members
         .map(|member| {
@@ -167,6 +168,7 @@ fn report_results(matches: &Matches) -> Value {
                 "cpu_time": cpu_time,
                 "memory_highest": memory_highest,
                 "seen": seen,
+                "color": result_color(member, colors),
                 "pid": member.identity.pid,
                 "id": member.identity.unique_id,
             })

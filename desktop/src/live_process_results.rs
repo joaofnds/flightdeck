@@ -12,10 +12,11 @@ use super::{Inspection, LiveDashboard, UNKNOWN_APP, group_name, note, seconds_te
 use crate::chart_axes::{
     LABEL_LINE, TIME_LABEL_TOP, TimeWindow, clock, paint_time_labels, time_ticks,
 };
-use crate::charts::{BLUE, paint_time_grid};
+use crate::charts::paint_time_grid;
 use crate::live_board::ink;
 use crate::live_controls::surface;
 use crate::live_projection::app_name;
+use crate::live_projection::files_projection::AppColors;
 use num_traits::ToPrimitive;
 
 /// A process that ran in less than one part in this many of a range is a sliver of its graphs.
@@ -35,9 +36,19 @@ const RAN_WIDTH_MIN: f32 = 2.0;
 const ROW_GROUP: &str = "process-row";
 
 impl Inspection {
-    pub(super) fn results(&self, matches: &Rc<Matches>, cx: &mut Context<LiveDashboard>) -> Div {
+    /// The list of `matches`, whose bars have the colors the graphs draw their Apps in.
+    pub(super) fn results(
+        &self,
+        matches: &Rc<Matches>,
+        colors: Option<&AppColors>,
+        cx: &mut Context<LiveDashboard>,
+    ) -> Div {
         let members = matches.members.iter().enumerate();
-        let rows = members.map(|(index, member)| self.result_row(matches, (index, member), cx));
+        let rows = members.map(|(index, member)| {
+            let color = result_color(member, colors);
+            let color = color.map_or(ink::OTHER_APPS, crate::charts::color);
+            self.result_row(matches, (index, member, color), cx)
+        });
         let list = div()
             .id("process-results")
             .flex_1()
@@ -100,7 +111,7 @@ impl Inspection {
     fn result_row(
         &self,
         matches: &Rc<Matches>,
-        (index, member): (usize, &Member),
+        (index, member, color): (usize, &Member, u32),
         cx: &mut Context<LiveDashboard>,
     ) -> gpui::Stateful<Div> {
         let name = group_name(&member.group);
@@ -122,7 +133,7 @@ impl Inspection {
             named: result_named(name, app).child(details.flex_none()),
             ran: self
                 .results_compare()
-                .then(|| result_ran(&member.seen, self.searched())),
+                .then(|| result_ran(&member.seen, self.searched(), color)),
             readings: [cpu, memory, pid.to_string()],
             seen: self.results_seen().then_some(seen),
         });
@@ -312,9 +323,14 @@ pub(super) fn seconds_around(
     })
 }
 
+/// The color the graphs draw the App of `member` in, none where they draw it among the others.
+pub(super) fn result_color(member: &Member, colors: Option<&AppColors>) -> Option<&'static str> {
+    colors?.board_color(&(member.group.kind, member.group.app.clone()))
+}
+
 /// A bar from the first to the last second a process was `seen` in, over the seconds `searched`, so
 /// the rows show what ran together and what ran while a graph rose.
-fn result_ran(seen: &RangeInclusive<u64>, searched: TimeWindow) -> Div {
+fn result_ran(seen: &RangeInclusive<u64>, searched: TimeWindow, color: u32) -> Div {
     assert!(searched.contains(*seen.start()));
     assert!(searched.contains(*seen.end()));
     let share = |count: u64| {
@@ -331,7 +347,7 @@ fn result_ran(seen: &RangeInclusive<u64>, searched: TimeWindow) -> Div {
         .w(share(seen.end().strict_sub(*seen.start()).strict_add(1)))
         .min_w(px(RAN_WIDTH_MIN))
         .rounded(px(2.0))
-        .bg(rgb(BLUE));
+        .bg(rgb(color));
     div()
         .h_full()
         .relative()

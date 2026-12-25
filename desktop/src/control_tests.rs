@@ -1959,7 +1959,7 @@ fn a_range_stops_at_the_oldest_second_kept(cx: &mut TestAppContext) {
 fn process_find_lists_the_processes_of_the_range(cx: &mut TestAppContext) {
     // Goal: process find opens the process search, as the last row of the table's processes does,
     // and page answers what the search shows: what it covers, its controls and the processes it
-    // lists, once wait says the search has ended.
+    // lists, in the colors the table gives their Apps, once wait says the search has ended.
     // Method: record three seconds of every reading, whose two Apps run one process each, send
     // process find and wait, and read the search from page.
     let mut harness = ControlHarness::setup(cx);
@@ -1971,6 +1971,9 @@ fn process_find_lists_the_processes_of_the_range(cx: &mut TestAppContext) {
 
     let search = harness.driver.page()["process"].clone();
     assert!(before["process"].is_null());
+    let apps = before["board"]["apps"]["rows"].as_array().unwrap();
+    let colors: Vec<_> = apps.iter().map(|app| &app["color"]).collect();
+    assert_eq!(colors, ["#5b9bff", "#ffb552"]);
     assert_eq!(search["search"], "");
     assert_eq!(search["controls"], json!(["apps"]));
     assert_eq!(search["caption"], "2 processes, the busiest first");
@@ -1984,6 +1987,7 @@ fn process_find_lists_the_processes_of_the_range(cx: &mut TestAppContext) {
                 "cpu_time": "20 ms",
                 "memory_highest": "6 MB",
                 "seen": "03:46:38 – 03:46:40",
+                "color": "#5b9bff",
                 "pid": 101,
                 "id": 101,
             },
@@ -1994,6 +1998,7 @@ fn process_find_lists_the_processes_of_the_range(cx: &mut TestAppContext) {
                 "cpu_time": "10 ms",
                 "memory_highest": "3 MB",
                 "seen": "03:46:38 – 03:46:40",
+                "color": "#ffb552",
                 "pid": 100,
                 "id": 100,
             },

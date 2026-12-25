@@ -115,7 +115,7 @@ impl LiveDashboard {
                     .flex_1()
                     .min_h_0()
                     .gap(px(GAP))
-                    .child(panel.results(matches, cx))
+                    .child(panel.results(matches, self.files_app_colors(), cx))
                     .children(panel.card().map(|card| process_card(&card, cx))),
             ),
             Body::Searching => body.child(note(SEARCHING)),

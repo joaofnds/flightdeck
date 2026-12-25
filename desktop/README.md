@@ -156,15 +156,15 @@ table's report `depth` counts the rows opened over a row and `process`
 gives the key of a process.
 `process find` opens the process search, as the last row of the list of processes does, and
 `process details` presses Details beside the process singled out, which opens the search at its
-card. While the search is open `page` answers under `process` the stretch it
-searches, its text, the controls it shows, then its notice, the results it lists, the busiest
-first with the CPU time and the most memory of each, and the card of the process picked from them,
-which stands beside them. `process search TEXT` leaves the search field holding the
-text. `process follow PROCESS_KEY` presses the row of the result with the key it answers under
-`process`, which goes back to a page of graphs with that process alone in them and the table on
-Processes. Where it ran for less than an eighth of the range and ended in it, the graphs show the
-seconds around it, and `range back` leads back. `process open PROCESS_KEY` presses the row's
-Details, which opens the card. `process` with a word of `controls`
+card. While the search is open `page` answers under `process` the stretch it searches, its text,
+the controls it shows, then its notice, the results it lists, the busiest first with the CPU time,
+the most memory and, under `color`, the color of the bar of each, null where the graphs give its
+App none, and the card of the process picked from them, which stands beside them. `process search
+TEXT` leaves the search field holding the text. `process follow PROCESS_KEY` presses the row of the
+result with the key it answers under `process`, which goes back to a page of graphs with that
+process alone in them and the table on Processes. Where it ran for less than an eighth of the range
+and ended in it, the graphs show the seconds around it, and `range back` leads back. `process open
+PROCESS_KEY` presses the row's Details, which opens the card. `process` with a word of `controls`
 presses that control: `apps` goes back to the page behind, `results` closes the card, `graphs` goes
 from the card to the graphs, `whole-range` searches past the held second, and `retry` reads again.
 
