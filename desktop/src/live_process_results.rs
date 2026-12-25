@@ -130,7 +130,7 @@ impl Inspection {
             result_details(member, index),
         );
         let row = result_cells(ResultCells {
-            named: result_named(name, app).child(details.flex_none()),
+            named: result_named(name, app).relative().child(details),
             ran: self
                 .results_compare()
                 .then(|| result_ran(&member.seen, self.searched(), color)),
@@ -186,27 +186,37 @@ pub(super) fn results_caption(matches: &Matches, text: &str) -> String {
         0 => "No process matches".into(),
         1 => "1 process".into(),
         count if matches.truncated && text.trim().is_empty() => {
-            format!("The busiest {count} processes. Type a name or a PID to find others")
+            format!("The busiest {count}. Type a name or a PID to find others.")
         }
         count if matches.truncated => {
-            format!("The busiest {count} that match. Type a longer name or a PID to find others")
+            format!(
+                "The busiest {count} that match. Type more of the name or a PID to find others."
+            )
         }
         count => format!("{count} processes, the busiest first"),
     };
     if matches.unidentified {
-        caption.push_str(". Those macOS gives no ID are left out.");
+        let sentence = if caption.ends_with('.') { " " } else { ". " };
+        caption.push_str(sentence);
+        caption.push_str("Processes whose ID macOS withholds are not listed.");
     }
 
     caption
 }
 
-/// The App that owns a result's process, nothing where the program is an App of its own, and when
-/// the search found it.
+/// The App that owns a result's process, nothing where the program is an App of its own or has its
+/// App's name, and when the search found it.
 pub(super) fn result_row_context(member: &Member) -> [String; 2] {
     let app = match member.group.kind {
         KeyKind::Executable => String::new(),
         KeyKind::Ungrouped => UNKNOWN_APP.into(),
         kind => app_name(kind, &member.group.app),
+    };
+    // Most Apps run a program of their own name, which the row then gives already.
+    let app = if app == group_name(&member.group) {
+        String::new()
+    } else {
+        app
     };
     let [first, last] = [member.seen.start(), member.seen.end()].map(|&second| clock(second, true));
     let seen = if first == last {
@@ -265,14 +275,14 @@ fn result_named(program: String, app: String) -> Div {
         .flex()
         .gap(px(8.0))
         .child(div().min_w_0().truncate().child(program))
-        .child(
+        .children((!app.is_empty()).then(|| {
             div()
                 .flex_1()
                 .min_w_0()
                 .truncate()
                 .text_color(rgb(ink::LABEL))
-                .child(app),
-        )
+                .child(app)
+        }))
 }
 
 /// The times over the results' bars, at which a line runs down past every row.
@@ -355,8 +365,8 @@ fn result_ran(seen: &RangeInclusive<u64>, searched: TimeWindow, color: u32) -> D
         .child(bar)
 }
 
-/// What opens the card of a result, shown while the pointer is on its row. It stands at the end of
-/// the name, since a column of its own would leave the list an empty edge.
+/// What opens the card of a result, shown while the pointer is on its row. It stands over the end
+/// of the name's column, since room of its own would cut names or leave the list an empty edge.
 fn result_details(member: &Member, index: usize) -> gpui::Stateful<Div> {
     let name = group_name(&member.group);
     let pid = member.identity.pid;
@@ -371,7 +381,10 @@ fn result_details(member: &Member, index: usize) -> gpui::Stateful<Div> {
         .debug_selector(move || selector.clone())
         .invisible()
         .group_hover(ROW_GROUP, Styled::visible)
+        .absolute()
+        .right_0()
         .px(px(6.0))
+        .bg(rgb(ink::RAISED))
         .rounded(px(5.0))
         .text_size(px(12.0))
         .text_color(rgb(ink::VALUE))
@@ -419,8 +432,8 @@ mod tests {
         assert_eq!(
             captions,
             [
-                "The busiest 128 processes. Type a name or a PID to find others",
-                "The busiest 128 that match. Type a longer name or a PID to find others",
+                "The busiest 128. Type a name or a PID to find others.",
+                "The busiest 128 that match. Type more of the name or a PID to find others.",
             ]
         );
     }

@@ -281,7 +281,7 @@ impl Inspection {
         let day = other_day(last, today_or(last)).map(|day| format!(" on {day}"));
         let day = day.unwrap_or_default();
         if self.window.is_some() {
-            return format!("Every process running at {}{day}", clock(first, true));
+            return format!("At {}{day}", clock(first, true));
         }
         let to_second = self.seconds.end.saturating_sub(first) <= SECONDS_SPAN_MAX;
         // To the minute it ends where its last second does, as the range in the bar.
@@ -293,7 +293,7 @@ impl Inspection {
         } else {
             ""
         };
-        format!("Every process that ran from {interval}{day}")
+        format!("From {interval}{day}")
     }
 
     /// The controls of the search, its field at the end, where the table of Apps has its own.

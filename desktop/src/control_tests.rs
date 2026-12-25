@@ -2831,18 +2831,10 @@ fn process_whole_range_searches_past_the_held_second(cx: &mut TestAppContext) {
 
     let whole = harness.driver.page()["process"].clone();
     assert_eq!(held["controls"], json!(["apps", "whole-range"]));
-    assert!(
-        held["interval"]
-            .as_str()
-            .unwrap()
-            .starts_with("Every process running at ")
-    );
+    assert!(held["interval"].as_str().unwrap().starts_with("At "));
     assert_eq!(whole["controls"], json!(["apps"]));
     let interval = whole["interval"].as_str().unwrap();
-    assert!(
-        interval.starts_with("Every process that ran from "),
-        "{interval}"
-    );
+    assert!(interval.starts_with("From "), "{interval}");
     harness.teardown();
 }
 
@@ -2902,7 +2894,7 @@ fn a_dashboard_of_a_long_range_searches_its_newest_hour(cx: &mut TestAppContext)
     let search = driver.page()["process"].clone();
     assert_eq!(search["newest_hour_alone"], true);
     let interval = search["interval"].as_str().unwrap();
-    assert!(interval.contains("from 00:00 to 01:00"), "{interval}");
+    assert!(interval.starts_with("From 00:00 to 01:00"), "{interval}");
     harness.teardown();
 }
 
