@@ -52,13 +52,7 @@ pub(super) fn execute(
 /// Begins to watch the charts, in place of any watch before it.
 fn start(dashboard: &Entity<LiveDashboard>, cx: &mut App) {
     let begun = Instant::now();
-    let watch = Rc::new(RefCell::new(Watch {
-        walks: BTreeMap::new(),
-        begun,
-        looks: 0,
-        looked: begun,
-        unlooked: Duration::ZERO,
-    }));
+    let watch = Rc::new(RefCell::new(Watch::new(begun)));
     let (seen, page) = (Rc::clone(&watch), dashboard.downgrade());
     let task = cx.spawn(async move |cx| {
         while begun.elapsed() < WATCH_MAX {
@@ -83,14 +77,29 @@ fn stop(cx: &mut App) -> Result<Value, String> {
 }
 
 impl Watch {
+    fn new(begun: Instant) -> Self {
+        Self {
+            walks: BTreeMap::new(),
+            begun,
+            looks: 0,
+            looked: begun,
+            unlooked: Duration::ZERO,
+        }
+    }
+
     fn look(&mut self, now: Instant, standing: Vec<(String, Standing)>) {
         self.unlooked = self.unlooked.max(now - self.looked);
         self.looked = now;
         self.looks += 1;
         for (key, stands) in standing {
             let walk = self.walks.entry(key);
-            walk.or_insert_with(|| Walk::new(now, &stands))
-                .look(now, &stands);
+            let walk = walk.or_insert_with(|| Walk::new(now, &stands));
+            // A chart that was scrolled away moved where no one saw it.
+            if walk.seen + 1 < self.looks {
+                (walk.right, walk.stood) = (stands.right, (now, now));
+            }
+            walk.seen = self.looks;
+            walk.look(now, &stands);
         }
     }
 
@@ -123,6 +132,8 @@ impl Watch {
 /// How one chart moved.
 struct Walk {
     right: f64,
+    /// The last look that found it on the page.
+    seen: u32,
     /// When it was first and last seen where it stands.
     stood: (Instant, Instant),
     steps: u32,
@@ -143,6 +154,7 @@ impl Walk {
     fn new(now: Instant, stands: &Standing) -> Self {
         Self {
             right: stands.right,
+            seen: 0,
             stood: (now, now),
             steps: 0,
             stood_seconds_max: 0.0,
@@ -189,5 +201,41 @@ impl Walk {
             "bare_looks": self.bare,
             "redrawn_seconds": self.redrawn(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use num_traits::ToPrimitive;
+
+    use super::*;
+
+    /// How many pixels a chart leapt that stood at the seconds `places` one look after another,
+    /// with none for a look that found it off the page.
+    fn leapt(places: &[Option<f64>]) -> u64 {
+        let begun = Instant::now();
+        let mut watch = Watch::new(begun);
+        for place in places {
+            let stands = |right: f64| Standing {
+                right,
+                due: right,
+                pixels_per_second: 10.0,
+                spare: 2.0,
+                bare: false,
+                redrawn: 0,
+            };
+            let standing = place.map(|right| ("cpu".to_owned(), stands(right)));
+            watch.look(begun, standing.into_iter().collect());
+        }
+        let leapt = watch.walks["cpu"].leap_pixels_max.round();
+        leapt.to_u64().unwrap()
+    }
+
+    #[test]
+    fn a_chart_scrolled_away_leaps_only_where_it_is_seen() {
+        // Goal: a chart that comes back into view has moved on meanwhile, which no one saw.
+        assert_eq!(leapt(&[Some(1.0), None, None, Some(3.0)]), 0);
+        assert_eq!(leapt(&[Some(1.0), None, Some(3.0), Some(4.0)]), 10);
+        assert_eq!(leapt(&[Some(1.0), Some(3.0)]), 20);
     }
 }
