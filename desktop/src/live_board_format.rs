@@ -62,7 +62,11 @@ impl Format {
         ];
         const DEGREES: &[Limit] = &[Limit::of(120.0, 40.0)];
         const CLOCK: &[Limit] = &[Limit::of(5.0, 2.5)];
-        const FANS: &[Limit] = &[Limit::of(4000.0, 2000.0), Limit::of(8000.0, 4000.0)];
+        const FANS: &[Limit] = &[
+            Limit::of(4000.0, 2000.0),
+            Limit::of(6000.0, 2000.0),
+            Limit::of(8000.0, 4000.0),
+        ];
         match self {
             Self::Percent => PERCENT,
             Self::Degrees => DEGREES,
