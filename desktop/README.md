@@ -319,7 +319,9 @@ whatever has the keyboard, which `press` gives a field, and refuses a key that n
 `scroll-x X Y DELTA_X` sends a horizontal wheel delta to inspect tables wider than their viewport. A
 screenshot renders GPUI's frame offscreen at its scale factor, and the window draws the charts
 itself for it, since a gliding chart is a surface of its own. The socket screenshot waits up to
-five seconds for the readings and reports in `settled` whether they arrived.
+five seconds for the readings and reports in `settled` whether they arrived. With `at-once` after
+the path it waits for nothing, so it shows what a reader sees between a press and its result, and
+`settled` says whether the page had its readings by then.
 `capture PATH` saves the shown window as it stands on the screen, with the gliding charts, at once and without waiting for readings. It refuses a hidden window. Builds without the feature refuse `--control`.
 
 A screenshot draws each chart at rest, as the window does under a menu. A chart at rest begins at

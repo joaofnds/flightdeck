@@ -184,7 +184,7 @@ fn answer_lists_the_commands_the_pages_take() {
     assert!(listed.contains(&"page"), "{listed:?}");
     assert!(listed.contains(&"hold SECOND"), "{listed:?}");
     assert!(!listed.contains(&"quit"), "{listed:?}");
-    assert!(!listed.contains(&"screenshot PATH"), "{listed:?}");
+    assert!(!listed.contains(&"screenshot PATH [at-once]"), "{listed:?}");
 }
 
 macro_rules! page_command_cases {

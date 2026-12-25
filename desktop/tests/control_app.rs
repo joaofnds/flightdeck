@@ -348,6 +348,37 @@ usage user_ns 200000000
     }
 
     #[test]
+    fn a_picture_taken_at_once_does_not_wait_for_the_page() {
+        // Goal: a check can look at what the page shows while it still reads, and learns from the
+        // reply that it does.
+        // Method: open a recording of two Apps, ask for the page and a picture of it at once in one
+        // go, then for one that waits, and read what each reply says and the pictures' sizes.
+        let app = App::start("at-once");
+        let recording = app.folder.join("stated");
+        assert_eq!(recording_files::stated::write(NAMESAKES, &recording), Ok(2));
+        app.ask(&format!("open-recording {}", recording.display()));
+        let picture = |name: &str, how: &str| {
+            let path = app.folder.join(name);
+            let reply = app.ask(&format!("screenshot {}{how}", path.display()));
+            let bytes = std::fs::read(path).unwrap();
+            assert!(bytes.starts_with(b"\x89PNG"));
+            assert!(reply["settled"].is_boolean());
+            (reply["width"].clone(), reply["settled"].clone())
+        };
+
+        app.ask("navigate everything");
+        let (at_once_width, _) = picture("at-once.png", " at-once");
+        let (width, settled) = picture("settled.png", "");
+
+        assert_eq!(at_once_width, width);
+        assert_eq!(settled, true);
+        assert_eq!(
+            app.refusal("screenshot /tmp/page.png now"),
+            "screenshot takes at-once after its path, not now"
+        );
+    }
+
+    #[test]
     fn every_control_has_a_name() {
         // Goal: a screen reader and a check reach every control by a name, on every page and in
         // everything that opens over one, and the app draws no two under one identity, over which

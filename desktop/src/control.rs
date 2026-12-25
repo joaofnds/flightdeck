@@ -479,31 +479,57 @@ async fn respond(
             Err(error) => Some(failure(&error)),
         };
     }
-    if words.first() == Some(&"screenshot") {
-        let Some(path) = words.get(1).map(|path| (*path).to_owned()) else {
-            return Some(failure("screenshot needs a path"));
-        };
-        let settled = settle(dashboard, cx, Settled::Page).await?;
-        // The picture is of what the window draws, so no layer may carry a chart meanwhile.
-        let _cover = cx
-            .update(|_, cx| crate::live_plot_glide::Cover::raise(cx))
-            .ok()?;
-        // Two frames apart, so rows measured in the first frame lay out in the second.
-        cx.update(|window, cx| draw(dashboard, window, cx)).ok()?;
-        cx.background_executor().timer(SETTLE).await;
-        return cx
-            .update(|window, cx| {
-                draw(dashboard, window, cx);
-                screenshot(window, &path, settled)
-            })
-            .ok();
-    }
-
     match words.as_slice() {
+        ["screenshot"] => Some(failure("screenshot needs a path")),
+        ["screenshot", path] => respond_screenshot(path, dashboard, cx).await,
+        ["screenshot", path, "at-once"] => respond_screenshot_at_once(path, dashboard, cx),
+        ["screenshot", _, other, ..] => Some(failure(&format!(
+            "screenshot takes at-once after its path, not {other}"
+        ))),
         ["wait"] => respond_wait(dashboard, cx).await,
         ["full-screen", asked] => respond_full_screen(asked, dashboard, cx).await,
         _ => respond_executed(line, &words, dashboard, cx).await,
     }
+}
+
+/// Saves a picture of the page once it has what it draws.
+async fn respond_screenshot(
+    path: &str,
+    dashboard: &Entity<LiveDashboard>,
+    cx: &mut gpui::AsyncWindowContext,
+) -> Option<String> {
+    let settled = settle(dashboard, cx, Settled::Page).await?;
+    // The picture is of what the window draws, so no layer may carry a chart meanwhile.
+    let _cover = cx
+        .update(|_, cx| crate::live_plot_glide::Cover::raise(cx))
+        .ok()?;
+    // Two frames apart, so rows measured in the first frame lay out in the second.
+    cx.update(|window, cx| draw(dashboard, window, cx)).ok()?;
+    cx.background_executor().timer(SETTLE).await;
+    cx.update(|window, cx| {
+        draw(dashboard, window, cx);
+        screenshot(window, path, settled)
+    })
+    .ok()
+}
+
+/// Saves a picture of the page as it stands, so what a reader sees while it reads can be judged.
+fn respond_screenshot_at_once(
+    path: &str,
+    dashboard: &Entity<LiveDashboard>,
+    cx: &mut gpui::AsyncWindowContext,
+) -> Option<String> {
+    let _cover = cx
+        .update(|_, cx| crate::live_plot_glide::Cover::raise(cx))
+        .ok()?;
+    cx.update(|window, cx| {
+        let settled = page_settled(dashboard.read(cx));
+        // Rows measured in the first frame lay out in the second.
+        draw(dashboard, window, cx);
+        draw(dashboard, window, cx);
+        screenshot(window, path, settled)
+    })
+    .ok()
 }
 
 /// Answers once the page has what it draws and has drawn it.
@@ -1172,7 +1198,7 @@ const HELP: &[&str] = &[
     "full-screen on|off",
     "zoom",
     "wait",
-    "screenshot PATH",
+    "screenshot PATH [at-once]",
     "capture PATH",
     "quit",
 ];
