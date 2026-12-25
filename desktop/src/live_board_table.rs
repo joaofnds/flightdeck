@@ -151,6 +151,10 @@ pub(crate) struct TableState {
 /// How wide the parts of a table's row are, and the readings it has room for.
 #[derive(Clone, Copy)]
 struct Widths {
+    /// The room of what opens a row, none in a list whose rows hold nothing.
+    chevron: f32,
+    /// The room of what says the row's color in the charts, none in a list of what they don't draw.
+    swatch: f32,
     meter: f32,
     extra: f32,
     measured: [Column; COLUMNS_MEASURED_MAX],
@@ -169,6 +173,12 @@ impl Widths {
             (48.0, 0.0)
         };
         let mut widths = Self {
+            chevron: if list == TableList::Processes {
+                0.0
+            } else {
+                CHEVRON
+            },
+            swatch: if list == TableList::Apps { SWATCH } else { 0.0 },
             meter,
             extra,
             measured: Column::measured(list),
@@ -190,7 +200,14 @@ impl Widths {
     fn name(self, table: Pixels) -> Pixels {
         let readings = self.columns().map(|column| self.column(column));
         let taken = readings.fold(px(0.0), |taken, width| taken + width);
-        table - px(2.0 * ROW_PADDING + CHEVRON + SWATCH + 2.0 * NAME_GAP + self.meter) - taken
+        table - px(2.0 * ROW_PADDING + self.name_left() + NAME_GAP + self.meter) - taken
+    }
+
+    /// How far into a row its name stands, where nothing opened holds it.
+    const fn name_left(self) -> f32 {
+        let before = self.chevron + self.swatch;
+        // With nothing before them the names stand under the names of the lists.
+        if before > 0.0 { before + NAME_GAP } else { 0.0 }
     }
 
     fn columns(self) -> impl Iterator<Item = Column> {
@@ -501,8 +518,8 @@ impl LiveDashboard {
             .items_center()
             .bg(rgb(ink::RAISED))
             .text_size(px(11.0))
-            // The heading stands over the names, past the swatch each has.
-            .child(div().w(px(CHEVRON + SWATCH + NAME_GAP)).flex_shrink_0())
+            // The heading stands over the names.
+            .child(div().w(px(widths.name_left())).flex_shrink_0())
             .child(div().flex_1().min_w_0().h_full().flex().child(name))
             .child(div().w(px(widths.meter)).flex_shrink_0())
             .children(measured)
@@ -523,6 +540,7 @@ impl LiveDashboard {
             return Vec::new();
         };
         let meter = self.board_meter();
+        let list = self.board.table.listed.list;
         let shown = listed.get(range).unwrap_or(&[]);
         shown
             .iter()
@@ -531,10 +549,10 @@ impl LiveDashboard {
                     Shows::Awaited => {
                         return Some(board_table_awaited(row.depth).into_any_element());
                     }
-                    Shows::Search => return Some(self.board_table_search(cx)),
+                    Shows::Search => return Some(self.board_table_search(widths, cx)),
                     Shows::App | Shows::Every(..) | Shows::Under(..) | Shows::Rest(_) => {}
                 }
-                let look = RowLook::of(row, table)?.singled(self.board_singled_color());
+                let look = RowLook::of(row, (list, table))?.singled(self.board_singled_color());
                 let id = board_table_row_id(row, table);
                 let opens = row.opens(table);
                 let chevron = opens
@@ -619,7 +637,7 @@ impl LiveDashboard {
 
     /// The row that leads to the search of every process the recording holds, with what the user
     /// looks for in the table already in its field.
-    fn board_table_search(&self, cx: &Context<Self>) -> AnyElement {
+    fn board_table_search(&self, widths: Widths, cx: &Context<Self>) -> AnyElement {
         let text = self.board.table.find_text.trim().to_owned();
         let words = search_words(&text);
         let row = div()
@@ -630,7 +648,7 @@ impl LiveDashboard {
             .h(px(ROW_HEIGHT))
             .pr(px(ROW_PADDING))
             // It stands under the names.
-            .pl(px(ROW_PADDING + CHEVRON + NAME_GAP))
+            .pl(px(ROW_PADDING + widths.name_left()))
             .flex()
             .items_center()
             .text_color(rgb(ink::LABEL))
@@ -894,10 +912,10 @@ struct RowLook<'a> {
 }
 
 impl<'a> RowLook<'a> {
-    /// The look of `row`, none for one whose owner the `table` no longer holds.
-    fn of(row: &'a TableRow, table: &'a BoardTable) -> Option<Self> {
+    /// The look of `row` of `list`, none for one whose owner the `table` no longer holds.
+    fn of(row: &'a TableRow, (list, table): (TableList, &'a BoardTable)) -> Option<Self> {
         let owner = row.owner(table)?;
-        let color = |owner: &BoardApp| owner.color.map_or(ink::OTHER_APPS, charts::color);
+        let color = |owner: &BoardApp| row_color(list, owner);
         Some(Self {
             owner,
             // The darker half of the tints Where it went gives an App's programs.
@@ -931,6 +949,13 @@ impl<'a> RowLook<'a> {
         };
         Self { color, ..self }
     }
+}
+
+/// The color of `owner` in `list`. The charts give no process a color, so the kernel's time, which
+/// stands among the processes as its App, has none there either.
+fn row_color(list: TableList, owner: &BoardApp) -> u32 {
+    let color = owner.color.filter(|_| list != TableList::Processes);
+    color.map_or(ink::OTHER_APPS, charts::color)
 }
 
 /// The row under one opened while what ran in it is still being read.
@@ -990,7 +1015,7 @@ fn board_table_row(
         .px(px(ROW_PADDING))
         .flex()
         .items_center()
-        .child(
+        .children((widths.chevron > 0.0).then(|| {
             div()
                 .flex_shrink_0()
                 .flex()
@@ -999,20 +1024,21 @@ fn board_table_row(
                 // The chevron stands closer to the edge than a name would.
                 .ml(px(-CHEVRON / 4.0))
                 .mr(px(CHEVRON / 4.0))
-                .children(chevron),
-        )
-        .child(
+                .children(chevron)
+        }))
+        .children((widths.swatch > 0.0).then(|| {
             div()
                 .flex_shrink_0()
-                .size(px(SWATCH))
+                .size(px(widths.swatch))
                 .rounded(px(2.0))
-                .when(look.keyed, |swatch| swatch.bg(rgb(color))),
-        )
+                .when(look.keyed, |swatch| swatch.bg(rgb(color)))
+        }))
         .child(
             div()
                 .flex_1()
                 .min_w_0()
-                .px(px(NAME_GAP))
+                .when(widths.name_left() > 0.0, |name| name.pl(px(NAME_GAP)))
+                .pr(px(NAME_GAP))
                 .truncate()
                 .text_color(rgb(name_ink))
                 .child(owner.name.clone()),

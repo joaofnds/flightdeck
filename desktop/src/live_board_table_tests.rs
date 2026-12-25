@@ -1,8 +1,8 @@
 use gpui::px;
 
-use super::{NAME_WIDTH_MIN, Widths, note_fits};
-use crate::live_board::Column;
-use crate::live_projection::TableList;
+use super::{NAME_WIDTH_MIN, Widths, note_fits, row_color};
+use crate::live_board::{Column, ink};
+use crate::live_projection::{BoardApp, TableList};
 
 fn columns(table: f32, sorted: Column) -> Vec<Column> {
     Widths::of(px(table), TableList::Apps, sorted)
@@ -62,4 +62,31 @@ fn a_note_without_the_room_leaves_out_whole_words() {
     let span = "averages, 05:10 – 05:20";
     assert_eq!(fits(span, 70.0).as_deref(), Some("averages"));
     assert_eq!(fits("at 05:01:40", 30.0), None);
+}
+
+#[test]
+fn a_list_keeps_no_room_for_what_its_rows_never_have() {
+    // Goal: no list stands indented past an empty column. Method: lay out each at one width.
+    let table = px(535.0);
+    let laid = |list| Widths::of(table, list, Column::Processor);
+
+    let [apps, programs, processes] =
+        [TableList::Apps, TableList::Programs, TableList::Processes].map(laid);
+
+    assert!(programs.name_left() < apps.name_left());
+    assert!(processes.name_left() < f32::EPSILON);
+    assert!(processes.name(table) > apps.name(table));
+}
+
+#[test]
+fn no_process_has_a_color_the_charts_never_draw() {
+    // Goal: the kernel's time is no louder among the processes than the processes are.
+    // Method: read a colored row as an App and as the one of the processes it stands for.
+    let kernel = BoardApp {
+        color: Some("#5b9bff"),
+        ..BoardApp::together("kernel_task".to_owned(), &[])
+    };
+
+    assert_eq!(row_color(TableList::Apps, &kernel), 0x5b_9bff);
+    assert_eq!(row_color(TableList::Processes, &kernel), ink::OTHER_APPS);
 }
