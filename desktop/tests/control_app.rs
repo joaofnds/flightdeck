@@ -251,7 +251,7 @@ usage user_ns 300000000
         app.ask("wait");
 
         assert_eq!(app.refusal("type q"), "nothing takes the key 'q'");
-        app.ask("press Find an app or a program");
+        app.ask("press Find an app, a program or a process");
         app.ask("type Café 2");
         assert_eq!(app.ask("controls find an app")[0]["value"], "Café 2");
 
