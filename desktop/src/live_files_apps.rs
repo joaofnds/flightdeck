@@ -335,16 +335,36 @@ impl OwnersDrawn {
 /// with this they all read alike.
 const APPLE_PREFIX: &str = "com.apple.";
 
-/// The name of the App of key `key` of kind `kind` on its line, a bundle's without its `.app` and
-/// one of macOS without the prefix Apple gives its own.
+/// How many digits the hash has that `cargo` ends the name of a test or an example program with.
+const BUILD_HASH_DIGITS: usize = 16;
+/// How many of them a line keeps, which tells two builds of one program apart.
+const BUILD_HASH_KEPT: usize = 4;
+
+/// The name of the App of key `key` of kind `kind` on its line, a bundle's without its `.app`, one
+/// of macOS without the prefix Apple gives its own, and one a build ended in a hash with only its
+/// first digits.
 #[must_use]
 pub fn app_name(kind: KeyKind, key: &[u8]) -> String {
     let name = app_display_name(kind, key);
     let stem = name.strip_suffix(".app").unwrap_or(&name);
-    match stem.strip_prefix(APPLE_PREFIX) {
-        Some(own) if !own.is_empty() => own.to_owned(),
-        _ => stem.to_owned(),
+    let own = match stem.strip_prefix(APPLE_PREFIX) {
+        Some(own) if !own.is_empty() => own,
+        _ => stem,
+    };
+    match own.rsplit_once('-') {
+        Some((program, hash)) if !program.is_empty() && build_hash(hash) => {
+            format!("{program}-{}", &hash[..BUILD_HASH_KEPT])
+        }
+        _ => own.to_owned(),
     }
+}
+
+/// Whether `text` is a hash as `cargo` writes one.
+fn build_hash(text: &str) -> bool {
+    text.len() == BUILD_HASH_DIGITS
+        && text
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// The name of the App of key `key` of kind `kind` as its files name it, a bundle's with its

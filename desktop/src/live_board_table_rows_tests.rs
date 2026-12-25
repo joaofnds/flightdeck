@@ -129,17 +129,43 @@ fn a_tenth_program_takes_the_row_that_would_count_it() {
 #[test]
 fn a_search_finds_a_program_by_the_name_macos_gives_it() {
     // Goal: a name read elsewhere on the Mac finds the row that shows a shorter one.
-    // Method: list a program under its short name and search for each.
-    let exact = b"com.apple.WebKit.GPU".to_vec();
-    let short = crate::live_projection::app_name(KeyKind::Executable, &exact);
-    assert_eq!(short, "WebKit.GPU");
-    let mut web = program(&short, Some(1.0));
-    web.key.1 = exact;
-    let mut table = table(None);
-    table.every = Some((TableList::Programs, vec![web]));
+    // Method: list a program of macOS and one a build named under their short names, and search for
+    // each by both.
+    for (exact, short) in [
+        ("com.apple.WebKit.GPU", "WebKit.GPU"),
+        ("flightdeck-a1f1cd4a2e9c8fd0", "flightdeck-a1f1"),
+    ] {
+        let key = exact.as_bytes().to_vec();
+        assert_eq!(
+            crate::live_projection::app_name(KeyKind::Executable, &key),
+            short
+        );
+        let mut listed = program(short, Some(1.0));
+        listed.key.1 = key;
+        let mut table = table(None);
+        table.every = Some((TableList::Programs, vec![listed]));
 
-    for find in ["webkit.gpu", "com.apple.WebKit"] {
-        assert_eq!(names_listed(&table, find, &PROGRAMS), ["WebKit.GPU"]);
+        for find in [short.to_lowercase(), exact.to_owned()] {
+            assert_eq!(names_listed(&table, &find, &PROGRAMS), [short]);
+        }
+    }
+}
+
+#[test]
+fn a_line_shortens_only_a_name_that_ends_in_the_hash_of_a_build() {
+    // Goal: a hash gives its room to the name, and no other name loses its end.
+    // Method: name programs whose ends are nearly the hash `cargo` writes, and an App beside them.
+    let name = |name: &str| crate::live_projection::app_name(KeyKind::Executable, name.as_bytes());
+    assert_eq!(name("trunk_git-f48f1ca735e29302"), "trunk_git-f48f");
+    for kept in [
+        "trunk_git-f48f1ca735e2930",
+        "trunk_git-F48F1CA735E29302",
+        "f48f1ca735e29302",
+        "-f48f1ca735e29302",
+        "com.apple.",
+        "SetStoreUpdateService",
+    ] {
+        assert_eq!(name(kept), kept);
     }
 }
 
