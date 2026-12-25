@@ -112,11 +112,14 @@ const TIME_INTERVALS: [u64; 26] = [
 pub(crate) fn time_labels(ticks: &[(f32, u64)], width: f32) -> Vec<(f32, String)> {
     let mut labels = tick_labels(ticks);
     labels.retain(|(share, label)| {
-        let characters = u16::try_from(label.len()).map_or(f32::MAX, f32::from);
-        let half = characters * TIME_LABEL_SIZE * TIME_GLYPH_WIDTH / 2.0;
-        width * *share + half <= width + TIME_LABEL_ROOM
+        width * *share + time_label_width(label) / 2.0 <= width + TIME_LABEL_ROOM
     });
     labels
+}
+
+pub(crate) fn time_label_width(label: &str) -> f32 {
+    let characters = u16::try_from(label.len()).map_or(f32::MAX, f32::from);
+    characters * TIME_LABEL_SIZE * TIME_GLYPH_WIDTH
 }
 
 pub(crate) fn paint_time_labels(

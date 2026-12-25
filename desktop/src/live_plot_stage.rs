@@ -418,7 +418,9 @@ impl Clip {
         let way = plotted.way;
         let passed = now.saturating_duration_since(way.from).as_secs_f64();
         for (layer, sprite) in self.pictures.iter().zip(sprites) {
-            let across = |right: f64| sprite.track.across(plotted.measure.left(right)) / scale;
+            let reach = f64::from(f32::from(sprite.area.reach()));
+            let across =
+                |right: f64| reach + sprite.track.across(plotted.measure.left(right)) / scale;
             let top = (f64::from(f32::from(sprite.top)) * scale).round() / scale;
             layer.setPosition(CGPoint::new(across(way.reach().end), top));
             if way.steps.len() == 1 {

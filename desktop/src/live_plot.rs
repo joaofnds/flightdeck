@@ -18,7 +18,7 @@ use gpui::{
 use num_traits::ToPrimitive;
 
 use crate::chart_axes::{LABEL_LINE, TIME_LABEL_TOP, TimeWindow, tick_seconds};
-use crate::charts::content::{Content, Strip};
+use crate::charts::content::{Content, Strip, TIMES_REACH, Times};
 use crate::charts::picture::{self, Bitmap, Spaces};
 #[cfg(feature = "automation")]
 use crate::charts::redrawn::redrawn;
@@ -267,6 +267,10 @@ impl Edge {
         }
     }
 
+    const fn stands(&self) -> bool {
+        matches!(self.course, Edging::Stands(_))
+    }
+
     fn right(&self, now: Instant) -> f64 {
         match self.course {
             Edging::Stands(right) => right,
@@ -337,9 +341,20 @@ impl Area {
         match self {
             Self::Plot => plot,
             Self::Labels => Bounds::new(
-                point(plot.left(), plot.bottom() + px(TIME_LABEL_TOP)),
-                size(plot.size.width, px(LABEL_LINE)),
+                point(
+                    plot.left() - self.reach(),
+                    plot.bottom() + px(TIME_LABEL_TOP),
+                ),
+                size(plot.size.width + self.reach() * 2.0, px(LABEL_LINE)),
             ),
+        }
+    }
+
+    /// How far it reaches past the plot at each end.
+    pub(crate) const fn reach(self) -> Pixels {
+        match self {
+            Self::Plot => Pixels::ZERO,
+            Self::Labels => TIMES_REACH,
         }
     }
 }
@@ -638,6 +653,7 @@ impl Plots {
         let alone = shown.look == Look::Mini;
         let labelled = chart.plotted.as_ref();
         let labelled = labelled.is_some_and(|plotted| plotted.content.labelled());
+        let passing = labelled && edge.is_some_and(|edge| !edge.stands());
         let panel = Rc::clone(&shown.panel);
         let element = canvas(
             move |bounds, window, _| {
@@ -653,7 +669,7 @@ impl Plots {
                 if let Some(painting) = painting.filter(Painting::shows) {
                     report(&panel, painting.paint(plot, window));
                 }
-                if labelled {
+                if passing {
                     paint_label_fades(plot, window);
                 }
             },
@@ -685,9 +701,12 @@ impl Plots {
         };
         let view = edge.view();
         let look = shown.look;
-        let ticks = tick_seconds(edge.window.span, f32::from(shown.size.width));
+        let times = Times {
+            every_seconds: tick_seconds(edge.window.span, f32::from(shown.size.width)),
+            stand: edge.stands(),
+        };
         let content =
-            |strip: Strip| Content::of((shown.panel.reached(), look), (strip, &view), ticks);
+            |strip: Strip| Content::of((shown.panel.reached(), look), (strip, &view), times);
         let size = (measure.pixels_per_second, shown.size.height, self.scale);
         let strip = Strip::around(&view, size);
 
@@ -923,18 +942,12 @@ fn move_on(page: WeakEntity<LiveDashboard>, cx: &App) {
     next.detach();
 }
 
-/// How far from the ends of its row a passing time begins to fade.
-const LABEL_FADE: Pixels = px(20.0);
-
-/// Has the times under `plot` fade out toward its ends, where the curves above them end too.
+/// Has the times that pass under `plot` fade out as they leave it.
 fn paint_label_fades(plot: Bounds<Pixels>, window: &mut Window) {
     let row = Area::Labels.bounds(plot);
     let ink = gpui::Hsla::from(rgb(ink::MODULE));
-    let left = Bounds::from_corners(row.origin, point(row.left() + LABEL_FADE, row.bottom()));
-    let right = Bounds::from_corners(
-        point(row.right() - LABEL_FADE, row.top()),
-        row.bottom_right(),
-    );
+    let left = Bounds::from_corners(row.origin, point(plot.left(), row.bottom()));
+    let right = Bounds::from_corners(point(plot.right(), row.top()), row.bottom_right());
     for (bounds, degrees) in [(left, 90.0), (right, 270.0)] {
         let stops = [
             gpui::linear_color_stop(ink, 0.0),

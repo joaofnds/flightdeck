@@ -12,7 +12,8 @@ use super::{
     CURVE_WIDTH_MIN, CurveLook, CurveReading, Panel, ReadingClock, RunPoint, Scale, line_curves,
     panel_clock, prepare_lines, window_fraction,
 };
-use crate::chart_axes::{self, TIME_LABEL_WIDTH};
+use crate::chart_axes::{self, TIME_LABEL_WIDTH, time_label_width};
+use crate::live_board::MODULE_PADDING;
 use crate::live_plot::Look;
 use crate::live_plot::time::seconds_f64;
 
@@ -111,6 +112,20 @@ impl Strip {
     }
 }
 
+/// The times under a plot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Times {
+    /// How long after one the next stands.
+    pub every_seconds: u64,
+    /// Whether they stand still, where one cut by an end of its row would stay cut. One that
+    /// passes is soon whole or gone.
+    pub stand: bool,
+}
+
+/// How far the row of times reaches past its plot at each end, which is the room its module leaves
+/// there. A time stands around its second, so one at an edge of the plot needs it.
+pub(crate) const TIMES_REACH: Pixels = px(MODULE_PADDING);
+
 /// A point of a curve, at the end of the seconds it stands for.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Dot {
@@ -165,13 +180,34 @@ pub(crate) struct Content {
     pub(super) labels: Vec<(u64, String)>,
 }
 
+impl Times {
+    /// The times under what a plot shows over `view`, for a picture of `strip`.
+    fn labels(self, strip: Strip, view: &Range<f64>) -> Vec<(u64, String)> {
+        let labels = strip.for_labels();
+        let ticks = chart_axes::ticks_within(&(labels.first..labels.end), self.every_seconds);
+        let label = |second| (second, chart_axes::tick_label(second, self.every_seconds));
+        let mut labels: Vec<_> = ticks.into_iter().map(label).collect();
+        if self.stand {
+            let reach = f64::from(f32::from(TIMES_REACH));
+            let points = |seconds: f64| seconds * strip.pixels_per_second / f64::from(strip.scale);
+            let row = -reach..points(view.end - view.start) + reach;
+            labels.retain(|(second, label)| {
+                let middle = points(seconds_f64(*second) - view.start);
+                let half = f64::from(time_label_width(label)) / 2.0;
+                row.start <= middle - half && middle + half <= row.end
+            });
+        }
+        labels
+    }
+}
+
 impl Content {
     /// What `panel` draws over `strip`, to a scale that holds what a plot shows of it over
-    /// `view`, with a time label every `tick_seconds`.
+    /// `view`, with `times` under it.
     pub(crate) fn of(
         (panel, look): (&Panel, Look),
         (strip, view): (Strip, &Range<f64>),
-        tick_seconds: u64,
+        times: Times,
     ) -> Self {
         let mut content = Self {
             strip,
@@ -215,13 +251,8 @@ impl Content {
             (content.height(value).min(lowest), ink)
         };
         content.rules = rules.map(rule).collect();
-        content.ticks = chart_axes::ticks_within(&(strip.first..strip.end), tick_seconds);
-        let labels = strip.for_labels();
-        let labelled = chart_axes::ticks_within(&(labels.first..labels.end), tick_seconds);
-        let labelled = labelled.into_iter();
-        content.labels = labelled
-            .map(|second| (second, chart_axes::tick_label(second, tick_seconds)))
-            .collect();
+        content.ticks = chart_axes::ticks_within(&(strip.first..strip.end), times.every_seconds);
+        content.labels = times.labels(strip, view);
         content
     }
 
