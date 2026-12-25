@@ -80,3 +80,35 @@ fn a_press_shows_the_stretch_in_every_graph(cx: &mut TestAppContext) {
     assert_eq!(window.span, 35);
     board.close();
 }
+
+#[gpui::test]
+fn a_list_that_fits_its_module_leaves_the_wheel_to_the_page(cx: &mut TestAppContext) {
+    // Goal: the page scrolls wherever the pointer is, but over a list that scrolls itself, and
+    // a list whose last row is in view never looks like one that goes on. Method: stand a list of
+    // one over a module that ends below the window, look for the fade over the last row, and turn
+    // the wheel down over the list.
+    let mut board = open(cx, "happened-wheel");
+    board.page.update(&mut board.context, |page, cx| {
+        page.board
+            .dashboard
+            .modules
+            .push((Module::ThisMac, place(0, 8, 6, 60)));
+        cx.notify();
+    });
+    board.context.run_until_parked();
+    let happening = board.context.debug_bounds("board-happening:0").unwrap();
+
+    let fades = board.context.debug_bounds("rows-fade").is_some();
+    board.context.simulate_event(gpui::ScrollWheelEvent {
+        position: happening.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.0), gpui::px(-40.0))),
+        ..Default::default()
+    });
+    board.context.run_until_parked();
+
+    let scrolled = board
+        .page
+        .read_with(&board.context, |page, _| page.board.scrolled);
+    assert_eq!((fades, scrolled), (false, gpui::px(40.0)));
+    board.close();
+}

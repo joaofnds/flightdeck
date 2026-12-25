@@ -726,7 +726,14 @@ impl LiveDashboard {
 /// Whether a module's list has rows under its last one in view.
 pub(crate) fn rows_go_on(scroll: &gpui::UniformListScrollHandle) -> bool {
     let handle = scroll.0.borrow().base_handle.clone();
-    handle.offset().y > -handle.max_offset().y
+    rows_end_below(handle.offset().y, handle.max_offset().y)
+}
+
+/// Whether a list scrolled to `offset` ends below its module, where `offset_max` is how far it
+/// scrolls. `Pixels` orders minus zero before zero, so an `offset` compared with minus
+/// `offset_max` would find more rows in a list that fits.
+fn rows_end_below(offset: Pixels, offset_max: Pixels) -> bool {
+    offset + offset_max > px(0.0)
 }
 
 /// Keeps the wheel from moving the page while a module's list still has rows to scroll to.
@@ -740,11 +747,10 @@ pub(crate) fn rows_keep_wheel(
     let distance = event.delta.pixel_delta(window.line_height()).y;
     let after = handle.offset().y;
     let before = after - distance;
-    let end = -handle.max_offset().y;
     let moved = if distance > px(0.0) {
         before < px(0.0)
     } else {
-        before > end
+        rows_end_below(before, handle.max_offset().y)
     };
     if moved {
         cx.stop_propagation();
@@ -755,6 +761,7 @@ pub(crate) fn rows_keep_wheel(
 pub(crate) fn rows_fade() -> Div {
     let module: gpui::Hsla = rgb(ink::MODULE).into();
     div()
+        .debug_selector(|| "rows-fade".into())
         .absolute()
         .left_0()
         .right_0()
