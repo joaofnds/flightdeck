@@ -127,6 +127,23 @@ fn a_tenth_program_takes_the_row_that_would_count_it() {
 }
 
 #[test]
+fn a_search_finds_a_program_by_the_name_macos_gives_it() {
+    // Goal: a name read elsewhere on the Mac finds the row that shows a shorter one.
+    // Method: list a program under its short name and search for each.
+    let exact = b"com.apple.WebKit.GPU".to_vec();
+    let short = crate::live_projection::app_name(KeyKind::Executable, &exact);
+    assert_eq!(short, "WebKit.GPU");
+    let mut web = program(&short, Some(1.0));
+    web.key.1 = exact;
+    let mut table = table(None);
+    table.every = Some((TableList::Programs, vec![web]));
+
+    for find in ["webkit.gpu", "com.apple.WebKit"] {
+        assert_eq!(names_listed(&table, find, &PROGRAMS), ["WebKit.GPU"]);
+    }
+}
+
+#[test]
 fn a_search_finds_apps_and_the_programs_of_an_opened_one() {
     // Goal: the user finds a name wherever the table shows it.
     // Method: search for a program, an App and a name nothing has.

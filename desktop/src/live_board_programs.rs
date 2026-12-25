@@ -11,7 +11,7 @@ use super::{Page, points_holding};
 use crate::live_dashboard::LiveDashboard;
 use crate::live_graphs::shipped;
 use crate::live_projection::files_projection::files_whole_spans;
-use crate::live_projection::{AppKeyed, BoardRanks, app_display_name, app_name, board_leader};
+use crate::live_projection::{AppKeyed, BoardRanks, app_name, board_leader};
 use crate::live_simple::flow::MAIN_PROGRAM;
 
 /// The chart whose leading App a page splits, or the App it singles out, and the second it speaks
@@ -65,7 +65,7 @@ impl Programs {
             let Some(sum) = ranked.reading(group).sum.to_f32() else {
                 unreachable!("every sum fits in a float");
             };
-            let program = app_display_name(group.kind, &group.key);
+            let program = app_name(group.kind, &group.key);
             (program_name(&name, program), sum)
         });
         let mut parts: Vec<(String, f32)> = sums.filter(|(_, sum)| *sum > 0.0).collect();

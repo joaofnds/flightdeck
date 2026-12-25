@@ -5,7 +5,9 @@ use recording_files::read::OwnerProcess;
 
 use crate::live_board::Sort;
 use crate::live_dashboard::Wanted;
-use crate::live_projection::{BoardApp, BoardTable, Opened, TableList, TableListed};
+use crate::live_projection::{
+    BoardApp, BoardTable, Opened, TableList, TableListed, app_display_name,
+};
 
 /// The most rows listed apart under one opened, past which none is large. A search lists all it
 /// names.
@@ -100,6 +102,21 @@ fn order(sort: Sort, owners: &[BoardApp]) -> Vec<usize> {
     order
 }
 
+/// The name macOS gives what `owner` ran, which the row may shorten.
+fn exact_name(owner: &BoardApp) -> Option<String> {
+    let (kind, key) = &owner.key;
+    match OwnerProcess::of(*kind, key) {
+        Some(process) => Some(app_display_name(
+            KeyKind::Executable,
+            process.executable_name,
+        )),
+        None if [KeyKind::Bundle, KeyKind::Executable].contains(kind) => {
+            Some(app_display_name(*kind, key))
+        }
+        None => None,
+    }
+}
+
 /// What the rows are taken from.
 struct Listed<'a> {
     table: &'a BoardTable,
@@ -112,6 +129,7 @@ impl Listed<'_> {
     fn names(&self, owner: &BoardApp) -> bool {
         self.find.is_empty()
             || owner.name.to_lowercase().contains(self.find)
+            || exact_name(owner).is_some_and(|name| name.to_lowercase().contains(self.find))
             || owner
                 .pid
                 .is_some_and(|pid| pid.to_string().contains(self.find))

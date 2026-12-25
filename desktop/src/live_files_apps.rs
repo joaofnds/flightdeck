@@ -331,13 +331,19 @@ impl OwnersDrawn {
     }
 }
 
-/// The name of the App of key `key` of kind `kind` on its line, a bundle's without its `.app`.
+/// What opens the names of many programs of macOS itself. A list cuts a long name at its end, so
+/// with this they all read alike.
+const APPLE_PREFIX: &str = "com.apple.";
+
+/// The name of the App of key `key` of kind `kind` on its line, a bundle's without its `.app` and
+/// one of macOS without the prefix Apple gives its own.
 #[must_use]
 pub fn app_name(kind: KeyKind, key: &[u8]) -> String {
     let name = app_display_name(kind, key);
-    match name.strip_suffix(".app") {
-        Some(stem) => stem.to_owned(),
-        None => name,
+    let stem = name.strip_suffix(".app").unwrap_or(&name);
+    match stem.strip_prefix(APPLE_PREFIX) {
+        Some(own) if !own.is_empty() => own.to_owned(),
+        _ => stem.to_owned(),
     }
 }
 

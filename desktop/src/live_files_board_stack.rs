@@ -11,9 +11,7 @@ use recording_files::summary::measure;
 use super::super::super::super::{LineReach, Observations, Reading, Specification, reading};
 use super::super::super::board_charts::{graph_specification, mac_line, memory_limits, plot};
 use super::super::super::cpu_count;
-use super::super::{
-    AppKeyed, OwnerObservations, Owners, OwnersDrawn, app_display_name, app_name, owner_line_name,
-};
+use super::super::{AppKeyed, OwnerObservations, Owners, OwnersDrawn, app_name, owner_line_name};
 use super::{BoardAsked, BoardColors};
 use crate::charts::board::{BoardPlot, Limit};
 use crate::live_graphs::{Graph, Split};
@@ -58,13 +56,11 @@ impl StackNames {
 /// What a graph calls the owner of key `key` of kind `kind`. Processes of one program differ by
 /// their pids, as other tools name them.
 fn owner_name(by: By, (kind, key): (KeyKind, &[u8])) -> String {
-    if by == By::App {
+    let process = OwnerProcess::of(kind, key).filter(|_| by != By::App);
+    let Some(process) = process else {
         return app_name(kind, key);
-    }
-    let Some(process) = OwnerProcess::of(kind, key) else {
-        return app_display_name(kind, key);
     };
-    let program = app_display_name(KeyKind::Executable, process.executable_name);
+    let program = app_name(KeyKind::Executable, process.executable_name);
     format!("{program} {}", process.pid)
 }
 
