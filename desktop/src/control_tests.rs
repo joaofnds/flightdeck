@@ -1953,38 +1953,43 @@ fn a_range_stops_at_the_oldest_second_kept(cx: &mut TestAppContext) {
 fn process_find_lists_the_processes_of_the_range(cx: &mut TestAppContext) {
     // Goal: process find opens the process search, as the last row of the table's processes does,
     // and page answers what the search shows: what it covers, its controls and the processes it
-    // lists.
+    // lists, once wait says the search has ended.
     // Method: record three seconds of every reading, whose two Apps run one process each, send
-    // process find, and read the search from page.
+    // process find and wait, and read the search from page.
     let mut harness = ControlHarness::setup(cx);
     harness.driver.draw_every_reading_to(10_000);
     let before = harness.driver.page();
 
     harness.driver.result("process find");
+    harness.driver.result("wait");
 
     let search = harness.driver.page()["process"].clone();
     assert!(before["process"].is_null());
     assert_eq!(search["search"], "");
     assert_eq!(search["controls"], json!(["apps"]));
-    assert_eq!(search["caption"], "2 processes");
+    assert_eq!(search["caption"], "2 processes, the busiest first");
     assert_eq!(
         search["results"],
         json!([
             {
-                "process": "00000000000000000000000000000001:100",
-                "name": "every",
-                "context": "Every",
-                "seen": "03:46:38 – 03:46:40",
-                "pid": 100,
-                "id": 100,
-            },
-            {
                 "process": "00000000000000000000000000000001:101",
                 "name": "alpha",
                 "context": "Alpha",
+                "cpu_time": "20 ms",
+                "memory_highest": "6 MB",
                 "seen": "03:46:38 – 03:46:40",
                 "pid": 101,
                 "id": 101,
+            },
+            {
+                "process": "00000000000000000000000000000001:100",
+                "name": "every",
+                "context": "Every",
+                "cpu_time": "10 ms",
+                "memory_highest": "3 MB",
+                "seen": "03:46:38 – 03:46:40",
+                "pid": 100,
+                "id": 100,
             },
         ])
     );
@@ -2044,7 +2049,7 @@ fn process_open_shows_the_counters_of_a_listed_process(cx: &mut TestAppContext) 
         })
     );
     assert!(listed["detail"].is_null());
-    assert_eq!(listed["caption"], "2 processes");
+    assert_eq!(listed["caption"], "2 processes, the busiest first");
     harness.teardown();
 }
 

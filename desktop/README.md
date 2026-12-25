@@ -79,8 +79,8 @@ viewport, the scroll position, Settings state and animation counters. Under `plo
 drawn plot reports its fixed `left` and `right` edges in window points and the last painted
 `limits` of each value axis as `[minimum, maximum]`.
 
-`wait` answers once the page has read what its files hold and has drawn it, and an error after five
-seconds, so send it between a command that changes the page and the one that reads it. A new recording
+`wait` answers once the page has read what its files hold, or the process search has listed what it
+found, and has drawn it, and an error after five seconds, so send it between a command that changes the page and the one that reads it. A new recording
 holds nothing at first, so ask `state` until its `status` is `Live` where a check needs readings.
 Check `error` in `state` if the page fails to load.
 `worker_reads` counts page jobs started and `watch_joins` counts waits for stopped
@@ -156,8 +156,8 @@ gives the key of a process.
 `process find` opens the process search, as the last row of the list of processes does, and
 `process details` presses Details beside the process singled out, which opens the search at its
 card. While the search is open `page` answers under `process` the stretch it
-searches, its text, the controls it shows, then its notice, the results it lists or the card
-of the process picked from them. `process search TEXT` leaves the search field holding the
+searches, its text, the controls it shows, then its notice, the results it lists, the busiest
+first with the CPU time and the most memory of each, or the card of the process picked from them. `process search TEXT` leaves the search field holding the
 text, `process open PROCESS_KEY` presses the result with the key it answers under `process`,
 and `process` with a word of `controls` presses that control: `apps` goes back to the page
 behind, `results` to the results, `whole-range` searches past the held second, and `retry`

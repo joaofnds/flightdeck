@@ -2,6 +2,7 @@
 //! Parts share a single decoder. Open runs add metadata, never another decoded file.
 use super::super::open_cache::{DECODERS, POINT_BYTES_MAX};
 use super::parts::PARTS_MAX;
+use super::search::RANKING_BYTES_MAX;
 use super::{Observation, PAGE_ROWS_MAX};
 use crate::bounds::{
     COALITION_ROWS_MAX, COLUMN_BYTES_MAX, COLUMNS_MAX, EVENTS_MAX, FACTS_BYTES_MAX,
@@ -63,6 +64,8 @@ const _: () = {
     // Stored and decompressed columns can both retain twice their limit, but
     // only one can be growing and still hold its previous allocation.
     let columns = (2 * 2 + 1) * COLUMN_BYTES_MAX;
-    let buffers = OPEN + columns + 3 * (detail + MINUTE + QUERY + 8 * MIB);
-    assert!(buffers + 16 * MIB <= INCIDENT_BYTES_MAX);
+    let read = OPEN + columns + 3 * (detail + MINUTE + 8 * MIB);
+    assert!(read + 3 * QUERY + 16 * MIB <= INCIDENT_BYTES_MAX);
+    // A search holds its ranking where a page holds its rows, and lets no buffer of it grow.
+    assert!(read + RANKING_BYTES_MAX + 16 * MIB <= INCIDENT_BYTES_MAX);
 };

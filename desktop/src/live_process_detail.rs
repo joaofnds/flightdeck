@@ -29,6 +29,7 @@ mod control;
 const PAGE: usize = 8;
 const ROW_HEIGHT: f32 = 26.0;
 const ROW_PADDING: f32 = 12.0;
+const USE_WIDTH: f32 = 88.0;
 const PID_WIDTH: f32 = 72.0;
 const SEEN_WIDTH: f32 = 150.0;
 const UNKNOWN_APP: &str = "Unknown App";
@@ -283,8 +284,9 @@ impl Inspection {
             member.boot, member.identity.unique_id
         );
         let [app, seen] = result_row_context(member);
-        let label = format!("{name}, PID {pid}, seen {seen}");
-        result_cells([name, app, seen, pid.to_string()])
+        let [cpu, memory] = result_row_use(member);
+        let label = format!("{name}, PID {pid}, CPU time {cpu}, most memory {memory}, seen {seen}");
+        result_cells([name, app, cpu, memory, seen, pid.to_string()])
             .id(("process", index))
             .role(gpui::Role::Button)
             .aria_label(label)
@@ -327,7 +329,8 @@ impl Inspection {
                     .pt(px(8.0)),
             )
             .children((!matches.members.is_empty()).then(|| {
-                let headings = ["Name", "App", "Seen", "PID"].map(str::to_owned);
+                let headings = ["Name", "", "CPU time", "Most memory", "Seen", "PID"];
+                let headings = headings.map(str::to_owned);
                 result_cells(headings)
                     .flex_shrink_0()
                     .text_size(px(11.0))
@@ -355,15 +358,15 @@ impl Inspection {
 /// The line over the results, which counts them and says what the search left out.
 fn results_caption(matches: &Matches) -> String {
     let mut caption = match matches.members.len() {
-        0 => "No matching processes in this interval".into(),
+        0 => "No process matches".into(),
         1 => "1 process".into(),
         count if matches.truncated => {
-            format!("The first {count} processes. Type a name or a PID to find others.")
+            format!("The busiest {count} processes. Type a name or a PID to find others")
         }
-        count => format!("{count} processes"),
+        count => format!("{count} processes, the busiest first"),
     };
     if matches.unidentified {
-        caption.push_str(" · without those macOS gave no ID");
+        caption.push_str(". Those macOS gives no ID are left out.");
     }
 
     caption
@@ -386,10 +389,22 @@ fn result_row_context(member: &Member) -> [String; 2] {
     [app, seen]
 }
 
-/// A row of the results, or the headings over them: the program, its App, when it was seen and
-/// its PID.
-fn result_cells([program, app, seen, pid]: [String; 4]) -> Div {
+/// The CPU time a result's process used in the stretch searched and the most memory it had, a
+/// dash for one no reading gave.
+fn result_row_use(member: &Member) -> [String; 2] {
+    let memory = member.memory_bytes.and_then(|bytes| bytes.to_f64());
+    [
+        member.cpu_ns.map(seconds_text),
+        memory.map(crate::live_board::binary_bytes),
+    ]
+    .map(|reading| reading.unwrap_or_else(|| "–".into()))
+}
+
+/// A row of the results, or the headings over them: the program and its App, the CPU time it
+/// used, the most memory it had, when it was seen and its PID.
+fn result_cells([program, app, cpu, memory, seen, pid]: [String; 6]) -> Div {
     let cell = |width: f32| div().w(px(width)).flex_shrink_0().text_right();
+    let quiet = |width: f32| cell(width).text_color(rgb(ink::LABEL));
     div()
         .w_full()
         .h(px(ROW_HEIGHT))
@@ -397,17 +412,26 @@ fn result_cells([program, app, seen, pid]: [String; 4]) -> Div {
         .flex()
         .items_center()
         .gap(px(12.0))
-        .child(div().flex_1().min_w_0().truncate().child(program))
         .child(
             div()
+                .flex()
                 .flex_1()
                 .min_w_0()
-                .truncate()
-                .text_color(rgb(ink::LABEL))
-                .child(app),
+                .gap(px(8.0))
+                .child(div().min_w_0().truncate().child(program))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(rgb(ink::LABEL))
+                        .child(app),
+                ),
         )
-        .child(cell(SEEN_WIDTH).child(seen))
-        .child(cell(PID_WIDTH).child(pid))
+        .child(cell(USE_WIDTH).child(cpu))
+        .child(cell(USE_WIDTH).child(memory))
+        .child(quiet(SEEN_WIDTH).child(seen))
+        .child(quiet(PID_WIDTH).child(pid))
 }
 
 fn group_name(group: &Group) -> String {

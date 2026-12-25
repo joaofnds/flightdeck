@@ -841,10 +841,11 @@ async fn settle(
     Some(false)
 }
 
-/// Whether the page `dashboard` shows has what it draws: the files' read of it, or an error that
-/// says why it has none.
+/// Whether the page `dashboard` shows has what it draws: the files' read of it or the process
+/// search's, or an error that says why it has none.
 pub(crate) fn page_settled(dashboard: &LiveDashboard) -> bool {
-    dashboard.files_read_ended() || dashboard.error.is_some()
+    let read_ended = dashboard.processes_read_ended();
+    read_ended.unwrap_or_else(|| dashboard.files_read_ended()) || dashboard.error.is_some()
 }
 
 /// Draws a frame now. A hidden window gets no display refresh, so without this its hit

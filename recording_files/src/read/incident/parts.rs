@@ -1,5 +1,6 @@
 //! The generation a detail page belongs to. An append changes an open file in place.
 //! A seal or expiry can change which files supply the same seconds.
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::ops::Range;
 use std::os::unix::fs::MetadataExt;
@@ -30,6 +31,8 @@ pub(super) struct Parts {
 #[derive(Debug, PartialEq, Eq)]
 struct Part {
     name: FileName,
+    /// The wall minute the name gives, an open file's the newest it can be.
+    wall_minute: u64,
     version: Version,
     #[cfg(feature = "fixtures")]
     page: Option<journal::Page>,
@@ -49,7 +52,7 @@ const DAY_SECONDS: u64 = 86_400;
 // Even a new part each second of the hour fits. Beyond this bound refuse the read
 // rather than returning a prefix that looks like the whole incident.
 pub(super) const PARTS_MAX: usize = 4_096;
-const _: () = assert!(size_of::<Part>() * PARTS_MAX <= 512 * 1_024);
+const _: () = assert!(size_of::<Part>() * PARTS_MAX <= 576 * 1_024);
 
 impl Parts {
     pub(super) fn read(
@@ -124,6 +127,25 @@ impl Parts {
 
     pub(super) fn len(&self) -> usize {
         self.files.len()
+    }
+
+    /// The parts as they were recorded, each run's after those of the runs before it. Runs have
+    /// no number, so the earliest minute of its parts places each.
+    pub(super) fn recorded_order(&self) -> Vec<usize> {
+        let mut runs = BTreeMap::new();
+        for part in &self.files {
+            let earliest = runs
+                .entry(identity(&part.name).0)
+                .or_insert(part.wall_minute);
+            *earliest = part.wall_minute.min(*earliest);
+        }
+        let mut indexes: Vec<_> = (0..self.files.len()).collect();
+        // The parts of a run stand in order already, which a stable sort keeps.
+        indexes.sort_by_key(|&index| {
+            let (run, _) = identity(&self.files[index].name);
+            (runs[&run], run)
+        });
+        indexes
     }
 
     #[cfg(feature = "fixtures")]
@@ -270,8 +292,14 @@ impl Parts {
 
         for name in names {
             let file = regular_file_opened(directory, &name)?;
+            let wall_minute = match name {
+                FileName::Open { minute_of_day, .. } => plan.open_minute(minute_of_day),
+                FileName::Minute { wall_minute, .. } => wall_minute,
+                _ => unreachable!("only open and minute files hold process rows"),
+            };
             self.files.push(Part {
                 name,
+                wall_minute,
                 version: Version::read(&file)?,
                 #[cfg(feature = "fixtures")]
                 page: None,

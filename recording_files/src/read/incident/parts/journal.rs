@@ -82,12 +82,8 @@ impl Parts {
             check_count(&pages, listing, count)?;
             for index in 0..u32_from_usize(count) {
                 let page = Page { index, ..group };
-                let file = page.file(&pages)?;
-                self.files.push(Part {
-                    name,
-                    version: Version::read(&file)?,
-                    page: Some(page),
-                });
+                self.files
+                    .push(page.part(&pages, name, tables.wall_minute)?);
             }
         }
         self.files
@@ -208,6 +204,16 @@ impl Page {
         } else {
             Name::text(&format!("{file}.{previous}+{tick}.{total}"))
         }
+    }
+
+    /// The part this page of `pages` is, of the file `name` of the wall minute `wall_minute`.
+    fn part(self, pages: &Directory, name: FileName, wall_minute: u64) -> Result<Part, ReadError> {
+        Ok(Part {
+            name,
+            wall_minute,
+            version: Version::read(&self.file(pages)?)?,
+            page: Some(self),
+        })
     }
 
     fn file(self, pages: &Directory) -> Result<File, ReadError> {

@@ -1,17 +1,22 @@
 //! Find process lifetimes named by samples, starts, execs or exits in the displayed interval.
 use std::ops::{Range, RangeInclusive};
 use std::path::Path;
+use std::rc::Rc;
 
 use super::{
     AppKey, DecodedFile, KeyKind, NAME_BYTES_MAX, OpenFileReader, Parts, ProcessIdentity,
-    ReadError, program_of, stamp_of, usize_from_u32,
+    ReadError, Refusal, program_of, stamp_of, usize_from_u32,
 };
-use crate::open_file::{DecodedSecond, FileProcess, OpenTables};
+use crate::open_file::{DecodedSecond, OpenTables};
 use crate::read::ReadingName;
 use crate::second::Tick;
 
+mod ranking;
+pub(super) use ranking::RANKING_BYTES_MAX;
+use ranking::{Observed, Ranking};
+
 /// An executable in one App, retaining its original bytes for an exact detail read.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Group {
     pub kind: KeyKind,
     pub app: Vec<u8>,
@@ -25,29 +30,20 @@ pub struct Member {
     pub identity: ProcessIdentity,
     /// The first and the last wall second of the search that name it.
     pub seen: RangeInclusive<u64>,
+    /// The CPU time it used in those seconds, none where no reading gave it.
+    pub cpu_ns: Option<u64>,
+    /// The highest memory footprint read of it in them, none where no reading gave it.
+    pub memory_bytes: Option<u64>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Matches {
+    /// The members that used the most CPU time, the busiest first.
     pub members: Vec<Member>,
     /// More distinct members matched. A narrower search can reach them.
     pub truncated: bool,
     /// Some matching observations lacked the kernel identity needed to select a lifetime.
     pub unidentified: bool,
-}
-
-/// The members while a search reads, and for each whether only a start or exec has named it
-/// so far. A sample or an exit replaces the identity an earlier start or exec saw.
-struct Found {
-    matches: Matches,
-    image_started: Vec<bool>,
-}
-
-/// One observation of a process: when, and whether only a start or exec named it.
-#[derive(Clone, Copy)]
-struct Seen {
-    wall_second: u64,
-    image_started: bool,
 }
 
 pub const MEMBERS_MAX: usize = 128;
@@ -61,7 +57,8 @@ const _: () = assert!(MATCHES_BYTES_MAX <= 2 * 1_024 * 1_024);
 const SCANS_MAX: usize = 3;
 
 /// Search by exact decimal PID or by part of an executable's name, ignoring case.
-/// Digits also match names. Exact PIDs come first even if the list fills.
+/// Digits also match names. Exact PIDs come first even if the list fills, and the rest by the
+/// CPU time they used.
 /// Empty text includes every name. Cancellation discards the entire result.
 /// The result is of the recording as it stood when the search began to read it.
 ///
@@ -140,15 +137,11 @@ fn search_parts(
 ) -> Result<Option<Matches>, ReadError> {
     let mut reader = OpenFileReader::new();
     let mut file = DecodedFile::for_detail();
-    let mut found = Found::new();
     let text = text.trim();
-    let pid = text.parse::<i32>().ok();
     let name = text.to_lowercase();
-    let unnamed = (KeyKind::Ungrouped, &[][..], &[][..]);
-    let unnamed = group
-        .is_none_or(|group| group.key() == unnamed)
-        .then_some((unnamed, name.is_empty()));
-    for index in 0..parts.len() {
+    let mut ranking = Ranking::new(text.parse::<i32>().ok());
+    // What a process used adds up over files, which only the order they were recorded in allows.
+    for index in parts.recorded_order() {
         if cancelled() {
             return Ok(None);
         }
@@ -158,22 +151,23 @@ fn search_parts(
         }
         parts.decode(path, index, &mut reader, &mut file)?;
         let tables = &file.tables;
-        let groups = search_programs(tables, group, &name);
+        let mut observed = vec![None; tables.processes.len()];
 
         for (tick, second) in tables.ticks.iter().zip(&file.seconds) {
             if cancelled() {
                 return Ok(None);
             }
             if includes(tables, tick, seconds, held, parts.kept_from()) {
-                found.observe_second((&file, tick, second), &groups, unnamed, pid);
+                observe_second(&file, (tick, second), &mut observed)?;
             }
         }
+        ranking.file_add(tables, &search_programs(tables, group, &name), &observed)?;
     }
 
     if cancelled() {
         return Ok(None);
     }
-    Ok(Some(found.finish(pid)))
+    Ok(Some(ranking.finish()))
 }
 
 fn includes(
@@ -189,73 +183,82 @@ fn includes(
         && stamp_of(tables.retention_offset_ns, tick.continuous_ns) >= kept_from
 }
 
-/// Each process a sample, start, exec or exit names, and whether a start or exec named it.
-/// Those find a job that exited before any sample, while its exit may lack the identity
-/// to name it.
-fn search_processes<'a>(
-    file: &'a DecodedFile,
-    second: &DecodedSecond,
-) -> impl Iterator<Item = (FileProcess, bool)> + 'a {
-    let samples = second
-        .processes
-        .clone()
-        .map(|index| (file.process_rows[usize_from_u32(index)].process, false));
-    let events = second.events.clone().filter_map(|index| {
-        let event = &file.events[usize_from_u32(index)];
-        match event.kind {
-            1 | 2 => Some((event.process, true)),
-            3 => Some((event.process, false)),
-            _ => None,
-        }
-    });
-    samples
-        .chain(events)
-        .map(|(index, started)| (file.tables.processes[usize_from_u32(index)], started))
+/// Adds what `second` says of each process a sample, start, exec or exit names to `observed`,
+/// one for each process of the file. The events find a job that exited before any sample.
+fn observe_second(
+    file: &DecodedFile,
+    (tick, second): (&Tick, &DecodedSecond),
+    observed: &mut [Option<Observed>],
+) -> Result<(), Refusal> {
+    let wall_second = super::place_of(&file.tables, tick).name().wall_second;
+    let rows = usize_from_u32(second.processes.start)..usize_from_u32(second.processes.end);
+    for row in &file.process_rows[rows] {
+        let sampled = Observed::sampled(row, tick, wall_second)?;
+        sampled.add_to(&mut observed[usize_from_u32(row.process)])?;
+    }
+    let events = usize_from_u32(second.events.start)..usize_from_u32(second.events.end);
+    for event in &file.events[events] {
+        // An exit may lack the identity a start or an exec names.
+        let image_started = match event.kind {
+            1 | 2 => true,
+            3 => false,
+            _ => continue,
+        };
+        let named = Observed::named(wall_second, image_started);
+        named.add_to(&mut observed[usize_from_u32(event.process)])?;
+    }
+    Ok(())
 }
 
-type GroupKey<'a> = (KeyKind, &'a [u8], &'a [u8]);
-type Candidate<'a> = Option<(GroupKey<'a>, bool)>;
+/// The group each program of a file is in where the search looks in it, and whether the program's
+/// name matches. A process of a group whose name does not match may still match by its PID.
+struct Candidates {
+    programs: Vec<Candidate>,
+    /// What stands for the processes whose program was left out.
+    unnamed: Candidate,
+}
 
-// Search replaces the focused reader's previous-process buffer with one
-// candidate per program. It uses the same decoder and never holds both.
-const _: () = assert!(
-    crate::bounds::PROGRAMS_MAX * size_of::<Candidate<'_>>() + 16 * SEARCH_BYTES_MAX
-        <= crate::bounds::PROCESS_ROWS_MAX * size_of::<(ProcessIdentity, [bool; 2])>()
-);
+type Candidate = Option<(Rc<Group>, bool)>;
+
+impl Candidates {
+    fn of(&self, program: Option<u32>) -> &Candidate {
+        program.map_or(&self.unnamed, |index| &self.programs[usize_from_u32(index)])
+    }
+}
 
 /// Match each dictionary entry once, even when thousands of processes run it
 /// every second. Only names in the result outlive this part.
-fn search_programs<'a>(
-    tables: &'a OpenTables,
-    group: Option<&Group>,
-    name: &str,
-) -> Vec<Candidate<'a>> {
+fn search_programs(tables: &OpenTables, group: Option<&Group>, name: &str) -> Candidates {
     let mut displayed = String::new();
-    tables
-        .programs
-        .iter()
-        .map(|entry| {
-            let program = program_of(&tables.program_text, entry);
-            let key = program.key();
-            let kind = match key {
-                AppKey::Bundle(_) => KeyKind::Bundle,
-                AppKey::Executable(_) => KeyKind::Executable,
-            };
-            let candidate = (kind, key.bytes(), program.executable_name);
-            if group.is_some_and(|group| group.key() != candidate) {
-                return None;
-            }
-            if !name.is_empty() {
-                displayed.clear();
-                model::byte_display::append(&mut displayed, program.executable_name);
-            }
-            Some((
-                candidate,
-                name.is_empty() || displayed.to_lowercase().contains(name),
-            ))
-        })
-        .collect()
+    let mut candidate = |(kind, app, executable): GroupKey<'_>| {
+        if group.is_some_and(|group| group.key() != (kind, app, executable)) {
+            return None;
+        }
+        displayed.clear();
+        model::byte_display::append(&mut displayed, executable);
+        let group = Group {
+            kind,
+            app: app.to_vec(),
+            executable: executable.to_vec(),
+        };
+        Some((Rc::new(group), displayed.to_lowercase().contains(name)))
+    };
+    let programs = tables.programs.iter().map(|entry| {
+        let program = program_of(&tables.program_text, entry);
+        let key = program.key();
+        let kind = match key {
+            AppKey::Bundle(_) => KeyKind::Bundle,
+            AppKey::Executable(_) => KeyKind::Executable,
+        };
+        candidate((kind, key.bytes(), program.executable_name))
+    });
+    Candidates {
+        programs: programs.collect(),
+        unnamed: candidate((KeyKind::Ungrouped, &[], &[])),
+    }
 }
+
+type GroupKey<'a> = (KeyKind, &'a [u8], &'a [u8]);
 
 impl Group {
     fn key(&self) -> GroupKey<'_> {
@@ -263,136 +266,8 @@ impl Group {
     }
 }
 
-impl Found {
-    fn new() -> Self {
-        Self {
-            matches: Matches {
-                members: Vec::with_capacity(MEMBERS_MAX),
-                ..Matches::default()
-            },
-            image_started: Vec::with_capacity(MEMBERS_MAX),
-        }
-    }
-
-    /// Exact PIDs come first. The flags end here, so the sort cannot leave them stale.
-    fn finish(self, pid: Option<i32>) -> Matches {
-        assert_eq!(self.image_started.len(), self.matches.members.len());
-        let mut matches = self.matches;
-        if let Some(pid) = pid {
-            matches
-                .members
-                .sort_unstable_by_key(|member| member.identity.pid != pid);
-        }
-        matches
-    }
-
-    fn observe_second(
-        &mut self,
-        (file, tick, second): (&DecodedFile, &Tick, &DecodedSecond),
-        groups: &[Candidate<'_>],
-        unnamed: Candidate<'_>,
-        pid: Option<i32>,
-    ) {
-        let wall_second = super::place_of(&file.tables, tick).name().wall_second;
-        for (FileProcess { identity, program }, image_started) in search_processes(file, second) {
-            let candidate = program.map_or(unnamed, |index| groups[usize_from_u32(index)]);
-            if let Some((key, name_matches)) = candidate
-                && (name_matches || pid == Some(identity.pid))
-            {
-                let seen = Seen {
-                    wall_second,
-                    image_started,
-                };
-                self.observe(key, (file.tables.boot, identity), pid, seen);
-            }
-        }
-    }
-
-    fn observe(
-        &mut self,
-        key: GroupKey<'_>,
-        (boot, identity): (u128, ProcessIdentity),
-        pid: Option<i32>,
-        Seen {
-            wall_second,
-            image_started,
-        }: Seen,
-    ) {
-        if identity.unique_id == 0 {
-            self.matches.unidentified = true;
-            return;
-        }
-
-        let position = self
-            .matches
-            .members
-            .binary_search_by_key(&(boot, identity.unique_id, key), |member| {
-                (member.boot, member.identity.unique_id, member.group.key())
-            });
-        let index = match position {
-            Ok(index) => {
-                let seen = &mut self.matches.members[index].seen;
-                *seen = wall_second.min(*seen.start())..=wall_second.max(*seen.end());
-                if self.image_started[index] && !image_started {
-                    self.matches.members[index].identity = identity;
-                    self.image_started[index] = false;
-                }
-                return;
-            }
-            Err(index) => index,
-        };
-
-        let Some(index) = self.observe_room(index, identity, pid) else {
-            return;
-        };
-        self.image_started.insert(index, image_started);
-        let (kind, app, executable) = key;
-        self.matches.members.insert(
-            index,
-            Member {
-                group: Group {
-                    kind,
-                    app: app.to_vec(),
-                    executable: executable.to_vec(),
-                },
-                boot,
-                identity,
-                seen: wall_second..=wall_second,
-            },
-        );
-    }
-
-    /// Where a new member that would stand at `index` goes once there is room for it, none where
-    /// the full list keeps those it has. A PID searched for stays within reach even when many
-    /// names contain the same digits.
-    fn observe_room(
-        &mut self,
-        index: usize,
-        identity: ProcessIdentity,
-        pid: Option<i32>,
-    ) -> Option<usize> {
-        if self.matches.members.len() < MEMBERS_MAX {
-            return Some(index);
-        }
-        self.matches.truncated = true;
-        if pid != Some(identity.pid) {
-            return None;
-        }
-
-        let mut members = self.matches.members.iter();
-        let replaced = members.rposition(|member| member.identity.pid != identity.pid)?;
-        self.matches.members.remove(replaced);
-        self.image_started.remove(replaced);
-        Some(if replaced < index {
-            index.strict_sub(1)
-        } else {
-            index
-        })
-    }
-}
-
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::ops::Range;
 
     use self::Change::{Append, Cancel, Replace};
@@ -402,7 +277,7 @@ mod tests {
     use crate::lifecycle::{Outcome, no_steps};
     use crate::second::{EventKind, ExitNoticed, Second, SecondEvent};
 
-    const START: u64 = 1_796_119_260;
+    pub(super) const START: u64 = 1_796_119_260;
 
     #[test]
     fn a_torn_predecessor_cannot_hide_members_of_the_held_part() {
@@ -721,9 +596,9 @@ mod tests {
             .iter()
             .map(|member| member.identity.unique_id)
             .collect();
-        assert_eq!(ids, [21, 34]);
+        assert_eq!(ids, [34, 21]);
         assert!(all.unidentified);
-        assert_eq!(recent.members, all.members[1..]);
+        assert_eq!(recent.members, all.members[..1]);
         assert!(!recent.unidentified);
     }
 
@@ -798,6 +673,8 @@ mod tests {
                 boot: mac.boot,
                 identity: job.identity,
                 seen: START..=START,
+                cpu_ns: None,
+                memory_bytes: None,
             }]
         );
         assert_eq!(open.members, sealed.members);
@@ -805,7 +682,7 @@ mod tests {
         assert!(!open.unidentified);
     }
 
-    fn start(scratch: &Scratch) -> (std::path::PathBuf, Mac, Process) {
+    pub(super) fn start(scratch: &Scratch) -> (std::path::PathBuf, Mac, Process) {
         let path = recording_path(&scratch.0);
         let mac = Mac::booted_at(START - 60);
         let process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();

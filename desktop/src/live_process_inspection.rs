@@ -248,6 +248,15 @@ impl LiveDashboard {
         self.process_reads.borrow().inspection.is_some()
     }
 
+    /// Whether the process search has read what it shows or says why it cannot, none while the page
+    /// shows no search.
+    #[cfg(feature = "automation")]
+    pub(crate) fn processes_read_ended(&self) -> Option<bool> {
+        let reads = self.process_reads.borrow();
+        let inspection = reads.inspection.as_ref()?;
+        Some(inspection.request().is_none())
+    }
+
     pub(crate) fn leave_processes(&mut self) {
         self.process_reads.borrow_mut().cancel();
     }
