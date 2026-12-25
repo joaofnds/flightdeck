@@ -1,15 +1,20 @@
 //! The board's list of ranges: a field that takes a range in words over the common ones.
-use gpui::{Context, Focusable, IntoElement, Window, deferred, div, prelude::*, px, rgb};
+use gpui::{
+    Context, Focusable, IntoElement, SharedString, Window, deferred, div, prelude::*, px, rgb,
+};
 
+use crate::chart_axes::{TO_SECOND_MAX, clock, other_day, stretch_text};
 use crate::charts;
 use crate::live_board::ink;
+use crate::live_board_bar::{board_span_text, today_or};
 use crate::live_dashboard::{LiveDashboard, Move};
+use crate::range_words::Asked;
 use crate::time_range::Range;
 
 const WIDTH: f32 = 312.0;
 const ROW_HEIGHT: f32 = 30.0;
 /// The ranges the list names, each with the words that ask for it in the field.
-const CHOICES: [(&str, &str, u64); 7] = [
+const PRESETS: [(&str, &str, u64); 7] = [
     ("Last minute", "1m", 60),
     ("Last 5 minutes", "5m", 300),
     ("Last 15 minutes", "15m", 900),
@@ -18,6 +23,32 @@ const CHOICES: [(&str, &str, u64); 7] = [
     ("Last 4 hours", "4h", 14_400),
     ("Last 12 hours", "12h", 43_200),
 ];
+
+/// What the open list offers for the words in its field.
+pub(crate) struct RangeChoices {
+    pub(crate) rows: Vec<RangeChoice>,
+    /// The row Return takes.
+    pub(crate) chosen: Option<usize>,
+    /// Why the words name no range, where no row stands for them.
+    pub(crate) refused: Option<String>,
+}
+
+/// One range of the list.
+pub(crate) struct RangeChoice {
+    /// What a press on the row finds it by.
+    id: &'static str,
+    pub(crate) name: String,
+    /// The words that ask for the range, or the times it covers where the user typed those.
+    pub(crate) aside: String,
+    asked: Asked,
+}
+
+impl RangeChoice {
+    /// Whether `words`, in lower case, begin what asks for the range or stand in its name.
+    fn answers(&self, words: &str) -> bool {
+        self.aside.starts_with(words) || self.name.to_lowercase().contains(words)
+    }
+}
 
 impl LiveDashboard {
     /// Opens the list with its field ready for words, or closes it.
@@ -28,6 +59,146 @@ impl LiveDashboard {
         }
     }
 
+    /// The rows of the open list: every range it knows by name, or the one the typed words mean
+    /// over those they could go on to name.
+    pub(crate) fn board_range_choices(&self, cx: &gpui::App) -> RangeChoices {
+        let navigation = self.native.navigation.as_ref();
+        let words = navigation.map_or_else(String::new, |navigation| navigation.words(cx));
+        let pointed = navigation.and_then(|navigation| navigation.choice);
+        let mut rows = self.board_range_presets();
+        if words.is_empty() {
+            let shown = rows
+                .iter()
+                .position(|row| self.board_range_shown(row.asked));
+            return RangeChoices {
+                chosen: pointed.or(shown),
+                rows,
+                refused: None,
+            };
+        }
+
+        let meant = self.words_asked(&words);
+        rows.retain(|row| meant != Ok(row.asked) && row.answers(&words));
+        let refused = match meant {
+            Ok(asked) => {
+                rows.insert(0, self.board_range_meant(asked));
+                None
+            }
+            Err(refused) => rows.is_empty().then_some(refused),
+        };
+        RangeChoices {
+            chosen: pointed.or(Some(0)).filter(|row| *row < rows.len()),
+            rows,
+            refused,
+        }
+    }
+
+    /// The ranges shorter than the recording, and the whole of it.
+    fn board_range_presets(&self) -> Vec<RangeChoice> {
+        let whole = self.whole_recording().map_or(0, |window| window.span);
+        let shorter = PRESETS.into_iter();
+        let shorter = shorter.take_while(|(_, _, seconds)| *seconds < whole);
+        let shorter = shorter.map(|(name, short, seconds)| (name, short, Asked::Past(seconds)));
+        shorter
+            .chain([("Whole recording", "all", Asked::Everything)])
+            .map(|(name, short, asked)| RangeChoice {
+                id: short,
+                name: name.into(),
+                aside: short.into(),
+                asked,
+            })
+            .collect()
+    }
+
+    /// The row of what typed words mean, which says the times they come to.
+    fn board_range_meant(&self, asked: Asked) -> RangeChoice {
+        let mut presets = self.board_range_presets().into_iter();
+        if let Some(preset) = presets.find(|preset| preset.asked == asked) {
+            return preset;
+        }
+        let anchor = self.picker_anchor();
+        let long = |seconds| Range::seconds(seconds).length_label(&anchor);
+        let (oldest, newest) = self
+            .whole_recording()
+            .map_or((0, 0), |whole| (whole.first, whole.first + whole.span - 1));
+        let (name, aside) = match asked {
+            Asked::Everything => ("Whole recording".into(), "all".into()),
+            Asked::Past(seconds) => {
+                let first = (newest + 1).saturating_sub(seconds);
+                let first = first.max(oldest);
+                let to_second = seconds <= TO_SECOND_MAX;
+                let times = stretch_text(first, None, today_or(newest), to_second);
+                (Range::seconds(seconds).label(&anchor), times)
+            }
+            Asked::Between { first, last } => {
+                (board_span_text(&(first..last + 1)), long(last + 1 - first))
+            }
+            Asked::At(second) => {
+                let day = other_day(second, today_or(newest));
+                let day = day.map_or_else(String::new, |day| format!("{day} "));
+                let time = clock(second, second % 60 != 0);
+                let span = self.view_window().map_or(1, |window| window.span);
+                (format!("Around {day}{time}"), long(span))
+            }
+        };
+        RangeChoice {
+            id: "words",
+            name,
+            aside,
+            asked,
+        }
+    }
+
+    /// Whether the charts show what `asked` names.
+    fn board_range_shown(&self, asked: Asked) -> bool {
+        match asked {
+            Asked::Past(seconds) => {
+                self.range == Range::seconds(seconds) && !self.shows_everything()
+            }
+            Asked::Everything => self.shows_everything(),
+            Asked::Between { .. } | Asked::At(_) => false,
+        }
+    }
+
+    /// Shows the range Return takes and closes the list, or says why the words name none.
+    pub(crate) fn board_ranges_submit(&mut self, cx: &mut Context<Self>) {
+        let choices = self.board_range_choices(cx);
+        if let (Some(refused), Some(navigation)) = (choices.refused, &mut self.native.navigation) {
+            navigation.error = Some(refused);
+            cx.notify();
+            return;
+        }
+        let chosen = choices.chosen.map(|row| choices.rows[row].asked);
+        self.board_range_take(chosen, cx);
+    }
+
+    fn board_range_take(&mut self, asked: Option<Asked>, cx: &mut Context<Self>) {
+        self.native.close_time_menu();
+        if let Some(asked) = asked {
+            self.show_asked(asked, cx);
+        }
+        cx.notify();
+    }
+
+    /// Has the arrow keys move what Return takes, past either end to the other.
+    fn board_ranges_keyboard(&mut self, event: &gpui::KeyDownEvent, cx: &mut Context<Self>) {
+        let choices = self.board_range_choices(cx);
+        let count = choices.rows.len();
+        let next = match (event.keystroke.key.as_str(), choices.chosen) {
+            _ if count == 0 || event.keystroke.modifiers.modified() => return,
+            ("down", None) => 0,
+            ("down", Some(chosen)) => (chosen + 1) % count,
+            ("up", None | Some(0)) => count - 1,
+            ("up", Some(chosen)) => chosen - 1,
+            _ => return,
+        };
+        if let Some(navigation) = &mut self.native.navigation {
+            navigation.choice = Some(next);
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
     pub(crate) fn board_ranges(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
         if !self.native.time_menu_open {
             return None;
@@ -35,11 +206,11 @@ impl LiveDashboard {
         let picker = std::rc::Rc::clone(&self.native.time_picker_bounds);
         let navigation = self.native.navigation.as_ref();
         let error = navigation.and_then(|navigation| navigation.error.clone());
-        let whole = self.whole_recording().map_or(0, |window| window.span);
-        let choices = CHOICES
-            .into_iter()
-            .take_while(|(_, _, seconds)| *seconds < whole)
-            .map(|(name, short, seconds)| self.board_range(name, short, Some(seconds), cx));
+        let choices = self.board_range_choices(cx);
+        let hint = choices.refused.filter(|_| error.is_none());
+        let chosen = choices.chosen;
+        let rows = choices.rows.into_iter().enumerate();
+        let rows = rows.map(|(row, choice)| Self::board_range(choice, chosen == Some(row), cx));
         let list = div()
             .id("board-ranges")
             .debug_selector(|| "board-ranges".into())
@@ -53,6 +224,7 @@ impl LiveDashboard {
             .border_1()
             .border_color(rgb(ink::EDGE))
             .shadow_lg()
+            .on_key_down(cx.listener(|page, event, _, cx| page.board_ranges_keyboard(event, cx)))
             .on_mouse_down_out(
                 cx.listener(move |page, event: &gpui::MouseDownEvent, _, cx| {
                     // The picker toggles on click. Closing here would reopen it on release.
@@ -63,44 +235,53 @@ impl LiveDashboard {
                 }),
             )
             .children(navigation.map(|navigation| navigation.field.clone()))
-            .children(error.map(|error| {
-                div()
-                    .id("board-ranges-error")
-                    .debug_selector(|| "board-ranges-error".into())
-                    .role(gpui::Role::Alert)
-                    .aria_label(error.clone())
-                    .px(px(8.0))
-                    .pt(px(6.0))
-                    .text_size(px(12.0))
-                    .text_color(rgb(charts::ORANGE))
-                    .child(error)
-            }))
             .child(div().h(px(6.0)))
-            .children(choices)
-            .child(self.board_range("Whole recording", "all", None, cx));
+            .children(error.map(|error| {
+                Self::board_ranges_note("board-ranges-error", error, charts::ORANGE)
+                    .role(gpui::Role::Alert)
+            }))
+            .children(
+                hint.map(|hint| Self::board_ranges_note("board-ranges-hint", hint, ink::LABEL)),
+            )
+            .children(rows);
 
         let place = div().absolute().top_full().left_0().mt(px(6.0)).child(list);
         Some(deferred(place).with_priority(1))
     }
 
-    /// One range of the list, everything the recording holds where `seconds` is none.
+    /// What the list says in place of its rows, as tall as one of them.
+    fn board_ranges_note(id: &'static str, note: String, color: u32) -> gpui::Stateful<gpui::Div> {
+        div()
+            .id(id)
+            .debug_selector(move || id.into())
+            .aria_label(note.clone())
+            .min_h(px(ROW_HEIGHT))
+            .px(px(8.0))
+            .flex()
+            .items_center()
+            .text_size(px(12.0))
+            .text_color(rgb(color))
+            .child(note)
+    }
+
+    /// One range of the list, which `chosen` marks as the one Return takes.
     fn board_range(
-        &self,
-        name: &'static str,
-        short: &'static str,
-        seconds: Option<u64>,
+        choice: RangeChoice,
+        chosen: bool,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
-        let shown = self.range;
-        let chosen = match seconds {
-            Some(seconds) => shown == Range::seconds(seconds),
-            None => self.shows_everything(),
-        };
+        let RangeChoice {
+            id,
+            name,
+            aside,
+            asked,
+        } = choice;
+        let name = SharedString::from(name);
         div()
-            .id(short)
-            .debug_selector(move || format!("board-range:{short}"))
+            .id(id)
+            .debug_selector(move || format!("board-range:{id}"))
             .role(gpui::Role::Button)
-            .aria_label(name)
+            .aria_label(name.clone())
             .aria_selected(chosen)
             .h(px(ROW_HEIGHT))
             .px(px(8.0))
@@ -113,15 +294,9 @@ impl LiveDashboard {
             .text_color(rgb(ink::TEXT))
             .when(chosen, |row| row.bg(rgb(ink::EDGE)))
             .hover(|style| style.bg(rgb(ink::SELECTED)))
-            .on_click(cx.listener(move |page, _, _, cx| {
-                page.native.close_time_menu();
-                match seconds {
-                    Some(seconds) => page.follow_seconds(seconds, cx),
-                    None => page.follow_everything(cx),
-                }
-            }))
+            .on_click(cx.listener(move |page, _, _, cx| page.board_range_take(Some(asked), cx)))
             .child(name)
-            .child(div().ml_auto().text_color(rgb(ink::LABEL)).child(short))
+            .child(div().ml_auto().text_color(rgb(ink::LABEL)).child(aside))
     }
 
     /// The keys that move the board through time, wherever nothing else takes them.

@@ -242,6 +242,9 @@ one day. Choosing a range leaves retention unchanged.
 `range menu` opens the list of ranges, whose field takes words: a length such as `2h` or
 `past 30 minutes`, two times such as `14:00 - 15:30`, one time, `yesterday` or `all`. `range
 input WORDS` types them once `range menu` has opened the list, and `key enter` submits them.
+While the list is open, `range menu` answers its rows under `choices`, each a name and what stands
+beside it, the place of the one Return takes under `chosen`, and under `hint` why the words name
+none. The arrow keys move `chosen`.
 `range back|forward` returns to the ranges shown before, `range earlier|later` moves the range by
 half its length, and `range narrower|wider` halves or doubles it, as Command-Z, Shift-Command-Z,
 the arrow keys, plus and minus do. `page` answers under `range_moves` which of them lead anywhere,

@@ -1093,7 +1093,15 @@ fn execute_time_menu(
                 .navigation
                 .as_ref()
                 .and_then(|navigation| navigation.error.as_ref());
-            return Ok(json!({"error": error}));
+            let choices = page.board_range_choices(cx);
+            let rows = choices.rows.iter();
+            let rows: Vec<_> = rows.map(|row| [&row.name, &row.aside]).collect();
+            return Ok(json!({
+                "error": error,
+                "hint": choices.refused,
+                "choices": rows,
+                "chosen": choices.chosen,
+            }));
         }
         "input" if words.len() > 2 => {
             use gpui::Focusable;

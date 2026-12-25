@@ -342,33 +342,34 @@ impl LiveDashboard {
         self.show_seconds(middle.saturating_sub(wanted / 2), wanted, cx);
     }
 
-    /// Shows what `words` ask for, or says why it cannot.
-    pub(crate) fn show_words(&mut self, words: &str, cx: &mut Context<Self>) -> Result<(), String> {
+    /// The range typed `words` ask for, from the recording's oldest second on.
+    pub(crate) fn words_asked(&self, words: &str) -> Result<Asked, String> {
         let (Some(oldest), Some(newest)) = (self.oldest_second(), self.newest_second()) else {
             return Err("The recording holds no reading yet.".into());
         };
-        let before = |second| {
-            if second < oldest {
+        let asked = asked_range(words, newest)?;
+        match asked {
+            Asked::Between { last: second, .. } | Asked::At(second) if second < oldest => {
                 let start = crate::chart_axes::clock(oldest, true);
                 let day = crate::chart_axes::date_with_zone(oldest);
-                return Err(format!("The recording starts at {start} on {day}."));
+                Err(format!("The recording starts at {start} on {day}."))
             }
-            Ok(())
-        };
-        match asked_range(words, newest)? {
+            Asked::Between { first, last } => Ok(Asked::Between {
+                first: first.max(oldest),
+                last,
+            }),
+            Asked::Past(_) | Asked::Everything | Asked::At(_) => Ok(asked),
+        }
+    }
+
+    /// Shows what `asked` names, which `words_asked` found in the recording.
+    pub(crate) fn show_asked(&mut self, asked: Asked, cx: &mut Context<Self>) {
+        match asked {
             Asked::Past(seconds) => self.follow_seconds(seconds, cx),
             Asked::Everything => self.follow_everything(cx),
-            Asked::Between { first, last } => {
-                before(last)?;
-                let first = first.max(oldest);
-                self.show_seconds(first, last - first + 1, cx);
-            }
-            Asked::At(second) => {
-                before(second)?;
-                self.show_around(second, (oldest, newest), cx);
-            }
+            Asked::Between { first, last } => self.show_seconds(first, last - first + 1, cx),
+            Asked::At(second) => self.show_around(second, cx),
         }
-        Ok(())
     }
 
     /// Follows the newest second over everything the recording holds.
@@ -425,9 +426,12 @@ impl LiveDashboard {
     }
 
     /// Picks `second`, with as many seconds around it as the charts show now.
-    fn show_around(&mut self, second: u64, (oldest, newest): (u64, u64), cx: &mut Context<Self>) {
-        assert!(oldest <= second);
-        assert!(second <= newest);
+    fn show_around(&mut self, second: u64, cx: &mut Context<Self>) {
+        let (Some(oldest), Some(newest)) = (self.oldest_second(), self.newest_second()) else {
+            return;
+        };
+        // The recording lets its oldest second go while the list stands open.
+        let second = second.clamp(oldest, newest);
         let span = self
             .view_window()
             .map_or(1, |window| window.span.min(newest - oldest + 1));

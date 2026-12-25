@@ -15,7 +15,7 @@ impl LiveDashboard {
     }
 
     /// What the picker lays the range against, which is second 0 until the page has a reading.
-    fn picker_anchor(&self) -> crate::time_range::Anchor {
+    pub(crate) fn picker_anchor(&self) -> crate::time_range::Anchor {
         if let Some(window) = self.pending_window() {
             let last = window.first + window.span - 1;
             return crate::time_range::Anchor {

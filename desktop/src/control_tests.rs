@@ -1891,6 +1891,71 @@ fn the_list_of_ranges_closes_and_refuses_hidden_or_oversized_input(cx: &mut Test
 }
 
 #[gpui::test]
+fn the_range_list_says_what_the_typed_words_mean(cx: &mut TestAppContext) {
+    // Goal: the reader sees what Return will show before pressing it, and never a mark on a range
+    // the words do not name.
+    // Method: open the list, type words that name a range of their own, one the list has, the
+    // start of one it has and nothing, and read its rows after each.
+    let mut harness = ControlHarness::setup(cx);
+    let driver = &mut harness.driver;
+    driver.draw_every_reading_to(172_799);
+    driver.result("range menu");
+    let mut typed = |words: &str| {
+        driver.result(&format!("range input {words}"));
+        driver.result("range menu")
+    };
+
+    let times = format!("{} – now", crate::chart_axes::clock(172_800 - 7_200, false));
+    let own = typed("2h");
+    assert_eq!(own["choices"][0][0], "Last 2 hours");
+    let own_times = own["choices"][0][1].as_str().unwrap();
+    assert!(own_times.ends_with(&times), "{own_times}");
+    assert_eq!(own["chosen"], 0);
+
+    let known = typed("5m");
+    assert_eq!(known["choices"], json!([["Last 5 minutes", "5m"]]));
+    let begun = typed("30");
+    assert_eq!(begun["choices"], json!([["Last 30 minutes", "30m"]]));
+    assert!(begun["hint"].is_null());
+    let nothing = typed("soonish");
+    assert_eq!(nothing["choices"], json!([]));
+    assert!(nothing["hint"].as_str().unwrap().starts_with("Try 2h"));
+    assert!(nothing["error"].is_null());
+    harness.teardown();
+}
+
+#[gpui::test]
+fn the_arrow_keys_choose_a_range_from_the_list(cx: &mut TestAppContext) {
+    // Goal: the keyboard alone reaches every range the list names.
+    // Method: show five minutes, open the list, move down past it, back over the top to the last
+    // row, and take the one above the first again with Return.
+    let mut harness = ControlHarness::setup(cx);
+    let driver = &mut harness.driver;
+    driver.draw_every_reading_to(172_799);
+    driver.result("range 5");
+    driver.result("key t");
+    let chosen = |driver: &mut ControlDriver| {
+        let list = driver.result("range menu");
+        let chosen = usize::try_from(list["chosen"].as_u64().unwrap()).unwrap();
+        list["choices"][chosen][0].as_str().unwrap().to_owned()
+    };
+
+    assert_eq!(chosen(driver), "Last 5 minutes");
+    driver.result("key down");
+    assert_eq!(chosen(driver), "Last 15 minutes");
+    for _ in 0..3 {
+        driver.result("key up");
+    }
+    assert_eq!(chosen(driver), "Whole recording");
+    driver.result("key down");
+    driver.result("key enter");
+
+    assert!(driver.context.debug_bounds("board-ranges").is_none());
+    assert_eq!(driver.page()["range"], "Last minute");
+    harness.teardown();
+}
+
+#[gpui::test]
 fn a_refused_time_keeps_the_hold_and_the_field(cx: &mut TestAppContext) {
     // Goal: a time that names no second says so and changes nothing, and the user corrects it in
     // the same field.

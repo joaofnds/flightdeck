@@ -1,6 +1,6 @@
 //! Navigation within a recording's retained history.
 
-use gpui::{Context, Entity, Subscription, prelude::*};
+use gpui::{App, Context, Entity, Subscription, prelude::*};
 
 use crate::chart_axes::{local_parts, utc_offset};
 use crate::live_dashboard::LiveDashboard;
@@ -25,6 +25,17 @@ pub(crate) struct TimeNavigation {
     pub(crate) field: Entity<TextInput>,
     _subscription: Subscription,
     pub(crate) error: Option<String>,
+    /// The row of the list the arrow keys moved to since the words last changed.
+    pub(crate) choice: Option<usize>,
+    /// The words the list last answered.
+    answered: String,
+}
+
+impl TimeNavigation {
+    /// The words in the field, as `asked_range` reads them.
+    pub(crate) fn words(&self, cx: &App) -> String {
+        self.field.read(cx).text.content.trim().to_lowercase()
+    }
 }
 
 impl LiveDashboard {
@@ -39,11 +50,14 @@ impl LiveDashboard {
                 return;
             }
             let submitted = field.update(cx, |field, _| field.submission.take());
-            if let Some(text) = submitted {
-                let result = page.show_words(&text, cx);
-                page.move_window_done(result, cx);
+            if submitted.is_some() {
+                page.board_ranges_submit(cx);
             } else if let Some(navigation) = &mut page.native.navigation {
-                if navigation.error.take().is_some() {
+                let words = navigation.words(cx);
+                if navigation.answered != words {
+                    navigation.answered = words;
+                    navigation.choice = None;
+                    navigation.error = None;
                     cx.notify();
                 }
             }
@@ -52,19 +66,9 @@ impl LiveDashboard {
             field,
             _subscription: subscription,
             error: None,
+            choice: None,
+            answered: String::new(),
         });
-    }
-
-    fn move_window_done(&mut self, result: Result<(), String>, cx: &mut Context<Self>) {
-        match result {
-            Ok(()) => self.native.close_time_menu(),
-            Err(error) => {
-                if let Some(navigation) = &mut self.native.navigation {
-                    navigation.error = Some(error);
-                }
-            }
-        }
-        cx.notify();
     }
 }
 
