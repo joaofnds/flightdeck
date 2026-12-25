@@ -207,9 +207,9 @@ const QUIET_CORES: f32 = 0.8;
 const PROGRAM_SHARE_ALL: f32 = 0.99;
 /// The longest range whose times read to the second.
 pub(crate) const SECONDS_READ_MAX: u64 = 300;
-/// The least part of a range without a reading worth a word, and the seconds that always are.
+/// The least part of a range without a reading worth a word. A shorter gap hardly moves the mean,
+/// and the chart, which breaks its lines there, is too narrow to show where.
 const UNREAD_SHARE_MIN: f32 = 0.01;
-const UNREAD_SECONDS_MIN: u64 = 60;
 
 /// What the page says before a recording's second tick, the first that gives a rate.
 pub(crate) fn begun() -> Spoken {
@@ -406,7 +406,7 @@ fn of_program(part: Part, readings: &Readings) -> Option<String> {
     Some(if name == flow::MAIN_PROGRAM {
         format!("Its main program {did} {of_app} of that.")
     } else {
-        format!("Its program {name} {did} {of_app} of that.")
+        format!("Its {name} program {did} {of_app} of that.")
     })
 }
 
@@ -707,8 +707,9 @@ fn missed(readings: &Readings, line: &Heard) -> Option<String> {
     let when = &readings.when;
     let unread = when.seconds.saturating_sub(line.facts.seconds_read);
     let part = seconds_f32(unread) / seconds_f32(when.seconds.max(1));
-    let matters = unread >= UNREAD_SECONDS_MIN || (unread > 1 && part >= UNREAD_SHARE_MIN);
-    (matters && !when.second).then(|| format!("There is no reading for {} of it.", lasted(unread)))
+    let matters = unread > 1 && part >= UNREAD_SHARE_MIN;
+    (matters && !when.second)
+        .then(|| format!("There is no reading for {} of that time.", lasted(unread)))
 }
 
 /// What the whole Mac or the App singled out used, beside the title of the module that splits it.

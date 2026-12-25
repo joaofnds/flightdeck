@@ -205,7 +205,7 @@ mod by_app {
 
         assert_eq!(
             lines("biome", 0.43),
-            [["Its program biome did 43% of that."], [whole]]
+            [["Its biome program did 43% of that."], [whole]]
         );
         assert_eq!(
             lines("Main program", 0.6),
@@ -341,7 +341,26 @@ mod by_app {
 
         assert_eq!(
             said.lines[0][1],
-            "There is no reading for 10 minutes of it."
+            "There is no reading for 10 minutes of that time."
+        );
+    }
+
+    #[test]
+    fn a_gap_too_short_to_see_in_a_long_range_goes_unsaid() {
+        // Goal: no words send the reader looking for a gap the chart is too narrow to show.
+        // Method: a day with ten minutes unread, then with twenty.
+        let said = |unread_minutes: u64| {
+            let mut lines = stack(&[("node", 6.0)], 0.0, 8.0);
+            lines.last_mut().unwrap().facts.seconds_read = 86_400 - 60 * unread_minutes;
+            let mut readings = readings(lines);
+            readings.when.seconds = 86_400;
+            spoken(Part::Processor, &readings).lines.remove(0)
+        };
+
+        assert_eq!(said(10).len(), 1);
+        assert_eq!(
+            said(20)[1],
+            "There is no reading for 20 minutes of that time."
         );
     }
 
@@ -519,7 +538,10 @@ mod for_the_whole_mac {
             spoken,
             said(
                 "This Mac received 1.2 GB and sent 900 MB in the last 30 minutes",
-                &[&["There is no reading for 10 minutes of it."], NO_APP]
+                &[
+                    &["There is no reading for 10 minutes of that time."],
+                    NO_APP
+                ]
             )
         );
     }

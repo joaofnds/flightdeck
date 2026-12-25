@@ -323,7 +323,7 @@ fn the_busiest_app_splits_into_its_programs(cx: &mut TestAppContext) {
     let lines = board.page.read_with(&board.context, |page, _| {
         page.simple_spoken().unwrap().lines
     });
-    let program = "Its program steady helper did 67% of that.";
+    let program = "Its steady helper program did 67% of that.";
     assert_eq!(lines[0].last().map(String::as_str), Some(program));
     board.close();
 }
