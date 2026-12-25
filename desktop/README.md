@@ -107,6 +107,11 @@ the bar and the titles of its menu. `menu-bar click` clicks the item as a left c
 reaches the app through the item's own button and menu, and one that shows the window answers
 once macOS reports it shown.
 
+`show aside` shows the window past the right edge of the rightmost screen, without the focus and out
+of the pointer's reach, so that whoever sits there keeps working. One point of it stays on the
+screen, which is enough for macOS to count it as shown, so it draws, glides and reads as it does
+under a reader. `capture` and `film` see all of it. A plain `show` brings it back.
+
 `main-menu` lists the items of the menus at the top of the screen, with each one's key and whether
 macOS offers it, and `main-menu pick TITLE` picks one as a click does, window or no window. macOS
 turns Close Window off while the window is hidden. File > Open Recording puts macOS's Open panel on

@@ -195,7 +195,12 @@ fn quit_and_help_answer_while_the_window_is_closed(cx: &mut TestAppContext) {
     let quit = harness.command(&commands, "quit");
 
     assert_eq!(help["ok"], true, "{help}");
-    assert!(help["result"].as_array().unwrap().contains(&"show".into()));
+    assert!(
+        help["result"]
+            .as_array()
+            .unwrap()
+            .contains(&"show [aside]".into())
+    );
     assert_eq!(quit, serde_json::json!({"ok": true, "result": null}));
     harness.teardown();
 }

@@ -59,6 +59,7 @@ features = [
     "NSResponder",
     "NSRunningApplication",
     "NSSavePanel",
+    "NSScreen",
     "NSStatusBar",
     "NSStatusBarButton",
     "NSStatusItem",

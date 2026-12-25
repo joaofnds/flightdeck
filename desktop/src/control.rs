@@ -273,20 +273,21 @@ fn install_park(parked: &mut Option<gpui::WindowId>, cx: &mut gpui::AsyncApp) {
         return;
     }
 
-    let outside = point(px(-1.0), px(-1.0));
-    let exited = gpui::AnyWindowHandle::from(window).update(cx, |_, window, cx| {
-        window.dispatch_event(
-            PlatformInput::MouseExited(gpui::MouseExitEvent {
-                position: outside,
-                pressed_button: None,
-                modifiers: Modifiers::default(),
-            }),
-            cx,
-        );
-    });
+    let exited =
+        gpui::AnyWindowHandle::from(window).update(cx, |_, window, cx| window_park(window, cx));
     if exited.is_ok() {
         *parked = Some(window.window_id());
     }
+}
+
+/// Takes the pointer out of `window`.
+fn window_park(window: &mut Window, cx: &mut App) {
+    let exit = gpui::MouseExitEvent {
+        position: point(px(-1.0), px(-1.0)),
+        pressed_button: None,
+        modifiers: Modifiers::default(),
+    };
+    window.dispatch_event(PlatformInput::MouseExited(exit), cx);
 }
 
 /// The reply to one command, which the app's window carries out.
@@ -958,10 +959,7 @@ pub(crate) fn execute(
         "page" => Ok(dashboard.read(cx).page_report(cx)),
         "chart" => dashboard.read(cx).chart_report(word(words, 1)?),
         "hovers" => Ok(dashboard.read(cx).hover_timings.report()),
-        "show" => {
-            dashboard.update(cx, |dashboard, cx| dashboard.window_show(window, cx));
-            Ok(Value::Null)
-        }
+        "show" => execute_show(words, dashboard, window, cx),
         "minimize" => {
             window.minimize_window();
             Ok(Value::Null)
@@ -1002,6 +1000,28 @@ pub(crate) fn execute(
         "move" => execute_move(words, dashboard, window, cx),
         _ => actions::execute(words, dashboard, window, cx),
     }
+}
+
+fn execute_show(
+    words: &[&str],
+    dashboard: &Entity<LiveDashboard>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Result<Value, String> {
+    match words {
+        [_] => {
+            aside::end(window)?;
+            dashboard.update(cx, |dashboard, cx| dashboard.window_show(window, cx));
+        }
+        [_, "aside"] => {
+            dashboard.update(cx, |dashboard, cx| dashboard.prepare_show(cx));
+            aside::show(window)?;
+            // macOS tells a window that comes on the screen where the real pointer is.
+            window_park(window, cx);
+        }
+        _ => return Err("show takes aside or nothing".to_owned()),
+    }
+    Ok(Value::Null)
 }
 
 fn execute_key(key: &str, window: &mut Window, cx: &mut App) -> Result<Value, String> {
@@ -1177,7 +1197,7 @@ const HELP: &[&str] = &[
     "page",
     "chart PANEL_ID",
     "hovers",
-    "show",
+    "show [aside]",
     "close",
     "dashboard PATH",
     "minimize",
@@ -1569,6 +1589,8 @@ fn number(words: &[&str], index: usize) -> Result<f32, String> {
 
 #[path = "control_actions.rs"]
 mod actions;
+#[path = "control_aside.rs"]
+mod aside;
 #[path = "control_capture.rs"]
 mod capture;
 
