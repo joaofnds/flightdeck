@@ -327,8 +327,21 @@ impl LiveDashboard {
         let grid = self.board_grid(&modules);
         charts.any(|(panel, place)| {
             let module = grid.bounds(place).size;
-            frame(module, keyed(panel), false).key == Key::Row
+            frame(module, self.board_keyed_frame(panel), false).key == Key::Row
         })
+    }
+
+    /// How `panel` divides its module. A stack has room for all its key can name, and what is
+    /// singled out draws where the stack did, so that the plot stays while owners come and go.
+    fn board_keyed_frame(&self, panel: &Panel) -> Keyed {
+        let keyed = keyed(panel);
+        let stacks = matches!(keyed, Keyed::Singled | Keyed::Stacked(_));
+        let split = self.board_graphs().split(&panel.id);
+        match split.filter(|_| stacks) {
+            // The ones apart, the others and what no owner accounts for.
+            Some(split) => Keyed::Stacked(split.apart + 1 + usize::from(split.whole.is_some())),
+            None => keyed,
+        }
     }
 
     /// What stands in the plot of `panel` in place of lines, none where they need no word.
@@ -360,7 +373,7 @@ impl LiveDashboard {
         let look = if tall { Look::Tall } else { Look::Page };
         let ChartLook { index, cursor } = self.chart_look(panel, look, cx);
         let mut text = self.board_chart_text(panel, index);
-        let mut frame = frame(module, keyed(panel), text.facts.is_some());
+        let mut frame = frame(module, self.board_keyed_frame(panel), text.facts.is_some());
         if self.board_row_keyed(&panel.id) {
             frame = frame.level_with_key_row();
         }
@@ -586,10 +599,16 @@ impl LiveDashboard {
         ChartText {
             reading,
             keys,
-            // They are the whole Mac's, which a graph of one App doesn't draw.
             facts: self
                 .board_chart_facts(self.board_graph(&panel.id))
-                .filter(|_| !self.simple_shown() && keyed != Keyed::Singled),
+                .filter(|_| !self.simple_shown())
+                .map(|mut facts| {
+                    if keyed == Keyed::Singled {
+                        // A graph of one App doesn't draw what they are of.
+                        facts.insert(0, ("Whole Mac".into(), String::new()));
+                    }
+                    facts
+                }),
             whole_mac: self.board_singled().is_some()
                 && !self.board_singles(&panel.id)
                 && !panel.lines.is_empty()

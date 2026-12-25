@@ -1,16 +1,17 @@
 //! The key of a board's chart: the color and the name of each of its lines, in a row under the
 //! heading, in columns under the plot or in one beside it, with the readings where they fit.
-use gpui::{Context, Div, Pixels, div, prelude::*, px, rgb};
+use gpui::{Context, Div, Pixels, SharedString, Stateful, div, prelude::*, px, rgb};
+use recording_files::apps::KeyKind;
 
 use super::{BOARD_TEXT_SIZE, KEY_TEXT_SIZE, LABEL_LINE, READING_GAP};
 use crate::charts;
 use crate::live_board::{
-    Frame, KEY_BESIDE_WIDTH, KEY_ROW, Key, Keyed, MODULE_PADDING, TIME_HEIGHT, ink, name_width_max,
-    names_fit, text_width,
+    Frame, KEY_BESIDE_WIDTH, KEY_ROW, Key, Keyed, MODULE_PADDING, Module, TIME_HEIGHT, ink,
+    name_width_max, names_fit, text_width,
 };
 use crate::live_board_format::reads_little;
 use crate::live_dashboard::LiveDashboard;
-use crate::live_projection::AppKeyed;
+use crate::live_projection::{AppKeyed, owner_name};
 
 const KEY_ROW_GAP: f32 = 8.0;
 const SWATCH_GAP: f32 = 5.0;
@@ -21,6 +22,11 @@ const KEY_COLUMN_GAP: f32 = 16.0;
 /// The room a key under its plot keeps for a reading, about the widest it gives, such as
 /// "123 MB/s", so that its columns stand still while the readings change.
 const KEY_READING_WIDTH: f32 = 60.0;
+
+/// The buttons of a graph's key are as tall as its text needs, so that it stays a line of text.
+const BUTTON_HEIGHT: f32 = 20.0;
+const BUTTON_PADDING: f32 = 6.0;
+const BUTTON_GAP: f32 = 6.0;
 
 /// A line of a chart as its key names it.
 pub(super) struct KeyText {
@@ -72,6 +78,7 @@ impl LiveDashboard {
         });
 
         key_row()
+            .overflow_hidden()
             .gap(px(KEY_ROW_GAP))
             .children(keys[..shown].iter().enumerate().map(|(place, key)| {
                 if place < readings {
@@ -104,6 +111,9 @@ impl LiveDashboard {
             let keys = keys.iter().enumerate();
             keys.map(move |key| row(key, &columns))
         };
+        if let (Keyed::Singled, [key]) = (keyed, keys) {
+            return self.board_key_singled(chart, key, frame, cx);
+        }
         match frame.key {
             Key::None => None,
             Key::Row if keyed == Keyed::Cores => Some(cores_key()),
@@ -115,28 +125,132 @@ impl LiveDashboard {
                     .collect();
                 let room = f32::from(width) - 2.0 * MODULE_PADDING;
                 let columns = key_columns(&names, columns, room);
-                Some(
-                    div()
-                        .absolute()
-                        .left(px(MODULE_PADDING))
-                        .right(px(MODULE_PADDING - 1.0))
-                        .top(frame.plot.bottom() + px(TIME_HEIGHT))
-                        .flex()
-                        .flex_wrap()
-                        .gap_x(px(KEY_COLUMN_GAP))
-                        .children(rows(columns)),
-                )
+                let below = key_below(frame).flex_wrap().gap_x(px(KEY_COLUMN_GAP));
+                Some(below.children(rows(columns)))
             }
-            Key::Beside => Some(
-                div()
-                    .absolute()
-                    .right(px(MODULE_PADDING))
-                    .top(frame.plot.top() - px(LABEL_LINE / 2.0))
-                    .w(px(KEY_BESIDE_WIDTH))
-                    .children(rows(vec![KEY_BESIDE_WIDTH])),
-            ),
+            Key::Beside => Some(key_beside(frame).children(rows(vec![KEY_BESIDE_WIDTH]))),
         }
     }
+
+    /// The key of `chart` while it draws `key` alone, which a press on it ends.
+    fn board_key_singled(
+        &self,
+        chart: &str,
+        key: &KeyText,
+        frame: &Frame,
+        cx: &Context<Self>,
+    ) -> Option<Div> {
+        let place = match frame.key {
+            Key::None => return None,
+            Key::Row => key_row(),
+            Key::Below { .. } => key_below(frame).h(px(KEY_ROW)).items_center(),
+            Key::Beside => key_beside(frame).h(px(KEY_ROW)).flex().items_center(),
+        };
+        // The one card of a process opens from the first graph that draws it.
+        let first = self
+            .board_singled_first()
+            .is_some_and(|first| first == *chart);
+        let details = first.then(|| self.board_single_details_button(cx));
+        let place = place
+            .child(Self::board_single_end_button(chart, key, cx))
+            .children(details.flatten());
+        Some(place)
+    }
+
+    /// The first graph of the dashboard shown that draws what is singled out alone.
+    fn board_singled_first(&self) -> Option<SharedString> {
+        let modules = self.board_modules();
+        let mut graphs = modules.into_iter().filter_map(|(module, _)| match module {
+            Module::Chart(id) => Some(id),
+            _ => None,
+        });
+        graphs.find(|id| self.board_singles(id))
+    }
+
+    /// What names the App or process `chart` draws alone, as `key` does, and ends that.
+    fn board_single_end_button(chart: &str, key: &KeyText, cx: &Context<Self>) -> Stateful<Div> {
+        let selector = format!("board-single-end:{chart}");
+        div()
+            .id(SharedString::from(selector.clone()))
+            .debug_selector(move || selector)
+            .role(gpui::Role::Button)
+            .aria_label(format!("Only {} in the graphs. Show every App", key.name))
+            .min_w_0()
+            .h(px(BUTTON_HEIGHT))
+            .px(px(BUTTON_PADDING))
+            // The swatch keeps the place it has in the key of a stack.
+            .ml(px(-BUTTON_PADDING))
+            .flex()
+            .items_center()
+            .gap(px(BUTTON_GAP))
+            .rounded(px(4.0))
+            .hover(|style| style.bg(rgb(ink::SELECTED)))
+            .focusable()
+            .tab_stop(true)
+            .focus_visible(charts::focus_ring)
+            .text_color(rgb(ink::VALUE))
+            .on_click(cx.listener(|page, _, _, cx| {
+                page.board_single_end(cx);
+            }))
+            .child(swatch_area(key.color))
+            .child(div().min_w_0().truncate().child(key.name.clone()))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_size(px(14.0))
+                    .text_color(rgb(ink::LABEL))
+                    .child("×"),
+            )
+    }
+
+    /// What opens the card of the process singled out, none where none is.
+    fn board_single_details_button(&self, cx: &Context<Self>) -> Option<Stateful<Div>> {
+        let singled = self.board_singled()?;
+        if singled.0 != KeyKind::Process {
+            return None;
+        }
+        let name = owner_name(singled.0, &singled.1);
+        let button = div()
+            .id("board-single-details")
+            .debug_selector(|| "board-single-details".into())
+            .role(gpui::Role::Button)
+            .aria_label(format!("Details of {name}"))
+            .flex_shrink_0()
+            .h(px(BUTTON_HEIGHT))
+            .px(px(BUTTON_PADDING))
+            .flex()
+            .items_center()
+            .rounded(px(4.0))
+            .hover(|style| style.bg(rgb(ink::SELECTED)))
+            .focusable()
+            .tab_stop(true)
+            .focus_visible(charts::focus_ring)
+            .text_color(rgb(ink::VALUE))
+            .on_click(cx.listener(|page, _, window, cx| {
+                page.board_single_details(window, cx);
+            }))
+            .child("Details");
+        Some(button)
+    }
+}
+
+/// Where the key stands under the plot of `frame`.
+fn key_below(frame: &Frame) -> Div {
+    div()
+        .absolute()
+        .left(px(MODULE_PADDING))
+        .right(px(MODULE_PADDING - 1.0))
+        .top(frame.plot.bottom() + px(TIME_HEIGHT))
+        .flex()
+}
+
+/// Where the key stands beside the plot of `frame`.
+fn key_beside(frame: &Frame) -> Div {
+    div()
+        .absolute()
+        .right(px(MODULE_PADDING))
+        .top(frame.plot.top() - px(LABEL_LINE / 2.0))
+        .w(px(KEY_BESIDE_WIDTH))
 }
 
 /// How many of the lines `names` wide a row of `room` names, the widest a name may stand, and how
@@ -206,7 +320,6 @@ fn key_row() -> Div {
         .h(px(LABEL_LINE))
         .flex()
         .items_center()
-        .overflow_hidden()
         .whitespace_nowrap()
         .text_size(px(KEY_TEXT_SIZE))
 }
@@ -220,6 +333,7 @@ fn cores_key() -> Div {
             .bg(rgb(charts::cores::core_color(percent)))
     });
     key_row()
+        .overflow_hidden()
         .debug_selector(|| "board-key:cores".into())
         .gap(px(SWATCH_GAP))
         .child(label("Idle"))

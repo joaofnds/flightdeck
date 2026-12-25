@@ -1,10 +1,10 @@
 //! The App or the process a dashboard singles out: every graph by App draws it alone in its color
 //! and to its own scale, so it can be followed from graph to graph however little it does beside
-//! the rest of the Mac. A press on its name anywhere begins it, and the strip says so and ends it,
-//! where nothing it adds moves the modules.
+//! the rest of the Mac. A press on its name anywhere begins it, and one on its name in the key of
+//! each of those graphs ends it, so that nothing on the page moves.
 use std::sync::Arc;
 
-use gpui::{Context, IntoElement, Stateful, Window, div, prelude::*, px, rgb};
+use gpui::{Context, IntoElement, Window, prelude::*, px, rgb};
 use recording_files::apps::KeyKind;
 use recording_files::read::By;
 
@@ -13,12 +13,7 @@ use crate::charts;
 use crate::live_board::ink;
 use crate::live_dashboards::EVERYTHING_ROUTE;
 use crate::live_graphs::Graphs;
-use crate::live_projection::{AppKeyed, owner_name};
-
-const NOTE_WIDTH_MAX: f32 = 220.0;
-const NOTE_HEIGHT: f32 = 26.0;
-const NOTE_GAP: f32 = 7.0;
-const SWATCH: f32 = 8.0;
+use crate::live_projection::AppKeyed;
 
 impl LiveDashboard {
     /// The App or the process the dashboard shown singles out. The Simple page has none, since its
@@ -108,87 +103,6 @@ impl LiveDashboard {
             None => crate::control::page::app_key_word(app),
         })
         .into()
-    }
-
-    /// What says which App or process the graphs draw alone, and ends that.
-    pub(super) fn board_single_note(&self, cx: &Context<Self>) -> Option<Stateful<gpui::Div>> {
-        let app = self.board_singled()?;
-        let name = owner_name(app.0, &app.1);
-        let color = self.board_singled_color();
-        let color = color.map_or(ink::OTHER_APPS, |(_, color)| color);
-        let note = div()
-            .id("board-single-end")
-            .debug_selector(|| "board-single-end".into())
-            .role(gpui::Role::Button)
-            .aria_label(format!("Only {name} in the graphs. Show every App"))
-            .flex_shrink_0()
-            .max_w(px(NOTE_WIDTH_MAX))
-            .h(px(NOTE_HEIGHT))
-            .ml(px(12.0))
-            .px(px(10.0))
-            .flex()
-            .items_center()
-            .gap(px(NOTE_GAP))
-            .rounded(px(6.0))
-            .bg(rgb(ink::SELECTED))
-            .hover(|style| style.bg(rgb(ink::EDGE)))
-            .focusable()
-            .tab_stop(true)
-            .focus_visible(charts::focus_ring)
-            .text_size(px(12.0))
-            .text_color(rgb(ink::TEXT))
-            .on_click(cx.listener(|page, _, _, cx| {
-                page.board_single_end(cx);
-            }))
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .size(px(SWATCH))
-                    .rounded(px(2.0))
-                    .bg(rgb(color)),
-            )
-            .child(div().min_w_0().truncate().child(format!("Only {name}")))
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .text_size(px(15.0))
-                    .text_color(rgb(ink::LABEL))
-                    .child("×"),
-            );
-        Some(note)
-    }
-
-    /// What opens the card of the process singled out, none where none is.
-    pub(super) fn board_single_details_button(
-        &self,
-        cx: &Context<Self>,
-    ) -> Option<Stateful<gpui::Div>> {
-        let singled = self.board_singled()?;
-        Wanted::of(singled)?;
-        let name = owner_name(singled.0, &singled.1);
-        let button = div()
-            .id("board-single-details")
-            .debug_selector(|| "board-single-details".into())
-            .role(gpui::Role::Button)
-            .aria_label(format!("Details of {name}"))
-            .flex_shrink_0()
-            .h(px(NOTE_HEIGHT))
-            .ml(px(4.0))
-            .px(px(8.0))
-            .flex()
-            .items_center()
-            .rounded(px(6.0))
-            .hover(|style| style.bg(rgb(ink::SELECTED)))
-            .focusable()
-            .tab_stop(true)
-            .focus_visible(charts::focus_ring)
-            .text_size(px(12.0))
-            .text_color(rgb(ink::VALUE))
-            .on_click(cx.listener(|page, _, window, cx| {
-                page.board_single_details(window, cx);
-            }))
-            .child("Details");
-        Some(button)
     }
 
     /// Opens the card of the process singled out. Whether one is.

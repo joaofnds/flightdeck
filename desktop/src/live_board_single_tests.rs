@@ -149,25 +149,33 @@ fn an_app_singled_out_reads_a_dash_at_a_missed_second(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_legend_singles_an_app_out_and_the_strip_and_escape_end_it(cx: &mut TestAppContext) {
-    // Goal: the App is a press away where its color is seen, and the way out stands in one place.
-    // Method: press Surge in the processor's legend and then what the strip shows, and do it again
+fn a_legend_singles_an_app_out_and_it_and_escape_end_it(cx: &mut TestAppContext) {
+    // Goal: the App is a press away where its color is seen, the way out is the same press, and
+    // neither moves a graph.
+    // Method: press Surge in the processor's legend and then its name there alone, and do it again
     // with Escape.
     let mut board = Board::open(cx, "single-legend");
     let surge = "board-key-reading:board-cpu:Surge:0.5";
-    assert!(!board.shows("board-single-end"));
+    assert!(!board.shows("board-single-end:board-cpu"));
+
+    let places = |board: &mut Board| {
+        ["board-strip", "board-cpu-plot", "board-memory-plot"]
+            .map(|place| board.context.debug_bounds(place).unwrap())
+    };
+    let before = places(&mut board);
 
     board.press(surge);
+    assert_eq!(places(&mut board), before);
     assert_eq!(board.layers("board-memory").len(), 1);
     assert_eq!(board.layers("board-memory")[0].0, "Surge");
-    board.press("board-single-end");
-    assert!(!board.shows("board-single-end"));
+    board.press("board-single-end:board-cpu");
+    assert!(!board.shows("board-single-end:board-cpu"));
     assert_eq!(board.layers("board-memory").len(), 5);
 
     board.press(surge);
-    assert!(board.shows("board-single-end"));
+    assert!(board.shows("board-single-end:board-cpu"));
     board.keys("escape");
-    assert!(!board.shows("board-single-end"));
+    assert!(!board.shows("board-single-end:board-cpu"));
     board.close();
 }
 
@@ -177,19 +185,19 @@ fn a_look_at_settings_ends_where_it_began(cx: &mut TestAppContext) {
     // Method: single an App out from a legend, then open Settings and leave them each way.
     let mut board = Board::open(cx, "single-settings");
     board.press("board-key-reading:board-cpu:Surge:0.5");
-    assert!(board.shows("board-single-end"));
+    assert!(board.shows("board-single-end:board-cpu"));
 
     board.press("board-settings");
     assert!(board.shows("settings-page"));
     board.keys("escape");
     assert!(!board.shows("settings-page"));
-    assert!(board.shows("board-single-end"));
+    assert!(board.shows("board-single-end:board-cpu"));
 
     board.press("board-settings");
     assert!(board.shows("settings-page"));
     board.press("board-settings");
     assert!(!board.shows("settings-page"));
-    assert!(board.shows("board-single-end"));
+    assert!(board.shows("board-single-end:board-cpu"));
     board.close();
 }
 
