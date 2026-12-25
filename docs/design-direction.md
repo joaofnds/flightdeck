@@ -2,8 +2,9 @@
 
 This document holds what is known about how Flightdeck should look and what it is for. It covers the
 goal, the designs the owner compared, what they said about each, and the looks they rejected. Read
-it before you design a page or change how one looks. How a graph draws its readings is in
-[chart-research.md](chart-research.md), and the colors and the grid are in
+it before you design a page or change how one looks, and
+[design-details.md](design-details.md) before you call one finished. How a graph draws its readings
+is in [chart-research.md](chart-research.md), and the colors and the grid are in
 [live_board.rs](../desktop/src/live_board.rs).
 
 The owner approved the design on 2026-12-22, after comparing nine whole designs in a browser. Every

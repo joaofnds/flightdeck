@@ -1,0 +1,79 @@
+# What made the approved design read as unfinished
+
+On 2026-12-25 the owner used the approved design and said it "still feels rough, unpolished,
+unfinished". Nothing was wrong with the design in [design-direction.md](design-direction.md). The
+roughness was in about a hundred details, found by using every page of the app over real readings.
+This document holds the rules they came down to. Check a page you build or change against them.
+
+## Numbers that disagree make the reader doubt all of them
+
+- Give a number the same value, unit and decimals in the graph, the list and the card. A process
+  that read 4.3 min in the list read 4.2 min on its card, and a reader who sees that checks both.
+- Say what a number covers wherever it is not the newest second: "at 07:19:05", "average from 07:09
+  to 07:24", "10 s averages". The large graph of a page says it always, the others under the pointer.
+- Say how long a peak lasted. "Up to 814 MB/s" beside a graph that ends at 400 looks like a mistake,
+  and "in its busiest second" does not.
+- Never call a mean of minutes a highest, and never say "every" of a list that keeps the busiest.
+- Say of how much where the Mac has an end, as in "22 of 48 GB", and let no axis pass that end.
+- Say a unit once where readings share it, such as over a column or at the end of an axis.
+- Keep zeros and dashes quiet, so that the readings stand out.
+
+## An App has one color, everywhere and for good
+
+- Keep it over every page, range and run. A color that moved was the detail the owner minded most.
+- Let the color mean the App. What has no App of its own stays gray, and a single App or process
+  looked at alone keeps the only color on the page.
+- Give every shade and mark a key, as colors have, and keep large areas darker than the lines.
+- Keep alarm colors for what is wrong. A calm state is never the brightest bar.
+
+## Things stand on one line
+
+- Start the plots of a row on one line, and give every graph one place for its key and one margin
+  for its labels.
+- Hold the tabs and the time controls still from page to page and range to range.
+- Set a heading over the column it names, and a reading beside the name its row already has.
+- Fill the window. A page shorter than it grows its rows, up to twice their height.
+- Start a line at the left edge of its graph, and end the axis clear of the highest peak.
+
+## What does not fit drops out whole
+
+- Leave out a reading, then a name, before cutting either in half, and count the names left out, as
+  in "+2".
+- Give names the room first. Drop a hash or a prefix that names share, and drop bars before letters.
+- Fade a list only at an edge with more rows behind it.
+- Label a graph's time at least twice, on even steps, and let no two labels touch.
+- Give a hidden button no room. One cut every name in a list short.
+
+## Words are ones a person would say
+
+- Write "node did 55% of the processor's work", not a field's name and its value.
+- Name a length in the unit people use for it, and a range the same way in the menu, the bar and the
+  headings.
+- Leave out what the reader cannot use, such as an ID only the program needs, and a column or a row
+  that says nothing.
+- Explain under the pointer. On the page, a sentence is for something wrong.
+
+## A list answers before it is asked
+
+- Fill it with the busiest first instead of waiting for a search, and never let it blink or give up
+  because the Mac is busy.
+- Show when each process ran as a bar on the graphs' clock.
+- Open details beside the list they came from, with at least the readings its columns give.
+- Make a pressed row lead to the graphs, and let Escape or a second press undo it.
+- Say "Whole Mac" on the graphs that cannot follow the App or process looked at.
+
+## Controls wait to be needed
+
+- Keep one that is seldom used quiet until the pointer is near it, and leave out one that leads
+  nowhere, such as Back on the first range.
+- Ring the focus only while the keyboard moves it.
+- Open a menu right under its button.
+
+## How the details were found
+
+- Use every page the way the owner would, at a minute, a quarter hour, four hours and a day, in a
+  narrow and a wide window, on a busy and a resting Mac, and on a recording that has just begun.
+- Walk the same pages twice and compare what should not have changed. Colors that moved were missed
+  in single pictures and found by a list of each App's color at every step.
+- Look at the pictures at full size, since labels that touch and cut letters vanish in small ones.
+- Compare each number on the page with every other place that gives it.
