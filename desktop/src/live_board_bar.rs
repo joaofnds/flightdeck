@@ -71,9 +71,9 @@ impl LiveDashboard {
                 if route == self.request.route && !self.settings.open {
                     return tab
                         .aria_selected(true)
+                        // Its weight stays, since a wider name would move every tab after it.
                         .bg(rgb(ink::MODULE))
                         .text_color(rgb(ink::TEXT))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
                         .when(self.inspecting_processes(), |tab| {
                             tab.on_click(
                                 cx.listener(|page, _, window, cx| page.process_back(window, cx)),
