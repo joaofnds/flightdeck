@@ -371,3 +371,34 @@ fn a_narrow_window_shows_the_whole_tab_of_its_page(cx: &mut TestAppContext) {
     assert!(tab.unwrap().right() <= earlier.left());
     board.close();
 }
+
+#[gpui::test]
+fn a_tab_the_bar_cuts_fades_out(cx: &mut TestAppContext) {
+    // Goal: a tab cut by a narrow window reads as one more to scroll to, not as a broken name.
+    // Method: look for the fades at both ends of the tabs in a wide window, then in a narrow one
+    // on the first page and on the last.
+    let mut board = Board::open(cx, "board-tab-fade");
+    let fades = |board: &mut Board| {
+        board.page.update(&mut board.context, |_, cx| cx.notify());
+        board.context.run_until_parked();
+        [
+            board.shows("tabs-fade-before"),
+            board.shows("tabs-fade-after"),
+        ]
+    };
+    let wide = fades(&mut board);
+
+    let narrow = gpui::size(gpui::px(900.0), gpui::px(900.0));
+    board.context.simulate_resize(narrow);
+    let first = fades(&mut board);
+    board.page.update(&mut board.context, |page, cx| {
+        page.navigate("power-dashboard", cx);
+    });
+    board.context.run_until_parked();
+    let last = fades(&mut board);
+
+    assert_eq!(wide, [false, false]);
+    assert_eq!(first, [false, true]);
+    assert_eq!(last, [true, false]);
+    board.close();
+}

@@ -22,6 +22,8 @@ pub(crate) const HEIGHT: f32 = 46.0;
 const CONTROL_HEIGHT: f32 = 28.0;
 /// The room the macOS window buttons take.
 const WINDOW_BUTTONS_WIDTH: f32 = 84.0;
+/// How much of a tab the bar cuts fades out.
+const TABS_FADE_WIDTH: f32 = 24.0;
 const RANGE_WIDTH_MIN: f32 = 236.0;
 const FOLLOW_WIDTH_MIN: f32 = 92.0;
 /// The window's width under which the tabs stand closer, the range gives its name alone and
@@ -51,7 +53,22 @@ impl LiveDashboard {
             .child(self.board_settings(cx))
     }
 
-    fn board_tabs(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+    /// The tabs of the pages, which scroll under each other where the window is too narrow, and
+    /// fade out at the end more of them stand past.
+    fn board_tabs(&self, cx: &mut Context<Self>) -> Div {
+        let (offset, offset_max) = (self.board.tabs.offset().x, self.board.tabs.max_offset().x);
+        let before = offset < px(0.0);
+        let after = offset + offset_max > px(0.0);
+        div()
+            .relative()
+            .flex()
+            .min_w_0()
+            .child(self.board_tabs_listed(cx))
+            .children(before.then(|| tabs_fade("tabs-fade-before", 270.0).left_0()))
+            .children(after.then(|| tabs_fade("tabs-fade-after", 90.0).right_0()))
+    }
+
+    fn board_tabs_listed(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let dashboards = DASHBOARDS.iter().map(|page| (page.title, page.route));
         let pages = std::iter::once(("Simple", SIMPLE_ROUTE)).chain(dashboards);
         let padding = match self.viewport_size.width {
@@ -343,6 +360,22 @@ fn bar_rule() -> Div {
 /// A stretch of the bar that moves the window.
 fn window_handle() -> Div {
     div().h_full().on_mouse_down(MouseButton::Left, move_window)
+}
+
+/// Fades a tab toward the end of the bar at `angle` that cuts it, so it reads as one to scroll to.
+fn tabs_fade(selector: &'static str, angle: f32) -> Div {
+    let window: gpui::Hsla = rgb(ink::WINDOW).into();
+    div()
+        .debug_selector(move || selector.into())
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .w(px(TABS_FADE_WIDTH))
+        .bg(gpui::linear_gradient(
+            angle,
+            gpui::linear_color_stop(window.opacity(0.0), 0.0),
+            gpui::linear_color_stop(window, 1.0),
+        ))
 }
 
 fn tab(route: &str, label: &'static str) -> Stateful<Div> {
