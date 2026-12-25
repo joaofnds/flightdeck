@@ -20,6 +20,8 @@ use num_traits::ToPrimitive;
 use crate::chart_axes::{LABEL_LINE, TIME_LABEL_TOP, TIME_LABEL_WIDTH, TimeWindow, tick_seconds};
 use crate::charts::content::{Content, Strip};
 use crate::charts::picture::{self, Bitmap, Spaces};
+#[cfg(feature = "automation")]
+use crate::charts::redrawn::redrawn;
 use crate::charts::{self, Scale};
 use crate::data::Panel;
 use crate::live_board::{MODULE_RADIUS, ink};
@@ -733,7 +735,7 @@ impl Plots {
             #[cfg(feature = "automation")]
             {
                 let seen = view.start..edge.right(self.now);
-                next.redrawn = last.redrawn + last.content.redrawn(&next.content, &seen);
+                next.redrawn = last.redrawn + redrawn(&last.content, &next.content, &seen);
             }
         }
         *last = Some(next);

@@ -179,18 +179,18 @@ fn an_empty_name_is_refused() {
 }
 
 #[test]
-fn no_layer_apart_is_refused() {
+fn no_name_apart_is_refused() {
     assert_refused(
         &json!({"id": "a", "title": "A", "reading": "cpu_ns", "by": "app", "apart": 0}),
-        "A graph draws 1 to 8 layers apart.",
+        "A graph names 1 to 8 apart.",
     );
 }
 
 #[test]
-fn more_layers_apart_than_colors_are_refused() {
+fn more_names_apart_than_a_key_holds_are_refused() {
     assert_refused(
         &json!({"id": "a", "title": "A", "reading": "cpu_ns", "by": "app", "apart": 9}),
-        "A graph draws 1 to 8 layers apart.",
+        "A graph names 1 to 8 apart.",
     );
 }
 

@@ -967,6 +967,17 @@ impl RankedOwners {
         }
     }
 
+    /// The highest `owner`, one of these owners, read in one second of the range, in the measure's
+    /// unit, a counter's per second, none where no second read it.
+    #[must_use]
+    pub fn highest(&self, owner: &RankedOwner) -> Option<f64> {
+        let high = owner.summary.high?.reading;
+        Some(match self.kind {
+            Kind::Counter => f64_from_i64(high.value) * 1e9 / f64_from_u64(high.elapsed),
+            Kind::Gauge | Kind::Float => f64_from_i64(high.value),
+        })
+    }
+
     /// The observations behind all owners together, including any without a usable value.
     #[must_use]
     pub fn evidence(&self) -> Evidence {

@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use num_traits::ToPrimitive;
 use recording_files::level::Level;
@@ -28,9 +29,9 @@ pub(crate) mod tests;
 
 pub use apps::{
     AppColors, AppKeyed, BoardApp, BoardAsked, BoardLeaders, BoardRanks, BoardTable,
-    COLORS_KEPT_BYTES_MAX, ColorsKept, Opened, OwnersDrawn, REST_OF_MAC, TABLE_MEASURES, TableList,
-    TableListed, app_display_name, app_measures, app_name, apps_question, board_asks, board_leader,
-    board_ranked, board_rankings, owner_name,
+    CHART_LINES_MAX, COLORS_KEPT_BYTES_MAX, ColorsKept, Opened, OwnersDrawn, REST_OF_MAC,
+    TABLE_MEASURES, TableList, TableListed, app_display_name, app_measures, app_name,
+    apps_question, board_asks, board_leader, board_ranked, board_rankings, owner_name,
 };
 use apps::{board_total_lines, process_unread_mark};
 
@@ -283,7 +284,7 @@ pub fn page_panels(
     graphs: &Graphs,
     points: &Points,
     owners: &[OwnersDrawn],
-    seconds: Range<u64>,
+    (seconds, reach): (&Range<u64>, Option<&Range<u64>>),
     shown: Shown<'_>,
     inspected: Option<(&str, &[Points])>,
 ) -> Result<Vec<Rc<Panel>>, String> {
@@ -298,7 +299,22 @@ pub fn page_panels(
     };
     let specifications = board_charts::board_specifications(graphs, mac);
 
-    let mut panels = files_panels(&specifications, owners, points, &seconds, shown)?;
+    let charts = |seconds, reached| {
+        let asked = (specifications.as_slice(), owners);
+        files_panels(asked, (points, seconds), shown, reached)
+    };
+    let reached = reach.map(|reach| charts(reach, None)).transpose()?;
+    let reached = reached.zip(reach);
+    let cut = reached
+        .as_ref()
+        .map(|(panels, seconds)| Reached { panels, seconds });
+    let mut panels = charts(seconds, cut)?;
+    if let Some((reached, _)) = reached {
+        assert_eq!(panels.len(), reached.len());
+        for (panel, reached) in panels.iter_mut().zip(reached) {
+            Rc::make_mut(panel).reach = Some(Arc::new(Rc::unwrap_or_clone(reached)));
+        }
+    }
     if let Some((id, edges)) = inspected
         && !edges.is_empty()
         && let Some(panel) = panels.iter_mut().find(|panel| panel.id == id)
@@ -362,16 +378,23 @@ fn cpu_count(points: &Points, index: usize) -> Option<u64> {
     points.value(index, Line::LogicalCpus)?.to_u64()
 }
 
+/// The charts drawn over wall seconds that hold those of others to draw.
+#[derive(Clone, Copy)]
+struct Reached<'a> {
+    panels: &'a [Rc<Panel>],
+    seconds: &'a Range<u64>,
+}
+
 /// The charts of `specifications`, then the charts by owner `owners`, over the
 /// whole spans of `points`' level inside wall seconds `seconds`, leaving out the points outside
 /// them. A span the range's edge cuts draws nothing, since a range is any length the user picks
-/// or drags.
+/// or drags. The charts by owner are cut from `reached` where given, since adding up what every
+/// owner read takes most of the time a page's charts do.
 fn files_panels(
-    specifications: &[super::Specification],
-    owners: &[OwnersDrawn],
-    points: &Points,
-    seconds: &Range<u64>,
+    (specifications, owners): (&[super::Specification], &[OwnersDrawn]),
+    (points, seconds): (&Points, &Range<u64>),
     shown: Shown<'_>,
+    reached: Option<Reached<'_>>,
 ) -> Result<Vec<Rc<Panel>>, String> {
     let mut panels = Vec::with_capacity(specifications.len() + 1);
     let Some((drawn, domain)) = files_drawn(points, seconds) else {
@@ -415,12 +438,40 @@ fn files_panels(
         };
         panels.push(Rc::new(panel));
     }
-    let by_owner = owners.iter();
-    let by_owner = by_owner.map(|owners| owners.panel(&domain, &drawn, &coordinates, shown));
-    let mut by_owner = by_owner.collect::<Result<Vec<_>, _>>()?;
-    process_unread_mark(owners, &mut by_owner);
+    let by_owner = if let Some(reached) = reached {
+        files_panels_cut((owners, shown), &drawn, &coordinates, reached)?
+    } else {
+        let by_owner = owners.iter();
+        let by_owner = by_owner.map(|owners| owners.panel(&domain, &drawn, &coordinates, shown));
+        let mut by_owner = by_owner.collect::<Result<Vec<_>, _>>()?;
+        process_unread_mark(owners, &mut by_owner);
+        by_owner
+    };
     panels.extend(by_owner.into_iter().map(Rc::new));
     Ok(panels)
+}
+
+/// The charts by owner `owners` at the points `drawn`, cut from those of `reached`.
+fn files_panels_cut(
+    (owners, shown): (&[OwnersDrawn], Shown<'_>),
+    drawn: &FilesPoints<'_>,
+    coordinates: &Coordinates,
+    reached: Reached<'_>,
+) -> Result<Vec<Panel>, String> {
+    let Some((whole, _)) = files_drawn(drawn.points, reached.seconds) else {
+        unreachable!("the seconds reached hold the points drawn");
+    };
+    let places = drawn.first.strict_sub(whole.first)..drawn.end.strict_sub(whole.first);
+    assert!(places.end <= whole.count());
+    let panels = &reached.panels[reached.panels.len() - owners.len()..];
+    let cut = owners.iter().zip(panels).map(|(owners, panel)| {
+        if owners.draws(shown) {
+            Ok(super::panel_cut(panel, &places, coordinates))
+        } else {
+            owners.empty_panel()
+        }
+    });
+    cut.collect()
 }
 
 /// The charts `files_panels` gives where no point stands in the range.
@@ -783,6 +834,12 @@ impl FilesPoints<'_> {
 }
 
 impl Observations for FilesPoints<'_> {
+    type Source = Line;
+
+    fn source(&self, reading: &Reading) -> Line {
+        reading.file_line(&reading.key)
+    }
+
     fn count(&self) -> usize {
         self.end - self.first
     }
@@ -796,25 +853,21 @@ impl Observations for FilesPoints<'_> {
         }
     }
 
-    fn value(&self, reading: &Reading, index: usize) -> Result<(Option<f32>, Evidence), String> {
-        let line = reading.file_line(&reading.key);
-
+    fn value(&self, line: Line, index: usize) -> (Option<f32>, Evidence) {
         // A line's value is finite, and no line a page reads comes near an f32's largest, so
         // narrowing it only rounds.
         let value = self.points.value(self.first + index, line);
         let evidence = self.points.evidence(self.first + index, line);
-        Ok((value.and_then(|value| value.to_f32()), evidence))
+        (value.and_then(|value| value.to_f32()), evidence)
     }
 
     /// The highest reading of the span a point stands for, named as the files name it. A point of
     /// the second level stands for its own reading alone, which is then its highest.
-    fn reach(&self, reading: &Reading, index: usize) -> Result<Option<LineReach>, String> {
-        let line = reading.file_line(&reading.key);
-        let high = self.points.high(self.first + index, line);
-
-        Ok(high.map(|high| LineReach {
+    fn reach(&self, line: Line, index: usize) -> Option<LineReach> {
+        let high = self.points.high(self.first + index, line)?;
+        Some(LineReach {
             high: high.value,
             peak: high.name,
-        }))
+        })
     }
 }

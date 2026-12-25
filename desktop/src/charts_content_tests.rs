@@ -5,6 +5,7 @@ use gpui::px;
 
 use super::*;
 use crate::charts::TimeWindow;
+use crate::charts::redrawn::redrawn;
 
 /// The first second of the minute the tests chart.
 const FIRST: u64 = 1000;
@@ -86,19 +87,7 @@ fn a_chart_that_moved_on_draws_the_seconds_it_still_shows_as_it_did() {
 
     let (before, after) = (forty(&before, 1000.0), forty(&after, 1003.5));
 
-    assert_eq!(before.redrawn(&after, &(1003.5..1040.0)), 0);
-}
-
-#[test]
-fn a_change_of_a_seconds_color_counts_as_redrawn() {
-    let values = varying();
-    let before = line(&values);
-    let mut after = line(&values);
-    after.lines[0].color = "#c08040".into();
-
-    let (before, after) = (forty(&before, 1000.0), forty(&after, 1000.0));
-
-    assert_eq!(before.redrawn(&after, &(1000.0..1040.0)), 40);
+    assert_eq!(redrawn(&before, &after, &(1003.5..1040.0)), 0);
 }
 
 #[test]

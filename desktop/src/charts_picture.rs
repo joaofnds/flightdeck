@@ -24,6 +24,9 @@ use super::{CurveLook, RunPoint, alpha, board, trace};
 use crate::chart_axes::{LABEL_LINE, TIME_LABEL_COLOR, TIME_LABEL_SIZE};
 use crate::live_plot::Image;
 
+/// The least height of a layer of a stack that a line parts from the next. Lines between thinner
+/// ones take more room than the layers do.
+const PARTED_HEIGHT_MIN: f32 = 3.0;
 /// The widest and tallest a picture gets, in pixels, which is Metal's own limit for a layer.
 const PICTURE_PIXELS_MAX: usize = 16_384;
 
@@ -285,11 +288,16 @@ fn traces(context: &CGContext, shown: &Content) {
 /// paint over all but its own share. Core Graphics then follows each edge between two layers
 /// once instead of twice, at half the cost.
 fn stack(context: &CGContext, layers: &[Drawn], bend: trace::Bend) {
+    // An App out of view keeps its layer, which has no height there.
+    let layers = layers.iter();
+    let layers: Vec<&Drawn> = layers
+        .filter(|(_, points)| points.iter().any(|point| tall(point) > px(0.0)))
+        .collect();
     let outlines: Vec<_> = layers
         .iter()
         .map(|(look, points)| trace::outline(*look, points, bend))
         .collect();
-    let bases = stack_bases(layers);
+    let bases = stack_bases(&layers);
 
     for (index, (look, _)) in layers.iter().enumerate().rev() {
         area(context, *look, &outlines[index], &outlines[bases[index]]);
@@ -298,13 +306,43 @@ fn stack(context: &CGContext, layers: &[Drawn], bend: trace::Bend) {
             width: look.width / 2.0,
             ..*look
         };
-        stroke(context, half, &outlines[index]);
+        for parted in stack_parted(&outlines[index], outlines.get(index + 1)) {
+            stroke(context, half, parted);
+        }
     }
+}
+
+fn tall(point: &RunPoint) -> Pixels {
+    point.bottom.y - point.top.y
+}
+
+/// The stretches of `outline` along which a line parts its layer from the one `above` it, where it
+/// has one: those along which both stand tall enough.
+fn stack_parted<'a>(outline: &'a [RunPoint], above: Option<&Vec<RunPoint>>) -> Vec<&'a [RunPoint]> {
+    let least = px(PARTED_HEIGHT_MIN);
+    // A layer that starts or stops beside this one has its points elsewhere.
+    let above = above.filter(|above| above.len() == outline.len());
+    let parted = |index: usize| {
+        let above = above.is_none_or(|above| tall(&above[index]) >= least);
+        above && tall(&outline[index]) >= least
+    };
+    let mut stretches = Vec::new();
+    let mut start = 0;
+    for index in 0..=outline.len() {
+        if index < outline.len() && parted(index) {
+            continue;
+        }
+        if start < index {
+            stretches.push(&outline[start..index]);
+        }
+        start = index + 1;
+    }
+    stretches
 }
 
 /// The index of the layer whose base each of `layers` reaches down to. A layer with none under
 /// all of its length reaches its own, since what an App that ended leaves empty stays empty.
-fn stack_bases(layers: &[Drawn]) -> Vec<usize> {
+fn stack_bases(layers: &[&Drawn]) -> Vec<usize> {
     let mut bases: Vec<usize> = Vec::with_capacity(layers.len());
     for (index, (_, points)) in layers.iter().enumerate() {
         let under = (0..index)

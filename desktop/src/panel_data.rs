@@ -1,3 +1,4 @@
+use std::ops::Range;
 use std::sync::Arc;
 
 use serde::Deserialize;
@@ -152,6 +153,50 @@ pub struct Line {
 }
 
 impl Line {
+    /// The line at the points `places` alone, which the others leave as they were.
+    pub(crate) fn cut(&self, places: &Range<usize>) -> Self {
+        let marks = |marks: &[usize]| -> Vec<usize> {
+            let kept = marks_within(marks, places, |&mark| mark);
+            kept.iter().map(|mark| mark - places.start).collect()
+        };
+        let extremes = |line: &Option<LineExtremes>| {
+            let kept = line.as_ref().map(|line| line[places.clone()].to_vec());
+            kept.filter(|line| line.iter().any(Option::is_some))
+        };
+        let combined = self.combined.as_ref().map(|line| &line[places.clone()]);
+        let idle = marks_within(&self.idle, places, |&mark| usize::from(mark));
+        let idle = idle.iter().map(|&mark| {
+            let Ok(mark) = u16::try_from(usize::from(mark) - places.start) else {
+                unreachable!("a mark moved toward the start still fits");
+            };
+            mark
+        });
+        let losses = marks_within(&self.losses, places, |&(index, _)| index);
+        Self {
+            name: self.name.clone(),
+            legend_id: self.legend_id.clone(),
+            color: self.color.clone(),
+            values: self.values[places.clone()].to_vec(),
+            stack: self.stack,
+            negative: self.negative,
+            fill: self.fill,
+            extremes: extremes(&self.extremes),
+            losses: losses
+                .iter()
+                .map(|(index, evidence)| (index - places.start, *evidence))
+                .collect(),
+            scant: marks(&self.scant),
+            idle: idle.collect(),
+            absent: marks(&self.absent),
+            unread: marks(&self.unread),
+            combined: combined.filter(|line| line.contains(&true)).map(Into::into),
+            owner: self.owner,
+            machine: self.machine,
+            layer: extremes(&self.layer),
+            edge_peak: self.edge_peak,
+        }
+    }
+
     /// An idle tick has no value to average, but the counters were read.
     pub fn idle_at(&self, index: usize) -> bool {
         u16::try_from(index).is_ok_and(|index| self.idle.binary_search(&index).is_ok())
@@ -178,4 +223,16 @@ impl Line {
         };
         Some(&self.losses[at].1)
     }
+}
+
+/// Those of `marks` that mark a point of `places`, where `point` gives each one's and they run in
+/// the order of their points.
+fn marks_within<'line, Mark>(
+    marks: &'line [Mark],
+    places: &Range<usize>,
+    point: impl Fn(&Mark) -> usize,
+) -> &'line [Mark] {
+    let first = marks.partition_point(|mark| point(mark) < places.start);
+    let end = marks.partition_point(|mark| point(mark) < places.end);
+    &marks[first..end]
 }

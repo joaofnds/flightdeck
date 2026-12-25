@@ -230,7 +230,7 @@ fn every_app_of_a_whole_stack_reaches_down_to_its_floor() {
         .iter()
         .map(|trace| (trace.look, trace.points(&content)))
         .collect();
-    let bases = stack_bases(&layers);
+    let bases = stack_bases(&layers.iter().collect::<Vec<_>>());
 
     assert_eq!(bases, [0, 0, 0]);
 }

@@ -1608,27 +1608,20 @@ impl FilesChart {
         }
     }
 
-    /// Gives each of `panels` its readings over the wall seconds `reach`, which its plot draws past
-    /// its range.
-    fn draw_panels_reach(
-        &self,
-        panels: &mut [Rc<Panel>],
-        apps: &[OwnersDrawn],
-        reach: std::ops::Range<u64>,
-    ) -> Result<(), FilesError> {
-        let read = self.read_charts();
-        let reached = page_panels(&self.graphs, self.graphed(), apps, reach, read, None)
-            .map_err(FilesError::Chart)?;
-        assert_eq!(panels.len(), reached.len());
-        for (panel, reached) in panels.iter_mut().zip(reached) {
+    /// Has each of `panels` and what its plot draws past its range look as the page asks, and
+    /// select the same second.
+    fn draw_panels_look(&self, panels: &mut [Rc<Panel>]) {
+        for panel in panels {
             let panel = Rc::make_mut(panel);
-            let mut reached = Rc::unwrap_or_clone(reached);
             panel.board.condense = self.condense;
-            reached.board.condense = self.condense;
-            reached.selected_index = reached_selected(panel, &reached);
-            panel.reach = Some(Arc::new(reached));
+            let Some(mut reached) = panel.reach.take() else {
+                unreachable!("the page's charts reach past their range");
+            };
+            let whole = Arc::make_mut(&mut reached);
+            whole.board.condense = self.condense;
+            whole.selected_index = reached_selected(panel, whole);
+            panel.reach = Some(reached);
         }
-        Ok(())
     }
 
     /// Draws the charts of the points read, over wall seconds `seconds`, with the charts by owner
@@ -1641,17 +1634,17 @@ impl FilesChart {
         seconds: std::ops::Range<u64>,
     ) -> Result<bool, FilesError> {
         let edges = self.draw_panels_edges(laid, &seconds)?;
+        let reach = self.reach_of(&seconds);
         let mut panels = page_panels(
             &self.graphs,
             self.graphed(),
             apps,
-            seconds.clone(),
+            (&seconds, Some(&reach)),
             self.read_charts(),
             self.inspected.as_deref().map(|id| (id, edges.as_slice())),
         )
         .map_err(FilesError::Chart)?;
-        let reach = self.reach_of(&seconds);
-        self.draw_panels_reach(&mut panels, apps, reach.clone())?;
+        self.draw_panels_look(&mut panels);
         // Owner peaks need individual readings. A long overview stays
         // summarized until the reader narrows it to the inspection window.
         if seconds.end - seconds.start <= crate::time_range::LOADED_SECONDS
@@ -1863,17 +1856,21 @@ impl FilesChart {
     }
 
     fn read_board(&mut self, shown: &std::ops::Range<u64>) -> Result<AppsRead, ReadError> {
+        let point_seconds = self.board_point_seconds(shown);
         let page = &mut self.page;
         let visible = page.read_shown.as_ref().map_or(Shown::Every, Shown::Drawn);
-        let ranks = board_ranked(&page.points, shown)?;
+        let first = shown.start - reach_margin(shown.end - shown.start).min(shown.start);
+        let ranks = board_ranked(&page.points, shown, first)?;
         let leaders = BoardLeaders {
             ranks: ranks.as_ref(),
             seconds: shown,
+            point_seconds,
             asked: &page.owners.asked,
         };
         let drawn = page
             .app_colors
             .board_apps(&page.graphs, &page.points, leaders, visible)?;
+        let ranks = ranks.map(|shown| shown.range);
         let programs = match &ranks {
             Some(ranks) => page.programs_over(ranks, shown)?,
             None => None,

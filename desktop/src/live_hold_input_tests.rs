@@ -936,17 +936,17 @@ fn memory_peak_at_held() -> Vec<(u64, Reading)> {
 }
 
 #[gpui::test]
-fn holding_a_maximum_ranks_the_short_lived_app_no_chart_draws(cx: &mut TestAppContext) {
-    // Goal: an App that ran for the one second of a peak is found from the peak, though its mean
-    // over the range puts it on no line of a chart by App.
+fn holding_a_maximum_ranks_the_short_lived_app_no_key_names(cx: &mut TestAppContext) {
+    // Goal: an App that ran for the one second of a peak is found from the peak, though it did too
+    // little of the range for the key of a chart to name it.
     // Method: on Everything over twenty seconds of eight Apps at half a core each, but for the held
     // second, where the CPU reads 95%, the eight a tenth of a core, and Brief, which ran then
-    // alone, three tenths. Read the lines of the chart by App, hold the CPU's maximum, then read
-    // the second the table of Apps reads and the App the CPU ranking leads with.
+    // alone, three tenths. Read whom the key of the chart by App names, hold the CPU's maximum,
+    // then read the second the table of Apps reads and the App the CPU ranking leads with.
     let mut harness = open_over_readings(cx, EVERYTHING_ROUTE, &brief_app_at_held());
-    let drawn = harness.driver.chart_line_names("board-cpu");
-    assert!(drawn.iter().any(|name| name == "A"), "{drawn:?}");
-    assert!(!drawn.iter().any(|name| name == "Brief"), "{drawn:?}");
+    let named = harness.driver.chart_key_names("board-cpu");
+    assert!(named.iter().any(|name| name == "A"), "{named:?}");
+    assert!(!named.iter().any(|name| name == "Brief"), "{named:?}");
 
     harness.driver.hold_cpu_maximum();
 
@@ -1225,6 +1225,16 @@ impl InputDriver {
                 .unwrap();
 
             panel.lines.iter().map(|line| line.name.clone()).collect()
+        })
+    }
+
+    /// The Apps the key of a chart names.
+    fn chart_key_names(&self, panel_id: &str) -> Vec<String> {
+        self.view.read_with(&self.context, |dashboard, _| {
+            let mut panels = dashboard.panels.iter();
+            let panel = panels.find(|panel| panel.id == panel_id).unwrap();
+            let named = panel.board.owners.named.iter();
+            named.map(|&line| panel.lines[line].name.clone()).collect()
         })
     }
 

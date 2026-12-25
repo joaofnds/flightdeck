@@ -4,13 +4,13 @@ use std::collections::BTreeMap;
 
 use recording_files::apps::KeyKind;
 
-use super::{AppKeyed, BoardColors, COLORS, FIRSTS_MAX, First, Holders};
+use super::{AppKeyed, BoardColors, COLORS, OWNERS_MAX, Palette};
 
 /// The longest name kept, past any App's own. An App with a longer one gets its color anew in each
 /// run.
-const NAME_BYTES_MAX: usize = 1024;
+const NAME_BYTES_MAX: usize = 256;
 /// The most the colors take in the file that keeps them, where every byte of a name is escaped.
-pub const COLORS_KEPT_BYTES_MAX: usize = FIRSTS_MAX * (NAME_BYTES_MAX * 6 + 64);
+pub const COLORS_KEPT_BYTES_MAX: usize = OWNERS_MAX * (NAME_BYTES_MAX * 6 + 64);
 
 /// The color that is each App's own, by the App's name. The colors stand as they are drawn, since a
 /// later Flightdeck may order its own otherwise.
@@ -18,44 +18,25 @@ pub type ColorsKept = BTreeMap<String, String>;
 
 impl BoardColors {
     pub(in super::super) fn kept(&self) -> ColorsKept {
-        let firsts = self.apps.firsts.iter();
-        let kept = firsts
-            .filter_map(|(app, first)| Some((kept_name(app)?, COLORS[first.place].to_owned())));
+        let owned = self.apps.owned().take(OWNERS_MAX);
+        let kept = owned.filter_map(|(app, color)| Some((kept_name(app)?, color.to_owned())));
         kept.collect()
     }
 
     /// The board's colors before it drew anything, with each App of `kept` to have its own.
     pub(in super::super) fn of_kept(kept: &ColorsKept) -> Self {
-        let firsts = kept.iter().filter_map(|(name, color)| {
-            let place = COLORS.iter().position(|own| own == color)?;
-            let first = First {
-                place,
-                given: 0,
-                drawn: 0,
-            };
-            Some((kept_app(name)?, first))
-        });
-        let apps = Holders {
-            firsts: firsts.take(FIRSTS_MAX).collect(),
-            ..Holders::default()
-        };
-        Self {
-            apps,
-            ..Self::default()
+        let mut apps = Palette::of(&COLORS);
+        for (name, color) in kept {
+            if let Some(app) = kept_app(name) {
+                apps.own(&app, color);
+            }
         }
+        Self::with(apps)
     }
 
     /// The board's colors over another recording, whose Apps have the colors they have in this one.
     pub(in super::super) fn elsewhere(&self) -> Self {
-        let apps = Holders {
-            firsts: self.apps.firsts.clone(),
-            turns: self.apps.turns,
-            ..Holders::default()
-        };
-        Self {
-            apps,
-            ..Self::default()
-        }
+        Self::with(self.apps.clone())
     }
 }
 

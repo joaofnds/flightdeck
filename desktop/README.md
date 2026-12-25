@@ -468,8 +468,9 @@ own ones other ids. A graph draws one of these:
   second of two below zero. `"stacked": true` stands up to four on each other, the first lowest, for
   the parts of one whole. `"states": true` gives each of up to five its own row, filled by the
   state it was in, and takes the memory and thermal pressure, the fans and the battery's power.
-- One `reading` of processes `by` `app`, `program` or `process`, stacked, with at most `apart` of
-  them on layers of their own, eight where the description gives no number. The stack ends at the
+- One `reading` of processes `by` `app`, `program` or `process`, stacked. Its key names at most
+  `apart` of them and sums the others, eight where the description gives no number, and each one
+  high enough to be seen has a layer of its own whether named or not. The stack ends at the
   sum of what they read, or at the reading of the Mac that `whole` names. `named` keeps the
   processes whose App or program shows a name that holds its text, in any case, and takes no
   `whole`.
@@ -643,7 +644,8 @@ over it. While a recording is younger than 15 minutes, the default range is as m
 it needs to hold all of it. The strip under the bar holds the whole recording: drag across it to
 pick a range, drag the marked range or its ends to move or resize it, and press beside it to bring
 it there. An App keeps one color in every chart, legend and row, and its layer in a chart keeps its
-place while the range moves on. Pressing its row lists the programs it runs under it. The table can
+place while the range moves on. The key under a chart names the Apps that read most, and pointing at
+any layer names it. Pressing an App's row lists the programs it runs under it. The table can
 list every program or every process instead, and finds a row by part of its name. A press on a graph's title opens
 its Data table, which gives each line's mean and highest over the range. Each App's highest needs a
 range of an hour or less.

@@ -93,7 +93,7 @@ impl FilesChart {
         (shown, end): (&Range<u64>, u64),
     ) -> Result<BoardTable, FilesError> {
         let questions: Vec<_> = TableList::Processes.question().into_iter().collect();
-        let (points, seconds) = self.read_ranked(shown, &questions)?;
+        let (points, seconds) = self.read_ranked(shown, 0, &questions)?;
         // The span that is still filling ends past the newest second.
         let seconds = seconds.start..seconds.end.min(end).max(seconds.start);
         let span = (seconds != *shown).then_some(&seconds);

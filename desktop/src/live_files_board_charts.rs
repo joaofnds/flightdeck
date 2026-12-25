@@ -4,7 +4,8 @@ use recording_files::lines::Line;
 use num_traits::ToPrimitive;
 
 use super::super::{GIBIBYTE, PerformanceLevel, Reading, Specification, level_line_name, reading};
-use crate::charts::board::{BoardForm, BoardPlot, Limit};
+use super::CHART_LINES_MAX;
+use crate::charts::board::{BoardForm, BoardPlot, Limit, OwnerLayers};
 use crate::charts::condense::Condense;
 use crate::charts::cores::CoreLevel;
 use crate::live_graph_readings::{MacReading, Units};
@@ -121,6 +122,7 @@ fn states_drawn(graph: &Graph, rows: &[NamedReading], mac: Mac<'_>) -> Specifica
 
 /// The most cores a graph draws, more than any Mac with an Apple chip has.
 const CORES_MAX: usize = 32;
+const _: () = assert!(CORES_MAX <= CHART_LINES_MAX);
 
 /// A row for each core of the Mac, those of the fastest level first. Before a file says how many
 /// it has, the graph reads as many as it can draw.
@@ -231,6 +233,7 @@ pub(super) fn plot(units: Units) -> BoardPlot {
         mirrored: false,
         form: BoardForm::Lines,
         alone: false,
+        owners: OwnerLayers::default(),
         condense: Condense::Average,
     }
 }

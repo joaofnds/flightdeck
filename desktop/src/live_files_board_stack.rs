@@ -13,9 +13,11 @@ use super::super::super::board_charts::{
     graph_specification, mac_line, memory_limits, plot, plot_alone,
 };
 use super::super::super::cpu_count;
-use super::super::{AppKeyed, OwnerObservations, Owners, OwnersDrawn, app_name, owner_line_name};
+use super::super::{
+    AppKeyed, OwnerObservations, OwnerSource, Owners, OwnersDrawn, app_name, owner_line_name,
+};
 use super::{BoardAsked, BoardColors};
-use crate::charts::board::{BoardPlot, Limit};
+use crate::charts::board::{BoardPlot, Limit, OwnerLayers};
 use crate::data;
 use crate::live_graphs::{Graph, Split};
 
@@ -78,7 +80,8 @@ pub(super) fn board_stack(
     asked: &BoardAsked,
     colors: &BoardColors,
 ) -> Result<OwnersDrawn, ReadError> {
-    let keys = colors.orders.get(&graph.id).map_or(&[][..], Vec::as_slice);
+    let order = colors.orders.get(&graph.id).cloned().unwrap_or_default();
+    let keys = order.keys();
     let owners = match asked.of((graph, split)) {
         Some((_, question)) => Owners::Asked(question.clone()),
         None => Owners::Apps,
@@ -94,12 +97,12 @@ pub(super) fn board_stack(
         }
     };
     let series = if read && visible {
-        vec![(split.measure, source.points(points, split.measure, keys)?)]
+        vec![(split.measure, source.points(points, split.measure, &keys)?)]
     } else {
         Vec::new()
     };
     let stacked = stack_plot(split, points);
-    let specification = match (colors.singled(), keys) {
+    let specification = match (colors.singled(), keys.as_slice()) {
         (Some(singled), [drawn]) if singled == drawn => Specification {
             unit: split.units.format.unit(),
             fill: FILL_ALONE,
@@ -114,13 +117,19 @@ pub(super) fn board_stack(
             unit: split.units.format.unit(),
             stack: true,
             fill: 1.0,
-            board: stacked,
-            ..graph_specification(graph, stack_lines((graph, split), keys, colors))
+            board: BoardPlot {
+                owners: OwnerLayers {
+                    count: keys.len(),
+                    named: order.named,
+                },
+                ..stacked
+            },
+            ..graph_specification(graph, stack_lines((graph, split), &keys, colors))
         },
     };
     Ok(OwnersDrawn {
         owners,
-        keys: keys.to_vec(),
+        keys,
         points: series,
         specification,
     })
@@ -242,8 +251,6 @@ fn core_limits(cores: u64) -> Vec<Limit> {
 pub(in super::super) struct StackObservations<'drawn> {
     owners: OwnerObservations<'drawn>,
     points: Vec<StackPoint>,
-    /// Whether it ends at what everyone it splits read, rather than at the whole Mac's reading.
-    everyone: bool,
     /// Whether it draws one process alone, which has a start and an end. An App comes and goes, so
     /// a second it did not run in reads as nothing used.
     process_alone: bool,
@@ -270,32 +277,32 @@ impl<'drawn> StackObservations<'drawn> {
         owners: OwnerObservations<'drawn>,
         lines: &[Reading],
         process_alone: bool,
-    ) -> Result<Self, String> {
+    ) -> Self {
         let Some((total, layers)) = lines.split_last() else {
             unreachable!("a stack draws the line it ends at, and an owner alone its own");
         };
         let everyone = layers.iter().any(|layer| layer.key == total.key);
-        let mut points = Vec::with_capacity(owners.count());
-        for index in 0..owners.count() {
-            let mut sum = owners.holds(index).then_some(0.0);
-            for layer in layers.iter().filter(|layer| layer.key != NO_OWNER_KEY) {
-                let value = owners.value(layer, index)?.0.unwrap_or(0.0) / layer.divisor;
-                sum = sum.map(|sum| sum + value);
-            }
-            let read = owners.value(total, index)?.0;
-            let read = read.map(|value| value / total.divisor);
-            points.push(StackPoint {
+        let layers = layers.iter().filter(|layer| layer.key != NO_OWNER_KEY);
+        let layers = layers.map(|layer| (owners.source(layer), layer.divisor));
+        let layers: Vec<_> = layers.collect();
+        let whole = owners.source(total);
+        let points = (0..owners.count()).map(|index| {
+            let read = |(source, divisor)| Some(owners.value(source, index).0? / divisor);
+            let sum = owners.holds(index).then(|| {
+                let layers = layers.iter().filter_map(|layer| read(*layer));
+                layers.fold(0.0, |sum: f32, value| sum + value)
+            });
+            StackPoint {
                 owners: sum,
                 // Where nobody the graph asks about ran, everyone together used nothing.
-                total: read.or(sum.filter(|_| everyone)),
-            });
-        }
-        Ok(Self {
+                total: read((whole, total.divisor)).or(sum.filter(|_| everyone)),
+            }
+        });
+        Self {
+            points: points.collect(),
             owners,
-            points,
-            everyone,
             process_alone,
-        })
+        }
     }
 
     /// The points whose tick read the Mac and not the process drawn alone.
@@ -327,7 +334,38 @@ fn absent_points(values: &[Option<f32>], lost: impl Fn(usize) -> bool) -> Vec<us
     (0..values.len()).filter(absent).collect()
 }
 
+/// What gives the values of a line of a stack.
+#[derive(Clone, Copy)]
+pub(in super::super) enum StackSource {
+    /// An owner's layer or the others', or one owner alone. macOS answers for the memory of an
+    /// exited process with none, whatever it held, so there a process of none `exited`.
+    Layer { source: OwnerSource, exited: bool },
+    /// What the whole Mac's reading leaves once every owner is taken from it.
+    NoOwner,
+    /// The line the stack ends at, whose values come before `divisor`.
+    Total { source: OwnerSource, divisor: f32 },
+}
+
 impl Observations for StackObservations<'_> {
+    type Source = StackSource;
+
+    fn source(&self, reading: &Reading) -> StackSource {
+        if reading.key == NO_OWNER_KEY {
+            return StackSource::NoOwner;
+        }
+        let source = self.owners.source(reading);
+        if reading.stack == Some(false) {
+            return StackSource::Total {
+                source,
+                divisor: reading.divisor,
+            };
+        }
+        StackSource::Layer {
+            source,
+            exited: self.process_alone && reading.key == MEMORY_KEY,
+        }
+    }
+
     fn count(&self) -> usize {
         self.owners.count()
     }
@@ -336,31 +374,34 @@ impl Observations for StackObservations<'_> {
         self.owners.wall_ns(index)
     }
 
-    fn value(&self, reading: &Reading, index: usize) -> Result<(Option<f32>, Evidence), String> {
+    fn value(&self, source: StackSource, index: usize) -> (Option<f32>, Evidence) {
         let point = self.points[index];
-        if reading.key == NO_OWNER_KEY {
-            return Ok((point.no_owner(), Evidence::default()));
-        }
-
-        let (value, evidence) = self.owners.value(reading, index)?;
-        if reading.stack == Some(false) {
-            return Ok((point.total.map(|total| total * reading.divisor), evidence));
-        }
+        let (source, exited) = match source {
+            StackSource::NoOwner => return (point.no_owner(), Evidence::default()),
+            StackSource::Total { source, divisor } => {
+                let (_, evidence) = self.owners.value(source, index);
+                return (point.total.map(|total| total * divisor), evidence);
+            }
+            StackSource::Layer { source, exited } => (source, exited),
+        };
+        let (value, evidence) = self.owners.value(source, index);
         if self.process_alone {
-            // macOS answers for the memory of an exited process with none, whatever it held.
-            let exited = reading.key == MEMORY_KEY && value == Some(0.0);
-            return Ok((value.filter(|_| !exited), evidence));
+            return (value.filter(|value| !(exited && *value == 0.0)), evidence);
         }
         // One that was not running used nothing, which the second's own reading shows.
-        Ok((value.or_else(|| point.owners.map(|_| 0.0)), evidence))
+        (value.or_else(|| point.owners.map(|_| 0.0)), evidence)
     }
 
-    fn reach(&self, reading: &Reading, index: usize) -> Result<Option<LineReach>, String> {
-        if reading.stack == Some(false) && !self.everyone {
-            self.owners.drawn.reach(reading, index)
-        } else {
-            Ok(None)
-        }
+    /// Only the whole Mac's reading names its peaks. What the owners read together has none.
+    fn reach(&self, source: StackSource, index: usize) -> Option<LineReach> {
+        let StackSource::Total {
+            source: OwnerSource::Page(line),
+            ..
+        } = source
+        else {
+            return None;
+        };
+        self.owners.drawn.reach(line, index)
     }
 }
 

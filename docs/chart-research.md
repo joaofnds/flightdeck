@@ -737,7 +737,7 @@ things follow, the last two by inference:
    needs when fourteen others stand beside it.
    - Color names an App or a direction and nothing else. A chart of the Mac's parts is white and
      gray. The owner could not follow charts without names beside their colors, so every stack
-     names its layers.
+     names its largest layers under it and every one under the pointer.
    - The parts of one whole of the Mac, such as what memory holds, stack as the approved prototype
      drew them. As lines, locked and compressed memory lay almost on each other, a look the owner
      had rejected. The third layer alone is amber, so that it shows between two grays.
@@ -820,30 +820,38 @@ things follow, the last two by inference:
      owner's Mac on 2026-12-24, stands at 18 cores, all the Mac has, at 56% of its 143 points. Hours
      of builds then draw as one flat line, where the means run from 2 to 14 cores and tell them
      apart. The switch offers it and starts on the mean.
-   - A layer keeps its App, its place and its color while the range slides. The board ranked the
-     Apps over the visible range every second and stacked them again, so seconds already drawn
-     changed color, and the owner rejected it on 2026-12-23 ("a big no. The colours should be
-     consistent"). Now an App that stops for a while keeps its layer, and a newcomer goes on top. It
-     takes the layer of the least one only once its mean over about 15 minutes is 25% higher. Where
-     those drawn have read under a third of what the biggest did for a minute, as when a build
-     ends, the biggest take the layers at once. Another range starts anew with the biggest at the
-     bottom, so a stack is no longer always in the order of its readings. Its Apps keep their
-     colors, whichever page or range the user comes from. A Mac that builds software can have more
-     Apps than colors, so two can own one, and where both are drawn the one known for longer keeps
-     it and the other moves for good. Whoever drew it at the time kept it at first, and a look at a
-     day and back traded the colors of two Apps in the quarter hour every time. Ten colors were too
-     few. On 2026-12-25 27 Apps of the owner's Mac owned them, and five pages over ten ranges
-     changed an App's color 13 times, Brave Browser's among three. With twenty, none
-     changes once each has its own. The second ten are deeper shades, at least 17 apart by
-     CIEDE2000 from each other and from the first, whose closest two are 13 apart.
-     Replayed second by second over a busy hour of the owner's recording at a one-minute range,
-     the past of the Processor chart changed color 10 times instead of 475, Disk 6 instead of 109,
-     Memory once instead of 64 times and Power 15 instead of 128. Each change left is one App
-     taking another's layer, and no two Apps traded places. The other Apps' gray grew from 25% to
-     40% of the Processor chart, with a sixth layer added, since a program that runs for seconds
-     no longer takes one. Means over the range alone repainted that chart 241 times an hour, and
-     means that started at the range's length and grew to 15 minutes 20 times, most of them in the
-     first minutes.
+   - No second in view ever changes its color or its place in the stack. The owner rejected colors
+     that move on 2026-12-23 ("a big no. The colours should be consistent") and again on 2026-12-25
+     ("I don't want, for example, the [bun] process to switch colours mid-graph"). Two rules tried
+     in between only made it rarer. Both gave layers to the six Apps that read most and drew the
+     rest gray, so an App that entered or left the six turned color over all it had drawn. Ranking
+     over the range did that 475 times an hour on the Processor chart, and keeping an App until
+     another read 25% more did it 10 times. Any chart that picks a few Apps has to pick again.
+     Now [every App whose layer reaches a point of the chart's height
+     has one](../desktop/src/live_files_board_layers.rs), from before its first second comes into
+     view until its last has left the plot, which is a little after it has left the range. The order
+     holds while the range slides, and a newcomer goes on top, since below the others it would lift
+     them. A chart holds 64 layers, which the busiest stretches of the owner's recording filled, and
+     past them an App must stand four times higher than the lowest to take its layer. Another range
+     starts anew with the biggest at the bottom.
+     Read again second by second from the owner's recording, the charts of Processor, Memory, Disk
+     and Power redrew no second in 600 reads over a minute, 300 over five, 200 over fifteen, 150
+     over an hour and 60 over six hours. With the order left to change they redrew hundreds over a
+     minute. Beside six layers the new chart costs no more, 2.3% of a core against 2.5% with fifteen
+     charts over a minute on a busy Mac.
+   - The key names as many Apps as before, those that read most, and sums the others as "Other
+     apps" beside a swatch of several colors. Names may change there as the range moves on, since
+     that repaints nothing. The hover card lists the eight largest and always the one under the
+     pointer, so any band can be named by pointing at it.
+   - An App's color is its own for good, on every page and range and after a restart. A Mac that
+     builds software has more Apps than colors a reader can tell apart, so several share one. A new
+     App takes the color that shows least on the page and never one its layer would touch, and
+     nobody's changes once given. Before, two Apps that shared a color and met in a chart made one
+     of them move, and on 2026-12-25 five pages over ten ranges changed an App's color 13 times,
+     Brave Browser's among three. Ten colors were too few. The second ten are deeper shades, at
+     least 17 apart by CIEDE2000 from each other and from the first, whose closest two are 13 apart.
+   - An App too low for a layer is gray, summed with what no App accounts for. A higher bar than one
+     point was tried and let an App turn from gray to color where it had drawn a band one could see.
    - A chart keeps its pictures until a point it does not hold is about to come into view, so over
      an hour it is drawn once in tens of seconds and only moved in between.
    - A stack's curve between two points under 4 points apart is straight. It strayed from a

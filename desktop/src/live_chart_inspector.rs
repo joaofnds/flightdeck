@@ -13,7 +13,7 @@ use crate::live_board::{MODULE_RADIUS, ink};
 use crate::live_board_format::{ChartFormat, reads_little};
 use crate::live_controls::action;
 use crate::live_dashboard::LiveDashboard;
-use crate::live_projection::BOARD_PANELS_MAX;
+use crate::live_projection::{BOARD_PANELS_MAX, CHART_LINES_MAX};
 
 use super::board_view::{line_color, line_state, swatch_area};
 #[cfg(feature = "automation")]
@@ -100,8 +100,6 @@ const CHART_DATA_PARTIAL_NOTE: &str =
 /// how to find it.
 const CHART_DATA_NOT_LOOKED_UP: &str = "Not looked up";
 
-/// The most lines a chart's table gives a row.
-const CHART_LINES_MAX: usize = 16;
 /// The column of a row that reads the second the page shows.
 const CHART_DATA_SELECTED_COLUMN: usize = 1;
 /// The last column of a row, which counts its readings.

@@ -26,6 +26,8 @@ const KEY_READING_WIDTH: f32 = 60.0;
 pub(super) struct KeyText {
     pub(super) name: String,
     pub(super) color: u32,
+    /// Whether it sums several layers, each in a color of its own.
+    pub(super) sums: bool,
     pub(super) reading: String,
     /// The App it names, none for a line of the Mac, of several Apps or of programs.
     pub(super) app: Option<AppKeyed>,
@@ -42,7 +44,7 @@ impl LiveDashboard {
     ) -> Div {
         let shape = swatch_of(keyed);
         let swatch = match shape {
-            Swatch::Area => SWATCH_WIDTH,
+            Swatch::Area | Swatch::Several => SWATCH_WIDTH,
             Swatch::Line => SWATCH_LINE_WIDTH,
         };
         let room = f32::from(width) - 2.0 * MODULE_PADDING + KEY_ROW_GAP;
@@ -91,7 +93,8 @@ impl LiveDashboard {
         cx: &Context<Self>,
     ) -> Option<Div> {
         let row = |(place, key): (usize, &KeyText), columns: &[f32]| {
-            let named = named_reading((&key.name, key.color, Swatch::Area), key.reading.clone())
+            let swatch = key_swatch(key, Swatch::Area);
+            let named = named_reading((&key.name, key.color, swatch), key.reading.clone())
                 .debug_selector(|| key_selector(chart, key))
                 .w(px(columns[place % columns.len()]))
                 .h(px(KEY_ROW));
@@ -228,6 +231,16 @@ fn cores_key() -> Div {
 pub(super) enum Swatch {
     Area,
     Line,
+    /// Of layers in as many colors.
+    Several,
+}
+
+/// The colors a swatch of several layers shows, by its quarters.
+const SEVERAL: [[u32; 2]; 2] = [[0x005b_9bff, 0x00ff_b552], [0x0079_dcae, 0x00e7_9be8]];
+
+/// The swatch of `key`, which is `shape` where it stands for one line.
+fn key_swatch(key: &KeyText, shape: Swatch) -> Swatch {
+    if key.sums { Swatch::Several } else { shape }
 }
 
 pub(super) fn swatch_of(keyed: Keyed) -> Swatch {
@@ -248,6 +261,18 @@ pub(in super::super) fn swatch_area(color: u32) -> Div {
 }
 
 fn swatch(color: u32, shape: Swatch) -> Div {
+    if shape == Swatch::Several {
+        let quarter = |color: &u32| div().flex_1().bg(rgb(*color));
+        let row = |row: &[u32; 2]| div().flex_1().flex().children(row.iter().map(quarter));
+        return div()
+            .flex_shrink_0()
+            .size(px(SWATCH_WIDTH))
+            .flex()
+            .flex_col()
+            .rounded(px(2.0))
+            .overflow_hidden()
+            .children(SEVERAL.iter().map(row));
+    }
     if shape == Swatch::Line {
         return div()
             .flex_shrink_0()
@@ -276,7 +301,7 @@ fn key_inline(key: &KeyText, (shape, name_max): (Swatch, Pixels)) -> Div {
         .flex_shrink_0()
         .items_center()
         .gap(px(SWATCH_GAP))
-        .child(swatch(key.color, shape))
+        .child(swatch(key.color, key_swatch(key, shape)))
         .child(
             div()
                 .max_w(name_max)

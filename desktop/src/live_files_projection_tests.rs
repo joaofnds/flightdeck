@@ -318,7 +318,7 @@ fn every_shipped_graph_of_the_whole_mac_draws_its_readings_from_the_files() {
         .read(&path, minutes.clone(), PLOT_PIXELS, &mut points)
         .unwrap();
 
-    let panels = page_panels(graphs, &points, &[], minutes, Shown::Every, None).unwrap();
+    let panels = page_panels(graphs, &points, &[], (&minutes, None), Shown::Every, None).unwrap();
 
     let whole_mac = graphs
         .iter()
@@ -406,7 +406,14 @@ fn core_kinds(points: &Points, seconds: Range<u64>) -> Rc<Panel> {
 
 /// The shipped graph `id` drawn from `points` over wall seconds `seconds`.
 fn chart(points: &Points, seconds: Range<u64>, id: &str) -> Rc<Panel> {
-    let panels = page_panels(&shipped().graphs, points, &[], seconds, Shown::Every, None);
+    let panels = page_panels(
+        &shipped().graphs,
+        points,
+        &[],
+        (&seconds, None),
+        Shown::Every,
+        None,
+    );
     let chart = panels.unwrap().into_iter().find(|panel| panel.id == id);
     chart.unwrap()
 }

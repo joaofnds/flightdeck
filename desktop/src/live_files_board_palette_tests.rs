@@ -1,0 +1,134 @@
+use recording_files::apps::KeyKind;
+
+use super::{AppKeyed, Layer, OWNERS_MAX, Palette};
+
+const COLORS: [&str; 4] = ["#111111", "#222222", "#333333", "#444444"];
+
+fn app(name: &str) -> AppKeyed {
+    (KeyKind::Bundle, name.as_bytes().to_vec())
+}
+
+/// A stack of Apps from the lowest layer up, each with its share of the graph.
+fn stack(layers: &[(&str, f64)]) -> Vec<Layer> {
+    let layers = layers.iter();
+    layers.map(|&(name, share)| (app(name), share)).collect()
+}
+
+fn color(palette: &Palette, name: &str) -> &'static str {
+    palette.color((KeyKind::Bundle, name.as_bytes())).unwrap()
+}
+
+/// A palette whose every color an App of its own drew at `share`.
+fn filled(share: f64) -> Palette {
+    let mut palette = Palette::of(&COLORS);
+    palette.give(&[stack(&[
+        ("one", share),
+        ("two", share),
+        ("three", share),
+        ("four", share),
+    ])]);
+    palette
+}
+
+#[test]
+fn the_lowest_layer_of_each_graph_has_its_color_first() {
+    // Goal: the App that leads each graph of the page has a color nobody shares.
+    // Method: draw two graphs whose first layers differ, with an App in both.
+    let mut palette = Palette::of(&COLORS);
+
+    palette.give(&[
+        stack(&[("cpu", 0.5), ("both", 0.1)]),
+        stack(&[("memory", 0.5), ("both", 0.1)]),
+    ]);
+
+    let given = ["cpu", "memory", "both"].map(|name| color(&palette, name));
+    assert_eq!(given, ["#111111", "#222222", "#333333"]);
+}
+
+#[test]
+fn an_app_keeps_its_color_whoever_comes_and_goes() {
+    // Goal: nothing the reader follows is ever repainted.
+    // Method: draw more Apps than there are colors, none of the first, and then all of them.
+    let mut palette = filled(0.2);
+    let first = ["one", "two", "three", "four"];
+    let given = first.map(|name| color(&palette, name));
+    assert_eq!(given, COLORS);
+
+    for others in [["a", "b"], ["c", "d"], ["e", "f"]] {
+        palette.give(&[stack(&others.map(|name| (name, 0.9)))]);
+        assert_eq!(first.map(|name| color(&palette, name)), given);
+    }
+    palette.give(&[stack(&["f", "two", "a", "one"].map(|name| (name, 0.1)))]);
+
+    assert_eq!(first.map(|name| color(&palette, name)), given);
+}
+
+#[test]
+fn a_newcomer_takes_the_color_that_shows_least() {
+    // Goal: two large Apps on the page look unlike each other for as long as colors allow.
+    // Method: draw an App once each color is taken, two of them out of view, and one of those the
+    // larger while it was drawn.
+    let mut palette = Palette::of(&COLORS);
+    let first = [("large", 0.4), ("small", 0.1), ("gone", 0.3), ("rest", 0.2)];
+    palette.give(&[stack(&first)]);
+
+    let next = [("large", 0.4), ("small", 0.1), ("late", 0.2)];
+    palette.give(&[stack(&next)]);
+
+    assert_eq!(color(&palette, "late"), color(&palette, "rest"));
+}
+
+#[test]
+fn a_newcomer_never_takes_the_color_beside_it() {
+    // Goal: two layers that touch never look like one.
+    // Method: let one start between the smallest App in view and another.
+    let mut palette = filled(0.2);
+
+    palette.give(&[stack(&[
+        ("one", 0.3),
+        ("two", 0.3),
+        ("three", 0.02),
+        ("late", 0.1),
+        ("four", 0.02),
+    ])]);
+
+    let late = color(&palette, "late");
+    assert!([color(&palette, "one"), color(&palette, "two")].contains(&late));
+}
+
+#[test]
+fn every_build_of_a_test_program_has_one_color() {
+    // Goal: a program built again looks as it did before.
+    // Method: draw two test programs of one name, which cargo ends in another hash each time.
+    let build = |name: &str| (KeyKind::Executable, name.as_bytes().to_vec());
+    let mut palette = Palette::of(&COLORS);
+    let (first, second) = (
+        build("suite-f48f1ca735e29302"),
+        build("suite-0123456789abcdef"),
+    );
+    palette.give(&[vec![(first.clone(), 0.5)]]);
+
+    palette.give(&[vec![(build("cargo"), 0.5), (second.clone(), 0.5)]]);
+
+    let color = |(kind, name): &AppKeyed| palette.color((*kind, name));
+    assert_eq!(color(&second), Some(COLORS[0]));
+    assert_eq!(color(&second), color(&first));
+}
+
+#[test]
+fn an_app_drawn_often_outlives_the_many_drawn_once() {
+    // Goal: the tools of a build, each with a name of its own, cannot take the color of an App the
+    // user sees all day.
+    // Method: draw one App in every turn, and beside it more Apps than are remembered.
+    let mut palette = Palette::of(&COLORS);
+    palette.give(&[stack(&[("often", 0.5)])]);
+    let first = color(&palette, "often");
+
+    for index in 0..=OWNERS_MAX {
+        let once = format!("once {index}");
+        palette.give(&[stack(&[(&once, 0.5), ("often", 0.1)])]);
+    }
+
+    assert_eq!(palette.owned().count(), OWNERS_MAX);
+    assert_eq!(color(&palette, "often"), first);
+}

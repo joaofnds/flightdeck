@@ -6,11 +6,13 @@ use recording_files::second::{FOOTPRINT_BYTES, PROCESS_READINGS, Second, USER_NS
 use super::recordings::{STEADY, app_process, two_apps};
 use super::tests::{MORNING, SECOND_NS, newest_chosen, wall_second};
 use super::{Chosen, FilesChart, Laid};
+use crate::chart_axes::TimeWindow;
 use crate::charts::board::BoardForm;
 use crate::data::Panel;
 use crate::live_projection::files_projection::tests::{
     appender_start, files_value, recording_path, tick_at,
 };
+use crate::live_projection::page_panels;
 use crate::time_range::Range;
 
 /// A recording of ticks 0 to 5 of one run, a second apart from `MORNING`, tick 3 missed, of a
@@ -117,6 +119,53 @@ fn a_board_s_processor_chart_accounts_for_the_whole_mac() {
         [Some(0.5), Some(0.5), Some(0.5), Some(0.0)]
     );
     assert_eq!(values(cpu, "Whole Mac"), [Some(0.75); 4]);
+}
+
+#[test]
+fn a_chart_by_app_cut_from_its_reach_is_the_chart_drawn_of_the_range_alone() {
+    // Goal: a chart by App reads the same whether it was cut from the longer stretch its plot
+    // glides over or drawn of its range alone.
+    // Method: record two minutes with a tick missed before, in and after the twenty seconds shown,
+    // and an App that starts and stops among them, and draw every chart both ways.
+    let path = recording_path("board-cut");
+    let mut appender = appender_start(&Recording::open(&path).unwrap(), [1; 16]);
+    for tick in (0..120).filter(|tick| ![45, 55, 75].contains(tick)) {
+        append_tick(&mut appender, tick, (52..=80).contains(&tick));
+    }
+    appender.close();
+    let mut chart = FilesChart::new(path);
+    let shown = MORNING + 50..MORNING + 70;
+    let laid = Laid::Held(TimeWindow {
+        first: shown.start,
+        span: shown.end - shown.start,
+    });
+    chart
+        .read(laid, wall_second(MORNING + 121), &newest_chosen())
+        .unwrap();
+    assert!(chart.reach_seconds.start < MORNING + 45);
+    assert!(MORNING + 75 < chart.reach_seconds.end);
+
+    let apps = chart.read_board(&shown).unwrap().drawn;
+    let alone = page_panels(
+        &chart.graphs,
+        chart.graphed(),
+        &apps,
+        (&shown, None),
+        chart.read_charts(),
+        None,
+    );
+
+    let alone = alone.unwrap();
+    assert_eq!(chart.panels.len(), alone.len());
+    for (cut, alone) in chart.panels.iter().zip(&alone) {
+        let cut = Panel {
+            reach: None,
+            ..(**cut).clone()
+        };
+        assert_eq!(cut, **alone);
+    }
+    let surge = values(panel(&chart, "board-cpu"), "Surge");
+    assert_eq!(surge[..3], [Some(0.0), Some(0.0), Some(0.5)]);
 }
 
 #[test]

@@ -81,8 +81,15 @@ impl FilesChart {
             .map_err(FilesError::Read)?;
         let second = newest.wall_second..newest.wall_second + 1;
         let charts = self.read_charts();
-        let panels = page_panels(&self.graphs, &self.seconds, &apps, second, charts, None)
-            .map_err(FilesError::Chart)?;
+        let panels = page_panels(
+            &self.graphs,
+            &self.seconds,
+            &apps,
+            (&second, None),
+            charts,
+            None,
+        )
+        .map_err(FilesError::Chart)?;
         let panels = panels.into_iter().map(Rc::unwrap_or_clone).collect();
         Ok(Some(Arc::new(panels)))
     }

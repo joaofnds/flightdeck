@@ -26,7 +26,7 @@ const LAYERS_MAX: usize = 4;
 const STATES_MAX: usize = 5;
 /// The most facts the row under a graph has room for.
 const FACTS_MAX: usize = 4;
-/// The most owners a graph draws apart.
+/// The most owners a graph's key names.
 const APART_MAX: usize = 8;
 /// The reading a graph splits by core.
 pub(crate) const CORE_READING: &str = "logical_cpu_percent";
@@ -116,7 +116,7 @@ pub(crate) struct Split {
     pub(crate) by: By,
     /// What the name of a process's App or program holds, none where every process counts.
     pub(crate) named: Option<String>,
-    /// The most drawn on layers of their own.
+    /// The most its key names, each apart from the sum of the others.
     pub(crate) apart: usize,
     /// What the whole Mac read, which the stack ends at, none where it ends at its layers' sum.
     pub(crate) whole: Option<MacReading>,
@@ -608,7 +608,7 @@ impl GraphDescribed {
         }
         let apart = self.apart.unwrap_or(APART_MAX);
         if apart == 0 || apart > APART_MAX {
-            return Err(format!("A graph draws 1 to {APART_MAX} layers apart."));
+            return Err(format!("A graph names 1 to {APART_MAX} apart."));
         }
         if self.mirrored {
             return Err("A graph with a by is not mirrored.".into());

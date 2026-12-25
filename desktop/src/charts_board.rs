@@ -62,8 +62,19 @@ pub struct BoardPlot {
     pub form: BoardForm,
     /// Whether it draws one App or process alone, to its own scale instead of the whole Mac's.
     pub alone: bool,
+    /// Its layers that are of one owner each, none on a chart that is no stack of owners.
+    pub owners: OwnerLayers,
     /// What each point says of the seconds it stands for.
     pub condense: Condense,
+}
+
+/// The layers of a stack that each draw one owner, which are its first lines, from the lowest up.
+/// The line after them is of every other owner.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct OwnerLayers {
+    pub count: usize,
+    /// Those the chart's key names, in its order. It sums the rest with the others.
+    pub named: Vec<usize>,
 }
 
 /// What a board's chart makes of its lines.

@@ -247,30 +247,6 @@ impl Content {
     pub(super) fn traces(&self) -> &[Trace] {
         &self.traces
     }
-
-    /// How many of the seconds within `seen` look another way in `next`, which draws them anew.
-    #[cfg(any(test, feature = "automation"))]
-    pub(crate) fn redrawn(&self, next: &Self, seen: &Range<f64>) -> usize {
-        let marks = |content: &Self| {
-            let mut marks = std::collections::BTreeSet::new();
-            let within = |start: u64, end: u64| {
-                seen.start <= seconds_f64(start) && seconds_f64(end) <= seen.end
-            };
-            for trace in &content.traces {
-                let dots = trace.dots.iter().filter(|dot| within(dot.start, dot.end));
-                for dot in dots {
-                    let look = (trace.look.tint, trace.look.layered);
-                    let heights = (dot.top.to_bits(), dot.bottom.to_bits());
-                    marks.insert((dot.start, dot.end, look, heights));
-                }
-            }
-            marks
-        };
-        let (before, after) = (marks(self), marks(next));
-        let parted = before.symmetric_difference(&after);
-        let seconds = parted.map(|(start, ..)| *start);
-        seconds.collect::<std::collections::BTreeSet<_>>().len()
-    }
 }
 
 impl Trace {

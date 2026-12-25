@@ -21,8 +21,11 @@ This document holds the rules they came down to. Check a page you build or chang
 ## An App has one color, everywhere and for good
 
 - Keep it over every page, range and run. A color that moved was the detail the owner minded most.
-- Let the color mean the App. What has no App of its own stays gray, and a single App or process
-  looked at alone keeps the only color on the page.
+- Give every App one can see in a graph its own layer. A graph that names six and grays the rest has
+  to pick again as they change, and each pick repaints what is already drawn.
+- Let the color mean the App. What has no App of its own stays gray, a sum of several Apps has a
+  swatch of several colors, and a single App or process looked at alone keeps the only color on the
+  page.
 - Give every shade and mark a key, as colors have, and keep large areas darker than the lines.
 - Keep alarm colors for what is wrong. A calm state is never the brightest bar.
 

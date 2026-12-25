@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::ops::Range;
 use std::sync::Arc;
 
 use num_traits::ToPrimitive;
@@ -11,11 +12,11 @@ use crate::live_inventory::PerformanceLevel;
 #[path = "live_files_projection.rs"]
 pub(crate) mod files_projection;
 pub use files_projection::{
-    AppKeyed, BesideLines, BoardApp, BoardAsked, BoardLeaders, BoardRanks, BoardTable, Opened,
-    OwnersDrawn, PLOT_PIXELS, REST_OF_MAC, Shown, TABLE_MEASURES, TableList, TableListed,
-    app_display_name, app_measures, app_name, apps_question, board_asks, board_leader,
-    board_ranked, board_rankings, files_point_index, files_point_seconds, newest_end, owner_name,
-    page_lines, page_panels, readout_lines, readout_summary, readout_summary_of,
+    AppKeyed, BesideLines, BoardApp, BoardAsked, BoardLeaders, BoardRanks, BoardTable,
+    CHART_LINES_MAX, Opened, OwnersDrawn, PLOT_PIXELS, REST_OF_MAC, Shown, TABLE_MEASURES,
+    TableList, TableListed, app_display_name, app_measures, app_name, apps_question, board_asks,
+    board_leader, board_ranked, board_rankings, files_point_index, files_point_seconds, newest_end,
+    owner_name, page_lines, page_panels, readout_lines, readout_summary, readout_summary_of,
 };
 
 /// The charts of a board, few enough that the lookups of a chart by its id stay short.
@@ -63,6 +64,10 @@ fn empty_panel(specification: &Specification) -> Result<Panel, String> {
 struct Unread;
 
 impl Observations for Unread {
+    type Source = ();
+
+    fn source(&self, _: &Reading) {}
+
     fn count(&self) -> usize {
         0
     }
@@ -71,11 +76,11 @@ impl Observations for Unread {
         unreachable!("a chart without a reading has none to ask for")
     }
 
-    fn value(&self, _: &Reading, _: usize) -> Result<(Option<f32>, Evidence), String> {
+    fn value(&self, (): (), _: usize) -> (Option<f32>, Evidence) {
         unreachable!("a chart without a reading has none to ask for")
     }
 
-    fn reach(&self, _: &Reading, _: usize) -> Result<Option<LineReach>, String> {
+    fn reach(&self, (): (), _: usize) -> Option<LineReach> {
         unreachable!("a chart without a reading has none to ask for")
     }
 }
@@ -87,7 +92,7 @@ fn panels_panel<O: Observations + ?Sized>(
     points: &O,
     coordinates: &Coordinates,
 ) -> Result<Panel, String> {
-    let mut panel = panel(specification, points, coordinates)?;
+    let mut panel = panel(specification, points, coordinates);
     match &specification.board.form {
         BoardForm::States(rows) => {
             states_cells(&mut panel, rows, (domain, points, coordinates))?;
@@ -170,17 +175,24 @@ impl Domain {
 
 /// The observations a chart draws, oldest first.
 trait Observations {
+    /// What gives the values of one line. A chart asks for each line at every observation, so what
+    /// its reading names is looked up once.
+    type Source: Copy;
+
+    fn source(&self, reading: &Reading) -> Self::Source;
+
     fn count(&self) -> usize;
 
     /// The wall clock of observation `index`, in nanoseconds.
     fn wall_ns(&self, index: usize) -> Result<u64, String>;
 
-    /// What `reading` reads at observation `index`, before its divisor, and the evidence behind it.
-    fn value(&self, reading: &Reading, index: usize) -> Result<(Option<f32>, Evidence), String>;
+    /// What the line of `source` reads at observation `index`, before its divisor, and the evidence
+    /// behind it.
+    fn value(&self, source: Self::Source, index: usize) -> (Option<f32>, Evidence);
 
-    /// How high `reading` reached over what observation `index` stands for, before its divisor, or
-    /// `None` where it stands only for itself.
-    fn reach(&self, reading: &Reading, index: usize) -> Result<Option<LineReach>, String>;
+    /// How high it reached over what observation `index` stands for, before its divisor, or `None`
+    /// where the observation stands only for itself.
+    fn reach(&self, source: Self::Source, index: usize) -> Option<LineReach>;
 }
 
 /// What the line of `reading` reaches at each point, on the chart's scale. A stacked line has
@@ -190,38 +202,33 @@ fn panel_extremes<O: Observations + ?Sized>(
     specification: &Specification,
     reading: &Reading,
     points: &O,
-) -> Result<Option<LineExtremes>, String> {
+) -> Option<LineExtremes> {
     if specification.stack && reading.stack != Some(false) {
-        return Ok(None);
+        return None;
     }
 
-    let mut extremes = Vec::with_capacity(points.count());
-    for index in 0..points.count() {
-        let reach = points.reach(reading, index)?;
-        extremes.push(reach.map(|reach| LineReach {
+    let source = points.source(reading);
+    let extremes = (0..points.count()).map(|index| {
+        let reach = points.reach(source, index)?;
+        Some(LineReach {
             high: reach.high / f64::from(reading.divisor),
             ..reach
-        }));
-    }
-    if extremes.iter().all(Option::is_none) {
-        return Ok(None);
-    }
-
-    Ok(Some(extremes))
+        })
+    });
+    let extremes: LineExtremes = extremes.collect();
+    extremes.iter().any(Option::is_some).then_some(extremes)
 }
 
 fn panel<O: Observations + ?Sized>(
     specification: &Specification,
     points: &O,
     coordinates: &Coordinates,
-) -> Result<Panel, String> {
-    let lines = panel_lines(specification, points)?;
-
-    Ok(Panel {
+) -> Panel {
+    Panel {
         id: specification.id.clone().into_owned(),
         title: specification.title.clone().into_owned(),
         unit: specification.unit.to_owned(),
-        lines,
+        lines: panel_lines(specification, points),
         stack: Some(specification.stack),
         fill: Some(specification.fill),
         help: specification.help.clone(),
@@ -234,22 +241,48 @@ fn panel<O: Observations + ?Sized>(
         thinning: Some(coordinates.thinning),
         reading_seconds: crate::charts::TICK_SECONDS,
         reach: None,
-    })
+    }
 }
 
-fn panel_lines<O: Observations + ?Sized>(
-    specification: &Specification,
-    points: &O,
-) -> Result<Vec<Line>, String> {
+/// The panel `reached` at its points `places` alone, which stand where `coordinates` say.
+fn panel_cut(reached: &Panel, places: &Range<usize>, coordinates: &Coordinates) -> Panel {
+    assert_eq!(coordinates.positions.len(), places.len());
+    let lines = reached.lines.iter();
+    Panel {
+        id: reached.id.clone(),
+        title: reached.title.clone(),
+        unit: reached.unit.clone(),
+        lines: lines.map(|line| line.cut(places)).collect(),
+        stack: reached.stack,
+        fill: reached.fill,
+        help: reached.help.clone(),
+        positions: Some(coordinates.positions.clone()),
+        segments: Some(coordinates.segments.clone()),
+        selected_index: coordinates.selected_index,
+        window: Some(coordinates.window),
+        places: coordinates.places.clone(),
+        board: reached.board.clone(),
+        thinning: Some(coordinates.thinning),
+        reading_seconds: reached.reading_seconds,
+        reach: None,
+    }
+}
+
+fn panel_lines<O: Observations + ?Sized>(specification: &Specification, points: &O) -> Vec<Line> {
     let mut lines = Vec::with_capacity(specification.lines.len());
     for reading in &specification.lines {
         let mut values = Vec::with_capacity(points.count());
         let mut losses = Vec::new();
         let mut measured = Vec::with_capacity(points.count());
+        let source = points.source(reading);
         for index in 0..points.count() {
-            let (value, evidence) = points.value(reading, index)?;
+            let (value, evidence) = points.value(source, index);
             measured.push(evidence.measured);
             if evidence.incomplete() {
+                // A loss that lasts marks every point after it too.
+                if losses.is_empty() {
+                    losses.reserve(points.count() - index);
+                }
                 losses.push((index, evidence));
             }
             values.push(value.map(|value| value / reading.divisor));
@@ -262,7 +295,7 @@ fn panel_lines<O: Observations + ?Sized>(
             stack: reading.stack,
             negative: Some(reading.negative),
             fill: reading.fill,
-            extremes: panel_extremes(specification, reading, points)?,
+            extremes: panel_extremes(specification, reading, points),
             losses,
             scant: scant(&measured),
             idle: Vec::new(),
@@ -276,7 +309,7 @@ fn panel_lines<O: Observations + ?Sized>(
         });
     }
 
-    Ok(lines)
+    lines
 }
 
 /// The points that hold under half as many readings as the fullest of `measured`. A line read every

@@ -9,7 +9,9 @@ use recording_files::level::Level;
 use recording_files::read::{Points, Question};
 
 use super::work::Selection;
-use super::{FilesChart, FilesError, Laid, LiveDashboard, Page, coarser};
+use super::{FilesChart, FilesError, Laid, LiveDashboard, Page, coarser, reach_margin};
+use crate::charts::board_span_seconds;
+use crate::charts::condense::Condense;
 use crate::live_projection::{AppKeyed, BoardAsked, Shown, board_asks, board_rankings};
 use crate::live_source_mode::SourceMode;
 
@@ -82,7 +84,7 @@ impl LiveDashboard {
             let mut splits = chart.graphs.splits();
             let split = splits.find(|(graph, _)| graph.id == id);
             let asks = split.filter(|(_, split)| split.question().is_some());
-            let ranked = |split| chart.owners.asked.of(split).is_some();
+            let ranked = |split| chart.owners.asked.ranks(split);
             !chart.read_charts().shows(id)
                 || asks.is_some_and(|split| chart.owners.awaited || !ranked(split))
         })
@@ -230,22 +232,36 @@ impl FilesChart {
         let (points, ranked) = if questions.is_empty() {
             (Points::new(&[]), seconds.clone())
         } else {
-            self.read_ranked(seconds, &questions)?
+            let margin = reach_margin(seconds.end - seconds.start);
+            self.read_ranked(seconds, margin, &questions)?
         };
         let shown = self.board_owners_shown(self.points.level());
         let singled = self.app_colors.board_singled();
+        let ranked = (&points, &ranked, self.board_point_seconds(seconds));
         let asked = &self.owners.asked;
         asked
-            .ranked((&self.graphs, shown), (&points, &ranked), singled)
+            .ranked((&self.graphs, shown), ranked, singled)
             .map_err(FilesError::Read)
+    }
+
+    /// The least seconds a point of a graph over `seconds` stands for, one where a point may show
+    /// the highest of its seconds.
+    pub(super) fn board_point_seconds(&self, seconds: &Range<u64>) -> u64 {
+        match self.condense {
+            Condense::Average => {
+                board_span_seconds((seconds.end - seconds.start).max(1), self.read_width)
+            }
+            Condense::BusiestStretch | Condense::HighestSecond => 1,
+        }
     }
 
     /// Whom `questions` rank over `seconds`, and the wall seconds of the spans that rank them,
     /// which are longer than those that suit the range where these hold more owners than one read
-    /// may.
+    /// may. The points reach back over the spans of at least `margin` seconds before those.
     pub(super) fn read_ranked(
         &mut self,
         seconds: &Range<u64>,
+        margin: u64,
         questions: &[Question],
     ) -> Result<(Points, Range<u64>), FilesError> {
         let mut ranked = Ranked::of(seconds);
@@ -253,9 +269,11 @@ impl FilesChart {
             let questions = questions.iter().cloned();
             let mut points = questions.fold(Points::new(&[]), Points::asking);
             let page = &mut self.page;
+            let margin = margin.next_multiple_of(ranked.level.span_seconds());
+            let first = ranked.seconds.start.saturating_sub(margin);
             let read = page.owners_reader.get().read_at(
                 &page.recording,
-                ranked.seconds.clone(),
+                first..ranked.seconds.end,
                 ranked.level,
                 &mut points,
             );

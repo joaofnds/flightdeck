@@ -1,7 +1,7 @@
 //! Whom the graphs of a board draw apart where its table of Apps doesn't rank them, as by a reading
 //! the table doesn't list, by program or by process. Such a graph asks the recording twice, first
-//! for who read most over the range and then for those few apart, since over a long range every
-//! process apart is more than one read may keep.
+//! for who read most over the range and then for those apart, since over a long range every process
+//! apart is more than one read may keep.
 use std::collections::BTreeMap;
 use std::ops::Range;
 
@@ -10,7 +10,7 @@ use recording_files::apps::KeyKind;
 use recording_files::read::{By, OwnerProcess, Points, Question};
 
 use super::super::{AppKeyed, Shown};
-use super::Leaders;
+use super::{Followed, FollowedRanks, LAYERS_ASKED_MAX, Order};
 use crate::live_graphs::{Graph, Graphs, Split};
 
 /// Whom each graph that asks for itself draws apart, by the graph's id.
@@ -24,9 +24,7 @@ struct GraphAsked {
     /// What the graph split when they were ranked, since another dashboard may give its id to
     /// another graph.
     split: Split,
-    leaders: Leaders,
-    /// From the lowest layer up, the one singled out alone where one is.
-    layers: Vec<AppKeyed>,
+    followed: Followed,
     question: Question,
 }
 
@@ -91,11 +89,12 @@ fn asking_alone(everyone: Question, singled: &AppKeyed) -> Question {
 
 impl BoardAsked {
     /// Whom the `shown` ones of `graphs` draw apart, as `points` answer `board_rankings` over wall
-    /// seconds `seconds`: the App or the process `singled` out alone in a graph of its kind.
+    /// seconds `seconds` and those read before them, where each point of a graph stands for
+    /// `point_seconds`: the App or the process `singled` out alone in a graph of its kind.
     pub fn ranked(
         &self,
         (graphs, shown): (&Graphs, Shown<'_>),
-        (points, seconds): (&Points, &Range<u64>),
+        (points, seconds, point_seconds): (&Points, &Range<u64>, u64),
         singled: Option<&AppKeyed>,
     ) -> Result<Self, ReadError> {
         let mut asked_by_graph = BTreeMap::new();
@@ -103,25 +102,32 @@ impl BoardAsked {
             if let Some(owner) = singled.filter(|owner| singled_in(split, owner)) {
                 let asked = GraphAsked {
                     split: split.clone(),
-                    leaders: Leaders::default(),
-                    layers: vec![owner.clone()],
+                    followed: Followed {
+                        order: Order::alone(owner),
+                        ..Followed::default()
+                    },
                     question: asking_alone(everyone, owner),
                 };
                 asked_by_graph.insert(graph.id.clone(), asked);
                 continue;
             }
-            let ranked = points.ranked(&everyone.clone().biggest(), split.measure)?;
+            let biggest = everyone.clone().biggest();
+            let ranked = |seconds| points.ranked_in(&biggest, split.measure, seconds);
             let before = self.graph((graph, split));
-            let mut leaders = before.map_or_else(Leaders::default, |asked| asked.leaders.clone());
-            leaders.follow(&ranked, seconds, split.apart);
-            let layers = leaders.layers().to_vec();
+            let mut followed =
+                before.map_or_else(Followed::default, |asked| asked.followed.clone());
+            let ranks = FollowedRanks {
+                range: &ranked(seconds.clone())?,
+                before: Some(&ranked(0..seconds.start)?),
+                point_seconds,
+            };
+            followed.follow(&ranks, (split, seconds), LAYERS_ASKED_MAX);
             // A new order leaves the question as it was, so the files are not read again.
-            let mut apart = layers.clone();
+            let mut apart = followed.order.keys();
             apart.sort();
             let asked = GraphAsked {
                 split: split.clone(),
-                leaders,
-                layers,
+                followed,
                 question: everyone.apart(&apart),
             };
             asked_by_graph.insert(graph.id.clone(), asked);
@@ -136,11 +142,15 @@ impl BoardAsked {
         asked.filter(|asked| asked.split == *split)
     }
 
-    /// Whom a graph draws apart, from its lowest layer up, and what it asks to draw them, none
-    /// before they were ranked.
-    pub fn of(&self, split: (&Graph, &Split)) -> Option<(&[AppKeyed], &Question)> {
+    /// Whom a graph draws apart and what it asks to draw them, none before they were ranked.
+    pub(super) fn of(&self, split: (&Graph, &Split)) -> Option<(&Order, &Question)> {
         let asked = self.graph(split)?;
-        Some((&asked.layers, &asked.question))
+        Some((&asked.followed.order, &asked.question))
+    }
+
+    /// Whether a graph was ranked, so it knows whom it draws apart.
+    pub fn ranks(&self, split: (&Graph, &Split)) -> bool {
+        self.graph(split).is_some()
     }
 
     /// Whether every one of the `shown` ones of `graphs` that asks for itself was ranked.

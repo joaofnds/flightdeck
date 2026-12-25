@@ -11,12 +11,10 @@ use crate::charts::board::BoardForm;
 use crate::data::Panel;
 use crate::live_chart_view::inspector::CHART_DATA_HEADINGS;
 use crate::live_dashboard::{LiveDashboard, Move};
-use crate::live_projection::AppKeyed;
+use crate::live_projection::{AppKeyed, CHART_LINES_MAX};
 use crate::live_request::app_key_bytes_hex;
 use crate::live_settings::settings_progress_text;
 
-/// The lines one chart's answer lists, as many as its legend shows.
-const LINES_MAX: usize = 16;
 /// The points one chart's answer lists, as many as a chart holds.
 const POINTS_MAX: usize = crate::data::LIVE_SAMPLE_LIMIT;
 
@@ -167,7 +165,7 @@ impl LiveDashboard {
     pub(crate) fn chart_report(&self, id: &str) -> Result<Value, String> {
         let panel = chart_shown(self, id)?;
 
-        let lines = || panel.lines.iter().take(LINES_MAX);
+        let lines = || panel.lines.iter().take(CHART_LINES_MAX);
         let count = lines().map(|line| line.values.len()).max().unwrap_or(0);
         let points: Vec<Value> = (0..count.min(POINTS_MAX))
             .map(|index| self.chart_report_point(panel, index))
@@ -190,7 +188,7 @@ impl LiveDashboard {
         } else {
             None
         };
-        let readings: Vec<String> = (0..panel.lines.len().min(LINES_MAX))
+        let readings: Vec<String> = (0..panel.lines.len().min(CHART_LINES_MAX))
             .map(|line| self.chart_point_reading(panel, line, index))
             .collect();
 

@@ -117,9 +117,9 @@ fn the_held_second_of_a_long_range_reads_exactly_under_the_pointer_too() {
 }
 
 #[test]
-fn a_second_an_app_the_chart_does_not_name_ruled_says_so() {
-    // Goal: the headline and Where it went name the App that used most at the held second, though
-    // the range's six busiest, which the chart names, are others.
+fn a_second_an_app_that_did_little_of_the_range_ruled_says_so() {
+    // Goal: the headline and Where it went lead with the App that used most at the held second,
+    // though the range's six busiest are others.
     // Method: have six Apps use a tenth of a core for twenty minutes and a seventh a whole one for
     // three seconds, and hold one of those.
     let mut stated = String::from("cpus 1 1\nsecond 6000\n");
@@ -147,7 +147,7 @@ fn a_second_an_app_the_chart_does_not_name_ruled_says_so() {
     let held = result(&mut pages, "page");
 
     let brief = |page: &Value| shares(page).into_iter().find(|(name, _)| name == "brief");
-    assert_eq!(brief(&ranged), None);
+    assert_eq!(brief(&ranged), Some(("brief".into(), "<0.1 cores".into())));
     assert_eq!(brief(&held), Some(("brief".into(), "1.0 cores".into())));
     let headline = held["board"]["simple"]["headline"].as_str().unwrap();
     assert!(

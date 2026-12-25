@@ -16,6 +16,7 @@ fn plot(limits: &[Limit], top_min: f32) -> BoardPlot {
         mirrored: false,
         form: BoardForm::Lines,
         alone: false,
+        owners: super::OwnerLayers::default(),
         condense: Condense::Average,
     }
 }

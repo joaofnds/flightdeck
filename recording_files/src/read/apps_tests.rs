@@ -482,8 +482,9 @@ fn a_page_s_read_ranks_its_apps_under_each_measure_it_asks() {
     // Method: record two Apps for 130 seconds, each process's memory and CPU time the same value,
     // Steady at 0.3 s and 300 MB each second and Surge at 1 s and 1 GB for two seconds and zero
     // otherwise, so that Surge's peak ranks it first under memory and Steady's higher mean ranks
-    // it first under CPU time. Seal the ended minutes, and read ten seconds of one minute file
-    // asking for memory first and CPU time second.
+    // it first under CPU time, though its highest second is the higher one under both. Seal the
+    // ended minutes, and read ten seconds of one minute file asking for memory first and CPU time
+    // second.
     let scratch = Scratch::new("read-apps-measures");
     let path = recording_path(&scratch.0);
     let mut mac = Mac::booted_at(MORNING);
@@ -522,6 +523,12 @@ fn a_page_s_read_ranks_its_apps_under_each_measure_it_asks() {
             ..Evidence::default()
         },
     };
+    let highest = |measure: usize| -> Vec<Option<f64>> {
+        let apps = points.ranked_apps(measure).unwrap();
+        apps.ranked().iter().map(|app| apps.highest(app)).collect()
+    };
+    assert_eq!(highest(MEMORY), [Some(1e9), Some(3e8)]);
+    assert_eq!(highest(CPU), [Some(3e8), Some(1e9)]);
     let memory = [
         (SURGE, reading(1e9, 2_000_000_000)),
         (STEADY, reading(3e8, 3_000_000_000)),

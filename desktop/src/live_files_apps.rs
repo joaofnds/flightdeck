@@ -7,6 +7,7 @@ use std::sync::Arc;
 use num_traits::ToPrimitive;
 use recording_files::ReadError;
 use recording_files::apps::KeyKind;
+use recording_files::lines::Line;
 use recording_files::read::{
     By, Evidence, OwnerLine, OwnerPoints, Points, Question, RankedOwners, ReadingName,
 };
@@ -25,9 +26,9 @@ mod peaks;
 
 pub(super) use board::board_total_lines;
 pub use board::{
-    BoardApp, BoardAsked, BoardLeaders, BoardRanks, BoardTable, COLORS_KEPT_BYTES_MAX, ColorsKept,
-    Opened, REST_OF_MAC, TABLE_MEASURES, TableList, TableListed, app_measures, board_asks,
-    board_leader, board_ranked, board_rankings, owner_name,
+    BoardApp, BoardAsked, BoardLeaders, BoardRanks, BoardTable, CHART_LINES_MAX,
+    COLORS_KEPT_BYTES_MAX, ColorsKept, Opened, REST_OF_MAC, TABLE_MEASURES, TableList, TableListed,
+    app_measures, board_asks, board_leader, board_ranked, board_rankings, owner_name,
 };
 use board::{TableRead, table_ranks_at, table_ranks_in};
 /// An App as the files key it.
@@ -320,6 +321,11 @@ impl OwnersDrawn {
         Ok(panel)
     }
 
+    /// Whether the chart draws readings among the `shown` ones.
+    pub(super) fn draws(&self, shown: Shown<'_>) -> bool {
+        !self.points.is_empty() && shown.shows(&self.specification.id)
+    }
+
     /// The chart over `domain`, at the places `coordinates` give `drawn`, the points the page's
     /// charts of the whole Mac draw, where the `shown` charts hold it.
     pub(super) fn panel(
@@ -329,7 +335,7 @@ impl OwnersDrawn {
         coordinates: &Coordinates,
         shown: Shown<'_>,
     ) -> Result<Panel, String> {
-        if self.points.is_empty() || !shown.shows(&self.specification.id) {
+        if !self.draws(shown) {
             return self.empty_panel();
         }
 
@@ -344,7 +350,7 @@ impl OwnersDrawn {
                 .collect(),
         };
         let lines = &self.specification.lines;
-        let stack = board::StackObservations::of(observations, lines, self.process_alone())?;
+        let stack = board::StackObservations::of(observations, lines, self.process_alone());
         let mut panel = panels_panel(&self.specification, domain, &stack, coordinates)?;
         for line in &mut panel.lines {
             line.absent = stack.absent(line);
@@ -398,20 +404,27 @@ pub fn app_name(kind: KeyKind, key: &[u8]) -> String {
         Some(own) if !own.is_empty() => own,
         _ => stem,
     };
-    match own.rsplit_once('-') {
-        Some((program, hash)) if !program.is_empty() && build_hash(hash) => {
-            format!("{program}-{}", &hash[..BUILD_HASH_KEPT])
-        }
-        _ => own.to_owned(),
+    let program = program_name(own.as_bytes()).len();
+    if program == own.len() {
+        return own.to_owned();
     }
+    let kept = program + 1 + BUILD_HASH_KEPT;
+    own[..kept].to_owned()
 }
 
-/// Whether `text` is a hash as `cargo` writes one.
-fn build_hash(text: &str) -> bool {
-    text.len() == BUILD_HASH_DIGITS
-        && text
-            .bytes()
-            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+/// `name`, an executable's, without the hash that `cargo` ends the name of a test or an example
+/// program with.
+fn program_name(name: &[u8]) -> &[u8] {
+    let ending = BUILD_HASH_DIGITS + 1;
+    let Some(program) = name.len().checked_sub(ending).filter(|end| *end > 0) else {
+        return name;
+    };
+    let hash = |byte: &u8| matches!(byte, b'0'..=b'9' | b'a'..=b'f');
+    if name[program] == b'-' && name[program + 1..].iter().all(hash) {
+        &name[..program]
+    } else {
+        name
+    }
 }
 
 /// The name of the App of key `key` of kind `kind` as its files name it, a bundle's with its
@@ -454,6 +467,15 @@ struct OwnerObservations<'drawn> {
     points: &'drawn [(usize, OwnerPoints)],
     /// The place of each of `points` at each of the page's points, in the order of `points`.
     places: Vec<Vec<Option<usize>>>,
+}
+
+/// What gives the values of a line of a chart by owner.
+#[derive(Clone, Copy)]
+enum OwnerSource {
+    /// The owners' points at this place among the measures the chart draws.
+    Owners(usize, OwnerLine),
+    /// A line of the page's own points, as the whole Mac's reading is.
+    Page(Line),
 }
 
 /// Whose readings a line keyed by a measure's name draws.
@@ -506,23 +528,26 @@ impl OwnerObservations<'_> {
         self.drawn.wall_ns(index)
     }
 
-    fn value(&self, reading: &Reading, index: usize) -> Result<(Option<f32>, Evidence), String> {
-        let owners = self
-            .points
-            .iter()
-            .position(|(index, _)| measure(*index).name == reading.key);
-        let Some(owners) = owners else {
-            // The whole Mac's total, a line of the page's own points.
-            return self.drawn.value(reading, index);
+    fn source(&self, reading: &Reading) -> OwnerSource {
+        let mut measures = self.points.iter().map(|(index, _)| measure(*index).name);
+        match measures.position(|measure| measure == reading.key) {
+            Some(owners) => OwnerSource::Owners(owners, owner_line(reading)),
+            None => OwnerSource::Page(self.drawn.source(reading)),
+        }
+    }
+
+    fn value(&self, source: OwnerSource, index: usize) -> (Option<f32>, Evidence) {
+        let (owners, line) = match source {
+            OwnerSource::Page(line) => return self.drawn.value(line, index),
+            OwnerSource::Owners(owners, line) => (owners, line),
         };
         let Some(place) = self.places[owners][index] else {
-            return Ok((None, Evidence::default()));
+            return (None, Evidence::default());
         };
 
-        let line = owner_line(reading);
         // An owner's mean is finite and narrows as a line's value does.
         let points = &self.points[owners].1;
         let value = points.value(place, line).and_then(|value| value.to_f32());
-        Ok((value, points.evidence(place, line)))
+        (value, points.evidence(place, line))
     }
 }
