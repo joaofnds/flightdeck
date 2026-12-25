@@ -438,6 +438,11 @@ impl LiveDashboard {
             && (wanted == **selection
                 || (self.preview_awaiting_reply() && finished.retarget(selection, wanted)));
         let preview = finished.page.range_readout;
+        let uncovered = visible
+            && self
+                .files_chart
+                .as_mut()
+                .is_some_and(|chart| std::mem::take(&mut chart.covered));
         if current {
             let first = finished.page.reach_seconds.start;
             let changed = self.publish_page(finished);
@@ -450,7 +455,7 @@ impl LiveDashboard {
                 let source = preview.source.clone();
                 self.set_reading_target(source, super::Target::of_second(first), cx);
             }
-            if changed {
+            if changed || uncovered {
                 cx.notify();
             } else {
                 #[cfg(feature = "automation")]

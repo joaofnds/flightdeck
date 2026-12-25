@@ -347,6 +347,10 @@ impl LiveDashboard {
     /// or charts or a plot width the last frame drew that they were not read for, reads them at
     /// once, since the files may not change for a while.
     pub(crate) fn files_chart_tick(&mut self, cx: &mut Context<Self>) {
+        let covered = self.settings.open || self.inspecting_processes();
+        if let Some(chart) = &mut self.files_chart {
+            chart.covered |= covered;
+        }
         if self.settings.open {
             return;
         }
@@ -830,6 +834,11 @@ impl LiveDashboard {
         let Some(anchor) = self.files_anchor() else {
             return "No readings yet".into();
         };
+        // The read that follows says whether the recording is late, a moment after the page is
+        // back, and a word that flashes past meanwhile would read as a fault.
+        if self.files_chart.as_ref().is_some_and(|chart| chart.covered) {
+            return super::STATUS_LIVE.into();
+        }
         super::status_at_newest(anchor.selected, now)
     }
 
@@ -1137,6 +1146,10 @@ pub(super) struct FilesChart {
     panels: Vec<Rc<Panel>>,
     page: Page,
     work: work::Queue,
+    /// Whether a tick of the window found Settings or the list of every process over the charts,
+    /// and nothing was read for them since. Their newest second is then as old as that, whatever
+    /// the recording goes on to hold.
+    covered: bool,
 }
 
 impl std::ops::Deref for FilesChart {
@@ -1471,6 +1484,7 @@ impl FilesChart {
             },
             panels: Vec::new(),
             work: work::Queue::default(),
+            covered: false,
             controls: None,
             pending: None,
             page,

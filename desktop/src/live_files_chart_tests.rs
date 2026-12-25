@@ -189,6 +189,29 @@ fn a_page_the_files_draw_waits_once_their_newest_second_falls_behind(cx: &mut Te
 }
 
 #[gpui::test]
+fn a_page_settings_covered_waits_only_once_its_files_are_read_again(cx: &mut TestAppContext) {
+    // Goal: no word flashes past as Settings closes over graphs that stood still under it, and a
+    // recording that did stop meanwhile is still said to wait.
+    // Method: cover Everything with Settings over a tick, go back, and read the status ten seconds
+    // after the newest second, before the files are read and once they are.
+    let (recording, newest) = recording_ending_now_at("files-chart-status-covered");
+    let page = page_from_files(cx, EVERYTHING_ROUTE, recording);
+    tick_and_read(cx, &page);
+    let status = |page: &LiveDashboard| page.status_at(wall_second(newest + 10));
+
+    page.update(cx, |page, cx| {
+        page.open_settings(cx);
+        page.tick(cx);
+        page.leave_settings(cx);
+    });
+    let back = page.read_with(cx, |page, _| status(page));
+    tick_and_read(cx, &page);
+
+    assert_eq!(back, "Live");
+    assert_eq!(page.read_with(cx, |page, _| status(page)), "Waiting");
+}
+
+#[gpui::test]
 fn a_board_waits_for_the_second_tick_of_a_recording_just_begun(cx: &mut TestAppContext) {
     // Goal: no graph of a recording that is only beginning says it has no reading, since a rate has
     // none until the second tick, and a recorder that stopped after its first is not waited for.
