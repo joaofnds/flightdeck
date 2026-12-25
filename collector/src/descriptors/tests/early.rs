@@ -4,6 +4,214 @@ use recording_files::lifecycle::sensitive::Error;
 use std::io;
 
 #[test]
+fn all_eligible_processes_include_a_late_arrival_without_enrollment() {
+    // The test supplies only controlled process rows. Neither child is enrolled.
+    let (root, stores) = grants("automatic");
+    let (run, _) = sample_enrolled(&[], 1);
+    let mut scans = PendingScans::eligible(stores, run, 1).unwrap();
+    let timebase = Timebase::read().unwrap();
+    let mut first = Workload::new();
+    let one = target(timebase, first.child()).unwrap();
+    let (position, sample) = sample_enrolled(&[Ok(one)], 1);
+    scans.observe(&sample).unwrap();
+    scans.confirm(position, &sample).unwrap();
+
+    let mut second = Workload::new();
+    let two = target(timebase, second.child()).unwrap();
+    let (next, both) = sample_enrolled(&[Ok(two), Ok(one)], 2);
+    let calls = crate::allocator_count::allocator_calls_in(|| {
+        scans.observe(&both).unwrap();
+        scans.confirm(next, &both).unwrap();
+    });
+    assert_eq!(calls, 0);
+    first.finish();
+    second.finish();
+
+    let mut trial = scans.finish();
+    for source in [Source::Files, Source::Network] {
+        trial.save(&now(), source).unwrap();
+    }
+    trial.stop(&now()).unwrap();
+    drop(trial);
+
+    let [mut files, mut network] = reopen(&root);
+    let before = place_of(position, &sample).unwrap();
+    let sampled = sample.tick.continuous_ns;
+    check_file_rows(&first, first.path(), |take| {
+        files
+            .lookup_interval(&now(), before, one, sampled, take)
+            .unwrap()
+    });
+    assert_eq!(
+        files.lookup_interval(&now(), before, two, sampled, |_, _| unreachable!()),
+        Err(Error::Missing)
+    );
+    let place = place_of(next, &both).unwrap();
+    let at = both.tick.continuous_ns;
+    for (child, other, identity) in [(&first, &second, one), (&second, &first, two)] {
+        check_file_rows(child, child.path(), |take| {
+            files
+                .lookup_interval(&now(), place, identity, at, take)
+                .unwrap()
+        });
+        check_network_rows(child, Some(other), |take| {
+            network
+                .lookup_interval(&now(), place, identity, at, take)
+                .unwrap()
+        });
+    }
+}
+
+#[test]
+fn an_unverified_start_has_a_reason_and_does_not_hide_its_neighbour() {
+    // Change only the start time, leaving the PID, unique ID and image version intact.
+    let (root, [files, _]) = grants("start-time");
+    let (run, _) = sample_enrolled(&[], 1);
+    let mut scans = PendingScans::eligible([files], run, 1).unwrap();
+    let timebase = Timebase::read().unwrap();
+    let mut first = Workload::new();
+    let mut second = Workload::new();
+    let mut wrong = target(timebase, first.child()).unwrap();
+    wrong.start_awake_ns += 1;
+    let correct = target(timebase, second.child()).unwrap();
+    let (position, sample) = sample_enrolled(&[Ok(wrong), Ok(correct)], 1);
+    let place = place_of(position, &sample).unwrap();
+    scans.observe(&sample).unwrap();
+    scans.confirm(position, &sample).unwrap();
+    first.finish();
+    second.finish();
+
+    let mut trial = scans.finish();
+    let reason = Gap::Failed(Failure::Changed);
+    assert_eq!(trial.report(place, wrong, Source::Files), Err(reason));
+    assert_eq!(
+        trial.save(&now(), Source::Files),
+        Err(SaveError::Gap(reason))
+    );
+    trial.stop(&now()).unwrap();
+    drop(trial);
+    let [mut files, _] = reopen(&root);
+    let at = sample.tick.continuous_ns;
+    assert_eq!(
+        files.lookup_interval(&now(), place, wrong, at, |_, _| unreachable!()),
+        Err(Error::Missing)
+    );
+    check_file_rows(&second, second.path(), |take| {
+        files
+            .lookup_interval(&now(), place, correct, at, take)
+            .unwrap()
+    });
+}
+
+#[test]
+fn a_writer_that_discovers_the_missing_grant_does_not_forget_a_failed_deletion() {
+    // Permission disappears after the final scan. Either the save or stop
+    // can be the first operation to discover it.
+    for (name, save) in [("lost-at-save", true), ("lost-at-stop", false)] {
+        let (root, [files, _]) = grants(name);
+        let (run, _) = sample_enrolled(&[], 1);
+        let mut scans = PendingScans::eligible([files], run, 1).unwrap();
+        let mut child = Workload::new();
+        let identity = target(Timebase::read().unwrap(), child.child()).unwrap();
+        let (position, sample) = sample_enrolled(&[Ok(identity)], 1);
+        scans.observe(&sample).unwrap();
+        scans.confirm(position, &sample).unwrap();
+        child.finish();
+        let mut trial = scans.finish();
+
+        let permission = root.join("allow-files");
+        std::fs::remove_file(&permission).unwrap();
+        std::fs::create_dir(&permission).unwrap();
+        let first = if save {
+            trial.save(&now(), Source::Files)
+        } else {
+            trial.stop(&now())
+        };
+        assert_eq!(first, Err(SaveError::Storage(Error::PendingDeletion)));
+        assert_eq!(
+            trial.stop(&now()),
+            Err(SaveError::Storage(Error::PendingDeletion))
+        );
+        std::fs::remove_dir(&permission).unwrap();
+        trial.stop(&now()).unwrap();
+    }
+}
+
+#[test]
+fn losing_permission_during_acquisition_retries_deletion_until_it_succeeds() {
+    // Block removal of the permission marker, even for the directory's owner.
+    // No report or explicit revoke runs between observing the sample and stopping.
+    let (root, [files, _]) = grants("blocked-withdrawal");
+    let (run, sample) = sample_enrolled(&[], 1);
+    let mut scans = PendingScans::eligible([files], run, 1).unwrap();
+    let permission = root.join("allow-files");
+    std::fs::remove_file(&permission).unwrap();
+    std::fs::create_dir(&permission).unwrap();
+    scans.observe(&sample).unwrap();
+    scans.confirm(run, &sample).unwrap();
+    let mut trial = scans.finish();
+    assert_eq!(
+        trial.stop(&now()),
+        Err(SaveError::Storage(Error::PendingDeletion))
+    );
+    let paused = trial.pause_writer(Source::Files);
+    std::fs::remove_dir(&permission).unwrap();
+    std::fs::write(&permission, b"still invalid").unwrap();
+    drop(paused);
+    trial.stop(&now()).unwrap();
+    assert!(!permission.try_exists().unwrap());
+    assert_eq!(
+        std::fs::read_dir(root.join("trial-paths")).unwrap().count(),
+        0
+    );
+}
+
+#[test]
+fn losing_one_permission_between_samples_ends_only_its_grant() {
+    // A held result and a new observation both lose access. Even returning the
+    // original permission file cannot reauthorize this scanner.
+    let (root, stores) = grants("lost-permission");
+    let (run, _) = sample_enrolled(&[], 1);
+    let mut scans = PendingScans::eligible(stores, run, 1).unwrap();
+    let mut child = Workload::new();
+    let identity = target(Timebase::read().unwrap(), child.child()).unwrap();
+    let (position, first) = sample_enrolled(&[Ok(identity)], 1);
+    let place = place_of(position, &first).unwrap();
+    scans.observe(&first).unwrap();
+    scans.confirm(position, &first).unwrap();
+    assert!(
+        scans
+            .confirmed()
+            .report(place, identity, Source::Files)
+            .is_ok()
+    );
+
+    let permission = root.join("allow-files");
+    let moved = root.join("moved");
+    std::fs::rename(&permission, &moved).unwrap();
+    assert_eq!(
+        scans.confirmed().report(place, identity, Source::Files),
+        Err(Gap::Off)
+    );
+    let (next, second) = sample_enrolled(&[Ok(identity)], 2);
+    scans.observe(&second).unwrap();
+    std::fs::rename(moved, permission).unwrap();
+    scans.confirm(next, &second).unwrap();
+    child.finish();
+
+    let mut trial = scans.finish();
+    let place = place_of(next, &second).unwrap();
+    assert_eq!(trial.report(place, identity, Source::Files), Err(Gap::Off));
+    assert_eq!(
+        trial.save(&now(), Source::Files),
+        Err(SaveError::Gap(Gap::Off))
+    );
+    assert!(trial.report(place, identity, Source::Network).is_ok());
+    trial.save(&now(), Source::Network).unwrap();
+    trial.stop(&now()).unwrap();
+}
+
+#[test]
 fn the_archive_keeps_the_files_seen_before_the_writer_caught_up() {
     // Replace a descriptor between two outstanding observations and exit before either append.
     let mut child = Workload::new();

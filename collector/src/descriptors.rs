@@ -341,13 +341,22 @@ impl History {
         if children.is_empty() || children.len() > slots || slots > TARGETS {
             return Err(io::ErrorKind::InvalidInput.into());
         }
+        Self::allocate(choices, children, ticks, slots)
+    }
+
+    fn allocate(
+        choices: Choices,
+        children: &mut [&mut Child],
+        ticks: usize,
+        slots: usize,
+    ) -> io::Result<Self> {
         let timebase = Timebase::read()?;
         let slots = if choices == Choices::default() {
             0
         } else {
             slots
         };
-        let mut targets = Vec::with_capacity(slots);
+        let mut targets = Vec::with_capacity(slots.min(TARGETS));
         if slots > 0 {
             for child in children {
                 targets.push(target(timebase, child));
@@ -597,26 +606,40 @@ pub fn place_of(position: AppendPosition, second: &Second) -> Option<Place> {
 }
 
 fn target(timebase: Timebase, child: &mut Child) -> Result<ProcessIdentity, Failure> {
-    use crate::processes::Unreadable;
     if child.try_wait().map_err(|_| Failure::Unreadable)?.is_some() {
         return Err(Failure::Gone);
     }
     let pid = i32::try_from(child.id()).map_err(|_| Failure::Unreadable)?;
     let creation = creation(pid)?;
-    let usage = crate::processes::read_usage(timebase, pid)
-        .map_err(|_| Failure::Unreadable)?
-        .map_err(|absence| match absence {
-            Unreadable::Gone => Failure::Gone,
-            Unreadable::Refused => Failure::Denied,
-        })?;
     let identity = ProcessIdentity {
         pid,
         unique_id: creation.unique_id,
         pid_version: creation.pid_version,
-        start_awake_ns: usage.awake_ns_at_start,
+        start_awake_ns: start_time(timebase, pid)?,
     };
     verify(identity)?;
     Ok(identity)
+}
+
+fn start_time(timebase: Timebase, pid: i32) -> Result<u64, Failure> {
+    use crate::processes::{ExitTimeUnavailable, Unreadable, UsageOverflow, read_exit_usage};
+    // Keep even the overflow path allocation-free during acquisition.
+    let mut overflow = UsageOverflow::default();
+    let usage = read_exit_usage(
+        timebase,
+        pid,
+        &mut Err(ExitTimeUnavailable::Unread),
+        &mut overflow,
+    )
+    .map_err(|_| Failure::Unreadable)?
+    .map_err(|absence| match absence {
+        Unreadable::Gone => Failure::Gone,
+        Unreadable::Refused => Failure::Denied,
+    })?;
+    if overflow != UsageOverflow::default() {
+        return Err(Failure::Unreadable);
+    }
+    Ok(usage.awake_ns_at_start)
 }
 
 fn creation(pid: i32) -> Result<crate::identity::ProcessCreation, Failure> {

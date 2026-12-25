@@ -1,11 +1,12 @@
 //! A slot holds complete ticks of one source. Only the tick needs a
 //! recording position, and only the selected source needs a byte range.
 use super::super::{Coverage, Interval, Place, ProcessIdentity};
-use super::{BYTES, Gap, PROCESSES, Snapshot, Source, erase};
+use super::{BYTES, Gap, PROCESSES_MAX, Snapshot, Source, erase};
 use std::ops::Range;
 
 const TICKS: usize = 2;
-const ROWS: usize = TICKS * PROCESSES;
+// Two ordinary ticks can share a slot. One large tick may fill it alone.
+const ROWS: usize = PROCESSES_MAX;
 
 pub(super) struct Buffer {
     pub(super) ticks: Vec<Position>,
@@ -27,10 +28,10 @@ pub(super) struct Queued {
     pub(super) bytes: Range<usize>,
 }
 
-// Stay within the previous allocation for 1,024 scanner snapshots.
+// Keep the row metadata below one MiB per slot.
 const _: () = assert!(
     ROWS * size_of::<Queued>() + TICKS * size_of::<Position>() + size_of::<Vec<Position>>()
-        <= PROCESSES * 192
+        <= 1024 * 1024
 );
 
 impl Buffer {
@@ -53,8 +54,8 @@ impl Buffer {
         bytes: &[u8],
     ) -> bool {
         assert!(!snapshots.is_empty());
-        assert!(snapshots.len() <= PROCESSES);
-        if self.ticks.len() == TICKS {
+        assert!(snapshots.len() <= PROCESSES_MAX);
+        if self.ticks.len() == TICKS || snapshots.len() > ROWS - self.snapshots.len() {
             return false;
         }
         // Unchanged lists can point anywhere in the scanner's history.

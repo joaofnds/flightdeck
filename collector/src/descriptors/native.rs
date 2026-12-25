@@ -150,6 +150,12 @@ fn complete(bytes: i32, size: i32) -> Result<(), Failure> {
     }
 }
 
+pub(super) fn ordinary_user() -> bool {
+    // SAFETY: getuid and geteuid have no preconditions.
+    let (real, effective) = unsafe { (getuid(), geteuid()) };
+    real != 0 && real == effective
+}
+
 pub(super) fn owned(pid: i32) -> Result<bool, Failure> {
     let mut info = [0; size_of::<ProcBsdshortinfo>()];
     let size = i32::try_from(info.len()).map_err(|_| Failure::Unreadable)?;

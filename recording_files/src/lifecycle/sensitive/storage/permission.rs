@@ -35,11 +35,27 @@ pub(super) struct Locked<Guard = RecordingLock> {
 
 /// May cancel this writer's permission even while its data queue is blocked.
 /// A stale handle cannot take the lock away from a later grant.
-pub struct Withdrawal(Weak<Locked>);
+pub struct Withdrawal {
+    lock: Weak<Locked>,
+    permission: Permission,
+}
 
 impl Withdrawal {
+    /// Check the original grant and recording independently of the replaceable
+    /// access record. Once missing, a restored marker cannot restart this writer.
+    #[must_use]
+    pub fn authorized(&self) -> bool {
+        let Some(current) = self.lock.upgrade() else {
+            return false;
+        };
+        if self.permission.valid() != Ok(true) {
+            current.withdrawn.store(true, Ordering::Release);
+        }
+        !current.withdrawn.load(Ordering::Acquire)
+    }
+
     pub fn withdraw(&self) -> Result<(), Error> {
-        let current = self.0.upgrade().ok_or(Error::Denied)?;
+        let current = self.lock.upgrade().ok_or(Error::Denied)?;
         current.withdrawn.store(true, Ordering::Release);
         current.withdraw()
     }
@@ -73,7 +89,10 @@ impl<Guard> Storage<Guard> {
 }
 
 impl Storage {
-    pub(in crate::lifecycle::sensitive) fn withdrawal(&mut self) -> Result<Withdrawal, Error> {
+    pub(in crate::lifecycle::sensitive) fn withdrawal(
+        &mut self,
+        grant: u128,
+    ) -> Result<Withdrawal, Error> {
         if self.layout != Layout::Minutes || self.withdrawn() {
             return Err(Error::Denied);
         }
@@ -82,7 +101,10 @@ impl Storage {
         if Arc::get_mut(&mut self.lock).is_none() {
             return Err(Error::Busy);
         }
-        Ok(Withdrawal(Arc::downgrade(&self.lock)))
+        Ok(Withdrawal {
+            lock: Arc::downgrade(&self.lock),
+            permission: self.permission_witness(grant)?.ok_or(Error::Denied)?,
+        })
     }
 
     pub(in crate::lifecycle::sensitive) fn withdraw(&self) -> Result<(), Error> {

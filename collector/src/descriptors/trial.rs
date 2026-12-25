@@ -24,8 +24,13 @@ use queue::Writer;
 
 pub struct Trial<const SOURCES: usize> {
     history: History,
-    latest: latest::Latest,
+    scope: Scope,
     stores: [Writer; SOURCES],
+}
+
+enum Scope {
+    Enrolled(latest::Latest),
+    Eligible,
 }
 
 struct Destination {
@@ -42,6 +47,17 @@ pub enum SaveError {
 
 impl<const SOURCES: usize> Trial<SOURCES> {
     pub fn new(stores: [Store; SOURCES], children: &mut [&mut Child]) -> io::Result<Self> {
+        Self::start(stores, Scope::Enrolled(latest::Latest::new()), |choices| {
+            // Reserve two verified lists, the latest attempt and the incoming tick per child.
+            History::with_capacity(choices, children, 4, super::TARGETS)
+        })
+    }
+
+    fn start(
+        stores: [Store; SOURCES],
+        scope: Scope,
+        history: impl FnOnce(Choices) -> io::Result<History>,
+    ) -> io::Result<Self> {
         if !(1..=2).contains(&SOURCES) {
             return Err(io::ErrorKind::InvalidInput.into());
         }
@@ -67,9 +83,7 @@ impl<const SOURCES: usize> Trial<SOURCES> {
             *enabled = true;
         }
 
-        // Two last verified lists, the most recent attempt and one incoming tick.
-        // Reserve those four ticks for every child, including later arrivals.
-        let mut history = History::with_capacity(choices, children, 4, super::TARGETS)?;
+        let mut history = history(choices)?;
         let mut writers = Vec::with_capacity(SOURCES);
         let timebase = history.timebase;
         let began = history.began.ok_or(io::ErrorKind::InvalidInput)?;
@@ -95,7 +109,7 @@ impl<const SOURCES: usize> Trial<SOURCES> {
                 .try_into()
                 .map_err(|_| io::ErrorKind::InvalidInput)?,
             history,
-            latest: latest::Latest::new(),
+            scope,
         })
     }
 
@@ -108,7 +122,9 @@ impl<const SOURCES: usize> Trial<SOURCES> {
     pub fn enroll_child(&mut self, child: &mut Child) -> Result<(), Gap> {
         self.maintain();
         let history = &mut self.history;
-        if history.control.acquiring() == Choices::default() {
+        if matches!(self.scope, Scope::Eligible)
+            || history.control.acquiring() == Choices::default()
+        {
             return Err(Gap::Off);
         }
         if history.now().is_none() {
@@ -127,6 +143,11 @@ impl<const SOURCES: usize> Trial<SOURCES> {
 
     /// Run between appends while idle, including immediately on wake.
     pub fn maintain(&mut self) {
+        if matches!(self.scope, Scope::Eligible) {
+            for writer in &self.stores {
+                writer.recheck();
+            }
+        }
         self.history.maintain();
         for writer in &mut self.stores {
             writer.maintain(&mut self.history);
@@ -137,6 +158,9 @@ impl<const SOURCES: usize> Trial<SOURCES> {
     pub fn record(&mut self, position: AppendPosition, second: &Second) {
         self.maintain();
         let history = &mut self.history;
+        let Scope::Enrolled(latest) = &mut self.scope else {
+            return;
+        };
         let first = history.snapshots.len();
         let files = history.files.len();
         let network = history.network.len();
@@ -151,7 +175,7 @@ impl<const SOURCES: usize> Trial<SOURCES> {
             };
             writer.offer(&mut history.snapshots[first..], bytes, start);
         }
-        self.latest.keep(history, first);
+        latest.keep(history, first);
     }
 
     /// Inspect the current scan. For earlier observations use the archive,
@@ -162,16 +186,18 @@ impl<const SOURCES: usize> Trial<SOURCES> {
         identity: ProcessIdentity,
         source: Source,
     ) -> Result<Reading, Gap> {
-        let report = self.history.report(place, identity, source);
         let writer = self
             .stores
             .iter()
             .find(|writer| writer.source == source)
             .ok_or(Gap::Off)?;
+        if matches!(self.scope, Scope::Eligible) {
+            writer.recheck();
+        }
+        let report = self.history.report(place, identity, source);
         if report == Err(Gap::Missed)
-            && self
-                .latest
-                .expired(&place, &identity, source, writer.floor())
+            && let Scope::Enrolled(latest) = &self.scope
+            && latest.expired(&place, &identity, source, writer.floor())
         {
             return Err(Gap::Expired);
         }

@@ -15,6 +15,9 @@ use crate::retention::{ClockReading, NANOSECONDS_PER_SECOND, RetentionPeriod};
 
 mod codec;
 
+/// Maximum simultaneous process lists in one archived sample.
+pub const PROCESSES_MAX: usize = 12_000;
+
 const MINUTE: u64 = 60 * NANOSECONDS_PER_SECOND;
 
 /// Inclusive bounds from the first scan through the last identity check.
@@ -178,9 +181,22 @@ impl Store {
         Storage::erase_minutes(&directory, source)
     }
 
+    /// Retry after `PendingDeletion`. A retention cut can leave a valid grant,
+    /// whereas a revoked grant must finish removing the permission itself.
+    pub fn retry_deletion(&mut self) -> Result<(), Error> {
+        let Some(access) = &self.archive.access else {
+            return self.revoke();
+        };
+        self.archive
+            .storage
+            .clean(Some(access))
+            .map_err(|_| Error::PendingDeletion)
+    }
+
     /// Invalidate permission before queuing deletion with the writer.
     pub fn withdrawal(&mut self) -> Result<Withdrawal, Error> {
-        self.archive.storage.withdrawal()
+        let grant = self.archive.access.ok_or(Error::Denied)?.grant;
+        self.archive.storage.withdrawal(grant)
     }
 
     pub fn start_minutes(

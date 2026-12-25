@@ -3,21 +3,22 @@
 use super::{Destination, Error, Gap, History, SaveError, Snapshot, Source};
 use crate::descriptors::{BYTES, Control, SECOND_NS, SECONDS, erase, trial_time};
 use recording_files::lifecycle::sensitive::descriptors::Withdrawal;
+use recording_files::lifecycle::sensitive::descriptors::minutes::PROCESSES_MAX;
 use recording_files::retention::ClockReading;
 use std::io;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 mod buffer;
 use buffer::Buffer;
 mod pending;
 use pending::Pending;
 
-// The trial observed up to 915 live candidates in a tick. The child
-// allowlist limits native scans independently of this queue budget.
+// Size a minute for 1,024 processes per second on average. A busy tick
+// can use the whole format limit without reserving that much for every tick.
 const PROCESSES: usize = 1024;
 const SLOTS: usize = 4;
 const WAIT: Duration = Duration::from_secs(5);
@@ -49,6 +50,7 @@ enum Command {
 
 struct Queue {
     control: Arc<Control>,
+    permission_lost: AtomicBool,
     saves: Arc<Saves>,
     clock: Box<dyn Fn() -> Option<u64> + Send + Sync>,
     began: u64,
@@ -149,7 +151,7 @@ impl Queue {
 
     fn push(&self, source: Source, snapshots: &[Snapshot], bytes: &[u8]) -> bool {
         assert!(!snapshots.is_empty());
-        if snapshots.len() > PROCESSES {
+        if snapshots.len() > PROCESSES_MAX {
             return false;
         }
         assert!(bytes.len() <= BYTES);
@@ -232,6 +234,13 @@ fn release_prefix<T>(
 }
 
 impl Writer {
+    pub(super) fn recheck(&self) {
+        if self.queue.enabled(self.source) && !self.withdrawal.authorized() {
+            self.queue.control.revoke(self.source);
+            self.queue.permission_lost.store(true, Ordering::Release);
+        }
+    }
+
     pub(super) fn short(&self) -> bool {
         self.queue.retention_ns < crate::u64_from_usize(SECONDS) * SECOND_NS
     }
@@ -284,6 +293,7 @@ impl Writer {
             .retention()
             .map_err(|_| io::ErrorKind::InvalidInput)?;
         let queue = Arc::new(Queue {
+            permission_lost: AtomicBool::new(false),
             retention_ns: period.seconds().strict_mul(SECOND_NS),
             floor: AtomicU64::new(0),
             control,
@@ -485,20 +495,56 @@ impl Drop for Writer {
 }
 
 impl Destination {
+    // Losing the grant closes admission immediately. Erasure may still
+    // need a retry, even once the store has cleared its access record.
+    fn delete_if_due(
+        &mut self,
+        revoke: bool,
+        closing: bool,
+        retry: &mut Option<Instant>,
+    ) -> Result<(), Error> {
+        let result = if revoke {
+            self.store.revoke()
+        } else if retry.is_some_and(|last| closing || last.elapsed() >= Duration::from_secs(60)) {
+            self.store.retry_deletion()
+        } else {
+            return Ok(());
+        };
+        *retry = result.as_ref().err().map(|error| {
+            crate::diagnostics::error(format_args!("descriptor deletion failed: {error:?}"));
+            Instant::now()
+        });
+        result
+    }
+
     fn run(mut self, queue: &Queue, inbox: &Receiver<Command>, reply: &SyncSender<Reply>) {
         let source = self.store.source();
         let mut pending = Pending::new();
         let mut received = 0;
+        let mut retry = None;
         // A flush wakes an idle writer immediately. Between flushes collect
         // new observations twice per second without any producer-side wake.
         for _ in 0..u32::MAX {
             let command = inbox.recv_timeout(MAINTENANCE);
             queue.drain(&mut received, &mut pending, source);
+            let closing = matches!(
+                command,
+                Err(RecvTimeoutError::Disconnected) | Ok(Command::Close | Command::Stop(..))
+            );
+            let revoke = queue.permission_lost.swap(false, Ordering::AcqRel)
+                || matches!(command, Ok(Command::Revoke(_)));
+            if revoke {
+                pending.clear();
+            }
+            let deletion = self.delete_if_due(revoke, closing, &mut retry);
             match command {
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) | Ok(Command::Close) => return,
                 Ok(Command::Save(now, end, overflow)) => {
                     let result = self.run_save(queue, &mut pending, &now, end, overflow);
+                    if matches!(result, Err(SaveError::Storage(Error::PendingDeletion))) {
+                        retry = Some(Instant::now());
+                    }
                     queue.drain_until.store(usize::MAX, Ordering::Release);
                     queue.released.store(pending.consumed, Ordering::Release);
                     if !self.store.recording() {
@@ -510,10 +556,7 @@ impl Destination {
                         crate::diagnostics::error(format_args!("late descriptor save: {error:?}"));
                     }
                 }
-                Ok(Command::Revoke(done)) => {
-                    pending.clear();
-                    changed(&done, self.store.revoke());
-                }
+                Ok(Command::Revoke(done)) => changed(&done, deletion),
                 Ok(Command::Stop(mut now, done)) => {
                     pending.clear();
                     queue.control.revoke(source);
@@ -525,7 +568,10 @@ impl Destination {
                     } else {
                         Ok(())
                     };
-                    changed(&done, result);
+                    if matches!(result, Err(Error::PendingDeletion)) {
+                        retry = Some(Instant::now());
+                    }
+                    changed(&done, deletion.and(result));
                 }
                 #[cfg(test)]
                 Ok(Command::Pause(ready, stalled)) => {

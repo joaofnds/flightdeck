@@ -9,6 +9,52 @@ const LIVE: u64 = 915;
 const REPLACED: u64 = 14;
 
 #[test]
+fn one_large_tick_can_use_more_than_the_average_process_budget() {
+    // All 12,000 identities are synthetic. Recover the last one from disk.
+    let mut files = Writer::start(
+        file_destination("large-tick"),
+        Arc::new(Control::new(Choices {
+            files: true,
+            network: false,
+        })),
+        Arc::default(),
+        SECOND_NS,
+        || Some(at(120).continuous_ns),
+    )
+    .unwrap();
+    let mut bytes = Vec::with_capacity(BYTES);
+    let mut scans = (0..12_000)
+        .map(|index| {
+            let mut process = identity(index);
+            process.pid = 100 + i32::try_from(index).unwrap();
+            scan(60, process, Source::Files, &mut bytes)
+        })
+        .collect::<Vec<_>>();
+    let calls = crate::allocator_count::allocator_calls_in(|| {
+        files.offer(&mut scans, &mut bytes, 0);
+    });
+    assert_eq!(calls, 0);
+    files.start_save(&at(120)).unwrap();
+    files.finish_save().unwrap();
+    drop(files);
+
+    let root = scratch::directory().join("large-tick");
+    let mut store =
+        Store::open_minutes(&root, Source::Files, 1, &at(120), RetentionPeriod::DEFAULT).unwrap();
+    let last = scans.last().unwrap();
+    let reading = store
+        .lookup_interval(
+            &at(120),
+            last.place,
+            last.identity,
+            last.sampled_ns,
+            |_, row| assert!(row == detail(Source::Files, last.identity.unique_id)),
+        )
+        .unwrap();
+    assert_eq!(reading.count, 1);
+}
+
+#[test]
 fn six_busy_ticks_survive_a_stalled_save() {
     // Queue more than 4,096 observations while the previous save holds
     // the writer. Reopen and check the last process of every tick.
@@ -390,7 +436,7 @@ fn full_ticks_and_oversized_offers_leave_the_writer_ready_after_a_save() {
     assert_eq!(files.queue.released.load(Ordering::Acquire), pending::ROWS);
 
     let mut bytes = shared_file();
-    let mut too_many = vec![tick(119, 0..bytes.len()); PROCESSES + 1];
+    let mut too_many = vec![tick(119, 0..bytes.len()); PROCESSES_MAX + 1];
     files.offer(&mut too_many, &mut bytes, 0);
     assert!(too_many.iter().all(|row| row.files.gap == Some(Gap::Full)));
     assert!(bytes.is_empty());

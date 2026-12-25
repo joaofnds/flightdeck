@@ -155,8 +155,9 @@ Withdrawal closes admission and removes the selected permission before
 waiting for the writer. Once that removal is synced, an exit before the
 writer acknowledges deletion leaves the source off. Reopening the source
 finishes cleanup. An unavailable or damaged permission cannot authorize
-a reveal. A failed cleanup still needs a retry. The other source keeps its
-own history and permission.
+a reveal. A trial writer retries failed deletion every minute and on stop
+or close. A stop reports pending deletion while removal remains blocked.
+The other source keeps its own history and permission.
 
 Each successful append supplies the boot, run, part, tick and wall time.
 The [selector](../collector/src/descriptors/selection.rs) takes candidates
@@ -165,12 +166,27 @@ and exits identified by the final read or its watch. A replacement at the
 same PID can qualify. If surviving rows repeat a PID or kernel ID, all rows
 in that conflict are skipped.
 
-The trial scans only enrolled children. It has eight enrollment slots.
-A child exiting does not free its slot. The process row must match the
-enrolled PID, kernel unique ID, image version and start time. The scanner checks ownership
+The controlled trial has eight child enrollment slots. A child exiting does
+not free its slot. The process row must match the enrolled PID, kernel
+unique ID, image version and start time. An empty enrollment grants no access.
+
+In an `incident-probe` build, a caller can explicitly use
+[`PendingScans::eligible`](../collector/src/descriptors/trial/early.rs)
+with one or both granted stores. This trial requires matching, nonzero
+real and effective user IDs. Each sample can include new arrivals. The
+scanner checks the original grant for each source at sample boundaries
+and before reporting. Losing a grant turns off that source and requests
+deletion. Restoring its permission file cannot restart the scan.
+
+The caller runs `observe` on the fresh sample, then `confirm` with the
+successful append position and the rows actually recorded. The scanner
+verifies each candidate's start time against macOS and checks ownership
 and creation before and after the read. It discards late results once a second
 has elapsed since sampling began. A hold uses the exact place and identity read
 back by the [incident reader](../recording_files/src/read/incident.rs).
+The current report can explain a failed verification. A save can report
+that gap while publishing the other processes. The archive has no observation
+for a failed verification.
 
 The scanner lists up to 8,192 descriptors per process and checks one more for
 overflow. It counts unsupported kinds, missed reads and refusals separately.
@@ -235,7 +251,8 @@ recording or withdrawing access invalidates a pending reveal. The
 installed app still excludes these controlled scans and reads.
 
 Each choice has a [writer](../collector/src/descriptors/trial/queue.rs) and
-four queue slots. Each slot holds up to two complete ticks within 4 MiB.
+four queue slots. Each slot holds up to two complete ticks within 4 MiB
+and 12,000 process observations combined.
 The scanner tries to add a tick to the newest queued slot unless a save
 already covers it. If that fails, it tries the next slot once. It never waits
 or splits a tick. The queue can hold four ticks of 4 MiB each or up to eight
@@ -246,13 +263,15 @@ When neither slot can take the tick, the scanner reports a gap for that
 choice and erases rejected rows so a later scan cannot reuse them. The
 other writer can keep saving.
 
-The scanner keeps the latest verified list per child and choice and reports
-the current attempt, including failures. Look up earlier saved observations
-in the archive. The writer shares identical lists within pending work when
+The enrolled trial keeps the latest verified list per child and choice.
+Pending scans expose only the latest confirmed tick, including failures.
+Look up earlier saved observations in the archive. The writer shares
+identical lists within pending work when
 the grant covers the trial. It releases each published prefix, preserving
-any rows still needed by later ticks. Each writer accepts up to 1,024
-processes per tick and 65,536 pending observations, enough for a minute
-plus four full ticks, subject to the byte limit. An oversized offer leaves
+any rows still needed by later ticks. Each writer accepts up to 12,000
+processes in one tick and 65,536 pending observations. At 1,024 processes
+per tick this allows a minute plus four ticks, subject to the byte limit.
+Larger populations need earlier saves. An oversized offer leaves
 a gap for the whole tick for that choice.
 The [scale tests](../collector/src/descriptors/trial/queue/tests/scale.rs)
 generate file and socket records for the selected identities in memory.

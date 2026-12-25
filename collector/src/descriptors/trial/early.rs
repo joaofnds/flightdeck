@@ -1,13 +1,15 @@
 //! Observations have no recording position until the corresponding append succeeds.
 //! The acquisition thread owns these slots in the order of the ordinary sample queue.
 
-use super::{AppendPosition, Choices, History, Second, Snapshot, Source, Trial};
+use super::{AppendPosition, Choices, History, Scope, Second, Snapshot, Source, Trial};
 use crate::descriptors::{BYTES, Gap, Pending, TARGETS, erase, place_of, verify};
+use recording_files::lifecycle::sensitive::descriptors::Store;
+use recording_files::lifecycle::sensitive::descriptors::minutes::PROCESSES_MAX;
 use recording_files::second::Tick;
 use std::collections::VecDeque;
 use std::io;
 
-/// Scan controlled processes before storage, then confirm ordinary appends in order.
+/// Scan processes before storage, then confirm ordinary appends in order.
 /// Only the newest confirmed tick is available for live inspection.
 pub struct PendingScans<const N: usize> {
     trial: Trial<N>,
@@ -25,13 +27,50 @@ struct Slot {
 }
 
 impl Slot {
-    fn new(enabled: Choices) -> Self {
+    fn new(enabled: Choices, capacity: usize) -> Self {
         Self {
             tick: None,
-            rows: Vec::with_capacity(TARGETS),
+            rows: Vec::with_capacity(capacity),
             files: Vec::with_capacity(if enabled.files { BYTES } else { 0 }),
             network: Vec::with_capacity(if enabled.network { BYTES } else { 0 }),
         }
+    }
+
+    fn observe(&mut self, history: &mut History, sampled: u64, scope: &Scope) -> io::Result<()> {
+        let timebase = history.timebase;
+        for index in 0..history.selection.processes.len() {
+            let identity = history.selection.processes[index];
+            if matches!(scope, Scope::Enrolled(_)) && !history.targets.contains(&Ok(identity)) {
+                continue;
+            }
+
+            // Enrolled children supplied a separately verified start at enrollment.
+            // Verify a new candidate's start between the two creation checks.
+            let mut check_start = matches!(scope, Scope::Eligible);
+            let lists = [
+                Pending::at(history.files.len(), 0..0),
+                Pending::at(history.network.len(), 0..0),
+            ];
+            let row = history.scan(identity, sampled, lists, |process| {
+                verify(process)?;
+                if check_start {
+                    check_start = false;
+                    if crate::descriptors::start_time(timebase, process.pid)?
+                        != process.start_awake_ns
+                    {
+                        return Err(crate::descriptors::Failure::Changed);
+                    }
+                }
+                Ok(())
+            });
+            if let Some(row) = row {
+                if self.rows.len() == PROCESSES_MAX {
+                    return Err(io::ErrorKind::OutOfMemory.into());
+                }
+                self.rows.push(row);
+            }
+        }
+        Ok(())
     }
 
     fn exchange(&mut self, history: &mut History) {
@@ -76,7 +115,27 @@ impl Drop for Slot {
 impl<const N: usize> PendingScans<N> {
     /// Bind to the boot and run of the appender. A rollover can change the part.
     pub fn new(trial: Trial<N>, run: AppendPosition, count: usize) -> io::Result<Self> {
+        Self::start(trial, run, count)
+    }
+
+    /// Explicitly opt into the recording user's processes for these source grants.
+    /// An empty child list on the controlled path never selects this mode.
+    pub fn eligible(stores: [Store; N], run: AppendPosition, count: usize) -> io::Result<Self> {
+        if !crate::descriptors::native::ordinary_user() {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        let trial = Trial::start(stores, Scope::Eligible, |choices| {
+            History::allocate(choices, &mut [], 1, PROCESSES_MAX)
+        })?;
+        Self::start(trial, run, count)
+    }
+
+    fn start(trial: Trial<N>, run: AppendPosition, count: usize) -> io::Result<Self> {
         let enabled = trial.history.control.acquiring();
+        let capacity = match trial.scope {
+            Scope::Enrolled(_) => TARGETS,
+            Scope::Eligible => PROCESSES_MAX,
+        };
         if !(1..=4).contains(&count) {
             return Err(io::ErrorKind::InvalidInput.into());
         }
@@ -84,7 +143,7 @@ impl<const N: usize> PendingScans<N> {
             trial,
             boot: run.boot,
             run: run.run,
-            free: (0..count).map(|_| Slot::new(enabled)).collect(),
+            free: (0..count).map(|_| Slot::new(enabled, capacity)).collect(),
             waiting: VecDeque::with_capacity(count),
         })
     }
@@ -170,17 +229,12 @@ impl<const N: usize> PendingScans<N> {
         if history.began.is_some_and(|began| sampled >= began) {
             // A pending tick must own its lists. An earlier append can still fail.
             slot.exchange(history);
-            for index in 0..history.selection.processes.len() {
-                let identity = history.selection.processes[index];
-                if history.targets.contains(&Ok(identity)) {
-                    let lists = [
-                        Pending::at(history.files.len(), 0..0),
-                        Pending::at(history.network.len(), 0..0),
-                    ];
-                    if let Some(row) = history.scan(identity, sampled, lists, verify) {
-                        slot.rows.push(row);
-                    }
-                }
+            let result = slot.observe(history, sampled, &self.trial.scope);
+            if let Err(error) = result {
+                slot.exchange(history);
+                slot.clear();
+                self.free.push(slot);
+                return Err(error);
             }
             slot.exchange(history);
         }
@@ -225,11 +279,16 @@ impl<const N: usize> PendingScans<N> {
         if history.now().is_none() {
             return Ok(());
         }
-        if !history.selection.identities(second)
-            || slot
-                .rows
-                .iter()
-                .any(|row| !history.selection.processes.contains(&row.identity))
+        if !history.selection.identities(second) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        // Both passes run in PID order. Every captured lifetime must still appear
+        // in the appended sample, including when a later row reuses its PID.
+        let mut appended = history.selection.processes.iter();
+        if !slot
+            .rows
+            .iter()
+            .all(|row| appended.any(|identity| *identity == row.identity))
         {
             return Err(io::ErrorKind::InvalidData.into());
         }

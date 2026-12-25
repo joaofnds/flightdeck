@@ -1,7 +1,10 @@
 //! A run followed by ticks. Each observation names a list by its first-use ordinal.
 //! Only that first occurrence carries the process image and rows. Encoding a suffix
 //! therefore drops every unused list and renumbers every surviving reference.
-use super::{Access, Error, Interval, Observation, Place, ProcessIdentity, Report, Sample, Source};
+use super::{
+    Access, Error, Interval, Observation, PROCESSES_MAX, Place, ProcessIdentity, Report, Sample,
+    Source,
+};
 use crate::compression::{Compressor, Decompressor};
 use crate::convert::{u32_from_usize, usize_from_u32};
 use crate::lifecycle::sensitive::descriptors::read_count;
@@ -10,7 +13,7 @@ use crate::open_file::Rows;
 use std::collections::{HashMap, HashSet};
 
 const DECODED_MAX: usize = 8 * 1024 * 1024;
-const PROCESSES_MAX: usize = 12_000;
+
 const OWNER: usize = 4 + 8 + 4 + 8;
 const OBSERVATION: usize = 4 + Report::BYTES;
 const TICK: usize = 4 + 5 * 8 + 4;
