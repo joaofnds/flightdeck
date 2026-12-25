@@ -485,7 +485,7 @@ impl Collector {
             )
         })?;
         meter.measure(Source::Coalitions, || {
-            self.read_coalition_programs(dictionary)
+            self.read_coalition_programs(dictionary, &mut coalitions::programs::Native)
         })?;
         self.read_sensors(meter)?;
 
@@ -526,20 +526,23 @@ impl Collector {
     fn read_coalition_programs(
         &mut self,
         supplied: Option<&mut (dyn ProgramDictionary + '_)>,
+        calls: &mut impl coalitions::programs::ProcessCalls,
     ) -> io::Result<()> {
-        let mut tracking = self.follower.acquire()?;
-        let dictionary: &mut dyn ProgramDictionary = match (&mut tracking.dictionary, supplied) {
-            (Some(names), None) => names,
-            (None, supplied) => {
+        let recording = self.follower.acquire()?.dictionary.is_some();
+        let dictionary: &mut dyn ProgramDictionary = match (recording, supplied) {
+            (true, None) => &mut self.follower,
+            (false, supplied) => {
                 self.coalition_programs.clear();
                 match supplied {
                     Some(names) => names,
                     None => return Ok(()),
                 }
             }
-            (Some(_), Some(_)) => unreachable!("a sweep and its notices share one dictionary"),
+            (true, Some(_)) => unreachable!("a sweep and its notices share one dictionary"),
         };
-        self.coalition_programs.update(
+
+        self.coalition_programs.update_with(
+            calls,
             self.identities.observations(),
             (&self.events, &self.event_identities),
             dictionary,

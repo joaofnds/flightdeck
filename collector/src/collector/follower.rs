@@ -10,6 +10,7 @@ use recording_files::open_file::Programs;
 
 use crate::cost::{Meter, Source};
 use crate::files::FilesDictionary;
+use crate::identity::{IdentityAvailability, ProgramBytes, ProgramReference};
 use crate::programs::ProgramDictionary;
 use crate::programs::sweep::Sweep;
 use crate::tracker::Tracker;
@@ -110,13 +111,25 @@ impl Follower {
 #[cfg(any(test, feature = "incident-probe"))]
 struct SharedPrograms(Arc<Mutex<Tracking>>);
 
+// A child can live and die during a coalition leader's path lookup. Only the
+// verified name needs the dictionary shared with discovery.
+impl ProgramDictionary for Follower {
+    fn intern_program(
+        &mut self,
+        bytes: &ProgramBytes,
+        program: &mut Option<ProgramReference>,
+    ) -> Result<(), IdentityAvailability> {
+        with_dictionary(&self.shared, |names| names.intern_program(bytes, program))
+    }
+}
+
 impl Programs for Follower {
     fn with_program<T>(
         &self,
         entry: u32,
         read: impl FnOnce(model::programs::Program<'_>) -> T,
     ) -> T {
-        read_program(&self.shared, entry, read)
+        with_dictionary(&self.shared, |names| read(names.program(entry)))
     }
 }
 
@@ -127,22 +140,22 @@ impl Programs for SharedPrograms {
         entry: u32,
         read: impl FnOnce(model::programs::Program<'_>) -> T,
     ) -> T {
-        read_program(&self.0, entry, read)
+        with_dictionary(&self.0, |names| read(names.program(entry)))
     }
 }
 
-fn read_program<T>(
+fn with_dictionary<T>(
     shared: &Mutex<Tracking>,
-    entry: u32,
-    read: impl FnOnce(model::programs::Program<'_>) -> T,
+    use_names: impl FnOnce(&mut FilesDictionary) -> T,
 ) -> T {
-    let Ok(tracking) = shared.lock() else {
+    let Ok(mut tracking) = shared.lock() else {
         unreachable!("process discovery panicked while holding the program dictionary");
     };
-    let Some(dictionary) = &tracking.dictionary else {
+    let Some(dictionary) = &mut tracking.dictionary else {
         unreachable!("only a recording accesses its program dictionary");
     };
-    read(dictionary.program(entry))
+
+    use_names(dictionary)
 }
 
 impl Drop for Follower {
@@ -258,17 +271,17 @@ impl Follower {
     /// A fork can be visible before exec, or even change programs during discovery.
     /// For tests of a particular executable, hold only the lookup until spawn returns.
     pub(super) fn after_exec<T>(&self, spawn: impl FnOnce() -> T) -> T {
-        let _tracking = self.wait_for(None);
+        let _tracking = Self::wait_for(&self.shared, None);
         spawn()
     }
 
     pub(super) fn wait_for_start(&self, pid: i32) {
-        drop(self.wait_for(Some(pid)));
+        drop(Self::wait_for(&self.shared, Some(pid)));
     }
 
     /// Wait for the lock and, if requested, a start. A writer that kept the lock
     /// across disk I/O would otherwise hang the test inside its write.
-    fn wait_for(&self, start: Option<i32>) -> MutexGuard<'_, Tracking> {
+    fn wait_for(shared: &Mutex<Tracking>, start: Option<i32>) -> MutexGuard<'_, Tracking> {
         use crate::tracker::Event;
         let has_start = |tracking: &Tracking, pid| {
             tracking.tracker.observations().iter().any(
@@ -276,7 +289,7 @@ impl Follower {
             )
         };
         for _attempt in 0..1_000 {
-            if let Ok(tracking) = self.shared.try_lock()
+            if let Ok(tracking) = shared.try_lock()
                 && start.is_none_or(|pid| has_start(&tracking, pid))
             {
                 return tracking;
@@ -286,6 +299,9 @@ impl Follower {
         panic!("no access to tracker with required start {start:?}");
     }
 }
+
+#[cfg(test)]
+mod lookup_tests;
 
 #[cfg(test)]
 mod tests {

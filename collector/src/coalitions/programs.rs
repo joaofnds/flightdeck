@@ -60,7 +60,7 @@ struct Leader {
 }
 
 /// What this reads of a process whose usage macOS may refuse.
-trait ProcessCalls {
+pub(crate) trait ProcessCalls {
     fn coalition(&mut self, pid: i32) -> io::Result<Option<u64>>;
     fn creation(&mut self, pid: i32) -> Option<ProcessCreation>;
     /// The length of the path of `pid` in `scratch`, none where macOS gives none.
@@ -98,16 +98,7 @@ impl CoalitionPrograms {
 
     /// Names the coalitions of the tick that swept `swept` and drained `events` with their
     /// identities.
-    pub(crate) fn update(
-        &mut self,
-        swept: &[IdentityObservation],
-        events: (&[Event], &[EventIdentity]),
-        dictionary: &mut dyn ProgramDictionary,
-    ) -> io::Result<()> {
-        self.update_with(&mut Native, swept, events, dictionary)
-    }
-
-    fn update_with(
+    pub(crate) fn update_with(
         &mut self,
         calls: &mut impl ProcessCalls,
         swept: &[IdentityObservation],
@@ -342,7 +333,7 @@ fn program_read(
     program
 }
 
-struct Native;
+pub(crate) struct Native;
 
 impl ProcessCalls for Native {
     fn coalition(&mut self, pid: i32) -> io::Result<Option<u64>> {
