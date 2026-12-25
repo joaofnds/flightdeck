@@ -469,14 +469,15 @@ impl LiveDashboard {
         };
         let keys = panel.lines.iter().take(named).enumerate();
         let mut keys: Vec<_> = keys
-            .map(|(line, series)| KeyText {
-                name: series.name.clone(),
-                color: line_color(panel, line, value(line)),
-                reading: match line_state(panel, line, value(line)) {
-                    Some(state) => state,
-                    None => format.short(value(line)),
-                },
-                app: self.board_app_at(&panel.id, line).cloned(),
+            .map(|(line, series)| {
+                let value = value(line);
+                let state = line_state(panel, line, value);
+                KeyText {
+                    name: series.name.clone(),
+                    color: line_color(panel, line, value),
+                    reading: state.unwrap_or_else(|| format.short(value)),
+                    app: self.board_app_at(&panel.id, line).cloned(),
+                }
             })
             .collect();
         // The line to read first draws last, so that it stands over the others.
@@ -654,12 +655,8 @@ impl LiveDashboard {
         if self.board_averages() {
             return "on average".into();
         }
-        if !self.board_second_named() {
-            return if self.following_live_charts() {
-                "now".into()
-            } else {
-                "at the end".into()
-            };
+        if !self.board_second_named() && self.following_live_charts() {
+            return "now".into();
         }
         self.shown_second()
             .map_or_else(String::new, |second| format!("at {}", clock(second, true)))
@@ -672,9 +669,11 @@ impl LiveDashboard {
             return self.board_when();
         }
         match self.readouts_second() {
-            Some(second) => format!("at {}", clock(second, true)),
             None if self.following_live_charts() => "now".into(),
-            None => "at the end".into(),
+            read => {
+                let read = read.or_else(|| self.files_newest_second());
+                read.map_or_else(String::new, |second| format!("at {}", clock(second, true)))
+            }
         }
     }
 
