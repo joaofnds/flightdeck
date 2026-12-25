@@ -33,11 +33,11 @@ pub(super) use table::{TableRead, table_ranks_at, table_ranks_in};
 
 /// The colors the Apps of a board share, the first for the App that led its first chart the first
 /// time the user saw one. The second ten are deeper, for the Apps met once the first ten have
-/// owners. No two are closer to each other than the closest two of the first ten.
+/// owners, the dullest last. No two are closer to each other than the closest two of the first ten.
 const COLORS: [&str; 20] = [
     "#5b9bff", "#ffb552", "#4fd0e0", "#e79be8", "#a9cc62", "#ff8b61", "#b58cff", "#e6d56a",
-    "#79dcae", "#c9a27a", "#b03968", "#66733b", "#2e8f83", "#9656ba", "#8f5f3c", "#3a65c7",
-    "#9b7802", "#b47579", "#16a356", "#048aad",
+    "#79dcae", "#c9a27a", "#9656ba", "#2e8f83", "#b03968", "#3a65c7", "#b47579", "#16a356",
+    "#048aad", "#8f5f3c", "#66733b", "#9b7802",
 ];
 /// The colors of a graph's programs or processes, paler than the Apps' own, since a full color on
 /// a board names an App.
