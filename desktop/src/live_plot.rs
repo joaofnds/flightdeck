@@ -450,10 +450,31 @@ struct Plotted {
 }
 
 /// The pictures of a content, each kind drawn once something shows it.
-#[derive(Default)]
 struct Pictures {
     layers: OnceCell<Vec<Sprite>>,
-    window: OnceCell<Vec<Sprite>>,
+    /// None while the layers show the chart, since the window keeps two copies of each.
+    window: RefCell<Option<Vec<Sprite>>>,
+    retired: Retired,
+}
+
+/// Pictures the window drew once and shows no longer. It keeps each until told to let go of it.
+type Retired = Rc<RefCell<Vec<Arc<gpui::RenderImage>>>>;
+
+impl Pictures {
+    fn window_retire(&self) {
+        let sprites = self.window.take().into_iter().flatten();
+        let images = sprites.filter_map(|sprite| match sprite.image {
+            Image::Window(image) => Some(image),
+            Image::Layer(_) => None,
+        });
+        self.retired.borrow_mut().extend(images);
+    }
+}
+
+impl Drop for Pictures {
+    fn drop(&mut self) {
+        self.window_retire();
+    }
 }
 
 /// What draws the pictures. A page drawn without it, as in a test, has every chart in its place and
@@ -480,8 +501,7 @@ pub(crate) struct Plots {
     scale: f32,
     studio: Option<Rc<RefCell<Studio>>>,
     versions: Cell<u64>,
-    /// Pictures the window drew once and shows no longer.
-    retired: Rc<RefCell<Vec<Arc<gpui::RenderImage>>>>,
+    retired: Retired,
 }
 
 impl Plots {
@@ -615,7 +635,7 @@ impl Plots {
 
         let placed = Rc::clone(&chart.placed);
         let painting = self.painting(chart.plotted.as_ref(), shown.look);
-        let (laid, retired) = (Rc::clone(&placed), Rc::clone(&self.retired));
+        let laid = Rc::clone(&placed);
         // A small plot stands in no module of its own.
         let alone = shown.look == Look::Mini;
         let labelled = chart.plotted.as_ref();
@@ -633,10 +653,6 @@ impl Plots {
             },
             move |_, plot, window, _| {
                 crate::render_evidence::chart(&panel, plot, window);
-                let retired = std::mem::take(&mut *retired.borrow_mut());
-                for image in retired {
-                    report(&panel, window.drop_image(image));
-                }
                 if let Some(painting) = painting.filter(Painting::shows) {
                     report(&panel, painting.paint(plot, window));
                 }
@@ -698,7 +714,11 @@ impl Plots {
             look,
             measure,
             content: Rc::new(content(strip)),
-            pictures: Rc::default(),
+            pictures: Rc::new(Pictures {
+                layers: OnceCell::new(),
+                window: RefCell::default(),
+                retired: Rc::clone(&self.retired),
+            }),
             version: self.versions.get(),
             easing: None,
             #[cfg(feature = "automation")]
@@ -715,18 +735,7 @@ impl Plots {
                 next.redrawn = last.redrawn + last.content.redrawn(&next.content, &seen);
             }
         }
-        self.retire(last.replace(next));
-    }
-
-    /// Lets go of what the window keeps of the pictures of `plotted`.
-    fn retire(&self, plotted: Option<Plotted>) {
-        let pictures = plotted.map(|plotted| plotted.pictures);
-        let sprites = pictures.as_ref().and_then(|pictures| pictures.window.get());
-        let images = sprites
-            .into_iter()
-            .flatten()
-            .filter_map(Sprite::window_image);
-        self.retired.borrow_mut().extend(images);
+        *last = Some(next);
     }
 
     /// What ends a frame. Once everything was laid out it settles what the charts are drawn on, and
@@ -742,9 +751,11 @@ impl Plots {
                 }
             },
             move |_, (), window, cx| {
-                let viewport = window.viewport_size();
-                let presented = page.read_with(cx, |page, _| page.plots.present(viewport));
-                if let Err(error) = presented {
+                let presented = page.read_with(cx, |page, _| {
+                    page.plots.present(window.viewport_size());
+                    page.plots.let_go(window)
+                });
+                if let Err(error) = presented.flatten() {
                     eprintln!("charts: {error}");
                 }
             },
@@ -811,6 +822,19 @@ impl Plots {
         if let Some(stage) = &mut studio.stage {
             stage.present(&scene);
         }
+
+        if self.surface.get() == Surface::Layers {
+            let plotted = charts.values().filter_map(|chart| chart.plotted.as_ref());
+            plotted.for_each(|plotted| plotted.pictures.window_retire());
+        }
+    }
+
+    /// Has the window let go of the pictures no chart shows any longer.
+    fn let_go(&self, window: &mut Window) -> gpui::Result<()> {
+        for image in self.retired.take() {
+            window.drop_image(image)?;
+        }
+        Ok(())
     }
 
     /// Where the large plot of chart `id` lies in the window, none while the page draws none.
@@ -977,13 +1001,6 @@ impl Sprite {
         }
         sprites
     }
-
-    fn window_image(&self) -> Option<Arc<gpui::RenderImage>> {
-        match &self.image {
-            Image::Window(image) => Some(Arc::clone(image)),
-            Image::Layer(_) => None,
-        }
-    }
 }
 
 /// How the window draws a chart itself in one frame.
@@ -1006,11 +1023,12 @@ impl Painting {
     }
 
     fn paint(&self, plot: Bounds<Pixels>, window: &mut Window) -> gpui::Result<()> {
-        let sprites = self.pictures.window.get_or_init(|| {
+        let mut sprites = self.pictures.window.borrow_mut();
+        let sprites = sprites.get_or_insert_with(|| {
             let studio = self.studio.borrow();
             Sprite::all(&self.content, &studio.windowed, Bitmap::window_picture)
         });
-        for sprite in sprites {
+        for sprite in sprites.iter() {
             self.paint_sprite(sprite, plot, window)?;
         }
         Ok(())
@@ -1022,8 +1040,8 @@ impl Painting {
         plot: Bounds<Pixels>,
         window: &mut Window,
     ) -> gpui::Result<()> {
-        let Some(image) = sprite.window_image() else {
-            return Ok(());
+        let Image::Window(image) = &sprite.image else {
+            unreachable!("the window draws the pictures made for it");
         };
         let scale = self.scale;
         let whole = |length: Pixels| (f32::from(length) * scale).round();
@@ -1040,7 +1058,14 @@ impl Painting {
             picture.origin.y = area.top() + area.size.height * share(down);
             picture.size.height *= share(grows);
         }
-        window.paint_image(area, picture, Corners::default(), image, 0, false)
+        window.paint_image(
+            area,
+            picture,
+            Corners::default(),
+            Arc::clone(image),
+            0,
+            false,
+        )
     }
 }
 
