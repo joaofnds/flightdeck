@@ -62,6 +62,50 @@ fn graphs_that_show_a_part_of_a_point_read_spans_shorter_than_the_table_s(cx: &m
     close_dashboard_window(&mut context, &page);
 }
 
+#[gpui::test]
+fn a_busy_hour_read_by_minutes_ends_at_the_same_second(cx: &mut TestAppContext) {
+    // Goal: an hour too busy to read by ten seconds keeps the first and last moments it has
+    // otherwise, since one that ended with the newest minute lost as many seconds at its start.
+    // Method: show the hour of a recording whose newest second is 35 s into a minute, refuse its
+    // ten-second spans, and compare the seconds the graphs cover before and after.
+    let path = recording_path("board-finer-busy-hour");
+    let recording = Recording::open(&path).unwrap();
+    let mut appender = appender_start(&recording, [1; 16]);
+    for tick in 0..=95 {
+        append_tick(&mut appender, tick, false);
+    }
+    let (page, mut context) = window_from_files_on(cx, EVERYTHING_ROUTE, path, MORNING + 96);
+    let drawn = |page: &crate::live_dashboard::LiveDashboard| {
+        let chart = page.files_chart_shown().unwrap();
+        let levels = (chart.points.level(), chart.graphed().level());
+        (levels, chart.panels_seconds.clone())
+    };
+    let hour = Range::Last(HOUR_SECONDS);
+
+    page.update(&mut context, |page, cx| page.set_range(hour, cx));
+    context.run_until_parked();
+    let (levels, seconds) = page.read_with(&context, |page, _| drawn(page));
+    page.update(&mut context, |page, cx| {
+        page.set_range(Range::Last(HOUR_SECONDS / 2), cx);
+    });
+    context.run_until_parked();
+    page.update(&mut context, |page, cx| {
+        page.files_chart.as_mut().unwrap().too_fine = Some(TooFine {
+            seconds: HOUR_SECONDS,
+            level: Level::TenSeconds,
+            retried_from: MORNING + TOO_FINE_SECONDS,
+        });
+        page.set_range(hour, cx);
+    });
+    context.run_until_parked();
+
+    assert_eq!(levels, (Level::TenSeconds, Level::TenSeconds));
+    assert_eq!(seconds, MORNING + 100 - HOUR_SECONDS..MORNING + 100);
+    let busy = page.read_with(&context, |page, _| drawn(page));
+    assert_eq!(busy, ((Level::Minute, Level::TenSeconds), seconds));
+    close_dashboard_window(&mut context, &page);
+}
+
 #[test]
 fn a_finer_read_past_one_read_s_memory_stays_coarser_for_a_while() {
     // Goal: a range whose finer spans took more memory than one read may tries the next ones, and

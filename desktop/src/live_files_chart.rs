@@ -2376,16 +2376,20 @@ impl FilesChart {
         (self.read_second, self.read_name) == (chosen.second, chosen.name) && by
     }
 
-    /// Short charts draw only whole spans, including the newest ten-second
-    /// span. On longer ranges anchor navigation to the last recorded tick
-    /// since its summary can extend minutes or hours beyond it.
+    /// The last second of the charts' range: the last recorded tick on a long one, since its
+    /// summary can extend minutes or hours beyond it. Short charts draw only whole spans, so they
+    /// end where the newest of ten seconds does, though the page may read longer ones than its
+    /// graphs draw where the finer ones take too much memory.
     fn range_last(&self, seconds: &std::ops::Range<u64>) -> Option<u64> {
-        if seconds.end - seconds.start > crate::time_range::LOADED_SECONDS
-            && let Some(wall) = self.newest_wall_ns
-        {
-            return Some(wall / NANOSECONDS_PER_SECOND);
+        let Some(wall) = self.newest_wall_ns else {
+            return newest_end(&self.points)?.checked_sub(1);
+        };
+        let newest = wall / NANOSECONDS_PER_SECOND;
+        if seconds.end - seconds.start > crate::time_range::LOADED_SECONDS {
+            return Some(newest);
         }
-        newest_end(&self.points)?.checked_sub(1)
+        let span = self.points.level().min(Level::TenSeconds).span_seconds();
+        Some(newest / span * span + span - 1)
     }
 
     /// The seconds of `range` where `last` is the newest second.
