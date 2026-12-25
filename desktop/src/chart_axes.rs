@@ -59,7 +59,7 @@ pub(crate) const TIME_LABEL_WIDTH: f32 = 60.0;
 /// The room a label with seconds takes, which is longer.
 const TIME_LABEL_WIDTH_SECONDS: f32 = 84.0;
 /// The room a label without seconds takes in a plot too narrow for three at `TIME_LABEL_WIDTH`.
-const TIME_LABEL_WIDTH_CLOSE: f32 = 45.0;
+const TIME_LABEL_WIDTH_CLOSE: f32 = 40.0;
 const SLOTS_CLOSE: u64 = 3;
 /// The labels a plot too narrow for two at `TIME_LABEL_WIDTH_SECONDS` still has.
 const SLOTS_SECONDS_MIN: u64 = 2;
@@ -446,19 +446,21 @@ mod tests {
     #[test]
     fn a_narrow_plot_still_gets_enough_labels_to_give_its_scale() {
         // Goal: a small graph shows how much time lies across it, not one lone label.
-        // Method: tick a plot with room for two labels at the usual spacing over fifteen minutes,
-        // and over one minute, whose labels carry seconds and are too long to stand closer.
+        // Method: tick plots with room for two labels at the usual spacing over fifteen minutes,
+        // the narrower as wide as that of the cores in a small window, and over one minute, whose
+        // labels carry seconds and are too long to stand closer.
         let time = |span| TimeWindow {
             first: 1_792_410_000,
             span,
         };
-        let interval = |span| {
-            let ticks = time_ticks(time(span), 150.0);
+        let interval = |span, width| {
+            let ticks = time_ticks(time(span), width);
             ticks[1].1 - ticks[0].1
         };
 
-        assert_eq!(interval(900), 300);
-        assert_eq!(interval(60), 30);
+        assert_eq!(interval(900, 150.0), 300);
+        assert_eq!(interval(900, 120.0), 300);
+        assert_eq!(interval(60, 150.0), 30);
     }
 
     #[test]
