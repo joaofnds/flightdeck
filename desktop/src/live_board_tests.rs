@@ -173,6 +173,29 @@ fn a_key_with_readings_stands_beside_a_wide_plot_and_under_a_narrower_one() {
 }
 
 #[test]
+fn a_key_under_a_plot_leaves_no_name_alone_where_another_split_would_not() {
+    // Goal: the names under a plot stand in even rows, and no row is added to make them so.
+    // Method: frame a wide and a narrower chart with each number of names, and read the columns.
+    let columns = |width, lines| {
+        let framed = frame(size(px(width), px(352.0)), Keyed::Stacked(lines), true);
+        let Key::Below { columns } = framed.key else {
+            panic!("a tall chart by App names its lines under its plot");
+        };
+        columns
+    };
+
+    assert_eq!(
+        [3, 4, 5, 6, 7, 8, 9].map(|lines| columns(800.0, lines)),
+        [3, 4, 3, 3, 4, 4, 3]
+    );
+    assert_eq!(
+        [3, 4, 5, 6, 7].map(|lines| columns(600.0, lines)),
+        [3, 2, 3, 3, 3]
+    );
+    assert_eq!(columns(800.0, 0), 1);
+}
+
+#[test]
 fn a_missing_reading_never_reads_as_a_zero() {
     // Goal: no format turns a missing reading into a number.
     // Method: read a missing reading and a zero in each place that shows one.

@@ -263,11 +263,8 @@ pub(crate) fn frame(module: gpui::Size<Pixels>, keyed: Keyed, facts: bool) -> Fr
     let key = match keyed {
         Keyed::Alone | Keyed::States => Key::None,
         Keyed::Stacked(_) if tall && module.width >= px(KEY_BESIDE_MODULE_WIDTH_MIN) => Key::Beside,
-        Keyed::Stacked(_) if tall => Key::Below {
-            columns: (f32::from(module.width) / KEY_COLUMN_WIDTH)
-                .floor()
-                .to_u16()
-                .map_or(1, |columns| columns.clamp(1, 4)),
+        Keyed::Stacked(lines) if tall => Key::Below {
+            columns: frame_columns(module.width, lines),
         },
         Keyed::Singled
         | Keyed::Stacked(_)
@@ -315,6 +312,17 @@ pub(crate) fn frame(module: gpui::Size<Pixels>, keyed: Keyed, facts: bool) -> Fr
             ),
         ),
     }
+}
+
+/// How many columns a key of `lines` names takes under a plot in a module `width` wide: the fewest
+/// that take no more rows than as many as fit, so that five names stand three over two rather than
+/// one alone under four.
+fn frame_columns(width: Pixels, lines: usize) -> u16 {
+    let fit = (f32::from(width) / KEY_COLUMN_WIDTH).floor().to_u16();
+    let fit = usize::from(fit.map_or(1, |columns| columns.clamp(1, 4)));
+    let rows = lines.div_ceil(fit).max(1);
+    let columns = lines.div_ceil(rows).to_u16();
+    columns.map_or(1, |columns| columns.max(1))
 }
 
 impl Frame {
