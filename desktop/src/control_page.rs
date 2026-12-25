@@ -73,8 +73,10 @@ impl LiveDashboard {
 
     /// What Settings shows, null while it is closed: the period the recording keeps its readings
     /// for, in the words the page gives it and as the amount and the unit its controls name, with
-    /// the notice under it, then what the page says of the last cleanup and the two lines it draws
-    /// of the live recording of this run, each null where the page draws none.
+    /// the notice under it, then what the page says of the last cleanup, the room the recording
+    /// takes, what this run recorded and lost, and the version, each null where the page draws
+    /// none. How far each stage of this run got stands beside what it recorded, for a check, since
+    /// the page leaves it out.
     fn page_report_settings(&self, cx: &App) -> Value {
         if !self.settings.open {
             return Value::Null;
@@ -89,9 +91,11 @@ impl LiveDashboard {
                 "changeable": self.settings_retention_changeable(),
                 "notice": self.settings_retention_notice(),
                 "cleanup": crate::live_launch::collector_cleanup(cx)
-                    .map(settings_retention_cleanup_text),
+                    .and_then(settings_retention_cleanup_text),
             },
-            "progress": crate::live_launch::collector_progress(cx).map(settings_progress_text),
+            "space": self.settings.space.stated(),
+            "progress": crate::live_launch::collector_progress(cx).map(page_report_progress),
+            "version": crate::live_settings::version(),
         })
     }
 
@@ -129,6 +133,23 @@ impl LiveDashboard {
             "rows": rows,
         })
     }
+}
+
+fn page_report_progress(report: &collector::files::told::Progress) -> Value {
+    let [recorded, lost] = settings_progress_text(report);
+
+    json!({
+        "recorded": recorded,
+        "lost": lost,
+        "sampled": report.sampled,
+        "appended": report.appended,
+        "durable": report.durable,
+        "sealed": report.sealed,
+        // Rounds up, so a wait under a millisecond is not called none.
+        "backlog_ms": report.backlog_ns.div_ceil(1_000_000),
+        "lost_ticks": report.lost_ticks,
+        "lost_values": report.lost_values,
+    })
 }
 
 impl LiveDashboard {

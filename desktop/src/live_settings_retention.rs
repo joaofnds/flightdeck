@@ -14,7 +14,7 @@ use recording_files::retention::RetentionPeriod;
 use crate::charts::{self, ORANGE};
 use crate::live_board::ink;
 use crate::live_dashboard::LiveDashboard;
-use crate::live_settings::settings_section;
+use crate::live_settings::{settings_row, settings_value};
 use crate::live_source_mode::SourceMode;
 
 /// What the page shows of the period, and what a read or a save refused.
@@ -290,65 +290,35 @@ impl LiveDashboard {
     }
 
     pub(crate) fn settings_view_retention(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        settings_section("Recording")
-            .child(self.settings_view_retention_row(cx))
-            .children(
-                self.settings_retention_notice()
-                    .map(settings_view_retention_notice),
-            )
-            .children(
-                crate::live_launch::collector_cleanup(cx).map(settings_view_retention_cleanup),
-            )
-    }
-
-    fn settings_view_retention_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let changeable = self.settings_retention_changeable();
-        let reading = self.settings.retention.reading.is_some();
-        let description = if reading {
-            "Reading the retention period…"
-        } else if self.native.busy() {
-            "The retention period cannot change while a recording opens."
-        } else if changeable {
-            "Readings older than this stop showing, then are deleted oldest first and cannot be \
-            brought back."
+        let row = settings_row(
+            "retention",
+            "Keep readings for",
+            Some(self.settings_retention_description().into()),
+        );
+        let row = if self.settings_retention_changeable() {
+            row.child(self.settings_view_retention_controls(cx))
+        } else if self.settings.retention.reading.is_some() || self.settings_retention_unread() {
+            row
         } else {
-            "How long the opened recording keeps its readings. Flightdeck changes nothing in a \
-            recording it opened."
+            row.child(settings_value(self.settings.retention.shown.stated()))
         };
 
-        div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(px(16.0))
-            .child(
-                div()
-                    .flex_grow_1()
-                    .flex_basis(px(240.0))
-                    .min_w(px(0.0))
-                    .max_w_full()
-                    .child(div().text_size(px(13.0)).child("Keep readings for"))
-                    .child(
-                        div()
-                            .debug_selector(|| "retention-description".into())
-                            .mt(px(4.0))
-                            .text_size(px(12.0))
-                            .line_height(px(18.0))
-                            .text_color(rgb(ink::LABEL))
-                            .child(description),
-                    ),
-            )
-            .map(|row| {
-                if changeable {
-                    row.child(self.settings_view_retention_controls(cx))
-                } else if reading || self.settings_retention_unread() {
-                    row
-                } else {
-                    row.child(settings_view_retention_period(
-                        self.settings.retention.shown,
-                    ))
-                }
-            })
+        row.children(
+            self.settings_retention_notice()
+                .map(settings_view_retention_notice),
+        )
+    }
+
+    fn settings_retention_description(&self) -> &'static str {
+        if self.settings.retention.reading.is_some() {
+            "Reading how long the recording keeps its readings…"
+        } else if self.native.busy() {
+            "This cannot change while a recording opens."
+        } else if self.settings_retention_changeable() {
+            "Older readings are deleted, and cannot be brought back."
+        } else {
+            "Flightdeck changes nothing in a recording it opened."
+        }
     }
 
     fn settings_view_retention_controls(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -358,21 +328,29 @@ impl LiveDashboard {
             .flex()
             .flex_wrap()
             .items_center()
-            .gap(px(4.0))
+            .gap(px(12.0))
             .child(
-                settings_retention_control("retention-decrease", "Keep readings for less")
-                    .child("−")
-                    .on_click(cx.listener(|this, _, _, cx| this.keep_readings_for_less(cx))),
+                settings_retention_group()
+                    .child(
+                        settings_retention_control("retention-decrease", "Keep readings for less")
+                            .child("−")
+                            .on_click(
+                                cx.listener(|this, _, _, cx| this.keep_readings_for_less(cx)),
+                            ),
+                    )
+                    .child(settings_view_retention_amount(shown))
+                    .child(
+                        settings_retention_control(
+                            "retention-increase",
+                            "Keep readings for longer",
+                        )
+                        .child("+")
+                        .on_click(cx.listener(|this, _, _, cx| this.keep_readings_for_longer(cx))),
+                    ),
             )
-            .child(settings_view_retention_amount(shown))
-            .child(
-                settings_retention_control("retention-increase", "Keep readings for longer")
-                    .child("+")
-                    .on_click(cx.listener(|this, _, _, cx| this.keep_readings_for_longer(cx))),
-            )
-            .children(
+            .child(settings_retention_group().children(
                 RetentionUnit::ALL.map(|unit| Self::settings_view_retention_unit(unit, shown, cx)),
-            )
+            ))
     }
 
     fn settings_view_retention_unit(
@@ -402,19 +380,8 @@ fn settings_view_retention_amount(shown: Retention) -> impl IntoElement {
         .min_w(px(32.0))
         .flex()
         .justify_center()
+        .text_size(px(13.0))
         .child(shown.amount.to_string())
-}
-
-/// The period `shown` with its unit, where no control names the unit.
-fn settings_view_retention_period(shown: Retention) -> impl IntoElement {
-    let stated = shown.stated();
-    let selector = format!("retention-period:{stated}");
-
-    div()
-        .id("retention-period")
-        .debug_selector(move || selector)
-        .role(gpui::Role::Status)
-        .child(stated)
 }
 
 /// The period, in seconds, that the files recording at `recording` holds. A recording that does
@@ -438,6 +405,17 @@ fn set_retention_save_files(recording: &Path, period: RetentionPeriod) -> io::Re
     period.write(&root)
 }
 
+/// What holds controls that set one thing together.
+fn settings_retention_group() -> gpui::Div {
+    div()
+        .flex()
+        .items_center()
+        .p(px(2.0))
+        .gap(px(2.0))
+        .rounded(px(7.0))
+        .bg(rgb(ink::RAISED))
+}
+
 fn settings_retention_control(id: &'static str, label: &'static str) -> Stateful<gpui::Div> {
     div()
         .id(id)
@@ -448,14 +426,13 @@ fn settings_retention_control(id: &'static str, label: &'static str) -> Stateful
         .tab_stop(true)
         .focus(charts::focus_ring)
         .cursor_pointer()
-        .min_w(px(28.0))
-        .h(px(28.0))
-        .px(px(10.0))
-        .rounded(px(6.0))
+        .min_w(px(24.0))
+        .h(px(24.0))
+        .px(px(8.0))
+        .rounded(px(5.0))
         .flex()
         .items_center()
         .justify_center()
-        .bg(rgb(ink::RAISED))
         .text_size(px(12.0))
         .text_color(rgb(ink::LABEL))
         .hover(|style| style.bg(rgb(ink::SELECTED)).text_color(rgb(ink::TEXT)))
@@ -472,33 +449,26 @@ fn settings_view_retention_notice(notice: String) -> impl IntoElement {
         .child(notice)
 }
 
-fn settings_view_retention_cleanup(pass: &Cleanup) -> impl IntoElement + use<> {
-    let detail = settings_retention_cleanup_text(pass);
-
-    div()
-        .id("retention-cleanup")
-        .debug_selector(|| detail.clone())
-        .role(gpui::Role::Status)
-        .aria_label(detail.clone())
-        .text_size(px(12.0))
-        .text_color(rgb(ink::LABEL))
-        .child(detail)
-}
-
-/// What Settings says of the last pass that removed the files the retention period no longer
-/// keeps.
-pub(crate) fn settings_retention_cleanup_text(pass: &Cleanup) -> String {
-    let removed = pass.removed;
-    let files = if removed == 1 { "file" } else { "files" };
+/// What Settings says of the last pass that deleted the files the retention period no longer
+/// keeps, none where it found nothing to delete.
+pub(crate) fn settings_retention_cleanup_text(pass: &Cleanup) -> Option<String> {
+    let deleted = match pass.removed {
+        0 => None,
+        1 => Some("The last cleanup deleted 1 old file.".to_owned()),
+        count => Some(format!("The last cleanup deleted {count} old files.")),
+    };
     let remaining = match (pass.remaining, pass.incomplete) {
-        (0, true) => "Remaining count unknown.".to_owned(),
-        (0, false) if pass.failed => "No known expired files remain.".to_owned(),
-        (0, false) => "None remain.".to_owned(),
-        (1, true) => "At least 1 remains.".to_owned(),
-        (1, false) => "1 remains.".to_owned(),
-        (count, true) => format!("At least {count} remain."),
-        (count, false) => format!("{count} remain."),
+        (0, true) => Some("It may have left others.".to_owned()),
+        (0, false) => None,
+        (1, true) => Some("At least 1 is still to go.".to_owned()),
+        (1, false) => Some("1 is still to go.".to_owned()),
+        (count, true) => Some(format!("At least {count} are still to go.")),
+        (count, false) => Some(format!("{count} are still to go.")),
     };
 
-    format!("Last live cleanup removed {removed} expired {files}. {remaining}")
+    match (deleted, remaining) {
+        (Some(deleted), Some(remaining)) => Some(format!("{deleted} {remaining}")),
+        (None, Some(remaining)) => Some(format!("The last cleanup deleted nothing. {remaining}")),
+        (deleted, None) => deleted,
+    }
 }

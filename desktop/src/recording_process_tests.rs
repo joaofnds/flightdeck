@@ -667,14 +667,10 @@ fn the_window_shows_hidden_recording_failures_and_the_latest_progress(
     context.run_until_parked();
     assert!(context.debug_bounds("collector-status").is_some());
     assert!(context.debug_bounds("recording-progress").is_some());
+    assert!(context.debug_bounds("settings-value:9 s").is_some());
     assert!(
         context
-            .debug_bounds("Latest tick sampled 9, appended 9, durable 8, sealed 7.")
-            .is_some()
-    );
-    assert!(
-        context
-            .debug_bounds("Oldest pending write or seal 1250 ms. Lost ticks 1. Lost values 32.")
+            .debug_bounds("1 second and 32 readings lost.")
             .is_some()
     );
     cx.update(gpui::App::shutdown);
@@ -700,7 +696,7 @@ fn the_window_shows_hidden_cleanup_before_the_first_tick(cx: &mut gpui::TestAppC
     context.run_until_parked();
     assert!(
         context
-            .debug_bounds("Last live cleanup removed 12 expired files. At least 3 remain.")
+            .debug_bounds("The last cleanup deleted 12 old files. At least 3 are still to go.")
             .is_some()
     );
     assert!(context.debug_bounds("recording-progress").is_none());
@@ -727,7 +723,7 @@ fn a_completed_cleanup_leaves_only_the_settings_detail(cx: &mut gpui::TestAppCon
     context.run_until_parked();
     assert!(
         context
-            .debug_bounds("Last live cleanup removed 1 expired file. None remain.")
+            .debug_bounds("The last cleanup deleted 1 old file.")
             .is_some()
     );
     cx.update(gpui::App::shutdown);
@@ -795,8 +791,8 @@ fn page_answers_what_the_recording_says_of_itself(cx: &mut gpui::TestAppContext)
 #[cfg(feature = "automation")]
 #[gpui::test]
 fn page_answers_what_settings_says_of_the_recording(cx: &mut gpui::TestAppContext) {
-    // Goal: page answers the two lines Settings draws under Live recording this run and the
-    // line it draws of the last cleanup.
+    // Goal: page answers what Settings draws of the recording of this run and of the last cleanup,
+    // and how far each stage of the recording got, which Settings leaves out.
     // Method: tell a session its progress and a cleanup pass, open its window, send settings,
     // and read the settings from page.
     let scratch = Scratch::new("page-settings-recording");
@@ -818,14 +814,21 @@ fn page_answers_what_settings_says_of_the_recording(cx: &mut gpui::TestAppContex
 
     assert_eq!(
         settings["progress"],
-        serde_json::json!([
-            "Latest tick sampled 9, appended 9, durable 8, sealed 7.",
-            "Oldest pending write or seal 1250 ms. Lost ticks 1. Lost values 32."
-        ])
+        serde_json::json!({
+            "recorded": "9 s",
+            "lost": "1 second and 32 readings lost.",
+            "sampled": 9,
+            "appended": 9,
+            "durable": 8,
+            "sealed": 7,
+            "backlog_ms": 1250,
+            "lost_ticks": 1,
+            "lost_values": 32,
+        })
     );
     assert_eq!(
         settings["retention"]["cleanup"],
-        "Last live cleanup removed 12 expired files. At least 3 remain."
+        "The last cleanup deleted 12 old files. At least 3 are still to go."
     );
     cx.update(gpui::App::shutdown);
 }

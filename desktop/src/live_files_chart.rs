@@ -280,6 +280,9 @@ impl LiveDashboard {
                         *chart = next;
                         page.range = range;
                         page.recording_show_newest(period);
+                        if settings {
+                            page.open_settings_space(cx);
+                        }
                         let controls = PageControls::of(page);
                         if let Some(chart) = &mut page.files_chart {
                             chart.controls = Some(controls);

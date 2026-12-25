@@ -42,6 +42,7 @@ mod live_routes;
 mod live_sensors;
 mod live_settings;
 mod live_settings_retention;
+mod live_settings_space;
 mod live_simple;
 mod live_source_mode;
 mod live_thermal_pressure;

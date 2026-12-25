@@ -267,8 +267,10 @@ Use the long chart to locate an interval, and zoom to an hour or less for a proc
 Holding a second still gives that tick's readings on a longer chart.
 
 `settings` opens Settings, which `navigate ROUTE` leaves, and while it is open `page` answers
-under `settings` the period the recording keeps its readings for, with the line Settings draws of the last cleanup
-under `cleanup` and the two it draws of the live recording of this run under `progress`.
+under `settings` the period the recording keeps its readings for, with the line Settings draws of
+the last cleanup under `cleanup`, the room the recording takes under `space`, the version under
+`version`, and under `progress` what this run recorded and lost, with how far each stage of the
+recording got, which Settings leaves out.
 `retention less|more` presses the
 control before or after the period's amount, and `retention minutes|hours|days` states the period
 in that unit. A window opened with `--files` keeps what is set in it only where `--preferences

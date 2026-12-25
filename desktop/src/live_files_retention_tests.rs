@@ -16,6 +16,7 @@ use super::tests::{MORNING, window_from_files_on};
 use crate::live_dashboard::LiveDashboard;
 use crate::live_dashboard::input_tests::close_dashboard_window;
 use crate::live_projection::files_projection::tests::recording_path;
+use crate::live_settings_space::{SpaceUsed, settings_space_bytes};
 
 const HOUR_SECONDS: u64 = 3_600;
 const DAY_SECONDS: u64 = 86_400;
@@ -94,7 +95,7 @@ fn settings_over_an_opened_recording_shows_its_period_and_offers_no_change(
     open_settings(&page, &mut context);
 
     let shown = [
-        "retention-period:2 hours",
+        "settings-value:2 hours",
         "retention-decrease",
         "retention-increase",
         "retention-unit:Minutes",
@@ -128,7 +129,7 @@ fn settings_over_an_opened_recording_whose_period_does_not_read_says_so_and_show
     let says_unread = notice.is_some_and(|notice| {
         notice.starts_with("The retention period of the opened recording did not read: ")
     });
-    let periods = ["retention-period:1 day", "retention-period:2 hours"]
+    let periods = ["settings-value:1 day", "settings-value:2 hours"]
         .map(|selector| context.debug_bounds(selector).is_some());
     assert_eq!((says_unread, periods), (true, [false, false]));
     close_dashboard_window(&mut context, &page);
@@ -149,9 +150,34 @@ fn settings_open_while_a_recording_opens_shows_the_period_the_opened_recording_h
 
     open(&page, &mut context, opened);
 
-    let shown = ["retention-period:2 hours", "retention:1:Days"]
+    let shown = ["settings-value:2 hours", "retention:1:Days"]
         .map(|selector| context.debug_bounds(selector).is_some());
     assert_eq!(shown, [true, false]);
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn settings_open_while_a_recording_opens_reads_the_room_the_opened_recording_takes(
+    cx: &mut TestAppContext,
+) {
+    // Goal: Settings never gives the room of the recording shown before as that of the one
+    // opened while it is open.
+    // Method: open Settings, put a room neither recording takes on the page, open another
+    // recording, and compare the page's room with what the opened recording's files take.
+    let shown = recording_holding("files-room-reread-shown", DAY_SECONDS);
+    let opened = recording_holding("files-room-reread-opened", DAY_SECONDS);
+    let (page, mut context) = window_from_files_on(cx, "everything", shown, MORNING + 3);
+    open_settings(&page, &mut context);
+    page.update(&mut context, |page, _| {
+        page.settings.space = SpaceUsed::Bytes(9_000_000_000);
+    });
+
+    open(&page, &mut context, opened.clone());
+
+    let expected = SpaceUsed::Bytes(settings_space_bytes(&opened).unwrap()).stated();
+    let room = page.read_with(&context, |page, _| page.settings.space.stated());
+    assert_ne!(expected.as_deref(), Some("9.0 GB"));
+    assert_eq!(room, expected);
     close_dashboard_window(&mut context, &page);
 }
 

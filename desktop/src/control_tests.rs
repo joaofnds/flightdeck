@@ -1126,6 +1126,17 @@ fn settings_opens_settings_and_page_answers_what_it_shows(cx: &mut TestAppContex
             "cleanup": null,
         })
     );
+    assert_eq!(
+        settings["version"],
+        crate::live_settings::version(),
+        "{settings}"
+    );
+    assert!(
+        settings["space"]
+            .as_str()
+            .is_some_and(|space| space.ends_with(" KB") || space.ends_with(" MB")),
+        "{settings}"
+    );
     harness.teardown();
 }
 

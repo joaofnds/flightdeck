@@ -323,5 +323,6 @@ impl LiveDashboard {
             // A read started before Settings closed belongs to the old source.
             self.settings.retention = crate::live_settings_retention::RetentionChoice::default();
         }
+        self.settings.space = crate::live_settings_space::SpaceUsed::default();
     }
 }
