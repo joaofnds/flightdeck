@@ -211,19 +211,28 @@ any rows. It rejects duplicate descriptor numbers, conflicting observations,
 and a scan outside the selected second.
 
 In an automation build, the ordinary saved-recording process card can also
-read those observations after the writer exits. At opt-in each permission
+read published observations while recording continues and after the writer
+exits. At opt-in each permission
 records the device and inode of the private parent and its `files` directory.
 The [incident reader](../recording_files/src/read/incident.rs) checks the
 same recording through the last page. A copy of `files` has no private
 history. Copying its siblings too does not transfer permission. A standalone
 grant made before `files` existed cannot authorize a later recording.
 
-The card opens only existing archives. If a writer holds the lock, the card
-reports that source unavailable. The card never starts a scan, repairs a
-recording or deletes rows. A reveal applies only to the access record that
-offered it. Replacing the recording or withdrawing access invalidates a
-pending reveal. The installed app still excludes these controlled scans
-and reads.
+A read-only handle opens an existing archive without taking the writer's
+lock. The writer locks its staging file from creation through publication.
+While it holds that lock the reader skips the staged batch and can read
+earlier batches. An abandoned staging file blocks inspection until recovery.
+The card never starts a scan, repairs a recording or deletes rows.
+
+Files and internet sockets publish independently. Until a source publishes
+the selected tick, its card says “No observation”. Select the tick again
+after publication to read it. A held card keeps its original observation.
+When the access record changes, the card checks the grant, clock, retention
+cutoff and cleanup before showing the observation again. An uncertain
+read during replacement can require a new selection. Replacing the
+recording or withdrawing access invalidates a pending reveal. The
+installed app still excludes these controlled scans and reads.
 
 Each choice has a [writer](../collector/src/descriptors/trial/queue.rs) and
 four queue slots. Each slot holds up to two complete ticks within 4 MiB.

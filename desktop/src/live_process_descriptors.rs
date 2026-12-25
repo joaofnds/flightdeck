@@ -114,16 +114,20 @@ impl Snapshot {
     fn finish(mut self, result: Result<Reading, Error>) -> Self {
         self.reading = result.map_err(|error| {
             self.lines.get_mut().clear();
-            match error {
-                Error::Denied => "Denied",
-                Error::Missing => "No observation",
-                Error::Expired => "Expired",
-                Error::Full => "Full",
-                Error::PendingDeletion => "Deletion pending",
-                Error::Busy | Error::Storage | Error::Damaged | Error::Stopped => "Unavailable",
-            }
+            Self::status(&error)
         });
         self
+    }
+
+    fn status(error: &Error) -> &'static str {
+        match error {
+            Error::Denied => "Denied",
+            Error::Missing => "No observation",
+            Error::Expired => "Expired",
+            Error::Full => "Full",
+            Error::PendingDeletion => "Deletion pending",
+            Error::Busy | Error::Storage | Error::Damaged | Error::Stopped => "Unavailable",
+        }
     }
 
     // A changed grant or a retention cut replaces the archive's access record.
@@ -133,8 +137,7 @@ impl Snapshot {
         let reason = match (&self.witness, (self.clock)()) {
             (Some(witness), Ok(now)) => match witness.check(&now, report.interval) {
                 Ok(()) => return Ok(report),
-                Err(Error::Expired) => "Expired",
-                Err(_) => "Denied",
+                Err(error) => Self::status(&error),
             },
             _ => "Unavailable",
         };

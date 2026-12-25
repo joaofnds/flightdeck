@@ -1,4 +1,4 @@
-//! One private recording for headless inspection. All children exit before the first query.
+//! One private recording for headless inspection of controlled children.
 use collector::clock::{self, Timebase};
 use collector::collector::Collector;
 use collector::cost::Meter;
@@ -25,6 +25,8 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
+mod ongoing;
+pub(crate) use ongoing::during;
 mod opened;
 pub(crate) use opened::Opened;
 
@@ -62,10 +64,6 @@ pub(crate) enum Replay {
 }
 
 pub(crate) fn create(mode: &str) -> Result<(Trial, Replay), String> {
-    if std::env::var_os(scratch::RETAIN).is_some() {
-        return Err("a descriptor trial cannot retain its scratch directory".into());
-    }
-
     let replay = match mode {
         "files" => Replay::Only(Source::Files),
         "network" => Replay::Only(Source::Network),
@@ -80,20 +78,28 @@ pub(crate) fn create(mode: &str) -> Result<(Trial, Replay), String> {
         },
         _ => {
             return Err(
-                "choose files, network, both, history, history-revoke-network or details".into(),
+                "choose files, network, both, during, history, history-revoke-network or details"
+                    .into(),
             );
         }
     };
-    create_recording_exclude_inherited().map_err(|error| error.to_string())?;
-    let trial = create_recording_child(|first| match replay {
+    let trial = controlled(|first| match replay {
         Replay::Only(source) => capture(first, [source], replay),
         Replay::Both | Replay::History { .. } | Replay::Details => {
             capture(first, [Source::Files, Source::Network], replay)
         }
-    })
-    .map_err(|error| format!("descriptor trial failed: {error}"))?;
+    })?;
 
     Ok((trial, replay))
+}
+
+fn controlled<T>(run: impl FnOnce(&mut Worker) -> io::Result<T>) -> Result<T, String> {
+    if std::env::var_os(scratch::RETAIN).is_some() {
+        return Err("a descriptor trial cannot retain its scratch directory".into());
+    }
+
+    create_recording_exclude_inherited().map_err(|error| error.to_string())?;
+    create_recording_child(run).map_err(|error| format!("descriptor trial failed: {error}"))
 }
 
 struct Worker {
@@ -210,52 +216,33 @@ fn capture<const N: usize>(
     sources: [Source; N],
     replay: Replay,
 ) -> io::Result<Trial> {
-    let root = scratch::directory().join("descriptors");
-    DirBuilder::new().mode(0o700).create(&root)?;
+    let (root, ordinary) = capture_start()?;
     let recording = root.join("files");
-    let ordinary =
-        Recording::create_trial(&recording).map_err(|error| io::Error::other(error.to_string()))?;
     let timebase = Timebase::read()?;
     let start = retention_reading(timebase)?;
-    let mut files = Err("Off");
-    let mut network = Err("Off");
-    let mut stores = Vec::with_capacity(N);
-    for source in sources {
-        let store = Store::allow_minutes(&root, source, &start)
-            .map_err(|error| io::Error::other(format!("starting storage failed: {error:?}")))?;
-        match source {
-            Source::Files => files = Ok(()),
-            Source::Network => network = Ok(()),
-        }
-        stores.push(store);
-    }
-    let stores: [Store; N] = stores.try_into().unwrap_or_else(|_| unreachable!());
-    let mut trial = descriptors::Trial::new(stores, &mut [&mut first.process])?;
-    if !matches!(trial.enrollment(), [Ok(_)]) {
-        return Err(io::Error::other("could not enroll the first child"));
-    }
+    let mut trial = capture_writers(first, sources, &root, &start)?;
     let mut appender = capture_appender(&ordinary, &start)?;
     let history = capture_ticks(timebase, first, replay, &mut appender, &mut trial)?;
-    // Both saves can outlast a child's control timeout. Only the scans need live children.
     first.control.shutdown(std::net::Shutdown::Write)?;
     appender.end();
+
+    let mut files = Err("Off");
+    let mut network = Err("Off");
     let now = retention_reading(timebase)?;
     for source in sources {
-        // A departure leaves only that observation out of the archive.
-        // Keep the grant so each held process can look up its own reading.
-        let error = match trial.save(&now, source) {
-            Ok(()) | Err(SaveError::Gap(Gap::Failed(Failure::Gone))) => continue,
-            Err(error) => error,
-        };
         let status = match source {
             Source::Files => &mut files,
             Source::Network => &mut network,
         };
-        *status = Err(capture_failure(&error));
+        *status = match trial.save(&now, source) {
+            Ok(()) | Err(SaveError::Gap(Gap::Failed(Failure::Gone))) => Ok(()),
+            Err(error) => Err(capture_failure(&error)),
+        };
     }
     trial
         .stop(&now)
         .map_err(|error| io::Error::other(format!("stopping failed: {error:?}")))?;
+
     Ok(Trial {
         recording,
         root,
@@ -272,6 +259,35 @@ fn capture<const N: usize>(
     })
 }
 
+fn capture_start() -> io::Result<(PathBuf, Recording)> {
+    let root = scratch::directory().join("descriptors");
+    DirBuilder::new().mode(0o700).create(&root)?;
+    let recording = root.join("files");
+    let ordinary =
+        Recording::create_trial(&recording).map_err(|error| io::Error::other(error.to_string()))?;
+    Ok((root, ordinary))
+}
+
+fn capture_writers<const N: usize>(
+    first: &mut Worker,
+    sources: [Source; N],
+    root: &std::path::Path,
+    start: &ClockReading,
+) -> io::Result<descriptors::Trial<N>> {
+    let mut stores = Vec::with_capacity(N);
+    for source in sources {
+        let store = Store::allow_minutes(root, source, start)
+            .map_err(|error| io::Error::other(format!("starting storage failed: {error:?}")))?;
+        stores.push(store);
+    }
+    let stores: [Store; N] = stores.try_into().unwrap_or_else(|_| unreachable!());
+    let trial = descriptors::Trial::new(stores, &mut [&mut first.process])?;
+    if !matches!(trial.enrollment(), [Ok(_)]) {
+        return Err(io::Error::other("could not enroll the first child"));
+    }
+    Ok(trial)
+}
+
 fn capture_ticks<const N: usize>(
     timebase: Timebase,
     first: &mut Worker,
@@ -279,36 +295,71 @@ fn capture_ticks<const N: usize>(
     appender: &mut Appender,
     trial: &mut descriptors::Trial<N>,
 ) -> io::Result<History> {
-    let (mut collector, _) = Collector::new_with_identity(timebase)?;
-    let mut meter = Meter::default();
-    collector.read_system(&mut meter)?;
-    let mut fill = SecondFill::new(&collector, collector::processes::own_pid()?);
-    let mut second = Second::new();
+    let mut samples = Samples::new(timebase)?;
     let mut history = History::default();
-    let mut take =
-        |tick, trial: &mut descriptors::Trial<N>, departing: Option<&Worker>| -> io::Result<u64> {
-            let times = capture_ticks_read(&mut collector, &mut meter, timebase, tick)?;
-            fill.fill(
-                &mut second,
-                &collector,
-                tick,
-                &times,
-                ProgramReference::number,
-            );
-
-            capture_ticks_select(&mut second, trial.enrollment(), &mut history);
-            history
-                .seconds
-                .push(capture_ticks_record(appender, trial, &second, departing)?);
-            Ok(times.awake_ns)
-        };
+    let mut take = |tick, trial: &mut descriptors::Trial<N>, departing: Option<&Worker>| {
+        samples.take(appender, trial, &mut history, tick, departing)
+    };
 
     let before = take(1, trial, None)?;
     if matches!(replay, Replay::History { .. } | Replay::Details) {
         history.opened = capture_ticks_history(first, trial, before, replay, take)?;
     }
-    collector.stop_following()?;
+    samples.collector.stop_following()?;
+
     Ok(history)
+}
+
+struct Samples {
+    timebase: Timebase,
+    collector: Collector,
+    meter: Meter,
+    fill: SecondFill,
+    second: Second,
+}
+
+impl Samples {
+    fn new(timebase: Timebase) -> io::Result<Self> {
+        let (mut collector, _) = Collector::new_with_identity(timebase)?;
+        let mut meter = Meter::default();
+        collector.read_system(&mut meter)?;
+        let fill = SecondFill::new(&collector, collector::processes::own_pid()?);
+
+        Ok(Self {
+            timebase,
+            collector,
+            meter,
+            fill,
+            second: Second::new(),
+        })
+    }
+
+    fn take<const N: usize>(
+        &mut self,
+        appender: &mut Appender,
+        trial: &mut descriptors::Trial<N>,
+        history: &mut History,
+        tick: u64,
+        departing: Option<&Worker>,
+    ) -> io::Result<u64> {
+        let times = capture_ticks_read(&mut self.collector, &mut self.meter, self.timebase, tick)?;
+        self.fill.fill(
+            &mut self.second,
+            &self.collector,
+            tick,
+            &times,
+            ProgramReference::number,
+        );
+        capture_ticks_select(&mut self.second, trial.enrollment(), history);
+        history.seconds.push(capture_ticks_record(
+            appender,
+            trial,
+            &self.second,
+            departing,
+        )?);
+
+        Ok(times.awake_ns)
+    }
 }
 
 fn capture_ticks_history<const N: usize>(

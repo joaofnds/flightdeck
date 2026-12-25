@@ -164,6 +164,27 @@ mod automation {
     }
 
     #[test]
+    fn a_held_process_keeps_its_published_lists_as_the_recording_grows() {
+        // Add a file and listener after opening the first card. Publish
+        // the two sources separately, then withdraw just the file grant.
+        let reply = held_descriptors_history("during");
+
+        let first = held_descriptors_counts(5, 1);
+        let second = held_descriptors_counts(6, 2);
+        let mut partial = second.clone();
+        partial["network"] = serde_json::json!({"status":"No observation"});
+        let mut remaining = first.clone();
+        remaining["files"] = serde_json::json!({"status":"Denied"});
+        assert_eq!(
+            reply,
+            serde_json::json!({"ok":true,"result":{
+                "first":first, "partial":partial, "second":second,
+                "held":first, "withdrawn":remaining
+            }})
+        );
+    }
+
+    #[test]
     fn held_descriptors_follow_the_selected_process_and_second_after_exit() {
         // The second child exits after its ordinary sample but before its scan.
         // Check both cards across the gap and exit, then withdraw file access.

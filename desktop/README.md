@@ -525,6 +525,20 @@ A network count includes listeners. Coverage describes the whole scan.
 An off or unavailable choice has no count. No command reveals a path,
 address or port. The installed bundle excludes the trial.
 
+To inspect a recording with the ordinary appender and both private writers
+still open, run the two-sample check.
+
+```sh
+target/debug/flightctl --descriptor-trial during --command page
+```
+
+Under `result`, `first` and `held` should both show five file entries and one
+TCP listener. The child opens another file and listener before the next
+sample. In `partial`, only files have been saved for that sample. Expect six
+file entries and “No observation” for network. In `second`, expect six
+entries and two listeners. In `withdrawn`, the first card should say
+“Denied” for files and still show one listener.
+
 To check historical readings and withdraw each permission independently,
 run both commands. Each creates its own recording.
 

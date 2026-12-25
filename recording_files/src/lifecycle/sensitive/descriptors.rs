@@ -28,46 +28,61 @@ pub struct Enrollment(Weak<()>);
 
 /// Holding a page must never keep the writer lock alive.
 pub struct Witness {
-    access: File,
+    access: std::sync::Mutex<(File, Access)>,
     permission: Option<super::storage::Permission>,
-    state: Access,
     recording: Option<(std::path::PathBuf, (u64, u64))>,
 }
 
 impl Witness {
-    fn read(storage: &super::Storage, state: Access) -> Result<Self, Error> {
+    fn read<Guard>(storage: &super::Storage<Guard>, state: Access) -> Result<Self, Error> {
         let access = storage.marker()?;
         let permission = storage.permission_witness(state.grant)?;
         if storage.saved()? != Some(state) {
             return Err(Error::Denied);
         }
         Ok(Self {
-            access,
+            access: std::sync::Mutex::new((access, state)),
             permission,
-            state,
             recording: None,
         })
     }
 
-    /// A queued reveal is good only for the access record that offered it.
+    fn marker(&self) -> Result<std::fs::Metadata, Error> {
+        let access = self.access.try_lock().map_err(|_| Error::Busy)?;
+        Ok(access.0.metadata()?)
+    }
+
+    /// A queued reveal stays with the permission and retention cut that offered it.
     #[must_use]
     pub fn same_access(&self, other: &Self) -> bool {
-        let (Ok(first), Ok(second)) = (self.access.metadata(), other.access.metadata()) else {
+        let (Ok(first), Ok(second)) = (self.marker(), other.marker()) else {
             return false;
         };
         first.dev() == second.dev() && first.ino() == second.ino() && self.valid()
     }
 
     pub fn check(&self, now: &ClockReading, interval: minutes::Interval) -> Result<(), Error> {
-        if !self.valid() || !self.state.valid_at(now) || interval.last_ns > now.continuous_ns {
+        let mut access = self.access.try_lock().map_err(|_| Error::Busy)?;
+        if self.recording.is_some() {
+            let permission = self.permission.as_ref().ok_or(Error::Denied)?;
+            if access.0.metadata()?.nlink() == 0 {
+                *access = match minutes::progress(permission, access.1) {
+                    Err(Error::Missing) => return Err(Error::Denied),
+                    result => result?,
+                };
+            } else {
+                permission.check_staging()?;
+            }
+        }
+        let state = access.1;
+        if access.0.metadata()?.nlink() != 1
+            || !self.authorized()
+            || !state.valid_at(now)
+            || interval.last_ns > now.continuous_ns
+        {
             return Err(Error::Denied);
         }
-        if interval.first_ns
-            < self
-                .state
-                .earliest_ns
-                .max(super::earliest(now, self.state.period))
-        {
+        if interval.first_ns < state.earliest_ns.max(super::earliest(now, state.period)) {
             return Err(Error::Expired);
         }
         Ok(())
@@ -75,18 +90,18 @@ impl Witness {
 
     #[must_use]
     pub fn valid(&self) -> bool {
+        self.marker().is_ok_and(|metadata| metadata.nlink() == 1) && self.authorized()
+    }
+
+    fn authorized(&self) -> bool {
         self.recording.as_ref().is_none_or(|(path, expected)| {
             path.symlink_metadata().is_ok_and(|metadata| {
                 metadata.is_dir() && (metadata.dev(), metadata.ino()) == *expected
             })
         }) && self
-            .access
-            .metadata()
-            .is_ok_and(|metadata| metadata.nlink() == 1)
-            && self
-                .permission
-                .as_ref()
-                .is_none_or(|permission| permission.valid() == Ok(true))
+            .permission
+            .as_ref()
+            .is_none_or(|permission| permission.valid() == Ok(true))
     }
 }
 

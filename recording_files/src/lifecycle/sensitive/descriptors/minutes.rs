@@ -117,7 +117,7 @@ impl History {
         sampled_ns: u64,
         take: impl FnMut(i32, Detail<'_>),
     ) -> Result<Option<(Reading, Witness)>, Error> {
-        let mut storage = match Storage::existing(&self.parent, source, Layout::Minutes) {
+        let mut storage = match Storage::inspect(&self.parent, source) {
             Ok(storage) => storage,
             Err(Error::Missing) => return Ok(None),
             Err(error) => return Err(error),
@@ -320,29 +320,71 @@ impl Store {
     }
 }
 
-fn find(
-    storage: &mut Storage,
+// A replacement access record is published before deletion. Check the
+// listing and any straddling batches before trusting it on a held card.
+pub(super) fn progress(
+    permission: &super::super::storage::Permission,
+    prior: Access,
+) -> Result<(std::fs::File, Access), Error> {
+    let mut storage = permission.inspect()?;
+    let marker = storage.marker()?;
+    let state = storage.saved()?.ok_or(Error::Denied)?;
+    if state.grant != prior.grant
+        || state.boot != prior.boot
+        || state.granted_ns != prior.granted_ns
+        || (prior.stopped && !state.stopped)
+        || state.last_ns < prior.last_ns
+        || state.earliest_ns < prior.earliest_ns
+    {
+        return Err(Error::Denied);
+    }
+
+    for key in published(&mut storage, &state, state.earliest_ns)? {
+        if at_cut(key, state.earliest_ns, state.granted_ns) {
+            let bytes = read(&storage, &state, key)?;
+            let ticks = codec::read_ticks(storage.source, &state, key, &bytes, codec::Keep::None)?;
+            if ticks
+                .iter()
+                .any(|tick| tick.interval.first_ns < state.earliest_ns)
+            {
+                return Err(Error::PendingDeletion);
+            }
+        }
+    }
+
+    Ok((marker, state))
+}
+
+fn published<Guard>(
+    storage: &mut Storage<Guard>,
+    state: &Access,
+    floor: u64,
+) -> Result<Vec<u64>, Error> {
+    let (times, complete) = storage.times()?;
+    if !complete || times.iter().any(|&key| key < floor || key > state.last_ns) {
+        return Err(Error::PendingDeletion);
+    }
+
+    Ok(times)
+}
+
+fn at_cut(key: u64, floor: u64, granted_ns: u64) -> bool {
+    floor > granted_ns && key.strict_sub(floor) < MINUTE + NANOSECONDS_PER_SECOND
+}
+
+fn find<Guard>(
+    storage: &mut Storage<Guard>,
     state: Access,
     place: Place,
     identity: ProcessIdentity,
     sampled_ns: u64,
     floor: u64,
 ) -> Result<(Reading, Report, Vec<u8>), Error> {
-    let (times, complete) = storage.times()?;
-    if !complete {
-        return Err(Error::PendingDeletion);
-    }
-
     let mut found = None;
-    for key in times {
-        if key < floor || key > state.last_ns {
-            return Err(Error::PendingDeletion);
-        }
+    for key in published(storage, &state, floor)? {
         // A batch straddling a cut may still contain an expired prefix.
         // Check the boundary as well as the requested second before serving either.
-        let boundary =
-            floor > state.granted_ns && key.strict_sub(floor) < MINUTE + NANOSECONDS_PER_SECOND;
-        if !boundary
+        if !at_cut(key, floor, state.granted_ns)
             && (key < sampled_ns || key.strict_sub(sampled_ns) >= MINUTE + NANOSECONDS_PER_SECOND)
         {
             continue;
@@ -459,7 +501,7 @@ fn trim_partial(storage: &Storage, state: &Access, key: u64) -> Result<(), Error
     Ok(())
 }
 
-fn read(storage: &Storage, state: &Access, key: u64) -> Result<Rows<u8>, Error> {
+fn read<Guard>(storage: &Storage<Guard>, state: &Access, key: u64) -> Result<Rows<u8>, Error> {
     storage.reveal(state, key, codec::unpack)?
 }
 

@@ -167,6 +167,18 @@ impl Directory {
         )
     }
 
+    // A reader must distinguish a live staging file from one left by a crash
+    // without ever racing the writer to acquire the lock.
+    #[cfg(feature = "fixtures")]
+    pub(crate) fn create_locked(&self, name: &Name) -> io::Result<File> {
+        const O_EXLOCK: c_int = 0x0020;
+        self.open_at(
+            name,
+            O_WRONLY | O_CREAT | O_EXCL | O_EXLOCK | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC,
+            FILE_MODE,
+        )
+    }
+
     /// Only the creating process should have a handle to temporary event bytes.
     #[cfg(feature = "fixtures")]
     pub fn temporary(&self, name: &Name) -> io::Result<File> {

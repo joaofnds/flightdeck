@@ -116,7 +116,6 @@ fn inspecting_a_recording_never_creates_or_repairs_private_history() {
     assert!(!scratch.0.join("trial-paths").exists());
     let mut store = Store::allow_minutes(&scratch.0, Source::Files, &at(1)).unwrap();
     save_pair(&mut store, &at(4)).unwrap();
-    assert!(matches!(inspect(), Err(Error::Busy)));
     drop(store);
     let minute = scratch
         .0
@@ -127,6 +126,211 @@ fn inspecting_a_recording_never_creates_or_repairs_private_history() {
 
     assert!(matches!(inspect(), Err(Error::Denied)));
     assert_eq!(std::fs::read(minute).unwrap(), before);
+}
+
+#[test]
+fn a_process_card_reads_a_published_scan_while_the_writer_records() {
+    // Keep the writer open across the lookup and a second publication.
+    let (scratch, _) = root();
+    let history = recording(&scratch.0);
+    let mut store = Store::allow_minutes(&scratch.0, Source::Files, &at(1)).unwrap();
+    save_pair(&mut store, &at(4)).unwrap();
+    assert!(matches!(
+        restore(&scratch.0, Source::Files),
+        Err(Error::Busy)
+    ));
+    let mut rows = Vec::new();
+
+    let (reading, witness) = history
+        .lookup(
+            Source::Files,
+            &at(5),
+            PLACE,
+            PROCESS,
+            SECOND,
+            |number, detail| {
+                let Detail::File { path, .. } = detail else {
+                    panic!()
+                };
+                rows.push((number, path == MARKER));
+            },
+        )
+        .unwrap()
+        .unwrap();
+    save_empty_list(&mut store, 6).unwrap();
+
+    assert_eq!(rows, [(9, true)]);
+    assert_eq!(reading.interval, FIRST);
+    assert_eq!(witness.check(&at(7), FIRST), Ok(()));
+    assert_eq!(witness.check(&at(5), FIRST), Err(Error::Denied));
+}
+
+#[test]
+fn failed_cleanup_closes_a_previously_read_card() {
+    // The writer publishes its new cutoff before attempting deletion.
+    let (scratch, _) = root();
+    let history = recording(&scratch.0);
+    let mut store = Store::allow_minutes(&scratch.0, Source::Files, &at(1)).unwrap();
+    save_pair(&mut store, &at(4)).unwrap();
+    let (_, witness) = history
+        .lookup(Source::Files, &at(5), PLACE, PROCESS, SECOND, |_, _| {})
+        .unwrap()
+        .unwrap();
+    std::fs::write(scratch.0.join("trial-paths/foreign"), []).unwrap();
+
+    let result = store.maintain(&at(6), RetentionPeriod::DEFAULT);
+
+    assert_eq!(result, Err(Error::PendingDeletion));
+    assert_eq!(witness.check(&at(7), FIRST), Err(Error::PendingDeletion));
+}
+
+#[test]
+fn an_advancing_cutoff_only_expires_the_older_hold() {
+    // Let retention trim the first tick of a shared batch and keep the last.
+    let (scratch, _) = root();
+    let history = recording(&scratch.0);
+    let mut store = Store::allow_minutes(&scratch.0, Source::Files, &at(1)).unwrap();
+    save_pair(&mut store, &at(4)).unwrap();
+    let period = RetentionPeriod::from_seconds(60).unwrap();
+    store.maintain(&at(5), period).unwrap();
+    let (_, early) = history
+        .lookup(Source::Files, &at(6), PLACE, PROCESS, SECOND, |_, _| {})
+        .unwrap()
+        .unwrap();
+    let (_, late) = history
+        .lookup(Source::Files, &at(6), LATER, PROCESS, 3 * SECOND, |_, _| {})
+        .unwrap()
+        .unwrap();
+
+    store.maintain(&at(62), period).unwrap();
+
+    assert_eq!(late.check(&at(62), LAST), Ok(()));
+    assert_eq!(early.check(&at(62), FIRST), Err(Error::Expired));
+}
+
+#[test]
+fn a_save_at_the_same_clock_keeps_the_earlier_hold() {
+    // Two batches can share the time the writer flushes them.
+    let (scratch, _) = root();
+    let history = recording(&scratch.0);
+    let mut store = Store::allow_minutes(&scratch.0, Source::Files, &at(1)).unwrap();
+    save_pair(&mut store, &at(6)).unwrap();
+    let (_, witness) = history
+        .lookup(Source::Files, &at(6), PLACE, PROCESS, SECOND, |_, _| {})
+        .unwrap()
+        .unwrap();
+
+    save_empty_list(&mut store, 6).unwrap();
+
+    assert_eq!(witness.check(&at(7), FIRST), Ok(()));
+}
+
+#[test]
+fn an_interrupted_access_change_closes_a_held_scan() {
+    // The old permission remains on disk while its replacement is staged.
+    let (scratch, _) = root();
+    let history = recording(&scratch.0);
+    let mut store = Store::allow_minutes(&scratch.0, Source::Files, &at(1)).unwrap();
+    save_pair(&mut store, &at(4)).unwrap();
+    let (_, held) = history
+        .lookup(Source::Files, &at(5), PLACE, PROCESS, SECOND, |_, _| {})
+        .unwrap()
+        .unwrap();
+
+    std::fs::write(scratch.0.join("trial-paths/.access.tmp"), []).unwrap();
+
+    assert_eq!(held.check(&at(6), FIRST), Err(Error::Denied));
+}
+
+#[test]
+fn stopping_keeps_the_held_scan_until_withdrawal() {
+    // Stopping acquisition leaves the grant in place. Withdrawal removes it.
+    let (scratch, _) = root();
+    let history = recording(&scratch.0);
+    let mut store = Store::allow_minutes(&scratch.0, Source::Files, &at(1)).unwrap();
+    save_pair(&mut store, &at(4)).unwrap();
+    let (_, held) = history
+        .lookup(Source::Files, &at(5), PLACE, PROCESS, SECOND, |_, _| {})
+        .unwrap()
+        .unwrap();
+
+    store.stop(&at(6)).unwrap();
+    assert_eq!(held.check(&at(7), FIRST), Ok(()));
+    store.revoke().unwrap();
+    assert_eq!(held.check(&at(8), FIRST), Err(Error::Denied));
+}
+
+#[test]
+fn an_abandoned_staging_file_blocks_inspection_until_recovery() {
+    // Even a complete batch at the staging name is suspect without a writer.
+    let (scratch, _) = root();
+    let history = recording(&scratch.0);
+    let mut store = Store::allow_minutes(&scratch.0, Source::Files, &at(1)).unwrap();
+    save_pair(&mut store, &at(4)).unwrap();
+    let (_, held) = history
+        .lookup(Source::Files, &at(5), PLACE, PROCESS, SECOND, |_, _| {})
+        .unwrap()
+        .unwrap();
+    drop(store);
+    let directory = scratch.0.join("trial-paths");
+    let pending = directory.join("pending");
+    std::fs::copy(directory.join(LAST.first_ns.to_string()), &pending).unwrap();
+
+    let result = history.lookup(
+        Source::Files,
+        &at(5),
+        PLACE,
+        PROCESS,
+        SECOND,
+        |_, _| panic!(),
+    );
+
+    assert!(matches!(result, Err(Error::PendingDeletion)));
+    assert!(pending.exists());
+    assert_eq!(held.check(&at(5), FIRST), Err(Error::PendingDeletion));
+}
+
+#[test]
+fn only_the_published_batch_is_visible_while_the_next_one_syncs() {
+    // Read after the second save reaches disk but before the rename.
+    let (scratch, _) = root();
+    let history = recording(&scratch.0);
+    let mut store = Store::allow_minutes(&scratch.0, Source::Files, &at(1)).unwrap();
+    save_empty_list(&mut store, 2).unwrap();
+    let mut bytes = Vec::with_capacity(128);
+    let processes = [observation(PROCESS, NEW, &mut bytes)];
+    let sample = Sample {
+        place: LATER,
+        sampled_ns: 3 * SECOND,
+        interval: LAST,
+        processes: &processes,
+    };
+    let earlier = Place {
+        tick: 2,
+        wall_ns: at(2).wall_ns,
+        ..PLACE
+    };
+    let inspect = || history.lookup(Source::Files, &at(4), LATER, PROCESS, 3 * SECOND, |_, _| {});
+
+    store
+        .save_minute_checked(&store.enroll().unwrap(), &at(4), &[sample], || {
+            let (held, _) = history
+                .lookup(
+                    Source::Files,
+                    &at(4),
+                    earlier,
+                    PROCESS,
+                    2 * SECOND,
+                    |_, _| panic!(),
+                )?
+                .unwrap();
+            assert_eq!(held.count, 0);
+            assert!(matches!(inspect(), Err(Error::Missing)));
+            Ok(4 * SECOND)
+        })
+        .unwrap();
+
+    assert_eq!(inspect().unwrap().unwrap().0.count, 1);
 }
 
 #[test]

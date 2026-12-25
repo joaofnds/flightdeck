@@ -26,8 +26,8 @@ pub(super) fn recording(parent: &Directory) -> Result<Option<(u64, u64)>, Error>
     Ok(Some((metadata.dev(), metadata.ino())))
 }
 
-pub(super) struct Locked {
-    pub(super) _lock: RecordingLock,
+pub(super) struct Locked<Guard = RecordingLock> {
+    pub(super) _lock: Guard,
     pub(super) parent: Directory,
     pub(super) source: Source,
     pub(super) withdrawn: AtomicBool,
@@ -45,16 +45,18 @@ impl Withdrawal {
     }
 }
 
-impl Locked {
-    fn name(&self) -> Name {
-        Name::text(match self.source {
+impl Source {
+    fn permission_name(self) -> Name {
+        Name::text(match self {
             Source::Files => "allow-files",
             Source::Network => "allow-network",
         })
     }
+}
 
+impl Locked {
     fn withdraw(&self) -> Result<(), Error> {
-        match self.parent.remove(&self.name()) {
+        match self.parent.remove(&self.source.permission_name()) {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(_) => return Err(Error::PendingDeletion),
@@ -64,11 +66,13 @@ impl Locked {
     }
 }
 
-impl Storage {
+impl<Guard> Storage<Guard> {
     pub(in crate::lifecycle::sensitive) fn withdrawn(&self) -> bool {
         self.lock.withdrawn.load(Ordering::Acquire)
     }
+}
 
+impl Storage {
     pub(in crate::lifecycle::sensitive) fn withdrawal(&mut self) -> Result<Withdrawal, Error> {
         if self.layout != Layout::Minutes || self.withdrawn() {
             return Err(Error::Denied);
@@ -87,7 +91,9 @@ impl Storage {
         }
         Ok(())
     }
+}
 
+impl<Guard> Storage<Guard> {
     // The identity includes source, layout and the parent's device and inode.
     fn permission_bytes(&self, grant: u128) -> Result<[u8; PERMISSION_BYTES], Error> {
         let mut bytes = [0; PERMISSION_BYTES];
@@ -102,18 +108,25 @@ impl Storage {
         bytes[53..].copy_from_slice(&check.to_le_bytes());
         Ok(bytes)
     }
+}
 
+impl Storage {
     pub(in crate::lifecycle::sensitive) fn allow(&self, grant: u128) -> Result<(), Error> {
         assert!(self.layout == Layout::Minutes);
         assert_ne!(grant, 0);
-        let mut file = self.lock.parent.create_file(&self.lock.name())?;
+        let mut file = self
+            .lock
+            .parent
+            .create_file(&self.source.permission_name())?;
         self.private(&file)?;
         file.write_all(&self.permission_bytes(grant)?)?;
         file_sync(&file)?;
         self.lock.parent.sync()?;
         Ok(())
     }
+}
 
+impl<Guard> Storage<Guard> {
     pub(in crate::lifecycle::sensitive) fn permission(
         &self,
     ) -> Result<Option<(File, u128)>, Error> {
@@ -121,7 +134,7 @@ impl Storage {
         if self.withdrawn() {
             return Ok(None);
         }
-        let Some((file, bytes)) = read(&self.lock.parent, &self.lock.name())? else {
+        let Some((file, bytes)) = read(&self.lock.parent, &self.source.permission_name())? else {
             return Ok(None);
         };
         let grant = super::wide(&bytes[21..37]);
@@ -140,7 +153,7 @@ impl Storage {
         }
         Ok(Some(Permission {
             parent: self.lock.parent.duplicate()?,
-            name: self.lock.name(),
+            source: self.source,
             expected: self.permission_bytes(grant)?,
             recording: self.recording,
         }))
@@ -149,17 +162,32 @@ impl Storage {
 
 pub(in crate::lifecycle::sensitive) struct Permission {
     parent: Directory,
-    name: Name,
+    source: Source,
     expected: [u8; PERMISSION_BYTES],
     recording: Option<(u64, u64)>,
 }
 
 impl Permission {
+    // The writer can die after a hold was opened, without replacing access.
+    pub(in crate::lifecycle::sensitive) fn check_staging(&self) -> Result<(), Error> {
+        let directory = self.parent.open_real_directory(&self.source.name())?;
+        if Storage::<()>::changing(&directory)? {
+            return Err(Error::Denied);
+        }
+        match Storage::<()>::publishing(&directory) {
+            Err(Error::Missing) => Ok(()),
+            result => result,
+        }
+    }
+
+    pub(in crate::lifecycle::sensitive) fn inspect(&self) -> Result<Storage<()>, Error> {
+        Storage::inspect(&self.parent, self.source)
+    }
+
     pub(in crate::lifecycle::sensitive) fn valid(&self) -> Result<bool, Error> {
-        Ok(
-            read(&self.parent, &self.name)?.is_some_and(|(_, bytes)| bytes == self.expected)
-                && recording(&self.parent)? == self.recording,
-        )
+        Ok(read(&self.parent, &self.source.permission_name())?
+            .is_some_and(|(_, bytes)| bytes == self.expected)
+            && recording(&self.parent)? == self.recording)
     }
 }
 
@@ -183,7 +211,7 @@ fn read(parent: &Directory, name: &Name) -> Result<Option<(File, [u8; PERMISSION
     if file.metadata()?.len() != crate::convert::u64_from_usize(PERMISSION_BYTES) {
         return Ok(None);
     }
-    match Storage::private_in(parent, &file) {
+    match Storage::<()>::private_in(parent, &file) {
         Ok(()) => {}
         Err(Error::Denied) => return Ok(None),
         Err(error) => return Err(error),

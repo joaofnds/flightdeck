@@ -54,9 +54,9 @@ const RESERVE: u64 = 1024 * 1024;
 const ACCESS: &str = "access";
 const PENDING: &str = "pending";
 
-pub(super) struct Storage {
+pub(super) struct Storage<Guard = RecordingLock> {
     directory: Directory,
-    lock: Arc<Locked>,
+    lock: Arc<Locked<Guard>>,
     pub(super) identity: [u8; 17],
     pub(super) recording: Option<(u64, u64)>,
     listing: Listing,
@@ -87,7 +87,11 @@ impl Source {
 impl Storage {
     pub fn open(parent: &Directory, source: Source, layout: Layout) -> Result<Self, Error> {
         Self::ensure_directory(parent, source)?;
-        Self::existing(parent, source, layout)
+        let mut storage = Self::locked(parent, source, layout)?;
+        if layout == Layout::Minutes {
+            storage.recording = permission::recording(parent)?;
+        }
+        Ok(storage)
     }
 
     fn ensure_directory(parent: &Directory, source: Source) -> Result<(), Error> {
@@ -112,19 +116,31 @@ impl Storage {
         Self::locked(parent, source, Layout::Minutes)?.erase()
     }
 
-    pub(super) fn existing(
+    fn locked(parent: &Directory, source: Source, layout: Layout) -> Result<Self, Error> {
+        Self::existing(parent, source, layout, |directory| {
+            let lock = directory.file().try_clone()?;
+            lock.try_lock().map_err(|_| Error::Busy)?;
+            Ok(RecordingLock::new(lock))
+        })
+    }
+}
+
+// Only Storage<RecordingLock> has write, cleanup or permission-changing operations.
+impl Storage<()> {
+    pub(super) fn inspect(parent: &Directory, source: Source) -> Result<Self, Error> {
+        let mut storage = Self::existing(parent, source, Layout::Minutes, |_| Ok(()))?;
+        storage.recording = permission::recording(parent)?;
+        Ok(storage)
+    }
+}
+
+impl<Guard> Storage<Guard> {
+    fn existing(
         parent: &Directory,
         source: Source,
         layout: Layout,
+        guard: impl FnOnce(&Directory) -> Result<Guard, Error>,
     ) -> Result<Self, Error> {
-        let mut storage = Self::locked(parent, source, layout)?;
-        if layout == Layout::Minutes {
-            storage.recording = permission::recording(parent)?;
-        }
-        Ok(storage)
-    }
-
-    fn locked(parent: &Directory, source: Source, layout: Layout) -> Result<Self, Error> {
         if !owned_private(parent.file())? {
             return Err(Error::Denied);
         }
@@ -132,8 +148,7 @@ impl Storage {
         if !owned_private(directory.file())? {
             return Err(Error::Denied);
         }
-        let lock = directory.file().try_clone()?;
-        lock.try_lock().map_err(|_| Error::Busy)?;
+        let lock = guard(&directory)?;
         let metadata = parent.file().metadata()?;
         let mut identity = [0; 17];
         identity[0] = u8::from(source == Source::Network)
@@ -147,7 +162,7 @@ impl Storage {
         Ok(Self {
             directory,
             lock: Arc::new(Locked {
-                _lock: RecordingLock::new(lock),
+                _lock: lock,
                 parent: parent.duplicate()?,
                 withdrawn: std::sync::atomic::AtomicBool::new(false),
                 source,
@@ -203,8 +218,10 @@ impl Storage {
         bytes.truncate(end);
         Ok(bytes)
     }
+}
 
-    fn write(&self, name: &Name, parts: &[&[u8]]) -> Result<(), Error> {
+impl Storage {
+    fn write(&self, name: &Name, parts: &[&[u8]]) -> Result<File, Error> {
         let mut bytes = self.identity.to_vec();
         if name.as_str() == PENDING {
             bytes[0] |= 2;
@@ -213,27 +230,39 @@ impl Storage {
             bytes.extend_from_slice(part);
         }
         bytes.extend_from_slice(&crc32c(&bytes).to_le_bytes());
-        let mut file = self.directory.create_file(name)?;
+        let mut file = if self.layout == Layout::Minutes && name.as_str() == PENDING {
+            self.directory.create_locked(name)?
+        } else {
+            self.directory.create_file(name)?
+        };
         self.private(&file)?;
         file.write_all(&bytes)?;
         file_sync(&file)?;
-        Ok(())
+        Ok(file)
     }
+}
 
+impl<Guard> Storage<Guard> {
     pub fn marker(&self) -> Result<File, Error> {
         let marker = self.directory.open_regular(&Name::text(ACCESS))?;
         self.private(&marker)?;
         Ok(marker)
     }
 
+    fn changing(directory: &Directory) -> Result<bool, Error> {
+        match directory.open_regular(&Name::text(ACCESS).temporary()) {
+            Ok(_) => Ok(true),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error.into()),
+        }
+    }
+
     // An interrupted access change provides no authority to reuse old rows.
     pub fn saved(&self) -> Result<Option<Access>, Error> {
-        let name = Name::text(ACCESS);
-        match self.directory.open_regular(&name.temporary()) {
-            Ok(_) => return Ok(None),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error.into()),
+        if Self::changing(&self.directory)? {
+            return Ok(None);
         }
+        let name = Name::text(ACCESS);
         let bytes = match self.read(&name) {
             Ok(bytes) => bytes,
             Err(Error::Missing | Error::Damaged) => return Ok(None),
@@ -263,7 +292,9 @@ impl Storage {
             stopped: bytes[73] == 1,
         }))
     }
+}
 
+impl Storage {
     pub(super) fn erase(&mut self) -> Result<(), Error> {
         let withdrawn = self.withdraw();
         let saved = self.save(None);
@@ -312,16 +343,21 @@ impl Storage {
             Err(error) => Err(error.into()),
         }
     }
+}
 
+impl<Guard> Storage<Guard> {
     // No names from disk reach a removal. Only canonical decimal numbers
     // and the two fixed staging names belong to this trial.
     pub fn times(&mut self) -> Result<(Vec<u64>, bool), Error> {
         let mut times = Vec::new();
         let mut unknown = false;
+        let mut pending = false;
         let found =
             self.listing
                 .list(&self.directory, self.layout.files().strict_add(1), |name| {
-                    if name != ACCESS {
+                    if name == PENDING && self.layout == Layout::Minutes {
+                        pending = true;
+                    } else if name != ACCESS {
                         if let Ok(time) = name.parse::<u64>()
                             && Name::decimal(time).as_str() == name
                         {
@@ -331,9 +367,33 @@ impl Storage {
                         }
                     }
                 })?;
+        if pending {
+            match Self::publishing(&self.directory) {
+                Ok(()) => {}
+                Err(Error::PendingDeletion) => unknown = true,
+                Err(Error::Missing) => return Err(Error::Busy),
+                Err(error) => return Err(error),
+            }
+        }
+
         Ok((times, !unknown && !found.past_bound && found.not_text == 0))
     }
 
+    fn publishing(directory: &Directory) -> Result<(), Error> {
+        let file = directory.open_regular(&Name::text(PENDING))?;
+        Self::private_in(directory, &file)?;
+
+        // Two readers of an abandoned file can both take a shared lock.
+        // Only a writer still publishing its batch holds the exclusive lock.
+        match file.try_lock_shared() {
+            Ok(()) => Err(Error::PendingDeletion),
+            Err(std::fs::TryLockError::WouldBlock) => Ok(()),
+            Err(std::fs::TryLockError::Error(error)) => Err(error.into()),
+        }
+    }
+}
+
+impl Storage {
     fn known_slots(&self) -> Result<Vec<u64>, Error> {
         let mut known = Vec::new();
         for slot in 0..u64_from_usize(self.layout.files()) {
@@ -394,7 +454,7 @@ impl Storage {
         if data.len() > self.layout.payload_max() || !self.room_for(None, data.len())? {
             return Err(Error::Full);
         }
-        self.prepare(state, time, data)?;
+        let _staging = self.prepare(state, time, data)?;
         let checked = check().and_then(|()| {
             if self.layout == Layout::Minutes && self.saved()? != Some(*state) {
                 return Err(Error::Denied);
@@ -417,14 +477,14 @@ impl Storage {
         assert!(self.layout != Layout::Single);
         assert!(data.len() <= self.layout.payload_max());
 
-        self.prepare(state, slot, data)?;
+        let _staging = self.prepare(state, slot, data)?;
         self.directory
             .rename(&Name::text(PENDING), &self.directory, &Name::decimal(slot))?;
         self.directory.sync()?;
         Ok(())
     }
 
-    fn prepare(&self, state: &Access, time: u64, data: &[u8]) -> Result<(), Error> {
+    fn prepare(&self, state: &Access, time: u64, data: &[u8]) -> Result<File, Error> {
         let pending = Name::text(PENDING);
         self.write(
             &pending,
@@ -474,7 +534,9 @@ impl Storage {
             && (rows < self.layout.files() || reuse)
             && blocks.saturating_mul(512).saturating_add(incoming) <= ALLOCATED_MAX - RESERVE)
     }
+}
 
+impl<Guard> Storage<Guard> {
     pub fn reveal<T>(
         &self,
         state: &Access,

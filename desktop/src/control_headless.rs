@@ -104,12 +104,46 @@ pub fn run_trial(mode: &str) -> Result<(), String> {
     if line.trim() != "page" {
         return Err("a descriptor trial takes one page command".into());
     }
+    if mode == "during" {
+        let answer = trial_during()?;
+        return writeln!(io::stdout().lock(), "{answer}").map_err(|error| error.to_string());
+    }
+
     let (trial, replay) = crate::descriptor_trial::create(mode)?;
     let trial = Arc::new(trial);
     let answer = trial_page(&trial, replay);
     std::fs::remove_dir_all(&trial.root)
         .map_err(|error| format!("trial cleanup failed: {}", error.kind()))?;
     writeln!(io::stdout().lock(), "{}", answer?).map_err(|error| error.to_string())
+}
+
+fn trial_during() -> Result<String, String> {
+    crate::descriptor_trial::during(|active| {
+        let open = |path: &Path, time, process: &str| {
+            let mut pages = open_pages(path)?;
+            trial_command(&mut pages, "navigate apps-dashboard")?;
+            trial_inspect(&mut pages, time, process)?;
+            Ok::<_, String>(pages)
+        };
+        let before = active.sample()?;
+        active.publish(Source::Files)?;
+        active.publish(Source::Network)?;
+        let mut held = open(&active.recording, before, &active.process)?;
+        let first = trial_counts(&mut held)?;
+
+        let after = active.sample()?;
+        active.publish(Source::Files)?;
+        let partial = trial_counts(&mut open(&active.recording, after, &active.process)?)?;
+        active.publish(Source::Network)?;
+        let second = trial_counts(&mut open(&active.recording, after, &active.process)?)?;
+        let earlier = trial_counts(&mut held)?;
+        active.withdraw_files()?;
+
+        Ok(success(&json!({
+            "first":first, "partial":partial, "second":second,
+            "held":earlier, "withdrawn":trial_counts(&mut held)?,
+        })))
+    })
 }
 
 fn trial_page(trial: &Arc<Trial>, replay: Replay) -> Result<String, String> {
