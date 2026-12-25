@@ -217,8 +217,8 @@ usage user_ns 300000000
         app.ask("hold 1700000002");
 
         let shares = app.ask("page")["board"]["flow"]["shares"].take();
-        assert_eq!(shares[1]["name"], "Alpha (2)");
-        let programs = shares[1]["programs"].as_array().unwrap();
+        assert_eq!(shares[0]["name"], "Alpha (2)");
+        let programs = shares[0]["programs"].as_array().unwrap();
         let names: Vec<_> = programs.iter().map(|program| &program["name"]).collect();
         assert_eq!(names, ["gamma", "beta"]);
     }
