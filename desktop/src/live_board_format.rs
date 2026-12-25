@@ -362,7 +362,7 @@ pub(crate) fn decimal_bytes(megabytes: f32) -> String {
     if megabytes < 0.95 {
         return format!("{} KB", whole((megabytes * 1000.0).max(1.0)));
     }
-    if megabytes < 1000.0 {
+    if megabytes < 999.5 {
         return format!("{} MB", number(megabytes));
     }
     format!("{} GB", number(megabytes / 1000.0))

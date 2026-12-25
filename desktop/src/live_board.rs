@@ -412,7 +412,7 @@ pub(crate) fn binary_bytes(bytes: f64) -> String {
     if megabytes < 0.95 {
         return format!("{} KB", whole((megabytes * 1024.0).max(1.0)));
     }
-    if megabytes < 1000.0 {
+    if megabytes < 999.5 {
         return format!("{} MB", whole(megabytes));
     }
     format!("{} GB", number(megabytes / 1024.0))

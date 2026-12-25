@@ -15,6 +15,17 @@ fn a_count_in_the_millions_or_billions_stays_short() {
 }
 
 #[test]
+fn a_reading_that_rounds_to_a_thousand_moves_to_the_next_unit() {
+    // Goal: no size reads as 1,000 of a unit, which nobody says.
+    // Method: read a size a hair under the next unit, counted in either way.
+    assert_eq!(super::decimal_bytes(999.6), "1.0 GB");
+    assert_eq!(super::decimal_bytes(999.4), "999 MB");
+    let mebibytes = |count: f64| crate::live_board::binary_bytes(count * 1_048_576.0);
+    assert_eq!(mebibytes(999.6), "1.0 GB");
+    assert_eq!(mebibytes(999.4), "999 MB");
+}
+
+#[test]
 fn a_column_says_a_shared_unit_once_and_lines_its_decimals_up() {
     // Goal: a column of readings in one unit says it over them, and each keeps its tenth so the
     // decimals stand in line, while a unit that goes with the size of the reading stays beside it.
