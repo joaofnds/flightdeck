@@ -133,7 +133,7 @@ impl LiveDashboard {
             "title": panel.title,
             "selected": self.chart_inspector_selected(),
             "help": panel.help,
-            "note": self.chart_inspector_note(),
+            "notes": self.chart_inspector_notes(),
             "unit": unit,
             "headings": headings,
             "rows": rows,

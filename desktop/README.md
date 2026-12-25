@@ -136,7 +136,8 @@ its readings leave out, null where each says its own. A row's `highest_second`
 gives the wall second of the line's highest reading, and `partial_readings` counts the readings some
 of its processes gave nothing for. `highest_tick` also names its `run` (16 bytes),
 `part` and `tick` so two readings in the same `second` can be told apart. Both are null without an
-identified highest reading.
+identified highest reading. `notes` holds what the table says over its rows, such as how many
+readings miss a process.
 `chart PANEL_ID` answers every point the graph of that `id` draws across the range: the seconds
 it stands for and each line's reading there, in the order of `lines`. Those are the readings the
 graph picks from, so where `condense` is not `average` they can be several to a point it draws. A

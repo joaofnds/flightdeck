@@ -1035,7 +1035,8 @@ fn table_opens_the_data_table_of_a_chart(cx: &mut TestAppContext) {
     let table = harness.driver.page()["table"].clone();
     assert_eq!(table["chart"], "board-cpu");
     assert_eq!(table["headings"][3], "Highest");
-    let whole = &table["rows"][4];
+    // The whole is what the rest is read against, so it stands first.
+    let whole = &table["rows"][0];
     assert_eq!(whole["cells"][0], "Whole Mac");
     assert_eq!(whole["cells"][3], "7.2");
     assert_eq!(table["unit"], "cores");
@@ -1054,10 +1055,15 @@ fn the_data_table_says_zero_for_other_apps_where_every_app_is_drawn(cx: &mut Tes
     harness.driver.result("table board-cpu");
 
     let table = harness.driver.page()["table"].clone();
+    let rows = table["rows"].as_array().unwrap();
+    let other = rows.iter().find(|row| row["cells"][0] == "Other apps");
     assert_eq!(
-        table["rows"][2]["cells"],
-        json!(["Other apps", "0", "0", "0", "", "2 of 3"])
+        other.unwrap()["cells"],
+        json!(["Other apps", "0", "0", "0", ""])
     );
+    // Every row is without the same reading, so the table says it once.
+    let notes = table["notes"].as_array().unwrap();
+    assert!(notes.contains(&json!("1 of the 3 readings are missing.")));
     harness.teardown();
 }
 

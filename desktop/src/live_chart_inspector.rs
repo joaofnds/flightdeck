@@ -52,6 +52,12 @@ impl SampleSummary {
     fn misses(&self) -> bool {
         usize::try_from(self.available).is_ok_and(|available| available < self.total)
     }
+
+    /// Whether the row read nothing but zero in the whole range, as an App does that ended before
+    /// it.
+    fn idle(&self) -> bool {
+        self.mean == Some(0.0)
+    }
 }
 
 /// The highest a row reached, and the reading that read it where the chart names its readings.
@@ -64,6 +70,7 @@ struct SampleMaximum {
 
 /// One row of the table, which a line of the chart has.
 pub(crate) struct ChartDataRow {
+    line: usize,
     /// The text of each cell, in the order of `CHART_DATA_HEADINGS`.
     pub(crate) cells: [String; 6],
     color: u32,
@@ -102,6 +109,8 @@ const CHART_DATA_NOT_LOOKED_UP: &str = "Not looked up";
 
 /// The column of a row that reads the second the page shows.
 const CHART_DATA_SELECTED_COLUMN: usize = 1;
+/// The column of a row that says the most it read.
+const CHART_DATA_HIGHEST_COLUMN: usize = 3;
 /// The last column of a row, which counts its readings.
 const CHART_DATA_READINGS_COLUMN: usize = 5;
 const _: () = assert!(CHART_DATA_READINGS_COLUMN + 1 == CHART_DATA_HEADINGS.len());
@@ -226,32 +235,49 @@ impl LiveDashboard {
                     .map(|help| div().mt(px(4.0)).text_color(rgb(ink::LABEL)).child(help)),
             )
             .children(
-                self.chart_inspector_note()
+                self.chart_inspector_notes()
+                    .into_iter()
                     .map(|note| div().mt(px(4.0)).text_color(rgb(ink::LABEL)).child(note)),
             )
             .child(self.chart_inspector_table(panel, inspector, cx))
     }
 
-    /// What the open table says of the highest readings it leaves out. Finding an owner's highest
-    /// takes every second of the range, which a range of more than an hour has too many of.
-    pub(crate) fn chart_inspector_note(&self) -> Option<&'static str> {
-        let inspector = self.chart_inspector.as_ref()?;
-        let long = self
-            .view_window()
-            .is_some_and(|view| view.span > crate::time_range::LOADED_SECONDS);
+    /// What the open table says of the readings its rows leave out, each a line of its own.
+    pub(crate) fn chart_inspector_notes(&self) -> Vec<String> {
+        let Some(inspector) = &self.chart_inspector else {
+            return Vec::new();
+        };
+        let mut notes = Vec::new();
         let left_out = inspector
             .summaries
             .iter()
             .any(|summary| summary.maximum_awaited);
+        if left_out && self.chart_inspector_long() {
+            notes.push("Zoom to an hour or less to find the highest of each row.".into());
+        }
+        let panel = chart_inspector_panel(&self.panels, &inspector.panel_id);
+        if panel.is_some_and(|panel| owners_share_losses(panel)) {
+            notes.extend(chart_data_loss_note(&inspector.summaries));
+            notes.extend(chart_data_gap_note(&inspector.summaries));
+        }
+        notes
+    }
 
-        (long && left_out).then_some("Zoom to an hour or less to find the highest of each row.")
+    /// Whether the range is one whose highest readings nobody looks up. Finding an owner's takes
+    /// every second of the range, which a range of more than an hour has too many of.
+    fn chart_inspector_long(&self) -> bool {
+        self.view_window()
+            .is_some_and(|view| view.span > crate::time_range::LOADED_SECONDS)
     }
 
     /// The columns of the open table that say something, by their place in `CHART_DATA_HEADINGS`.
     /// A range that ends where the user put its end shows no second, and the count of a row's
     /// readings matters only where one is missing.
     fn chart_inspector_columns(&self, inspector: &ChartInspector) -> Vec<usize> {
-        let misses = inspector.summaries.iter().any(SampleSummary::misses);
+        let panel = chart_inspector_panel(&self.panels, &inspector.panel_id);
+        let noted = panel.is_some_and(|panel| owners_share_losses(panel))
+            && chart_data_gap_note(&inspector.summaries).is_some();
+        let misses = !noted && inspector.summaries.iter().any(SampleSummary::misses);
         let says = |column: &usize| match *column {
             CHART_DATA_SELECTED_COLUMN => !self.board_averages(),
             CHART_DATA_READINGS_COLUMN => misses,
@@ -364,8 +390,10 @@ impl LiveDashboard {
         };
 
         let mut stops = vec![inspector.close_stop.clone()];
-        for (line_index, summary) in inspector.summaries.iter().enumerate() {
-            let held = summary
+        let panel = chart_inspector_panel(&self.panels, &inspector.panel_id);
+        let lines = panel.map(|panel| chart_data_lines(panel, &inspector.summaries));
+        for line_index in lines.unwrap_or_default() {
+            let held = inspector.summaries[line_index]
                 .maximum
                 .is_some_and(|maximum| maximum.place.is_some());
             if held {
@@ -456,9 +484,10 @@ impl LiveDashboard {
         let rows = self.chart_inspector_rows(panel, inspector);
         let marked = rows.iter().any(ChartDataRow::marked);
         let columns = &self.chart_inspector_columns(inspector);
-        let rows = rows.into_iter().zip(&inspector.maximum_stops);
-        let rows = rows
-            .map(|(row, stop)| Self::chart_inspector_table_row((panel, columns), row, stop, cx));
+        let rows = rows.into_iter().map(|row| {
+            let stop = &inspector.maximum_stops[row.line];
+            Self::chart_inspector_table_row((panel, columns), row, stop, cx)
+        });
 
         div()
             .min_w(px(CHART_DATA_COLUMN_WIDTH * 6.0))
@@ -489,19 +518,27 @@ impl LiveDashboard {
             .border_color(rgb(ink::HAIRLINE))
     }
 
-    /// What the table of `panel` says, a row for each line of the chart in the order it draws them.
+    /// What the table of `panel` says, a row for each of its lines.
     fn chart_inspector_rows(&self, panel: &Panel, inspector: &ChartInspector) -> Vec<ChartDataRow> {
         let format = self.board_chart_format(panel);
         let index = self.chart_inspection_index(panel);
-        let lines = 0..panel.lines.len().min(CHART_LINES_MAX);
-        lines
+        let long = self.chart_inspector_long();
+        chart_data_lines(panel, &inspector.summaries)
+            .into_iter()
             .map(|line| {
                 let summary = &inspector.summaries[line];
                 let (value, partial) = self.chart_inspector_shown_second(panel, line, index);
+                let partial = partial && !owners_share_losses(panel);
                 let selected = chart_data_reading((panel, line, format), value, partial);
+                let mut cells = chart_data_cells((panel, line, format), selected, summary);
+                if summary.maximum_awaited && !long {
+                    // It is on its way, so nothing has to be said of it.
+                    cells[CHART_DATA_HIGHEST_COLUMN].clear();
+                }
                 ChartDataRow {
+                    line,
                     color: line_color(panel, line, value),
-                    cells: chart_data_cells((panel, line, format), selected, summary),
+                    cells,
                     place: summary.maximum.and_then(|maximum| maximum.place),
                     #[cfg(feature = "automation")]
                     partial: summary.partial,
@@ -579,6 +616,59 @@ impl LiveDashboard {
 
 const TOOLTIP_POINTER_GAP: f32 = 12.0;
 const TOOLTIP_RADIUS: f32 = 8.0;
+/// Whether the lines of `panel` are Apps or processes a second can have lost a reading of without
+/// saying whose. Such a loss marks every line alike, so the table says once how many seconds had
+/// one.
+fn owners_share_losses(panel: &Panel) -> bool {
+    panel.board.owners.count > 1
+}
+
+/// What the table says of the seconds that lost a reading of a process, none where none did.
+fn chart_data_loss_note(summaries: &[SampleSummary]) -> Option<String> {
+    let lost = summaries.iter().max_by_key(|summary| summary.partial)?;
+    let readings = match lost.partial {
+        0 => return None,
+        partial if partial == lost.available => "Every reading leaves".into(),
+        partial => format!("{partial} of the {} readings leave", lost.available),
+    };
+    Some(format!(
+        "{readings} out a process macOS gave no answer for, so an App may have used a little more."
+    ))
+}
+
+/// What the table says once of the readings every row is without, none where none is missing or the
+/// rows miss different ones, which their own column then counts.
+fn chart_data_gap_note(summaries: &[SampleSummary]) -> Option<String> {
+    let first = summaries.first()?;
+    let alike = |summary: &SampleSummary| {
+        summary.available == first.available && summary.total == first.total
+    };
+    if !first.misses() || !summaries.iter().all(alike) {
+        return None;
+    }
+    let missing = first.total - usize::try_from(first.available).ok()?;
+    Some(format!(
+        "{missing} of the {} readings are missing.",
+        first.total
+    ))
+}
+
+/// The lines of `panel` the table has a row for, from the top down: those of a stack of Apps as the
+/// card under the pointer lists them, the whole first, without the Apps that did nothing in the
+/// range, and those of any other chart as it draws them.
+fn chart_data_lines(panel: &Panel, summaries: &[SampleSummary]) -> Vec<usize> {
+    let owners = panel.board.owners.count;
+    let lines = 0..panel.lines.len().min(CHART_LINES_MAX);
+    if owners < 2 {
+        return lines.collect();
+    }
+    let whole = panel.lines.len() - 1;
+    let did = lines.filter(|line| *line >= owners || !summaries[*line].idle());
+    let mut lines: Vec<usize> = did.collect();
+    lines.sort_by_key(|line| *line != whole);
+    lines
+}
+
 /// What the Data table's row of `line` of `panel` says, beside what its selected second reads.
 /// The mean of a state's number is no state, so a chart of states gives none.
 fn chart_data_cells(
@@ -587,17 +677,19 @@ fn chart_data_cells(
     summary: &SampleSummary,
 ) -> [String; 6] {
     let of = (panel, line, format);
+    let marked = !owners_share_losses(panel);
     let mean = if line_state(panel, line, None).is_some() {
         String::new()
     } else {
-        chart_data_reading(of, summary.mean, summary.partial > 0)
+        chart_data_reading(of, summary.mean, marked && summary.partial > 0)
     };
     let highest = summary.maximum;
     let value = highest.and_then(|highest| highest.value.to_f32());
     let highest_reading = if summary.maximum_awaited {
         CHART_DATA_NOT_LOOKED_UP.into()
     } else {
-        chart_data_reading(of, value, highest.is_some_and(|highest| highest.partial))
+        let partial = highest.is_some_and(|highest| highest.partial);
+        chart_data_reading(of, value, marked && partial)
     };
 
     [
@@ -882,7 +974,8 @@ mod tests {
     use crate::live_board_format::{ChartFormat, Format};
 
     use super::{
-        SampleMaximum, SampleSummary, chart_data_cells, chart_data_reading, chart_summaries,
+        SampleMaximum, SampleSummary, chart_data_cells, chart_data_gap_note, chart_data_lines,
+        chart_data_loss_note, chart_data_reading, chart_summaries,
     };
 
     /// A reading of no run, read at `second`.
@@ -959,6 +1052,69 @@ mod tests {
         assert_eq!(cells[3], "≥ 0%");
         assert_eq!(cells[5], "1 of 1");
         assert_eq!(summaries[0].partial, 1);
+    }
+
+    #[test]
+    fn a_stack_of_apps_says_once_that_it_lost_readings() {
+        // Goal: the table of a stack of Apps reads clean, the whole Mac over the Apps that did
+        // something, and still says that readings are missing. An App nobody read stays, since
+        // it is not known to have done nothing.
+        // Method: three Apps, one of them at zero and one never read, with one second that lost a
+        // process.
+        let lost = recording_files::read::Evidence {
+            measured: 1,
+            refused: 1,
+            ..Default::default()
+        };
+        let mut panel = clocked_panel(1000, &[Some(10.0), Some(30.0)]);
+        let line = |name: &str, values: [Option<f32>; 2]| {
+            let mut line = panel.lines[0].clone();
+            line.name = name.into();
+            line.values = values.to_vec();
+            line.losses.push((1, lost));
+            line
+        };
+        let lines = vec![
+            line("bun", [Some(10.0), Some(30.0)]),
+            line("ended", [Some(0.0), Some(0.0)]),
+            line("unread", [None, None]),
+            line("Whole Mac", [Some(20.0), Some(40.0)]),
+        ];
+        panel.lines = lines;
+        panel.board.owners.count = 3;
+
+        let summaries = chart_summaries(&panel, panel.window);
+        let bun = (&panel, 0, of_the_mac(Format::Percent));
+        let cells = chart_data_cells(bun, String::new(), &summaries[0]);
+
+        assert_eq!(chart_data_lines(&panel, &summaries), [3, 0, 2]);
+        assert_eq!(cells[2], "20%");
+        assert_eq!(cells[3], "30%");
+        let note = chart_data_loss_note(&summaries).unwrap();
+        assert!(
+            note.starts_with("1 of the 2 readings leave out a process"),
+            "{note}"
+        );
+        assert_eq!(chart_data_loss_note(&summaries[2..3]), None);
+        // Each row misses its own readings, which its last cell counts.
+        assert_eq!(chart_data_gap_note(&summaries), None);
+    }
+
+    #[test]
+    fn a_reading_every_row_is_without_is_said_once() {
+        // Goal: a second nobody read is counted over the table rather than on each of its rows.
+        // Method: two lines without the same one of three readings, then with all of them.
+        let summaries = |missed: Option<f32>| {
+            let mut panel = clocked_panel(1000, &[Some(1.0), missed, Some(1.0)]);
+            panel.lines.push(panel.lines[0].clone());
+            chart_summaries(&panel, panel.window)
+        };
+
+        let missing = chart_data_gap_note(&summaries(None));
+        let whole = chart_data_gap_note(&summaries(Some(1.0)));
+
+        assert_eq!(missing.as_deref(), Some("1 of the 3 readings are missing."));
+        assert_eq!(whole, None);
     }
 
     #[test]

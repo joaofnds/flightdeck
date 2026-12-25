@@ -1073,7 +1073,7 @@ impl InputDriver {
     /// Opens the processor chart's Data table and scrolls the page behind it until the control of
     /// the chart's highest reading stands above `PLOT_BEHIND`. Where that control's middle lies.
     fn place_cpu_maximum_above_a_plot(&mut self) -> gpui::Point<gpui::Pixels> {
-        self.resize_window(1600.0, 800.0);
+        self.resize_window(1700.0, 800.0);
         self.click_control("board-title:board-cpu");
         let control = self
             .context

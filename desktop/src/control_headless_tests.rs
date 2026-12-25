@@ -379,10 +379,10 @@ fn the_data_table_of_a_long_range_says_how_to_find_an_app_s_highest() {
 
     let hour = result(&mut pages, "page")["table"].clone();
     let note = "Zoom to an hour or less to find the highest of each row.";
-    assert_eq!(long["note"], note);
+    assert_eq!(long["notes"], json!([note]));
     assert_eq!(long["rows"][0]["cells"][0], "Alpha");
     assert_eq!(long["rows"][0]["cells"][3], "Not looked up");
-    assert_eq!(hour["note"], Value::Null);
+    assert_eq!(hour["notes"], json!([]));
     assert_eq!(hour["rows"][0]["cells"][3], "0.5");
 }
 

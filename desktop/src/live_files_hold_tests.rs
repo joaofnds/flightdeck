@@ -296,8 +296,8 @@ fn an_app_peak_names_the_tick_behind_a_span_mean(cx: &mut TestAppContext) {
         assert_eq!(row.cells[3], "2.0");
     });
 
-    // The first keyboard stop is Steady. Other has no contributing processes.
-    context.simulate_keystrokes("tab tab enter");
+    // The first keyboard stops are the whole Mac and Steady. Other has no contributing processes.
+    context.simulate_keystrokes("tab tab tab enter");
     context.run_until_parked();
 
     page.read_with(&context, |page, _| {
