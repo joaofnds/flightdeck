@@ -621,8 +621,16 @@ fn target(timebase: Timebase, child: &mut Child) -> Result<ProcessIdentity, Fail
     Ok(identity)
 }
 
+#[cfg(test)]
+thread_local! {
+    static START_READS: std::cell::Cell<(usize, i32)> = const { std::cell::Cell::new((0, 0)) };
+}
+
 fn start_time(timebase: Timebase, pid: i32) -> Result<u64, Failure> {
     use crate::processes::{ExitTimeUnavailable, Unreadable, UsageOverflow, read_exit_usage};
+    #[cfg(test)]
+    START_READS.set((START_READS.get().0 + 1, pid));
+
     // Keep even the overflow path allocation-free during acquisition.
     let mut overflow = UsageOverflow::default();
     let usage = read_exit_usage(

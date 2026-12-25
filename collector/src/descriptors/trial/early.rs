@@ -5,7 +5,7 @@ use super::{AppendPosition, Choices, History, Scope, Second, Snapshot, Source, T
 use crate::descriptors::{BYTES, Gap, Pending, TARGETS, erase, place_of, verify};
 use recording_files::lifecycle::sensitive::descriptors::Store;
 use recording_files::lifecycle::sensitive::descriptors::minutes::PROCESSES_MAX;
-use recording_files::second::Tick;
+use recording_files::second::{ProcessIdentity, Tick};
 use std::collections::VecDeque;
 use std::io;
 
@@ -38,15 +38,17 @@ impl Slot {
 
     fn observe(&mut self, history: &mut History, sampled: u64, scope: &Scope) -> io::Result<()> {
         let timebase = history.timebase;
+        let mut previous = 0;
         for index in 0..history.selection.processes.len() {
             let identity = history.selection.processes[index];
             if matches!(scope, Scope::Enrolled(_)) && !history.targets.contains(&Ok(identity)) {
                 continue;
             }
 
-            // Enrolled children supplied a separately verified start at enrollment.
-            // Verify a new candidate's start between the two creation checks.
-            let mut check_start = matches!(scope, Scope::Eligible);
+            // Only the start is immutable. Check ownership and creation on both
+            // sides of every scan, even for an already verified lifetime.
+            let mut check_start = matches!(scope, Scope::Eligible)
+                && !observe_start_verified(&history.snapshots, &mut previous, &identity);
             let lists = [
                 Pending::at(history.files.len(), 0..0),
                 Pending::at(history.network.len(), 0..0),
@@ -104,6 +106,23 @@ impl Slot {
             span.gap = Some(reason);
         }
     }
+}
+
+// Selection binds the trial to one boot and run. The latest confirmed
+// observations and the new candidates are both in strictly increasing PID
+// order, so the two lists need only one pass even when processes exit.
+fn observe_start_verified(
+    confirmed: &[Snapshot],
+    previous: &mut usize,
+    identity: &ProcessIdentity,
+) -> bool {
+    while let Some(row) = confirmed.get(*previous) {
+        if row.identity.pid >= identity.pid {
+            return row.identity == *identity && row.result.is_ok();
+        }
+        *previous += 1;
+    }
+    false
 }
 
 impl Drop for Slot {

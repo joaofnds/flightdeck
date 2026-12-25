@@ -5,7 +5,8 @@ use std::io;
 
 #[test]
 fn all_eligible_processes_include_a_late_arrival_without_enrollment() {
-    // The test supplies only controlled process rows. Neither child is enrolled.
+    // Only the late arrival needs a start read. Change both lists of the first
+    // child to check that the next scan still reads its descriptors.
     let (root, stores) = grants("automatic");
     let (run, _) = sample_enrolled(&[], 1);
     let mut scans = PendingScans::eligible(stores, run, 1).unwrap();
@@ -16,14 +17,19 @@ fn all_eligible_processes_include_a_late_arrival_without_enrollment() {
     scans.observe(&sample).unwrap();
     scans.confirm(position, &sample).unwrap();
 
+    let original = first.path().to_owned();
+    first.replace();
+    first.relisten();
     let mut second = Workload::new();
     let two = target(timebase, second.child()).unwrap();
     let (next, both) = sample_enrolled(&[Ok(two), Ok(one)], 2);
+    START_READS.set((0, 0));
     let calls = crate::allocator_count::allocator_calls_in(|| {
         scans.observe(&both).unwrap();
         scans.confirm(next, &both).unwrap();
     });
     assert_eq!(calls, 0);
+    assert_eq!(START_READS.get(), (1, two.pid));
     first.finish();
     second.finish();
 
@@ -37,7 +43,7 @@ fn all_eligible_processes_include_a_late_arrival_without_enrollment() {
     let [mut files, mut network] = reopen(&root);
     let before = place_of(position, &sample).unwrap();
     let sampled = sample.tick.continuous_ns;
-    check_file_rows(&first, first.path(), |take| {
+    check_file_rows(&first, &original, |take| {
         files
             .lookup_interval(&now(), before, one, sampled, take)
             .unwrap()
@@ -60,6 +66,72 @@ fn all_eligible_processes_include_a_late_arrival_without_enrollment() {
                 .unwrap()
         });
     }
+}
+
+#[test]
+fn a_confirmed_start_cannot_keep_a_process_alive() {
+    // Repeat both ordinary rows after one child exits. Its sibling still has
+    // a verified start, but the stale row must fail the live check.
+    let (_root, [files, _]) = grants("stale-row");
+    let (run, _) = sample_enrolled(&[], 1);
+    let mut scans = PendingScans::eligible([files], run, 1).unwrap();
+    let timebase = Timebase::read().unwrap();
+    let mut child = Workload::new();
+    let mut sibling = Workload::new();
+    let gone = target(timebase, child.child()).unwrap();
+    let live = target(timebase, sibling.child()).unwrap();
+    let identities = [Ok(gone), Ok(live)];
+    let (position, first) = sample_enrolled(&identities, 1);
+    scans.observe(&first).unwrap();
+    scans.confirm(position, &first).unwrap();
+    child.finish();
+
+    let (next, second) = sample_enrolled(&identities, 2);
+    START_READS.set((0, 0));
+    scans.observe(&second).unwrap();
+    scans.confirm(next, &second).unwrap();
+    assert_eq!(START_READS.get(), (0, 0));
+    sibling.finish();
+    let place = place_of(next, &second).unwrap();
+    let mut trial = scans.finish();
+    assert!(matches!(
+        trial.report(place, gone, Source::Files),
+        Err(Gap::Failed(_))
+    ));
+    assert!(trial.report(place, live, Source::Files).is_ok());
+    trial.stop(&now()).unwrap();
+}
+
+#[test]
+fn a_changed_start_and_a_repeated_failed_start_each_need_a_fresh_read() {
+    // First confirm the child's real start. Repeat the same wrong start twice
+    // so neither PID equality nor a failed scan can vouch for it.
+    let (_root, [files, _]) = grants("start-again");
+    let mut child = Workload::new();
+    let identity = target(Timebase::read().unwrap(), child.child()).unwrap();
+    let (run, _) = sample_enrolled(&[], 1);
+    let mut scans = PendingScans::eligible([files], run, 1).unwrap();
+    let (position, first) = sample_enrolled(&[Ok(identity)], 1);
+    let mut changed = identity;
+    changed.start_awake_ns += 1;
+    START_READS.set((0, 0));
+    scans.observe(&first).unwrap();
+    scans.confirm(position, &first).unwrap();
+    assert_eq!(START_READS.get(), (1, identity.pid));
+
+    for tick in [2, 3] {
+        let (position, sample) = sample_enrolled(&[Ok(changed)], tick);
+        scans.observe(&sample).unwrap();
+        scans.confirm(position, &sample).unwrap();
+        let place = place_of(position, &sample).unwrap();
+        assert_eq!(
+            scans.confirmed().report(place, changed, Source::Files),
+            Err(Gap::Failed(Failure::Changed))
+        );
+    }
+    assert_eq!(START_READS.get(), (3, identity.pid));
+    child.finish();
+    scans.finish().stop(&now()).unwrap();
 }
 
 #[test]
