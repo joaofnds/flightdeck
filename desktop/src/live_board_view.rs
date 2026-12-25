@@ -607,7 +607,7 @@ impl LiveDashboard {
             })
         };
         match frame.key {
-            Key::None | Key::Heading => None,
+            Key::None => None,
             Key::Row => Some(self.board_key_row(chart, (keys, keyed), width, cx)),
             Key::Below { columns } => {
                 let gap = 16.0;
@@ -1001,14 +1001,6 @@ fn board_heading(
             .child(reading)
     }));
     let trailing = div().ml_auto().flex().flex_shrink_0().text_size(px(11.0));
-    if frame.key == Key::Heading {
-        let keys = text
-            .keys
-            .iter()
-            .map(|key| key_with_reading(&panel.id, key, (Swatch::Line, frame.plot.size.width)));
-        return heading.child(trailing.gap(px(8.0)).children(keys));
-    }
-
     let averages = averages_text(panel, frame.plot.size.width);
     let averages = averages.filter(|averages| averages_fit(panel, text, (averages, room)));
     // The same words on every graph at once are noise, and only a reader of one needs them.

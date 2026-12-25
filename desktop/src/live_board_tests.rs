@@ -56,16 +56,16 @@ fn a_narrow_board_keeps_every_module_apart_and_inside_the_window() {
 }
 
 #[test]
-fn a_narrow_module_names_its_two_lines_under_the_title() {
-    // Goal: no name or reading is cut at the module's edge.
-    // Method: lay out one module of two lines a point under the width that fits them beside it.
-    let of_width = |width| {
-        let module = size(px(width), px(142.0));
-        frame(module, Keyed::Crossing(2), false).key
-    };
-
-    assert_eq!(of_width(290.0), Key::Heading);
-    assert_eq!(of_width(289.0), Key::Row);
+fn a_chart_of_few_lines_names_them_where_its_neighbors_do() {
+    // Goal: the reader finds the names of the lines in one place whichever chart they look at.
+    // Method: lay out charts of two lines and of three in a narrow module and in a wide one.
+    for lines in [2, 3] {
+        for width in [250.0, 700.0] {
+            let module = size(px(width), px(142.0));
+            let key = frame(module, Keyed::Crossing(lines), false).key;
+            assert_eq!(key, Key::Row, "{lines} lines, {width} points wide");
+        }
+    }
 }
 
 #[test]

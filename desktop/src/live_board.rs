@@ -162,8 +162,6 @@ pub(crate) fn board_height(modules: &[Placed]) -> Pixels {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Key {
     None,
-    /// At the right of the module's heading.
-    Heading,
     /// In a row under the heading.
     Row,
     /// In columns under the plot, with the reading of each.
@@ -215,9 +213,6 @@ const PLOT_LEFT_CORES: f32 = 88.0;
 /// How round the corners of a module are.
 pub(crate) const MODULE_RADIUS: f32 = 8.0;
 pub(crate) const MODULE_PADDING: f32 = 12.0;
-const KEY_HEADING_LINES_MAX: usize = 2;
-/// Two names and their readings have no room beside the title of a narrower module.
-const KEY_HEADING_MODULE_WIDTH_MIN: f32 = 290.0;
 const KEY_HEIGHT_MIN: f32 = 300.0;
 const KEY_BESIDE_MODULE_WIDTH_MIN: f32 = 945.0;
 
@@ -225,12 +220,6 @@ pub(crate) fn frame(module: gpui::Size<Pixels>, keyed: Keyed, facts: bool) -> Fr
     let tall = module.height >= px(KEY_HEIGHT_MIN);
     let key = match keyed {
         Keyed::Alone | Keyed::States | Keyed::Cores => Key::None,
-        Keyed::Crossing(lines)
-            if lines <= KEY_HEADING_LINES_MAX
-                && module.width >= px(KEY_HEADING_MODULE_WIDTH_MIN) =>
-        {
-            Key::Heading
-        }
         Keyed::Stacked(_) if tall && module.width >= px(KEY_BESIDE_MODULE_WIDTH_MIN) => Key::Beside,
         Keyed::Stacked(_) if tall => Key::Below {
             columns: (f32::from(module.width) / KEY_COLUMN_WIDTH)
