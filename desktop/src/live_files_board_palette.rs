@@ -230,14 +230,18 @@ impl Palette {
         weights
     }
 
-    /// Forgets those no graph drew for longest, past as many as are remembered. Those just drawn
-    /// stay, however many they are.
+    /// Forgets those no graph drew for longest, past as many as are remembered, the smallest first
+    /// of those that no graph drew since the app started. Those just drawn stay, however many they
+    /// are.
     fn give_forgets(&mut self) {
         let past = self.owners.len().saturating_sub(OWNERS_MAX);
         for _ in 0..past {
             let resting = self.owners.iter();
             let resting = resting.filter(|(_, colored)| colored.drawn < self.turns);
-            let longest = resting.min_by_key(|(_, colored)| colored.drawn);
+            let longest = resting.min_by(|(_, left), (_, right)| {
+                let drawn = left.drawn.cmp(&right.drawn);
+                drawn.then(left.size.total_cmp(&right.size))
+            });
             let Some(owner) = longest.map(|(owner, _)| owner.clone()) else {
                 return;
             };

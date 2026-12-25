@@ -133,6 +133,29 @@ fn an_app_drawn_often_outlives_the_many_drawn_once() {
     assert_eq!(color(&palette, "often"), first);
 }
 
+#[test]
+fn a_newcomer_makes_the_palette_forget_the_smallest_app_of_an_earlier_run() {
+    // Goal: an App the user knows from an earlier run keeps its color while new ones appear before
+    // it is drawn again.
+    // Method: remember as many Apps as a palette does, of which the smallest has the name that
+    // sorts last, and draw a new one.
+    let names: Vec<String> = (2..OWNERS_MAX)
+        .map(|index| format!("app {index}"))
+        .collect();
+    let known = names.iter().map(|name| (name.as_str(), "#222222", 0.1));
+    let mut known: Vec<_> = known.collect();
+    known.extend([
+        ("a large app", "#222222", 0.9),
+        ("small app", "#222222", 0.01),
+    ]);
+    let mut palette = remembered(&known);
+
+    palette.give(&[stack(&[("new", 0.5)])]);
+
+    assert_eq!(color(&palette, "a large app"), "#222222");
+    assert_eq!(palette.color((KeyKind::Bundle, b"small app")), None);
+}
+
 /// A palette whose Apps `known` have their color and their size from an earlier run.
 fn remembered(known: &[(&str, &str, f64)]) -> Palette {
     let mut palette = Palette::of(&COLORS);
