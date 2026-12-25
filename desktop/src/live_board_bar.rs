@@ -43,6 +43,8 @@ impl LiveDashboard {
             .text_color(rgb(ink::VALUE))
             .child(window_handle().w(px(WINDOW_BUTTONS_WIDTH)))
             .child(self.board_tabs(cx))
+            // Beside the page it arranges, where no change of the range moves it.
+            .children(self.board_shown().then(|| self.board_edit(cx)))
             .child(window_handle().flex_1())
             .children(self.board_shown().then(|| self.board_time(cx)))
             .child(self.board_settings(cx))
@@ -111,8 +113,6 @@ impl LiveDashboard {
             .flex_shrink_0()
             .items_center()
             .gap(px(4.0))
-            // First of the row, so the controls past it hold still on a page nobody can arrange.
-            .children(self.board_edit(cx))
             // They look like an undo and a redo, so they stand here only once there is one to do.
             // The controls past them hold still.
             .children(
@@ -126,7 +126,7 @@ impl LiveDashboard {
             .child(self.board_move(Move::Later, cx))
             .child(self.board_move(Move::Wider, cx))
             .child(follow)
-            .child(div().w(px(1.0)).h(px(18.0)).mx(px(6.0)).bg(rgb(ink::EDGE)))
+            .child(bar_rule())
     }
 
     fn board_settings(&self, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -144,8 +144,18 @@ impl LiveDashboard {
             })
     }
 
-    /// What begins an edit of the dashboard shown, or ends the one under way.
-    fn board_edit(&self, cx: &Context<Self>) -> Vec<Stateful<Div>> {
+    /// What begins an edit of the dashboard shown, or ends the one under way, behind a rule that
+    /// tells it from the tabs. Empty on a page nobody can arrange.
+    fn board_edit(&self, cx: &Context<Self>) -> Div {
+        let buttons = self.board_edit_buttons(cx);
+        let edit = div().flex().flex_shrink_0().items_center().gap(px(4.0));
+        if buttons.is_empty() {
+            return edit;
+        }
+        edit.child(bar_rule()).children(buttons)
+    }
+
+    fn board_edit_buttons(&self, cx: &Context<Self>) -> Vec<Stateful<Div>> {
         if !self.edit_offered() {
             return Vec::new();
         }
@@ -308,6 +318,11 @@ fn move_window(event: &gpui::MouseDownEvent, window: &mut gpui::Window, _: &mut 
     } else {
         window.start_window_move();
     }
+}
+
+/// The line between two groups of the bar's controls.
+fn bar_rule() -> Div {
+    div().w(px(1.0)).h(px(18.0)).mx(px(6.0)).bg(rgb(ink::EDGE))
 }
 
 /// A stretch of the bar that moves the window.

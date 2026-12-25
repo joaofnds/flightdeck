@@ -1563,6 +1563,26 @@ fn drag_range_shows_the_stretch_dragged_over_a_chart(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn edit_holds_still_when_there_is_a_range_to_go_back_to(cx: &mut TestAppContext) {
+    // Goal: the button that begins an edit stays under the pointer when a zoom brings Back beside
+    // it.
+    // Method: read where Edit stands before a drag over a chart and after it.
+    let mut harness = ControlHarness::setup(cx);
+    let driver = &mut harness.driver;
+    driver.draw_every_reading_to(10_000);
+    driver.draw_frame();
+    let before = driver.context.debug_bounds("board-edit").unwrap();
+    assert!(driver.context.debug_bounds("board-back").is_none());
+
+    driver.result("drag-range board-cpu 9800 9900");
+    driver.draw_frame();
+
+    assert!(driver.context.debug_bounds("board-back").is_some());
+    assert_eq!(driver.context.debug_bounds("board-edit"), Some(before));
+    harness.teardown();
+}
+
+#[gpui::test]
 fn drag_range_refuses_a_stretch_too_short_to_show(cx: &mut TestAppContext) {
     // Goal: drag-range refuses a stretch shorter than the shortest range, which a drag over a
     // chart leaves as it was, and says how short a range may be.
