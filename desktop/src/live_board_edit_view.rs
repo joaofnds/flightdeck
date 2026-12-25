@@ -6,7 +6,7 @@ use gpui::{
     px, rgb, rgba,
 };
 
-use crate::live_board::{COLUMNS, Module, Place, board_height, ink, module_bounds, place};
+use crate::live_board::{COLUMNS, Grid, Module, Place, ink, place};
 use crate::live_board_arrange::Grip;
 use crate::live_chart_view::happened_view::HAPPENED_TITLE;
 use crate::live_chart_view::sensors_view::SENSORS_TITLE;
@@ -27,7 +27,8 @@ const ROOM_BELOW: f32 = 120.0;
 impl LiveDashboard {
     /// How tall the board is, which fills the window while the user arranges it.
     pub(super) fn edit_height(&self) -> Pixels {
-        let height = board_height(&self.board_modules());
+        let modules = self.board_modules();
+        let height = self.board_grid(&modules).height(&modules);
         if self.edit().is_none() && !self.board.dashboard.modules.is_empty() {
             return height;
         }
@@ -39,17 +40,17 @@ impl LiveDashboard {
         let Some(edit) = self.edit() else {
             return Vec::new();
         };
-        let width = self.board_width();
+        let grid = Grid::of(self.board_width());
         let mut behind: Vec<AnyElement> = (0..COLUMNS)
             .map(|column| {
-                let left = module_bounds(place(column, 0, 1, 1), width).left();
+                let left = grid.bounds(place(column, 0, 1, 1)).left();
                 let line = div().absolute().top_0().bottom_0().left(left).w(px(1.0));
                 line.bg(rgba(COLUMN_LINE)).into_any_element()
             })
             .collect();
         if let Some((module, grip)) = edit.held() {
             if let Some(place) = self.edit_place(module) {
-                behind.push(landing_box(module_bounds(place, width)).into_any_element());
+                behind.push(landing_box(grid.bounds(place)).into_any_element());
             }
             behind.push(edit_pointer(cx.weak_entity(), grip).into_any_element());
         }

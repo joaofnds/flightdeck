@@ -23,7 +23,9 @@ use crate::recording_strip::{GRIP_REACH, Grip, Strip, StripDrag, grip_at, grips,
 #[path = "live_board_strip_outline_tests.rs"]
 mod tests;
 
-pub(crate) const HEIGHT: f32 = 44.0;
+/// How much of the window the strip takes, with the room under it.
+pub(crate) const HEIGHT: f32 = 52.0;
+const ROOM_BELOW: f32 = 8.0;
 const BAND_HEIGHT: f32 = 26.0;
 const BAND_CORNER: f32 = 4.0;
 /// The room the busiest part leaves above it.
@@ -235,8 +237,8 @@ impl LiveDashboard {
             .aria_label(label)
             .flex()
             .flex_shrink_0()
-            .h(px(HEIGHT))
-            .mb(px(8.0))
+            .h(px(HEIGHT - ROOM_BELOW))
+            .mb(px(ROOM_BELOW))
             .px(px(EDGE_ROOM))
             .child(strip_caption(&seconds))
             .child(self.strip_band(strip, shown, cx))

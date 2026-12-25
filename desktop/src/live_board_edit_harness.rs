@@ -3,7 +3,7 @@ use gpui::{Modifiers, MouseButton, Pixels, Point, TestAppContext, VisualTestCont
 
 use super::super::super::tests::{MORNING, window_opened_again};
 use super::super::Board;
-use crate::live_board::{Module, Place, cell};
+use crate::live_board::{Grid, Module, Place};
 use crate::live_graphs::module_id;
 
 impl Board {
@@ -118,7 +118,7 @@ impl Board {
     pub(super) fn cells(&self, columns: f32, rows: f32) -> Point<Pixels> {
         let cell = self
             .page
-            .read_with(&self.context, |page, _| cell(page.board_width()));
+            .read_with(&self.context, |page, _| Grid::of(page.board_width()).cell());
         gpui::point(cell.width * columns, cell.height * rows)
     }
 

@@ -7,7 +7,7 @@ use num_traits::ToPrimitive;
 
 use super::super::LiveDashboard;
 use super::{Edit, Ending};
-use crate::live_board::{FLOW_WIDTH, Module, Placed, cell, module_bounds};
+use crate::live_board::{FLOW_WIDTH, Grid, Module, Placed};
 use crate::live_board_arrange::{Cells, Grip, least, pulled};
 
 const GLIDE: Duration = Duration::from_millis(140);
@@ -80,7 +80,7 @@ impl LiveDashboard {
             return;
         };
         let away = self.edit_pulled(held);
-        let cell = cell(self.board_width());
+        let cell = Grid::of(self.board_width()).cell();
         let cells = |distance: Pixels, cell: Pixels| (distance / cell).round().to_i32();
         let by = Cells {
             columns: cells(away.x, cell.width).unwrap_or(0),
@@ -147,7 +147,7 @@ impl LiveDashboard {
             let Some((_, place)) = modules.find(|(other, _)| other == module) else {
                 unreachable!("only a module on the page is drawn");
             };
-            module_bounds(*place, width)
+            Grid::of(width).bounds(*place)
         };
         let mut bounds = place(&self.board.dashboard.modules);
         let Some(edit) = self.edit() else {
@@ -182,14 +182,14 @@ impl LiveDashboard {
         let Some(place) = self.edit_place(module) else {
             unreachable!("only a module on the page is pulled");
         };
-        let width = self.board_width();
-        let bounds = module_bounds(place, width);
+        let laid = Grid::of(self.board_width());
+        let bounds = laid.bounds(place);
         let inside = point(px(INSIDE), px(INSIDE));
         let (from, [columns, rows]) = match grip {
             Grip::Move => (bounds.origin + inside, [place.column, place.row]),
             Grip::Size => (bounds.bottom_right() - inside, [place.columns, place.rows]),
         };
-        let cell = cell(width);
+        let cell = laid.cell();
         let away = |from: u16, to: u16| f32::from(to) - f32::from(from);
         let by = point(
             cell.width * away(columns, to[0]),
@@ -268,11 +268,10 @@ impl LiveDashboard {
         let Some(module) = self.edited().revealed.take() else {
             return;
         };
-        let width = self.board_width();
         let Some(place) = self.edit_place(&module) else {
             return;
         };
-        let bounds = module_bounds(place, width);
+        let bounds = Grid::of(self.board_width()).bounds(place);
         let (top, view) = (self.board.scrolled, self.board.view);
         let shown = if bounds.top() < top || bounds.size.height > view {
             bounds.top()

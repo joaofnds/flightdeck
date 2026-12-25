@@ -1,7 +1,7 @@
 use gpui::{Pixels, px, size};
 use recording_files::apps::KeyKind;
 
-use super::{Column, Key, Keyed, Module, Sort, board_height, frame, module_bounds, modules};
+use super::{Column, Grid, Key, Keyed, Module, Sort, frame, modules};
 use crate::live_board_format::{Format, reads_little};
 use crate::live_graphs::shipped;
 use crate::live_projection::BoardApp;
@@ -24,13 +24,13 @@ fn assert_fits(width: Pixels) {
     let placed = modules(&shipped().modules, width);
     let bounds: Vec<_> = placed
         .iter()
-        .map(|(_, place)| module_bounds(*place, width))
+        .map(|(_, place)| Grid::of(width).bounds(*place))
         .collect();
 
     for (index, module) in bounds.iter().enumerate() {
         assert!(module.left() >= px(11.99));
         assert!(module.right() <= width - px(11.99));
-        assert!(module.bottom() <= board_height(&placed));
+        assert!(module.bottom() <= Grid::of(width).height(&placed));
         for other in &bounds[index + 1..] {
             assert!(!module.intersects(other), "{module:?} covers {other:?}");
         }
@@ -42,6 +42,40 @@ fn a_wide_board_keeps_every_module_apart_and_inside_the_window() {
     // Goal: no module covers another or leaves the window.
     // Method: place the board in a window at the width where it stops flowing.
     assert_fits(px(1000.0));
+}
+
+#[test]
+fn a_board_shorter_than_the_window_reaches_its_foot() {
+    // Goal: a window with room to spare gives it to the graphs instead of leaving it empty, and
+    // never makes a page scroll that need not.
+    // Method: lay the board out in windows a point apart, from its own height to where its rows
+    // have grown the most they may.
+    let placed = modules(&shipped().modules, px(1320.0));
+    let own = f32::from(Grid::of(px(1320.0)).height(&placed));
+
+    let mut room = own;
+    while room < own * 1.45 {
+        let grid = Grid::filling(size(px(1320.0), px(room)), &placed);
+        let height = f32::from(grid.height(&placed));
+        assert!(height <= room, "{height} in {room}");
+        assert!(height >= room - 1.0, "{height} in {room}");
+        room += 1.0;
+    }
+}
+
+#[test]
+fn a_board_grows_its_rows_no_further_than_they_read_well() {
+    // Goal: one small graph never fills a large window, and a tall board keeps its rows.
+    // Method: lay out in a window far taller than the board and in one far shorter.
+    let placed = modules(&shipped().modules, px(1320.0));
+    let own = Grid::of(px(1320.0));
+    let row = |height: f32| {
+        let grid = Grid::filling(size(px(1320.0), px(height)), &placed);
+        grid.cell().height
+    };
+
+    assert_eq!(row(9_000.0), own.cell().height * 1.5);
+    assert_eq!(row(100.0), own.cell().height);
 }
 
 #[test]
@@ -74,7 +108,7 @@ fn the_first_screen_shows_the_processor_the_apps_memory_and_power() {
     // Method: list the modules whose bottom lies within the 854 pixels under the bar.
     let first: Vec<_> = modules(&shipped().modules, px(1320.0))
         .into_iter()
-        .filter(|(_, place)| module_bounds(*place, px(1320.0)).bottom() <= px(854.0))
+        .filter(|(_, place)| Grid::of(px(1320.0)).bounds(*place).bottom() <= px(854.0))
         .map(|(module, _)| module)
         .collect();
 
@@ -97,7 +131,7 @@ fn every_chart_keeps_room_for_its_plot() {
     // Goal: a key and facts never take a plot's last room.
     // Method: frame a stacked chart of seven lines in the smallest module that shows facts.
     let place = modules(&shipped().modules, px(1000.0))[2].1;
-    let module = module_bounds(place, px(1000.0));
+    let module = Grid::of(px(1000.0)).bounds(place);
 
     let frame = frame(module.size, Keyed::Stacked(7), true);
 

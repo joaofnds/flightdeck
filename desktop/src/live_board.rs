@@ -84,9 +84,9 @@ impl Place {
     }
 }
 
-/// Whether a module at `place` has room to name its lines apart from its heading.
-pub(crate) fn tall(place: Place) -> bool {
-    f32::from(place.rows) * ROW_PITCH - GAP >= KEY_HEIGHT_MIN
+/// Whether a module `height` tall has room to name its lines apart from its heading.
+pub(crate) fn tall(height: Pixels) -> bool {
+    height >= px(KEY_HEIGHT_MIN)
 }
 
 /// The `wide` board's modules in a window `width` wide.
@@ -124,38 +124,76 @@ pub(crate) fn modules(wide: &[Placed], width: Pixels) -> Vec<Placed> {
     placed
 }
 
-/// How far apart the columns and the rows of a board `width` wide stand.
-pub(crate) fn cell(width: Pixels) -> gpui::Size<Pixels> {
-    let gaps = f32::from(COLUMNS - 1) * GAP;
-    let column = (f32::from(width) - 2.0 * PAGE_PADDING - gaps) / f32::from(COLUMNS);
-    size(px(column + GAP), px(ROW_PITCH))
+/// The most a board's rows grow to fill the window, past which its graphs stand taller than they
+/// read well.
+const ROW_GROWTH_MAX: f32 = 1.5;
+
+/// How far apart the columns and the rows of a board stand.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Grid {
+    column: f32,
+    row: f32,
 }
 
-/// Where the module at `place` stands on a board `width` wide.
-pub(crate) fn module_bounds(place: Place, width: Pixels) -> Bounds<Pixels> {
-    assert!(place.columns > 0);
-    assert!(place.column + place.columns <= COLUMNS);
-    let pitch = f32::from(cell(width).width);
+impl Grid {
+    /// The grid of a board `width` wide on which the user arranges its modules.
+    pub(crate) fn of(width: Pixels) -> Self {
+        let gaps = f32::from(COLUMNS - 1) * GAP;
+        let column = (f32::from(width) - 2.0 * PAGE_PADDING - gaps) / f32::from(COLUMNS);
+        Self {
+            column: column + GAP,
+            row: ROW_PITCH,
+        }
+    }
 
-    Bounds::new(
-        point(
-            px(PAGE_PADDING + f32::from(place.column) * pitch),
-            px(f32::from(place.row) * ROW_PITCH),
-        ),
-        size(
-            px(f32::from(place.columns) * pitch - GAP),
-            px(f32::from(place.rows) * ROW_PITCH - GAP),
-        ),
-    )
+    /// The grid on which `modules` reach the end of `room`, where the rows they were arranged on
+    /// would leave it empty.
+    pub(crate) fn filling(room: gpui::Size<Pixels>, modules: &[Placed]) -> Self {
+        let rows = f32::from(rows_end(modules).max(1));
+        let row = (f32::from(room.height) - PAGE_PADDING + GAP) / rows;
+        Self {
+            row: row.clamp(ROW_PITCH, ROW_PITCH * ROW_GROWTH_MAX),
+            ..Self::of(room.width)
+        }
+    }
+
+    pub(crate) fn cell(self) -> gpui::Size<Pixels> {
+        size(px(self.column), px(self.row))
+    }
+
+    /// Where the module at `place` stands. Its top and its bottom lie on whole points, so that
+    /// the edges and the text of a row stay sharp.
+    pub(crate) fn bounds(self, place: Place) -> Bounds<Pixels> {
+        assert!(place.columns > 0);
+        assert!(place.column + place.columns <= COLUMNS);
+        let top = self.row_top(place.row);
+
+        Bounds::new(
+            point(
+                px(PAGE_PADDING + f32::from(place.column) * self.column),
+                px(top),
+            ),
+            size(
+                px(f32::from(place.columns) * self.column - GAP),
+                px(self.row_top(place.row + place.rows) - GAP - top),
+            ),
+        )
+    }
+
+    /// How tall `modules` stand, with the room under the last.
+    pub(crate) fn height(self, modules: &[Placed]) -> Pixels {
+        px(self.row_top(rows_end(modules)) - GAP + PAGE_PADDING)
+    }
+
+    fn row_top(self, row: u16) -> f32 {
+        (f32::from(row) * self.row).floor()
+    }
 }
 
-pub(crate) fn board_height(modules: &[Placed]) -> Pixels {
-    let rows = modules
-        .iter()
-        .map(|(_, place)| place.row + place.rows)
-        .max()
-        .unwrap_or(0);
-    px(f32::from(rows) * ROW_PITCH - GAP + PAGE_PADDING)
+/// The row under the last of `modules`.
+fn rows_end(modules: &[Placed]) -> u16 {
+    let ends = modules.iter().map(|(_, place)| place.row + place.rows);
+    ends.max().unwrap_or(0)
 }
 
 /// Where a chart's module puts the names of its lines.
@@ -217,7 +255,7 @@ const KEY_HEIGHT_MIN: f32 = 300.0;
 const KEY_BESIDE_MODULE_WIDTH_MIN: f32 = 945.0;
 
 pub(crate) fn frame(module: gpui::Size<Pixels>, keyed: Keyed, facts: bool) -> Frame {
-    let tall = module.height >= px(KEY_HEIGHT_MIN);
+    let tall = tall(module.height);
     let key = match keyed {
         Keyed::Alone | Keyed::States | Keyed::Cores => Key::None,
         Keyed::Stacked(_) if tall && module.width >= px(KEY_BESIDE_MODULE_WIDTH_MIN) => Key::Beside,

@@ -10,7 +10,6 @@ use gpui::{
 use super::super::board_view::{board_notice, module_heading};
 use crate::charts;
 #[cfg(feature = "automation")]
-use crate::live_board::module_bounds;
 use crate::live_board::{MODULE_PADDING, Module, Sort, ink};
 use crate::live_board_format::Format;
 use crate::live_chart_view::edit_view::REMOVE_ROOM;
@@ -246,7 +245,7 @@ impl LiveDashboard {
         let Some((lines, when)) = self.flow_lines(part) else {
             return serde_json::Value::Null;
         };
-        let height = module_bounds(*place, self.viewport_size.width).size.height;
+        let height = self.board_grid(&modules).bounds(*place).size.height;
         let room = f32::from(height) - TOP - MODULE_PADDING;
         let (shares, inner) = self.flow_shares(part, &lines, room);
         let format = format_of(part);

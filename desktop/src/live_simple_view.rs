@@ -12,7 +12,7 @@ use crate::chart_axes::clock;
 use crate::charts;
 use crate::charts::facts::{LineFacts, line_facts};
 use crate::data::Panel;
-use crate::live_board::{Module, Placed, frame, ink, module_bounds, modules};
+use crate::live_board::{Grid, Module, Placed, frame, ink, modules};
 use crate::live_board_bar::HEIGHT as BAR_HEIGHT;
 use crate::live_board_ids as id;
 use crate::live_chart_view::board_view::keyed;
@@ -54,9 +54,26 @@ impl LiveDashboard {
         if !self.simple_shown() {
             return modules(&self.board.dashboard.modules, viewport.width);
         }
+        live_simple::modules(self.board_room(), self.board.part)
+    }
+
+    /// The room the window leaves for modules under its bars.
+    fn board_room(&self) -> gpui::Size<Pixels> {
         let bars = BAR_HEIGHT + STRIP_HEIGHT;
-        let room = size(viewport.width, viewport.height - px(bars));
-        live_simple::modules(room, self.board.part)
+        size(
+            self.viewport_size.width,
+            self.viewport_size.height - px(bars),
+        )
+    }
+
+    /// The grid the page draws `modules` on, which fills the window with them. While the user
+    /// arranges them it is the one they are arranged on, since a row must keep its height as
+    /// modules come and go.
+    pub(super) fn board_grid(&self, modules: &[Placed]) -> Grid {
+        if self.edit().is_some() {
+            return Grid::of(self.board_width());
+        }
+        Grid::filling(self.board_room(), modules)
     }
 
     /// Shows `part` in the Simple page's chart.
@@ -359,7 +376,7 @@ impl LiveDashboard {
         let Some((_, place)) = chart else {
             unreachable!("the Simple page always has a chart");
         };
-        let module = module_bounds(*place, self.viewport_size.width).size;
+        let module = self.board_grid(&modules).bounds(*place).size;
         frame(module, keyed(panel), false).plot.size.width
     }
 

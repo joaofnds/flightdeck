@@ -20,8 +20,8 @@ use crate::charts::facts::line_mean;
 use crate::charts::trend::span_highest;
 use crate::data::Panel;
 use crate::live_board::{
-    FACTS_HEIGHT, Frame, KEY_BESIDE_WIDTH, KEY_ROW, Key, Keyed, MODULE_PADDING, MODULE_RADIUS,
-    Module, TIME_HEIGHT, frame, ink, module_bounds, name_width_max, names_readable, tall,
+    FACTS_HEIGHT, Frame, Grid, KEY_BESIDE_WIDTH, KEY_ROW, Key, Keyed, MODULE_PADDING,
+    MODULE_RADIUS, Module, TIME_HEIGHT, frame, ink, name_width_max, names_readable, tall,
 };
 use crate::live_board_format::{Format, reads_little};
 use crate::live_dashboard::{LOADING, LiveDashboard};
@@ -133,11 +133,12 @@ impl LiveDashboard {
 
     /// Where each module is drawn, the one the pointer holds last, over the others.
     fn board_bounds(&self, cx: &Context<Self>) -> Vec<(Module, Bounds<Pixels>)> {
-        let modules = self.board_modules().into_iter();
+        let modules = self.board_modules();
+        let grid = self.board_grid(&modules);
+        let modules = modules.into_iter();
         let Some(edit) = self.edit() else {
-            let width = self.board_width();
             return modules
-                .map(|(module, place)| (module, module_bounds(place, width)))
+                .map(|(module, place)| (module, grid.bounds(place)))
                 .collect();
         };
         let now = cx.background_executor().now();
@@ -247,12 +248,14 @@ impl LiveDashboard {
         graph
     }
 
-    /// Whether the module of the graph `id` is tall enough to label more of its axis than the ends.
-    fn board_tall(&self, id: &str) -> bool {
+    /// Whether the module of the graph `id` stands tall enough on `grid` to say more than a small
+    /// one does.
+    fn board_tall(&self, id: &str, grid: Grid) -> bool {
         let modules = self.board_modules();
         let mut places = modules.iter();
         places.any(|(module, place)| {
-            matches!(module, Module::Chart(chart) if chart == id) && tall(*place)
+            let shown = matches!(module, Module::Chart(chart) if chart == id);
+            shown && tall(grid.bounds(*place).size.height)
         })
     }
 
@@ -272,8 +275,9 @@ impl LiveDashboard {
             Module::Chart(id) => Some((self.board_panel(id)?, *place)),
             _ => None,
         });
+        let grid = self.board_grid(&modules);
         charts.any(|(panel, place)| {
-            let module = module_bounds(place, self.board_width()).size;
+            let module = grid.bounds(place).size;
             frame(module, keyed(panel), false).key == Key::Row
         })
     }
@@ -311,7 +315,9 @@ impl LiveDashboard {
 
         let mut shown =
             crate::live_plot::Shown::new(Rc::clone(panel), inspection, frame.plot.size.width, time);
-        if self.simple_shown() || self.board_tall(&panel.id) {
+        // A plot with the room labels more of its axis than the ends.
+        let grid = self.board_grid(&self.board_modules());
+        if self.simple_shown() || self.board_tall(&panel.id, grid) {
             shown.look = Look::Tall;
         }
         shown.edge = self.plots.left_edge(&shown, cx);
@@ -531,8 +537,9 @@ impl LiveDashboard {
             }
             None => format.reading(value),
         };
-        // Only the largest graph has room to say when.
-        if self.board_tall(&panel.id) {
+        // Only a graph arranged large says when. One a tall window alone makes large has others as
+        // large around it, which would all repeat the same second.
+        if self.board_tall(&panel.id, Grid::of(self.board_width())) {
             return format!("{reading} {}", self.board_when());
         }
         reading

@@ -1,7 +1,7 @@
 use serde_json::{Value, json};
 
 use super::{Dashboard, Drawing, Graph, Stand, arrangement, shipped};
-use crate::live_board::{Module, place, tall};
+use crate::live_board::{Grid, Module, place, tall};
 use crate::live_board_ids as id;
 
 /// A dashboard of `graphs`, the first at its top left.
@@ -96,7 +96,9 @@ fn an_arrangement_of_a_graph_that_is_gone_is_refused() {
 fn only_the_processor_graph_is_tall_enough_to_label_its_steps() {
     // Goal: a graph's place alone says how much of its axis it labels.
     // Method: list the shipped graphs whose modules are tall.
-    let tall = shipped().modules.iter().filter(|(_, place)| tall(*place));
+    let grid = Grid::of(gpui::px(1320.0));
+    let modules = shipped().modules.iter();
+    let tall = modules.filter(|(_, place)| tall(grid.bounds(*place).size.height));
     let modules: Vec<_> = tall.map(|(module, _)| module.clone()).collect();
 
     assert_eq!(modules, [Module::Chart(id::CPU.into()), Module::Apps]);
