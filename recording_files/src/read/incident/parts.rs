@@ -360,6 +360,7 @@ impl Part {
 }
 
 impl Version {
+    #[cfg(feature = "fixtures")]
     fn check(&self, file: &File) -> Result<(), ReadError> {
         if Self::read(file)? == *self {
             Ok(())
