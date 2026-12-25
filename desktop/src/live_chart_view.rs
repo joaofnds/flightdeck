@@ -117,7 +117,8 @@ impl LiveDashboard {
     }
 
     /// Where `second` stands across `panel`, on the point the files' seconds put there, whatever
-    /// else the page holds. At the right edge where the chart is yet to draw that point.
+    /// else the page holds, and at its own place where no point stands for it, as for the seconds
+    /// read since the charts last were. At the right edge where the chart is yet to draw it.
     fn chart_mark(&self, (panel, look): (&Panel, Look), second: u64, cx: &App) -> Option<f32> {
         if !self.files_drew(panel) {
             return None;
@@ -135,7 +136,9 @@ impl LiveDashboard {
             return axis.mark_at(reached.window?.time_at(position));
         }
         let held = panel.reached().window?.fraction_of(second).is_some();
-        held.then(|| axis.mark_of(second)).flatten()
+        let newest = self.files_newest_second();
+        let read = held || newest.is_some_and(|newest| second <= newest);
+        read.then(|| axis.mark_of(second)).flatten()
     }
 
     /// What `line` of `panel` read at the second the page shows, and whether some of what adds up

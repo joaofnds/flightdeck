@@ -884,6 +884,13 @@ things follow, the last two by inference:
    followed every edge between two layers twice and took twice as long. An App that ended keeps
    its place empty, so only a layer that stands on another for its whole length reaches behind it.
 
+   The 64 layers of 2026-12-25 cost nothing more over a minute, whose every second is a point, but
+   over a longer range they doubled the work of adding every App up. The page did that each second,
+   although at 15 minutes a point of the widest graph ends only every 5 or so, and it took 4.2% of a
+   core there and 8% at half an hour. It now adds them up when a point of any graph ends and reads
+   the newest second alone in between, which leaves 2.1% and 2.8%. What the Apps table says of the
+   whole range moves on with the graphs.
+
 Ideas from the sources not yet tried: a rate cue beside the current value, and a normal range drawn
 behind the trend.
 

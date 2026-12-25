@@ -801,7 +801,9 @@ impl Finished {
             chart.panels = panels;
         }
         let previous = std::mem::replace(&mut chart.page, *self.page);
-        if self.read.is_ok() && previous.shares_points(chart) {
+        // Charts that rest keep their points, and with them the room for the next read.
+        let rested = Arc::ptr_eq(&previous.points, &chart.points);
+        if self.read.is_ok() && !rested && previous.shares_points(chart) {
             chart.spare = work_spare(previous.points);
         }
         (

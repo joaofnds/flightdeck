@@ -2591,13 +2591,14 @@ fn every_dashboard_matches_a_fresh_read_after_an_append_and_a_source_change(
 ) {
     // Both sources reuse run and tick numbers. Warm the first source,
     // append another run, then open a source with a different newest tick.
+    // The clock is far enough past them that no chart rests between two reads.
     let first = recording_path("all-routes-before");
     let second = recording_path("all-routes-after");
     let recording = Recording::open(&first).unwrap();
     append_every_reading(&recording, [1; 16], MORNING);
     append_every_reading(&Recording::open(&second).unwrap(), [1; 16], MORNING + 2);
     let pages = DASHBOARDS.map(|shipped| {
-        let page = page_from_files_on(cx, shipped.route, first.clone(), MORNING + 7);
+        let page = page_from_files_on(cx, shipped.route, first.clone(), MORNING + 30);
         tick_and_read(cx, &page);
         page
     });
@@ -2722,8 +2723,11 @@ fn a_dashboard_releases_the_half_hour_table_for_a_one_minute_view(cx: &mut TestA
     // a one-minute view and the next publication releases the old one.
     let path = recording_each_minute("board-minute-table", 30);
     let page = page_from_files_on(cx, EVERYTHING_ROUTE, path, MORNING + 29 * 60);
-    for _ in 0..2 {
+    for minute in [29, 30] {
         page.update(cx, |page, cx| {
+            // A minute later the charts rest no more.
+            let chart = page.files_chart.as_mut().unwrap();
+            chart.window.clock = Box::new(move || wall_second(MORNING + minute * 60));
             page.set_range(Range::Last(HALF_HOUR_SECONDS), cx);
         });
         cx.run_until_parked();

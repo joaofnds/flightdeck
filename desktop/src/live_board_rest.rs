@@ -1,8 +1,8 @@
-//! The rest of a board's charts between two reads of a long range. Each of their points stands for
-//! many seconds, and reading and ranking every App of the range for one more second draws nothing
-//! new, so until the next point ends a read takes the newest second alone, for the readouts. The
-//! charts of a hold rest too, whatever their range, since they stand while the user steps from one
-//! second to the next.
+//! The rest of a board's charts between two reads of their range. Where each of their points stands
+//! for several seconds, reading and ranking every App of the range for one more second draws
+//! nothing new, so until the next point ends a read takes the newest second alone, for the
+//! readouts. The charts of a hold rest too, whatever their range, since they stand while the user
+//! steps from one second to the next.
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -11,8 +11,8 @@ use recording_files::level::Level;
 
 use super::work::Selection;
 use super::{
-    BoardAlone, Chosen, ChosenBy, FilesChart, FilesError, Laid, LastRead, NEWEST_TRAIL_SECONDS,
-    Page, REACH_PLOT_POINTS_MIN, shown_name, since_epoch,
+    BoardAlone, Chosen, ChosenBy, FilesChart, FilesError, Laid, LastRead, NANOSECONDS_PER_SECOND,
+    NEWEST_TRAIL_SECONDS, Page, REACH_PLOT_POINTS_MIN, shown_name, since_epoch,
 };
 use crate::live_projection::{files_point_index, page_panels};
 use crate::live_source_mode::SourceMode;
@@ -27,6 +27,9 @@ const NEWEST_REACH_SECONDS: u64 = 60;
 pub(super) struct BoardRest {
     laid: Laid,
     pub(super) seconds: std::ops::Range<u64>,
+    /// The second whose reading completes the next point, where the charts read every second and
+    /// move on. The read that finds it draws them, since their edge soon reaches that point.
+    completes: Option<u64>,
 }
 
 /// The first second after `newest` at which a point ends on any plot of a board over `length`
@@ -78,11 +81,11 @@ impl FilesChart {
         self.read_board_alone(Some(chosen))
     }
 
-    /// The charts at `chosen` alone, or at the newest second the readouts read, none where each
-    /// second is a point or no newest one was read. A chosen second nobody read has no charts, so
-    /// the page says it was missed rather than show the mean of those around it.
+    /// The charts at `chosen` alone, or at the newest second the readouts read, none where the
+    /// charts' own points hold it or no newest one was read. A chosen second nobody read has no
+    /// charts, so the page says it was missed rather than show the mean of those around it.
     fn read_board_alone(&self, chosen: Option<u64>) -> Result<BoardAlone, FilesError> {
-        if self.points.level() == Level::Second {
+        if self.points_hold(chosen) {
             return Ok(None);
         }
         let Some(newest) = shown_name(&self.seconds, chosen, None) else {
@@ -127,17 +130,15 @@ impl FilesChart {
         Ok(())
     }
 
-    /// The rest that begins with a read of a board's charts at `now_second`, none where each
-    /// second is a point of charts that move on, or the charts show more than the range alone.
+    /// The rest that begins with a read of a board's charts at `now_second`, none where the next
+    /// second completes a point of charts that move on, or the charts show more than the range
+    /// alone.
     pub(super) fn board_rest_after(&self, laid: Laid, now_second: u64) -> Option<BoardRest> {
         if self.read_name.is_some() || self.inspected.is_some() {
             return None;
         }
         if self.points.level() == Level::Second {
-            return matches!(laid, Laid::Held(_)).then(|| BoardRest {
-                laid,
-                seconds: now_second..now_second + REST_SECONDS_MAX,
-            });
+            return self.board_rest_after_seconds(laid, now_second);
         }
 
         let length = self.panels_seconds.end - self.panels_seconds.start;
@@ -148,6 +149,28 @@ impl FilesChart {
         Some(BoardRest {
             laid,
             seconds: now_second..next + NEWEST_TRAIL_SECONDS,
+            completes: None,
+        })
+    }
+
+    /// The same for charts that read every second.
+    fn board_rest_after_seconds(&self, laid: Laid, now_second: u64) -> Option<BoardRest> {
+        if matches!(laid, Laid::Held(_)) {
+            return Some(BoardRest {
+                laid,
+                seconds: now_second..now_second + REST_SECONDS_MAX,
+                completes: None,
+            });
+        }
+
+        let length = self.panels_seconds.end - self.panels_seconds.start;
+        let end = self.newest_wall_ns? / NANOSECONDS_PER_SECOND + 1;
+        let next = next_point_seconds(end, length, (self.read_width, 1));
+        (next > end + 1).then(|| BoardRest {
+            laid,
+            // A second that is late or was missed ends the rest too.
+            seconds: now_second..next + NEWEST_TRAIL_SECONDS,
+            completes: Some(next - 1),
         })
     }
 
@@ -181,8 +204,8 @@ impl FilesChart {
     }
 
     /// Reads the readouts of the newest second up to `now`, or of the second `chosen`, under
-    /// charts that rest. Whether it found a newest second, without which the charts are to be
-    /// read too.
+    /// charts that rest. Whether they rest on, since without a newest second, and with one that
+    /// completes a point, the charts are to be read too.
     pub(super) fn board_rest_read(
         &mut self,
         now: SystemTime,
@@ -202,12 +225,18 @@ impl FilesChart {
             let chosen = self.page.read_second.map(|second| second..second + 1);
             watch.follow_days(&self.page.recording, charts, chosen);
         }
-        // Charts of seconds rest only while a hold keeps them, and no newer second is shown then.
-        if self.points.level() != Level::Second {
+        let completes = self.rest.as_ref().and_then(|rest| rest.completes);
+        // Under a hold's charts of seconds no newer second is shown.
+        if self.points.level() != Level::Second || completes.is_some() {
             let reach = last.saturating_sub(NEWEST_REACH_SECONDS)..last;
             self.newest_wall_ns = self.read_newest_within(reach)?;
         }
-        if self.newest_wall_ns.is_none() {
+        let Some(newest_wall_ns) = self.newest_wall_ns else {
+            return Ok(false);
+        };
+        if completes.is_some_and(|second| second <= newest_wall_ns / NANOSECONDS_PER_SECOND) {
+            // The read of the charts is the one that times the second it found.
+            self.newest_wall_ns = newest_wall_ns_before;
             return Ok(false);
         }
 

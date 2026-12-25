@@ -13,7 +13,7 @@ use crate::live_dashboard::input_tests::close_dashboard_window;
 use crate::live_dashboards::EVERYTHING_ROUTE;
 use crate::live_projection::files_projection::tests::{appender_start, recording_path};
 use crate::live_source_mode::SourceMode;
-use crate::time_range::Range;
+use crate::time_range::{HISTORY_SECONDS, Range};
 
 /// A board over the hour that ends at the newest second of a recording that goes on.
 struct Board {
@@ -148,6 +148,58 @@ fn a_long_range_keeps_its_charts_until_the_next_point_and_its_readouts_follow(
     }
 
     assert!(!Arc::ptr_eq(&before, &board.points()));
+    assert_eq!(board.names(), ["Steady", "Surge"]);
+    board.close();
+}
+
+#[gpui::test]
+fn a_quarter_hour_draws_its_charts_with_the_second_that_ends_a_point(cx: &mut TestAppContext) {
+    // Goal: charts that read every second are drawn again only as a point of theirs ends, and in
+    // the read that finds its last second, since their edge soon reaches it. The page answers for
+    // each second meanwhile.
+    // Method: show a quarter of an hour and append seconds, in which Surge runs, up to the end of
+    // two points. Compare the points, the newest second and a reading at each, and let go of a
+    // pointer between two points.
+    let mut board = Board::open(cx, "board-rest-seconds");
+    board.page.update(&mut board.context, |page, cx| {
+        page.set_range(Range::Last(HISTORY_SECONDS), cx);
+    });
+    board.context.run_until_parked();
+    let mut drawn = board.points();
+    assert_eq!(drawn.level(), Level::Second);
+    let unpointed = Chosen {
+        second: None,
+        name: None,
+        by: ChosenBy::Pointer,
+    };
+
+    let mut ends = Vec::new();
+    for tick in 61..=70 {
+        board.tick(tick);
+
+        assert_eq!(board.newest(), Some(MORNING + tick));
+        let points = board.points();
+        if Arc::ptr_eq(&drawn, &points) {
+            let answered = board.page.update(&mut board.context, |page, _| {
+                let chart = page.files_chart.as_mut().unwrap();
+                chart.select_in_range(&unpointed)
+            });
+            assert!(!answered, "the newest second is not among the points");
+        } else {
+            assert_eq!(points.wall_second(points.count() - 1), MORNING + tick);
+            ends.push(tick + 1);
+            drawn = points;
+        }
+        // The charts name Surge once they draw it.
+        let reading = if ends.is_empty() {
+            "board-key-reading:board-cpu:Other apps:0.5"
+        } else {
+            "board-key-reading:board-cpu:Surge:0.5"
+        };
+        assert!(board.shows(reading));
+    }
+
+    assert_eq!(ends, [65, 70]);
     assert_eq!(board.names(), ["Steady", "Surge"]);
     board.close();
 }

@@ -2122,7 +2122,7 @@ impl FilesChart {
             newest_end(&self.page.points),
         ) else {
             // The charts drew no point, so the readouts read none.
-            self.page.seconds = self.seconds_wanted();
+            self.page.seconds = self.seconds_wanted(true);
             return Ok(None);
         };
 
@@ -2135,7 +2135,7 @@ impl FilesChart {
         &mut self,
         seconds: std::ops::Range<u64>,
     ) -> Result<Option<u64>, FilesError> {
-        let wanted = self.seconds_wanted();
+        let wanted = self.seconds_wanted(true);
         let page = &mut self.page;
         points_holding(&mut page.seconds, wanted);
         let newest_minute = ((seconds.end - 1) / 60 * 60).max(seconds.start);
@@ -2159,7 +2159,7 @@ impl FilesChart {
     /// Reads the chosen second `chosen` as the readouts read it, from the files of the run that
     /// read the reading the page named, or of every run where it named none.
     fn read_chosen_second(&mut self, chosen: u64) -> Result<(), FilesError> {
-        let wanted = self.seconds_wanted();
+        let wanted = self.seconds_wanted(!self.points_hold(Some(chosen)));
         let page = &mut self.page;
         points_holding(&mut page.seconds, wanted);
 
@@ -2174,13 +2174,11 @@ impl FilesChart {
         read.map_err(FilesError::Read)
     }
 
-    /// Points that hold what the readouts read of the seconds, and where the charts read spans what
-    /// their lines read at the newest one.
-    fn seconds_wanted(&self) -> Points {
+    /// Points that hold what the readouts read of the seconds, and what the charts' lines read of
+    /// them where the charts' own points do not hold it, as `charts` says.
+    fn seconds_wanted(&self, charts: bool) -> Points {
         let mut lines = self.seconds_lines_read();
-        let level = self.points.level();
-        let spans = level != Level::Second;
-        if spans {
+        if charts {
             lines_join(&mut lines, self.points.lines().to_vec());
         }
         let app_measures = app_measures();
@@ -2190,8 +2188,8 @@ impl FilesChart {
             temperatures: self.temperatures_asked(),
             app_measures: &app_measures,
             programs: None,
-            questions: if spans {
-                self.board_questions(level)
+            questions: if charts {
+                self.board_questions(self.points.level())
             } else {
                 Vec::new()
             },
@@ -2247,14 +2245,26 @@ impl Page {
             .is_some_and(|watch| watch.failure().is_none())
     }
 
-    /// The seconds the readouts read: those read apart from the charts where a second is chosen,
-    /// and otherwise the charts' points where those are seconds and the seconds read apart from
-    /// them where they are spans.
+    /// The seconds the readouts read: the charts' points where those hold the second shown, and
+    /// otherwise the seconds read apart from them. A read of a chosen second takes it apart, and
+    /// the charts' points answer for it only as the pointer moves over them.
     fn seconds_points(&self) -> &Points {
-        if self.range_readout && self.points.level() == Level::Second {
+        let drawn = self.read_second.is_none() || self.range_readout;
+        if drawn && self.points_hold(self.read_second) {
             return &self.points;
         }
-        seconds_of(&self.points, &self.seconds, self.read_second)
+        &self.seconds
+    }
+
+    /// Whether the charts' own points answer for `chosen`, or for the newest second where it is
+    /// none. Spans answer for no second, and the seconds of charts that rest for none past them.
+    fn points_hold(&self, chosen: Option<u64>) -> bool {
+        if self.points.level() != Level::Second {
+            return false;
+        }
+        let drawn = newest_reading_wall_ns(&self.points);
+        let past = |second| drawn.is_none_or(|drawn| second > drawn / NANOSECONDS_PER_SECOND);
+        self.newest_wall_ns <= drawn || !chosen.is_none_or(past)
     }
 
     /// Whether the page shows what each temperature sensor read.
@@ -2353,6 +2363,7 @@ impl Page {
             || self.last_read != LastRead::Succeeded
             || self.points.level() != Level::Second
             || !self.points.holds_owners()
+            || !self.points_hold(chosen.second)
             // An owner point can pool several ticks. The worker must separate them.
             || chosen.name.is_some_and(|name| self.repeated_second(name.wall_second))
             || (self.read_second, self.read_name, self.read_by)
@@ -2397,7 +2408,7 @@ impl Page {
                 .map(Some);
         }
         // A read of a second apart asks nothing the charts' read of seconds holds already.
-        let asked = if self.points.level() == Level::Second {
+        let asked = if self.points_hold(self.read_second) {
             &self.points
         } else {
             self.seconds_points()
@@ -2653,21 +2664,6 @@ fn points_of(asked: PointsAsked<'_>) -> Points {
         None => points,
     };
     asked.questions.into_iter().fold(points, Points::asking)
-}
-
-/// The seconds the readouts read: the charts' `points` where those are
-/// seconds and the page chose no second, and `seconds`, read apart from them, where it chose
-/// second `chosen` or the charts read spans.
-fn seconds_of<'points>(
-    points: &'points Points,
-    seconds: &'points Points,
-    chosen: Option<u64>,
-) -> &'points Points {
-    if chosen.is_none() && points.level() == Level::Second {
-        points
-    } else {
-        seconds
-    }
 }
 
 /// When the tick took the newest of `seconds`, readings of the second level, none where they

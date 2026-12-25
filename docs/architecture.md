@@ -119,7 +119,9 @@ before the first frame every chart of the page does
 a week from its newest second, subject to retention. A dashboard reads each second of a range up to
 half an hour, and past it the coarsest level the recording keeps whose span is no wider than the
 time one point of its widest graph stands for, so a week costs about as many points as an hour
-(`board_level` in [`live_files_chart.rs`](../desktop/src/live_files_chart.rs)). The page keeps a
+(`board_level` in [`live_files_chart.rs`](../desktop/src/live_files_chart.rs)). At any range, a read
+between two seconds that end a point of one of the graphs takes the newest second alone, for the
+numbers beside them ([`live_board_rest.rs`](../desktop/src/live_board_rest.rs)). The page keeps a
 reader for each level, and each keeps the files of its last read, so a range shown again decodes
 nothing again. The reads themselves are in
 [`read.rs`](../recording_files/src/read.rs), and the lines of the whole Mac each come from one
