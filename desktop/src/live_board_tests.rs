@@ -208,6 +208,19 @@ fn a_missing_reading_never_reads_as_a_zero() {
 }
 
 #[test]
+fn only_what_runs_as_several_processes_counts_them() {
+    // Goal: no single process says it was less than one.
+    // Method: read the count of an App and of a process that each ran through half a range.
+    let half = |pid| BoardApp {
+        processes: Some(0.5),
+        pid,
+        ..app("a", None)
+    };
+    assert_eq!(Column::Processes.reading(&half(None)), "<1");
+    assert_eq!(Column::Processes.reading(&half(Some(101))), "");
+}
+
+#[test]
 fn a_small_reading_never_reads_as_a_zero() {
     // Goal: work too small for the decimals shown still shows as work.
     // Method: read the smallest readings of each kind of number.
