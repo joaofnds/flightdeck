@@ -382,7 +382,6 @@ fn process_card(card: &Card<'_>, cx: &mut Context<LiveDashboard>) -> Div {
         .aria_label("Close")
         .p(px(4.0))
         .rounded(px(5.0))
-        .cursor_pointer()
         .focusable()
         .tab_stop(true)
         .focus_visible(crate::charts::focus_ring)

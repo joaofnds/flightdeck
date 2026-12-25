@@ -23,7 +23,6 @@ pub(crate) fn action(label: &str) -> gpui::Stateful<gpui::Div> {
         .items_center()
         .rounded(px(6.0))
         .bg(rgb(ink::RAISED))
-        .cursor_pointer()
         .focusable()
         .tab_stop(true)
         .focus_visible(crate::charts::focus_ring)

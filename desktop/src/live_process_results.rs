@@ -158,7 +158,6 @@ impl Inspection {
             .focusable()
             .tab_stop(true)
             .focus_visible(crate::charts::focus_ring)
-            .cursor_pointer()
             .rounded(px(5.0))
             .text_color(rgb(ink::TEXT))
             .hover(|style| style.bg(rgb(ink::RAISED)))

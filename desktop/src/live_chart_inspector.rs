@@ -451,7 +451,6 @@ impl LiveDashboard {
             .mr(px(-8.0))
             .rounded(px(5.0))
             .bg(rgb(ink::RAISED))
-            .cursor_pointer()
             .focusable()
             .tab_stop(true)
             .focus_visible(crate::charts::focus_ring)

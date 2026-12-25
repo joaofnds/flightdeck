@@ -425,7 +425,6 @@ fn settings_retention_control(id: &'static str, label: &'static str) -> Stateful
         .focusable()
         .tab_stop(true)
         .focus_visible(charts::focus_ring)
-        .cursor_pointer()
         .min_w(px(24.0))
         .h(px(24.0))
         .px(px(8.0))

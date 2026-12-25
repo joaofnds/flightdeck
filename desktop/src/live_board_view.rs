@@ -482,7 +482,6 @@ impl LiveDashboard {
             .px(px(TITLE_PADDING))
             .mx(px(-TITLE_PADDING))
             .rounded(px(5.0))
-            .cursor_pointer()
             .focusable()
             .tab_stop(true)
             .focus_visible(charts::focus_ring)
