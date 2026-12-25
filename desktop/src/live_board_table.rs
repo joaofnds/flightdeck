@@ -4,8 +4,8 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, Bounds, Context, Div, Entity, IntoElement, Pixels, ScrollWheelEvent, div, point,
-    prelude::*, px, rgb, size, uniform_list,
+    AnyElement, Bounds, Context, Div, Entity, Focusable, IntoElement, Pixels, ScrollWheelEvent,
+    Window, div, point, prelude::*, px, rgb, size, uniform_list,
 };
 use num_traits::ToPrimitive;
 use recording_files::apps::KeyKind;
@@ -424,6 +424,32 @@ impl LiveDashboard {
         cx.observe(&find, |page, find, cx| page.board_find_changed(&find, cx))
             .detach();
         self.board.table.find = Some(find);
+    }
+
+    /// Gives the keyboard to the field that finds a row, with its text selected so that typing
+    /// starts a new one, where the page has the table.
+    pub(crate) fn board_find_focus(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let find = self.board.table.find.as_ref();
+        let Some(find) = find.filter(|_| self.board_table_stands() && self.edit().is_none()) else {
+            return false;
+        };
+        find.update(cx, |find, cx| find.select_all(window, cx));
+        true
+    }
+
+    /// Empties the field that finds a row where it has the keyboard, or gives the keyboard back to
+    /// the page where it is empty.
+    pub(crate) fn board_find_escape(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let find = self.board.table.find.as_ref();
+        let Some(find) = find.filter(|find| find.focus_handle(cx).is_focused(window)) else {
+            return false;
+        };
+        if find.read(cx).text.content.is_empty() {
+            window.blur(cx);
+        } else {
+            find.update(cx, |find, cx| find.replace("", window, cx));
+        }
+        true
     }
 
     /// Follows the text of the field that finds a row.

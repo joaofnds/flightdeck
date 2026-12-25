@@ -9,10 +9,16 @@ use gpui::{
 };
 
 use crate::live_board::ink;
+use crate::live_icons::{Icon, icon};
 use crate::native_text::{Edit, Text};
 
 /// The room the text takes between a field's top and bottom.
 const TEXT_HEIGHT: f32 = 17.0;
+/// What stands behind the text selected.
+const SELECTION: u32 = 0x32_46_61;
+const CARET_WIDTH: f32 = 1.5;
+/// The button that empties a field, which its text gives room to only while there is some.
+const CLEAR_SIZE: f32 = 16.0;
 /// The background of a field on a page that is no board.
 pub const FIELD_BACKGROUND: u32 = ink::RAISED;
 
@@ -22,7 +28,10 @@ pub struct TextInput {
     field: Field,
     focus: FocusHandle,
     line: Option<ShapedLine>,
+    /// Where the line stands, which starts left of the field once `scrolled`.
     bounds: Option<Bounds<Pixels>>,
+    /// How much of the line stands left of the field.
+    scrolled: Pixels,
 }
 
 /// What tells one text field from another: its names, what it shows while empty, and its width.
@@ -49,6 +58,7 @@ impl TextInput {
             focus: cx.focus_handle(),
             line: None,
             bounds: None,
+            scrolled: px(0.0),
         }
     }
 
@@ -56,6 +66,14 @@ impl TextInput {
     pub fn replace(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         let length = self.text.content.encode_utf16().count();
         self.replace_text_in_range(Some(0..length), text, window, cx);
+    }
+
+    /// Takes the keyboard with all its text selected.
+    pub fn select_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.text.select(0..self.text.content.len(), false);
+        window.focus(&self.focus, cx);
+        window.notify_text_selection_changed(&self.focus);
+        cx.notify();
     }
 
     fn keyboard(
@@ -87,6 +105,11 @@ impl TextInput {
             match key {
                 "a" => self.text.select(0..self.text.content.len(), false),
                 "c" => self.copy(cx),
+                "left" => self.text.select(0..0, false),
+                "right" => {
+                    let end = self.text.content.len();
+                    self.text.select(end..end, false);
+                }
                 "x" => {
                     self.copy(cx);
                     self.replace_text_in_range(None, "", window, cx);
@@ -155,19 +178,8 @@ impl TextInput {
         let line = window
             .text_system()
             .shape_line(text, px(11.0), &[run], None);
-        let selection = &self.text.selection;
-        if self.focus.is_focused(window) {
-            let left = line.x_for_index(selection.start);
-            let right = line.x_for_index(selection.end);
-            let width = (right - left).max(px(1.0));
-            window.paint_quad(fill(
-                Bounds::new(
-                    point(bounds.left() + left, bounds.top()),
-                    size(width, bounds.size.height),
-                ),
-                rgb(0x32_46_61),
-            ));
-        }
+        let bounds = self.follow_caret(&line, bounds);
+        self.paint_selection(&line, &bounds, window);
         if let Err(error) = line.paint(
             bounds.origin,
             bounds.size.height,
@@ -203,6 +215,83 @@ impl TextInput {
     }
 }
 
+impl TextInput {
+    /// Where `line` stands in the field at `bounds`, as little moved as keeps the caret in it.
+    fn follow_caret(&mut self, line: &ShapedLine, bounds: Bounds<Pixels>) -> Bounds<Pixels> {
+        let room = (bounds.size.width - px(CARET_WIDTH)).max(px(0.0));
+        let caret = if self.text.content.is_empty() {
+            px(0.0)
+        } else {
+            line.x_for_index(self.text.cursor())
+        };
+        let scrolled = self.scrolled.clamp((caret - room).max(px(0.0)), caret);
+        self.scrolled = scrolled.min((line.width - room).max(px(0.0)));
+        Bounds::new(
+            point(bounds.left() - self.scrolled, bounds.top()),
+            bounds.size,
+        )
+    }
+
+    fn paint_selection(&self, line: &ShapedLine, bounds: &Bounds<Pixels>, window: &mut Window) {
+        if !self.focus.is_focused(window) {
+            return;
+        }
+        let selection = &self.text.selection;
+        let left = line.x_for_index(selection.start);
+        let (width, color) = if selection.is_empty() {
+            (px(CARET_WIDTH), ink::TEXT)
+        } else {
+            (line.x_for_index(selection.end) - left, SELECTION)
+        };
+        let origin = point(bounds.left() + left, bounds.top());
+        let quad = Bounds::new(origin, size(width, bounds.size.height));
+        window.paint_quad(fill(quad, rgb(color)));
+    }
+
+    fn pressed(
+        &mut self,
+        event: &gpui::MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&self.focus, cx);
+        let (Some(line), Some(bounds)) = (&self.line, self.bounds) else {
+            return;
+        };
+        let index = line.closest_index_for_x(event.position.x - bounds.left());
+        if !self.text.select_from_geometry(line.text.as_ref(), index) {
+            return;
+        }
+        if event.click_count > 1 {
+            self.text.select(0..self.text.content.len(), false);
+        }
+        window.notify_text_selection_changed(&self.focus);
+        cx.notify();
+    }
+
+    /// The button that empties the field, which a press leaves with the keyboard.
+    fn clear_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let id = self.field.id;
+        div()
+            .id("clear")
+            .debug_selector(move || format!("{id}:clear"))
+            .role(gpui::Role::Button)
+            .aria_label("Clear")
+            .flex_shrink_0()
+            .size(px(CLEAR_SIZE))
+            .mr(px(-4.0))
+            .cursor(gpui::CursorStyle::Arrow)
+            .text_color(rgb(ink::LABEL))
+            .hover(|style| style.text_color(rgb(ink::TEXT)))
+            .child(icon(Icon::Close))
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(|field, _, window, cx| {
+                field.replace("", window, cx);
+                window.focus(&field.focus, cx);
+            }))
+    }
+}
+
 impl gpui::Focusable for TextInput {
     fn focus_handle(&self, _cx: &gpui::App) -> FocusHandle {
         self.focus.clone()
@@ -213,6 +302,7 @@ impl Render for TextInput {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let entity = cx.entity();
         let field = self.field;
+        let typed = !self.text.content.is_empty();
         div()
             .id(field.id)
             .debug_selector(move || field.id.into())
@@ -225,36 +315,31 @@ impl Render for TextInput {
             .tab_stop(true)
             .w(px(field.width))
             .h(px(field.height))
+            .flex()
+            .items_center()
             .px(px(7.0))
-            .py(px((field.height - TEXT_HEIGHT) / 2.0))
             .rounded(px(5.0))
             .bg(rgb(field.background))
-            .overflow_hidden()
+            .cursor(gpui::CursorStyle::IBeam)
             .on_key_down(cx.listener(Self::keyboard))
-            .on_mouse_down(
-                gpui::MouseButton::Left,
-                cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
-                    window.focus(&this.focus, cx);
-                    if let Some(line) = &this.line {
-                        if let Some(bounds) = this.bounds {
-                            let index = line.closest_index_for_x(event.position.x - bounds.left());
-                            if this.text.select_from_geometry(line.text.as_ref(), index) {
-                                window.notify_text_selection_changed(&this.focus);
-                                cx.notify();
-                            }
-                        }
-                    }
-                }),
-            )
+            .on_mouse_down(gpui::MouseButton::Left, cx.listener(Self::pressed))
             .child(
-                canvas(
-                    |_, _, _| (),
-                    move |bounds, (), window, cx| {
-                        entity.update(cx, |this, cx| this.paint(bounds, window, cx));
-                    },
-                )
-                .size_full(),
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(TEXT_HEIGHT))
+                    .overflow_hidden()
+                    .child(
+                        canvas(
+                            |_, _, _| (),
+                            move |bounds, (), window, cx| {
+                                entity.update(cx, |this, cx| this.paint(bounds, window, cx));
+                            },
+                        )
+                        .size_full(),
+                    ),
             )
+            .children(typed.then(|| self.clear_button(cx)))
     }
 }
 

@@ -1,7 +1,9 @@
 //! What a pointer, a key and a picked range do on the board.
 use std::path::PathBuf;
 
-use gpui::{Entity, Modifiers, MouseButton, Pixels, Point, TestAppContext, VisualTestContext};
+use gpui::{
+    Entity, Focusable, Modifiers, MouseButton, Pixels, Point, TestAppContext, VisualTestContext,
+};
 
 use super::everything_tests::recording;
 use super::tests::{MORNING, window_from_files_on};
@@ -364,6 +366,83 @@ fn a_large_graph_always_says_what_its_points_stand_for(cx: &mut TestAppContext) 
     assert!(board.shows("board-points:board-cpu"));
     assert!(!board.shows("board-points:board-disk"));
     board.close();
+}
+
+#[gpui::test]
+fn escape_empties_the_search_and_then_leaves_it(cx: &mut TestAppContext) {
+    // Goal: the user gets every row back without deleting a name letter by letter.
+    // Method: single an App out and find a name, then press Escape three times.
+    let mut board = Board::open(cx, "board-input-find-escape");
+    board.press("board-app:Surge");
+    board.press("board-find");
+    board.context.simulate_input("st");
+    board.context.run_until_parked();
+    assert_eq!(table_names(&board), ["Steady"]);
+
+    board.keys("escape");
+    assert_eq!(table_names(&board), ["Steady", "Surge"]);
+    assert!(find_focused(&mut board));
+    assert!(singled(&board));
+
+    board.keys("escape");
+    assert!(!find_focused(&mut board));
+    assert!(singled(&board));
+
+    board.keys("escape");
+    assert!(!singled(&board));
+    board.close();
+}
+
+#[gpui::test]
+fn the_search_has_a_button_that_empties_it_only_while_it_holds_a_name(cx: &mut TestAppContext) {
+    // Goal: the pointer alone can take a name back too, and the user can type the next one at once.
+    // Method: find a name, press the button, and type another.
+    let mut board = Board::open(cx, "board-input-find-clear");
+    assert!(!board.shows("board-find:clear"));
+    board.press("board-find");
+    board.context.simulate_input("st");
+    board.context.run_until_parked();
+
+    board.press("board-find:clear");
+    assert_eq!(table_names(&board), ["Steady", "Surge"]);
+    assert!(!board.shows("board-find:clear"));
+
+    board.context.simulate_input("su");
+    board.context.run_until_parked();
+    assert_eq!(table_names(&board), ["Surge"]);
+    board.close();
+}
+
+#[gpui::test]
+fn command_f_types_a_new_name_over_the_last(cx: &mut TestAppContext) {
+    // Goal: the search is one shortcut away, as in every other app.
+    // Method: press it, type a name, press it again and type another.
+    let mut board = Board::open(cx, "board-input-find-shortcut");
+
+    board.keys("cmd-f");
+    board.context.simulate_input("st");
+    board.context.run_until_parked();
+    assert_eq!(table_names(&board), ["Steady"]);
+
+    board.keys("cmd-f");
+    board.context.simulate_input("su");
+    board.context.run_until_parked();
+    assert_eq!(table_names(&board), ["Surge"]);
+    board.close();
+}
+
+fn find_focused(board: &mut Board) -> bool {
+    board
+        .page
+        .update_in(&mut board.context, |page, window, cx| {
+            let find = page.board.table.find.as_ref().unwrap();
+            find.focus_handle(cx).is_focused(window)
+        })
+}
+
+fn singled(board: &Board) -> bool {
+    let singled = |page: &LiveDashboard, _: &_| page.board.singled.is_some();
+    board.page.read_with(&board.context, singled)
 }
 
 #[gpui::test]

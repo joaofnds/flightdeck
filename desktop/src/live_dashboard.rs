@@ -804,7 +804,10 @@ impl LiveDashboard {
         }
 
         let dragging = self.drag.take().is_some() || self.strip_let_go();
-        dragging || self.edit_escape(window, cx) || self.board_single_end(cx)
+        dragging
+            || self.board_find_escape(window, cx)
+            || self.edit_escape(window, cx)
+            || self.board_single_end(cx)
     }
 
     fn render_shell(

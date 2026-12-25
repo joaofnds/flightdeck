@@ -309,6 +309,11 @@ impl LiveDashboard {
         if !self.board_shown() || self.native.menu_open() || self.chart_inspector.is_some() {
             return;
         }
+        if event.keystroke.unparse() == "cmd-f" && self.board_find_focus(window, cx) {
+            window.prevent_default();
+            cx.stop_propagation();
+            return;
+        }
         let find = self.board.table.find.as_ref();
         if find.is_some_and(|find| find.focus_handle(cx).is_focused(window)) {
             return;

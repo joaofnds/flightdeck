@@ -85,6 +85,15 @@ impl Text {
         true
     }
 
+    /// Where the next character typed goes, or the end of the selection the keys move.
+    pub fn cursor(&self) -> usize {
+        if self.reversed {
+            self.selection.start
+        } else {
+            self.selection.end
+        }
+    }
+
     pub fn move_cursor(&mut self, direction: i32, extend: bool) {
         if !extend {
             if !self.selection.is_empty() {
@@ -99,11 +108,7 @@ impl Text {
             }
         }
 
-        let cursor = if self.reversed {
-            self.selection.start
-        } else {
-            self.selection.end
-        };
+        let cursor = self.cursor();
         let anchor = if self.reversed {
             self.selection.end
         } else {
