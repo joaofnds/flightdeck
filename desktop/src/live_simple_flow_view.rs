@@ -120,8 +120,7 @@ impl LiveDashboard {
         self.files_summary()?;
         let when = self.simple_when()?;
         let panel = self.board_panel(part.chart())?;
-        let lines = self.simple_heard(panel, &when);
-        Some((flow::keyed(lines, &panel.board.owners), when))
+        Some((self.simple_heard(panel, &when), when))
     }
 
     /// Where what the Mac used of a part went, over the time the page speaks of.
@@ -299,12 +298,12 @@ impl LiveDashboard {
         (room, calm): (f32, f32),
     ) -> (Vec<Share>, Inner) {
         let mut shares = flow::shares(lines, room);
-        let inner = flow::busiest(&shares, lines).and_then(|(index, app)| {
+        let inner = flow::busiest(&shares, lines).and_then(|app| {
             let programs = self.board_programs()?;
             let parts = &programs.parts;
             // The chart numbers an App whose name another has, so its name is not the App's own.
             (programs.app == self.flow_app(part, &app.name))
-                .then(|| flow::inner(&shares, index, parts, (room, calm)))
+                .then(|| flow::inner(&shares, parts, (room, calm)))
         });
         let awaits_programs = inner.is_none() && self.board_singled_app().is_some();
         let inner = inner.unwrap_or_default();

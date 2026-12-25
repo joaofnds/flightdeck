@@ -1,5 +1,4 @@
-use super::{Band, Inner, REST, Share, bands, beside, busiest, inner, keyed, shares};
-use crate::charts::board::OwnerLayers;
+use super::{Band, Inner, REST, Share, bands, beside, busiest, inner, shares};
 use crate::charts::facts::LineFacts;
 use crate::live_board::ink;
 use crate::live_simple::Heard;
@@ -49,23 +48,16 @@ fn drawn(values: &[f32], room: f32, calm: f32) -> Vec<Band> {
 }
 
 #[test]
-fn the_module_lists_the_apps_as_the_key_beside_it_does() {
-    // Goal: two lists of the same Apps on one page agree on who comes first.
-    // Method: order a chart whose lowest layer used least, as its key does, which names two of its
-    // three Apps, with one more that the chart draws among the others.
-    let mut lines = chart(&[("link", 1.0), ("unnamed", 2.0), ("rustc", 3.0)], 1.0, 0.5);
-    lines.insert(3, heard("fseventsd", 0.5));
-    let owners = OwnerLayers {
-        count: 3,
-        named: vec![2, 0],
-    };
+fn the_module_lists_the_app_of_most_first() {
+    // Goal: the list reads as a ranking, and starts with the App the headline names.
+    // Method: split a chart whose lowest layer used least, as it can once its range has slid on.
+    let lines = chart(&[("link", 1.0), ("node", 2.0), ("rustc", 3.0)], 4.0, 0.5);
 
-    let listed = keyed(lines, &owners);
+    let shares = shares(&lines, 300.0);
 
-    let listed: Vec<_> = listed.iter().map(|heard| heard.name.as_str()).collect();
-    let apps = ["rustc", "link", "unnamed", "fseventsd"];
-    let rest = ["Other apps", "Rest of the Mac", "Whole Mac"];
-    assert_eq!(listed, [&apps[..], &rest].concat());
+    let listed: Vec<_> = shares.iter().map(|share| share.name.as_str()).collect();
+    let rest = ["Other apps", "Rest of the Mac"];
+    assert_eq!(listed, [&["rustc", "node", "link"][..], &rest].concat());
 }
 
 #[test]
@@ -79,8 +71,8 @@ fn the_module_leaves_out_an_app_that_used_almost_nothing() {
     assert_eq!(
         named(&shares),
         [
-            ("node", 2.0),
             ("rustc", 3.0),
+            ("node", 2.0),
             ("Other apps", 1.0),
             ("Rest of the Mac", 0.5)
         ]
@@ -98,8 +90,8 @@ fn an_app_singled_out_takes_the_module_to_itself() {
     ];
 
     let shares = shares(&lines, 300.0);
-    let (index, _) = busiest(&shares, &lines).unwrap();
-    let inner = inner(&shares, index, &programs, (300.0, 0.0));
+    assert!(busiest(&shares, &lines).is_some());
+    let inner = inner(&shares, &programs, (300.0, 0.0));
     let bands = bands(shares, &inner, (300.0, 0.0));
 
     assert_eq!(bands.len(), 1);
@@ -224,21 +216,31 @@ fn split(parts: &[f32], room: f32) -> (Vec<Share>, Inner) {
         .enumerate()
         .map(|(index, part)| (format!("program {index}"), *part))
         .collect();
-    let inner = inner(&shares, 0, &parts, (room, 0.0));
+    let inner = inner(&shares, &parts, (room, 0.0));
     (shares, inner)
 }
 
 #[test]
 fn the_app_that_used_most_is_the_one_split() {
-    // Goal: the programs shown are those of the App the sentence names, though a chart keeps its
-    // order when another App passes the first. Method: let the second App use more, and the other
-    // Apps more than either.
+    // Goal: the programs shown are those of the App the sentence names. Method: let the App on the
+    // second layer use more, and the other Apps more than either.
     let lines = chart(&[("first", 2.0), ("second", 3.0)], 9.0, 1.0);
     let shares = shares(&lines, 300.0);
 
-    let (index, share) = busiest(&shares, &lines).unwrap();
+    let split = busiest(&shares, &lines).unwrap();
 
-    assert_eq!((index, share.name.as_str()), (1, "second"));
+    assert_eq!(split.name, "second");
+}
+
+#[test]
+fn a_part_no_app_used_much_of_splits_nobody() {
+    // Goal: what several Apps used together never reads as the programs of one.
+    // Method: split a chart whose one App used too little for a band.
+    let lines = chart(&[("idle", 0.001)], 9.0, 1.0);
+
+    let shares = shares(&lines, 300.0);
+
+    assert_eq!(busiest(&shares, &lines), None);
 }
 
 #[test]
@@ -308,7 +310,7 @@ fn an_app_of_one_program_or_on_a_quiet_mac_is_not_split() {
     let (shares, alone) = split(&[1.0], 300.0);
     let parts = [("a".to_owned(), 0.5), ("b".to_owned(), 0.5)];
 
-    let quiet = inner(&shares, 0, &parts, (300.0, 600.0));
+    let quiet = inner(&shares, &parts, (300.0, 600.0));
 
     let (_, nearly_alone) = split(&[0.999, 0.001], 300.0);
     assert_eq!(alone, Inner::default());

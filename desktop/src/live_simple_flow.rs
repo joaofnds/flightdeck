@@ -6,7 +6,6 @@ use std::ops::Range;
 
 use num_traits::ToPrimitive;
 
-use crate::charts::board::OwnerLayers;
 use crate::live_board::ink;
 use crate::live_projection::REST_OF_MAC;
 use crate::live_simple::Heard;
@@ -67,27 +66,14 @@ pub(crate) struct Band {
     pub(crate) inner: Vec<Band>,
 }
 
-/// The programs of one of the shares, each a share too.
+/// The programs of the first of the shares, each a share too.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Inner {
-    /// The place of the share they are of.
-    index: usize,
     programs: Vec<Share>,
 }
 
-/// `lines`, those of a chart by App, with the Apps its key names first and in its order, so the two
-/// lists on one page agree on who comes first. The chart itself draws an App where it first stood.
-pub(crate) fn keyed(lines: Vec<Heard>, owners: &OwnerLayers) -> Vec<Heard> {
-    let place = |line: usize| {
-        let named = owners.named.iter().position(|&named| named == line);
-        (line >= owners.count, named.unwrap_or(owners.count + line))
-    };
-    let mut placed: Vec<_> = lines.into_iter().enumerate().collect();
-    placed.sort_by_key(|(line, _)| place(*line));
-    placed.into_iter().map(|(_, heard)| heard).collect()
-}
-
-/// The shares of a chart by App, `lines`, that a module `room` tall can name, in their order.
+/// The shares of a chart by App, `lines`, that a module `room` tall can name, the App of most
+/// first, since the page's headline names that one. The chart draws an App where it first stood.
 pub(crate) fn shares(lines: &[Heard], room: f32) -> Vec<Share> {
     let share = |heard: &Heard| Share {
         name: heard.name.clone(),
@@ -104,18 +90,15 @@ pub(crate) fn shares(lines: &[Heard], room: f32) -> Vec<Share> {
     let least = whole.value.unwrap_or(0.0) * SHARE_MIN;
     let mut shares: Vec<Share> = apps.iter().map(share).collect();
     shares.retain(|share| share.value > least);
+    shares.sort_by(|left, right| right.value.total_cmp(&left.value));
     let (mut other, no_app) = (share(other), share(no_app));
 
     let rows_max = (room / ROW_ROOM).floor().to_usize().unwrap_or(ROWS_MIN);
     // The two that name no App keep a row each.
     let apps_max = rows_max.max(ROWS_MIN) - 2;
-    while shares.len() > apps_max {
-        let smallest = (0..shares.len())
-            .min_by(|&left, &right| shares[left].value.total_cmp(&shares[right].value));
-        let Some(smallest) = smallest else {
-            unreachable!("more Apps than the module has rows for are at least one");
-        };
-        other.value += shares.remove(smallest).value;
+    if shares.len() > apps_max {
+        let smallest = shares.drain(apps_max..);
+        other.value += smallest.map(|share| share.value).sum::<f32>();
         REST.clone_into(&mut other.name);
     }
     shares.extend(
@@ -162,30 +145,24 @@ pub(crate) fn beside(
 }
 
 /// The App of `lines`, those `shares` split, that used most.
-pub(crate) fn busiest<'a>(shares: &'a [Share], lines: &[Heard]) -> Option<(usize, &'a Share)> {
+pub(crate) fn busiest<'a>(shares: &'a [Share], lines: &[Heard]) -> Option<&'a Share> {
     let apps = match lines {
         [singled] => std::slice::from_ref(singled),
         [apps @ .., _other, _no_app, _whole] => apps,
         _ => &[],
     };
-    let named = |share: &Share| apps.iter().any(|line| line.name == share.name);
-    shares
-        .iter()
-        .enumerate()
-        .filter(|(_, share)| named(share))
-        .max_by(|(_, left), (_, right)| left.value.total_cmp(&right.value))
+    let first = shares.first()?;
+    // Where no App used enough to be named, the others together come first.
+    apps.iter()
+        .any(|line| line.name == first.name)
+        .then_some(first)
 }
 
-/// The programs of the share at `index` of `shares`, each a part of it in `parts`, the largest
-/// first, that a module `room` tall can name beside the other shares. None where the App ran one
-/// program, which would say its name twice, or used too little of what a Mac at work does, `calm`.
-pub(crate) fn inner(
-    shares: &[Share],
-    index: usize,
-    parts: &[(String, f32)],
-    (room, calm): (f32, f32),
-) -> Inner {
-    let app = &shares[index];
+/// The programs of the first of `shares`, each a part of it in `parts`, the largest first, that a
+/// module `room` tall can name beside the other shares. None where the App ran one program, which
+/// would say its name twice, or used too little of what a Mac at work does, `calm`.
+pub(crate) fn inner(shares: &[Share], parts: &[(String, f32)], (room, calm): (f32, f32)) -> Inner {
+    let app = &shares[0];
     if parts.len() < 2 || app.value < calm * PROGRAMS_CALM_MIN {
         return Inner::default();
     }
@@ -216,7 +193,6 @@ pub(crate) fn inner(
     }
     let programs = programs.into_iter().enumerate();
     Inner {
-        index,
         programs: programs
             .map(|(place, (name, part))| Share {
                 name,
@@ -308,13 +284,9 @@ fn bands_inner(programs: &[Share], mut leaves: f32, mut row: f32, scale: f32) ->
 }
 
 impl Inner {
-    /// The programs of the share at `index`, none where that one is not split.
+    /// The programs of the share at `index`, none where it is not the one split.
     pub(crate) fn of(&self, index: usize) -> &[Share] {
-        if index == self.index {
-            &self.programs
-        } else {
-            &[]
-        }
+        if index == 0 { &self.programs } else { &[] }
     }
 }
 
