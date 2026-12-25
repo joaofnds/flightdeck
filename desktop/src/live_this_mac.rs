@@ -14,8 +14,9 @@ const UNREAD: &str = "No reading";
 pub(crate) type Fact = (&'static str, String);
 
 /// The facts at the second `summary` holds the readings of, the machine's own first, then its
-/// memory, and then its heat and power.
-pub(crate) fn facts(summary: &Value) -> [Fact; 24] {
+/// memory and open files, and then its heat and power. Nine of each at most, so each kind stands
+/// in a column of its own where three fit side by side.
+pub(crate) fn facts(summary: &Value) -> [Fact; 25] {
     let battery = &summary["battery"];
     [
         ("Model", text(&summary["machine_model"])),
@@ -28,8 +29,14 @@ pub(crate) fn facts(summary: &Value) -> [Fact; 24] {
         ),
         ("Running for", running(&summary["uptime_seconds"])),
         ("Load average", loads(&summary["load_average"])),
-        ("Open files", open_files(summary)),
-        ("Flightdeck recorder", recorder(summary)),
+        (
+            "Flightdeck recorder",
+            recorder(&summary["recording_cpu_percent"]),
+        ),
+        (
+            "Recorder's memory",
+            recorder_memory(&summary["recording_footprint_bytes"]),
+        ),
         ("Free memory", gigabytes(&summary["memory_free_bytes"])),
         (
             "Cached files",
@@ -50,6 +57,7 @@ pub(crate) fn facts(summary: &Value) -> [Fact; 24] {
             "Memory pressure",
             Format::MemoryPressure.reading(single(&summary["pressure"])),
         ),
+        ("Open files", open_files(summary)),
         ("Chip temperature", degrees(&summary["soc_celsius"])),
         (
             "Thermal state",
@@ -116,17 +124,18 @@ fn open_files(summary: &Value) -> String {
     }
 }
 
-fn recorder(summary: &Value) -> String {
-    let used = single(&summary["recording_cpu_percent"]);
-    let used = used.map(|percent| format!("{}% of a core", number(percent)));
-    let held = summary["recording_footprint_bytes"].as_f64();
-    let held = held.and_then(|bytes| (bytes / MEBIBYTE).to_f32());
-    let held = held.map(|size| format!("{} MB", whole(size)));
-    let said: Vec<String> = used.into_iter().chain(held).collect();
-    if said.is_empty() {
-        return UNREAD.into();
-    }
-    said.join(", ")
+fn recorder(value: &Value) -> String {
+    single(value).map_or_else(
+        || UNREAD.into(),
+        |percent| format!("{}% of a core", number(percent)),
+    )
+}
+
+fn recorder_memory(value: &Value) -> String {
+    let megabytes = value.as_f64().map(|bytes| bytes / MEBIBYTE);
+    megabytes
+        .and_then(|size| size.to_f32())
+        .map_or_else(|| UNREAD.into(), |size| format!("{} MB", whole(size)))
 }
 
 /// What is in swap, and what macOS set aside on the disk for it.
