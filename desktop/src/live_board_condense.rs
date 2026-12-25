@@ -13,6 +13,8 @@ const WIDTH: f32 = 292.0;
 const PICKER_WIDTH: f32 = 124.0;
 /// As tall as the two lines of the strip's caption, which it faces across the strip.
 const PICKER_HEIGHT: f32 = 30.0;
+/// How far the control reaches past its two lines, so that its focus ring doesn't cut into them.
+const PICKER_OUTSET: f32 = 3.0;
 /// As far as a module's text stands within its edge, so that both end on one line.
 const PICKER_PADDING: f32 = MODULE_PADDING;
 const MENU_GAP: f32 = 6.0;
@@ -57,7 +59,9 @@ impl LiveDashboard {
             .aria_expanded(open)
             .relative()
             .w(px(PICKER_WIDTH))
-            .h(px(PICKER_HEIGHT))
+            .h(px(PICKER_HEIGHT + 2.0 * PICKER_OUTSET))
+            .my(px(-PICKER_OUTSET))
+            .py(px(PICKER_OUTSET))
             .px(px(PICKER_PADDING))
             .flex()
             .flex_col()

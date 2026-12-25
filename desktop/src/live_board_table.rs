@@ -44,6 +44,8 @@ use rows::{Shows, TableRow, table_rows};
 const HEADINGS_TOP: f32 = 34.0;
 const ROW_HEIGHT: f32 = 24.0;
 const ROW_PADDING: f32 = 12.0;
+/// How far a heading reaches past its text, so that the focus ring doesn't cut into it.
+const HEADING_OUTSET: f32 = 4.0;
 const METER_HEIGHT: f32 = 5.0;
 const SWATCH: f32 = 8.0;
 /// Between a name and what stands beside it.
@@ -549,11 +551,15 @@ impl LiveDashboard {
                 .children(sorted.then_some(arrow))
                 .child(column.title())
         };
-        let name = heading(Column::Name, cx);
+        let name = heading(Column::Name, cx)
+            .ml(px(-HEADING_OUTSET))
+            .px(px(HEADING_OUTSET));
         let measured = widths.columns().map(|column| {
             heading(column, cx)
                 .justify_end()
-                .w(widths.column(column))
+                .w(widths.column(column) + px(HEADING_OUTSET))
+                .mr(px(-HEADING_OUTSET))
+                .pr(px(HEADING_OUTSET))
                 .flex_shrink_0()
         });
 

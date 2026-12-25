@@ -310,6 +310,7 @@ impl LiveDashboard {
             .items_center()
             .focusable()
             .tab_stop(true)
+            .focus_visible(charts::focus_ring)
     }
 
     pub(crate) fn toggle_time_menu(&mut self, cx: &mut Context<Self>) {
