@@ -1233,7 +1233,7 @@ const HELP: &[&str] = &[
     "single-out APP_KEY|PROCESS_KEY|none",
     "table PANEL_ID|none",
     "sort-apps app|cpu|memory|disk|power|processes|pid",
-    "step back|forward|hold|end",
+    "step back|forward",
     "resize WIDTH HEIGHT",
     "move X Y",
     "click X Y",
