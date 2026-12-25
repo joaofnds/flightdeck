@@ -18,6 +18,7 @@ use crate::data::Panel;
 use crate::live_board::{MODULE_PADDING, Module, ink};
 use crate::live_board_ids as id;
 use crate::live_board_table::{rows_fade, rows_keep_wheel, rows_scroll};
+use crate::live_controls::{Ground, Lit};
 use crate::live_dashboard::LiveDashboard;
 use crate::live_happened::{Happening, Line, Lines, happened, length_text};
 
@@ -280,7 +281,7 @@ fn happened_row(
         .items_center()
         .focusable()
         .focus_visible(charts::focus_ring)
-        .hover(|style| style.bg(rgb(ink::RAISED)))
+        .lit(Ground::Module)
         .child(
             div()
                 .flex_shrink_0()

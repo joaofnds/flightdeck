@@ -15,7 +15,7 @@ use crate::charts;
 use crate::live_board::{MODULE_PADDING, Module, Sort, ink};
 use crate::live_board_format::ChartFormat;
 use crate::live_chart_view::edit_view::REMOVE_ROOM;
-use crate::live_controls::whole_parts;
+use crate::live_controls::{Ground, Lit, whole_parts};
 use crate::live_dashboard::LiveDashboard;
 use crate::live_dashboards::APPS_ROUTE;
 use crate::live_projection::{AppKeyed, BoardTable};
@@ -276,8 +276,12 @@ impl LiveDashboard {
                 .role(gpui::Role::Tab)
                 .aria_selected(part == picked)
                 .tab_stop(!editing)
-                .when(part == picked, |tab| {
-                    tab.bg(rgb(ink::SELECTED)).text_color(rgb(ink::TEXT))
+                .map(|tab| {
+                    if part == picked {
+                        tab.bg(rgb(ink::SELECTED)).text_color(rgb(ink::TEXT))
+                    } else {
+                        tab.lit_words(Ground::Module)
+                    }
                 })
                 .on_click(cx.listener(move |page, _, _, cx| page.flow_pick(part, cx)))
         });
@@ -433,6 +437,7 @@ fn see_all(cx: &mut Context<LiveDashboard>) -> impl IntoElement {
         .role(gpui::Role::Button)
         .tab_stop(true)
         .ml_auto()
+        .lit_words(Ground::Module)
         // Its text ends where the notes of the other modules do.
         .mr(px(-BUTTON_PADDING))
         .on_click(cx.listener(|page, _, _, cx| page.simple_see_all(cx)))
@@ -450,7 +455,6 @@ fn flow_button(id: String, label: &'static str) -> Stateful<Div> {
         .focusable()
         .focus_visible(charts::focus_ring)
         .text_color(rgb(ink::LABEL))
-        .hover(|style| style.bg(rgb(ink::RAISED)).text_color(rgb(ink::TEXT)))
         .child(label)
 }
 

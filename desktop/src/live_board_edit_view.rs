@@ -11,6 +11,7 @@ use crate::live_board_arrange::Grip;
 use crate::live_chart_view::happened_view::HAPPENED_TITLE;
 use crate::live_chart_view::sensors_view::SENSORS_TITLE;
 use crate::live_chart_view::simple_view::flow_view::FLOW_TITLE;
+use crate::live_controls::{Ground, Lit};
 use crate::live_dashboard::LiveDashboard;
 use crate::live_graphs::module_id;
 
@@ -181,7 +182,7 @@ fn remove_button(module: &Module, title: &str, cx: &Context<LiveDashboard>) -> S
         // Opaque, since a reading beside the title may run under it, and quiet, since every module
         // carries one.
         .bg(rgb(ink::MODULE))
-        .hover(|style| style.bg(rgb(ink::SELECTED)).text_color(rgb(ink::TEXT)))
+        .lit_words(Ground::Raised)
         .cursor(CursorStyle::Arrow)
         .text_size(px(15.0))
         .text_color(rgb(ink::LABEL))

@@ -18,7 +18,7 @@ use crate::chart_axes::{
 use crate::charts::paint_time_grid;
 use crate::live_board::ink;
 use crate::live_board_table::rows_fade;
-use crate::live_controls::{surface, whole_parts};
+use crate::live_controls::{Ground, Lit, surface, whole_parts};
 use crate::live_projection::app_name;
 use crate::live_projection::files_projection::AppColors;
 use num_traits::ToPrimitive;
@@ -166,9 +166,12 @@ impl Inspection {
             .focus_visible(crate::charts::focus_ring)
             .rounded(px(5.0))
             .text_color(rgb(ink::TEXT))
-            .hover(|style| style.bg(rgb(ink::RAISED)))
-            .when(self.selected.as_ref() == Some(member), |row| {
-                row.bg(rgb(ink::SELECTED))
+            .map(|row| {
+                if self.selected.as_ref() == Some(member) {
+                    row.bg(rgb(ink::SELECTED))
+                } else {
+                    row.lit(Ground::Module)
+                }
             });
         Self::choice(
             matches,
@@ -414,7 +417,7 @@ fn result_details(member: &Member, index: usize) -> gpui::Stateful<Div> {
         .rounded(px(5.0))
         .text_size(px(12.0))
         .text_color(rgb(ink::VALUE))
-        .hover(|style| style.bg(rgb(ink::SELECTED)))
+        .lit(Ground::Raised)
         .child("Details")
 }
 

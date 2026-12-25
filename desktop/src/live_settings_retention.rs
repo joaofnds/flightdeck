@@ -13,6 +13,7 @@ use recording_files::retention::RetentionPeriod;
 
 use crate::charts::{self, ORANGE};
 use crate::live_board::ink;
+use crate::live_controls::{Ground, Lit};
 use crate::live_dashboard::LiveDashboard;
 use crate::live_settings::{settings_row, settings_value};
 use crate::live_source_mode::SourceMode;
@@ -434,7 +435,7 @@ fn settings_retention_control(id: &'static str, label: &'static str) -> Stateful
         .justify_center()
         .text_size(px(12.0))
         .text_color(rgb(ink::LABEL))
-        .hover(|style| style.bg(rgb(ink::SELECTED)).text_color(rgb(ink::TEXT)))
+        .lit_words(Ground::Raised)
 }
 
 fn settings_view_retention_notice(notice: String) -> impl IntoElement {

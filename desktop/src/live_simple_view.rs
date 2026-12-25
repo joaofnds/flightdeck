@@ -177,6 +177,7 @@ impl LiveDashboard {
                     tab.bg(ink::over_window(ink::RAISED))
                 } else {
                     tab.hover(|style| style.bg(ink::over_window(ink::MODULE)))
+                        .active(|style| style.bg(ink::over_window(ink::RAISED)))
                 }
             })
             .on_click(cx.listener(move |page, _, _, cx| page.simple_pick(part, cx)))

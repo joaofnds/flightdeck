@@ -4,6 +4,7 @@ use gpui::{Context, IntoElement, Window, canvas, deferred, div, prelude::*, px, 
 use crate::charts;
 use crate::charts::condense::Condense;
 use crate::live_board::{MODULE_PADDING, ink};
+use crate::live_controls::{Ground, Lit};
 use crate::live_dashboard::LiveDashboard;
 use crate::live_icons::{Icon, icon};
 
@@ -62,7 +63,7 @@ impl LiveDashboard {
             .flex_col()
             .items_end()
             .rounded(px(6.0))
-            .hover(|style| style.bg(rgb(ink::RAISED)))
+            .lit(Ground::Window)
             .focusable()
             .tab_stop(true)
             .focus_visible(charts::focus_ring)
@@ -157,8 +158,13 @@ impl LiveDashboard {
             })
             .focus_visible(charts::focus_ring)
             .text_color(rgb(ink::TEXT))
-            .when(chosen, |row| row.bg(rgb(ink::EDGE)))
-            .hover(|style| style.bg(rgb(ink::SELECTED)))
+            .map(|row| {
+                if chosen {
+                    row.bg(rgb(ink::EDGE))
+                } else {
+                    row.lit(Ground::Raised)
+                }
+            })
             .on_click(cx.listener(move |page, _, _, cx| page.board_condense(way, cx)))
             .child(way.name())
             .child(

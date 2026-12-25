@@ -27,6 +27,7 @@ use crate::live_board::{
 };
 use crate::live_board_bar::board_span_text;
 use crate::live_board_format::{ChartFormat, Format};
+use crate::live_controls::{Ground, Lit};
 use crate::live_dashboard::{LOADING, LiveDashboard};
 use crate::live_dashboards::Shipped;
 use crate::live_graphs::{Drawing, Graph, NamedReading};
@@ -485,7 +486,7 @@ impl LiveDashboard {
             .focusable()
             .tab_stop(true)
             .focus_visible(charts::focus_ring)
-            .hover(|style| style.bg(rgb(ink::SELECTED)))
+            .lit(Ground::Module)
             .on_click(cx.listener(move |page, _, window, cx| pressed(page, window, cx)))
             .on_key_down(cx.listener(move |page, event: &KeyDownEvent, window, cx| {
                 if ["enter", "space"].contains(&event.keystroke.key.as_str()) {

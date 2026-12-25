@@ -12,6 +12,7 @@ use gpui::{
 use crate::chart_axes::{TO_SECOND_MAX, ends_to_second, interval_text, stretch_text};
 use crate::charts;
 use crate::live_board::ink;
+use crate::live_controls::{Ground, Lit};
 use crate::live_dashboard::{Ending, LiveDashboard, Move, STATUS_LIVE};
 use crate::live_dashboards::DASHBOARDS;
 use crate::live_icons::{Icon, icon};
@@ -85,15 +86,16 @@ impl LiveDashboard {
                     return tab
                         .aria_selected(true)
                         // Its weight stays, since a wider name would move every tab after it.
-                        .bg(rgb(ink::MODULE))
+                        .bg(rgb(ink::RAISED))
                         .text_color(rgb(ink::TEXT))
                         .when(self.inspecting_processes(), |tab| {
-                            tab.on_click(
+                            tab.lit(Ground::Raised).on_click(
                                 cx.listener(|page, _, window, cx| page.process_back(window, cx)),
                             )
                         });
                 }
                 tab.text_color(rgb(ink::LABEL))
+                    .lit_words(Ground::Window)
                     .on_click(cx.listener(move |page, _, _, cx| page.navigate(route, cx)))
             }))
     }
@@ -109,7 +111,7 @@ impl LiveDashboard {
             .gap(px(10.0))
             .rounded(px(6.0))
             .bg(rgb(ink::MODULE))
-            .hover(|style| style.bg(rgb(ink::RAISED)))
+            .lit(Ground::Module)
             .on_click(cx.listener(|page, _, window, cx| page.board_ranges_toggle(window, cx)))
             .child(
                 div()
@@ -161,10 +163,15 @@ impl LiveDashboard {
 
     fn board_settings(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let wide = self.viewport_size.width >= px(CLOSE_WIDTH);
-        control("board-settings", "Settings")
+        control_still("board-settings", "Settings")
             .px(px(if wide { 10.0 } else { 6.0 }))
-            .when(self.settings.open, |button| {
-                button.bg(rgb(ink::MODULE)).text_color(rgb(ink::TEXT))
+            .map(|button| {
+                if self.settings.open {
+                    let button = button.bg(rgb(ink::RAISED)).text_color(rgb(ink::TEXT));
+                    button.lit(Ground::Raised)
+                } else {
+                    button.lit_words(Ground::Window)
+                }
             })
             .on_click(cx.listener(|page, _, _, cx| {
                 if page.settings.open {
@@ -216,6 +223,7 @@ impl LiveDashboard {
                 .px(px(12.0))
                 .bg(rgb(ink::TEXT))
                 .hover(|style| style.bg(rgb(ink::VALUE)))
+                .active(|style| style.bg(rgb(ink::LABEL)))
                 .text_color(rgb(ink::WINDOW))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .on_click(end(Ending::Done))
@@ -257,13 +265,19 @@ impl LiveDashboard {
         } else {
             ink::LABEL
         };
-        control("board-follow", label)
+        control_still("board-follow", label)
             .when(!self.bar_close(), |button| {
                 button.min_w(px(FOLLOW_WIDTH_MIN))
             })
             .px(px(self.bar_padding()))
             .gap(px(7.0))
-            .when(paused, |button| button.bg(rgb(ink::SELECTED)))
+            .map(|button| {
+                if paused {
+                    button.bg(rgb(ink::RAISED)).lit(Ground::Raised)
+                } else {
+                    button.lit(Ground::Window)
+                }
+            })
             .text_color(rgb(ink::TEXT))
             .on_click(cx.listener(|page, _, _, cx| page.pause(cx)))
             .child(div().size(px(7.0)).rounded_full().bg(rgb(dot)))
@@ -406,7 +420,7 @@ fn tabs_fade(selector: &'static str, angle: f32) -> Div {
 }
 
 fn tab(route: &str, label: &'static str) -> Stateful<Div> {
-    control(format!("board-tab-{route}"), label)
+    control_still(format!("board-tab-{route}"), label)
         .flex_shrink_0()
         .text_size(px(13.0))
         .whitespace_nowrap()
@@ -414,7 +428,7 @@ fn tab(route: &str, label: &'static str) -> Stateful<Div> {
 }
 
 fn control(id: impl Into<SharedString>, label: &'static str) -> Stateful<Div> {
-    control_still(id, label).hover(|style| style.bg(rgb(ink::RAISED)))
+    control_still(id, label).lit_words(Ground::Window)
 }
 
 /// A control whose look under the pointer is its caller's to give.

@@ -23,6 +23,7 @@ use crate::live_chart_view::board_view::{
     BOARD_TEXT_SIZE, HEADING_GAP, TITLE_SIZE, board_notice, heading_row, module_heading,
 };
 use crate::live_chart_view::edit_view::REMOVE_ROOM;
+use crate::live_controls::{Ground, Lit};
 #[cfg(feature = "automation")]
 use crate::live_dashboard::Wanted;
 use crate::live_dashboard::{LOADING, LiveDashboard};
@@ -329,9 +330,12 @@ impl LiveDashboard {
                 .tab_stop(true)
                 .focus_visible(charts::focus_ring)
                 .text_color(rgb(ink::LABEL))
-                .hover(|style| style.bg(rgb(ink::RAISED)).text_color(rgb(ink::TEXT)))
-                .when(picked, |tab| {
-                    tab.bg(rgb(ink::SELECTED)).text_color(rgb(ink::TEXT))
+                .map(|tab| {
+                    if picked {
+                        tab.bg(rgb(ink::SELECTED)).text_color(rgb(ink::TEXT))
+                    } else {
+                        tab.lit_words(Ground::Module)
+                    }
                 })
                 .child(name)
                 .on_click(cx.listener(move |page, _, _, cx| page.board_list(wanted, cx)))
@@ -720,9 +724,12 @@ impl LiveDashboard {
             .focusable()
             .tab_stop(self.edit().is_none())
             .focus_visible(charts::focus_ring)
-            .when(selected, |row| row.bg(rgb(ink::SELECTED)))
-            .when(!selected, |row| {
-                row.hover(|style| style.bg(rgb(ink::RAISED)))
+            .map(|row| {
+                if selected {
+                    row.bg(rgb(ink::SELECTED))
+                } else {
+                    row.lit(Ground::Module)
+                }
             })
     }
 

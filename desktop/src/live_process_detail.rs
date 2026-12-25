@@ -19,7 +19,7 @@ use crate::charts::{BLUE, FOCUS_RING, ORANGE};
 use crate::live_board::{GAP, PAGE_PADDING, ink};
 use crate::live_board_bar::today_or;
 use crate::live_board_format::{decimal_bytes, hundredths};
-use crate::live_controls::{action, surface};
+use crate::live_controls::{Ground, Lit, action, surface};
 use crate::live_dashboards::Shipped;
 use crate::live_icons::{Icon, icon};
 use crate::live_projection::TableList;
@@ -425,7 +425,7 @@ fn process_card(card: &Card<'_>, cx: &mut Context<LiveDashboard>) -> Div {
         .tab_stop(true)
         .focus_visible(crate::charts::focus_ring)
         .text_color(rgb(ink::LABEL))
-        .hover(|style| style.bg(rgb(ink::RAISED)).text_color(rgb(ink::TEXT)))
+        .lit_words(Ground::Module)
         .on_click(cx.listener(|page, _, window, cx| page.process_results_back(window, cx)))
         .child(icon(Icon::Close));
     let heading = div()

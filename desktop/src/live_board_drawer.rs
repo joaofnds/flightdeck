@@ -8,6 +8,7 @@ use gpui::{
 use crate::charts;
 use crate::live_board::{Module, ink};
 use crate::live_chart_view::simple_view::flow_view::ribbon;
+use crate::live_controls::{Ground, Lit};
 use crate::live_dashboard::{DRAWER_MARGIN, DRAWER_WIDTH, LiveDashboard};
 use crate::live_graphs::{Drawing, Graphs, module_id};
 
@@ -151,6 +152,7 @@ impl LiveDashboard {
             // The chart lies under the window's own drawing, which must let it through.
             .bg(ink::over_window(ink::MODULE))
             .hover(|style| style.bg(ink::over_window(ink::RAISED)))
+            .active(|style| style.bg(ink::over_window(ink::SELECTED)))
             .focusable()
             .tab_stop(true)
             .focus_visible(charts::focus_ring)
@@ -193,7 +195,7 @@ impl LiveDashboard {
             return button.opacity(0.35);
         }
         button
-            .hover(|style| style.bg(rgb(ink::SELECTED)))
+            .lit(Ground::Raised)
             .on_click(cx.listener(|page, _, _, cx| page.edit_reset(cx)))
     }
 }

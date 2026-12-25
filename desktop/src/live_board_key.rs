@@ -10,6 +10,7 @@ use crate::live_board::{
     name_width_max, names_fit, text_width,
 };
 use crate::live_board_format::reads_little;
+use crate::live_controls::{Ground, Lit};
 use crate::live_dashboard::LiveDashboard;
 use crate::live_projection::{AppKeyed, REST_OF_MAC, owner_name};
 
@@ -190,7 +191,7 @@ impl LiveDashboard {
             .items_center()
             .gap(px(BUTTON_GAP))
             .rounded(px(4.0))
-            .hover(|style| style.bg(rgb(ink::SELECTED)))
+            .lit(Ground::Module)
             .focusable()
             .tab_stop(true)
             .focus_visible(charts::focus_ring)
@@ -227,7 +228,7 @@ impl LiveDashboard {
             .flex()
             .items_center()
             .rounded(px(4.0))
-            .hover(|style| style.bg(rgb(ink::SELECTED)))
+            .lit(Ground::Module)
             .focusable()
             .tab_stop(true)
             .focus_visible(charts::focus_ring)

@@ -11,7 +11,7 @@ use crate::chart_axes::{TimeWindow, clock};
 use crate::data::{LineExtremes, NamedReading, Panel, Peak};
 use crate::live_board::{MODULE_RADIUS, ink};
 use crate::live_board_format::{ChartFormat, reads_little};
-use crate::live_controls::action;
+use crate::live_controls::{Ground, Lit, action};
 use crate::live_dashboard::LiveDashboard;
 use crate::live_projection::{BOARD_PANELS_MAX, CHART_LINES_MAX};
 
@@ -454,7 +454,7 @@ impl LiveDashboard {
             .focusable()
             .tab_stop(true)
             .focus_visible(crate::charts::focus_ring)
-            .hover(|style| style.bg(rgb(ink::SELECTED)))
+            .lit(Ground::Raised)
             .track_focus(&stop.focus)
             .anchor_scroll(Some(stop.anchor.clone()))
             .on_key_down(

@@ -7,6 +7,7 @@ use crate::chart_axes::{TO_SECOND_MAX, clock, other_day, stretch_text};
 use crate::charts;
 use crate::live_board::ink;
 use crate::live_board_bar::{board_span_text, today_or};
+use crate::live_controls::{Ground, Lit};
 use crate::live_dashboard::{LiveDashboard, Move};
 use crate::range_words::Asked;
 use crate::time_range::Range;
@@ -292,8 +293,13 @@ impl LiveDashboard {
             .tab_stop(true)
             .focus_visible(charts::focus_ring)
             .text_color(rgb(ink::TEXT))
-            .when(chosen, |row| row.bg(rgb(ink::EDGE)))
-            .hover(|style| style.bg(rgb(ink::SELECTED)))
+            .map(|row| {
+                if chosen {
+                    row.bg(rgb(ink::EDGE))
+                } else {
+                    row.lit(Ground::Raised)
+                }
+            })
             .on_click(cx.listener(move |page, _, _, cx| page.board_range_take(Some(asked), cx)))
             .child(name)
             .child(div().ml_auto().text_color(rgb(ink::LABEL)).child(aside))

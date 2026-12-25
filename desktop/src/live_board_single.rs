@@ -4,13 +4,13 @@
 //! each of those graphs ends it, so that nothing on the page moves.
 use std::sync::Arc;
 
-use gpui::{Context, IntoElement, Window, prelude::*, px, rgb};
+use gpui::{Context, IntoElement, Window, prelude::*, px};
 use recording_files::apps::KeyKind;
 use recording_files::read::By;
 
 use super::{LiveDashboard, Wanted};
 use crate::charts;
-use crate::live_board::ink;
+use crate::live_controls::{Ground, Lit};
 use crate::live_dashboards::EVERYTHING_ROUTE;
 use crate::live_graphs::Graphs;
 use crate::live_projection::AppKeyed;
@@ -136,7 +136,7 @@ impl LiveDashboard {
             .role(gpui::Role::Button)
             .aria_label(format!("Only {name} in the graphs"))
             .rounded(px(4.0))
-            .hover(|style| style.bg(rgb(ink::SELECTED)))
+            .lit(Ground::Module)
             .on_click(cx.listener(move |page, _, _, cx| page.board_single_out(&app, cx)))
             .into_any_element()
     }

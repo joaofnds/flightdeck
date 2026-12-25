@@ -4,6 +4,43 @@ use gpui::{SharedString, Window, div, prelude::*, px, rgb};
 
 use crate::live_board::{MODULE_RADIUS, ink};
 
+/// What a control stands on, which it is one shade lighter than under the pointer and two while it
+/// is pressed. One that is picked stays as light as a pressed one, so none beside it looks more so.
+#[derive(Clone, Copy)]
+pub(crate) enum Ground {
+    Window,
+    Module,
+    Raised,
+}
+
+impl Ground {
+    const fn lights(self) -> [u32; 2] {
+        match self {
+            Self::Window => [ink::MODULE, ink::RAISED],
+            Self::Module => [ink::RAISED, ink::SELECTED],
+            Self::Raised => [ink::SELECTED, ink::EDGE],
+        }
+    }
+}
+
+/// How a control answers the pointer.
+pub(crate) trait Lit: gpui::StatefulInteractiveElement {
+    fn lit(self, ground: Ground) -> Self {
+        let [hovered, pressed] = ground.lights();
+        self.hover(|style| style.bg(rgb(hovered)))
+            .active(|style| style.bg(rgb(pressed)))
+    }
+
+    /// As `lit`, for one whose words are quiet until the pointer is on it.
+    fn lit_words(self, ground: Ground) -> Self {
+        let [hovered, pressed] = ground.lights();
+        self.hover(|style| style.bg(rgb(hovered)).text_color(rgb(ink::TEXT)))
+            .active(|style| style.bg(rgb(pressed)).text_color(rgb(ink::TEXT)))
+    }
+}
+
+impl<Control: gpui::StatefulInteractiveElement> Lit for Control {}
+
 /// A surface as the modules of a dashboard have.
 pub(crate) fn surface() -> gpui::Div {
     div().rounded(px(MODULE_RADIUS)).bg(rgb(ink::MODULE))
@@ -38,7 +75,7 @@ pub(crate) fn action(label: &str) -> gpui::Stateful<gpui::Div> {
         .focusable()
         .tab_stop(true)
         .focus_visible(crate::charts::focus_ring)
-        .hover(|style| style.bg(rgb(ink::SELECTED)))
+        .lit(Ground::Raised)
         .child(label.to_owned())
 }
 
