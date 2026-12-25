@@ -95,25 +95,47 @@ fn only_an_edge_that_jumps_begins_again() {
     assert_eq!(stands, jumps);
 }
 
+/// Charts of a minute which `last` left where it did and which stand while `picked` is held.
+fn held(last: &Edge, now: Instant, picked: u64) -> Edge {
+    let stands = begin(Motion::Stands, (now, WALL), 60);
+    let holds = Begin {
+        picked: Some(picked),
+        ..stands
+    };
+    edge(Some(last), &holds)
+}
+
 #[test]
-fn a_second_picked_past_an_end_of_the_charts_moves_them_as_far_as_that_second() {
-    // Goal: a step past an edge brings one second in and no more. Method: pick the second after the
-    // right edge, then the one before the left edge.
+fn a_press_moves_no_chart_whatever_second_it_picks() {
+    // Goal: a hold stops the charts where they are, even at a second they are yet to draw. Method:
+    // pick the newest second, which charts that trail the clock by two and a half seconds do not
+    // show yet, then the one before it, which they do not show either.
     let now = Instant::now();
     let gliding = edge(None, &begin(Motion::Glides, (now, WALL), 60));
-    let picks = |picked: u64| {
-        let stands = begin(Motion::Stands, (now, WALL), 60);
-        let picked = Begin {
-            picked: Some(picked),
-            ..stands
-        };
-        edge(Some(&gliding), &picked).right(now) - seconds_f64(WALL)
-    };
+    let stood = gliding.right(now);
 
-    // The charts of a minute trail the clock by two and a half seconds.
-    assert!((gliding.right(now) - seconds_f64(WALL) + 2.5).abs() < 0.05);
-    assert_eq!(picks(WALL - 1).to_bits(), 0.0_f64.to_bits());
-    assert_eq!(picks(WALL - 64).to_bits(), (-4.0_f64).to_bits());
+    let newest = held(&gliding, now, WALL - 1);
+    let before = held(&newest, now, WALL - 2);
+
+    assert!((stood - seconds_f64(WALL) + 2.5).abs() < 0.05);
+    assert_eq!(newest.right(now).to_bits(), stood.to_bits());
+    assert_eq!(before.right(now).to_bits(), stood.to_bits());
+}
+
+#[test]
+fn a_step_past_the_right_edge_brings_that_second_in() {
+    // Goal: the user can step to the end of the range and see each second. Method: hold the last
+    // second in view, step to the one after it, which is past the edge, and step back.
+    let now = Instant::now();
+    let gliding = edge(None, &begin(Motion::Glides, (now, WALL), 60));
+    let last = held(&gliding, now, WALL - 3);
+
+    let past = held(&last, now, WALL - 2);
+    let back = held(&past, now, WALL - 3);
+
+    assert_eq!(last.right(now).to_bits(), gliding.right(now).to_bits());
+    assert_eq!(past.right(now).to_bits(), seconds_f64(WALL - 1).to_bits());
+    assert_eq!(back.right(now).to_bits(), seconds_f64(WALL - 1).to_bits());
 }
 
 #[test]

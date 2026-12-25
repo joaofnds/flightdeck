@@ -129,7 +129,7 @@ pub(crate) struct Begin {
     pub read: Range<u64>,
     pub stride_seconds: u64,
     pub motion: Motion,
-    /// The second the user picked, which the charts keep in view.
+    /// The second the user picked.
     pub picked: Option<u64>,
     /// How wide the page's plots are, in view or not, by what names each.
     pub widths: BTreeMap<String, Pixels>,
@@ -161,6 +161,8 @@ struct Edge {
     /// How often it steps while it glides.
     pace: Option<Pace>,
     way: Rc<Way>,
+    /// The second the user had picked while it stands.
+    picked: Option<u64>,
     /// The frame of the page that last had it jump, or first had it.
     began: u64,
 }
@@ -227,6 +229,7 @@ impl Edge {
                 course: Edging::Stands(right),
                 pace: None,
                 way: Rc::new(Way::still(right, begin.now)),
+                picked: begin.picked,
                 began: 0,
             });
         }
@@ -247,6 +250,7 @@ impl Edge {
             course: Edging::Moves(course),
             pace: Some(pace),
             way,
+            picked: None,
             began: 0,
         })
     }
@@ -256,8 +260,8 @@ impl Edge {
     }
 
     /// Where the edge stands while nothing moves it: where it was when it stopped, so a pause or a
-    /// press shifts no chart, or as near as shows the second the user picked. At the end of the
-    /// range where the user picked another.
+    /// press shifts no chart, or past it by the seconds the user then steps past it. At the end of
+    /// the range where the user picked another.
     fn stand(last: Option<&Self>, begin: &Begin, window: TimeWindow, trail: f64) -> f64 {
         let end = seconds_f64(window.first + window.span);
         let Some(last) = last.filter(|last| last.window.span == window.span) else {
@@ -272,14 +276,9 @@ impl Edge {
             return end;
         }
 
-        let axis = Axis {
-            right: stood,
-            span: window.span,
-        };
-        match begin.picked {
-            Some(picked) if axis.fraction_of(picked).is_none() => {
-                let picked = seconds_f64(picked);
-                stood.clamp(picked + 1.0, picked + seconds_f64(window.span))
+        match (last.picked, begin.picked) {
+            (Some(before), Some(picked)) if picked > before && seconds_f64(picked) >= stood => {
+                seconds_f64(picked + 1)
             }
             _ => stood,
         }

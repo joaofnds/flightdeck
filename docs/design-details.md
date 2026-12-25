@@ -100,8 +100,10 @@ This document holds the rules they came down to. Check a page you build or chang
   time by what the graphs show at it.
 - Read every graph of a dashboard, those out of view too, so that none scrolls in empty. It costs
   the app nothing measurable beside reading those in view.
-- Leave every graph where it stands when the user pauses, at any range, and go from the pause to the
-  newest readings in one picture, however long it lasted.
+- Leave every graph where it stands when the user pauses or holds a second, at any range, and go
+  from there to the newest readings in one picture, however long it lasted. A small graph is a point
+  behind a wide one, so mark a second it is yet to draw at its right edge. Shifting it to show that
+  second moved every small graph by up to 8 points as the left arrow began a hold.
 - Let a graph glide to its next value scale only while that keeps its lines sharp. A picture
   stretched many times is a blur, which flashed over the traffic graph as each download began.
 - Count a press of Enter made before the results came, and act on it when they do.
