@@ -44,8 +44,24 @@ fn a_column_says_a_shared_unit_once_and_lines_its_decimals_up() {
 fn an_axis_in_the_billions_ends_at_a_short_limit() {
     // Goal: a graph of a large count labels its axis as short as its readings.
     // Method: label a round limit of each size, with and without a decimal.
-    assert_eq!(Format::Events.limit(15e9, true), "15G/s");
-    assert_eq!(Format::Events.limit(1.5e6, true), "1.5M/s");
+    assert_eq!(Format::Events.limit(15e9), "15G/s");
+    assert_eq!(Format::Events.limit(1.5e6), "1.5M/s");
+}
+
+#[test]
+fn a_label_inside_an_axis_counts_in_the_unit_its_end_names() {
+    // Goal: no axis reads 0.4 under 800 KB/s, or 5,000 under 10k/s.
+    // Method: label the middle of an axis that ends in each unit.
+    let middle =
+        |format: Format, end: f32| (format.limit_within(end / 2.0, end), format.limit(end));
+    let said = |middle: &str, end: &str| (middle.to_owned(), end.to_owned());
+
+    assert_eq!(middle(Format::Rate, 0.8), said("400", "800 KB/s"));
+    assert_eq!(middle(Format::Rate, 3.0), said("1.5", "3 MB/s"));
+    assert_eq!(middle(Format::Rate, 2000.0), said("1", "2 GB/s"));
+    assert_eq!(middle(Format::Events, 600.0), said("300", "600/s"));
+    assert_eq!(middle(Format::Events, 10_000.0), said("5k", "10k/s"));
+    assert_eq!(middle(Format::Count, 15_000.0), said("7.5k", "15k"));
 }
 
 #[test]

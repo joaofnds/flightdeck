@@ -113,7 +113,7 @@ fn a_chart_of_one_app_ends_no_further_than_the_mac() {
 }
 
 #[test]
-fn a_tall_plot_labels_each_step_and_a_mirrored_one_its_ends() {
+fn a_tall_plot_labels_each_step_and_a_mirrored_one_both_ways() {
     // Goal: the one large chart of a page has the labels a short one leaves out.
     // Method: take the scale of a short plot, and label its steps.
     let short = plot(&[], 10.0);
@@ -127,7 +127,9 @@ fn a_tall_plot_labels_each_step_and_a_mirrored_one_its_ends() {
     network.label_steps(&mut both);
 
     assert_eq!(upright, scale(0.0, 15.0, 5.0));
-    assert_eq!(both, scale(-15.0, 15.0, 15.0));
+    assert_eq!(both, scale(-15.0, 15.0, 5.0));
+    let labels: Vec<f32> = network.scale(-14.0, 2.0).ticks().collect();
+    assert_eq!(labels, [-15.0, 0.0, 15.0]);
 }
 
 #[test]

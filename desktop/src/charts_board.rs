@@ -125,9 +125,7 @@ impl BoardPlot {
 
     /// Labels each step of `scale`, for a plot tall enough to tell them apart.
     pub(crate) fn label_steps(&self, scale: &mut Scale) {
-        if !self.mirrored {
-            scale.step = self.within_all(self.limit(scale.maximum)).step;
-        }
+        scale.step = self.within_all(self.limit(scale.maximum)).step;
     }
 
     /// The limit that leaves a peak at `reach` clear of the top, or the last of the chart's own,

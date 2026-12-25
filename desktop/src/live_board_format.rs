@@ -168,17 +168,20 @@ impl Format {
         }
     }
 
-    /// A limit of the chart's axis. Only the outermost one carries the unit.
-    pub(crate) fn limit(self, value: f32, outermost: bool) -> String {
+    /// The end of a chart's axis, or all the Mac has of what the chart measures.
+    pub(crate) fn limit(self, value: f32) -> String {
         let value = value.abs();
-        if !outermost || value == 0.0 {
+        if value == 0.0 {
             return trimmed(value);
         }
         match self {
             Self::Cores => with_cores(&trimmed(value)),
             Self::Gigabytes | Self::Swap => format!("{} GB", trimmed(value)),
             Self::Megabytes => format!("{} MB", trimmed(value)),
-            Self::Rate => rate(value),
+            Self::Rate => {
+                let (unit, name) = decimal_unit(value);
+                format!("{} {name}/s", trimmed(value / unit))
+            }
             Self::Watts => format!("{} W", trimmed(value)),
             Self::Percent => format!("{}%", trimmed(value)),
             Self::Degrees => format!("{}°", trimmed(value)),
@@ -190,6 +193,20 @@ impl Format {
             Self::MemoryPressure | Self::ThermalPressure | Self::Charging => {
                 unreachable!("no axis measures a state")
             }
+        }
+    }
+
+    /// A limit between the ends of an axis that reaches `maximum`, counted in the unit its end
+    /// names.
+    pub(crate) fn limit_within(self, value: f32, maximum: f32) -> String {
+        let value = value.abs();
+        match self {
+            Self::Rate => trimmed(value / decimal_unit(maximum).0),
+            Self::Events | Self::Count if value > 0.0 => {
+                let (unit, suffix) = count_unit(maximum);
+                format!("{}{suffix}", trimmed(value / unit))
+            }
+            _ => trimmed(value),
         }
     }
 }
@@ -335,19 +352,22 @@ fn count(value: f32) -> String {
     if value > 0.0 && value < 0.5 {
         return "<1".into();
     }
-    if value < 9950.0 {
-        return whole(value);
+    let (unit, suffix) = count_unit(value);
+    if unit < 1e6 {
+        return format!("{}{suffix}", whole(value / unit));
     }
-    if value < 999_500.0 {
-        return format!("{}k", whole(value / 1000.0));
-    }
-    let (value, suffix) = if value < 999.5e6 {
-        (value / 1e6, "M")
-    } else {
-        (value / 1e9, "G")
-    };
-    let text = format!("{value:.1}");
+    let text = format!("{:.1}", value / unit);
     format!("{}{suffix}", text.strip_suffix(".0").unwrap_or(&text))
+}
+
+/// What a count of the size of `value` is given in, and the suffix that says so.
+fn count_unit(value: f32) -> (f32, &'static str) {
+    match value {
+        value if value < 9950.0 => (1.0, ""),
+        value if value < 999_500.0 => (1e3, "k"),
+        value if value < 999.5e6 => (1e6, "M"),
+        _ => (1e9, "G"),
+    }
 }
 
 fn rate(megabytes: f32) -> String {
@@ -359,13 +379,22 @@ pub(crate) fn decimal_bytes(megabytes: f32) -> String {
     if megabytes == 0.0 {
         return "0 KB".into();
     }
-    if megabytes < 0.95 {
-        return format!("{} KB", whole((megabytes * 1000.0).max(1.0)));
+    let (unit, name) = decimal_unit(megabytes);
+    let amount = megabytes / unit;
+    if unit < 1.0 {
+        return format!("{} {name}", whole(amount.max(1.0)));
     }
-    if megabytes < 999.5 {
-        return format!("{} MB", number(megabytes));
+    format!("{} {name}", number(amount))
+}
+
+/// How many megabytes make the unit that bytes of the size of `megabytes` are given in, and its
+/// name.
+fn decimal_unit(megabytes: f32) -> (f32, &'static str) {
+    match megabytes {
+        megabytes if megabytes < 0.95 => (0.001, "KB"),
+        megabytes if megabytes < 999.5 => (1.0, "MB"),
+        _ => (1000.0, "GB"),
     }
-    format!("{} GB", number(megabytes / 1000.0))
 }
 
 #[cfg(test)]

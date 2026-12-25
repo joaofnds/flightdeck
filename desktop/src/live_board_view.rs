@@ -636,7 +636,7 @@ impl LiveDashboard {
 
         let reading = match panel.board.installed {
             Some(installed) => {
-                let installed = format.format.limit(installed, true);
+                let installed = format.format.limit(installed);
                 format!("{} of {installed}", format.short(value))
             }
             None => format.reading(value),
@@ -1375,8 +1375,6 @@ fn board_limits(
         let last = scale.maximum - scale.step / 2.0;
         value > last || (mirrored && value < scale.minimum + scale.step / 2.0)
     };
-    // A chart that draws both ways has its zero in the middle, which its line already shows.
-    let labelled = scale.ticks().filter(|value| !mirrored || outermost(*value));
     div()
         .absolute()
         .top_0()
@@ -1384,14 +1382,19 @@ fn board_limits(
         .size_full()
         .text_size(px(11.0))
         .text_color(rgb(ink::LABEL))
-        .children(labelled.map(|value| {
+        .children(scale.ticks().map(|value| {
+            let label = if outermost(value) {
+                format.limit(value)
+            } else {
+                format.limit_within(value, scale.maximum)
+            };
             let line = plot.top() + plot.size.height * (1.0 - scale.fraction(value));
             div()
                 .absolute()
                 .whitespace_nowrap()
                 .right(module_width - plot.left() + px(LABEL_GAP))
                 .top(line - px(LABEL_LINE / 2.0))
-                .child(format.limit(value, outermost(value)))
+                .child(label)
         }))
 }
 

@@ -644,11 +644,7 @@ fn whole_line(part: Part, value: f32, readings: &Readings, whole: &Heard) -> Vec
     let when = &readings.when;
     let format = format_of(part);
     let amount = match readings.all {
-        Some(all) => format!(
-            "{} of its {}",
-            format.short(Some(value)),
-            format.limit(all, true)
-        ),
+        Some(all) => format!("{} of its {}", format.short(Some(value)), format.limit(all)),
         None => format.reading(Some(value)),
     };
     let used = match part {

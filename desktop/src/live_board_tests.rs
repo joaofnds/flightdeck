@@ -259,11 +259,11 @@ fn readings_drop_the_digits_nobody_compares() {
 fn an_axis_names_its_unit_once() {
     // Goal: the outermost limit has the unit, and the ones between are bare.
     // Method: label limits of a processor chart and of one that draws below zero too.
-    assert_eq!(Format::Cores.limit(18.0, true), "18 cores");
-    assert_eq!(Format::Cores.limit(6.0, false), "6");
-    assert_eq!(Format::Clock.limit(2.5, false), "2.5");
-    assert_eq!(Format::Rate.limit(-0.4, true), "400 KB/s");
-    assert_eq!(Format::Rate.limit(0.0, true), "0");
+    assert_eq!(Format::Cores.limit(18.0), "18 cores");
+    assert_eq!(Format::Cores.limit_within(6.0, 18.0), "6");
+    assert_eq!(Format::Clock.limit_within(2.5, 5.0), "2.5");
+    assert_eq!(Format::Rate.limit(-0.4), "400 KB/s");
+    assert_eq!(Format::Rate.limit(0.0), "0");
 }
 
 #[test]

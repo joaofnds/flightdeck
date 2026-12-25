@@ -223,7 +223,7 @@ fn memory_grew(lines: &Lines, range: &Range<u64>, seconds: Range<u64>) -> Option
         Some(all) => format!(
             "Reached {} of {}",
             Format::Gigabytes.short(Some(high.value)),
-            Format::Gigabytes.limit(all, true)
+            Format::Gigabytes.limit(all)
         ),
         None => format!("Reached {}", Format::Gigabytes.reading(Some(high.value))),
     };
@@ -258,7 +258,7 @@ fn memory_pressed(lines: &Lines, seconds: Range<u64>) -> Option<Happening> {
             Some(all) => format!(
                 "{} of {} in use",
                 Format::Gigabytes.short(Some(used)),
-                Format::Gigabytes.limit(all, true)
+                Format::Gigabytes.limit(all)
             ),
             None => format!("{} in use", Format::Gigabytes.reading(Some(used))),
         }
