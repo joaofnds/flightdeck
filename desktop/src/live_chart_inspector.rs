@@ -552,15 +552,19 @@ fn chart_data_reading(
     value: Option<f32>,
     partial: bool,
 ) -> String {
-    let reading = line_state(panel, line, value).unwrap_or_else(|| format.reading(value));
-    chart_data_partial(reading, value.is_some() && partial)
-}
-
-fn chart_data_partial(reading: String, partial: bool) -> String {
-    if partial {
-        return format!("{CHART_DATA_PARTIAL_MARK} {reading}");
+    let say = |value| line_state(panel, line, value).unwrap_or_else(|| format.reading(value));
+    let reading = say(value);
+    if value.is_none() || !partial {
+        return reading;
     }
-    reading
+
+    // "At least less than a tenth" says nothing, so a total that small is at least zero.
+    let least = if reading.starts_with('<') {
+        say(Some(0.0))
+    } else {
+        reading
+    };
+    format!("{CHART_DATA_PARTIAL_MARK} {least}")
 }
 
 fn chart_data_read_at(maximum: Option<SampleMaximum>) -> String {
@@ -785,7 +789,9 @@ mod tests {
     use crate::data::{LineReach, Peak};
     use crate::live_board_format::Format;
 
-    use super::{SampleMaximum, SampleSummary, chart_data_cells, chart_summaries};
+    use super::{
+        SampleMaximum, SampleSummary, chart_data_cells, chart_data_reading, chart_summaries,
+    };
 
     /// A reading of no run, read at `second`.
     fn place_at(second: u64) -> Peak {
@@ -849,6 +855,19 @@ mod tests {
         assert_eq!(cells[3], "≥ 0%");
         assert_eq!(cells[5], "1 of 1");
         assert_eq!(summaries[0].partial, 1);
+    }
+
+    #[test]
+    fn a_small_partial_reading_is_at_least_zero() {
+        // Goal: no reading is "at least less than" something. Method: read a small value whole and
+        // as a total of only some of its parts, and one large enough to show.
+        let panel = clocked_panel(1000, &[Some(0.0)]);
+        let reading =
+            |value, partial| chart_data_reading((&panel, 0, Format::Watts), Some(value), partial);
+
+        assert_eq!(reading(0.02, false), "<0.1 W");
+        assert_eq!(reading(0.02, true), "≥ 0 W");
+        assert_eq!(reading(0.2, true), "≥ 0.2 W");
     }
 
     #[test]
