@@ -12,9 +12,10 @@ const CALM: u32 = 0x0034_3841;
 const RAISED: u32 = 0x00e0_b56a;
 const HIGH: u32 = 0x00ff_9d5c;
 const HIGHEST: u32 = 0x00ff_5a4d;
-const RUNNING: u32 = 0x00c3_c7d0;
+/// A state that is worth telling apart and is no warning. A bar of it may fill the whole row, so
+/// it stays darker than a chart's lines.
+const WORKING: u32 = 0x0077_7f8f;
 const DRAWN: u32 = 0x00b8_975a;
-const CHARGING: u32 = 0x0087_90a1;
 const NAME_ON_CALM: u32 = 0x00c3_c7d0;
 const NAME_ON_BRIGHT: u32 = 0x0014_1518;
 /// The room between two rows.
@@ -47,8 +48,8 @@ impl StateRow {
                 ("Trapping", HIGHEST),
                 ("Sleeping", HIGHEST),
             ],
-            Self::Fans => &[("Off", CALM), ("Running", RUNNING)],
-            Self::Battery => &[("In use", DRAWN), ("At rest", CALM), ("Charging", CHARGING)],
+            Self::Fans => &[("Off", CALM), ("Running", WORKING)],
+            Self::Battery => &[("In use", DRAWN), ("At rest", CALM), ("Charging", WORKING)],
         }
     }
 

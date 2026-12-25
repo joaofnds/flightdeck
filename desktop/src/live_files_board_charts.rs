@@ -17,7 +17,7 @@ const PLAIN: [&str; 3] = ["#eef0f4", "#9aa1af", "#666d7b"];
 const DIRECTIONS: [&str; 2] = ["#dcc79a", "#94876b"];
 /// The colors of a stack's layers from its lowest up, as its parts come in a description. The
 /// third is warm, so that a thin layer between two grays is still found.
-const LAYERS: [&str; 4] = ["#c5cad4", "#8e95a3", "#e0b56a", "#4f5663"];
+const LAYERS: [&str; 4] = ["#949cac", "#6b7282", "#d3a75e", "#414754"];
 const PROCESSOR_HEAT: &str = "#ff9d5c";
 /// The opacity under a line that stands alone, and under each side of a mirrored graph.
 const FILL_ALONE: f32 = 0.13;
