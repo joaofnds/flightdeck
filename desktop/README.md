@@ -24,9 +24,10 @@ is paused, restarts after a failure or stopped, and offers Retry once it stops.
 
 To see how far a cleanup came, open Settings and look under Recording. The last pass
 shows how many expired files it removed and how many it could confirm remain. An unknown
-count means the pass could not check every candidate. A shorter retention period hides
-expired readings on the next query. Reclaiming the space can take several minutes or
-longer, since one pass removes at most 4,096 files and mixed files keep their newer ticks.
+count means the pass could not check every candidate. Settings asks before it saves a
+retention period that leaves out readings the recording holds. Such a period hides them on the
+next query. Reclaiming the space can take several minutes or longer, since one pass removes at
+most 4,096 files and mixed files keep their newer ticks.
 
 The app starts the helpers built beside it, so after `just bundle`,
 which builds the app and its helpers into `target/release`, the following commands run from the
@@ -306,10 +307,11 @@ Settings draws of the last cleanup under `cleanup`, the room the recording takes
 version under `version`, and under `progress` what this run recorded and lost, with how far each
 stage of the recording got, which Settings leaves out. Over a recording the user opened, `cleanup`
 and `progress` are null, since this run writes no such recording.
-`retention less|more` presses the
-control before or after the period's amount, and `retention minutes|hours|days` states the period
-in that unit. A window opened with `--files` keeps what is set in it only where `--preferences
-FOLDER` names a folder for it, while a period is saved to the recording the window shows.
+`retention less|more` presses the control before or after the period's amount, and `retention
+minutes|hours|days` states the period in that unit. Where a shorter period would delete readings,
+Settings asks first, which `page` answers under `question`, and `retention delete|keep` answers it.
+A window opened with `--files` keeps what is set in it only where `--preferences FOLDER` names a
+folder for it, while a period is saved to the recording the window shows.
 `retry-recording` presses Retry recording, which the window shows beside the notice of a
 recording that stopped. `page` answers that notice under `recording`, with whether the window
 draws the retry beside it, and under `notice` the window's own notice, such as why a folder did

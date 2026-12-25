@@ -15,7 +15,7 @@ use super::open_tests::open;
 use super::tests::{MORNING, window_from_files_on};
 use crate::live_dashboard::LiveDashboard;
 use crate::live_dashboard::input_tests::close_dashboard_window;
-use crate::live_projection::files_projection::tests::recording_path;
+use crate::live_projection::files_projection::tests::{append_every_reading, recording_path};
 use crate::live_settings_space::{SpaceUsed, settings_space_bytes};
 
 const HOUR_SECONDS: u64 = 3_600;
@@ -208,6 +208,82 @@ fn a_click_on_controls_drawn_before_an_open_changes_nothing_in_the_opened_record
     let periods = (period_seconds(&opened), period_seconds(&shown));
     assert_eq!(periods, (2 * HOUR_SECONDS, DAY_SECONDS));
     close_dashboard_window(&mut context, &page);
+}
+
+/// A recording that keeps its readings for three hours and holds two hours of them, and Settings
+/// open over it.
+fn two_hours_in_settings(
+    cx: &mut TestAppContext,
+    label: &str,
+) -> (PathBuf, Entity<LiveDashboard>, VisualTestContext) {
+    let recording = recording_holding(label, 3 * HOUR_SECONDS);
+    let directory = Recording::open(&recording).unwrap();
+    append_every_reading(&directory, [1; 16], MORNING - 2 * HOUR_SECONDS);
+    append_every_reading(&directory, [2; 16], MORNING);
+    let (page, mut context) =
+        window_from_files_on(cx, "everything", recording.clone(), MORNING + 3);
+    // The tick has the page read where the recording begins.
+    page.update(&mut context, LiveDashboard::tick);
+    context.run_until_parked();
+    open_settings(&page, &mut context);
+    (recording, page, context)
+}
+
+#[gpui::test]
+fn a_press_that_would_delete_readings_asks_first(cx: &mut TestAppContext) {
+    // Goal: no single press loses readings that nothing brings back.
+    // Method: over two hours of readings kept for three, press for less twice, and read the
+    // period saved and the question after each. The second press leaves an hour of them out.
+    let (recording, page, mut context) = two_hours_in_settings(cx, "files-retention-asks");
+    let asks = |context: &VisualTestContext| {
+        page.read_with(context, |page, _| page.settings_retention_question())
+    };
+    click(&mut context, "retention-unit:Minutes");
+    page.update(&mut context, |page, cx| {
+        for _ in 0..50 {
+            page.keep_readings_for_less(cx);
+        }
+    });
+    let harmless = (period_seconds(&recording), asks(&context));
+
+    click(&mut context, "retention-unit:Hours");
+    click(&mut context, "retention-decrease");
+    click(&mut context, "retention-decrease");
+
+    let harmful = (period_seconds(&recording), asks(&context));
+    let question = "This deletes every reading older than 1 hour.".to_owned();
+    assert_eq!(harmless, (130 * 60, None));
+    assert_eq!(harmful, (3 * HOUR_SECONDS, Some(question)));
+    assert!(context.debug_bounds("retention:1:Hours").is_some());
+    close_dashboard_window(&mut context, &page);
+}
+
+macro_rules! answer_cases {
+    ($($name:ident, $answer:literal, $hours:literal;)*) => {$(
+        #[gpui::test]
+        fn $name(cx: &mut TestAppContext) {
+            // Goal: the user's answer decides what the recording keeps, and ends the question.
+            // Method: over two hours of readings kept for three, press for less, press the answer,
+            // and read the period saved, the one shown and the question.
+            let (recording, page, mut context) =
+                two_hours_in_settings(cx, concat!("files-retention-", stringify!($name)));
+            click(&mut context, "retention-decrease");
+
+            click(&mut context, $answer);
+
+            let shown = concat!("retention:", $hours, ":Hours");
+            assert_eq!(period_seconds(&recording), $hours * HOUR_SECONDS);
+            assert!(context.debug_bounds(shown).is_some());
+            assert!(context.debug_bounds("retention-question").is_none());
+            close_dashboard_window(&mut context, &page);
+        }
+    )*};
+}
+
+answer_cases! {
+    deleting_the_readings_saves_the_shorter_period, "Delete them", 2;
+    keeping_the_readings_leaves_the_period, "Keep them", 3;
+    a_press_back_to_the_period_kept_asks_nothing, "retention-increase", 3;
 }
 
 /// A recording that holds a period of `seconds`.

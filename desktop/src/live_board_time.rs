@@ -239,6 +239,14 @@ impl LiveDashboard {
         self.strip_first().filter(|first| *first > kept)
     }
 
+    /// Whether the live recording may hold a reading older than the last `seconds`. One may whose
+    /// first second is unknown, or that is kept for longer than the charts reach.
+    pub(crate) fn recording_reaches(&self, seconds: u64) -> bool {
+        let known = self.strip_first().zip(self.files_live_second());
+        self.files_reach_cut().is_some()
+            || known.is_none_or(|(first, newest)| first + seconds <= newest)
+    }
+
     /// The range the charts are laid over, which is the user's unless that is the default one.
     pub(crate) fn laid_range(&self) -> Range {
         self.range_filled(self.range)

@@ -116,6 +116,8 @@ This document holds the rules they came down to. Check a page you build or chang
 - Keep the arrow over every button, as the Mac does, and the text cursor over a field.
 - Let Escape undo the last thing alone: the card, then the text searched for, then the page.
 - Open a menu right under its button.
+- Ask before a press deletes readings, beside the control that was pressed, and ask nothing where the
+  recording holds none it would delete. One press of the minus in Settings used to delete a day.
 
 ## How the details were found
 
@@ -136,5 +138,7 @@ This document holds the rules they came down to. Check a page you build or chang
 - Film a pause that lasts longer than half the range, and a graph whose readings grow fifty times.
   Each drew wrong pictures for a quarter of a second that no single picture showed.
 - Hold each button down for a picture, since one that never looks pressed shows in no other.
+- Press each control that can lose something twice in a row, since what the page knows of the
+  recording can change with the first press.
 - Follow something that ran for under a second, and open the recording of a Mac that slept. Both draw
   a reading with nothing beside it.

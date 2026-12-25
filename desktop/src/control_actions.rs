@@ -172,20 +172,29 @@ fn execute_retention(
     if !shown.settings_retention_changeable() {
         return Err("Settings changes nothing in a recording Flightdeck opened".into());
     }
+    let answers = matches!(press, RetentionPress::Delete | RetentionPress::Keep);
+    if answers && shown.settings_retention_question().is_none() {
+        return Err(format!("Settings asks nothing that {word} answers"));
+    }
 
     dashboard.update(cx, |dashboard, cx| match press {
         RetentionPress::Less => dashboard.keep_readings_for_less(cx),
         RetentionPress::More => dashboard.keep_readings_for_longer(cx),
         RetentionPress::Unit(unit) => dashboard.keep_readings_in(unit, cx),
+        RetentionPress::Delete => dashboard.retention_delete(cx),
+        RetentionPress::Keep => dashboard.retention_keep(cx),
     });
     Ok(Value::Null)
 }
 
-/// A control of the retention period: the one before its amount, the one after it, or a unit's.
+/// A control of the retention period: the one before its amount, the one after it, a unit's, or an
+/// answer to whether to delete readings.
 enum RetentionPress {
     Less,
     More,
     Unit(RetentionUnit),
+    Delete,
+    Keep,
 }
 
 /// The control of the retention period that `word` names.
@@ -196,8 +205,10 @@ fn retention_press_word(word: &str) -> Result<RetentionPress, String> {
         "minutes" => Ok(RetentionPress::Unit(RetentionUnit::Minutes)),
         "hours" => Ok(RetentionPress::Unit(RetentionUnit::Hours)),
         "days" => Ok(RetentionPress::Unit(RetentionUnit::Days)),
+        "delete" => Ok(RetentionPress::Delete),
+        "keep" => Ok(RetentionPress::Keep),
         _ => Err(format!(
-            "retention takes less, more, minutes, hours or days, not {word}"
+            "retention takes less, more, minutes, hours, days, delete or keep, not {word}"
         )),
     }
 }

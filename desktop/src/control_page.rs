@@ -74,10 +74,10 @@ impl LiveDashboard {
 
     /// What Settings shows, null while it is closed: the period the recording keeps its readings
     /// for, in the words the page gives it and as the amount and the unit its controls name, with
-    /// the notice under it, then what the page says of the last cleanup, the room the recording
-    /// takes, what this run recorded and lost, and the version, each null where the page draws
-    /// none. How far each stage of this run got stands beside what it recorded, for a check, since
-    /// the page leaves it out.
+    /// the question and the notice under it, then what the page says of the last cleanup, the room
+    /// the recording takes, what this run recorded and lost, and the version, each null where the
+    /// page draws none. How far each stage of this run got stands beside what it recorded, for a
+    /// check, since the page leaves it out.
     fn page_report_settings(&self, cx: &App) -> Value {
         if !self.settings.open {
             return Value::Null;
@@ -90,6 +90,7 @@ impl LiveDashboard {
                 "amount": retention.as_ref().map(|shown| shown.amount),
                 "unit": retention.as_ref().map(|shown| shown.unit),
                 "changeable": self.settings_retention_changeable(),
+                "question": self.settings_retention_question(),
                 "notice": self.settings_retention_notice(),
                 "cleanup": self.settings_cleanup(cx),
             },

@@ -1143,6 +1143,7 @@ fn settings_opens_settings_and_page_answers_what_it_shows(cx: &mut TestAppContex
             "amount": 1,
             "unit": "Days",
             "changeable": true,
+            "question": null,
             "notice": null,
             "cleanup": null,
         })
@@ -1226,18 +1227,40 @@ fn retention_keeps_readings_for_longer(cx: &mut TestAppContext) {
 #[gpui::test]
 fn retention_keeps_readings_for_less(cx: &mut TestAppContext) {
     // Goal: retention less takes one from the period's amount, as a press on the control before
-    // the amount does.
+    // the amount does, and retention delete answers what the page then asks.
     // Method: open Settings, lengthen the default period of a day to two, send retention less,
-    // and read the period from page.
+    // and read the period and the question from page, before retention delete and after it.
     let mut harness = ControlHarness::setup(cx);
     harness.driver.result("settings");
     harness.driver.result("retention more");
 
     harness.driver.result("retention less");
+    let asked = harness.driver.page()["settings"]["retention"].clone();
+    harness.driver.result("retention delete");
+
+    let answered = harness.driver.page()["settings"]["retention"].clone();
+    assert_eq!(asked["period"], "1 day");
+    assert_eq!(
+        asked["question"],
+        "This deletes every reading older than 1 day."
+    );
+    assert_eq!(answered["period"], "1 day");
+    assert_eq!(answered["question"], json!(null));
+    harness.teardown();
+}
+
+#[gpui::test]
+fn retention_answers_only_a_question_the_page_asks(cx: &mut TestAppContext) {
+    // Goal: an answer never lands on a question the user has not seen.
+    // Method: open Settings, which asks nothing, send retention delete, and read the reply.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.result("settings");
+
+    let reply = harness.driver.send("retention delete");
 
     assert_eq!(
-        harness.driver.page()["settings"]["retention"]["period"],
-        "1 day"
+        reply.as_deref(),
+        Some(r#"{"ok":false,"error":"Settings asks nothing that delete answers"}"#)
     );
     harness.teardown();
 }
@@ -1260,6 +1283,7 @@ fn retention_states_the_period_in_a_unit(cx: &mut TestAppContext) {
             "amount": 24,
             "unit": "Hours",
             "changeable": true,
+            "question": null,
             "notice": null,
             "cleanup": null,
         })
@@ -1279,8 +1303,8 @@ fn retention_refuses_a_press_the_page_has_no_control_for(cx: &mut TestAppContext
     assert_eq!(
         reply.as_deref(),
         Some(
-            "{\"ok\":false,\"error\":\"retention takes less, more, minutes, hours or days, \
-             not weeks\"}"
+            "{\"ok\":false,\"error\":\"retention takes less, more, minutes, hours, days, \
+             delete or keep, not weeks\"}"
         )
     );
     harness.teardown();
@@ -1331,6 +1355,7 @@ fn retention_refuses_the_period_of_an_opened_recording(cx: &mut TestAppContext) 
             "amount": 1,
             "unit": "Days",
             "changeable": false,
+            "question": null,
             "notice": null,
             "cleanup": null,
         })

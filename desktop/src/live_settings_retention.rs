@@ -13,16 +13,26 @@ use recording_files::retention::RetentionPeriod;
 
 use crate::charts::{self, ORANGE};
 use crate::live_board::ink;
-use crate::live_controls::{Ground, Lit};
+use crate::live_controls::{Ground, Lit, action};
 use crate::live_dashboard::LiveDashboard;
 use crate::live_settings::{settings_row, settings_value};
 use crate::live_source_mode::SourceMode;
 
 /// What the page shows of the period, and what a read or a save refused.
 pub(crate) struct RetentionChoice {
+    /// What the recording keeps.
     shown: Retention,
+    /// A shorter period the user pressed for that would delete readings, until they say whether to.
+    asked: Option<Retention>,
     notice: Option<RetentionNotice>,
     reading: Option<gpui::Task<()>>,
+}
+
+impl RetentionChoice {
+    /// The period the controls state.
+    fn stated(&self) -> Retention {
+        self.asked.unwrap_or(self.shown)
+    }
 }
 
 /// What went wrong with the period, with the error that says why.
@@ -39,6 +49,7 @@ impl Default for RetentionChoice {
         // recording process keeps by the same default.
         Self {
             shown: Retention::from_seconds(RetentionPeriod::DEFAULT.seconds()),
+            asked: None,
             notice: None,
             reading: None,
         }
@@ -149,6 +160,7 @@ impl LiveDashboard {
     /// Reads the period the recording holds, keeping the unit the user chose while it states the
     /// same period.
     pub(crate) fn open_settings_retention(&mut self, cx: &mut Context<Self>) {
+        self.settings.retention.asked = None;
         if self.settings.retention.reading.is_some() {
             return;
         }
@@ -177,6 +189,7 @@ impl LiveDashboard {
         // Opening a recording also supplies its period. Drop the pending task
         // so a late answer from the previous recording cannot replace it.
         self.settings.retention.reading = None;
+        self.settings.retention.asked = None;
         match period {
             Ok(seconds) => {
                 let choice = &mut self.settings.retention;
@@ -189,15 +202,47 @@ impl LiveDashboard {
         }
     }
 
-    /// Saves `retention` unless it lies outside what a period may be or the page shows a recording
-    /// the user opened. The page goes on showing the period the recording keeps when the save
-    /// fails, and says so.
+    /// Saves `retention`, or asks the user first where that deletes readings, since one press must
+    /// not lose what no other brings back. Nothing changes where it lies outside what a period may
+    /// be or the page shows a recording the user opened.
     fn set_retention(&mut self, retention: Retention, cx: &mut Context<Self>) {
         // A click the window took before a recording opened lands on controls it no longer shows.
-        if !self.settings_retention_changeable() {
+        if !self.settings_retention_changeable()
+            || RetentionPeriod::from_seconds(retention.seconds()).is_none()
+        {
             return;
         }
 
+        let deletes = self.set_retention_deletes(retention);
+        self.settings.retention.asked = deletes.then_some(retention);
+        if !deletes {
+            self.set_retention_save(retention, cx);
+        }
+        cx.notify();
+    }
+
+    /// Whether the recording may hold a reading that `retention` no longer keeps.
+    fn set_retention_deletes(&self, retention: Retention) -> bool {
+        retention.seconds() < self.settings.retention.shown.seconds()
+            && self.recording_reaches(retention.seconds())
+    }
+
+    /// Saves the shorter period the user pressed for, which deletes the readings it no longer
+    /// keeps.
+    pub(crate) fn retention_delete(&mut self, cx: &mut Context<Self>) {
+        if let Some(asked) = self.settings.retention.asked.take() {
+            self.set_retention_save(asked, cx);
+        }
+    }
+
+    /// Leaves the recording as it is, and the period it had.
+    pub(crate) fn retention_keep(&mut self, cx: &mut Context<Self>) {
+        self.settings.retention.asked = None;
+        cx.notify();
+    }
+
+    /// The page goes on showing the period the recording keeps when the save fails, and says so.
+    fn set_retention_save(&mut self, retention: Retention, cx: &mut Context<Self>) {
         let Some(recording) = self.files_shown_recording() else {
             return;
         };
@@ -222,19 +267,19 @@ impl LiveDashboard {
 
     /// Takes one from the period's amount, as a press on the control before the amount does.
     pub(crate) fn keep_readings_for_less(&mut self, cx: &mut Context<Self>) {
-        let shown = self.settings.retention.shown;
-        self.set_retention(shown.with_amount(shown.amount - 1), cx);
+        let stated = self.settings.retention.stated();
+        self.set_retention(stated.with_amount(stated.amount - 1), cx);
     }
 
     /// Adds one to the period's amount, as a press on the control after the amount does.
     pub(crate) fn keep_readings_for_longer(&mut self, cx: &mut Context<Self>) {
-        let shown = self.settings.retention.shown;
-        self.set_retention(shown.with_amount(shown.amount + 1), cx);
+        let stated = self.settings.retention.stated();
+        self.set_retention(stated.with_amount(stated.amount + 1), cx);
     }
 
     /// States the period in `unit`, as a press on the unit's control does.
     pub(crate) fn keep_readings_in(&mut self, unit: RetentionUnit, cx: &mut Context<Self>) {
-        self.set_retention(self.settings.retention.shown.in_unit(unit), cx);
+        self.set_retention(self.settings.retention.stated().in_unit(unit), cx);
     }
 
     /// Whether the page may change the period of the recording it saves to, which it leaves as it
@@ -264,12 +309,21 @@ impl LiveDashboard {
             return None;
         }
 
-        let shown = self.settings.retention.shown;
+        let shown = self.settings.retention.stated();
         Some(RetentionShown {
             amount: shown.amount,
             unit: shown.unit.label(),
             period: shown.stated(),
         })
+    }
+
+    /// What the page asks before it deletes readings, none while it asks nothing.
+    pub(crate) fn settings_retention_question(&self) -> Option<String> {
+        let asked = self.settings.retention.asked?;
+        Some(format!(
+            "This deletes every reading older than {}.",
+            asked.stated()
+        ))
     }
 
     /// What the page says went wrong with the period, none where nothing did.
@@ -304,10 +358,12 @@ impl LiveDashboard {
             row.child(settings_value(self.settings.retention.shown.stated()))
         };
 
-        row.children(
-            self.settings_retention_notice()
-                .map(settings_view_retention_notice),
-        )
+        let question = self.settings_retention_question();
+        row.children(question.map(|question| settings_view_retention_question(question, cx)))
+            .children(
+                self.settings_retention_notice()
+                    .map(settings_view_retention_notice),
+            )
     }
 
     fn settings_retention_description(&self) -> &'static str {
@@ -323,7 +379,7 @@ impl LiveDashboard {
     }
 
     fn settings_view_retention_controls(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let shown = self.settings.retention.shown;
+        let shown = self.settings.retention.stated();
 
         div()
             .flex()
@@ -436,6 +492,37 @@ fn settings_retention_control(id: &'static str, label: &'static str) -> Stateful
         .text_size(px(12.0))
         .text_color(rgb(ink::LABEL))
         .lit_words(Ground::Raised)
+}
+
+/// What a press would delete, and the two answers.
+fn settings_view_retention_question(
+    question: String,
+    cx: &mut Context<LiveDashboard>,
+) -> impl IntoElement {
+    let keep = action("Keep them").on_click(cx.listener(|page, _, _, cx| page.retention_keep(cx)));
+    let delete =
+        action("Delete them").on_click(cx.listener(|page, _, _, cx| page.retention_delete(cx)));
+
+    div()
+        .id("retention-question")
+        .debug_selector(|| "retention-question".into())
+        .role(gpui::Role::Alert)
+        .aria_label(question.clone())
+        .w_full()
+        .flex()
+        .items_center()
+        .gap(px(8.0))
+        .text_size(px(12.0))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_size(px(13.0))
+                .text_color(rgb(ORANGE))
+                .child(question),
+        )
+        .child(keep)
+        .child(delete)
 }
 
 fn settings_view_retention_notice(notice: String) -> impl IntoElement {

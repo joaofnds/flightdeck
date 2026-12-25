@@ -964,9 +964,11 @@ fn returning_from_settings_uses_the_shorter_period_before_a_watch_wake(cx: &mut 
 
     page.update(&mut context, LiveDashboard::open_settings);
     context.run_until_parked();
-    let button = context.debug_bounds("retention-decrease").unwrap();
-    context.simulate_click(button.center(), Modifiers::none());
-    context.run_until_parked();
+    for control in ["retention-decrease", "Delete them"] {
+        let button = context.debug_bounds(control).unwrap();
+        context.simulate_click(button.center(), Modifiers::none());
+        context.run_until_parked();
+    }
     assert!(context.debug_bounds("retention:2:Minutes").is_some());
     // Read the first frame's inputs before the watcher or a worker can run.
     let first = page.update(&mut context, |page, cx| {

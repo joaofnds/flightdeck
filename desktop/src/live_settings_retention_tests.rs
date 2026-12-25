@@ -136,13 +136,16 @@ fn raising_the_amount_saves_a_longer_period(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn lowering_the_amount_saves_a_shorter_period(cx: &mut TestAppContext) {
-    // Goal: the user can shorten the period, which is what deletes readings sooner.
-    // Method: lower the amount through a click and read the recording's period.
+fn lowering_the_amount_asks_where_the_recording_was_not_read_yet(cx: &mut TestAppContext) {
+    // Goal: the user can shorten the period, and never loses a reading the page did not know of.
+    // Method: lower the amount over a recording the page has read nothing of, read the
+    // recording's period, answer that the readings may go, and read it again.
     let root = RetentionRoot::holding(3 * 3_600);
     let mut harness = root.page(cx);
 
     harness.driver.click_control("retention-decrease");
+    assert_eq!(root.period_seconds(), 3 * 3_600);
+    harness.driver.click_control("Delete them");
 
     assert!(harness.driver.reading_is_visible("retention:2:Hours"));
     assert_eq!(root.period_seconds(), 2 * 3_600);
