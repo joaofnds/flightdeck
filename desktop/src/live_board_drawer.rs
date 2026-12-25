@@ -304,7 +304,8 @@ fn happened_sketch() -> Div {
         .children([0.7, 0.9, 0.5].map(row))
 }
 
-/// Two columns of names and readings, as This Mac draws them.
+/// Two columns of names and readings, as This Mac draws them. Its rows end below a name of two
+/// lines, as both modules drawn so have.
 fn facts_sketch() -> Div {
     let fact = |share: f32| {
         let name = div().w(relative(share)).h(px(3.0)).bg(rgb(ink::OTHER_APPS));
@@ -312,7 +313,7 @@ fn facts_sketch() -> Div {
         div().flex().justify_between().child(name).child(reading)
     };
     let column = || {
-        let facts = [0.5, 0.35, 0.45, 0.3].map(fact);
+        let facts = [0.5, 0.35, 0.45].map(fact);
         div()
             .flex_1()
             .flex()
