@@ -162,7 +162,7 @@ fn disk_busy(lines: &Lines, seconds: Range<u64>) -> Happening {
     let leader = leader.filter(|app| moved(app) > 0.0);
     let most = leader.map_or_else(String::new, |app| {
         let rate = Format::Rate.reading(Some(moved(app)));
-        format!(", {} the most at {rate}", app.name)
+        format!(", with {} ahead at {rate}", app.name)
     });
     let leader = leader.filter(|app| share(moved(app), whole) >= LED_SHARE_MIN);
     let rates = usual_and_most(&lines.disk.reads, &seconds, Format::Rate);
@@ -229,7 +229,7 @@ fn memory_grew(lines: &Lines, range: &Range<u64>, seconds: Range<u64>) -> Option
     };
     let whose = leader.map_or_else(String::new, |(app, grew)| {
         let grew = Format::Gigabytes.reading(Some(grew));
-        format!(", {} by {grew}", app.name)
+        format!(", with {} up by {grew}", app.name)
     });
     Some(Happening {
         seconds,

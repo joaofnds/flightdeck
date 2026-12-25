@@ -159,7 +159,7 @@ fn the_disk_names_an_app_only_where_it_moved_half_of_the_data() {
         [said(
             minutes(5..7),
             "The disk was busy",
-            &format!("{rates}, Copier the most at 90 MB/s")
+            &format!("{rates}, with Copier ahead at 90 MB/s")
         )]
     );
 }
@@ -222,7 +222,7 @@ fn memory_that_grew_says_by_how_much_and_whose_most_of_it_was() {
         [said(
             climb,
             "Memory grew by 8.0 GB",
-            "Reached 28 of 48 GB, Builder by 6.0 GB"
+            "Reached 28 of 48 GB, with Builder up by 6.0 GB"
         )]
     );
 }
