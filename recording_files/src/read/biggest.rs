@@ -44,20 +44,29 @@ pub(super) struct Folded {
 }
 
 impl Folded {
-    /// The owners of `keys`, which `apart` keeps apart or not, by number.
-    pub(super) fn of(keys: &[(KeyKind, Vec<u8>)], apart: &[bool]) -> Self {
-        assert_eq!(keys.len(), apart.len());
-        let mut kept: Vec<_> = (keys.iter().zip(apart))
-            .map(|(key, apart)| if *apart { key.clone() } else { others() })
-            .collect();
-        let owners = kept.clone();
-        kept.sort_unstable();
-        kept.dedup();
-        let owner_of = owners.iter().map(|key| {
-            let Ok(index) = kept.binary_search(key) else {
-                unreachable!("each owner kept apart and the others have a key");
-            };
-            u32_from_usize(index)
+    /// The owners of `keys`, sorted and each once, by number, none for one that counts with the
+    /// others.
+    pub(super) fn of(keys: impl Iterator<Item = Option<(KeyKind, Vec<u8>)>>) -> Self {
+        let others = others();
+        let mut kept = Vec::new();
+        let mut places = Vec::with_capacity(keys.size_hint().0);
+        for key in keys {
+            let key = key.filter(|key| *key != others);
+            places.push(key.is_some().then(|| u32_from_usize(kept.len())));
+            kept.extend(key);
+        }
+        assert!(kept.is_sorted_by(|key, next| key < next));
+
+        let together = kept.partition_point(|key| *key < others);
+        let shares = places.contains(&None);
+        if shares {
+            kept.insert(together, others);
+        }
+        let together = u32_from_usize(together);
+        let owner_of = places.into_iter().map(|place| match place {
+            Some(place) if shares && place >= together => place.strict_add(1),
+            Some(place) => place,
+            None => together,
         });
         Self {
             owner_of: owner_of.collect(),

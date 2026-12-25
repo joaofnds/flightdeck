@@ -4,13 +4,12 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use super::Points;
-use super::apps::{FileOwners, RowOwners, owners_kept, row_totals};
-use super::biggest::{biggest, others};
+use super::apps::{FileOwners, UnnamedOwners, owners_kept, row_totals};
 use super::question::{Asked, Question, Ranking};
 use super::room::Room;
 use crate::ReadAt;
+use crate::ReadError;
 use crate::apps::{AppGrouping, KeyKind};
-use crate::convert::{u32_from_usize, usize_from_u32};
 use crate::level::Level;
 use crate::minute::members::SelectedStatuses;
 use crate::minute::{MinuteFile, OwnerRows, RowReadings, SpanTotals, ids};
@@ -18,7 +17,6 @@ use crate::names::FileName;
 use crate::open_file::DecodedFile;
 use crate::period::{Period, PeriodFile};
 use crate::summary::AppSummary;
-use crate::{ReadError, Refusal};
 
 /// The buffers one file decodes through: a minute file's prefix, header and columns, the seconds
 /// and rows of a minute file, the header of an open file, and an hour and a day file's columns.
@@ -119,8 +117,10 @@ impl FileDecoder {
         }
         let owners = self.rows_decode(file, asked)?;
         let (tables, rows) = (&self.decoded.tables, &self.rows);
+        let grouping = self.grouping.get_or_insert_with(AppGrouping::new);
         let retention = (points.kept_from, tables.retention_offset_ns);
         for (question, owners) in asked.unsaved().zip(owners) {
+            let owners = owners.named(question, (grouping, tables));
             for ranking in Question::rankings(question) {
                 let mut read = if rows.hold(ranking.measured()) {
                     owners.minute_seconds(tables, rows, ranking, retention)
@@ -150,8 +150,16 @@ impl FileDecoder {
         self.minute.decode_machine(file, &mut self.decoded, &[])?;
         let owners = self.rows_decode(file, asked)?;
         let (tables, rows) = (&self.decoded.tables, &self.rows);
+        let grouping = self.grouping.get_or_insert_with(AppGrouping::new);
         let mut questions = Vec::new();
         for (question, owners) in asked.unsaved().zip(owners) {
+            // The thread that read the minute does this, since it adds the rows to its file's
+            // answer while the threads of the file's other minutes wait.
+            let owners = if question.ranks_biggest() {
+                owners.minute_folded(question, (grouping, tables), rows)?
+            } else {
+                owners.named(question, (grouping, tables))
+            };
             let mut rankings = Vec::new();
             let counted = owners.minute_counted();
             for ranking in Question::rankings(question) {
@@ -161,14 +169,9 @@ impl FileDecoder {
                     None
                 });
             }
-            let rows = QuestionRows {
+            questions.push(QuestionRows {
                 keys: owners.into_keys(),
                 rankings,
-            };
-            questions.push(if question.ranks_biggest() {
-                rows.folded(question)?
-            } else {
-                rows
             });
         }
         Ok(MinuteRows {
@@ -184,8 +187,10 @@ impl FileDecoder {
         &mut self,
         file: &(impl ReadAt + ?Sized),
         asked: Asked<'_>,
-    ) -> Result<Vec<RowOwners>, ReadError> {
-        self.rows.clear();
+    ) -> Result<Vec<UnnamedOwners>, ReadError> {
+        // Naming the owners takes about the room of the rows, so each thread of a read would hold
+        // both at once if the last minute's rows kept theirs.
+        self.rows = OwnerRows::default();
         let named = match self.minute.decode_owners(file, &mut self.decoded) {
             Ok(()) => true,
             Err(ReadError::Refused) => false,
@@ -195,7 +200,7 @@ impl FileDecoder {
         let grouping = self.grouping.get_or_insert_with(AppGrouping::new);
         grouping.group(tables);
         let owners: Vec<_> = (asked.unsaved())
-            .map(|question| RowOwners::new(question, grouping, tables))
+            .map(|question| UnnamedOwners::new(question, grouping, tables))
             .collect();
         if !named {
             return Ok(owners);
@@ -203,7 +208,7 @@ impl FileDecoder {
 
         let measures = asked.unsaved().flat_map(Question::rankings);
         let wanted = RowReadings::of(measures.map(Ranking::measured));
-        if !owners.iter().any(RowOwners::counts_anyone) {
+        if !owners.iter().any(UnnamedOwners::counts_anyone) {
             // Most minutes of a long range never ran the one process a graph follows.
             self.rows.hold_nobody(wanted);
             return Ok(owners);
@@ -229,53 +234,6 @@ pub(super) struct QuestionRows {
     /// Under each of the question's measures, the summary of each owner, by its index in `keys`,
     /// over each span it had a member in, none under a measure whose readings failed their checks.
     pub(super) rankings: Vec<Option<Vec<(u32, u64, AppSummary)>>>,
-}
-
-impl QuestionRows {
-    /// These rows under `question`, which ranks the biggest, with the owners that did little over
-    /// the minute counted together. The thread that read the minute does this, since it adds the
-    /// rows to its file's answer while the threads of the file's other minutes wait.
-    fn folded(self, question: &Arc<Question>) -> Result<Self, Refusal> {
-        assert!(question.ranks_biggest());
-        let sums = (self.rankings.iter().flatten())
-            .map(|rows| rows.iter().map(|(owner, _, read)| (*owner, read.sum)));
-        let apart = biggest(self.keys.len(), sums);
-
-        let mut keys = Vec::new();
-        let mut owner_of = Vec::with_capacity(self.keys.len());
-        for (key, apart) in self.keys.into_iter().zip(apart) {
-            owner_of.push(apart.then_some(u32_from_usize(keys.len())));
-            if apart {
-                keys.push(key);
-            }
-        }
-        let together = u32_from_usize(keys.len());
-        if keys.len() < owner_of.len() {
-            keys.push(others());
-        }
-
-        let mut rankings = Vec::new();
-        for (ranking, rows) in Question::rankings(question).zip(self.rankings) {
-            let Some(rows) = rows else {
-                rankings.push(None);
-                continue;
-            };
-            let mut kept = Vec::new();
-            let mut little = BTreeMap::<u64, AppSummary>::new();
-            for (owner, span, summary) in rows {
-                match owner_of[usize_from_u32(owner)] {
-                    Some(owner) => kept.push((owner, span, summary)),
-                    None => little
-                        .entry(span)
-                        .or_default()
-                        .merge(ranking.kind(), &summary)?,
-                }
-            }
-            kept.extend((little.into_iter()).map(|(span, summary)| (together, span, summary)));
-            rankings.push(Some(kept));
-        }
-        Ok(Self { keys, rankings })
-    }
 }
 
 /// The ids of the columns of a minute file that hold the seconds of the owners the files keep sums
@@ -318,12 +276,12 @@ pub(super) fn rows_owners(
     let grouping = grouping.get_or_insert_with(AppGrouping::new);
     grouping.group(&decoded.tables);
     for question in asked.questions {
-        let owners = RowOwners::new(question, grouping, &decoded.tables);
+        let owners = UnnamedOwners::new(question, grouping, &decoded.tables);
         let folded = folds && question.folds();
         let owners = if folded {
-            owners.folded(decoded, question)
+            owners.folded(question, grouping, decoded)
         } else {
-            owners
+            owners.named(question, (grouping, &decoded.tables))
         };
         for ranking in Question::rankings(question) {
             let first = points.owners.len();

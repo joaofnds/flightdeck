@@ -1993,7 +1993,8 @@ impl Reader {
         for points in sealed.iter().map(|file| &file.points).chain(kept) {
             row_bytes.charge(row_owners_bytes(&points.owners))?;
         }
-        let decoded = self.files_decoded(unread.len(), |decoder, index| {
+        let files = (unread.len(), self.decode_threads);
+        let decoded = self.files_decoded(files, |decoder, index| {
             let name = unread[index];
             let file = listing.opened(name)?;
             opened.fetch_add(1, AtomicOrdering::Relaxed);
@@ -2038,10 +2039,10 @@ impl Reader {
     }
 
     /// What `decode` makes of each of `count` files by its index, in their order. It decodes them
-    /// on several threads.
+    /// on at most `threads` threads.
     fn files_decoded<T: Send>(
         &mut self,
-        count: usize,
+        (count, threads): (usize, usize),
         decode: impl Fn(&mut FileDecoder, usize) -> T + Sync,
     ) -> Result<Vec<T>, ReadError> {
         self.owner.check()?;
@@ -2052,7 +2053,7 @@ impl Reader {
 
         // A read of many files comes after a long hide or a range switch, so the other threads'
         // decoders end with it rather than hold a minute's rows each in the app's footprint.
-        let mut helpers: Vec<FileDecoder> = (1..count.min(self.decode_threads))
+        let mut helpers: Vec<FileDecoder> = (1..count.min(threads))
             .map(|_| FileDecoder::new())
             .collect();
         files_decoded_on_threads(

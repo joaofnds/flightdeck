@@ -889,7 +889,8 @@ impl Reader {
 
         let rows = SharedBudget::new(left);
         let opened = AtomicU64::new(0);
-        let decoded = self.files_decoded(unread.len(), |decoder, index| {
+        let files = (unread.len(), self.decode_threads);
+        let decoded = self.files_decoded(files, |decoder, index| {
             let name = unread[index];
             let mut missing = BTreeSet::new();
             let file = rows.check().and_then(|()| listing.opened(&name));

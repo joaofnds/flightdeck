@@ -14,9 +14,9 @@ use crate::lifecycle::{Outcome, no_steps};
 use crate::machine::code;
 use crate::names::FileName;
 use crate::second::{
-    Absence, Attribution, COALITION_READINGS, FAULTS, MachineValue, PROCESS_READINGS,
-    PROGRAM_UNREAD, ProcessIdentity, ProgramUnavailable, Second, SecondCoalition, SecondProcess,
-    Series, Usage,
+    Absence, Attribution, COALITION_READINGS, FAULTS, FOOTPRINT_BYTES, MachineValue,
+    PROCESS_READINGS, PROGRAM_UNREAD, ProcessIdentity, ProgramUnavailable, Second, SecondCoalition,
+    SecondProcess, Series, Usage,
 };
 
 /// The seconds each of the recording's two runs reads.
@@ -149,13 +149,15 @@ pub(super) fn sealed(scratch: &Scratch) -> (PathBuf, (Process, Mac)) {
 }
 
 /// The sealed recording of a Mac that also starts `CROWD` processes every second, each of which
-/// exits before the next. One of two faulted a page, and macOS gives no faults of the other.
+/// exits before the next and holds a byte. One of two faulted a page, and macOS gives no faults of
+/// the other.
 pub(super) fn sealed_crowded(scratch: &Scratch) -> (PathBuf, (Process, Mac)) {
     seal(recorded_beside(scratch, |second, (run, tick)| {
         let before = (u64::from(run) * RUN_SECONDS + tick) * u64::from(CROWD);
         for number in before..before + u64::from(CROWD) {
             let mut readings = [0; PROCESS_READINGS];
             readings[FAULTS] = 1;
+            readings[FOOTPRINT_BYTES] = 1;
             let mut usage = Usage::read(readings);
             if number % 2 == 0 {
                 usage.withhold(FAULTS, Absence::Gone);

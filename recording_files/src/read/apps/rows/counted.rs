@@ -2,11 +2,12 @@
 use model::programs::AppKey;
 
 use super::super::owners_asked_group_key;
-use super::super::processes::ProcessNamed;
-use super::RowOwners;
+use super::super::processes::{ProcessLifetime, process_key};
+use super::{RowNumbers, RowOwners};
 use crate::apps::{AppGrouping, KeyKind, slice};
 use crate::convert::{u32_from_usize, usize_from_u32};
 use crate::open_file::OpenTables;
+use crate::read::biggest::{Folded, biggest};
 use crate::read::question::{By, Question};
 
 /// What names an owner in a file's tables.
@@ -18,7 +19,18 @@ enum Counted {
     Process(u32),
 }
 
-impl RowOwners {
+/// The owners a question ranks in one file, of which the processes have no keys yet. A minute of
+/// builds runs over fifty thousand processes, and a question of the biggest counts most of them
+/// together, so it names those it keeps apart once it knows them.
+pub(in crate::read) struct UnnamedOwners {
+    pub(super) numbers: RowNumbers,
+    /// The keys of the owners that are no process, sorted, each once. Their numbers come first.
+    keys: Vec<(KeyKind, Vec<u8>)>,
+    /// An entry of the file's tables for each process, in the order of their keys.
+    processes: Vec<u32>,
+}
+
+impl UnnamedOwners {
     /// The owners of `question` in the file whose tables are `tables`, which `grouping` last
     /// grouped, by the seal's rule.
     pub(in crate::read) fn new(
@@ -30,47 +42,166 @@ impl RowOwners {
         assert_eq!(grouping.coalition_group.len(), tables.coalitions.len());
         let (processes, coalitions) = new_counted(question, grouping, tables);
         let mut numbers = Numbers::new(grouping);
-        let mut met: Vec<_> = (processes.iter().chain(&coalitions).flatten())
-            // Any number marks it as met until its key has one.
-            .filter(|&&owner| numbers.of(owner).replace(0).is_none())
-            .map(|&owner| match owner {
-                Counted::Group(_) => (None, owner),
-                Counted::Process(number) => (Some(new_process(number, grouping, tables)), owner),
-            })
-            .collect();
-        met.sort_unstable();
-        let mut keyed: Vec<_> = (met.into_iter())
-            .map(|(_, owner)| {
-                let key = new_key(question, owner, grouping, tables);
-                let key = if question.leaves_out(&key) {
-                    (KeyKind::Ungrouped, Vec::new())
-                } else {
-                    key
-                };
-                (key, owner)
-            })
-            .collect();
-        // A stable sort takes a run already in order as it is, and the processes are one.
-        keyed.sort();
-        let mut keys: Vec<(KeyKind, Vec<u8>)> = Vec::new();
-        for (key, owner) in keyed {
-            if keys.last() != Some(&key) {
-                keys.push(key);
-            }
-            *numbers.of(owner) = Some(u32_from_usize(keys.len().strict_sub(1)));
-        }
-        let mut numbered = |owners: Vec<Option<Counted>>| {
-            (owners.into_iter())
-                .map(|owner| *numbers.of(owner?))
+        let counted = || processes.iter().chain(&coalitions).flatten();
+        let keys = new_groups(&mut numbers, counted(), question, (grouping, tables));
+        let first_processes =
+            new_processes(&mut numbers, (keys.len(), counted()), grouping, tables);
+        let mut numbered = |owners: &[Option<Counted>]| {
+            (owners.iter())
+                .map(|owner| *numbers.of((*owner)?))
                 .collect()
         };
         Self {
-            by: question.by(),
-            processes: numbered(processes),
-            coalitions: numbered(coalitions),
+            numbers: RowNumbers {
+                by: question.by(),
+                processes: numbered(&processes),
+                coalitions: numbered(&coalitions),
+            },
             keys,
+            processes: first_processes,
         }
     }
+
+    pub(super) fn count(&self) -> usize {
+        self.keys.len().strict_add(self.processes.len())
+    }
+
+    /// Whether a process or a coalition of the file counts for one of them.
+    pub(in crate::read) fn counts_anyone(&self) -> bool {
+        self.count() > 0
+    }
+
+    /// These owners with their keys.
+    pub(in crate::read) fn named(
+        self,
+        question: &Question,
+        (grouping, tables): (&AppGrouping, &OpenTables),
+    ) -> RowOwners {
+        let apart = vec![true; self.count()];
+        self.named_apart(question, &apart, (grouping, tables))
+    }
+
+    /// These owners with their keys, with those that did little by every one of `read`, which give
+    /// what each owner read of a measure, counted together.
+    pub(super) fn named_biggest(
+        self,
+        question: &Question,
+        read: &[Vec<i64>],
+        (grouping, tables): (&AppGrouping, &OpenTables),
+    ) -> RowOwners {
+        let rankings = (read.iter()).map(|sums| (0_u32..).zip(sums.iter().copied()));
+        let apart = biggest(self.count(), rankings);
+        self.named_apart(question, &apart, (grouping, tables))
+    }
+
+    /// These owners with the keys of those that `apart` keeps apart and `question` does not leave
+    /// out, and the others counted together.
+    fn named_apart(
+        self,
+        question: &Question,
+        apart: &[bool],
+        (grouping, tables): (&AppGrouping, &OpenTables),
+    ) -> RowOwners {
+        let (apart_groups, apart_processes) = apart.split_at(self.keys.len());
+        let groups =
+            (self.keys.into_iter().zip(apart_groups)).map(|(key, apart)| apart.then_some(key));
+        let processes = (self.processes.iter().zip(apart_processes)).map(|(&process, apart)| {
+            apart.then(|| {
+                let identity = &tables.processes[usize_from_u32(process)].identity;
+                process_key(tables.boot, identity, program(process, grouping, tables))
+            })
+        });
+        let keys = groups.chain(processes);
+        let folded = Folded::of(keys.map(|key| key.filter(|key| !question.leaves_out(key))));
+
+        let renumbered = |owners: Vec<Option<u32>>| {
+            (owners.into_iter())
+                .map(|owner| Some(folded.owner_of[usize_from_u32(owner?)]))
+                .collect()
+        };
+        RowOwners {
+            numbers: RowNumbers {
+                by: self.numbers.by,
+                processes: renumbered(self.numbers.processes),
+                coalitions: renumbered(self.numbers.coalitions),
+            },
+            keys: folded.keys,
+        }
+    }
+}
+
+/// Numbers the groups among `counted` by their keys, and returns the keys, sorted, each once.
+fn new_groups<'counted>(
+    numbers: &mut Numbers,
+    counted: impl Iterator<Item = &'counted Counted>,
+    question: &Question,
+    (grouping, tables): (&AppGrouping, &OpenTables),
+) -> Vec<(KeyKind, Vec<u8>)> {
+    let mut keyed = Vec::new();
+    for &owner in counted {
+        // Any number marks it as met until its key has one.
+        if let Counted::Group(group) = owner
+            && numbers.of(owner).replace(0).is_none()
+        {
+            keyed.push((new_groups_key(question, group, grouping, tables), owner));
+        }
+    }
+    keyed.sort();
+    let mut keys: Vec<(KeyKind, Vec<u8>)> = Vec::new();
+    for (key, owner) in keyed {
+        if keys.last() != Some(&key) {
+            keys.push(key);
+        }
+        *numbers.of(owner) = Some(u32_from_usize(keys.len().strict_sub(1)));
+    }
+    keys
+}
+
+/// Numbers the processes among `counted` from `first` in the order of their keys, and returns an
+/// entry of each. A minute has an entry for each second it saw a process macOS gave no unique ID,
+/// up to a hundred thousand of them.
+fn new_processes<'counted>(
+    numbers: &mut Numbers,
+    (first, counted): (usize, impl Iterator<Item = &'counted Counted>),
+    grouping: &AppGrouping,
+    tables: &OpenTables,
+) -> Vec<u32> {
+    // Sorting looks at the lifetimes over and over, so they stand beside the entries, and growing
+    // the list to its length would hold it twice over on each thread of a read.
+    let mut met: Vec<(ProcessLifetime, u32)> = Vec::with_capacity(tables.processes.len());
+    met.extend(counted.filter_map(|&owner| match owner {
+        Counted::Group(_) => None,
+        Counted::Process(process) => {
+            let identity = &tables.processes[usize_from_u32(process)].identity;
+            Some((ProcessLifetime::new(identity), process))
+        }
+    }));
+    let program = |process| program(process, grouping, tables);
+    met.sort_unstable_by(|one, next| {
+        (one.0.cmp(&next.0)).then_with(|| program(one.1).cmp(program(next.1)))
+    });
+
+    let same = |one: &(_, _), next: &(_, _)| one.0 == next.0 && program(one.1) == program(next.1);
+    let mut processes = Vec::new();
+    for entries in met.chunk_by(same) {
+        let number = u32_from_usize(first.strict_add(processes.len()));
+        for &(_, process) in entries {
+            *numbers.of(Counted::Process(process)) = Some(number);
+        }
+        processes.push(entries[0].1);
+    }
+    processes
+}
+
+/// The name of the program the process of this number ran.
+fn program<'tables>(
+    process: u32,
+    grouping: &AppGrouping,
+    tables: &'tables OpenTables,
+) -> &'tables [u8] {
+    let group = grouping.process_group[usize_from_u32(process)];
+    let group = &grouping.groups[usize_from_u32(group)];
+    slice(&tables.program_text, &group.name)
 }
 
 /// The number of each owner a file's tables name, none before it has one. A minute of builds
@@ -162,31 +293,15 @@ fn shows(name: &[u8], text: &str) -> bool {
     shown.to_lowercase().contains(text)
 }
 
-/// What names the process of this number. A busy minute has thousands, and sorting their keys
-/// byte by byte took a quarter of the time its rows did.
-fn new_process<'tables>(
-    number: u32,
-    grouping: &AppGrouping,
-    tables: &'tables OpenTables,
-) -> ProcessNamed<'tables> {
-    let number = usize_from_u32(number);
-    let group = &grouping.groups[usize_from_u32(grouping.process_group[number])];
-    let name = slice(&tables.program_text, &group.name);
-    ProcessNamed::new(&tables.processes[number].identity, name)
-}
-
-/// The key of `owner`, which `question` ranks.
-fn new_key(
+/// The key of the owner a process group counts for, which `question` ranks.
+fn new_groups_key(
     question: &Question,
-    owner: Counted,
+    group: u32,
     grouping: &AppGrouping,
     tables: &OpenTables,
 ) -> (KeyKind, Vec<u8>) {
-    let group = match owner {
-        Counted::Group(group) => &grouping.groups[usize_from_u32(group)],
-        Counted::Process(number) => return new_process(number, grouping, tables).key(tables.boot),
-    };
     let text = &tables.program_text;
+    let group = &grouping.groups[usize_from_u32(group)];
     let app = &grouping.apps[usize_from_u32(group.app)];
     match question.by() {
         By::App => (app.kind, slice(text, &app.key).to_vec()),

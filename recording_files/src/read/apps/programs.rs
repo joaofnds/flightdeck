@@ -78,7 +78,8 @@ impl Programs {
 
         let rankings = read.iter().map(|sums| (0_u32..).zip(sums.iter().copied()));
         let apart = biggest(programs.keys.len(), rankings);
-        let folded = Folded::of(&programs.keys, &apart);
+        let keys = (programs.keys.into_iter()).zip(apart);
+        let folded = Folded::of(keys.map(|(key, apart)| apart.then_some(key)));
         Ok(Self {
             owner_of: (programs.owner_of.iter())
                 .map(|&owner| folded.owner_of[usize_from_u32(owner)])

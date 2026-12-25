@@ -16,6 +16,13 @@ use crate::read::{MINUTE_SECONDS, minute_seconds};
 mod file_rows;
 use file_rows::FileRows;
 
+/// The threads a read adds up the rows of its minutes on at most. A minute of builds names over a
+/// hundred thousand processes, which take each thread about 20 MB, and the app may hold 416 MiB
+/// (docs/implementation-plan.md, Desktop memory). On an 18-core Mac, with every page opened first,
+/// the app peaked at 403 to 422 MiB while six threads read a day of builds, and at 393 to 402
+/// while five did, in 3.6 s.
+const ROWS_THREADS_MAX: usize = 5;
+
 /// A minute file whose rows count for file `file` of those a pass answers.
 struct RowMinute {
     file: usize,
@@ -102,7 +109,8 @@ impl Reader {
             stopped: AtomicBool::new(false),
             opened: AtomicU64::new(0),
         };
-        let read = self.files_decoded(minutes.len(), |decoder, index| {
+        let threads = self.decode_threads.min(ROWS_THREADS_MAX);
+        let read = self.files_decoded((minutes.len(), threads), |decoder, index| {
             pass.minute_read(decoder, &minutes[index])
         });
         self.files_read = (self.files_read).strict_add(pass.opened.load(Ordering::Relaxed));

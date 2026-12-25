@@ -1,20 +1,24 @@
 //! Owners added up from the rows of a sealed minute, one owner after another, so each reads its own
 //! processes' rows alone.
+use std::sync::Arc;
+
 use super::super::{FileOwners, Observed, read_apps_name};
-use super::{RowOwners, coalition_row_add, tick_span};
+use super::{RowNumbers, RowOwners, UnnamedOwners, coalition_row_add, tick_span};
+use crate::apps::AppGrouping;
 use crate::bounds::SECONDS_MAX;
-use crate::convert::u32_from_usize;
+use crate::convert::{u32_from_usize, usize_from_u32};
 use crate::level::Level;
+use crate::machine::Kind;
 use crate::minute::OwnerRows;
 use crate::open_file::OpenTables;
-use crate::read::question::Ranking;
+use crate::read::question::{Question, Ranking};
 use crate::read::{SECOND_NS, minute_seconds};
 use crate::second::Tick;
 use crate::summary::{AppSummary, Measure};
 use crate::{ReadError, Refusal};
 
 /// What an owner counts in a file, by its number in the file's tables.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::read) enum Counts {
     Process(u32),
     Coalition(u32),
@@ -32,8 +36,8 @@ impl RowOwners {
     ) -> Result<FileOwners, ReadError> {
         let mut readings = Vec::new();
         let taken = |tick: &Tick| ranking.question.takes(tick.wall_ns / SECOND_NS);
-        let counted = self.minute_counted();
-        self.minute_owners(
+        let counted = self.numbers.minute_counted();
+        self.numbers.minute_owners(
             &counted,
             rows,
             ranking.measured(),
@@ -63,7 +67,7 @@ impl RowOwners {
         let kind = ranking.kind();
         let start = minute_seconds(tables.wall_minute).start;
         let mut summaries: Vec<(u32, u64, AppSummary)> = Vec::new();
-        self.minute_owners(
+        self.numbers.minute_owners(
             counted,
             rows,
             ranking.measured(),
@@ -86,6 +90,58 @@ impl RowOwners {
         Ok(summaries)
     }
 
+    /// What each owner counts, by owner.
+    pub(in crate::read) fn minute_counted(&self) -> Vec<(u32, Counts)> {
+        self.numbers.minute_counted()
+    }
+}
+
+impl UnnamedOwners {
+    /// These owners of the minute whose tables are `tables`, which `grouping` last grouped, and
+    /// whose rows are `rows` for `question`, which ranks the biggest, with those that did little
+    /// counted together.
+    pub(in crate::read) fn minute_folded(
+        self,
+        question: &Arc<Question>,
+        (grouping, tables): (&AppGrouping, &OpenTables),
+        rows: &OwnerRows,
+    ) -> Result<RowOwners, Refusal> {
+        assert!(question.ranks_biggest());
+        let counted = self.numbers.minute_counted();
+        let mut read = Vec::new();
+        for ranking in Question::rankings(question) {
+            let measure = ranking.measured();
+            if rows.hold(measure) {
+                read.push(self.minute_folded_sums(tables, (&counted, rows), measure)?);
+            }
+        }
+        Ok(self.named_biggest(question, &read, (grouping, tables)))
+    }
+
+    /// What each owner read of `measure` over the minute, but for the seconds a counter has no
+    /// change in.
+    fn minute_folded_sums(
+        &self,
+        tables: &OpenTables,
+        (counted, rows): (&[(u32, Counts)], &OwnerRows),
+        measure: &Measure,
+    ) -> Result<Vec<i64>, Refusal> {
+        let mut sums = vec![0_i64; self.count()];
+        (self.numbers).minute_owners(counted, rows, measure, |owner, first, seconds| {
+            let sum = &mut sums[usize_from_u32(owner)];
+            for (tick, one) in tables.ticks[first..].iter().zip(seconds) {
+                if measure.kind == Kind::Counter && tick.elapsed_ns.is_none() {
+                    continue;
+                }
+                *sum = sum.checked_add(one.second.known_sum).ok_or(Refusal)?;
+            }
+            Ok(())
+        })?;
+        Ok(sums)
+    }
+}
+
+impl RowNumbers {
     /// Hands `each` the seconds of every owner of `counted` under `measure`, from the first to the
     /// last a row of it lies in, with the index of the first. Most processes of a busy minute run
     /// for a second or two of it, so going over all sixty for each would take most of the read.
@@ -153,20 +209,44 @@ impl RowOwners {
         Ok(())
     }
 
-    /// What each owner counts, by owner.
-    pub(in crate::read) fn minute_counted(&self) -> Vec<(u32, Counts)> {
+    /// What each owner counts, by owner, its processes before its coalitions and each in the
+    /// file's order. A minute of builds has over a hundred thousand of them, which took a sort a
+    /// seventh of the read's time.
+    fn minute_counted(&self) -> Vec<(u32, Counts)> {
         fn of(
             owners: &[Option<u32>],
             counts: fn(u32) -> Counts,
         ) -> impl Iterator<Item = (u32, Counts)> {
-            (owners.iter().enumerate()).filter_map(move |(number, owner)| {
-                owner.map(|owner| (owner, counts(u32_from_usize(number))))
-            })
+            (0_u32..)
+                .zip(owners)
+                .filter_map(move |(number, &owner)| Some((owner?, counts(number))))
         }
-        let mut counted: Vec<_> = of(&self.processes, Counts::Process)
-            .chain(of(&self.coalitions, Counts::Coalition))
-            .collect();
-        counted.sort_unstable();
+        let each = || {
+            let processes = of(&self.processes, Counts::Process);
+            processes.chain(of(&self.coalitions, Counts::Coalition))
+        };
+
+        // Where the next thing each owner counts goes.
+        let mut places: Vec<usize> = Vec::new();
+        for (owner, _) in each() {
+            let owner = usize_from_u32(owner);
+            if owner >= places.len() {
+                places.resize(owner.strict_add(1), 0);
+            }
+            places[owner] = places[owner].strict_add(1);
+        }
+        let mut total = 0;
+        for place in &mut places {
+            let count = std::mem::replace(place, total);
+            total = total.strict_add(count);
+        }
+
+        let mut counted = vec![(0, Counts::Process(0)); total];
+        for (owner, counts) in each() {
+            let place = &mut places[usize_from_u32(owner)];
+            counted[*place] = (owner, counts);
+            *place = place.strict_add(1);
+        }
         counted
     }
 }

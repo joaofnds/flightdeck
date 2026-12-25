@@ -40,7 +40,7 @@ pub(super) use processes::process_key;
 pub(super) use programs::Programs;
 #[cfg(test)]
 pub(super) use rows::OPEN_ROWS;
-pub(super) use rows::{RowOwners, row_owners_bytes, row_totals};
+pub(super) use rows::{UnnamedOwners, row_owners_bytes, row_totals};
 
 /// The owners of a range ranked under one measure, each with its summary over the range.
 pub struct RankedOwners {
