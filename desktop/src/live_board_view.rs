@@ -61,7 +61,7 @@ struct ChartText {
     reading: Option<String>,
     keys: Vec<KeyText>,
     /// What macOS says of the same resource that the chart does not draw, as the row under the
-    /// chart gives it. An empty row keeps its room, so that pointing at a second moves no plot.
+    /// chart gives it.
     facts: Option<Vec<(String, String)>>,
 }
 
@@ -345,8 +345,7 @@ impl LiveDashboard {
                 .into_any_element()
         };
         let heading = self.board_chart_heading(panel, &text, (&frame, module.width), cx);
-        let facts = text.facts.as_deref().filter(|facts| !facts.is_empty());
-        let facts = facts.map(board_facts);
+        let facts = text.facts.as_deref().map(board_facts);
 
         let mut parts = vec![heading.into_any_element(), chart];
         if matches!(keyed(panel), Keyed::States | Keyed::Cores) {
@@ -493,17 +492,35 @@ impl LiveDashboard {
         ChartText {
             reading,
             keys,
-            facts: board_chart_facts(self.board_graph(&panel.id), self.shown_summary())
-                .filter(|_| !self.simple_shown())
-                // macOS says them of a moment.
-                .map(|facts| {
-                    if self.board_averages() {
-                        Vec::new()
-                    } else {
-                        facts
-                    }
-                }),
+            facts: self
+                .board_chart_facts(self.board_graph(&panel.id))
+                .filter(|_| !self.simple_shown()),
         }
+    }
+
+    /// What the row under `graph` says of the second or the range its readings are of, none for a
+    /// graph without one.
+    fn board_chart_facts(&self, graph: &Graph) -> Option<Vec<(String, String)>> {
+        if graph.facts.is_empty() {
+            return None;
+        }
+        let summary = self.shown_summary();
+        let averages = if self.board_averages() {
+            self.files_board_facts_range(graph)
+        } else {
+            None
+        };
+        let at_second = &summary["facts"][&graph.id];
+        let facts = graph.facts.iter().enumerate().map(|(index, fact)| {
+            let units = fact.reading.units;
+            let value = match &averages {
+                Some(averages) => averages[index],
+                None => at_second[index].as_f64(),
+            };
+            let value = value.and_then(|value| (value / f64::from(units.divisor)).to_f32());
+            (fact_name(fact, summary), units.format.fact(value))
+        });
+        Some(facts.collect())
     }
 
     /// How busy the cores of each performance level were, as `Super 40%, Performance 13%`.
@@ -950,22 +967,6 @@ pub(super) fn keyed(panel: &Panel) -> Keyed {
         _ if panel.stack == Some(true) => Keyed::Layered,
         lines => Keyed::Crossing(lines),
     }
-}
-
-/// What the row under `graph` says of the second `summary` summarizes, none for a graph without
-/// one.
-fn board_chart_facts(graph: &Graph, summary: &Value) -> Option<Vec<(String, String)>> {
-    if graph.facts.is_empty() {
-        return None;
-    }
-    let read = &summary["facts"][&graph.id];
-    let facts = graph.facts.iter().enumerate().map(|(index, fact)| {
-        let units = fact.reading.units;
-        let value = read[index].as_f64();
-        let value = value.and_then(|value| (value / f64::from(units.divisor)).to_f32());
-        (fact_name(fact, summary), units.format.fact(value))
-    });
-    Some(facts.collect())
 }
 
 /// The name `fact` has, or that of the performance level it reads, before the Mac gives one too.

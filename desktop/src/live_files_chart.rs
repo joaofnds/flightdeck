@@ -23,9 +23,11 @@ use super::{LiveDashboard, Presence, zoom_panel};
 use crate::chart_axes::TimeWindow;
 use crate::charts::condense::Condense;
 use crate::data::Panel;
-use crate::live_graphs::{Graphs, shipped};
+use crate::live_graphs::{Graph, Graphs, shipped};
 use crate::live_hover::{Preview, Target};
-use crate::live_projection::files_projection::{AppColors, files_whole_spans};
+use crate::live_projection::files_projection::{
+    AppColors, files_points_highest, files_points_mean, files_whole_spans,
+};
 use crate::live_projection::{
     AppKeyed, BesideLines, BoardLeaders, BoardTable, OwnersDrawn, PLOT_PIXELS, Shown, TableList,
     TableListed, app_measures, board_ranked, files_point_index, files_point_seconds, newest_end,
@@ -692,6 +694,23 @@ impl LiveDashboard {
     /// for the page.
     pub(crate) fn files_summary(&self) -> Option<&Value> {
         self.files_chart_shown()?.summary.as_ref()
+    }
+
+    /// What the row under `graph` says of the whole range the charts show, in the order of the
+    /// graph's facts: the mean of each reading, as the graphs beside it read, and the highest a
+    /// state reached, since states have no mean. None before the files first read for the page.
+    pub(crate) fn files_board_facts_range(&self, graph: &Graph) -> Option<Vec<Option<f64>>> {
+        let chart = self.files_chart_shown()?;
+        let (points, seconds) = (chart.graphed(), &chart.panels_seconds);
+        let facts = graph.facts.iter().map(|fact| {
+            let of_range = if fact.reading.units.format.names_states() {
+                files_points_highest
+            } else {
+                files_points_mean
+            };
+            of_range(points, seconds, fact.reading.line)
+        });
+        Some(facts.collect())
     }
 
     /// What each temperature sensor read at the second a board shows. While another second is

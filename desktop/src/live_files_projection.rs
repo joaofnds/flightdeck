@@ -501,6 +501,35 @@ pub fn files_point_seconds(
     })
 }
 
+/// The mean of `line` over the points the charts drawn of `points` over wall seconds `seconds`
+/// show, each of which stands for as many seconds. None where none of them has a reading.
+#[must_use]
+pub(crate) fn files_points_mean(points: &Points, seconds: &Range<u64>, line: Line) -> Option<f64> {
+    let (sum, count) = files_points_values(points, seconds, line)
+        .fold((0.0, 0_u32), |(sum, count), value| (sum + value, count + 1));
+    (count > 0).then(|| sum / f64::from(count))
+}
+
+/// The highest of `line` over the same points, none where none of them has a reading.
+#[must_use]
+pub(crate) fn files_points_highest(
+    points: &Points,
+    seconds: &Range<u64>,
+    line: Line,
+) -> Option<f64> {
+    files_points_values(points, seconds, line).reduce(f64::max)
+}
+
+fn files_points_values(
+    points: &Points,
+    seconds: &Range<u64>,
+    line: Line,
+) -> impl Iterator<Item = f64> {
+    let drawn = files_drawn(points, seconds).map(|(drawn, _)| drawn.first..drawn.end);
+    let indices = drawn.into_iter().flatten();
+    indices.filter_map(move |index| points.value(index, line))
+}
+
 /// The points of `points` the charts over wall seconds `seconds` draw, those of the whole spans of
 /// `points`' level inside them, and the seconds those spans cover: none where no span lies whole
 /// inside them or `points` hold none.

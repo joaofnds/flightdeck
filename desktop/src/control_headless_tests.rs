@@ -523,6 +523,64 @@ fn condense_gives_the_facts_under_a_graph_the_seconds_the_graph_reads() {
 }
 
 #[test]
+fn a_picked_range_gives_the_facts_under_a_graph_their_means_over_it() {
+    // Goal: the row under a graph stays filled over a range that names no second, and says what
+    // the graph beside it says of the same range.
+    // Method: pick ten seconds, three of them of a whole core and seven of a tenth of one, and then
+    // fifty minutes, whose points stand for more than a second each, and read the row and the
+    // cores' heading over each.
+    let stated = recording_path("headless-range-facts");
+    recording_files::stated::write(&burst_stated(), &stated).unwrap();
+    let mut pages = Pages::open(&stated).unwrap();
+    result(&mut pages, "navigate everything");
+    result(&mut pages, "range 120");
+
+    for (seconds, level) in [("6310 6319", "37%"), ("4000 7180", "10%")] {
+        result(&mut pages, &format!("drag-range board-cpu {seconds}"));
+        let page = result(&mut pages, "page");
+
+        let charts = page["board"]["charts"].as_array().unwrap();
+        let chart = |id: &str| charts.iter().find(|chart| chart["id"] == id).unwrap();
+        assert_eq!(
+            chart("board-cpu")["facts"],
+            json!([
+                {"label": "Load", "reading": "–"},
+                {"label": "Super", "reading": "0%"},
+                {"label": "Performance", "reading": level},
+            ])
+        );
+        let cores = chart("board-cores")["reading"].as_str().unwrap();
+        assert_eq!(cores, format!("Super 0%, Performance {level}"));
+        result(&mut pages, "range back");
+    }
+}
+
+#[test]
+fn a_picked_range_names_the_worst_memory_pressure_it_reached() {
+    // Goal: a warning inside a range is not averaged away, since pressure is a state.
+    // Method: state ten seconds of normal pressure, one of them at warning, pick them, and read the
+    // row under Memory.
+    let stated = recording_path("headless-range-pressure");
+    let seconds = (6_001..6_031).map(|second| {
+        let pressure = u8::from(second == 6_015);
+        format!("second {second}\nreading memory_pressure {pressure}\n")
+    });
+    let text = format!("cpus 1 1\nsecond 6000\n{}", seconds.collect::<String>());
+    recording_files::stated::write(&text, &stated).unwrap();
+    let mut pages = Pages::open(&stated).unwrap();
+    result(&mut pages, "navigate everything");
+
+    result(&mut pages, "drag-range board-memory 6010 6019");
+    let page = result(&mut pages, "page");
+
+    let charts = page["board"]["charts"].as_array().unwrap();
+    let memory = charts.iter().find(|chart| chart["id"] == "board-memory");
+    let facts = memory.unwrap()["facts"].as_array().unwrap();
+    let pressure = facts.iter().find(|fact| fact["label"] == "Pressure");
+    assert_eq!(pressure.unwrap()["reading"], "warning");
+}
+
+#[test]
 fn condense_names_no_busiest_stretch_that_was_barely_read() {
     // Goal: one second read before a gap never passes for ten busy seconds.
     // Method: read a whole core in the first second of ten and miss the others, over two hours.

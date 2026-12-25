@@ -299,7 +299,7 @@ fn a_choice_from_the_list_closes_it(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_picked_range_reads_its_averages(cx: &mut TestAppContext) {
     // Goal: a range that ends in the past has no moment to read, so what stands beside a chart is
-    // its average, as in the table, and what macOS said at the range's end is left out.
+    // its average, as in the table, and the row under it keeps its place.
     // Method: choose the last four seconds, one of them missed, in whose last alone Surge used
     // half a core.
     let mut board = Board::open(cx, "board-time-averages");
@@ -309,7 +309,7 @@ fn a_picked_range_reads_its_averages(cx: &mut TestAppContext) {
 
     assert!(board.shows("board-key-reading:board-cpu:Surge:0.2"));
     assert!(board.shows("board-key-reading:board-cpu:Steady:0.2"));
-    assert!(!board.shows("board-fact:Load:–"));
+    assert!(board.shows("board-fact:Load:–"));
     board.close();
 }
 
