@@ -2919,17 +2919,23 @@ fn retry_recording_refuses_while_the_window_shows_no_retry(cx: &mut TestAppConte
 
 #[gpui::test]
 fn page_answers_the_window_s_notice(cx: &mut TestAppContext) {
-    // Goal: page answers the notice the window draws over its page, such as that a recording
-    // opened, and null while it draws none.
-    // Method: open a window, read that page answers no notice, open a recording as the user's
-    // choice in the Open panel does, and read the notice from page.
+    // Goal: page answers the notice the window draws over its page, such as why a recording did
+    // not open, and null once the window draws none, as after one that opened.
+    // Method: open a window, then a recording that does not exist and one that does, and read the
+    // notice from page after each.
     let mut harness = ControlHarness::setup(cx);
     let before = harness.driver.page()["notice"].clone();
+    let missing = recording_path("control-notice-missing");
+    harness
+        .driver
+        .send(&format!("open-recording {}", missing.display()));
+    let refused = harness.driver.page()["notice"].clone();
 
     harness.driver.open_recording("control-notice-opened");
 
     assert_eq!(before, json!(null));
-    assert_eq!(harness.driver.page()["notice"], json!("Recording opened"));
+    assert!(refused.is_string());
+    assert_eq!(harness.driver.page()["notice"], json!(null));
     harness.teardown();
 }
 
@@ -2949,7 +2955,7 @@ fn open_recording_opens_the_recording_at_a_path(cx: &mut TestAppContext) {
 
     let page = harness.driver.page();
     assert_eq!(reply.as_deref(), Some(r#"{"ok":true,"result":null}"#));
-    assert_eq!(page["notice"], json!("Recording opened"));
+    assert_eq!(page["notice"], json!(null));
     assert_eq!(page["last_second"], json!(5_002));
     harness.teardown();
 }

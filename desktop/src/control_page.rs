@@ -234,7 +234,7 @@ fn chart_report_form(panel: &Panel) -> &'static str {
 /// What the window draws of its recording over the page: the notice, and whether the Retry
 /// recording control stands beside it. Null while the recording has nothing to say of itself.
 fn page_report_recording(cx: &App) -> Value {
-    match crate::live_launch::collector_status(cx) {
+    match crate::live_launch::collector_notice(cx) {
         Some((notice, retry)) => json!({"notice": notice, "retry": retry}),
         None => Value::Null,
     }

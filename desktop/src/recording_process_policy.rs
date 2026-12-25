@@ -284,9 +284,7 @@ impl Policy {
                 };
                 Some((notice, false))
             }
-            State::Waiting { reason: None, .. } => {
-                Some(("Starting the recording".to_owned(), false))
-            }
+            State::Waiting { reason: None, .. } => Some((STARTING.to_owned(), false)),
             State::Waiting {
                 until,
                 reason: Some(reason),
@@ -434,15 +432,15 @@ fn status_restart(left: Duration, reason: &str) -> String {
     format!("Recording restarts in {left_seconds} s: {reason}")
 }
 
+/// The notice of a process that has just started, which the first progress report ends.
+pub const STARTING: &str = "Starting the recording";
+
 /// The notice of a process that has run for `ran` without a progress report.
 fn status_starting(ran: Duration) -> String {
     if ran < SILENCE_LIMIT {
-        return "Starting the recording".to_owned();
+        return STARTING.to_owned();
     }
-    format!(
-        "Starting the recording: no recording progress for {} s",
-        ran.as_secs()
-    )
+    format!("{STARTING}: no recording progress for {} s", ran.as_secs())
 }
 
 /// `reason` cut to `REASON_BYTES_MAX` at a character's boundary.

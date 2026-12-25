@@ -10,6 +10,7 @@ use std::sync::mpsc::{Receiver, SyncSender, TryRecvError};
 use std::time::{Duration, Instant};
 
 use collector::files::told;
+pub(super) use policy::STARTING;
 use policy::{Action, Policy};
 
 #[path = "recording_process_policy.rs"]

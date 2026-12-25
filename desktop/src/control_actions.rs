@@ -355,7 +355,7 @@ fn execute_process(
 /// Presses Retry recording, which the window shows beside the notice of a recording that
 /// stopped.
 fn execute_retry_recording(cx: &mut App) -> Result<Value, String> {
-    let shown = matches!(crate::live_launch::collector_status(cx), Some((_, true)));
+    let shown = matches!(crate::live_launch::collector_notice(cx), Some((_, true)));
     if !shown {
         return Err("the window shows no Retry recording control".into());
     }

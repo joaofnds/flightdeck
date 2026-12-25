@@ -224,6 +224,13 @@ pub fn collector_status(cx: &App) -> Option<(String, bool)> {
         .and_then(|collection| collection.session.status())
 }
 
+/// What the window draws of the recording's status. A start takes about a second, and a row that
+/// came and went with it would push every graph down and up again at each launch, so the window
+/// says nothing of a start until it takes long.
+pub fn collector_notice(cx: &App) -> Option<(String, bool)> {
+    collector_status(cx).filter(|(status, _)| status != super::recording_process::STARTING)
+}
+
 pub fn retry_collector(cx: &mut App) {
     if cx.try_global::<Collection>().is_some() {
         cx.global_mut::<Collection>().session.retry();

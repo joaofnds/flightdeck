@@ -2,6 +2,7 @@ use std::path::Path;
 
 use gpui::{AppContext, TestAppContext};
 
+use super::super::recording_process::STARTING;
 use super::super::recording_process::tests::{collector_built, leader_of, signal};
 use super::*;
 
@@ -35,6 +36,27 @@ fn the_recording_ticks_with_no_window_at_each_tick_of_its_source(cx: &mut TestAp
     let after = cx.update(|app| collector_status(app)).unwrap();
     assert_eq!(before, Some(("Starting the recording".to_owned(), false)));
     assert!(after.0.starts_with("Recording restarts in"), "{after:?}");
+}
+
+#[gpui::test]
+fn the_window_says_nothing_of_a_start_until_it_goes_wrong(cx: &mut TestAppContext) {
+    // Goal: a launch pushes no graph down with a notice that goes a second later, and a recording
+    // that cannot start is still said to.
+    // Method: install a session whose collector path names nothing, and read what the window
+    // draws before its first tick, which is a start, and after it, which fails.
+    let session = RecordingProcess::new(super::super::recording_process::Configuration {
+        binary: std::path::PathBuf::from("/nonexistent/collector"),
+        recording: std::path::PathBuf::from("/nonexistent/recording"),
+        played: None,
+    });
+    cx.update(|app| install(Box::new(session), app));
+    let starting = cx.update(|app| (collector_status(app), collector_notice(app)));
+
+    cx.update(|app| app.global_mut::<Collection>().session.tick());
+
+    assert_eq!(starting, (Some((STARTING.to_owned(), false)), None));
+    let (notice, _) = cx.update(|app| collector_notice(app)).unwrap();
+    assert!(notice.starts_with("Recording restarts in"), "{notice}");
 }
 
 #[gpui::test]
