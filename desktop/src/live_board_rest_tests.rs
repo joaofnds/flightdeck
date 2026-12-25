@@ -124,6 +124,46 @@ fn a_long_range_keeps_its_charts_until_the_next_point_and_its_readouts_follow(
 }
 
 #[gpui::test]
+fn a_held_minute_keeps_its_charts_while_the_user_steps_and_moves_on_let_go(
+    cx: &mut TestAppContext,
+) {
+    // Goal: a step from one second to the next reads that second alone, since the charts of a hold
+    // stand, and the charts take the seconds read meanwhile once the hold ends.
+    // Method: over a minute, whose charts read again each second, hold one, step to the next as a
+    // second is appended, and compare the points and the rows. Then let go.
+    let mut board = Board::open(cx, "board-rest-held");
+    let hold = |board: &mut Board, second| {
+        board.page.update(&mut board.context, |page, cx| {
+            page.pin_second(MORNING + second, cx);
+        });
+        board.context.run_until_parked();
+    };
+    board.page.update(&mut board.context, |page, cx| {
+        page.set_range(Range::Last(60), cx);
+    });
+    board.context.run_until_parked();
+    let live = board.points();
+    assert_eq!(live.level(), Level::Second);
+    board.tick(61);
+    assert!(!Arc::ptr_eq(&live, &board.points()));
+    assert_eq!(board.names(), ["Steady", "Surge"]);
+
+    hold(&mut board, 40);
+    let standing = board.points();
+    assert_eq!(board.names(), ["Steady"]);
+    board.tick(62);
+    hold(&mut board, 61);
+    assert!(Arc::ptr_eq(&standing, &board.points()));
+    assert_eq!(board.names(), ["Steady", "Surge"]);
+
+    board.page.update(&mut board.context, LiveDashboard::pause);
+    board.context.run_until_parked();
+    assert!(!Arc::ptr_eq(&standing, &board.points()));
+    assert_eq!(board.newest(), Some(MORNING + 62));
+    board.close();
+}
+
+#[gpui::test]
 fn an_opened_recording_gives_its_newest_second_beside_a_long_range(cx: &mut TestAppContext) {
     // Goal: the readings a page gives for a second are that second's, and never the mean of the
     // many seconds a point of a long range stands for.

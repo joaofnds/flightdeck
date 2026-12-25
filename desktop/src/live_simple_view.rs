@@ -87,11 +87,13 @@ impl LiveDashboard {
     }
 
     /// The charts whose readings the page gives apart from drawing them: the fans the Simple page
-    /// speaks of, or what Where it went splits and What happened looks through.
+    /// speaks of beside the temperature, or what Where it went splits and What happened looks
+    /// through. The Simple page reads the fans whichever part is picked, so its words about the
+    /// temperature are whole in the frame that picks it.
     pub(crate) fn board_charts_behind(&self) -> BTreeSet<String> {
         let mut behind = BTreeSet::new();
         if self.simple_shown() {
-            behind.extend((self.board.part == Part::Temperature).then_some(id::FANS));
+            behind.insert(id::FANS);
         } else {
             behind.extend(self.flow_part().map(Part::chart));
             behind.extend(self.happened_charts());

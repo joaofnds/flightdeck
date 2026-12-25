@@ -3,8 +3,10 @@
 //! selection, so a read of them alone would decode every file twice.
 use std::ops::Range;
 
+use gpui::Context;
 use num_traits::ToPrimitive;
 use recording_files::ReadError;
+use recording_files::level::Level;
 use recording_files::read::{Points, RankedOwners, ReadingName};
 
 use super::{Page, points_holding};
@@ -130,6 +132,33 @@ impl LiveDashboard {
         };
         programs.as_ref().filter(|read| read.asked == asked)
     }
+
+    /// Has the frame about to be drawn show the programs of a part or a second the page just turned
+    /// to. An App split into its programs lies otherwise than a whole one, so a frame without them
+    /// would flash another layout. The charts mostly hold those of a second. The frame waits for a
+    /// read of any others, and no later frame waits for the same ones, so a long read holds up one
+    /// frame alone.
+    pub(super) fn programs_ready(&mut self, cx: &mut Context<Self>) {
+        let Some(asked) = self.programs_asked() else {
+            return;
+        };
+        if self.files_chart_shown().is_none() {
+            return;
+        }
+        let had = self.board_programs().is_some();
+        let Some(chart) = &mut self.files_chart else {
+            unreachable!("a page shows the charts it has");
+        };
+        // The read that follows gives the error of points that cannot be ranked.
+        if !had && let Ok(Some(programs)) = chart.programs_drawn(&asked) {
+            chart.board.programs.second = Some(programs);
+        } else if !had && chart.programs_waited.as_ref() != Some(&asked) {
+            chart.programs_waited = Some(asked);
+            self.files_asked_wait(cx);
+            return;
+        }
+        chart.programs_waited.take_if(|waited| *waited != asked);
+    }
 }
 
 impl Page {
@@ -180,6 +209,44 @@ impl Page {
         Ok(Some(Programs::of(asked.range(), app, &ranked)))
     }
 
+    /// The programs `asked` asks for at one second as the charts' own points hold them, none where
+    /// they hold no reading of it, or the programs of an App other than the one that led it.
+    fn programs_drawn(&self, asked: &ProgramsAsked) -> Result<Option<Programs>, ReadError> {
+        let measure = asked.measure();
+        let Some((name, app)) = self.programs_led(asked)? else {
+            return Ok(None);
+        };
+        if self.points.grouped_app() != Some(&app)
+            || !self.points.group_measures().contains(&measure)
+        {
+            return Ok(None);
+        }
+        let ranked = self.points.ranked_groups_of(measure, name)?;
+        Ok(Some(Programs::of(asked.clone(), app, &ranked)))
+    }
+
+    /// The reading `asked` is of and the App to split there, by the charts' own points, none where
+    /// those stand for more than a second each or hold no reading of it.
+    fn programs_led(
+        &self,
+        asked: &ProgramsAsked,
+    ) -> Result<Option<(ReadingName, AppKeyed)>, ReadError> {
+        let measure = asked.measure();
+        let Some((second, name)) = asked.second.filter(|_| {
+            self.points.level() == Level::Second && self.points.app_measures().contains(&measure)
+        }) else {
+            return Ok(None);
+        };
+        let Some(name) = super::shown_name(&self.points, Some(second), name) else {
+            return Ok(None);
+        };
+        let app = match &asked.app {
+            Some(app) => Some(app.clone()),
+            None => board_leader(&self.points.ranked_apps_of(measure, name)?),
+        };
+        Ok(app.map(|app| (name, app)))
+    }
+
     /// The programs at the second the page speaks of, those last read where it speaks of the same
     /// one. The second is read apart from the readouts', which follow the pointer.
     pub(super) fn programs_second(&mut self) -> Result<Option<Programs>, ReadError> {
@@ -196,15 +263,17 @@ impl Page {
         {
             return Ok(Some(read.clone()));
         }
+        if let Some(drawn) = self.programs_drawn(&asked)? {
+            return Ok(Some(drawn));
+        }
 
         let measure = asked.measure();
         let mut points = Points::with_apps(&[], &[measure]);
-        self.programs_second_read((second, name), &mut points)?;
-        let shown = super::shown_name(&points, Some(second), name);
-        let apps = shown.map(|name| points.ranked_apps_of(measure, name));
-        let leader = apps.transpose()?.and_then(|apps| board_leader(&apps));
-        let app = asked.app.clone().or(leader);
-        let (Some(name), Some(app)) = (shown, app) else {
+        let led = match self.programs_led(&asked)? {
+            Some(led) => Some(led),
+            None => self.programs_led_read(&asked, (second, name), &mut points)?,
+        };
+        let Some((name, app)) = led else {
             return Ok(Some(Programs {
                 asked,
                 app: None,
@@ -219,6 +288,20 @@ impl Page {
         self.programs_second_read((second, Some(name)), &mut points)?;
         let ranked = points.ranked_groups_of(measure, name)?;
         Ok(Some(Programs::of(asked, app, &ranked)))
+    }
+
+    /// What `programs_led` answers, by the files, whose Apps at `second` it reads into `points`.
+    fn programs_led_read(
+        &mut self,
+        asked: &ProgramsAsked,
+        (second, name): (u64, Option<ReadingName>),
+        points: &mut Points,
+    ) -> Result<Option<(ReadingName, AppKeyed)>, ReadError> {
+        self.programs_second_read((second, name), points)?;
+        let shown = super::shown_name(points, Some(second), name);
+        let apps = shown.map(|name| points.ranked_apps_of(asked.measure(), name));
+        let leader = apps.transpose()?.and_then(|apps| board_leader(&apps));
+        Ok(shown.zip(asked.app.clone().or(leader)))
     }
 
     fn programs_second_read(

@@ -596,6 +596,7 @@ impl LiveDashboard {
         });
         if !self.settings.open && !read {
             self.files_schedule(false, cx);
+            self.programs_ready(cx);
         }
 
         cx.defer_in(window, Self::files_chart_measure_drawn);
@@ -1150,6 +1151,8 @@ pub(super) struct FilesChart {
     /// and nothing was read for them since. Their newest second is then as old as that, whatever
     /// the recording goes on to hold.
     covered: bool,
+    /// The programs a frame last waited for.
+    programs_waited: Option<ProgramsAsked>,
 }
 
 impl std::ops::Deref for FilesChart {
@@ -1485,6 +1488,7 @@ impl FilesChart {
             panels: Vec::new(),
             work: work::Queue::default(),
             covered: false,
+            programs_waited: None,
             controls: None,
             pending: None,
             page,

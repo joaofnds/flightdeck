@@ -1,6 +1,8 @@
 //! The rest of a board's charts between two reads of a long range. Each of their points stands for
 //! many seconds, and reading and ranking every App of the range for one more second draws nothing
-//! new, so until the next point ends a read takes the newest second alone, for the readouts.
+//! new, so until the next point ends a read takes the newest second alone, for the readouts. The
+//! charts of a hold rest too, whatever their range, since they stand while the user steps from one
+//! second to the next.
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -110,13 +112,16 @@ impl FilesChart {
     }
 
     /// The rest that begins with a read of a board's charts at `now_second`, none where each
-    /// second is a point or the charts show more than the range alone.
+    /// second is a point of charts that move on, or the charts show more than the range alone.
     pub(super) fn board_rest_after(&self, laid: Laid, now_second: u64) -> Option<BoardRest> {
-        if self.points.level() == Level::Second
-            || self.read_name.is_some()
-            || self.inspected.is_some()
-        {
+        if self.read_name.is_some() || self.inspected.is_some() {
             return None;
+        }
+        if self.points.level() == Level::Second {
+            return matches!(laid, Laid::Held(_)).then(|| BoardRest {
+                laid,
+                seconds: now_second..now_second + REST_SECONDS_MAX,
+            });
         }
 
         let length = self.panels_seconds.end - self.panels_seconds.start;
@@ -182,8 +187,11 @@ impl FilesChart {
             let chosen = self.page.read_second.map(|second| second..second + 1);
             watch.follow_days(&self.page.recording, charts, chosen);
         }
-        let reach = last.saturating_sub(NEWEST_REACH_SECONDS)..last;
-        self.newest_wall_ns = self.read_newest_within(reach)?;
+        // Charts of seconds rest only while a hold keeps them, and no newer second is shown then.
+        if self.points.level() != Level::Second {
+            let reach = last.saturating_sub(NEWEST_REACH_SECONDS)..last;
+            self.newest_wall_ns = self.read_newest_within(reach)?;
+        }
         if self.newest_wall_ns.is_none() {
             return Ok(false);
         }

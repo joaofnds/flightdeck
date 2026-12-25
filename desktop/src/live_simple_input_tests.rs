@@ -376,9 +376,9 @@ fn a_dashboard_without_the_split_reads_no_programs(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn every_part_draws_small_beside_the_large_chart_of_one(cx: &mut TestAppContext) {
-    // Goal: the page needs the readings of all its charts and of no other, since each costs a
-    // read. Method: ask which charts it drew, then pick the temperature, whose words tell of the
-    // fans too.
+    // Goal: the page needs the readings of all its charts, and of the fans, which the words about
+    // the temperature tell of, and of no other, since each costs a read. Method: ask which charts
+    // it drew, then pick the temperature and ask again after one frame, before anything else runs.
     let mut board = Board::open_simple(cx, "simple-drawn");
     let drawn = |board: &Board| {
         board.page.read_with(&board.context, |page, _| {
@@ -388,17 +388,15 @@ fn every_part_draws_small_beside_the_large_chart_of_one(cx: &mut TestAppContext)
     };
     let mut charts = Part::ALL.map(|part| part.chart().to_owned()).to_vec();
     charts.sort();
-    assert_eq!(drawn(&board), (charts.clone(), BTreeSet::new()));
+    let fans = BTreeSet::from([id::FANS.to_owned()]);
+    assert_eq!(drawn(&board), (charts.clone(), fans.clone()));
 
     board.page.update(&mut board.context, |page, cx| {
         page.simple_pick(Part::Temperature, cx);
     });
-    board.context.run_until_parked();
 
-    assert_eq!(
-        drawn(&board),
-        (charts, BTreeSet::from([id::FANS.to_owned()]))
-    );
+    assert_eq!(drawn(&board), (charts, fans));
+    board.context.run_until_parked();
     board.close();
 }
 
@@ -444,6 +442,58 @@ fn a_held_second_splits_the_app_that_led_then(cx: &mut TestAppContext) {
 
     board.pick(MORNING + 2);
     assert_eq!(board.programs(), Some(programs("Steady", &STEADY_PARTS)));
+    board.close();
+}
+
+#[gpui::test]
+fn the_first_frame_of_a_part_splits_its_app(cx: &mut TestAppContext) {
+    // Goal: the flow never flashes an App whole before it splits it, since the two lie otherwise.
+    // Method: pick a part, and read the split after one frame, before anything else runs, where the
+    // files are read within the frame's wait and where they take longer.
+    let mut board = Board::open_programs(cx, "simple-programs-frame");
+    let halves = Some(programs("Steady", &[("steady", 50), ("steady helper", 50)]));
+    let pick = |board: &mut Board, part| {
+        board.page.update(&mut board.context, |page, cx| {
+            page.simple_pick(part, cx);
+        });
+        board.programs()
+    };
+
+    board.context.executor().set_block_on_ticks(1_000..=1_000);
+    assert_eq!(pick(&mut board, Part::Memory), halves);
+    board.context.executor().set_block_on_ticks(0..=0);
+    assert_eq!(pick(&mut board, Part::Processor), None);
+    board.context.run_until_parked();
+    assert_eq!(board.programs(), Some(programs("Steady", &STEADY_PARTS)));
+    board.close();
+}
+
+#[gpui::test]
+fn the_first_frame_of_a_second_splits_the_app_that_led_it(cx: &mut TestAppContext) {
+    // Goal: stepping along the graph never flashes the flow, and costs no read where the graph
+    // holds the programs. Method: hold a second Steady led, whose programs the graph holds since it
+    // led the range, and one Surge led, whose programs the files give, and read the split after one
+    // frame each, first where a frame has no time to wait for a read.
+    let mut board = Board::open_programs(cx, "simple-programs-second");
+    let hold = |board: &mut Board, second| {
+        board.page.update(&mut board.context, |page, cx| {
+            page.pin_second(MORNING + second, cx);
+        });
+        board.programs()
+    };
+    let steady = Some(programs("Steady", &STEADY_PARTS));
+    let surge = Some(programs("Surge", &[("surge", 100)]));
+
+    board.context.executor().set_block_on_ticks(0..=0);
+    assert_eq!(hold(&mut board, 2), steady);
+    assert_eq!(hold(&mut board, 4), None);
+    board.context.run_until_parked();
+    assert_eq!(board.programs(), surge);
+    assert_eq!(hold(&mut board, 3), steady);
+    board.context.run_until_parked();
+
+    board.context.executor().set_block_on_ticks(1_000..=1_000);
+    assert_eq!(hold(&mut board, 4), surge);
     board.close();
 }
 
