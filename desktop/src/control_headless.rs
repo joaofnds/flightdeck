@@ -29,6 +29,9 @@ mod apps_over_mac_tests;
 #[path = "control_dashboard_tests.rs"]
 mod dashboard_tests;
 #[cfg(test)]
+#[path = "control_flow_tests.rs"]
+mod flow_tests;
+#[cfg(test)]
 #[path = "control_headless_tests.rs"]
 mod tests;
 

@@ -97,6 +97,7 @@ impl FilesChart {
             self.board_newest = self.read_board_newest()?;
         }
         self.board_apart = self.read_board_apart()?;
+        self.board_held_keep();
         self.rest = self.board_rest_after(laid, now_second);
         Ok(())
     }
@@ -190,6 +191,7 @@ impl FilesChart {
         let shown = self.panels_seconds.clone();
         self.board.second = self.read_board_second(&shown).map_err(FilesError::Read)?;
         self.board.programs.second = self.programs_second().map_err(FilesError::Read)?;
+        self.board_held_keep();
         self.board.processes = self.read_processes(&shown)?;
         self.drawn_time(newest_wall_ns_before);
         self.last_read = LastRead::Succeeded;

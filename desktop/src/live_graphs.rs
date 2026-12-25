@@ -301,12 +301,8 @@ impl Graphs {
 
     /// The graphs split among Apps, programs or processes, in the order that gives Apps colors.
     pub(crate) fn splits(&self) -> impl Iterator<Item = (&Graph, &Split)> {
-        self.iter().filter_map(|graph| match &graph.drawing {
-            Drawing::Split(split) => Some((graph, split)),
-            Drawing::Lines { .. } | Drawing::States(_) | Drawing::Cores | Drawing::Refused(_) => {
-                None
-            }
-        })
+        self.iter()
+            .filter_map(|graph| Some((graph, graph.split()?)))
     }
 
     /// These graphs with every App's layer split into its processes, so that one process can be
@@ -340,6 +336,16 @@ impl Graphs {
 }
 
 impl Graph {
+    /// How the graph splits a part of the Mac, none for one that splits nothing.
+    pub(crate) fn split(&self) -> Option<&Split> {
+        match &self.drawing {
+            Drawing::Split(split) => Some(split),
+            Drawing::Lines { .. } | Drawing::States(_) | Drawing::Cores | Drawing::Refused(_) => {
+                None
+            }
+        }
+    }
+
     fn described(value: &Value) -> Result<Self, String> {
         let Some(id) = value["id"].as_str().filter(|id| !id.is_empty()) else {
             return Err("A graph has no id.".into());

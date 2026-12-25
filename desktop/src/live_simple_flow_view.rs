@@ -18,7 +18,7 @@ use crate::live_board_format::ChartFormat;
 use crate::live_chart_view::edit_view::REMOVE_ROOM;
 use crate::live_dashboard::LiveDashboard;
 use crate::live_dashboards::APPS_ROUTE;
-use crate::live_projection::AppKeyed;
+use crate::live_projection::{AppKeyed, BoardTable};
 use crate::live_simple::flow::{self, Band, Inner, Share};
 use crate::live_simple::{Heard, Part, When, flow_note, format_of};
 
@@ -236,7 +236,7 @@ impl LiveDashboard {
             return self.board_app_at(part.chart(), layer).cloned();
         }
         self.board_singled()?;
-        let mut apps = self.files_board_apps()?.apps.iter();
+        let mut apps = self.flow_apps()?.apps.iter();
         let named = apps.find(|app| app.name == name)?;
         Some(named.key.clone())
     }
@@ -285,10 +285,28 @@ impl LiveDashboard {
         let awaits_programs = inner.is_none() && self.board_singled_app().is_some();
         let inner = inner.unwrap_or_default();
         if !awaits_programs && inner.of(0).is_empty() {
-            let (others, rest) = self.flow_others(part, &shares);
-            shares.extend(flow::beside(&shares, others, rest));
+            let (others, whole) = (self.flow_others(part, &shares), self.flow_whole(part));
+            shares.extend(flow::beside(&shares, others, whole));
         }
         (shares, inner)
+    }
+
+    /// What the whole Mac used of `part` over the time the module speaks of.
+    fn flow_whole(&self, part: Part) -> Option<f32> {
+        let chart = part.chart();
+        match self.files_board_held() {
+            Some(held) => held.whole(chart),
+            None => self.files_board_whole_range(self.board_graphs().graph(chart)?),
+        }
+    }
+
+    /// Every App and what it used over the time the module speaks of, which the pointer never
+    /// changes.
+    fn flow_apps(&self) -> Option<&BoardTable> {
+        match self.files_board_held() {
+            Some(held) => held.apps.as_ref(),
+            None => self.files_board_apps_range(),
+        }
     }
 
     /// What each App but the one singled out used of `part`, and what the smallest are called
@@ -298,7 +316,7 @@ impl LiveDashboard {
     fn flow_others(&self, part: Part, shares: &[Share]) -> (Vec<(String, f32)>, &'static str) {
         let read = self.board_singled().zip(part.column());
         let (Some(((kind, key), column)), Some(table), [singled]) =
-            (read, self.files_board_apps(), shares)
+            (read, self.flow_apps(), shares)
         else {
             return (Vec::new(), flow::REST);
         };

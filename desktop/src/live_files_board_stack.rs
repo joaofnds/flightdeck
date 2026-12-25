@@ -27,6 +27,8 @@ const OTHERS_COLOR: &str = "#6d7380";
 const NO_OWNER_COLOR: &str = "#454a55";
 const TOTAL_COLOR: &str = "#e9edf3";
 const WHOLE_MAC: &str = "Whole Mac";
+/// What the whole Mac's reading leaves once every App is taken from it.
+pub const NO_APP: &str = "No app";
 /// The opacity of the area under the line of one App or process alone.
 const FILL_ALONE: f32 = 0.24;
 
@@ -43,7 +45,7 @@ impl StackNames {
         match by {
             By::App => Self {
                 others: "Other apps",
-                none: "No app",
+                none: NO_APP,
                 everyone: "All apps",
             },
             By::Executable => Self {

@@ -303,7 +303,7 @@ fn a_share_alone_is_set_beside_the_biggest_of_the_others() {
     let others = [3.0, 9.0, 2.0, 8.0, 7.0, 6.0, 5.0, 0.01];
     let others = others.map(|value| (format!("app {value}"), value)).to_vec();
 
-    let beside = beside(&alone, others, REST);
+    let beside = beside(&alone, (others, REST), None);
 
     let read: Vec<(&str, f32)> = beside
         .iter()
@@ -330,11 +330,32 @@ fn a_share_that_is_all_of_it_or_one_of_several_has_none_beside_it() {
     let alone = shares(&[heard("rustc", 0.75)], 300.0);
     let several = shares(&chart(&[("node", 2.0), ("rustc", 3.0)], 1.0, 0.5), 300.0);
 
-    let nothing = beside(&alone, Vec::new(), REST);
-    let rounding = beside(&alone, vec![("node".into(), 0.0001)], REST);
-    let named = beside(&several, vec![("git".into(), 1.0)], REST);
+    let nothing = beside(&alone, (Vec::new(), REST), Some(0.75));
+    let rounding = beside(&alone, (vec![("node".into(), 0.0001)], REST), Some(0.7502));
+    let named = beside(&several, (vec![("git".into(), 1.0)], REST), Some(9.0));
 
     assert!(nothing.is_empty());
     assert!(rounding.is_empty());
     assert!(named.is_empty());
+}
+
+#[test]
+fn what_no_app_accounts_for_stands_beside_the_one_singled_out() {
+    // Goal: the bands add up to what the whole Mac used, so an App never looks like more of it
+    // than it was.
+    // Method: set an App beside another on a Mac that used twice what both did, and on one whose
+    // reading the two pass, as memory macOS moved to disk lets them.
+    let alone = shares(&[heard("node", 2.0)], 300.0);
+    let others = || (vec![("rustc".to_owned(), 1.0)], REST);
+
+    let large = beside(&alone, others(), Some(6.0));
+    let passed = beside(&alone, others(), Some(2.5));
+
+    let [rustc, no_app] = &large[..] else {
+        panic!("{large:?}");
+    };
+    assert_eq!((rustc.name.as_str(), rustc.value), ("rustc", 1.0));
+    assert_eq!((no_app.name.as_str(), no_app.value), ("No app", 3.0));
+    assert_eq!(no_app.color, ink::NO_APP);
+    assert_eq!(passed.len(), 1);
 }

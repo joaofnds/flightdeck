@@ -7,6 +7,7 @@ use std::ops::Range;
 use num_traits::ToPrimitive;
 
 use crate::live_board::ink;
+use crate::live_projection::NO_APP;
 use crate::live_simple::Heard;
 
 /// What the smallest Apps are called together, where the module has no room to name each.
@@ -112,16 +113,23 @@ pub(crate) fn shares(lines: &[Heard], room: f32) -> Vec<Share> {
     shares
 }
 
-/// What the others used beside the only share of `shares`, which alone would fill the module and
-/// say nothing of how much of the Mac's work it is: the biggest of `others` by name, the largest
-/// first, and the rest together as `rest`. Each is gray, since the one singled out has the only
-/// color. None beside several shares, and none where that one used all of it.
-pub(crate) fn beside(shares: &[Share], mut others: Vec<(String, f32)>, rest: &str) -> Vec<Share> {
+/// What the rest of the Mac used beside the only share of `shares`, which alone would fill the
+/// module and say nothing of how much of the Mac's work it is: the biggest of `others` by name, the
+/// largest first, the rest of them together as `rest`, and what no App accounts for of the `whole`
+/// Mac's. Each is gray, since the one singled out has the only color. None beside several shares,
+/// and none where that one used all of it.
+pub(crate) fn beside(
+    shares: &[Share],
+    (mut others, rest): (Vec<(String, f32)>, &str),
+    whole: Option<f32>,
+) -> Vec<Share> {
     let [singled] = shares else {
         return Vec::new();
     };
-    let whole = singled.value + others.iter().map(|(_, value)| value).sum::<f32>();
-    let least = whole * SHARE_MIN;
+    let apps = singled.value + others.iter().map(|(_, value)| value).sum::<f32>();
+    // The Apps can pass the whole, as the layers of a chart can.
+    let no_app = whole.map_or(0.0, |whole| (whole - apps).max(0.0));
+    let least = (apps + no_app) * SHARE_MIN;
     others.sort_by(|(_, left), (_, right)| right.total_cmp(left));
     let large = others.iter().filter(|(_, value)| *value > least).count();
     let named = large.min(OTHERS_MAX);
@@ -131,13 +139,12 @@ pub(crate) fn beside(shares: &[Share], mut others: Vec<(String, f32)>, rest: &st
         others.push((rest.to_owned(), left));
     }
 
-    let others = others.into_iter();
+    let gray = |color: u32| move |(name, value)| Share { name, color, value };
+    let no_app = (no_app > least).then(|| (NO_APP.to_owned(), no_app));
     others
-        .map(|(name, value)| Share {
-            name,
-            color: ink::OTHER_APPS,
-            value,
-        })
+        .into_iter()
+        .map(gray(ink::OTHER_APPS))
+        .chain(no_app.map(gray(ink::NO_APP)))
         .collect()
 }
 

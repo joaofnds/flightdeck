@@ -38,6 +38,7 @@ use crate::live_sensors::SensorsListed;
 use crate::live_source_mode::SourceMode;
 use crate::time_range::{Anchor, Range};
 use board_finer::Finer;
+use board_held::BoardHeld;
 use board_owners::BoardOwners;
 use board_processes::BoardProcesses;
 use board_programs::{BoardPrograms, ProgramsAsked};
@@ -99,6 +100,8 @@ fn coarser(level: Level) -> Option<Level> {
 
 #[path = "live_board_finer.rs"]
 mod board_finer;
+#[path = "live_board_held.rs"]
+mod board_held;
 #[cfg(test)]
 #[path = "live_board_input_tests.rs"]
 mod board_input_tests;
@@ -727,16 +730,10 @@ impl LiveDashboard {
             return chart.board.processes.table(self.board_second_named());
         }
 
-        self.files_board_apps()
-    }
-
-    /// Every App and what it read over the time the page shows, whatever the table lists.
-    pub(crate) fn files_board_apps(&self) -> Option<&BoardTable> {
-        let board = &self.files_chart_shown()?.board;
-        let second = board.second.as_ref();
+        let second = chart.board.second.as_ref();
         second
             .filter(|_| self.board_second_named())
-            .or(board.range.as_ref())
+            .or(chart.board.range.as_ref())
     }
 
     /// Whether the board lists every process where more ran than one read may keep.
@@ -761,28 +758,6 @@ impl LiveDashboard {
         let panels = chart.board_newest.as_ref()?;
         let panel = panels.iter().find(|panel| panel.id == id)?;
         panel.lines.iter().find(|line| line.name == name)
-    }
-
-    /// What line `name` of the board's chart `id` reads at the second the page shows alone. None
-    /// where the page shows the point of the chart that stands for the second or the files have
-    /// not read it yet.
-    pub(crate) fn files_board_apart(&self, id: &str, name: &str) -> Option<ApartReading> {
-        let chart = self.files_chart_shown()?;
-        let target = self.reading_target()?;
-        if chart.read_second != Some(target.second) {
-            return None;
-        }
-        let mut panels = chart.board_apart.as_ref()?.iter();
-        let read = panels.find(|panel| panel.id == id).and_then(|panel| {
-            let line = panel.lines.iter().find(|line| line.name == name)?;
-            let newest = line.values.len().checked_sub(1)?;
-            Some(ApartReading {
-                value: line.values[newest],
-                partial: line.loss(newest).is_some(),
-                absent: line.absent_at(newest),
-            })
-        });
-        Some(read.unwrap_or_default())
     }
 
     /// The status of the page at `now`. Only the files name its newest second, and the charts go
@@ -826,14 +801,17 @@ impl LiveDashboard {
             .is_some_and(|chart| chart.points.level() != Level::Second)
     }
 
-    /// The wall seconds the charts' readings under the pointer are means over: none where the
-    /// pointer shows one second, and where the page shows the second the user holds.
+    /// The wall seconds the charts' readings under the pointer are means over, none where they are
+    /// one second's own, as those of the second the user holds are.
     pub(crate) fn files_pointed_span(&self) -> Option<std::ops::Range<u64>> {
         let target = &self.preview.as_ref()?.target;
         if !self.files_read_spans() || target.name().is_some() {
             return None;
         }
         let chart = self.files_chart_shown()?;
+        if chart.board_apart.is_some() && chart.read_second == Some(target.second) {
+            return None;
+        }
         let (points, shown) = (chart.graphed(), &chart.panels_seconds);
         let index = files_point_index(points, shown, target.second, None)?;
         files_point_seconds(points, shown, index)
@@ -1028,16 +1006,6 @@ struct AppsRead {
 /// A board's charts at one second alone.
 type BoardAlone = Option<Arc<Vec<Panel>>>;
 
-/// What a line reads at a second the page shows alone, which starts as a second nobody read.
-#[derive(Default)]
-pub(crate) struct ApartReading {
-    pub(crate) value: Option<f32>,
-    /// Whether some of what adds up to it was not read.
-    pub(crate) partial: bool,
-    /// Whether the process the line draws was not running then.
-    pub(crate) absent: bool,
-}
-
 /// The second a hover shows or else the one the page holds, with the reading of it a hold names.
 struct Chosen {
     /// The second the page shows, none while it follows the newest second.
@@ -1050,7 +1018,7 @@ struct Chosen {
 /// What chose the second a page shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ChosenBy {
-    /// The user's hold, or nothing, whose second reads as itself.
+    /// The user's hold, or nothing, whose second reads as itself, under the pointer too.
     Hold,
     /// The pointer or the arrow keys, under which the page shows the point of the charts that
     /// stands for the second.
@@ -1059,15 +1027,16 @@ enum ChosenBy {
 
 impl Chosen {
     fn of(request: &Request, hover: Option<&Preview>, hold: Option<&Hold>) -> Self {
-        let shown = hover
-            .or(hold.map(|hold| &hold.reading))
-            .map(|shown| &shown.target);
+        let picked = hold.map(|hold| &hold.reading.target);
+        let pointed = hover.map(|hover| &hover.target);
+        let shown = pointed.or(picked);
         Self {
             second: shown.map_or(request.second, |target| Some(target.second)),
             name: shown.and_then(Target::name),
-            by: match hover {
-                Some(_) => ChosenBy::Pointer,
-                None => ChosenBy::Hold,
+            by: if pointed.is_some() && pointed != picked {
+                ChosenBy::Pointer
+            } else {
+                ChosenBy::Hold
             },
         }
     }
@@ -1221,6 +1190,8 @@ pub(super) struct Page {
     /// What they read at the second the page chose, none where the page shows the point that stands
     /// for it.
     board_apart: BoardAlone,
+    /// What it read of the second the user holds, none while they hold none.
+    held: Option<Arc<BoardHeld>>,
     /// The watch on the files while the page draws the charts from them, none otherwise, and none
     /// before the recording process has made them.
     watch: Option<FilesWatch>,
@@ -1396,6 +1367,7 @@ impl Page {
             condense: Condense::default(),
             board_newest: None,
             board_apart: None,
+            held: None,
             watch: None,
             drawn: None,
             error: None,
@@ -2160,7 +2132,10 @@ impl Page {
             || !self.points.holds_owners()
             // An owner point can pool several ticks. The worker must separate them.
             || chosen.name.is_some_and(|name| self.repeated_second(name.wall_second))
-            || (self.read_second, self.read_name) == (chosen.second, chosen.name)
+            || (self.read_second, self.read_name, self.read_by)
+                == (chosen.second, chosen.name, chosen.by)
+            // The list of every process at a second takes a read of its own.
+            || (chosen.by == ChosenBy::Hold && self.table_listed.list == TableList::Processes)
             || chosen
                 .second
                 .is_some_and(|second| !self.panels_seconds.contains(&second))
@@ -2182,6 +2157,7 @@ impl Page {
             return false;
         };
         self.board.second = table;
+        self.board_held_keep();
         true
     }
 
@@ -2333,10 +2309,9 @@ impl FilesChart {
             return pending.matches(chosen);
         }
 
-        // Where a point is one second, it reads the same whatever chose it, except in the list of
-        // every process, which takes a second only once the user holds it.
-        let same =
-            self.points.level() == Level::Second && self.table_listed.list != TableList::Processes;
+        // Where a point is one second, the second held reads the same under the pointer. One the
+        // pointer showed is read again once the user holds it, since the page then keeps it.
+        let same = self.points.level() == Level::Second && chosen.by == ChosenBy::Pointer;
         let by = self.read_by == chosen.by || same;
         (self.read_second, self.read_name) == (chosen.second, chosen.name) && by
     }

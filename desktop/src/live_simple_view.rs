@@ -345,6 +345,7 @@ impl LiveDashboard {
     fn simple_heard(&self, panel: &Panel, when: &When) -> Vec<Heard> {
         let index = self.files_point_index(when.last, None);
         let width = self.simple_plot_width(panel);
+        let held = self.files_board_held().filter(|_| when.second);
         (0..panel.lines.len())
             .map(|line| {
                 let facts = if when.second {
@@ -352,10 +353,11 @@ impl LiveDashboard {
                 } else {
                     line_facts(panel, line, width)
                 };
-                let value = if when.second {
-                    chart_line_value(panel, line, index).map(f32::abs)
-                } else {
-                    facts.mean
+                let alone = held.and_then(|held| held.line(&panel.id, &panel.lines[line].name));
+                let value = match alone {
+                    Some(alone) => alone.value.map(f32::abs),
+                    None if when.second => chart_line_value(panel, line, index).map(f32::abs),
+                    None => facts.mean,
                 };
                 Heard {
                     name: panel.lines[line].name.clone(),
@@ -381,11 +383,12 @@ impl LiveDashboard {
         frame(module, keyed(panel), false).plot.size.width
     }
 
-    /// When the page speaks of: the second the user picked, or the range the charts show. The
-    /// pointer never changes it, since the words would then change under a reader's eyes.
+    /// When the page speaks of: the second the user picked, once a read brought all it says of it,
+    /// or the range the charts show. The pointer never changes it, since the words would then
+    /// change under a reader's eyes.
     fn simple_when(&self) -> Option<When> {
         let newest = self.files_newest_second()?;
-        if let Some(second) = self.displayed_pin() {
+        if let Some(second) = self.files_board_held().map(|held| held.second) {
             let day = crate::chart_axes::other_day(second, newest);
             let day = day.map_or_else(String::new, |day| format!(" on {day}"));
             return Some(When {

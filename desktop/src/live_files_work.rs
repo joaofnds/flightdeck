@@ -520,6 +520,10 @@ impl Job {
         next.too_fine = chart.too_fine;
         next.finer.refused = chart.finer.refused;
         next.board_newest.clone_from(&chart.board_newest);
+        // A graph of the one now singled out draws a line the held charts lack.
+        if selection.singled.as_ref() == chart.app_colors.board_singled() {
+            next.held.clone_from(&chart.held);
+        }
         next.inspected.clone_from(&selection.inspected);
         next.panels_seconds.clone_from(&chart.panels_seconds);
         next.newest_wall_ns = chart.newest_wall_ns;
@@ -655,7 +659,8 @@ impl Finished {
             || chart.temperatures() != self.page.temperatures()
             || chart.board != self.page.board
             || chart.board_newest != self.page.board_newest
-            || chart.board_apart != self.page.board_apart;
+            || chart.board_apart != self.page.board_apart
+            || chart.held != self.page.held;
         if let Some(panels) = panels {
             chart.panels = panels;
         }
