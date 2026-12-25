@@ -5,7 +5,8 @@ use crate::live_request::Request;
 
 #[gpui::test]
 fn settings_remains_reachable_in_a_short_window(cx: &mut TestAppContext) {
-    // Shrink the window and click the bar's Settings control.
+    // Goal: a short window still opens Settings and leads back from them.
+    // Method: shrink the window and press the bar's Settings control twice at each height.
     let mut harness = InputHarness::setup(cx);
     for height in [500.0, 200.0] {
         harness
@@ -22,8 +23,10 @@ fn settings_remains_reachable_in_a_short_window(cx: &mut TestAppContext) {
         assert!(bounds.bottom() <= gpui::px(height));
 
         harness.driver.click_settings_control("board-settings");
-
         assert!(harness.driver.reading_is_visible("settings-page"));
+
+        harness.driver.click_settings_control("board-settings");
+        assert!(!harness.driver.reading_is_visible("settings-page"));
     }
     harness.teardown();
 }

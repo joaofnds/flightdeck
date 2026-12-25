@@ -797,6 +797,10 @@ impl LiveDashboard {
             self.native.close_time_menu();
             return true;
         }
+        if self.settings.open {
+            self.leave_settings(cx);
+            return true;
+        }
         if self.chart_inspector.is_some() {
             return false;
         }

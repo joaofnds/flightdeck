@@ -134,6 +134,28 @@ fn a_legend_singles_an_app_out_and_the_strip_and_escape_end_it(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn a_look_at_settings_ends_where_it_began(cx: &mut TestAppContext) {
+    // Goal: Escape and a second press leave Settings, and the App singled out behind them stays.
+    // Method: single an App out from a legend, then open Settings and leave them each way.
+    let mut board = Board::open(cx, "single-settings");
+    board.press("board-key-reading:board-cpu:Surge:0.5");
+    assert!(board.shows("board-single-end"));
+
+    board.press("board-settings");
+    assert!(board.shows("settings-page"));
+    board.keys("escape");
+    assert!(!board.shows("settings-page"));
+    assert!(board.shows("board-single-end"));
+
+    board.press("board-settings");
+    assert!(board.shows("settings-page"));
+    board.press("board-settings");
+    assert!(!board.shows("settings-page"));
+    assert!(board.shows("board-single-end"));
+    board.close();
+}
+
+#[gpui::test]
 fn where_it_went_splits_the_app_singled_out(cx: &mut TestAppContext) {
     // Goal: singling an App out answers which of its programs did the work, whichever App did more.
     // Method: on the dashboard of Apps, single out Surge from Where it went, whose one program did

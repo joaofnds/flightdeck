@@ -154,7 +154,13 @@ impl LiveDashboard {
             .when(self.settings.open, |button| {
                 button.bg(rgb(ink::MODULE)).text_color(rgb(ink::TEXT))
             })
-            .on_click(cx.listener(|page, _, _, cx| page.open_settings(cx)))
+            .on_click(cx.listener(|page, _, _, cx| {
+                if page.settings.open {
+                    page.leave_settings(cx);
+                } else {
+                    page.open_settings(cx);
+                }
+            }))
             .child(if wide {
                 "Settings".into_any_element()
             } else {

@@ -35,6 +35,13 @@ impl LiveDashboard {
         cx.notify();
     }
 
+    /// Leads back to the page Settings stands over, as its tab does.
+    pub(crate) fn leave_settings(&mut self, cx: &mut Context<Self>) {
+        assert!(self.settings.open);
+        let route = self.request.route.clone();
+        self.navigate(&route, cx);
+    }
+
     pub fn settings_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .id("settings-page")
