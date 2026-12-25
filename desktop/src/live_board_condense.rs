@@ -8,9 +8,11 @@ use crate::live_dashboard::LiveDashboard;
 use crate::live_icons::{Icon, icon};
 
 const WIDTH: f32 = 292.0;
-const PICKER_WIDTH: f32 = 128.0;
-/// As tall as the strip beside it.
-const PICKER_HEIGHT: f32 = 26.0;
+/// Room for the longest way beside its chevron.
+const PICKER_WIDTH: f32 = 116.0;
+/// As tall as the two lines of the strip's caption, which it faces across the strip.
+const PICKER_HEIGHT: f32 = 30.0;
+const PICKER_PADDING: f32 = 8.0;
 
 impl LiveDashboard {
     /// Has every graph draw `way` from the next read on.
@@ -35,8 +37,9 @@ impl LiveDashboard {
         cx.notify();
     }
 
-    /// The control that names the way in use and opens the list of them. It keeps its width, so the
-    /// strip beside it stays as it is whichever way is in use.
+    /// The control that names the way in use and opens the list of them. It reads as a caption of
+    /// the graphs and has no surface of its own at rest, since it is seldom changed. It keeps its
+    /// width, so the strip beside it stays as it is whichever way is in use.
     pub(super) fn board_condense_picker(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let trigger = std::rc::Rc::clone(&self.native.condense_picker_bounds);
         let open = self.native.condense_menu_open;
@@ -52,19 +55,14 @@ impl LiveDashboard {
             .relative()
             .w(px(PICKER_WIDTH))
             .h(px(PICKER_HEIGHT))
-            .pl(px(10.0))
-            .pr(px(6.0))
-            .flex()
-            .items_center()
-            .justify_between()
+            .px(px(PICKER_PADDING))
             .rounded(px(6.0))
-            .bg(rgb(ink::MODULE))
             .hover(|style| style.bg(rgb(ink::RAISED)))
             .focusable()
             .tab_stop(true)
             .focus(charts::focus_ring)
             .text_size(px(12.0))
-            .text_color(rgb(ink::TEXT))
+            .line_height(px(PICKER_HEIGHT / 2.0))
             .when(open, |button| button.bg(rgb(ink::RAISED)))
             .on_click(cx.listener(|page, _, window, cx| page.board_condense_toggle(window, cx)))
             .child(
@@ -74,12 +72,20 @@ impl LiveDashboard {
                     .left_0()
                     .size_full(),
             )
-            .child(self.board.condense.name())
-            .child(icon(Icon::Chevron));
+            .child(div().text_color(rgb(ink::LABEL)).child("Each point"))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(2.0))
+                    .text_color(rgb(ink::VALUE))
+                    .child(self.board.condense.name())
+                    .child(icon(Icon::Chevron)),
+            );
         div()
             .relative()
             .flex_shrink_0()
-            .ml(px(12.0))
+            .ml(px(12.0 - PICKER_PADDING / 2.0))
             .child(button)
             .children(open.then(|| self.board_condense_menu(cx)))
     }
