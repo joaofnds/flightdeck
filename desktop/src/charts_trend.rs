@@ -7,16 +7,15 @@ use super::{Panel, panel_clock};
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct SpanRead {
     pub(crate) mean: f32,
-    pub(crate) highest: f32,
-    /// The first wall second that read the highest.
-    pub(crate) highest_at: u64,
+    /// The highest reading and the first wall second that read it. None where one of the readings
+    /// is itself a mean or a sum of only some parts, which no second may have read.
+    pub(crate) highest: Option<(f32, u64)>,
     /// The seconds the point stands for.
     pub(crate) seconds: u64,
 }
 
 /// The readings of `line` the point a plot `width` wide draws around `second` is the mean of. None
-/// where that point is one reading, is not whole yet at `newest`, or one of its readings is itself
-/// a mean or a sum of only some parts.
+/// where that point is one reading or is not whole yet at `newest`.
 pub(crate) fn span_read(
     (panel, line): (&Panel, usize),
     width: Pixels,
@@ -42,14 +41,15 @@ pub(crate) fn span_read(
     let lower = places.partition_point(|place| place.wall_second < first);
     let past = places.partition_point(|place| place.wall_second < end);
     let mut highest: Option<(f32, u64)> = None;
+    let mut exact = true;
     let mut mean = RunningMean::default();
     for index in lower..past {
         let combined = line.combined.as_ref();
         if combined.is_some_and(|combined| combined.get(index) == Some(&true)) {
-            return None;
+            exact = false;
         }
         if line.loss(index).is_some() {
-            return None;
+            exact = false;
         }
         let Some(value) = line.values.get(index).copied().flatten() else {
             continue;
@@ -59,11 +59,10 @@ pub(crate) fn span_read(
             highest = Some((value, places[index].wall_second));
         }
     }
-    let (highest, highest_at) = highest?;
+    let highest = highest?;
     Some(SpanRead {
         mean: mean.mean,
-        highest,
-        highest_at,
+        highest: exact.then_some(highest),
         seconds,
     })
 }

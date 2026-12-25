@@ -15,8 +15,7 @@ const NEWEST: u64 = 164;
 
 /// The highest reading behind the point around `second` and when it was read.
 fn highest_at(panel: &Panel, width: Pixels, (newest, second): (u64, u64)) -> Option<(f32, u64)> {
-    let read = span_read((panel, 0), width, (newest, second))?;
-    Some((read.highest, read.highest_at))
+    span_read((panel, 0), width, (newest, second))?.highest
 }
 
 /// A line of 20 in each second from `FIRST` to `NEWEST`, but for `spikes`.
@@ -73,8 +72,7 @@ fn a_point_says_the_mean_the_line_stands_at() {
 
     let expected = SpanRead {
         mean: 35.0,
-        highest: 95.0,
-        highest_at: 140,
+        highest: Some((95.0, 140)),
         seconds: SPAN.end - SPAN.start,
     };
     assert_eq!(read, Some(expected));
@@ -102,7 +100,8 @@ fn a_point_that_is_one_reading_names_no_highest() {
 
 #[test]
 fn a_mean_or_a_sum_of_some_parts_is_never_called_the_highest_reading() {
-    // Goal: what a tooltip calls the highest is a reading some second had.
+    // Goal: what a tooltip calls the highest is a reading some second had, and it still says
+    // where the line stands.
     // Method: turn one second of the span into a mean, and then into a sum that lost a part.
     let mut combined = panel(&[(140, 90.0)]);
     combined.lines[0].combined = Some((FIRST..=NEWEST).map(|second| second == 145).collect());
@@ -114,8 +113,11 @@ fn a_mean_or_a_sum_of_some_parts_is_never_called_the_highest_reading() {
     };
     partial.lines[0].losses.push((25, lost));
 
-    assert_eq!(highest_at(&combined, WIDTH, (NEWEST, 140)), None);
-    assert_eq!(highest_at(&partial, WIDTH, (NEWEST, 140)), None);
+    for panel in [&combined, &partial] {
+        let read = span_read((panel, 0), WIDTH, (NEWEST, 140)).unwrap();
+        assert_eq!(read.highest, None);
+        assert!((read.mean - 74.0 / 3.0).abs() < 0.001); // 90 among fourteen seconds of 20
+    }
 }
 
 #[test]

@@ -192,10 +192,10 @@ was read at.
 `hover PANEL_ID SECOND [HEIGHT_PERCENT]` moves the pointer over that second of the chart, that far
 up its plot or halfway. `page` answers the rows of the hover card under `hover_card`, from the top
 down, and the first is what the pointer lies on, under `hover_card_unit` the unit those rows leave
-out, null where each says its own, under `hover_average` the line that says where a line of means
-stands over those exact readings, and under `hover_highest` the line that names the highest reading
-of a point of many seconds. As Live advances, the next reading to pass under
-the pointer becomes the hovered one. Use `hold SECOND` to keep a particular reading. `hover none`
+out, null where each says its own, under `hover_averages` the mean the chart draws there for each of
+those rows with the title over them, null where the chart draws no means, and under
+`hover_highest` the line that names the highest reading of a point of many seconds. As Live
+advances, the next reading to pass under the pointer becomes the hovered one. Use `hold SECOND` to keep a particular reading. `hover none`
 takes the pointer out of the window. The window draws only the charts in view, so it refuses a
 chart below them, which `scroll X Y DELTA_Y` brings up.
 `hold SECOND` holds a second as a click on a chart does, and

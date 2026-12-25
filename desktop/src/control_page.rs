@@ -48,7 +48,7 @@ impl LiveDashboard {
             "hover_second": self.chart_hover.as_ref().map(|hover| hover.second),
             "hover_card": self.board_tooltip_shown(cx),
             "hover_card_unit": self.board_tooltip_unit_shown(),
-            "hover_average": self.board_tooltip_average_shown(cx),
+            "hover_averages": self.board_tooltip_averages_shown(cx),
             "hover_highest": self.board_tooltip_highest_shown(cx),
             "step_second": self.chart_stepped_second(),
             "board": board,

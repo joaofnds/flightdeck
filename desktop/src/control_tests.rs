@@ -1373,7 +1373,7 @@ fn the_page_reports_the_highest_reading_the_hover_card_names(cx: &mut TestAppCon
 
     let highest = driver.page()["hover_highest"].clone();
     let time = crate::chart_axes::clock(9_999, true);
-    assert_eq!(highest, format!("Highest here 7.2 cores at {time}"));
+    assert_eq!(highest, format!("Highest here 7.2 at {time}"));
     harness.teardown();
 }
 

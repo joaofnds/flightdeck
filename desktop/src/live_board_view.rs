@@ -17,7 +17,7 @@ use crate::charts;
 use crate::charts::board::BoardForm;
 use crate::charts::condense::{self, Condense};
 use crate::charts::facts::line_mean;
-use crate::charts::trend::span_read;
+use crate::charts::trend::{SpanRead, span_read};
 use crate::data::Panel;
 use crate::live_board::{
     FACTS_HEIGHT, Frame, Grid, KEY_BESIDE_WIDTH, KEY_ROW, Key, Keyed, MODULE_PADDING,
@@ -40,6 +40,8 @@ const LABEL_LINE: f32 = 16.0;
 const ROWS_LINE: f32 = 14.0;
 const LABEL_GAP: f32 = 6.0;
 const TOOLTIP_WIDTH: f32 = 216.0;
+/// How wide a tooltip's column of averages stands, room for its title and what parts the two.
+const TOOLTIP_AVERAGE_WIDTH: f32 = 80.0;
 const HEADING_GAP: f32 = 8.0;
 const TITLE_PADDING: f32 = 5.0;
 const KEY_ROW_GAP: f32 = 8.0;
@@ -50,6 +52,8 @@ const SWATCH_WIDTH: f32 = 8.0;
 const SWATCH_LINE_WIDTH: f32 = 10.0;
 const KEY_TEXT_SIZE: f32 = 11.0;
 const TITLE_SIZE: f32 = 13.0;
+/// What stands between a name and its reading.
+const READING_GAP: f32 = 8.0;
 const READING_SIZE: f32 = 12.0;
 /// What a part of a module that shows only under the pointer follows.
 const MODULE_GROUP: &str = "board-module";
@@ -801,19 +805,26 @@ impl LiveDashboard {
     }
 
     /// The lines a tooltip of `panel`, painted at `bounds`, lists from the top down, each with
-    /// its value and what the tooltip says of it.
+    /// its reading of `index` and, on a chart that draws means, its mean around `second`.
     fn board_tooltip_rows(
         &self,
         (panel, bounds): (&Panel, Bounds<Pixels>),
-        index: Option<usize>,
+        (index, second): (Option<usize>, u64),
         cx: &gpui::App,
-    ) -> Vec<(usize, Option<f32>, String)> {
+    ) -> Vec<TooltipRow> {
         let format = self.board_chart_format(panel);
         let lines = self.board_tooltip_lines((panel, bounds), index, cx);
         let rows = lines.into_iter().map(|line| {
             let value = self.chart_line_shown(panel, line, index).0;
             let reading = line_state(panel, line, value).unwrap_or_else(|| format.in_column(value));
-            (line, value, reading)
+            let average = self.board_tooltip_average((panel, line), second, cx);
+            let average = average.map(|read| (read.seconds, format.in_column(Some(read.mean))));
+            TooltipRow {
+                line,
+                value,
+                reading,
+                average,
+            }
         });
         rows.collect()
     }
@@ -824,11 +835,27 @@ impl LiveDashboard {
         let panel = self.board_tooltip_panel()?;
         let bounds = self.plots.rest(&panel.id, cx)?;
         let index = self.chart_inspection_index(panel);
-        let rows = self
-            .board_tooltip_rows((panel, bounds), index, cx)
-            .into_iter();
-        let rows = rows.map(|(line, _, reading)| format!("{} {reading}", panel.lines[line].name));
-        Some(rows.collect())
+        let at = (index, self.reading_target()?.second);
+        let rows = self.board_tooltip_rows((panel, bounds), at, cx);
+        let named = |row: &TooltipRow| format!("{} {}", panel.lines[row.line].name, row.reading);
+        Some(rows.iter().map(named).collect())
+    }
+
+    /// The averages the tooltip the page shows gives beside its rows, under their title, none
+    /// where it gives none.
+    #[cfg(feature = "automation")]
+    pub(crate) fn board_tooltip_averages_shown(&self, cx: &gpui::App) -> Option<Value> {
+        let panel = self.board_tooltip_panel()?;
+        let bounds = self.plots.rest(&panel.id, cx)?;
+        let index = self.chart_inspection_index(panel);
+        let at = (index, self.reading_target()?.second);
+        let rows = self.board_tooltip_rows((panel, bounds), at, cx);
+        let title = tooltip_averages_title(&rows)?;
+        let averages = rows.iter().map(|row| {
+            let average = row.average.as_ref();
+            average.map(|(_, average)| average.as_str())
+        });
+        Some(serde_json::json!({"title": title, "rows": averages.collect::<Vec<_>>()}))
     }
 
     /// The unit the tooltip the page shows gives once over its rows, none where each row says its
@@ -865,49 +892,21 @@ impl LiveDashboard {
         }
 
         let second = self.reading_target()?.second;
-        let rows = self
-            .board_tooltip_rows((panel, bounds), index, cx)
-            .into_iter();
-        let swatch = swatch_of(keyed(panel));
+        let rows = self.board_tooltip_rows((panel, bounds), (index, second), cx);
+        let averages = tooltip_averages_title(&rows);
+        let wider = averages.as_ref().map_or(0.0, |_| TOOLTIP_AVERAGE_WIDTH);
         let tooltip = div()
             .debug_selector(|| format!("chart-tooltip:{}", panel.id))
-            .w(px(TOOLTIP_WIDTH))
+            .w(px(TOOLTIP_WIDTH + wider))
             .p(px(10.0))
             .shadow_md()
             .bg(rgb(ink::RAISED))
             .border_1()
             .border_color(rgb(ink::EDGE))
-            .child(
-                div()
-                    .pb(px(6.0))
-                    .flex()
-                    .items_baseline()
-                    .justify_between()
-                    .child(
-                        div()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(clock(second, true)),
-                    )
-                    .children(self.board_format(&panel.id).column_unit().map(|unit| {
-                        div()
-                            .text_size(px(11.0))
-                            .text_color(rgb(ink::LABEL))
-                            .child(unit)
-                    })),
-            )
-            .children(rows.map(|(line, value, reading)| {
-                let series = &panel.lines[line];
-                let selector = format!("chart-tooltip-row:{}:{}:{reading}", panel.id, series.name);
-                named_reading(
-                    (&series.name, line_color(panel, line, value), swatch),
-                    reading,
-                )
-                .debug_selector(move || selector)
-                .h(px(20.0))
-            }))
+            .child(self.board_tooltip_title(panel, second, averages.as_deref()))
             .children(
-                self.board_tooltip_average(panel, second, cx)
-                    .map(|text| tooltip_note((panel, "average"), text)),
+                rows.into_iter()
+                    .map(|row| tooltip_row(panel, row, averages.is_some())),
             )
             .children(
                 self.board_tooltip_highest(panel, second, cx)
@@ -917,23 +916,58 @@ impl LiveDashboard {
         self.tooltip_overlay(fraction?, tooltip).into()
     }
 
-    /// Where the line stands around `second` and over how long it averages, for the same line. The
-    /// rows give the second's own readings, which the line passes by where the seconds beside it
-    /// read otherwise. None where the rows are that mean, or the line draws something else.
-    fn board_tooltip_average(&self, panel: &Panel, second: u64, cx: &gpui::App) -> Option<String> {
+    /// A tooltip's top row: `second`, over the readings the unit they leave out, and over the
+    /// averages what they are.
+    fn board_tooltip_title(&self, panel: &Panel, second: u64, averages: Option<&str>) -> Div {
+        let small = || div().text_size(px(11.0)).text_color(rgb(ink::LABEL));
+        let unit = self.board_format(&panel.id).column_unit();
+        let averages = averages.map(|title| {
+            let selector = format!("chart-tooltip-averages:{}:{title}", panel.id);
+            small()
+                .debug_selector(move || selector)
+                .w(px(TOOLTIP_AVERAGE_WIDTH))
+                .flex_shrink_0()
+                .text_right()
+                .child(title.to_owned())
+        });
+        div()
+            .pb(px(6.0))
+            .flex()
+            .items_baseline()
+            .child(
+                div()
+                    .flex_1()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(clock(second, true)),
+            )
+            .children(unit.map(|unit| small().flex_shrink_0().child(unit)))
+            .children(averages)
+    }
+
+    /// Where line `line` of `panel` stands around `second` and over how many seconds it averages
+    /// there. A tooltip's rows give the second's own readings, which a line passes by where the
+    /// seconds beside it read otherwise. None where the rows are that mean, or the line draws
+    /// something else.
+    fn board_tooltip_average(
+        &self,
+        (panel, line): (&Panel, usize),
+        second: u64,
+        cx: &gpui::App,
+    ) -> Option<SpanRead> {
         if self.files_read_spans() || panel.board.condense != Condense::Average {
+            return None;
+        }
+        if matches!(keyed(panel), Keyed::States | Keyed::Cores) {
             return None;
         }
         let width = self.plots.last_width(&panel.id, cx)?;
         let newest = self.files_newest_second()?;
-        let read = span_read((panel, tooltip_line(panel)?), width, (newest, second))?;
-        let reading = self.board_chart_format(panel).reading(Some(read.mean));
-        Some(format!("{} average {reading}", seconds_text(read.seconds)))
+        span_read((panel, line), width, (newest, second))
     }
 
     /// The highest reading the drawn point around `second` averages, and when it was read, for the
     /// line a tooltip's notes speak of, since each line of a chart of many reached its own at
-    /// another second.
+    /// another second. It leaves out the unit the rows leave out.
     fn board_tooltip_highest(&self, panel: &Panel, second: u64, cx: &gpui::App) -> Option<String> {
         let line = tooltip_line(panel)?;
         let width = self.plots.last_width(&panel.id, cx)?;
@@ -942,7 +976,7 @@ impl LiveDashboard {
             && let Some(seconds) = condense::stretch_seconds(panel, width)
         {
             let stretch = condense::stretch_at((panel, line), width, second)?;
-            let reading = format.reading(Some(stretch.value));
+            let reading = format.in_column(Some(stretch.value));
             let (name, from) = (stretch_name(seconds), clock(stretch.seconds.start, true));
             return Some(format!("Busiest {name} here {reading} from {from}"));
         }
@@ -952,22 +986,13 @@ impl LiveDashboard {
             let first = second / seconds * seconds; // floors to the span the point is the mean of
             self.files_span_highest(panel.lines.get(line)?.machine?, &(first..first + seconds))?
         } else {
-            let read = span_read((panel, line), width, (newest, second))?;
-            (read.highest, read.highest_at)
+            span_read((panel, line), width, (newest, second))?.highest?
         };
-        let reading = format.reading(Some(value));
+        let reading = format.in_column(Some(value));
         Some(format!(
             "Highest here {reading} at {}",
             clock(read_at, true)
         ))
-    }
-
-    /// What the tooltip the page shows says of the average the line draws under it, none where it
-    /// says nothing of it.
-    #[cfg(feature = "automation")]
-    pub(crate) fn board_tooltip_average_shown(&self, cx: &gpui::App) -> Option<String> {
-        let panel = self.board_tooltip_panel()?;
-        self.board_tooltip_average(panel, self.reading_target()?.second, cx)
     }
 
     /// The charts that have a module on the page, in the order they were read.
@@ -1035,6 +1060,51 @@ fn tooltip_line(panel: &Panel) -> Option<usize> {
         Keyed::Stacked(layers) => Some(layers),
         _ => None,
     }
+}
+
+/// One line of a chart as its tooltip lists it.
+struct TooltipRow {
+    line: usize,
+    value: Option<f32>,
+    /// What the second under the pointer read.
+    reading: String,
+    /// Over how many seconds the chart averages the line there, and that average.
+    average: Option<(u64, String)>,
+}
+
+/// What stands over the averages of `rows`, none where no row has one.
+fn tooltip_averages_title(rows: &[TooltipRow]) -> Option<String> {
+    let mut averages = rows.iter().filter_map(|row| row.average.as_ref());
+    let (seconds, _) = averages.next()?;
+    Some(format!("{} average", seconds_text(*seconds)))
+}
+
+/// A tooltip's `row` of `panel`, with room for its average where the tooltip gives averages. They
+/// stand quieter, since the second's own readings are what the tooltip is of.
+fn tooltip_row(panel: &Panel, row: TooltipRow, averages_given: bool) -> Div {
+    let series = &panel.lines[row.line];
+    let color = line_color(panel, row.line, row.value);
+    let reading = &row.reading;
+    let selector = format!("chart-tooltip-row:{}:{}:{reading}", panel.id, series.name);
+    let average = row.average.map(|(_, average)| {
+        let selector = format!(
+            "chart-tooltip-average:{}:{}:{average}",
+            panel.id, series.name
+        );
+        div().debug_selector(move || selector).child(average)
+    });
+    let beside = averages_given.then(|| {
+        div()
+            .w(px(TOOLTIP_AVERAGE_WIDTH - READING_GAP))
+            .flex_shrink_0()
+            .text_right()
+            .text_color(rgb(ink::LABEL))
+            .children(average)
+    });
+    named_reading((&series.name, color, swatch_of(keyed(panel))), row.reading)
+        .debug_selector(move || selector)
+        .h(px(20.0))
+        .children(beside)
 }
 
 /// A line of `text` under a tooltip's rows, which a test finds by `note` and the text.
@@ -1313,7 +1383,7 @@ fn named_reading((name, color, shape): (&str, u32, Swatch), reading: String) -> 
     div()
         .flex()
         .items_center()
-        .gap(px(8.0))
+        .gap(px(READING_GAP))
         .child(swatch(color, shape))
         .child(
             div()

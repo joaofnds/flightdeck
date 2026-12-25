@@ -442,9 +442,13 @@ fn condense_says_what_each_graphs_points_show() {
         assert_eq!(page["condense"], way);
         let points = chart.unwrap()["points"].as_str().unwrap().to_owned();
         // The line draws a mean only on average, and only then may the rows pass it by.
-        let average = page["hover_average"].as_str();
-        assert_eq!(average.is_some(), way == "average");
-        assert!(average.is_none_or(|average| average.starts_with("10 s average ")));
+        let averages = &page["hover_averages"];
+        assert_eq!(averages.is_object(), way == "average");
+        if way == "average" {
+            assert_eq!(averages["title"], "10 s average");
+            // Three seconds of one core and seven of a tenth.
+            assert_eq!(averages["rows"][0], "0.4");
+        }
         (points, page["hover_highest"].as_str().unwrap().to_owned())
     };
     let clock = |second| crate::chart_axes::clock(second, true);
@@ -452,11 +456,11 @@ fn condense_says_what_each_graphs_points_show() {
     let (average, busiest, highest) = (said("average"), said("busiest"), said("highest"));
 
     assert_eq!(average.0, "10 s averages");
-    let at_highest = format!("Highest here 1.0 cores at {}", clock(6_312));
+    let at_highest = format!("Highest here 1.0 at {}", clock(6_312));
     assert_eq!(average.1, at_highest);
     assert_eq!(busiest.0, "busiest 2 s in 10 s");
     let from = clock(6_312);
-    assert_eq!(busiest.1, format!("Busiest 2 s here 1.0 cores from {from}"));
+    assert_eq!(busiest.1, format!("Busiest 2 s here 1.0 from {from}"));
     assert_eq!(highest.0, "highest second in 10 s");
     assert_eq!(highest.1, at_highest);
 }
@@ -601,7 +605,7 @@ fn condense_names_no_busiest_stretch_that_was_barely_read() {
 
     let highest = page["hover_highest"].as_str().unwrap();
     assert!(
-        highest.starts_with("Busiest 10 s here 0.1 cores"),
+        highest.starts_with("Busiest 10 s here 0.1 from"),
         "{highest}"
     );
 }
