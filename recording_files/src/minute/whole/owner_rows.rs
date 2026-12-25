@@ -6,7 +6,7 @@ use std::ops::Range;
 use super::row_columns::{ReadingValues, absences_each, attributions_each};
 use super::{DecodedCoalition, DecodedFile, DecodedProcess, OwnerRow, bitmap_read, seconds_of};
 use crate::bounds::SECONDS_MAX;
-use crate::convert::{u32_from_usize, usize_from_u32};
+use crate::convert::{u16_from_usize, u32_from_usize, usize_from_u32};
 use crate::minute::{DETAIL_PREFETCH_BYTES_MAX, MinuteFile, ids};
 use crate::read_at::ReadAt;
 use crate::second::{Absence, Attribution, COALITION_READINGS, PROCESS_READINGS, Usage};
@@ -89,8 +89,10 @@ pub(crate) struct ReadingRows<const READINGS: usize> {
     seconds: Vec<u8>,
     /// Each row's value of each reading asked, zero where the row lacks it.
     values: [Vec<i64>; READINGS],
-    /// Each reading a row lacks, by row.
-    absences: Vec<(u32, usize, Absence)>,
+    /// Each reading asked that a row lacks, by row. A minute of builds starts thousands of
+    /// processes, whose first seconds lack most readings, so listing those nobody asked about took
+    /// 17 MB on each thread of a read.
+    absences: Vec<(u32, u16, Absence)>,
     /// Where the absences of each owner's rows start in `absences`.
     absence_starts: Vec<u32>,
     /// What each row that does not count for its App does, by row.
@@ -174,7 +176,7 @@ impl<const READINGS: usize> ReadingRows<READINGS> {
             }
             let mut partial = usage;
             while let Some(&(_, reading, absence)) = absences.next_if(|&&(of, ..)| of == row) {
-                partial.withhold(reading, absence);
+                partial.withhold(usize::from(reading), absence);
             }
             each(second, &partial, attribution)?;
         }
@@ -196,7 +198,9 @@ impl<const READINGS: usize> ReadingRows<READINGS> {
         let absences = &mut self.absences;
         let column = minute.column(source, Row::ABSENCES)?;
         absences_each::<READINGS>(column, rows, |place, reading, absence| {
-            absences.push((u32_from_usize(place), reading, absence));
+            if wanted & (1 << reading) != 0 {
+                absences.push((u32_from_usize(place), u16_from_usize(reading), absence));
+            }
         })?;
         let absent = self.absences.iter().map(|&(row, ..)| row);
         starts_among(&self.starts, absent, &mut self.absence_starts);
@@ -259,7 +263,7 @@ impl<const READINGS: usize> ReadingRows<READINGS> {
         let absent = || {
             self.absences
                 .iter()
-                .filter(|&&(_, absent, _)| absent == reading)
+                .filter(|&&(_, absent, _)| usize::from(absent) == reading)
         };
         let present = self.seconds.len().strict_sub(absent().count());
         if usize::try_from(entry.value_count) != Ok(present) {
@@ -269,6 +273,7 @@ impl<const READINGS: usize> ReadingRows<READINGS> {
         let mut stored = ReadingValues::new(bytes, Row::gauge(reading));
         let values = &mut self.values[reading];
         values.clear();
+        values.reserve_exact(self.seconds.len());
         for (owner, rows) in (0_u32..).zip(self.starts.windows(2)) {
             for row in rows[0]..rows[1] {
                 let lacks = absent.next_if(|&&(of, ..)| of == row).is_some();

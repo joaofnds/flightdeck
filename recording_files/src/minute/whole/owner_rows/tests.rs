@@ -79,6 +79,36 @@ fn an_attribution_that_leaves_out_nothing_refuses_the_rows() {
     assert_eq!(rows, None);
 }
 
+#[test]
+fn a_question_s_rows_list_only_the_absences_it_asks_about() {
+    // Goal: a minute of builds, whose thousands of new processes lack most readings, takes a
+    // question of one reading no more room than that reading needs, and no absence of it is lost.
+    // Method: read each reading of the processes alone and compare its rows with the whole file's.
+    let bytes = minute_file();
+    let (processes, _) = whole_file_rows(&bytes).unwrap();
+    let mut listed = 0;
+
+    for reading in 0..PROCESS_READINGS {
+        let wanted = RowReadings {
+            processes: 1 << reading,
+            coalitions: 0,
+        };
+        let (rows, owners) = asked_rows(&bytes, wanted).unwrap();
+
+        let absent = processes.iter().filter(|row| !row.2.has(reading)).count();
+        assert_eq!(rows.processes.absences.len(), absent);
+        listed += absent;
+        let read = rows_of_readings(&rows.processes, owners.0, &[reading]);
+        let of_file =
+            (processes.iter()).map(|row| row.2.has(reading).then(|| row.2.values[reading]));
+        let of_question =
+            (read.iter()).map(|row| row.2.has(reading).then(|| row.2.values[reading]));
+        assert!(of_question.eq(of_file), "reading {reading}");
+    }
+
+    assert!(listed > 0);
+}
+
 fn of_rows(id: u64) -> bool {
     matches!(
         ids::column_of(id),
@@ -111,19 +141,12 @@ fn with_a_byte_past_each_column(valid: &[u8]) -> Vec<(u64, Vec<u8>)> {
 
 /// The rows a question of every reading reads, none where a reading was refused.
 fn question_rows(bytes: &[u8]) -> Option<FileRows> {
-    let mut minute = MinuteFile::read(bytes).ok()?;
-    let mut file = DecodedFile::new();
-    minute.decode_machine(bytes, &mut file, &[]).ok()?;
     let wanted = RowReadings {
         processes: PROCESS_READINGS_ALL,
         coalitions: COALITION_READINGS_ALL,
     };
-    let mut rows = OwnerRows::default();
-    minute.decode_owners(bytes, &mut file).ok()?;
-    let read = minute.decode_owner_rows(bytes, &file, wanted, &mut rows);
+    let (rows, owners) = asked_rows(bytes, wanted)?;
     let held = (rows.processes.held, rows.coalitions.held);
-    assert!(read.is_ok() || held == (0, 0));
-    let owners = (file.tables.processes.len(), file.tables.coalitions.len());
     (held == (wanted.processes, wanted.coalitions)).then(|| {
         (
             rows_of(&rows.processes, owners.0),
@@ -132,11 +155,35 @@ fn question_rows(bytes: &[u8]) -> Option<FileRows> {
     })
 }
 
+/// The rows a question of the readings `wanted` reads, with how many processes and coalitions the
+/// file names, none where a table of the file was refused.
+fn asked_rows(bytes: &[u8], wanted: RowReadings) -> Option<(OwnerRows, (usize, usize))> {
+    let mut minute = MinuteFile::read(bytes).ok()?;
+    let mut file = DecodedFile::new();
+    minute.decode_machine(bytes, &mut file, &[]).ok()?;
+    let mut rows = OwnerRows::default();
+    minute.decode_owners(bytes, &mut file).ok()?;
+    let read = minute.decode_owner_rows(bytes, &file, wanted, &mut rows);
+    let held = (rows.processes.held, rows.coalitions.held);
+    assert!(read.is_ok() || held == (0, 0));
+    Some((
+        rows,
+        (file.tables.processes.len(), file.tables.coalitions.len()),
+    ))
+}
+
 fn rows_of<const READINGS: usize>(rows: &ReadingRows<READINGS>, owners: usize) -> Rows<READINGS> {
-    let readings: Vec<usize> = (0..READINGS).collect();
+    rows_of_readings(rows, owners, &(0..READINGS).collect::<Vec<usize>>())
+}
+
+fn rows_of_readings<const READINGS: usize>(
+    rows: &ReadingRows<READINGS>,
+    owners: usize,
+    readings: &[usize],
+) -> Rows<READINGS> {
     let mut read = Vec::new();
     for owner in 0..u32::try_from(owners).unwrap() {
-        rows.each(owner, &readings, |second, usage, attribution| {
+        rows.each(owner, readings, |second, usage, attribution| {
             read.push((second, owner, *usage, attribution));
             Ok(())
         })
