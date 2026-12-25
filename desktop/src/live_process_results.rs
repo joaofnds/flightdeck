@@ -29,7 +29,6 @@ const ROW_PADDING: f32 = 12.0;
 const PID_WIDTH: f32 = 52.0;
 const USE_WIDTH: f32 = 88.0;
 const SEEN_WIDTH: f32 = 150.0;
-const DETAILS_WIDTH: f32 = 54.0;
 const RAN_HEIGHT: f32 = 6.0;
 const RAN_WIDTH_MIN: f32 = 2.0;
 /// The name the parts of a row share, so Details shows while the pointer is anywhere on it.
@@ -74,7 +73,6 @@ impl Inspection {
                 ["CPU time", "Memory", "PID"].map(str::to_owned)
             },
             seen: self.results_seen().then(|| "Seen".into()),
-            details: div().into_any_element(),
         })
         .flex_shrink_0()
         .text_size(px(11.0))
@@ -121,13 +119,12 @@ impl Inspection {
             result_details(member, index),
         );
         let row = result_cells(ResultCells {
-            named: result_named(name, app),
+            named: result_named(name, app).child(details.flex_none()),
             ran: self
                 .results_compare()
                 .then(|| result_ran(&member.seen, self.searched())),
             readings: [cpu, memory, pid.to_string()],
             seen: self.results_seen().then_some(seen),
-            details: details.into_any_element(),
         });
         let row = row
             .id(("process", index))
@@ -229,7 +226,6 @@ struct ResultCells {
     readings: [String; 3],
     /// The first and last second it was seen in, none where one second was searched.
     seen: Option<String>,
-    details: gpui::AnyElement,
 }
 
 fn result_cells(cells: ResultCells) -> Div {
@@ -250,12 +246,6 @@ fn result_cells(cells: ResultCells) -> Div {
         .child(cell(USE_WIDTH).child(memory))
         .children(cells.seen.map(|seen| quiet(SEEN_WIDTH).child(seen)))
         .child(quiet(PID_WIDTH).child(pid))
-        .child(
-            div()
-                .w(px(DETAILS_WIDTH))
-                .flex_shrink_0()
-                .child(cells.details),
-        )
 }
 
 /// The program a process ran and, quieter, the App it ran for.
@@ -349,7 +339,8 @@ fn result_ran(seen: &RangeInclusive<u64>, searched: TimeWindow) -> Div {
         .child(bar)
 }
 
-/// What opens the card of a result, shown while the pointer is on its row.
+/// What opens the card of a result, shown while the pointer is on its row. It stands at the end of
+/// the name, since a column of its own would leave the list an empty edge.
 fn result_details(member: &Member, index: usize) -> gpui::Stateful<Div> {
     let name = group_name(&member.group);
     let pid = member.identity.pid;
