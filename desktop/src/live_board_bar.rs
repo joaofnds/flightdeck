@@ -28,8 +28,8 @@ const RANGE_WIDTH_MIN: f32 = 236.0;
 const FOLLOW_WIDTH_MIN: f32 = 92.0;
 /// The window's width under which the tabs stand closer, the range gives its name alone and
 /// Settings its icon, so the tabs still fit beside the time.
-const CLOSE_WIDTH: f32 = 1180.0;
-/// The window's width under which they stand closer still.
+const CLOSE_WIDTH: f32 = 1290.0;
+/// The window's width under which every control stands closer still.
 const CLOSER_WIDTH: f32 = 1100.0;
 /// The longest range whose ends read to the second.
 pub(crate) const SECONDS_SPAN_MAX: u64 = 600;
@@ -72,7 +72,7 @@ impl LiveDashboard {
         let dashboards = DASHBOARDS.iter().map(|page| (page.title, page.route));
         let pages = std::iter::once(("Simple", SIMPLE_ROUTE)).chain(dashboards);
         let padding = match self.viewport_size.width {
-            width if width < px(CLOSER_WIDTH) => 5.0,
+            _ if self.bar_close() => 5.0,
             width if width < px(CLOSE_WIDTH) => 6.0,
             _ => 10.0,
         };
@@ -110,7 +110,7 @@ impl LiveDashboard {
             .time_picker()
             .h(px(CONTROL_HEIGHT))
             .when(wide, |picker| picker.min_w(px(RANGE_WIDTH_MIN)))
-            .px(px(10.0))
+            .px(px(self.bar_padding()))
             .gap(px(10.0))
             .rounded(px(6.0))
             .bg(rgb(ink::MODULE))
@@ -144,7 +144,24 @@ impl LiveDashboard {
             .child(self.board_move(Move::Later, cx))
             .child(self.board_move(Move::Wider, cx))
             .child(follow)
-            .child(bar_rule())
+            .child(self.bar_rule())
+    }
+
+    /// Whether the window is so narrow that the bar's controls stand as close as they may.
+    fn bar_close(&self) -> bool {
+        self.viewport_size.width < px(CLOSER_WIDTH)
+    }
+
+    /// The room either side of what a control says.
+    fn bar_padding(&self) -> f32 {
+        if self.bar_close() { 6.0 } else { 10.0 }
+    }
+
+    /// The line between two groups of the bar's controls.
+    fn bar_rule(&self) -> Div {
+        let margin = if self.bar_close() { 3.0 } else { 6.0 };
+        let rule = div().w(px(1.0)).h(px(18.0)).mx(px(margin));
+        rule.flex_shrink_0().bg(rgb(ink::EDGE))
     }
 
     fn board_settings(&self, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -176,7 +193,7 @@ impl LiveDashboard {
         if buttons.is_empty() {
             return edit;
         }
-        edit.child(bar_rule()).children(buttons)
+        edit.child(self.bar_rule()).children(buttons)
     }
 
     fn board_edit_buttons(&self, cx: &Context<Self>) -> Vec<Stateful<Div>> {
@@ -184,7 +201,8 @@ impl LiveDashboard {
             return Vec::new();
         }
         if self.edit().is_none() {
-            let button = control("board-edit", "Edit").px(px(10.0)).child("Edit");
+            let button = control("board-edit", "Edit").px(px(self.bar_padding()));
+            let button = button.child("Edit");
             if !self.edit_allowed() {
                 return vec![button.tab_stop(false).opacity(0.35)];
             }
@@ -247,10 +265,10 @@ impl LiveDashboard {
             ink::LABEL
         };
         control("board-follow", label)
-            .when(self.viewport_size.width >= px(CLOSER_WIDTH), |button| {
+            .when(!self.bar_close(), |button| {
                 button.min_w(px(FOLLOW_WIDTH_MIN))
             })
-            .px(px(10.0))
+            .px(px(self.bar_padding()))
             .gap(px(7.0))
             .when(paused, |button| button.bg(rgb(ink::SELECTED)))
             .text_color(rgb(ink::TEXT))
@@ -356,11 +374,6 @@ fn move_window(event: &gpui::MouseDownEvent, window: &mut gpui::Window, _: &mut 
     } else {
         window.start_window_move();
     }
-}
-
-/// The line between two groups of the bar's controls.
-fn bar_rule() -> Div {
-    div().w(px(1.0)).h(px(18.0)).mx(px(6.0)).bg(rgb(ink::EDGE))
 }
 
 /// A stretch of the bar that moves the window.
