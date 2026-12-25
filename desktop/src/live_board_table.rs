@@ -29,7 +29,9 @@ use crate::live_dashboard::{LOADING, LiveDashboard};
 use crate::live_dashboards::{DASHBOARDS, Left, Shipped};
 use crate::live_graphs::{Dashboard, shipped};
 use crate::live_icons::{Icon, icon};
-use crate::live_projection::{AppKeyed, BoardApp, BoardTable, Opened, TableList, TableListed};
+use crate::live_projection::{
+    AppKeyed, BoardApp, BoardTable, Opened, TableList, TableListed, owner_name,
+};
 use crate::live_simple::flow::tint;
 use crate::native_input::{Field, TextInput};
 
@@ -656,9 +658,11 @@ impl LiveDashboard {
     ) -> AnyElement {
         let singled = self.board_singled() == Some(&app.key);
         let key = app.key.clone();
+        // The rows of one program's processes differ by their PIDs alone.
+        let name = owner_name(key.0, &key.1);
         self.board_table_button(drawn, singled)
             .aria_selected(singled)
-            .aria_label(format!("Only {} in the graphs", app.name))
+            .aria_label(format!("Only {name} in the graphs"))
             .on_click(cx.listener(move |page, _, _, cx| page.board_single_out(&key, cx)))
             .into_any_element()
     }
