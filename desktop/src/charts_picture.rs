@@ -2,6 +2,7 @@
 //! one place, so a chart moves by moving its pictures and one drawn again for a new reading looks
 //! as it did wherever nothing changed. The window's own drawing and the layers macOS moves both
 //! show these pictures, so a chart looks the same whichever of the two shows it.
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{Hsla, Pixels, Point, px};
@@ -20,7 +21,8 @@ use objc2_core_graphics::{
 use objc2_foundation::{NSDictionary, NSString};
 
 use super::content::{Content, Fill, Name, Trace};
-use super::{CurveLook, RunPoint, alpha, board, trace};
+use super::kept::kept_until;
+use super::{CURVE_WIDTH_MIN, CurveLook, RunPoint, alpha, board, trace};
 use crate::chart_axes::{LABEL_LINE, TIME_LABEL_COLOR, TIME_LABEL_SIZE};
 use crate::live_plot::Image;
 
@@ -29,6 +31,8 @@ use crate::live_plot::Image;
 const PARTED_HEIGHT_MIN: f32 = 3.0;
 /// The widest and tallest a picture gets, in pixels, which is Metal's own limit for a layer.
 const PICTURE_PIXELS_MAX: usize = 16_384;
+/// The most a line reaches past the points it is drawn through.
+const STROKE_REACH: Pixels = px(2.0);
 
 /// The color spaces of a picture.
 pub(crate) struct Spaces {
@@ -44,6 +48,12 @@ pub(crate) struct Bitmap {
     context: CFRetained<CGContext>,
     pub width: usize,
     pub height: usize,
+}
+
+/// A plot's picture with what it shows, from which its next picture keeps what stays.
+pub(crate) struct Print {
+    pub content: Rc<Content>,
+    pub bitmap: Bitmap,
 }
 
 impl Bitmap {
@@ -80,6 +90,32 @@ impl Bitmap {
             width,
             height,
         })
+    }
+
+    /// Takes its columns before `until` from `last`, where they stand `shift` further right.
+    fn keep(&mut self, last: &Self, (shift, until): (usize, usize)) {
+        assert_eq!(self.height, last.height);
+        assert!(until <= self.width);
+        assert!(shift + until <= last.width);
+        let [to, from] = [&*self, last].map(|bitmap| {
+            let stride = CGBitmapContextGetBytesPerRow(Some(&bitmap.context));
+            assert!(stride >= bitmap.width * 4);
+            let data = CGBitmapContextGetData(Some(&bitmap.context)).cast::<u8>();
+            assert!(!data.is_null());
+            (data, stride)
+        });
+        // SAFETY: Each context owns this many bytes and they are two, and nothing else reads or
+        // draws into either while they are copied.
+        let (to_rows, from_rows) = unsafe {
+            (
+                std::slice::from_raw_parts_mut(to.0, to.1 * self.height),
+                std::slice::from_raw_parts(from.0, from.1 * last.height),
+            )
+        };
+        let rows = to_rows.chunks_exact_mut(to.1);
+        for (to, from) in rows.zip(from_rows.chunks_exact(from.1)) {
+            to[..until * 4].copy_from_slice(&from[shift * 4..(shift + until) * 4]);
+        }
     }
 
     /// The picture as a layer takes it, none where macOS has no memory for it.
@@ -122,13 +158,31 @@ fn straight([blue, green, red, opacity]: [u8; 4]) -> [u8; 4] {
     [of(blue), of(green), of(red), opacity]
 }
 
-/// Draws `shown` over its strip.
-pub(crate) fn plot_picture(shown: &Content, spaces: &Spaces) -> Option<Bitmap> {
+/// Draws `shown` over its strip, but for what `last` holds of it.
+pub(crate) fn plot_picture(
+    shown: &Content,
+    last: Option<&Print>,
+    spaces: &Spaces,
+) -> Option<Bitmap> {
     let strip = shown.strip;
-    let bitmap = Bitmap::new(strip.pixels(strip.height)?, strip.scale, spaces)?;
+    let mut bitmap = Bitmap::new(strip.pixels(strip.height)?, strip.scale, spaces)?;
+    let mut from = 0;
+    if let Some((last, kept)) = last.and_then(|last| plot_picture_kept(shown, last)) {
+        bitmap.keep(&last.bitmap, kept);
+        from = kept.1;
+    }
+    let from = from.to_f64()? / f64::from(strip.scale);
+
     let context = &*bitmap.context;
     CGContext::set_line_join(Some(context), CGLineJoin::Round);
-
+    let rest = CGRect::new(
+        CGPoint::new(from, 0.0),
+        CGSize::new(
+            CGFloat::from(f32::from(strip.width())),
+            CGFloat::from(f32::from(strip.height)),
+        ),
+    );
+    CGContext::clip_to_rect(Some(context), rest);
     grid(context, shown);
     let read = CGRect::new(
         CGPoint::new(0.0, 0.0),
@@ -141,8 +195,24 @@ pub(crate) fn plot_picture(shown: &Content, spaces: &Spaces) -> Option<Bitmap> {
     for fill in &shown.fills {
         rectangle(context, fill);
     }
-    traces(context, shown);
+    traces(context, shown, px(from.to_f32()?));
     Some(bitmap)
+}
+
+/// How far right in `last` the first column of a picture of `shown` stands, and how many columns
+/// from there on both have alike. None where they have none.
+fn plot_picture_kept<'print>(
+    shown: &Content,
+    last: &'print Print,
+) -> Option<(&'print Print, (usize, usize))> {
+    let strip = shown.strip;
+    let until = kept_until(&last.content, shown)?;
+    // A curve of one short reading is widened back past the second the reading starts at.
+    let from = strip.x(until) - CURVE_WIDTH_MIN - STROKE_REACH;
+    let from = f32::from(from) * strip.scale;
+    let columns = from.floor().to_usize().filter(|columns| *columns > 0)?;
+    let shift = (strip.origin() - last.content.strip.origin()).to_usize()?;
+    Some((last, (shift, columns)))
 }
 
 /// Draws each label of `shown` centered on its second, in one row `LABEL_LINE` tall.
@@ -275,12 +345,21 @@ fn rectangle(context: &CGContext, fill: &Fill) {
 /// A curve's look and points.
 type Drawn = (CurveLook, Vec<RunPoint>);
 
-fn traces(context: &CGContext, shown: &Content) {
-    let drawn = |trace: &Trace| (trace.look, trace.points(shown));
+/// Draws the curves right of `from`.
+fn traces(context: &CGContext, shown: &Content, from: Pixels) {
+    let before = |point: &RunPoint| point.top.x + STROKE_REACH < from;
+    let drawn = |trace: &Trace| {
+        let mut points = trace.points(shown);
+        points.last().filter(|last| !before(last))?;
+        // The curve into the first point that shows bends by the two before it.
+        let cut = points.partition_point(before).saturating_sub(2);
+        points.drain(..cut);
+        Some((trace.look, points))
+    };
     let (layers, lines): (Vec<Drawn>, Vec<Drawn>) = shown
         .traces
         .iter()
-        .map(drawn)
+        .filter_map(drawn)
         .partition(|(look, _)| look.layered && look.opacity >= 1.0);
 
     stack(context, &layers, shown.bend);

@@ -868,6 +868,11 @@ things follow, the last two by inference:
      point was tried and let an App turn from gray to color where it had drawn a band one could see.
    - A chart keeps its pictures until a point it does not hold is about to come into view, so over
      an hour it is drawn once in tens of seconds and only moved in between.
+   - The next picture of a chart of curves [copies what stays](../desktop/src/charts_kept.rs) of the
+     last one and draws only what comes after it. Drawn whole each time, a graph of 64 Apps over
+     five minutes drew every one of its shapes again for one new point. A whole drawing also blends
+     the edges of the layers beside an App that starts or ends another way over their full length,
+     so a copy keeps the seconds in view as they were.
    - A stack's curve between two points under 4 points apart is straight. It strayed from a
      straight line by under half a point, and over five minutes it made the board's shapes four
      times as heavy.

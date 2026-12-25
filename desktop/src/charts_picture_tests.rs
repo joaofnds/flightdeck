@@ -2,8 +2,10 @@ use objc2_core_foundation::CFData;
 use objc2_core_graphics::{CGDataProvider, CGImage, kCGColorSpaceSRGB};
 
 use super::super::content::tests::{minute, panel_of};
+use super::super::content::{Strip, Times, View};
 use super::*;
 use crate::live_plot::Look;
+use crate::live_plot::time::seconds_f64;
 
 /// The pixels of a picture, each as blue, green, red and opacity.
 struct Pixels4 {
@@ -52,7 +54,7 @@ fn draw_stack(apps: &[(&str, [Option<f32>; 60])]) -> Pixels4 {
 fn draw_panel(panel: &serde_json::Value) -> Pixels4 {
     let content = minute(&panel_of(panel), Look::Mini);
 
-    let image = image(plot_picture(&content, &spaces()));
+    let image = image(plot_picture(&content, None, &spaces()));
 
     assert_eq!(CGImage::width(Some(&image)), 248);
     assert_eq!(CGImage::height(Some(&image)), 200);
@@ -271,10 +273,10 @@ fn the_window_draws_a_picture_in_the_colors_a_layer_does() {
         "id": "live-cpu", "title": "CPU", "unit": "%",
         "lines": [{"name": "Busy", "color": "#4080c0", "values": vec![50.0; 60], "fill": 0.5}],
     }));
-    let bitmap = plot_picture(&minute(&panel, Look::Mini), &spaces()).unwrap();
+    let bitmap = plot_picture(&minute(&panel, Look::Mini), None, &spaces()).unwrap();
 
     let layer = read(&image(Some(bitmap)), 2).at(60, 75);
-    let bitmap = plot_picture(&minute(&panel, Look::Mini), &spaces()).unwrap();
+    let bitmap = plot_picture(&minute(&panel, Look::Mini), None, &spaces()).unwrap();
     let Some(Image::Window(window)) = bitmap.window_picture() else {
         panic!("a bitmap gives its picture to the window");
     };
@@ -288,4 +290,138 @@ fn the_window_draws_a_picture_in_the_colors_a_layer_does() {
         assert!(shown.abs_diff(u16::from(layer[channel])) <= 1);
     }
     assert!(window[0].abs_diff(0xc0) <= 1);
+}
+
+/// The color of an App in the pictures below, its first second and the one it ends before.
+type Ran = (&'static str, usize, usize);
+
+/// A chart that moves on, two pixels a point.
+struct Moving<'a> {
+    ran: &'a [Ran],
+    /// Whether the Apps stand on each other, the lowest first, or have a line each.
+    stacked: bool,
+    /// The seconds of its minute without a reading.
+    missed: &'a [usize],
+    pixels_per_second: f64,
+}
+
+/// What `chart` draws of the twenty seconds up to the second `read` of its minute.
+fn moving(chart: &Moving, read: u64) -> Content {
+    let values = |place: u16, start: usize, end: usize| {
+        let reading = |second: u16| f32::from(second * (place * 6 + 7) % 23) + 1.0;
+        let readings = (0..60_u16).map(|second| Some(reading(second)));
+        let mut readings: Vec<Option<f32>> = readings.collect();
+        readings[..start].fill(None);
+        readings[end..].fill(None);
+        for second in chart.missed {
+            readings[*second] = None;
+        }
+        readings
+    };
+    let apps = (0..).zip(chart.ran).map(|(place, (color, start, end))| {
+        serde_json::json!({
+            "name": color, "color": color, "values": values(place, *start, *end),
+        })
+    });
+    let panel = panel_of(&serde_json::json!({
+        "id": "live-cpu", "title": "CPU", "unit": "%", "stack": chart.stacked, "fill": 0.4,
+        "lines": apps.collect::<Vec<_>>(),
+    }));
+
+    let read = 1000 + read;
+    let seconds = seconds_f64(read) - 20.0..seconds_f64(read);
+    let strip = Strip::around(&seconds, (chart.pixels_per_second, px(100.0), 2.0));
+    let view = View { seconds, read };
+    let times = Times {
+        every_seconds: 10,
+        stand: false,
+    };
+    Content::of((&panel, Look::Page), (strip, &view), times)
+}
+
+/// Moves a `chart` of `moving` on for thirty readings, each picture keeping what it can of the
+/// last, and gives how many colors of its pixels in view part by more than `least` from those of a
+/// whole drawing, at the reading with the most.
+fn moving_parted(chart: &Moving, least: u8) -> usize {
+    let spaces = spaces();
+    let mut print: Option<Print> = None;
+    let mut most = 0;
+    for read in 25..55 {
+        let content = Rc::new(moving(chart, read));
+        let kept = print
+            .as_ref()
+            .and_then(|print| plot_picture_kept(&content, print));
+        assert_eq!(kept.is_some(), print.is_some());
+
+        let bitmap = plot_picture(&content, print.as_ref(), &spaces);
+        let whole = plot_picture(&content, None, &spaces);
+        let [shown, whole] = [&bitmap, &whole].map(|bitmap| {
+            let Some(Image::Layer(picture)) = bitmap.as_ref().unwrap().layer_picture() else {
+                panic!("a bitmap gives its picture to a layer");
+            };
+            self::read(&picture, 0)
+        });
+        assert_eq!(shown.row, whole.row);
+        // The first pixels lie left of what the plot shows.
+        let rows = shown
+            .bytes
+            .chunks(shown.row)
+            .zip(whole.bytes.chunks(shown.row));
+        let colors = rows.flat_map(|(shown, whole)| shown[16..].iter().zip(&whole[16..]));
+        let parted = colors.filter(|(shown, whole)| shown.abs_diff(**whole) > least);
+        most = most.max(parted.count());
+        print = bitmap.map(|bitmap| Print { content, bitmap });
+    }
+    most
+}
+
+/// Three Apps that ran all of the minute.
+const RAN: [Ran; 3] = [("#c04040", 0, 60), ("#40c040", 0, 60), ("#4040c0", 0, 60)];
+
+#[test]
+fn a_picture_that_keeps_the_last_one_shows_what_one_drawn_whole_does() {
+    // Goal: a chart that moved on for a while looks as it would drawn afresh, whether its points
+    // stand far apart or close, with a reading alone between two missed ones. Core Graphics rounds
+    // a pixel or two by where a curve's path starts, so two steps of 255 count as the same.
+    let far: [usize; 0] = [];
+    let close = [28, 30, 31, 33, 40, 42, 44];
+    for stacked in [true, false] {
+        for (missed, pixels_per_second) in [(&far[..], 11.3), (&close[..], 1.7)] {
+            let chart = Moving {
+                ran: &RAN,
+                stacked,
+                missed,
+                pixels_per_second,
+            };
+
+            let parted = moving_parted(&chart, 2);
+
+            assert_eq!(parted, 0, "{stacked} {pixels_per_second}");
+        }
+    }
+}
+
+#[test]
+fn a_picture_keeps_the_last_one_while_apps_start_and_end() {
+    // Goal: the same as Apps start, end and leave the view. A whole drawing then blends the edges
+    // of the layers around them another way over all of their length, and lets the grid through
+    // between two, a pixel tall. The picture that keeps the last one leaves the seconds in view as
+    // they were, so a few hundred of 200,000 colors part.
+    let ran = [
+        ("#c04040", 0, 60),
+        ("#40c040", 22, 31),
+        ("#4040c0", 0, 27),
+        ("#c0c040", 33, 60),
+        ("#40c0c0", 0, 60),
+    ];
+    let chart = Moving {
+        ran: &ran,
+        stacked: true,
+        missed: &[],
+        pixels_per_second: 11.3,
+    };
+
+    let parted = moving_parted(&chart, 40);
+
+    assert!(parted < 400, "{parted}");
 }

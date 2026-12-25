@@ -19,7 +19,7 @@ use num_traits::ToPrimitive;
 
 use crate::chart_axes::{LABEL_LINE, TIME_LABEL_TOP, TimeWindow, tick_seconds};
 use crate::charts::content::{Content, Strip, TIMES_REACH, Times, View};
-use crate::charts::picture::{self, Bitmap, Spaces};
+use crate::charts::picture::{self, Bitmap, Print, Spaces};
 use crate::charts::redrawn::redrawn;
 use crate::charts::{self, Scale};
 use crate::data::Panel;
@@ -483,6 +483,9 @@ struct Plotted {
 /// The pictures of a content, each kind drawn once something shows it.
 struct Pictures {
     layers: OnceCell<Vec<Sprite>>,
+    /// The plot as the layers show it, or as they last did until these are drawn, which then keep
+    /// what stays of it.
+    print: RefCell<Option<Print>>,
     /// None while the layers show the chart, since the window keeps two copies of each.
     window: RefCell<Option<Vec<Sprite>>>,
     retired: Retired,
@@ -492,6 +495,21 @@ struct Pictures {
 type Retired = Rc<RefCell<Vec<Arc<gpui::RenderImage>>>>;
 
 impl Pictures {
+    /// The pictures of `content` as the layers take them.
+    fn layers(&self, content: &Rc<Content>, spaces: &Spaces) -> &[Sprite] {
+        self.layers.get_or_init(|| {
+            let last = self.print.take();
+            let plot = picture::plot_picture(content, last.as_ref(), spaces);
+            let sprites = Sprite::all((content, plot.as_ref()), spaces, Bitmap::layer_picture);
+            let print = plot.map(|bitmap| Print {
+                content: Rc::clone(content),
+                bitmap,
+            });
+            *self.print.borrow_mut() = print;
+            sprites
+        })
+    }
+
     fn window_retire(&self) {
         let sprites = self.window.take().into_iter().flatten();
         let images = sprites.filter_map(|sprite| match sprite.image {
@@ -792,6 +810,7 @@ impl Plots {
             content: Rc::new(content(strip)),
             pictures: Rc::new(Pictures {
                 layers: OnceCell::new(),
+                print: RefCell::default(),
                 window: RefCell::default(),
                 retired: Rc::clone(&self.retired),
             }),
@@ -803,6 +822,7 @@ impl Plots {
             redrawn: 0,
         };
         if let Some(last) = last.as_mut().filter(alike) {
+            next.pictures.print.replace(last.pictures.print.take());
             self.plot_again_after(&mut next, last, edge);
         }
         *last = Some(next);
@@ -900,9 +920,7 @@ impl Plots {
                 mask: chart.placed.mask.get(),
                 plot: chart.placed.plot.get(),
                 plotted: plotted.map(|(plotted, edge)| stage::Plotted {
-                    sprites: plotted.pictures.layers.get_or_init(|| {
-                        Sprite::all(&plotted.content, spaces, Bitmap::layer_picture)
-                    }),
+                    sprites: plotted.pictures.layers(&plotted.content, spaces),
                     version: plotted.version,
                     measure: plotted.measure,
                     way: &edge.way,
@@ -1051,17 +1069,19 @@ fn report(panel: &Panel, drawn: gpui::Result<()>) {
 }
 
 impl Sprite {
-    /// The pictures of `content`, each handed over as `image` does. None of those macOS has no
-    /// memory for.
-    fn all(content: &Content, spaces: &Spaces, image: fn(&Bitmap) -> Option<Image>) -> Vec<Self> {
+    /// The pictures of `content`, whose plot is `plot`, each handed over as `image` does. None of
+    /// those macOS has no memory for.
+    fn all(
+        (content, plot): (&Content, Option<&Bitmap>),
+        spaces: &Spaces,
+        image: fn(&Bitmap) -> Option<Image>,
+    ) -> Vec<Self> {
         let strip = content.strip;
         let scale = f64::from(strip.scale);
         let mut sprites = Vec::with_capacity(2 + content.names.len());
-        let mut add = |bitmap: Option<Bitmap>, (area, top, track): (Area, Pixels, Track)| {
-            let Some((bitmap, image)) = bitmap.and_then(|bitmap| {
-                let image = image(&bitmap)?;
-                Some((bitmap, image))
-            }) else {
+        let mut add = |bitmap: Option<&Bitmap>, (area, top, track): (Area, Pixels, Track)| {
+            let Some((bitmap, image)) = bitmap.and_then(|bitmap| Some((bitmap, image(bitmap)?)))
+            else {
                 eprintln!("macOS gave no memory for a chart's picture");
                 return;
             };
@@ -1074,13 +1094,12 @@ impl Sprite {
                 track,
             });
         };
-        let plot = picture::plot_picture(content, spaces);
         let track = Track::Time(strip.origin());
         add(plot, (Area::Plot, Pixels::ZERO, track));
         if content.labelled() {
             let track = Track::Time(strip.for_labels().origin());
             let labels = picture::labels_picture(content, spaces);
-            add(labels, (Area::Labels, Pixels::ZERO, track));
+            add(labels.as_ref(), (Area::Labels, Pixels::ZERO, track));
         }
         for name in &content.names {
             let at = |place: Pixels| strip.origin() + f64::from(f32::from(place)) * scale;
@@ -1090,7 +1109,7 @@ impl Sprite {
                 padding: f64::from(charts::states::NAME_PADDING) * scale,
             };
             let picture = picture::name_picture(name, strip.scale, spaces);
-            add(picture, (Area::Plot, name.top, track));
+            add(picture.as_ref(), (Area::Plot, name.top, track));
         }
         sprites
     }
@@ -1119,7 +1138,13 @@ impl Painting {
         let mut sprites = self.pictures.window.borrow_mut();
         let sprites = sprites.get_or_insert_with(|| {
             let studio = self.studio.borrow();
-            Sprite::all(&self.content, &studio.windowed, Bitmap::window_picture)
+            let spaces = &studio.windowed;
+            let plot = picture::plot_picture(&self.content, None, spaces);
+            Sprite::all(
+                (&self.content, plot.as_ref()),
+                spaces,
+                Bitmap::window_picture,
+            )
         });
         for sprite in sprites.iter() {
             self.paint_sprite(sprite, plot, window)?;

@@ -22,6 +22,9 @@ pub(crate) mod facts;
 #[path = "charts_cores.rs"]
 pub(crate) mod cores;
 
+#[path = "charts_kept.rs"]
+mod kept;
+
 #[path = "charts_pointed.rs"]
 pub(crate) mod pointed;
 
