@@ -1,6 +1,6 @@
 //! The strip under the board's bar, which shows how busy the Mac was over the whole recording and
 //! where in it the charts stand, and moves them by a drag.
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gpui::{
@@ -54,6 +54,15 @@ pub(crate) struct StripState {
     drag: Option<StripDrag>,
     /// Where the last frame drew the band.
     band: Rc<Cell<Bounds<Pixels>>>,
+    drawn: Rc<RefCell<Option<StripDrawn>>>,
+}
+
+/// The areas under the readings of a strip as they were drawn in a band. Working them out takes
+/// longer than everything else a frame does to the strip, so later frames draw them again.
+struct StripDrawn {
+    strip: Rc<Strip>,
+    band: Bounds<Pixels>,
+    areas: Vec<Path<Pixels>>,
 }
 
 /// A drag on the strip, by what it takes hold of and the seconds it goes to.
@@ -266,6 +275,7 @@ impl LiveDashboard {
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
         let band = Rc::clone(&self.board.strip.band);
+        let drawn = Rc::clone(&self.board.strip.drawn);
         let held = self.board.strip.drag.map(|drag| drag.grip);
         let view = cx.weak_entity();
         let band_view = canvas(
@@ -289,7 +299,9 @@ impl LiveDashboard {
                 window
                     .paint_quad(gpui::fill(place, rgb(ink::MODULE)).corner_radii(px(BAND_CORNER)));
                 if let Some(strip) = &strip {
-                    paint_strip(strip, place, window, cx);
+                    let mut drawn = drawn.borrow_mut();
+                    paint_strip_areas(StripDrawn::of(&mut drawn, strip, place), window);
+                    paint_strip_times(strip, place, window, cx);
                 }
                 if let Some(range) = range {
                     window.paint_quad(gpui::quad(
@@ -526,13 +538,37 @@ fn strip_tell(
     }
 }
 
-fn paint_strip(strip: &Strip, band: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
-    let width = f32::from(band.size.width);
-    let columns = strip.columns(width.floor().to_usize().unwrap_or(0));
-    for path in strip_areas(&columns, band) {
-        window.paint_path(path, rgb(ink::LABEL));
+impl StripDrawn {
+    /// The areas of `strip` in `band`, those of `last` where it drew the same.
+    fn of<'last>(
+        last: &'last mut Option<Self>,
+        strip: &Rc<Strip>,
+        band: Bounds<Pixels>,
+    ) -> &'last [Path<Pixels>] {
+        let same = |last: &Self| Rc::ptr_eq(&last.strip, strip) && last.band == band;
+        if !last.as_ref().is_some_and(same) {
+            *last = None;
+        }
+        let drawn = last.get_or_insert_with(|| {
+            let columns = strip.columns(f32::from(band.size.width).floor().to_usize().unwrap_or(0));
+            Self {
+                strip: Rc::clone(strip),
+                band,
+                areas: strip_areas(&columns, band),
+            }
+        });
+        &drawn.areas
     }
+}
 
+fn paint_strip_areas(areas: &[Path<Pixels>], window: &mut Window) {
+    for area in areas {
+        window.paint_path(area.clone(), rgb(ink::LABEL));
+    }
+}
+
+fn paint_strip_times(strip: &Strip, band: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+    let width = f32::from(band.size.width);
     let mut ticks = time_ticks(strip.seconds, width);
     ticks.retain(|(share, _)| {
         let x = share * width;
