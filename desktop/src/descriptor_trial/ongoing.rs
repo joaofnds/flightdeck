@@ -85,6 +85,10 @@ impl Ongoing<'_> {
             .map_err(|error| format!("saving {source:?} failed: {error:?}"))
     }
 
+    pub fn opened(&mut self) -> Result<super::Opened, String> {
+        super::Opened::request(&mut self.worker.control).map_err(|error| error.to_string())
+    }
+
     pub fn withdraw_files(&mut self) -> Result<(), String> {
         self.writers
             .revoke(Source::Files)

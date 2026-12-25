@@ -135,7 +135,15 @@ fn trial_during() -> Result<String, String> {
         active.publish(Source::Files)?;
         let partial = trial_counts(&mut open(&active.recording, after, &active.process)?)?;
         active.publish(Source::Network)?;
-        let second = trial_counts(&mut open(&active.recording, after, &active.process)?)?;
+        let mut latest = open(&active.recording, after, &active.process)?;
+        let second = trial_counts(&mut latest)?;
+        if cfg!(debug_assertions) {
+            let opened = active.opened()?;
+            descriptors::during(&mut latest, after, &active.process, &opened, 1)
+                .map_err(|error| error.to_string())?;
+            descriptors::during(&mut held, before, &active.process, &opened, 0)
+                .map_err(|error| error.to_string())?;
+        }
         let earlier = trial_counts(&mut held)?;
         active.withdraw_files()?;
 
@@ -161,9 +169,9 @@ fn trial_page(trial: &Arc<Trial>, replay: Replay) -> Result<String, String> {
 
 fn trial_pages(trial: &Arc<Trial>) -> Result<Pages, String> {
     let mut pages = open_pages(&trial.recording)?;
-    // Only the exact-row check and capture diagnostics need the harness.
-    // History and restart use the same opener as --recording.
-    if trial.history.opened.is_some() || trial.files.is_err() || trial.network.is_err() {
+    // Only capture diagnostics need the harness. All successful scans use
+    // the same opener as --recording, even when checking the rendered rows.
+    if trial.files.is_err() || trial.network.is_err() {
         pages
             .context
             .update(|cx| cx.set_global(DescriptorAccess(Arc::clone(trial))));

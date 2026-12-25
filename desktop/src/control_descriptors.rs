@@ -7,15 +7,39 @@ use recording_files::lifecycle::sensitive::descriptors::Source;
 use serde_json::{Value, json};
 
 use super::super::{install_window, success};
-use super::{DescriptorAccess, Pages, Trial, trial_command, trial_inspect};
+use super::{Pages, Trial, trial_command, trial_inspect};
+use crate::descriptor_trial::Opened;
 
-pub(super) fn verify(pages: &mut Pages, trial: &Trial) -> io::Result<String> {
+fn window(pages: &mut Pages) -> io::Result<VisualTestContext> {
     let window = pages
         .context
         .read(install_window)
         .ok_or_else(|| Error::other("missing trial window"))?;
-    let mut view = VisualTestContext::from_window(window.into(), &pages.context);
+    let view = VisualTestContext::from_window(window.into(), &pages.context);
     trial_command(pages, "resize 1600 1800").map_err(Error::other)?;
+    Ok(view)
+}
+
+pub(super) fn during(
+    pages: &mut Pages,
+    second: u64,
+    process: &str,
+    opened: &Opened,
+    pairs: usize,
+) -> io::Result<()> {
+    let mut view = window(pages)?;
+    let concealed = pages.answer("page");
+    verify_hold(&mut view, &concealed, second, process, Some(pairs))?;
+    verify_lists(pages, &mut view, opened, pairs, &concealed)
+}
+
+pub(super) fn verify(pages: &mut Pages, trial: &Trial) -> io::Result<String> {
+    let mut view = window(pages)?;
+    let opened = trial
+        .history
+        .opened
+        .as_deref()
+        .ok_or_else(|| Error::other("missing child handles"))?;
     let mut verified = [Vec::new(), Vec::new()];
     let mut gaps = [Vec::new(), Vec::new()];
 
@@ -27,11 +51,9 @@ pub(super) fn verify(pages: &mut Pages, trial: &Trial) -> io::Result<String> {
         let concealed = pages.answer("page");
         verify_hold(&mut view, &concealed, second, process, pairs)?;
         if let Some(count) = pairs {
-            for (source, rows) in [(Source::Files, 5 + count), (Source::Network, 3 + count)] {
-                verify_rows(pages, &mut view, source, child, rows, &concealed).map_err(
-                    |error| Error::other(format!("child {} at tick {tick}: {error}", child + 1)),
-                )?;
-            }
+            verify_lists(pages, &mut view, &opened[child], count, &concealed).map_err(|error| {
+                Error::other(format!("child {} at tick {tick}: {error}", child + 1))
+            })?;
             verified[child].push(tick);
         } else {
             gaps[child].push(tick);
@@ -139,10 +161,9 @@ const ROWS: [&str; 8] = [
 ];
 
 struct Expected {
-    child: usize,
     source: Source,
     first: usize,
-    count: usize,
+    rows: Vec<String>,
 }
 
 impl gpui::Global for Expected {}
@@ -157,33 +178,45 @@ pub(crate) fn descriptor_row(
     if let Some(expected) = cx.try_global::<Expected>()
         && expected.source == source
         && expected.first == first
-        && index < expected.count
-        && let Some(opened) = cx.global::<DescriptorAccess>().0.history.opened.as_deref()
+        && expected.rows.get(index).is_some_and(|row| row == text)
     {
-        let rows = match source {
-            Source::Files => &opened[expected.child].files,
-            Source::Network => &opened[expected.child].network,
-        };
-        if rows.get(first + index).is_some_and(|row| row == text) {
-            return ROWS[index].into();
-        }
+        return ROWS[index].into();
     }
     WRONG.into()
+}
+
+fn verify_lists(
+    pages: &mut Pages,
+    view: &mut VisualTestContext,
+    opened: &Opened,
+    pairs: usize,
+    concealed: &str,
+) -> io::Result<()> {
+    for (source, list, count) in [
+        (Source::Files, &opened.files, 5 + pairs),
+        (Source::Network, &opened.network, 3 + pairs),
+    ] {
+        let rows = list
+            .get(..count)
+            .ok_or_else(|| Error::other("missing child handles"))?;
+        verify_rows(pages, view, source, rows, concealed)?;
+    }
+    Ok(())
 }
 
 fn verify_rows(
     pages: &mut Pages,
     view: &mut VisualTestContext,
     source: Source,
-    child: usize,
-    rows: usize,
+    rows: &[String],
     concealed: &str,
 ) -> io::Result<()> {
     let reveal = match source {
         Source::Files => "Reveal files",
         Source::Network => "Reveal sockets",
     };
-    for first in (0..rows).step_by(ROWS.len()) {
+    for (page, chunk) in rows.chunks(ROWS.len()).enumerate() {
+        let first = page * ROWS.len();
         let label = if first == 0 {
             reveal
         } else {
@@ -192,13 +225,11 @@ fn verify_rows(
         let bounds = view
             .debug_bounds(label)
             .ok_or_else(|| Error::other(format!("missing {label}")))?;
-        let count = (rows - first).min(ROWS.len());
         pages.context.update(|cx| {
             cx.set_global(Expected {
-                child,
                 source,
                 first,
-                count,
+                rows: chunk.to_vec(),
             });
         });
         view.simulate_click(bounds.center(), Modifiers::none());
@@ -206,7 +237,7 @@ fn verify_rows(
             return Err(Error::other("a local reveal changed the public page"));
         }
         if view.debug_bounds(WRONG).is_some()
-            || ROWS[..count].iter().any(|label| {
+            || ROWS[..chunk.len()].iter().any(|label| {
                 !view.debug_bounds(label).is_some_and(|bounds| {
                     bounds.size.width > px(0.0) && bounds.size.height > px(0.0)
                 })

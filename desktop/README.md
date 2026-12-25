@@ -539,6 +539,11 @@ file entries and “No observation” for network. In `second`, expect six
 entries and two listeners. In `withdrawn`, the first card should say
 “Denied” for files and still show one listener.
 
+In the debug build this command also reveals files and sockets on the
+second card and then on the first, while the child and both writers are
+still running. It matches every displayed entry to the child's own handles
+and checks that revealing them leaves the public reply unchanged.
+
 To check historical readings and withdraw each permission independently,
 run both commands. Each creates its own recording.
 
