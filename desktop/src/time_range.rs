@@ -17,6 +17,10 @@ const _: () = assert!(HISTORY_SECONDS < LOADED_SECONDS);
 const EDGE: f32 = 0.001;
 const HOUR_SECONDS: u64 = 3600;
 const DAY_SECONDS: u64 = 86_400;
+/// The longest a range that is no whole minutes is named by its seconds alone.
+const LONGEST_IN_SECONDS: u64 = 90;
+/// The longest a range that is no whole hours is named by its minutes, an hour and a half.
+const LONGEST_IN_MINUTES: u64 = 5400;
 /// The shortest stretch a selection can make, so a stray drag cannot zoom into nothing.
 pub const SHORTEST_SECONDS: u64 = 5;
 
@@ -122,7 +126,8 @@ impl Range {
         match self {
             // One of a length needs no count, as the choices of ranges name it too.
             Self::History | Self::Last(_) => {
-                format!("Last {}", name.strip_prefix("1 ").unwrap_or(&name))
+                let one = name.strip_prefix("1 ").filter(|unit| !unit.contains(' '));
+                format!("Last {}", one.unwrap_or(&name))
             }
             Self::Between { .. } => name,
         }
@@ -143,7 +148,16 @@ impl Range {
             Self::Last(seconds) if seconds > HOUR_SECONDS && seconds % HOUR_SECONDS == 0 => {
                 format!("{} hours", seconds / HOUR_SECONDS)
             }
+            // Dragging along the recording gives lengths such as 6,508 seconds, which nobody
+            // reads as a time. One of hours rounds down to the minute.
+            Self::Last(seconds) if seconds > LONGEST_IN_MINUTES => {
+                let minutes = seconds % HOUR_SECONDS / 60;
+                format!("{} h {minutes} min", seconds / HOUR_SECONDS)
+            }
             Self::Last(seconds) if seconds % 60 == 0 => format!("{} minutes", seconds / 60),
+            Self::Last(seconds) if seconds > LONGEST_IN_SECONDS => {
+                format!("{} min {} s", seconds / 60, seconds % 60)
+            }
             Self::Last(seconds) => format!("{seconds} seconds"),
             Self::Between { .. } => {
                 let window = self.window(anchor);
@@ -940,8 +954,8 @@ mod tests {
     #[test]
     fn a_range_is_named_for_the_reader() {
         // Goal: the picker says what the charts show.
-        // Method: name the whole history, whole and part minutes, hours, days, and a selected
-        // stretch.
+        // Method: name the whole history, whole and part minutes, whole and part hours, days, and
+        // a selected stretch.
         assert_eq!(Range::History.label(&newest(2000)), "Last 15 minutes");
         assert_eq!(Range::Last(60).label(&newest(2000)), "Last minute");
         assert_eq!(Range::Last(300).label(&newest(2000)), "Last 5 minutes");
@@ -950,6 +964,8 @@ mod tests {
         assert_eq!(Range::Last(3600).label(&newest(5000)), "Last hour");
         let month = newest_reaching(3_000_000, 30 * DAY_SECONDS);
         assert_eq!(Range::Last(5400).label(&month), "Last 90 minutes");
+        assert_eq!(Range::Last(108).label(&month), "Last 1 min 48 s");
+        assert_eq!(Range::Last(6508).label(&month), "Last 1 h 48 min");
         assert_eq!(Range::Last(7200).label(&month), "Last 2 hours");
         assert_eq!(Range::Last(21_600).label(&month), "Last 6 hours");
         assert_eq!(Range::Last(DAY_SECONDS).label(&month), "Last day");
