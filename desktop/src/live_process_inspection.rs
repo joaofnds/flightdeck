@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use gpui::{AppContext, Context, Entity, Focusable, Window};
 use recording_files::ReadError;
+use recording_files::read::OwnerProcess;
 use recording_files::read::incident::flow::{self, Flow};
 use recording_files::read::incident::search::{MATCHES_BYTES_MAX, Matches, Member, search};
 use recording_files::read::incident::{
@@ -17,6 +18,7 @@ use recording_files::read::incident::{
 use recording_files::second::{DISK_WRITTEN_BYTES, FOOTPRINT_BYTES, NetworkBytes, RESIDENT_BYTES};
 
 use super::{LiveDashboard, PageControls, ReadingName};
+use crate::live_projection::AppKeyed;
 use crate::native_input::{FIELD_BACKGROUND, Field, TextInput};
 
 #[cfg(feature = "automation")]
@@ -200,6 +202,18 @@ pub(crate) struct Wanted {
 }
 
 impl Wanted {
+    /// The process `key` names, none where it names no process and where macOS gave the process no
+    /// ID to find it by.
+    pub(crate) fn of((kind, key): &AppKeyed) -> Option<Self> {
+        let process = OwnerProcess::of(*kind, key)?;
+        (process.unique_id != 0).then_some(Self {
+            boot: process.boot,
+            unique_id: process.unique_id,
+            pid: process.pid,
+            executable: process.executable_name.to_vec(),
+        })
+    }
+
     /// The key `page` gives it, among the results of a search too.
     #[cfg(feature = "automation")]
     pub(crate) fn word(&self) -> String {

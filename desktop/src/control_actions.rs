@@ -329,26 +329,25 @@ fn execute_process(
 ) -> Result<Value, String> {
     let press = word(words, 1)?;
     let text = words.get(2..).unwrap_or_default().join(" ");
-    if matches!(press, "find" | "of") {
+    if matches!(press, "find" | "details") {
         if let Some(refusal) = page_covered(dashboard.read(cx)) {
             return Err(refusal.into());
         }
-        table_stands(dashboard.read(cx))?;
     }
     if press == "find" {
+        table_stands(dashboard.read(cx))?;
         dashboard.update(cx, |dashboard, cx| {
             dashboard.find_every_process(None, window, cx);
         });
         return Ok(Value::Null);
     }
-    if press == "of" {
-        let Some(process) = dashboard.read(cx).board_process(&text) else {
-            return Err(format!("the page lists no process {text}"));
-        };
-        dashboard.update(cx, |dashboard, cx| {
-            dashboard.find_every_process(Some(process), window, cx);
+    if press == "details" {
+        let shown = dashboard.update(cx, |dashboard, cx| {
+            dashboard.board_single_details(window, cx)
         });
-        return Ok(Value::Null);
+        return shown
+            .then_some(Value::Null)
+            .ok_or_else(|| "no process is singled out".into());
     }
 
     dashboard.update(cx, |dashboard, cx| {
@@ -495,23 +494,26 @@ fn execute_open_program(
     Ok(Value::Null)
 }
 
-/// Presses the name of the App whose key reads `key` in the board's table, or what lets the one
-/// singled out go.
+/// Presses the row of the App or the process whose key reads `key` in the board's table, or what
+/// lets the one singled out go.
 fn execute_single_out(
     key: &str,
     dashboard: &Entity<LiveDashboard>,
     cx: &mut App,
 ) -> Result<Value, String> {
     if !dashboard.read(cx).board_shown() || dashboard.read(cx).simple_shown() {
-        return Err("the page shown singles out no App".into());
+        return Err("the page shown singles nothing out".into());
     }
     if key == "none" {
         let let_go = dashboard.update(cx, LiveDashboard::board_single_end);
         return let_go
             .then_some(Value::Null)
-            .ok_or_else(|| "no App is singled out".into());
+            .ok_or_else(|| "nothing is singled out".into());
     }
-    let app = board_app_listed(dashboard.read(cx), key)?;
+    let app = match dashboard.read(cx).board_process(key) {
+        Some(process) => process,
+        None => board_app_listed(dashboard.read(cx), key)?,
+    };
     dashboard.update(cx, |dashboard, cx| dashboard.board_single_out(&app, cx));
     Ok(Value::Null)
 }

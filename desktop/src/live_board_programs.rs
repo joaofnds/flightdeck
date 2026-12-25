@@ -113,7 +113,7 @@ impl LiveDashboard {
         });
         Some(ProgramsAsked {
             chart,
-            app: self.board_singled().cloned(),
+            app: self.board_singled_app().cloned(),
             second,
         })
     }

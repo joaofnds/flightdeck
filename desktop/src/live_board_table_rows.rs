@@ -252,14 +252,7 @@ impl TableRow {
     /// The process the row reads, none for a row of anything else and where macOS gave the process
     /// no ID to find it by.
     pub(crate) fn process(&self, table: &BoardTable) -> Option<Wanted> {
-        let (kind, key) = &self.owner(table)?.key;
-        let process = OwnerProcess::of(*kind, key)?;
-        (process.unique_id != 0).then_some(Wanted {
-            boot: process.boot,
-            unique_id: process.unique_id,
-            pid: process.pid,
-            executable: process.executable_name.to_vec(),
-        })
+        Wanted::of(&self.owner(table)?.key)
     }
 }
 

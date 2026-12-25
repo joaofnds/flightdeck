@@ -2770,9 +2770,9 @@ fn process_whole_range_searches_past_the_held_second(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_dashboard_leads_from_an_app_to_the_card_of_one_of_its_processes(cx: &mut TestAppContext) {
     // Goal: the table on a dashboard opens an App into its programs and a program into its
-    // processes, and a process leads to its card and back to the dashboard.
-    // Method: record three seconds of two Apps, open Alpha, its program and its process by the
-    // keys page gives their rows, and leave the card.
+    // processes, and a process is drawn alone in the graphs and leads to its card and back.
+    // Method: record three seconds of two Apps, open Alpha and its program by the keys page gives
+    // their rows, single its process out, read the processor graph, and open and leave the card.
     let mut harness = ControlHarness::setup(cx);
     let driver = &mut harness.driver;
     driver.draw_every_reading_to(10_000);
@@ -2788,14 +2788,19 @@ fn a_dashboard_leads_from_an_app_to_the_card_of_one_of_its_processes(cx: &mut Te
     let program = row(driver, "alpha")["program"].clone();
     driver.result(&format!("open-program {}", program.as_str().unwrap()));
     let process = row(driver, "PID 101");
-    driver.result(&format!(
-        "process of {}",
-        process["process"].as_str().unwrap()
-    ));
+    let key = process["process"].as_str().unwrap();
+    driver.result(&format!("single-out {key}"));
+    let singled = driver.page()["board"].clone();
+    let lines = driver.result("chart board-cpu")["lines"].clone();
+    driver.result("process details");
     let card = driver.page()["process"].clone();
     driver.result("process apps");
+    driver.result("single-out none");
 
     assert_eq!(process["depth"], 2);
+    assert_eq!(singled["singled"], key);
+    let left = ["alpha 101", "Other processes", "No process", "Whole Mac"];
+    assert_eq!(lines, json!(left));
     assert_eq!(card["detail"]["title"], "alpha · PID 101");
     assert_eq!(card["search"], "101");
     assert!(driver.page()["process"].is_null());

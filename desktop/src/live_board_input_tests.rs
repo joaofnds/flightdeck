@@ -196,10 +196,10 @@ fn pressing_a_heading_sorts_and_pressing_a_chevron_opens_an_app_into_its_program
 }
 
 #[gpui::test]
-fn a_press_on_a_process_shows_its_card_and_leads_back_to_the_dashboard(cx: &mut TestAppContext) {
+fn a_process_singled_out_leads_to_its_card_and_back_to_the_dashboard(cx: &mut TestAppContext) {
     // Goal: the user follows an App into the one process that did the work, and returns.
-    // Method: open Surge, then its program by its row, press the process, and press the button
-    // that leads back.
+    // Method: open Surge, then its program by its row, press the process, then its details, and
+    // press the button that leads back.
     let mut board = Board::open(cx, "board-input-process");
     board.press("board-open:Surge");
     board.press("board-part:surge");
@@ -207,6 +207,7 @@ fn a_press_on_a_process_shows_its_card_and_leads_back_to_the_dashboard(cx: &mut 
     assert_eq!(names, ["Steady", "Surge", "- surge", "- - PID 101"]);
 
     board.press("board-part:PID 101");
+    board.press("board-single-details");
 
     assert!(board.shows("process-detail:surge:101:1:101"));
     board.press("Back to Everything");

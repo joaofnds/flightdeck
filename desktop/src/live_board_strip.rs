@@ -243,6 +243,7 @@ impl LiveDashboard {
             .child(strip_caption(&seconds))
             .child(self.strip_band(strip, shown, cx))
             .children(self.board_single_note(cx))
+            .children(self.board_single_details_button(cx))
             .child(self.board_condense_picker(cx))
     }
 

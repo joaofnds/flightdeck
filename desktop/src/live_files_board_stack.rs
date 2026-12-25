@@ -55,9 +55,9 @@ impl StackNames {
 
 /// What a graph calls the owner of key `key` of kind `kind`. Processes of one program differ by
 /// their pids, as other tools name them.
-fn owner_name(by: By, (kind, key): (KeyKind, &[u8])) -> String {
-    let process = OwnerProcess::of(kind, key).filter(|_| by != By::App);
-    let Some(process) = process else {
+#[must_use]
+pub fn owner_name(kind: KeyKind, key: &[u8]) -> String {
+    let Some(process) = OwnerProcess::of(kind, key) else {
         return app_name(kind, key);
     };
     let program = app_name(KeyKind::Executable, process.executable_name);
@@ -122,7 +122,7 @@ fn stack_lines(
         .to_vec();
     let mut lines = Vec::with_capacity(keys.len() + names.len());
     for (index, (kind, owner)) in keys.iter().enumerate() {
-        let name = owner_name(split.by, (*kind, owner));
+        let name = owner_name(*kind, owner);
         let name = owner_line_name(name, names.len(), |name| {
             names.iter().any(|taken| taken == name)
         });

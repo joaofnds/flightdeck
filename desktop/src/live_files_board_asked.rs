@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 
 use recording_files::ReadError;
+use recording_files::apps::KeyKind;
 use recording_files::read::{By, Points, Question};
 
 use super::super::{AppKeyed, Shown};
@@ -24,9 +25,19 @@ struct GraphAsked {
     /// another graph.
     split: Split,
     leaders: Leaders,
-    /// From the lowest layer up, the App singled out alone where one is.
+    /// From the lowest layer up, the one singled out alone where one is.
     layers: Vec<AppKeyed>,
     question: Question,
+}
+
+/// Whether `split` draws `singled` alone, as a graph of Apps does an App and one of processes a
+/// process.
+fn singled_in(split: &Split, singled: &AppKeyed) -> bool {
+    match split.by {
+        By::App => singled.0 != KeyKind::Process,
+        By::Process => singled.0 == KeyKind::Process,
+        By::Executable => false,
+    }
 }
 
 /// The questions that rank those the `shown` ones of `graphs` split, each once.
@@ -55,7 +66,7 @@ fn asking<'a>(
 
 impl BoardAsked {
     /// Whom the `shown` ones of `graphs` draw apart, as `points` answer `board_rankings` over wall
-    /// seconds `seconds`: of the Apps the one `singled` out alone, where one is.
+    /// seconds `seconds`: the App or the process `singled` out alone in a graph of its kind.
     pub fn ranked(
         &self,
         (graphs, shown): (&Graphs, Shown<'_>),
@@ -69,7 +80,7 @@ impl BoardAsked {
             let mut leaders = before.map_or_else(Leaders::default, |asked| asked.leaders.clone());
             leaders.follow(&ranked, seconds, split.apart);
             let layers = match singled {
-                Some(app) if split.by == By::App => vec![app.clone()],
+                Some(owner) if singled_in(split, owner) => vec![owner.clone()],
                 _ => leaders.layers().to_vec(),
             };
             // A new order leaves the question as it was, so the files are not read again.

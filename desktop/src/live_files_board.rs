@@ -6,7 +6,7 @@ use std::ops::Range;
 use recording_files::ReadError;
 use recording_files::apps::KeyKind;
 use recording_files::lines::Line;
-use recording_files::read::{By, Points, RankedOwners};
+use recording_files::read::{By, OwnerProcess, Points, RankedOwners};
 
 use super::super::files_whole_spans;
 use super::{AppKeyed, Owners, OwnersDrawn, Shown, measure_index};
@@ -23,6 +23,7 @@ mod table;
 
 pub use asked::{BoardAsked, board_rankings};
 use leaders::Leaders;
+pub use stack::owner_name;
 pub(super) use stack::{NO_OWNER_KEY, StackObservations, StackPoint};
 pub use table::{BoardApp, BoardTable, Opened, TABLE_MEASURES, TableList, TableListed};
 pub(super) use table::{TableRead, table_ranks_at, table_ranks_in};
@@ -74,8 +75,8 @@ pub(super) struct BoardColors {
     /// Those that lead each graph the table of Apps ranks, with what it split when they were
     /// ranked, since another dashboard may give its id to another graph.
     leaders: BTreeMap<String, (Split, Leaders)>,
-    /// The one App the graphs draw apart, with every other among the others, none where each draws
-    /// those that lead it.
+    /// The one App or process the graphs draw apart, with every other among the others, none where
+    /// each draws those that lead it.
     singled: Option<AppKeyed>,
 }
 
@@ -86,6 +87,15 @@ impl BoardColors {
         let singled = self.singled.as_ref();
         if singled.is_some_and(|(kind, key)| (*kind, key.as_slice()) != app) {
             return None;
+        }
+        if app.0 == KeyKind::Process {
+            // A process takes no color from an App, which has its own again once the process is let
+            // go. It draws in that of the App named as it is, or in the first, since every App is
+            // gray beside it.
+            singled?;
+            let process = OwnerProcess::of(app.0, app.1)?;
+            let named = (KeyKind::Executable, process.executable_name);
+            return self.apps.color(&COLORS, named).or(Some(COLORS[0]));
         }
         self.apps.color(&COLORS, app)
     }
@@ -117,13 +127,16 @@ impl BoardColors {
         led.map_or_else(Vec::new, |(_, led)| led.layers().to_vec())
     }
 
-    /// The color of `owner` in a graph, one of the board's own where the graph splits Apps.
+    /// The color of `owner` in a graph, one of the board's own where the graph splits Apps and for
+    /// the one singled out, which has that color in every graph.
     fn color_in(
         &self,
         (graph, split): (&Graph, &Split),
         owner: (KeyKind, &[u8]),
     ) -> Option<&'static str> {
-        if split.by == By::App {
+        let singled = self.singled.as_ref();
+        let alone = singled.is_some_and(|(kind, key)| (*kind, key.as_slice()) == owner);
+        if split.by == By::App || alone {
             return self.color(owner);
         }
         self.parts.get(&graph.id)?.color(&PART_COLORS, owner)
@@ -228,7 +241,12 @@ pub(super) fn board_apps(
 ) -> Result<Vec<OwnersDrawn>, ReadError> {
     let mut wanted: Vec<AppKeyed> = Vec::with_capacity(COLORS.len());
     // The table names the App singled out in its color even where no graph splits Apps.
-    wanted.extend(colors.singled.clone());
+    let singled = colors.singled.iter();
+    wanted.extend(
+        singled
+            .filter(|(kind, _)| *kind != KeyKind::Process)
+            .cloned(),
+    );
     let mut leaders = std::mem::take(&mut colors.leaders);
     let mut orders = BTreeMap::new();
     let mut parts = BTreeMap::new();

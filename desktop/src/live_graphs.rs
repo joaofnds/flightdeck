@@ -45,6 +45,8 @@ const SENSORS: &str = "sensors";
 pub(crate) struct Dashboard {
     /// Apart from their places, so that moving a module reads nothing again.
     pub(crate) graphs: Arc<Graphs>,
+    /// The same graphs while a process is singled out.
+    pub(crate) graphs_by_process: Arc<Graphs>,
     pub(crate) modules: Vec<Placed>,
 }
 
@@ -156,6 +158,7 @@ impl Dashboard {
         assert!(more.modules.is_empty());
         Ok(Self {
             graphs: more.graphs,
+            graphs_by_process: more.graphs_by_process,
             modules: placed.modules,
         })
     }
@@ -210,6 +213,7 @@ impl Dashboard {
         let graphs = Graphs(graphs);
         Ok(Self {
             modules: graphs.arranged_modules(&described.modules)?,
+            graphs_by_process: Arc::new(graphs.by_process()),
             graphs: Arc::new(graphs),
         })
     }
@@ -303,6 +307,22 @@ impl Graphs {
                 None
             }
         })
+    }
+
+    /// These graphs with every App's layer split into its processes, so that one process can be
+    /// drawn apart from all others. A graph of the Apps of one name stays as it is, since the
+    /// process may be of another.
+    fn by_process(&self) -> Self {
+        let mut graphs = self.0.clone();
+        for graph in &mut graphs {
+            if let Drawing::Split(split) = &mut graph.drawing
+                && split.by == By::App
+                && split.named.is_none()
+            {
+                split.by = By::Process;
+            }
+        }
+        Self(graphs)
     }
 
     /// The split the graph `id` draws, none for one of the whole Mac.

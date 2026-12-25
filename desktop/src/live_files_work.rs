@@ -280,7 +280,7 @@ impl LiveDashboard {
     fn page_selection(&self) -> Selection {
         let chosen = Chosen::of(&self.request, self.preview.as_ref(), self.hold.as_ref());
         Selection {
-            graphs: Arc::clone(&self.board.dashboard.graphs),
+            graphs: Arc::clone(self.board_graphs()),
             placed: self.board_placed(),
             inspected: self.inspected_chart().map(str::to_owned),
             laid: self.page_laid(),

@@ -919,7 +919,7 @@ impl LiveDashboard {
     /// them read in part.
     fn files_chart_shown(&self) -> Option<&FilesChart> {
         self.files_chart.as_ref().filter(|chart| {
-            Arc::ptr_eq(&chart.graphs, &self.board.dashboard.graphs)
+            Arc::ptr_eq(&chart.graphs, self.board_graphs())
                 && chart.last_read == LastRead::Succeeded
         })
     }

@@ -242,7 +242,7 @@ impl LiveDashboard {
     }
 
     fn board_graph(&self, id: &str) -> &Graph {
-        let Some(graph) = self.board.dashboard.graphs.graph(id) else {
+        let Some(graph) = self.board_graphs().graph(id) else {
             unreachable!("a board draws no graph {id}");
         };
         graph

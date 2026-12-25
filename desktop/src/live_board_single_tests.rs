@@ -65,6 +65,41 @@ fn pressing_an_app_colors_it_alone_in_every_graph(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn pressing_a_process_colors_it_alone_in_every_graph(cx: &mut TestAppContext) {
+    // Goal: one process is followed from graph to graph as an App is, and letting it go brings the
+    // Apps back as they were.
+    // Method: list every process, press Surge's, which ran in the last second alone, read a graph
+    // of each reading, point at a missed second and at one before Surge ran, and press it again.
+    let mut board = Board::open(cx, "single-process");
+    let before = (board.layers("board-cpu"), board.layers("board-memory"));
+    board.press("board-lists:Processes");
+
+    board.press("board-app:surge");
+
+    for id in ["board-cpu", "board-memory"] {
+        let names = board.layers(id).into_iter().map(|(name, _)| name);
+        let names: Vec<_> = names.collect();
+        let left = ["surge 101", "Other processes", "No process", "Whole Mac"];
+        assert_eq!(names, left, "{id}");
+    }
+    let color = |id| board.layers(id)[0].1.clone();
+    assert_eq!(color("board-cpu"), color("board-memory"));
+    assert!(board.shows("board-reading:board-cpu:0.5 of 2 cores now"));
+
+    board.point_at("board-cpu-plot", MORNING + 3);
+    assert!(board.shows("board-key-reading:board-cpu:surge 101:–"));
+    board.point_at("board-cpu-plot", MORNING + 2);
+    assert!(board.shows("board-key-reading:board-cpu:surge 101:0"));
+
+    board.press("board-app:surge");
+    board.point_at("board-cpu-plot", MORNING + 5);
+
+    let after = (board.layers("board-cpu"), board.layers("board-memory"));
+    assert_eq!(after, before);
+    board.close();
+}
+
+#[gpui::test]
 fn an_app_singled_out_reads_a_dash_at_a_missed_second(cx: &mut TestAppContext) {
     // Goal: a missed second never reads as a zero of the App singled out, and a second it didn't
     // run in does.

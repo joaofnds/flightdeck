@@ -507,7 +507,7 @@ impl LiveDashboard {
                     Shows::Search => return Some(self.board_table_search(cx)),
                     Shows::App | Shows::Every(..) | Shows::Under(..) | Shows::Rest(_) => {}
                 }
-                let look = RowLook::of(row, table)?;
+                let look = RowLook::of(row, table)?.singled(self.board_singled_color());
                 let id = board_table_row_id(row, table);
                 let opens = row.opens(table);
                 let chevron = opens
@@ -515,11 +515,11 @@ impl LiveDashboard {
                     .map(|opens| self.board_table_chevron(opens, look.owner, cx));
                 let drawn = board_table_row(&look, chevron, (meter, biggest), widths).id(id);
                 Some(if row.shows == Shows::App {
-                    self.board_table_app(look.owner, drawn, cx)
+                    self.board_table_single(look.owner, drawn, cx)
                 } else if let Some(opens) = opens {
                     self.board_table_program(look.owner, opens, drawn, cx)
-                } else if let Some(process) = row.process(table) {
-                    self.board_table_process(look.owner, process, drawn, cx)
+                } else if row.process(table).is_some() {
+                    self.board_table_single(look.owner, drawn, cx)
                 } else {
                     drawn.into_any_element()
                 })
@@ -558,8 +558,8 @@ impl LiveDashboard {
             .child(icon(if opened { Icon::Chevron } else { Icon::Later }))
     }
 
-    /// The row `drawn` of `app`, whose press singles the App out.
-    fn board_table_app(
+    /// The row `drawn` of `app`, an App or a process, whose press singles it out.
+    fn board_table_single(
         &self,
         app: &BoardApp,
         drawn: gpui::Stateful<Div>,
@@ -587,22 +587,6 @@ impl LiveDashboard {
             .aria_expanded(self.board.table.listed.opened.contains(&opens))
             .aria_label(format!("Processes of {}", program.name))
             .on_click(cx.listener(move |page, _, _, cx| page.board_open(&opens, cx)))
-            .into_any_element()
-    }
-
-    /// The row `drawn` of a process, whose press shows its card.
-    fn board_table_process(
-        &self,
-        owner: &BoardApp,
-        process: Wanted,
-        drawn: gpui::Stateful<Div>,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        self.board_table_button(drawn, false)
-            .aria_label(owner.name.clone())
-            .on_click(cx.listener(move |page, _, window, cx| {
-                page.find_every_process(Some(process.clone()), window, cx);
-            }))
             .into_any_element()
     }
 
@@ -694,11 +678,15 @@ impl LiveDashboard {
 
     /// The process with `key` that the table lists.
     #[cfg(feature = "automation")]
-    pub(crate) fn board_process(&self, key: &str) -> Option<Wanted> {
+    pub(crate) fn board_process(&self, key: &str) -> Option<AppKeyed> {
         let table = self.files_board_table()?;
         let rows = self.board_table_listed();
-        let mut processes = rows.iter().filter_map(|row| row.process(table));
-        processes.find(|process| process.word() == key)
+        let mut owners = rows.iter().filter_map(|row| row.owner(table));
+        let process = owners.find(|owner| {
+            let process = Wanted::of(&owner.key);
+            process.is_some_and(|process| process.word() == key)
+        })?;
+        Some(process.key.clone())
     }
 
     #[cfg(feature = "automation")]
@@ -708,7 +696,17 @@ impl LiveDashboard {
         let rows: Vec<Value> = table.map_or_else(Vec::new, |table| {
             let listed = self.board_table_listed();
             let asked = &self.board.table.listed;
-            let rows = listed.iter().map(|row| table_row_report(row, table, asked));
+            let rows = listed.iter().map(|row| {
+                let mut said = table_row_report(row, table, asked);
+                let singled = self.board_singled_color();
+                let owner = row.owner(table);
+                if let Some((_, color)) =
+                    singled.filter(|(key, _)| owner.is_some_and(|owner| owner.key == **key))
+                {
+                    said["color"] = json!(format!("#{color:06x}"));
+                }
+                said
+            });
             rows.collect()
         });
         json!({
@@ -866,6 +864,28 @@ impl<'a> RowLook<'a> {
             keyed: row.app(table).is_some(),
             depth: row.depth,
         })
+    }
+
+    /// The look in the color of what the graphs single out, `singled` with its color, where this
+    /// is its row. The other rows are gray from the press on, since the table was read before it
+    /// and still gives each App the color it had.
+    fn singled(self, singled: Option<(&AppKeyed, u32)>) -> Self {
+        let Some((key, color)) = singled else {
+            return self;
+        };
+        if *key == self.owner.key {
+            return Self {
+                color,
+                keyed: true,
+                ..self
+            };
+        }
+        let color = if self.depth == 0 {
+            ink::OTHER_APPS
+        } else {
+            self.color
+        };
+        Self { color, ..self }
     }
 }
 

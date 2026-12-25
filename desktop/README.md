@@ -147,12 +147,13 @@ sorted by turns the order around. The columns are `app`, `cpu`, `memory`, `disk`
 processes where it is one program, and closes it, `open-program PROGRAM_KEY` does so for the row of
 a program whose key `page` gives under `program`, `search-apps TEXT` leaves the table's Find field
 holding the text, and `list apps`, `list programs` and `list processes` press the table's lists.
-`single-out APP_KEY` presses the App's name, so the graphs by App color it alone, a second
-one on the same App or `single-out none` shows them all again, and `page` gives its key
+`single-out APP_KEY` presses the App's name, so the graphs by App color it alone, and
+`single-out PROCESS_KEY` does so for the row of a process, whose graphs then split processes.
+A second one on the same key or `single-out none` shows them all again, and `page` gives the key
 under `singled`. In the table's report `depth` counts the rows opened over a row and `process`
 gives the key of a process.
 `process find` opens the process search, as the last row of the list of processes does, and
-`process of PROCESS_KEY` presses the table's row of a process, which opens the search at its
+`process details` presses Details beside the process singled out, which opens the search at its
 card. While the search is open `page` answers under `process` the stretch it
 searches, its text, the controls it shows, then its notice, the results it lists or the card
 of the process picked from them. `process search TEXT` leaves the search field holding the
