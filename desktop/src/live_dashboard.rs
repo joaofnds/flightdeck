@@ -884,9 +884,9 @@ impl LiveDashboard {
         cx: &mut Context<Self>,
     ) -> gpui::FocusHandle {
         if let Some(focus) = &self.root_focus {
-            // A submitted date removes the focused field, and the end of an edit the focused
-            // module. The keys must still reach the page.
-            if (self.native.menu_open() || self.board_shown()) && window.focused(cx).is_none() {
+            // Another page, a submitted date and the end of an edit each take away the control
+            // that had the focus. The keys must still reach the page.
+            if window.focused(cx).is_none() {
                 window.focus(focus, cx);
             }
             return focus.clone();

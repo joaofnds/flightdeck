@@ -75,6 +75,29 @@ fn command_comma_opens_settings_from_the_current_resource(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn tab_reaches_a_control_after_settings_take_away_the_one_that_had_the_keyboard(
+    cx: &mut TestAppContext,
+) {
+    // Goal: the keyboard goes on working where Settings replace the control it was at.
+    // Method: tab past the six pages to a control only a graph page has, open Settings, and
+    // press Tab.
+    let mut harness = InputHarness::setup(cx);
+    harness.driver.activate_window();
+    for _ in 0..7 {
+        harness.driver.dispatch_tab();
+    }
+    assert!(harness.driver.a_control_has_focus());
+
+    harness.driver.press("cmd-,");
+    assert!(harness.driver.reading_is_visible("settings-page"));
+    assert!(!harness.driver.a_control_has_focus());
+
+    harness.driver.dispatch_tab();
+    assert!(harness.driver.a_control_has_focus());
+    harness.teardown();
+}
+
+#[gpui::test]
 fn the_application_settings_action_opens_the_page(cx: &mut TestAppContext) {
     // Goal: the native menu opens Settings. Method: dispatch the menu's installed action.
     let mut harness = InputHarness::setup(cx);
