@@ -120,7 +120,10 @@ impl Range {
     pub fn label(self, anchor: &Anchor) -> String {
         let name = self.length_label(anchor);
         match self {
-            Self::History | Self::Last(_) => format!("Last {name}"),
+            // One of a length needs no count, as the choices of ranges name it too.
+            Self::History | Self::Last(_) => {
+                format!("Last {}", name.strip_prefix("1 ").unwrap_or(&name))
+            }
             Self::Between { .. } => name,
         }
     }
@@ -132,6 +135,7 @@ impl Range {
         match self.shown(anchor.reach_seconds) {
             Self::History => "15 minutes".into(),
             Self::Last(60) => "1 minute".into(),
+            Self::Last(HOUR_SECONDS) => "1 hour".into(),
             Self::Last(DAY_SECONDS) => "1 day".into(),
             Self::Last(seconds) if seconds % DAY_SECONDS == 0 => {
                 format!("{} days", seconds / DAY_SECONDS)
@@ -879,11 +883,8 @@ mod tests {
         // Goal: the picker names the seconds the charts show where the page reaches back less
         // than the range.
         // Method: name ninety minutes and a day on a page that reaches back an hour.
-        assert_eq!(Range::Last(5400).label(&newest(9000)), "Last 60 minutes");
-        assert_eq!(
-            Range::Last(DAY_SECONDS).label(&newest(90_000)),
-            "Last 60 minutes"
-        );
+        assert_eq!(Range::Last(5400).label(&newest(9000)), "Last hour");
+        assert_eq!(Range::Last(DAY_SECONDS).label(&newest(90_000)), "Last hour");
     }
 
     #[test]
@@ -942,16 +943,16 @@ mod tests {
         // Method: name the whole history, whole and part minutes, hours, days, and a selected
         // stretch.
         assert_eq!(Range::History.label(&newest(2000)), "Last 15 minutes");
-        assert_eq!(Range::Last(60).label(&newest(2000)), "Last 1 minute");
+        assert_eq!(Range::Last(60).label(&newest(2000)), "Last minute");
         assert_eq!(Range::Last(300).label(&newest(2000)), "Last 5 minutes");
         assert_eq!(Range::Last(90).label(&newest(2000)), "Last 90 seconds");
         assert_eq!(Range::Last(1800).label(&newest(2000)), "Last 30 minutes");
-        assert_eq!(Range::Last(3600).label(&newest(5000)), "Last 60 minutes");
+        assert_eq!(Range::Last(3600).label(&newest(5000)), "Last hour");
         let month = newest_reaching(3_000_000, 30 * DAY_SECONDS);
         assert_eq!(Range::Last(5400).label(&month), "Last 90 minutes");
         assert_eq!(Range::Last(7200).label(&month), "Last 2 hours");
         assert_eq!(Range::Last(21_600).label(&month), "Last 6 hours");
-        assert_eq!(Range::Last(DAY_SECONDS).label(&month), "Last 1 day");
+        assert_eq!(Range::Last(DAY_SECONDS).label(&month), "Last day");
         assert_eq!(Range::Last(7 * DAY_SECONDS).label(&month), "Last 7 days");
         assert_eq!(Range::Last(30 * DAY_SECONDS).label(&month), "Last 30 days");
         let stretch = Range::Between {
