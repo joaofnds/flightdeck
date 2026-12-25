@@ -32,7 +32,7 @@ impl<'a> Asked<'a> {
     /// Whether a read at `level` counts together the owners that did little, in the seconds of an
     /// open file as in those of a sealed one.
     pub(super) fn folds(self, level: Level) -> bool {
-        level > Level::Second && self.unsaved().any(|question| question.ranks_biggest())
+        level > Level::Second && self.questions.iter().any(|question| question.folds())
     }
 
     /// The questions only the rows of each second answer.
@@ -108,6 +108,8 @@ pub(super) enum Owners<'a> {
     Apps,
     GroupsOf(&'a (KeyKind, Vec<u8>)),
     App(&'a (KeyKind, Vec<u8>)),
+    /// Each program, from the sums of the process groups of every App that ran it.
+    Programs,
 }
 
 impl Question {
@@ -194,7 +196,8 @@ impl Question {
 
     /// The question that says who read most, for one who then keeps those `apart`. In a range of
     /// more than seconds, an owner's sum falls short by at most a 128th of what everyone read, and
-    /// an owner that read less than that may count with the others.
+    /// an owner that read less than that may count with the others. A program that several Apps ran
+    /// reads as high as it did in one of them at least.
     #[must_use]
     pub fn biggest(self) -> Self {
         Self {
@@ -264,6 +267,11 @@ impl Question {
         self.apart == Apart::Biggest
     }
 
+    /// Whether the rows that answer it count together the owners that did little.
+    pub(super) fn folds(&self) -> bool {
+        self.ranks_biggest() && matches!(self.saved(), None | Some(Owners::Programs))
+    }
+
     /// Whether it ranks every owner of the processes it asks about, and asks about every process.
     pub(super) fn ranks_everyone(&self) -> bool {
         self.apart == Apart::Everyone && self.counts_every_process()
@@ -289,6 +297,9 @@ impl Question {
             (By::App, None) => Some(Owners::Apps),
             (By::App, Some(app)) => Some(Owners::App(app)),
             (By::Executable, Some(app)) => Some(Owners::GroupsOf(app)),
+            // What two Apps read of one program adds up, but their highest readings may be of
+            // different seconds, which only a ranking of the biggest may overlook.
+            (By::Executable, None) if self.ranks_biggest() => Some(Owners::Programs),
             (By::Executable, None) | (By::Process, _) => None,
         }
     }

@@ -534,6 +534,28 @@ impl AppSummary {
     }
 }
 
+impl AppSummary {
+    /// Takes in what other processes read in the same seconds, as another App's of one program.
+    /// Theirs overlaps, so the time each was withheld can't be added up. Where either has a value,
+    /// that counts as none, and where neither has one, as the longer.
+    pub(crate) fn merge_beside(&mut self, kind: Kind, other: &Self) -> Result<(), Refusal> {
+        let withheld = if self.high.is_some() || other.high.is_some() {
+            0
+        } else {
+            self.withheld.max(other.withheld)
+        };
+        self.merge(
+            kind,
+            &Self {
+                withheld: 0,
+                ..*other
+            },
+        )?;
+        self.withheld = withheld;
+        Ok(())
+    }
+}
+
 /// The higher of `mine` and `other`, readings of one measure of `kind`, the earliest named of
 /// equals.
 fn highest(kind: Kind, mine: Option<Named>, other: Option<Named>) -> Option<Named> {

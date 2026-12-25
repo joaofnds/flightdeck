@@ -49,6 +49,7 @@ const SURGE_NAMED_AS_STEADY: u32 = 3;
 const SHELL: u32 = 4;
 const TOOL: u32 = 5;
 const WINDOW_SERVER: u32 = 6;
+const SPECK: u32 = 7;
 
 /// The process that starts another program, one that never does, and one whose program is never
 /// read.
@@ -174,6 +175,23 @@ pub(super) fn sealed_crowded(scratch: &Scratch) -> (PathBuf, (Process, Mac)) {
     }))
 }
 
+/// The sealed recording of a Mac that also runs a program that does next to nothing.
+pub(super) fn sealed_beside_a_speck(scratch: &Scratch) -> (PathBuf, (Process, Mac)) {
+    seal(recorded_beside(scratch, |second, _| {
+        second.processes.push(SecondProcess {
+            identity: ProcessIdentity {
+                pid: 700,
+                unique_id: 700,
+                pid_version: 0,
+                start_awake_ns: 0,
+            },
+            program: SPECK,
+            usage: Usage::read([1; PROCESS_READINGS]),
+            attribution: Attribution::App,
+        });
+    }))
+}
+
 fn seal((path, (mut process, mac)): (PathBuf, (Process, Mac))) -> (PathBuf, (Process, Mac)) {
     for _ in 0..3 {
         process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
@@ -294,6 +312,7 @@ pub(super) fn programs(program: u32) -> Program<'static> {
         SHELL => (b"zsh", None),
         TOOL => (b"tool", None),
         WINDOW_SERVER => (b"WindowServer", None),
+        SPECK => (b"speck", None),
         _ => panic!("the recording runs no program {program}"),
     };
     Program {

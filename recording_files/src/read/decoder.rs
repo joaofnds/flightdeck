@@ -250,7 +250,7 @@ pub(super) fn rows_owners(
     grouping.group(&decoded.tables);
     for question in asked.questions {
         let owners = RowOwners::new(question, grouping, &decoded.tables);
-        let folded = folds && question.saved().is_none() && question.ranks_biggest();
+        let folded = folds && question.folds();
         let owners = if folded {
             owners.folded(decoded, question)
         } else {

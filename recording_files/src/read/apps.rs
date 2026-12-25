@@ -27,15 +27,17 @@ mod packed;
 mod periods;
 mod points;
 mod processes;
+mod programs;
 mod rows;
 mod seconds;
 #[cfg(test)]
 mod tests;
 
-pub(super) use periods::read_apps_spans_period;
+pub(super) use periods::{read_apps_spans_period, read_programs_spans_period};
 pub use points::{OwnerLine, OwnerPoints};
 pub use processes::OwnerProcess;
 pub(super) use processes::process_key;
+pub(super) use programs::Programs;
 #[cfg(test)]
 pub(super) use rows::OPEN_ROWS;
 pub(super) use rows::{RowOwners, row_owners_bytes, row_totals};
@@ -1226,7 +1228,7 @@ struct GroupsSummed {
 /// `asked` sum, and the owner each sums into: every group into its App where every App is asked,
 /// the App's groups into it where one App is asked alone, and each of an App's groups into itself
 /// where its groups are asked, which takes each group's seconds as they are, since a group has no
-/// second without a member.
+/// second without a member, and each into its program where every program is asked.
 fn read_owners_minute_summed(
     apps: &[(KeyKind, Vec<u8>)],
     groups: &[(u32, Vec<u8>)],
@@ -1251,6 +1253,10 @@ fn read_owners_minute_summed(
                 rows,
             })
         }
+        Owners::Programs => Ok(GroupsSummed {
+            rows: 0..groups.len(),
+            owner_of: Programs::of(apps, groups).owner_of,
+        }),
     }
 }
 
@@ -1295,11 +1301,28 @@ impl FileDecoder {
     ) -> Result<FileOwners, ReadError> {
         let minute = &mut self.minute;
         let apps = minute.apps(file)?;
-        let AskedRows { keys, rows, kept } =
-            owners_asked(apps, asked, |count| minute.groups(file, count))?;
         let header = minute.header();
         let start = minute_seconds(header.wall_minute).start;
         let spans = header.spans;
+        if asked == Owners::Programs {
+            let groups = minute.groups(file, apps.len())?;
+            let programs = Programs::of(&apps, &groups);
+            let (kept, held) = (groups.len(), (start, Level::TenSeconds, &spans[..SPANS]));
+            // The read checks each peak of a minute's spans once it holds them all.
+            return programs.spans(
+                ranking,
+                held,
+                Level::TenSeconds,
+                |_| true,
+                |each| {
+                    let measure = (ranking.measure, true);
+                    minute.selected_summaries_rows(file, measure, kept, 0..kept, selected, each)
+                },
+            );
+        }
+
+        let AskedRows { keys, rows, kept } =
+            owners_asked(apps, asked, |count| minute.groups(file, count))?;
         read_apps_spans(
             (ranking, keys),
             &rows,
@@ -1359,7 +1382,8 @@ struct AskedRows {
 
 /// The owners `owners` of a file whose Apps are `apps`: the Apps, an App alone, or an App's
 /// process groups, which `groups` reads given the count of Apps, each an App's index and an
-/// executable's name.
+/// executable's name. The rows of the programs are every process group's, so several may count for
+/// one key.
 fn owners_asked(
     apps: Vec<(KeyKind, Vec<u8>)>,
     owners: Owners<'_>,
@@ -1383,6 +1407,14 @@ fn owners_asked(
                 keys: apps[rows.clone()].to_vec(),
                 rows,
                 kept,
+            });
+        }
+        Owners::Programs => {
+            let groups = groups(kept)?;
+            return Ok(AskedRows {
+                keys: Programs::of(&apps, &groups).keys,
+                rows: 0..groups.len(),
+                kept: groups.len(),
             });
         }
         Owners::GroupsOf(app) => app,

@@ -4,11 +4,12 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 use std::path::Path;
 
-use super::super::apps::row_owners_bytes;
+use super::super::apps::{OwnerReading, row_owners_bytes};
+use super::super::question::Owners;
 use super::super::{Points, Reader};
 use super::answer::{Answer, Key, asking, read};
-use super::recording::{CROWD, RECORDED, sealed, sealed_crowded};
-use super::{ACROSS_MIDNIGHT, By, CUT, LAST_HOUR, Question, faults, from_rows};
+use super::recording::{CROWD, RECORDED, sealed, sealed_beside_a_speck, sealed_crowded};
+use super::{ACROSS_MIDNIGHT, By, CUT, LAST_HOUR, Question, faults, from_rows, saved_measures};
 use crate::apps::KeyKind;
 use crate::convert::usize_from_u32;
 use crate::directory::tests::Scratch;
@@ -18,6 +19,52 @@ level_cases! {
     the_biggest_fall_short_by_little_over_ten_seconds: biggest_match at TenSeconds over CUT;
     the_biggest_fall_short_by_little_over_minutes: biggest_match at Minute over ACROSS_MIDNIGHT;
     the_biggest_fall_short_by_little_over_hours: biggest_match at Hour over ACROSS_MIDNIGHT;
+
+    programs_match_their_rows_at_seconds: programs_match at Second over CUT;
+    programs_match_their_rows_at_ten_seconds: programs_match at TenSeconds over ACROSS_MIDNIGHT;
+    programs_match_their_rows_at_minutes: programs_match at Minute over ACROSS_MIDNIGHT;
+    programs_match_their_rows_at_ten_minutes: programs_match at TenMinutes over ACROSS_MIDNIGHT;
+    programs_match_their_rows_at_hours: programs_match at Hour over ACROSS_MIDNIGHT;
+}
+
+/// Goal: the programs that did most, which a file's sums of each App's programs answer, read what
+/// the rows of each second say they did, so a day of them lists as soon as its Apps.
+/// Method: rank the recording under each saved measure, once of the biggest and once of everyone
+/// with one more measure that has all read from the rows, and compare each program kept apart. The
+/// one two Apps ran compares by its sum and its processes, since its highest may differ.
+fn programs_match(path: &Path, level: Level, seconds: Range<u64>) {
+    let every = from_rows(By::Executable);
+    let question = Question::new(By::Executable, &saved_measures()).biggest();
+    assert_eq!(question.saved(), Some(Owners::Programs));
+
+    let rows = read(path, seconds.clone(), level, asking(&every));
+    let sums = read(path, seconds, level, asking(&question));
+
+    for measure in saved_measures() {
+        let every = Answer::to(&rows, &every, measure);
+        let biggest = Answer::to(&sums, &question, measure);
+        let whole = |answer: &Answer| -> i64 {
+            let owners = answer.owners.iter();
+            owners.map(|(_, reading)| reading.sum).sum()
+        };
+        assert_eq!(whole(&biggest), whole(&every));
+        let mut apart = 0;
+        for (key, reading) in &biggest.owners {
+            let of_rows = every.owners.iter().find(|(owner, _)| owner == key);
+            let (_, of_rows) = of_rows.unwrap();
+            if key.0 == KeyKind::Ungrouped {
+                continue;
+            }
+            apart += 1;
+            if key.1 == b"steady" {
+                assert_eq!(reading.sum, of_rows.sum);
+                assert_eq!(reading.evidence, of_rows.evidence);
+            } else {
+                assert_eq!(reading, of_rows, "{key:?}");
+            }
+        }
+        assert!(apart > 3, "{:?}", biggest.owners);
+    }
 }
 
 /// Goal: ranking only the biggest puts nobody far from its place, and loses nothing of the whole.
@@ -36,6 +83,34 @@ fn biggest_match(path: &Path, level: Level, seconds: Range<u64>) {
             let others = key.0 == KeyKind::Ungrouped;
             assert!(others || (0..=whole * 2 / 256).contains(&short), "{key:?}");
         }
+    }
+}
+
+#[test]
+fn a_program_that_did_next_to_nothing_all_day_counts_with_the_others() {
+    // Goal: the hundreds of programs a build runs for a moment each take no room in a read of a
+    // day, and what they did stays in the whole.
+    // Method: rank the programs of the day's last hour beside one that read one of everything a
+    // second, once of everyone and once of the biggest.
+    let scratch = Scratch::new("rows-speck");
+    let (path, _process) = sealed_beside_a_speck(&scratch);
+    let measures = saved_measures();
+    let every = from_rows(By::Executable);
+    let question = Question::new(By::Executable, &measures).biggest();
+    let speck = (KeyKind::Executable, b"speck".to_vec());
+
+    let rows = read(&path, LAST_HOUR, Level::Hour, asking(&every));
+    let sums = read(&path, LAST_HOUR, Level::Hour, asking(&question));
+
+    for measure in measures {
+        let every = Answer::to(&rows, &every, measure).owners;
+        let biggest = Answer::to(&sums, &question, measure).owners;
+        assert!(every.iter().any(|(key, _)| *key == speck));
+        assert!(!biggest.iter().any(|(key, _)| *key == speck));
+        let whole = |owners: &[(Key, OwnerReading)]| -> i64 {
+            owners.iter().map(|(_, reading)| reading.sum).sum()
+        };
+        assert_eq!(whole(&biggest), whole(&every));
     }
 }
 

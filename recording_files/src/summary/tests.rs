@@ -135,6 +135,41 @@ fn line_read_back(line: &LineSummary, seconds: u64) -> Result<LineSummary, Refus
 }
 
 #[test]
+fn what_two_apps_of_one_program_read_at_once_adds_up_but_for_the_time_withheld() {
+    // Goal: a program two Apps run never seems withheld for longer than passed, nor for any time
+    // another of its processes was read in, and one with no value still reads none.
+    // Method: merge an App with a value and one withheld for two seconds, both ways round, then two
+    // withheld for two and three seconds.
+    let of = |second: AppSecond, elapsed: u64| {
+        let mut summary = AppSummary::default();
+        let elapsed = Some(elapsed);
+        summary
+            .add(Kind::Counter, second, elapsed, name(3, 0))
+            .unwrap();
+        summary
+    };
+    let withheld = AppSecond {
+        unknown: 1,
+        ..AppSecond::default()
+    };
+    let beside = |mut one: AppSummary, other: &AppSummary| {
+        one.merge_beside(Kind::Counter, other).unwrap();
+        one
+    };
+    let (read, short) = (of(second_of(60), 2_000), of(withheld, 2_000));
+    let long = of(withheld, 3_000);
+
+    for merged in [beside(read, &short), beside(short, &read)] {
+        assert_eq!((merged.sum, merged.withheld, merged.partial), (60, 0, 1));
+        assert_eq!(merged.high, read.high);
+    }
+    for merged in [beside(short, &long), beside(long, &short)] {
+        assert_eq!((merged.withheld, merged.partial), (3_000, 2));
+        assert_eq!(merged.high, None);
+    }
+}
+
+#[test]
 fn two_runs_merge_to_the_same_summary_in_either_order() {
     // Goal: summaries across runs merge exactly, whichever file a merge meets first.
     // Method: merge two runs' App summaries both ways and compare.

@@ -5,14 +5,14 @@ use std::sync::Arc;
 
 use super::{FileOwners, Observed};
 use crate::apps::KeyKind;
-use crate::convert::{u32_from_usize, usize_from_u32};
+use crate::convert::usize_from_u32;
 use crate::level::Level;
 use crate::machine::Kind;
 use crate::minute::members::Member;
 use crate::minute::{SpanTotals, coalition_add, member_add};
 use crate::open_file::{DecodedCoalition, DecodedFile, DecodedProcess, DecodedSecond};
 use crate::read::SECOND_NS;
-use crate::read::biggest::{biggest, others};
+use crate::read::biggest::{Folded, biggest};
 use crate::read::question::{By, Question, Ranking};
 use crate::second::{Attribution, COALITION_READINGS, PROCESS_READINGS, Tick, Usage};
 use crate::summary::Measure;
@@ -92,34 +92,18 @@ impl RowOwners {
             return self;
         }
 
-        let kept = self.keys.iter().zip(&apart);
-        let kept = kept
-            .filter(|(_, apart)| **apart)
-            .map(|(key, _)| key.clone());
-        let mut keys: Vec<_> = kept.chain([others()]).collect();
-        keys.sort_unstable();
-        keys.dedup();
-        let number = |key: &(KeyKind, Vec<u8>)| {
-            let Ok(index) = keys.binary_search(key) else {
-                unreachable!("each owner kept apart and the others have a key");
-            };
-            u32_from_usize(index)
-        };
-        let together = number(&others());
-        let numbers: Vec<u32> = (self.keys.iter().zip(&apart))
-            .map(|(key, apart)| if *apart { number(key) } else { together })
-            .collect();
+        let folded = Folded::of(&self.keys, &apart);
         let renumbered = |owners: Vec<Option<u32>>| {
             let owners = owners.into_iter();
             owners
-                .map(|owner| Some(numbers[usize_from_u32(owner?)]))
+                .map(|owner| Some(folded.owner_of[usize_from_u32(owner?)]))
                 .collect()
         };
         Self {
             by: self.by,
             processes: renumbered(self.processes),
             coalitions: renumbered(self.coalitions),
-            keys,
+            keys: folded.keys,
         }
     }
 

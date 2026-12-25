@@ -1027,6 +1027,12 @@ remain gaps, and an existing ID never names a different measurement.
   and its process groups read in 10.3 to 11.3 ms alone and in 16.4 to 18.9 ms with every App. A
   file whose App columns fail their checks adds no App to the page, and its lines read as they
   would.
+- **The programs of every App.** Each is the sum of the process groups that run it, so a ranking of
+  the biggest under readings the files keep sums of takes those of an hour or day file, with the
+  programs under a 256th of the file's whole as one. Two Apps' highest seconds of one program may
+  differ, so the merged highest is the higher of the two, and only a ranking of the biggest is
+  answered so. On 2026-12-25, on an M5 Pro, a day of 1,377 programs under four readings took 1.8 s
+  of CPU so and 67 s from the rows.
 - **Questions the files keep no sums for.** A minute, hour or day file keeps sums of ten readings
   for each App and process group. `Points::asking` also takes any other reading a process row
   holds, a process or an executable of every App, or a filter by name or pid. A read answers those

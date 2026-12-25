@@ -6,6 +6,7 @@ use std::fs::File;
 use std::sync::Arc;
 
 use super::packed::{self, Key, Keys, Rows};
+use super::programs::Programs;
 use super::{
     AskedRows, FileOwners, FilePoint, FileReadings, Owners, OwnersTotal, Ranking, check_span,
     owners_asked, read_apps_span_start,
@@ -56,6 +57,25 @@ pub(in super::super) fn read_apps_spans_period(
     )?;
     packed?;
     packing.finish(ranking, keys)
+}
+
+/// The programs `programs` of the file under `ranking`, as `read_apps_spans_period` reads the
+/// owners of another kind.
+pub(in super::super) fn read_programs_spans_period(
+    reader: &mut PeriodFile,
+    file: &File,
+    (level, drawn): (Level, Level),
+    (ranking, programs): (Ranking<'_>, &Programs),
+    named: impl Fn(Name) -> bool,
+) -> Result<FileOwners, ReadError> {
+    let period = reader.period();
+    let start = reader.header().start.strict_mul(period.seconds());
+    let totals = reader.header().totals(period, level).to_vec();
+    let owners = programs.spans(ranking, (start, level, &totals), drawn, named, |each| {
+        let (measure, groups) = ((ranking.measure, true), 0..programs.owner_of.len());
+        reader.owner_summaries_rows(file, level, measure, groups, each)
+    })?;
+    Ok(owners.packed(None, None)?.unwrap_or(owners))
 }
 
 /// The rows packed so far of a file's owners.

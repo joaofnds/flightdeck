@@ -7,7 +7,7 @@ use std::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use super::apps::{FileOwners, read_apps_spans_period};
+use super::apps::{FileOwners, Programs, read_apps_spans_period, read_programs_spans_period};
 use super::open_cache::{POINT_BYTES_MAX, SharedBudget, allocated, charge, selection_bytes};
 use super::plan::Plan;
 use super::question::{Asked, Owners, Question};
@@ -1104,7 +1104,7 @@ fn summaries_minute_columns(asked: Asked<'_>) -> Vec<u64> {
         for &measure in question.measures() {
             match owners {
                 Owners::Apps | Owners::App(_) => columns.push(ids::app_summary(measure)),
-                Owners::GroupsOf(_) => {
+                Owners::GroupsOf(_) | Owners::Programs => {
                     columns.extend([ids::GROUPS, ids::group_summary(measure)]);
                 }
             }
@@ -1148,10 +1148,20 @@ fn period_owners_take(
     let named =
         |name| reading_name_of(name, start, runs).is_some_and(|name| sources_hold(sources, name));
     let mut read = Vec::<Arc<FileOwners>>::new();
+    let levels = (level, spans.level);
     for (question, asked) in spans.asked().saved() {
+        let programs = match asked {
+            Owners::Programs => Some(Programs::of_period(reader, file, question)?),
+            Owners::Apps | Owners::App(_) | Owners::GroupsOf(_) => None,
+        };
         for ranking in Question::rankings(question) {
-            let levels = (level, spans.level);
-            let mut owners = read_apps_spans_period(reader, file, levels, (ranking, asked), named)?;
+            let mut owners = match &programs {
+                Some(programs) => {
+                    let asked = (ranking, programs);
+                    read_programs_spans_period(reader, file, levels, asked, named)?
+                }
+                None => read_apps_spans_period(reader, file, levels, (ranking, asked), named)?,
+            };
             rows.charge(owners.rows_bytes())?;
             owners.share_keys(read.last().map(Arc::as_ref));
             read.push(Arc::new(owners));
