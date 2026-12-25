@@ -386,6 +386,35 @@ fn the_data_table_of_a_long_range_says_how_to_find_an_app_s_highest() {
     assert_eq!(hour["rows"][0]["cells"][3], "0.5");
 }
 
+#[test]
+fn the_data_table_reads_the_second_its_column_names() {
+    // Goal: the table never puts a mean of seconds under the time of one, and drops the column
+    // over a range in which the user named no second.
+    // Method: let Alpha take a whole core in the last second of four hours, whose points stand for
+    // a minute, and read its row, then that of ten minutes before it.
+    let stated = recording_path("headless-table-second");
+    let text = burst_stated_over(7_199..7_200, 0..0);
+    recording_files::stated::write(&text, &stated).unwrap();
+    let mut pages = Pages::open(&stated).unwrap();
+    result(&mut pages, "navigate everything");
+    result(&mut pages, "range 240");
+    result(&mut pages, "table board-cpu");
+    let newest = result(&mut pages, "page")["table"].clone();
+
+    result(&mut pages, "table none");
+    result(&mut pages, "drag-range board-cpu 6300 6900");
+    result(&mut pages, "table board-cpu");
+    let dragged = result(&mut pages, "page")["table"].clone();
+
+    let at = format!("At {}", crate::chart_axes::clock(7_199, true));
+    assert_eq!(newest["selected"], at);
+    assert_eq!(newest["rows"][0]["cells"][0], "Alpha Two");
+    assert_eq!(newest["rows"][0]["cells"][1], "1.0");
+    let headings = json!(["Line", "Average", "Highest", "Read at"]);
+    assert_eq!(dragged["headings"], headings);
+    assert_eq!(dragged["rows"][0]["cells"][1], "0.1");
+}
+
 /// Twenty minutes in which `alpha` uses a tenth of a core, but for three seconds of a whole one.
 fn burst_stated() -> String {
     burst_stated_over(6_312..6_315, 0..0)

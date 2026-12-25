@@ -655,7 +655,7 @@ impl LiveDashboard {
 
     /// Whether the readings beside the charts are averages over the range: it ends where the user
     /// put its end, and they named no second of it. A pause has the second it stopped at.
-    fn board_averages(&self) -> bool {
+    pub(super) fn board_averages(&self) -> bool {
         matches!(self.displayed_range(), Range::Between { .. })
             && !self.board_second_named()
             && !self.following_live_charts()

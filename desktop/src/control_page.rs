@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 
 use crate::charts::board::BoardForm;
 use crate::data::Panel;
+use crate::live_chart_view::inspector::CHART_DATA_HEADINGS;
 use crate::live_dashboard::{LiveDashboard, Move};
 use crate::live_projection::AppKeyed;
 use crate::live_request::app_key_bytes_hex;
@@ -108,13 +109,16 @@ impl LiveDashboard {
         let Some((panel, table)) = self.chart_inspector_shown() else {
             return Value::Null;
         };
-        let (headings, unit) = self.chart_inspector_headings();
+        let (columns, unit) = self.chart_inspector_columns_shown();
+        let headings = columns.iter().map(|column| CHART_DATA_HEADINGS[*column]);
+        let headings: Vec<_> = headings.collect();
 
         let rows: Vec<Value> = table
             .iter()
             .map(|row| {
+                let cells = columns.iter().map(|column| &row.cells[*column]);
                 json!({
-                    "cells": row.cells[..headings.len()],
+                    "cells": cells.collect::<Vec<_>>(),
                     "partial_readings": row.partial,
                     "highest_second": row.place.map(|place| place.wall_second),
                     "highest_tick": row.place.map(|place| json!({

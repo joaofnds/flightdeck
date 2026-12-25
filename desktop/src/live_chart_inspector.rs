@@ -10,7 +10,7 @@ use num_traits::ToPrimitive;
 use crate::chart_axes::{TimeWindow, clock};
 use crate::data::{LineExtremes, NamedReading, Panel, Peak};
 use crate::live_board::{MODULE_RADIUS, ink};
-use crate::live_board_format::ChartFormat;
+use crate::live_board_format::{ChartFormat, reads_little};
 use crate::live_controls::action;
 use crate::live_dashboard::LiveDashboard;
 use crate::live_projection::BOARD_PANELS_MAX;
@@ -45,18 +45,6 @@ struct SampleSummary {
     /// Available samples with only some of their contributors measured.
     partial: u32,
     total: usize,
-}
-
-impl ChartInspector {
-    /// How many columns the table shows. The last counts each row's readings, which says something
-    /// only where one is missing.
-    fn columns(&self) -> usize {
-        if self.summaries.iter().any(SampleSummary::misses) {
-            CHART_DATA_HEADINGS.len()
-        } else {
-            CHART_DATA_READINGS_COLUMN
-        }
-    }
 }
 
 impl SampleSummary {
@@ -107,8 +95,14 @@ const CHART_DATA_PARTIAL_MARK: char = '≥';
 const CHART_DATA_PARTIAL_NOTE: &str =
     "≥ marks a total that some processes gave no reading for, so it was at least this much.";
 
+/// What stands for a highest reading a long range does not look for. The note above the table says
+/// how to find it.
+const CHART_DATA_NOT_LOOKED_UP: &str = "Not looked up";
+
 /// The most lines a chart's table gives a row.
 const CHART_LINES_MAX: usize = 16;
+/// The column of a row that reads the second the page shows.
+const CHART_DATA_SELECTED_COLUMN: usize = 1;
 /// The last column of a row, which counts its readings.
 const CHART_DATA_READINGS_COLUMN: usize = 5;
 const _: () = assert!(CHART_DATA_READINGS_COLUMN + 1 == CHART_DATA_HEADINGS.len());
@@ -254,6 +248,19 @@ impl LiveDashboard {
         (long && left_out).then_some("Zoom to an hour or less to find the highest of each row.")
     }
 
+    /// The columns of the open table that say something, by their place in `CHART_DATA_HEADINGS`.
+    /// A range that ends where the user put its end shows no second, and the count of a row's
+    /// readings matters only where one is missing.
+    fn chart_inspector_columns(&self, inspector: &ChartInspector) -> Vec<usize> {
+        let misses = inspector.summaries.iter().any(SampleSummary::misses);
+        let says = |column: &usize| match *column {
+            CHART_DATA_SELECTED_COLUMN => !self.board_averages(),
+            CHART_DATA_READINGS_COLUMN => misses,
+            _ => true,
+        };
+        (0..CHART_DATA_HEADINGS.len()).filter(says).collect()
+    }
+
     /// The second the table's second column reads, as its heading says it.
     pub(crate) fn chart_inspector_selected(&self) -> String {
         let second = self
@@ -261,7 +268,7 @@ impl LiveDashboard {
             .map(|target| target.second)
             .or_else(|| self.shown_second());
         second.map_or_else(
-            || CHART_DATA_HEADINGS[1].into(),
+            || CHART_DATA_HEADINGS[CHART_DATA_SELECTED_COLUMN].into(),
             |second| format!("At {}", clock(second, true)),
         )
     }
@@ -446,10 +453,10 @@ impl LiveDashboard {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let mut headings = CHART_DATA_HEADINGS.map(String::from);
-        headings[1] = self.chart_inspector_selected();
+        headings[CHART_DATA_SELECTED_COLUMN] = self.chart_inspector_selected();
         let rows = self.chart_inspector_rows(panel, inspector);
         let marked = rows.iter().any(ChartDataRow::marked);
-        let columns = inspector.columns();
+        let columns = &self.chart_inspector_columns(inspector);
         let rows = rows.into_iter().zip(&inspector.maximum_stops);
         let rows = rows
             .map(|(row, stop)| Self::chart_inspector_table_row((panel, columns), row, stop, cx));
@@ -469,7 +476,7 @@ impl LiveDashboard {
 
     /// One row of the table, with the control that holds its maximum where it names a reading.
     fn chart_inspector_table_row(
-        (panel, columns): (&Panel, usize),
+        (panel, columns): (&Panel, &[usize]),
         row: ChartDataRow,
         stop: &ChartDataStop,
         cx: &mut Context<Self>,
@@ -491,7 +498,7 @@ impl LiveDashboard {
         lines
             .map(|line| {
                 let summary = &inspector.summaries[line];
-                let (value, partial) = self.chart_line_shown(panel, line, index);
+                let (value, partial) = self.chart_inspector_shown_second(panel, line, index);
                 let selected = chart_data_reading((panel, line, format), value, partial);
                 ChartDataRow {
                     color: line_color(panel, line, value),
@@ -503,6 +510,23 @@ impl LiveDashboard {
             .collect()
     }
 
+    /// What `line` of `panel` read at the second the page shows, and whether some of what adds up
+    /// to it was not read. The newest second reads as itself over a long range too, whose last
+    /// point stands for minutes.
+    fn chart_inspector_shown_second(
+        &self,
+        panel: &Panel,
+        line: usize,
+        index: Option<usize>,
+    ) -> (Option<f32>, bool) {
+        let now = self.files_board_now(&panel.id, &panel.lines[line].name);
+        let newest = now.and_then(|now| Some((now, now.values.len().checked_sub(1)?)));
+        newest.map_or_else(
+            || self.chart_line_shown(panel, line, index),
+            |(now, newest)| (now.values[newest], now.loss(newest).is_some()),
+        )
+    }
+
     /// The open Data table: its chart and what its table says, or none while none is open.
     #[cfg(feature = "automation")]
     pub(crate) fn chart_inspector_shown(&self) -> Option<(&Panel, Vec<ChartDataRow>)> {
@@ -512,17 +536,15 @@ impl LiveDashboard {
         Some((panel, self.chart_inspector_rows(panel, inspector)))
     }
 
-    /// The headings of the open Data table, and the unit its readings leave out, none where each
-    /// says its own or no table is open.
+    /// The columns of the open Data table, by their place in `CHART_DATA_HEADINGS`, and the unit
+    /// its readings leave out, none where each says its own or no table is open.
     #[cfg(feature = "automation")]
-    pub(crate) fn chart_inspector_headings(
-        &self,
-    ) -> (&'static [&'static str], Option<&'static str>) {
+    pub(crate) fn chart_inspector_columns_shown(&self) -> (Vec<usize>, Option<&'static str>) {
         let Some(inspector) = &self.chart_inspector else {
-            return (&[], None);
+            return (Vec::new(), None);
         };
         let unit = self.board_format(&inspector.panel_id).column_unit();
-        (&CHART_DATA_HEADINGS[..inspector.columns()], unit)
+        (self.chart_inspector_columns(inspector), unit)
     }
 
     /// What `line` of `panel` reads at its point `index`, each with its unit.
@@ -579,7 +601,7 @@ fn chart_data_cells(
     let highest = summary.maximum;
     let value = highest.and_then(|highest| highest.value.to_f32());
     let highest_reading = if summary.maximum_awaited {
-        "Not looked up".into()
+        CHART_DATA_NOT_LOOKED_UP.into()
     } else {
         chart_data_reading(of, value, highest.is_some_and(|highest| highest.partial))
     };
@@ -633,11 +655,11 @@ fn chart_data_read_at(maximum: Option<SampleMaximum>) -> String {
 /// The first `columns` cells of a row of the table, whose name stands beside its line's `color` and
 /// whose column of when its maximum was read is `maximum` where it has one.
 fn chart_data_row(
-    (cells, columns): ([String; 6], usize),
+    (cells, columns): ([String; 6], &[usize]),
     color: Option<u32>,
     mut maximum: Option<gpui::Stateful<gpui::Div>>,
 ) -> gpui::Div {
-    let [line, readings @ ..] = cells;
+    let line = &cells[0];
     let name = div()
         .flex_1()
         .min_w_0()
@@ -646,21 +668,22 @@ fn chart_data_row(
         .gap(px(8.0))
         .children(color.map(swatch_area))
         .child(div().min_w_0().truncate().child(line.clone()));
-    let readings = readings.into_iter().take(columns - 1).enumerate();
-    let readings = readings.map(|(place, reading)| {
+    let readings = columns.iter().filter(|column| **column > 0);
+    let readings = readings.map(|&column| {
+        let reading = &cells[column];
         let cell = div()
             .w(px(CHART_DATA_COLUMN_WIDTH))
             .flex()
             .flex_shrink_0()
             .justify_end()
             .debug_selector(|| {
-                let heading = CHART_DATA_HEADINGS[place + 1];
+                let heading = CHART_DATA_HEADINGS[column];
                 format!("chart-data:{line}:{heading}:{reading}")
             });
         let hold = maximum
-            .take_if(|_| place + 1 == CHART_DATA_READ_AT_COLUMN)
+            .take_if(|_| column == CHART_DATA_READ_AT_COLUMN)
             .map(IntoElement::into_any_element);
-        cell.child(hold.unwrap_or_else(|| chart_data_cell(&reading).into_any_element()))
+        cell.child(hold.unwrap_or_else(|| chart_data_cell(reading).into_any_element()))
     });
 
     div()
@@ -671,17 +694,19 @@ fn chart_data_row(
         .children(readings.collect::<Vec<_>>())
 }
 
-/// A reading of the table, whose mark is quieter than its number.
+/// A reading of the table, whose mark is quieter than its number, as is one that says little.
 fn chart_data_cell(reading: &str) -> gpui::Div {
     let (mark, number) = match reading.strip_prefix(CHART_DATA_PARTIAL_MARK) {
         Some(number) => (Some(CHART_DATA_PARTIAL_MARK.to_string()), number),
         None => (None, reading),
     };
     let number = number.trim_start().to_owned();
+    let quiet = number == CHART_DATA_NOT_LOOKED_UP || reads_little(&number);
 
     div()
         .flex()
         .gap(px(4.0))
+        .when(quiet, |cell| cell.text_color(rgb(ink::LABEL)))
         .children(mark.map(|mark| div().text_color(rgb(ink::LABEL)).child(mark)))
         .child(number)
 }
