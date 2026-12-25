@@ -510,7 +510,7 @@ impl LiveDashboard {
         let value = |line| self.board_value(panel, line, index);
         let reading = match keyed {
             _ if panel.lines.is_empty() || self.board_awaits(&panel.id) => None,
-            Keyed::Alone => Some(format.reading(value(0))),
+            Keyed::Alone => Some(self.board_whole_when(panel, format.reading(value(0)))),
             Keyed::Singled if self.board_absent(panel, 0, index) => {
                 Some(self.board_whole_when(panel, NOT_RUNNING.into()))
             }
