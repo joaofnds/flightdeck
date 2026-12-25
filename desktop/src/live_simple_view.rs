@@ -358,10 +358,7 @@ impl LiveDashboard {
             unreachable!("the Simple page always has a chart");
         };
         let module = module_bounds(*place, self.viewport_size.width).size;
-        frame(module, (keyed(panel), self.board_format(&panel.id)), false)
-            .plot
-            .size
-            .width
+        frame(module, keyed(panel), false).plot.size.width
     }
 
     /// When the page speaks of: the second the user picked, or the range the charts show. The

@@ -36,7 +36,7 @@ const VIEW_MARGIN: f32 = 60.0;
 /// How tall the word in place of a dashboard's modules stands.
 const EMPTY_HEIGHT: f32 = 320.0;
 const LABEL_LINE: f32 = 16.0;
-const LABEL_GAP: f32 = 8.0;
+const LABEL_GAP: f32 = 6.0;
 const TOOLTIP_WIDTH: f32 = 216.0;
 const HEADING_GAP: f32 = 8.0;
 const TITLE_PADDING: f32 = 5.0;
@@ -48,6 +48,8 @@ const SWATCH_LINE_WIDTH: f32 = 10.0;
 const KEY_GLYPH_WIDTH: f32 = 6.2;
 /// The widest one of a module's title or reading does.
 const HEADING_GLYPH_WIDTH: f32 = 7.5;
+/// What a part of a module that shows only under the pointer follows.
+const MODULE_GROUP: &str = "board-module";
 /// The most lines a board's chart draws.
 const LINES_MAX: usize = 16;
 /// What macOS calls the performance levels of the newest Macs, the fastest first.
@@ -190,6 +192,7 @@ impl LiveDashboard {
             .top(bounds.top())
             .w(bounds.size.width)
             .h(bounds.size.height)
+            .group(MODULE_GROUP)
             .rounded(px(MODULE_RADIUS))
             .overflow_hidden();
         // The list and the sentence stand on the window itself.
@@ -253,6 +256,28 @@ impl LiveDashboard {
         })
     }
 
+    /// Whether a module as tall as that of the graph `id`, and in the same row of the page, names its
+    /// lines in a row between its heading and its plot.
+    fn board_row_keyed(&self, id: &str) -> bool {
+        let modules = self.board_modules();
+        let of = |module: &Module, id: &str| matches!(module, Module::Chart(chart) if chart == id);
+        let Some((_, place)) = modules.iter().find(|(module, _)| of(module, id)) else {
+            return false;
+        };
+
+        let beside = modules
+            .iter()
+            .filter(|(_, other)| (other.row, other.rows) == (place.row, place.rows));
+        let mut charts = beside.filter_map(|(module, place)| match module {
+            Module::Chart(id) => Some((self.board_panel(id)?, *place)),
+            _ => None,
+        });
+        charts.any(|(panel, place)| {
+            let module = module_bounds(place, self.board_width()).size;
+            frame(module, keyed(panel), false).key == Key::Row
+        })
+    }
+
     /// What stands in the plot of `panel` in place of lines, none where they need no word.
     pub(super) fn board_chart_notice(&self, panel: &Panel) -> Option<&str> {
         if let Drawing::Refused(reason) = &self.board_graph(&panel.id).drawing {
@@ -279,7 +304,10 @@ impl LiveDashboard {
         } = self.chart_look(panel);
         let format = self.board_format(&panel.id);
         let text = self.board_chart_text(panel, index);
-        let frame = frame(module, (keyed(panel), format), text.facts.is_some());
+        let mut frame = frame(module, keyed(panel), text.facts.is_some());
+        if self.board_row_keyed(&panel.id) {
+            frame = frame.level_with_key_row();
+        }
 
         let mut shown =
             crate::live_plot::Shown::new(Rc::clone(panel), inspection, frame.plot.size.width, time);
@@ -984,9 +1012,12 @@ fn board_heading(
 
     let averages = averages_text(panel, frame.plot.size.width);
     let averages = averages.filter(|averages| averages_fit(panel, text, (averages, room)));
+    // The same words on every graph at once are noise, and only a reader of one needs them.
     heading.child(
         trailing
             .text_color(rgb(ink::LABEL))
+            .invisible()
+            .group_hover(MODULE_GROUP, Styled::visible)
             .children(averages.map(|text| div().child(text))),
     )
 }

@@ -3,7 +3,7 @@
 use gpui::{Bounds, Pixels, SharedString, point, px, size};
 use num_traits::ToPrimitive;
 
-use crate::live_board_format::{Format, decimal_bytes, number, whole};
+use crate::live_board_format::{decimal_bytes, number, whole};
 use crate::live_projection::BoardApp;
 
 /// The colors of a board. Color names an App or a direction, so the board itself takes none.
@@ -205,9 +205,9 @@ pub(crate) const TIME_HEIGHT: f32 = 24.0;
 const KEY_COLUMN_WIDTH: f32 = 176.0;
 const PLOT_TOP: f32 = 38.0;
 const PLOT_TOP_KEYED: f32 = 54.0;
-const PLOT_LEFT: f32 = 56.0;
-/// A rate's limit, such as "400 MB/s", is the widest.
-const PLOT_LEFT_RATE: f32 = 66.0;
+/// Where every plot with an axis begins, so that those under each other line up. A rate's limit,
+/// such as "400 MB/s", is the widest and just fits between it and the module's padding.
+const PLOT_LEFT: f32 = 68.0;
 /// The widest name of a row of states.
 const PLOT_LEFT_STATES: f32 = 120.0;
 /// The widest name of a performance level.
@@ -221,11 +221,7 @@ const KEY_HEADING_MODULE_WIDTH_MIN: f32 = 290.0;
 const KEY_HEIGHT_MIN: f32 = 300.0;
 const KEY_BESIDE_MODULE_WIDTH_MIN: f32 = 945.0;
 
-pub(crate) fn frame(
-    module: gpui::Size<Pixels>,
-    (keyed, format): (Keyed, Format),
-    facts: bool,
-) -> Frame {
+pub(crate) fn frame(module: gpui::Size<Pixels>, keyed: Keyed, facts: bool) -> Frame {
     let tall = module.height >= px(KEY_HEIGHT_MIN);
     let key = match keyed {
         Keyed::Alone | Keyed::States | Keyed::Cores => Key::None,
@@ -249,11 +245,14 @@ pub(crate) fn frame(
     } else {
         PLOT_TOP
     };
-    let left = match format {
-        _ if keyed == Keyed::States => PLOT_LEFT_STATES,
-        _ if keyed == Keyed::Cores => PLOT_LEFT_CORES,
-        Format::Rate => PLOT_LEFT_RATE,
-        _ => PLOT_LEFT,
+    let left = match keyed {
+        Keyed::States => PLOT_LEFT_STATES,
+        Keyed::Cores => PLOT_LEFT_CORES,
+        Keyed::Alone
+        | Keyed::Stacked(_)
+        | Keyed::Layered
+        | Keyed::Mirrored
+        | Keyed::Crossing(_) => PLOT_LEFT,
     };
     let right = if key == Key::Beside {
         KEY_BESIDE_WIDTH + 2.0 * MODULE_PADDING
@@ -278,6 +277,19 @@ pub(crate) fn frame(
                 (module.height - px(top + bottom)).max(px(1.0)),
             ),
         ),
+    }
+}
+
+impl Frame {
+    /// The frame with its plot as low as that of a module beside it whose key takes a row, so
+    /// that the plots of one row start on one line.
+    pub(crate) fn level_with_key_row(mut self) -> Self {
+        let lower = px(PLOT_TOP_KEYED) - self.plot.top();
+        if lower > px(0.0) {
+            self.plot.origin.y += lower;
+            self.plot.size.height = (self.plot.size.height - lower).max(px(1.0));
+        }
+        self
     }
 }
 

@@ -1,9 +1,8 @@
 use gpui::{Pixels, px, size};
 use recording_files::apps::KeyKind;
 
-use super::{
-    Column, Format, Key, Keyed, Module, Sort, board_height, frame, module_bounds, modules,
-};
+use super::{Column, Key, Keyed, Module, Sort, board_height, frame, module_bounds, modules};
+use crate::live_board_format::Format;
 use crate::live_graphs::shipped;
 use crate::live_projection::BoardApp;
 
@@ -61,7 +60,7 @@ fn a_narrow_module_names_its_two_lines_under_the_title() {
     // Method: lay out one module of two lines a point under the width that fits them beside it.
     let of_width = |width| {
         let module = size(px(width), px(142.0));
-        frame(module, (Keyed::Crossing(2), Format::Degrees), false).key
+        frame(module, Keyed::Crossing(2), false).key
     };
 
     assert_eq!(of_width(290.0), Key::Heading);
@@ -99,17 +98,34 @@ fn every_chart_keeps_room_for_its_plot() {
     let place = modules(&shipped().modules, px(1000.0))[2].1;
     let module = module_bounds(place, px(1000.0));
 
-    let frame = frame(module.size, (Keyed::Stacked(7), Format::Gigabytes), true);
+    let frame = frame(module.size, Keyed::Stacked(7), true);
 
     assert!(frame.plot.size.height >= px(60.0));
     assert!(frame.plot.size.width >= px(200.0));
 }
 
 #[test]
+fn a_plot_beside_one_with_a_key_row_starts_on_its_line_and_ends_on_its_own() {
+    // Goal: the plots of one row of the page start on one line, whether or not their modules name
+    // lines, and no plot runs into its time labels.
+    // Method: frame a graph of one line and one whose key takes a row in modules of one size, and
+    // level the first with the second.
+    let module = size(px(338.0), px(142.0));
+    let plain = frame(module, Keyed::Alone, false);
+    let keyed = frame(module, Keyed::Mirrored, false);
+
+    let level = plain.level_with_key_row();
+
+    assert!(plain.plot.top() < keyed.plot.top());
+    assert_eq!(level.plot, keyed.plot);
+    assert_eq!(keyed.level_with_key_row(), keyed);
+}
+
+#[test]
 fn a_key_with_readings_stands_beside_a_wide_plot_and_under_a_narrower_one() {
     // Goal: a tall chart by App names each layer with its reading at any width.
     // Method: frame the same chart on either side of the width that gives the key a column.
-    let stacked = (Keyed::Stacked(7), Format::Cores);
+    let stacked = Keyed::Stacked(7);
 
     let wide = frame(size(px(945.0), px(352.0)), stacked, true);
     let narrow = frame(size(px(944.0), px(352.0)), stacked, true);
