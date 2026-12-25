@@ -17,7 +17,7 @@ use crate::charts;
 use crate::live_board::{COLUMNS_MEASURED_MAX, Column, MODULE_RADIUS, Module, Sort, ink};
 use crate::live_board_bar::board_stretch_text;
 use crate::live_board_format::reads_little;
-use crate::live_chart_view::board_view::{board_notice, module_heading};
+use crate::live_chart_view::board_view::{board_notice, heading_row, module_heading};
 use crate::live_chart_view::edit_view::REMOVE_ROOM;
 use crate::live_dashboard::{LiveDashboard, Wanted};
 use crate::live_dashboards::{DASHBOARDS, Left, Shipped};
@@ -187,7 +187,7 @@ impl Widths {
             Column::Name => unreachable!("the name takes the room the readings leave"),
             Column::Processor => 44.0,
             Column::Memory | Column::Disk => 60.0,
-            Column::Power => 56.0,
+            Column::Power => 64.0,
             Column::Processes | Column::Pid => 66.0,
         };
         px(width + self.extra)
@@ -209,7 +209,6 @@ impl LiveDashboard {
             );
             board_notice(&text, area)
         });
-        let editing = self.edit().is_some();
         let rows = uniform_list(
             "board-apps-rows",
             listed.len(),
@@ -222,20 +221,7 @@ impl LiveDashboard {
 
         div()
             .size_full()
-            .child(
-                module_heading(self.board_table_title())
-                    .when(editing, |heading| heading.right(px(REMOVE_ROOM)))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_color(rgb(ink::VALUE))
-                            .child(self.board_table_note()),
-                    )
-                    .when(!editing, |heading| {
-                        heading.child(self.board_table_controls(cx))
-                    }),
-            )
+            .child(self.board_table_heading(cx))
             .child(self.board_table_headings(widths, cx))
             .child(
                 div()
@@ -256,9 +242,28 @@ impl LiveDashboard {
         list_title(self.board.table.listed.list)
     }
 
-    /// The field that finds a row and the choice of what the table lists.
-    fn board_table_controls(&self, cx: &mut Context<Self>) -> Div {
-        let find = self.board.table.find.clone();
+    /// The lists the table can show, whose names are its title, what its readings are of and the
+    /// field that finds a row.
+    fn board_table_heading(&self, cx: &mut Context<Self>) -> Div {
+        let note = div()
+            .min_w_0()
+            .truncate()
+            .text_color(rgb(ink::VALUE))
+            .child(self.board_table_note());
+        if self.edit().is_some() {
+            return module_heading(self.board_table_title())
+                .right(px(REMOVE_ROOM))
+                .child(note);
+        }
+
+        heading_row()
+            .child(self.board_table_lists(cx))
+            .child(note)
+            .child(div().ml_auto())
+            .children(self.board.table.find.clone())
+    }
+
+    fn board_table_lists(&self, cx: &Context<Self>) -> Div {
         let list = self.board.table.listed.list;
         let choice = [TableList::Apps, TableList::Programs, TableList::Processes].map(|wanted| {
             let name = list_title(wanted);
@@ -269,7 +274,6 @@ impl LiveDashboard {
                 .role(gpui::Role::Tab)
                 .aria_label(name)
                 .aria_selected(picked)
-                .flex_shrink_0()
                 .px(px(BUTTON_PADDING))
                 .rounded(px(5.0))
                 .focusable()
@@ -284,14 +288,13 @@ impl LiveDashboard {
                 .on_click(cx.listener(move |page, _, _, cx| page.board_list(wanted, cx)))
         });
         div()
-            .ml_auto()
             .flex_shrink_0()
             .flex()
-            .items_center()
             .gap(px(2.0))
-            .mr(px(-BUTTON_PADDING))
-            .children(find)
-            .child(div().w(px(4.0)))
+            // The first name starts where the title of every other module does.
+            .ml(px(-BUTTON_PADDING))
+            .text_size(px(13.0))
+            .font_weight(gpui::FontWeight::SEMIBOLD)
             .children(choice)
     }
 
@@ -387,13 +390,13 @@ impl LiveDashboard {
                 first: span.start,
                 span: span.end - span.start,
             };
-            return format!("average, {}", board_stretch_text(window, Some(span.end)));
+            return format!("averages, {}", board_stretch_text(window, Some(span.end)));
         }
 
         match table.and_then(|table| table.second) {
             Some(second) => format!("at {}", clock(second, true)),
             // The bar over it gives the range.
-            None => "average over the range".into(),
+            None => "averages".into(),
         }
     }
 

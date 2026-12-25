@@ -1131,7 +1131,7 @@ pub(crate) fn module_heading(title: &str) -> Div {
 }
 
 /// The row at the top of a module that its heading stands in.
-fn heading_row() -> Div {
+pub(crate) fn heading_row() -> Div {
     div()
         .absolute()
         .left(px(MODULE_PADDING))
