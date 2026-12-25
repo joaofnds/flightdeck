@@ -6,6 +6,7 @@ use gpui::{Context, TestAppContext, px};
 use super::{Board, MORNING, table_names};
 use crate::live_dashboard::LiveDashboard;
 use crate::live_projection::{AppKeyed, Opened, TableList};
+use crate::live_simple::Part;
 
 impl Board {
     /// Has every read take longer than a frame waits for one.
@@ -95,6 +96,38 @@ fn the_first_frame_of_a_list_picked_has_its_rows(cx: &mut TestAppContext) {
     let programs = ["steady", "surge"].as_slice();
     let processes = ["steady", "surge", "Search"].as_slice();
     assert_eq!(shown, [programs, processes, &["Steady", "Surge"]]);
+    board.close();
+}
+
+#[gpui::test]
+fn the_flow_keeps_the_part_it_splits_until_the_one_picked_is_read(cx: &mut TestAppContext) {
+    // Goal: Where it went never lies otherwise for a moment on its way from one part to another.
+    // Method: pick Memory on the Apps page, whose reads take long, and read which part it draws
+    // before the files are read for it, once the user waits for them, and after.
+    let mut board = Board::open(cx, "between-flow");
+    board.page.update(&mut board.context, |page, cx| {
+        page.navigate("apps-dashboard", cx);
+    });
+    board.context.run_until_parked();
+    board.reads_take_long();
+    let drawn = |board: &Board| {
+        board.page.read_with(&board.context, |page, _| {
+            page.programs_part_drawn(page.flow_part().unwrap())
+        })
+    };
+
+    board.page.update(&mut board.context, |page, cx| {
+        page.flow_pick(Part::Memory, cx);
+    });
+    let brief = drawn(&board);
+    board.time_passes(Duration::from_millis(500));
+    let long = drawn(&board);
+    board.context.run_until_parked();
+
+    assert_eq!(
+        [brief, long, drawn(&board)],
+        [Part::Processor, Part::Memory, Part::Memory]
+    );
     board.close();
 }
 

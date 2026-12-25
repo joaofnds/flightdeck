@@ -515,6 +515,12 @@ impl LiveDashboard {
         chart.is_some_and(|chart| chart.error.is_none() && !chart.read_for_layout())
     }
 
+    /// Whether a read goes on that the user has not waited for yet.
+    pub(super) fn files_work_brief(&self) -> bool {
+        let chart = self.files_chart.as_ref();
+        chart.is_some_and(|chart| chart.work.active() && !chart.work.long())
+    }
+
     pub(crate) fn files_loading(&self) -> bool {
         self.files_chart
             .as_ref()

@@ -131,9 +131,10 @@ impl LiveDashboard {
         module: Size<Pixels>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let Some(part) = self.flow_part() else {
+        let Some(picked) = self.flow_part() else {
             unreachable!("only a page that splits a part has the module");
         };
+        let part = self.programs_part_drawn(picked);
         let Some((lines, when)) = self.flow_lines(part) else {
             return module_heading(FLOW_TITLE).into_any_element();
         };
@@ -187,7 +188,7 @@ impl LiveDashboard {
                     .child(if self.simple_shown() {
                         see_all(cx).into_any_element()
                     } else {
-                        self.flow_parts(part, cx).into_any_element()
+                        self.flow_parts(picked, cx).into_any_element()
                     }),
             )
             .child(flow_canvas(bands, reaches))
@@ -305,7 +306,7 @@ impl LiveDashboard {
     ) -> (Vec<Share>, Inner) {
         let mut shares = flow::shares(lines, room);
         let inner = flow::busiest(&shares, lines).and_then(|app| {
-            let programs = self.board_programs()?;
+            let programs = self.programs_of(part)?;
             let parts = &programs.parts;
             // The chart numbers an App whose name another has, so its name is not the App's own.
             (programs.app == self.flow_app(part, &app.name))

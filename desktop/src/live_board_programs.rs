@@ -13,6 +13,7 @@ use crate::live_dashboard::LiveDashboard;
 use crate::live_graphs::shipped;
 use crate::live_projection::files_projection::files_whole_spans;
 use crate::live_projection::{AppKeyed, BoardRanks, app_name, board_leader};
+use crate::live_simple::Part;
 use crate::live_simple::flow::MAIN_PROGRAM;
 
 /// The chart whose leading App a page splits, or the App it singles out, and the second it speaks
@@ -122,14 +123,37 @@ impl LiveDashboard {
     /// The programs of the App that leads the picked part's chart at the time the page speaks of,
     /// none until a read brings them.
     pub(crate) fn board_programs(&self) -> Option<&Programs> {
-        let asked = self.programs_asked()?;
+        self.programs_read(&self.programs_asked()?)
+    }
+
+    /// The same of the chart of `part`, which the page may still hold after it split another.
+    pub(crate) fn programs_of(&self, part: Part) -> Option<&Programs> {
+        self.programs_read(&ProgramsAsked {
+            chart: part.chart(),
+            ..self.programs_asked()?
+        })
+    }
+
+    fn programs_read(&self, asked: &ProgramsAsked) -> Option<&Programs> {
         let programs = &self.files_chart_shown()?.board.programs;
         let programs = if asked.second.is_some() {
             &programs.second
         } else {
             &programs.range
         };
-        programs.as_ref().filter(|read| read.asked == asked)
+        programs.as_ref().filter(|read| read.asked == *asked)
+    }
+
+    /// The part whose split the page draws while it is to split `picked`: the one before it until
+    /// the files are read for the picked one, unless the user already waits for them. Everything
+    /// else the Simple page says is of the part picked, so its split is too.
+    pub(crate) fn programs_part_drawn(&self, picked: Part) -> Part {
+        let waits =
+            !self.simple_shown() && self.files_work_brief() && self.programs_of(picked).is_none();
+        let mut parts = Part::ALL.into_iter().filter(|_| waits);
+        let before =
+            parts.find(|part| part.column().is_some() && self.programs_of(*part).is_some());
+        before.unwrap_or(picked)
     }
 
     /// Has the page show the programs of a second it just turned to where its charts hold them, as

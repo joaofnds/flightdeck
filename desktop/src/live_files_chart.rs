@@ -592,6 +592,10 @@ impl LiveDashboard {
         // The first frame after a retarget must not put a new cursor over
         // the old values or links. Plot geometry alone can wait for layout.
         if !self.settings.open {
+            let needed = self.files_charts_needed();
+            if let Some(shown) = self.files_chart_drawn() {
+                shown.extend(needed);
+            }
             if !self.files_chart_measure_read() {
                 self.files_schedule(false, cx);
                 self.programs_ready();
@@ -602,11 +606,26 @@ impl LiveDashboard {
         cx.defer_in(window, Self::files_chart_measure_drawn);
     }
 
+    /// The charts the page needs the readings of wherever their plots lie, in view or not: those
+    /// its other modules tell of, and the one whose readings the Data dialog shows.
+    fn files_charts_needed(&self) -> BTreeSet<String> {
+        let mut needed = self.board_charts_behind();
+        needed.extend(self.chart_inspector_panel_id().map(str::to_owned));
+        needed
+    }
+
+    /// The charts the next read is for, none before a frame drew any.
+    fn files_chart_drawn(&mut self) -> Option<&mut BTreeSet<String>> {
+        self.files_chart.as_mut()?.window.shown.as_mut()
+    }
+
     /// Whether the files were read for what the page shows, or are being read for it.
     fn files_chart_measure_read(&self) -> bool {
         let chosen = Chosen::of(&self.request, self.preview.as_ref(), self.hold.as_ref());
+        let needed = self.files_charts_needed();
         self.files_chart.as_ref().is_some_and(|chart| {
             chart.read_since_hidden
+                && chart.read_for_charts(&needed)
                 && chart.read_for_selection(&chosen)
                 && chart.programs_asked == self.programs_asked()
                 && chart.table_listed == self.table_listed()
@@ -646,8 +665,7 @@ impl LiveDashboard {
             return;
         }
         let mut drawn = self.plots.drawn_ids();
-        drawn.extend(self.board_charts_behind());
-        drawn.extend(self.chart_inspector_panel_id().map(str::to_owned));
+        drawn.extend(self.files_charts_needed());
         let inspected = self.inspected_chart().map(str::to_owned);
         let Some(chart) = &mut self.files_chart else {
             return;
@@ -2475,14 +2493,21 @@ impl FilesChart {
     /// Whether the last read read for every chart and the plot width the last frame drew.
     fn read_for_layout(&self) -> bool {
         let charts_read = match &self.window.shown {
-            Some(drawn) => match &self.read_shown {
-                Some(read) => drawn.is_subset(read),
-                // A read of every chart asked for the owners of those on the page alone.
-                None => self.owners.asked.answers(&self.graphs, Shown::Drawn(drawn)),
-            },
+            Some(drawn) => self.read_for_charts(drawn),
             None => self.read_shown.as_ref().is_none_or(BTreeSet::is_empty),
         };
         charts_read && self.read_width == self.window.plot_points
+    }
+
+    fn read_for_charts(&self, charts: &BTreeSet<String>) -> bool {
+        match &self.read_shown {
+            Some(read) => charts.is_subset(read),
+            // A read of every chart asked for the owners of those on the page alone.
+            None => self
+                .owners
+                .asked
+                .answers(&self.graphs, Shown::Drawn(charts)),
+        }
     }
 
     fn read_for_selection(&self, chosen: &Chosen) -> bool {
