@@ -110,8 +110,8 @@ impl Easing {
         self.from.toward(self.to, progress)
     }
 
-    /// How much taller a picture drawn on the last scale stands to look as on the first one, and how
-    /// far lower it begins, as a share of its height.
+    /// How much taller a picture drawn on the last scale stands to look as on the first one,
+    /// and how far lower it begins, as a share of its height.
     fn begins(self) -> (f64, f64) {
         let range = |scale: Scale| f64::from(scale.maximum - scale.minimum);
         let above = f64::from(self.to.maximum - self.from.minimum);

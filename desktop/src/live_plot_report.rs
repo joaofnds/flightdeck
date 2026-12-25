@@ -40,8 +40,8 @@ impl Plots {
         }))
     }
 
-    /// The second at the right edge of the plot of chart `key` as the screen shows it now, or as the
-    /// window drew it last where it draws the chart itself.
+    /// The second at the right edge of the plot of chart `key` as the screen shows it now, or as
+    /// the window drew it last where it draws the chart itself.
     pub(crate) fn on_screen(&self, key: &str) -> Option<f64> {
         let charts = self.charts.borrow();
         let plotted = charts.get(key)?.plotted.as_ref()?;
