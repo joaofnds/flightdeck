@@ -62,6 +62,17 @@ impl ViewHistory {
         self.whole = false;
     }
 
+    /// The range that follows the newest second after `range`: itself where it did, and otherwise
+    /// the last the user followed, so letting go of a stretch goes back to what they watched.
+    pub(super) fn followed(&self, range: Range) -> Range {
+        let Range::Between { first, last } = range else {
+            return range;
+        };
+        let mut past = self.past.iter().rev().map(|view| view.range);
+        let watched = past.find(|range| !matches!(range, Range::Between { .. }));
+        watched.unwrap_or_else(|| Range::seconds(followed_length(last - first + 1)))
+    }
+
     fn left(&mut self, view: View) {
         self.future.clear();
         if self.past.len() == VIEWS_MAX {

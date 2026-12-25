@@ -471,9 +471,7 @@ impl LiveDashboard {
             }
         }
         self.range_changed_by(cx, |page, cx| {
-            if let crate::time_range::Range::Between { first, last } = page.range {
-                page.range = crate::time_range::Range::seconds(last - first + 1);
-            }
+            page.range = page.views.followed(page.range);
             page.request.second = second;
             page.select(cx);
         });

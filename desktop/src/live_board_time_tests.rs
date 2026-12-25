@@ -161,6 +161,21 @@ fn earlier_and_later_move_the_range_by_half_its_length(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn going_live_after_a_zoom_shows_the_range_watched_before(cx: &mut TestAppContext) {
+    // Goal: letting go of a stretch goes back to what the user watched, and not to a range as odd
+    // in length as the stretch was.
+    // Method: pick two stretches of the newest three seconds one after the other, and go live.
+    let mut board = Board::open_at_three(cx, "board-time-live");
+    board.select(NEWEST - 5, NEWEST - 1);
+    board.select(NEWEST - 5, NEWEST - 2);
+
+    board.press("board-follow");
+
+    assert_eq!(board.window(), (NEWEST - 2, NEWEST, true));
+    board.close();
+}
+
+#[gpui::test]
 fn the_arrow_keys_step_the_range(cx: &mut TestAppContext) {
     // Goal: the range moves from the keyboard as from the buttons.
     // Method: press Left, then Right, with no chart focused.
