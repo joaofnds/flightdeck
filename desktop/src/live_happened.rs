@@ -38,6 +38,8 @@ pub(crate) struct Lines {
     /// In gigabytes.
     pub(crate) memory_apps: Vec<Line>,
     pub(crate) memory: Line,
+    /// Whose memory that is where it is one App's or process's, none where it is the whole Mac's.
+    pub(crate) memory_of: Option<String>,
     /// What the Mac has installed, none before a file says it.
     pub(crate) memory_all: Option<f32>,
     /// In revolutions a minute.
@@ -218,6 +220,7 @@ fn memory_grew(lines: &Lines, range: &Range<u64>, seconds: Range<u64>) -> Option
     let leader = apps.max_by(|(_, left), (_, right)| left.total_cmp(right));
     let growth = high.value - low.value;
     let leader = leader.filter(|(_, grew)| share(*grew, growth) >= LED_SHARE_MIN);
+    let leader = leader.filter(|_| lines.memory_of.is_none());
 
     let reached = match lines.memory_all {
         Some(all) => format!(
@@ -231,9 +234,14 @@ fn memory_grew(lines: &Lines, range: &Range<u64>, seconds: Range<u64>) -> Option
         let grew = Format::Gigabytes.reading(Some(grew));
         format!(", with {} up by {grew}", app.name)
     });
+    let memory = match &lines.memory_of {
+        Some(name) => format!("{name}'s memory"),
+        None => "Memory".into(),
+    };
+    let growth = Format::Gigabytes.reading(Some(growth));
     Some(Happening {
         seconds,
-        title: format!("Memory grew by {}", Format::Gigabytes.reading(Some(growth))),
+        title: format!("{memory} grew by {growth}"),
         detail: format!("{reached}{whose}"),
     })
 }
@@ -263,6 +271,8 @@ fn memory_pressed(lines: &Lines, seconds: Range<u64>) -> Option<Happening> {
             None => format!("{} in use", Format::Gigabytes.reading(Some(used))),
         }
     });
+    // What one App had in use says nothing of the pressure on all of them.
+    let used = used.filter(|_| lines.memory_of.is_none());
     let pressed = pressed_for(&lines.memory_pressure.reads, &seconds);
     Some(Happening {
         title: format!("Memory pressure rose to {word}"),

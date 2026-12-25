@@ -72,22 +72,26 @@ impl LiveDashboard {
 
         let [processor, disk, fans, memory, network, states, heat] =
             CHARTS.map(|id| self.board_panel(id));
-        let (processor_apps, processor) = stack_lines(processor?);
+        let processor = processor?;
+        let alone = processor.board.alone;
+        let (processor_apps, processor) = stack_lines(processor);
         let (disk_apps, disk) = stack_lines(disk?);
         let memory = memory?;
-        let memory_all = memory.board.installed;
+        let memory_all = memory.board.installed.filter(|_| !alone);
         let (memory_apps, memory) = stack_lines(memory);
         let network = network?;
         let states = states?;
         let heat = heat?;
         let lines = Lines {
             processor_apps,
-            processor,
+            // The rest of one App is no rest of the Mac.
+            processor: if alone { Line::default() } else { processor },
             disk_apps,
             disk,
             received: line(network, 0),
             sent: line(network, 1),
             memory_apps,
+            memory_of: alone.then(|| memory.name.clone()),
             memory,
             memory_all,
             fans: line(fans?, 0),
@@ -209,8 +213,13 @@ impl LiveDashboard {
     }
 }
 
-/// The lines of the Apps `panel` stacks, and that of the whole Mac over them.
+/// The lines of the Apps `panel` draws apart, and the one it ends at. Where it draws one App or
+/// process alone, that is both.
 fn stack_lines(panel: &Panel) -> (Vec<Line>, Line) {
+    if panel.board.alone {
+        let alone = line(panel, 0);
+        return (vec![alone.clone()], alone);
+    }
     let count = panel.lines.len();
     // Under the Mac's own line stand what no App used, the other Apps, and then the Apps.
     let apps = (0..count.saturating_sub(3)).map(|index| line(panel, index));

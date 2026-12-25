@@ -66,6 +66,28 @@ fn it_lists_what_graphs_that_are_not_on_the_dashboard_read(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+fn what_an_app_did_is_still_told_while_it_is_singled_out(cx: &mut TestAppContext) {
+    // Goal: following one App loses none of what it did. Method: single out the App that worked
+    // hard, and read the list before and after.
+    let mut board = open(cx, "happened-singled");
+    let list = |board: &Board| {
+        let page = &board.page;
+        page.read_with(&board.context, |page, _| page.happened_list().unwrap())
+    };
+    let before = list(&board);
+
+    board.page.update(&mut board.context, |page, cx| {
+        let steady = page.files_board_table().unwrap().apps[0].key.clone();
+        page.board_single_out(&steady, cx);
+    });
+    board.context.run_until_parked();
+
+    assert_eq!(before[0].title, "Steady worked hard");
+    assert_eq!(list(&board), before);
+    board.close();
+}
+
+#[gpui::test]
 fn a_press_shows_the_stretch_in_every_graph(cx: &mut TestAppContext) {
     // Goal: the list leads to what the graphs show of each thing on it. Method: press the only one,
     // and read the seconds the graphs then show.

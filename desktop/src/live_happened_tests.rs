@@ -228,6 +228,32 @@ fn memory_that_grew_says_by_how_much_and_whose_most_of_it_was() {
 }
 
 #[test]
+fn the_memory_of_one_app_is_never_told_as_the_mac_s() {
+    // Goal: while one App is singled out, its growth has its name, and a warning about the whole
+    // Mac's memory does not come with what that App had in use.
+    // Method: an App that goes from 1 GB to 15 as macOS warns.
+    let builder = line("Builder", during(30..60, 15.0, 1.0));
+    let lines = Lines {
+        memory: builder.clone(),
+        memory_apps: vec![builder],
+        memory_of: Some("Builder".into()),
+        memory_pressure: line("Memory pressure", during(30..32, 1.0, 0.0)),
+        ..Lines::default()
+    };
+
+    let found = happened(&lines, &HOUR);
+
+    let told = found.iter().map(|one| (&*one.title, &*one.detail));
+    assert_eq!(
+        told.collect::<Vec<_>>(),
+        [
+            ("Memory pressure rose to warning", ""),
+            ("Builder's memory grew by 14 GB", "Reached 15 GB"),
+        ]
+    );
+}
+
+#[test]
 fn the_fans_say_how_long_they_ran_and_how_hot_the_processor_got() {
     // Goal: fans that stop and start while they cool are told once, with the minutes they ran.
     // Method: run them for eight of ten minutes, and in another hour for all of ten.
