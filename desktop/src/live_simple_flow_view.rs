@@ -152,18 +152,18 @@ impl LiveDashboard {
         let labels: Vec<_> = bands
             .iter()
             .map(|band| {
-                let named = flow_name(band, format, (reaches.apps.to, reaches.names - gap));
+                let place = flow_name_place(band, (reaches.apps.to, reaches.names - gap));
                 let name = &band.share.name;
                 let pressed = (
                     format!("flow-single-{name}"),
                     name.as_str(),
                     self.flow_app(part, name),
                 );
-                self.board_single_press(named, pressed, cx)
+                place.child(self.board_single_press(flow_name(band, format), pressed, cx))
             })
             .chain(programs.map(|band| {
-                let named = flow_name(band, format, (reaches.programs.to, reaches.names));
-                named.into_any_element()
+                flow_name_place(band, (reaches.programs.to, reaches.names))
+                    .child(flow_name(band, format))
             }))
             .collect();
         let notice = self.flow_notice(part, whole, &bands).map(|notice| {
@@ -460,10 +460,9 @@ fn flow_button(id: String, label: &'static str) -> Stateful<Div> {
 }
 
 /// An App's name and reading beside the end of its band.
-fn flow_name(band: &Band, format: ChartFormat, (left, width): (Pixels, Pixels)) -> Div {
+fn flow_name(band: &Band, format: ChartFormat) -> Div {
     let reading = format.reading(Some(band.share.value));
     let selector = format!("flow:{}:{reading}", band.share.name);
-    let middle = f32::midpoint(band.arrives.start, band.arrives.end);
     let (name_ink, reading_ink) = if within(band) {
         (ink::WINDOW, ink::WINDOW)
     } else {
@@ -471,10 +470,6 @@ fn flow_name(band: &Band, format: ChartFormat, (left, width): (Pixels, Pixels)) 
     };
     div()
         .debug_selector(move || selector)
-        .absolute()
-        .left(left + px(END_WIDTH + NAME_GAP))
-        .top(px(TOP + middle - NAME_LINE / 2.0))
-        .w(width - px(END_WIDTH + NAME_GAP))
         .h(px(NAME_LINE))
         .flex()
         .items_center()
@@ -497,6 +492,16 @@ fn flow_name(band: &Band, format: ChartFormat, (left, width): (Pixels, Pixels)) 
                 .text_color(rgb(reading_ink))
                 .child(reading),
         )
+}
+
+/// Where the name of `band` stands, in the `width` after the end of the band, which is at `left`.
+fn flow_name_place(band: &Band, (left, width): (Pixels, Pixels)) -> Div {
+    let middle = f32::midpoint(band.arrives.start, band.arrives.end);
+    div()
+        .absolute()
+        .left(left + px(END_WIDTH + NAME_GAP))
+        .top(px(TOP + middle - NAME_LINE / 2.0))
+        .w(width - px(END_WIDTH + NAME_GAP))
 }
 
 /// Whether the band's name stands on it, between where it arrives and where its programs leave.

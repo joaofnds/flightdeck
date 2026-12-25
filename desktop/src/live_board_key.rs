@@ -11,7 +11,7 @@ use crate::live_board::{
 };
 use crate::live_board_format::reads_little;
 use crate::live_controls::{Ground, Lit};
-use crate::live_dashboard::LiveDashboard;
+use crate::live_dashboard::{LiveDashboard, PRESS_OUTSET};
 use crate::live_projection::{AppKeyed, REST_OF_MAC, owner_name};
 
 /// What a row calls the rest of the Mac where it has no other room to name an owner.
@@ -85,6 +85,9 @@ impl LiveDashboard {
         });
 
         key_row()
+            // What the row cuts off starts past the ground of its first name.
+            .left(px(MODULE_PADDING - PRESS_OUTSET))
+            .pl(px(PRESS_OUTSET))
             .overflow_hidden()
             .gap(px(KEY_ROW_GAP))
             .children(keys[..shown].iter().enumerate().map(|(place, key)| {
@@ -110,9 +113,9 @@ impl LiveDashboard {
             let swatch = key_swatch(key, Swatch::Area);
             let named = named_reading((&key.name, key.color, swatch), key.reading.clone())
                 .debug_selector(|| key_selector(chart, key))
-                .w(px(columns[place % columns.len()]))
                 .h(px(KEY_ROW));
-            self.board_single_press(named, key_press(key), cx)
+            let column = div().w(px(columns[place % columns.len()]));
+            column.child(self.board_single_press(named, key_press(key), cx))
         };
         let rows = |columns: Vec<f32>| {
             let keys = keys.iter().enumerate();

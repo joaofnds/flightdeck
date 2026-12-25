@@ -747,6 +747,7 @@ pub(crate) use board_edit::{DRAWER_MARGIN, DRAWER_WIDTH, Edit, Ending};
 
 #[path = "live_board_single.rs"]
 mod board_single;
+pub(crate) use board_single::PRESS_OUTSET;
 
 #[path = "live_board_strip.rs"]
 mod board_strip;

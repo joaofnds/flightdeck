@@ -15,6 +15,9 @@ use crate::live_dashboards::EVERYTHING_ROUTE;
 use crate::live_graphs::Graphs;
 use crate::live_projection::AppKeyed;
 
+/// How far the ground of a pressable name reaches past what it names, to each side.
+pub(crate) const PRESS_OUTSET: f32 = 4.0;
+
 impl LiveDashboard {
     /// The App or the process the dashboard shown singles out. The Simple page has none, since its
     /// sentence is about the whole Mac.
@@ -119,7 +122,8 @@ impl LiveDashboard {
     }
 
     /// Has a press on `named`, which names the App `app`, single it out. One without an App and one
-    /// on a page that singles none out stays as it is.
+    /// on a page that singles none out stays as it is. What it names stands where it stood, since
+    /// only its ground reaches past it, so `named` takes its width from where it is placed.
     pub(crate) fn board_single_press(
         &self,
         named: gpui::Div,
@@ -135,6 +139,8 @@ impl LiveDashboard {
             .id(gpui::SharedString::from(id))
             .role(gpui::Role::Button)
             .aria_label(format!("Only {name} in the graphs"))
+            .mx(px(-PRESS_OUTSET))
+            .px(px(PRESS_OUTSET))
             .rounded(px(4.0))
             .lit(Ground::Module)
             .on_click(cx.listener(move |page, _, _, cx| page.board_single_out(&app, cx)))
