@@ -30,7 +30,7 @@ const CLOSE_WIDTH: f32 = 1180.0;
 /// The window's width under which they stand closer still.
 const CLOSER_WIDTH: f32 = 1100.0;
 /// The longest range whose ends read to the second.
-const SECONDS_SPAN_MAX: u64 = 600;
+pub(crate) const SECONDS_SPAN_MAX: u64 = 600;
 
 impl LiveDashboard {
     pub(crate) fn board_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -312,7 +312,7 @@ pub(crate) fn board_stretch_text(window: TimeWindow, last: Option<u64>) -> Strin
 }
 
 /// The clock's second, or `last` under a clock set before 1970, which has no day.
-fn today_or(last: u64) -> u64 {
+pub(crate) fn today_or(last: u64) -> u64 {
     SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .map_or(last, |now| now.as_secs())

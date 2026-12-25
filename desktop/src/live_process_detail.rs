@@ -14,9 +14,10 @@ use recording_files::read::incident::flow::{Flow, Interface, Transport};
 use recording_files::read::incident::search::{Group, Matches, Member};
 
 use super::{ConnectionPage, Detail, HeldSample, Inspection, LiveDashboard, Transfer};
-use crate::chart_axes::{clock, date_with_zone};
+use crate::chart_axes::{clock, interval_text, other_day};
 use crate::charts::{BLUE, FOCUS_RING, ORANGE};
 use crate::live_board::{GAP, PAGE_PADDING, ink};
+use crate::live_board_bar::{SECONDS_SPAN_MAX, today_or};
 use crate::live_controls::{action, surface};
 use crate::live_dashboards::Shipped;
 use crate::live_icons::{Icon, icon};
@@ -277,15 +278,22 @@ impl Inspection {
     fn interval(&self) -> String {
         let first = self.seconds.start;
         let last = self.seconds.end.saturating_sub(1);
-        let [first_date, last_date] = [first, last].map(date_with_zone);
-        let [first, last] = [first, last].map(|second| clock(second, true));
+        let day = other_day(last, today_or(last)).map(|day| format!(" on {day}"));
+        let day = day.unwrap_or_default();
         if self.window.is_some() {
-            format!("Every process running at {first} on {first_date}")
-        } else if first_date == last_date {
-            format!("Every process that ran from {first} to {last} on {last_date}")
-        } else {
-            format!("Every process that ran from {first} on {first_date} to {last} on {last_date}")
+            return format!("Every process running at {}{day}", clock(first, true));
         }
+        let to_second = self.seconds.end.saturating_sub(first) <= SECONDS_SPAN_MAX;
+        // To the minute it ends where its last second does, as the range in the bar.
+        let end = if to_second { last } else { self.seconds.end };
+        let interval = interval_text(first, end, to_second);
+        // Across midnight the interval names both days itself.
+        let day = if other_day(first, end).is_none() {
+            day.as_str()
+        } else {
+            ""
+        };
+        format!("Every process that ran from {interval}{day}")
     }
 
     /// The controls of the search, its field at the end, where the table of Apps has its own.
@@ -441,16 +449,11 @@ fn process_detail(member: &Member, detail: &Detail, cx: &mut Context<LiveDashboa
         .debug_selector(move || selector.clone())
         .child(
             facts()
+                .child(fact("PID", pid.to_string()))
                 .child(process_summary(detail))
                 .children(detail.held.as_ref().map(|held| held.view(cx))),
         )
         .children(lifetime_known(detail).then(|| process_lifetime(detail)))
-        .child(
-            facts()
-                .child(fact("PID", pid.to_string()))
-                .child(fact("Kernel ID", member.identity.unique_id.to_string()))
-                .child(fact("Boot", format!("{:032x}", member.boot)).text_size(px(11.0))),
-        )
         .child(
             div().flex().child(action("Show in graphs").on_click(
                 cx.listener(|page, _, window, cx| page.process_follow_shown(window, cx)),
@@ -788,10 +791,11 @@ fn process_summary(detail: &Detail) -> Div {
         "process-coverage:{}:{}",
         sampled.measured, sampled.unavailable
     );
-    let readings = format!(
-        "{} taken, {} missing",
-        sampled.measured, sampled.unavailable
-    );
+    let missing = match sampled.unavailable {
+        0 => "none".to_owned(),
+        missing => missing.to_string(),
+    };
+    let readings = format!("{}, {missing} missing", sampled.measured);
     facts()
         .child(fact("Ran", ran.clone()).debug_selector(move || format!("process-ran:{ran}")))
         .child(cpu)

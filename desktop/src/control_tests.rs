@@ -2896,10 +2896,7 @@ fn a_dashboard_of_a_long_range_searches_its_newest_hour(cx: &mut TestAppContext)
     let search = driver.page()["process"].clone();
     assert_eq!(search["newest_hour_alone"], true);
     let interval = search["interval"].as_str().unwrap();
-    assert!(
-        interval.contains("00:00") && interval.contains("59:59"),
-        "{interval}"
-    );
+    assert!(interval.contains("from 00:00 to 01:00"), "{interval}");
     harness.teardown();
 }
 
