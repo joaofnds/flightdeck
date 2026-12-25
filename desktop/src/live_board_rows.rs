@@ -6,6 +6,9 @@ use crate::live_board::Keyed;
 
 /// How many owners a card lists beside the one under the pointer.
 const CARD_OWNERS_MAX: usize = 8;
+/// The least share of the whole an owner has a row of its own for. The owners below it would fill
+/// the card of a quiet second with readings of next to nothing.
+const CARD_SHARE_MIN: f32 = 0.02;
 
 /// One row: a line of a chart, or several as one.
 #[derive(Clone, Debug, PartialEq)]
@@ -47,47 +50,47 @@ pub(super) fn key_rows(panel: &Panel) -> Vec<Row> {
 }
 
 /// The rows of the card of `panel` from the top down, where each line reads `value`: the line
-/// `pointed` at, and then the others as they stand on each other, the whole over its layers. Of the
-/// owners of a stack it lists the largest.
+/// `pointed` at first. Below it a stack of owners has the whole and then the largest owners, the
+/// one that reads most first, and other lines stand as they do in the chart.
 pub(super) fn card_rows(
     panel: &Panel,
     pointed: Option<usize>,
     value: impl Fn(usize) -> Option<f32>,
 ) -> Vec<Row> {
-    let last = panel.lines.len().saturating_sub(1);
-    let mut rows = if matches!(keyed(panel), Keyed::Stacked(_)) {
-        let listed = card_owners(panel, pointed, value);
-        let mut rows: Vec<Row> = listed.iter().copied().map(Row::of).collect();
-        rows.extend(beside_owners(panel, &listed));
-        rows.push(Row::of(last));
-        rows
-    } else {
-        (0..panel.lines.len()).map(Row::of).collect()
+    let lines = (0..panel.lines.len()).map(Row::of);
+    let mut rows: Vec<Row> = match keyed(panel) {
+        Keyed::Stacked(_) if panel.board.owners.count > 0 => {
+            let listed = card_owners(panel, pointed, value);
+            let whole = panel.lines.len() - 1;
+            let owners = listed.iter().copied();
+            let mut rows: Vec<Row> = std::iter::once(whole).chain(owners).map(Row::of).collect();
+            rows.extend(beside_owners(panel, &listed));
+            rows
+        }
+        Keyed::States => lines.collect(),
+        _ => lines.rev().collect(),
     };
-    if !matches!(keyed(panel), Keyed::States) {
-        rows.reverse();
-    }
     rows.sort_by_key(|row| Some(row.line) != pointed);
     rows
 }
 
-/// The owners the card of the stack `panel` lists, from the lowest layer up: the largest of those
-/// that read anything, and the one `pointed` at.
+/// The owners the card of the stack `panel` lists, the one that reads most first: the largest of
+/// those with a share of the whole worth a row, and the one `pointed` at.
 fn card_owners(
     panel: &Panel,
     pointed: Option<usize>,
     value: impl Fn(usize) -> Option<f32>,
 ) -> Vec<usize> {
+    let whole = panel.lines.len().checked_sub(1).and_then(&value);
+    let least = whole.unwrap_or(0.0) * CARD_SHARE_MIN;
     let read = (0..panel.board.owners.count).filter_map(|line| Some((line, value(line)?)));
     let mut read: Vec<(usize, f32)> = read
-        .filter(|(line, value)| *value > 0.0 && Some(*line) != pointed)
+        .filter(|(line, value)| *value > 0.0 && *value >= least && Some(*line) != pointed)
         .collect();
     read.sort_by(|(_, left), (_, right)| right.total_cmp(left));
     let largest = read.into_iter().take(CARD_OWNERS_MAX).map(|(line, _)| line);
     let pointed = pointed.filter(|line| *line < panel.board.owners.count);
-    let mut listed: Vec<usize> = largest.chain(pointed).collect();
-    listed.sort_unstable();
-    listed
+    largest.chain(pointed).collect()
 }
 
 /// The rows of the stack `panel` over its owners' own: every owner but those `listed`, and what no

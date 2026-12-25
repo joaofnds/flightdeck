@@ -806,8 +806,11 @@ things follow, the last two by inference:
      page draws once more a second, when the slide brings the next second under the pointer.
    - The hover card starts with what is under the pointer: the layer of a stack, the area of a
      line, or else the nearest line. The owner asked for it on 2026-12-23 ("I want the top metric of
-     the table to be the thing that is under the mouse point"). The other lines keep their order, so
-     a row is found where it was. Above a stack the whole Mac stays first, since no App is there.
+     the table to be the thing that is under the mouse point"). Below it a stack's card reads the
+     whole Mac and then the Apps, the one that read most first, since who used most is what a
+     reader asks of a second. They stood in the order of the layers at first, which put the App
+     that read most last. An App under a fiftieth of the whole counts in "Other apps". Above a
+     stack the whole Mac stays first, since no App is there.
    - Over more than half an hour the board reads about one point for each its widest graph draws,
      whatever the range, and a hover shows the means over the point under the pointer. The owner
      asked on 2026-12-24 for a long range to load no more than it draws, with peaks kept, so that

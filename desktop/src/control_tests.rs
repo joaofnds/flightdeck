@@ -1368,10 +1368,9 @@ fn the_hover_card_puts_first_the_app_under_the_pointer(cx: &mut TestAppContext) 
     let high = driver.page()["hover_card"].clone();
     assert_eq!(driver.page()["hover_card_unit"], "cores");
 
-    let others = ["Other apps 0", "Every <0.1", "Alpha <0.1"];
-    let [unnamed, whole] = ["Rest of the Mac 7.2", "Whole Mac 7.2"];
-    assert_eq!(low, json!([&[unnamed, whole][..], &others].concat()));
-    assert_eq!(high, json!([&[whole, unnamed][..], &others].concat()));
+    let [whole, others, unnamed] = ["Whole Mac 7.2", "Other apps <0.1", "Rest of the Mac 7.2"];
+    assert_eq!(low, json!([unnamed, whole, others]));
+    assert_eq!(high, json!([whole, others, unnamed]));
     harness.teardown();
 }
 

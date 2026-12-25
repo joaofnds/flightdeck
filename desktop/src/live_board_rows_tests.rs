@@ -58,20 +58,43 @@ fn a_sum_over_a_missed_tick_is_no_reading() {
 }
 
 #[test]
-fn a_card_lists_the_largest_owners_as_they_stand() {
+fn a_card_lists_the_largest_owners_first() {
     // Goal: pointing at a graph of dozens of Apps says who used most then, in a list that fits.
     // Method: read eleven owners, one of them nothing, and point at the least of the others.
     let panel = stack(11, &[]);
-    let read = [5.0, 1.0, 9.0, 0.0, 8.0, 7.0, 6.0, 4.0, 3.0, 2.0, 2.5];
-    let value = |line: usize| Some(read.get(line).copied().unwrap_or(0.0));
+    let read = [
+        5.0, 1.0, 9.0, 0.0, 8.0, 7.0, 6.0, 4.0, 3.0, 2.0, 2.5, 0.0, 0.0, 47.5,
+    ];
+    let value = |line: usize| Some(read[line]);
     let rows = |pointed| card_rows(&panel, pointed, value);
     let lines = |rows: &[Row]| -> Vec<usize> { rows.iter().map(|row| row.line).collect() };
 
     let largest = rows(None);
-    assert_eq!(lines(&largest), [13, 12, 11, 10, 8, 7, 6, 5, 4, 2, 0]);
-    assert_eq!(largest[2].with, [1, 3, 9]);
+    assert_eq!(lines(&largest), [13, 2, 4, 5, 6, 0, 7, 8, 10, 11, 12]);
+    assert_eq!(largest[9].with, [1, 3, 9]);
 
     let pointed = rows(Some(1));
-    assert_eq!(lines(&pointed), [1, 13, 12, 11, 10, 8, 7, 6, 5, 4, 2, 0]);
-    assert_eq!(pointed[3].with, [3, 9]);
+    assert_eq!(lines(&pointed), [1, 13, 2, 4, 5, 6, 0, 7, 8, 10, 11, 12]);
+    assert_eq!(pointed[10].with, [3, 9]);
+}
+
+#[test]
+fn a_card_sums_the_owners_that_did_next_to_nothing() {
+    // Goal: a quiet second does not fill the card with rows of nothing. Method: have one owner read
+    // nearly all of the whole, and one each side of the least share that has a row.
+    let panel = stack(3, &[]);
+    let read = [9.6, 0.21, 0.19, 0.0, 0.0, 10.0];
+
+    let rows = card_rows(&panel, None, |line| Some(read[line]));
+
+    assert_eq!(
+        rows,
+        [
+            row(5, &[]),
+            row(0, &[]),
+            row(1, &[]),
+            row(3, &[2]),
+            row(4, &[])
+        ]
+    );
 }
