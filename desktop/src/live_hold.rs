@@ -71,7 +71,6 @@ impl LiveDashboard {
     }
 
     /// The held second's reading, while the page holds a second of the live Mac.
-    #[cfg(any(feature = "automation", test))]
     pub(crate) fn held_reading(&self) -> Option<&Preview> {
         self.hold.as_ref().map(|hold| &hold.reading)
     }

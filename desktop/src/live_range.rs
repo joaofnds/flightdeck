@@ -197,19 +197,12 @@ impl LiveDashboard {
         axis.second_at(fraction.clamp(0.0, 1.0))
     }
 
-    /// The band that marks the stretch being selected, or else the pinned second, on `chart`, since
-    /// every chart shows the same time.
+    /// The band that marks the stretch being selected on `chart`, since every chart shows the same
+    /// time.
     pub(crate) fn drag_band(&self, chart: &str, cx: &Context<Self>) -> Option<Div> {
         let axis = self.plots.axis(chart, cx.background_executor().now())?;
-        let selected = self.drag.as_ref();
-        let selected = selected.filter(|drag| drag.moved || drag.chart == chart);
-        let ends = if let Some(drag) = selected {
-            (drag.from, drag.to)
-        } else {
-            let second = self.displayed_pin()?;
-            (second, second)
-        };
-        let (left, right) = band_edges(axis, ends)?;
+        let drag = self.drag.as_ref().filter(|drag| drag.moved)?;
+        let (left, right) = band_edges(axis, (drag.from, drag.to))?;
         let selector = format!("chart-band:{chart}");
         let ink = crate::live_board::ink::TEXT;
 

@@ -36,6 +36,8 @@ This document holds the rules they came down to. Check a page you build or chang
 - Let nothing the reader does stop the graphs or shift them, but picking a second, which stops them
   where they are. Opening a menu, scrolling, resizing, arranging the page and changing it leave
   them moving.
+- Mark the second the user holds by one line, on the point it is read from. A box a second wide with
+  a cursor beside it read as two or three lines at most ranges.
 - Mark a stretch being picked on every graph, say its times and length at the pointer, and follow the
   pointer wherever it goes. The readings of the second under it are not what the reader asks for then.
 - Draw no second in view a second time in another place, height or color. The edges give and take

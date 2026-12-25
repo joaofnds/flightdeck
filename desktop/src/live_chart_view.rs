@@ -3,8 +3,8 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, Bounds, Context, IntoElement, SharedString, Window, canvas, div, fill, point, prelude::*,
-    px, size,
+    App, Bounds, Context, IntoElement, Pixels, SharedString, Window, canvas, div, fill, point,
+    prelude::*, px, size,
 };
 
 use crate::chart_axes::clock;
@@ -14,12 +14,14 @@ use crate::live_dashboard::LiveDashboard;
 use crate::live_plot::{Look, Placed};
 use crate::live_projection::BOARD_PANELS_MAX;
 
-/// The point of its readings a chart shows the values of, and where its cursor stands across it,
-/// none where it draws none.
+/// The point of its readings a chart shows the values of, and what it marks across its plot.
 #[derive(Clone, Copy)]
 pub(crate) struct ChartLook {
     pub(crate) index: Option<usize>,
+    /// Where the second under the pointer stands, none while the pointer is over no chart.
     pub(crate) cursor: Option<f32>,
+    /// Where the second the user holds stands.
+    pub(crate) held: Option<f32>,
 }
 
 /// A move hits the last painted plot, even when the files have advanced its axis
@@ -76,9 +78,11 @@ pub(crate) mod this_mac_view;
 impl LiveDashboard {
     /// What `panel`'s chart, whose plot looks as `look`, shows as the page draws it now.
     pub(crate) fn chart_look(&self, panel: &Panel, look: Look, cx: &App) -> ChartLook {
+        let mark = |second: Option<u64>| self.chart_mark((panel, look), second?, cx);
         ChartLook {
             index: self.chart_inspection_index(panel),
-            cursor: self.chart_cursor_fraction(panel, look, cx),
+            cursor: mark(self.chart_cursor_second()),
+            held: mark(self.chart_held_second()),
         }
     }
 
@@ -86,38 +90,52 @@ impl LiveDashboard {
     /// it stands now.
     fn chart_second_at(
         &self,
-        (id, plot): (&str, Bounds<gpui::Pixels>),
-        position: gpui::Point<gpui::Pixels>,
+        (id, plot): (&str, Bounds<Pixels>),
+        position: gpui::Point<Pixels>,
         cx: &App,
     ) -> Option<u64> {
         let axis = self.plots.axis(id, cx.background_executor().now())?;
         axis.second_at(chart_hover_fraction(plot, position)?)
     }
 
-    /// Where the cursor stands across `panel`: at the hovered second, or else at the pinned one,
-    /// on the point the files' seconds put there, whatever else the page holds.
-    fn chart_cursor_fraction(&self, panel: &Panel, look: Look, cx: &App) -> Option<f32> {
-        let second = match &self.chart_hover {
-            _ if self.page_updating() => self.pending_cursor()?,
-            Some(hover) => hover.second,
-            None => self.pinned_second()?,
-        };
+    /// The second the charts mark under the pointer.
+    fn chart_cursor_second(&self) -> Option<u64> {
+        if self.page_updating() {
+            let held = self.displayed_pin();
+            return self.pending_cursor().filter(|second| Some(*second) != held);
+        }
+        Some(self.chart_hover.as_ref()?.second)
+    }
+
+    /// The second the charts mark as held, from the press that holds it. None while a stretch is
+    /// being selected, since they mark that.
+    fn chart_held_second(&self) -> Option<u64> {
+        match &self.drag {
+            Some(drag) => (!drag.moved).then_some(drag.from),
+            None => self.displayed_pin(),
+        }
+    }
+
+    /// Where `second` stands across `panel`, on the point the files' seconds put there, whatever
+    /// else the page holds. At the right edge where the chart is yet to draw that point.
+    fn chart_mark(&self, (panel, look): (&Panel, Look), second: u64, cx: &App) -> Option<f32> {
         if !self.files_drew(panel) {
             return None;
         }
         let now = cx.background_executor().now();
-        let name = self
-            .reading_target()
-            .filter(|target| target.second == second)
+        let held = self.held_reading().map(|held| &held.target);
+        let mut targets = self.reading_target().into_iter().chain(held);
+        let name = targets
+            .find(|target| target.second == second)
             .and_then(crate::live_hover::Target::name);
         let axis = self.plots.axis(&look.key(&panel.id), now)?;
         if let Some(index) = self.chart_files_index(panel, second, name) {
             let reached = panel.reached();
             let position = reached.positions.as_ref()?.get(index).copied()?;
-            let fraction = axis.fraction_at(reached.window?.time_at(position));
-            return (0.0..=1.0).contains(&fraction).then_some(fraction);
+            return axis.mark_at(reached.window?.time_at(position));
         }
-        axis.fraction_of(second)
+        let held = panel.reached().window?.fraction_of(second).is_some();
+        held.then(|| axis.mark_of(second)).flatten()
     }
 
     /// What `line` of `panel` read at the second the page shows, and whether some of what adds up
@@ -305,7 +323,7 @@ impl LiveDashboard {
         source: &SharedString,
         plot: &PaintedPlot,
         placed: &Placed,
-        position: gpui::Point<gpui::Pixels>,
+        position: gpui::Point<Pixels>,
         cx: &mut Context<Self>,
     ) {
         let hovered_at = Instant::now();
@@ -330,7 +348,7 @@ impl LiveDashboard {
         &mut self,
         source: SharedString,
         (plot, placed): (Rc<PaintedPlot>, Rc<Placed>),
-        position: gpui::Point<gpui::Pixels>,
+        position: gpui::Point<Pixels>,
         cx: &mut Context<Self>,
     ) {
         if !plot.same_page(self) || self.drag_seconds().is_some() {
@@ -546,44 +564,53 @@ impl LiveDashboard {
     }
 }
 
+const CURSOR_WIDTH: Pixels = px(1.0);
+const HELD_WIDTH: Pixels = px(2.0);
+
 /// How long after a second reaches the pointer the page looks for it there, so rounding never finds
 /// the one before it.
 const CROSSED: Duration = Duration::from_millis(1);
 
 /// How far across a plot that lies at `plot` the pointer at `position` is, none beside it.
-fn chart_hover_fraction(
-    plot: Bounds<gpui::Pixels>,
-    position: gpui::Point<gpui::Pixels>,
-) -> Option<f32> {
+fn chart_hover_fraction(plot: Bounds<Pixels>, position: gpui::Point<Pixels>) -> Option<f32> {
     plot.contains(&position)
         .then(|| f32::from(position.x - plot.origin.x) / f32::from(plot.size.width))
 }
 
-/// The cursor over a chart, while the pointer is over one, where it stands under the pointer, or a
-/// second is pinned.
-fn chart_cursor(
-    fraction: Option<f32>,
+/// The marks across a chart: the second the user holds and, while the pointer is over a chart, the
+/// one under it, where the pointer stands. The held one alone where the two are the same point, so
+/// that a chart never marks one second twice.
+fn chart_marks(
+    look: ChartLook,
     hover: Option<Rc<crate::live_dashboard::ChartHover>>,
 ) -> impl IntoElement {
     canvas(
         |_, _, _| (),
         move |bounds, (), window, _| {
-            let Some(fraction) = fraction else {
-                return;
-            };
             let plot = charts::plot_bounds(bounds);
-            let pointer = hover.as_ref().and_then(|hover| hover.fraction.get());
-            let x = plot.origin.x + plot.size.width * pointer.unwrap_or(fraction);
-            window.paint_quad(fill(
-                Bounds::new(point(x, plot.origin.y), size(px(1.0), plot.size.height)),
-                charts::cursor_color(),
-            ));
+            if let Some(held) = look.held {
+                let mark = chart_marks_bounds(plot, held, HELD_WIDTH);
+                window.paint_quad(fill(mark, charts::held_color()));
+            }
+            if let Some(cursor) = look.cursor.filter(|_| look.cursor != look.held) {
+                let pointer = hover.as_ref().and_then(|hover| hover.fraction.get());
+                let mark = chart_marks_bounds(plot, pointer.unwrap_or(cursor), CURSOR_WIDTH);
+                window.paint_quad(fill(mark, charts::cursor_color()));
+            }
         },
     )
     .absolute()
     .top_0()
     .left_0()
     .size_full()
+}
+
+/// Where a line `width` wide marks the point at `fraction` of the width of `plot`: whole at its
+/// right edge too, past which the plot is cut off.
+fn chart_marks_bounds(plot: Bounds<Pixels>, fraction: f32, width: Pixels) -> Bounds<Pixels> {
+    let middle = plot.origin.x + plot.size.width * fraction + CURSOR_WIDTH / 2.0;
+    let x = (middle - width / 2.0).min(plot.right() - width);
+    Bounds::new(point(x, plot.origin.y), size(width, plot.size.height))
 }
 
 /// Lets a press on the plot start a drag, and its release anywhere end it.

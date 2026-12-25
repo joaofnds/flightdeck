@@ -786,16 +786,14 @@ fn assert_peak_legend(context: &mut VisualTestContext) {
 }
 
 #[gpui::test]
-fn a_second_s_highest_picked_in_the_data_table_stands_the_cursor_on_its_point(
-    cx: &mut TestAppContext,
-) {
-    // Goal: where the charts read seconds, the cursor of the chart whose highest the user picked
+fn a_second_s_highest_picked_in_the_data_table_is_marked_on_its_point(cx: &mut TestAppContext) {
+    // Goal: where the charts read seconds, the mark on the chart whose highest the user picked
     // in the Data table stands on the point of the reading that read it, by its run, rather than
     // on another run's reading of the same second (GLOSSARY Peak).
     // Method: append run 1's three seconds ending a second ago at 50, 90 and 50 degrees, and run
     // 2's reading half a second into the middle second at 60 degrees, so the two readings stand
     // apart. Open Heat and power over the files at its 15 minutes, which read seconds, pick the CPU
-    // line's highest in the temperature chart's Data table, and read where the cursor stands.
+    // line's highest in the temperature chart's Data table, and read where the mark stands.
     let recording = recording_path("files-hold-second-highest-cursor");
     let opened = Recording::open(&recording).unwrap();
     let clock = now_second();
@@ -809,20 +807,17 @@ fn a_second_s_highest_picked_in_the_data_table_stands_the_cursor_on_its_point(
         "chart-maximum:board-temperature:Processor",
     );
 
-    let (cursor, positions) = page.read_with(&context, |page, cx| {
+    let (held, positions) = page.read_with(&context, |page, cx| {
         let temperature = page
             .panels
             .iter()
             .find(|panel| panel.id == "board-temperature")
             .unwrap();
         let positions = temperature.positions.clone().unwrap();
-        (
-            page.chart_look(temperature, Look::Page, cx).cursor,
-            positions,
-        )
+        (page.chart_look(temperature, Look::Page, cx).held, positions)
     });
     let run_1_reading = 1; // after the oldest second's, before run 2's of the same second
-    assert_eq!(cursor, positions.get(run_1_reading).copied());
+    assert_eq!(held, positions.get(run_1_reading).copied());
     close_dashboard_window(&mut context, &page);
 }
 

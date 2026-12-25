@@ -13,7 +13,7 @@ use serde_json::Value;
 
 use super::edit_view::REMOVE_ROOM;
 use super::simple_view::mini_width;
-use super::{ChartLook, chart_cursor, chart_line_value};
+use super::{ChartLook, chart_line_value, chart_marks};
 use crate::chart_axes::clock;
 use crate::charts;
 use crate::charts::board::BoardForm;
@@ -372,7 +372,8 @@ impl LiveDashboard {
         let grid = self.board_grid(&self.board_modules());
         let tall = self.simple_shown() || self.board_tall(&panel.id, grid);
         let look = if tall { Look::Tall } else { Look::Page };
-        let ChartLook { index, cursor } = self.chart_look(panel, look, cx);
+        let marked = self.chart_look(panel, look, cx);
+        let ChartLook { index, cursor, .. } = marked;
         let mut text = self.board_chart_text(panel, index);
         let mut frame = frame(module, self.board_keyed_frame(panel), text.facts.is_some());
         if self.board_row_keyed(&panel.id) {
@@ -396,7 +397,7 @@ impl LiveDashboard {
             .w(area.size.width)
             .h(area.size.height)
             .child(plot)
-            .child(chart_cursor(cursor, self.chart_hover.clone()))
+            .child(chart_marks(marked, self.chart_hover.clone()))
             .children(self.board_tooltip((panel, placed.plot()), (index, cursor), cx));
         // A chart being arranged is not read, so neither the pointer nor the keyboard stops at it.
         let chart = if self.edit().is_some() {

@@ -188,3 +188,20 @@ fn a_second_is_found_where_the_chart_draws_it_while_it_moves() {
     assert_eq!(axis.second_at(1.0), Some(1000));
     assert!((axis.until_next(1.0) - 0.6).abs() < 1e-6);
 }
+
+#[test]
+fn a_mark_the_chart_is_yet_to_reach_stands_at_its_right_edge() {
+    // Goal: every chart marks the second held, those that trail the others by a point too.
+    // Method: ask an axis for its marks in view, past its right edge and before its left one.
+    let axis = Axis {
+        right: 1000.4,
+        span: 60,
+    };
+
+    assert_eq!(axis.mark_of(980), axis.fraction_of(980));
+    assert_eq!(axis.mark_of(1000), axis.fraction_of(1000));
+    assert_eq!(axis.mark_of(1001), Some(1.0));
+    assert_eq!(axis.mark_at(1015.0), Some(1.0));
+    assert_eq!(axis.mark_of(939), None);
+    assert_eq!(axis.mark_at(940.0), None);
+}

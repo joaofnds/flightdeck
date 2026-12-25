@@ -900,6 +900,12 @@ pub fn cursor_color() -> gpui::Rgba {
     alpha(ink::TEXT, 0.55)
 }
 
+/// The mark of the second the user holds, which stays while the cursor moves on.
+#[must_use]
+pub fn held_color() -> gpui::Rgba {
+    alpha(ink::TEXT, 0.9)
+}
+
 #[must_use]
 pub fn alpha(value: u32, opacity: f32) -> gpui::Rgba {
     let mut color = rgb(value);

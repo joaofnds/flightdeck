@@ -7,7 +7,7 @@ use gpui::{
 use num_traits::ToPrimitive;
 
 use super::board_view::plot_area;
-use super::{ChartLook, chart_cursor, chart_line_value};
+use super::{chart_line_value, chart_marks};
 use crate::chart_axes::clock;
 use crate::charts;
 use crate::charts::facts::{LineFacts, line_facts};
@@ -225,7 +225,7 @@ impl LiveDashboard {
         bounds: gpui::Bounds<Pixels>,
         cx: &Context<Self>,
     ) -> Div {
-        let ChartLook { cursor, .. } = self.chart_look(panel, Look::Mini, cx);
+        let marked = self.chart_look(panel, Look::Mini, cx);
         let (plot, _) = self.plots.plot(&Shown {
             panel: std::rc::Rc::clone(panel),
             look: Look::Mini,
@@ -241,7 +241,7 @@ impl LiveDashboard {
                 .w(area.size.width)
                 .h(area.size.height)
                 .child(plot)
-                .child(chart_cursor(cursor, self.chart_hover.clone())),
+                .child(chart_marks(marked, self.chart_hover.clone())),
         )
     }
 

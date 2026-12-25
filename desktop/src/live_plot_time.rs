@@ -35,6 +35,19 @@ impl Axis {
         (start < end).then(|| self.fraction_at(f64::midpoint(start, end)))
     }
 
+    /// Where a mark at `second` stands across the chart: at the right edge for one the chart is
+    /// yet to draw, and none for one before its left edge.
+    pub(crate) fn mark_of(self, second: u64) -> Option<f32> {
+        self.fraction_of(second)
+            .or_else(|| self.mark_at(seconds_f64(second)))
+    }
+
+    /// As `mark_of`, for a mark where the wall clock reads `second`.
+    pub(crate) fn mark_at(self, second: f64) -> Option<f32> {
+        let fraction = self.fraction_at(second);
+        (fraction >= 0.0).then(|| fraction.min(1.0))
+    }
+
     /// The second at `fraction` of the chart's width, none outside the chart.
     pub(crate) fn second_at(self, fraction: f32) -> Option<u64> {
         if !(0.0..=1.0).contains(&fraction) {

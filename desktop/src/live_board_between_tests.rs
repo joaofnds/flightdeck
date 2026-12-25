@@ -38,13 +38,16 @@ impl Board {
     }
 
     /// How many lines mark a second across the charts.
-    fn cursors(&mut self) -> usize {
+    fn marks(&mut self) -> usize {
         self.context.update(|window, _| {
-            let ink = gpui::Background::from(crate::charts::cursor_color());
-            let width = px(1.0).scale(window.scale_factor());
+            let inks = [crate::charts::cursor_color(), crate::charts::held_color()];
+            let inks = inks.map(gpui::Background::from);
+            let widest = px(2.0).scale(window.scale_factor());
             let quads = window.painted_quads().into_iter();
-            let lines = quads.filter(|quad| quad.background == ink);
-            lines.filter(|quad| quad.bounds.size.width == width).count()
+            let lines = quads.filter(|quad| inks.contains(&quad.background));
+            lines
+                .filter(|quad| quad.bounds.size.width <= widest)
+                .count()
         })
     }
 
@@ -188,17 +191,17 @@ fn no_line_marks_a_second_nobody_picked_while_another_range_is_read(cx: &mut Tes
     show(&mut board, MORNING + 2);
     board.context.run_until_parked();
     show(&mut board, MORNING + 1);
-    assert_eq!(board.cursors(), 0);
+    assert_eq!(board.marks(), 0);
     board.context.run_until_parked();
-    assert_eq!(board.cursors(), 0);
+    assert_eq!(board.marks(), 0);
 
     board.page.update(&mut board.context, |page, cx| {
         page.pin_second(MORNING + 1, cx);
     });
     board.context.run_until_parked();
-    let picked = board.cursors();
+    let picked = board.marks();
     show(&mut board, MORNING + 3);
-    assert_eq!(board.cursors(), picked);
+    assert_eq!(board.marks(), picked);
     assert!(picked > 0);
     board.close();
 }

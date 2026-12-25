@@ -544,10 +544,10 @@ fn hovering_while_a_second_is_pinned_shows_the_hovered_reading(cx: &mut TestAppC
 }
 
 #[gpui::test]
-fn a_pinned_second_keeps_its_band_on_every_chart(cx: &mut TestAppContext) {
-    // Goal: every chart keeps the band a click draws over the held second, through a hover of
+fn a_pinned_second_keeps_its_mark_on_every_chart(cx: &mut TestAppContext) {
+    // Goal: every chart keeps the mark a click puts on the held second, through a hover of
     // another. Method: hold the second before the newest, hover the newest, and find each
-    // chart's band across the 899th of the 900 seconds the plot spans.
+    // chart's mark at the 899th of the 900 seconds the plot spans.
     let mut harness = InputHarness::open_power(cx);
     harness.driver.pin_previous_second();
 
@@ -556,28 +556,23 @@ fn a_pinned_second_keeps_its_band_on_every_chart(cx: &mut TestAppContext) {
         .hover_selected_second_on("board-temperature-plot");
     harness.driver.render_pending();
 
-    harness
-        .driver
-        .assert_band_covers_previous_second("chart-band:board-power", "board-power-plot");
-    harness.driver.assert_band_covers_previous_second(
-        "chart-band:board-temperature",
-        "board-temperature-plot",
-    );
+    harness.driver.assert_held_marks_previous_second();
     harness.teardown();
 }
 
 #[gpui::test]
-fn a_pinned_second_draws_its_cursor_on_every_chart(cx: &mut TestAppContext) {
-    // Goal: every chart marks the held second, with no pointer over any of them.
-    // Method: hold the second before the newest, move the pointer onto the bar, and find
-    // the cursor each chart paints.
+fn a_pinned_second_is_marked_once_on_every_chart(cx: &mut TestAppContext) {
+    // Goal: every chart marks the held second, by one line alone, with no pointer over any.
+    // Method: hold the second before the newest, move the pointer onto the bar, and find the mark
+    // of the held second and no cursor in each chart.
     let mut harness = InputHarness::open_power(cx);
     harness.driver.pin_previous_second();
 
     harness.driver.leave_plot("board-power-plot", PlotExit::Bar);
     harness.driver.render_pending();
 
-    harness.driver.assert_cursors_track_previous_second();
+    harness.driver.assert_held_marks_previous_second();
+    harness.driver.assert_cursors_hidden();
     harness.teardown();
 }
 
@@ -1276,9 +1271,12 @@ impl InputDriver {
         self.assert_cursor_tracks_fraction("board-temperature-plot", 898.5 / 900.0);
     }
 
-    fn assert_cursors_track_previous_second(&mut self) {
-        self.assert_cursor_tracks_previous_second("board-power-plot");
-        self.assert_cursor_tracks_previous_second("board-temperature-plot");
+    /// Asserts that both charts mark the second before the newest as held.
+    fn assert_held_marks_previous_second(&mut self) {
+        for plot in ["board-power-plot", "board-temperature-plot"] {
+            // Half a point left of where a cursor stands, since it is twice as wide.
+            self.assert_mark_stands(plot, 898.0 / 900.0, (gpui::px(-0.5), gpui::px(2.0)));
+        }
     }
 
     fn assert_cursors_visible(&mut self) {
@@ -1291,30 +1289,25 @@ impl InputDriver {
         assert!(!self.cursor_is_visible("board-temperature-plot"));
     }
 
-    fn assert_cursor_tracks_previous_second(&mut self, selector: &'static str) {
-        self.assert_cursor_tracks_fraction(selector, 898.0 / 900.0);
-    }
-
-    /// Asserts that the chart drawing `plot` draws the band `band` from the 999th of the plot's
-    /// 900 seconds, and over no more than one second. A second is under a pixel wide there, so
-    /// the band of one second is its two 1 px borders.
-    fn assert_band_covers_previous_second(&mut self, band: &'static str, plot: &'static str) {
-        let plot = self.plot_bounds(plot);
-        let band = self.context.debug_bounds(band).unwrap();
-        let left = plot.left() + plot.size.width * (898.0 / 900.0);
-
-        assert!((band.left() - left).abs() < gpui::px(0.5));
-        assert!(band.size.width <= gpui::px(2.0));
-    }
-
     fn assert_cursor_tracks_fraction(&mut self, selector: &'static str, fraction: f32) {
+        self.assert_mark_stands(selector, fraction, (gpui::px(0.0), gpui::px(1.0)));
+    }
+
+    /// Asserts that the plot `selector` has a line `width` wide that begins `offset` from
+    /// `fraction` of its width.
+    fn assert_mark_stands(
+        &mut self,
+        selector: &'static str,
+        fraction: f32,
+        (offset, width): (gpui::Pixels, gpui::Pixels),
+    ) {
         let plot = self.plot_bounds(selector);
-        let x = plot.left() + plot.size.width * fraction;
+        let x = plot.left() + plot.size.width * fraction + offset;
 
         let (expected, cursor) = self.context.update(|window, _| {
             let expected = gpui::Bounds::new(
                 gpui::point(x, plot.top()),
-                gpui::size(gpui::px(1.0), plot.size.height),
+                gpui::size(width, plot.size.height),
             )
             .scale(window.scale_factor());
             let cursor = window
@@ -1335,7 +1328,7 @@ impl InputDriver {
 
             (expected, cursor)
         });
-        let cursor = cursor.expect("The hovered history must paint its inspection cursor");
+        let cursor = cursor.expect("The chart must paint the mark");
 
         assert!(
             (cursor.top() - expected.top()).as_f32().abs() <= 1.0,
