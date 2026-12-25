@@ -8,6 +8,8 @@ use crate::live_dashboard::input_tests::close_dashboard_window;
 use crate::live_dashboards::EVERYTHING_ROUTE;
 use crate::live_projection::TableList;
 
+#[path = "live_board_between_tests.rs"]
+mod between;
 #[path = "live_board_condense_tests.rs"]
 mod condense;
 #[path = "live_board_edit_input_tests.rs"]

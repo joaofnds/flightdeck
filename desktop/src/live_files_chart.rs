@@ -754,7 +754,7 @@ impl LiveDashboard {
             return None;
         }
         let chart = self.files_chart_shown()?;
-        if self.board_lists() == TableList::Processes {
+        if self.board_table_shows() == TableList::Processes {
             return chart.board.processes.table(self.board_second_named());
         }
 
@@ -764,9 +764,14 @@ impl LiveDashboard {
             .or(chart.board.range.as_ref())
     }
 
+    /// The list the last read brought beside the Apps, none before one.
+    pub(crate) fn files_board_list(&self) -> Option<TableList> {
+        Some(self.files_chart_shown()?.table_listed.list)
+    }
+
     /// Whether the board lists every process where more ran than one read may keep.
     pub(crate) fn files_board_processes_too_many(&self) -> bool {
-        let listed = self.board_lists() == TableList::Processes;
+        let listed = self.board_table_shows() == TableList::Processes;
         let chart = self.files_chart_shown().filter(|_| listed);
         chart.is_some_and(|chart| chart.board.processes.too_many(self.board_second_named()))
     }

@@ -23,9 +23,9 @@ use crate::live_chart_view::board_view::{
     BOARD_TEXT_SIZE, HEADING_GAP, TITLE_SIZE, board_notice, heading_row, module_heading,
 };
 use crate::live_chart_view::edit_view::REMOVE_ROOM;
-use crate::live_dashboard::LiveDashboard;
 #[cfg(feature = "automation")]
 use crate::live_dashboard::Wanted;
+use crate::live_dashboard::{LOADING, LiveDashboard};
 use crate::live_dashboards::{DASHBOARDS, Left, Shipped};
 use crate::live_graphs::{Dashboard, shipped};
 use crate::live_icons::{Icon, icon};
@@ -232,7 +232,7 @@ impl Widths {
 impl LiveDashboard {
     pub(crate) fn board_table(&self, width: Pixels, cx: &mut Context<Self>) -> AnyElement {
         let table = self.files_board_table();
-        let list = self.board.table.listed.list;
+        let list = self.board_table_shows();
         let widths = Widths::of(width, list, self.board_table_sort().column);
         let listed = Rc::new(self.board_table_listed());
         let owners = table.and_then(|table| table.owners(list));
@@ -357,6 +357,17 @@ impl LiveDashboard {
         self.board.table.listed.list
     }
 
+    /// The list whose rows the table shows. Those of the one before stay under the one just picked
+    /// until its own are read, or until that takes long enough to say so.
+    pub(crate) fn board_table_shows(&self) -> TableList {
+        let picked = self.board_lists();
+        // Every read brings the Apps.
+        if picked == TableList::Apps || self.board_waits_long() {
+            return picked;
+        }
+        self.files_board_list().unwrap_or(picked)
+    }
+
     /// How the rows are sorted, which is by the first reading where the page was left sorted by one
     /// that the list shown has not.
     fn board_table_sort(&self) -> Sort {
@@ -369,7 +380,7 @@ impl LiveDashboard {
     }
 
     pub(crate) fn board_table_sorts_by(&self, column: Column) -> bool {
-        let measured = Column::measured(self.board.table.listed.list);
+        let measured = Column::measured(self.board_table_shows());
         column == Column::Name || measured.contains(&column)
     }
 
@@ -392,15 +403,19 @@ impl LiveDashboard {
     }
 
     fn board_table_listed(&self) -> Vec<TableRow> {
+        let Some(table) = self.files_board_table() else {
+            return Vec::new();
+        };
         let state = &self.board.table;
-        self.files_board_table().map_or_else(Vec::new, |table| {
-            table_rows(
-                table,
-                self.board_table_sort(),
-                &state.find_text,
-                &state.listed,
-            )
-        })
+        let listed = TableListed {
+            list: self.board_table_shows(),
+            opened: state.listed.opened.clone(),
+        };
+        let mut rows = table_rows(table, self.board_table_sort(), &state.find_text, &listed);
+        if !self.board_waits_long() {
+            rows.retain(|row| row.shows != Shows::Awaited);
+        }
+        rows
     }
 
     /// Gives the table its field that finds a row.
@@ -444,16 +459,17 @@ impl LiveDashboard {
     }
 
     /// Why the table has no row, none where it has some.
-    fn board_table_notice(&self) -> Option<String> {
+    pub(crate) fn board_table_notice(&self) -> Option<String> {
         if self.files_board_processes_too_many() {
             return Some("Too many processes ran here to list. Try a shorter range.".into());
         }
-        let Some(table) = self.files_board_table() else {
-            return Some("Loading".into());
-        };
         let state = &self.board.table;
-        let Some(owners) = table.owners(state.listed.list) else {
-            return Some("Loading".into());
+        let listed = self.files_board_table().and_then(|table| {
+            let owners = table.owners(self.board_table_shows())?;
+            Some((table, owners))
+        });
+        let Some((table, owners)) = listed else {
+            return self.board_waits_long().then(|| LOADING.into());
         };
         if !owners.is_empty() {
             let found = state.find_text.is_empty() || !self.board_table_listed().is_empty();
@@ -542,7 +558,7 @@ impl LiveDashboard {
             return Vec::new();
         };
         let meter = self.board_meter();
-        let list = self.board.table.listed.list;
+        let list = self.board_table_shows();
         let shown = listed.get(range).unwrap_or(&[]);
         shown
             .iter()
@@ -707,7 +723,7 @@ impl LiveDashboard {
         let names = listed.iter().map(|row| {
             let name = match row.shows {
                 Shows::Search => "Search",
-                _ => row.owner(table).map_or("Loading", |owner| &owner.name),
+                _ => row.owner(table).map_or(LOADING, |owner| &owner.name),
             };
             format!("{}{name}", "- ".repeat(row.depth))
         });
@@ -969,7 +985,7 @@ fn board_table_awaited(depth: usize) -> Div {
         .flex()
         .items_center()
         .text_color(rgb(ink::LABEL))
-        .child("Loading")
+        .child(LOADING)
 }
 
 /// The room before the name of a row, which grows with the rows opened over it.
