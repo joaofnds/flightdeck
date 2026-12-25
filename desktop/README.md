@@ -148,7 +148,7 @@ sorted by turns the order around. The columns are `app`, `cpu`, `memory`, `disk`
 processes where it is one program, and closes it, `open-program PROGRAM_KEY` does so for the row of
 a program whose key `page` gives under `program`, `search-apps TEXT` leaves the table's Find field
 holding the text, and `list apps`, `list programs` and `list processes` press the table's lists.
-`single-out APP_KEY` presses the App's name, so the graphs by App color it alone, and
+`single-out APP_KEY` presses the App's name, so the graphs by App draw it alone, and
 `single-out PROCESS_KEY` does so for the row of a process, whose graphs then split processes.
 A second one on the same key or `single-out none` shows them all again, and `page` gives the key
 under `singled`. In the table's report `depth` counts the rows opened over a row and `process`

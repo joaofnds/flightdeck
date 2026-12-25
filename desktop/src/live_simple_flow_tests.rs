@@ -66,6 +66,26 @@ fn the_module_names_what_the_chart_names_in_its_order() {
 }
 
 #[test]
+fn an_app_singled_out_takes_the_module_to_itself() {
+    // Goal: what a small App used can be told apart by its programs. Method: split a chart that
+    // draws one App alone, which used less than a mean Mac at work.
+    let lines = [heard("Flightdeck", 0.08)];
+    let programs = [
+        ("collector".to_owned(), 0.6),
+        ("flightdeck".to_owned(), 0.4),
+    ];
+
+    let shares = shares(&lines, 300.0);
+    let (index, _) = busiest(&shares, &lines).unwrap();
+    let inner = inner(&shares, index, &programs, (300.0, 0.0));
+    let bands = bands(shares, &inner, (300.0, 0.0));
+
+    assert_eq!(bands.len(), 1);
+    assert!(height(&bands[0].leaves) > 200.0);
+    assert_eq!(bands[0].inner.len(), 2);
+}
+
+#[test]
 fn a_short_module_adds_the_smallest_apps_to_the_others() {
     // Goal: every name has room, and nothing used goes unsaid. Method: split five Apps in a
     // module with room for five names.

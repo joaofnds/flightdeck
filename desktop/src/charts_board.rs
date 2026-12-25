@@ -45,6 +45,8 @@ pub struct BoardPlot {
     /// Whether the chart draws one direction below zero, at the same scale as the one above.
     pub mirrored: bool,
     pub form: BoardForm,
+    /// Whether it draws one App or process alone, to its own scale instead of the whole Mac's.
+    pub alone: bool,
     /// What each point says of the seconds it stands for.
     pub condense: Condense,
 }

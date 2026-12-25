@@ -83,6 +83,14 @@ impl Format {
         }
     }
 
+    /// `top_min` for a chart of one App or process alone.
+    pub(crate) const fn top_min_alone(self) -> f32 {
+        match self {
+            Self::Cores | Self::Gigabytes | Self::Watts | Self::Rate => 0.1,
+            _ => 10.0,
+        }
+    }
+
     /// Whether the readings name states, which only a chart of states draws.
     pub(crate) const fn names_states(self) -> bool {
         matches!(
@@ -183,6 +191,46 @@ impl Format {
                 unreachable!("no axis measures a state")
             }
         }
+    }
+}
+
+/// How a chart says its readings. One that draws an App or a process alone keeps the hundredths the
+/// table of Apps tells its rows apart by, since most of them do little.
+#[derive(Clone, Copy)]
+pub(crate) struct ChartFormat {
+    pub(crate) format: Format,
+    pub(crate) alone: bool,
+}
+
+impl ChartFormat {
+    /// The number of a reading that keeps its hundredths, without its unit.
+    fn hundredths(self, value: Option<f32>) -> Option<String> {
+        let kept = matches!(
+            self.format,
+            Format::Cores | Format::Gigabytes | Format::Watts
+        );
+        value.filter(|_| self.alone && kept).map(hundredths)
+    }
+
+    /// As `Format::reading`.
+    pub(crate) fn reading(self, value: Option<f32>) -> String {
+        match (self.hundredths(value), self.format) {
+            (Some(number), Format::Cores) => with_cores(&number),
+            (Some(number), format) => format!("{number} {}", format.unit()),
+            (None, format) => format.reading(value),
+        }
+    }
+
+    /// As `Format::in_column`.
+    pub(crate) fn in_column(self, value: Option<f32>) -> String {
+        let number = self.hundredths(value);
+        number.unwrap_or_else(|| self.format.in_column(value))
+    }
+
+    /// As `Format::short`.
+    pub(crate) fn short(self, value: Option<f32>) -> String {
+        let number = self.hundredths(value);
+        number.unwrap_or_else(|| self.format.short(value))
     }
 }
 

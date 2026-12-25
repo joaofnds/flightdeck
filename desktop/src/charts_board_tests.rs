@@ -12,6 +12,7 @@ fn plot(limits: &[Limit], top_min: f32) -> BoardPlot {
         all: None,
         mirrored: false,
         form: BoardForm::Lines,
+        alone: false,
         condense: Condense::Average,
     }
 }

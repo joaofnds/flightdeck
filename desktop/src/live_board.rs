@@ -214,6 +214,8 @@ pub(crate) enum Key {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Keyed {
     Alone,
+    /// The App or the process singled out, which the key names.
+    Singled,
     /// By App, under the line it ends at.
     Stacked(usize),
     /// By the parts of one whole of the Mac, which no reading gives.
@@ -265,7 +267,11 @@ pub(crate) fn frame(module: gpui::Size<Pixels>, keyed: Keyed, facts: bool) -> Fr
                 .to_u16()
                 .map_or(1, |columns| columns.clamp(1, 4)),
         },
-        Keyed::Stacked(_) | Keyed::Layered | Keyed::Mirrored | Keyed::Crossing(_) => Key::Row,
+        Keyed::Singled
+        | Keyed::Stacked(_)
+        | Keyed::Layered
+        | Keyed::Mirrored
+        | Keyed::Crossing(_) => Key::Row,
     };
     let top = if key == Key::Row {
         PLOT_TOP_KEYED
@@ -276,6 +282,7 @@ pub(crate) fn frame(module: gpui::Size<Pixels>, keyed: Keyed, facts: bool) -> Fr
         Keyed::States => PLOT_LEFT_STATES,
         Keyed::Cores => PLOT_LEFT_CORES,
         Keyed::Alone
+        | Keyed::Singled
         | Keyed::Stacked(_)
         | Keyed::Layered
         | Keyed::Mirrored

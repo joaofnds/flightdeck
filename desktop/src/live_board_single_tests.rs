@@ -3,8 +3,6 @@ use gpui::TestAppContext;
 
 use super::{Board, MORNING};
 
-const OTHERS_COLOR: &str = "#6d7380";
-
 impl Board {
     /// The layers of the graph `id` and the line they end at, each with its color.
     fn layers(&self, id: &str) -> Vec<(String, String)> {
@@ -28,7 +26,7 @@ impl Board {
 }
 
 #[gpui::test]
-fn pressing_an_app_colors_it_alone_in_every_graph(cx: &mut TestAppContext) {
+fn pressing_an_app_draws_it_alone_in_every_graph(cx: &mut TestAppContext) {
     // Goal: one App is followed from graph to graph, and letting it go brings the others back as
     // they were.
     // Method: press Surge in the table, then again, and read a graph of each reading by App.
@@ -40,16 +38,9 @@ fn pressing_an_app_colors_it_alone_in_every_graph(cx: &mut TestAppContext) {
     board.press("board-app:Surge");
 
     for id in ["board-cpu", "board-memory"] {
-        let layers = board.layers(id);
-        assert_eq!(layers[0], surge, "{id}");
-        assert_eq!(
-            layers[1],
-            ("Other apps".into(), OTHERS_COLOR.into()),
-            "{id}"
-        );
-        assert_eq!(layers.len(), 4, "{id}");
+        assert_eq!(board.layers(id), std::slice::from_ref(&surge), "{id}");
     }
-    assert!(board.shows("board-reading:board-cpu:0.5 of 2 cores now"));
+    assert!(board.shows("board-reading:board-cpu:0.50 of 2 cores now"));
     let colors = board.table_colors();
     let colored: Vec<_> = colors.iter().filter(|(_, color)| color.is_some()).collect();
     assert_eq!(colored.len(), 1);
@@ -65,7 +56,7 @@ fn pressing_an_app_colors_it_alone_in_every_graph(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn pressing_a_process_colors_it_alone_in_every_graph(cx: &mut TestAppContext) {
+fn pressing_a_process_draws_it_alone_in_every_graph(cx: &mut TestAppContext) {
     // Goal: one process is followed from graph to graph as an App is, and letting it go brings the
     // Apps back as they were.
     // Method: list every process, press Surge's, which ran in the last second alone, read a graph
@@ -79,17 +70,16 @@ fn pressing_a_process_colors_it_alone_in_every_graph(cx: &mut TestAppContext) {
     for id in ["board-cpu", "board-memory"] {
         let names = board.layers(id).into_iter().map(|(name, _)| name);
         let names: Vec<_> = names.collect();
-        let left = ["surge 101", "Other processes", "No process", "Whole Mac"];
-        assert_eq!(names, left, "{id}");
+        assert_eq!(names, ["surge 101"], "{id}");
     }
     let color = |id| board.layers(id)[0].1.clone();
     assert_eq!(color("board-cpu"), color("board-memory"));
-    assert!(board.shows("board-reading:board-cpu:0.5 of 2 cores now"));
+    assert!(board.shows("board-reading:board-cpu:0.50 of 2 cores now"));
 
     board.point_at("board-cpu-plot", MORNING + 3);
-    assert!(board.shows("board-key-reading:board-cpu:surge 101:–"));
+    assert!(board.shows("chart-tooltip-row:board-cpu:surge 101:No reading"));
     board.point_at("board-cpu-plot", MORNING + 2);
-    assert!(board.shows("board-key-reading:board-cpu:surge 101:0"));
+    assert!(board.shows("chart-tooltip-row:board-cpu:surge 101:0"));
 
     board.press("board-app:surge");
     board.point_at("board-cpu-plot", MORNING + 5);
@@ -109,10 +99,10 @@ fn an_app_singled_out_reads_a_dash_at_a_missed_second(cx: &mut TestAppContext) {
     board.press("board-app:Surge");
 
     board.point_at("board-cpu-plot", MORNING + 3);
-    assert!(board.shows("board-key-reading:board-cpu:Surge:–"));
+    assert!(board.shows("chart-tooltip-row:board-cpu:Surge:No reading"));
 
     board.point_at("board-cpu-plot", MORNING + 2);
-    assert!(board.shows("board-key-reading:board-cpu:Surge:0"));
+    assert!(board.shows("chart-tooltip-row:board-cpu:Surge:0"));
     board.close();
 }
 
@@ -126,7 +116,7 @@ fn a_legend_singles_an_app_out_and_the_strip_and_escape_end_it(cx: &mut TestAppC
     assert!(!board.shows("board-single-end"));
 
     board.press(surge);
-    assert_eq!(board.layers("board-memory").len(), 4);
+    assert_eq!(board.layers("board-memory").len(), 1);
     assert_eq!(board.layers("board-memory")[0].0, "Surge");
     board.press("board-single-end");
     assert!(!board.shows("board-single-end"));
@@ -151,8 +141,10 @@ fn where_it_went_splits_the_app_singled_out(cx: &mut TestAppContext) {
     board.press("board-app:Surge");
     assert!(!board.shows("flow:steady helper:0.4 cores"));
     assert!(!board.shows("flow:Steady:0.6 cores"));
+    assert!(board.shows("flow:Surge:0.20 cores"));
 
     board.press("board-app:Steady");
-    assert!(board.shows("flow:steady helper:0.4 cores"));
+    assert!(board.shows("flow:steady helper:0.40 cores"));
+    assert!(!board.shows("flow:Other apps:0.1 cores"));
     board.close();
 }

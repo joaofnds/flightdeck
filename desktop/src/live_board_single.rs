@@ -1,6 +1,7 @@
-//! The App or the process a dashboard singles out: every graph by App draws it alone in its color,
-//! over the others in gray, so it can be followed from graph to graph. A press on its name anywhere
-//! begins it, and the strip says so and ends it, where nothing it adds moves the modules.
+//! The App or the process a dashboard singles out: every graph by App draws it alone in its color
+//! and to its own scale, so it can be followed from graph to graph however little it does beside
+//! the rest of the Mac. A press on its name anywhere begins it, and the strip says so and ends it,
+//! where nothing it adds moves the modules.
 use std::sync::Arc;
 
 use gpui::{Context, IntoElement, Stateful, Window, div, prelude::*, px, rgb};
@@ -93,16 +94,6 @@ impl LiveDashboard {
         self.files_app_colors()?.board_app_at(graph, layer)
     }
 
-    /// Whether the graph `graph` draws what is singled out, which a read brings a moment after the
-    /// press.
-    pub(crate) fn board_singles(&self, graph: &str) -> bool {
-        let colors = self.files_app_colors();
-        colors.is_some_and(|colors| {
-            let singled = colors.board_singled();
-            singled.is_some() && self.board_app_at(graph, 0) == singled
-        })
-    }
-
     #[cfg(feature = "automation")]
     pub(crate) fn board_singled_report(&self) -> serde_json::Value {
         let app = self.board_singled();
@@ -113,7 +104,7 @@ impl LiveDashboard {
         .into()
     }
 
-    /// What says which App or process the graphs color, and ends that.
+    /// What says which App or process the graphs draw alone, and ends that.
     pub(super) fn board_single_note(&self, cx: &Context<Self>) -> Option<Stateful<gpui::Div>> {
         let app = self.board_singled()?;
         let name = owner_name(app.0, &app.1);
@@ -123,7 +114,7 @@ impl LiveDashboard {
             .id("board-single-end")
             .debug_selector(|| "board-single-end".into())
             .role(gpui::Role::Button)
-            .aria_label(format!("Only {name} in color. Show every App"))
+            .aria_label(format!("Only {name} in the graphs. Show every App"))
             .flex_shrink_0()
             .max_w(px(NOTE_WIDTH_MAX))
             .h(px(NOTE_HEIGHT))
@@ -223,7 +214,7 @@ impl LiveDashboard {
         named
             .id(gpui::SharedString::from(id))
             .role(gpui::Role::Button)
-            .aria_label(format!("Only {name} in color"))
+            .aria_label(format!("Only {name} in the graphs"))
             .rounded(px(4.0))
             .hover(|style| style.bg(rgb(ink::SELECTED)))
             .on_click(cx.listener(move |page, _, _, cx| page.board_single_out(&app, cx)))

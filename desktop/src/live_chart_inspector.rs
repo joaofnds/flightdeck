@@ -10,7 +10,7 @@ use num_traits::ToPrimitive;
 use crate::chart_axes::{TimeWindow, clock};
 use crate::data::{LineExtremes, NamedReading, Panel, Peak};
 use crate::live_board::{MODULE_RADIUS, ink};
-use crate::live_board_format::Format;
+use crate::live_board_format::ChartFormat;
 use crate::live_controls::action;
 use crate::live_dashboard::LiveDashboard;
 use crate::live_projection::BOARD_PANELS_MAX;
@@ -485,7 +485,7 @@ impl LiveDashboard {
 
     /// What the table of `panel` says, a row for each line of the chart in the order it draws them.
     fn chart_inspector_rows(&self, panel: &Panel, inspector: &ChartInspector) -> Vec<ChartDataRow> {
-        let format = self.board_format(&panel.id);
+        let format = self.board_chart_format(panel);
         let index = self.chart_inspection_index(panel);
         let lines = 0..panel.lines.len().min(CHART_LINES_MAX);
         lines
@@ -528,7 +528,7 @@ impl LiveDashboard {
     /// What `line` of `panel` reads at its point `index`, each with its unit.
     #[cfg(feature = "automation")]
     pub(crate) fn chart_point_reading(&self, panel: &Panel, line: usize, index: usize) -> String {
-        let format = self.board_format(&panel.id);
+        let format = self.board_chart_format(panel);
         let index = Some(index);
         let partial = chart_line_incomplete(panel, line, index);
         let say = |value| line_state(panel, line, value).unwrap_or_else(|| format.reading(value));
@@ -566,7 +566,7 @@ pub(crate) const TOOLTIP_RADIUS: f32 = 8.0;
 /// What the Data table's row of `line` of `panel` says, beside what its selected second reads.
 /// The mean of a state's number is no state, so a chart of states gives none.
 fn chart_data_cells(
-    (panel, line, format): (&Panel, usize, Format),
+    (panel, line, format): (&Panel, usize, ChartFormat),
     selected: String,
     summary: &SampleSummary,
 ) -> [String; 6] {
@@ -596,7 +596,7 @@ fn chart_data_cells(
 
 /// What `line` of `panel` reads at `value`, a sum of only some of its parts where `partial`.
 fn chart_data_reading(
-    (panel, line, format): (&Panel, usize, Format),
+    (panel, line, format): (&Panel, usize, ChartFormat),
     value: Option<f32>,
     partial: bool,
 ) -> String {
@@ -860,7 +860,7 @@ fn chart_data_higher(
 mod tests {
     use crate::chart_axes::TimeWindow;
     use crate::data::{LineReach, Peak};
-    use crate::live_board_format::Format;
+    use crate::live_board_format::{ChartFormat, Format};
 
     use super::{
         SampleMaximum, SampleSummary, chart_data_cells, chart_data_reading, chart_summaries,
@@ -909,6 +909,14 @@ mod tests {
         panel
     }
 
+    /// How a graph of the whole Mac says readings in `format`.
+    fn of_the_mac(format: Format) -> ChartFormat {
+        ChartFormat {
+            format,
+            alone: false,
+        }
+    }
+
     #[test]
     fn a_partial_zero_reads_as_at_least_that_much_and_counts_in_its_row() {
         // Goal: a zero from only some contributors is distinguishable from measured inactivity.
@@ -922,7 +930,11 @@ mod tests {
         panel.lines[0].losses.push((0, partial));
 
         let summaries = chart_summaries(&panel, panel.window);
-        let cells = chart_data_cells((&panel, 0, Format::Percent), String::new(), &summaries[0]);
+        let cells = chart_data_cells(
+            (&panel, 0, of_the_mac(Format::Percent)),
+            String::new(),
+            &summaries[0],
+        );
 
         assert_eq!(cells[2], "≥ 0%");
         assert_eq!(cells[3], "≥ 0%");
@@ -935,8 +947,9 @@ mod tests {
         // Goal: no reading is "at least less than" something. Method: read a small value whole and
         // as a total of only some of its parts, and one large enough to show.
         let panel = clocked_panel(1000, &[Some(0.0)]);
-        let reading =
-            |value, partial| chart_data_reading((&panel, 0, Format::Watts), Some(value), partial);
+        let reading = |value, partial| {
+            chart_data_reading((&panel, 0, of_the_mac(Format::Watts)), Some(value), partial)
+        };
 
         assert_eq!(reading(0.02, false), "<0.1");
         assert_eq!(reading(0.02, true), "≥ 0");
@@ -956,7 +969,11 @@ mod tests {
         panel.lines[0].losses.push((0, partial));
 
         let summaries = chart_summaries(&panel, panel.window);
-        let cells = chart_data_cells((&panel, 0, Format::Percent), String::new(), &summaries[0]);
+        let cells = chart_data_cells(
+            (&panel, 0, of_the_mac(Format::Percent)),
+            String::new(),
+            &summaries[0],
+        );
 
         assert_eq!(cells[2], "≥ 10%");
         assert_eq!(cells[3], "20%");
@@ -972,7 +989,11 @@ mod tests {
         let panel = reaching_panel(false);
         let summaries = chart_summaries(&panel, REACHING_VIEW);
 
-        let cells = chart_data_cells((&panel, 0, Format::Percent), String::new(), &summaries[0]);
+        let cells = chart_data_cells(
+            (&panel, 0, of_the_mac(Format::Percent)),
+            String::new(),
+            &summaries[0],
+        );
 
         assert_eq!(cells[3], "95%");
         assert_eq!(cells[4], crate::chart_axes::clock(9_000, true));
@@ -1020,7 +1041,11 @@ mod tests {
 
         let [awaited, missing] = [&read, &unread].map(|panel| {
             let summaries = chart_summaries(panel, REACHING_VIEW);
-            chart_data_cells((panel, 0, Format::Percent), String::new(), &summaries[0])
+            chart_data_cells(
+                (panel, 0, of_the_mac(Format::Percent)),
+                String::new(),
+                &summaries[0],
+            )
         });
 
         assert_eq!(awaited[3], "Not looked up");

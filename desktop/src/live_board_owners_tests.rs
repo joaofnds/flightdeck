@@ -709,8 +709,7 @@ fn a_graph_that_ranks_its_own_apps_draws_the_one_singled_out() {
     board.chart.board_single_out(Some(&beta));
     board.read(5);
 
-    let layers = [("Beta", 6.0), ("Other apps", 30.0), ("All apps", 36.0)];
-    assert_eq!(board.steady("faults"), layers);
+    assert_eq!(board.steady("faults"), [("Beta", 6.0)]);
 }
 
 /// A process that is an App of its own, named `name`, and reads `amount` of what the graphs of

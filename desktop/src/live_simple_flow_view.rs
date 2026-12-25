@@ -11,7 +11,7 @@ use super::super::board_view::{board_notice, module_heading};
 use crate::charts;
 #[cfg(feature = "automation")]
 use crate::live_board::{MODULE_PADDING, Module, Sort, ink};
-use crate::live_board_format::Format;
+use crate::live_board_format::ChartFormat;
 use crate::live_chart_view::edit_view::REMOVE_ROOM;
 use crate::live_dashboard::LiveDashboard;
 use crate::live_dashboards::APPS_ROUTE;
@@ -135,11 +135,12 @@ impl LiveDashboard {
         };
         let room = module.height - px(TOP + MODULE_PADDING);
         let whole = lines.last().and_then(|line| line.value);
-        let (shares, inner) = self.flow_shares(part, &lines, f32::from(room));
-        let bands = flow::bands(shares, &inner, (f32::from(room), part.calm()));
+        let calm = self.flow_calm(part);
+        let (shares, inner) = self.flow_shares(part, &lines, (f32::from(room), calm));
+        let bands = flow::bands(shares, &inner, (f32::from(room), calm));
         let splits = bands.iter().any(|band| !band.inner.is_empty());
         let reaches = Reaches::of(module.width, splits);
-        let format = format_of(part);
+        let format = self.flow_format(part);
         let programs = bands.iter().flat_map(|band| &band.inner);
         // The bands of a split App's programs leave where its reading ends.
         let gap = if splits { px(SPLIT_GAP) } else { px(0.0) };
@@ -160,10 +161,9 @@ impl LiveDashboard {
                 named.into_any_element()
             }))
             .collect();
-        let unread = whole.is_none() && !self.board_awaits(part.chart());
-        let notice = unread.then(|| {
+        let notice = self.flow_notice(part, whole, &bands).map(|notice| {
             let area = Bounds::new(point(px(0.0), px(TOP)), size(module.width, room));
-            board_notice("No readings", area)
+            board_notice(notice, area)
         });
 
         div()
@@ -178,7 +178,7 @@ impl LiveDashboard {
                             .min_w_0()
                             .truncate()
                             .text_color(rgb(ink::VALUE))
-                            .child(flow_note(part, whole, &when)),
+                            .child(flow_note(format, whole, &when)),
                     )
                     .child(if self.simple_shown() {
                         see_all(cx).into_any_element()
@@ -190,6 +190,39 @@ impl LiveDashboard {
             .children(labels)
             .children(notice)
             .into_any_element()
+    }
+
+    /// Whether the chart of `part` draws an App or a process alone, so this splits only that one.
+    fn flow_singled(&self, part: Part) -> bool {
+        let panel = self.board_panel(part.chart());
+        panel.is_some_and(|panel| panel.board.alone)
+    }
+
+    /// What the module says where it draws no band of `part`.
+    fn flow_notice(&self, part: Part, whole: Option<f32>, bands: &[Band]) -> Option<&'static str> {
+        match whole {
+            None if self.board_awaits(part.chart()) => None,
+            None => Some("No readings"),
+            // An App singled out may have used none of the part.
+            Some(_) => bands.is_empty().then_some("None used"),
+        }
+    }
+
+    fn flow_format(&self, part: Part) -> ChartFormat {
+        ChartFormat {
+            format: format_of(part),
+            alone: self.flow_singled(part),
+        }
+    }
+
+    /// What a Mac at work uses of `part`, under which the bands thin out. One App is none, since
+    /// most use little however hard the Mac works.
+    fn flow_calm(&self, part: Part) -> f32 {
+        if self.flow_singled(part) {
+            0.0
+        } else {
+            part.calm()
+        }
     }
 
     /// The App the chart of `part` calls `name`, none for a layer of several.
@@ -226,14 +259,19 @@ impl LiveDashboard {
 
     /// The Apps of the chart of `part`, `lines`, that a module `room` tall names, and the
     /// programs of the one that used most.
-    fn flow_shares(&self, part: Part, lines: &[Heard], room: f32) -> (Vec<Share>, Inner) {
+    fn flow_shares(
+        &self,
+        part: Part,
+        lines: &[Heard],
+        (room, calm): (f32, f32),
+    ) -> (Vec<Share>, Inner) {
         let shares = flow::shares(lines, room);
         let inner = flow::busiest(&shares, lines).and_then(|(index, app)| {
             let programs = self.board_programs()?;
             let parts = &programs.parts;
             // The chart numbers an App whose name another has, so its name is not the App's own.
             (programs.app == self.flow_app(part, &app.name))
-                .then(|| flow::inner(&shares, index, parts, (room, part.calm())))
+                .then(|| flow::inner(&shares, index, parts, (room, calm)))
         });
         (shares, inner.unwrap_or_default())
     }
@@ -251,8 +289,8 @@ impl LiveDashboard {
         };
         let height = self.board_grid(&modules).bounds(*place).size.height;
         let room = f32::from(height) - TOP - MODULE_PADDING;
-        let (shares, inner) = self.flow_shares(part, &lines, room);
-        let format = format_of(part);
+        let (shares, inner) = self.flow_shares(part, &lines, (room, self.flow_calm(part)));
+        let format = self.flow_format(part);
         let said = |share: &Share| {
             serde_json::json!({
                 "name": share.name,
@@ -269,7 +307,7 @@ impl LiveDashboard {
         });
         serde_json::json!({
             "part": part.name(),
-            "note": flow_note(part, lines.last().and_then(|line| line.value), &when),
+            "note": flow_note(format, lines.last().and_then(|line| line.value), &when),
             "shares": shares.collect::<Vec<_>>(),
         })
     }
@@ -315,7 +353,7 @@ fn flow_button(id: String, label: &'static str) -> Stateful<Div> {
 }
 
 /// An App's name and reading beside the end of its band.
-fn flow_name(band: &Band, format: Format, (left, width): (Pixels, Pixels)) -> Div {
+fn flow_name(band: &Band, format: ChartFormat, (left, width): (Pixels, Pixels)) -> Div {
     let reading = format.reading(Some(band.share.value));
     let selector = format!("flow:{}:{reading}", band.share.name);
     let middle = f32::midpoint(band.arrives.start, band.arrives.end);

@@ -1,6 +1,6 @@
 //! Where it went: what the whole Mac used of a part, split into a band for each App, and the band
-//! of the App that used most into its programs. This file works out how tall each band is and where
-//! it ends. It draws nothing.
+//! of the App that used most into its programs. Of an App singled out it splits only what that one
+//! used. This file works out how tall each band is and where it ends. It draws nothing.
 use std::ops::Range;
 
 use num_traits::ToPrimitive;
@@ -70,16 +70,19 @@ pub(crate) struct Inner {
 
 /// The shares of a chart by App, `lines`, that a module `room` tall can name, in the chart's order.
 pub(crate) fn shares(lines: &[Heard], room: f32) -> Vec<Share> {
-    // Over the Mac's own line a chart stacks no App, the other Apps, and then its Apps.
-    let [apps @ .., other, no_app, whole] = lines else {
-        return Vec::new();
-    };
-    let least = whole.value.unwrap_or(0.0) * SHARE_MIN;
     let share = |heard: &Heard| Share {
         name: heard.name.clone(),
         color: heard.color,
         value: heard.value.unwrap_or(0.0),
     };
+    if let [singled] = lines {
+        return vec![share(singled)];
+    }
+    // Over the Mac's own line a chart stacks no App, the other Apps, and then its Apps.
+    let [apps @ .., other, no_app, whole] = lines else {
+        return Vec::new();
+    };
+    let least = whole.value.unwrap_or(0.0) * SHARE_MIN;
     let mut shares: Vec<Share> = apps.iter().map(share).collect();
     shares.retain(|share| share.value > least);
     let (mut other, no_app) = (share(other), share(no_app));
@@ -106,8 +109,12 @@ pub(crate) fn shares(lines: &[Heard], room: f32) -> Vec<Share> {
 
 /// The App of `lines`, those `shares` split, that used most.
 pub(crate) fn busiest<'a>(shares: &'a [Share], lines: &[Heard]) -> Option<(usize, &'a Share)> {
-    let apps = lines.len().saturating_sub(3);
-    let named = |share: &Share| lines[..apps].iter().any(|line| line.name == share.name);
+    let apps = match lines {
+        [singled] => std::slice::from_ref(singled),
+        [apps @ .., _other, _no_app, _whole] => apps,
+        _ => &[],
+    };
+    let named = |share: &Share| apps.iter().any(|line| line.name == share.name);
     shares
         .iter()
         .enumerate()

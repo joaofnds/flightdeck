@@ -1,4 +1,4 @@
-use super::Format;
+use super::{ChartFormat, Format};
 
 #[test]
 fn a_count_in_the_millions_or_billions_stays_short() {
@@ -54,4 +54,20 @@ fn a_fact_tells_memory_not_used_from_memory_not_read() {
     // Method: read a zero and a missing reading.
     assert_eq!(Format::Swap.fact(Some(0.0)), "none");
     assert_eq!(Format::Swap.fact(None), "–");
+}
+
+#[test]
+fn a_chart_of_one_app_keeps_the_hundredths_of_what_it_did() {
+    // Goal: the graph of an App reads as its row of the table does, where most Apps would all read
+    // less than a tenth.
+    // Method: read what a small App used in each format whose readings the table gives hundredths.
+    let said = |format, alone, value| ChartFormat { format, alone }.reading(value);
+    let small = Some(0.034);
+
+    assert_eq!(said(Format::Cores, false, small), "<0.1 cores");
+    assert_eq!(said(Format::Cores, true, small), "0.03 cores");
+    assert_eq!(said(Format::Watts, true, small), "0.03 W");
+    assert_eq!(said(Format::Gigabytes, true, Some(0.32)), "0.32 GB");
+    assert_eq!(said(Format::Rate, true, small), "34 KB/s");
+    assert_eq!(said(Format::Cores, true, None), "No reading");
 }

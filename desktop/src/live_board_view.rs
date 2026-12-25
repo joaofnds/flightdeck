@@ -23,7 +23,7 @@ use crate::live_board::{
     FACTS_HEIGHT, Frame, Grid, KEY_BESIDE_WIDTH, KEY_ROW, Key, Keyed, MODULE_PADDING,
     MODULE_RADIUS, Module, TIME_HEIGHT, frame, ink, name_width_max, names_readable, tall,
 };
-use crate::live_board_format::{Format, reads_little};
+use crate::live_board_format::{ChartFormat, Format, reads_little};
 use crate::live_dashboard::{LOADING, LiveDashboard};
 use crate::live_dashboards::Shipped;
 use crate::live_graphs::{Drawing, Graph, NamedReading};
@@ -245,6 +245,14 @@ impl LiveDashboard {
         self.board_graph(id).units().format
     }
 
+    /// How `panel` says its readings.
+    pub(super) fn board_chart_format(&self, panel: &Panel) -> ChartFormat {
+        ChartFormat {
+            format: self.board_format(&panel.id),
+            alone: panel.board.alone,
+        }
+    }
+
     fn board_graph(&self, id: &str) -> &Graph {
         let Some(graph) = self.board_graphs().graph(id) else {
             unreachable!("a board draws no graph {id}");
@@ -453,22 +461,20 @@ impl LiveDashboard {
     }
 
     fn board_chart_text(&self, panel: &Panel, index: Option<usize>) -> ChartText {
-        let format = self.board_format(&panel.id);
+        let format = self.board_chart_format(panel);
         let keyed = keyed(panel);
         let value = |line| self.board_value(panel, line, index);
         let reading = match keyed {
             _ if panel.lines.is_empty() || self.board_awaits(&panel.id) => None,
             Keyed::Alone => Some(format.reading(value(0))),
-            // The App singled out is the lowest layer, and the graph is then about it.
-            Keyed::Stacked(_) if self.board_singles(&panel.id) => {
-                Some(self.board_whole(panel, value(0)))
-            }
+            Keyed::Singled => Some(self.board_whole(panel, value(0))),
             Keyed::Stacked(layers) => Some(self.board_whole(panel, value(layers))),
             Keyed::Cores => Some(self.board_levels_reading(panel, index)),
             Keyed::Layered | Keyed::Mirrored | Keyed::Crossing(_) | Keyed::States => None,
         };
         let named = match keyed {
             Keyed::Alone | Keyed::Cores => 0,
+            Keyed::Singled => 1,
             Keyed::Stacked(layers) => layers,
             // A state has no mean over a range that names no second.
             Keyed::States if self.board_averages() => 0,
@@ -496,9 +502,10 @@ impl LiveDashboard {
         ChartText {
             reading,
             keys,
+            // They are the whole Mac's, which a graph of one App doesn't draw.
             facts: self
                 .board_chart_facts(self.board_graph(&panel.id))
-                .filter(|_| !self.simple_shown()),
+                .filter(|_| !self.simple_shown() && keyed != Keyed::Singled),
         }
     }
 
@@ -544,16 +551,17 @@ impl LiveDashboard {
         means.collect::<Vec<_>>().join(", ")
     }
 
-    /// The whole Mac's reading, against all the Mac has where that has an end.
+    /// The reading of the whole Mac or of the one singled out, against all the Mac has where that
+    /// has an end.
     fn board_whole(&self, panel: &Panel, value: Option<f32>) -> String {
-        let format = self.board_format(&panel.id);
+        let format = self.board_chart_format(panel);
         if value.is_none() {
             return format.reading(value);
         }
 
         let reading = match panel.board.all {
             Some(all) => {
-                let all = format.limit(all, true);
+                let all = format.format.limit(all, true);
                 format!("{} of {all}", format.short(value))
             }
             None => format.reading(value),
@@ -575,7 +583,7 @@ impl LiveDashboard {
         cx: &Context<Self>,
     ) -> Div {
         // A short chart by App has room for the names alone.
-        let readings = !matches!(keyed, Keyed::Stacked(_));
+        let readings = !matches!(keyed, Keyed::Stacked(_) | Keyed::Singled);
         let shape = swatch_of(keyed);
         let swatch = match shape {
             Swatch::Area => SWATCH_WIDTH,
@@ -768,7 +776,7 @@ impl LiveDashboard {
         index: Option<usize>,
         cx: &gpui::App,
     ) -> Vec<(usize, Option<f32>, String)> {
-        let format = self.board_format(&panel.id);
+        let format = self.board_chart_format(panel);
         let lines = self.board_tooltip_lines((panel, bounds), index, cx);
         let rows = lines.into_iter().map(|line| {
             let value = self.chart_line_shown(panel, line, index).0;
@@ -887,7 +895,7 @@ impl LiveDashboard {
         let width = self.plots.last_width(&panel.id, cx)?;
         let newest = self.files_newest_second()?;
         let read = span_read((panel, tooltip_line(panel)?), width, (newest, second))?;
-        let reading = self.board_format(&panel.id).reading(Some(read.mean));
+        let reading = self.board_chart_format(panel).reading(Some(read.mean));
         Some(format!("{} average {reading}", seconds_text(read.seconds)))
     }
 
@@ -897,7 +905,7 @@ impl LiveDashboard {
     fn board_tooltip_highest(&self, panel: &Panel, second: u64, cx: &gpui::App) -> Option<String> {
         let line = tooltip_line(panel)?;
         let width = self.plots.last_width(&panel.id, cx)?;
-        let format = self.board_format(&panel.id);
+        let format = self.board_chart_format(panel);
         if panel.board.condense == Condense::BusiestStretch
             && let Some(seconds) = condense::stretch_seconds(panel, width)
         {
@@ -991,7 +999,7 @@ impl LiveDashboard {
 /// to. None on a chart of many, which each have their own.
 fn tooltip_line(panel: &Panel) -> Option<usize> {
     match keyed(panel) {
-        Keyed::Alone => Some(0),
+        Keyed::Alone | Keyed::Singled => Some(0),
         Keyed::Stacked(layers) => Some(layers),
         _ => None,
     }
@@ -1035,6 +1043,9 @@ pub(super) fn keyed(panel: &Panel) -> Keyed {
         BoardForm::States(_) => return Keyed::States,
         BoardForm::Cores(_) => return Keyed::Cores,
         BoardForm::Lines => {}
+    }
+    if panel.board.alone {
+        return Keyed::Singled;
     }
     match panel.lines.len() {
         0 | 1 => Keyed::Alone,
@@ -1190,9 +1201,12 @@ enum Swatch {
 fn swatch_of(keyed: Keyed) -> Swatch {
     match keyed {
         Keyed::Crossing(_) | Keyed::Alone => Swatch::Line,
-        Keyed::Stacked(_) | Keyed::Layered | Keyed::Mirrored | Keyed::States | Keyed::Cores => {
-            Swatch::Area
-        }
+        Keyed::Singled
+        | Keyed::Stacked(_)
+        | Keyed::Layered
+        | Keyed::Mirrored
+        | Keyed::States
+        | Keyed::Cores => Swatch::Area,
     }
 }
 

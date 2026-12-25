@@ -229,7 +229,18 @@ pub(super) fn plot(units: Units) -> BoardPlot {
         all: None,
         mirrored: false,
         form: BoardForm::Lines,
+        alone: false,
         condense: Condense::Average,
+    }
+}
+
+/// `plot` for a graph that draws one App or process alone, whose readings are small beside those of
+/// the whole Mac.
+pub(super) fn plot_alone(units: Units) -> BoardPlot {
+    BoardPlot {
+        top_min: units.format.top_min_alone().min(units.top_min),
+        alone: true,
+        ..plot(units)
     }
 }
 

@@ -2866,8 +2866,7 @@ fn a_dashboard_leads_from_an_app_to_the_card_of_one_of_its_processes(cx: &mut Te
 
     assert_eq!(process["depth"], 2);
     assert_eq!(singled["singled"], key);
-    let left = ["alpha 101", "Other processes", "No process", "Whole Mac"];
-    assert_eq!(lines, json!(left));
+    assert_eq!(lines, json!(["alpha 101"]));
     assert_eq!(card["detail"]["title"], "alpha · PID 101");
     assert_eq!(card["search"], "101");
     assert!(driver.page()["process"].is_null());

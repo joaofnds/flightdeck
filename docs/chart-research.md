@@ -726,9 +726,12 @@ things follow, the last two by inference:
      moved to swap, and the Mac's reading only what is in RAM, so the Apps can hold more than the
      Mac has. Their sum was above the Mac's in 879 of 900 seconds of a busy quarter hour, and once
      read 77 of 48 GB.
-   - One App can be singled out by a press on its name. Every chart by App then draws it as the lowest
-     layer with all the others in gray over it, and its heading reads that App instead of the Mac.
-     Only its own place at the bottom shows an App's shape, since a layer over others takes theirs.
+   - One App or process can be singled out by a press on its name. Every chart by App then draws it
+     alone, in its color and to its own scale, and its heading reads it instead of the Mac. It was
+     drawn at first as the lowest layer with all the others in gray over it, at the whole Mac's
+     scale. Most Apps in the table do so little beside the rest of the Mac that their layer was a
+     line along the bottom of a gray block, though the note in the strip said "Only" and the name.
+     The processor's heading still says of how many cores.
    - A graph of states fills a row for each thing that is in one state at a time, such as the memory
      pressure, from where it entered the state to where it left it, with the state's name inside.
      The state each row spends most of its time in is dark, so the others stand out. A missed second

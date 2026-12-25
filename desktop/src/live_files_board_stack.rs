@@ -9,7 +9,9 @@ use recording_files::read::{By, Evidence, OwnerProcess, Points};
 use recording_files::summary::measure;
 
 use super::super::super::super::{LineReach, Observations, Reading, Specification, reading};
-use super::super::super::board_charts::{graph_specification, mac_line, memory_limits, plot};
+use super::super::super::board_charts::{
+    graph_specification, mac_line, memory_limits, plot, plot_alone,
+};
 use super::super::super::cpu_count;
 use super::super::{AppKeyed, OwnerObservations, Owners, OwnersDrawn, app_name, owner_line_name};
 use super::{BoardAsked, BoardColors};
@@ -22,6 +24,8 @@ const OTHERS_COLOR: &str = "#6d7380";
 const NO_OWNER_COLOR: &str = "#454a55";
 const TOTAL_COLOR: &str = "#e9edf3";
 const WHOLE_MAC: &str = "Whole Mac";
+/// The opacity of the area under the line of one App or process alone.
+const FILL_ALONE: f32 = 0.24;
 
 /// What a stack calls its layers but those of single owners, and its top line where it ends at
 /// what everyone read.
@@ -93,12 +97,23 @@ pub(super) fn board_stack(
     } else {
         Vec::new()
     };
-    let specification = Specification {
-        unit: split.units.format.unit(),
-        stack: true,
-        fill: 1.0,
-        board: stack_plot(split, points),
-        ..graph_specification(graph, stack_lines((graph, split), keys, colors))
+    let specification = match (colors.singled(), keys) {
+        (Some(singled), [drawn]) if singled == drawn => Specification {
+            unit: split.units.format.unit(),
+            fill: FILL_ALONE,
+            board: BoardPlot {
+                all: stack_plot(split, points).all,
+                ..plot_alone(split.units)
+            },
+            ..graph_specification(graph, vec![stack_line_alone((graph, split), drawn, colors)])
+        },
+        _ => Specification {
+            unit: split.units.format.unit(),
+            stack: true,
+            fill: 1.0,
+            board: stack_plot(split, points),
+            ..graph_specification(graph, stack_lines((graph, split), keys, colors))
+        },
     };
     Ok(OwnersDrawn {
         owners,
@@ -106,6 +121,28 @@ pub(super) fn board_stack(
         points: series,
         specification,
     })
+}
+
+/// The line of `owner`, which a graph draws without the others so that its own scale shows what it
+/// did, however little that is of what the whole Mac did.
+fn stack_line_alone(
+    (graph, split): (&Graph, &Split),
+    owner: &AppKeyed,
+    colors: &BoardColors,
+) -> Reading {
+    let (kind, key) = owner;
+    let Some(color) = colors.color_in((graph, split), (*kind, key)) else {
+        unreachable!("the one singled out holds a color");
+    };
+    Reading {
+        channel: Some(0),
+        ..reading(
+            measure(split.measure).name,
+            owner_name(*kind, key),
+            color,
+            split.units.divisor,
+        )
+    }
 }
 
 /// The lines of a stack from its lowest layer up, and last the line it ends at.
@@ -195,7 +232,7 @@ fn core_limits(cores: u64) -> Vec<Limit> {
     limits
 }
 
-/// The points of a stack and of the line it ends at.
+/// The points of a stack and of the line it ends at, or of the one owner a graph draws alone.
 pub(in super::super) struct StackObservations<'drawn> {
     owners: OwnerObservations<'drawn>,
     points: Vec<StackPoint>,
@@ -225,7 +262,7 @@ impl<'drawn> StackObservations<'drawn> {
         lines: &[Reading],
     ) -> Result<Self, String> {
         let Some((total, layers)) = lines.split_last() else {
-            unreachable!("a stack draws the line it ends at");
+            unreachable!("a stack draws the line it ends at, and an owner alone its own");
         };
         let everyone = layers.iter().any(|layer| layer.key == total.key);
         let mut points = Vec::with_capacity(owners.count());
