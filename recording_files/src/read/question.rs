@@ -1,4 +1,5 @@
 //! What a read asks of each file: its lines, and the owners it ranks.
+use std::ops::Range;
 use std::sync::Arc;
 
 use super::Losses;
@@ -67,6 +68,8 @@ pub struct Question {
     executable: Option<Vec<u8>>,
     pid: Option<i32>,
     apart: Apart,
+    /// The wall seconds it asks about, none where it asks about all a file holds.
+    seconds: Option<Range<u64>>,
 }
 
 /// The owners a question keeps apart. The others count together as one owner whose key is of kind
@@ -121,6 +124,7 @@ impl Question {
             executable: None,
             pid: None,
             apart: Apart::Everyone,
+            seconds: None,
         }
     }
 
@@ -192,6 +196,33 @@ impl Question {
         }
     }
 
+    /// The question about wall seconds `seconds` alone, for a read of seconds, which otherwise
+    /// keeps every second of each file it opens for the read after it. One busy minute runs more
+    /// processes than a read may keep.
+    ///
+    /// # Panics
+    ///
+    /// Where `seconds` holds none.
+    #[must_use]
+    pub fn within(self, seconds: Range<u64>) -> Self {
+        assert!(!seconds.is_empty());
+        Self {
+            seconds: Some(seconds),
+            ..self
+        }
+    }
+
+    /// Whether it asks about wall second `second`.
+    pub(super) fn takes(&self, second: u64) -> bool {
+        let seconds = self.seconds.as_ref();
+        seconds.is_none_or(|seconds| seconds.contains(&second))
+    }
+
+    /// Whether it asks about every second a file holds.
+    pub(super) fn takes_every_second(&self) -> bool {
+        self.seconds.is_none()
+    }
+
     pub(super) fn measures(&self) -> &[usize] {
         &self.measures
     }
@@ -236,11 +267,15 @@ impl Question {
         self.name.is_none() && self.executable.is_none() && self.pid.is_none()
     }
 
-    /// Whose saved sums answer it, none where a file keeps no sums of one of its measures or its
-    /// owners. Its measures then all come from the rows, since they take one pass together.
+    /// Whose saved sums answer it, none where a file keeps no sums of one of its measures, its
+    /// owners or its seconds. Its measures then all come from the rows, since they take one pass
+    /// together.
     pub(super) fn saved(&self) -> Option<Owners<'_>> {
         let measures = &self.measures;
         if !self.counts_every_process() || measures.iter().any(|&index| index >= MEASURES.len()) {
+            return None;
+        }
+        if !self.takes_every_second() {
             return None;
         }
         match (self.by, &self.app) {

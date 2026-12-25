@@ -841,3 +841,17 @@ fn the_apps_that_take_the_layers_of_those_that_stopped_keep_them() {
     orders.dedup();
     assert_eq!(orders, [["Builder"], ["Fresh"]]);
 }
+
+#[test]
+fn no_owners_are_ranked_over_spans_that_start_outside_the_range() {
+    // Goal: a range too busy to rank says so instead of ranking nobody, which drew it empty.
+    // Method: take longer and longer spans of five minutes that no ten minutes start in.
+    let seconds = 1_798_157_560..1_798_157_861;
+    let ranked = Ranked::of(&seconds);
+
+    let minutes = ranked.longer(&seconds).unwrap();
+
+    assert_eq!(minutes.level, Level::Minute);
+    assert_eq!(minutes.seconds, 1_798_157_580..1_798_157_880);
+    assert!(minutes.longer(&seconds).is_none());
+}

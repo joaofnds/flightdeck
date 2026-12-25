@@ -399,6 +399,9 @@ impl LiveDashboard {
 
     /// Why the table has no row, none where it has some.
     fn board_table_notice(&self) -> Option<String> {
+        if self.files_board_processes_too_many() {
+            return Some("Too many processes ran here to list. Try a shorter range.".into());
+        }
         let Some(table) = self.files_board_table() else {
             return Some("Loading".into());
         };

@@ -191,6 +191,16 @@ impl TableList {
         Some(Question::new(by, &table_measures()).biggest())
     }
 
+    /// What a read of `second` alone asks for the list, none for the Apps. No read but that of
+    /// every process keeps it to one second, since the pointer moves on to the next.
+    pub fn question_at(self, second: u64) -> Option<Question> {
+        let question = self.question()?;
+        Some(match self {
+            Self::Processes => question.within(second..second + 1),
+            Self::Apps | Self::Programs => question,
+        })
+    }
+
     /// The `owners` the list keeps apart. A quarter of an hour can run thousands of processes, too
     /// many to sort at each redraw, so of those it keeps the ones that read most of something, and
     /// the others together.
@@ -308,7 +318,11 @@ impl BoardTable {
             };
             ranks.map(|ranks| Some(table_owners(&ranks, colors, name)))
         };
-        let every = match listed.list.question() {
+        let question = match read {
+            TableRead::Second(second, _) => listed.list.question_at(second),
+            TableRead::Range(_) | TableRead::Span(..) => listed.list.question(),
+        };
+        let every = match question {
             Some(question) => owners(&question, &|owner| listed.list.name(owner))?,
             None => None,
         };

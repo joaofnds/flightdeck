@@ -333,7 +333,8 @@ impl Points {
     ///
     /// # Panics
     ///
-    /// Where the points were not made to ask `question` under `measure`.
+    /// Where the points were not made to ask `question` under `measure`, or it asks nothing about
+    /// the second of `name`.
     pub fn ranked_of(
         &self,
         question: &Question,
@@ -349,6 +350,7 @@ impl Points {
         ranking: Ranking<'_>,
         name: ReadingName,
     ) -> Result<RankedOwners, ReadError> {
+        assert!(ranking.question.takes(name.wall_second));
         let files = self.owners_held().iter().filter(|file| file.read(&name));
         let second = self.read_in(name.wall_second..name.wall_second.strict_add(1));
         RankedOwners::at(ranking, files, &name, &second)

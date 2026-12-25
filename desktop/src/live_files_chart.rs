@@ -714,6 +714,13 @@ impl LiveDashboard {
             .or(chart.board.range.as_ref())
     }
 
+    /// Whether the board lists every process where more ran than one read may keep.
+    pub(crate) fn files_board_processes_too_many(&self) -> bool {
+        let listed = self.board_lists() == TableList::Processes;
+        let chart = self.files_chart_shown().filter(|_| listed);
+        chart.is_some_and(|chart| chart.board.processes.too_many(self.board_second_named()))
+    }
+
     /// Whom the charts last read draw in which color, none before the files were read.
     pub(crate) fn files_app_colors(&self) -> Option<&AppColors> {
         Some(&self.files_chart_shown()?.app_colors)
@@ -1824,7 +1831,7 @@ impl FilesChart {
                 Ok(first) => return Ok((level, first)),
                 Err(error) => error,
             };
-            let too_large = FilesError::Read(ReadError::Unreadable(io::ErrorKind::OutOfMemory));
+            let too_large = FilesError::Read(board_owners::TOO_LARGE);
             let Some(next) = coarser(level).filter(|_| refused == too_large) else {
                 return Err(refused);
             };

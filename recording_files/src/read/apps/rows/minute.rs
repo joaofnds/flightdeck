@@ -6,8 +6,9 @@ use crate::convert::u32_from_usize;
 use crate::level::Level;
 use crate::minute::OwnerRows;
 use crate::open_file::OpenTables;
-use crate::read::minute_seconds;
 use crate::read::question::Ranking;
+use crate::read::{SECOND_NS, minute_seconds};
+use crate::second::Tick;
 use crate::summary::{AppSummary, Measure};
 use crate::{ReadError, Refusal};
 
@@ -20,7 +21,7 @@ pub(super) enum Counts {
 
 impl RowOwners {
     /// These owners under `ranking`, each second of the minute whose tables are `tables` and whose
-    /// rows are `rows` a point.
+    /// rows are `rows` a point, with the readings of those `ranking` asks about.
     pub(in crate::read) fn minute_seconds(
         &self,
         tables: &OpenTables,
@@ -29,9 +30,10 @@ impl RowOwners {
         retention: (u64, i64),
     ) -> Result<FileOwners, ReadError> {
         let mut readings = Vec::new();
+        let taken = |tick: &Tick| ranking.question.takes(tick.wall_ns / SECOND_NS);
         self.minute_owners(tables, rows, ranking.measured(), |owner, seconds| {
-            for (tick_index, one) in (0_u32..).zip(seconds) {
-                if one.has_member() {
+            for ((tick_index, tick), one) in (0_u32..).zip(&tables.ticks).zip(seconds) {
+                if one.has_member() && taken(tick) {
                     readings.push((owner, tick_index, *one));
                 }
             }
@@ -50,6 +52,7 @@ impl RowOwners {
         ranking: Ranking<'_>,
         level: Level,
     ) -> Result<Vec<(u32, u64, AppSummary)>, Refusal> {
+        assert!(ranking.question.takes_every_second());
         let kind = ranking.kind();
         let start = minute_seconds(tables.wall_minute).start;
         let mut summaries: Vec<(u32, u64, AppSummary)> = Vec::new();

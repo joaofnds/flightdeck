@@ -15,6 +15,8 @@ use crate::live_source_mode::SourceMode;
 
 /// The least spans a range's owners are ranked over, where it has as many seconds.
 const RANKED_SPANS_MIN: u64 = 10;
+/// What a read that would keep more than it may is refused with.
+pub(super) const TOO_LARGE: ReadError = ReadError::Unreadable(io::ErrorKind::OutOfMemory);
 /// The longest the owners of a range stay as they are while it follows the newest second.
 const RANKED_SECONDS_MAX: u64 = 60;
 
@@ -51,6 +53,13 @@ impl Ranked {
             level,
             seconds: seconds.start.next_multiple_of(width).min(end)..end,
         }
+    }
+
+    /// These over the next longer spans of the wall seconds `seconds`, none where the last are the
+    /// longest or no longer one starts within, since they would rank nobody.
+    fn longer(&self, seconds: &Range<u64>) -> Option<Self> {
+        let longer = Self::at(coarser(self.level)?, seconds);
+        (!longer.seconds.is_empty()).then_some(longer)
     }
 
     /// Whether both rank ranges of about one length, whose ends cut different parts of a span, or
@@ -247,11 +256,8 @@ impl FilesChart {
                 Ok(()) => return Ok((points, ranked.seconds)),
                 Err(error) => error,
             };
-            let too_large = ReadError::Unreadable(io::ErrorKind::OutOfMemory);
-            let Some(level) = coarser(ranked.level).filter(|_| refused == too_large) else {
-                return Err(FilesError::Read(refused));
-            };
-            ranked = Ranked::at(level, seconds);
+            let longer = ranked.longer(seconds).filter(|_| refused == TOO_LARGE);
+            ranked = longer.ok_or(FilesError::Read(refused))?;
         }
         unreachable!("no level is coarser than the last");
     }

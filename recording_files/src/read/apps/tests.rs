@@ -1,6 +1,8 @@
 use std::sync::Arc;
 
-use super::{FileOwners, Observed, Owners, Question, Ranking, SECOND_NS, owners_asked};
+use super::{
+    FileOwners, Observed, Owners, Question, Ranking, SECOND_NS, owners_asked, seconds_owners_read,
+};
 use crate::ReadError;
 use crate::allocator_count::bytes_kept_by;
 use crate::apps::KeyKind;
@@ -85,6 +87,26 @@ fn owner_seconds_round_trip(count: u32, distinct: u32) -> usize {
         usize::try_from(bytes).unwrap() + size_of::<FileOwners>()
     );
     file.kept_bytes()
+}
+
+#[test]
+fn an_owner_without_a_reading_in_the_seconds_asked_is_let_go() {
+    // Goal: a second of a minute that ran fifty thousand processes keeps the names of those that
+    // ran in it alone. Method: leave the owners before and between those with readings none.
+    let mut keys: Vec<_> = (0..5_u8).map(|key| (KeyKind::Process, vec![key])).collect();
+    let mut readings: Vec<_> = [(1, 7), (3, 7), (3, 8)]
+        .map(|(owner, tick)| (owner, tick, Observed::default()))
+        .into();
+
+    seconds_owners_read(&mut keys, &mut readings);
+
+    let keys: Vec<Vec<u8>> = keys.into_iter().map(|(_, key)| key).collect();
+    assert_eq!(keys, [[1], [3]]);
+    let places: Vec<_> = readings
+        .iter()
+        .map(|&(owner, tick, _)| (owner, tick))
+        .collect();
+    assert_eq!(places, [(0, 7), (1, 7), (1, 8)]);
 }
 
 #[test]

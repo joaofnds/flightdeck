@@ -36,9 +36,9 @@ pub(in super::super) struct RowOwners {
 }
 
 impl RowOwners {
-    /// These owners under `ranking`, each second of the open file `decoded` a point. Where the
-    /// ticks before were read already, `previous` holds them, and only the later ticks' rows are
-    /// read.
+    /// These owners under `ranking`, each second of the open file `decoded` a point, with the
+    /// readings of those `ranking` asks about. Where the ticks before were read already,
+    /// `previous` holds them, and only the later ticks' rows are read.
     pub(in super::super) fn seconds(
         &self,
         decoded: &DecodedFile,
@@ -57,6 +57,10 @@ impl RowOwners {
         };
         let mut owner_seconds = vec![Observed::default(); self.keys.len()];
         for (tick_index, second) in (0_u32..).zip(&decoded.seconds).skip(first) {
+            let tick = &decoded.tables.ticks[usize_from_u32(tick_index)];
+            if !ranking.question.takes(tick.wall_ns / SECOND_NS) {
+                continue;
+            }
             self.second_read(decoded, second, measure, &mut owner_seconds)?;
             for (owner, one) in (0_u32..).zip(&owner_seconds) {
                 if one.has_member() {

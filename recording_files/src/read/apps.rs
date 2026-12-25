@@ -334,16 +334,21 @@ impl FileOwners {
 
     /// Build one point per wall second for the owners in `ranking`. The minute's
     /// `tables` supply the run, part and ticks. Each reading pairs the owner's index
-    /// in `keys` and the tick index with that owner's observation for the tick.
+    /// in `keys` and the tick index with that owner's observation for the tick. Where the
+    /// question asks about some of the seconds, an owner without a reading in them is left out,
+    /// since a build starts tens of thousands of processes in a minute and few in each second.
     /// Refuses seconds whose totals pass a `u64`, and an owner whose sum over the file passes an
     /// `i64`, which only files a hand or a fault made reach.
     fn seconds(
         ranking: Ranking<'_>,
-        keys: Vec<(KeyKind, Vec<u8>)>,
+        mut keys: Vec<(KeyKind, Vec<u8>)>,
         tables: &OpenTables,
         mut readings: Vec<(u32, u32, Observed)>,
         (kept_from, offset_ns): (u64, i64),
     ) -> Result<Self, ReadError> {
+        if !ranking.question.takes_every_second() {
+            seconds_owners_read(&mut keys, &mut readings);
+        }
         let (run, part, ticks) = (tables.run, tables.part, &tables.ticks);
         let start = minute_seconds(tables.wall_minute).start;
         let mut totals = BTreeMap::new();
@@ -743,6 +748,28 @@ fn tick_index_kept(tick_index: u32) -> u8 {
         Ok(kept) => kept,
         Err(_) => unreachable!("a file holds no more ticks than a minute file may"),
     }
+}
+
+/// Keeps of `keys` the owners that have one of `readings`, each reading then naming its owner by
+/// its new place.
+fn seconds_owners_read(keys: &mut Vec<(KeyKind, Vec<u8>)>, readings: &mut [(u32, u32, Observed)]) {
+    let mut read = vec![false; keys.len()];
+    for &(owner, ..) in &*readings {
+        read[usize_from_u32(owner)] = true;
+    }
+    let mut next = 0_u32;
+    let places: Vec<u32> = (read.iter())
+        .map(|&read| {
+            let place = next;
+            next = next.strict_add(u32::from(read));
+            place
+        })
+        .collect();
+    for (owner, ..) in readings {
+        *owner = places[usize_from_u32(*owner)];
+    }
+    let mut read = read.into_iter();
+    keys.retain(|_| read.next().is_some_and(|read| read));
 }
 
 /// The column indexes the original ticks. Keep its owner rows aligned even

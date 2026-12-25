@@ -352,6 +352,34 @@ fn an_answer_of_seconds_past_its_bound_is_refused() {
     assert_eq!(past.err(), Some(OUT_OF_MEMORY));
 }
 
+#[test]
+fn a_question_within_one_second_keeps_no_other() {
+    // Goal: a table of one second holds a busy minute's every process without keeping what each
+    // did in the rest of it.
+    // Method: move one reader over seconds of sealed minutes and of an open file, and compare each
+    // with what a question of the whole file answers there, and what the two keep.
+    let scratch = Scratch::new("rows-within-second");
+    let (path, _process) = sealed(&scratch);
+    let whole = Question::new(By::Process, &saved_measures());
+    let mut kept = Reader::new();
+
+    for second in [MIDNIGHT - 100, MIDNIGHT - 99, CUT.end - 2, CUT.end - 1] {
+        let seconds = second..second + 1;
+        let one = whole.clone().within(seconds.clone());
+        let mut points = asking(&one);
+        kept.read_at(&path, seconds.clone(), Level::Second, &mut points)
+            .unwrap();
+
+        let all = read(&path, seconds, Level::Second, asking(&whole));
+        for measure in saved_measures() {
+            let answer = Answer::to(&points, &one, measure);
+            assert!(!answer.owners.is_empty());
+            assert_eq!(answer, Answer::to(&all, &whole, measure), "{second}");
+        }
+        assert!(row_owners_bytes(&points.owners) < row_owners_bytes(&all.owners));
+    }
+}
+
 level_cases! {
     an_answer_of_ten_seconds_past_its_bound_is_refused: spans_bound at TenSeconds over LAST_HOUR;
     an_answer_of_minutes_past_its_bound_is_refused: spans_bound at Minute over LAST_HOUR;
