@@ -36,6 +36,8 @@ const VIEW_MARGIN: f32 = 60.0;
 /// How tall the word in place of a dashboard's modules stands.
 const EMPTY_HEIGHT: f32 = 320.0;
 const LABEL_LINE: f32 = 16.0;
+/// A line of a row's name and its reading, which stand closer.
+const ROWS_LINE: f32 = 14.0;
 const LABEL_GAP: f32 = 6.0;
 const TOOLTIP_WIDTH: f32 = 216.0;
 const HEADING_GAP: f32 = 8.0;
@@ -315,11 +317,14 @@ impl LiveDashboard {
             inspection,
             time,
         } = self.chart_look(panel);
-        let format = self.board_format(&panel.id);
-        let text = self.board_chart_text(panel, index);
+        let mut text = self.board_chart_text(panel, index);
         let mut frame = frame(module, keyed(panel), text.facts.is_some());
         if self.board_row_keyed(&panel.id) {
             frame = frame.level_with_key_row();
+        }
+        let levels = self.board_levels_beside((panel, frame.plot), index);
+        if !levels.is_empty() {
+            text.reading = None;
         }
 
         let mut shown =
@@ -331,7 +336,6 @@ impl LiveDashboard {
         }
         shown.edge = self.plots.left_edge(&shown, cx);
         let (plot, measured) = self.plots.plot(shown, cx);
-        let scale = self.plots.scale(&panel.id, cx);
         let area = plot_area(frame.plot);
         let chart = div()
             .absolute()
@@ -357,12 +361,8 @@ impl LiveDashboard {
         let facts = text.facts.as_deref().map(board_facts);
 
         let mut parts = vec![heading.into_any_element(), chart];
-        if matches!(keyed(panel), Keyed::States | Keyed::Cores) {
-            parts.push(board_rows(panel, frame.plot).into_any_element());
-        } else if let Some(scale) = scale.filter(|_| !panel.lines.is_empty()) {
-            let limits = board_limits((panel, format), scale, (frame.plot, module.width));
-            parts.push(limits.into_any_element());
-        }
+        let axis = self.board_axis((panel, &levels), (frame.plot, module.width), cx);
+        parts.extend(axis.map(IntoElement::into_any_element));
         let keys = (text.keys.as_slice(), keyed(panel));
         let key = self.board_key(&panel.id, keys, (&frame, module.width), cx);
         parts.extend(key.map(IntoElement::into_any_element));
@@ -371,6 +371,25 @@ impl LiveDashboard {
             parts.push(board_notice(notice, frame.plot).into_any_element());
         }
         parts
+    }
+
+    /// What stands left of the plot of `panel`: the names of its rows, or the limits of its values,
+    /// none where it draws no line.
+    fn board_axis(
+        &self,
+        (panel, levels): (&Panel, &[(&str, String)]),
+        (plot, module_width): (Bounds<Pixels>, Pixels),
+        cx: &Context<Self>,
+    ) -> Option<Div> {
+        if matches!(keyed(panel), Keyed::States | Keyed::Cores) {
+            return Some(board_rows((panel, levels), plot));
+        }
+        if panel.lines.is_empty() {
+            return None;
+        }
+        let scale = self.plots.scale(&panel.id, cx)?;
+        let format = self.board_format(&panel.id);
+        Some(board_limits((panel, format), scale, (plot, module_width)))
     }
 
     /// The heading of a chart's module `width` wide. Its title opens the chart's Data table, except
@@ -531,8 +550,12 @@ impl LiveDashboard {
         Some(facts.collect())
     }
 
-    /// How busy the cores of each performance level were, as `Super 40%, Performance 13%`.
-    fn board_levels_reading(&self, panel: &Panel, index: Option<usize>) -> String {
+    /// How busy the cores of each performance level were, after its name.
+    fn board_levels_read<'a>(
+        &self,
+        panel: &'a Panel,
+        index: Option<usize>,
+    ) -> Vec<(&'a str, String)> {
         let levels = core_levels(panel);
         let mut first = 0;
         let means = levels.iter().map(|level| {
@@ -543,9 +566,29 @@ impl LiveDashboard {
                 .collect();
             let count = read.len().to_f32().filter(|count| *count > 0.0);
             let mean = count.map(|count| read.iter().sum::<f32>() / count);
-            format!("{} {}", level.name, Format::Percent.short(mean))
+            (level.name.as_str(), Format::Percent.short(mean))
         });
-        means.collect::<Vec<_>>().join(", ")
+        means.collect()
+    }
+
+    /// What each performance level reads under its name beside its rows in `plot`, none where they
+    /// stand too low for two lines and the heading has the readings.
+    fn board_levels_beside<'a>(
+        &self,
+        (panel, plot): (&'a Panel, Bounds<Pixels>),
+        index: Option<usize>,
+    ) -> Vec<(&'a str, String)> {
+        if self.board_awaits(&panel.id) || !levels_tall(panel, plot) {
+            return Vec::new();
+        }
+        self.board_levels_read(panel, index)
+    }
+
+    /// The readings of the performance levels in one line, as `Super 40%, Performance 13%`.
+    fn board_levels_reading(&self, panel: &Panel, index: Option<usize>) -> String {
+        let read = self.board_levels_read(panel, index).into_iter();
+        let read = read.map(|(name, reading)| format!("{name} {reading}"));
+        read.collect::<Vec<_>>().join(", ")
     }
 
     /// The reading of the whole Mac or of the one singled out, against all the Mac has where that
@@ -1351,26 +1394,48 @@ fn board_rows_named(panel: &Panel, plot: Bounds<Pixels>) -> Vec<(&str, Bounds<Pi
     named.collect()
 }
 
-/// The names of the rows of a chart that has them, at the left of each.
-fn board_rows(panel: &Panel, plot: Bounds<Pixels>) -> Div {
+/// Whether the rows of each performance level in `plot` stand tall enough for its reading under its
+/// name, never for a chart of anything else.
+fn levels_tall(panel: &Panel, plot: Bounds<Pixels>) -> bool {
+    !core_levels(panel).is_empty()
+        && board_rows_named(panel, plot)
+            .iter()
+            .all(|(_, rows)| rows.size.height >= px(2.0 * ROWS_LINE))
+}
+
+/// The names of the rows of a chart that has them, at the left of each, with what each performance
+/// level reads under its name where `levels` gives it.
+fn board_rows((panel, levels): (&Panel, &[(&str, String)]), plot: Bounds<Pixels>) -> Div {
+    let line = if levels.is_empty() {
+        LABEL_LINE
+    } else {
+        ROWS_LINE
+    };
+    let lines = if levels.is_empty() { 1.0 } else { 2.0 };
+    let named = board_rows_named(panel, plot).into_iter().enumerate();
     div()
         .absolute()
         .top_0()
         .left_0()
         .size_full()
         .text_size(px(11.0))
+        .line_height(px(line))
         .text_color(rgb(ink::LABEL))
-        .children(
-            board_rows_named(panel, plot)
-                .into_iter()
-                .map(|(name, bounds)| {
+        .children(named.map(|(row, (name, bounds))| {
+            div()
+                .absolute()
+                .left(px(MODULE_PADDING))
+                .top(bounds.center().y - px(lines * line / 2.0))
+                .child(name.to_owned())
+                .children(levels.get(row).map(|(_, reading)| {
+                    let selector = format!("board-level:{name}:{reading}");
                     div()
-                        .absolute()
-                        .left(px(MODULE_PADDING))
-                        .top(bounds.center().y - px(LABEL_LINE / 2.0))
-                        .child(name.to_owned())
-                }),
-        )
+                        .debug_selector(move || selector)
+                        .text_size(px(READING_SIZE))
+                        .text_color(rgb(ink::VALUE))
+                        .child(reading.clone())
+                }))
+        }))
 }
 
 /// The limits of the value axis, against the plot's left edge.

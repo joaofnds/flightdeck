@@ -710,13 +710,19 @@ fn page_answers_the_table_of_apps(cx: &mut TestAppContext) {
 fn page_answers_how_busy_each_kind_of_core_is(cx: &mut TestAppContext) {
     // Goal: the graph of every core answers how busy each kind is at the shown second.
     // Method: record three seconds of twelve Performance CPUs 25% busy and six Super CPUs 70%
-    // busy, send page, and read the graph.
+    // busy, send page, and read the graph, and what stands beside the rows of each kind.
     let mut harness = ControlHarness::setup(cx);
     harness.driver.draw_every_reading_to(10_000);
 
     let cores = harness.driver.graph("board-cores");
 
     assert_eq!(cores["reading"], "Super 70%, Performance 25%");
+    for level in ["board-level:Super:70%", "board-level:Performance:25%"] {
+        assert!(
+            harness.driver.context.debug_bounds(level).is_some(),
+            "{level}"
+        );
+    }
     harness.teardown();
 }
 
