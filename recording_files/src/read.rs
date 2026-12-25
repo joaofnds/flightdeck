@@ -93,6 +93,8 @@ pub struct Points {
     kept_from: u64,
     first_stamp: u64,
     lines: Vec<Line>,
+    /// The place in `lines` of each line, by line, since a chart asks for one at every point.
+    line_places: Vec<(Line, usize)>,
     level: Level,
     /// Where each reading stands, at the second level.
     places: Vec<Place>,
@@ -221,6 +223,7 @@ impl Points {
             kept_from: 0,
             first_stamp: u64::MAX,
             lines: lines.to_vec(),
+            line_places: line_places(lines),
             level: Level::Second,
             places: Vec::new(),
             disk_scans: Vec::new(),
@@ -731,9 +734,11 @@ impl Points {
 
     /// Where the value of `line`, which the points hold, at point `index` lies in `values`.
     fn position(&self, index: usize, line: Line) -> usize {
-        let Some(position) = self.lines.iter().position(|&each| each == line) else {
+        let places = &self.line_places;
+        let Ok(place) = places.binary_search_by_key(&line, |&(each, _)| each) else {
             unreachable!("the points hold the line");
         };
+        let (_, position) = places[place];
         index.strict_mul(self.lines.len()).strict_add(position)
     }
 
@@ -1238,6 +1243,16 @@ impl OpenParts {
         };
         !self.names.iter().any(|name| open_part(name) == (run, part))
     }
+}
+
+/// The place of each of `lines` among them, in the order of the lines themselves. A line asked for
+/// twice is read at its first.
+fn line_places(lines: &[Line]) -> Vec<(Line, usize)> {
+    let places = lines.iter().enumerate();
+    let mut places: Vec<_> = places.map(|(place, &line)| (line, place)).collect();
+    places.sort_unstable();
+    places.dedup_by_key(|&mut (line, _)| line);
+    places
 }
 
 /// Keeps in `held` the facts of `taken` where its file is newer than the one `held` names, by

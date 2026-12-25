@@ -84,28 +84,27 @@ impl OwnerPoints {
             );
         }
         let kind = ranking.kind();
-        let mut points: BTreeMap<u64, OwnerPoint> = BTreeMap::new();
+        let mut points = PointsRead::new(drawn.len());
         for file in files.iter().filter(|file| file.holds(ranking)) {
             if let FileReadings::Loss { second, losses, .. } = &file.readings {
                 if seconds.contains(second) {
                     let first = second.strict_sub(second.strict_rem(level.span_seconds()));
-                    of_point(&mut points, first, drawn.len())
-                        .losses
-                        .merge(losses)?;
+                    let place = points.place(first);
+                    points.read[place].1.losses.merge(losses)?;
                 }
                 continue;
             }
             let taken = file.taken(seconds);
-            // Floors a point's second to its span's first.
-            let first = |point_index: usize| {
-                let second = file.points[point_index].second;
-                second.strict_sub(second.strict_rem(level.span_seconds()))
-            };
-            for point_index in taken.clone() {
-                let point = of_point(&mut points, first(point_index), drawn.len());
-                let read = &file.points[point_index];
+            // Where each point taken goes, which every owner's readings then share.
+            let mut places = Vec::with_capacity(taken.len());
+            for read in &file.points[taken.clone()] {
+                // Floors a point's second to its span's first.
+                let first = read.second - read.second.strict_rem(level.span_seconds());
+                let place = points.place(first);
+                let point = &mut points.read[place].1;
                 point.totals.add(read.totals)?;
                 point.everyone.add(&read.owners_total)?;
+                places.push(place);
             }
             // The readings of the owners the chart does not draw, in each point taken.
             let mut others: Vec<OwnersTotal> = file.points[taken.clone()]
@@ -117,23 +116,21 @@ impl OwnerPoints {
                     continue;
                 };
                 file.owner_readings(key_index, taken.clone(), None, |point_index, summary| {
-                    others[point_index.strict_sub(taken.start)].remove(summary);
-                    of_point(&mut points, first(point_index), drawn.len()).drawn[line]
+                    let taken_index = point_index.strict_sub(taken.start);
+                    others[taken_index].remove(summary);
+                    points.read[places[taken_index]].1.drawn[line]
                         .get_or_insert_default()
                         .merge(kind, summary)
                 })?;
             }
-            for (point_index, point_others) in taken.zip(others) {
-                of_point(&mut points, first(point_index), drawn.len())
-                    .others
-                    .add(&point_others)?;
+            for (place, point_others) in places.into_iter().zip(others) {
+                points.read[place].1.others.add(&point_others)?;
             }
         }
+        let mut points = points.read;
+        points.sort_unstable_by_key(|(first, _)| *first);
         of_losses(&mut points)?;
-        Ok(Self {
-            kind,
-            points: points.into_iter().collect(),
-        })
+        Ok(Self { kind, points })
     }
 
     #[must_use]
@@ -203,8 +200,8 @@ impl OwnerPoints {
 
 /// A dropped process or unreadable column can affect any one of the drawn owners. A process macOS
 /// refused shortens only what the others, and so everyone, add up to.
-fn of_losses(points: &mut BTreeMap<u64, OwnerPoint>) -> Result<(), Refusal> {
-    for point in points.values_mut() {
+fn of_losses(points: &mut [(u64, OwnerPoint)]) -> Result<(), Refusal> {
+    for (_, point) in points {
         let losses = point.losses.total()?;
         point.others.evidence.merge(&losses)?;
         point.everyone.evidence.merge(&losses)?;
@@ -215,16 +212,39 @@ fn of_losses(points: &mut BTreeMap<u64, OwnerPoint>) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// The point of `points` whose first wall second is `first`, added with no reading where it holds
-/// none, of a chart that draws `drawn` owners.
-fn of_point(points: &mut BTreeMap<u64, OwnerPoint>, first: u64, drawn: usize) -> &mut OwnerPoint {
-    points.entry(first).or_insert_with(|| OwnerPoint {
-        totals: SpanTotals::default(),
-        drawn: vec![None; drawn],
-        others: Together::default(),
-        everyone: Together::default(),
-        losses: Losses::default(),
-    })
+/// The points of a chart that draws `drawn` owners while its files are read.
+struct PointsRead {
+    drawn: usize,
+    /// Each point's first wall second and its sums, in the order the files gave them.
+    read: Vec<(u64, OwnerPoint)>,
+    /// The place in `read` of the point of each first wall second.
+    places: BTreeMap<u64, usize>,
+}
+
+impl PointsRead {
+    fn new(drawn: usize) -> Self {
+        Self {
+            drawn,
+            read: Vec::new(),
+            places: BTreeMap::new(),
+        }
+    }
+
+    /// The place of the point whose first wall second is `first`, added with no reading where the
+    /// files gave it none yet.
+    fn place(&mut self, first: u64) -> usize {
+        *self.places.entry(first).or_insert_with(|| {
+            let point = OwnerPoint {
+                totals: SpanTotals::default(),
+                drawn: vec![None; self.drawn],
+                others: Together::default(),
+                everyone: Together::default(),
+                losses: Losses::default(),
+            };
+            self.read.push((first, point));
+            self.read.len() - 1
+        })
+    }
 }
 
 /// The mean of a sum `sum` over a point whose totals are `totals`, less `withheld`, a counter's
