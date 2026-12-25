@@ -73,14 +73,11 @@ pub(crate) const LABEL_LINE: f32 = 15.0;
 pub(crate) const TIME_LABEL_WIDTH: f32 = 60.0;
 /// The room a label with seconds takes, which is longer.
 const TIME_LABEL_WIDTH_SECONDS: f32 = 78.0;
-/// The room a label without seconds takes in a plot too narrow for three at `TIME_LABEL_WIDTH`.
+/// The room a label without seconds takes in a plot too narrow for two at `TIME_LABEL_WIDTH`.
 const TIME_LABEL_WIDTH_CLOSE: f32 = 40.0;
-const SLOTS_CLOSE: u64 = 3;
-/// The labels a plot too narrow for two at `TIME_LABEL_WIDTH_SECONDS` still has.
-const SLOTS_SECONDS_MIN: u64 = 2;
-const SLOTS_MAX: u64 = 16;
-/// The shortest window whose ticks always land on whole minutes in three slots.
-const SPAN_CLOSE_MIN: u64 = 180;
+/// The labels under any plot with room for them, since one alone gives no scale.
+const LABELS_MIN: u64 = 2;
+const LABELS_MAX: f32 = 16.0;
 const DAY: u64 = 86_400;
 const TIME_INTERVALS: [u64; 26] = [
     1,
@@ -208,18 +205,18 @@ pub fn time_ticks(time: TimeWindow, width: f32) -> Vec<(f32, u64)> {
 /// The seconds between two ticks of a chart `width` wide over `span` seconds, which leave each
 /// label its room.
 pub(crate) fn tick_seconds(span: u64, width: f32) -> u64 {
-    let mut slots = time_slots(width, TIME_LABEL_WIDTH);
-    // One label alone gives no scale. Labels without seconds are short enough to stand closer.
-    let close = number_u64(SLOTS_CLOSE) * TIME_LABEL_WIDTH_CLOSE;
-    if slots < SLOTS_CLOSE && width >= close && span >= SPAN_CLOSE_MIN {
-        slots = SLOTS_CLOSE;
-    }
-    let interval = time_interval(span, slots);
+    let every = |label: f32| time_interval(span, width, label);
+    // The division floors, since the window may begin just past a tick.
+    let scaled = |interval: u64| span / interval >= LABELS_MIN;
+    let interval = every(TIME_LABEL_WIDTH);
     if interval.is_multiple_of(60) {
-        return interval;
+        // Labels without seconds are short enough to stand closer.
+        let close = every(TIME_LABEL_WIDTH_CLOSE);
+        let keeps = scaled(interval) || !close.is_multiple_of(60);
+        return if keeps { interval } else { close };
     }
-    let apart = time_slots(width, TIME_LABEL_WIDTH_SECONDS);
-    time_interval(span, apart.max(slots.min(SLOTS_SECONDS_MIN)))
+    let apart = every(TIME_LABEL_WIDTH_SECONDS);
+    if scaled(apart) { apart } else { interval }
 }
 
 /// The most ticks a chart takes.
@@ -243,19 +240,13 @@ pub(crate) fn ticks_within(seconds: &Range<u64>, interval: u64) -> Vec<u64> {
     ticks
 }
 
-/// How many labels, each with `label` of room, stand under a plot `width` wide.
-fn time_slots(width: f32, label: f32) -> u64 {
-    let slots = (1..=SLOTS_MAX).rev();
-    let mut fit = slots.filter(|slots| number_u64(*slots) * label <= width);
-    fit.next().unwrap_or(1)
-}
-
-/// The interval that takes no more than `slots` labels over `span` seconds.
-fn time_interval(span: u64, slots: u64) -> u64 {
-    let desired = span.div_ceil(slots);
+/// The shortest interval whose ticks stand `label` or more apart on a plot `width` wide over
+/// `span` seconds.
+fn time_interval(span: u64, width: f32, label: f32) -> u64 {
+    let label = label.max(width / LABELS_MAX);
     let mut long = TIME_INTERVALS.into_iter();
-    long.find(|interval| *interval >= desired)
-        .unwrap_or(desired)
+    long.find(|interval| number_u64(*interval) * width >= number_u64(span) * label)
+        .unwrap_or(span)
 }
 
 /// A ninety-day window fits in the exact integer range of a single precision float.
@@ -500,6 +491,15 @@ mod tests {
         assert_eq!(interval(900, 120.0), 300);
         assert_eq!(interval(60, 250.0), 20);
         assert_eq!(interval(60, 150.0), 30);
+    }
+
+    #[test]
+    fn a_stretch_a_few_seconds_over_an_even_one_keeps_its_labels() {
+        // Goal: a stretch the user drags is seldom an even one, and a few seconds more never cost
+        // a graph two labels of three. Method: tick six minutes and six minutes and three seconds
+        // under a small graph.
+        assert_eq!(tick_seconds(360, 233.0), 120);
+        assert_eq!(tick_seconds(363, 233.0), 120);
     }
 
     #[test]
