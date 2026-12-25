@@ -181,7 +181,7 @@ mod by_app {
             spoken(Part::Processor, &readings),
             said(
                 "node did 75% of the processor's work in the last 30 minutes",
-                &[&["On average the Mac used 8.0 of 18 cores, 44% of what it can do."]]
+                &[&["The Mac used 8.0 of its 18 cores on average."]]
             )
         );
     }
@@ -191,44 +191,50 @@ mod by_app {
         // Goal: the words go one step past the App, and say nothing its name said already.
         // Method: give a program most of the App's work, then the program named as the App, then
         // one that did it all.
-        let within = |name: &str, part: f32| {
+        let whole = "The Mac used 10 cores on average.";
+        let lines = |name: &str, part: f32| {
             let mut readings = readings(stack(&[("T3 Code", 6.0)], 1.0, 10.0));
             readings.program = Some((name.into(), part));
-            spoken(Part::Processor, &readings).lines.get(1).cloned()
+            spoken(Part::Processor, &readings).lines
         };
 
         assert_eq!(
-            within("biome", 0.43),
-            Some(vec![
-                "Within T3 Code, biome used the most, 43% of it.".to_owned()
-            ])
+            lines("biome", 0.43),
+            [["Its program biome did 43% of that."], [whole]]
         );
         assert_eq!(
-            within("Main program", 0.6),
-            Some(vec![
-                "Within T3 Code, the main program used the most, 60% of it.".to_owned()
-            ])
+            lines("Main program", 0.6),
+            [["Its main program did 60% of that."], [whole]]
         );
-        assert_eq!(within("node", 0.999), None);
+        assert_eq!(lines("node", 0.999), [[whole]]);
     }
 
     #[test]
     fn an_app_that_leads_with_less_than_half_is_not_said_to_be_behind_it_all() {
         // Goal: leading is not the same as causing. Method: the same App at a quarter of it.
         let lines = || stack(&[("Safari", 1.0), ("node", 2.0)], 1.0, 8.0);
-        let headline = |part| spoken(part, &readings(lines())).headline;
+        let said = |part| {
+            let Spoken { headline, lines } = spoken(part, &readings(lines()));
+            (headline, lines[0].join(" "))
+        };
+        let words = |headline: &str, line: &str| {
+            (
+                format!("{headline} in the last 30 minutes"),
+                line.to_owned(),
+            )
+        };
 
         assert_eq!(
-            headline(Part::Processor),
-            "node did the most processor work in the last 30 minutes, 25% of it"
+            said(Part::Processor),
+            words("node used the processor most", "It did 25% of the work.")
         );
         assert_eq!(
-            headline(Part::Power),
-            "node used the most power in the last 30 minutes, 25% of it"
+            said(Part::Power),
+            words("node used the most power", "It used 25% of the total.")
         );
         assert_eq!(
-            headline(Part::Disk),
-            "node moved the most data on the disk in the last 30 minutes, 25% of it"
+            said(Part::Disk),
+            words("node used the disk most", "It moved 25% of the data.")
         );
     }
 
@@ -236,16 +242,25 @@ mod by_app {
     fn what_belongs_to_no_app_is_not_blamed_on_the_leading_one() {
         // Goal: where macOS ties most of it to no App, the page says so before it names one.
         // Method: no App has three quarters of the power.
+        let mut lines = stack(&[("node", 8.0)], 30.0, 40.0);
+        lines.last_mut().unwrap().facts.highest = Some(highest(90.0, 60));
+        let time = clock(super::LAST - 300, false);
+
         assert_eq!(
-            spoken(Part::Power, &readings(stack(&[("node", 8.0)], 30.0, 40.0))),
+            spoken(Part::Power, &readings(lines)),
             said(
                 "The Mac drew 40 W on average in the last 30 minutes",
-                &[&[
-                    "75% of it belongs to no app.",
-                    "node used the most of any app, 20%.",
-                    "macOS measures the whole Mac, but gives apps only the power their own work \
-                     used.",
-                ]]
+                &[
+                    &[
+                        "75% of it belongs to no app.",
+                        "node used the most of any app, 20%.",
+                        "macOS measures the whole Mac, but gives apps only the power their own \
+                         work used.",
+                    ],
+                    &[&format!(
+                        "The Mac averaged 90 W in its busiest minute, around {time}."
+                    )]
+                ]
             )
         );
     }
@@ -274,7 +289,7 @@ mod by_app {
             said(
                 "This Mac was quiet in the last 30 minutes",
                 &[
-                    &["On average the Mac used 0.4 cores."],
+                    &["The Mac used 0.4 cores on average."],
                     &["No single app used much."]
                 ]
             )
@@ -337,15 +352,15 @@ mod by_app {
 
         assert_eq!(
             highest_said(12.0, 60),
-            format!("The highest minute averaged 12 cores, around {time}.")
+            format!("It averaged 12 cores in its busiest minute, around {time}.")
         );
         assert_eq!(
             highest_said(12.0, 20),
-            format!("The highest 20 seconds averaged 12 cores, around {time}.")
+            format!("It averaged 12 cores in its busiest 20 seconds, around {time}.")
         );
         assert_eq!(
             highest_said(12.0, 1),
-            format!("The most was 12 cores at {time}.")
+            format!("It reached 12 cores at {time}.")
         );
     }
 
@@ -399,18 +414,21 @@ mod by_app {
         assert_eq!(
             words(Some(0)),
             said(
-                "node held the most memory in the last 30 minutes, 2.0 GB on average",
+                "node held the most memory in the last 30 minutes",
                 &[
-                    &["On average 24 of 48 GB was in use."],
-                    &["macOS reports normal memory pressure."]
+                    &["It held 2.0 GB on average."],
+                    &[
+                        "The Mac had 24 of its 48 GB in use on average.",
+                        "macOS reports normal memory pressure."
+                    ]
                 ]
             )
         );
         assert_eq!(
-            words(Some(2)).lines[1],
-            ["macOS reports critical memory pressure."]
+            words(Some(2)).lines[1][1],
+            "macOS reports critical memory pressure."
         );
-        assert_eq!(words(None).lines.len(), 1);
+        assert_eq!(words(None).lines[1].len(), 1);
     }
 
     #[test]
@@ -482,7 +500,9 @@ mod for_the_whole_mac {
             said(
                 "Graphics were 12% busy on average in the last 30 minutes",
                 &[
-                    &[&format!("The highest minute averaged 80%, around {time}.")],
+                    &[&format!(
+                        "The chip averaged 80% in its busiest minute, around {time}."
+                    )],
                     NO_APP
                 ]
             )

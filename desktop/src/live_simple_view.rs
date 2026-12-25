@@ -18,7 +18,9 @@ use crate::live_board_ids as id;
 use crate::live_chart_view::board_view::keyed;
 use crate::live_dashboard::{LiveDashboard, STRIP_HEIGHT};
 use crate::live_plot::{Look, Shown};
-use crate::live_simple::{self, Heard, Part, Readings, SIMPLE_ROUTE, Spoken, When, format_of};
+use crate::live_simple::{
+    self, Heard, Part, Readings, SECONDS_READ_MAX, SIMPLE_ROUTE, Spoken, When, format_of,
+};
 
 #[path = "live_simple_flow_view.rs"]
 pub(crate) mod flow_view;
@@ -387,7 +389,11 @@ impl LiveDashboard {
         let words = if self.shows_everything() {
             "in the whole recording".into()
         } else if !following {
-            format!("from {}", crate::chart_axes::interval_label(first, last))
+            // To the minute the interval ends where its last second does.
+            let to_second = seconds <= SECONDS_READ_MAX;
+            let end = if to_second { last } else { last + 1 };
+            let interval = crate::chart_axes::interval_text(first, end, to_second);
+            format!("from {interval}")
         } else if began.is_some() {
             "since the recording began".into()
         } else {

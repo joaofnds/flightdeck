@@ -232,15 +232,21 @@ fn clock_text(parts: &libc::tm, seconds: bool) -> String {
     }
 }
 
-/// Distinguish dates across midnight and repeated times across a clock change.
+/// The first and the last second of an interval, to the second.
 pub(crate) fn interval_label(first: u64, last: u64) -> String {
+    interval_text(first, last, true)
+}
+
+/// The times an interval starts and ends at, to the second where `seconds`. Distinguishes dates
+/// across midnight and repeated times across a clock change.
+pub(crate) fn interval_text(first: u64, last: u64, seconds: bool) -> String {
     let (Some(start), Some(end)) = (local_parts(first), local_parts(last)) else {
         return "Unavailable".into();
     };
     let dates = (start.tm_year, start.tm_yday) != (end.tm_year, end.tm_yday);
     let offsets = start.tm_gmtoff != end.tm_gmtoff;
     let label = |parts: &libc::tm| {
-        let mut text = clock_text(parts, true);
+        let mut text = clock_text(parts, seconds);
         if dates {
             text = format!("{} {text}", day_month(parts));
         }
