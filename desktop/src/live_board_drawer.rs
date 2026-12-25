@@ -13,7 +13,7 @@ use crate::live_graphs::{Drawing, Graphs, module_id};
 
 const PADDING: f32 = 12.0;
 const TILE_GAP: f32 = 6.0;
-const TILE_WIDTH: f32 = (DRAWER_WIDTH - 2.0 * PADDING - TILE_GAP) / 2.0;
+const TILE_WIDTH: f32 = (DRAWER_WIDTH - TILE_GAP) / 2.0;
 const TILE_HEIGHT: f32 = 70.0;
 const TILE_PADDING: f32 = 8.0;
 /// Two of these stand over a tile's chart, since a name such as "Processor by program" needs both.
@@ -84,12 +84,9 @@ impl LiveDashboard {
                 .flex_shrink_0()
                 .w(px(DRAWER_WIDTH))
                 .mr(px(DRAWER_MARGIN))
-                .mb(px(DRAWER_MARGIN))
-                .p(px(PADDING))
+                .py(px(PADDING))
                 .flex()
                 .flex_col()
-                .rounded(px(8.0))
-                .bg(rgb(ink::MODULE))
                 .text_size(px(12.0))
                 .line_height(px(HEADING_HEIGHT))
                 .overflow_y_scroll()
@@ -151,8 +148,9 @@ impl LiveDashboard {
             .h(bounds.size.height)
             .rounded(px(6.0))
             .overflow_hidden()
-            .bg(rgb(ink::WINDOW))
-            .hover(|style| style.bg(rgb(ink::RAISED)))
+            // The chart lies under the window's own drawing, which must let it through.
+            .bg(ink::over_window(ink::MODULE))
+            .hover(|style| style.bg(ink::over_window(ink::RAISED)))
             .focusable()
             .tab_stop(true)
             .focus_visible(charts::focus_ring)

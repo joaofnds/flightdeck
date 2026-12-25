@@ -1,6 +1,6 @@
 use gpui::px;
 
-use super::{DRAWER_WIDTH, Laid, PADDING, laid};
+use super::{DRAWER_WIDTH, Laid, laid};
 use crate::live_board::Module;
 use crate::live_graphs::shipped;
 
@@ -27,7 +27,7 @@ fn the_tiles_stand_apart_inside_the_drawer() {
     let laid = drawer();
 
     for (index, (_, tile)) in laid.tiles.iter().enumerate() {
-        assert!(tile.right() <= px(DRAWER_WIDTH - 2.0 * PADDING));
+        assert!(tile.right() <= px(DRAWER_WIDTH));
         assert!(tile.bottom() <= px(laid.height));
         for (_, before) in &laid.tiles[..index] {
             assert!(!tile.intersects(before), "{tile:?} covers {before:?}");

@@ -1003,7 +1003,7 @@ pub(crate) fn execute(
         "happened" => execute_happened(word(words, 1)?, dashboard, cx),
         "accessibility" => tree::step(words, dashboard, window, cx),
         "motion" => motion::execute(word(words, 1)?, dashboard, cx),
-        "capture" => capture::capture(window, word(words, 1)?),
+        "capture" => capture::capture(word(words, 1)?, dashboard, window, cx),
         "film" => film::execute(words, window, cx),
         "move" => execute_move(words, dashboard, window, cx),
         _ => actions::execute(words, dashboard, window, cx),

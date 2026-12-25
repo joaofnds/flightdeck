@@ -1,5 +1,6 @@
 //! The picture macOS shows of the window, with the layers `screenshot` leaves out.
-use gpui::Window;
+use gpui::{App, Bounds, Entity, Pixels, Window};
+use num_traits::ToPrimitive;
 use objc2_core_foundation::{CFRetained, CGFloat, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{
     CGBitmapContextCreate, CGColorSpace, CGContext, CGImage, CGImageAlphaInfo,
@@ -7,9 +8,19 @@ use objc2_core_graphics::{
 };
 use serde_json::{Value, json};
 
+use crate::live_dashboard::LiveDashboard;
+
 /// Saves the window to `path` as it stands on the screen. Its colors are the numbers the display
 /// is sent, as the window's own drawing sends them.
-pub(super) fn capture(window: &Window, path: &str) -> Result<Value, String> {
+///
+/// Names the charts that have curves and show one color all over, as one does that something the
+/// window draws covers.
+pub(super) fn capture(
+    path: &str,
+    dashboard: &Entity<LiveDashboard>,
+    window: &Window,
+    cx: &App,
+) -> Result<Value, String> {
     let number = window_number(window)?;
     let picture = window_picture(number).ok_or("macOS gave no picture of the window")?;
     let pixels = pixels(&picture, 1)?;
@@ -17,7 +28,31 @@ pub(super) fn capture(window: &Window, path: &str) -> Result<Value, String> {
         .save(path)
         .map_err(|error| format!("{path}: {error}"))?;
 
-    Ok(json!({"path": path, "width": pixels.width(), "height": pixels.height()}))
+    let points = f32::from(window.viewport_size().width);
+    let scale = pixels.width().to_f32().unwrap_or(f32::MAX) / points;
+    let charts = dashboard.read(cx).plots.curved();
+    let blank = charts
+        .iter()
+        .filter(|(_, plot)| blank(&pixels, plot, scale));
+    Ok(json!({
+        "path": path,
+        "width": pixels.width(),
+        "height": pixels.height(),
+        "blank": blank.map(|(id, _)| id).collect::<Vec<_>>(),
+    }))
+}
+
+/// Whether `pixels`, `scale` of them a point, have one color all over `plot`.
+fn blank(pixels: &image::RgbaImage, plot: &Bounds<Pixels>, scale: f32) -> bool {
+    let place = |length: Pixels| (f32::from(length) * scale).round().to_u32().unwrap_or(0);
+    let columns = place(plot.left())..place(plot.right()).min(pixels.width());
+    let rows = place(plot.top())..place(plot.bottom()).min(pixels.height());
+    let mut colors = rows.flat_map(|row| {
+        let columns = columns.clone();
+        columns.map(move |column| pixels.get_pixel(column, row))
+    });
+    let first = colors.next();
+    first.is_some_and(|first| colors.all(|color| color == first))
 }
 
 /// What macOS knows the shown window by.

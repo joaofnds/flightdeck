@@ -1,6 +1,7 @@
 //! What the harness reads of the plots: where each stands, what it shows and what draws it.
 use std::time::Instant;
 
+use gpui::{Bounds, Pixels};
 use serde_json::{Value, json};
 
 use super::time::seconds_f64;
@@ -56,6 +57,19 @@ impl Plots {
             plotted.content.strip.origin() - across
         };
         Some((left + measure.width) / measure.pixels_per_second)
+    }
+
+    /// The charts with a curve and the part of their plots in view, by their keys.
+    pub(crate) fn curved(&self) -> Vec<(String, Bounds<Pixels>)> {
+        let charts = self.charts.borrow();
+        let drawn = charts.iter().filter(|(_, chart)| chart.plots);
+        let curved = drawn.filter_map(|(key, chart)| {
+            let plotted = chart.plotted.as_ref()?;
+            let place = &chart.placed;
+            let seen = place.plot.get().intersect(&place.mask.get());
+            (plotted.content.curves() && !seen.is_empty()).then(|| (key.clone(), seen))
+        });
+        curved.collect()
     }
 
     /// Where each chart stands on the screen at `now`, by its key.

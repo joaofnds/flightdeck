@@ -343,10 +343,12 @@ five seconds for the readings and reports in `settled` whether they arrived. Wit
 the path it waits for nothing, so it shows what a reader sees between a press and its result, and
 `settled` says whether the page had its readings by then.
 `capture PATH` saves the shown window as it stands on the screen, with the charts as the layers show
-them, at once and without waiting for readings. `film start FOLDER` saves a picture there, half the
-window's size, each time the screen changes, for 20 seconds or until `film stop`, which answers how
-many it took. Its files are numbered and named by the milliseconds since it began, so a flash of
-one frame between a press and its result is a picture to look at. Both refuse a hidden window.
+them, at once and without waiting for readings. It names under `blank` each chart that has a curve
+and shows one color all over, as a chart does under something the window draws. `film start FOLDER`
+saves a picture there, half the window's size, each time the screen changes, for 20 seconds or until
+`film stop`, which answers how many it took. Its files are numbered and named by the milliseconds
+since it began, so a flash of one frame between a press and its result is a picture to look at. Both
+refuse a hidden window.
 Builds without the feature refuse `--control`.
 
 A live window whose readings are known beforehand is one that plays a text.
