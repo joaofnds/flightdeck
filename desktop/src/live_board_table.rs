@@ -248,7 +248,7 @@ impl LiveDashboard {
         let note = div()
             .min_w_0()
             .truncate()
-            .text_color(rgb(ink::VALUE))
+            .text_color(rgb(ink::LABEL))
             .child(self.board_table_note());
         if self.edit().is_some() {
             return module_heading(self.board_table_title())
@@ -258,8 +258,8 @@ impl LiveDashboard {
 
         heading_row()
             .child(self.board_table_lists(cx))
-            .child(note)
-            .child(div().ml_auto())
+            // Beside the lists it would read as one more of them.
+            .child(note.ml_auto())
             .children(self.board.table.find.clone())
     }
 
@@ -396,7 +396,7 @@ impl LiveDashboard {
         match table.and_then(|table| table.second) {
             Some(second) => format!("at {}", clock(second, true)),
             // The bar over it gives the range.
-            None => "averages".into(),
+            None => "range averages".into(),
         }
     }
 
