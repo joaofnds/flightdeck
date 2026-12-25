@@ -23,7 +23,10 @@ fn a_reading_shows_the_state_it_puts_its_row_in() {
         [Some("Normal"), Some("Warning"), Some("Critical")]
     );
     assert_eq!(fans, [Some("Off"), Some("Running")]);
-    assert_eq!(battery, [Some("In use"), Some("At rest"), Some("Charging")]);
+    assert_eq!(
+        battery,
+        [Some("In use"), Some("Not in use"), Some("Charging")]
+    );
 }
 
 #[test]
@@ -44,13 +47,13 @@ fn a_level_macos_does_not_name_shows_no_state() {
 }
 
 #[test]
-fn a_battery_at_rest_reads_a_little_either_way() {
+fn a_battery_not_in_use_reads_a_little_either_way() {
     // Goal: the noise of a full battery is not taken for work. Method: the readings beside the
     // least that counts.
     let under = BATTERY_WATTS_MIN - 0.01;
 
-    assert_eq!(word(StateRow::Battery, -under), Some("At rest"));
-    assert_eq!(word(StateRow::Battery, under), Some("At rest"));
+    assert_eq!(word(StateRow::Battery, -under), Some("Not in use"));
+    assert_eq!(word(StateRow::Battery, under), Some("Not in use"));
     assert_eq!(word(StateRow::Battery, -BATTERY_WATTS_MIN), Some("In use"));
     assert_eq!(word(StateRow::Battery, BATTERY_WATTS_MIN), Some("Charging"));
 }

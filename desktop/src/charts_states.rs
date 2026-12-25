@@ -49,7 +49,11 @@ impl StateRow {
                 ("Sleeping", HIGHEST),
             ],
             Self::Fans => &[("Off", CALM), ("Running", WORKING)],
-            Self::Battery => &[("In use", DRAWN), ("At rest", CALM), ("Charging", WORKING)],
+            Self::Battery => &[
+                ("In use", DRAWN),
+                ("Not in use", CALM),
+                ("Charging", WORKING),
+            ],
         }
     }
 
