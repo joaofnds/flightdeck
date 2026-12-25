@@ -15,6 +15,7 @@ use crate::charts;
 use crate::live_board::{MODULE_PADDING, Module, Sort, ink};
 use crate::live_board_format::ChartFormat;
 use crate::live_chart_view::edit_view::REMOVE_ROOM;
+use crate::live_controls::whole_parts;
 use crate::live_dashboard::LiveDashboard;
 use crate::live_dashboards::APPS_ROUTE;
 use crate::live_projection::{AppKeyed, BoardTable};
@@ -24,6 +25,7 @@ use crate::live_simple::{Heard, Part, When, flow_note, format_of};
 /// What the module is called.
 pub(crate) const FLOW_TITLE: &str = "Where it went";
 const TOP: f32 = 42.0;
+const NOTE_HEIGHT: f32 = 20.0;
 /// The room at each side of the words of a button in the heading.
 const BUTTON_PADDING: f32 = 6.0;
 /// The bar each end of a band closes with, in the band's full color.
@@ -176,11 +178,11 @@ impl LiveDashboard {
                         heading.right(px(REMOVE_ROOM))
                     })
                     .child(
-                        div()
+                        whole_parts(NOTE_HEIGHT)
                             .min_w_0()
-                            .truncate()
+                            .gap_x(px(4.0))
                             .text_color(rgb(ink::VALUE))
-                            .child(flow_note(format, whole, &when)),
+                            .children(flow_note(format, whole, &when)),
                     )
                     .child(if self.simple_shown() {
                         see_all(cx).into_any_element()
@@ -404,9 +406,10 @@ impl LiveDashboard {
             }
             said_share
         });
+        let note = flow_note(format, lines.last().and_then(|line| line.value), &when);
         serde_json::json!({
             "part": part.name(),
-            "note": flow_note(format, lines.last().and_then(|line| line.value), &when),
+            "note": note.join(" "),
             "shares": shares.collect::<Vec<_>>(),
         })
     }

@@ -9,6 +9,18 @@ pub(crate) fn surface() -> gpui::Div {
     div().rounded(px(MODULE_RADIUS)).bg(rgb(ink::MODULE))
 }
 
+/// A line `height` tall of a few parts, each of which stands whole or not at all. One without room
+/// beside those before it goes to a line below, which the height hides.
+pub(crate) fn whole_parts(height: f32) -> gpui::Div {
+    div()
+        .flex()
+        .flex_wrap()
+        .h(px(height))
+        .line_height(px(height))
+        .overflow_hidden()
+        .whitespace_nowrap()
+}
+
 /// A button on the page itself, named `label`, which the keyboard reaches by Tab.
 pub(crate) fn action(label: &str) -> gpui::Stateful<gpui::Div> {
     div()

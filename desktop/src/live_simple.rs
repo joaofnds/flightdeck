@@ -710,14 +710,15 @@ fn missed(readings: &Readings, line: &Heard) -> Option<String> {
         .then(|| format!("There is no reading for {} of that time.", lasted(unread)))
 }
 
-/// What the whole Mac or the App singled out used, beside the title of the module that splits it.
-pub(crate) fn flow_note(format: ChartFormat, whole: Option<f32>, when: &When) -> String {
+/// What the whole Mac or the App singled out used, beside the title of the module that splits it,
+/// and when.
+pub(crate) fn flow_note(format: ChartFormat, whole: Option<f32>, when: &When) -> [String; 2] {
     let Some(whole) = whole else {
-        return String::new();
+        return Default::default();
     };
     let average = if when.second { "" } else { "average " };
     let reading = format.reading(Some(whole));
-    format!("{average}{reading} {}", when.words)
+    [format!("{average}{reading}"), when.words.clone()]
 }
 
 fn unread(readings: &Readings) -> Spoken {

@@ -11,8 +11,10 @@ use crate::live_board::{
 };
 use crate::live_board_format::reads_little;
 use crate::live_dashboard::LiveDashboard;
-use crate::live_projection::{AppKeyed, owner_name};
+use crate::live_projection::{AppKeyed, REST_OF_MAC, owner_name};
 
+/// What a row calls the rest of the Mac where it has no other room to name an owner.
+const REST_SHORT: &str = "Rest";
 const KEY_ROW_GAP: f32 = 8.0;
 const SWATCH_GAP: f32 = 5.0;
 const SWATCH_WIDTH: f32 = 8.0;
@@ -282,24 +284,54 @@ fn key_fit(names: &[f32], readings: &[f32], (beside, room): (f32, f32)) -> (usiz
 fn key_folded(keys: &[KeyText], (beside, room): (f32, f32)) -> Vec<KeyText> {
     let owners = keys.iter().take_while(|key| !key.remains).count();
     let (named, remaining) = keys.split_at(owners);
-    let width = |key: &KeyText| text_width(&key.name, KEY_TEXT_SIZE);
-    let remaining_widths: Vec<f32> = remaining.iter().map(width).collect();
-    let fits = |count: &usize| {
-        let mut widths: Vec<f32> = named[..*count].iter().map(width).collect();
-        widths.extend(&remaining_widths);
-        names_fit(&widths, &vec![beside; widths.len()], room).0 == widths.len()
-    };
-    let count = (0..=owners).rev().find(fits);
-    let Some(count) = count.filter(|count| *count < owners && !remaining.is_empty()) else {
+    if named.is_empty() || remaining.is_empty() {
+        return keys.to_vec();
+    }
+    let short: Vec<KeyText> = remaining.iter().map(key_short).collect();
+    let fits = |remaining: &[KeyText]| key_owners_fit(named, remaining, (beside, room));
+    let whole = fits(remaining).filter(|count| *count > 0);
+    let folded = whole.map(|count| (count, remaining));
+    let folded = folded.or_else(|| Some((fits(&short)?.min(1), &short[..])));
+    let Some((count, remaining)) = folded else {
         return keys.to_vec();
     };
 
     let mut folded = [&named[..count], remaining].concat();
+    if count == owners {
+        return folded;
+    }
     let others = &mut folded[count];
     others.sums = true;
     // It read what those the key names in more room did not, which this row says of nobody.
     others.reading.clear();
     folded
+}
+
+/// `key` by the shortest name that still says what it stands for.
+fn key_short(key: &KeyText) -> KeyText {
+    let mut short = key.clone();
+    if short.name == REST_OF_MAC {
+        short.name = REST_SHORT.into();
+    }
+    short
+}
+
+/// How many of the owners `named`, from the first, stand in a row of `room` with `remaining` whole
+/// after them. None where not even those fit.
+fn key_owners_fit(
+    named: &[KeyText],
+    remaining: &[KeyText],
+    (beside, room): (f32, f32),
+) -> Option<usize> {
+    let width = |key: &KeyText| text_width(&key.name, KEY_TEXT_SIZE);
+    let longest = remaining.iter().map(width).fold(0.0, f32::max);
+    let fits = |count: &usize| {
+        let shown = named[..*count].iter().chain(remaining);
+        let widths: Vec<f32> = shown.map(width).collect();
+        let (fit, name_max) = names_fit(&widths, &vec![beside; widths.len()], room);
+        fit == widths.len() && name_max >= longest
+    };
+    (0..=named.len()).rev().find(fits)
 }
 
 /// As `key_fit`, with room for the count of the names left out where the row has none for all.

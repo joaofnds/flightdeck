@@ -18,7 +18,7 @@ use crate::chart_axes::{
 use crate::charts::paint_time_grid;
 use crate::live_board::ink;
 use crate::live_board_table::rows_fade;
-use crate::live_controls::surface;
+use crate::live_controls::{surface, whole_parts};
 use crate::live_projection::app_name;
 use crate::live_projection::files_projection::AppColors;
 use num_traits::ToPrimitive;
@@ -299,20 +299,13 @@ fn result_cells(cells: ResultCells) -> Div {
 
 /// The program a process ran and, quieter, the App it ran for where the row has room for all of it.
 fn result_named(program: String, app: String) -> Div {
-    div()
-        .flex()
-        // An App without room beside the program goes to a line below, which the height hides.
-        .flex_wrap()
-        .h(px(NAME_HEIGHT))
-        .line_height(px(NAME_HEIGHT))
-        .overflow_hidden()
+    whole_parts(NAME_HEIGHT)
         .gap_x(px(8.0))
         .child(div().max_w_full().truncate().child(program))
         .children((!app.is_empty()).then(|| {
             div()
                 .debug_selector(|| "process-app".into())
                 .flex_shrink_0()
-                .whitespace_nowrap()
                 .text_color(rgb(ink::LABEL))
                 .child(app)
         }))

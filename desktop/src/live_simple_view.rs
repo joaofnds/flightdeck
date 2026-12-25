@@ -16,6 +16,7 @@ use crate::live_board::{Grid, Module, Placed, frame, ink, modules};
 use crate::live_board_bar::HEIGHT as BAR_HEIGHT;
 use crate::live_board_ids as id;
 use crate::live_chart_view::board_view::keyed;
+use crate::live_controls::whole_parts;
 use crate::live_dashboard::{LiveDashboard, STRIP_HEIGHT};
 use crate::live_plot::{Look, Shown};
 use crate::live_simple::{self, Heard, Part, Readings, SIMPLE_ROUTE, Spoken, When, format_of};
@@ -211,6 +212,8 @@ impl LiveDashboard {
     }
 
     /// The lines of `panel` alone, too small to read a value from, with its plot at `bounds`.
+    /// The chart of `panel` alone in `bounds`. It lies under what the window draws, so whatever
+    /// stands behind it there has to let it through, as `ink::over_window` does.
     pub(super) fn mini_chart(
         &self,
         panel: &std::rc::Rc<Panel>,
@@ -250,16 +253,9 @@ impl LiveDashboard {
             HEADLINE_SIZE_LONG
         };
         let selector = format!("simple-headline:{}", spoken.headline);
-        // A sentence that does not fit wraps under the line, which hides it whole.
         let line = |sentences: &Vec<String>| {
-            div()
-                .h(px(20.0))
-                .line_height(px(20.0))
-                .flex()
-                .flex_wrap()
+            whole_parts(20.0)
                 .gap_x(px(4.0))
-                .overflow_hidden()
-                .whitespace_nowrap()
                 .children(sentences.iter().map(|text| div().child(text.clone())))
         };
 

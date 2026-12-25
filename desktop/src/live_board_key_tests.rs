@@ -68,12 +68,16 @@ fn a_stack_names_as_many_owners_as_its_row_has_room_for() {
 
     let remaining = ["Other apps", "Rest of the Mac"];
     assert_eq!(
-        rows[0],
-        [&["node", "rustc", "OrbStack"][..], &remaining].concat()
+        rows[..5],
+        [
+            [&["node", "rustc", "OrbStack"][..], &remaining].concat(),
+            [&["node", "rustc"][..], &remaining].concat(),
+            [&["node"][..], &remaining].concat(),
+            // An owner says more than the whole name of the rest does.
+            vec!["node", "Other apps", "Rest"],
+            vec!["Other apps", "Rest"],
+        ]
     );
-    assert_eq!(rows[1], [&["node", "rustc"][..], &remaining].concat());
-    assert_eq!(rows[2], [&["node"][..], &remaining].concat());
-    assert_eq!(rows[3], remaining);
 }
 
 #[test]
