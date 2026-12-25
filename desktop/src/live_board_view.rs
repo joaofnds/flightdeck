@@ -298,7 +298,7 @@ impl LiveDashboard {
     }
 
     /// What stands in the plot of `panel` in place of lines, none where they need no word.
-    pub(super) fn board_chart_notice(&self, panel: &Panel) -> Option<&str> {
+    pub(crate) fn board_chart_notice(&self, panel: &Panel) -> Option<&str> {
         if let Drawing::Refused(reason) = &self.board_graph(&panel.id).drawing {
             return Some(reason);
         }
@@ -309,7 +309,8 @@ impl LiveDashboard {
         if !self.board_unread(panel) {
             return None;
         }
-        let absent = panel.lines.iter().any(|line| !line.absent.is_empty());
+        let absent = |line: &crate::data::Line| !line.absent.is_empty() && !line.unread();
+        let absent = panel.lines.iter().any(absent);
         Some(if absent { NOT_RUNNING } else { "No readings" })
     }
 
@@ -497,7 +498,8 @@ impl LiveDashboard {
             return false;
         };
         if self.board_averages() {
-            return !series.absent.is_empty() && series.values.iter().all(Option::is_none);
+            let read = series.unread() || series.values.iter().any(Option::is_some);
+            return !series.absent.is_empty() && !read;
         }
         if let Some(now) = self.files_board_now(&panel.id, &series.name) {
             let newest = now.values.len().checked_sub(1);

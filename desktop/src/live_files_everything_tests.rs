@@ -29,6 +29,12 @@ pub(super) fn recording(label: &str) -> PathBuf {
 
 /// Appends tick `tick` of the board's recording, with Surge in it where it `surges`.
 pub(super) fn append_tick(appender: &mut Appender, tick: u64, surges: bool) {
+    append_tick_holding(appender, tick, surges.then_some(2 << 30));
+}
+
+/// Appends the same tick with Surge holding `surge` bytes where it ran, none where it had exited by
+/// the time macOS was asked.
+pub(super) fn append_tick_holding(appender: &mut Appender, tick: u64, surge: Option<i64>) {
     let mut second = Second::new();
     tick_at(&mut second, MORNING + tick, tick);
     for (cpu, busy) in [(0, 50.0), (1, 25.0)] {
@@ -40,8 +46,8 @@ pub(super) fn append_tick(appender: &mut Appender, tick: u64, surges: bool) {
         ]);
     }
     second.processes.push(process(0, SECOND_NS / 4, 1 << 30));
-    if surges {
-        second.processes.push(process(1, SECOND_NS / 2, 2 << 30));
+    if let Some(footprint) = surge {
+        second.processes.push(process(1, SECOND_NS / 2, footprint));
     }
     assert_eq!(appender.append(&second, two_apps), Outcome::Written);
 }

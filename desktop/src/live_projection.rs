@@ -266,6 +266,7 @@ fn panel_lines<O: Observations + ?Sized>(
             scant: scant(&measured),
             idle: Vec::new(),
             absent: Vec::new(),
+            unread: Vec::new(),
             combined: None,
             owner: None,
             machine: None,

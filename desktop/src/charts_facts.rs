@@ -201,21 +201,22 @@ struct LineReading {
     first: u64,
     seconds: u64,
     /// None where the line was read idle, which has no value, and where the process it draws alone
-    /// was not running.
+    /// was not running or gave it nothing.
     value: Option<f32>,
-    /// Whether that process was not running.
+    /// Whether that process was not running or gave it nothing.
     absent: bool,
 }
 
 impl LineReading {
-    /// What the reading adds to a mean of the window. A process that was not running used nothing,
-    /// as the table's means over the range count it.
+    /// What the reading adds to a mean of the window. A process counts as having used nothing where
+    /// it was not running or gave no reading, as the table's means over the range count it.
     fn used(&self) -> Option<f32> {
         self.value.or(self.absent.then_some(0.0))
     }
 }
 
-/// What line `line` of `panel` read over the chart's window.
+/// What line `line` of `panel` read over the chart's window, nothing where a process that ran gave
+/// it no reading at all.
 fn line_readings(panel: &Panel, line: usize) -> impl Iterator<Item = LineReading> {
     let read = panel_clock(panel).and_then(|clock| {
         let readings = ClockedReadings {
@@ -224,7 +225,10 @@ fn line_readings(panel: &Panel, line: usize) -> impl Iterator<Item = LineReading
             places: panel.places.as_deref(),
             lower: 0,
         };
-        Some((readings, panel.lines.get(line)?))
+        Some((
+            readings,
+            panel.lines.get(line).filter(|line| !line.unread())?,
+        ))
     });
     read.into_iter().flat_map(|(readings, line)| {
         let window = readings.clock.window;
@@ -236,7 +240,7 @@ fn line_readings(panel: &Panel, line: usize) -> impl Iterator<Item = LineReading
             // Runs whose clocks overlap read a second twice, and it counts once.
             let start = covered.start.max(read_to);
             let end = covered.end.min(window.end);
-            let absent = line.absent_at(index);
+            let absent = line.absent_at(index) || line.unread.binary_search(&index).is_ok();
             let read = value.is_some() || absent || line.idle_at(index);
             if start >= end || !window.contains(&second) || !read {
                 return None;

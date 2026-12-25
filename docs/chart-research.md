@@ -737,7 +737,8 @@ things follow, the last two by inference:
      it started and ended, which is what a reader who follows one looks for. Means over the range
      still count those seconds as nothing used, so that they agree with the table. An App keeps its
      zeros, since the processes of a build come and go within a second and breaks at each would
-     leave dots.
+     leave dots. Where one graph read the process in a second and another did not, as when it exited
+     before macOS was asked for its memory, the other says "No reading" there, since it did run.
    - A graph of states fills a row for each thing that is in one state at a time, such as the memory
      pressure, from where it entered the state to where it left it, with the state's name inside.
      The state each row spends most of its time in is dark, so the others stand out. A missed second

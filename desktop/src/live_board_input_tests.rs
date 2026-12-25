@@ -1,4 +1,6 @@
 //! What a pointer, a key and a picked range do on the board.
+use std::path::PathBuf;
+
 use gpui::{Entity, Modifiers, MouseButton, Pixels, Point, TestAppContext, VisualTestContext};
 
 use super::everything_tests::recording;
@@ -33,9 +35,13 @@ struct Board {
 impl Board {
     /// The board over the six seconds from `MORNING`, the fourth of which was missed.
     fn open(cx: &mut TestAppContext, label: &str) -> Self {
+        Self::open_on(cx, recording(label))
+    }
+
+    /// The board over the same six seconds of `recording`.
+    fn open_on(cx: &mut TestAppContext, recording: PathBuf) -> Self {
         let clock = MORNING + 6;
-        let (page, mut context) =
-            window_from_files_on(cx, EVERYTHING_ROUTE, recording(label), clock);
+        let (page, mut context) = window_from_files_on(cx, EVERYTHING_ROUTE, recording, clock);
         page.update(&mut context, |page, cx| {
             page.board_find_begin(cx);
             page.set_range(crate::time_range::Range::Last(6), cx);

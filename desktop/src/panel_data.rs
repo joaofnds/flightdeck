@@ -117,6 +117,11 @@ pub struct Line {
     /// alone, which was not running. Empty on every other line.
     #[serde(skip)]
     pub absent: Vec<usize>,
+    /// The points, in index order, whose tick read the process the line draws alone and gave the
+    /// line nothing, as macOS gives no memory of a process that has exited. Empty on every other
+    /// line.
+    #[serde(skip)]
+    pub unread: Vec<usize>,
     /// Which App points combine several ticks, shared by lines of the same measure.
     #[serde(skip)]
     pub combined: Option<Arc<[bool]>>,
@@ -142,6 +147,12 @@ impl Line {
     /// Whether the process the line draws alone was not running at `index`.
     pub fn absent_at(&self, index: usize) -> bool {
         self.absent.binary_search(&index).is_ok()
+    }
+
+    /// Whether the process the line draws alone ran and the line has no reading of it, so nothing
+    /// says how much it used.
+    pub fn unread(&self) -> bool {
+        !self.unread.is_empty() && self.values.iter().all(Option::is_none)
     }
 
     /// Evidence for a point that lost observations, including a point with no value.

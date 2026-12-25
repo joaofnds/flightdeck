@@ -1,7 +1,10 @@
 //! What singling an App out does to the graphs, the table and Where it went.
 use gpui::TestAppContext;
+use recording_files::lifecycle::Recording;
 
+use super::super::everything_tests::append_tick_holding;
 use super::{Board, MORNING};
+use crate::live_projection::files_projection::tests::{appender_start, recording_path};
 
 impl Board {
     /// The layers of the graph `id` and the line they end at, each with its color.
@@ -90,6 +93,41 @@ fn pressing_a_process_draws_it_alone_in_every_graph(cx: &mut TestAppContext) {
 
     let after = (board.layers("board-cpu"), board.layers("board-memory"));
     assert_eq!(after, before);
+    board.close();
+}
+
+#[gpui::test]
+fn a_process_whose_memory_was_never_read_is_not_said_to_have_rested(cx: &mut TestAppContext) {
+    // Goal: no graph says a process did not run in a second another graph shows its work in.
+    // Method: follow Surge, which exited in the last second before its memory was read, and read
+    // the memory graph at that second, at one before Surge ran, and over a range that holds both.
+    let path = recording_path("single-unread");
+    let mut appender = appender_start(&Recording::open(&path).unwrap(), [1; 16]);
+    for tick in 0..6 {
+        append_tick_holding(&mut appender, tick, (tick == 5).then_some(0));
+    }
+    appender.close();
+    let mut board = Board::open_on(cx, path);
+    board.press("board-lists:Processes");
+    board.press("board-app:surge");
+    let notice = |board: &Board| {
+        board.page.read_with(&board.context, |page, _| {
+            let mut panels = page.panels.iter();
+            let panel = panels.find(|panel| panel.id == "board-memory").unwrap();
+            page.board_chart_notice(panel).map(str::to_owned)
+        })
+    };
+
+    assert!(board.shows("board-reading:board-cpu:0.50 of 2 cores now"));
+    assert!(board.shows("board-reading:board-memory:No reading"));
+    assert_eq!(notice(&board).as_deref(), Some("No readings"));
+    board.point_at("board-memory-plot", MORNING + 2);
+    assert!(board.shows("chart-tooltip-row:board-memory:surge 101:Not running"));
+    board.point_at("board-memory-plot", MORNING + 5);
+    assert!(board.shows("chart-tooltip-row:board-memory:surge 101:No reading"));
+
+    board.drag("board-cpu-plot", MORNING + 1, MORNING + 5);
+    assert!(board.shows("board-reading:board-memory:No reading"));
     board.close();
 }
 

@@ -66,6 +66,22 @@ fn a_process_counts_as_nothing_used_in_the_seconds_it_was_not_running() {
 }
 
 #[test]
+fn a_process_that_gave_no_reading_used_nobody_knows_how_much() {
+    // Goal: a process whose memory macOS never gave has no mean of zero, and one that gave it
+    // until its last second keeps the mean the table gives. Method: read neither of two seconds of
+    // a process that ran in the second one alone, then the first of two it ran in.
+    let mut panel = chart(&[(0, None), (1, None)]);
+    (panel.lines[0].absent, panel.lines[0].unread) = (vec![0], vec![1]);
+
+    assert_eq!(line_facts(&panel, 0, px(WIDE)), LineFacts::default());
+    assert_eq!(line_mean(&panel, 0), None);
+
+    panel.lines[0].values[0] = Some(3.0);
+    panel.lines[0].absent.clear();
+    assert_eq!(line_mean(&panel, 0), Some(1.5));
+}
+
+#[test]
 fn a_chart_with_no_reading_comes_to_nothing() {
     // Goal: words beside an empty chart have no number to give.
     // Method: read a chart without points, one whose only point was missed, and a line the chart

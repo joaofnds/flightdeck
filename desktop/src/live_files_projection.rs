@@ -26,13 +26,13 @@ pub(crate) mod board_charts;
 #[path = "live_files_projection_tests.rs"]
 pub(crate) mod tests;
 
-use apps::board_total_lines;
 pub use apps::{
     AppColors, AppKeyed, BoardApp, BoardAsked, BoardLeaders, BoardRanks, BoardTable,
     COLORS_KEPT_BYTES_MAX, ColorsKept, NO_APP, Opened, OwnersDrawn, TABLE_MEASURES, TableList,
     TableListed, app_display_name, app_measures, app_name, apps_question, board_asks, board_leader,
     board_ranked, board_rankings, owner_name,
 };
+use apps::{board_total_lines, process_unread_mark};
 
 /// The width of a chart's plot at the default window, in a Retina display's device pixels
 /// (docs/recording-format.md, Which level a chart reads), at which the minutes it draws read each
@@ -415,14 +415,11 @@ fn files_panels(
         };
         panels.push(Rc::new(panel));
     }
-    for owners in owners {
-        panels.push(Rc::new(owners.panel(
-            &domain,
-            &drawn,
-            &coordinates,
-            shown,
-        )?));
-    }
+    let by_owner = owners.iter();
+    let by_owner = by_owner.map(|owners| owners.panel(&domain, &drawn, &coordinates, shown));
+    let mut by_owner = by_owner.collect::<Result<Vec<_>, _>>()?;
+    process_unread_mark(owners, &mut by_owner);
+    panels.extend(by_owner.into_iter().map(Rc::new));
     Ok(panels)
 }
 

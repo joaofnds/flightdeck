@@ -287,6 +287,30 @@ fn line_names_assert_apart(lines: &[Reading]) {
     }
 }
 
+/// Tells the points at which the process singled out was not running from those that gave a chart
+/// no reading of it. A process that has exited by the tick that finds it gives its work and no
+/// memory, so only the charts together say that it ran. The charts of `panels`, which `drawn`
+/// describe, stand on the same points.
+pub(super) fn process_unread_mark(drawn: &[OwnersDrawn], panels: &mut [Panel]) {
+    assert_eq!(drawn.len(), panels.len());
+    let alone = drawn.iter().zip(panels);
+    let alone = alone.filter(|(drawn, _)| drawn.process_alone());
+    let mut lines: Vec<_> = alone.flat_map(|(_, panel)| &mut panel.lines).collect();
+    let mut ran = BTreeSet::new();
+    for line in &lines {
+        let read = line.values.iter().enumerate();
+        ran.extend(read.filter_map(|(index, value)| value.is_some().then_some(index)));
+    }
+
+    for line in &mut lines {
+        line.absent.retain(|index| !ran.contains(index));
+        let values = &line.values;
+        let unread = ran.iter().copied();
+        let unread = unread.filter(|index| values.get(*index).is_some_and(Option::is_none));
+        line.unread = unread.collect();
+    }
+}
+
 impl OwnersDrawn {
     /// The chart with its lines and no readings.
     pub(super) fn empty_panel(&self) -> Result<Panel, String> {
@@ -320,9 +344,7 @@ impl OwnersDrawn {
                 .collect(),
         };
         let lines = &self.specification.lines;
-        let process_alone =
-            self.specification.board.alone && matches!(&self.keys[..], [(KeyKind::Process, _)]);
-        let stack = board::StackObservations::of(observations, lines, process_alone)?;
+        let stack = board::StackObservations::of(observations, lines, self.process_alone())?;
         let mut panel = panels_panel(&self.specification, domain, &stack, coordinates)?;
         for line in &mut panel.lines {
             line.absent = stack.absent(line);
@@ -337,6 +359,11 @@ impl OwnersDrawn {
         }
         self.own_put(&mut panel);
         Ok(panel)
+    }
+
+    /// Whether the chart draws one process alone, which has a start and an end.
+    fn process_alone(&self) -> bool {
+        self.specification.board.alone && matches!(&self.keys[..], [(KeyKind::Process, _)])
     }
 
     /// Puts what each line is known by in the panel.
