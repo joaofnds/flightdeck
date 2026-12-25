@@ -100,3 +100,27 @@ fn an_app_opened_says_that_it_loads_only_once_that_takes_long(cx: &mut TestAppCo
     assert_eq!(table_names(&board), ["Steady", "Surge", "- surge"]);
     board.close();
 }
+
+#[gpui::test]
+fn a_graph_that_is_to_follow_an_app_never_says_it_shows_the_whole_mac(cx: &mut TestAppContext) {
+    // Goal: "Whole Mac" stands on the graphs that cannot follow the App singled out, and never
+    // flashes on the others while they are read for it.
+    // Method: single Surge out, and look at a graph of each kind before the files are read for it
+    // and after.
+    let mut board = Board::open(cx, "between-singled");
+    let surge = board.surge();
+    let says = |board: &mut Board| {
+        ["board-whole-mac:board-cores", "board-whole-mac:board-cpu"]
+            .map(|selector| board.shows(selector))
+    };
+
+    board.page.update(&mut board.context, |page, cx| {
+        page.board_single_out(&surge, cx);
+    });
+    let meanwhile = says(&mut board);
+    board.context.run_until_parked();
+
+    assert_eq!(meanwhile, [true, false]);
+    assert_eq!(says(&mut board), [true, false]);
+    board.close();
+}

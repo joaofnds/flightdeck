@@ -563,7 +563,7 @@ impl LiveDashboard {
                 .board_chart_facts(self.board_graph(&panel.id))
                 .filter(|_| !self.simple_shown() && keyed != Keyed::Singled),
             whole_mac: self.board_singled().is_some()
-                && !panel.board.alone
+                && !self.board_singles(&panel.id)
                 && !panel.lines.is_empty()
                 && !awaits,
         }

@@ -52,6 +52,12 @@ impl LiveDashboard {
         }
     }
 
+    /// Whether the graph `id` draws what the dashboard singles out alone, as soon as it is read.
+    pub(crate) fn board_singles(&self, id: &str) -> bool {
+        let split = self.board_graphs().split(id);
+        split.is_some_and(|split| split.by != By::Executable)
+    }
+
     /// Singles `app` out, an App or a process, or lets it go where it is the one that is.
     pub(crate) fn board_single_out(&mut self, app: &AppKeyed, cx: &mut Context<Self>) {
         assert!(!self.simple_shown());
