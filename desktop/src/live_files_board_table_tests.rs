@@ -40,6 +40,30 @@ fn the_list_of_processes_keeps_the_biggest_of_each_reading_and_the_work_of_the_o
 }
 
 #[test]
+fn the_process_the_graphs_follow_stands_apart_however_little_it_did() {
+    // Goal: a process followed from the search is in the list beside its graphs.
+    // Method: list more than are kept apart, and color the one that read least.
+    let count = i32::try_from(3 * PROCESSES_APART_MAX).unwrap();
+    let mut every: Vec<_> = (1..=count)
+        .map(|pid| BoardApp {
+            cores: Some(f64::from(pid)),
+            ..process(pid, f64::from(pid))
+        })
+        .collect();
+    assert!(!kept_apart(&every, 1));
+
+    every[0].color = Some("#ffffff");
+
+    assert!(kept_apart(&every, 1));
+}
+
+/// Whether the list of `every` process shows the one of PID `pid`.
+fn kept_apart(every: &[BoardApp], pid: i32) -> bool {
+    let kept = TableList::Processes.kept(every.to_vec());
+    kept.iter().any(|owner| owner.pid == Some(pid))
+}
+
+#[test]
 fn a_few_processes_all_stand_apart() {
     // Goal: no row of others stands under a list that leaves none out.
     // Method: list two processes.

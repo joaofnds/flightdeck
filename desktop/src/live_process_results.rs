@@ -18,6 +18,12 @@ use crate::live_controls::surface;
 use crate::live_projection::app_name;
 use num_traits::ToPrimitive;
 
+/// A process that ran in less than one part in this many of a range is a sliver of its graphs.
+const SLIVER_SHARE: u64 = 8;
+/// The fewest seconds shown around a process.
+const AROUND_SECONDS_MIN: u64 = 60;
+/// How near the end of a search a process may have been read last and still run.
+const RAN_ON_SECONDS: u64 = 3;
 const ROW_HEIGHT: f32 = 26.0;
 const ROW_PADDING: f32 = 12.0;
 const PID_WIDTH: f32 = 52.0;
@@ -85,7 +91,7 @@ impl Inspection {
         self.results_compare() && self.selected.is_none()
     }
 
-    fn searched(&self) -> TimeWindow {
+    pub(super) fn searched(&self) -> TimeWindow {
         TimeWindow {
             first: self.seconds.start,
             span: self.seconds.end.strict_sub(self.seconds.start),
@@ -294,6 +300,28 @@ fn result_lines(searched: TimeWindow) -> impl IntoElement {
     .size_full()
 }
 
+/// The seconds the graphs show of a process `seen` in so few of those `searched` that it would
+/// draw as a sliver, with as many before and after it. None where the range shows it well, and
+/// where it may run on past the end of what was searched.
+pub(super) fn seconds_around(
+    searched: TimeWindow,
+    seen: &RangeInclusive<u64>,
+) -> Option<TimeWindow> {
+    assert!(searched.contains(*seen.start()));
+    assert!(searched.contains(*seen.end()));
+    let ran = seen.end().strict_sub(*seen.start()).strict_add(1);
+    let runs_on = seen.end().strict_add(RAN_ON_SECONDS) >= searched.first + searched.span;
+    if runs_on || ran * SLIVER_SHARE >= searched.span {
+        return None;
+    }
+    let span = (3 * ran).max(AROUND_SECONDS_MIN);
+    let middle = seen.start() + ran / 2; // floors
+    Some(TimeWindow {
+        first: middle.saturating_sub(span / 2).max(searched.first),
+        span,
+    })
+}
+
 /// A bar from the first to the last second a process was `seen` in, over the seconds `searched`, so
 /// the rows show what ran together and what ran while a graph rose.
 fn result_ran(seen: &RangeInclusive<u64>, searched: TimeWindow) -> Div {
@@ -388,5 +416,22 @@ mod tests {
                 "The busiest 128 that match. Type a longer name or a PID to find others",
             ]
         );
+    }
+
+    #[test]
+    fn a_process_that_ran_briefly_is_shown_with_what_stood_around_it() {
+        // Goal: following a short process shows its shape, and one that runs on keeps the range.
+        // Method: over fifteen minutes from second 1,000, follow a process of 30 seconds, one of
+        // three at the start of the range, one that ran a quarter of it, and one seen to its end.
+        let searched = TimeWindow {
+            first: 1_000,
+            span: 900,
+        };
+        let around = |seen| seconds_around(searched, &seen).map(|shown| (shown.first, shown.span));
+
+        assert_eq!(around(1_400..=1_429), Some((1_370, 90)));
+        assert_eq!(around(1_000..=1_002), Some((1_000, 60)));
+        assert_eq!(around(1_400..=1_624), None);
+        assert_eq!(around(1_880..=1_899), None);
     }
 }

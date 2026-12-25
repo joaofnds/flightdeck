@@ -16,10 +16,13 @@ use super::super::super::cpu_count;
 use super::super::{AppKeyed, OwnerObservations, Owners, OwnersDrawn, app_name, owner_line_name};
 use super::{BoardAsked, BoardColors};
 use crate::charts::board::{BoardPlot, Limit};
+use crate::data;
 use crate::live_graphs::{Graph, Split};
 
 /// The key of the layer the whole Mac's reading leaves once every owner is taken from it.
 pub(in super::super) const NO_OWNER_KEY: &str = "no_owner";
+/// The reading a process has none of once it exits.
+const MEMORY_KEY: &str = "footprint_bytes";
 const OTHERS_COLOR: &str = "#6d7380";
 const NO_OWNER_COLOR: &str = "#454a55";
 const TOTAL_COLOR: &str = "#e9edf3";
@@ -238,6 +241,9 @@ pub(in super::super) struct StackObservations<'drawn> {
     points: Vec<StackPoint>,
     /// Whether it ends at what everyone it splits read, rather than at the whole Mac's reading.
     everyone: bool,
+    /// Whether it draws one process alone, which has a start and an end. An App comes and goes, so
+    /// a second it did not run in reads as nothing used.
+    process_alone: bool,
 }
 
 /// The sum of the layers at one point or in one tick, and what the stack's top line reads, in the
@@ -260,6 +266,7 @@ impl<'drawn> StackObservations<'drawn> {
     pub(in super::super) fn of(
         owners: OwnerObservations<'drawn>,
         lines: &[Reading],
+        process_alone: bool,
     ) -> Result<Self, String> {
         let Some((total, layers)) = lines.split_last() else {
             unreachable!("a stack draws the line it ends at, and an owner alone its own");
@@ -284,7 +291,21 @@ impl<'drawn> StackObservations<'drawn> {
             owners,
             points,
             everyone,
+            process_alone,
         })
+    }
+
+    /// The points whose tick read the Mac and not the process drawn alone.
+    pub(in super::super) fn absent(&self, line: &data::Line) -> Vec<usize> {
+        if !self.process_alone {
+            return Vec::new();
+        }
+        let absent = |index: &usize| {
+            line.values[*index].is_none()
+                && line.loss(*index).is_none()
+                && self.points[*index].owners.is_some()
+        };
+        (0..self.points.len()).filter(absent).collect()
     }
 
     pub(in super::super) fn owners(&self) -> &OwnerObservations<'drawn> {
@@ -310,6 +331,11 @@ impl Observations for StackObservations<'_> {
         let (value, evidence) = self.owners.value(reading, index)?;
         if reading.stack == Some(false) {
             return Ok((point.total.map(|total| total * reading.divisor), evidence));
+        }
+        if self.process_alone {
+            // macOS answers for the memory of an exited process with none, whatever it held.
+            let exited = reading.key == MEMORY_KEY && value == Some(0.0);
+            return Ok((value.filter(|_| !exited), evidence));
         }
         // One that was not running used nothing, which the second's own reading shows.
         Ok((value.or_else(|| point.owners.map(|_| 0.0)), evidence))

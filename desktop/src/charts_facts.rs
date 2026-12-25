@@ -61,10 +61,12 @@ pub(crate) fn line_facts(panel: &Panel, line: usize, width: Pixels) -> LineFacts
     let (mut seconds_read, mut seconds_active) = (0, 0);
     for reading in line_readings(panel, line) {
         seconds_read += reading.seconds;
+        if let Some(used) = reading.used() {
+            mean.add(used, reading.seconds);
+        }
         let Some(value) = reading.value else {
             continue;
         };
-        mean.add(value, reading.seconds);
         let span = clock.span_index(reading.second, points.seconds);
         points.add(span, value, reading.seconds);
         if value > 0.0 {
@@ -108,8 +110,8 @@ fn highest_stretch(stretches: &[Stretch]) -> Option<Highest> {
 pub(crate) fn line_mean(panel: &Panel, line: usize) -> Option<f32> {
     let mut mean = Mean::default();
     for reading in line_readings(panel, line) {
-        if let Some(value) = reading.value {
-            mean.add(value, reading.seconds);
+        if let Some(used) = reading.used() {
+            mean.add(used, reading.seconds);
         }
     }
     mean.value()
@@ -198,8 +200,19 @@ struct LineReading {
     /// The first of the seconds it covers.
     first: u64,
     seconds: u64,
-    /// None where the line was read idle, which has no value.
+    /// None where the line was read idle, which has no value, and where the process it draws alone
+    /// was not running.
     value: Option<f32>,
+    /// Whether that process was not running.
+    absent: bool,
+}
+
+impl LineReading {
+    /// What the reading adds to a mean of the window. A process that was not running used nothing,
+    /// as the table's means over the range count it.
+    fn used(&self) -> Option<f32> {
+        self.value.or(self.absent.then_some(0.0))
+    }
 }
 
 /// What line `line` of `panel` read over the chart's window.
@@ -223,7 +236,8 @@ fn line_readings(panel: &Panel, line: usize) -> impl Iterator<Item = LineReading
             // Runs whose clocks overlap read a second twice, and it counts once.
             let start = covered.start.max(read_to);
             let end = covered.end.min(window.end);
-            let read = value.is_some() || line.idle_at(index);
+            let absent = line.absent_at(index);
+            let read = value.is_some() || absent || line.idle_at(index);
             if start >= end || !window.contains(&second) || !read {
                 return None;
             }
@@ -233,6 +247,7 @@ fn line_readings(panel: &Panel, line: usize) -> impl Iterator<Item = LineReading
                 first: start,
                 seconds: end - start,
                 value: value.map(f32::abs),
+                absent,
             })
         })
     })

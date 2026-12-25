@@ -113,6 +113,10 @@ pub struct Line {
     /// Indices where the counters recorded no work to average.
     #[serde(skip)]
     pub idle: Vec<u16>,
+    /// The points, in index order, whose tick read the Mac and not the process the line draws
+    /// alone, which was not running. Empty on every other line.
+    #[serde(skip)]
+    pub absent: Vec<usize>,
     /// Which App points combine several ticks, shared by lines of the same measure.
     #[serde(skip)]
     pub combined: Option<Arc<[bool]>>,
@@ -133,6 +137,11 @@ impl Line {
     /// An idle tick has no value to average, but the counters were read.
     pub fn idle_at(&self, index: usize) -> bool {
         u16::try_from(index).is_ok_and(|index| self.idle.binary_search(&index).is_ok())
+    }
+
+    /// Whether the process the line draws alone was not running at `index`.
+    pub fn absent_at(&self, index: usize) -> bool {
+        self.absent.binary_search(&index).is_ok()
     }
 
     /// Evidence for a point that lost observations, including a point with no value.

@@ -732,6 +732,12 @@ things follow, the last two by inference:
      scale. Most Apps in the table do so little beside the rest of the Mac that their layer was a
      line along the bottom of a gray block, though the note in the strip said "Only" and the name.
      The processor's heading still says of how many cores.
+   - A process alone draws only over the seconds it ran in, and the heading and the hover card say
+     "Not running" outside them. At zero it looked like a process that rested, and the graph hid when
+     it started and ended, which is what a reader who follows one looks for. Means over the range
+     still count those seconds as nothing used, so that they agree with the table. An App keeps its
+     zeros, since the processes of a build come and go within a second and breaks at each would
+     leave dots.
    - A graph of states fills a row for each thing that is in one state at a time, such as the memory
      pressure, from where it entered the state to where it left it, with the state's name inside.
      The state each row spends most of its time in is dark, so the others stand out. A missed second

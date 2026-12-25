@@ -305,8 +305,13 @@ impl OwnersDrawn {
                 .collect(),
         };
         let lines = &self.specification.lines;
-        let stack = board::StackObservations::of(observations, lines)?;
+        let process_alone =
+            self.specification.board.alone && matches!(&self.keys[..], [(KeyKind::Process, _)]);
+        let stack = board::StackObservations::of(observations, lines, process_alone)?;
         let mut panel = panels_panel(&self.specification, domain, &stack, coordinates)?;
+        for line in &mut panel.lines {
+            line.absent = stack.absent(line);
+        }
         stack.owners().mark_combined(&mut panel, lines);
         for line in &mut panel.lines {
             line.owner = Some(crate::data::OwnerData::default());

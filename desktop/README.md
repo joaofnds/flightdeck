@@ -160,8 +160,10 @@ searches, its text, the controls it shows, then its notice, the results it lists
 first with the CPU time and the most memory of each, and the card of the process picked from them,
 which stands beside them. `process search TEXT` leaves the search field holding the
 text. `process follow PROCESS_KEY` presses the row of the result with the key it answers under
-`process`, which goes back to a page of graphs with that process alone in them, and `process open
-PROCESS_KEY` presses the row's Details, which opens the card. `process` with a word of `controls`
+`process`, which goes back to a page of graphs with that process alone in them and the table on
+Processes. Where it ran for less than an eighth of the range and ended in it, the graphs show the
+seconds around it, and `range back` leads back. `process open PROCESS_KEY` presses the row's
+Details, which opens the card. `process` with a word of `controls`
 presses that control: `apps` goes back to the page behind, `results` closes the card, `graphs` goes
 from the card to the graphs, `whole-range` searches past the held second, and `retry` reads again.
 

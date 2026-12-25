@@ -55,6 +55,8 @@ const TITLE_SIZE: f32 = 13.0;
 /// What stands between a name and its reading.
 const READING_GAP: f32 = 8.0;
 const READING_SIZE: f32 = 12.0;
+/// What stands in place of the readings of a process that had not started or had exited.
+const NOT_RUNNING: &str = "Not running";
 /// What a part of a module that shows only under the pointer follows.
 const MODULE_GROUP: &str = "board-module";
 /// The most lines a board's chart draws.
@@ -306,7 +308,11 @@ impl LiveDashboard {
             return self.board_waits_long().then_some(LOADING);
         }
 
-        self.board_unread(panel).then_some("No readings")
+        if !self.board_unread(panel) {
+            return None;
+        }
+        let absent = panel.lines.iter().any(|line| !line.absent.is_empty());
+        Some(if absent { NOT_RUNNING } else { "No readings" })
     }
 
     fn board_chart(
@@ -480,6 +486,32 @@ impl LiveDashboard {
         }
     }
 
+    /// Whether `line` of `panel` has no reading where `board_value` looks because the process it
+    /// draws alone was not running then.
+    fn board_absent(&self, panel: &Panel, line: usize, index: Option<usize>) -> bool {
+        let Some(series) = panel.lines.get(line).filter(|_| panel.board.alone) else {
+            return false;
+        };
+        let at_newest = |line: &crate::data::Line| {
+            let newest = line.values.len().checked_sub(1);
+            newest.is_some_and(|newest| line.absent_at(newest))
+        };
+        if self.board_averages() {
+            return !series.absent.is_empty() && series.values.iter().all(Option::is_none);
+        }
+        if let Some(now) = self.files_board_now(&panel.id, &series.name) {
+            return at_newest(now);
+        }
+        match index {
+            Some(index) => series.absent_at(index),
+            None => self.files_board_apart(&panel.id).is_some_and(|apart| {
+                let mut lines = apart.lines.iter();
+                let line = lines.find(|line| line.name == series.name);
+                line.is_some_and(at_newest)
+            }),
+        }
+    }
+
     fn board_chart_text(&self, panel: &Panel, index: Option<usize>) -> ChartText {
         let format = self.board_chart_format(panel);
         let keyed = keyed(panel);
@@ -487,6 +519,9 @@ impl LiveDashboard {
         let reading = match keyed {
             _ if panel.lines.is_empty() || self.board_awaits(&panel.id) => None,
             Keyed::Alone => Some(format.reading(value(0))),
+            Keyed::Singled if self.board_absent(panel, 0, index) => {
+                Some(self.board_whole_when(panel, NOT_RUNNING.into()))
+            }
             Keyed::Singled => Some(self.board_whole(panel, value(0))),
             Keyed::Stacked(layers) => Some(self.board_whole(panel, value(layers))),
             Keyed::Cores => Some(self.board_levels_reading(panel, index)),
@@ -610,6 +645,11 @@ impl LiveDashboard {
             }
             None => format.reading(value),
         };
+        self.board_whole_when(panel, reading)
+    }
+
+    /// `reading`, which the heading of `panel` gives, with when it was taken.
+    fn board_whole_when(&self, panel: &Panel, reading: String) -> String {
         // Only a graph arranged large says when. One a tall window alone makes large has others as
         // large around it, which would all repeat the same second.
         if self.board_tall(&panel.id, Grid::of(self.board_width())) {
@@ -816,7 +856,11 @@ impl LiveDashboard {
         let lines = self.board_tooltip_lines((panel, bounds), index, cx);
         let rows = lines.into_iter().map(|line| {
             let value = self.chart_line_shown(panel, line, index).0;
-            let reading = line_state(panel, line, value).unwrap_or_else(|| format.in_column(value));
+            let reading = if self.board_absent(panel, line, index) {
+                NOT_RUNNING.into()
+            } else {
+                line_state(panel, line, value).unwrap_or_else(|| format.in_column(value))
+            };
             let average = self.board_tooltip_average((panel, line), second, cx);
             let average = average.map(|read| (read.seconds, format.in_column(Some(read.mean))));
             TooltipRow {

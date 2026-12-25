@@ -1,6 +1,6 @@
 use gpui::px;
 
-use super::{Highest, LineFacts, line_facts, line_stretches, share};
+use super::{Highest, LineFacts, line_facts, line_mean, line_stretches, share};
 use crate::charts::TimeWindow;
 use crate::data::Panel;
 
@@ -51,6 +51,18 @@ fn a_line_comes_to_the_mean_of_what_was_read_and_not_of_what_was_missed() {
             seconds_active: 2,
         }
     );
+}
+
+#[test]
+fn a_process_counts_as_nothing_used_in_the_seconds_it_was_not_running() {
+    // Goal: the heading of a graph of one process agrees with the table's mean over the range.
+    // Method: read a process at 3 in one second, as not running in the next, and miss a third.
+    let mut panel = chart(&[(0, Some(3.0)), (1, None), (2, None)]);
+    panel.lines[0].absent = vec![1];
+
+    assert_eq!(line_mean(&panel, 0), Some(1.5));
+    let facts = line_facts(&panel, 0, px(WIDE));
+    assert_eq!((facts.mean, facts.seconds_active), (Some(1.5), 1));
 }
 
 #[test]

@@ -202,13 +202,15 @@ impl TableList {
     }
 
     /// The `owners` the list keeps apart. A quarter of an hour can run thousands of processes, too
-    /// many to sort at each redraw, so of those it keeps the ones that read most of something, and
-    /// the others together.
+    /// many to sort at each redraw, so of those it keeps the ones that read most of something and
+    /// the one the graphs follow, and the others together.
     fn kept(self, owners: Vec<BoardApp>) -> Vec<BoardApp> {
         if self != Self::Processes {
             return owners;
         }
-        let apart = biggest_of_each(&owners);
+        let mut apart = biggest_of_each(&owners);
+        let followed = owners.iter().position(|owner| owner.color.is_some());
+        apart.extend(followed);
         if apart.len() == owners.len() {
             return owners;
         }

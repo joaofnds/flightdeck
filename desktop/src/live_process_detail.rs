@@ -20,7 +20,7 @@ use crate::live_board::{GAP, PAGE_PADDING, ink};
 use crate::live_controls::{action, surface};
 use crate::live_dashboards::Shipped;
 use crate::live_icons::{Icon, icon};
-use crate::live_projection::AppKeyed;
+use crate::live_projection::TableList;
 use num_traits::ToPrimitive;
 
 #[cfg(feature = "automation")]
@@ -188,9 +188,9 @@ impl LiveDashboard {
         let reads = self.process_reads.borrow();
         let listed = reads.inspection.as_ref();
         let listed = listed.and_then(|panel| panel.matches.as_ref());
-        let owner = listed.map(|matches| matches.members[index].owner());
+        let member = listed.map(|matches| matches.members[index].clone());
         drop(reads);
-        self.process_graphs(owner, window, cx);
+        self.process_graphs(member, window, cx);
     }
 
     /// Leaves the card for the page behind it, whose graphs then follow the card's process, as
@@ -199,21 +199,35 @@ impl LiveDashboard {
         let reads = self.process_reads.borrow();
         let selected = reads.inspection.as_ref();
         let selected = selected.and_then(|panel| panel.selected.as_ref());
-        let owner = selected.map(Member::owner);
+        let member = selected.cloned();
         drop(reads);
-        self.process_graphs(owner, window, cx);
+        self.process_graphs(member, window, cx);
     }
 
     fn process_graphs(
         &mut self,
-        owner: Option<AppKeyed>,
+        member: Option<Member>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(owner) = owner {
-            self.process_back(window, cx);
-            self.board_single(owner, cx);
+        let Some(member) = member else {
+            return;
+        };
+        let reads = self.process_reads.borrow();
+        let around = reads
+            .inspection
+            .as_ref()
+            .and_then(|panel| results::seconds_around(panel.searched(), &member.seen));
+        drop(reads);
+        self.process_back(window, cx);
+        // Before the graphs of the process are asked for, which drops the readings that say how
+        // far the recording reaches.
+        if let Some(around) = around {
+            self.show_seconds(around.first, around.span, cx);
         }
+        // The Apps it is not one of would list everything but what the graphs show.
+        self.board_list(TableList::Processes, cx);
+        self.board_single(member.owner(), cx);
     }
 
     /// Whether the search still lists `results`, which a press on a control of an older list

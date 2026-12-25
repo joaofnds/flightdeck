@@ -1,3 +1,5 @@
+use std::fmt::Write;
+
 use serde_json::{Value, json};
 
 use super::{LINES_MAX, Pages, converse};
@@ -463,6 +465,54 @@ fn condense_says_what_each_graphs_points_show() {
     assert_eq!(busiest.1, format!("Busiest 2 s here 1.0 from {from}"));
     assert_eq!(highest.0, "highest second in 10 s");
     assert_eq!(highest.1, at_highest);
+}
+
+#[test]
+fn following_a_brief_process_shows_the_seconds_around_it() {
+    // Goal: a press on a process that ran for twelve seconds of twenty minutes shows what it did
+    // rather than a sliver, says where it was not running, and one press leads back.
+    // Method: follow it from the search, read the range and the graph's heading at a second of its
+    // and at one after it, and go back.
+    let mut stated = String::from("second 6000\n");
+    for second in 6_001..7_200 {
+        writeln!(stated, "second {second}\nprocess 100 alpha").unwrap();
+        if (6_600..6_612).contains(&second) {
+            stated.push_str("process 200 brief\nusage user_ns 500000000\n");
+        }
+    }
+    let recording = recording_path("headless-brief");
+    recording_files::stated::write(&stated, &recording).unwrap();
+    let mut pages = Pages::open(&recording).unwrap();
+    result(&mut pages, "navigate everything");
+    result(&mut pages, "range 20");
+    result(&mut pages, "process find");
+    let listed = result(&mut pages, "page")["process"]["results"].clone();
+    let brief = listed.as_array().unwrap().iter();
+    let brief = brief.clone().find(|row| row["name"] == "brief").unwrap();
+    let key = brief["process"].as_str().unwrap().to_owned();
+    let shown = |page: &Value| (page["first_second"].clone(), page["last_second"].clone());
+    let before = shown(&result(&mut pages, "page"));
+
+    result(&mut pages, &format!("process follow {key}"));
+    let followed = result(&mut pages, "page");
+    let heading = |page: &Value| {
+        let charts = page["board"]["charts"].as_array().unwrap();
+        let chart = charts.iter().find(|chart| chart["id"] == "board-cpu");
+        chart.unwrap()["reading"].as_str().unwrap().to_owned()
+    };
+    let mut heading_at = |second: u32| {
+        result(&mut pages, &format!("hold {second}"));
+        heading(&result(&mut pages, "page"))
+    };
+    let (during, after) = (heading_at(6_605), heading_at(6_620));
+
+    assert_eq!(shown(&followed), (json!(6_576), json!(6_635)));
+    let averaged = heading(&followed);
+    assert!(averaged.starts_with("0.10"), "{averaged}"); // half a core in 12 of 60 seconds
+    assert!(during.starts_with("0.5"), "{during}");
+    assert!(after.starts_with("Not running"), "{after}");
+    result(&mut pages, "range back");
+    assert_eq!(shown(&result(&mut pages, "page")), before);
 }
 
 #[test]

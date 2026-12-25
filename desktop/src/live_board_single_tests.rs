@@ -57,8 +57,8 @@ fn pressing_an_app_draws_it_alone_in_every_graph(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn pressing_a_process_draws_it_alone_in_every_graph(cx: &mut TestAppContext) {
-    // Goal: one process is followed from graph to graph as an App is, and letting it go brings the
-    // Apps back as they were.
+    // Goal: one process is followed from graph to graph as an App is, a second before it started
+    // reads as that and not as nothing used, and letting it go brings the Apps back as they were.
     // Method: list every process, press Surge's, which ran in the last second alone, read a graph
     // of each reading, point at a missed second and at one before Surge ran, and press it again.
     let mut board = Board::open(cx, "single-process");
@@ -79,7 +79,7 @@ fn pressing_a_process_draws_it_alone_in_every_graph(cx: &mut TestAppContext) {
     board.point_at("board-cpu-plot", MORNING + 3);
     assert!(board.shows("chart-tooltip-row:board-cpu:surge 101:No reading"));
     board.point_at("board-cpu-plot", MORNING + 2);
-    assert!(board.shows("chart-tooltip-row:board-cpu:surge 101:0"));
+    assert!(board.shows("chart-tooltip-row:board-cpu:surge 101:Not running"));
 
     board.press("board-app:surge");
     board.point_at("board-cpu-plot", MORNING + 5);
