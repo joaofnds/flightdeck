@@ -99,6 +99,8 @@ struct Inspection {
     wanted: Option<Wanted>,
     /// The results shown, those of the text before while `text` is searched for.
     listed: Option<Listed>,
+    /// Whether Enter was pressed since `text` was typed, which follows the first result it finds.
+    entered: bool,
     /// Whether the window's last tick found the search still going on after `LONG_READ`.
     long: bool,
     selected: Option<Member>,
@@ -476,6 +478,7 @@ impl LiveDashboard {
             #[cfg(all(test, feature = "automation"))]
             test_flows: None,
             listed: None,
+            entered: false,
             long: false,
             selected: None,
             #[cfg(feature = "automation")]
@@ -496,8 +499,8 @@ impl LiveDashboard {
         });
     }
 
-    /// Searches for what `field` now holds. Enter over the results it already found presses the
-    /// first.
+    /// Searches for what `field` now holds. Enter presses the first result, once the search has
+    /// found it.
     fn process_search_changed(
         &mut self,
         field: &Entity<TextInput>,
@@ -514,16 +517,35 @@ impl LiveDashboard {
             panel.text.clone_from(text);
             // The results stay until those of the new text take their place.
             panel.wanted = None;
+            panel.entered = false;
             panel.deselect();
             panel.long &= !panel.found();
             reads.stop_work();
             cx.notify();
             return;
         }
-        let listed = panel.listed.as_ref().filter(|_| panel.found());
-        let listed = listed.is_some_and(|listed| !listed.matches.members.is_empty());
+        panel.entered |= submitted.is_some();
         drop(reads);
-        if submitted.is_some() && listed {
+        self.process_entered(window, cx);
+    }
+
+    /// Follows the first result where Enter was pressed and the search has found the results.
+    pub(in crate::live_dashboard) fn process_entered(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut reads = self.process_reads.borrow_mut();
+        let Some(panel) = &mut reads.inspection else {
+            return;
+        };
+        if !panel.found() || !std::mem::take(&mut panel.entered) {
+            return;
+        }
+        let listed = panel.listed.as_ref();
+        let first = listed.is_some_and(|listed| !listed.matches.members.is_empty());
+        drop(reads);
+        if first {
             self.process_follow(0, window, cx);
         }
     }
@@ -656,6 +678,7 @@ impl Inspection {
     fn reset(&mut self) {
         self.selected = None;
         self.wanted = None;
+        self.entered = false;
         self.clear_results();
     }
 

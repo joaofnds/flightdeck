@@ -961,6 +961,7 @@ impl Render for LiveDashboard {
         }
 
         let root_focus = self.install_root_focus(window, cx);
+        self.process_entered(window, cx);
         if !self.inspecting_processes() {
             self.files_chart_measure(window, cx);
         }

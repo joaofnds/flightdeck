@@ -147,3 +147,52 @@ fn a_search_that_fails_shows_nothing_another_text_found(cx: &mut TestAppContext)
     );
     harness.teardown();
 }
+
+#[gpui::test]
+fn enter_pressed_before_the_results_are_found_follows_the_first_of_them(cx: &mut TestAppContext) {
+    // Goal: a name typed and entered in one go leads to its process, however long the search
+    // takes, and never to one of those listed before.
+    // Method: type a name and press Enter before the recording is read, and see what the graphs
+    // follow meanwhile and once it is.
+    let mut harness = open_example(cx);
+    let driver = &mut harness.driver;
+    open_search(driver);
+    let followed = |driver: &InputDriver| {
+        driver.view.read_with(&driver.context, |page, _| {
+            let (kind, key) = page.board_singled()?;
+            let process = recording_files::read::OwnerProcess::of(*kind, key)?;
+            Some(process.pid)
+        })
+    };
+
+    type_at_once(driver, "helper");
+    driver.context.update(|window, cx| {
+        let enter = gpui::Keystroke::parse("enter").unwrap();
+        assert!(window.dispatch_keystroke(enter, cx));
+    });
+    let meanwhile = (shown(driver)[2].clone(), followed(driver));
+    driver.context.run_until_parked();
+
+    assert_eq!(meanwhile, (json!([10, 11, 12]), None));
+    assert_eq!(followed(driver), Some(12));
+    harness.teardown();
+}
+
+#[gpui::test]
+fn enter_over_a_text_no_process_matches_is_over_once_that_is_known(cx: &mut TestAppContext) {
+    // Goal: a result listed later never leaves the page on its own for an Enter of before.
+    // Method: enter a name no process has, then type one of them.
+    let mut harness = open_example(cx);
+    let driver = &mut harness.driver;
+    open_search(driver);
+
+    driver.context.simulate_input("nobody");
+    driver.context.simulate_keystrokes("enter");
+    let none = shown(driver);
+    type_at_once(driver, "helper");
+    driver.context.run_until_parked();
+
+    assert_eq!(none[1], "No process matches");
+    assert_eq!(shown(driver)[2], json!([12]));
+    harness.teardown();
+}
