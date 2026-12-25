@@ -25,8 +25,8 @@ const HEADING_BELOW: f32 = 6.0;
 const RESET_HEIGHT: f32 = 30.0;
 /// How far past the drawer's edge a tile draws its chart, so one scrolled in is never blank.
 const VIEW_MARGIN: f32 = 80.0;
-/// The heading of the table of Apps and of where what they used went, which are no graphs.
-const TABLE_GROUP: &str = "Apps";
+/// The heading of the modules that are no graphs.
+const TABLE_GROUP: &str = "Lists";
 /// The heading of the graphs whose description gives them none.
 const OTHER_GROUP: &str = "Other";
 /// How long the meters of the table's tile are, as shares of its width, and how tall the bands of

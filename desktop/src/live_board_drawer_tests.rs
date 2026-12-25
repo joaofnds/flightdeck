@@ -48,7 +48,7 @@ fn a_heading_stands_over_the_graphs_of_its_group_once() {
     assert_eq!(
         names,
         [
-            "Apps",
+            "Lists",
             "Processor",
             "Memory",
             "Disk and network",
