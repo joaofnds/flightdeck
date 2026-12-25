@@ -2,10 +2,11 @@
 //! heading, in columns under the plot or in one beside it, with the readings where they fit.
 use gpui::{Context, Div, Pixels, div, prelude::*, px, rgb};
 
-use super::{KEY_TEXT_SIZE, LABEL_LINE, READING_GAP};
+use super::{BOARD_TEXT_SIZE, KEY_TEXT_SIZE, LABEL_LINE, READING_GAP};
+use crate::charts;
 use crate::live_board::{
-    Frame, KEY_BESIDE_WIDTH, KEY_ROW, Key, Keyed, MODULE_PADDING, TIME_HEIGHT, ink, names_fit,
-    text_width,
+    Frame, KEY_BESIDE_WIDTH, KEY_ROW, Key, Keyed, MODULE_PADDING, TIME_HEIGHT, ink, name_width_max,
+    names_fit, text_width,
 };
 use crate::live_board_format::reads_little;
 use crate::live_dashboard::LiveDashboard;
@@ -15,6 +16,11 @@ const KEY_ROW_GAP: f32 = 8.0;
 const SWATCH_GAP: f32 = 5.0;
 const SWATCH_WIDTH: f32 = 8.0;
 const SWATCH_LINE_WIDTH: f32 = 10.0;
+/// The room between two columns of a key under its plot.
+const KEY_COLUMN_GAP: f32 = 16.0;
+/// The room a key under its plot keeps for a reading, about the widest it gives, such as
+/// "123 MB/s", so that its columns stand still while the readings change.
+const KEY_READING_WIDTH: f32 = 60.0;
 
 /// A line of a chart as its key names it.
 pub(super) struct KeyText {
@@ -43,32 +49,22 @@ impl LiveDashboard {
         let text = |text: &str| text_width(text, KEY_TEXT_SIZE);
         let names: Vec<f32> = keys.iter().map(|key| text(&key.name)).collect();
         let beside = swatch + SWATCH_GAP + KEY_ROW_GAP;
-        let read = keys.iter().map(|key| text(&key.reading) + SWATCH_GAP);
-        let read: Vec<f32> = read.map(|reading| reading + beside).collect();
-        // A short chart by App has room for the names alone. The tooltip has the readings too, and
-        // a line has its name nowhere else, so the readings go before a name does.
-        let read = names_fit(&names, &read, room);
-        let readings = !matches!(keyed, Keyed::Stacked(_) | Keyed::Singled) && read.0 == keys.len();
-        let (shown, name_max) = if readings {
-            read
-        } else {
-            names_fit(&names, &vec![beside; names.len()], room)
+        // A short chart by App has room for the names alone.
+        let readable = match keyed {
+            Keyed::Stacked(_) | Keyed::Singled => 0,
+            _ => keys.len(),
         };
+        let read: Vec<f32> = keys[..readable]
+            .iter()
+            .map(|key| text(&key.reading) + SWATCH_GAP)
+            .collect();
+        let (shown, name_max, readings) = key_fit(&names, &read, (beside, room));
         let name_max = px(name_max);
 
-        div()
-            .absolute()
-            .left(px(MODULE_PADDING))
-            .right(px(MODULE_PADDING))
-            .top(px(30.0))
-            .h(px(LABEL_LINE))
-            .flex()
+        key_row()
             .gap(px(KEY_ROW_GAP))
-            .overflow_hidden()
-            .whitespace_nowrap()
-            .text_size(px(KEY_TEXT_SIZE))
-            .children(keys[..shown].iter().map(|key| {
-                if readings {
+            .children(keys[..shown].iter().enumerate().map(|(place, key)| {
+                if place < readings {
                     key_with_reading(chart, key, (shape, name_max)).into_any_element()
                 } else {
                     let inline = key_inline(key, (shape, name_max));
@@ -85,23 +81,28 @@ impl LiveDashboard {
         (frame, width): (&Frame, Pixels),
         cx: &Context<Self>,
     ) -> Option<Div> {
-        let rows = |wide: Pixels| {
-            keys.iter().map(move |key| {
-                let named =
-                    named_reading((&key.name, key.color, Swatch::Area), key.reading.clone())
-                        .debug_selector(|| key_selector(chart, key))
-                        .w(wide)
-                        .h(px(KEY_ROW));
-                self.board_single_press(named, key_press(key), cx)
-            })
+        let row = |(place, key): (usize, &KeyText), columns: &[f32]| {
+            let named = named_reading((&key.name, key.color, Swatch::Area), key.reading.clone())
+                .debug_selector(|| key_selector(chart, key))
+                .w(px(columns[place % columns.len()]))
+                .h(px(KEY_ROW));
+            self.board_single_press(named, key_press(key), cx)
+        };
+        let rows = |columns: Vec<f32>| {
+            let keys = keys.iter().enumerate();
+            keys.map(move |key| row(key, &columns))
         };
         match frame.key {
             Key::None => None,
+            Key::Row if keyed == Keyed::Cores => Some(cores_key()),
             Key::Row => Some(self.board_key_row(chart, (keys, keyed), width, cx)),
             Key::Below { columns } => {
-                let gap = 16.0;
-                let gaps = gap * f32::from(columns - 1);
-                let column = (width - px(2.0 * MODULE_PADDING + gaps)) / f32::from(columns);
+                let names: Vec<f32> = keys
+                    .iter()
+                    .map(|key| text_width(&key.name, BOARD_TEXT_SIZE))
+                    .collect();
+                let room = f32::from(width) - 2.0 * MODULE_PADDING;
+                let columns = key_columns(&names, columns, room);
                 Some(
                     div()
                         .absolute()
@@ -110,8 +111,8 @@ impl LiveDashboard {
                         .top(frame.plot.bottom() + px(TIME_HEIGHT))
                         .flex()
                         .flex_wrap()
-                        .gap_x(px(gap))
-                        .children(rows(column)),
+                        .gap_x(px(KEY_COLUMN_GAP))
+                        .children(rows(columns)),
                 )
             }
             Key::Beside => Some(
@@ -120,10 +121,79 @@ impl LiveDashboard {
                     .right(px(MODULE_PADDING))
                     .top(frame.plot.top() - px(LABEL_LINE / 2.0))
                     .w(px(KEY_BESIDE_WIDTH))
-                    .children(rows(px(KEY_BESIDE_WIDTH))),
+                    .children(rows(vec![KEY_BESIDE_WIDTH])),
             ),
         }
     }
+}
+
+/// How many of the lines `names` wide a row of `room` names, the widest a name may stand, and how
+/// many of them, from the first, have the room for a reading `readings` wide too. Each stands with
+/// its swatch and the gap after it, `beside`. The tooltip has the readings too, and a line has its
+/// name nowhere else, so the readings go before a name does, the last first.
+fn key_fit(names: &[f32], readings: &[f32], (beside, room): (f32, f32)) -> (usize, f32, usize) {
+    let read = (1..=readings.len()).rev().find_map(|read| {
+        let reading = |place: usize| readings.get(place).filter(|_| place < read);
+        let beside: Vec<f32> = (0..names.len())
+            .map(|place| beside + reading(place).copied().unwrap_or(0.0))
+            .collect();
+        let (shown, name_max) = names_fit(names, &beside, room);
+        (shown == names.len()).then_some((shown, name_max, read))
+    });
+    read.unwrap_or_else(|| {
+        let (shown, name_max) = names_fit(names, &vec![beside; names.len()], room);
+        (shown, name_max, 0)
+    })
+}
+
+/// How wide each of `columns` columns stands in a key of `room`, whose lines `names` wide go row by
+/// row: enough for its longest name, the longest of all cut first, with the room left shared.
+fn key_columns(names: &[f32], columns: u16, room: f32) -> Vec<f32> {
+    let count = usize::from(columns);
+    let longest = |column: usize| {
+        let names = names.iter().skip(column).step_by(count);
+        names.copied().fold(0.0, f32::max)
+    };
+    let widths: Vec<f32> = (0..count).map(longest).collect();
+    let gaps = KEY_COLUMN_GAP * f32::from(columns - 1);
+    let beside = SWATCH_WIDTH + 2.0 * READING_GAP + KEY_READING_WIDTH;
+    let room = room - gaps - beside * f32::from(columns);
+    let name_max = name_width_max(&widths, room);
+    let widths: Vec<f32> = widths.iter().map(|width| width.min(name_max)).collect();
+    let left = (room - widths.iter().sum::<f32>()).max(0.0) / f32::from(columns);
+    let widths = widths.into_iter();
+    widths.map(|width| beside + width + left).collect()
+}
+
+/// The row under a chart's heading, which holds its key.
+fn key_row() -> Div {
+    div()
+        .absolute()
+        .left(px(MODULE_PADDING))
+        .right(px(MODULE_PADDING))
+        .top(px(30.0))
+        .h(px(LABEL_LINE))
+        .flex()
+        .items_center()
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .text_size(px(KEY_TEXT_SIZE))
+}
+
+/// What the shades of the cores mean, from a core at rest to one that was busy all the time.
+fn cores_key() -> Div {
+    let label = |text: &'static str| div().text_color(rgb(ink::LABEL)).child(text);
+    let shades = [0.0, 25.0, 50.0, 75.0, 100.0].map(|percent| {
+        div()
+            .size(px(SWATCH_WIDTH))
+            .bg(rgb(charts::cores::core_color(percent)))
+    });
+    key_row()
+        .debug_selector(|| "board-key:cores".into())
+        .gap(px(SWATCH_GAP))
+        .child(label("Idle"))
+        .child(div().flex().gap(px(1.0)).children(shades))
+        .child(label("Busy"))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -236,3 +306,7 @@ pub(super) fn named_reading((name, color, shape): (&str, u32, Swatch), reading: 
                 .child(reading),
         )
 }
+
+#[cfg(test)]
+#[path = "live_board_key_tests.rs"]
+mod tests;

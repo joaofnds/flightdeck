@@ -52,6 +52,8 @@ const HEADING_GAP: f32 = 8.0;
 const TITLE_PADDING: f32 = 5.0;
 /// The line over the row of facts.
 const FACTS_BORDER: f32 = 1.0;
+/// The text of a module where nothing sets another.
+const BOARD_TEXT_SIZE: f32 = 12.0;
 const KEY_TEXT_SIZE: f32 = 11.0;
 const TITLE_SIZE: f32 = 13.0;
 /// What stands between a name and its reading.
@@ -121,7 +123,7 @@ impl LiveDashboard {
             .w_full()
             .h(self.edit_height())
             .font_features(gpui::FontFeatures(Arc::new(vec![("tnum".into(), 1)])))
-            .text_size(px(12.0))
+            .text_size(px(BOARD_TEXT_SIZE))
             .line_height(px(LABEL_LINE))
             .text_color(rgb(ink::TEXT))
             .children(self.edit_behind(cx))

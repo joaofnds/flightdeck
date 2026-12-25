@@ -259,7 +259,7 @@ const KEY_BESIDE_MODULE_WIDTH_MIN: f32 = 945.0;
 pub(crate) fn frame(module: gpui::Size<Pixels>, keyed: Keyed, facts: bool) -> Frame {
     let tall = tall(module.height);
     let key = match keyed {
-        Keyed::Alone | Keyed::States | Keyed::Cores => Key::None,
+        Keyed::Alone | Keyed::States => Key::None,
         Keyed::Stacked(_) if tall && module.width >= px(KEY_BESIDE_MODULE_WIDTH_MIN) => Key::Beside,
         Keyed::Stacked(_) if tall => Key::Below {
             columns: (f32::from(module.width) / KEY_COLUMN_WIDTH)
@@ -271,6 +271,7 @@ pub(crate) fn frame(module: gpui::Size<Pixels>, keyed: Keyed, facts: bool) -> Fr
         | Keyed::Stacked(_)
         | Keyed::Layered
         | Keyed::Mirrored
+        | Keyed::Cores
         | Keyed::Crossing(_) => Key::Row,
     };
     let top = if key == Key::Row {
@@ -371,16 +372,19 @@ pub(crate) fn text_width(text: &str, size: f32) -> f32 {
     text.chars().map(glyph_width).sum::<f32>() * size
 }
 
-/// The most of its size a character like `character` takes in the font of the Mac, whose digits
-/// stand equally wide here.
+/// The most of its size `character` takes in the font of the Mac at any size a board writes in,
+/// whose digits stand equally wide here. Measured with `AppKit` from 10 to 13 points, where the
+/// smallest text stands widest for its size, and rounded up by a hair.
 fn glyph_width(character: char) -> f32 {
     match character {
-        ' ' | 'i' | 'j' | 'l' | 'I' | '|' | ',' | '.' | ':' | ';' | '\'' | '/' | '!' => 0.33,
-        'f' | 't' | 'r' | '(' | ')' | '[' | ']' => 0.41,
-        'M' | 'm' | 'W' | 'w' | '%' | '@' | '…' => 0.99,
-        'a'..='z' | '-' | '*' => 0.63,
-        '0'..='9' => 0.67,
-        'C' | 'D' | 'G' | 'H' | 'N' | 'O' | 'Q' | 'U' | '&' => 0.78,
+        'i' | 'j' | 'l' | 'I' | '|' => 0.29,
+        ' ' | ',' | '.' | ':' | ';' | '\'' | '/' | '!' => 0.33,
+        'f' | 't' | 'r' | '(' | ')' | '[' | ']' => 0.40,
+        'a' | 'c' | 'e' | 'k' | 's' | 'v' | 'x' | 'y' | 'z' | '-' | '*' => 0.59,
+        'b' | 'd' | 'g' | 'h' | 'n' | 'o' | 'p' | 'q' | 'u' => 0.63,
+        '0'..='9' => 0.66,
+        'w' | 'C' | 'D' | 'G' | 'H' | 'N' | 'O' | 'Q' | 'U' | '&' => 0.79,
+        'm' | 'M' | 'W' | '%' | '@' | '…' => 0.99,
         character if character.is_ascii() => 0.71,
         // A character of another script may take a full square.
         _ => 1.0,

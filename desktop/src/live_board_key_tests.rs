@@ -1,0 +1,59 @@
+use super::{KEY_COLUMN_GAP, key_columns, key_fit};
+
+/// What a swatch and the gap after a line take beside its name.
+const BESIDE: f32 = 20.0;
+
+#[test]
+fn a_row_too_narrow_for_every_reading_drops_the_last_ones_first() {
+    // Goal: every line keeps its name, and as many as have the room, from the first, a reading.
+    // Method: narrow a row of three lines until no reading fits, and then no third name.
+    let names = [30.0, 30.0, 40.0];
+    let readings = [25.0, 25.0, 25.0];
+    let fit = |room| {
+        let (shown, _, read) = key_fit(&names, &readings, (BESIDE, room));
+        (shown, read)
+    };
+
+    assert_eq!(fit(235.0), (3, 3));
+    assert_eq!(fit(234.0), (3, 2));
+    assert_eq!(fit(185.0), (3, 1));
+    assert_eq!(fit(184.0), (3, 0));
+    assert_eq!(fit(159.0), (2, 0));
+}
+
+#[test]
+fn a_row_of_names_alone_gives_no_reading() {
+    // Goal: a short chart by App names its Apps and nothing more. Method: ask with no reading.
+    let (shown, _, read) = key_fit(&[30.0, 40.0], &[], (BESIDE, 400.0));
+
+    assert_eq!((shown, read), (2, 0));
+}
+
+#[test]
+fn a_column_with_a_long_name_takes_the_room_the_others_leave() {
+    // Goal: a name is never cut while a column beside it has room to spare, and the key fills its
+    // row to the end.
+    // Method: lay five names in three columns, one of them long, and compare the columns.
+    let room = 600.0;
+    let widths = key_columns(&[40.0, 190.0, 40.0, 60.0, 30.0], 3, room);
+
+    let filled: f32 = widths.iter().sum::<f32>() + 2.0 * KEY_COLUMN_GAP;
+    assert!((filled - room).abs() < 0.01, "{filled}");
+    // The first column holds its longer name, the fourth of the five.
+    assert!((widths[0] - widths[2] - 20.0).abs() < 0.01, "{widths:?}");
+    assert!((widths[1] - widths[2] - 150.0).abs() < 0.01, "{widths:?}");
+}
+
+#[test]
+fn a_key_with_too_little_room_cuts_its_longest_name_alone() {
+    // Goal: the short names stay whole where the long one can't. Method: lay two names in a room
+    // too narrow for both.
+    let wide = key_columns(&[40.0, 190.0], 2, 500.0);
+    let narrow = key_columns(&[40.0, 190.0], 2, 300.0);
+
+    let filled = narrow.iter().sum::<f32>() + KEY_COLUMN_GAP;
+    assert!((filled - 300.0).abs() < 0.01, "{narrow:?}");
+    let short = |widths: &[f32]| widths[0];
+    assert!(short(&narrow) >= 40.0 && short(&narrow) <= short(&wide));
+    assert!(narrow[1] < wide[1]);
+}
