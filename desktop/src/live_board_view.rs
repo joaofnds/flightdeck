@@ -1,5 +1,6 @@
 //! The board, which draws each module where the layout places it and leaves out those scrolled out
 //! of view, so a tall board costs what its visible part costs.
+use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -31,6 +32,7 @@ use crate::live_dashboards::Shipped;
 use crate::live_graphs::{Drawing, Graph, NamedReading};
 use crate::live_plot::{Look, Shown};
 use crate::live_projection::BOARD_PANELS_MAX;
+use crate::live_simple::Part;
 use crate::time_range::Range;
 
 #[path = "live_board_key.rs"]
@@ -250,11 +252,10 @@ impl LiveDashboard {
             .find(|panel| panel.id == id)
     }
 
-    /// How wide the plots of the charts on the page are, in view or not, and those of its small
-    /// ones after them.
-    pub(crate) fn board_plot_widths(&self) -> [Vec<Pixels>; 2] {
+    /// How wide the plots of the charts on the page are, in view or not, by what names each.
+    pub(crate) fn board_plot_widths(&self) -> BTreeMap<String, Pixels> {
         if !self.board_shown() {
-            return [Vec::new(), Vec::new()];
+            return BTreeMap::new();
         }
         let modules = self.board_modules();
         let grid = self.board_grid(&modules);
@@ -263,18 +264,17 @@ impl LiveDashboard {
                 return None;
             };
             let keyed = keyed(self.board_panel(id)?);
-            Some(
-                frame(grid.bounds(*place).size, keyed, false)
-                    .plot
-                    .size
-                    .width,
-            )
+            let frame = frame(grid.bounds(*place).size, keyed, false);
+            Some((Look::Page.key(id), frame.plot.size.width))
         });
         let parts = modules
             .iter()
             .filter(|(module, _)| *module == Module::Parts);
-        let small = parts.map(|(_, place)| mini_width(grid.bounds(*place).size));
-        [large.collect(), small.collect()]
+        let small = parts.flat_map(|(_, place)| {
+            let width = mini_width(grid.bounds(*place).size);
+            Part::ALL.map(|part| (Look::Mini.key(part.chart()), width))
+        });
+        large.chain(small).collect()
     }
 
     /// How the graph `id` gives its readings.

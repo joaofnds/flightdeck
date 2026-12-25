@@ -1397,7 +1397,7 @@ impl InputDriver {
     fn chart_second(&self, fraction: f32) -> u64 {
         self.view.read_with(&self.context, |dashboard, cx| {
             let now = cx.background_executor().now();
-            let axis = dashboard.plots.axis(crate::live_plot::Look::Page, now);
+            let axis = dashboard.plots.axis("board-cpu", now);
             axis.unwrap().second_at(fraction).unwrap()
         })
     }

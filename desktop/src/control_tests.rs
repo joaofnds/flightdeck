@@ -1170,8 +1170,10 @@ fn state_reports_the_plot_edges_and_value_limits(cx: &mut TestAppContext) {
         plots["charts"]["board-graphics"]["limits"],
         json!([0.0, 20.0])
     );
-    assert_eq!(plots["edge"]["left"], json!(9_941.0));
-    assert_eq!(plots["edge"]["right"], json!(10_001.0));
+    let point = plots["charts"]["board-graphics"]["point_seconds"].to_string();
+    let edge = &plots["edges"][&point];
+    assert_eq!(edge["left"], json!(9_941.0));
+    assert_eq!(edge["right"], json!(10_001.0));
     harness.teardown();
 }
 
@@ -1186,7 +1188,9 @@ fn reduced_motion_leaves_the_readings_available(cx: &mut TestAppContext) {
 
     let state = harness.driver.result("state");
     assert_eq!(state["reduce_motion"], true);
-    assert_eq!(state["plots"]["edge"]["glides"], false);
+    let edges = state["plots"]["edges"].as_object().unwrap();
+    assert!(!edges.is_empty());
+    assert!(edges.values().all(|edge| edge["glides"] == false));
     assert_eq!(harness.driver.result("chart board-cpu"), chart);
     harness.driver.result("reduce-motion off");
     harness.teardown();

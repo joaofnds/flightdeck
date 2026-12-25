@@ -1,4 +1,4 @@
-//! The plots of a page. Every chart of it ends at one edge, which moves with the clock
+//! The plots of a page. Every chart of it ends at an edge that moves with the clock
 //! (`live_plot_time`), and shows pictures of the seconds around it (`charts_picture`). While the
 //! page stands still, macOS moves those pictures by itself beneath everything the window draws, so
 //! neither a menu nor a frame the window skips stops a chart. While it scrolls or changes, and in a
@@ -102,32 +102,9 @@ pub(crate) enum Look {
 /// What the key of a small plot starts with, since a page can draw the same chart large too.
 const MINI_KEY: &str = "mini:";
 
-/// The charts that share one edge. The points of a small plot stand for more seconds, and those it
-/// has to wait for would hold back the large ones.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Group {
-    Large,
-    Small,
-}
-
 impl Look {
-    const fn group(self) -> Group {
-        match self {
-            Self::Mini => Group::Small,
-            Self::Page | Self::Tall => Group::Large,
-        }
-    }
-
-    /// The look of the plot `key` names, as far as its edge goes.
-    fn of(key: &str) -> Self {
-        if key.starts_with(MINI_KEY) {
-            Self::Mini
-        } else {
-            Self::Page
-        }
-    }
-
-    fn key(self, id: &str) -> String {
+    /// What names the plot of chart `id` among those of its page.
+    pub(crate) fn key(self, id: &str) -> String {
         match self {
             Self::Mini => format!("{MINI_KEY}{id}"),
             Self::Page | Self::Tall => id.to_owned(),
@@ -149,13 +126,14 @@ pub(crate) struct Begin {
     pub wall: f64,
     /// The time the charts show, none before the page has any.
     pub window: Option<TimeWindow>,
-    /// The wall seconds whose readings the charts hold.
+    /// The wall seconds whose readings the charts hold, and how many each reading stands for.
     pub read: Range<u64>,
+    pub stride_seconds: u64,
     pub motion: Motion,
     /// The second the user picked, which the charts keep in view.
     pub picked: Option<u64>,
-    /// How wide the page's plots are, in view or not, and the small ones after them.
-    pub widths: [Vec<Pixels>; 2],
+    /// How wide the page's plots are, in view or not, by what names each.
+    pub widths: BTreeMap<String, Pixels>,
     /// Whether layers may show the charts, as they may under a shown window whose user moves no
     /// module over the others.
     pub layered: bool,
@@ -174,7 +152,9 @@ pub(crate) enum Motion {
     Glides,
 }
 
-/// The right edge a page's charts share.
+/// The right edge of the charts of a page whose points stand for as many seconds. Those of a small
+/// plot stand for more, and waiting for them would hold back the large ones by minutes over an
+/// hour.
 #[derive(Clone, Debug)]
 struct Edge {
     window: TimeWindow,
@@ -198,16 +178,16 @@ const TRAIL_SPARE_SECONDS: Range<f64> = 0.5..2.5;
 const STOP_SECONDS: f64 = 4.0;
 
 impl Edge {
-    /// What a chart `width` wide over `span` seconds asks of its edge, whose readings are of the
-    /// wall seconds `read`.
-    fn asked(span: u64, width: Pixels, read: &Range<u64>) -> Asked {
-        let point = charts::plot_span_seconds(span, width);
+    /// What the charts whose points stand for `point` seconds ask of their edge at `pace`, where
+    /// their readings are of the wall seconds `read`.
+    fn asked(point: u64, pace: Pace, read: &Range<u64>) -> Asked {
         // A smooth curve bends into a point by the one after it.
         let waits = u64::from(point == 1);
         let spare = TRAIL_SPARE_SECONDS;
         let spare = (seconds_f64(point) / 4.0).clamp(spare.start, spare.end);
         Asked {
-            trail_seconds: seconds_f64(point + waits) + spare,
+            // Whole steps, so that every edge of the page takes its steps at the same instants.
+            trail_seconds: pace.whole(seconds_f64(point + waits) + spare),
             // Floors, to the end of the last point whose seconds were all read.
             end: seconds_f64((read.end / point * point).saturating_sub(waits)),
             // The points before the first in view bend the line up to it.
@@ -215,14 +195,10 @@ impl Edge {
         }
     }
 
-    fn of(last: Option<&Self>, begin: &Begin, widths: &[Pixels]) -> Option<Self> {
-        let window = begin.window?;
-        let asked = widths
-            .iter()
-            .map(|width| Self::asked(window.span, *width, &begin.read));
-        let asked = asked.reduce(Asked::both)?;
-        let widest = widths.iter().copied().reduce(Pixels::max)?;
+    fn of(last: Option<&Self>, begin: &Begin, window: TimeWindow, point: u64) -> Option<Self> {
+        let widest = begin.widths.values().copied().reduce(Pixels::max)?;
         let pace = Pace::of(f64::from(f32::from(widest) * begin.scale) / seconds_f64(window.span));
+        let asked = Self::asked(point, pace, &begin.read);
 
         let stands = match begin.motion {
             Motion::Stands => Some(Self::stand(last, begin, window, asked.trail_seconds)),
@@ -491,8 +467,10 @@ pub(crate) struct Studio {
 /// The plots of the charts the page drew in the last frame, by key.
 pub(crate) struct Plots {
     charts: RefCell<BTreeMap<String, Chart>>,
-    /// The edge of the large charts and that of the small ones.
-    edges: [Option<Edge>; 2],
+    /// The seconds a point of each chart of the page stands for, by what names the chart.
+    points: BTreeMap<String, u64>,
+    /// The edge of the charts whose points stand for as many seconds.
+    edges: BTreeMap<u64, Edge>,
     now: Instant,
     eases: bool,
     /// Whether layers may show the charts of the frame under way.
@@ -510,7 +488,8 @@ impl Plots {
     pub(crate) fn new() -> Self {
         Self {
             charts: RefCell::default(),
-            edges: [None, None],
+            points: BTreeMap::new(),
+            edges: BTreeMap::new(),
             now: Instant::now(),
             eases: false,
             layered: false,
@@ -535,14 +514,31 @@ impl Plots {
         self.scale = begin.scale;
         self.now = begin.now;
         self.eases = begin.motion == Motion::Glides;
-        for (edge, widths) in self.edges.iter_mut().zip(&begin.widths) {
-            *edge = Edge::of(edge.as_ref(), begin, widths);
-        }
+        self.begin_frame_edges(begin);
         let mut charts = self.charts.borrow_mut();
         charts.retain(|_, chart| chart.drawn);
         for chart in charts.values_mut() {
             chart.drawn = false;
             chart.plots = false;
+        }
+    }
+
+    fn begin_frame_edges(&mut self, begin: &Begin) {
+        let last = std::mem::take(&mut self.edges);
+        self.points.clear();
+        let Some(window) = begin.window else {
+            return;
+        };
+        for (key, width) in &begin.widths {
+            let point = charts::plot_span_seconds(window.span, *width, begin.stride_seconds);
+            self.points.insert(key.clone(), point);
+        }
+        for point in self.points.values() {
+            if self.edges.contains_key(point) {
+                continue;
+            }
+            let edge = Edge::of(last.get(point), begin, window, *point);
+            self.edges.extend(edge.map(|edge| (*point, edge)));
         }
     }
 
@@ -563,27 +559,32 @@ impl Plots {
         .into_any_element()
     }
 
-    /// The time the page's charts show at `now`, none before it has any. That of its small charts
-    /// where `look` is one's.
-    pub(crate) fn axis(&self, look: Look, now: Instant) -> Option<Axis> {
-        self.edge(look).map(|edge| edge.axis(now))
+    /// The time the plot `key` names shows at `now`, none before it has any.
+    pub(crate) fn axis(&self, key: &str, now: Instant) -> Option<Axis> {
+        self.edge(key).map(|edge| edge.axis(now))
     }
 
-    /// How many seconds after `now` the next second reaches `fraction` of the way across the
-    /// charts, none while they stand.
-    pub(crate) fn crossing(&self, fraction: f32, now: Instant) -> Option<f64> {
-        let edge = self.edge(Look::Page)?;
+    /// The newest second a chart of the page shows at `now`.
+    pub(crate) fn newest(&self, now: Instant) -> Option<u64> {
+        let edges = self.edges.values();
+        edges.filter_map(|edge| edge.axis(now).second_at(1.0)).max()
+    }
+
+    /// How many seconds after `now` the next second reaches `fraction` of the way across the plot
+    /// `key` names, none while it stands.
+    pub(crate) fn crossing(&self, key: &str, fraction: f32, now: Instant) -> Option<f64> {
+        let edge = self.edge(key)?;
         let Edging::Moves(_) = edge.course else {
             return None;
         };
         Some(edge.axis(now).until_next(fraction))
     }
 
-    fn edge(&self, look: Look) -> Option<&Edge> {
-        match look.group() {
-            Group::Large => self.edges[0].as_ref(),
-            Group::Small => self.edges[1].as_ref(),
-        }
+    /// The edge of the plot `key` names. One the page did not tell of waits for as long as any.
+    fn edge(&self, key: &str) -> Option<&Edge> {
+        let point = self.points.get(key);
+        let edge = point.and_then(|point| self.edges.get(point));
+        edge.or_else(|| self.edges.values().next_back())
     }
 
     /// The ground of the module of chart `id`. Draw it under everything else of the module.
@@ -628,15 +629,16 @@ impl Plots {
     pub(crate) fn plot(&self, shown: &Shown) -> (AnyElement, Rc<Placed>) {
         let mut charts = self.charts.borrow_mut();
         let key = shown.look.key(&shown.panel.id);
+        let edge = self.edge(&key);
         let chart = Self::chart(&mut charts, key);
         chart.plots = true;
-        match self.edge(shown.look) {
+        match edge {
             Some(edge) => self.plot_again(&mut chart.plotted, shown, edge),
             None => chart.plotted = None,
         }
 
         let placed = Rc::clone(&chart.placed);
-        let painting = self.painting(chart.plotted.as_ref(), shown.look);
+        let painting = self.painting(chart.plotted.as_ref(), edge);
         let laid = Rc::clone(&placed);
         // A small plot stands in no module of its own.
         let alone = shown.look == Look::Mini;
@@ -668,8 +670,8 @@ impl Plots {
 
     /// How the window draws `plotted` in this frame where it has to, none where nothing draws
     /// pictures.
-    fn painting(&self, plotted: Option<&Plotted>, look: Look) -> Option<Painting> {
-        let (plotted, edge) = plotted.zip(self.edge(look))?;
+    fn painting(&self, plotted: Option<&Plotted>, edge: Option<&Edge>) -> Option<Painting> {
+        let (plotted, edge) = plotted.zip(edge)?;
         Some(Painting {
             surface: Rc::clone(&self.surface),
             studio: Rc::clone(self.studio.as_ref()?),
@@ -800,7 +802,7 @@ impl Plots {
         };
         let actors = shown.map(|(key, chart)| {
             let plotted = chart.plotted.as_ref().filter(|_| chart.plots);
-            let plotted = plotted.zip(self.edge(Look::of(key)));
+            let plotted = plotted.zip(self.edge(key));
             Actor {
                 key,
                 card: chart.placed.card.get(),
@@ -873,7 +875,7 @@ impl Plots {
         if !plot.contains(&pointer) {
             return None;
         }
-        let left = plotted.measure.left(self.edge(Look::Page)?.right(now));
+        let left = plotted.measure.left(self.edge(id)?.right(now));
         let into = left - plotted.content.strip.origin();
         let into = px(into.to_f32()? / self.scale);
         let place = pointer - plot.origin + point(into, Pixels::ZERO);

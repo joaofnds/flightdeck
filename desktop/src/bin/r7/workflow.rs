@@ -430,7 +430,8 @@ fn motion(suite: &Suite<'_>, pid: u32, result: &mut Value) -> io::Result<()> {
 
 /// Whether the charts move, which macOS does without a frame of the window.
 fn glides(state: &Value) -> bool {
-    state["plots"]["edge"]["glides"] == true
+    let edges = state["plots"]["edges"].as_object();
+    edges.is_some_and(|edges| edges.values().any(|edge| edge["glides"] == true))
 }
 
 fn delta(before: &Value, after: &Value, key: &str) -> io::Result<u64> {

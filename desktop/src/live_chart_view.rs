@@ -86,17 +86,15 @@ impl LiveDashboard {
         }
     }
 
-    /// The second at `position` of the window on a plot that lies at `plot`, as the charts stand
-    /// now.
+    /// The second at `position` of the window on the plot of chart `id`, which lies at `plot`, as
+    /// it stands now.
     fn chart_second_at(
         &self,
-        plot: Bounds<gpui::Pixels>,
+        (id, plot): (&str, Bounds<gpui::Pixels>),
         position: gpui::Point<gpui::Pixels>,
         cx: &App,
     ) -> Option<u64> {
-        let axis = self
-            .plots
-            .axis(Look::Page, cx.background_executor().now())?;
+        let axis = self.plots.axis(id, cx.background_executor().now())?;
         axis.second_at(chart_hover_fraction(plot, position)?)
     }
 
@@ -111,11 +109,12 @@ impl LiveDashboard {
         if !self.files_drew(panel) {
             return None;
         }
+        let now = cx.background_executor().now();
         let name = self
             .reading_target()
             .filter(|target| target.second == second)
             .and_then(crate::live_hover::Target::name);
-        let axis = self.plots.axis(look, cx.background_executor().now())?;
+        let axis = self.plots.axis(&look.key(&panel.id), now)?;
         if let Some(index) = self.chart_files_index(panel, second, name) {
             let reached = panel.reached();
             let position = reached.positions.as_ref()?.get(index).copied()?;
@@ -292,7 +291,7 @@ impl LiveDashboard {
 
                 let second = if *hovered {
                     this.chart_pointer = Some(window.mouse_position());
-                    this.chart_second_at(placed.plot(), window.mouse_position(), cx)
+                    this.chart_second_at((&source, placed.plot()), window.mouse_position(), cx)
                 } else {
                     None
                 };
@@ -320,7 +319,7 @@ impl LiveDashboard {
             self.chart_pointer = Some(position);
             cx.notify();
         }
-        let second = self.chart_second_at(placed.plot(), position, cx);
+        let second = self.chart_second_at((source, placed.plot()), position, cx);
         self.chart_hover_update(source, second, hovered_at, cx);
     }
 
@@ -337,12 +336,12 @@ impl LiveDashboard {
             return;
         }
 
-        if let Some(second) = self.chart_second_at(placed.plot(), position, cx) {
+        if let Some(second) = self.chart_second_at((&source, placed.plot()), position, cx) {
             self.chart_hover_update(&source, Some(second), Instant::now(), cx);
         }
         let now = cx.background_executor().now();
         let crossing = chart_hover_fraction(placed.plot(), position)
-            .and_then(|fraction| self.plots.crossing(fraction, now));
+            .and_then(|fraction| self.plots.crossing(&source, fraction, now));
         self.hover_crossing = crossing.map(|seconds| {
             let timer = cx
                 .background_executor()
@@ -520,8 +519,7 @@ impl LiveDashboard {
     /// as a hover does.
     pub(crate) fn chart_step(&mut self, delta: i64, cx: &mut Context<Self>) {
         let shown = self.chart_stepped_second().or(self.request.second);
-        let axis = self.plots.axis(Look::Page, cx.background_executor().now());
-        let newest = axis.and_then(|axis| axis.second_at(1.0));
+        let newest = self.plots.newest(cx.background_executor().now());
         let Some(shown) = shown.or(newest.or(self.files_newest_second())) else {
             return;
         };

@@ -699,10 +699,11 @@ things follow, the last two by inference:
    Now where the right edge of a page's charts stands [follows from the clock
    alone](../desktop/src/live_plot_time.rs). It trails the clock by the seconds a point stands for,
    one more where each second is a point (Decision 2), and a half to two and a half seconds to spare
-   for a reading that comes late. All charts of a page share the edge, but for the small ones of the
-   Simple page, whose points are longer. Where the readings do stop, the edge waits at the last
-   whole point and makes up for it over 0.4 seconds once they go on. A chart that stops, for a hold,
-   a drag or a step, stops where it is.
+   for a reading that comes late. Charts whose points stand for as many seconds share an edge. One
+   edge for the whole page was tried first, and it held the large charts back for the points of the
+   small ones, by two minutes over an hour and by half an hour over a day. Where the readings do
+   stop, the edge waits at the last whole point and makes up for it over 0.4 seconds once they go
+   on. A chart that stops, for a hold, a drag or a step, stops where it is.
 
    Each chart draws pictures of a stretch of time a little longer than its range. While the page
    stands still, [macOS moves them](../desktop/src/live_plot_stage.rs) on layers beneath everything

@@ -13,7 +13,6 @@ use super::word;
 use crate::charts::condense::Condense;
 use crate::live_board::Column as BoardColumn;
 use crate::live_dashboard::LiveDashboard;
-use crate::live_plot::Look;
 use crate::live_projection::{AppKeyed, Opened, TableList};
 use crate::live_range::CLICK_TRAVEL_MAX;
 use crate::live_settings_retention::RetentionUnit;
@@ -301,9 +300,7 @@ fn execute_hover_position(
     chart_shown(dashboard, id)?;
     let outside = || format!("the window does not draw the chart {id}; scroll to it");
     let plot = dashboard.plots.placed(id).ok_or_else(outside)?;
-    let axis = dashboard
-        .plots
-        .axis(Look::Page, cx.background_executor().now());
+    let axis = dashboard.plots.axis(id, cx.background_executor().now());
     let fraction = axis
         .and_then(|axis| axis.fraction_of(second))
         .ok_or_else(|| format!("the chart {id} does not show second {second}"))?;

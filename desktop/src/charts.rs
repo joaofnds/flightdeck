@@ -439,8 +439,9 @@ impl SpanMean {
 /// The lengths of span a chart may average its readings over, in seconds, shortest first. Past an
 /// hour each cuts a day into whole hours, so a span holds whole readings of the recording's hour
 /// level and a chart of thirty days still leaves each point its room.
-const MEAN_SPAN_SECONDS: [u64; 18] = [
-    1, 2, 5, 10, 15, 20, 30, 60, 120, 300, 600, 1_800, 3_600, 7_200, 10_800, 21_600, 43_200, 86_400,
+const MEAN_SPAN_SECONDS: [u64; 21] = [
+    1, 2, 5, 10, 15, 20, 30, 60, 120, 180, 240, 300, 600, 900, 1_800, 3_600, 7_200, 10_800, 21_600,
+    43_200, 86_400,
 ];
 /// The longest span, which holds whole readings of every chart, as the `const` blocks here and
 /// beside the self-monitoring reports assert.
@@ -507,9 +508,9 @@ pub(crate) fn point_seconds(panel: &Panel, width: Pixels) -> Option<u64> {
 }
 
 /// The seconds each point of a chart over `window_span` seconds stands for on a plot `width` wide,
-/// where its readings stand a second apart.
-pub(crate) fn plot_span_seconds(window_span: u64, width: Pixels) -> u64 {
-    mean_span_seconds(window_span, width.max(px(1.0)), 1)
+/// where each of its readings stands for `stride_seconds`.
+pub(crate) fn plot_span_seconds(window_span: u64, width: Pixels, stride_seconds: u64) -> u64 {
+    mean_span_seconds(window_span, width.max(px(1.0)), stride_seconds)
 }
 
 /// `seconds` within a span, as a float.

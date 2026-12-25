@@ -76,12 +76,14 @@ the same.
 `state` reports the route, the selected and hovered seconds, the live status, recording
 health and retry availability as shown in the window, the
 viewport, the scroll position, Settings state and how many frames the page drew under `renders`.
-`plots` says how the page's charts stand. Under `edge` it gives the wall second at the `left` and
-`right` edges they all share, whether it `glides`, how far it trails the clock, and the `end` past
-which no chart can draw yet. `small_edge` says the same of the small charts of the Simple page.
+`plots` says how the page's charts stand. Charts whose points stand for as many seconds share their
+edges, and `edges` gives those by that many seconds: the wall second at the `left` and the `right`
+edge, whether they glide under `glides`, how far they trail the clock, and the `end` past which
+no such chart can draw yet.
 `surface` is `layers` while macOS moves the charts, `window` while the window draws them itself and
-`both` while one hands them to the other. Under `charts`, each drawn plot gives the `limits` of its
-value axis as `[minimum, maximum]`, the seconds it was `drawn` for, the second the screen shows at
+`both` while one hands them to the other. Under `charts`, each drawn plot gives the seconds a
+point stands for under `point_seconds`, the `limits` of its value axis as `[minimum, maximum]`, the
+seconds it was `drawn` for, the second the screen shows at
 its right edge now under `on_screen`, and under `redrawn_seconds` how many seconds in view have
 changed their look since the chart was first drawn, which stays 0 while none does.
 

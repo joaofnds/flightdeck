@@ -973,6 +973,12 @@ impl LiveDashboard {
             .map_or(0..0, |chart| chart.reach_seconds.clone())
     }
 
+    /// The seconds each reading of the page's charts stands for, one before they have any.
+    pub(super) fn files_stride_seconds(&self) -> u64 {
+        self.files_chart_shown()
+            .map_or(1, |chart| chart.graphed().level().span_seconds())
+    }
+
     /// Retention belongs to the recording even as a different page opens.
     pub(crate) fn files_reach_seconds(&self) -> Option<u64> {
         Some(self.files_chart.as_ref()?.reach_seconds())

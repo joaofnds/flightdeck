@@ -4,7 +4,7 @@ use std::time::Instant;
 use serde_json::{Value, json};
 
 use super::time::seconds_f64;
-use super::{Chart, Edge, Edging, Look, Plots, Surface};
+use super::{Chart, Edge, Edging, Plots, Surface};
 
 impl Plots {
     pub(crate) fn report(&self, now: Instant) -> Value {
@@ -14,8 +14,9 @@ impl Plots {
             .filter_map(|(key, chart)| Some((key.clone(), self.chart_report(key, chart)?)))
             .collect();
         json!({
-            "edge": self.edges[0].as_ref().map(|edge| edge.report(now)),
-            "small_edge": self.edges[1].as_ref().map(|edge| edge.report(now)),
+            "edges": self.edges.iter().map(|(point, edge)| {
+                (point.to_string(), edge.report(now))
+            }).collect::<serde_json::Map<String, Value>>(),
             "surface": match self.surface.get() {
                 Surface::Window => "window",
                 Surface::Both => "both",
@@ -32,6 +33,7 @@ impl Plots {
         let content = &plotted.content;
         let on_screen = self.on_screen(key);
         Some(json!({
+            "point_seconds": self.points.get(key),
             "limits": content.scale.map(|scale| [scale.minimum, scale.maximum]),
             "drawn": [content.strip.first, content.strip.end],
             "pixels_per_second": plotted.measure.pixels_per_second,
@@ -47,7 +49,7 @@ impl Plots {
         let plotted = charts.get(key)?.plotted.as_ref()?;
         let measure = plotted.measure;
         let left = if self.surface.get().window_draws() {
-            measure.left(self.edge(Look::of(key))?.right(self.now))
+            measure.left(self.edge(key)?.right(self.now))
         } else {
             let studio = self.studio.as_ref()?.borrow();
             let across = studio.stage.as_ref()?.stands(key)? * f64::from(self.scale);
@@ -63,7 +65,7 @@ impl Plots {
         let standing = standing.filter_map(|(key, chart)| {
             let plotted = chart.plotted.as_ref()?;
             let right = self.on_screen(key)?;
-            let edge = self.edge(Look::of(key))?;
+            let edge = self.edge(key)?;
             let strip = plotted.content.strip;
             let left = right - seconds_f64(edge.window.span);
             // The picture reaches past the seconds it was drawn for by a pixel.

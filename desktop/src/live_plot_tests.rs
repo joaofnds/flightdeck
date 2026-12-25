@@ -1,4 +1,4 @@
-//! Goal: the edge a page's charts share moves only for a reason its user can see.
+//! Goal: the edge charts share moves only for a reason its user can see.
 //! Method: each test gives an edge what the page says of its charts, one frame after another, and
 //! compares where it stands.
 use std::time::Duration;
@@ -21,16 +21,19 @@ fn begin(motion: Motion, (now, newest): (Instant, u64), span: u64) -> Begin {
             span,
         }),
         read: newest - 2 * span..newest,
+        stride_seconds: 1,
         motion,
         picked: None,
-        widths: [vec![WIDE], Vec::new()],
+        widths: BTreeMap::from([("wide".to_owned(), WIDE)]),
         layered: false,
         scale: 2.0,
     }
 }
 
 fn edge(last: Option<&Edge>, begin: &Begin) -> Edge {
-    Edge::of(last, begin, &begin.widths[0]).unwrap()
+    let window = begin.window.unwrap();
+    let point = charts::plot_span_seconds(window.span, WIDE, begin.stride_seconds);
+    Edge::of(last, begin, window, point).unwrap()
 }
 
 #[test]
@@ -107,18 +110,52 @@ fn charts_without_motion_stand_at_the_newest_second() {
     );
 }
 
-#[test]
-fn charts_trail_by_what_the_narrowest_of_them_waits_for() {
-    // Goal: every chart of a page shows the same seconds, and none has to change what it showed.
-    // Method: put a chart with a point every fifteen seconds beside one with a point a second.
-    let now = Instant::now();
+/// Plots whose page has the chart `wide` and a small one, which has room for four points of a
+/// minute.
+fn unequal(now: Instant) -> Plots {
     let mut page = begin(Motion::Glides, (now, WALL), 60);
-    page.widths[0].push(px(16.0));
+    page.widths.insert("small".to_owned(), px(16.0));
+    let mut plots = Plots::new();
+    plots.begin_frame(&page);
+    plots
+}
 
-    let together = edge(None, &page).right(now);
+#[test]
+fn a_chart_waits_for_its_own_points_and_no_longer() {
+    // Goal: a large chart shows the newest seconds beside a small one, whose points stand for
+    // more. Method: put a chart with a point every fifteen seconds beside one with a point a
+    // second, and read how far each trails the clock.
+    let now = Instant::now();
+    let plots = unequal(now);
 
-    let trail = seconds_f64(WALL) - together;
-    assert!((15.0..=20.0).contains(&trail), "{trail}");
+    let trail = |key| seconds_f64(WALL) - plots.axis(key, now).unwrap().right;
+
+    assert!((trail("wide") - 2.5).abs() < 0.1, "{}", trail("wide"));
+    assert!(
+        (15.0..=18.0).contains(&trail("small")),
+        "{}",
+        trail("small")
+    );
+    assert_eq!(plots.newest(now), Some(WALL - 3));
+}
+
+#[test]
+fn charts_with_different_edges_step_at_the_same_instants() {
+    // Goal: macOS puts the window together once for a step of every chart. Method: compare when
+    // the two edges of a page step.
+    let now = Instant::now();
+    let plots = unequal(now);
+
+    let steps = |key| {
+        let way = &plots.edge(key).unwrap().way;
+        let instants = way.steps.iter().map(|(seconds, _)| *seconds);
+        instants.take(20).collect::<Vec<_>>()
+    };
+
+    assert_eq!(steps("wide").len(), 20);
+    for (wide, small) in steps("wide").iter().zip(steps("small")) {
+        assert!((wide - small).abs() < 1e-4, "{wide} {small}");
+    }
 }
 
 #[test]

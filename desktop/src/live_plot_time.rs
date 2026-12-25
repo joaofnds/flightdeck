@@ -63,7 +63,7 @@ const DRIFT_SECONDS_MAX: f64 = 0.05;
 /// How far two places of the edge may lie apart and be the same, which is what rounding leaves.
 const SAME_SECONDS_MAX: f64 = 1e-6;
 
-/// What the charts of a page ask of the edge they share.
+/// What charts ask of the edge they share.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Asked {
     /// How far the edge stands behind the clock.
@@ -72,17 +72,6 @@ pub(crate) struct Asked {
     pub end: f64,
     /// The wall second from which every chart has its line.
     pub first: f64,
-}
-
-impl Asked {
-    /// What serves a chart that asks `self` and one that asks `other`.
-    pub(crate) fn both(self, other: Self) -> Self {
-        Self {
-            trail_seconds: self.trail_seconds.max(other.trail_seconds),
-            end: self.end.min(other.end),
-            first: self.first.max(other.first),
-        }
-    }
 }
 
 /// The way of the edge through time.
@@ -224,6 +213,11 @@ impl Pace {
         Self {
             steps_per_second: pixels_per_second / pixels,
         }
+    }
+
+    /// `seconds`, or the least time past them that is a whole number of steps.
+    pub(crate) fn whole(self, seconds: f64) -> f64 {
+        (seconds * self.steps_per_second - 1e-6).ceil() / self.steps_per_second
     }
 
     /// Where the edge last stepped to when it stands at `right`.

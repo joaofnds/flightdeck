@@ -7,7 +7,6 @@ use num_traits::ToPrimitive;
 use crate::charts;
 use crate::live_dashboard::{Drag, LiveDashboard};
 use crate::live_hover::Origin;
-use crate::live_plot::Look;
 use crate::live_plot::time::Axis;
 use crate::time_range::Range;
 
@@ -23,7 +22,7 @@ impl LiveDashboard {
         (plot, event): (Bounds<Pixels>, &MouseDownEvent),
         cx: &mut Context<Self>,
     ) {
-        let Some(second) = self.second_under(plot, event.position.x, cx) else {
+        let Some(second) = self.second_under((chart, plot), event.position.x, cx) else {
             return;
         };
         self.drag_begin_at(chart, (Some(second), event.position), cx);
@@ -62,7 +61,7 @@ impl LiveDashboard {
             return;
         };
         drag.moved |= (drag.pressed_at.x - x).abs() > CLICK_TRAVEL_MAX;
-        let second = self.second_under(plot, x, cx);
+        let second = self.second_under((chart, plot), x, cx);
 
         self.drag_move_at(chart, second, cx);
     }
@@ -94,7 +93,7 @@ impl LiveDashboard {
         (plot, event): (Bounds<Pixels>, &MouseUpEvent),
         cx: &mut Context<Self>,
     ) {
-        let second = self.second_under(plot, event.position.x, cx);
+        let second = self.second_under((chart, plot), event.position.x, cx);
 
         self.drag_end_at(chart, (second, event.position), cx);
     }
@@ -141,22 +140,24 @@ impl LiveDashboard {
         Some(preview.target.clone())
     }
 
-    /// The second at the pointer's horizontal place across the plot, held to the plot's edges.
-    fn second_under(&self, plot: Bounds<Pixels>, x: Pixels, cx: &Context<Self>) -> Option<u64> {
+    /// The second at the pointer's horizontal place `x` across the plot of `chart`, which lies at
+    /// `plot`, held to the plot's edges.
+    fn second_under(
+        &self,
+        (chart, plot): (&str, Bounds<Pixels>),
+        x: Pixels,
+        cx: &Context<Self>,
+    ) -> Option<u64> {
         let fraction = f32::from(x - plot.origin.x) / f32::from(plot.size.width);
 
-        let axis = self
-            .plots
-            .axis(Look::Page, cx.background_executor().now())?;
+        let axis = self.plots.axis(chart, cx.background_executor().now())?;
         axis.second_at(fraction.clamp(0.0, 1.0))
     }
 
     /// The band that marks the stretch being selected on `chart`, or else the pinned second, which
     /// every chart marks as the press that pinned it did.
     pub(crate) fn drag_band(&self, chart: &str, cx: &Context<Self>) -> Option<Div> {
-        let axis = self
-            .plots
-            .axis(Look::Page, cx.background_executor().now())?;
+        let axis = self.plots.axis(chart, cx.background_executor().now())?;
         let ends = if let Some(drag) = self.drag.as_ref().filter(|drag| drag.chart == chart) {
             (drag.from, drag.to)
         } else {
