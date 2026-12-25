@@ -302,11 +302,13 @@ impl LiveDashboard {
     }
 }
 
-/// The ends of `window`, the last being `last` or now where it is none.
+/// The ends of `window`, the last being the second `last` or now where it is none. To the minute
+/// it ends where that second does, so fifteen minutes read as fifteen.
 pub(crate) fn board_stretch_text(window: TimeWindow, last: Option<u64>) -> String {
     let seconds = window.span <= SECONDS_SPAN_MAX;
     let today = today_or(window.first + window.span - 1);
-    crate::chart_axes::stretch_text(window.first, last, today, seconds)
+    let end = last.map(|last| if seconds { last } else { last + 1 });
+    crate::chart_axes::stretch_text(window.first, end, today, seconds)
 }
 
 /// The clock's second, or `last` under a clock set before 1970, which has no day.

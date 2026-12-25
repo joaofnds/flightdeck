@@ -2,6 +2,8 @@ use gpui::{Pixels, px, size};
 use recording_files::apps::KeyKind;
 
 use super::{Column, Grid, Key, Keyed, Module, Sort, frame, modules};
+use crate::chart_axes::TimeWindow;
+use crate::live_board_bar::{board_span_text, board_stretch_text};
 use crate::live_board_format::{Format, reads_little};
 use crate::live_graphs::shipped;
 use crate::live_projection::BoardApp;
@@ -299,4 +301,16 @@ fn a_row_of_names_drops_the_last_before_it_cuts_one_to_nothing() {
 
     assert_eq!(fit(&[], 160.0).0, 0);
     assert_eq!(fit(&[120.0], 40.0).0, 1);
+}
+
+#[test]
+fn a_range_ends_at_the_minute_its_last_second_does() {
+    // Goal: fifteen whole minutes read as fifteen in the bar, as in the words of the pages.
+    // Method: name the ends of the same quarter of an hour in the bar and in a heading.
+    let first = 1_798_000_020;
+    let window = TimeWindow { first, span: 900 };
+
+    let bar = board_stretch_text(window, Some(first + 899));
+
+    assert_eq!(bar, board_span_text(&(first..first + 900)));
 }
