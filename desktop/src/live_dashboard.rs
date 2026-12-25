@@ -698,6 +698,9 @@ impl LiveDashboard {
     }
 }
 
+/// The status of a page whose newest second keeps up with the clock.
+pub(crate) const STATUS_LIVE: &str = "Live";
+
 /// Whether `newest`, the newest second a page shows, keeps up with the clock at `now`.
 fn status_at_newest(newest: u64, now: SystemTime) -> String {
     match now.duration_since(UNIX_EPOCH) {
@@ -709,7 +712,7 @@ fn status_at_newest(newest: u64, now: SystemTime) -> String {
             if now > observed + Duration::from_secs(3) {
                 return "Waiting".into();
             }
-            "Live".into()
+            STATUS_LIVE.into()
         }
         Err(error) => format!("Clock unavailable: {error}"),
     }

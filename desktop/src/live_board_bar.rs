@@ -11,7 +11,7 @@ use gpui::{
 use crate::chart_axes::TimeWindow;
 use crate::charts;
 use crate::live_board::ink;
-use crate::live_dashboard::{Ending, LiveDashboard, Move};
+use crate::live_dashboard::{Ending, LiveDashboard, Move, STATUS_LIVE};
 use crate::live_dashboards::DASHBOARDS;
 use crate::live_icons::{Icon, icon};
 use crate::live_simple::SIMPLE_ROUTE;
@@ -111,11 +111,14 @@ impl LiveDashboard {
             .flex_shrink_0()
             .items_center()
             .gap(px(4.0))
-            .child(self.board_move(Move::Back, cx))
-            // It stands beside back, so in a narrow window its absence alone says it leads nowhere.
-            .when(wide || self.time_move_leads(Move::Forward), |time| {
-                time.child(self.board_move(Move::Forward, cx))
-            })
+            // They look like an undo and a redo, so they stand here only once there is one to do.
+            // The controls beside them hold still, since these two are the first of the row.
+            .children(
+                [Move::Back, Move::Forward]
+                    .into_iter()
+                    .filter(|step| self.time_move_leads(*step))
+                    .map(|step| self.board_move(step, cx)),
+            )
             .child(self.board_move(Move::Earlier, cx))
             .child(div().relative().child(picker).children(ranges))
             .child(self.board_move(Move::Later, cx))
@@ -203,9 +206,11 @@ impl LiveDashboard {
         } else {
             "Pause"
         };
-        // A page that follows the newest second and holds no reading of it is not live yet.
-        let live = !paused && self.files_anchor().is_some();
-        let dot = if live { ink::LIVE } else { ink::LABEL };
+        let dot = if status == STATUS_LIVE {
+            ink::LIVE
+        } else {
+            ink::LABEL
+        };
         control("board-follow", label)
             .when(self.viewport_size.width >= px(CLOSER_WIDTH), |button| {
                 button.min_w(px(FOLLOW_WIDTH_MIN))

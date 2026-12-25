@@ -321,7 +321,7 @@ fn a_narrow_window_shows_the_whole_tab_of_its_page(cx: &mut TestAppContext) {
     board.context.run_until_parked();
 
     let tab = board.context.debug_bounds("board-tab-power-dashboard");
-    let back = board.context.debug_bounds("board-back").unwrap();
-    assert!(tab.unwrap().right() <= back.left());
+    let earlier = board.context.debug_bounds("board-earlier").unwrap();
+    assert!(tab.unwrap().right() <= earlier.left());
     board.close();
 }
