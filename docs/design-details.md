@@ -87,6 +87,8 @@ This document holds the rules they came down to. Check a page you build or chang
 - Show a graph still being read as its title alone. A line at zero there is a made-up reading.
 - Say that something is being read only after half a second of it, since a word that flashes past
   reads as a fault.
+- Draw the surfaces of a page or a card from its first frame, so that its readings fill it and never
+  move it. Judge whether the recording is late only once the page has read it again.
 - Count a press of Enter made before the results came, and act on it when they do.
 - Settle within a tenth of a second at a quarter hour and within half a second over a day, and name
   each action that takes longer.
@@ -96,6 +98,10 @@ This document holds the rules they came down to. Check a page you build or chang
 - Keep one that is seldom used quiet until the pointer is near it, and leave out one that leads
   nowhere, such as Back on the first range.
 - Ring the focus only while the keyboard moves it.
+- Light a control by one shade under the pointer and by two while it is pressed, and keep a picked
+  one as light as a pressed one. A tab under the pointer that outshone the page's own read as picked.
+- Keep the arrow over every button, as the Mac does, and the text cursor over a field.
+- Let Escape undo the last thing alone: the card, then the text searched for, then the page.
 - Open a menu right under its button.
 
 ## How the details were found
@@ -112,5 +118,8 @@ This document holds the rules they came down to. Check a page you build or chang
   there while each page settled in half a second.
 - Read the app's memory while each action runs, after a walk over every page. Listing a day's
   processes took it to twice its limit for two seconds, and nothing on the page showed it.
+- Take the picture macOS shows, with `flightctl`'s `capture`, and not only the one the window draws.
+  Charts move on layers of their own, and an opaque ground over one hides it in that picture alone.
+- Hold each button down for a picture, since one that never looks pressed shows in no other.
 - Follow something that ran for under a second, and open the recording of a Mac that slept. Both draw
   a reading with nothing beside it.
