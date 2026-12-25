@@ -244,7 +244,9 @@ pub(crate) const FACTS_HEIGHT: f32 = 26.0;
 pub(crate) const TIME_HEIGHT: f32 = 24.0;
 const KEY_COLUMN_WIDTH: f32 = 176.0;
 const PLOT_TOP: f32 = 38.0;
-const PLOT_TOP_KEYED: f32 = 54.0;
+/// The key ends 12 points above, so the limit of the axis beside the plot's top reads as no part
+/// of it.
+const PLOT_TOP_KEYED: f32 = 58.0;
 /// Where every plot with an axis begins, so that those under each other line up. A rate's limit,
 /// such as "400 MB/s", is the widest and just fits between it and the module's padding.
 const PLOT_LEFT: f32 = 68.0;

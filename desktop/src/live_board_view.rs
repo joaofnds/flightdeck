@@ -43,7 +43,7 @@ const VIEW_MARGIN: f32 = 60.0;
 const EMPTY_HEIGHT: f32 = 320.0;
 const LABEL_LINE: f32 = 16.0;
 /// A line of a row's name and its reading, which stand closer.
-const ROWS_LINE: f32 = 14.0;
+const ROWS_LINE: f32 = 13.0;
 const LABEL_GAP: f32 = 6.0;
 const TOOLTIP_WIDTH: f32 = 216.0;
 /// How wide a tooltip's column of averages stands, room for its title and what parts the two.
