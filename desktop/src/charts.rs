@@ -36,13 +36,12 @@ use gpui::{
 
 pub use crate::chart_axes::TimeWindow;
 use crate::data::{Panel, Thinning};
+use crate::live_board::ink;
 
 pub const BLUE: u32 = 0x0057_94f2;
-pub const MUTED: u32 = 0x009a_9aa6;
 pub const ORANGE: u32 = 0x00ff_9830;
 /// The ring drawn around a focused control, which holds 3:1 over every fill beneath it.
 pub const FOCUS_RING: u32 = 0x008a_b4ff;
-pub const TEXT: u32 = 0x00cc_ccdc;
 pub const PLOT_INSETS: gpui::Edges<Pixels> = gpui::Edges {
     top: px(12.0),
     right: px(8.0),
@@ -203,7 +202,7 @@ pub fn color(value: &str) -> u32 {
         Ok(value) => value,
         Err(error) => {
             eprintln!("invalid captured color {value}: {error}");
-            MUTED
+            ink::LABEL
         }
     }
 }
@@ -1492,7 +1491,7 @@ pub fn focus_ring(style: gpui::StyleRefinement) -> gpui::StyleRefinement {
 /// The inspection cursor, a brighter line than any gridline so the two never read alike.
 #[must_use]
 pub fn cursor_color() -> gpui::Rgba {
-    alpha(TEXT, 0.55)
+    alpha(ink::TEXT, 0.55)
 }
 
 #[must_use]

@@ -165,7 +165,7 @@ impl LiveDashboard {
         };
         let (left, right) = band_edges(window, ends)?;
         let selector = format!("chart-band:{chart}");
-        let ink = charts::TEXT;
+        let ink = crate::live_board::ink::TEXT;
 
         Some(
             div()

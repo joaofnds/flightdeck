@@ -1,7 +1,6 @@
 use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use crate::charts::TEXT;
 use crate::data::Panel;
 use crate::live_request::Request;
 use gpui::{
@@ -822,7 +821,7 @@ impl LiveDashboard {
             .flex()
             .flex_col()
             .bg(rgb(crate::live_board::ink::WINDOW))
-            .text_color(rgb(TEXT))
+            .text_color(rgb(crate::live_board::ink::TEXT))
             .font_family(".AppleSystemUIFont")
             .text_size(px(13.0))
             .line_height(gpui::relative(1.5))

@@ -1,6 +1,6 @@
 //! WCAG 2.2 contrast checks for the colours the app paints.
 
-use crate::charts::{BLUE, FOCUS_RING, MUTED, ORANGE, TEXT};
+use crate::charts::{BLUE, FOCUS_RING, ORANGE};
 use crate::live_board::ink;
 
 /// Text and the parts of a control that carry meaning must reach this ratio (WCAG 1.4.3, 1.4.11
@@ -120,7 +120,7 @@ fn text_holds_four_and_a_half_to_one_on_every_fill_a_view_paints() {
         .into_iter()
         .chain(SURFACES.map(|(name, fill)| (name.into(), fill)))
     {
-        for (name, text) in [("TEXT", TEXT), ("MUTED", MUTED)] {
+        for (name, text) in [("TEXT", ink::TEXT), ("LABEL", ink::LABEL)] {
             let ratio = contrast(text, fill);
             assert!(
                 ratio >= TEXT_RATIO,

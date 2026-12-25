@@ -201,10 +201,10 @@ impl LiveDashboard {
                 .aria_label(notice.clone())
                 .px(gpui::px(12.0))
                 .py(gpui::px(4.0))
-                .text_color(gpui::rgb(crate::charts::MUTED))
+                .text_color(gpui::rgb(crate::live_board::ink::LABEL))
                 .child(notice.clone())
         }));
-        if let Some((status, retry)) = crate::live_launch::collector_status(cx) {
+        if let Some((status, retry)) = crate::live_launch::collector_notice(cx) {
             let mut collector = gpui::div()
                 .id("collector-status")
                 .debug_selector(|| "collector-status".into())
@@ -215,7 +215,7 @@ impl LiveDashboard {
                 .py(gpui::px(4.0))
                 .flex()
                 .gap(gpui::px(12.0))
-                .text_color(gpui::rgb(crate::charts::MUTED))
+                .text_color(gpui::rgb(crate::live_board::ink::LABEL))
                 .child(gpui::div().flex_1().min_w_0().child(status));
             if retry {
                 collector = collector.child(

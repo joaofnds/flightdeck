@@ -8,12 +8,13 @@ use gpui::{
     point, prelude::*, px, rgb, size,
 };
 
+use crate::live_board::ink;
 use crate::native_text::{Edit, Text};
 
 /// The room the text takes between a field's top and bottom.
 const TEXT_HEIGHT: f32 = 17.0;
 /// The background of a field on a page that is no board.
-pub const FIELD_BACKGROUND: u32 = 0x22_25_2b;
+pub const FIELD_BACKGROUND: u32 = ink::RAISED;
 
 pub struct TextInput {
     pub text: Text,
@@ -137,9 +138,9 @@ impl TextInput {
     fn paint(&mut self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         // The hint is fainter than what the user typed, so an empty field never reads as filled.
         let (text, color): (gpui::SharedString, u32) = if self.text.content.is_empty() {
-            (self.field.hint.into(), crate::charts::MUTED)
+            (self.field.hint.into(), ink::LABEL)
         } else {
-            (self.text.content.clone().into(), crate::charts::TEXT)
+            (self.text.content.clone().into(), ink::TEXT)
         };
         let style = window.text_style();
         let run = gpui::TextRun {

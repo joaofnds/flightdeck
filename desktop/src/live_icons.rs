@@ -1,7 +1,5 @@
 //! The stroked icons of the window's controls.
-use gpui::{AnyElement, PathBuilder, Pixels, Point, canvas, point, prelude::*, px, rgb};
-
-use crate::charts::TEXT;
+use gpui::{AnyElement, PathBuilder, Pixels, Point, canvas, point, prelude::*, px};
 
 const ICON_SIZE: f32 = 16.0;
 
@@ -18,7 +16,8 @@ pub(crate) enum Icon {
     ZoomOut,
 }
 
-/// Draws `shape` in 16 pixels, its path given on a grid of 24 units.
+/// Draws `shape` in 16 pixels in the color of the text around it, its path given on a grid of 24
+/// units.
 pub(crate) fn icon(shape: Icon) -> AnyElement {
     canvas(
         |_, _, _| (),
@@ -49,7 +48,7 @@ pub(crate) fn icon(shape: Icon) -> AnyElement {
                 Icon::ZoomOut => icon_zoom_out(&mut path, at, unit),
             }
             match path.build() {
-                Ok(path) => window.paint_path(path, rgb(TEXT)),
+                Ok(path) => window.paint_path(path, window.text_style().color),
                 Err(error) => eprintln!("icon path: {error}"),
             }
         },
