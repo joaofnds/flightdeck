@@ -2,7 +2,7 @@ use gpui::{Pixels, px};
 use serde_json::json;
 
 use super::{SpanRead, span_read};
-use crate::charts::TimeWindow;
+use crate::charts::{Thinning, TimeWindow};
 use crate::data::{Panel, Peak};
 
 /// The first second of the window, and of the readings.
@@ -131,4 +131,34 @@ fn a_measured_zero_is_the_highest_of_a_span_of_zeros() {
         highest_at(&panel, WIDTH, (NEWEST, 140)),
         Some((0.0, SPAN.start))
     );
+}
+
+#[test]
+fn a_point_of_a_long_range_says_its_mean_and_names_no_highest() {
+    // Goal: a pointer learns where the line stands where each reading is itself a mean, none of
+    // which is called the highest a second read.
+    // Method: read a line whose readings each cover fifteen seconds over a plot that draws a point
+    // for every thirty, and over one that draws a point for each reading.
+    let readings: Vec<f32> = (0_u8..60).map(f32::from).collect();
+    let positions: Vec<f32> = readings.iter().map(|index| index / 60.0).collect();
+    let mut panel: Panel = serde_json::from_value(json!({
+        "id": "board-cpu", "title": "Processor", "unit": "cores", "positions": positions,
+        "lines": [{"name": "Whole Mac", "color": "#ffffff", "values": readings}],
+    }))
+    .unwrap();
+    let (first, span) = (FIRST, 900);
+    panel.window = Some(TimeWindow { first, span });
+    panel.thinning = Some(Thinning {
+        seconds: 15,
+        detail_first: first + span,
+    });
+    let read = |width| span_read((&panel, 0), width, (first + span, first + 65));
+
+    let expected = SpanRead {
+        mean: 4.5, // readings 4 and 5
+        highest: None,
+        seconds: 30,
+    };
+    assert_eq!(read(px(150.0)), Some(expected));
+    assert_eq!(read(WIDTH), None);
 }

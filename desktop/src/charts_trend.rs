@@ -8,7 +8,8 @@ use super::{Panel, panel_clock};
 pub(crate) struct SpanRead {
     pub(crate) mean: f32,
     /// The highest reading and the first wall second that read it. None where one of the readings
-    /// is itself a mean or a sum of only some parts, which no second may have read.
+    /// is itself a mean or a sum of only some parts, which no second may have read, as every
+    /// reading of a long range is.
     pub(crate) highest: Option<(f32, u64)>,
     /// The seconds the point stands for.
     pub(crate) seconds: u64,
@@ -21,7 +22,6 @@ pub(crate) fn span_read(
     width: Pixels,
     (newest, second): (u64, u64),
 ) -> Option<SpanRead> {
-    let places = panel.places.as_ref()?;
     if panel.reading_seconds != 1 || width <= Pixels::ZERO {
         return None;
     }
@@ -30,7 +30,8 @@ pub(crate) fn span_read(
     // Floors, to the first second of the span `second` lies in.
     let first = second / seconds * seconds;
     let end = first + seconds;
-    if seconds == 1 || first < clock.window.first || clock.stride(first) != 1 {
+    let stride = clock.stride(first);
+    if seconds == stride || first < clock.window.first || clock.stride(end - 1) != stride {
         return None;
     }
     if end > newest.saturating_add(1) || end > clock.window.first + clock.window.span {
@@ -38,10 +39,15 @@ pub(crate) fn span_read(
     }
 
     let line = panel.lines.get(line)?;
-    let lower = places.partition_point(|place| place.wall_second < first);
-    let past = places.partition_point(|place| place.wall_second < end);
+    let places = panel.places.as_deref();
+    let positions = panel.positions.as_deref().unwrap_or_default();
+    let read_before = |bound: u64| match places {
+        Some(places) => places.partition_point(|place| place.wall_second < bound),
+        None => positions.partition_point(|position| clock.second_of(*position) < Some(bound)),
+    };
+    let (lower, past) = (read_before(first), read_before(end));
     let mut highest: Option<(f32, u64)> = None;
-    let mut exact = true;
+    let mut exact = stride == 1;
     let mut mean = RunningMean::default();
     for index in lower..past {
         let combined = line.combined.as_ref();
@@ -56,7 +62,7 @@ pub(crate) fn span_read(
         };
         mean.add(value);
         if highest.is_none_or(|(high, _)| value > high) {
-            highest = Some((value, places[index].wall_second));
+            highest = Some((value, clock.second_at(positions, places, index)?));
         }
     }
     let highest = highest?;
@@ -67,7 +73,7 @@ pub(crate) fn span_read(
     })
 }
 
-/// The mean of the readings added so far, each of one second.
+/// The mean of the readings added so far, which all cover as many seconds.
 #[derive(Default)]
 struct RunningMean {
     mean: f32,

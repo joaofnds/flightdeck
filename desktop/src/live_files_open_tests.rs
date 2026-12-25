@@ -762,8 +762,8 @@ fn extended_ranges_distinguish_repeated_times_and_leave_the_gap_empty(cx: &mut T
 #[gpui::test]
 fn extended_ranges_keep_sleep_empty_and_follow_the_latest_tick_after_wake(cx: &mut TestAppContext) {
     // Keep a two-hour sleep empty in a single run. End the last pair on an hour
-    // boundary so even the coarsest chart includes the whole span after wake. A held second reads
-    // the mean of the span it lies in, so the seconds asleep beside a reading read that mean.
+    // boundary so even the coarsest chart includes the whole span after wake. A held second gives
+    // its own reading rather than the mean of the span it lies in, so a second asleep has none.
     use super::tests::HOUR_SECONDS;
     use crate::time_range::Range;
 
@@ -809,11 +809,11 @@ fn extended_ranges_keep_sleep_empty_and_follow_the_latest_tick_after_wake(cx: &m
     assert_eq!(
         held,
         [
-            (Some(before), Some(50.5)),
-            (Some(before + 1), Some(50.5)),
+            (Some(before), Some(51.0)),
+            (Some(before + 1), None),
             (Some(asleep), None),
-            (Some(wake - 1), Some(70.5)),
-            (Some(wake), Some(70.5)),
+            (Some(wake - 1), None),
+            (Some(wake), Some(70.0)),
         ]
     );
 

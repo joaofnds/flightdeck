@@ -458,7 +458,7 @@ fn condense_says_what_each_graphs_points_show() {
     let (average, busiest, highest) = (said("average"), said("busiest"), said("highest"));
 
     assert_eq!(average.0, "10 s averages");
-    let at_highest = format!("Highest here 1.0 at {}", clock(6_312));
+    let at_highest = format!("Highest in 10 s 1.0 at {}", clock(6_312));
     assert_eq!(average.1, at_highest);
     assert_eq!(busiest.0, "busiest 2 s in 10 s");
     let from = clock(6_312);
@@ -552,6 +552,45 @@ fn condense_holds_a_lines_highest_over_a_long_range() {
             assert_eq!(page["held_second"], 6_312, "{way}, then {next}");
         }
     }
+}
+
+#[test]
+fn a_held_second_of_a_long_range_reads_that_second_alone() {
+    // Goal: a number given for a second is that second's over any range, and a mean says the
+    // stretch it is of.
+    // Method: hold, and then point at, a second of a burst over two hours, whose graphs read a
+    // minute, where the burst takes three seconds of one.
+    let stated = recording_path("headless-held-long");
+    recording_files::stated::write(&burst_stated(), &stated).unwrap();
+    let mut pages = Pages::open(&stated).unwrap();
+    result(&mut pages, "navigate everything");
+    result(&mut pages, "range 120");
+    let shown = |pages: &mut Pages, command: &str| {
+        result(pages, command);
+        let page = result(pages, "page");
+        let charts = page["board"]["charts"].as_array().unwrap();
+        let chart = charts.iter().find(|chart| chart["id"] == "board-cpu");
+        let (reading, lines) = (&chart.unwrap()["reading"], &chart.unwrap()["lines"]);
+        (reading.as_str().unwrap().to_owned(), lines[0].clone(), page)
+    };
+
+    let (held, held_alpha, held_page) = shown(&mut pages, "hold 6313");
+    result(&mut pages, "live");
+    let (pointed, pointed_alpha, pointed_page) = shown(&mut pages, "hover board-cpu 6313");
+
+    let held_at = crate::chart_axes::clock(6_313, true);
+    let minute = crate::live_board_bar::board_span_text(&(6_300..6_360));
+    assert_eq!(held, format!("1.0 of 2 cores at {held_at}"));
+    assert_eq!(held_alpha, json!({"name": "Alpha Two", "reading": "1.0"}));
+    assert_eq!(held_page["hover_card_when"], Value::Null);
+    // Three seconds of one core and 57 of a tenth.
+    assert_eq!(pointed, format!("0.1 of 2 cores on average, {minute}"));
+    assert_eq!(
+        pointed_alpha,
+        json!({"name": "Alpha Two", "reading": "0.1"})
+    );
+    assert_eq!(pointed_page["hover_card_when"], minute);
+    assert_eq!(pointed_page["hover_card_unit"], "average cores");
 }
 
 #[test]

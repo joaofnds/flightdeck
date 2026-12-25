@@ -45,7 +45,7 @@ fn a_tooltip_over_a_point_of_several_seconds_names_the_first_that_read_the_highe
 
     let selector = SELECTOR.get_or_init(|| {
         let time = crate::chart_axes::clock(first, true);
-        format!("chart-tooltip-highest:board-power:Highest here 8.0 at {time}")
+        format!("chart-tooltip-highest:board-power:Highest in 10 s 8.0 at {time}")
     });
     assert!(driver.reading_is_visible("chart-tooltip-row:board-power:Whole Mac:8.0"));
     assert!(
@@ -81,7 +81,7 @@ fn a_tooltip_over_a_long_range_still_names_the_highest_reading(cx: &mut TestAppC
 
     let selector = SELECTOR.get_or_init(|| {
         let time = crate::chart_axes::clock(first + 33, true);
-        format!("chart-tooltip-highest:board-power:Highest here 20.0 at {time}")
+        format!("chart-tooltip-highest:board-power:Highest in 30 s 20.0 at {time}")
     });
     assert!(
         driver.context.debug_bounds(selector).is_some(),

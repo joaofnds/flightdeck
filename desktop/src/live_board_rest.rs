@@ -9,8 +9,8 @@ use recording_files::level::Level;
 
 use super::work::Selection;
 use super::{
-    BoardAlone, Chosen, FilesChart, FilesError, Laid, LastRead, NEWEST_TRAIL_SECONDS, Page,
-    shown_name, since_epoch,
+    BoardAlone, Chosen, ChosenBy, FilesChart, FilesError, Laid, LastRead, NEWEST_TRAIL_SECONDS,
+    Page, shown_name, since_epoch,
 };
 use crate::live_projection::{files_point_index, page_panels};
 use crate::live_source_mode::SourceMode;
@@ -45,27 +45,30 @@ impl FilesChart {
         self.read_board_alone(None)
     }
 
-    /// The charts at the second the page chose where none of their points stands for it, as none
-    /// stands for a second of the span the newest is still filling, so a second that was read
-    /// never looks like one that was missed.
+    /// The charts at the second the user holds, since a point that stands for many seconds says
+    /// what none of them read. Under the pointer, which shows the points themselves, only at a
+    /// second none of them stands for, as none stands for a second of the span the newest is still
+    /// filling, so a second that was read never looks like one that was missed.
     pub(super) fn read_board_apart(&self) -> Result<BoardAlone, FilesError> {
         let Some(chosen) = self.read_second.filter(|_| self.read_name.is_none()) else {
             return Ok(None);
         };
-        if files_point_index(self.graphed(), &self.panels_seconds, chosen, None).is_some() {
+        let point = files_point_index(self.graphed(), &self.panels_seconds, chosen, None);
+        if self.read_by == ChosenBy::Pointer && point.is_some() {
             return Ok(None);
         }
         self.read_board_alone(Some(chosen))
     }
 
     /// The charts at `chosen` alone, or at the newest second the readouts read, none where each
-    /// second is a point or none was read.
+    /// second is a point or no newest one was read. A chosen second nobody read has no charts, so
+    /// the page says it was missed rather than show the mean of those around it.
     fn read_board_alone(&self, chosen: Option<u64>) -> Result<BoardAlone, FilesError> {
         if self.points.level() == Level::Second {
             return Ok(None);
         }
         let Some(newest) = shown_name(&self.seconds, chosen, None) else {
-            return Ok(None);
+            return Ok(chosen.map(|_| Arc::default()));
         };
 
         let apps = self

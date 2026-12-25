@@ -23,6 +23,7 @@ use crate::live_board::{
     FACTS_HEIGHT, Frame, Grid, KEY_BESIDE_WIDTH, KEY_ROW, Key, Keyed, MODULE_PADDING,
     MODULE_RADIUS, Module, TIME_HEIGHT, frame, ink, names_fit, tall, text_width,
 };
+use crate::live_board_bar::board_span_text;
 use crate::live_board_format::{ChartFormat, Format, reads_little};
 use crate::live_dashboard::{LOADING, LiveDashboard};
 use crate::live_dashboards::Shipped;
@@ -492,24 +493,17 @@ impl LiveDashboard {
         let Some(series) = panel.lines.get(line).filter(|_| panel.board.alone) else {
             return false;
         };
-        let at_newest = |line: &crate::data::Line| {
-            let newest = line.values.len().checked_sub(1);
-            newest.is_some_and(|newest| line.absent_at(newest))
-        };
         if self.board_averages() {
             return !series.absent.is_empty() && series.values.iter().all(Option::is_none);
         }
         if let Some(now) = self.files_board_now(&panel.id, &series.name) {
-            return at_newest(now);
+            let newest = now.values.len().checked_sub(1);
+            return newest.is_some_and(|newest| now.absent_at(newest));
         }
-        match index {
-            Some(index) => series.absent_at(index),
-            None => self.files_board_apart(&panel.id).is_some_and(|apart| {
-                let mut lines = apart.lines.iter();
-                let line = lines.find(|line| line.name == series.name);
-                line.is_some_and(at_newest)
-            }),
+        if let Some(apart) = self.files_board_apart(&panel.id, &series.name) {
+            return apart.absent;
         }
+        index.is_some_and(|index| series.absent_at(index))
     }
 
     fn board_chart_text(&self, panel: &Panel, index: Option<usize>) -> ChartText {
@@ -778,6 +772,9 @@ impl LiveDashboard {
         if !self.board_second_named() && self.following_live_charts() {
             return "now".into();
         }
+        if let Some(span) = self.files_pointed_span() {
+            return format!("on average, {}", board_span_text(&span));
+        }
         self.shown_second()
             .map_or_else(String::new, |second| format!("at {}", clock(second, true)))
     }
@@ -902,12 +899,14 @@ impl LiveDashboard {
         Some(serde_json::json!({"title": title, "rows": averages.collect::<Vec<_>>()}))
     }
 
-    /// The unit the tooltip the page shows gives once over its rows, none where each row says its
-    /// own and while the page shows none.
+    /// When the readings of the tooltip the page shows were taken, and what stands once over its
+    /// rows, none while the page shows none.
     #[cfg(feature = "automation")]
-    pub(crate) fn board_tooltip_unit_shown(&self) -> Option<&'static str> {
-        let panel = self.board_tooltip_panel()?;
-        self.board_format(&panel.id).column_unit()
+    pub(crate) fn board_tooltip_times_shown(&self) -> (Option<String>, Option<String>) {
+        let shown = self.board_tooltip_panel().zip(self.reading_target());
+        let times = shown.map(|(panel, target)| self.board_tooltip_times(panel, target.second));
+        let (when, over) = times.unzip();
+        (when, over.flatten())
     }
 
     /// The chart whose tooltip the page shows, none while it shows none.
@@ -960,11 +959,24 @@ impl LiveDashboard {
         self.tooltip_overlay(fraction?, tooltip).into()
     }
 
-    /// A tooltip's top row: `second`, over the readings the unit they leave out, and over the
-    /// averages what they are.
+    /// The time the readings of a tooltip at `second` are of, and what stands over them: the unit
+    /// they leave out, and that they are averages where they are of more than that second.
+    fn board_tooltip_times(&self, panel: &Panel, second: u64) -> (String, Option<String>) {
+        let unit = self.board_format(&panel.id).column_unit();
+        let Some(span) = self.files_pointed_span() else {
+            return (clock(second, true), unit.map(str::to_owned));
+        };
+        // The point of a graph of states is the highest of its seconds.
+        let states = matches!(keyed(panel), Keyed::States);
+        let over = unit.map_or_else(|| "average".into(), |unit| format!("average {unit}"));
+        (board_span_text(&span), (!states).then_some(over))
+    }
+
+    /// A tooltip's top row: when its readings at `second` were taken, over them the unit they
+    /// leave out, and over the averages what they are.
     fn board_tooltip_title(&self, panel: &Panel, second: u64, averages: Option<&str>) -> Div {
         let small = || div().text_size(px(11.0)).text_color(rgb(ink::LABEL));
-        let unit = self.board_format(&panel.id).column_unit();
+        let (when, unit) = self.board_tooltip_times(panel, second);
         let averages = averages.map(|title| {
             let selector = format!("chart-tooltip-averages:{}:{title}", panel.id);
             small()
@@ -982,23 +994,23 @@ impl LiveDashboard {
                 div()
                     .flex_1()
                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(clock(second, true)),
+                    .child(when),
             )
             .children(unit.map(|unit| small().flex_shrink_0().child(unit)))
             .children(averages)
     }
 
     /// Where line `line` of `panel` stands around `second` and over how many seconds it averages
-    /// there. A tooltip's rows give the second's own readings, which a line passes by where the
-    /// seconds beside it read otherwise. None where the rows are that mean, or the line draws
-    /// something else.
+    /// there. A tooltip's rows give the readings of the second, or over a long range of a stretch
+    /// shorter than the line draws, which a line passes by where those beside it read otherwise.
+    /// None where the rows are that mean, or the line draws something else.
     fn board_tooltip_average(
         &self,
         (panel, line): (&Panel, usize),
         second: u64,
         cx: &gpui::App,
     ) -> Option<SpanRead> {
-        if self.files_read_spans() || panel.board.condense != Condense::Average {
+        if panel.board.condense != Condense::Average {
             return None;
         }
         if matches!(keyed(panel), Keyed::States | Keyed::Cores) {
@@ -1025,18 +1037,16 @@ impl LiveDashboard {
             return Some(format!("Busiest {name} here {reading} from {from}"));
         }
         let newest = self.files_newest_second()?;
+        let seconds = charts::point_seconds(panel, width)?;
         let (value, read_at) = if self.files_read_spans() {
-            let seconds = charts::point_seconds(panel, width)?;
             let first = second / seconds * seconds; // floors to the span the point is the mean of
             self.files_span_highest(panel.lines.get(line)?.machine?, &(first..first + seconds))?
         } else {
             span_read((panel, line), width, (newest, second))?.highest?
         };
-        let reading = format.in_column(Some(value));
-        Some(format!(
-            "Highest here {reading} at {}",
-            clock(read_at, true)
-        ))
+        let (span, reading) = (seconds_text(seconds), format.in_column(Some(value)));
+        let read_at = clock(read_at, true);
+        Some(format!("Highest in {span} {reading} at {read_at}"))
     }
 
     /// The charts that have a module on the page, in the order they were read.

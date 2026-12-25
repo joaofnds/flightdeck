@@ -763,19 +763,26 @@ impl LiveDashboard {
         panel.lines.iter().find(|line| line.name == name)
     }
 
-    /// The board's chart `id` at the second the page shows alone, none where a point of the chart
-    /// stands for it or the files have not read it yet.
-    pub(crate) fn files_board_apart(&self, id: &str) -> Option<&Panel> {
+    /// What line `name` of the board's chart `id` reads at the second the page shows alone. None
+    /// where the page shows the point of the chart that stands for the second or the files have
+    /// not read it yet.
+    pub(crate) fn files_board_apart(&self, id: &str, name: &str) -> Option<ApartReading> {
         let chart = self.files_chart_shown()?;
         let target = self.reading_target()?;
         if chart.read_second != Some(target.second) {
             return None;
         }
-        chart
-            .board_apart
-            .as_ref()?
-            .iter()
-            .find(|panel| panel.id == id)
+        let mut panels = chart.board_apart.as_ref()?.iter();
+        let read = panels.find(|panel| panel.id == id).and_then(|panel| {
+            let line = panel.lines.iter().find(|line| line.name == name)?;
+            let newest = line.values.len().checked_sub(1)?;
+            Some(ApartReading {
+                value: line.values[newest],
+                partial: line.loss(newest).is_some(),
+                absent: line.absent_at(newest),
+            })
+        });
+        Some(read.unwrap_or_default())
     }
 
     /// The status of the page at `now`. Only the files name its newest second, and the charts go
@@ -817,6 +824,19 @@ impl LiveDashboard {
     pub(crate) fn files_read_spans(&self) -> bool {
         self.files_chart_shown()
             .is_some_and(|chart| chart.points.level() != Level::Second)
+    }
+
+    /// The wall seconds the charts' readings under the pointer are means over: none where the
+    /// pointer shows one second, and where the page shows the second the user holds.
+    pub(crate) fn files_pointed_span(&self) -> Option<std::ops::Range<u64>> {
+        let target = &self.preview.as_ref()?.target;
+        if !self.files_read_spans() || target.name().is_some() {
+            return None;
+        }
+        let chart = self.files_chart_shown()?;
+        let (points, shown) = (chart.graphed(), &chart.panels_seconds);
+        let index = files_point_index(points, shown, target.second, None)?;
+        files_point_seconds(points, shown, index)
     }
 
     /// The second an arrow step of `delta` points from wall second `shown` shows where the charts
@@ -1008,6 +1028,16 @@ struct AppsRead {
 /// A board's charts at one second alone.
 type BoardAlone = Option<Arc<Vec<Panel>>>;
 
+/// What a line reads at a second the page shows alone, which starts as a second nobody read.
+#[derive(Default)]
+pub(crate) struct ApartReading {
+    pub(crate) value: Option<f32>,
+    /// Whether some of what adds up to it was not read.
+    pub(crate) partial: bool,
+    /// Whether the process the line draws was not running then.
+    pub(crate) absent: bool,
+}
+
 /// The second a hover shows or else the one the page holds, with the reading of it a hold names.
 struct Chosen {
     /// The second the page shows, none while it follows the newest second.
@@ -1188,7 +1218,8 @@ pub(super) struct Page {
     /// What the board's keys read as now where its charts draw means of many seconds, none where
     /// a point is one second.
     board_newest: BoardAlone,
-    /// What they read at the second the page chose, none where a point stands for it.
+    /// What they read at the second the page chose, none where the page shows the point that stands
+    /// for it.
     board_apart: BoardAlone,
     /// The watch on the files while the page draws the charts from them, none otherwise, and none
     /// before the recording process has made them.

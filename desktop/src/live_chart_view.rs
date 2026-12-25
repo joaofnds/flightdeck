@@ -150,18 +150,8 @@ impl LiveDashboard {
             .reading_target()
             .and_then(crate::live_hover::Target::name)
         else {
-            if index.is_none()
-                && let Some(apart) = self.files_board_apart(&panel.id)
-            {
-                let mut lines = apart.lines.iter();
-                let Some(line) = lines.position(|line| line.name == series.name) else {
-                    return (None, false);
-                };
-                let newest = apart.lines[line].values.len().checked_sub(1);
-                let partial = chart_line_incomplete(apart, line, newest);
-                return (chart_line_value(apart, line, newest), partial);
-            }
-            return drawn;
+            let apart = self.files_board_apart(&panel.id, &series.name);
+            return apart.map_or(drawn, |apart| (apart.value, apart.partial));
         };
 
         if let Some(owner) = series.owner

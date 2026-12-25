@@ -194,13 +194,15 @@ closes it. Over the open table `hold-highest ROW_NAME` holds the second the row'
 was read at.
 `hover PANEL_ID SECOND [HEIGHT_PERCENT]` moves the pointer over that second of the chart, that far
 up its plot or halfway. `page` answers the rows of the hover card under `hover_card`, from the top
-down, and the first is what the pointer lies on, under `hover_card_unit` the unit those rows leave
-out, null where each says its own, under `hover_averages` the mean the chart draws there for each of
-those rows with the title over them, null where the chart draws no means, and under
-`hover_highest` the line that names the highest reading of a point of many seconds. As Live
-advances, the next reading to pass under the pointer becomes the hovered one. Use `hold SECOND` to keep a particular reading. `hover none`
-takes the pointer out of the window. The window draws only the charts in view, so it refuses a
-chart below them, which `scroll X Y DELTA_Y` brings up.
+down, and the first is what the pointer lies on, under `hover_card_when` the time they were read at,
+or the stretch they are averages over where the range is so long that each point is one, under
+`hover_card_unit` what the card says once over them, null where it says nothing, under
+`hover_averages` the mean the chart draws there for each of those rows with the title over them,
+null where the chart draws no means, and under `hover_highest` the line that names the highest
+reading of a point of many seconds. As Live advances, the next reading to pass under the pointer
+becomes the hovered one. Use `hold SECOND` to keep a particular reading. `hover none` takes the
+pointer out of the window. The window draws only the charts in view, so it refuses a chart below
+them, which `scroll X Y DELTA_Y` brings up.
 `hold SECOND` holds a second as a click on a chart does, and
 `drag-range PANEL_ID FROM_SECOND TO_SECOND` shows the stretch between two seconds as dragging
 over the chart does. Each refuses a second outside the range the charts show.

@@ -12,10 +12,10 @@ use recording_files::apps::KeyKind;
 #[cfg(feature = "automation")]
 use serde_json::{Value, json};
 
-use crate::chart_axes::{TimeWindow, clock};
+use crate::chart_axes::clock;
 use crate::charts;
 use crate::live_board::{COLUMNS_MEASURED_MAX, Column, MODULE_RADIUS, Module, Sort, ink};
-use crate::live_board_bar::board_stretch_text;
+use crate::live_board_bar::board_span_text;
 use crate::live_board_format::reads_little;
 use crate::live_chart_view::board_view::{board_notice, heading_row, module_heading};
 use crate::live_chart_view::edit_view::REMOVE_ROOM;
@@ -386,11 +386,7 @@ impl LiveDashboard {
     fn board_table_note(&self) -> String {
         let table = self.files_board_table();
         if let Some(span) = table.and_then(|table| table.span.as_ref()) {
-            let window = TimeWindow {
-                first: span.start,
-                span: span.end - span.start,
-            };
-            return format!("averages, {}", board_stretch_text(window, Some(span.end)));
+            return format!("averages, {}", board_span_text(span));
         }
 
         match table.and_then(|table| table.second) {

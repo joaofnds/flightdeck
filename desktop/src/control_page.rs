@@ -28,6 +28,7 @@ impl LiveDashboard {
             Some(_) => Value::Null,
             None => self.board_report(cx),
         };
+        let (card_when, card_unit) = self.board_tooltip_times_shown();
 
         json!({
             "route": self.request.route,
@@ -47,7 +48,8 @@ impl LiveDashboard {
             "held_second": self.pinned_second(),
             "hover_second": self.chart_hover.as_ref().map(|hover| hover.second),
             "hover_card": self.board_tooltip_shown(cx),
-            "hover_card_unit": self.board_tooltip_unit_shown(),
+            "hover_card_when": card_when,
+            "hover_card_unit": card_unit,
             "hover_averages": self.board_tooltip_averages_shown(cx),
             "hover_highest": self.board_tooltip_highest_shown(cx),
             "step_second": self.chart_stepped_second(),

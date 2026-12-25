@@ -1,5 +1,6 @@
 //! The window's bar: the dashboards at the left and time at the right, so the modules get the
 //! rest of the window.
+
 use std::rc::Rc;
 use std::time::SystemTime;
 
@@ -304,11 +305,23 @@ impl LiveDashboard {
 /// The ends of `window`, the last being `last` or now where it is none.
 pub(crate) fn board_stretch_text(window: TimeWindow, last: Option<u64>) -> String {
     let seconds = window.span <= SECONDS_SPAN_MAX;
-    // A clock set before 1970 has no day, so the range's own end stands for today.
-    let today = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .map_or(window.first + window.span - 1, |now| now.as_secs());
+    let today = today_or(window.first + window.span - 1);
     crate::chart_axes::stretch_text(window.first, last, today, seconds)
+}
+
+/// The clock's second, or `last` under a clock set before 1970, which has no day.
+fn today_or(last: u64) -> u64 {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(last, |now| now.as_secs())
+}
+
+/// The times `span`, the wall seconds a reading is a mean over, starts and ends at, to the second
+/// where it does not begin and end with a minute.
+pub(crate) fn board_span_text(span: &std::ops::Range<u64>) -> String {
+    let minutes = span.start.is_multiple_of(60) && span.end.is_multiple_of(60);
+    let seconds = !minutes && span.end - span.start <= SECONDS_SPAN_MAX;
+    crate::chart_axes::stretch_text(span.start, Some(span.end), today_or(span.end), seconds)
 }
 
 /// Moves the window by a press on its bar, or zooms it by a double one, as macOS does.
