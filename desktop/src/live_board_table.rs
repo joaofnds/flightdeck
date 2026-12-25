@@ -571,7 +571,7 @@ impl LiveDashboard {
         let key = app.key.clone();
         self.board_table_button(drawn, singled)
             .aria_selected(singled)
-            .aria_label(format!("Only {} in color", app.name))
+            .aria_label(format!("Only {} in the graphs", app.name))
             .on_click(cx.listener(move |page, _, _, cx| page.board_single_out(&key, cx)))
             .into_any_element()
     }
