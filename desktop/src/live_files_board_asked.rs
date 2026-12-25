@@ -7,7 +7,7 @@ use std::ops::Range;
 
 use recording_files::ReadError;
 use recording_files::apps::KeyKind;
-use recording_files::read::{By, Points, Question};
+use recording_files::read::{By, OwnerProcess, Points, Question};
 
 use super::super::{AppKeyed, Shown};
 use super::Leaders;
@@ -40,10 +40,23 @@ fn singled_in(split: &Split, singled: &AppKeyed) -> bool {
     }
 }
 
-/// The questions that rank those the `shown` ones of `graphs` split, each once.
-pub fn board_rankings(graphs: &Graphs, shown: Shown<'_>) -> Vec<Question> {
+/// Whether one of the `shown` ones of `graphs` asks for itself.
+pub fn board_asks(graphs: &Graphs, shown: Shown<'_>) -> bool {
+    asking(graphs, shown).next().is_some()
+}
+
+/// The questions that rank those the `shown` ones of `graphs` split, each once. A graph that draws
+/// `singled` alone needs nobody ranked.
+pub fn board_rankings(
+    graphs: &Graphs,
+    shown: Shown<'_>,
+    singled: Option<&AppKeyed>,
+) -> Vec<Question> {
     let mut questions = Vec::new();
-    for (_, question) in asking(graphs, shown) {
+    for ((_, split), question) in asking(graphs, shown) {
+        if singled.is_some_and(|singled| singled_in(split, singled)) {
+            continue;
+        }
         let ranking = question.biggest();
         if !questions.contains(&ranking) {
             questions.push(ranking);
@@ -64,6 +77,18 @@ fn asking<'a>(
         .filter_map(|split| Some((split, split.1.question()?)))
 }
 
+/// What a graph that asks `everyone` for those it splits asks to draw `singled` alone. A process
+/// is asked for by its PID, which spares the read the rows of every other, thousands in a minute
+/// of builds.
+fn asking_alone(everyone: Question, singled: &AppKeyed) -> Question {
+    let (kind, key) = singled;
+    let everyone = match OwnerProcess::of(*kind, key) {
+        Some(process) => everyone.of_process(process.pid),
+        None => everyone,
+    };
+    everyone.apart(std::slice::from_ref(singled))
+}
+
 impl BoardAsked {
     /// Whom the `shown` ones of `graphs` draw apart, as `points` answer `board_rankings` over wall
     /// seconds `seconds`: the App or the process `singled` out alone in a graph of its kind.
@@ -75,14 +100,21 @@ impl BoardAsked {
     ) -> Result<Self, ReadError> {
         let mut asked_by_graph = BTreeMap::new();
         for ((graph, split), everyone) in asking(graphs, shown) {
+            if let Some(owner) = singled.filter(|owner| singled_in(split, owner)) {
+                let asked = GraphAsked {
+                    split: split.clone(),
+                    leaders: Leaders::default(),
+                    layers: vec![owner.clone()],
+                    question: asking_alone(everyone, owner),
+                };
+                asked_by_graph.insert(graph.id.clone(), asked);
+                continue;
+            }
             let ranked = points.ranked(&everyone.clone().biggest(), split.measure)?;
             let before = self.graph((graph, split));
             let mut leaders = before.map_or_else(Leaders::default, |asked| asked.leaders.clone());
             leaders.follow(&ranked, seconds, split.apart);
-            let layers = match singled {
-                Some(owner) if singled_in(split, owner) => vec![owner.clone()],
-                _ => leaders.layers().to_vec(),
-            };
+            let layers = leaders.layers().to_vec();
             // A new order leaves the question as it was, so the files are not read again.
             let mut apart = layers.clone();
             apart.sort();

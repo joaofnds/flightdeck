@@ -26,7 +26,7 @@ mod peaks;
 pub(super) use board::board_total_lines;
 pub use board::{
     BoardApp, BoardAsked, BoardLeaders, BoardRanks, BoardTable, COLORS_KEPT_BYTES_MAX, ColorsKept,
-    NO_APP, Opened, TABLE_MEASURES, TableList, TableListed, app_measures, board_leader,
+    NO_APP, Opened, TABLE_MEASURES, TableList, TableListed, app_measures, board_asks, board_leader,
     board_ranked, board_rankings, owner_name,
 };
 use board::{TableRead, table_ranks_at, table_ranks_in};

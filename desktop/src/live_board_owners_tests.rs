@@ -15,6 +15,7 @@ use crate::data::Panel;
 use crate::live_dashboards::EVERYTHING_ROUTE;
 use crate::live_graphs::Dashboard;
 use crate::live_projection::files_projection::tests::recording_path;
+use crate::live_projection::{AppKeyed, owner_name};
 use crate::time_range;
 
 /// An App of two programs, and one of a single program.
@@ -739,6 +740,39 @@ fn a_graph_that_ranks_its_own_apps_draws_the_one_singled_out() {
     board.read(5);
 
     assert_eq!(board.steady("faults"), [("Beta", 6.0)]);
+}
+
+#[test]
+fn a_process_singled_out_is_read_without_the_others() {
+    // Goal: following one process over a day takes about a second and not minutes, since it needs
+    // nothing of the thousands that ran beside it.
+    // Method: single out one of three processes, and read what the graph draws, whom it ranks
+    // and whom its question leaves out.
+    let graph = json!({"id": "faults", "title": "Faults", "reading": "faults", "by": "process"});
+    let mut board = Board::open("owners-process", 8, &[graph], |_| [ALPHA, BETA].concat());
+    board.read(5);
+    let (beta, measure) = {
+        let split = board.chart.graphs.splits().next().unwrap();
+        let (layers, _) = board.chart.owners.asked.of(split).unwrap();
+        let named = |key: &&AppKeyed| owner_name(key.0, &key.1) == "beta 201";
+        (layers.iter().find(named).unwrap().clone(), split.1.measure)
+    };
+    let level = board.chart.points.level();
+    assert_eq!(board.chart.board_rankings_read(level).len(), 1);
+
+    board.chart.board_single_out(Some(&beta));
+    board.read(5);
+
+    assert_eq!(board.steady("faults"), [("beta 201", 6.0)]);
+    assert_eq!(board.chart.board_rankings_read(level), []);
+    let [question] = board.chart.board_questions(level).try_into().unwrap();
+    let ranked = board.chart.points.ranked(&question, measure);
+    let ranked = ranked.unwrap();
+    let read = ranked.ranked().iter();
+    let read: Vec<_> = read
+        .map(|owner| owner_name(owner.kind, &owner.key))
+        .collect();
+    assert_eq!(read, ["beta 201"]);
 }
 
 /// A process that is an App of its own, named `name`, and reads `amount` of what the graphs of

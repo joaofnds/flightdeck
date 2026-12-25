@@ -10,7 +10,7 @@ use recording_files::read::{Points, Question};
 
 use super::work::Selection;
 use super::{FilesChart, FilesError, Laid, LiveDashboard, Page, coarser};
-use crate::live_projection::{AppKeyed, BoardAsked, Shown, board_rankings};
+use crate::live_projection::{AppKeyed, BoardAsked, Shown, board_asks, board_rankings};
 use crate::live_source_mode::SourceMode;
 
 /// The least spans a range's owners are ranked over, where it has as many seconds.
@@ -117,7 +117,7 @@ impl FilesChart {
             return Shown::Drawn(&self.placed);
         };
         let shown = Shown::Drawn(drawn);
-        if level == Level::Second && !board_rankings(&self.graphs, shown).is_empty() {
+        if level == Level::Second && board_asks(&self.graphs, shown) {
             return Shown::DrawnAndPlaced(drawn, &self.placed);
         }
         shown
@@ -200,7 +200,8 @@ impl FilesChart {
             self.owners.awaited = false;
             return Ok(false);
         }
-        if !answered && !self.owners.awaited && self.window.signal.is_some() {
+        let ranks = !self.board_rankings_read(level).is_empty();
+        if !answered && ranks && !self.owners.awaited && self.window.signal.is_some() {
             self.owners.ranked = Some(next);
             self.owners.awaited = true;
             return Ok(false);
@@ -216,18 +217,21 @@ impl FilesChart {
         Ok(self.board_questions(level) != before)
     }
 
+    /// What a read of the charts at `level` ranks for the graphs that ask for themselves.
+    fn board_rankings_read(&self, level: Level) -> Vec<Question> {
+        let shown = self.board_owners_shown(level);
+        board_rankings(&self.graphs, shown, self.app_colors.board_singled())
+    }
+
     /// Whom the graphs draw apart over `seconds`, ranked over longer spans where those that suit
     /// the range hold more owners than one read may.
     fn board_owners_rank(&mut self, seconds: &Range<u64>) -> Result<BoardAsked, FilesError> {
-        let questions = {
-            let shown = self.board_owners_shown(self.points.level());
-            board_rankings(&self.graphs, shown)
+        let questions = self.board_rankings_read(self.points.level());
+        let (points, ranked) = if questions.is_empty() {
+            (Points::new(&[]), seconds.clone())
+        } else {
+            self.read_ranked(seconds, &questions)?
         };
-        if questions.is_empty() {
-            return Ok(BoardAsked::default());
-        }
-
-        let (points, ranked) = self.read_ranked(seconds, &questions)?;
         let shown = self.board_owners_shown(self.points.level());
         let singled = self.app_colors.board_singled();
         let asked = &self.owners.asked;

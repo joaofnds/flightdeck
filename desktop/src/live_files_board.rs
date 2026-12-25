@@ -23,7 +23,7 @@ mod stack;
 #[path = "live_files_board_table.rs"]
 mod table;
 
-pub use asked::{BoardAsked, board_rankings};
+pub use asked::{BoardAsked, board_asks, board_rankings};
 pub use kept::{COLORS_KEPT_BYTES_MAX, ColorsKept};
 use leaders::{Leaders, slides};
 pub use stack::{NO_APP, owner_name};
