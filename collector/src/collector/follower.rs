@@ -1,8 +1,7 @@
 //! A fork notice names the parent. Waiting for the next sensor read or write to finish
 //! before looking for the child can lose its whole lifetime. Wait for readiness without
 //! taking the notice, then take and handle one batch under the same lock as the sweep.
-use std::io::{self, PipeReader, PipeWriter};
-use std::os::fd::AsRawFd;
+use std::io::{self, PipeWriter};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 
@@ -13,7 +12,7 @@ use crate::files::FilesDictionary;
 use crate::identity::{IdentityAvailability, ProgramBytes, ProgramReference};
 use crate::programs::ProgramDictionary;
 use crate::programs::sweep::Sweep;
-use crate::tracker::Tracker;
+use crate::tracker::{DiscoveryWait, Tracker};
 
 pub(super) struct Follower {
     shared: Arc<Mutex<Tracking>>,
@@ -30,7 +29,12 @@ pub(super) struct Tracking {
 
 impl Follower {
     pub(super) fn new(tracker: Tracker, dictionary: Option<FilesDictionary>) -> io::Result<Self> {
-        let recording = dictionary.is_some();
+        let registration = if dictionary.is_some() {
+            let (stop, running) = io::pipe()?;
+            Some((DiscoveryWait::new(tracker.queue(), stop)?, running))
+        } else {
+            None
+        };
         let shared = Arc::new(Mutex::new(Tracking {
             tracker,
             capture: Sweep::new(1),
@@ -38,13 +42,12 @@ impl Follower {
             meter: Meter::default(),
             failure: None,
         }));
-        let worker = if recording {
-            let (stop, running) = io::pipe()?;
+        let worker = if let Some((wait, running)) = registration {
             let following = Arc::clone(&shared);
             let thread = thread::Builder::new()
                 .name("process discovery".to_owned())
                 .stack_size(256 * 1024)
-                .spawn(move || follow(&following, &stop))?;
+                .spawn(move || follow(&following, &wait))?;
             Some((running, thread))
         } else {
             None
@@ -184,16 +187,12 @@ impl Tracking {
     }
 }
 
-fn follow(shared: &Mutex<Tracking>, stop: &PipeReader) {
-    let queue = match shared.lock() {
-        Ok(tracking) => tracking.tracker.queue().as_raw_fd(),
-        Err(_) => return,
-    };
-    // Both descriptors live until the join. A main-thread wait can have taken the batch
-    // by the time the lock is ours, so always use a nonblocking kevent under the lock.
+fn follow(shared: &Mutex<Tracking>, registration: &DiscoveryWait) {
+    // The sampler can take a batch between readiness and the lock. Only use
+    // a nonblocking kevent under the lock, even after a successful wake.
     for _batch in 0..u64::MAX {
         let mut wait = Meter::default();
-        let ready = wait.measure(Source::Events, || follow_ready(queue, stop));
+        let ready = wait.measure(Source::Events, || registration.ready(None));
         let Ok(mut tracking) = shared.lock() else {
             return;
         };
@@ -217,53 +216,6 @@ fn follow(shared: &Mutex<Tracking>, stop: &PipeReader) {
         }
     }
     unreachable!("process discovery passed its batch bound");
-}
-
-// <sys/poll.h> of the macOS 27 SDK.
-#[repr(C)]
-struct PollFd {
-    fd: i32,
-    events: i16,
-    revents: i16,
-}
-
-const POLLIN: i16 = 1;
-const POLLHUP: i16 = 0x10;
-const _: () = assert!(size_of::<PollFd>() == 8);
-
-unsafe extern "C" {
-    fn poll(fds: *mut PollFd, count: u32, timeout: i32) -> i32;
-}
-
-/// Wait for a process batch, or the end of the run. There is no periodic wake.
-fn follow_ready(queue: i32, stop: &PipeReader) -> io::Result<bool> {
-    let mut descriptors = [queue, stop.as_raw_fd()].map(|fd| PollFd {
-        fd,
-        events: POLLIN,
-        revents: 0,
-    });
-    for _attempt in 0..256 {
-        // SAFETY: exactly two initialized descriptors remain writable for the call.
-        let result = unsafe { poll(descriptors.as_mut_ptr(), 2, -1) };
-        if result < 0 {
-            let error = io::Error::last_os_error();
-            if error.kind() == io::ErrorKind::Interrupted {
-                continue;
-            }
-            return Err(error);
-        }
-        if descriptors[1].revents & POLLHUP != 0 {
-            return Ok(false);
-        }
-        if descriptors[0].revents == POLLIN && descriptors[1].revents == 0 {
-            return Ok(true);
-        }
-        return Err(io::Error::other(format!(
-            "unexpected discovery readiness: queue {}, pipe {}",
-            descriptors[0].revents, descriptors[1].revents
-        )));
-    }
-    Err(io::Error::other("signals repeatedly interrupted discovery"))
 }
 
 #[cfg(test)]
@@ -323,8 +275,10 @@ mod tests {
         let follower = &collector.follower;
         let calls = thread::scope(|scope| {
             let (stop, running) = io::pipe().unwrap();
+            let wait =
+                DiscoveryWait::new(follower.acquire().unwrap().tracker.queue(), stop).unwrap();
             let worker =
-                scope.spawn(move || allocator_calls_in(|| follow(&follower.shared, &stop)));
+                scope.spawn(move || allocator_calls_in(|| follow(&follower.shared, &wait)));
             let mut child = held_child();
             follower.wait_for_start(child.child.id().cast_signed());
             drop(child.child.stdin.take());

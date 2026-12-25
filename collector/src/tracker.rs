@@ -14,6 +14,8 @@ use crate::processes::{self, ExitTimeUnavailable, Unreadable, Usage};
 use crate::programs::{ExitAcquisition, Parent, acquire_exit};
 use crate::push_without_growing;
 
+mod discovery_wait;
+pub(crate) use discovery_wait::DiscoveryWait;
 pub mod staging;
 pub mod stream;
 mod walk;

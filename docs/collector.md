@@ -74,10 +74,12 @@ starts, the report keeps the sample counts and omits the estimate.
 
 The recorder saves the tracker's first PID listing before any rescan can replace it.
 A [discovery thread](../collector/src/collector/follower.rs) starts before the hardware
-sources open and keeps listening through recording recovery and the first tick. It waits
-for the same kqueue the acquisition thread uses. A pipe wakes it at shutdown, so a quiet
-Mac needs no periodic check. A process that ran before its parent was watched can still
-go unseen.
+sources open and keeps listening through recording recovery and the first tick. Before
+the thread starts, the recorder [registers the tracker's kqueue and a shutdown pipe
+once](../collector/src/tracker/discovery_wait.rs) on a second kqueue. The thread sleeps
+until either is readable. If a batch leaves notices behind, the next wait returns
+immediately. Closing the pipe stops the thread even when notices are pending, leaving
+them for acquisition. A process that ran before its parent was watched can still go unseen.
 
 ## One tick
 
@@ -117,12 +119,16 @@ sequenceDiagram
   Note over S: once a minute, seal the open files
 ```
 
+The diagram shows ordinary recording. In the private `--trial-events` run, acquisition
+waits on a separate timer so discovery can use the tracker throughout the wait.
+At the deadline, acquisition checks for one pending batch without waiting.
+
 Each tick has an absolute deadline, a whole number of seconds after the run started, on
 `mach_continuous_time`. That clock keeps counting while the Mac sleeps, so a sleep shows up
 as slipped ticks rather than as a pause in the clock. The collector registers the deadline as
 a kqueue timer and sleeps in `kevent` until it fires. The acquisition thread uses no CPU
-while asleep; the diagnostic writer may still be delivering a report. The
-same kqueue carries a watch on every process, so a fork, an exec or an exit wakes it early to
+while asleep. The diagnostic writer may still be delivering a report. In ordinary recording
+the same kqueue carries a watch on every process, so a fork, an exec or an exit wakes it early to
 handle that event, and it goes back to sleep until the deadline.
 
 When the deadline fires, the collector takes the tick's clocks and reads, in this order: the
