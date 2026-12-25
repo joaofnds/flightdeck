@@ -151,7 +151,8 @@ holding the text, and `list apps`, `list programs` and `list processes` press th
 `single-out APP_KEY` presses the App's name, so the graphs by App draw it alone, and
 `single-out PROCESS_KEY` does so for the row of a process, whose graphs then split processes.
 A second one on the same key or `single-out none` shows them all again, and `page` gives the key
-under `singled`. In the table's report `depth` counts the rows opened over a row and `process`
+under `singled`, and says `whole_mac` on each graph that still draws the whole Mac. In the
+table's report `depth` counts the rows opened over a row and `process`
 gives the key of a process.
 `process find` opens the process search, as the last row of the list of processes does, and
 `process details` presses Details beside the process singled out, which opens the search at its

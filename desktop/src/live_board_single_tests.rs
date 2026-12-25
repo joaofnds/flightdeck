@@ -27,8 +27,8 @@ impl Board {
 
 #[gpui::test]
 fn pressing_an_app_draws_it_alone_in_every_graph(cx: &mut TestAppContext) {
-    // Goal: one App is followed from graph to graph, and letting it go brings the others back as
-    // they were.
+    // Goal: one App is followed from graph to graph, the graphs that cannot follow it say whose
+    // they are, and letting it go brings the others back as they were.
     // Method: press Surge in the table, then again, and read a graph of each reading by App.
     let mut board = Board::open(cx, "single-press");
     let before = (board.layers("board-cpu"), board.layers("board-memory"));
@@ -45,8 +45,12 @@ fn pressing_an_app_draws_it_alone_in_every_graph(cx: &mut TestAppContext) {
     let colored: Vec<_> = colors.iter().filter(|(_, color)| color.is_some()).collect();
     assert_eq!(colored.len(), 1);
     assert_eq!(colored[0].0, "Surge");
+    assert!(board.shows("board-whole-mac:board-cores"));
+    assert!(!board.shows("board-whole-mac:board-cpu"));
 
     board.press("board-app:Surge");
+
+    assert!(!board.shows("board-whole-mac:board-cores"));
 
     assert_eq!(
         (board.layers("board-cpu"), board.layers("board-memory")),

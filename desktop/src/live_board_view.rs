@@ -76,6 +76,8 @@ struct ChartText {
     /// What macOS says of the same resource that the chart does not draw, as the row under the
     /// chart gives it.
     facts: Option<Vec<(String, String)>>,
+    /// Whether the chart draws the whole Mac while others draw what is singled out.
+    whole_mac: bool,
 }
 
 impl LiveDashboard {
@@ -551,6 +553,10 @@ impl LiveDashboard {
             facts: self
                 .board_chart_facts(self.board_graph(&panel.id))
                 .filter(|_| !self.simple_shown() && keyed != Keyed::Singled),
+            whole_mac: self.board_singled().is_some()
+                && !panel.board.alone
+                && !panel.lines.is_empty()
+                && !self.board_awaits(&panel.id),
         }
     }
 
@@ -988,6 +994,7 @@ impl LiveDashboard {
                     "facts": facts.collect::<Vec<_>>(),
                     "awaited": self.board_awaits(&panel.id),
                     "points": width.and_then(|width| averages_text(panel, width)),
+                    "whole_mac": text.whole_mac,
                     "notice": self.board_chart_notice(panel),
                 })
             })
@@ -1156,25 +1163,31 @@ fn board_heading(
         .flex()
         .flex_shrink_0()
         .text_size(px(KEY_TEXT_SIZE));
-    let averages = averages_text(panel, frame.plot.size.width);
-    let averages = averages.filter(|averages| averages_fit(panel, text, (averages, room)));
+    let trailing = trailing.text_color(rgb(ink::LABEL));
+    let fits = |note: &String| note_fits(panel, text, (note, room));
+    if text.whole_mac {
+        // Beside graphs of one App, this one's readings would be taken for that App's.
+        let note = Some("Whole Mac".to_owned()).filter(fits);
+        let selector = format!("board-whole-mac:{}", panel.id);
+        return heading.child(trailing.children(note).debug_selector(move || selector));
+    }
+    let averages = averages_text(panel, frame.plot.size.width).filter(fits);
     // The same words on every graph at once are noise, and only a reader of one needs them.
     heading.child(
         trailing
-            .text_color(rgb(ink::LABEL))
             .invisible()
             .group_hover(MODULE_GROUP, Styled::visible)
-            .children(averages.map(|text| div().child(text))),
+            .children(averages),
     )
 }
 
-/// Whether `averages` stands beside the title and the reading of `panel` in a module `width` wide.
-/// It gives way where it does not, since the reading says more.
-fn averages_fit(panel: &Panel, text: &ChartText, (averages, width): (&str, Pixels)) -> bool {
+/// Whether `note` stands beside the title and the reading of `panel` in a module `width` wide. It
+/// gives way where it does not, since the reading says more.
+fn note_fits(panel: &Panel, text: &ChartText, (note, width): (&str, Pixels)) -> bool {
     let reading = text.reading.as_deref().unwrap_or_default();
     let taken = text_width(&panel.title, TITLE_SIZE)
         + text_width(reading, READING_SIZE)
-        + text_width(averages, KEY_TEXT_SIZE);
+        + text_width(note, KEY_TEXT_SIZE);
     let gaps = 2.0 * HEADING_GAP + 2.0 * MODULE_PADDING;
     taken + gaps <= f32::from(width)
 }
