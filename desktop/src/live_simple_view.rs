@@ -341,12 +341,13 @@ impl LiveDashboard {
         })
     }
 
-    /// Each line of `panel` at the second or over the range of `when`.
+    /// Each line of `panel` at the second or over the range of `when`, with a line of its own for
+    /// each App that used enough then and that the chart draws among the others.
     fn simple_heard(&self, panel: &Panel, when: &When) -> Vec<Heard> {
         let index = self.files_point_index(when.last, None);
         let width = self.simple_plot_width(panel);
         let held = self.files_board_held().filter(|_| when.second);
-        (0..panel.lines.len())
+        let mut lines: Vec<Heard> = (0..panel.lines.len())
             .map(|line| {
                 let facts = if when.second {
                     LineFacts::default()
@@ -366,7 +367,12 @@ impl LiveDashboard {
                     facts,
                 }
             })
-            .collect()
+            .collect();
+        let part = Part::ALL.into_iter().find(|part| part.chart() == panel.id);
+        if let Some(part) = part {
+            live_simple::others_named(&mut lines, self.flow_apps_uncharted(part));
+        }
+        lines
     }
 
     /// How wide the page's chart of `panel` draws its plot, which sets the seconds a point is the

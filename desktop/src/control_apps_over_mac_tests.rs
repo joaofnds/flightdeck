@@ -46,7 +46,7 @@ fn pages_with_alpha_over(name: &str, over: &Range<u64>) -> Pages {
 }
 
 /// The statements of the CPU `cpu` busy for `busy` of the 100 ticks of its second.
-fn cpu_stated(cpu: u8, busy: u8) -> String {
+pub(super) fn cpu_stated(cpu: u8, busy: u8) -> String {
     let idle = 100 - busy;
     format!(
         "reading cpu_user_ticks.{cpu} {busy}\nreading cpu_system_ticks.{cpu} 0\n\

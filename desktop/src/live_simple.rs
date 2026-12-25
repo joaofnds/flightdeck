@@ -199,6 +199,8 @@ pub(crate) struct Readings {
 
 /// The age under which a recording is called young, since most of the chart is still empty.
 pub(crate) const YOUNG_SECONDS: u64 = 60;
+/// The part of the whole past which an App a chart draws among the others is named.
+const OTHER_SHARE_MIN: f32 = 0.05;
 /// The cores under which the Mac counts as quiet.
 const QUIET_CORES: f32 = 0.8;
 /// The part of an App's work past which one program did it all, and naming it says nothing new.
@@ -263,6 +265,46 @@ impl<'a> Stack<'a> {
             without: share(reading(no_app), value),
         })
     }
+}
+
+/// Gives each of `others`, the Apps a chart by App draws together and what each used, a line of
+/// its own in `lines` where it used enough, the largest first, and leaves the rest of them
+/// together. The chart picks its Apps by the whole range, so at one second one it does not name
+/// can be the App that used most.
+pub(crate) fn others_named<'a>(
+    lines: &mut Vec<Heard>,
+    others: impl Iterator<Item = (&'a str, f32)>,
+) {
+    let [apps @ .., together, _no_app, whole] = lines.as_slice() else {
+        return;
+    };
+    let (Some(all), Some(whole)) = (together.value, whole.value) else {
+        return;
+    };
+    let largest = apps.iter().filter_map(|app| app.value).fold(0.0, f32::max);
+    let least = (whole * OTHER_SHARE_MIN).min(largest);
+    let mut large: Vec<Heard> = others
+        .filter(|(_, value)| *value > least)
+        .map(|(name, value)| Heard {
+            name: name.to_owned(),
+            color: together.color,
+            value: Some(value),
+            facts: LineFacts::default(),
+        })
+        .collect();
+    large.sort_by(|left, right| {
+        let value = |heard: &Heard| heard.value.unwrap_or(0.0);
+        value(right).total_cmp(&value(left))
+    });
+
+    let named: f32 = large.iter().filter_map(|heard| heard.value).sum();
+    let place = apps.len();
+    // Each is a mean of its own, so together they can pass the layer by a hair.
+    lines[place].value = Some((all - named).max(0.0));
+    if !large.is_empty() {
+        flow::REST.clone_into(&mut lines[place].name);
+    }
+    lines.splice(place..place, large);
 }
 
 /// The App that did most of the processor's work and its share, none on a quiet Mac.

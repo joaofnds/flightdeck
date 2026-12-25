@@ -4,6 +4,7 @@ use std::ops::Range;
 use serde_json::{Value, json};
 
 use super::Pages;
+use super::apps_over_mac_tests::cpu_stated;
 use super::tests::result;
 use crate::live_board_bar::board_span_text;
 use crate::live_projection::files_projection::tests::recording_path;
@@ -19,13 +20,7 @@ fn pages_with_alpha_singled(name: &str, route: &str) -> Pages {
         let used = if BURST.contains(&second) { 100 } else { 10 };
         writeln!(stated, "second {second}").unwrap();
         for (cpu, busy) in [(0, 30), (1, used)] {
-            write!(
-                stated,
-                "reading cpu_user_ticks.{cpu} {busy}\nreading cpu_system_ticks.{cpu} 0\n\
-                 reading cpu_nice_ticks.{cpu} 0\nreading cpu_idle_ticks.{cpu} {}\n",
-                100 - busy
-            )
-            .unwrap();
+            stated.push_str(&cpu_stated(cpu, busy));
         }
         write!(
             stated,
@@ -119,4 +114,44 @@ fn the_held_second_of_a_long_range_reads_exactly_under_the_pointer_too() {
         (json!({"name": "Alpha", "reading": "0.14"}), json!(minute))
     );
     assert_eq!(held.0, json!({"name": "Alpha", "reading": "1.00"}));
+}
+
+#[test]
+fn a_second_an_app_the_chart_does_not_name_ruled_says_so() {
+    // Goal: the headline and Where it went name the App that used most at the held second, though
+    // the range's six busiest, which the chart names, are others.
+    // Method: have six Apps use a tenth of a core for twenty minutes and a seventh a whole one for
+    // three seconds, and hold one of those.
+    let mut stated = String::from("cpus 1 1\nsecond 6000\n");
+    for second in 6_001..7_200 {
+        let burst = BURST.contains(&second);
+        writeln!(stated, "second {second}").unwrap();
+        for (cpu, busy) in [(0, 60), (1, if burst { 100 } else { 0 })] {
+            stated.push_str(&cpu_stated(cpu, busy));
+        }
+        for (process, name) in (100..).zip(["a", "b", "c", "d", "e", "f"]) {
+            writeln!(stated, "process {process} {name}\nusage user_ns 100000000").unwrap();
+        }
+        if burst {
+            stated.push_str("process 200 brief\nusage user_ns 1000000000\n");
+        }
+    }
+    let recording = recording_path("headless-flow-brief");
+    recording_files::stated::write(&stated, &recording).unwrap();
+    let mut pages = Pages::open(&recording).unwrap();
+    result(&mut pages, "navigate simple");
+    result(&mut pages, "range 20");
+    let ranged = result(&mut pages, "page");
+
+    result(&mut pages, "hold 6313");
+    let held = result(&mut pages, "page");
+
+    let brief = |page: &Value| shares(page).into_iter().find(|(name, _)| name == "brief");
+    assert_eq!(brief(&ranged), None);
+    assert_eq!(brief(&held), Some(("brief".into(), "1.0 cores".into())));
+    let headline = held["board"]["simple"]["headline"].as_str().unwrap();
+    assert!(
+        headline.starts_with("brief did 62% of the processor's work"),
+        "{headline}"
+    );
 }

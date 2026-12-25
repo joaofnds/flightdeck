@@ -1,6 +1,8 @@
 use gpui::{px, size};
 
-use super::{Heard, Part, Readings, Spoken, When, busiest, lasted, modules, percent, spoken};
+use super::{
+    Heard, Part, Readings, Spoken, When, busiest, lasted, modules, others_named, percent, spoken,
+};
 use crate::chart_axes::clock;
 use crate::charts::facts::{Highest, LineFacts};
 use crate::live_board::{Module, Placed};
@@ -169,7 +171,10 @@ fn the_list_goes_round_at_its_ends() {
 }
 
 mod by_app {
-    use super::{Part, Spoken, clock, heard, highest, one_second, readings, said, spoken, stack};
+    use super::{
+        Part, Spoken, clock, heard, highest, one_second, others_named, readings, said, spoken,
+        stack,
+    };
 
     #[test]
     fn the_app_behind_most_of_it_leads_with_its_share() {
@@ -384,6 +389,54 @@ mod by_app {
             said.ends_with(&format!("around {time} on 29 Nov.")),
             "{said}"
         );
+    }
+
+    #[test]
+    fn an_app_the_chart_does_not_name_leads_where_it_used_most() {
+        // Goal: at one second the App that did most is named, though the chart, which picks its
+        // Apps by the whole range, draws it among the others.
+        // Method: put three Apps in the layer of the others, one over all the chart names, one at
+        // a tenth of the Mac's work and one too small to name, and read the lines and the headline.
+        let mut lines = stack(&[("node", 1.0), ("rustc", 0.0)], 1.0, 10.0);
+        lines[2] = heard("Other apps", 8.0);
+
+        others_named(
+            &mut lines,
+            [("git", 1.5), ("mds", 0.25), ("oracle", 6.25)].into_iter(),
+        );
+
+        let read = lines.iter().map(|line| (line.name.as_str(), line.value));
+        let read: Vec<_> = read.collect();
+        assert_eq!(
+            read,
+            [
+                ("node", Some(1.0)),
+                ("rustc", Some(0.0)),
+                ("oracle", Some(6.25)),
+                ("git", Some(1.5)),
+                ("All other apps", Some(0.25)),
+                ("No app", Some(1.0)),
+                ("Whole Mac", Some(10.0)),
+            ]
+        );
+        let mut readings = readings(lines);
+        readings.when = one_second();
+        let said = spoken(Part::Processor, &readings);
+        assert_eq!(
+            said.headline,
+            "oracle did 62% of the processor's work at 12:00:00"
+        );
+    }
+
+    #[test]
+    fn a_line_the_chart_draws_for_one_app_alone_is_left_as_it_is() {
+        // Goal: an App singled out has no layer of others to name an App of.
+        // Method: name the others of a chart of one line.
+        let mut lines = vec![heard("node", 1.0)];
+
+        others_named(&mut lines, [("git", 1.5)].into_iter());
+
+        assert_eq!(lines, [heard("node", 1.0)]);
     }
 
     #[test]

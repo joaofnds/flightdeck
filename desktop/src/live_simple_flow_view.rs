@@ -228,17 +228,41 @@ impl LiveDashboard {
         }
     }
 
-    /// The App the chart of `part` calls `name`, or the table where the chart draws one alone, none
-    /// for a layer of several.
+    /// The App the chart of `part` calls `name`, or the table where the chart draws it among the
+    /// others, none for a layer of several.
     fn flow_app(&self, part: Part, name: &str) -> Option<AppKeyed> {
         let panel = self.board_panel(part.chart())?;
         if let Some(layer) = panel.lines.iter().position(|line| line.name == name) {
             return self.board_app_at(part.chart(), layer).cloned();
         }
-        self.board_singled()?;
         let mut apps = self.flow_apps()?.apps.iter();
         let named = apps.find(|app| app.name == name)?;
         Some(named.key.clone())
+    }
+
+    /// Each App the chart of `part` draws among the others and what it used of `part` over the time
+    /// the module speaks of, none where the recording does not have the part by App.
+    pub(in super::super) fn flow_apps_uncharted(
+        &self,
+        part: Part,
+    ) -> impl Iterator<Item = (&str, f32)> {
+        let layers = self
+            .board_panel(part.chart())
+            .map_or(0, |panel| panel.lines.len());
+        let charted = (0..layers).filter_map(move |layer| self.board_app_at(part.chart(), layer));
+        let charted: Vec<&AppKeyed> = charted.collect();
+        let read = part.column().zip(self.flow_apps());
+        read.into_iter().flat_map(move |(column, table)| {
+            let charted = charted.clone();
+            let apps = table
+                .apps
+                .iter()
+                .filter(move |app| !charted.contains(&&app.key));
+            apps.filter_map(move |app| {
+                let value = column.graphed(app)?.to_f32()?;
+                Some((app.name.as_str(), value))
+            })
+        })
     }
 
     /// The parts the module can split, the one it does chosen.
