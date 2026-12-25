@@ -302,7 +302,8 @@ impl LiveDashboard {
         let panel = self.board_panel(part.chart())?;
         let all = matches!(part, Part::Processor | Part::Memory)
             .then_some(panel.board.all)
-            .flatten();
+            .flatten()
+            .map(|all| all.top);
         let verdict = match part {
             Part::Memory => Some("pressure"),
             Part::Temperature => Some("thermal_pressure"),

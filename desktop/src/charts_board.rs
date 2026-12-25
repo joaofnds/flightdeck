@@ -51,8 +51,9 @@ pub struct BoardPlot {
     pub limits: Vec<Limit>,
     /// The lowest limit, so an idle Mac's small changes don't fill the plot.
     pub top_min: f32,
-    /// All the Mac has of it, such as its cores, where the chart ends however far its layers pass.
-    pub all: Option<f32>,
+    /// All the Mac has of it, such as its cores, past which the chart never ends however far its
+    /// layers pass.
+    pub all: Option<Limit>,
     /// Whether the chart draws one direction below zero, at the same scale as the one above.
     pub mirrored: bool,
     pub form: BoardForm,
@@ -122,22 +123,30 @@ impl BoardPlot {
     /// Labels each step of `scale`, for a plot tall enough to tell them apart.
     pub(crate) fn label_steps(&self, scale: &mut Scale) {
         if !self.mirrored {
-            scale.step = self.limit(scale.maximum).step;
+            scale.step = self.within_all(self.limit(scale.maximum)).step;
         }
     }
 
     /// The limit that leaves a peak at `reach` clear of the top, or the last of the chart's own,
     /// past which the Mac seldom goes.
     fn scale_limit(&self, reach: f32) -> Limit {
-        let reach = self.all.map_or(reach, |all| reach.min(all));
-        let limit = self.limit(reach);
-        if reach <= limit.top * TOP_REACH || self.limits.last() == Some(&limit) {
+        let reach = self.all.map_or(reach, |all| reach.min(all.top));
+        let limit = self.within_all(self.limit(reach));
+        if reach <= limit.top * TOP_REACH
+            || self.limits.last() == Some(&limit)
+            || self.all == Some(limit)
+        {
             return limit;
         }
 
-        let further = self.limit(limit.top * TOP_FURTHER);
+        let further = self.within_all(self.limit(limit.top * TOP_FURTHER));
         assert!(further.top > limit.top);
         further
+    }
+
+    /// `limit`, or all the Mac has where that is less.
+    fn within_all(&self, limit: Limit) -> Limit {
+        self.all.filter(|all| all.top < limit.top).unwrap_or(limit)
     }
 
     /// The lowest limit that holds `reach`.

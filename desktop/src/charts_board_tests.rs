@@ -89,12 +89,26 @@ fn a_chart_ends_at_all_the_mac_has_whatever_its_layers_add_up_to() {
     // Goal: 18 cores never look like 30, however far a stalled second puts the Apps past them.
     // Method: read a second a little past all the cores, and one a third past them.
     let cores = BoardPlot {
-        all: Some(18.0),
+        all: Some(Limit::of(18.0, 6.0)),
         ..plot(&[Limit::of(12.0, 4.0), Limit::of(18.0, 6.0)], 0.0)
     };
 
     assert_eq!(stepped(&cores, 0.0, 19.5), scale(0.0, 18.0, 6.0));
     assert_eq!(stepped(&cores, 0.0, 25.0), scale(0.0, 18.0, 6.0));
+}
+
+#[test]
+fn a_chart_of_one_app_ends_no_further_than_the_mac() {
+    // Goal: no graph of an 18 core Mac has a 20 core scale.
+    // Method: draw an App that used most of the cores on its own scale, and one that used few.
+    let alone = BoardPlot {
+        all: Some(Limit::of(18.0, 6.0)),
+        ..plot(&[], 0.1)
+    };
+
+    assert_eq!(stepped(&alone, 0.0, 16.0), scale(0.0, 18.0, 6.0));
+    assert_eq!(stepped(&alone, 0.0, 17.9), scale(0.0, 18.0, 6.0));
+    assert_eq!(stepped(&alone, 0.0, 1.3), scale(0.0, 1.5, 0.5));
 }
 
 #[test]

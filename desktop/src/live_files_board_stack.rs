@@ -198,7 +198,7 @@ fn stack_plot(split: &Split, points: &Points) -> BoardPlot {
             let cores = newest.and_then(|newest| cpu_count(points, newest));
             let limits = cores.map_or_else(Vec::new, core_limits);
             BoardPlot {
-                all: limits.last().map(|limit| limit.top),
+                all: limits.last().copied(),
                 limits,
                 ..plot
             }

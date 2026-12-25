@@ -72,7 +72,7 @@ impl LiveDashboard {
         let (processor_apps, processor) = stack_lines(processor?);
         let (disk_apps, disk) = stack_lines(disk?);
         let memory = memory?;
-        let memory_all = memory.board.all;
+        let memory_all = memory.board.all.map(|all| all.top);
         let (memory_apps, memory) = stack_lines(memory);
         let network = network?;
         let heat = heat?;

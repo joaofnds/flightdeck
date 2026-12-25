@@ -605,7 +605,7 @@ impl LiveDashboard {
 
         let reading = match panel.board.all {
             Some(all) => {
-                let all = format.format.limit(all, true);
+                let all = format.format.limit(all.top, true);
                 format!("{} of {all}", format.short(value))
             }
             None => format.reading(value),
