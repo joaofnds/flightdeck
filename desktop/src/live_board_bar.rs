@@ -25,7 +25,8 @@ const WINDOW_BUTTONS_WIDTH: f32 = 84.0;
 /// How much of a tab the bar cuts fades out.
 const TABS_FADE_WIDTH: f32 = 24.0;
 const RANGE_WIDTH_MIN: f32 = 236.0;
-const FOLLOW_WIDTH_MIN: f32 = 92.0;
+/// Holds its longest usual word, so a pause moves nothing beside it.
+const FOLLOW_WIDTH_MIN: f32 = 112.0;
 /// The window's width under which the tabs stand closer, the range gives its name alone and
 /// Settings its icon, so the tabs still fit beside the time.
 const CLOSE_WIDTH: f32 = 1290.0;

@@ -1,5 +1,5 @@
 //! What the board's time controls show, and what back and forward return to.
-use gpui::{Modifiers, TestAppContext};
+use gpui::{Modifiers, TestAppContext, px, size};
 
 use super::{Board, MORNING};
 use crate::live_dashboard::LiveDashboard;
@@ -337,6 +337,24 @@ fn a_pause_keeps_the_second_it_stopped_at(cx: &mut TestAppContext) {
     board.press("board-follow");
 
     assert!(board.shows("board-key-reading:board-cpu:Surge:0.5"));
+    board.close();
+}
+
+#[gpui::test]
+fn a_pause_moves_no_control_of_the_bar(cx: &mut TestAppContext) {
+    // Goal: a second press lands where the first did, and nothing beside it jumps.
+    // Method: read where the bar's controls stand in a wide window while the page follows and
+    // once it is paused.
+    let mut board = Board::open(cx, "board-time-pause-bar");
+    board.context.simulate_resize(size(px(1320.0), px(900.0)));
+    board.context.run_until_parked();
+    let controls = ["board-earlier", "time-range", "board-widen", "board-follow"];
+    let stand = |board: &mut Board| controls.map(|name| board.context.debug_bounds(name).unwrap());
+    let followed = stand(&mut board);
+
+    board.press("board-follow");
+
+    assert_eq!(stand(&mut board), followed);
     board.close();
 }
 
