@@ -42,41 +42,36 @@ hidden_window_cases! {
     a_hidden_power_dashboard_reads_no_file, "power-dashboard";
 }
 
-macro_rules! scrolled_into_view_cases {
+macro_rules! out_of_view_cases {
     ($($name:ident, $route:literal;)*) => {$(
         #[gpui::test]
         fn $name(cx: &mut TestAppContext) {
-            // Goal: on every dashboard with a chart below its first rows, which Apps has not, a
-            // chart out of view reads the files once it scrolls into view, so each chart reads
-            // while it is on screen and only then
-            // (TASK-224 AC #5; decision.md decision 6).
+            // Goal: on every dashboard with a chart below its first rows, which Apps has not, each
+            // chart has its readings before it scrolls into view, so a scroll shows none empty.
             // Method: draw the page of a morning run holding every reading a page draws in a
-            // window too short to show every chart, scroll it a row at a time to its end, letting
-            // the window draw each scroll as a scroll wheel does, and compare the charts the files
-            // drew before the scroll and at any row of it with every chart of the page.
+            // window too short to show every chart, and compare the charts the files drew with
+            // every chart of the page.
             let (recording, newest) =
-                recording_of_every_reading_in_a_morning(concat!("files-view-scrolled-", $route));
+                recording_of_every_reading_in_a_morning(concat!("files-view-short-", $route));
             let clock_second = newest + NEWEST_TRAIL_SECONDS;
             let (page, mut context) = window_from_files_on(cx, $route, recording, clock_second);
             context.simulate_resize(gpui::size(gpui::px(1_320.0), gpui::px(SHORT_POINTS)));
             context.run_until_parked();
-            let at_the_top = charts_drawn(&page, &context);
 
-            let scrolled = charts_drawn_scrolling_to_the_end(&page, &mut context);
-
+            let in_view = page.read_with(&context, |page, _| page.plots.drawn_ids());
             let every = every_chart(&page, &context);
-            assert_ne!(at_the_top, every);
-            assert_eq!(scrolled, every);
+            assert!(in_view.len() < every.len());
+            assert_eq!(charts_drawn(&page, &context), every);
             close_dashboard_window(&mut context, &page);
         }
     )*};
 }
 
-scrolled_into_view_cases! {
-    a_chart_of_everything_reads_when_it_scrolls_into_view, "everything";
-    a_chart_of_memory_dashboard_reads_when_it_scrolls_into_view, "memory-dashboard";
-    a_chart_of_disk_dashboard_reads_when_it_scrolls_into_view, "disk-dashboard";
-    a_chart_of_power_dashboard_reads_when_it_scrolls_into_view, "power-dashboard";
+out_of_view_cases! {
+    a_chart_of_everything_reads_out_of_view, "everything";
+    a_chart_of_memory_dashboard_reads_out_of_view, "memory-dashboard";
+    a_chart_of_disk_dashboard_reads_out_of_view, "disk-dashboard";
+    a_chart_of_power_dashboard_reads_out_of_view, "power-dashboard";
 }
 
 macro_rules! measured_plot_cases {
@@ -151,22 +146,3 @@ fn widest_plot_drawn(
     });
     plots.reduce(gpui::Pixels::max)
 }
-
-fn charts_drawn_scrolling_to_the_end(
-    page: &Entity<LiveDashboard>,
-    context: &mut VisualTestContext,
-) -> BTreeSet<String> {
-    let mut drawn = charts_drawn(page, context);
-    for _ in 0..SCROLLS_MAX {
-        page.update(context, |page, cx| {
-            page.list.scroll_by(gpui::px(SHORT_POINTS / 2.0));
-            cx.notify();
-        });
-        context.run_until_parked();
-        drawn.extend(charts_drawn(page, context));
-    }
-    drawn
-}
-
-/// How many times half the short window's height goes into the tallest dashboard.
-const SCROLLS_MAX: u32 = 20;

@@ -1749,16 +1749,12 @@ fn a_dragged_range_that_ends_inside_a_span_leaves_that_span_out() {
 }
 
 #[gpui::test]
-fn a_chart_out_of_view_reads_when_it_scrolls_into_view(cx: &mut TestAppContext) {
-    // Goal: only the charts on screen read the files, and a chart out of view reads once it
-    // comes into view and draws its readings with no frame asked for but the scroll's, since
-    // nothing else asks for one while the window shows the same second.
+fn a_chart_has_its_readings_before_it_scrolls_into_view(cx: &mut TestAppContext) {
+    // Goal: a scroll shows no chart empty and reads no file, however fast it goes.
     // Method: draw Heat and power over the files in a window short enough to show only its first
     // charts, scroll to the chart of the chip's temperature near its end in one update, as a
     // scroll wheel does, let the window draw what that asks for and nothing more, and read whether
-    // that chart drew from the files before and after, and how many files the scroll opened,
-    // here the open file twice, once for the charts it shows and once more for the Apps of the
-    // charts by App among them, and never again for the frames after it.
+    // that chart drew from the files before and after, and how many files the scroll opened.
     let (recording, newest) = recording_of_a_morning_run("files-chart-scrolled-into-view");
     let (page, mut context) = window_from_files_on(
         cx,
@@ -1788,8 +1784,8 @@ fn a_chart_out_of_view_reads_when_it_scrolls_into_view(cx: &mut TestAppContext) 
     context.run_until_parked();
 
     let (after, read_after) = chart_drawn(&mut context);
-    assert_eq!((before, after), (vec![false], vec![true]));
-    assert_eq!(read_after - read_before, 2);
+    assert_eq!((before, after), (vec![true], vec![true]));
+    assert_eq!(read_after, read_before);
     crate::live_dashboard::input_tests::close_dashboard_window(&mut context, &page);
 }
 

@@ -331,9 +331,9 @@ page moved to. `profile-scroll X Y DELTA_Y` scrolls `DELTA_Y` points down at the
 scroll wheel does and returns the first frame that draws from the files every chart the scroll
 brought into view. Timing starts at dispatch. When the list has just rebuilt its rows, it waits
 one frame before applying the wheel distance. That frame counts toward `frames` and cannot finish
-the measurement. A newly visible chart can take a further frame to populate once the page knows
-which charts are in view. A scroll that leaves the list in place is refused, including one
-clamped at the end of the list.
+the measurement. The page reads every chart of its dashboard before it scrolls into view, so none
+needs a further frame. A scroll that leaves the list in place is refused, including one clamped at
+the end of the list.
 
 To measure pointer moves, match each `move X Y` reply's `hover_id` to the same ID in
 `hovers.latest` for that window. Check the route and second as well as `complete_ms`. A null

@@ -646,12 +646,13 @@ impl LiveDashboard {
             && (self.programs_asked().is_none() || self.board_programs().is_some())
     }
 
-    /// Has the files read for the charts the frame that just ended drew, those in view and the
-    /// one whose readings the Data dialog shows wherever its plot lies, and for the widest of
-    /// their plots, in points, since the charts place their readings by points, at once where they
-    /// were read for others, so a chart that came into view draws its readings in the next frame,
-    /// which nothing else may ask for. A frame that drew no chart, such as one of the settings, and
-    /// a width no count holds leave what the files are read for.
+    /// Has the files read for every chart of the dashboard, those out of view too, since a scroll
+    /// would show them empty until they were read, and reading them costs little beside those in
+    /// view. Those the last frame drew elsewhere, as the drawer does, are read too. They are read
+    /// for the widest of the plots drawn, in points, since the charts place their readings by
+    /// points, at once where they were read for others, since nothing else may ask for the next
+    /// frame. A frame that drew no chart, such as one of the settings, and a width no count holds
+    /// leave what the files are read for.
     fn files_chart_measure_drawn(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         if self.settings.open {
             return;
@@ -665,6 +666,7 @@ impl LiveDashboard {
             return;
         }
         let mut drawn = self.plots.drawn_ids();
+        drawn.extend(self.board_placed());
         drawn.extend(self.files_charts_needed());
         let inspected = self.inspected_chart().map(str::to_owned);
         let Some(chart) = &mut self.files_chart else {

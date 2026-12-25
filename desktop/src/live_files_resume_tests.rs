@@ -166,14 +166,12 @@ fn a_show_whose_read_of_the_files_failed_names_the_failure(cx: &mut TestAppConte
 fn a_scroll_on_a_page_the_files_draw_is_measured_to_the_frame_that_draws_the_charts_it_shows(
     cx: &mut TestAppContext,
 ) {
-    // Goal: profile-scroll's sample of a scroll that brings a chart into view ends at the first
-    // frame that draws every chart in view from the files, since the page learns which charts are
-    // in view only once a frame drew them (TASK-224 AC #13).
+    // Goal: profile-scroll's sample of a scroll that brings a chart into view ends at the frame
+    // the scroll asks for, since the page read that chart before it (TASK-224 AC #13).
     // Method: draw Everything of the files in a window short enough to show only its first
     // charts, begin the measurement a scroll begins and scroll the board down in one
     // update, let the window draw what that asks for, and read how many frames the sample
-    // counted. Three pass here, since the frame after the scroll's shows one more row, whose
-    // charts the frame after that draws.
+    // counted.
     let (page, mut context) = everything_short_from_files(cx, "files-resume-scrolled");
 
     let before = page.update(&mut context, |page, cx| {
@@ -188,7 +186,7 @@ fn a_scroll_on_a_page_the_files_draw_is_measured_to_the_frame_that_draws_the_cha
     });
     assert_eq!(
         sample.map(|sample| sample["sample"]["frames"].clone()),
-        Some(3.into())
+        Some(1.into())
     );
     close_dashboard_window(&mut context, &page);
 }
