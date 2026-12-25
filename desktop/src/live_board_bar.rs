@@ -111,8 +111,10 @@ impl LiveDashboard {
             .flex_shrink_0()
             .items_center()
             .gap(px(4.0))
+            // First of the row, so the controls past it hold still on a page nobody can arrange.
+            .children(self.board_edit(cx))
             // They look like an undo and a redo, so they stand here only once there is one to do.
-            // The controls beside them hold still, since these two are the first of the row.
+            // The controls past them hold still.
             .children(
                 [Move::Back, Move::Forward]
                     .into_iter()
@@ -124,7 +126,6 @@ impl LiveDashboard {
             .child(self.board_move(Move::Later, cx))
             .child(self.board_move(Move::Wider, cx))
             .child(follow)
-            .children(self.board_edit(cx))
             .child(div().w(px(1.0)).h(px(18.0)).mx(px(6.0)).bg(rgb(ink::EDGE)))
     }
 
