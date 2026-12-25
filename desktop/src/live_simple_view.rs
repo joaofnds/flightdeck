@@ -301,9 +301,8 @@ impl LiveDashboard {
         let when = self.simple_when()?;
         let panel = self.board_panel(part.chart())?;
         let all = matches!(part, Part::Processor | Part::Memory)
-            .then_some(panel.board.all)
-            .flatten()
-            .map(|all| all.top);
+            .then_some(panel.board.installed)
+            .flatten();
         let verdict = match part {
             Part::Memory => Some("pressure"),
             Part::Temperature => Some("thermal_pressure"),

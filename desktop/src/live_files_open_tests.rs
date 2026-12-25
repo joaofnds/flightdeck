@@ -408,6 +408,30 @@ fn facts_shown(
 }
 
 #[gpui::test]
+fn the_memory_in_use_is_set_against_what_the_mac_has(cx: &mut TestAppContext) {
+    // Goal: the memory graph says of how much its reading is, as the processor's does, and still
+    // may end past it, since macOS charges the Apps for more memory than the Mac has.
+    // Method: open the recording of a Mac with 64 GiB, and read what its two graphs are against.
+    let path = recording_path("files-open-memory-installed");
+    let recording = Recording::open(&path).unwrap();
+    append_ticks(&recording, [1; 16], &THIS_MAC, MORNING);
+
+    let (page, mut context) = window_from_files_on(cx, EVERYTHING_ROUTE, path, MORNING + 3);
+    show_every_chart(&mut context);
+
+    let [processor, memory] = page.read_with(&context, |page, _| {
+        ["board-cpu", "board-memory"].map(|chart| {
+            let panel = page.panels.iter().find(|panel| panel.id == chart);
+            let board = &panel.unwrap().board;
+            (board.installed, board.all.map(|all| all.top))
+        })
+    });
+    assert_eq!(processor, (Some(2.0), Some(2.0)));
+    assert_eq!(memory, (Some(64.0), None));
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
 fn a_page_of_an_opened_recording_says_its_readings_are_recorded(cx: &mut TestAppContext) {
     // Goal: the readings of an opened recording are saved ones, so the page names them recorded,
     // as a window that opened a saved recording through its worker does, rather than judging

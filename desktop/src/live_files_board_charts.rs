@@ -227,6 +227,7 @@ pub(super) fn plot(units: Units) -> BoardPlot {
         limits: units.format.limits().to_vec(),
         top_min: units.top_min,
         all: None,
+        installed: None,
         mirrored: false,
         form: BoardForm::Lines,
         alone: false,

@@ -54,6 +54,9 @@ pub struct BoardPlot {
     /// All the Mac has of it, such as its cores, past which the chart never ends however far its
     /// layers pass.
     pub all: Option<Limit>,
+    /// What the Mac has of it, in the chart's unit, which words set a reading against. The memory
+    /// charged to the Apps may pass it, so it is no end of the memory's chart.
+    pub installed: Option<f32>,
     /// Whether the chart draws one direction below zero, at the same scale as the one above.
     pub mirrored: bool,
     pub form: BoardForm,

@@ -627,10 +627,10 @@ impl LiveDashboard {
             return format.reading(value);
         }
 
-        let reading = match panel.board.all {
-            Some(all) => {
-                let all = format.format.limit(all.top, true);
-                format!("{} of {all}", format.short(value))
+        let reading = match panel.board.installed {
+            Some(installed) => {
+                let installed = format.format.limit(installed, true);
+                format!("{} of {installed}", format.short(value))
             }
             None => format.reading(value),
         };

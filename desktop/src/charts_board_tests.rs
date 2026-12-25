@@ -10,6 +10,7 @@ fn plot(limits: &[Limit], top_min: f32) -> BoardPlot {
         limits: limits.to_vec(),
         top_min,
         all: None,
+        installed: None,
         mirrored: false,
         form: BoardForm::Lines,
         alone: false,

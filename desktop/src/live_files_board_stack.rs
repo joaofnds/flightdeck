@@ -102,12 +102,14 @@ pub(super) fn board_stack(
     } else {
         Vec::new()
     };
+    let stacked = stack_plot(split, points);
     let specification = match (colors.singled(), keys) {
         (Some(singled), [drawn]) if singled == drawn => Specification {
             unit: split.units.format.unit(),
             fill: FILL_ALONE,
             board: BoardPlot {
-                all: stack_plot(split, points).all,
+                all: stacked.all,
+                installed: stacked.installed,
                 ..plot_alone(split.units)
             },
             ..graph_specification(graph, vec![stack_line_alone((graph, split), drawn, colors)])
@@ -116,7 +118,7 @@ pub(super) fn board_stack(
             unit: split.units.format.unit(),
             stack: true,
             fill: 1.0,
-            board: stack_plot(split, points),
+            board: stacked,
             ..graph_specification(graph, stack_lines((graph, split), keys, colors))
         },
     };
@@ -204,14 +206,17 @@ fn stack_plot(split: &Split, points: &Points) -> BoardPlot {
             let limits = cores.map_or_else(Vec::new, core_limits);
             BoardPlot {
                 all: limits.last().copied(),
+                installed: limits.last().map(|all| all.top),
                 limits,
                 ..plot
             }
         }
         Some(Line::MemoryUsed) => {
             let installed = points.facts().and_then(|facts| facts.memory_bytes);
+            let limits = installed.map_or_else(Vec::new, memory_limits);
             BoardPlot {
-                limits: installed.map_or_else(Vec::new, memory_limits),
+                installed: limits.last().map(|all| all.top),
+                limits,
                 ..plot
             }
         }
