@@ -149,8 +149,8 @@ fn a_tall_module_keeps_bands_and_no_blocks() {
     let bands = drawn(&[6.0, 3.0], 900.0, 0.0);
 
     let together = height(&bands[0].leaves) + height(&bands[1].leaves);
-    assert!((together - 230.0).abs() < TOLERANCE);
-    assert!((bands[0].leaves.start - 335.0).abs() < TOLERANCE);
+    assert!((together - 340.0).abs() < TOLERANCE);
+    assert!((bands[0].leaves.start - 280.0).abs() < TOLERANCE);
 }
 
 #[test]
@@ -170,8 +170,8 @@ fn the_bands_fan_out_over_the_room_they_have() {
     assert!((filled - 10.0).abs() < TOLERANCE, "{filled}");
     assert!(over.abs() < TOLERANCE, "{over}");
     let (tall, over) = gap(900.0);
-    assert!((tall - 18.0).abs() < TOLERANCE, "{tall}");
-    assert!(over > 300.0);
+    assert!((tall - 24.0).abs() < TOLERANCE, "{tall}");
+    assert!(over > 200.0);
 }
 
 /// Two Apps, the first of which used six of the ten, and its programs' parts of that.

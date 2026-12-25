@@ -33,9 +33,12 @@ const ROW_ROOM: f32 = 30.0;
 const ROWS_MIN: usize = 4;
 /// The most room between two rows where the module has some to spare, past which the bands no
 /// longer read as one whole taken apart.
-const ROW_SPREAD_MAX: f32 = 16.0;
-/// The tallest the bands stand together, past which they no longer read as bands.
-const HEIGHT_MAX: f32 = 230.0;
+const ROW_SPREAD_MAX: f32 = 22.0;
+/// How much of a tall module the bands take together, which leaves room for the bends that part
+/// them, and the least and the most that is, past which they no longer read as bands.
+const HEIGHT_SHARE: f32 = 0.6;
+const HEIGHT_MIN: f32 = 230.0;
+const HEIGHT_MAX: f32 = 340.0;
 /// How many times the scale's bounds are halved, past what a pixel can show.
 const SCALE_STEPS: u8 = 30;
 
@@ -257,7 +260,8 @@ impl Inner {
 /// The most points a unit can take and leave each band its row.
 fn bands_scale(shares: &[Share], inner: &Inner, total: f32, room: f32) -> f32 {
     let mut fits = 0.0;
-    let mut most = room.min(HEIGHT_MAX) / total;
+    let height = (room * HEIGHT_SHARE).clamp(HEIGHT_MIN, HEIGHT_MAX);
+    let mut most = room.min(height) / total;
     for _ in 0..SCALE_STEPS {
         let scale = f32::midpoint(fits, most);
         if rows_height(shares, inner, scale) <= room {

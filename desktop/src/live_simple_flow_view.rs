@@ -28,16 +28,18 @@ const BUTTON_PADDING: f32 = 6.0;
 const END_WIDTH: f32 = 5.0;
 const NAME_GAP: f32 = 7.0;
 const SPLIT_GAP: f32 = 9.0;
-const NAME_WIDTH_MAX: f32 = 220.0;
-/// The widest beside a split App, whose names stand in the way of its programs' bands.
-const NAME_WIDTH_SPLIT_MAX: f32 = 196.0;
+/// The least room a name and its reading take, where the module can spare it, and the most.
+const NAME_WIDTH_MIN: f32 = 196.0;
+const NAME_WIDTH_MAX: f32 = 320.0;
 const NAME_LINE: f32 = 18.0;
 /// The least height of a split App's band that holds its name within.
 const BLOCK_HEIGHT_MIN: f32 = 24.0;
 /// How much of the room the bands have goes to those of the Apps, where one splits further.
 const APPS_SHARE: f32 = 0.43;
-/// The most of the module its names take.
+/// The most of the module its names take, and how much they take beside a split App, whose names
+/// stand in the way of its programs' bands.
 const NAME_SHARE_MAX: f32 = 0.35;
+const NAME_SHARE_SPLIT: f32 = 0.2;
 /// How solid a band draws between its ends.
 const BAND_OPACITY: u32 = 0xbf;
 
@@ -60,12 +62,14 @@ impl Reaches {
     /// Those in a module `width` wide, whose programs have a place where one of its Apps `splits`.
     fn of(width: Pixels, splits: bool) -> Self {
         let from = px(MODULE_PADDING);
-        let most = if splits {
-            NAME_WIDTH_SPLIT_MAX
+        let share = if splits {
+            NAME_SHARE_SPLIT
         } else {
-            NAME_WIDTH_MAX
+            NAME_SHARE_MAX
         };
-        let names = px(most).min(width * NAME_SHARE_MAX);
+        let names = (width * share)
+            .clamp(px(NAME_WIDTH_MIN), px(NAME_WIDTH_MAX))
+            .min(width * NAME_SHARE_MAX);
         let end = width - px(MODULE_PADDING) - names;
         let apps_end = if splits {
             from + (end - names - from) * APPS_SHARE
