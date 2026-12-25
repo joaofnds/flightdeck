@@ -130,7 +130,7 @@ fn paint_time_axis(
     let origin = point(moving.origin.x, chart.bottom());
     crate::chart_axes::paint_time_labels(&ticks, origin, width, window, cx);
     clip_plot(chart, window, |window| {
-        paint_time_grid(moving, &ticks, window);
+        paint_time_grid(moving, &ticks, board::GRID_TIME, window);
     });
 }
 
@@ -231,7 +231,13 @@ fn paint_grid(bounds: Bounds<Pixels>, scale: Scale, window: &mut Window) {
     }
 }
 
-fn paint_time_grid(bounds: Bounds<Pixels>, ticks: &[(f32, u64)], window: &mut Window) {
+/// Draws a line in `color` down `bounds` at each of `ticks`, by its share of the width.
+pub(crate) fn paint_time_grid(
+    bounds: Bounds<Pixels>,
+    ticks: &[(f32, u64)],
+    color: u32,
+    window: &mut Window,
+) {
     let hairline = px(1.0 / window.scale_factor());
     for (fraction, _) in ticks.iter().take(64) {
         window.paint_quad(fill(
@@ -242,7 +248,7 @@ fn paint_time_grid(bounds: Bounds<Pixels>, ticks: &[(f32, u64)], window: &mut Wi
                 ),
                 size(hairline, bounds.size.height),
             ),
-            rgb(board::GRID_TIME),
+            rgb(color),
         ));
     }
 }

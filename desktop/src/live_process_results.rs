@@ -1,14 +1,18 @@
 //! The processes a search found, the busiest first, each with what it used and when it ran.
-use std::ops::{Range, RangeInclusive};
+use std::ops::RangeInclusive;
 use std::rc::Rc;
 
-use gpui::{Context, Div, IntoElement, Styled, Window, div, prelude::*, px, relative, rgb};
+use gpui::{
+    Context, Div, IntoElement, Styled, Window, canvas, div, point, prelude::*, px, relative, rgb,
+};
 use recording_files::apps::KeyKind;
 use recording_files::read::incident::search::{Matches, Member};
 
 use super::{Inspection, LiveDashboard, UNKNOWN_APP, group_name, note, seconds_text};
-use crate::chart_axes::clock;
-use crate::charts::BLUE;
+use crate::chart_axes::{
+    LABEL_LINE, TIME_LABEL_TOP, TimeWindow, clock, paint_time_labels, time_ticks,
+};
+use crate::charts::{BLUE, paint_time_grid};
 use crate::live_board::ink;
 use crate::live_controls::surface;
 use crate::live_projection::app_name;
@@ -42,7 +46,7 @@ impl Inspection {
             .flex_col()
             .overflow_hidden()
             .child(
-                note(results_caption(matches))
+                note(results_caption(matches, &self.text))
                     .flex_shrink_0()
                     .px(px(ROW_PADDING))
                     .pt(px(8.0)),
@@ -52,14 +56,11 @@ impl Inspection {
     }
 
     fn result_headings(&self) -> Div {
-        let last = self.seconds.end.strict_sub(1);
-        let ends = [self.seconds.start, last].map(|second| clock(second, true));
         result_cells(ResultCells {
             named: div().child("Name"),
-            ran: self.results_compare().then(|| {
-                let [first, last] = ends;
-                div().flex().justify_between().child(first).child(last)
-            }),
+            ran: self
+                .results_compare()
+                .then(|| div().h_full().child(result_times(self.searched()))),
             readings: if self.results_compare() {
                 ["CPU time", "Most memory", "PID"].map(str::to_owned)
             } else {
@@ -76,6 +77,13 @@ impl Inspection {
     /// Whether the results ran at different times, which those of one held second cannot have.
     fn results_compare(&self) -> bool {
         self.window.is_none()
+    }
+
+    fn searched(&self) -> TimeWindow {
+        TimeWindow {
+            first: self.seconds.start,
+            span: self.seconds.end.strict_sub(self.seconds.start),
+        }
     }
 
     /// The row of `member`, which leads to the graphs that follow it, and to its card by Details.
@@ -104,7 +112,7 @@ impl Inspection {
             named: result_named(name, app),
             ran: self
                 .results_compare()
-                .then(|| result_ran(&member.seen, &self.seconds)),
+                .then(|| result_ran(&member.seen, self.searched())),
             readings: [cpu, memory, pid.to_string()],
             seen: self.results_compare().then_some(seen),
             details: details.into_any_element(),
@@ -148,13 +156,17 @@ impl Inspection {
     }
 }
 
-/// The line over the results, which counts them and says what the search left out.
-pub(super) fn results_caption(matches: &Matches) -> String {
+/// The line over the results of the search for `text`, which counts them and says what the search
+/// left out.
+pub(super) fn results_caption(matches: &Matches, text: &str) -> String {
     let mut caption = match matches.members.len() {
         0 => "No process matches".into(),
         1 => "1 process".into(),
-        count if matches.truncated => {
+        count if matches.truncated && text.trim().is_empty() => {
             format!("The busiest {count} processes. Type a name or a PID to find others")
+        }
+        count if matches.truncated => {
+            format!("The busiest {count} that match. Type a longer name or a PID to find others")
         }
         count => format!("{count} processes, the busiest first"),
     };
@@ -217,7 +229,8 @@ fn result_cells(cells: ResultCells) -> Div {
         .items_center()
         .gap(px(12.0))
         .child(cells.named.flex_1().min_w_0())
-        .children(cells.ran.map(|ran| ran.flex_1().min_w_0()))
+        // Most names are short, while a range of an hour leaves a short process a sliver of a bar.
+        .children(cells.ran.map(|ran| ran.flex_1().flex_grow(2.0).min_w_0()))
         .child(cell(USE_WIDTH).child(cpu))
         .child(cell(USE_WIDTH).child(memory))
         .children(cells.seen.map(|seen| quiet(SEEN_WIDTH).child(seen)))
@@ -246,29 +259,57 @@ fn result_named(program: String, app: String) -> Div {
         )
 }
 
-/// A bar from the first to the last second a process was `seen` in, over the `seconds` searched, so
+/// The times over the results' bars, at which a line runs down past every row.
+fn result_times(searched: TimeWindow) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, (), window, cx| {
+            let ticks = time_ticks(searched, f32::from(bounds.size.width));
+            let middle = (bounds.size.height - px(LABEL_LINE)) / 2.0;
+            let origin = point(bounds.left(), bounds.top() + middle - px(TIME_LABEL_TOP));
+            paint_time_labels(&ticks, origin, bounds.size.width, window, cx);
+        },
+    )
+    .size_full()
+}
+
+fn result_lines(searched: TimeWindow) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, (), window, _| {
+            let ticks = time_ticks(searched, f32::from(bounds.size.width));
+            paint_time_grid(bounds, &ticks, ink::HAIRLINE, window);
+        },
+    )
+    .absolute()
+    .size_full()
+}
+
+/// A bar from the first to the last second a process was `seen` in, over the seconds `searched`, so
 /// the rows show what ran together and what ran while a graph rose.
-fn result_ran(seen: &RangeInclusive<u64>, seconds: &Range<u64>) -> Div {
-    assert!(seconds.contains(seen.start()));
-    assert!(seconds.contains(seen.end()));
-    let searched = seconds.end.strict_sub(seconds.start);
+fn result_ran(seen: &RangeInclusive<u64>, searched: TimeWindow) -> Div {
+    assert!(searched.contains(*seen.start()));
+    assert!(searched.contains(*seen.end()));
     let share = |count: u64| {
-        let (Some(count), Some(searched)) = (count.to_f32(), searched.to_f32()) else {
+        let (Some(count), Some(span)) = (count.to_f32(), searched.span.to_f32()) else {
             unreachable!("an f32 holds the seconds of an hour");
         };
-        relative(count / searched)
+        relative(count / span)
     };
-    div().h(px(RAN_HEIGHT)).relative().child(
-        div()
-            .absolute()
-            .top_0()
-            .h_full()
-            .left(share(seen.start().strict_sub(seconds.start)))
-            .w(share(seen.end().strict_sub(*seen.start()).strict_add(1)))
-            .min_w(px(RAN_WIDTH_MIN))
-            .rounded(px(2.0))
-            .bg(rgb(BLUE)),
-    )
+    let bar = div()
+        .absolute()
+        .top(px((ROW_HEIGHT - RAN_HEIGHT) / 2.0))
+        .h(px(RAN_HEIGHT))
+        .left(share(seen.start().strict_sub(searched.first)))
+        .w(share(seen.end().strict_sub(*seen.start()).strict_add(1)))
+        .min_w(px(RAN_WIDTH_MIN))
+        .rounded(px(2.0))
+        .bg(rgb(BLUE));
+    div()
+        .h_full()
+        .relative()
+        .child(result_lines(searched))
+        .child(bar)
 }
 
 /// What opens the card of a result, shown while the pointer is on its row.
@@ -292,4 +333,51 @@ fn result_details(member: &Member, index: usize) -> gpui::Stateful<Div> {
         .text_color(rgb(ink::VALUE))
         .hover(|style| style.bg(rgb(ink::SELECTED)))
         .child("Details")
+}
+
+#[cfg(test)]
+mod tests {
+    use recording_files::read::incident::search::{Group, MEMBERS_MAX};
+    use recording_files::second::ProcessIdentity;
+
+    use super::*;
+
+    #[test]
+    fn a_list_cut_short_says_how_to_reach_the_rest_of_what_was_typed() {
+        // Goal: the line over the list never asks for a name the reader already typed.
+        // Method: caption a list the search cut short, before and after typing a name.
+        let member = Member {
+            group: Group {
+                kind: KeyKind::Executable,
+                app: b"node".to_vec(),
+                executable: b"node".to_vec(),
+            },
+            boot: 1,
+            identity: ProcessIdentity {
+                pid: 10,
+                unique_id: 10,
+                pid_version: 0,
+                start_awake_ns: 0,
+            },
+            seen: 0..=1,
+            cpu_ns: None,
+            memory_bytes: None,
+        };
+        let matches = Matches {
+            members: vec![member; MEMBERS_MAX],
+            truncated: true,
+            unidentified: false,
+            first_stamp: Some(0),
+        };
+
+        let captions = [" ", "node"].map(|text| results_caption(&matches, text));
+
+        assert_eq!(
+            captions,
+            [
+                "The busiest 128 processes. Type a name or a PID to find others",
+                "The busiest 128 that match. Type a longer name or a PID to find others",
+            ]
+        );
+    }
 }

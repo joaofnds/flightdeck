@@ -39,7 +39,7 @@ impl LiveDashboard {
             Body::Failed(reason) => report["notice"] = json!(reason),
             Body::Process(member, detail) => report["detail"] = report_detail(member, detail),
             Body::Results(matches) => {
-                report["caption"] = json!(results_caption(matches));
+                report["caption"] = json!(results_caption(matches, &panel.text));
                 report["results"] = report_results(matches);
             }
             Body::Searching => report["notice"] = json!(SEARCHING),
