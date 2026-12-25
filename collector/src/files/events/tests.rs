@@ -37,8 +37,8 @@ fn the_writer_reuses_one_block_before_the_cut_and_publishes_the_whole_burst() {
     check(&recording, 3, 1, 1, total);
 }
 
-fn trial(name: &str) -> Arc<Recording> {
-    let root = scratch::directory().join(name);
+pub(super) fn trial(name: &str) -> Arc<Recording> {
+    let root = scratch::directory().join(format!("event-writer-{name}"));
     std::fs::create_dir(&root).unwrap();
     let path = root.join("files");
     Arc::new(Recording::create_trial(&path).unwrap())
@@ -78,17 +78,20 @@ fn start(recording: &Arc<Recording>, blocks: Blocks) -> Writer {
     .unwrap()
 }
 
-fn queue(writer: &Writer, capture: &mut stream::Capture, tick: u64, part: u32) -> io::Result<()> {
-    let mut sweep = writer.acquire()?;
-    let position = AppendPosition {
+fn position(tick: u64, part: u32) -> AppendPosition {
+    AppendPosition {
         run: [3; 16],
         part: Some(part),
         boot: 1,
         tick,
-    };
+    }
+}
+
+fn queue(writer: &Writer, capture: &mut stream::Capture, tick: u64, part: u32) -> io::Result<()> {
+    let mut sweep = writer.acquire()?;
     let now = tick * 1_000_000_000;
     sweep.boundary = Some(Boundary {
-        position,
+        position: position(tick, part),
         tick: Tick {
             tick,
             wall_ns: now,
@@ -221,10 +224,10 @@ fn only_an_empty_buffer_from_an_interrupted_start_is_reused() {
     let path = recording.path().join("event-buffer");
     std::fs::write(&path, []).unwrap();
     let directory = recording.trial_directory();
-    drop(pending::Pending::new(directory).unwrap());
+    drop(pending::temporary(directory).unwrap());
     assert!(!path.exists());
     std::fs::write(&path, b"other").unwrap();
-    assert!(pending::Pending::new(directory).is_err());
+    assert!(pending::temporary(directory).is_err());
     assert_eq!(std::fs::read(path).unwrap(), b"other");
 }
 
@@ -275,20 +278,20 @@ fn an_exec_pins_its_name_after_the_block_goes_back_to_capture() {
         // On the next rollover only the writer's earlier exec still names it.
         sample.tick.tick = tick;
         let part = u32::try_from(tick - 1).unwrap();
-        let position = AppendPosition {
-            run: [3; 16],
-            part: Some(part),
-            boot: 1,
-            tick,
-        };
+        let position = position(tick, part);
         let prepared = Prepared {
             sweep: writer.acquire().unwrap(),
             interval: capture.cut().unwrap(),
         };
+        if tick == 1 {
+            wait_for_return(&capture);
+            assert!(capture.unread_programs().eq([number]));
+        }
         writer
             .submit(prepared, &mut collector, position, &sample, &fill, true)
             .unwrap();
         wait_for_tick(&writer, tick).unwrap();
+        assert!(capture.unread_programs().next().is_none());
         let index = crate::usize_from_u32(number);
         assert_eq!(writer.names.lock().unwrap().held[index], tick == 1);
     }
@@ -322,4 +325,70 @@ fn acquisition_can_submit_the_next_sweep_while_publication_is_still_in_flight() 
     assert_eq!(calls, 0);
     check(&recording, 1, 0, 1, 0);
     check(&recording, 2, 0, 1, 1);
+}
+
+#[test]
+fn the_next_burst_reuses_the_whole_pool_during_the_previous_name_handoff() {
+    // Hold the writer after its rename. Require two full turns of the pool before
+    // allowing it to acknowledge the first tick, then read both parts from disk.
+    let recording = trial("overlap");
+    let (mut capture, blocks) = stream::channel(8).unwrap();
+    let writer = start(&recording, blocks);
+    let held = writer.names.lock().unwrap();
+    queue(&writer, &mut capture, 1, 0).unwrap();
+    let name = open_name(0, [3; 16], 0);
+    let first = recording
+        .path()
+        .join("trial-events")
+        .join(format!("{}.1.0", name.as_str()));
+    for _ in 0..5000 {
+        if first.is_dir() {
+            break;
+        }
+        thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert!(first.is_dir());
+
+    let pool = 8 * BLOCK_EVENTS;
+    let total = 2 * pool + 1;
+    for number in 1..=total {
+        send_exec(&mut capture, number);
+        if number % pool == 0 {
+            wait_for_return(&capture);
+        }
+    }
+    queue(&writer, &mut capture, 2, 1).unwrap();
+    drop(held);
+    writer.finish().unwrap();
+
+    check(&recording, 1, 0, 0, 0);
+    check(&recording, 2, 1, total, 0);
+}
+
+#[test]
+fn a_missing_cut_block_refuses_publication_and_releases_the_recording() {
+    // Give the writer a sweep after a different reader took its only block.
+    // Keep capture open through shutdown so EOF cannot rescue a stranded wait.
+    let recording = trial("missing");
+    let (mut capture, mut blocks) = stream::channel(1).unwrap();
+    send_exec(&mut capture, 1);
+    let interval = capture.cut().unwrap();
+    blocks.try_read(|_, _| ()).unwrap().unwrap();
+    let writer = start(&recording, blocks);
+    let mut sweep = writer.acquire().unwrap();
+    let mut sample = Second::new();
+    sample.tick.tick = 1;
+    sweep.boundary = Some(Boundary {
+        position: position(1, 0),
+        interval,
+        tick: sample.tick,
+    });
+
+    writer.send(sweep).unwrap();
+    let error = writer.finish().unwrap_err();
+    drop(capture);
+
+    assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
+    let (_, fresh) = stream::channel(1).unwrap();
+    start(&recording, fresh).finish().unwrap();
 }

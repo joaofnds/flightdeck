@@ -7,7 +7,7 @@ use crate::collector::{Collector, SweptChunk};
 use crate::identity::{IdentityObservation, ProgramReference};
 use crate::processes::Process;
 use crate::tracker::staging::Records;
-use crate::tracker::stream::{BLOCK_EVENTS, Blocks, Interval};
+use crate::tracker::stream::{BLOCK_EVENTS, Blocks, Interval, Publication};
 use recording_files::lifecycle::{AppendPosition, AppenderStart, Recording};
 use recording_files::open_file::Programs;
 use recording_files::second::{Second, Tick};
@@ -60,7 +60,7 @@ struct Boundary {
 
 struct Worker {
     pending: pending::Pending,
-    blocks: Blocks,
+    publication: Publication,
     journal: Journal,
     page: Second,
     fill: SecondFill,
@@ -121,8 +121,8 @@ impl Writer {
         );
         fill.enable_exit_evidence();
         let worker = Worker {
-            pending: pending::Pending::new(recording.trial_directory())?,
-            blocks,
+            publication: blocks.publication(),
+            pending: pending::Pending::start(recording.trial_directory(), blocks)?,
             journal,
             page: Second::new(),
             fill,
@@ -316,7 +316,19 @@ impl Drop for Writer {
 
 impl Worker {
     fn run(mut self, programs: &impl Programs) -> io::Result<()> {
-        self.blocks.wake_on_publish();
+        let result = self.publish(programs);
+        match (result, self.pending.finish()) {
+            (Err(error), Err(other)) if error.kind() != io::ErrorKind::UnexpectedEof => {
+                Err(io::Error::other(format!(
+                    "event publication failed ({error}), recycling failed ({other})"
+                )))
+            }
+            (_, Err(error)) | (Err(error), _) => Err(error),
+            (Ok(()), Ok(())) => Ok(()),
+        }
+    }
+
+    fn publish(&mut self, programs: &impl Programs) -> io::Result<()> {
         for _ in 0..u64::MAX {
             match self.incoming.try_recv() {
                 Ok(mut sweep) => {
@@ -326,11 +338,7 @@ impl Worker {
                         .try_send(sweep)
                         .map_err(|_| io::ErrorKind::BrokenPipe)?;
                 }
-                Err(TryRecvError::Empty) => {
-                    if !self.pending.collect(&mut self.blocks)? {
-                        thread::park();
-                    }
-                }
+                Err(TryRecvError::Empty) => thread::park(),
                 Err(TryRecvError::Disconnected) => return Ok(()),
             }
         }
@@ -390,7 +398,7 @@ impl Worker {
             }
         }
         names.tick = tick.tick;
-        self.blocks.acknowledge(interval.through);
+        self.publication.acknowledge(interval.through);
         Ok(())
     }
 
@@ -410,7 +418,7 @@ impl Worker {
             }
             let first = self.through.strict_add(1);
             let count = (end - self.through).min(crate::u64_from_usize(BLOCK_EVENTS));
-            self.pending.next(&mut self.blocks, first, |records| {
+            self.pending.next(first, |records| {
                 if crate::u64_from_usize(records.lengths.len()) != count {
                     return Err(io::ErrorKind::InvalidData.into());
                 }

@@ -178,11 +178,22 @@ impl Capture {
 
     // Only the reader can acknowledge a number, after the callback returns.
     // A name in a partial block needs protection even before the sample ends.
-    pub(super) fn unread_programs(&self) -> impl Iterator<Item = u32> + '_ {
+    pub(crate) fn unread_programs(&self) -> impl Iterator<Item = u32> + '_ {
         let read = self.progress.through.load(Ordering::Acquire);
         (0_u32..)
             .zip(self.last_use.iter())
             .filter_map(move |(number, &last)| (last > read).then_some(number))
+    }
+}
+
+/// Recycling a block and releasing its program names have separate owners.
+#[cfg(any(test, feature = "incident-probe"))]
+pub(crate) struct Publication(Arc<Progress>);
+
+#[cfg(any(test, feature = "incident-probe"))]
+impl Publication {
+    pub(crate) fn acknowledge(&self, last: u64) {
+        self.0.through.store(last, Ordering::Release);
     }
 }
 
@@ -196,7 +207,7 @@ impl Blocks {
     ) -> io::Result<Option<T>> {
         let result = self.take(take)?;
         if let Some((last, value)) = result {
-            self.acknowledge(last);
+            self.progress.through.store(last, Ordering::Release);
             return Ok(Some(value));
         }
         Ok(None)
@@ -207,9 +218,9 @@ impl Blocks {
         assert!(self.progress.worker.set(std::thread::current()).is_ok());
     }
 
-    // A disk writer can return the storage before it finishes with the names.
-    pub(crate) fn acknowledge(&self, last: u64) {
-        self.progress.through.store(last, Ordering::Release);
+    #[cfg(any(test, feature = "incident-probe"))]
+    pub(crate) fn publication(&self) -> Publication {
+        Publication(Arc::clone(&self.progress))
     }
 
     pub(crate) fn take<T>(
