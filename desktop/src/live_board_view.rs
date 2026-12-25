@@ -48,14 +48,14 @@ const LABEL_GAP: f32 = 6.0;
 const TOOLTIP_WIDTH: f32 = 216.0;
 /// How wide a tooltip's column of averages stands, room for its title and what parts the two.
 const TOOLTIP_AVERAGE_WIDTH: f32 = 80.0;
-const HEADING_GAP: f32 = 8.0;
+pub(crate) const HEADING_GAP: f32 = 8.0;
 const TITLE_PADDING: f32 = 5.0;
 /// The line over the row of facts.
 const FACTS_BORDER: f32 = 1.0;
 /// The text of a module where nothing sets another.
-const BOARD_TEXT_SIZE: f32 = 12.0;
+pub(crate) const BOARD_TEXT_SIZE: f32 = 12.0;
 const KEY_TEXT_SIZE: f32 = 11.0;
-const TITLE_SIZE: f32 = 13.0;
+pub(crate) const TITLE_SIZE: f32 = 13.0;
 /// What stands between a name and its reading.
 const READING_GAP: f32 = 8.0;
 const READING_SIZE: f32 = 12.0;

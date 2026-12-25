@@ -14,10 +14,14 @@ use serde_json::{Value, json};
 
 use crate::chart_axes::clock;
 use crate::charts;
-use crate::live_board::{COLUMNS_MEASURED_MAX, Column, MODULE_RADIUS, Module, Sort, ink};
+use crate::live_board::{
+    COLUMNS_MEASURED_MAX, Column, MODULE_PADDING, MODULE_RADIUS, Module, Sort, ink, text_width,
+};
 use crate::live_board_bar::board_span_text;
 use crate::live_board_format::reads_little;
-use crate::live_chart_view::board_view::{board_notice, heading_row, module_heading};
+use crate::live_chart_view::board_view::{
+    BOARD_TEXT_SIZE, HEADING_GAP, TITLE_SIZE, board_notice, heading_row, module_heading,
+};
 use crate::live_chart_view::edit_view::REMOVE_ROOM;
 use crate::live_dashboard::{LiveDashboard, Wanted};
 use crate::live_dashboards::{DASHBOARDS, Left, Shipped};
@@ -41,11 +45,15 @@ const SWATCH: f32 = 8.0;
 const NAME_GAP: f32 = 8.0;
 /// The narrowest an App's name stands while a reading can be left out to give it room.
 const NAME_WIDTH_MIN: f32 = 96.0;
+/// The narrowest an App's name stands beside a bar, which only says again what the reading does.
+const NAME_WIDTH_BESIDE_METER_MIN: f32 = 128.0;
 const FADE_HEIGHT: f32 = 36.0;
 /// What a chevron before a name takes, which every row leaves room for.
 const CHEVRON: f32 = 16.0;
 /// The room each side of the words of a button in the heading.
 const BUTTON_PADDING: f32 = 6.0;
+/// Between the lists of the heading.
+const LISTS_GAP: f32 = 2.0;
 /// The most rows opened, since a read of the charts takes what ran under each.
 const OPENED_MAX: usize = 6;
 
@@ -60,6 +68,10 @@ const FIND_FIELD: Field = Field {
     height: 22.0,
     background: ink::RAISED,
 };
+/// The lists the table can show, in the order the heading has them.
+const LISTS: [TableList; 3] = [TableList::Apps, TableList::Programs, TableList::Processes];
+/// What the readings are over a range rather than at a second.
+const AVERAGES: &str = "averages";
 /// The table's width from which its columns stand further apart.
 const WIDE: f32 = 780.0;
 const WIDE_COLUMN_EXTRA: f32 = 24.0;
@@ -148,7 +160,8 @@ struct Widths {
 
 impl Widths {
     /// Leaves out the last readings of a table `table` wide that shows `list` where the names would
-    /// stand narrower than they can be read, but never the one the rows are `sorted` by.
+    /// stand narrower than they can be read, but never the one the rows are `sorted` by, and then
+    /// the bars where the names would still be cut short beside them.
     fn of(table: Pixels, list: TableList, sorted: Column) -> Self {
         let (meter, extra) = if table >= px(WIDE) {
             (92.0, WIDE_COLUMN_EXTRA)
@@ -166,6 +179,9 @@ impl Widths {
                 break;
             }
             widths.shown[index] = column == sorted;
+        }
+        if widths.name(table) < px(NAME_WIDTH_BESIDE_METER_MIN) {
+            widths.meter = 0.0;
         }
         widths
     }
@@ -221,7 +237,7 @@ impl LiveDashboard {
 
         div()
             .size_full()
-            .child(self.board_table_heading(cx))
+            .child(self.board_table_heading(f32::from(width), cx))
             .child(self.board_table_headings(widths, cx))
             .child(
                 div()
@@ -243,29 +259,41 @@ impl LiveDashboard {
     }
 
     /// The lists the table can show, whose names are its title, what its readings are of and the
-    /// field that finds a row.
-    fn board_table_heading(&self, cx: &mut Context<Self>) -> Div {
-        let note = div()
-            .min_w_0()
-            .truncate()
-            .text_color(rgb(ink::LABEL))
-            .child(self.board_table_note());
+    /// field that finds a row, in a table `width` wide.
+    fn board_table_heading(&self, width: f32, cx: &mut Context<Self>) -> Div {
+        let note = |room: f32| {
+            let note = note_fits(self.board_table_note(), room).unwrap_or_default();
+            div().text_color(rgb(ink::LABEL)).child(note)
+        };
         if self.edit().is_some() {
-            return module_heading(self.board_table_title())
+            let title = self.board_table_title();
+            let taken = MODULE_PADDING + text_width(title, TITLE_SIZE) + HEADING_GAP;
+            return module_heading(title)
                 .right(px(REMOVE_ROOM))
-                .child(note);
+                .child(note(width - REMOVE_ROOM - taken));
         }
+        let lists = LISTS.map(|list| {
+            text_width(list_title(list), TITLE_SIZE) + 2.0 * BUTTON_PADDING + LISTS_GAP
+        });
+        let find = self
+            .board
+            .table
+            .find
+            .as_ref()
+            .map_or(0.0, |_| FIND_FIELD.width);
+        let taken = lists.iter().sum::<f32>() - BUTTON_PADDING + find;
+        let room = width - 2.0 * (MODULE_PADDING + HEADING_GAP) - taken;
 
         heading_row()
             .child(self.board_table_lists(cx))
             // Beside the lists it would read as one more of them.
-            .child(note.ml_auto())
+            .child(note(room).ml_auto())
             .children(self.board.table.find.clone())
     }
 
     fn board_table_lists(&self, cx: &Context<Self>) -> Div {
         let list = self.board.table.listed.list;
-        let choice = [TableList::Apps, TableList::Programs, TableList::Processes].map(|wanted| {
+        let choice = LISTS.map(|wanted| {
             let name = list_title(wanted);
             let picked = list == wanted;
             div()
@@ -290,10 +318,10 @@ impl LiveDashboard {
         div()
             .flex_shrink_0()
             .flex()
-            .gap(px(2.0))
+            .gap(px(LISTS_GAP))
             // The first name starts where the title of every other module does.
             .ml(px(-BUTTON_PADDING))
-            .text_size(px(13.0))
+            .text_size(px(TITLE_SIZE))
             .font_weight(gpui::FontWeight::SEMIBOLD)
             .children(choice)
     }
@@ -386,13 +414,13 @@ impl LiveDashboard {
     fn board_table_note(&self) -> String {
         let table = self.files_board_table();
         if let Some(span) = table.and_then(|table| table.span.as_ref()) {
-            return format!("averages, {}", board_span_text(span));
+            return format!("{AVERAGES}, {}", board_span_text(span));
         }
 
         match table.and_then(|table| table.second) {
             Some(second) => format!("at {}", clock(second, true)),
             // The bar over it gives the range.
-            None => "range averages".into(),
+            None => format!("range {AVERAGES}"),
         }
     }
 
@@ -473,7 +501,8 @@ impl LiveDashboard {
             .items_center()
             .bg(rgb(ink::RAISED))
             .text_size(px(11.0))
-            .child(div().w(px(CHEVRON)).flex_shrink_0())
+            // The heading stands over the names, past the swatch each has.
+            .child(div().w(px(CHEVRON + SWATCH + NAME_GAP)).flex_shrink_0())
             .child(div().flex_1().min_w_0().h_full().flex().child(name))
             .child(div().w(px(widths.meter)).flex_shrink_0())
             .children(measured)
@@ -770,6 +799,16 @@ pub(crate) fn rows_fade() -> Div {
             gpui::linear_color_stop(module.opacity(0.0), 0.0),
             gpui::linear_color_stop(module, 1.0),
         ))
+}
+
+/// What of `note` fits in `room`: all of it, else its first word where the rest only says of when,
+/// which the bar over the page gives too, else nothing, since a note cut short says nothing.
+fn note_fits(note: String, room: f32) -> Option<String> {
+    if text_width(&note, BOARD_TEXT_SIZE) <= room {
+        return Some(note);
+    }
+    let averages = note.contains(AVERAGES).then_some(AVERAGES)?;
+    (text_width(averages, BOARD_TEXT_SIZE) <= room).then(|| averages.to_owned())
 }
 
 fn list_title(list: TableList) -> &'static str {

@@ -1,6 +1,6 @@
 use gpui::px;
 
-use super::{NAME_WIDTH_MIN, Widths};
+use super::{NAME_WIDTH_MIN, Widths, note_fits};
 use crate::live_board::Column;
 use crate::live_projection::TableList;
 
@@ -37,4 +37,29 @@ fn a_narrow_table_keeps_the_reading_it_is_sorted_by() {
     let columns = columns(275.0, Column::Processes);
 
     assert_eq!(columns, [Column::Processes]);
+}
+
+#[test]
+fn a_narrow_table_gives_the_room_of_its_bars_to_its_names() {
+    // Goal: names are not cut short beside bars that only say again what the readings do.
+    // Method: lay out the table of the first window, and that of one 1,000 pixels wide.
+    let widths = |table| Widths::of(px(table), TableList::Apps, Column::Processor);
+
+    assert!(widths(535.0).meter > 0.0);
+    assert!(widths(400.0).meter < f32::EPSILON);
+    assert_eq!(columns(400.0, Column::Processor).len(), 3);
+}
+
+#[test]
+fn a_note_without_the_room_leaves_out_whole_words() {
+    // Goal: what the readings are of is never cut in the middle of a word. Method: narrow the room.
+    let fits = |note: &str, room| note_fits(note.to_owned(), room);
+
+    let range = "range averages";
+    assert_eq!(fits(range, 200.0).as_deref(), Some(range));
+    assert_eq!(fits(range, 70.0).as_deref(), Some("averages"));
+    assert_eq!(fits(range, 30.0), None);
+    let span = "averages, 05:10 – 05:20";
+    assert_eq!(fits(span, 70.0).as_deref(), Some("averages"));
+    assert_eq!(fits("at 05:01:40", 30.0), None);
 }
