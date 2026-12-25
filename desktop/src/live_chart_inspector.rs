@@ -47,6 +47,25 @@ struct SampleSummary {
     total: usize,
 }
 
+impl ChartInspector {
+    /// How many columns the table shows. The last counts each row's readings, which says something
+    /// only where one is missing.
+    fn columns(&self) -> usize {
+        if self.summaries.iter().any(SampleSummary::misses) {
+            CHART_DATA_HEADINGS.len()
+        } else {
+            CHART_DATA_READINGS_COLUMN
+        }
+    }
+}
+
+impl SampleSummary {
+    /// Whether a second of the range has no reading of the row.
+    fn misses(&self) -> bool {
+        usize::try_from(self.available).is_ok_and(|available| available < self.total)
+    }
+}
+
 /// The highest a row reached, and the reading that read it where the chart names its readings.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct SampleMaximum {
@@ -90,6 +109,9 @@ const CHART_DATA_PARTIAL_NOTE: &str =
 
 /// The most lines a chart's table gives a row.
 const CHART_LINES_MAX: usize = 16;
+/// The last column of a row, which counts its readings.
+const CHART_DATA_READINGS_COLUMN: usize = 5;
+const _: () = assert!(CHART_DATA_READINGS_COLUMN + 1 == CHART_DATA_HEADINGS.len());
 /// The column of a row that says when its maximum was read, and holds that reading.
 const CHART_DATA_READ_AT_COLUMN: usize = 4;
 
@@ -266,7 +288,7 @@ impl LiveDashboard {
                             .child(panel.title.clone()),
                     )
                     .children(
-                        self.board_range_text()
+                        self.chart_inspector_range(panel)
                             .map(|range| div().text_color(rgb(ink::LABEL)).child(range)),
                     ),
             )
@@ -287,6 +309,16 @@ impl LiveDashboard {
                         this.close_chart_inspector(window, cx);
                     })),
             )
+    }
+
+    /// The range the table reads, with the unit its readings leave out.
+    fn chart_inspector_range(&self, panel: &Panel) -> Option<String> {
+        let range = self.board_range_text()?;
+        let unit = self.board_format(&panel.id).column_unit();
+        Some(match unit {
+            Some(unit) => format!("{range}, in {unit}"),
+            None => range,
+        })
     }
 
     pub(crate) fn close_chart_inspector(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -417,13 +449,15 @@ impl LiveDashboard {
         headings[1] = self.chart_inspector_selected();
         let rows = self.chart_inspector_rows(panel, inspector);
         let marked = rows.iter().any(ChartDataRow::marked);
+        let columns = inspector.columns();
         let rows = rows.into_iter().zip(&inspector.maximum_stops);
-        let rows = rows.map(|(row, stop)| Self::chart_inspector_table_row(panel, row, stop, cx));
+        let rows = rows
+            .map(|(row, stop)| Self::chart_inspector_table_row((panel, columns), row, stop, cx));
 
         div()
             .min_w(px(CHART_DATA_COLUMN_WIDTH * 6.0))
             .mt(px(8.0))
-            .child(chart_data_row(headings, None, None).text_color(rgb(ink::LABEL)))
+            .child(chart_data_row((headings, columns), None, None).text_color(rgb(ink::LABEL)))
             .children(rows.collect::<Vec<_>>())
             .children(marked.then(|| {
                 div()
@@ -435,7 +469,7 @@ impl LiveDashboard {
 
     /// One row of the table, with the control that holds its maximum where it names a reading.
     fn chart_inspector_table_row(
-        panel: &Panel,
+        (panel, columns): (&Panel, usize),
         row: ChartDataRow,
         stop: &ChartDataStop,
         cx: &mut Context<Self>,
@@ -444,7 +478,7 @@ impl LiveDashboard {
             .place
             .map(|place| Self::chart_inspector_maximum(panel, &row.cells[0], place, stop, cx));
 
-        chart_data_row(row.cells, Some(row.color), maximum)
+        chart_data_row((row.cells, columns), Some(row.color), maximum)
             .border_t_1()
             .border_color(rgb(ink::HAIRLINE))
     }
@@ -478,13 +512,27 @@ impl LiveDashboard {
         Some((panel, self.chart_inspector_rows(panel, inspector)))
     }
 
-    /// What `line` of `panel` reads at its point `index`, in the words of the table.
+    /// The headings of the open Data table, and the unit its readings leave out, none where each
+    /// says its own or no table is open.
+    #[cfg(feature = "automation")]
+    pub(crate) fn chart_inspector_headings(
+        &self,
+    ) -> (&'static [&'static str], Option<&'static str>) {
+        let Some(inspector) = &self.chart_inspector else {
+            return (&[], None);
+        };
+        let unit = self.board_format(&inspector.panel_id).column_unit();
+        (&CHART_DATA_HEADINGS[..inspector.columns()], unit)
+    }
+
+    /// What `line` of `panel` reads at its point `index`, each with its unit.
     #[cfg(feature = "automation")]
     pub(crate) fn chart_point_reading(&self, panel: &Panel, line: usize, index: usize) -> String {
-        let of = (panel, line, self.board_format(&panel.id));
+        let format = self.board_format(&panel.id);
         let index = Some(index);
         let partial = chart_line_incomplete(panel, line, index);
-        chart_data_reading(of, chart_line_value(panel, line, index), partial)
+        let say = |value| line_state(panel, line, value).unwrap_or_else(|| format.reading(value));
+        chart_data_reading_least(say, chart_line_value(panel, line, index), partial)
     }
 
     /// Lays `tooltip` over the page beside the pointer, or beside the cursor at `fraction` of
@@ -552,7 +600,16 @@ fn chart_data_reading(
     value: Option<f32>,
     partial: bool,
 ) -> String {
-    let say = |value| line_state(panel, line, value).unwrap_or_else(|| format.reading(value));
+    let say = |value| line_state(panel, line, value).unwrap_or_else(|| format.in_column(value));
+    chart_data_reading_least(say, value, partial)
+}
+
+/// What `say` says of `value`, marked as the least it can have been where `partial`.
+fn chart_data_reading_least(
+    say: impl Fn(Option<f32>) -> String,
+    value: Option<f32>,
+    partial: bool,
+) -> String {
     let reading = say(value);
     if value.is_none() || !partial {
         return reading;
@@ -573,10 +630,10 @@ fn chart_data_read_at(maximum: Option<SampleMaximum>) -> String {
         .map_or_else(String::new, |place| clock(place.wall_second, true))
 }
 
-/// A row of the table, whose name stands beside its line's `color` and whose column of when its
-/// maximum was read is `maximum` where it has one.
+/// The first `columns` cells of a row of the table, whose name stands beside its line's `color` and
+/// whose column of when its maximum was read is `maximum` where it has one.
 fn chart_data_row(
-    cells: [String; 6],
+    (cells, columns): ([String; 6], usize),
     color: Option<u32>,
     mut maximum: Option<gpui::Stateful<gpui::Div>>,
 ) -> gpui::Div {
@@ -589,7 +646,8 @@ fn chart_data_row(
         .gap(px(8.0))
         .children(color.map(swatch_area))
         .child(div().min_w_0().truncate().child(line.clone()));
-    let readings = readings.into_iter().enumerate().map(|(place, reading)| {
+    let readings = readings.into_iter().take(columns - 1).enumerate();
+    let readings = readings.map(|(place, reading)| {
         let cell = div()
             .w(px(CHART_DATA_COLUMN_WIDTH))
             .flex()
@@ -602,7 +660,7 @@ fn chart_data_row(
         let hold = maximum
             .take_if(|_| place + 1 == CHART_DATA_READ_AT_COLUMN)
             .map(IntoElement::into_any_element);
-        cell.child(hold.unwrap_or_else(|| reading.into_any_element()))
+        cell.child(hold.unwrap_or_else(|| chart_data_cell(&reading).into_any_element()))
     });
 
     div()
@@ -611,6 +669,21 @@ fn chart_data_row(
         .min_h(px(32.0))
         .child(name)
         .children(readings.collect::<Vec<_>>())
+}
+
+/// A reading of the table, whose mark is quieter than its number.
+fn chart_data_cell(reading: &str) -> gpui::Div {
+    let (mark, number) = match reading.strip_prefix(CHART_DATA_PARTIAL_MARK) {
+        Some(number) => (Some(CHART_DATA_PARTIAL_MARK.to_string()), number),
+        None => (None, reading),
+    };
+    let number = number.trim_start().to_owned();
+
+    div()
+        .flex()
+        .gap(px(4.0))
+        .children(mark.map(|mark| div().text_color(rgb(ink::LABEL)).child(mark)))
+        .child(number)
 }
 
 /// The chart of `panels` a table with `panel_id` reads.
@@ -865,9 +938,9 @@ mod tests {
         let reading =
             |value, partial| chart_data_reading((&panel, 0, Format::Watts), Some(value), partial);
 
-        assert_eq!(reading(0.02, false), "<0.1 W");
-        assert_eq!(reading(0.02, true), "≥ 0 W");
-        assert_eq!(reading(0.2, true), "≥ 0.2 W");
+        assert_eq!(reading(0.02, false), "<0.1");
+        assert_eq!(reading(0.02, true), "≥ 0");
+        assert_eq!(reading(0.2, true), "≥ 0.2");
     }
 
     #[test]

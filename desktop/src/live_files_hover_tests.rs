@@ -780,10 +780,10 @@ macro_rules! span_mean_cases {
 span_mean_cases! {
     a_hovered_span_of_cores_by_app_reads_each_app_s_mean, EVERYTHING_ROUTE,
         "board-cpu-plot", USER_NS, [SECOND_NS / 2, 2 * SECOND_NS],
-        "chart-tooltip-row:board-cpu:Surge:0.4 cores";
+        "chart-tooltip-row:board-cpu:Surge:0.4";
     a_hovered_span_of_memory_by_app_reads_each_app_s_mean, "memory-dashboard",
         "board-memory-plot", FOOTPRINT_BYTES, [1 << 29, 1 << 31],
-        "chart-tooltip-row:board-memory:Surge:0.4 GB";
+        "chart-tooltip-row:board-memory:Surge:0.4";
 }
 
 /// Rests the pointer on `second` of the chart whose plot is `plot`, as a person hovers it.

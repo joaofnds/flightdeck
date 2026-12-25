@@ -1,7 +1,7 @@
 use gpui::{Pixels, px};
 use serde_json::json;
 
-use super::span_highest;
+use super::{SpanRead, span_read};
 use crate::charts::TimeWindow;
 use crate::data::{Panel, Peak};
 
@@ -12,6 +12,12 @@ const WIDTH: Pixels = px(270.0);
 /// A whole span of that plot, in the middle of the readings.
 const SPAN: std::ops::Range<u64> = 135..150;
 const NEWEST: u64 = 164;
+
+/// The highest reading behind the point around `second` and when it was read.
+fn highest_at(panel: &Panel, width: Pixels, (newest, second): (u64, u64)) -> Option<(f32, u64)> {
+    let read = span_read((panel, 0), width, (newest, second))?;
+    Some((read.highest, read.highest_at))
+}
 
 /// A line of 20 in each second from `FIRST` to `NEWEST`, but for `spikes`.
 fn panel(spikes: &[(u64, f32)]) -> Panel {
@@ -52,9 +58,26 @@ fn a_point_that_averages_a_spike_away_still_names_it_and_its_second() {
     // second of the span.
     let panel = panel(&[(133, 110.0), (140, 90.0), (141, 100.0), (142, 100.0)]);
 
-    let highest = span_highest((&panel, 0), WIDTH, (NEWEST, SPAN.end - 1));
+    let highest = highest_at(&panel, WIDTH, (NEWEST, SPAN.end - 1));
 
     assert_eq!(highest, Some((100.0, 141)));
+}
+
+#[test]
+fn a_point_says_the_mean_the_line_stands_at() {
+    // Goal: a pointer beside a spike learns where the line it points at stands and over how long.
+    // Method: raise three of a span's fifteen seconds from 20 to 95.
+    let panel = panel(&[(140, 95.0), (141, 95.0), (142, 95.0)]);
+
+    let read = span_read((&panel, 0), WIDTH, (NEWEST, 140));
+
+    let expected = SpanRead {
+        mean: 35.0,
+        highest: 95.0,
+        highest_at: 140,
+        seconds: SPAN.end - SPAN.start,
+    };
+    assert_eq!(read, Some(expected));
 }
 
 #[test]
@@ -62,7 +85,7 @@ fn a_span_still_being_read_names_no_highest() {
     // Goal: a highest reading doesn't change under a pointer that rests on it.
     // Method: ask at the same second with the span's last second read, and one before it.
     let panel = panel(&[(140, 90.0)]);
-    let highest = |newest| span_highest((&panel, 0), WIDTH, (newest, 140));
+    let highest = |newest| highest_at(&panel, WIDTH, (newest, 140));
 
     assert_eq!(highest(SPAN.end - 1), Some((90.0, 140)));
     assert_eq!(highest(SPAN.end - 2), None);
@@ -74,7 +97,7 @@ fn a_point_that_is_one_reading_names_no_highest() {
     // Method: widen the plot until each second has a point of its own.
     let panel = panel(&[(140, 90.0)]);
 
-    assert_eq!(span_highest((&panel, 0), px(3600.0), (NEWEST, 140)), None);
+    assert_eq!(highest_at(&panel, px(3600.0), (NEWEST, 140)), None);
 }
 
 #[test]
@@ -91,8 +114,8 @@ fn a_mean_or_a_sum_of_some_parts_is_never_called_the_highest_reading() {
     };
     partial.lines[0].losses.push((25, lost));
 
-    assert_eq!(span_highest((&combined, 0), WIDTH, (NEWEST, 140)), None);
-    assert_eq!(span_highest((&partial, 0), WIDTH, (NEWEST, 140)), None);
+    assert_eq!(highest_at(&combined, WIDTH, (NEWEST, 140)), None);
+    assert_eq!(highest_at(&partial, WIDTH, (NEWEST, 140)), None);
 }
 
 #[test]
@@ -103,7 +126,7 @@ fn a_measured_zero_is_the_highest_of_a_span_of_zeros() {
     let panel = panel(&zeros);
 
     assert_eq!(
-        span_highest((&panel, 0), WIDTH, (NEWEST, 140)),
+        highest_at(&panel, WIDTH, (NEWEST, 140)),
         Some((0.0, SPAN.start))
     );
 }

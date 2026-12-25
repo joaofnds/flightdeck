@@ -381,7 +381,7 @@ fn the_data_table_of_a_long_range_says_how_to_find_an_app_s_highest() {
     assert_eq!(long["rows"][0]["cells"][0], "Alpha");
     assert_eq!(long["rows"][0]["cells"][3], "Not looked up");
     assert_eq!(hour["note"], Value::Null);
-    assert_eq!(hour["rows"][0]["cells"][3], "0.5 cores");
+    assert_eq!(hour["rows"][0]["cells"][3], "0.5");
 }
 
 /// Twenty minutes in which `alpha` uses a tenth of a core, but for three seconds of a whole one.
@@ -441,6 +441,10 @@ fn condense_says_what_each_graphs_points_show() {
         let chart = charts.iter().find(|chart| chart["id"] == "board-cpu");
         assert_eq!(page["condense"], way);
         let points = chart.unwrap()["points"].as_str().unwrap().to_owned();
+        // The line draws a mean only on average, and only then may the rows pass it by.
+        let average = page["hover_average"].as_str();
+        assert_eq!(average.is_some(), way == "average");
+        assert!(average.is_none_or(|average| average.starts_with("10 s average ")));
         (points, page["hover_highest"].as_str().unwrap().to_owned())
     };
     let clock = |second| crate::chart_axes::clock(second, true);

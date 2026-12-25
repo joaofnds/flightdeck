@@ -9,7 +9,6 @@ use serde_json::{Value, json};
 
 use crate::charts::board::BoardForm;
 use crate::data::Panel;
-use crate::live_chart_view::inspector::CHART_DATA_HEADINGS;
 use crate::live_dashboard::{LiveDashboard, Move};
 use crate::live_projection::AppKeyed;
 use crate::live_request::app_key_bytes_hex;
@@ -49,6 +48,8 @@ impl LiveDashboard {
             "held_second": self.pinned_second(),
             "hover_second": self.chart_hover.as_ref().map(|hover| hover.second),
             "hover_card": self.board_tooltip_shown(cx),
+            "hover_card_unit": self.board_tooltip_unit_shown(),
+            "hover_average": self.board_tooltip_average_shown(cx),
             "hover_highest": self.board_tooltip_highest_shown(cx),
             "step_second": self.chart_stepped_second(),
             "board": board,
@@ -100,18 +101,20 @@ impl LiveDashboard {
     }
 
     /// The open Data table: its chart, the line under its heading, its help, what it says of the
-    /// highest readings it leaves out, its headings and each row, with the second the row's
-    /// highest reading was read at, which its control holds. Null while no table is open.
+    /// highest readings it leaves out, the unit its readings leave out, its headings and each row,
+    /// with the second the row's highest reading was read at, which its control holds. Null while
+    /// no table is open.
     fn page_report_table(&self) -> Value {
         let Some((panel, table)) = self.chart_inspector_shown() else {
             return Value::Null;
         };
+        let (headings, unit) = self.chart_inspector_headings();
 
         let rows: Vec<Value> = table
             .iter()
             .map(|row| {
                 json!({
-                    "cells": row.cells,
+                    "cells": row.cells[..headings.len()],
                     "partial_readings": row.partial,
                     "highest_second": row.place.map(|place| place.wall_second),
                     "highest_tick": row.place.map(|place| json!({
@@ -129,7 +132,8 @@ impl LiveDashboard {
             "selected": self.chart_inspector_selected(),
             "help": panel.help,
             "note": self.chart_inspector_note(),
-            "headings": CHART_DATA_HEADINGS,
+            "unit": unit,
+            "headings": headings,
             "rows": rows,
         })
     }

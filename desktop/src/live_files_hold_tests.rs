@@ -292,7 +292,7 @@ fn an_app_peak_names_the_tick_behind_a_span_mean(cx: &mut TestAppContext) {
         assert_eq!(surge.values.last(), Some(&Some(0.4)));
         let row = table.iter().find(|row| row.cells[0] == "Surge").unwrap();
         assert_eq!(row.place, Some(peak));
-        assert_eq!(row.cells[3], "2.0 cores");
+        assert_eq!(row.cells[3], "2.0");
     });
 
     // The first keyboard stop is Steady. Other has no contributing processes.
@@ -544,8 +544,8 @@ fn a_stack_in_cut_spans_reads_each_layer_s_own_highest(cx: &mut TestAppContext) 
         let [app, wired, compressed, _] = table.as_slice() else {
             panic!("the four layers of the stack");
         };
-        assert_eq!(app.cells[2], "1.0 GB");
-        assert_eq!(app.cells[3], "5.0 GB");
+        assert_eq!(app.cells[2], "1.0");
+        assert_eq!(app.cells[3], "5.0");
         assert_eq!(app.cells[5], "1 of 1");
         assert_eq!(wired.place.unwrap().wall_second, first);
         assert_eq!(compressed.place.unwrap().wall_second, MORNING + 10);
@@ -922,10 +922,7 @@ fn an_app_peak_names_the_busier_run_of_a_repeated_second(cx: &mut TestAppContext
         let (_, table) = page.chart_inspector_shown().unwrap();
         let mut rows = table.iter();
         let steady = rows.find(|row| row.cells[0] == "Steady").unwrap();
-        assert_eq!(
-            [&steady.cells[1], &steady.cells[3]],
-            ["0.2 cores", "1.0 cores"]
-        );
+        assert_eq!([&steady.cells[1], &steady.cells[3]], ["0.2", "1.0"]);
         assert_eq!(steady.place.unwrap().run, [2; 16]);
     });
     close_dashboard_window(&mut context, &page);

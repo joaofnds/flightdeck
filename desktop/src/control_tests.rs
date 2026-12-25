@@ -1023,7 +1023,8 @@ fn table_opens_the_data_table_of_a_chart(cx: &mut TestAppContext) {
     assert_eq!(table["headings"][3], "Highest");
     let whole = &table["rows"][4];
     assert_eq!(whole["cells"][0], "Whole Mac");
-    assert_eq!(whole["cells"][3], "7.2 cores");
+    assert_eq!(whole["cells"][3], "7.2");
+    assert_eq!(table["unit"], "cores");
     assert_eq!(whole["highest_second"], 9_999);
     assert_eq!(whole["highest_tick"]["second"], 9_999);
     harness.teardown();
@@ -1041,7 +1042,7 @@ fn the_data_table_says_zero_for_other_apps_where_every_app_is_drawn(cx: &mut Tes
     let table = harness.driver.page()["table"].clone();
     assert_eq!(
         table["rows"][2]["cells"],
-        json!(["Other apps", "0 cores", "0 cores", "0 cores", "", "2 of 3"])
+        json!(["Other apps", "0", "0", "0", "", "2 of 3"])
     );
     harness.teardown();
 }
@@ -1342,9 +1343,10 @@ fn the_hover_card_puts_first_the_app_under_the_pointer(cx: &mut TestAppContext) 
     let low = driver.page()["hover_card"].clone();
     driver.result("hover board-cpu 10000 99");
     let high = driver.page()["hover_card"].clone();
+    assert_eq!(driver.page()["hover_card_unit"], "cores");
 
-    let others = ["Other apps 0 cores", "Every <0.1 cores", "Alpha <0.1 cores"];
-    let [unnamed, whole] = ["No app 7.2 cores", "Whole Mac 7.2 cores"];
+    let others = ["Other apps 0", "Every <0.1", "Alpha <0.1"];
+    let [unnamed, whole] = ["No app 7.2", "Whole Mac 7.2"];
     assert_eq!(low, json!([&[unnamed, whole][..], &others].concat()));
     assert_eq!(high, json!([&[whole, unnamed][..], &others].concat()));
     harness.teardown();

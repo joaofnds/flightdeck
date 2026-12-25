@@ -1,16 +1,27 @@
-//! The highest reading behind one drawn point.
+//! The readings behind one drawn point.
 use gpui::Pixels;
 
 use super::{Panel, panel_clock};
 
-/// The highest reading of `line` among those the point a plot `width` wide draws around `second`
-/// is the mean of, and the second it was read at. None where that point is one reading, is not
-/// whole yet at `newest`, or one of its readings is itself a mean or a sum of only some parts.
-pub(crate) fn span_highest(
+/// What the readings one drawn point is the mean of come to.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct SpanRead {
+    pub(crate) mean: f32,
+    pub(crate) highest: f32,
+    /// The first wall second that read the highest.
+    pub(crate) highest_at: u64,
+    /// The seconds the point stands for.
+    pub(crate) seconds: u64,
+}
+
+/// The readings of `line` the point a plot `width` wide draws around `second` is the mean of. None
+/// where that point is one reading, is not whole yet at `newest`, or one of its readings is itself
+/// a mean or a sum of only some parts.
+pub(crate) fn span_read(
     (panel, line): (&Panel, usize),
     width: Pixels,
     (newest, second): (u64, u64),
-) -> Option<(f32, u64)> {
+) -> Option<SpanRead> {
     let places = panel.places.as_ref()?;
     if panel.reading_seconds != 1 || width <= Pixels::ZERO {
         return None;
@@ -31,6 +42,7 @@ pub(crate) fn span_highest(
     let lower = places.partition_point(|place| place.wall_second < first);
     let past = places.partition_point(|place| place.wall_second < end);
     let mut highest: Option<(f32, u64)> = None;
+    let mut mean = RunningMean::default();
     for index in lower..past {
         let combined = line.combined.as_ref();
         if combined.is_some_and(|combined| combined.get(index) == Some(&true)) {
@@ -42,11 +54,32 @@ pub(crate) fn span_highest(
         let Some(value) = line.values.get(index).copied().flatten() else {
             continue;
         };
+        mean.add(value);
         if highest.is_none_or(|(high, _)| value > high) {
             highest = Some((value, places[index].wall_second));
         }
     }
-    highest
+    let (highest, highest_at) = highest?;
+    Some(SpanRead {
+        mean: mean.mean,
+        highest,
+        highest_at,
+        seconds,
+    })
+}
+
+/// The mean of the readings added so far, each of one second.
+#[derive(Default)]
+struct RunningMean {
+    mean: f32,
+    count: f32,
+}
+
+impl RunningMean {
+    fn add(&mut self, value: f32) {
+        self.count += 1.0;
+        self.mean += (value - self.mean) / self.count;
+    }
 }
 
 #[cfg(test)]

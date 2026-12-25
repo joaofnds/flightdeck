@@ -15,6 +15,21 @@ fn a_count_in_the_millions_or_billions_stays_short() {
 }
 
 #[test]
+fn a_column_says_a_shared_unit_once_and_lines_its_decimals_up() {
+    // Goal: a column of readings in one unit says it over them, and each keeps its tenth so the
+    // decimals stand in line, while a unit that goes with the size of the reading stays beside it.
+    // Method: read small and large values of a format of either kind, and a missing one.
+    let cores = |value| Format::Cores.in_column(value);
+
+    assert_eq!(Format::Cores.column_unit(), Some("cores"));
+    assert_eq!([cores(Some(8.27)), cores(Some(11.0))], ["8.3", "11.0"]);
+    assert_eq!([cores(Some(0.0)), cores(Some(0.01))], ["0", "<0.1"]);
+    assert_eq!(cores(None), "No reading");
+    assert_eq!(Format::Rate.column_unit(), None);
+    assert_eq!(Format::Rate.in_column(Some(0.5)), "500 KB/s");
+}
+
+#[test]
 fn an_axis_in_the_billions_ends_at_a_short_limit() {
     // Goal: a graph of a large count labels its axis as short as its readings.
     // Method: label a round limit of each size, with and without a decimal.

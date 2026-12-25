@@ -118,7 +118,8 @@ screenshot: the range and the second the window shows, then the dashboard under 
 `colors` in the same order and facts at the shown second, and its `apps` the table of Apps, with the
 row of each App, program and process the table lists. The other modules answer under names of their
 own, which the sections on them below give, each null where the page has no such module. While a
-graph's Data table is open, `table` gives its chart, headings and rows. A row's `highest_second`
+graph's Data table is open, `table` gives its chart, headings and rows, and under `unit` the unit
+its readings leave out, null where each says its own. A row's `highest_second`
 gives the wall second of the line's highest reading, and `partial_readings` counts the readings some
 of its processes gave nothing for. `highest_tick` also names its `run` (16 bytes),
 `part` and `tick` so two readings in the same `second` can be told apart. Both are null without an
@@ -188,8 +189,10 @@ closes it. Over the open table `hold-highest ROW_NAME` holds the second the row'
 was read at.
 `hover PANEL_ID SECOND [HEIGHT_PERCENT]` moves the pointer over that second of the chart, that far
 up its plot or halfway. `page` answers the rows of the hover card under `hover_card`, from the top
-down, and the first is what the pointer lies on, and under `hover_highest` the line that names the
-highest reading of a point of many seconds. As Live advances, the next reading to pass under
+down, and the first is what the pointer lies on, under `hover_card_unit` the unit those rows leave
+out, null where each says its own, under `hover_average` the line that says where a line of means
+stands over those exact readings, and under `hover_highest` the line that names the highest reading
+of a point of many seconds. As Live advances, the next reading to pass under
 the pointer becomes the hovered one. Use `hold SECOND` to keep a particular reading. `hover none`
 takes the pointer out of the window. The window draws only the charts in view, so it refuses a
 chart below them, which `scroll X Y DELTA_Y` brings up.

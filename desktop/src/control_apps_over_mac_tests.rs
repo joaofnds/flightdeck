@@ -191,7 +191,7 @@ fn the_mac_s_highest_is_its_own_reading_where_the_apps_read_more() {
         highest(&result(&mut pages, "page"), "Whole Mac")
     });
 
-    let expected = (json!("1.2 cores"), json!(MAC_BUSIEST));
+    let expected = (json!("1.2"), json!(MAC_BUSIEST));
     assert_eq!(read, [expected.clone(), expected.clone(), expected]);
 }
 
@@ -209,7 +209,7 @@ fn the_highest_of_what_no_app_used_is_the_same_over_minutes() {
         highest(&result(&mut pages, "page"), "No app")
     });
 
-    let expected = (json!("0.7 cores"), json!(MAC_BUSIEST));
+    let expected = (json!("0.7"), json!(MAC_BUSIEST));
     assert_eq!(read, [expected.clone(), expected]);
 }
 
@@ -275,7 +275,7 @@ fn memory_reads_what_the_mac_has_in_use_where_the_apps_are_charged_for_more() {
         (memory["reading"].clone(), highest(&page, "Whole Mac"))
     });
 
-    let expected = (json!("2.0 GB"), (json!("3.0 GB"), json!(MAC_BUSIEST)));
+    let expected = (json!("2.0 GB"), (json!("3.0"), json!(MAC_BUSIEST)));
     assert_eq!(read, [expected.clone(), expected.clone(), expected]);
 }
 

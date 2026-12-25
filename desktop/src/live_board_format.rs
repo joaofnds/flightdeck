@@ -119,6 +119,24 @@ impl Format {
         }
     }
 
+    /// The unit a column of these readings says once over them, none where each says its own, since
+    /// it goes with the size of the reading or takes no more room than its absence.
+    pub(crate) const fn column_unit(self) -> Option<&'static str> {
+        match self {
+            Self::Cores | Self::Gigabytes | Self::Watts | Self::Clock => Some(self.unit()),
+            _ => None,
+        }
+    }
+
+    /// The reading in a column under its `column_unit`, to a tenth at any size, so the decimals
+    /// stand in line.
+    pub(crate) fn in_column(self, value: Option<f32>) -> String {
+        match (self.column_unit(), value) {
+            (Some(_), Some(value)) => tenths(value),
+            _ => self.reading(value),
+        }
+    }
+
     /// The reading as the row under a chart gives it.
     pub(crate) fn fact(self, value: Option<f32>) -> String {
         match (self, value) {
@@ -191,6 +209,14 @@ pub(crate) fn number(value: f32) -> String {
         return format!("{value:.1}");
     }
     whole(value)
+}
+
+/// `value` to one decimal at any size.
+fn tenths(value: f32) -> String {
+    if value.abs() < 9.95 {
+        return number(value);
+    }
+    format!("{value:.1}")
 }
 
 /// Whether the text `reading` says that next to nothing was done, or that nothing is known, so a

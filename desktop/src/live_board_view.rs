@@ -17,7 +17,7 @@ use crate::charts;
 use crate::charts::board::BoardForm;
 use crate::charts::condense::{self, Condense};
 use crate::charts::facts::line_mean;
-use crate::charts::trend::span_highest;
+use crate::charts::trend::span_read;
 use crate::data::Panel;
 use crate::live_board::{
     FACTS_HEIGHT, Frame, Grid, KEY_BESIDE_WIDTH, KEY_ROW, Key, Keyed, MODULE_PADDING,
@@ -772,7 +772,7 @@ impl LiveDashboard {
         let lines = self.board_tooltip_lines((panel, bounds), index, cx);
         let rows = lines.into_iter().map(|line| {
             let value = self.chart_line_shown(panel, line, index).0;
-            let reading = line_state(panel, line, value).unwrap_or_else(|| format.reading(value));
+            let reading = line_state(panel, line, value).unwrap_or_else(|| format.in_column(value));
             (line, value, reading)
         });
         rows.collect()
@@ -781,9 +781,8 @@ impl LiveDashboard {
     /// The rows of the tooltip the page shows, from the top down, none while it shows none.
     #[cfg(feature = "automation")]
     pub(crate) fn board_tooltip_shown(&self, cx: &gpui::App) -> Option<Vec<String>> {
-        let id = self.reading_target_source()?;
-        let panel = self.panels.iter().find(|panel| panel.id == id.as_ref())?;
-        let bounds = self.plots.rest(id, cx)?;
+        let panel = self.board_tooltip_panel()?;
+        let bounds = self.plots.rest(&panel.id, cx)?;
         let index = self.chart_inspection_index(panel);
         let rows = self
             .board_tooltip_rows((panel, bounds), index, cx)
@@ -792,12 +791,26 @@ impl LiveDashboard {
         Some(rows.collect())
     }
 
+    /// The unit the tooltip the page shows gives once over its rows, none where each row says its
+    /// own and while the page shows none.
+    #[cfg(feature = "automation")]
+    pub(crate) fn board_tooltip_unit_shown(&self) -> Option<&'static str> {
+        let panel = self.board_tooltip_panel()?;
+        self.board_format(&panel.id).column_unit()
+    }
+
+    /// The chart whose tooltip the page shows, none while it shows none.
+    #[cfg(feature = "automation")]
+    fn board_tooltip_panel(&self) -> Option<&Rc<Panel>> {
+        let id = self.reading_target_source()?;
+        self.panels.iter().find(|panel| panel.id == id.as_ref())
+    }
+
     /// What the tooltip the page shows says of the highest reading under it, none where it says
     /// nothing of it.
     #[cfg(feature = "automation")]
     pub(crate) fn board_tooltip_highest_shown(&self, cx: &gpui::App) -> Option<String> {
-        let id = self.reading_target_source()?;
-        let panel = self.panels.iter().find(|panel| panel.id == id.as_ref())?;
+        let panel = self.board_tooltip_panel()?;
         self.board_tooltip_highest(panel, self.reading_target()?.second, cx)
     }
 
@@ -827,8 +840,20 @@ impl LiveDashboard {
             .child(
                 div()
                     .pb(px(6.0))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(clock(second, true)),
+                    .flex()
+                    .items_baseline()
+                    .justify_between()
+                    .child(
+                        div()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(clock(second, true)),
+                    )
+                    .children(self.board_format(&panel.id).column_unit().map(|unit| {
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(rgb(ink::LABEL))
+                            .child(unit)
+                    })),
             )
             .children(rows.map(|(line, value, reading)| {
                 let series = &panel.lines[line];
@@ -840,28 +865,37 @@ impl LiveDashboard {
                 .debug_selector(move || selector)
                 .h(px(20.0))
             }))
-            .children(self.board_tooltip_highest(panel, second, cx).map(|text| {
-                let selector = format!("chart-tooltip-highest:{}:{text}", panel.id);
-                div()
-                    .debug_selector(move || selector)
-                    .pt(px(4.0))
-                    .text_size(px(11.0))
-                    .text_color(rgb(ink::LABEL))
-                    .child(text)
-            }));
+            .children(
+                self.board_tooltip_average(panel, second, cx)
+                    .map(|text| tooltip_note((panel, "average"), text)),
+            )
+            .children(
+                self.board_tooltip_highest(panel, second, cx)
+                    .map(|text| tooltip_note((panel, "highest"), text)),
+            );
 
         self.tooltip_overlay(fraction?, tooltip).into()
     }
 
-    /// The highest reading the drawn point around `second` averages, and when it was read, where
-    /// the chart has one line to say it of: its only line, or the whole its layers add up to. The
-    /// lines of a chart of many each reached theirs at another second.
+    /// Where the line stands around `second` and over how long it averages, for the same line. The
+    /// rows give the second's own readings, which the line passes by where the seconds beside it
+    /// read otherwise. None where the rows are that mean, or the line draws something else.
+    fn board_tooltip_average(&self, panel: &Panel, second: u64, cx: &gpui::App) -> Option<String> {
+        if self.files_read_spans() || panel.board.condense != Condense::Average {
+            return None;
+        }
+        let width = self.plots.last_width(&panel.id, cx)?;
+        let newest = self.files_newest_second()?;
+        let read = span_read((panel, tooltip_line(panel)?), width, (newest, second))?;
+        let reading = self.board_format(&panel.id).reading(Some(read.mean));
+        Some(format!("{} average {reading}", seconds_text(read.seconds)))
+    }
+
+    /// The highest reading the drawn point around `second` averages, and when it was read, for the
+    /// line a tooltip's notes speak of, since each line of a chart of many reached its own at
+    /// another second.
     fn board_tooltip_highest(&self, panel: &Panel, second: u64, cx: &gpui::App) -> Option<String> {
-        let line = match keyed(panel) {
-            Keyed::Alone => 0,
-            Keyed::Stacked(layers) => layers,
-            _ => return None,
-        };
+        let line = tooltip_line(panel)?;
         let width = self.plots.last_width(&panel.id, cx)?;
         let format = self.board_format(&panel.id);
         if panel.board.condense == Condense::BusiestStretch
@@ -878,13 +912,22 @@ impl LiveDashboard {
             let first = second / seconds * seconds; // floors to the span the point is the mean of
             self.files_span_highest(panel.lines.get(line)?.machine?, &(first..first + seconds))?
         } else {
-            span_highest((panel, line), width, (newest, second))?
+            let read = span_read((panel, line), width, (newest, second))?;
+            (read.highest, read.highest_at)
         };
         let reading = format.reading(Some(value));
         Some(format!(
             "Highest here {reading} at {}",
             clock(read_at, true)
         ))
+    }
+
+    /// What the tooltip the page shows says of the average the line draws under it, none where it
+    /// says nothing of it.
+    #[cfg(feature = "automation")]
+    pub(crate) fn board_tooltip_average_shown(&self, cx: &gpui::App) -> Option<String> {
+        let panel = self.board_tooltip_panel()?;
+        self.board_tooltip_average(panel, self.reading_target()?.second, cx)
     }
 
     /// The charts that have a module on the page, in the order they were read.
@@ -942,6 +985,27 @@ impl LiveDashboard {
             "simple": self.simple_report(),
         })
     }
+}
+
+/// The line of `panel` a tooltip's notes speak of: its only line, or the whole its layers add up
+/// to. None on a chart of many, which each have their own.
+fn tooltip_line(panel: &Panel) -> Option<usize> {
+    match keyed(panel) {
+        Keyed::Alone => Some(0),
+        Keyed::Stacked(layers) => Some(layers),
+        _ => None,
+    }
+}
+
+/// A line of `text` under a tooltip's rows, which a test finds by `note` and the text.
+fn tooltip_note((panel, note): (&Panel, &str), text: String) -> Div {
+    let selector = format!("chart-tooltip-{note}:{}:{text}", panel.id);
+    div()
+        .debug_selector(move || selector)
+        .pt(px(4.0))
+        .text_size(px(11.0))
+        .text_color(rgb(ink::LABEL))
+        .child(text)
 }
 
 /// The state line `line` of `panel` is in, in macOS's own word, none on a chart of lines.

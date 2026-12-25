@@ -47,7 +47,7 @@ fn a_tooltip_over_a_point_of_several_seconds_names_the_first_that_read_the_highe
         let time = crate::chart_axes::clock(first, true);
         format!("chart-tooltip-highest:board-power:Highest here 8.0 W at {time}")
     });
-    assert!(driver.reading_is_visible("chart-tooltip-row:board-power:Whole Mac:8.0 W"));
+    assert!(driver.reading_is_visible("chart-tooltip-row:board-power:Whole Mac:8.0"));
     assert!(
         driver.context.debug_bounds(selector).is_some(),
         "{selector}"
@@ -98,8 +98,8 @@ fn chart_data_opens_the_visible_series_statistics_and_closes(cx: &mut TestAppCon
     harness.driver.click("board-title:board-power");
 
     let cells = [
-        "chart-data:Whole Mac:Average:49 W",
-        "chart-data:Whole Mac:Highest:90 W",
+        "chart-data:Whole Mac:Average:49.0",
+        "chart-data:Whole Mac:Highest:90.0",
         "chart-data:Whole Mac:Readings:2 of 3",
     ]
     .map(|cell| harness.driver.reading_is_visible(cell));
@@ -152,7 +152,7 @@ fn separate_plots_share_inspection_and_remove_the_tooltip_on_exit(cx: &mut TestA
     assert!(
         harness
             .driver
-            .reading_is_visible("chart-tooltip-row:board-power:Whole Mac:8.0 W")
+            .reading_is_visible("chart-tooltip-row:board-power:Whole Mac:8.0")
     );
     harness.driver.leave_plot("board-power-plot", PlotExit::Bar);
     assert!(
