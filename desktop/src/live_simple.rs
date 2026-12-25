@@ -508,12 +508,14 @@ fn network(readings: &Readings) -> Spoken {
     };
     let mut first = Vec::new();
     first.extend(missed(readings, received));
-    first.extend(highest(
-        (received, Format::Rate),
-        when,
-        "Receiving",
-        "busiest",
-    ));
+    // The graph's tallest peak is the one a reader asks about, whichever way it went.
+    let peak = |line: &Heard| line.facts.highest.map_or(0.0, |highest| highest.value);
+    let (busier, subject) = if peak(sent) > peak(received) {
+        (sent, "Sending")
+    } else {
+        (received, "Receiving")
+    };
+    first.extend(highest((busier, Format::Rate), when, subject, "busiest"));
     let mut lines = Vec::new();
     lines.extend((!first.is_empty()).then_some(first));
     lines.push(vec![

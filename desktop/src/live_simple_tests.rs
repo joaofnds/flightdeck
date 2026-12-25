@@ -547,6 +547,29 @@ mod for_the_whole_mac {
     }
 
     #[test]
+    fn the_network_names_the_peak_of_the_busier_direction() {
+        // Goal: the words are about the peak that stands out on the graph.
+        // Method: send faster than receive at the peak, then the other way round.
+        let time = clock(LAST - 300, false);
+        let peak = |received: f32, sent: f32| {
+            let mut lines = vec![heard("In", 0.1), heard("Out", 0.1)];
+            lines[0].facts.highest = Some(highest(received, 60));
+            lines[1].facts.highest = Some(highest(sent, 60));
+            let mut spoken = spoken(Part::Network, &readings(lines));
+            spoken.lines.remove(0).remove(0)
+        };
+
+        assert_eq!(
+            peak(0.2, 1.4),
+            format!("Sending averaged 1.4 MB/s in its busiest minute, around {time}.")
+        );
+        assert_eq!(
+            peak(3.0, 1.4),
+            format!("Receiving averaged 3.0 MB/s in its busiest minute, around {time}.")
+        );
+    }
+
+    #[test]
     fn the_network_gives_its_rate_at_one_second() {
         // Goal: at a second, the reading is a rate. Method: speak of one.
         let mut readings = readings(vec![heard("In", 1.0), heard("Out", 0.5)]);
