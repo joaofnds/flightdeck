@@ -182,52 +182,6 @@ impl NativeControls {
 }
 
 impl LiveDashboard {
-    /// Whether the window has a notice to draw: its own, or what the recording says of itself.
-    pub fn native_notice_shown(&self, cx: &gpui::App) -> bool {
-        self.native.notice.is_some() || crate::live_launch::collector_notice(cx).is_some()
-    }
-
-    pub fn native_notice(&self, cx: &mut Context<Self>) -> impl gpui::IntoElement {
-        use gpui::prelude::*;
-        let mut notices = gpui::div().children(self.native.notice.as_ref().map(|notice| {
-            gpui::div()
-                .id("native-notice")
-                .debug_selector(|| "native-notice".into())
-                .role(gpui::Role::Status)
-                .accessibility_id("flightdeck.native-notice")
-                .aria_label(notice.clone())
-                .px(gpui::px(12.0))
-                .py(gpui::px(4.0))
-                .text_color(gpui::rgb(crate::live_board::ink::LABEL))
-                .child(notice.clone())
-        }));
-        if let Some((status, retry)) = crate::live_launch::collector_notice(cx) {
-            let mut collector = gpui::div()
-                .id("collector-status")
-                .debug_selector(|| "collector-status".into())
-                .role(gpui::Role::Status)
-                .accessibility_id("flightdeck.collector-status")
-                .aria_label(status.clone())
-                .px(gpui::px(12.0))
-                .py(gpui::px(4.0))
-                .flex()
-                .gap(gpui::px(12.0))
-                .text_color(gpui::rgb(crate::live_board::ink::LABEL))
-                .child(gpui::div().flex_1().min_w_0().child(status));
-            if retry {
-                collector = collector.child(
-                    crate::live_controls::action("Retry recording")
-                        .accessibility_id("flightdeck.retry-collector")
-                        .on_click(cx.listener(|_, _, _, cx| {
-                            crate::live_launch::retry_collector(cx);
-                        })),
-                );
-            }
-            notices = notices.child(collector);
-        }
-        notices
-    }
-
     pub fn open_recording(&mut self, cx: &mut Context<Self>) {
         if self.native.busy() {
             self.native.notice = Some(RECORDING_OPENING.into());
@@ -250,7 +204,7 @@ impl LiveDashboard {
                 Poll::Ready(Err(error)) => Poll::Ready(Err(format!("Recording picker: {error}"))),
             }
         }));
-        self.native.notice = Some("Choose a recording folder".into());
+        self.native.notice = None;
 
         cx.notify();
     }
@@ -273,7 +227,7 @@ impl LiveDashboard {
                         self.native.notice = Some("Choose exactly one recording folder".into());
                     }
                 }
-                Ok(None) => self.native.notice = Some("Recording unchanged".into()),
+                Ok(None) => self.native.notice = None,
                 Err(error) => self.native.notice = Some(error),
             }
             cx.notify();

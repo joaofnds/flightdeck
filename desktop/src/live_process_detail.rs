@@ -97,7 +97,6 @@ impl LiveDashboard {
             .p(px(PAGE_PADDING))
             .gap(px(12.0))
             .child(header)
-            .child(self.native_notice(cx))
             .children(panel.newest_alone.then(|| note(NEWEST_HOUR)));
         body = match panel.body() {
             Body::NoReading => body.child(note(NO_READING)),

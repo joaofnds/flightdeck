@@ -64,9 +64,6 @@ impl LiveDashboard {
                     .flex()
                     .flex_col()
                     .child(settings_heading())
-                    .when(self.native_notice_shown(cx), |page| {
-                        page.child(self.native_notice(cx))
-                    })
                     .child(self.settings_view_recording(cx))
                     .child(settings_view_about()),
             )

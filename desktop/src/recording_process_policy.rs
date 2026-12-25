@@ -20,8 +20,9 @@ const QUICK_EXIT_LIMIT: Duration = Duration::from_secs(10);
 const QUICK_EXITS_MAX: u32 = 3;
 /// How long to wait for the first progress report before warning the user.
 const SILENCE_LIMIT: Duration = Duration::from_secs(10);
-/// Allow two missed one-second samples before reporting a stall on the third.
-const STALL_LIMIT: Duration = Duration::from_secs(3);
+/// How long the recorder may fall silent before the window says so. The bar already says that it
+/// waits once a second is late, and a busy Mac holds a recorder up for a few seconds now and then.
+const STALL_LIMIT: Duration = Duration::from_secs(6);
 const DEFERRED: &str = "Recording, but a minute could not be saved. Flightdeck will try again.";
 /// The longest reason kept, so a process cannot grow the app's memory with one line.
 const REASON_BYTES_MAX: usize = 512;
@@ -30,6 +31,7 @@ const _: () = {
     assert!(WAIT_FIRST.as_secs() > 0);
     assert!(WAIT_FIRST.as_secs() < WAIT_MAX.as_secs());
     assert!(QUICK_EXIT_LIMIT.as_secs() < WAIT_MAX.as_secs());
+    assert!(STALL_LIMIT.as_secs() > crate::live_dashboard::LATE_SECONDS_MAX);
 };
 
 #[derive(Debug, PartialEq, Eq)]
@@ -294,11 +296,11 @@ impl Policy {
     }
 }
 
+/// What the window says of a cleanup that failed. One with files still to delete goes on by itself,
+/// and Settings says how many are left.
 fn status_cleanup(pass: &Cleanup) -> Option<&'static str> {
     if pass.failed {
-        Some("Cleanup of expired files failed.")
-    } else if pass.incomplete || pass.remaining > 0 {
-        Some("Cleanup of expired files is pending.")
+        Some("Old readings could not be deleted. Flightdeck will try again.")
     } else {
         None
     }
@@ -390,12 +392,11 @@ impl Watch {
         if elapsed < STALL_LIMIT {
             return message;
         }
-        let tick = self.latest.sampled;
         let seconds = elapsed.as_secs();
         let stall = if self.latest.reason == Reason::Writing {
-            format!("Recording stalled while writing tick {tick} for {seconds} s")
+            format!("The disk has kept a reading waiting for {seconds} s")
         } else {
-            format!("No recording progress for {seconds} s after tick {tick}")
+            format!("No new readings for {seconds} s")
         };
         Some(match message {
             Some(warning) => format!("{stall}. {warning}"),
@@ -408,14 +409,14 @@ fn report_warning(report: &Progress) -> Option<String> {
     let message = match report.reason {
         Reason::Writing => unreachable!("a write in flight keeps the previous warning"),
         Reason::Recording if report.interfaces_failed => {
-            "Network interface scan failed. Other readings are still recording."
+            "Network traffic could not be read. Everything else is still recorded."
         }
         Reason::Recording => return None,
-        Reason::Gap => "Recording gap. Flightdeck could not write the latest sample.",
+        Reason::Gap => "The newest reading could not be saved.",
         Reason::DiskFull => "Recording paused: the disk is full",
-        Reason::Reserve => "Recording paused: the disk reserve is unavailable",
-        Reason::Backlog => "Recording paused: waiting for room in the open directory",
-        Reason::Checkpoint => "Recording checkpoint failed. Recent samples may be unsaved.",
+        Reason::Reserve => "Recording paused: the disk has too little room",
+        Reason::Backlog => "Recording paused: too many readings wait to be saved",
+        Reason::Checkpoint => "The newest readings may not be saved yet.",
     };
     Some(message.to_owned())
 }
@@ -440,7 +441,7 @@ fn status_starting(ran: Duration) -> String {
     if ran < SILENCE_LIMIT {
         return STARTING.to_owned();
     }
-    format!("{STARTING}: no recording progress for {} s", ran.as_secs())
+    format!("{STARTING}: no readings for {} s", ran.as_secs())
 }
 
 /// `reason` cut to `REASON_BYTES_MAX` at a character's boundary.

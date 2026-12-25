@@ -18,11 +18,11 @@ describe. The bundle contains the app and its helpers `collector` and
 Every launch records through one recording process, the collector, which the app starts as
 `collector --files PATH --until-input-ends`, so the process also ends when the app does. A
 default launch records into `~/Library/Application Support/Flightdeck/recording` and draws every
-page from those files. Only one recording process records a recording at a time. The status
-line says when the recording is starting, paused, restarting after a failure or stopped, and
-offers Retry once it stops.
+page from those files. Only one recording process records a recording at a time. A notice over
+the page's lower edge says when the recording is slow to start, has read nothing for six seconds,
+is paused, restarts after a failure or stopped, and offers Retry once it stops.
 
-If cleanup is pending or failed, open Settings and look under Recording. The last pass
+To see how far a cleanup came, open Settings and look under Recording. The last pass
 shows how many expired files it removed and how many it could confirm remain. An unknown
 count means the pass could not check every candidate. A shorter retention period hides
 expired readings on the next query. Reclaiming the space can take several minutes or
@@ -313,7 +313,7 @@ FOLDER` names a folder for it, while a period is saved to the recording the wind
 `retry-recording` presses Retry recording, which the window shows beside the notice of a
 recording that stopped. `page` answers that notice under `recording`, with whether the window
 draws the retry beside it, and under `notice` the window's own notice, such as why a folder did
-not open as a recording. `state` answers the recording's notice too, under `recording_status`.
+not open as a recording, which `press Close` ends. `state` answers the recording's notice too, under `recording_status`.
 `open-recording PATH` opens the recording in the folder at `PATH`, as File > Open Recording does
 once the user picks that folder. `PATH` is the rest of the line, so it may hold spaces, and it
 must be absolute. Where the folder does not open, the reply's error is the notice the window

@@ -183,7 +183,7 @@ fn recording_window(cx: &TestAppContext, recording: &Path) -> gpui::WindowHandle
 
 fn stalled(app: &App) -> bool {
     collector_status(app).is_some_and(|(notice, _)| {
-        notice.starts_with("No recording progress") || notice.starts_with("Recording stalled")
+        notice.starts_with("No new readings") || notice.starts_with("The disk has kept")
     })
 }
 

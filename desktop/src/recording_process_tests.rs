@@ -721,7 +721,8 @@ fn settings_over_an_opened_recording_leaves_out_what_this_run_recorded_and_delet
 
 #[gpui::test]
 fn the_window_shows_hidden_cleanup_before_the_first_tick(cx: &mut gpui::TestAppContext) {
-    // Goal: Opening a hidden window shows the latest cleanup even before the first sample.
+    // Goal: Opening a hidden window shows the latest cleanup even before the first sample. Files
+    // still to delete go by themselves, so only Settings tells of them.
     // Method: Feed two cleanup passes to the supervisor and open the dashboard and Settings.
     let scratch = Scratch::new("hidden-cleanup");
     let mut context = open_after_reports(
@@ -730,11 +731,7 @@ fn the_window_shows_hidden_cleanup_before_the_first_tick(cx: &mut gpui::TestAppC
         &["recording", "cleanup 1 1 0 0 0", "cleanup 1 12 3 1 0"],
     );
 
-    assert!(context.debug_bounds("collector-status").is_some());
-    let (status, _) = cx
-        .update(|app| crate::live_launch::collector_status(app))
-        .unwrap();
-    assert!(status.contains("Cleanup of expired files is pending."));
+    assert!(context.debug_bounds("collector-status").is_none());
     context.dispatch_action(crate::native_workflows::OpenSettings);
     context.run_until_parked();
     assert!(
@@ -824,7 +821,7 @@ fn page_answers_what_the_recording_says_of_itself(cx: &mut gpui::TestAppContext)
     assert_eq!(
         page["recording"],
         serde_json::json!({
-            "notice": "Network interface scan failed. Other readings are still recording.",
+            "notice": "Network traffic could not be read. Everything else is still recorded.",
             "retry": false,
         })
     );

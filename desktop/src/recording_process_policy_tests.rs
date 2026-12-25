@@ -244,10 +244,7 @@ fn a_recording_transition_cannot_hide_missing_progress() {
 
     assert_eq!(
         stalled,
-        Some((
-            "Starting the recording: no recording progress for 10 s".into(),
-            false
-        ))
+        Some(("Starting the recording: no readings for 10 s".into(), false))
     );
     assert_eq!(policy.status(11 * SECOND), None);
 }
@@ -267,7 +264,7 @@ fn a_process_that_says_nothing_for_ten_seconds_shows_that() {
     assert_eq!(
         at_ten,
         Some((
-            "Starting the recording: no recording progress for 10 s".to_owned(),
+            "Starting the recording: no readings for 10 s".to_owned(),
             false
         ))
     );
@@ -443,25 +440,22 @@ fn started_when_due(policy: &mut Policy, mut now: Duration) -> Duration {
 #[test]
 fn a_stalled_append_and_a_silent_recorder_warn_separately_and_recover() {
     // Goal: A healthy write stays quiet, but neither a blocked append nor silence looks healthy.
-    // Method: Stop the reports at each stage, step across three seconds and resume.
+    // Method: Stop the reports at each stage, step across six seconds and resume.
     let mut policy = running_since(Duration::ZERO);
     policy.told(Duration::ZERO, "recording");
     policy.told(Duration::ZERO, "progress 1 recording 1 1 1 0 0 0 0 0 0");
     policy.told(Duration::ZERO, "progress 1 writing 2 1 1 0 0 0 0 0 0");
 
-    assert_eq!(policy.status(2 * SECOND), None);
-    assert_eq!(
-        policy.status(3 * SECOND),
-        Some((
-            "Recording stalled while writing tick 2 for 3 s".into(),
-            false
-        ))
-    );
-    policy.told(4 * SECOND, "progress 1 recording 2 2 1 0 0 0 0 0 0");
     assert_eq!(policy.status(5 * SECOND), None);
     assert_eq!(
-        policy.status(7 * SECOND),
-        Some(("No recording progress for 3 s after tick 2".into(), false))
+        policy.status(6 * SECOND),
+        Some(("The disk has kept a reading waiting for 6 s".into(), false))
+    );
+    policy.told(7 * SECOND, "progress 1 recording 2 2 1 0 0 0 0 0 0");
+    assert_eq!(policy.status(12 * SECOND), None);
+    assert_eq!(
+        policy.status(13 * SECOND),
+        Some(("No new readings for 6 s".into(), false))
     );
 }
 
@@ -470,24 +464,27 @@ fn a_new_write_keeps_the_last_problem_until_the_next_result() {
     // Goal: The user sees the cause even across an in-flight write or a missed transition.
     // Method: Interleave progress reports with transitions, then recover with historical losses.
     for (fields, warning) in [
-        ("gap 2 1 1 0 0 1 0 0 0", "Recording gap"),
+        ("gap 2 1 1 0 0 1 0 0 0", "The newest reading could not"),
         (
             "disk-full 2 1 1 0 0 1 0 0 0",
             "Recording paused: the disk is full",
         ),
         (
             "reserve 2 1 1 0 0 1 0 0 0",
-            "Recording paused: the disk reserve",
+            "Recording paused: the disk has too little room",
         ),
         (
             "backlog 2 1 1 0 0 1 0 0 0",
-            "Recording paused: waiting for room",
+            "Recording paused: too many readings",
         ),
-        ("checkpoint 2 1 1 0 0 1 0 0 0", "Recording checkpoint"),
+        (
+            "checkpoint 2 1 1 0 0 1 0 0 0",
+            "The newest readings may not",
+        ),
         ("recording 2 2 1 0 0 1 0 1 0", "Recording, but a minute"),
         (
             "recording 2 2 1 0 0 1 0 0 1",
-            "Network interface scan failed",
+            "Network traffic could not be read",
         ),
     ] {
         let mut policy = running_since(Duration::ZERO);
@@ -531,13 +528,13 @@ fn stale_and_malformed_reports_neither_clear_a_warning_nor_reset_its_clock() {
 
     assert!(
         policy
-            .status(4 * SECOND)
+            .status(7 * SECOND)
             .unwrap()
             .0
-            .starts_with("No recording progress")
+            .starts_with("No new readings")
     );
-    policy.exited(5 * SECOND, "ended on signal 9");
-    let started = started_when_due(&mut policy, 5 * SECOND);
+    policy.exited(8 * SECOND, "ended on signal 9");
+    let started = started_when_due(&mut policy, 8 * SECOND);
     assert_eq!(policy.progress(), None);
     policy.told(started, "progress 1 recording 1 1 0 0 0 0 0 0 0");
     assert_eq!(policy.status(started), None);
@@ -565,7 +562,7 @@ fn the_watchdog_and_final_seal_can_update_a_tick_without_moving_its_clock() {
             .status(6 * SECOND)
             .unwrap()
             .0
-            .starts_with("Recording checkpoint")
+            .starts_with("The newest readings may not")
     );
     policy.told(8 * SECOND, "progress 1 checkpoint 7 7 7 7 0 0 0 0 0");
 
@@ -573,10 +570,10 @@ fn the_watchdog_and_final_seal_can_update_a_tick_without_moving_its_clock() {
     assert_eq!(policy.progress().unwrap().durable, 7);
     assert!(
         policy
-            .status(9 * SECOND)
+            .status(12 * SECOND)
             .unwrap()
             .0
-            .starts_with("No recording progress")
+            .starts_with("No new readings")
     );
 }
 
@@ -598,7 +595,7 @@ fn a_pause_or_unsaved_line_survives_a_missing_report() {
     assert!(policy.status(3 * SECOND).unwrap().0.contains("try again"));
     policy.told(3 * SECOND, "progress 1 recording 3 3 1 1 0 1 0 1 1");
     let both = policy.status(3 * SECOND).unwrap().0;
-    assert!(both.contains("Network interface scan failed"));
+    assert!(both.contains("Network traffic could not be read"));
     assert!(both.contains("try again"));
     policy.told(3 * SECOND, "saved");
     assert!(!policy.status(3 * SECOND).unwrap().0.contains("try again"));
@@ -612,29 +609,30 @@ fn new_samples_do_not_hide_a_writer_that_never_advances() {
     // Method: Deliver only write starts and one impossible success, then catch up.
     let mut policy = running_since(Duration::ZERO);
     policy.told(SECOND, "progress 1 recording 1 1 1 1 0 0 0 0 0");
-    for tick in 2..=5 {
+    for tick in 2..=8 {
         policy.told(
             tick * SECOND,
             &format!("progress 1 writing {tick} 1 1 1 0 0 0 0 0"),
         );
     }
 
-    policy.told(5 * SECOND, "progress 1 recording 5 1 1 1 0 0 0 0 0");
+    policy.told(8 * SECOND, "progress 1 recording 8 1 1 1 0 0 0 0 0");
 
     assert!(
         policy
-            .status(5 * SECOND)
+            .status(8 * SECOND)
             .unwrap()
             .0
-            .starts_with("Recording stalled")
+            .starts_with("The disk has kept a reading waiting")
     );
-    policy.told(6 * SECOND, "progress 1 recording 6 6 5 1 0 4 0 0 0");
-    assert_eq!(policy.status(6 * SECOND), None);
+    policy.told(9 * SECOND, "progress 1 recording 9 9 8 1 0 7 0 0 0");
+    assert_eq!(policy.status(9 * SECOND), None);
 }
 
 #[test]
 fn cleanup_warnings_survive_recording_progress_and_clear_on_a_successful_pass() {
     // Goal: Clean samples and damaged cleanup reports cannot make an overdue cleanup look done.
+    // A pass with files still to delete goes on by itself, so only Settings tells of it.
     // Method: Interleave a failure, a partial pass, a known backlog and a successful pass.
     let mut policy = running_since(Duration::ZERO);
     policy.told(Duration::ZERO, "recording");
@@ -644,14 +642,14 @@ fn cleanup_warnings_survive_recording_progress_and_clear_on_a_successful_pass() 
 
     assert_eq!(
         policy.status(SECOND),
-        Some(("Cleanup of expired files failed.".into(), false))
+        Some((
+            "Old readings could not be deleted. Flightdeck will try again.".into(),
+            false
+        ))
     );
     for report in ["cleanup 1 0 0 1 0", "cleanup 1 0 3 0 0"] {
         policy.told(SECOND, report);
-        assert_eq!(
-            policy.status(SECOND),
-            Some(("Cleanup of expired files is pending.".into(), false))
-        );
+        assert_eq!(policy.status(SECOND), None);
     }
     policy.told(SECOND, "cleanup 1 3 0 0 0");
     assert_eq!(policy.status(SECOND), None);
@@ -660,21 +658,21 @@ fn cleanup_warnings_survive_recording_progress_and_clear_on_a_successful_pass() 
 #[test]
 fn cleanup_reports_do_not_mask_a_recording_stall() {
     // Goal: The user sees both faults and each clears only on its own recovery.
-    // Method: Deliver only cleanup reports for three seconds after a sample.
+    // Method: Deliver only cleanup reports for six seconds after a sample.
     let mut policy = running_since(Duration::ZERO);
     policy.told(SECOND, "progress 1 recording 1 1 1 1 0 0 0 0 0");
-    policy.told(4 * SECOND, "cleanup 1 0 0 1 1");
+    policy.told(7 * SECOND, "cleanup 1 0 0 1 1");
 
-    let combined = policy.status(4 * SECOND).unwrap().0;
+    let combined = policy.status(7 * SECOND).unwrap().0;
 
     assert_eq!(
         combined,
-        "No recording progress for 3 s after tick 1\nCleanup of expired files failed."
+        "No new readings for 6 s\nOld readings could not be deleted. Flightdeck will try again."
     );
-    policy.told(4 * SECOND, "cleanup 1 0 0 0 0");
+    policy.told(7 * SECOND, "cleanup 1 0 0 0 0");
     assert_eq!(
-        policy.status(4 * SECOND),
-        Some(("No recording progress for 3 s after tick 1".into(), false))
+        policy.status(7 * SECOND),
+        Some(("No new readings for 6 s".into(), false))
     );
 }
 

@@ -765,23 +765,13 @@ mod hold;
 pub(crate) mod input_tests;
 
 impl LiveDashboard {
-    /// Why the window cannot follow the files, above the page it left in place, else why the
+    /// Why the window cannot follow the files, over the page it left in place, else why the
     /// charts drawn from the files may not be current.
     pub(crate) fn page_error(&self, cx: &App) -> Option<String> {
         self.error.clone().or_else(|| {
             let error = self.files_chart_error()?;
             let awaited = crate::live_launch::collector_runs(cx) && self.files_awaited();
             (!awaited).then(|| error.to_string())
-        })
-    }
-
-    fn error_notice(&self, cx: &App) -> Option<gpui::Div> {
-        self.page_error(cx).map(|error| {
-            div()
-                .px(px(24.0))
-                .py(px(8.0))
-                .text_color(rgb(crate::charts::ORANGE))
-                .child(error)
         })
     }
 }
@@ -799,8 +789,6 @@ impl LiveDashboard {
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .child(self.native_notice(cx))
-            .children(self.error_notice(cx))
             .child(body)
     }
 
@@ -883,6 +871,7 @@ impl LiveDashboard {
                     .child(body)
                     .children(self.edit_drawer(cx)),
             )
+            .children(self.notices(cx))
             .children(self.chart_inspector_overlay(cx))
             .child(crate::live_plot::Plots::finish_frame(cx.weak_entity()))
             .into_any_element()

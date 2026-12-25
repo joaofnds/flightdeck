@@ -358,6 +358,33 @@ fn settings_says_why_a_folder_that_holds_no_recording_did_not_open(cx: &mut Test
 }
 
 #[gpui::test]
+fn a_notice_moves_no_graph_and_stays_until_it_is_closed(cx: &mut TestAppContext) {
+    // Goal: the window can say something without the page jumping under the reader.
+    // Method: open a folder that holds no recording over a page, compare where a graph and the
+    // strip stand before and with the notice, and press its Close.
+    let shown = recording_at("files-open-notice-shown", 50.0);
+    let folder = recording_path("files-open-notice-folder");
+    std::fs::create_dir_all(&folder).unwrap();
+    let (page, mut context) = window_from_files_on(cx, EVERYTHING_ROUTE, shown, MORNING + 3);
+    let places = |context: &mut VisualTestContext| {
+        ["board-strip", "board-cpu-plot"].map(|selector| {
+            let bounds = context.debug_bounds(selector);
+            bounds.unwrap_or_else(|| panic!("the page shows no {selector}"))
+        })
+    };
+    let before = places(&mut context);
+
+    open(&page, &mut context, folder);
+
+    let close = context.debug_bounds("Close").unwrap();
+    assert!(context.debug_bounds("native-notice").is_some());
+    assert_eq!(places(&mut context), before);
+    context.simulate_click(close.center(), Modifiers::none());
+    assert_eq!(context.debug_bounds("native-notice"), None);
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
 fn the_facts_of_an_opened_recording_are_those_of_the_mac_that_recorded_it(cx: &mut TestAppContext) {
     // Goal: when a recording opens, the module of the Mac's facts shows those of the Mac that
     // recorded it, and its title stops naming this Mac.
