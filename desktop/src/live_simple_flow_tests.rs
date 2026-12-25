@@ -149,8 +149,29 @@ fn a_tall_module_keeps_bands_and_no_blocks() {
     let bands = drawn(&[6.0, 3.0], 900.0, 0.0);
 
     let together = height(&bands[0].leaves) + height(&bands[1].leaves);
-    assert!((together - 190.0).abs() < TOLERANCE);
-    assert!((bands[0].leaves.start - 355.0).abs() < TOLERANCE);
+    assert!((together - 230.0).abs() < TOLERANCE);
+    assert!((bands[0].leaves.start - 335.0).abs() < TOLERANCE);
+}
+
+#[test]
+fn the_bands_fan_out_over_the_room_they_have() {
+    // Goal: the split fills its module instead of floating in it, and never falls apart in a tall
+    // one. Method: read the gap between two bands and the room over the first in a room a little
+    // taller than they need, then in one far taller.
+    let gap = |room| {
+        let bands = drawn(&[6.0, 3.0], room, 0.0);
+        (
+            bands[1].arrives.start - bands[0].arrives.end,
+            bands[0].arrives.start,
+        )
+    };
+
+    let (filled, over) = gap(240.0);
+    assert!((filled - 10.0).abs() < TOLERANCE, "{filled}");
+    assert!(over.abs() < TOLERANCE, "{over}");
+    let (tall, over) = gap(900.0);
+    assert!((tall - 18.0).abs() < TOLERANCE, "{tall}");
+    assert!(over > 300.0);
 }
 
 /// Two Apps, the first of which used six of the ten, and its programs' parts of that.

@@ -31,8 +31,11 @@ const ROW_GAP: f32 = 2.0;
 /// The room each band is to have before the smallest share one, so the widest stays wide.
 const ROW_ROOM: f32 = 30.0;
 const ROWS_MIN: usize = 4;
+/// The most room between two rows where the module has some to spare, past which the bands no
+/// longer read as one whole taken apart.
+const ROW_SPREAD_MAX: f32 = 16.0;
 /// The tallest the bands stand together, past which they no longer read as bands.
-const HEIGHT_MAX: f32 = 190.0;
+const HEIGHT_MAX: f32 = 230.0;
 /// How many times the scale's bounds are halved, past what a pixel can show.
 const SCALE_STEPS: u8 = 30;
 
@@ -179,8 +182,9 @@ pub(crate) fn tint(color: u32, place: usize, count: usize) -> u32 {
 }
 
 /// The bands of `shares` in a room `room` tall, each as tall as its share of them all, with their
-/// far ends apart enough to name, one of them split into `inner`. A Mac that used less than `calm`
-/// altogether draws thinner ones, so a quiet Mac doesn't look like a busy one.
+/// far ends apart enough to name and spread over the room left, one of them split into `inner`. A
+/// Mac that used less than `calm` altogether draws thinner ones, so a quiet Mac doesn't look like a
+/// busy one.
 pub(crate) fn bands(shares: Vec<Share>, inner: &Inner, (room, calm): (f32, f32)) -> Vec<Band> {
     let total: f32 = shares.iter().map(|share| share.value).sum();
     if total <= 0.0 {
@@ -194,7 +198,10 @@ pub(crate) fn bands(shares: Vec<Share>, inner: &Inner, (room, calm): (f32, f32))
         scale
     };
     let mut leaves = (room - total * scale) / 2.0;
-    let mut row = (room - rows_height(&shares, inner, scale)) / 2.0;
+    let rows = rows_height(&shares, inner, scale);
+    let gaps = (shares.len() - 1).to_f32().unwrap_or(f32::MAX);
+    let spread = ((room - rows) / gaps.max(1.0)).clamp(0.0, ROW_SPREAD_MAX);
+    let mut row = (room - rows - spread * gaps) / 2.0;
     let shares = shares.into_iter().enumerate();
     shares
         .map(|(index, share)| {
@@ -210,7 +217,7 @@ pub(crate) fn bands(shares: Vec<Share>, inner: &Inner, (room, calm): (f32, f32))
                 share,
             };
             leaves += height;
-            row += room;
+            row += room + spread;
             band
         })
         .collect()
