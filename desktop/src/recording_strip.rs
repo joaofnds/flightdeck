@@ -28,17 +28,17 @@ const REFRESH_SECONDS_MAX: u64 = 300;
 /// How busy the Mac's processor was over everything the recording holds.
 #[derive(Debug, PartialEq)]
 pub(crate) struct Strip {
-    /// From the oldest reading's span to the newest second when it was read.
+    /// From the oldest tick's span to the newest second when it was read.
     pub(crate) seconds: TimeWindow,
     span_seconds: u64,
-    /// The percentage of the processor in use in each span from the oldest reading's, none where
-    /// the recording has no reading.
+    /// The percentage of the processor in use in each span from the oldest tick's, none where the
+    /// recording has no reading.
     readings: Vec<Option<f32>>,
 }
 
 impl Strip {
     /// Reads with `reader` what `recording` holds of wall seconds `seconds`, none where it holds no
-    /// reading of them.
+    /// tick of them.
     pub(crate) fn read(
         reader: &mut Reader,
         recording: &Path,
@@ -78,7 +78,9 @@ impl Strip {
         Ok(Self::of(read, end, span_seconds))
     }
 
-    /// The strip of `read`, the reading of each span with the span's first second.
+    /// The strip of `read`, the reading of each span with the span's first second. It starts at the
+    /// first span with a tick, whose processor may have no reading, since a recording's first tick
+    /// gives no rate.
     fn of(
         read: impl Iterator<Item = (u64, Option<f32>)>,
         end: u64,
@@ -86,8 +88,7 @@ impl Strip {
     ) -> Option<Self> {
         let mut first = None;
         let mut readings = Vec::new();
-        for (second, reading) in read.filter(|(second, reading)| reading.is_some() && *second < end)
-        {
+        for (second, reading) in read.filter(|(second, _)| *second < end) {
             let first = *first.get_or_insert(second);
             let index = (second - first) / span_seconds;
             let Some(index) = index.to_usize() else {

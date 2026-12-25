@@ -293,6 +293,10 @@ impl LiveDashboard {
     /// What the page says of the part it shows, none before the files gave a reading of it.
     pub(crate) fn simple_spoken(&self) -> Option<Spoken> {
         self.files_summary()?;
+        if self.files_begin() {
+            // Before its first tick a recorder may not have started, and the bar says so.
+            return self.files_newest_second().map(|_| live_simple::begun());
+        }
         let part = self.board.part;
         Some(live_simple::spoken(part, &self.simple_readings(part)?))
     }

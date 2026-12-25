@@ -25,21 +25,23 @@ fn dragged(grip: Grip, from: f64, to: f64) -> TimeWindow {
 }
 
 #[test]
-fn a_strip_starts_at_the_oldest_reading() {
-    // Goal: the strip shows the recording and not the empty time before it.
-    // Method: give spans of which the first two hold no reading.
-    let read = [(100, None), (110, None), (120, Some(5.0)), (130, Some(7.0))];
+fn a_strip_starts_at_the_oldest_tick() {
+    // Goal: the strip shows the recording from its first tick, which gives no rate, so a page knows
+    // when a recording began a second after it did.
+    // Method: give spans of which the first holds no reading, and one alone without a reading.
+    let read = [(110, None), (120, Some(5.0)), (130, Some(7.0))];
+    let strip_of_three = strip(&read, 138, 10).unwrap();
+    assert_eq!(strip_of_three.seconds, window(110, 28));
+    assert_eq!(strip_of_three.counts(), (2, 1));
 
-    let strip = strip(&read, 138, 10).unwrap();
-
-    assert_eq!(strip.seconds, window(120, 18));
-    assert_eq!(strip.counts(), (2, 0));
+    let strip_of_one = strip(&[(100, None)], 110, 10).unwrap();
+    assert_eq!(strip_of_one.seconds, window(100, 10));
+    assert_eq!(strip_of_one.counts(), (0, 1));
 }
 
 #[test]
-fn a_recording_without_a_reading_has_no_strip() {
-    // Goal: an empty recording has nothing to draw. Method: give spans without a reading.
-    assert_eq!(strip(&[(100, None)], 110, 10), None);
+fn a_recording_without_a_tick_has_no_strip() {
+    // Goal: an empty recording has nothing to draw. Method: give no span.
     assert_eq!(strip(&[], 110, 10), None);
 }
 

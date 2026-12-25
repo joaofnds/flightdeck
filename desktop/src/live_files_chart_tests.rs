@@ -186,6 +186,45 @@ fn a_page_the_files_draw_waits_once_their_newest_second_falls_behind(cx: &mut Te
 }
 
 #[gpui::test]
+fn a_board_waits_for_the_second_tick_of_a_recording_just_begun(cx: &mut TestAppContext) {
+    // Goal: no graph of a recording that is only beginning says it has no reading, since a rate has
+    // none until the second tick, and a recorder that stopped after its first is not waited for.
+    // Method: open Everything over no tick, over one with the clock a second after it and ten
+    // seconds after, and over two, and ask whether the processor's graph and the table wait, and
+    // whether Simple would say that the recording has just begun.
+    let waits = |cx: &mut TestAppContext, label: &str, ticks: u64, clock_second: u64| {
+        let path = recording_path(label);
+        let recording = Recording::open(&path).unwrap();
+        let mut appender = appender_start(&recording, [1; 16]);
+        for tick in 0..ticks {
+            append_at(&mut appender, MORNING + tick, tick);
+        }
+        let page = page_from_files_on(cx, EVERYTHING_ROUTE, path, clock_second);
+        tick_and_read(cx, &page);
+        page.read_with(cx, |page, _| {
+            let newest = ticks.checked_sub(1).map(|tick| MORNING + tick);
+            assert_eq!(page.shown_second(), newest);
+            let said = page.simple_spoken().map(|spoken| spoken.headline);
+            let begun = "Flightdeck has just started recording";
+            [
+                page.board_awaits("board-cpu"),
+                page.files_board_table().is_none(),
+                said.as_deref() == Some(begun),
+            ]
+        })
+    };
+
+    let none = waits(cx, "files-chart-no-tick", 0, MORNING);
+    assert_eq!(none, [true, true, false]);
+    let one = waits(cx, "files-chart-one-tick", 1, MORNING + 1);
+    assert_eq!(one, [true, true, true]);
+    let old = waits(cx, "files-chart-one-tick-old", 1, MORNING + 10);
+    assert_eq!(old, [false; 3]);
+    let two = waits(cx, "files-chart-two-ticks", 2, MORNING + 2);
+    assert_eq!(two, [false; 3]);
+}
+
+#[gpui::test]
 fn a_dashboard_moved_to_draws_its_own_charts_from_the_files(cx: &mut TestAppContext) {
     // Goal: the charts the files drew for one page never show on another, and the page moved to
     // draws its own from the files at once, without waiting for the files to change.

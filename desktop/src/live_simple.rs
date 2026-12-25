@@ -211,6 +211,14 @@ pub(crate) const SECONDS_READ_MAX: u64 = 300;
 const UNREAD_SHARE_MIN: f32 = 0.01;
 const UNREAD_SECONDS_MIN: u64 = 60;
 
+/// What the page says before a recording's second tick, the first that gives a rate.
+pub(crate) fn begun() -> Spoken {
+    Spoken {
+        headline: "Flightdeck has just started recording".into(),
+        lines: vec![vec!["The graph fills in as each second is read.".into()]],
+    }
+}
+
 /// What the page says of `part`.
 pub(crate) fn spoken(part: Part, readings: &Readings) -> Spoken {
     let mut said = match part {

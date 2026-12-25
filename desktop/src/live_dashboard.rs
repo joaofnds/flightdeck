@@ -701,15 +701,19 @@ impl LiveDashboard {
 /// The status of a page whose newest second keeps up with the clock.
 pub(crate) const STATUS_LIVE: &str = "Live";
 
+/// How far behind the clock the newest second of a live page may be.
+pub(crate) const LATE_SECONDS_MAX: u64 = 3;
+
 /// Whether `newest`, the newest second a page shows, keeps up with the clock at `now`.
 fn status_at_newest(newest: u64, now: SystemTime) -> String {
     match now.duration_since(UNIX_EPOCH) {
         Ok(now) => {
             let observed = Duration::from_secs(newest);
-            if observed > now + Duration::from_secs(3) {
+            let late = Duration::from_secs(LATE_SECONDS_MAX);
+            if observed > now + late {
                 return "Clock changed".into();
             }
-            if now > observed + Duration::from_secs(3) {
+            if now > observed + late {
                 return "Waiting".into();
             }
             STATUS_LIVE.into()

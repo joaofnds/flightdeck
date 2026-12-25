@@ -73,8 +73,11 @@ impl Ranked {
 
 impl LiveDashboard {
     /// Whether the graph `id` waits for a read that draws it, as one just scrolled into view does,
-    /// or for the one that tells whom it draws.
+    /// for the one that tells whom it draws, or for the recording's second tick.
     pub(crate) fn board_awaits(&self, id: &str) -> bool {
+        if self.files_begin() {
+            return true;
+        }
         self.files_chart_shown().is_some_and(|chart| {
             let mut splits = chart.graphs.splits();
             let split = splits.find(|(graph, _)| graph.id == id);

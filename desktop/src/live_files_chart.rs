@@ -722,9 +722,36 @@ impl LiveDashboard {
         self.files_chart_shown()?.temperatures()
     }
 
+    /// Whether the charts follow a recorder that has yet to give them a second tick. A rate has no
+    /// reading before that one, so until then the board waits rather than say of each graph that it
+    /// has none.
+    pub(crate) fn files_begin(&self) -> bool {
+        let Some(chart) = self
+            .files_chart_shown()
+            .filter(|_| self.following_live_charts())
+        else {
+            return false;
+        };
+        let points = chart.graphed();
+        let alone = match points.count() {
+            0 => true,
+            1 => points.ticks(0) == 1,
+            _ => false,
+        };
+        // A recorder that stopped after its first tick has no second one to wait for.
+        let stopped = self.files_newest_second().is_some_and(|newest| {
+            let now = self.files_live_second();
+            now.is_none_or(|now| now >= newest + super::LATE_SECONDS_MAX)
+        });
+        alone && !stopped
+    }
+
     /// The Apps the board lists, none before the files first read them: those of the second the
     /// user points at or picked, and otherwise the means over the range.
     pub(crate) fn files_board_table(&self) -> Option<&BoardTable> {
+        if self.files_begin() {
+            return None;
+        }
         let chart = self.files_chart_shown()?;
         if self.board_lists() == TableList::Processes {
             return chart.board.processes.table(self.board_second_named());
@@ -771,7 +798,7 @@ impl LiveDashboard {
             return "Paused".into();
         }
         let Some(anchor) = self.files_anchor() else {
-            return "No live readings".into();
+            return "No readings yet".into();
         };
         super::status_at_newest(anchor.selected, now)
     }
