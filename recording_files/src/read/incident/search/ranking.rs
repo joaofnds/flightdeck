@@ -155,7 +155,7 @@ impl Ranking {
         processes
     }
 
-    pub(super) fn finish(mut self) -> Matches {
+    pub(super) fn finish(mut self, first_stamp: Option<u64>) -> Matches {
         let processes = std::mem::take(&mut self.processes);
         let members = self.busiest(processes).into_iter();
         let members = members.map(|((boot, _, group), Ranked { identity, observed })| Member {
@@ -170,6 +170,7 @@ impl Ranking {
             members: members.collect(),
             truncated: self.truncated,
             unidentified: self.unidentified,
+            first_stamp,
         }
     }
 }

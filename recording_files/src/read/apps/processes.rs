@@ -21,7 +21,7 @@ const IDENTITY_BYTES: usize = 16 + 8 + 8 + 4;
 /// The key of the process `identity` names in boot `boot` while it ran the executable `name`.
 /// One pid names many processes over a week, and one unique ID one process in a boot. Where macOS
 /// gave no unique ID, the start keeps two processes of one pid apart.
-pub(super) fn process_key(
+pub(in super::super) fn process_key(
     boot: u128,
     identity: &ProcessIdentity,
     name: &[u8],

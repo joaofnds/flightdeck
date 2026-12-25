@@ -1998,7 +1998,7 @@ fn process_find_lists_the_processes_of_the_range(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn process_open_shows_the_counters_of_a_listed_process(cx: &mut TestAppContext) {
-    // Goal: process open presses the row of the result with the key page answers, so page
+    // Goal: process open presses Details of the result with the key page answers, so page
     // answers the process's card, and process results goes back to the list it was picked
     // from.
     // Method: record three seconds of every reading, whose process 101 runs on with no exit
@@ -2015,7 +2015,7 @@ fn process_open_shows_the_counters_of_a_listed_process(cx: &mut TestAppContext) 
     harness.driver.result("process results");
     let listed = harness.driver.page()["process"].clone();
 
-    assert_eq!(opened["controls"], json!(["apps", "results"]));
+    assert_eq!(opened["controls"], json!(["apps", "graphs", "results"]));
     assert_eq!(opened["results"], json!([]));
     assert_eq!(
         opened["detail"],
@@ -2029,6 +2029,8 @@ fn process_open_shows_the_counters_of_a_listed_process(cx: &mut TestAppContext) 
             "minimum_reason": null,
             "placement": null,
             "rate": "No recorded exit · 1.0% of one core · 2 measured · 1 unavailable",
+            "ran": "03:46:38 – 03:46:40",
+            "memory_highest": "6 MB",
             "status": "Partial coverage · a complete lifetime cannot be placed in this range",
             "memory": null,
             "network": null,
@@ -2050,6 +2052,40 @@ fn process_open_shows_the_counters_of_a_listed_process(cx: &mut TestAppContext) 
     );
     assert!(listed["detail"].is_null());
     assert_eq!(listed["caption"], "2 processes, the busiest first");
+    harness.teardown();
+}
+
+#[gpui::test]
+fn process_follow_leads_from_the_search_to_the_graphs(cx: &mut TestAppContext) {
+    // Goal: process follow presses the row of a listed process and process graphs the button on
+    // its card, so page answers no search and names the process its graphs draw alone.
+    // Method: record three seconds of every reading, follow one process from the list and the
+    // other from its card, and follow a key the list does not hold.
+    let mut harness = ControlHarness::setup(cx);
+    let driver = &mut harness.driver;
+    driver.draw_every_reading_to(10_000);
+
+    driver.result("process find");
+    let refused = driver.send("process follow 1:1");
+    driver.result("process follow 00000000000000000000000000000001:101");
+    let followed = driver.page();
+    driver.result("process find");
+    driver.result("process open 00000000000000000000000000000001:100");
+    driver.result("process graphs");
+    let shown = driver.page();
+
+    let refused = refused.unwrap();
+    assert!(refused.contains("lists no process 1:1"), "{refused}");
+    assert!(followed["process"].is_null());
+    assert_eq!(
+        followed["board"]["singled"],
+        "00000000000000000000000000000001:101"
+    );
+    assert!(shown["process"].is_null());
+    assert_eq!(
+        shown["board"]["singled"],
+        "00000000000000000000000000000001:100"
+    );
     harness.teardown();
 }
 
@@ -2787,10 +2823,14 @@ fn process_whole_range_searches_past_the_held_second(cx: &mut TestAppContext) {
         held["interval"]
             .as_str()
             .unwrap()
-            .starts_with("Selected reading · ")
+            .starts_with("Every process running at ")
     );
     assert_eq!(whole["controls"], json!(["apps"]));
-    assert!(whole["interval"].as_str().unwrap().contains(" to "));
+    let interval = whole["interval"].as_str().unwrap();
+    assert!(
+        interval.starts_with("Every process that ran from "),
+        "{interval}"
+    );
     harness.teardown();
 }
 

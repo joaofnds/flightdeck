@@ -42,6 +42,7 @@ pub struct Incident<'a> {
     file: DecodedFile,
     position: Position,
     sampled: SampledCPU,
+    first_stamp: Option<u64>,
     focus: Option<Focus>,
     previous: Previous,
 }
@@ -59,6 +60,9 @@ pub struct Page<'a> {
     pub rows: Vec<Observation>,
     /// Provisional until the last page rechecks the entire recording generation.
     pub sampled: SampledCPU,
+    /// The oldest second read so far, on the recording's clock, none before the first. The rows
+    /// stand until the recording deletes it.
+    pub first_stamp: Option<u64>,
     /// Available on the last page of a process query with matching observations.
     pub lifetime: Option<LifetimeCPU>,
     /// Even an empty page may lead to another part.
@@ -187,6 +191,7 @@ impl<'a> Incident<'a> {
             file: DecodedFile::for_detail(),
             position: Position::default(),
             sampled: SampledCPU::default(),
+            first_stamp: None,
             focus: None,
             previous: Previous::default(),
         })
@@ -263,6 +268,7 @@ impl<'a> Incident<'a> {
             rows,
             lifetime,
             sampled: self.sampled,
+            first_stamp: self.first_stamp,
             continuation: (!complete).then_some(self),
         })
     }
@@ -304,10 +310,9 @@ impl<'a> Incident<'a> {
 
             let tick = &tables.ticks[index];
             let place = place_of(tables, tick);
-            if self.selection.takes(&place.name())
-                && stamp_of(tables.retention_offset_ns, tick.continuous_ns)
-                    >= self.parts.kept_from()
-            {
+            let stamp = stamp_of(tables.retention_offset_ns, tick.continuous_ns);
+            if self.selection.takes(&place.name()) && stamp >= self.parts.kept_from() {
+                self.first_stamp = Some(self.first_stamp.unwrap_or(stamp).min(stamp));
                 if sampling
                     && position.row == 0
                     && let Some(focus) = &mut self.focus

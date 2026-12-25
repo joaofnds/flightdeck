@@ -10,6 +10,7 @@ use recording_files::read::By;
 use super::{LiveDashboard, Wanted};
 use crate::charts;
 use crate::live_board::ink;
+use crate::live_dashboards::EVERYTHING_ROUTE;
 use crate::live_graphs::Graphs;
 use crate::live_projection::{AppKeyed, owner_name};
 
@@ -55,9 +56,20 @@ impl LiveDashboard {
         assert!(!self.simple_shown());
         if self.board.singled.as_ref() == Some(app) {
             self.board.singled = None;
+            self.submit();
+            cx.notify();
         } else {
-            self.board.singled = Some(app.clone());
+            self.board_single(app.clone(), cx);
         }
+    }
+
+    /// Singles `owner` out, an App or a process, on the page shown or on the one of everything
+    /// where that page singles none out.
+    pub(crate) fn board_single(&mut self, owner: AppKeyed, cx: &mut Context<Self>) {
+        if self.simple_shown() {
+            self.navigate(EVERYTHING_ROUTE, cx);
+        }
+        self.board.singled = Some(owner);
         self.submit();
         cx.notify();
     }

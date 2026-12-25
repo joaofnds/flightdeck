@@ -22,6 +22,58 @@ fn open_search(driver: &mut InputDriver) {
     driver.click("board-search");
 }
 
+/// Opens the card of the result `member` with Details, which its row shows under the pointer.
+fn open_card(driver: &mut InputDriver, member: &str) {
+    let row = format!("process-member:{member}").leak();
+    let bounds = driver.context.debug_bounds(row).expect(row);
+    let keys = gpui::Modifiers::none();
+    driver
+        .context
+        .simulate_mouse_move(bounds.center(), None, keys);
+    driver.context.run_until_parked();
+    driver.click(format!("process-details:{member}").leak());
+}
+
+#[gpui::test]
+fn a_press_on_a_result_draws_its_process_alone_in_the_graphs(cx: &mut TestAppContext) {
+    // Goal: a process found in the search is followed through the graphs, by a press on its row
+    // and by Enter in the search field, and its card leads there too.
+    // Method: from the search press the row of one of two processes, then search for the other
+    // and press Enter, then open the card of the first and press Show in graphs.
+    let mut harness = open_example(cx);
+    let driver = &mut harness.driver;
+    let singled = |driver: &InputDriver| {
+        driver.view.read_with(&driver.context, |page, _| {
+            assert!(!page.inspecting_processes());
+            let (kind, key) = page.board_singled().unwrap();
+            let process = recording_files::read::OwnerProcess::of(*kind, key).unwrap();
+            (process.pid, process.executable_name.to_vec())
+        })
+    };
+
+    open_search(driver);
+    driver.click("process-member:worker:10:1:10");
+    let pressed = singled(driver);
+    driver
+        .view
+        .update_in(&mut driver.context, |page, window, cx| {
+            page.search_processes("helper", window, cx);
+        });
+    driver.context.run_until_parked();
+    driver.context.simulate_keystrokes("enter");
+    driver.context.run_until_parked();
+    let entered = singled(driver);
+    open_search(driver);
+    open_card(driver, "worker:10:1:10");
+    driver.click("Show in graphs");
+    let shown = singled(driver);
+
+    assert_eq!(pressed, (10, b"worker".to_vec()));
+    assert_eq!(entered.1, b"helper");
+    assert_eq!(shown, pressed);
+    harness.teardown();
+}
+
 #[gpui::test]
 fn a_tick_checks_process_retention_in_the_background(cx: &mut TestAppContext) {
     // Leave the search before the executor runs the tick's retention check.
@@ -99,7 +151,7 @@ fn a_tick_before_the_redraw_does_not_strand_a_process_search(cx: &mut TestAppCon
     let mut harness = open_example(cx);
     let driver = &mut harness.driver;
     open_search(driver);
-    driver.click("process-member:worker:10:1:10");
+    open_card(driver, "worker:10:1:10");
 
     driver.context.update(|window, cx| {
         driver.view.update(cx, |page, cx| {
@@ -140,7 +192,7 @@ fn a_process_detail_stops_showing_an_expired_process(cx: &mut TestAppContext) {
     let mut harness = open_example(cx);
     let driver = &mut harness.driver;
     open_search(driver);
-    driver.click("process-member:worker:10:1:10");
+    open_card(driver, "worker:10:1:10");
     driver.expect_readings(&["process-detail:worker:10:1:10", "process-coverage:2:2"]);
 
     keep_examples_from(driver, 3);
@@ -154,6 +206,35 @@ fn a_process_detail_stops_showing_an_expired_process(cx: &mut TestAppContext) {
 
     assert!(!driver.reading_is_visible("process-detail:worker:10:1:10"));
     assert!(!driver.reading_is_visible("process-member:worker:10:1:10"));
+    harness.teardown();
+}
+
+#[gpui::test]
+fn a_list_of_processes_stays_while_older_seconds_expire(cx: &mut TestAppContext) {
+    // Goal: the list never blinks away, and never scrolls back to its top, as the recording
+    // deletes seconds older than those searched.
+    // Method: list the example's processes, delete nothing they ran in, then delete their first
+    // seconds, and see which of the two ticks replaces the list.
+    let mut harness = open_example(cx);
+    let driver = &mut harness.driver;
+    open_search(driver);
+    let listed = driver
+        .view
+        .read_with(&driver.context, |page, _| page.processes_listed_test());
+    let listed = listed.unwrap();
+    assert!(listed.upgrade().is_some());
+
+    keep_examples_from(driver, 1);
+    driver.view.update(&mut driver.context, LiveDashboard::tick);
+    driver.context.run_until_parked();
+    let kept = listed.upgrade().is_some();
+    keep_examples_from(driver, 3);
+    driver.view.update(&mut driver.context, LiveDashboard::tick);
+    driver.context.run_until_parked();
+
+    assert!(kept);
+    assert!(listed.upgrade().is_none());
+    assert!(driver.reading_is_visible("process-member:worker:10:1:10"));
     harness.teardown();
 }
 
@@ -192,7 +273,7 @@ fn the_page_keeps_both_workers_after_the_last_second_they_ran(cx: &mut TestAppCo
     driver.context.simulate_input("11");
     driver.context.run_until_parked();
     assert!(!driver.reading_is_visible("process-member:worker:10:1:10"));
-    driver.click("process-member:worker:11:1:11");
+    open_card(driver, "worker:11:1:11");
     assert!(driver.reading_is_visible("process-detail:worker:11:1:11"));
     assert!(driver.reading_is_visible("process-coverage:2:2"));
     harness.teardown();
@@ -226,8 +307,11 @@ fn a_new_search_includes_a_program_change_since_the_previous_list(cx: &mut TestA
     assert_eq!(writer.append(&tick, example_program), Outcome::Written);
     writer.close();
 
-    driver.click("process-member:worker:10:1:10");
-    driver.expect_readings(&["process-detail:worker:10:1:10", "process-exit:Exited"]);
+    open_card(driver, "worker:10:1:10");
+    driver.expect_readings(&[
+        "process-detail:worker:10:1:10",
+        "process-ran:10:59:55 – 10:59:59, then exited",
+    ]);
     assert!(!driver.reading_is_visible("process-member:worker:10:1:10"));
     driver.click("Back to results");
     driver.expect_readings(&[
@@ -277,7 +361,7 @@ fn process_search_keeps_the_run_of_the_pinned_reading(cx: &mut TestAppContext) {
     assert!(!driver.reading_is_visible("process-member:helper:12:1:12"));
     driver.click("Whole range");
     assert!(driver.reading_is_visible("process-member:helper:12:1:12"));
-    driver.click("process-member:worker:10:1:17");
+    open_card(driver, "worker:10:1:17");
     assert!(driver.reading_is_visible("process-detail:worker:10:1:17"));
     driver.press("escape");
     assert!(driver.reading_is_visible(PROCESSES));
@@ -298,6 +382,7 @@ fn an_exit_between_samples_has_exact_cpu_and_no_invented_rate(cx: &mut TestAppCo
     harness.driver.expect_readings(&[
         "process-detail:worker:42:1:42",
         "process-coverage:0:0",
+        "process-ran:Too short for a reading, then exited",
         "process-rate:Exited · No sampled rate · 0 measured · 0 unavailable",
         "process-split:0 ns:300000003 ns",
         "process-total:300000003 ns",
@@ -449,7 +534,7 @@ fn inspect_exited_worker(cx: &mut TestAppContext, cpu: ExitCPU) -> InputHarness 
     open_search(driver);
     driver.context.simulate_input("WORK");
     driver.context.run_until_parked();
-    driver.click("process-member:worker:42:1:42");
+    open_card(driver, "worker:42:1:42");
     harness
 }
 

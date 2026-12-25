@@ -35,6 +35,7 @@ mod tests;
 pub(super) use periods::read_apps_spans_period;
 pub use points::{OwnerLine, OwnerPoints};
 pub use processes::OwnerProcess;
+pub(super) use processes::process_key;
 #[cfg(test)]
 pub(super) use rows::OPEN_ROWS;
 pub(super) use rows::{RowOwners, row_owners_bytes, row_totals};

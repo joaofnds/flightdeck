@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{AnyElement, Context, Div, Focusable, IntoElement, Window, div, prelude::*, px, rgb};
+use recording_files::ReadError;
 use recording_files::apps::KeyKind;
 use recording_files::read::incident::Counter;
 #[cfg(all(test, feature = "automation"))]
@@ -18,22 +19,20 @@ use crate::charts::{BLUE, FOCUS_RING, ORANGE};
 use crate::live_board::{PAGE_PADDING, ink};
 use crate::live_controls::{action, surface};
 use crate::live_dashboards::Shipped;
-use crate::live_projection::app_name;
+use crate::live_projection::AppKeyed;
 use num_traits::ToPrimitive;
 
 #[cfg(feature = "automation")]
 #[path = "live_process_control.rs"]
 mod control;
+#[path = "live_process_results.rs"]
+mod results;
 
 /// The most connections of a process its card lists at once.
 const PAGE: usize = 8;
-const ROW_HEIGHT: f32 = 26.0;
-const ROW_PADDING: f32 = 12.0;
-const USE_WIDTH: f32 = 88.0;
-const PID_WIDTH: f32 = 72.0;
-const SEEN_WIDTH: f32 = 150.0;
 const UNKNOWN_APP: &str = "Unknown App";
-const FACT_LABEL_WIDTH: f32 = 100.0;
+const FACT_LABEL_WIDTH: f32 = 112.0;
+const CARD_WIDTH_MAX: f32 = 760.0;
 const NO_READING: &str = "No reading at this second. Go back to pick another.";
 /// What a search of a longer range than it reads says of the hour it covers.
 const NEWEST_HOUR: &str = "Only the newest hour of the range is searched. To search another \
@@ -75,14 +74,7 @@ impl LiveDashboard {
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .child("Processes"),
             )
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .text_color(rgb(ink::VALUE))
-                    .child("All, with those that ended"),
-            )
-            .child(note(panel.interval()))
+            .child(note(panel.interval()).min_w_0().truncate())
             .child(panel.filters(cx).ml_auto());
         let mut body = div()
             .id("process-history")
@@ -116,7 +108,7 @@ impl LiveDashboard {
                     .overflow_y_scroll()
                     .child(process_detail(member, detail, cx)),
             ),
-            Body::Results(matches) => body.child(Inspection::results(matches, cx)),
+            Body::Results(matches) => body.child(panel.results(matches, cx)),
             Body::Searching => body.child(note(SEARCHING)),
         };
         Some(body.into_any_element())
@@ -154,7 +146,7 @@ impl LiveDashboard {
         });
     }
 
-    /// Shows the process of the result at `index`, as a press on its row does.
+    /// Shows the card of the process of the result at `index`, as Details on its row does.
     pub(crate) fn process_open(
         &mut self,
         index: usize,
@@ -163,6 +155,45 @@ impl LiveDashboard {
     ) {
         self.process_search_focus(window, cx);
         self.process_change(cx, |panel| panel.select(index));
+    }
+
+    /// Leaves the search for the page behind it, whose graphs then follow the process of the result
+    /// at `index`, as a press on its row does.
+    pub(crate) fn process_follow(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let reads = self.process_reads.borrow();
+        let listed = reads.inspection.as_ref();
+        let listed = listed.and_then(|panel| panel.matches.as_ref());
+        let owner = listed.map(|matches| matches.members[index].owner());
+        drop(reads);
+        self.process_graphs(owner, window, cx);
+    }
+
+    /// Leaves the card for the page behind it, whose graphs then follow the card's process, as
+    /// Show in graphs does.
+    pub(crate) fn process_follow_shown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let reads = self.process_reads.borrow();
+        let selected = reads.inspection.as_ref();
+        let selected = selected.and_then(|panel| panel.selected.as_ref());
+        let owner = selected.map(Member::owner);
+        drop(reads);
+        self.process_graphs(owner, window, cx);
+    }
+
+    fn process_graphs(
+        &mut self,
+        owner: Option<AppKeyed>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(owner) = owner {
+            self.process_back(window, cx);
+            self.board_single(owner, cx);
+        }
     }
 
     /// Whether the search still lists `results`, which a press on a control of an older list
@@ -208,33 +239,32 @@ impl Inspection {
         self.window.as_ref().is_some_and(super::searchable)
     }
 
+    /// What the search covers, as a person says it.
     fn interval(&self) -> String {
         let first = self.seconds.start;
-        if self.window.is_some() {
-            return format!(
-                "Selected reading · {} {}",
-                date_with_zone(first),
-                clock(first, true)
-            );
-        }
         let last = self.seconds.end.saturating_sub(1);
-        let date = date_with_zone(first);
-        let end = date_with_zone(last);
-        let until = if date == end {
-            clock(last, true)
+        let [first_date, last_date] = [first, last].map(date_with_zone);
+        let [first, last] = [first, last].map(|second| clock(second, true));
+        if self.window.is_some() {
+            format!("Every process running at {first} on {first_date}")
+        } else if first_date == last_date {
+            format!("Every process that ran from {first} to {last} on {last_date}")
         } else {
-            format!("{end} {}", clock(last, true))
-        };
-        format!("{date}  {} to {until}", clock(first, true))
+            format!("Every process that ran from {first} on {first_date} to {last} on {last_date}")
+        }
     }
 
     /// The controls of the search, its field at the end, where the table of Apps has its own.
     fn filters(&self, cx: &mut Context<LiveDashboard>) -> Div {
         let mut filters = div().flex().items_center().flex_shrink_0().gap(px(8.0));
         if self.results_back_shown() {
-            filters = filters.child(action("Back to results").on_click(
-                cx.listener(|page, _, window, cx| page.process_results_back(window, cx)),
-            ));
+            filters = filters
+                .child(action("Show in graphs").on_click(
+                    cx.listener(|page, _, window, cx| page.process_follow_shown(window, cx)),
+                ))
+                .child(action("Back to results").on_click(
+                    cx.listener(|page, _, window, cx| page.process_results_back(window, cx)),
+                ));
         }
         if self.whole_range_available() {
             filters =
@@ -246,7 +276,8 @@ impl Inspection {
         filters.child(self.field.clone())
     }
 
-    /// Whether the page shows Back to results, which it does over a process it read.
+    /// Whether the page shows Back to results and Show in graphs, which it does over a process it
+    /// read.
     fn results_back_shown(&self) -> bool {
         self.selected.is_some() && self.error.is_none()
     }
@@ -258,12 +289,11 @@ impl Inspection {
         }
         if let Some(error) = &self.error {
             return Body::Failed(match error {
-                recording_files::ReadError::Refused => {
-                    "Selection missing or recording changed or invalid".into()
+                ReadError::Refused if self.selected.is_some() => {
+                    "The recording no longer gives this process.".into()
                 }
-                recording_files::ReadError::Unreadable(kind) => {
-                    format!("Cannot read recording · {kind}")
-                }
+                ReadError::Refused => "The recording changed while its processes were read.".into(),
+                ReadError::Unreadable(kind) => format!("macOS cannot read the recording: {kind}."),
             });
         }
         if let Some(member) = &self.selected {
@@ -275,163 +305,6 @@ impl Inspection {
             None => Body::Searching,
         }
     }
-
-    fn result_row(member: &Member, index: usize) -> gpui::Stateful<Div> {
-        let name = group_name(&member.group);
-        let pid = member.identity.pid;
-        let selector = format!(
-            "process-member:{name}:{pid}:{}:{}",
-            member.boot, member.identity.unique_id
-        );
-        let [app, seen] = result_row_context(member);
-        let [cpu, memory] = result_row_use(member);
-        let label = format!("{name}, PID {pid}, CPU time {cpu}, most memory {memory}, seen {seen}");
-        result_cells([name, app, cpu, memory, seen, pid.to_string()])
-            .id(("process", index))
-            .role(gpui::Role::Button)
-            .aria_label(label)
-            .debug_selector(move || selector.clone())
-            .focusable()
-            .tab_stop(true)
-            .focus(crate::charts::focus_ring)
-            .cursor_pointer()
-            .rounded(px(5.0))
-            .text_color(rgb(ink::TEXT))
-            .hover(|style| style.bg(rgb(ink::RAISED)))
-    }
-
-    fn results(matches: &Rc<Matches>, cx: &mut Context<LiveDashboard>) -> Div {
-        let members = matches.members.iter().enumerate();
-        let rows = members.map(|(index, member)| {
-            Self::choice(
-                matches,
-                cx,
-                move |page, window, cx| page.process_open(index, window, cx),
-                Self::result_row(member, index),
-            )
-        });
-        let list = div()
-            .id("process-results")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .children(rows);
-        surface()
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .overflow_hidden()
-            .child(
-                note(results_caption(matches))
-                    .flex_shrink_0()
-                    .px(px(ROW_PADDING))
-                    .pt(px(8.0)),
-            )
-            .children((!matches.members.is_empty()).then(|| {
-                let headings = ["Name", "", "CPU time", "Most memory", "Seen", "PID"];
-                let headings = headings.map(str::to_owned);
-                result_cells(headings)
-                    .flex_shrink_0()
-                    .text_size(px(11.0))
-                    .text_color(rgb(ink::LABEL))
-            }))
-            .child(list)
-    }
-
-    /// Gives `button` the press `change`, which acts only while the page still lists `matches`.
-    fn choice(
-        matches: &Rc<Matches>,
-        cx: &mut Context<LiveDashboard>,
-        change: impl Fn(&mut LiveDashboard, &mut Window, &mut Context<LiveDashboard>) + 'static,
-        button: gpui::Stateful<Div>,
-    ) -> gpui::Stateful<Div> {
-        let listed = Rc::downgrade(matches);
-        button.on_click(cx.listener(move |page, _, window, cx| {
-            if page.process_results_listed(&listed) {
-                change(page, window, cx);
-            }
-        }))
-    }
-}
-
-/// The line over the results, which counts them and says what the search left out.
-fn results_caption(matches: &Matches) -> String {
-    let mut caption = match matches.members.len() {
-        0 => "No process matches".into(),
-        1 => "1 process".into(),
-        count if matches.truncated => {
-            format!("The busiest {count} processes. Type a name or a PID to find others")
-        }
-        count => format!("{count} processes, the busiest first"),
-    };
-    if matches.unidentified {
-        caption.push_str(". Those macOS gives no ID are left out.");
-    }
-
-    caption
-}
-
-/// The App that owns a result's process, nothing where the program is an App of its own, and when
-/// the search found it.
-fn result_row_context(member: &Member) -> [String; 2] {
-    let app = match member.group.kind {
-        KeyKind::Executable => String::new(),
-        KeyKind::Ungrouped => UNKNOWN_APP.into(),
-        kind => app_name(kind, &member.group.app),
-    };
-    let [first, last] = [member.seen.start(), member.seen.end()].map(|&second| clock(second, true));
-    let seen = if first == last {
-        first
-    } else {
-        format!("{first} – {last}")
-    };
-    [app, seen]
-}
-
-/// The CPU time a result's process used in the stretch searched and the most memory it had, a
-/// dash for one no reading gave.
-fn result_row_use(member: &Member) -> [String; 2] {
-    let memory = member.memory_bytes.and_then(|bytes| bytes.to_f64());
-    [
-        member.cpu_ns.map(seconds_text),
-        memory.map(crate::live_board::binary_bytes),
-    ]
-    .map(|reading| reading.unwrap_or_else(|| "–".into()))
-}
-
-/// A row of the results, or the headings over them: the program and its App, the CPU time it
-/// used, the most memory it had, when it was seen and its PID.
-fn result_cells([program, app, cpu, memory, seen, pid]: [String; 6]) -> Div {
-    let cell = |width: f32| div().w(px(width)).flex_shrink_0().text_right();
-    let quiet = |width: f32| cell(width).text_color(rgb(ink::LABEL));
-    div()
-        .w_full()
-        .h(px(ROW_HEIGHT))
-        .px(px(ROW_PADDING))
-        .flex()
-        .items_center()
-        .gap(px(12.0))
-        .child(
-            div()
-                .flex()
-                .flex_1()
-                .min_w_0()
-                .gap(px(8.0))
-                .child(div().min_w_0().truncate().child(program))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_color(rgb(ink::LABEL))
-                        .child(app),
-                ),
-        )
-        .child(cell(USE_WIDTH).child(cpu))
-        .child(cell(USE_WIDTH).child(memory))
-        .child(quiet(SEEN_WIDTH).child(seen))
-        .child(quiet(PID_WIDTH).child(pid))
 }
 
 fn group_name(group: &Group) -> String {
@@ -478,6 +351,7 @@ fn process_detail(
     );
     let owner = owner_name(&member.group);
     surface()
+        .max_w(px(CARD_WIDTH_MAX))
         .flex()
         .flex_col()
         .p(px(16.0))
@@ -489,9 +363,12 @@ fn process_detail(
         )
         .when(owner != name, |card| card.child(note(owner)))
         .debug_selector(move || selector.clone())
-        .child(process_summary(detail))
+        .child(
+            facts()
+                .child(process_summary(detail))
+                .children(detail.held.as_ref().map(|held| held.view(cx))),
+        )
         .children(lifetime_known(detail).then(|| process_lifetime(detail)))
-        .children(detail.held.as_ref().map(|held| held.view(cx)))
         .child(note(process_detail_identity(member)))
 }
 
@@ -507,14 +384,9 @@ impl HeldSample {
 
     fn memory_view(&self) -> Div {
         let [resident, footprint] = self.memory();
-        div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(px(12.0))
-            .child(note("Memory at held second"))
-            .child(format!("Resident {resident}"))
-            .child(format!("Footprint {footprint}"))
+        facts()
+            .child(fact("Memory footprint", footprint.clone()))
+            .child(fact("Resident memory", resident.clone()))
             .debug_selector(move || format!("process-memory:{resident}:{footprint}"))
     }
 
@@ -546,17 +418,20 @@ impl HeldSample {
 
     fn view(&self, cx: &mut Context<LiveDashboard>) -> Div {
         let status = self.network_status();
-        let section = div()
-            .flex()
-            .flex_col()
-            .gap(px(8.0))
+        let written = self.transfer.as_ref().map(|transfer| {
+            let written = transfer.disk_written.and_then(|bytes| bytes.to_f64());
+            written.map_or_else(|| "Unavailable".into(), crate::live_board::binary_bytes)
+        });
+        let network = fact("Network", status.into())
+            .debug_selector(move || format!("process-network:{status}"));
+        // Only a recording that reads the bytes of sockets can leave some of them unattributed.
+        let connections = self.transfer.as_ref().filter(|_| self.network.is_some());
+        let section = facts()
             .child(self.memory_view())
-            .child(
-                note(format!("Network at held second · {status}"))
-                    .debug_selector(move || format!("process-network:{status}")),
-            )
+            .children(written.map(|written| fact("Disk written", written)))
+            .child(network)
             .children(self.network_rows().into_iter().map(NetworkReading::view))
-            .children(self.transfer.as_ref().map(|transfer| transfer.view(cx)));
+            .children(connections.map(|transfer| transfer.view(cx)));
         #[cfg(feature = "automation")]
         let section = section.children(self.descriptors.as_ref().map(|page| page.view(cx)));
         section
@@ -659,15 +534,7 @@ impl Transfer {
             "Unattributed to a connection · Received {} · Sent {}",
             reading.unattributed_received, reading.unattributed_sent
         );
-        let mut section = div()
-            .flex()
-            .flex_col()
-            .gap(px(6.0))
-            .child(note(remaining))
-            .child(note(format!(
-                "Disk writes · {} · No file link established",
-                reading.disk_written
-            )));
+        let mut section = div().flex().flex_col().gap(px(6.0)).child(note(remaining));
         if reading.connections == 0 {
             return section;
         }
@@ -825,26 +692,27 @@ fn process_detail_identity(member: &Member) -> String {
     )
 }
 
-/// What the recording read of the process in the stretch searched.
+/// What the recording read of the process in the stretch searched, or at the second held.
 fn process_summary(detail: &Detail) -> Div {
-    let sampled = detail.sampled;
-    let exit = process_summary_exit(detail);
     let rate = process_summary_rate(detail);
-    // The table beside it counts in cores too, over the whole range.
-    let average = match sampled.percent_one_core() {
-        Some(percent) if percent < 10.0 => format!("{percent:.1}% of a core while it ran"),
-        Some(percent) => format!("{:.1} cores while it ran", percent / 100.0),
-        None => "–".into(),
+    let held = detail.held.is_some();
+    let cores = process_summary_cores(detail);
+    let cpu = match (held, cores) {
+        (_, None) => fact("Average CPU", "–".into()),
+        (true, Some(cores)) => fact("CPU", cores),
+        (false, Some(cores)) => fact("Average CPU", format!("{cores} while it ran")),
     };
-    let located = [detail.cpu.user.located_ns, detail.cpu.system.located_ns];
-    let time = match located {
-        [Some(user), Some(system)] => format!(
-            "{}, {} of it in macOS",
-            seconds_text(user.saturating_add(system)),
-            seconds_text(system)
-        ),
-        _ => "–".into(),
-    };
+    let cpu = cpu.debug_selector(move || format!("process-rate:{rate}"));
+    if held {
+        let exited = detail.cpu.exited;
+        return facts()
+            .children(exited.then(|| fact("Ran", "Exited in this second".into())))
+            .child(cpu);
+    }
+
+    let ran = process_summary_ran(detail);
+    let time = process_summary_time(detail);
+    let sampled = detail.sampled;
     let coverage = format!(
         "process-coverage:{}:{}",
         sampled.measured, sampled.unavailable
@@ -853,17 +721,65 @@ fn process_summary(detail: &Detail) -> Div {
         "{} taken, {} missing",
         sampled.measured, sampled.unavailable
     );
-
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(4.0))
-        .child(fact("Average CPU", average).debug_selector(move || format!("process-rate:{rate}")))
+    facts()
+        .child(fact("Ran", ran.clone()).debug_selector(move || format!("process-ran:{ran}")))
+        .child(cpu)
         .child(
             fact("CPU time", time.clone()).debug_selector(move || format!("process-time:{time}")),
         )
+        .children(detail.observed.memory_highest.map(|bytes| {
+            let memory = process_memory(Some(bytes));
+            fact("Most memory", memory.clone())
+                .debug_selector(move || format!("process-memory-highest:{memory}"))
+        }))
         .child(fact("Readings", readings).debug_selector(move || coverage.clone()))
-        .child(fact("End", exit.to_owned()).debug_selector(move || format!("process-exit:{exit}")))
+}
+
+/// The cores the process used on average, counted as the table of Apps counts them, none where no
+/// change was measured.
+fn process_summary_cores(detail: &Detail) -> Option<String> {
+    let percent = detail.sampled.percent_one_core()?;
+    Some(if percent < 10.0 {
+        format!("{percent:.1}% of a core")
+    } else {
+        format!("{:.1} cores", percent / 100.0)
+    })
+}
+
+/// The CPU time the recording places in the stretch searched, a dash where it places none.
+fn process_summary_time(detail: &Detail) -> String {
+    let located = [detail.cpu.user.located_ns, detail.cpu.system.located_ns];
+    match located {
+        [Some(user), Some(system)] => format!(
+            "{}, {} of it in macOS",
+            seconds_text(user.saturating_add(system)),
+            seconds_text(system)
+        ),
+        _ => "–".into(),
+    }
+}
+
+/// When the process ran, as far as its samples and its exit say.
+fn process_summary_ran(detail: &Detail) -> String {
+    let exited = detail.cpu.exited;
+    let Some(seconds) = &detail.observed.seconds else {
+        return if exited {
+            "Too short for a reading, then exited".into()
+        } else {
+            "–".into()
+        };
+    };
+    let [first, last] = [seconds.start(), seconds.end()].map(|&second| clock(second, true));
+    let ran = if first == last {
+        first
+    } else {
+        format!("{first} – {last}")
+    };
+    if exited {
+        format!("{ran}, then exited")
+    } else {
+        ran
+    }
 }
 
 /// Whether the recording holds what the process used over its whole life, which only a trial
@@ -894,6 +810,11 @@ fn process_lifetime(detail: &Detail) -> Div {
         .child(counter_row("CPU time", "Lifetime", "Located", "Unplaced"))
         .child(counter_values("User", &detail.cpu.user))
         .child(counter_values("System", &detail.cpu.system))
+}
+
+/// The lines of a card, one under another.
+fn facts() -> Div {
+    div().flex().flex_col().gap(px(4.0))
 }
 
 /// One line of the card, its `label` before what it reads.

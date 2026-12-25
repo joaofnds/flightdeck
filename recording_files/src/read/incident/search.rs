@@ -9,6 +9,7 @@ use super::{
 };
 use crate::open_file::{DecodedSecond, OpenTables};
 use crate::read::ReadingName;
+use crate::read::apps::process_key;
 use crate::second::Tick;
 
 mod ranking;
@@ -36,6 +37,14 @@ pub struct Member {
     pub memory_bytes: Option<u64>,
 }
 
+impl Member {
+    /// The process as an owner of its own readings, by the key a ranking of processes gives it.
+    #[must_use]
+    pub fn owner(&self) -> (KeyKind, Vec<u8>) {
+        process_key(self.boot, &self.identity, &self.group.executable)
+    }
+}
+
 #[derive(Debug)]
 pub struct Matches {
     /// The members that used the most CPU time, the busiest first.
@@ -44,6 +53,9 @@ pub struct Matches {
     pub truncated: bool,
     /// Some matching observations lacked the kernel identity needed to select a lifetime.
     pub unidentified: bool,
+    /// The oldest second searched, on the recording's clock, none where the search read none. The
+    /// result stands until the recording deletes it.
+    pub first_stamp: Option<u64>,
 }
 
 pub const MEMBERS_MAX: usize = 128;
@@ -140,6 +152,7 @@ fn search_parts(
     let text = text.trim();
     let name = text.to_lowercase();
     let mut ranking = Ranking::new(text.parse::<i32>().ok());
+    let mut first_stamp = None;
     // What a process used adds up over files, which only the order they were recorded in allows.
     for index in parts.recorded_order() {
         if cancelled() {
@@ -157,7 +170,8 @@ fn search_parts(
             if cancelled() {
                 return Ok(None);
             }
-            if includes(tables, tick, seconds, held, parts.kept_from()) {
+            if let Some(stamp) = included(tables, tick, seconds, held, parts.kept_from()) {
+                first_stamp = Some(first_stamp.unwrap_or(stamp).min(stamp));
                 observe_second(&file, (tick, second), &mut observed)?;
             }
         }
@@ -167,20 +181,23 @@ fn search_parts(
     if cancelled() {
         return Ok(None);
     }
-    Ok(Some(ranking.finish()))
+    Ok(Some(ranking.finish(first_stamp)))
 }
 
-fn includes(
+/// The place of `tick` on the recording's clock, none where the search leaves it out.
+fn included(
     tables: &OpenTables,
     tick: &Tick,
     seconds: &Range<u64>,
     held: Option<&ReadingName>,
     kept_from: u64,
-) -> bool {
+) -> Option<u64> {
     let reading = super::place_of(tables, tick).name();
-    seconds.contains(&reading.wall_second)
+    let stamp = stamp_of(tables.retention_offset_ns, tick.continuous_ns);
+    let searched = seconds.contains(&reading.wall_second)
         && held.is_none_or(|held| *held == reading)
-        && stamp_of(tables.retention_offset_ns, tick.continuous_ns) >= kept_from
+        && stamp >= kept_from;
+    searched.then_some(stamp)
 }
 
 /// Adds what `second` says of each process a sample, start, exec or exit names to `observed`,

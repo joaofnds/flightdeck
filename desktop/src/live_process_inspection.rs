@@ -1,6 +1,6 @@
 //! An explicit search of the interval the person was looking at when they left
 //! the charts. A live append must never move a result out from under a click.
-use std::ops::Range;
+use std::ops::{Range, RangeInclusive};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -98,7 +98,37 @@ struct Inspection {
 struct Detail {
     sampled: SampledCPU,
     cpu: LifetimeCPU,
+    observed: Observed,
+    /// The oldest second it was read from, on the recording's clock.
+    first_stamp: Option<u64>,
     held: Option<HeldSample>,
+}
+
+/// What the samples of a process say of it together, over the stretch searched.
+#[derive(Default)]
+struct Observed {
+    /// From the first wall second it was sampled in to the last, none where no tick sampled it.
+    seconds: Option<RangeInclusive<u64>>,
+    /// Its highest memory footprint, none where no sample read one.
+    memory_highest: Option<u64>,
+}
+
+impl Observed {
+    fn add(&mut self, row: &Observation) {
+        let Record::Sample { usage, .. } = &row.record else {
+            return;
+        };
+        let second = row.place.name().wall_second;
+        self.seconds = Some(match &self.seconds {
+            Some(seconds) => second.min(*seconds.start())..=second.max(*seconds.end()),
+            None => second..=second,
+        });
+        if usage.has(FOOTPRINT_BYTES)
+            && let Ok(bytes) = u64::try_from(usage.values[FOOTPRINT_BYTES])
+        {
+            self.memory_highest = self.memory_highest.max(Some(bytes));
+        }
+    }
 }
 
 #[derive(Default)]
@@ -181,6 +211,8 @@ enum Answer {
 struct Work {
     path: PathBuf,
     kept_from: Result<Option<u64>, ReadError>,
+    /// The oldest second the list or the card shown was read from, on the recording's clock.
+    first_stamp: Option<u64>,
     seconds: Range<u64>,
     held: Option<ReadingName>,
     #[cfg(all(test, feature = "automation"))]
@@ -255,6 +287,18 @@ impl LiveDashboard {
         let reads = self.process_reads.borrow();
         let inspection = reads.inspection.as_ref()?;
         Some(inspection.request().is_none())
+    }
+
+    /// The list the process search shows, which goes once another takes its place.
+    #[cfg(test)]
+    pub(crate) fn processes_listed_test(&self) -> Option<std::rc::Weak<Matches>> {
+        let reads = self.process_reads.borrow();
+        reads
+            .inspection
+            .as_ref()?
+            .matches
+            .as_ref()
+            .map(Rc::downgrade)
     }
 
     pub(crate) fn leave_processes(&mut self) {
@@ -345,8 +389,8 @@ impl LiveDashboard {
         if !text.is_empty() {
             field.update(cx, |field, cx| field.replace(&text, window, cx));
         }
-        let subscription = cx.observe(&field, |page, field, cx| {
-            page.process_search_changed(&field, cx);
+        let subscription = cx.observe_in(&field, window, |page, field, window, cx| {
+            page.process_search_changed(&field, window, cx);
         });
         window.focus(&field.focus_handle(cx), cx);
         self.process_reads.borrow_mut().inspection = Some(Box::new(Inspection {
@@ -381,30 +425,33 @@ impl LiveDashboard {
         });
     }
 
-    fn process_search_changed(&mut self, field: &Entity<TextInput>, cx: &mut Context<Self>) {
+    /// Searches for what `field` now holds. Enter over the results it already found presses the
+    /// first.
+    fn process_search_changed(
+        &mut self,
+        field: &Entity<TextInput>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let submitted = field.update(cx, |field, _| field.submission.take());
         let mut reads = self.process_reads.borrow_mut();
         let Some(panel) = &mut reads.inspection else {
             return;
         };
-        let submitted = field
-            .update(cx, |field, _| field.submission.take())
-            .is_some();
         let text = &field.read(cx).text.content;
         if panel.text != *text {
             panel.text.clone_from(text);
             panel.reset();
-        } else if submitted
-            && panel
-                .matches
-                .as_ref()
-                .is_some_and(|list| !list.members.is_empty())
-        {
-            panel.select(0);
-        } else {
+            reads.stop_work();
+            cx.notify();
             return;
         }
-        reads.stop_work();
-        cx.notify();
+        let listed = panel.matches.as_ref();
+        let listed = listed.is_some_and(|list| !list.members.is_empty());
+        drop(reads);
+        if submitted.is_some() && listed {
+            self.process_follow(0, window, cx);
+        }
     }
 
     /// A search keeps the decoder's one slot even across a close and reopen. Only the most recent
@@ -448,6 +495,7 @@ impl LiveDashboard {
             reveal: panel.reveal,
             path: path.into(),
             kept_from: panel.kept_from,
+            first_stamp: panel.first_stamp(),
             seconds: panel.seconds.clone(),
             held: panel.held,
             #[cfg(all(test, feature = "automation"))]
@@ -557,6 +605,12 @@ impl Inspection {
         self.error = None;
     }
 
+    /// The oldest second the list or the card was read from, on the recording's clock.
+    fn first_stamp(&self) -> Option<u64> {
+        let detail = self.detail.as_ref().and_then(|detail| detail.first_stamp);
+        detail.or_else(|| self.matches.as_ref()?.first_stamp)
+    }
+
     fn request(&self) -> Option<Request> {
         if self.window.is_some() && self.held.is_none() {
             return None;
@@ -582,10 +636,30 @@ impl Work {
         // A changed cutoff invalidates the list and the detail together.
         // Never publish the answer of a read that crossed that change.
         let cutoff = recording_files::read::kept_from(&self.path);
-        if cutoff != self.kept_from {
-            return Ok(Some(Answer::Changed(cutoff)));
+        let first_stamp = match &answer {
+            Ok(Some(Answer::Found(matches))) => matches.first_stamp,
+            Ok(Some(Answer::Inspected(detail))) => detail.first_stamp,
+            Ok(Some(Answer::Retained)) => self.first_stamp,
+            Ok(Some(Answer::Changed(_)) | None) | Err(_) => None,
+        };
+        if cutoff == self.kept_from || self.expires_nothing(cutoff, first_stamp) {
+            answer
+        } else {
+            Ok(Some(Answer::Changed(cutoff)))
         }
-        answer
+    }
+
+    /// Whether the cutoff moved to `cutoff` only as the recording aged, past seconds older than
+    /// `first_stamp`, so it takes none of those the answer was read from.
+    fn expires_nothing(
+        &self,
+        cutoff: Result<Option<u64>, ReadError>,
+        first_stamp: Option<u64>,
+    ) -> bool {
+        let (Ok(Some(before)), Ok(Some(after))) = (self.kept_from, cutoff) else {
+            return false;
+        };
+        first_stamp.is_some_and(|first| before < after && after <= first)
     }
 
     fn read(&self) -> Result<Option<Answer>, ReadError> {
@@ -637,6 +711,7 @@ impl Work {
         let mut incident =
             Incident::for_process(&self.path, selection, member.boot, &member.identity)?;
         let mut held = self.held.map(|_| HeldSample::default());
+        let mut observed = Observed::default();
         #[cfg(feature = "automation")]
         let mut observation = None;
         for _page in 0..incident.pages_max() {
@@ -644,6 +719,9 @@ impl Work {
                 return Ok(None);
             }
             let page = incident.page()?;
+            for row in &page.rows {
+                observed.add(row);
+            }
             if let Some(sample) = &mut held {
                 for row in &page.rows {
                     sample.observe(row, flows)?;
@@ -673,6 +751,8 @@ impl Work {
                 return Ok(Some(Answer::Inspected(Box::new(Detail {
                     sampled: page.sampled,
                     cpu,
+                    observed,
+                    first_stamp: page.first_stamp,
                     held,
                 }))));
             };

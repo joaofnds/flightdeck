@@ -8,8 +8,10 @@ use super::{
     Body, Detail, Inspection, LifetimeAmount, LiveDashboard, MINIMUM_REASON, NO_READING,
     READING_COUNTERS, SEARCHING, counter_values_texts, duration, group_name, owner_name,
     placement_labels, placement_split, process_detail_identity, process_detail_title,
-    process_summary_minimum, process_summary_rate, process_summary_status, process_summary_total,
-    result_row_context, result_row_use, results_caption, time_exact,
+    process_memory, process_summary_minimum, process_summary_ran, process_summary_rate,
+    process_summary_status, process_summary_total,
+    results::{result_row_context, result_row_use, results_caption},
+    time_exact,
 };
 
 impl LiveDashboard {
@@ -46,8 +48,8 @@ impl LiveDashboard {
     }
 
     /// Does what a press on the control of the process search `press` names does, and for
-    /// search leaves the field holding `text`, and for open presses the row of the result whose
-    /// key reads `text`. Refuses a control the search does not show.
+    /// search leaves the field holding `text`, and for the result whose key reads `text`, for
+    /// follow presses its row and for open its Details. Refuses a control the search does not show.
     pub(crate) fn process_press(
         &mut self,
         press: &str,
@@ -59,11 +61,15 @@ impl LiveDashboard {
             return Err("the page shows no process search; open it with process find".into());
         };
         match press {
-            "open" => {
+            "follow" | "open" => {
                 let Some(index) = self.process_press_listed(text) else {
                     return Err(format!("the search lists no process {text}"));
                 };
-                self.process_open(index, window, cx);
+                if press == "follow" {
+                    self.process_follow(index, window, cx);
+                } else {
+                    self.process_open(index, window, cx);
+                }
             }
             "search" => self.process_press_search(text, window, cx),
             _ => {
@@ -81,6 +87,7 @@ impl LiveDashboard {
     fn process_press_control(&mut self, press: &str, window: &mut Window, cx: &mut Context<Self>) {
         match press {
             "apps" => self.process_back(window, cx),
+            "graphs" => self.process_follow_shown(window, cx),
             "results" => self.process_results_back(window, cx),
             "retry" => self.process_retry(cx),
             "whole-range" => self.process_whole_range(window, cx),
@@ -125,6 +132,7 @@ impl Inspection {
         let body = self.body();
         let shown = [
             ("apps", true),
+            ("graphs", self.results_back_shown()),
             ("results", self.results_back_shown()),
             ("whole-range", self.whole_range_available()),
             ("retry", matches!(body, Body::Failed(_))),
@@ -189,6 +197,8 @@ fn report_detail(member: &Member, detail: Option<&Detail>) -> Value {
         "minimum_reason": process_summary_minimum(detail).then_some(MINIMUM_REASON),
         "placement": placement_split(detail).map(placement_labels),
         "rate": process_summary_rate(detail),
+        "ran": process_summary_ran(detail),
+        "memory_highest": detail.observed.memory_highest.map(|bytes| process_memory(Some(bytes))),
         "status": process_summary_status(detail),
         "counters": counters,
         "memory": detail.held.as_ref().map(|held| {

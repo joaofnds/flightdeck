@@ -158,10 +158,11 @@ gives the key of a process.
 card. While the search is open `page` answers under `process` the stretch it
 searches, its text, the controls it shows, then its notice, the results it lists, the busiest
 first with the CPU time and the most memory of each, or the card of the process picked from them. `process search TEXT` leaves the search field holding the
-text, `process open PROCESS_KEY` presses the result with the key it answers under `process`,
-and `process` with a word of `controls` presses that control: `apps` goes back to the page
-behind, `results` to the results, `whole-range` searches past the held second, and `retry`
-reads again.
+text. `process follow PROCESS_KEY` presses the row of the result with the key it answers under
+`process`, which goes back to a page of graphs with that process alone in them, and `process open
+PROCESS_KEY` presses the row's Details, which opens the card. `process` with a word of `controls`
+presses that control: `apps` goes back to the page behind, `results` to the results, `graphs` from
+the card to the graphs, `whole-range` searches past the held second, and `retry` reads again.
 
 With a second held, `page` reports the process card's `process.detail.memory`.
 `resident` and `footprint` give the displayed readings. `resident_bytes` and
@@ -638,18 +639,20 @@ The last row of that list searches every process by executable name or exact PID
 for a sample too, and says when each was seen. Over a range longer
 than an hour it covers the newest hour and says so. With a second held it covers that second, and
 **Whole range** goes back to the range. The interval stays fixed while you search. The list
-shows up to 128 matches. Narrow the search to find a job beyond the limit. On a process's card the
+shows up to 128 matches, the ones that used most CPU, with a bar for when each ran. Narrow the search
+to find a job beyond the limit. Press a match to follow that process alone through every graph, or
+its **Details** to open its card, where **Show in graphs** does the same. On the card the
 boot and kernel ID distinguish processes that reused a PID. A recorded start or executable change can
 identify a short job even if it ended before the next sample.
 
-To find which instance of a program grew, hold a second and select a result.
-**Resident** shows the process's resident memory and **Footprint** shows the
-physical memory macOS charged to it. Both can be read on the first sample.
+To find which instance of a program grew, hold a second and open a result's **Details**.
+**Resident memory** shows the memory it had in RAM and **Memory footprint** the
+memory macOS charged to it. Both can be read on the first sample.
 Use **Back to results** to compare another instance at the same second.
 To compare across seconds, check that the boot and kernel ID still match.
 
-The card shows the CPU the process used while it ran in the interval, and in a trial
-recording the evidence of its whole life. **Located** is time attributed by samples.
+The card shows when the process ran in the interval, the CPU it used while it ran and its most
+memory, and in a trial recording the evidence of its whole life. **Located** is time attributed by samples.
 **Unplaced** is the remaining verified CPU time that cannot be assigned to a second or App.
 The rate uses only measured changes. A job that started and exited between two ticks has the
 rate of the second that holds its exit. In a [trial
