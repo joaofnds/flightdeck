@@ -326,6 +326,18 @@ fn a_narrow_window_keeps_the_search_that_leaves_out_rows(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+fn a_large_graph_always_says_what_its_points_stand_for(cx: &mut TestAppContext) {
+    // Goal: a reading beside the title that the line doesn't reach is explained where it is read,
+    // and no other graph repeats the words.
+    // Method: open Everything, whose processor graph is large, with the pointer on no graph.
+    let mut board = Board::open(cx, "board-input-points");
+
+    assert!(board.shows("board-points:board-cpu"));
+    assert!(!board.shows("board-points:board-disk"));
+    board.close();
+}
+
+#[gpui::test]
 fn a_letter_typed_in_the_search_is_no_shortcut(cx: &mut TestAppContext) {
     // Goal: a name can hold the letter that opens the ranges.
     // Method: type that letter in the field.

@@ -409,15 +409,20 @@ impl LiveDashboard {
         (frame, width): (&Frame, Pixels),
         cx: &Context<Self>,
     ) -> Div {
+        let large = self.board_large(&panel.id);
         if self.edit().is_none() {
             let heading = heading_row().child(Self::board_title(panel, cx));
-            return board_heading(heading, (panel, text), (frame, width));
+            return board_heading(heading, (panel, text, large), (frame, width));
         }
 
         let heading = module_heading(&panel.title)
             .right(px(REMOVE_ROOM))
             .overflow_hidden();
-        board_heading(heading, (panel, text), (frame, width - px(REMOVE_ROOM)))
+        board_heading(
+            heading,
+            (panel, text, large),
+            (frame, width - px(REMOVE_ROOM)),
+        )
     }
 
     /// The title of `panel`, which opens its Data table.
@@ -646,12 +651,16 @@ impl LiveDashboard {
 
     /// `reading`, which the heading of `panel` gives, with when it was taken.
     fn board_whole_when(&self, panel: &Panel, reading: String) -> String {
-        // Only a graph arranged large says when. One a tall window alone makes large has others as
-        // large around it, which would all repeat the same second.
-        if self.board_tall(&panel.id, Grid::of(self.board_width())) {
+        if self.board_large(&panel.id) {
             return format!("{reading} {}", self.board_when());
         }
         reading
+    }
+
+    /// Whether the graph `id` was arranged large, so its heading says what the others would all
+    /// repeat. One a tall window alone makes large has others as large around it.
+    fn board_large(&self, id: &str) -> bool {
+        self.board_tall(id, Grid::of(self.board_width()))
     }
 
     /// Whether the user points at a second or picked one. A range picked or a pause names none,
@@ -1143,10 +1152,12 @@ pub(super) fn plot_area(plot: Bounds<Pixels>) -> Bounds<Pixels> {
     )
 }
 
-/// `heading`, which the title of `panel` starts, and what the chart reads after it.
+/// `heading`, which the title of `panel` starts, and what the chart reads after it. A `large` one
+/// always says what its points stand for, since its heading reads one second and its line may stand
+/// elsewhere there.
 fn board_heading(
     heading: Div,
-    (panel, text): (&Panel, &ChartText),
+    (panel, text, large): (&Panel, &ChartText, bool),
     (frame, room): (&Frame, Pixels),
 ) -> Div {
     let heading = heading.children(text.reading.clone().map(|reading| {
@@ -1172,6 +1183,10 @@ fn board_heading(
         return heading.child(trailing.children(note).debug_selector(move || selector));
     }
     let averages = averages_text(panel, frame.plot.size.width).filter(fits);
+    if large {
+        let selector = format!("board-points:{}", panel.id);
+        return heading.child(trailing.children(averages).debug_selector(move || selector));
+    }
     // The same words on every graph at once are noise, and only a reader of one needs them.
     heading.child(
         trailing
