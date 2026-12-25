@@ -317,7 +317,7 @@ impl LiveDashboard {
         } else if self.settings_retention_changeable() {
             "Older readings are deleted, and cannot be brought back."
         } else {
-            "Flightdeck only reads a recording you open, so this stays as it is."
+            "Set for the recording you opened, which Flightdeck never changes."
         }
     }
 
