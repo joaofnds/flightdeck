@@ -94,5 +94,7 @@ This document holds the rules they came down to. Check a page you build or chang
   half-drawn pages show only in the first.
 - Time every action over a full day, not only each page. Following one process took over 100 s
   there while each page settled in half a second.
+- Read the app's memory while each action runs, after a walk over every page. Listing a day's
+  processes took it to twice its limit for two seconds, and nothing on the page showed it.
 - Follow something that ran for under a second, and open the recording of a Mac that slept. Both draw
   a reading with nothing beside it.
