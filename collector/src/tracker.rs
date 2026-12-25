@@ -301,7 +301,8 @@ pub struct Tracker {
     known: Vec<Known>,
     watch_generation: u64,
     watch_diagnostics: WatchDiagnostics,
-    reuse_candidates: Vec<(i32, usize)>,
+    // One walk plus one fallback listing may precede the same drain.
+    discoveries: Vec<Discovery>,
     scans: u64,
     throttle: Throttle,
     timers: Vec<Kevent>,
@@ -341,7 +342,7 @@ struct ProgramCapture<'a> {
 
 #[derive(Clone, Copy, Default)]
 struct Known {
-    /// The scan whose listing, or a walk after that listing, last found a process at this pid,
+    /// The scan whose listing, subsequent walk or exit last found a process at this pid,
     /// so the next listing takes a process a walk found as one it knew.
     found_in: u64,
     watch: watches::Watch,
@@ -349,6 +350,28 @@ struct Known {
     /// owner's watch still held it, zero for none, so the listing after that owner's exit
     /// watches the process without starting it again.
     started_unique_id: u64,
+}
+
+struct Discovery {
+    pid: i32,
+    report: bool,
+}
+
+// A walk and a fallback listing share the former space of one (pid, index) per slot.
+const _: () = assert!(size_of::<Discovery>() == 8);
+
+impl Known {
+    // Resolve duplicates while the PID is held. A later exec read may outlive it.
+    fn discover(
+        &mut self,
+        pid: i32,
+        reporting: bool,
+        diagnostics: &mut WatchDiagnostics,
+    ) -> Discovery {
+        let report = reporting && !self.follows(pid, diagnostics);
+        self.watch.exited = false;
+        Discovery { pid, report }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -551,9 +574,8 @@ impl Tracker {
             ));
         };
 
-        // A scan, a registration and a wait each hold at most one entry for every pid a
-        // listing holds, so each list gets the listing's capacity once and never grows. A wait
-        // takes up to EVENTS_PER_WAIT_MAX events too, so the eventlist holds at least that.
+        // Each registration fits one listing. The same receipt buffer also
+        // takes up to EVENTS_PER_WAIT_MAX notices per wait.
         let listing = processes::pid_list(limits.process_limit);
         let capacity = listing.capacity();
         let known_count = usize::try_from(processes::PID_MAX).map_err(io::Error::other)? + 1;
@@ -571,7 +593,7 @@ impl Tracker {
             known: vec![Known::default(); known_count],
             watch_generation: 0,
             watch_diagnostics: WatchDiagnostics::default(),
-            reuse_candidates: Vec::with_capacity(capacity),
+            discoveries: Vec::with_capacity(2 * capacity),
             scans: 0,
             throttle: Throttle::new(timebase.ticks(interval_ns)?),
             timers: Vec::with_capacity(TIMER_COUNT_MAX),
@@ -595,7 +617,8 @@ impl Tracker {
         } else {
             tracker.events.reserve_exact(limits.events_per_tick_max);
         }
-        tracker.rescan(&mut Meter::default(), None)?;
+        tracker.rescan()?;
+        tracker.look_end(&mut Meter::default(), None)?;
         tracker.newest = walk::newest_listed(timebase, &tracker.listing)?;
 
         assert_eq!(1, tracker.scans);
@@ -731,10 +754,7 @@ impl Tracker {
         assert!(!self.failed, "a call to the tracker failed before");
         self.failed = true;
 
-        meter.measure(Source::Scans, || {
-            self.compare(listing)?;
-            self.observe_reused_pids()
-        })?;
+        meter.measure(Source::Scans, || self.compare(listing))?;
         self.counts.listing_rescans += 1;
         self.look_end(meter, capture)?;
 
@@ -891,23 +911,17 @@ impl Tracker {
         &self.listing
     }
 
-    fn rescan(
-        &mut self,
-        meter: &mut Meter,
-        capture: Option<&mut ProgramCapture<'_>>,
-    ) -> io::Result<()> {
+    fn rescan(&mut self) -> io::Result<()> {
         let scans = self.scans;
         let capacity = self.listing.capacity();
-        let mut listing = std::mem::take(&mut self.listing);
-        let scanned = meter.measure(Source::Scans, || {
-            processes::list_pids(&mut listing)?;
-            self.compare(&listing)
-        });
+        processes::list_pids(&mut self.listing)?;
+        let listing = std::mem::take(&mut self.listing);
+        let scanned = self.compare(&listing);
         self.listing = listing;
         assert_eq!(capacity, self.listing.capacity());
         scanned?;
         assert_eq!(scans + 1, self.scans);
-        self.look_end(meter, capture)
+        Ok(())
     }
 
     /// Ends a look, a walk or a listing compared: starts the interval to the next, reads the
@@ -915,77 +929,53 @@ impl Tracker {
     fn look_end(
         &mut self,
         meter: &mut Meter,
-        capture: Option<&mut ProgramCapture<'_>>,
+        mut capture: Option<&mut ProgramCapture<'_>>,
     ) -> io::Result<()> {
         self.throttle.looked(clock::now());
-        self.read_starts(meter, capture)?;
-        self.submit_watches(meter)
+        // A short walk and its listing can find disjoint sets of children. Register
+        // at most one listing's worth at once, as the receipt and stream buffers require.
+        for _ in 0..2 {
+            self.read_starts(meter, capture.as_deref_mut())?;
+            self.submit_watches(meter)?;
+            if self.discoveries.is_empty() {
+                return Ok(());
+            }
+        }
+        unreachable!("one walk and one listing fit two registrations")
     }
 
     fn compare(&mut self, listing: &[i32]) -> io::Result<()> {
         assert!(listing.len() < self.changes.capacity());
-        assert!(self.starts.is_empty());
-        // The exits queued before are read, so each known pid's `exited` is current.
-        assert!(self.exits.is_empty());
+        assert!(self.discoveries.len() <= self.changes.capacity());
         let previous = self.scans;
         self.scans += 1;
         let reporting = previous > 0;
-        self.changes.clear();
-        self.reuse_candidates.clear();
-
         for &pid in listing {
             let index = known_index(pid, self.known.len())?;
             let known = &mut self.known[index];
             if known.found_in == self.scans {
-                // A pid the listing already held names the process compared there.
                 continue;
             }
 
             assert!(known.found_in <= previous);
-            let listed_before = if reporting {
-                known.found_in == previous
-            } else {
-                false
-            };
-
+            let listed_before = reporting && known.found_in == previous;
             known.found_in = self.scans;
             if listed_before {
-                if known.watch.exited {
-                    push_without_growing(&mut self.reuse_candidates, (pid, index));
-                }
-            } else {
-                known.watch.exited = false;
-                push_without_growing(&mut self.changes, watch(index));
-                if reporting {
-                    push_without_growing(&mut self.starts, pid);
+                // A zombie holds the PID until reap. Only a live replacement can
+                // start at a PID whose previous owner we saw exit.
+                if !known.watch.exited || !processes::is_alive(pid)? {
+                    continue;
                 }
             }
+            let discovery = known.discover(pid, reporting, &mut self.watch_diagnostics);
+            push_without_growing(&mut self.discoveries, discovery);
         }
-
-        // A pid adds a watch or becomes a candidate, never both, so the candidates' watches fit.
-        assert!(self.changes.len() + self.reuse_candidates.len() <= listing.len());
         self.forks_looked = self.counts.forks;
         Ok(())
     }
 
-    fn observe_reused_pids(&mut self) -> io::Result<()> {
-        assert!(self.changes.len() + self.reuse_candidates.len() <= self.changes.capacity());
-
-        for &(pid, index) in &self.reuse_candidates {
-            assert!(self.known[index].watch.exited);
-            assert_eq!(self.scans, self.known[index].found_in);
-            if processes::is_alive(pid)? {
-                self.known[index].watch.exited = false;
-                push_without_growing(&mut self.changes, watch(index));
-                push_without_growing(&mut self.starts, pid);
-            }
-        }
-
-        Ok(())
-    }
-
-    /// Ends a wake that returned `count` events, recorded from `first` on: reads its execs and
-    /// exits, then looks for new processes or defers the look as the throttle steps.
+    /// Discover children first. The old notices still own the event buffer and their
+    /// watches until the execs and exits have been read and published.
     fn follow_until_wake_end(
         &mut self,
         first: usize,
@@ -993,6 +983,22 @@ impl Tracker {
         meter: &mut Meter,
         mut capture: Option<&mut ProgramCapture<'_>>,
     ) -> io::Result<()> {
+        self.throttle.woke(woke);
+        let looked = match self.throttle.step(clock::now()) {
+            Step::Look(cause) => {
+                match cause {
+                    Cause::Leading => self.counts.leading_walks += 1,
+                    Cause::Trailing => self.counts.trailing_walks += 1,
+                }
+                self.discover(meter)?;
+                true
+            }
+            Step::ArmAt(at_ticks) => {
+                push_without_growing(&mut self.timers, follow_until_timer(LOOK_TIMER, at_ticks)?);
+                false
+            }
+            Step::Wait => false,
+        };
         self.follow_until_read_execs(
             first..self.events.len(),
             count,
@@ -1003,20 +1009,8 @@ impl Tracker {
             meter.measure(Source::Events, || self.batch_complete(first))?;
         }
         self.read_exits(meter, Noticed::OnExit)?;
-        self.throttle.woke(woke);
-
-        match self.throttle.step(clock::now()) {
-            Step::Look(cause) => {
-                match cause {
-                    Cause::Leading => self.counts.leading_walks += 1,
-                    Cause::Trailing => self.counts.trailing_walks += 1,
-                }
-                self.look(meter, capture)?;
-            }
-            Step::ArmAt(at_ticks) => {
-                push_without_growing(&mut self.timers, follow_until_timer(LOOK_TIMER, at_ticks)?);
-            }
-            Step::Wait => {}
+        if looked {
+            self.look_end(meter, capture)?;
         }
         Ok(())
     }
@@ -1057,24 +1051,23 @@ impl Tracker {
         meter: &mut Meter,
         mut capture: Option<&mut ProgramCapture<'_>>,
     ) -> io::Result<()> {
-        if self.starts.is_empty() {
+        assert!(self.starts.is_empty());
+        self.changes.clear();
+        if self.discoveries.is_empty() {
             return Ok(());
         }
 
         let first = self.events.len();
         let room = self.batch_room();
         meter.measure(Source::StartReads, || {
-            // A listing that missed a known process, or a walk, can queue it again.
-            let mut kept = 0;
-            for position in 0..self.starts.len() {
-                let pid = self.starts[position];
-                let index = known_index(pid, self.known.len())?;
-                if !self.known[index].follows(pid, &mut self.watch_diagnostics) {
-                    self.starts[kept] = pid;
-                    kept += 1;
+            let count = self.discoveries.len().min(self.changes.capacity());
+            for discovery in self.discoveries.drain(..count) {
+                let index = known_index(discovery.pid, self.known.len())?;
+                push_without_growing(&mut self.changes, watch(index));
+                if discovery.report {
+                    push_without_growing(&mut self.starts, discovery.pid);
                 }
             }
-            self.starts.truncate(kept);
             self.newest = walk::newest_after(self.newest, &self.starts);
 
             for pid in self.starts.drain(..) {
@@ -1236,6 +1229,11 @@ impl Tracker {
                     &mut self.event_scratch,
                     &mut self.counts,
                     &mut self.exits,
+                    |pid, notice| {
+                        let index = known_index(pid, self.known.len())?;
+                        self.known[index].note_exit(notice, self.scans);
+                        Ok(())
+                    },
                 )?;
                 Ok(Some((woke, count)))
             })
@@ -1412,6 +1410,7 @@ fn follow_until_handle(
     scratch: &mut EventObservation,
     counts: &mut Counts,
     exits: &mut Vec<usize>,
+    mut note_exit: impl FnMut(i32, &Kevent) -> io::Result<()>,
 ) -> io::Result<Wake> {
     assert!(eventlist.len() <= EVENTS_PER_WAIT_MAX);
     assert!(exits.is_empty());
@@ -1452,6 +1451,7 @@ fn follow_until_handle(
                 )?;
             }
             if event.fflags & NOTE_EXIT != 0 {
+                note_exit(pid, event)?;
                 push_without_growing(exits, position);
             }
             if event.fflags & NOTE_FORK != 0 {
@@ -2088,6 +2088,7 @@ pub(crate) mod tests {
             &mut scratch,
             &mut counts,
             &mut exits,
+            |_, _| Ok(()),
         );
 
         Handled {

@@ -8,7 +8,7 @@
 use std::io;
 
 use super::{
-    Kevent, Known, Meter, ProgramCapture, Source, Tracker, known_index, push_without_growing, watch,
+    Discovery, Known, Meter, Source, Tracker, WatchDiagnostics, known_index, push_without_growing,
 };
 use crate::clock::Timebase;
 use crate::processes::{self, Unreadable};
@@ -79,57 +79,40 @@ pub(super) fn newest_listed(timebase: Timebase, listing: &[i32]) -> io::Result<i
 }
 
 impl Tracker {
-    /// Looks for the processes the forks since the last look started: walks the pids past the
-    /// newest one known, and lists every pid where the walk accounted for fewer pids than those
-    /// forks.
-    pub(super) fn look(
-        &mut self,
-        meter: &mut Meter,
-        mut capture: Option<&mut ProgramCapture<'_>>,
-    ) -> io::Result<()> {
+    /// Resolve PID presence and reuse before slower reads can outlive a child.
+    /// The old watch stays active until its exec and exit have used its identity.
+    pub(super) fn discover(&mut self, meter: &mut Meter) -> io::Result<()> {
+        assert!(self.discoveries.is_empty());
         assert!(self.forks_looked <= self.counts.forks);
-
         let forks = self.counts.forks - self.forks_looked;
-        let accounted = meter.measure(Source::Scans, || self.walk())?;
-        self.forks_looked = self.counts.forks;
-        self.look_end(meter, capture.as_deref_mut())?;
-
-        if accounted < forks {
-            self.counts.short_walk_rescans += 1;
-            self.rescan(meter, capture)?;
-        }
-        Ok(())
-    }
-
-    /// Walks the pids past the newest one known, queuing each new process as a start and a
-    /// watch, moves the newest pid known to the last it found, and gives how many pids the walk
-    /// accounted for up to it.
-    fn walk(&mut self) -> io::Result<u64> {
-        assert!(self.starts.is_empty());
-        assert!(self.exits.is_empty());
-        self.changes.clear();
-
-        let walked = walk_pids(
-            Pids {
-                known: &mut self.known,
-                scans: self.scans,
-                changes: &mut self.changes,
-                starts: &mut self.starts,
-            },
-            self.newest,
-        )?;
-        self.newest = walked.newest;
-        Ok(walked.accounted_to_last_found)
+        meter.measure(Source::Scans, || {
+            let walked = walk_pids(
+                Pids {
+                    known: &mut self.known,
+                    scans: self.scans,
+                    discoveries: &mut self.discoveries,
+                    diagnostics: &mut self.watch_diagnostics,
+                    limit: self.changes.capacity(),
+                },
+                self.newest,
+            )?;
+            self.newest = walked.newest;
+            self.forks_looked = self.counts.forks;
+            if walked.accounted_to_last_found < forks {
+                self.counts.short_walk_rescans += 1;
+                self.rescan()?;
+            }
+            Ok(())
+        })
     }
 }
 
-/// What a walk reads and fills: the known pids, as the listing of scan `scans` and the walks
-/// since left them, and the watches and starts it queues.
 struct Pids<'a> {
     known: &'a mut [Known],
     scans: u64,
-    changes: &'a mut Vec<Kevent>,
-    starts: &'a mut Vec<i32>,
+    discoveries: &'a mut Vec<Discovery>,
+    diagnostics: &'a mut WatchDiagnostics,
+    limit: usize,
 }
 
 /// Where a walk ended: the newest pid it found, or the one it started past, and the pids it
@@ -146,16 +129,17 @@ fn walk_pids(pids: Pids<'_>, mut newest: i32) -> io::Result<Walked> {
     let Pids {
         known,
         scans,
-        changes,
-        starts,
+        discoveries,
+        diagnostics,
+        limit,
     } = pids;
     let mut pid = newest;
     let mut empty_in_a_row = 0;
     let mut accounted = 0;
     let mut accounted_to_last_found = 0;
-    // Each step queues at most one watch and one start, so a walk of as many steps as the
-    // change list holds never grows it or the start list, which holds as many.
-    for _step in 0..changes.capacity() {
+    // Leave room for a full listing even when every probe succeeds.
+    assert!(2 * limit <= discoveries.capacity());
+    for _step in 0..limit {
         if empty_in_a_row == WALK_EMPTY_PIDS_MAX {
             break;
         }
@@ -175,18 +159,51 @@ fn walk_pids(pids: Pids<'_>, mut newest: i32) -> io::Result<Walked> {
             continue;
         }
 
-        empty_in_a_row = 0;
-        accounted += 1;
-        accounted_to_last_found = accounted;
-        newest = pid;
         known[index].found_in = scans;
-        known[index].watch.exited = false;
-        push_without_growing(changes, watch(index));
-        push_without_growing(starts, pid);
+        let discovery = known[index].discover(pid, true, diagnostics);
+        if discovery.report {
+            empty_in_a_row = 0;
+            accounted += 1;
+            accounted_to_last_found = accounted;
+            newest = pid;
+        }
+        push_without_growing(discoveries, discovery);
     }
 
     Ok(Walked {
         newest,
         accounted_to_last_found,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finding_a_known_owner_again_does_not_account_for_a_fork() {
+        // Limit the walk to our own PID after a listing omitted it. Counting that
+        // PID would suppress the fallback listing for the actual child.
+        let mut tracker = super::super::tests::tracker_with_event_capacity(1);
+        let pid = processes::own_pid().unwrap();
+        let mut meter = Meter::default();
+        tracker.observe(&[], &mut meter).unwrap();
+        tracker.observe(&[pid], &mut meter).unwrap();
+        tracker.observe(&[], &mut meter).unwrap();
+
+        let walked = walk_pids(
+            Pids {
+                known: &mut tracker.known,
+                scans: tracker.scans,
+                discoveries: &mut tracker.discoveries,
+                diagnostics: &mut tracker.watch_diagnostics,
+                limit: 1,
+            },
+            pid - 1,
+        )
+        .unwrap();
+
+        assert_eq!(0, walked.accounted_to_last_found);
+        assert_eq!(pid - 1, walked.newest);
+    }
 }

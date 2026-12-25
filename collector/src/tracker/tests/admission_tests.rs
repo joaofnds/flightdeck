@@ -390,19 +390,10 @@ fn retains_the_observation_prefix_and_counts_each_rejected_kind_once() {
     let before = tracker.counts();
 
     let allocations = crate::allocator_count::allocator_calls_in(|| {
-        let wake = follow_until_handle(
-            &tracker.eventlist[..notices.len()],
-            &mut tracker.events,
-            tracker.event_room,
-            &mut tracker.event_scratch,
-            &mut tracker.counts,
-            &mut tracker.exits,
-        )
-        .unwrap();
-        assert_eq!(Wake::default(), wake);
-        tracker
-            .read_exits(&mut Meter::default(), Noticed::OnExit)
+        let wake = tracker
+            .follow_until_wake(&mut Meter::default(), None, |_| Ok(notices.len()))
             .unwrap();
+        assert_eq!(Some(Wake::default()), wake);
         tracker
             .observe(&[second_pid], &mut Meter::default())
             .unwrap();

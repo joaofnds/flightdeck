@@ -99,7 +99,7 @@ impl Known {
     /// keeps the unique ID and changes the version, so only the unique ID is compared. A pid
     /// with neither costs no read, and an identity that cannot be read counts as new.
     pub(super) fn follows(&mut self, pid: i32, diagnostics: &mut WatchDiagnostics) -> bool {
-        let watched = self.watch.active && self.watch.verified;
+        let watched = self.watch.active && self.watch.verified && !self.watch.exited;
         if watched || self.started_unique_id != 0 {
             let unique_id = match read_watch_creation(pid, diagnostics) {
                 Some(creation) => creation.unique_id,
@@ -119,6 +119,15 @@ impl Known {
             }
         } else {
             false
+        }
+    }
+
+    /// Even if a listing missed the owner, its unreaped exit still holds the PID.
+    /// Mark it before discovery, keeping its identity for the pending exec and exit.
+    pub(super) fn note_exit(&mut self, notice: &Kevent, scans: u64) {
+        if self.watch.active && usize::try_from(self.watch.generation) == Ok(notice.udata) {
+            self.found_in = scans;
+            self.watch.exited = true;
         }
     }
 
