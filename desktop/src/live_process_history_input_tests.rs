@@ -389,7 +389,6 @@ fn an_exit_between_samples_has_exact_cpu_and_no_invented_rate(cx: &mut TestAppCo
 
     harness.driver.expect_readings(&[
         "process-detail:worker:42:1:42",
-        "process-coverage:0:0",
         "process-ran:Too short for a reading, then exited",
         "process-rate:Exited · No sampled rate · 0 measured · 0 unavailable",
         "process-split:0 ns:300000003 ns",

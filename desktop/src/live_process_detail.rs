@@ -786,16 +786,6 @@ fn process_summary(detail: &Detail) -> Div {
 
     let ran = process_summary_ran(detail);
     let time = process_summary_time(detail);
-    let sampled = detail.sampled;
-    let coverage = format!(
-        "process-coverage:{}:{}",
-        sampled.measured, sampled.unavailable
-    );
-    let missing = match sampled.unavailable {
-        0 => "none".to_owned(),
-        missing => missing.to_string(),
-    };
-    let readings = format!("{}, {missing} missing", sampled.measured);
     facts()
         .child(fact("Ran", ran.clone()).debug_selector(move || format!("process-ran:{ran}")))
         .child(cpu)
@@ -807,7 +797,18 @@ fn process_summary(detail: &Detail) -> Div {
             fact("Most memory", memory.clone())
                 .debug_selector(move || format!("process-memory-highest:{memory}"))
         }))
-        .child(fact("Readings", readings).debug_selector(move || coverage.clone()))
+        .children(process_summary_missing(detail))
+}
+
+/// How many readings of the process are missing, none where the recording holds every one.
+fn process_summary_missing(detail: &Detail) -> Option<Div> {
+    let [measured, missing] = [detail.sampled.measured, detail.sampled.unavailable];
+    if missing == 0 {
+        return None;
+    }
+    let of_all = format!("{missing} of {} readings", measured + missing);
+    let row = fact("Missing", of_all);
+    Some(row.debug_selector(move || format!("process-coverage:{measured}:{missing}")))
 }
 
 /// The cores the process used on average, counted as the table of Apps counts them, none where no
@@ -826,7 +827,7 @@ fn process_summary_time(detail: &Detail) -> String {
     let located = [detail.cpu.user.located_ns, detail.cpu.system.located_ns];
     match located {
         [Some(user), Some(system)] => format!(
-            "{}, {} of it in macOS",
+            "{}, {} of it in the kernel",
             seconds_text(user.saturating_add(system)),
             seconds_text(system)
         ),
