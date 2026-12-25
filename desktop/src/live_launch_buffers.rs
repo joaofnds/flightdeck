@@ -19,7 +19,7 @@ pub(crate) fn screen_buffers(window: &Window) -> Result<usize, String> {
 }
 
 fn layer(window: &Window) -> Result<Retained<CAMetalLayer>, String> {
-    let view = crate::live_plot_glide::window_view(window)?;
+    let view = crate::live_plot::stage::window_view(window)?;
     let layer = view.layer().ok_or("the window has no layer")?;
     layer
         .downcast::<CAMetalLayer>()

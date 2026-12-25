@@ -622,24 +622,21 @@ things follow, the last two by inference:
    Each span the window holds whole draws as one point at the mean of its readings, each counted
    for the seconds it covers, at the span's end. Since 2026-12-24 the user can have the point draw
    the span's busiest stretch or highest second instead (Ways to condense many seconds into one
-   point). The line waits for the newest span to finish.
-   A live chart reveals the segment to that point over one tick. Moving the axis alone reveals
-   only one second of a span, so the plot uncovers the remaining width over that same tick.
-   The left edge clips the previous drawing's completed points as they leave. Recomputing a
-   mean from the seconds still in view would change its height. Dropping the whole span would
-   cut off a segment still inside the plot. A range that has just opened has no previous drawing,
-   and until 2026-12-25 its line began at its first whole span, which left up to a point's width
-   of every plot empty beside the axis, as if the readings were missing. The line now starts at
-   the range's first second, at the height of what the range holds of the span it cuts, computed
-   once and then kept like any other point. Where the first second was missed it begins later. A
-   range that cuts a reading of many seconds holds none of that reading, so its line covers those
-   few seconds whether or not the recording has it. A missed tick breaks the line, no mean reaches
-   across it, and each side of the break draws the mean of its own readings in the span. After a
-   break the line starts level where its first second does, as at the range's first second. A
-   reading that covers more than one span, such as a ten-second reading older than sixteen
-   minutes, draws as it is. On a stacked chart, a span where an App starts or stops draws each
-   reading on every line, so each line stands on the one below it. Every chart drawn against the
-   clock draws this way, since they share one drawing. No filter and no squeezed axis.
+   point). The line waits for the newest span to finish, and the chart trails the clock by as much
+   (Decision 4), so every point is whole and at its final height before the plot reaches it. The
+   chart also reads and draws a few points older than its range, so the line crosses the left edge
+   and nothing there changes as it leaves. Until 2026-12-25 each point was fitted into the edges
+   instead. The plot uncovered a new segment over a tick, kept the points it had drawn at the
+   other edge, and worked out a first point from what the range held of the span it cut. Each edge
+   had a rule for each way a chart can move, and the owner met the ways without one as a chart that
+   was "eating chunks of seconds" at both of them. A line begins inside the plot only where the
+   recording does, or after a missed tick, and starts level where its first second does. A missed
+   tick breaks the line, no mean reaches across it, and each side of the break draws the mean of its
+   own readings in the span. A reading that covers more than one span, such as a ten-second reading
+   older than sixteen minutes, draws as it is. On a stacked chart, a span where an App starts or
+   stops draws each reading on every line, so each line stands on the one below it. Every chart
+   drawn against the clock draws this way, since they share one drawing. No filter and no squeezed
+   axis.
 
    Its costs:
    - A burst reaches the line only once a span it fills ends. By arithmetic, not measured: on a
@@ -655,8 +652,8 @@ things follow, the last two by inference:
      its readings, a new high in the newest span raises the axis before the line shows it, and
      above a burst shorter than a span the line leaves the headroom of the reading it no longer
      reaches. A board's chart scales to its points instead (Decision 5).
-   - The newest point takes one tick to come fully into view. At the other edge, an outgoing
-     point can keep the value axis raised while it still shapes the line. The legend, hover,
+   - The line shows a reading later than the headings do. A plot that draws a second as a point
+     trails the clock by 2.5 seconds, and one that draws ten as a point by 12.5. The legend, hover,
      Data table and held readings use the recording's exact values, but for a hover over a board's
      long range (Decision 5).
    - A span a missed tick splits draws each side's mean, so a reading alone between two missed
@@ -674,8 +671,10 @@ things follow, the last two by inference:
 2. **Follow the slope through a climb.** Levelling off at every reading makes steady changes
    look like steps. [The line renderer](../desktop/src/charts_trace.rs) uses the harmonic mean
    of adjacent slopes at a point and a horizontal tangent at a reversal. Each bend stays between
-   its endpoints. As the new segment enters, the preceding bend takes on the slope it shares
-   with that segment. The point keeps its measured height. Stacked areas use the same cuts on both
+   its endpoints. A bend takes the slope it shares with the segment after it, so a chart that draws
+   every second waits for one more before it shows a point, and no bend changes in view. Where points
+   stand for longer, that wait would be a point's length, so the bend follows the segment before it
+   alone. The point keeps its measured height. Stacked areas use the same cuts on both
    sides of a shared edge so a thin layer cannot cross the one below it.
 
 3. **Distinguish inactivity from missing evidence.** A CPU level with zero time in every
@@ -688,25 +687,49 @@ things follow, the last two by inference:
    no usable reading, missed ticks and changes of run break the line. An idle tick stays
    unavailable on inspection. Coarser summaries do not retain this distinction.
 
-4. **Glide between readings on a macOS layer.** The owner chose gliding over a step a second on
-   2026-12-22 ("I like gliding"), against a limit of 3% of one core for the visible app. At each
-   reading the plot draws its curves and time labels into one picture, and
-   [the layer](../desktop/src/live_plot_glide.rs) moves it to rest over the second in at most 20
-   steps, so the window draws once a reading however many steps it takes. On a MacBook Pro
-   Mac17,8 (M5 Pro), six charts over one minute in a window of 1320 by 900 took 5.2% of a core
-   when the window drew each step, 1.6% to 2.0% on layers and 0.9% to 1.5% standing still. Those
-   figures are the app's alone. WindowServer, which moves the layers, took 2.4% to 2.7% with the
-   charts still and 6.6% to 10.9% with them gliding.
+4. **The clock moves the charts, and nothing else does.** The owner chose gliding over a step a
+   second on 2026-12-22 ("I like gliding"), against a limit of 3% of one core for the visible app.
+   The first build moved each chart to rest over the second after a reading arrived. A chart then
+   depended on when that reading came, on whether the window drew it in time and on what lay over
+   it, and each case that went wrong got a rule of its own. On 2026-12-25 the owner had met charts
+   that stopped under the range's menu, that lost a column of cells at both ends for a second and
+   took it back, and that jumped after a scroll. They asked for the motion to be engineered "from
+   first principle ... even if we have to rewrite that shit from scratch".
+
+   Now where the right edge of a page's charts stands [follows from the clock
+   alone](../desktop/src/live_plot_time.rs). It trails the clock by the seconds a point stands for,
+   one more where each second is a point (Decision 2), and a half to two and a half seconds to spare
+   for a reading that comes late. All charts of a page share the edge, but for the small ones of the
+   Simple page, whose points are longer. Where the readings do stop, the edge waits at the last
+   whole point and makes up for it over 0.4 seconds once they go on. A chart that stops, for a hold,
+   a drag or a step, stops where it is.
+
+   Each chart draws pictures of a stretch of time a little longer than its range. While the page
+   stands still, [macOS moves them](../desktop/src/live_plot_stage.rs) on layers beneath everything
+   the window draws, by whole pixels and at most 30 times a second, for longer than the next reading
+   takes to come. The layers know nothing of the page, so a menu, a card, a line under the pointer
+   or a busy app cannot stop them. While anything on the page changes places, as in a scroll or a
+   resize, [the window draws the same pictures itself](../desktop/src/live_plot_surface.rs) in the
+   same frame as the text beside them, since macOS shows what a layer and what the window draws up
+   to a frame apart. It hands the charts back once six frames in a row lie alike. A hidden window and
+   a screenshot are drawn that way too.
+
+   Drawing the layers above the window, as the first build did, needed a hole for each card and
+   menu, and a handover each time one opened or closed. Having the window draw every step needs
+   neither, and took 5.2% of a core for six charts where layers took 1.6% to 2.0%, on a MacBook Pro
+   Mac17,8 (M5 Pro) in a window of 1320 by 900. Fifteen charts over one minute now take 1.9% there,
+   beside 7% for WindowServer, which moves the layers.
+
+   `flightctl`'s `motion` command turns the rule into numbers: over a minute no chart leaps more
+   than a pixel, goes back, shows a part of its plot bare or draws a second in view again, whatever
+   the user does to the page. Run it after a change to anything named here.
 
    Its costs:
-   - One picture serves the whole second. A new high moves the value axis at once rather than
-     over a third of a second, and the bend before the new segment takes its final slope at
-     once (Decision 2).
-   - A layer covers whatever the window draws. The layer therefore draws the line at the pointer
-     itself and leaves a gap in the shape of the hover card, which the window draws. While a menu,
-     a help box or Settings lies over the charts, the window draws them.
-   - The layer stays 50 ms after the window takes a chart back, since the chart would otherwise
-     blink empty, so a moving line can look doubled for that long.
+   - The charts trail the headings, as Decision 1 says.
+   - A chart whose readings raise its value axis has all of its pictures drawn again, and eases to
+     the new limit over a quarter of a second.
+   - Someone who asks macOS for less motion gets charts that stand at the newest second read, and
+     step.
 
 5. **Many charts share one board.** The owner approved a prototype of it on 2026-12-22
    ("approved"), after asking for "something that feels like a well-built Datadog dashboard".
@@ -770,14 +793,14 @@ things follow, the last two by inference:
    - An axis fits the points the chart draws, not every reading in view as in Decision 1. Over half
      an hour one second of disk traffic ended the axis at 2 GB/s while the line stayed under 400
      MB/s, and on the Simple page, where one chart fills the window, most of it was empty. The
-     axis now moves in the tick that brings a new highest point, and no sooner. The second itself
+     axis now moves just before a new highest point comes into view. The second itself
      is no longer hinted at by the empty room above the line, and pointing at it still reads it.
    - Pointing draws one line down every chart, with no second line across, which hid the layers
      of a chart this short.
    - The charts glide on under the pointer. They stepped once a second there at first, since the
      window drawing each step of all fifteen took 13% of a core, and the owner rejected the step on
      2026-12-23 ("I want that also when the mouse is over the graph"). With the layers left in
-     place (Decision 4), a pointer resting on a chart took 4.9% to 5.4% of a core, against 4.4% to
+     place, a pointer resting on a chart took 4.9% to 5.4% of a core, against 4.4% to
      5.1% for stepping and 3.2% to 3.7% with no pointer, all measured together on a busy Mac. The
      page draws once more a second, when the slide brings the next second under the pointer.
    - The hover card starts with what is under the pointer: the layer of a stack, the area of a
@@ -821,10 +844,8 @@ things follow, the last two by inference:
      no longer takes one. Means over the range alone repainted that chart 241 times an hour, and
      means that started at the range's length and grew to 15 minutes 20 times, most of them in the
      first minutes.
-   - Under a menu the charts step once a second.
-   - A chart that moves slowly keeps its picture until it would move by half a pixel or gains a
-     point. Drawing all fifteen again each second, to move them a tenth of a pixel, took 3.1% of
-     a core over one hour, and 2.1% this way.
+   - A chart keeps its pictures until a point it does not hold is about to come into view, so over
+     an hour it is drawn once in tens of seconds and only moved in between.
    - A stack's curve between two points under 4 points apart is straight. It strayed from a
      straight line by under half a point, and over five minutes it made the board's shapes four
      times as heavy.

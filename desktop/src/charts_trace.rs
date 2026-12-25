@@ -1,34 +1,26 @@
 //! A single outline supplies both the stroke and the fill. Work is proportional to visible
 //! bends, with a fixed limit on the cuts between any two observations.
-use super::{CurveLook, CurvePaths, RunPoint, alpha};
-use gpui::{Bounds, Path, Pixels, Point, point, px};
+use super::{CurveLook, RunPoint};
+use gpui::{Pixels, Point, point, px};
 
-pub(super) fn curve_paths(
-    look: CurveLook,
-    points: &[RunPoint],
-    plot: Bounds<Pixels>,
-) -> CurvePaths {
-    let outline = outline(look, points, plot.right());
-    let area = if look.opacity <= 0.0 {
-        None
-    } else {
-        fill_between(&outline).map(|path| (path, alpha(look.tint, look.opacity)))
-    };
-
-    CurvePaths {
-        stroke: stroke(&outline, look.width / 2.0),
-        area,
-    }
+/// How the curve of a line alone comes into a point.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Bend {
+    /// In the direction it leaves it, which the next point decides, so the curve is smooth and
+    /// what it draws up to a point waits for the next.
+    WithNext,
+    /// Straight from the point before, so it never waits. Points of many seconds stand close
+    /// enough that the bend between them is hard to see, and waiting for one takes long.
+    WithLast,
 }
 
-/// The line and base of the curve through `points`, cut finely enough to look smooth, on a plot
-/// whose right edge is at `right`.
-pub(super) fn outline(look: CurveLook, points: &[RunPoint], right: Pixels) -> Vec<RunPoint> {
+/// The line and base of the curve through `points`, cut finely enough to look smooth.
+pub(super) fn outline(look: CurveLook, points: &[RunPoint], bend: Bend) -> Vec<RunPoint> {
     assert!(points.len() > 1);
     let mut outline = Vec::with_capacity(points.len() * 2);
     outline.push(points[0]);
     for index in 1..points.len() {
-        outline_extend(&mut outline, points, index, look.layered, right);
+        outline_extend(&mut outline, points, index, (look.layered, bend));
     }
 
     outline
@@ -59,8 +51,7 @@ fn outline_extend(
     outline: &mut Vec<RunPoint>,
     points: &[RunPoint],
     index: usize,
-    stacked: bool,
-    edge: Pixels,
+    (stacked, bend): (bool, Bend),
 ) {
     let left = points[index - 1];
     let right = points[index];
@@ -85,20 +76,8 @@ fn outline_extend(
         } else {
             rise
         };
-        let arrive = match points.get(index + 1) {
-            Some(next) => {
-                let slope = width * tangent(left.top, right.top, next.top);
-                // Only let a new neighbour bend the preceding segment as
-                // the stretch to that neighbour comes into view.
-                if next.top.x > edge && next.top.x > right.top.x {
-                    let shown = ((edge - right.top.x) / (next.top.x - right.top.x)).max(0.0);
-                    rise + shown * (slope - rise)
-                } else {
-                    slope
-                }
-            }
-            None => rise,
-        };
+        let next = points.get(index + 1).filter(|_| bend == Bend::WithNext);
+        let arrive = next.map_or(rise, |next| width * tangent(left.top, right.top, next.top));
         (leave, arrive)
     };
     let pieces = if stacked {
@@ -138,118 +117,6 @@ fn outline_pieces(width: f32, rise: f32, leave: f32, arrive: f32) -> u16 {
         .map_or(24, |count| count.clamp(3, 24))
 }
 
-type Position = Point<Pixels>;
-
-fn triangle(path: &mut Path<Pixels>, corners: (Position, Position, Position)) {
-    let whole = point(0.0, 1.0);
-    path.push_triangle(corners, (whole, whole, whole));
-}
-
-/// Join consecutive perpendicular cross sections into a ribbon. At a tight turn a long
-/// miter would add a false peak. Round the outside of that corner through its bisector.
-fn stroke(outline: &[RunPoint], radius: f32) -> Option<Path<Pixels>> {
-    let mut path = Path::new(outline[0].top);
-    path.vertices.reserve_exact(6 * (outline.len() - 1));
-    let mut previous = None;
-    for pair in outline.windows(2) {
-        let left = pair[0].top;
-        let right = pair[1].top;
-        let Some(normal) = stroke_normal(left, right, radius) else {
-            continue;
-        };
-
-        if let Some((start, offset, before)) = previous {
-            let (end, join) = stroke_join(&mut path, left, before, normal, radius);
-            stroke_strip(&mut path, start, offset, left, end);
-            previous = Some((left, join, normal));
-        } else {
-            previous = Some((left, normal, normal));
-        }
-    }
-
-    if let Some((start, offset, normal)) = previous {
-        stroke_strip(&mut path, start, offset, outline.last()?.top, normal);
-    }
-    (!path.vertices.is_empty()).then_some(path)
-}
-
-fn stroke_normal(left: Position, right: Position, radius: f32) -> Option<Position> {
-    let across = f32::from(right.x - left.x);
-    let down = f32::from(right.y - left.y);
-    let length = (across * across + down * down).sqrt();
-    if length == 0.0 {
-        return None;
-    }
-
-    let scale = radius / length;
-    Some(point(px(-down * scale), px(across * scale)))
-}
-
-fn stroke_join(
-    path: &mut Path<Pixels>,
-    center: Position,
-    before: Position,
-    after: Position,
-    radius: f32,
-) -> (Position, Position) {
-    let sum = before + after;
-    let squared = f32::from(sum.x).powi(2) + f32::from(sum.y).powi(2);
-    if squared >= radius * radius {
-        let miter = sum * (2.0 * radius * radius / squared);
-        return (miter, miter);
-    }
-
-    let turn = f32::from(after.x - before.x).signum();
-    let outer = if squared > 0.0 {
-        sum * (turn * radius / squared.sqrt())
-    } else {
-        point(px(0.0), px(turn * radius))
-    };
-    triangle(path, (center, center + before * turn, center + outer));
-    triangle(path, (center, center + outer, center + after * turn));
-    (before, after)
-}
-
-fn stroke_strip(
-    path: &mut Path<Pixels>,
-    left: Position,
-    start: Position,
-    right: Position,
-    end: Position,
-) {
-    triangle(path, (left + start, left - start, right + end));
-    triangle(path, (left - start, right - end, right + end));
-}
-
-/// Cut through a sign change at zero so neither half of a charge or discharge is
-/// double-painted.
-fn fill_between(outline: &[RunPoint]) -> Option<Path<Pixels>> {
-    let mut area = None;
-    for pair in outline.windows(2) {
-        let [left, right] = [pair[0], pair[1]];
-        let start = left.bottom.y - left.top.y;
-        let end = right.bottom.y - right.top.y;
-        if start == px(0.0) && end == px(0.0) {
-            continue;
-        }
-
-        let path = area.get_or_insert_with(|| {
-            let mut path = Path::new(left.top);
-            path.vertices.reserve_exact(6 * (outline.len() - 1));
-            path
-        });
-        if f32::from(start) * f32::from(end) < 0.0 {
-            let crossing = left.top + (right.top - left.top) * (start / (start - end));
-            triangle(path, (left.top, left.bottom, crossing));
-            triangle(path, (right.top, right.bottom, crossing));
-        } else {
-            triangle(path, (left.top, left.bottom, right.top));
-            triangle(path, (left.bottom, right.bottom, right.top));
-        }
-    }
-    area
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -262,22 +129,28 @@ mod tests {
     }
 
     #[test]
-    fn a_reversal_does_not_change_the_visible_climb_before_it_enters() {
-        // Compare the cuts of a rising segment before and after the next point
-        // arrives just outside the plot.
+    fn a_curve_drawn_without_its_next_point_stays_as_it_is_when_that_one_comes() {
+        // Goal: a chart whose points stand for many seconds draws each as soon as it is there, and
+        // the next changes nothing the user saw. Method: draw a climb before and after the point
+        // that turns it around.
         let points = [
             reading(0.0, 100.0, 100.0),
             reading(5.0, 100.0, 100.0),
             reading(10.0, 0.0, 100.0),
             reading(15.0, 100.0, 100.0),
         ];
-        let mut before = Vec::new();
-        let mut after = Vec::new();
+        let look = CurveLook {
+            tint: 0,
+            ink: 0,
+            width: 1.0,
+            layered: false,
+            opacity: 0.0,
+        };
 
-        outline_extend(&mut before, &points[..3], 2, false, px(10.0));
-        outline_extend(&mut after, &points, 2, false, px(10.0));
+        let before = outline(look, &points[..3], Bend::WithLast);
+        let after = outline(look, &points, Bend::WithLast);
 
-        assert_eq!(before, after);
+        assert_eq!(before, after[..before.len()]);
     }
 
     #[test]
@@ -294,7 +167,7 @@ mod tests {
         let mut outline = vec![points[0]];
         for index in 1..points.len() {
             let start = outline.len() - 1;
-            outline_extend(&mut outline, &points, index, false, px(100.0));
+            outline_extend(&mut outline, &points, index, (false, Bend::WithNext));
 
             let end = points[index].top;
             assert_eq!(outline.last().unwrap().top, end);
@@ -322,7 +195,7 @@ mod tests {
         let cuts = |width: f32| {
             let jump = [reading(0.0, 90.0, 100.0), reading(width, 10.0, 100.0)];
             let mut outline = Vec::new();
-            outline_extend(&mut outline, &jump, 1, true, px(100.0));
+            outline_extend(&mut outline, &jump, 1, (true, Bend::WithNext));
             outline.len()
         };
 
@@ -338,8 +211,8 @@ mod tests {
         let mut below = Vec::new();
         let mut above = Vec::new();
 
-        outline_extend(&mut below, &lower, 1, true, px(100.0));
-        outline_extend(&mut above, &upper, 1, true, px(100.0));
+        outline_extend(&mut below, &lower, 1, (true, Bend::WithNext));
+        outline_extend(&mut above, &upper, 1, (true, Bend::WithNext));
 
         assert_eq!(above.len(), below.len());
         assert!(above.len() > 1);

@@ -26,6 +26,7 @@ use crate::live_dashboard::LiveDashboard;
 use crate::live_dashboard::input_tests::close_dashboard_window;
 use crate::live_dashboards::EVERYTHING_ROUTE;
 use crate::live_hover::Target;
+use crate::live_plot::Look;
 use crate::live_projection::files_projection::tests::{appender_start, recording_path, tick_at};
 use crate::time_range::Range;
 
@@ -611,13 +612,16 @@ fn a_held_second_is_the_point_the_chart_shows(cx: &mut TestAppContext) {
 
     hold(&page, &mut context, oldest);
 
-    let (shown, oldest_point) = page.read_with(&context, |page, _| {
+    let (shown, oldest_point) = page.read_with(&context, |page, cx| {
         let cpu = page
             .panels
             .iter()
             .find(|panel| panel.id == "board-cpu")
             .unwrap();
-        (page.chart_look(cpu).index, point_of(cpu, oldest).unwrap())
+        (
+            page.chart_look(cpu, Look::Page, cx).index,
+            point_of(cpu, oldest).unwrap(),
+        )
     });
     assert_eq!(shown, Some(oldest_point));
     close_dashboard_window(&mut context, &page);
@@ -629,23 +633,21 @@ fn a_held_second_is_the_cell_a_chart_of_states_shows(cx: &mut TestAppContext) {
     // that holds the held second, since such a chart lays its readings out as cells rather than
     // points.
     // Method: open Heat and power over the files of three seconds of every reading, hold the
-    // oldest of them as a click on a chart does, and read which cell the chart of states
-    // shows and which cell holds the oldest second.
+    // oldest of them as a click on a chart does, and read which second the cell stands for that
+    // the chart of states shows.
     let recording = recording_of_every_reading("files-hold-cell");
     let (page, mut context) = window_from_files_on(cx, "power-dashboard", recording, now_second());
     let oldest = newest_second(&page, &context) - 2;
 
     hold(&page, &mut context, oldest);
 
-    let (shown, oldest_cell) = page.read_with(&context, |page, _| {
+    let shown = page.read_with(&context, |page, cx| {
         let pressure = page.panels.iter().find(|panel| panel.id == "board-states");
         let pressure = pressure.unwrap();
-        let window = pressure.window.unwrap();
-        let cells = u64::try_from(pressure.positions.as_ref().unwrap().len()).unwrap();
-        let cell = (oldest - window.first) * cells / window.span;
-        (page.chart_look(pressure).index, usize::try_from(cell).ok())
+        let cell = page.chart_look(pressure, Look::Page, cx).index;
+        pressure.reached().second_at(cell.unwrap())
     });
-    assert_eq!(shown, oldest_cell);
+    assert_eq!(shown, Some(oldest));
     close_dashboard_window(&mut context, &page);
 }
 
@@ -698,14 +700,14 @@ fn a_held_second_is_the_span_the_chart_shows(cx: &mut TestAppContext) {
 
     hold(&page, &mut context, clock - 3_000 + 5);
 
-    let (shown, points) = page.read_with(&context, |page, _| {
+    let (shown, points) = page.read_with(&context, |page, cx| {
         let cpu = page
             .panels
             .iter()
             .find(|panel| panel.id == "board-cpu")
             .unwrap();
         let points = cpu.positions.as_ref().map(Vec::len);
-        (page.chart_look(cpu).index, points)
+        (page.chart_look(cpu, Look::Page, cx).index, points)
     });
     assert_eq!((shown, points), (Some(0), Some(2)));
     close_dashboard_window(&mut context, &page);
@@ -807,14 +809,17 @@ fn a_second_s_highest_picked_in_the_data_table_stands_the_cursor_on_its_point(
         "chart-maximum:board-temperature:Processor",
     );
 
-    let (cursor, positions) = page.read_with(&context, |page, _| {
+    let (cursor, positions) = page.read_with(&context, |page, cx| {
         let temperature = page
             .panels
             .iter()
             .find(|panel| panel.id == "board-temperature")
             .unwrap();
         let positions = temperature.positions.clone().unwrap();
-        (page.chart_look(temperature).cursor, positions)
+        (
+            page.chart_look(temperature, Look::Page, cx).cursor,
+            positions,
+        )
     });
     let run_1_reading = 1; // after the oldest second's, before run 2's of the same second
     assert_eq!(cursor, positions.get(run_1_reading).copied());

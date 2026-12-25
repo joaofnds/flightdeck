@@ -9,7 +9,7 @@ use recording_files::ReadError;
 use recording_files::level::Level;
 use recording_files::read::Points;
 
-use super::{FilesChart, FilesError, Page, TOO_FINE_SECONDS, TooFine, board_level, trailed};
+use super::{FilesChart, FilesError, Page, TOO_FINE_SECONDS, TooFine, board_level, reached};
 use crate::live_projection::{OwnersDrawn, apps_question};
 
 /// The finer spans of a page.
@@ -44,7 +44,7 @@ impl FilesChart {
         let length = seconds.end - seconds.start;
         let own = self.points.level();
         for level in self.board_finer_levels(length, now_second, own) {
-            match self.board_finer_read_at(level, seconds, drawn) {
+            match self.board_finer_read_at(level, (seconds, now_second), drawn) {
                 Ok(drawn) => return Ok(Some(drawn)),
                 Err(ReadError::Unreadable(io::ErrorKind::OutOfMemory)) => {
                     self.page.finer.refused = Some(TooFine {
@@ -77,7 +77,7 @@ impl FilesChart {
     fn board_finer_read_at(
         &mut self,
         level: Level,
-        seconds: &Range<u64>,
+        (seconds, now_second): (&Range<u64>, u64),
         drawn: &[OwnersDrawn],
     ) -> Result<Vec<OwnersDrawn>, ReadError> {
         let shown = self.board_owners_shown(level);
@@ -88,9 +88,12 @@ impl FilesChart {
         let mut points = questions.fold(Points::new(&lines), Points::asking);
 
         let page = &mut self.page;
-        page.readers
-            .get(level)
-            .read_at(&page.recording, trailed(seconds), level, &mut points)?;
+        page.readers.get(level).read_at(
+            &page.recording,
+            reached(seconds, now_second),
+            level,
+            &mut points,
+        )?;
         let drawn = self.app_colors.board_apps_finer(
             &self.graphs,
             &points,

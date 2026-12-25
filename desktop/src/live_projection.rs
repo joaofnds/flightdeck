@@ -233,6 +233,7 @@ fn panel<O: Observations + ?Sized>(
         board: specification.board.clone(),
         thinning: Some(coordinates.thinning),
         reading_seconds: crate::charts::TICK_SECONDS,
+        reach: None,
     })
 }
 

@@ -181,7 +181,7 @@ impl FullScreenMove {
     /// Listens for the end of the move `window` is about to make, to full screen where `entering`.
     pub(super) fn heard(window: &Window, entering: bool) -> Result<Retained<Self>, String> {
         let main = MainThreadMarker::new().ok_or("a command runs off the main thread")?;
-        let view = crate::live_plot_glide::window_view(window)?;
+        let view = crate::live_plot::stage::window_view(window)?;
         let window = view.window().ok_or("the page is in no window")?;
         let this = Self::alloc(main).set_ivars(Cell::new(false));
         // SAFETY: NSObject's init takes nothing and returns the object.

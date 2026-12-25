@@ -10,10 +10,10 @@ use serde_json::Value;
 
 use super::page::{app_key_word, chart_shown, page_covered};
 use super::word;
-use crate::charts;
 use crate::charts::condense::Condense;
 use crate::live_board::Column as BoardColumn;
 use crate::live_dashboard::LiveDashboard;
+use crate::live_plot::Look;
 use crate::live_projection::{AppKeyed, Opened, TableList};
 use crate::live_range::CLICK_TRAVEL_MAX;
 use crate::live_settings_retention::RetentionUnit;
@@ -300,11 +300,13 @@ fn execute_hover_position(
 ) -> Result<Point<Pixels>, String> {
     chart_shown(dashboard, id)?;
     let outside = || format!("the window does not draw the chart {id}; scroll to it");
-    let (bounds, axis, frame) = dashboard.plots.measured(id, cx).ok_or_else(outside)?;
-    let fraction = frame
-        .hover_fraction(axis, second)
-        .ok_or_else(|| format!("the chart {id} has not drawn second {second} yet"))?;
-    let plot = charts::plot_bounds(bounds);
+    let plot = dashboard.plots.placed(id).ok_or_else(outside)?;
+    let axis = dashboard
+        .plots
+        .axis(Look::Page, cx.background_executor().now());
+    let fraction = axis
+        .and_then(|axis| axis.fraction_of(second))
+        .ok_or_else(|| format!("the chart {id} does not show second {second}"))?;
     let position = point(
         plot.left() + plot.size.width * fraction,
         plot.bottom() - plot.size.height * (height / 100.0),

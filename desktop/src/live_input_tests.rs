@@ -700,15 +700,22 @@ fn steps_from_a_held_second_walk_back_from_it_and_keep_the_hold(cx: &mut TestApp
 }
 
 #[gpui::test]
-fn a_step_stops_at_the_edge_of_the_charts_window(cx: &mut TestAppContext) {
-    // Goal: a step never shows a second the charts do not draw, as a hover cannot reach one.
-    // Method: step left from the newest second, which Heat and power's charts end at, and
-    // right twice, then read the second the chart shows.
-    let mut harness = InputHarness::setup_route(cx, "power-dashboard");
+fn steps_past_the_edge_bring_the_charts_along_up_to_the_newest_second(cx: &mut TestAppContext) {
+    // Goal: a step never shows a second the charts do not, and one past their right edge, which
+    // trails the clock, moves them no further than that second. Method: step left from the newest
+    // second Heat and power's charts show, then right more often than they trail by seconds, and
+    // compare the second each step shows with the one at the charts' right edge.
+    let mut harness = InputHarness::setup_gliding(cx, "power-dashboard");
+    let newest = harness.driver.chart_second(1.0);
+    assert!(newest < OPENED_SECOND - 1);
     harness.driver.focus_chart();
     harness.driver.press("left");
-    harness.driver.press("right");
 
+    for second in newest..OPENED_SECOND {
+        harness.driver.press("right");
+        assert_eq!(harness.driver.shown_second(), Some(second));
+        assert_eq!(harness.driver.chart_second(1.0), second);
+    }
     harness.driver.press("right");
 
     assert_eq!(harness.driver.shown_second(), Some(OPENED_SECOND - 1));
@@ -875,14 +882,43 @@ impl InputHarness {
 
     /// Opens the window on page `route` as a launch given `--files` opens it over `recording`.
     /// Its clock stays at `OPENED_SECOND` until the test moves it, so no second passing while
-    /// the test runs moves its range.
+    /// the test runs moves its range. Charts that glide trail the clock by the seconds their
+    /// points need, so those of this window stand, as they do for a user who asks for less motion.
     fn open_over(cx: &mut TestAppContext, route: &str, recording: PathBuf) -> Self {
+        cx.update(|cx| cx.set_reduce_motion(true));
         let clock_second = Rc::new(Cell::new(OPENED_SECOND));
+        let second = Rc::clone(&clock_second);
+        let clock = move || UNIX_EPOCH + Duration::from_secs(second.get());
+        Self::open_by(cx, (route, recording), (clock_second, Box::new(clock)))
+    }
+
+    /// Opens a window as `setup_route` does, whose charts glide with a clock that goes on as the
+    /// test's executor does.
+    fn setup_gliding(cx: &mut TestAppContext, route: &str) -> Self {
+        let recording = Self::recording();
+        append_every_reading(
+            &Recording::open(&recording).unwrap(),
+            [1; 16],
+            OPENED_SECOND - 3,
+        );
+
+        let clock_second = Rc::new(Cell::new(OPENED_SECOND));
+        let second = Rc::clone(&clock_second);
+        let executor = cx.executor();
+        let began = executor.now();
+        let clock =
+            move || UNIX_EPOCH + Duration::from_secs(second.get()) + (executor.now() - began);
+        Self::open_by(cx, (route, recording), (clock_second, Box::new(clock)))
+    }
+
+    fn open_by(
+        cx: &mut TestAppContext,
+        (route, recording): (&str, PathBuf),
+        (clock_second, clock): (Rc<Cell<u64>>, crate::live_dashboard::Clock),
+    ) -> Self {
         let window = cx.update(|cx| {
             cx.open_window(WindowOptions::default(), |_, cx| {
                 let route = route.into();
-                let second = Rc::clone(&clock_second);
-                let clock = Box::new(move || UNIX_EPOCH + Duration::from_secs(second.get()));
                 crate::native_workflows::create_dashboard_from_files(
                     route, None, recording, clock, cx,
                 )
@@ -978,6 +1014,32 @@ impl InputDriver {
         );
 
         self.pass_seconds(u64::try_from(seconds.len()).unwrap());
+    }
+
+    /// Has the collector write the second that begins now, and passes it tenth by tenth, each of
+    /// which `look` sees.
+    fn glide_a_second(&mut self, mut look: impl FnMut(&mut Self)) {
+        let now = self
+            .view
+            .read_with(&self.context, |page, _| page.files_clock());
+        let second = now.unwrap().duration_since(UNIX_EPOCH).unwrap().as_secs();
+        let recording = Recording::open(&self.shown_recording()).unwrap();
+        let run = u8::try_from(second - OPENED_SECOND).unwrap() + 2;
+        append_readings(
+            &recording,
+            [run; 16],
+            second,
+            &[&[("soc_celsius", 0, 70.0)]],
+        );
+        self.view
+            .update(&mut self.context, LiveDashboard::files_chart_read);
+        for _ in 0..10 {
+            self.context
+                .executor()
+                .advance_clock(Duration::from_millis(100));
+            self.context.run_until_parked();
+            look(self);
+        }
     }
 
     /// The recording the window's files draw from.
@@ -1329,6 +1391,15 @@ impl InputDriver {
     pub(super) fn page_shown_second(&self) -> Option<u64> {
         self.view
             .read_with(&self.context, |dashboard, _| dashboard.shown_second())
+    }
+
+    /// The second at `fraction` of the way across the charts.
+    fn chart_second(&self, fraction: f32) -> u64 {
+        self.view.read_with(&self.context, |dashboard, cx| {
+            let now = cx.background_executor().now();
+            let axis = dashboard.plots.axis(crate::live_plot::Look::Page, now);
+            axis.unwrap().second_at(fraction).unwrap()
+        })
     }
 
     /// Goes back to following the newest second, as the range's reset does.

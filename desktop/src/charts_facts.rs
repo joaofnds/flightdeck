@@ -223,7 +223,6 @@ fn line_readings(panel: &Panel, line: usize) -> impl Iterator<Item = LineReading
             clock,
             positions: panel.positions.as_deref()?,
             places: panel.places.as_deref(),
-            lower: 0,
         };
         Some((
             readings,

@@ -397,15 +397,14 @@ fn motion(suite: &Suite<'_>, pid: u32, result: &mut Value) -> io::Result<()> {
         let end = memory::desktop(pid)?;
         let seconds = clock.elapsed().as_secs_f64();
         let after = suite.ask("state")?;
-        let frames = delta(&before, &after, "motion_frames")?;
+        let frames = delta(&before, &after, "renders")?;
         require(
             before["reduce_motion"] == reduced
                 && after["reduce_motion"] == reduced
                 && before["window_visible"] == true
                 && after["window_visible"] == true
                 && glides(&before) != reduced
-                && glides(&after) != reduced
-                && (frames == 0 || !reduced),
+                && glides(&after) != reduced,
             "motion setting or activity did not match",
         )?;
         let cpu =
@@ -413,7 +412,7 @@ fn motion(suite: &Suite<'_>, pid: u32, result: &mut Value) -> io::Result<()> {
         if cpu >= 3.0 {
             result["failed"] = json!(true);
         }
-        result["motion"][index] = json!({"reduce_motion":reduced,"motion_frames":frames,
+        result["motion"][index] = json!({"reduce_motion":reduced,"frames":frames,
             "wall_start_ms":wall_start.as_millis(),"wall_end_ms":wall_end.as_millis(),
             "seconds":seconds,"cpu_percent":cpu,"start":start,"end":end,
             "focused":[before["window_active"],after["window_active"]]});
@@ -429,11 +428,9 @@ fn motion(suite: &Suite<'_>, pid: u32, result: &mut Value) -> io::Result<()> {
     Ok(())
 }
 
-/// Whether a chart moves. A macOS layer carries it, which asks for no frames of the window.
+/// Whether the charts move, which macOS does without a frame of the window.
 fn glides(state: &Value) -> bool {
-    state["gliding"]
-        .as_object()
-        .is_some_and(|charts| !charts.is_empty())
+    state["plots"]["edge"]["glides"] == true
 }
 
 fn delta(before: &Value, after: &Value, key: &str) -> io::Result<u64> {

@@ -164,7 +164,7 @@ fn controls(
     window: &mut Window,
     cx: &mut App,
 ) -> Result<Vec<Control>, String> {
-    let view = crate::live_plot_glide::window_view(window)?;
+    let view = crate::live_plot::stage::window_view(window)?;
     let shown = view.window().ok_or("the window has no view")?;
     // The tree hangs from the view macOS puts in the window, which holds GPUI's own.
     let root = shown.contentView().ok_or("the window has no content")?;

@@ -75,9 +75,15 @@ the same.
 
 `state` reports the route, the selected and hovered seconds, the live status, recording
 health and retry availability as shown in the window, the
-viewport, the scroll position, Settings state and animation counters. Under `plot_axes`, each
-drawn plot reports its fixed `left` and `right` edges in window points and the last painted
-`limits` of each value axis as `[minimum, maximum]`.
+viewport, the scroll position, Settings state and how many frames the page drew under `renders`.
+`plots` says how the page's charts stand. Under `edge` it gives the wall second at the `left` and
+`right` edges they all share, whether it `glides`, how far it trails the clock, and the `end` past
+which no chart can draw yet. `small_edge` says the same of the small charts of the Simple page.
+`surface` is `layers` while macOS moves the charts, `window` while the window draws them itself and
+`both` while one hands them to the other. Under `charts`, each drawn plot gives the `limits` of its
+value axis as `[minimum, maximum]`, the seconds it was `drawn` for, the second the screen shows at
+its right edge now under `on_screen`, and under `redrawn_seconds` how many seconds in view have
+changed their look since the chart was first drawn, which stays 0 while none does.
 
 `wait` answers once the page has read what its files hold, or the process search has listed what it
 found, and has drawn it, and an error after five seconds, so send it between a command that changes the page and the one that reads it. A new recording
@@ -131,13 +137,14 @@ graph of states answers each of its cells the same way. It refuses a graph the p
 
 `reduce-motion on` stops live chart motion in the driven app. `reduce-motion off` restores
 the macOS preference. Neither command changes system settings. In `state`, `reduce_motion`
-reports the effective preference and `motion_frames` counts plot renders that requested another
-animation frame. Several plots can render in one window frame. `sliding_seconds` gives the
-distance each moving line chart has left to travel in its last render, in seconds of chart
-time. An early reading can carry up to one unfinished second into the next slide. A stopped
-chart leaves the list. `gliding` gives the points left to travel now for each line chart a
-macOS layer carries, which requests no animation frame. The window draws the charts itself
-while something other than the pointer's line and card lies over the page.
+reports the effective preference. Without motion the charts stand at the newest second read.
+`motion start` watches every chart about 200 times a second, and `motion stop` answers what it saw
+of each chart and the `worst` of them all: under `stood_ms` the longest a chart stood still, the
+largest `leap_pixels` it made at once, how far it went `back_pixels`, how far it was `off_pixels`
+the place the clock gives it, how many `bare_looks` found a part of its plot without a picture,
+and the `redrawn_seconds` of the watch. A chart that moves as it should leaps one pixel over a
+minute, and every other number but the first stays near 0 whatever is done to the page meanwhile.
+`stood_ms` grows with the range, since a chart moves by whole pixels.
 `screen_buffers` gives how many buffers the window draws into in turn, or why it cannot tell.
 A named action does what a press on its control does and takes no coordinates. While Settings
 or the process search stands in the page's place the window draws none of the page, so `chart`
@@ -318,15 +325,16 @@ presses one key and lets it go, such as `key cmd-z`, and `type TEXT` types the r
 whatever has the keyboard, which `press` gives a field, and refuses a key that nothing takes.
 `scroll-x X Y DELTA_X` sends a horizontal wheel delta to inspect tables wider than their viewport. A
 screenshot renders GPUI's frame offscreen at its scale factor, and the window draws the charts
-itself for it, since a gliding chart is a surface of its own. The socket screenshot waits up to
+itself for it, since macOS moves gliding charts on layers of their own. The socket screenshot waits up to
 five seconds for the readings and reports in `settled` whether they arrived. With `at-once` after
 the path it waits for nothing, so it shows what a reader sees between a press and its result, and
 `settled` says whether the page had its readings by then.
-`capture PATH` saves the shown window as it stands on the screen, with the gliding charts, at once and without waiting for readings. It refuses a hidden window. Builds without the feature refuse `--control`.
-
-A screenshot draws each chart at rest, as the window does under a menu. A chart at rest begins at
-its first whole point, so its line can start up to one point to the right of where a gliding one
-does.
+`capture PATH` saves the shown window as it stands on the screen, with the charts as the layers show
+them, at once and without waiting for readings. `film start FOLDER` saves a picture there, half the
+window's size, each time the screen changes, for 20 seconds or until `film stop`, which answers how
+many it took. Its files are numbered and named by the milliseconds since it began, so a flash of
+one frame between a press and its result is a picture to look at. Both refuse a hidden window.
+Builds without the feature refuse `--control`.
 
 A live window whose readings are known beforehand is one that plays a text.
 `flightctl --start FOLDER --play READINGS` starts the app on `recording_play`, which stands in for

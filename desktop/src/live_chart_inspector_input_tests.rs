@@ -210,7 +210,7 @@ fn a_drag_keeps_the_second_it_began_at_while_the_charts_follow_the_newest(cx: &m
     // three quarters and let go, then read the seconds the charts show.
     let mut harness = InputHarness::setup_route(cx, "everything");
     let driver = &mut harness.driver;
-    let pressed = driver.view_window().unwrap().second_at(0.25);
+    let pressed = driver.chart_second(0.25);
     let start = driver.second_position("board-cpu-plot", 0.25);
     let end = driver.second_position("board-cpu-plot", 0.75);
     let button = gpui::MouseButton::Left;
@@ -220,7 +220,7 @@ fn a_drag_keeps_the_second_it_began_at_while_the_charts_follow_the_newest(cx: &m
         .simulate_mouse_down(start, button, Modifiers::none());
     driver.context.run_until_parked();
     driver.collect_three_later_seconds();
-    let released = driver.view_window().unwrap().second_at(0.75);
+    let released = driver.chart_second(0.75);
     driver
         .context
         .simulate_mouse_move(end, Some(button), Modifiers::none());
@@ -230,8 +230,8 @@ fn a_drag_keeps_the_second_it_began_at_while_the_charts_follow_the_newest(cx: &m
     driver.context.run_until_parked();
 
     let shown = driver.view_window().unwrap();
-    assert_eq!(Some(shown.first), pressed);
-    assert_eq!(Some(shown.first + shown.span - 1), released);
+    assert_eq!(shown.first, pressed);
+    assert_eq!(shown.first + shown.span - 1, released);
     harness.teardown();
 }
 

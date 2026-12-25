@@ -53,7 +53,7 @@ impl FilesChart {
         let Some(chosen) = self.read_second.filter(|_| self.read_name.is_none()) else {
             return Ok(None);
         };
-        let point = files_point_index(self.graphed(), &self.panels_seconds, chosen, None);
+        let point = files_point_index(self.graphed(), &self.reach_seconds, chosen, None);
         if self.read_by == ChosenBy::Pointer && point.is_some() {
             return Ok(None);
         }
@@ -189,7 +189,7 @@ impl FilesChart {
         self.board_apart = self.read_board_apart()?;
         self.summary = Some(self.readouts());
         let shown = self.panels_seconds.clone();
-        self.board.second = self.read_board_second(&shown).map_err(FilesError::Read)?;
+        self.board.second = self.read_board_second().map_err(FilesError::Read)?;
         self.board.programs.second = self.programs_second().map_err(FilesError::Read)?;
         self.board_held_keep();
         self.board.processes = self.read_processes((&shown, now_second))?;

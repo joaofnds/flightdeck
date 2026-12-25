@@ -1,42 +1,38 @@
 //! Which line of a chart the pointer lies on, read off the curves the chart draws.
-use gpui::{Bounds, Pixels, Point, point};
+use gpui::{Bounds, Pixels, Point, point, size};
 
-use super::{CurveLook, Inspection, LeftEdge, RunPoint, Scale, states, trace};
+use super::content::{Content, Trace};
+use super::{CurveLook, RunPoint, states, trace};
 use crate::data::Panel;
 
-/// A chart as its plot shows it.
-pub(crate) struct Subject<'a> {
-    pub panel: &'a Panel,
-    pub inspection: Inspection,
-    pub edge: &'a LeftEdge,
-    /// None where the chart draws no curve.
-    pub scale: Option<Scale>,
-}
-
-/// The line of `subject` under `pointer` in `plot`: the row or the layer it is in, or the area,
-/// or else the nearest line. None beside the layers of a stack, or where no line has a reading.
+/// The line of `panel` under `pointer`, from the left edge of the strip `content` draws and the
+/// top of its plot: the row or the layer it is in, or the area, or else the nearest line. None
+/// beside the layers of a stack, or where no line has a reading.
 pub(crate) fn pointed_line(
-    subject: &Subject<'_>,
-    plot: Bounds<Pixels>,
+    panel: &Panel,
+    content: &Content,
     pointer: Point<Pixels>,
 ) -> Option<usize> {
-    let panel = subject.panel;
     let rows = panel.board.form.states().len();
     if rows > 0 {
-        return states::row_at(plot, rows, pointer.y);
+        let plot = size(content.strip.width(), content.strip.height);
+        return states::row_at(Bounds::new(Point::default(), plot), rows, pointer.y);
     }
 
     let layers = panel.stack == Some(true);
     let mut nearest: Option<(usize, Distance)> = None;
-    pointed_line_crossings(subject, plot, pointer.x, |line, look, crossing| {
-        let distance = Distance::of(look, crossing, pointer.y);
+    for trace in content.traces() {
+        let Some(crossing) = pointed_line_curve_at(content, trace, pointer.x) else {
+            continue;
+        };
+        let distance = Distance::of(trace.look, crossing, pointer.y);
         if layers && !distance.within {
-            return;
+            continue;
         }
         if nearest.is_none_or(|(_, nearest)| distance.nearer(nearest)) {
-            nearest = Some((line, distance));
+            nearest = Some((trace.line, distance));
         }
-    });
+    }
     nearest.map(|(line, _)| line)
 }
 
@@ -67,45 +63,15 @@ impl Distance {
     }
 }
 
-/// Hands `visit` each line of `subject` whose curve passes `x` in `plot`, and where it does.
-fn pointed_line_crossings(
-    subject: &Subject<'_>,
-    plot: Bounds<Pixels>,
-    x: Pixels,
-    mut visit: impl FnMut(usize, CurveLook, RunPoint),
-) {
-    let Some(scale) = subject.scale else {
-        return;
-    };
-    let mut index = 0;
-    super::prepare_lines_on_axes(
-        subject.panel,
-        plot,
-        subject.inspection,
-        scale,
-        |line, values, geometry| {
-            let look = CurveLook::of(line, subject.panel);
-            subject
-                .edge
-                .curves(line, subject.panel, values, geometry, |curve| {
-                    let points = curve.drawn(geometry);
-                    if let Some(crossing) = pointed_line_curve_at(look, &points, x) {
-                        visit(index, look, crossing);
-                    }
-                });
-            index += 1;
-        },
-    );
-}
-
-/// Where the curve through `points` passes `x`, none where it does not reach there.
-fn pointed_line_curve_at(look: CurveLook, points: &[RunPoint], x: Pixels) -> Option<RunPoint> {
+/// Where the curve of `trace` passes `x`, none where it does not reach there.
+fn pointed_line_curve_at(content: &Content, trace: &Trace, x: Pixels) -> Option<RunPoint> {
+    let points = trace.points(content);
     let (first, last) = (points.first()?, points.last()?);
     if points.len() == 1 || x < first.top.x || x > last.top.x {
         return None;
     }
 
-    let outline = trace::outline(look, points, last.top.x);
+    let outline = trace::outline(trace.look, &points, content.bend);
     let after = outline.partition_point(|sample| sample.top.x < x);
     let right = outline.get(after)?;
     let left = outline[after.saturating_sub(1)];

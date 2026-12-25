@@ -216,8 +216,11 @@ fn open_window(opening: Opening, cx: &mut App) -> Result<(), String> {
             dashboard.update(cx, |page, cx| page.prepare_show(cx));
         }
         dashboard.update(cx, |page, _| {
-            page.plots
-                .carry_with(std::rc::Rc::new(crate::live_plot_glide::NativeLayer::boxed));
+            // A window without layers has no charts, so this says why.
+            match crate::live_plot::stage::install(window) {
+                Ok(studio) => page.plots.draw_with(studio),
+                Err(error) => eprintln!("Flightdeck cannot draw its charts: {error}"),
+            }
         });
         background::keep_state(&dashboard, cx);
         // Controlled windows read their pages even while hidden.

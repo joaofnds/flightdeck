@@ -56,7 +56,6 @@ impl LiveDashboard {
         }
         if !visible {
             self.pointer = crate::live_hover::controller::PointerPlace::OutsideWindow;
-            self.plots.stop_motion(cx);
             self.files_chart_hidden();
         }
         self.presence = self.presence.reported(visible);
@@ -111,7 +110,7 @@ pub struct LiveDashboard {
     /// Where the pointer stands over a plot, in window coordinates, which anchors the chart
     /// tooltip beside it. None while no plot is under the pointer.
     pub(crate) chart_pointer: Option<gpui::Point<gpui::Pixels>>,
-    /// Waits for the slide to bring the next second under the pointer.
+    /// Waits for the charts to bring the next second under the pointer.
     pub(crate) hover_crossing: Option<gpui::Task<()>>,
     pub(crate) pointer: crate::live_hover::controller::PointerPlace,
     pub(crate) chart_inspector: Option<crate::live_chart_view::inspector::ChartInspector>,
@@ -135,6 +134,9 @@ pub struct LiveDashboard {
     /// when it was held, while it holds one. It stays private to the page, which lets go of it
     /// only through `hold_let_go`.
     hold: Option<hold::Hold>,
+    /// What the charts' seconds are laid against while they stand under a selection being made or
+    /// a second a key stepped to, none while they do not.
+    stands: Option<crate::time_range::Anchor>,
     /// The ranges back and forward return to.
     views: board_time::ViewHistory,
 }
@@ -270,6 +272,7 @@ impl LiveDashboard {
             drag: None,
             pinning: Pinning::Unpinned,
             hold: None,
+            stands: None,
             views: board_time::ViewHistory::default(),
         }
     }
@@ -348,8 +351,7 @@ impl LiveDashboard {
                 let report = serde_json::json!({"mode":"live", "route":self.request.route,
                     "elapsed_seconds":self.started.elapsed().as_secs_f64(),
                     "renders":self.renders,
-                    "plot_renders":self.plots.renders(),"plots_held":self.plots.held(),
-                    "curve_builds":self.plots.curve_builds(),
+                    "chart_versions":self.plots.versions(),"plots_held":self.plots.held(),
                     "hovers":self.hover_timings.report(),
                     "files_chart":files_chart});
                 println!("{report}");
@@ -475,13 +477,16 @@ impl LiveDashboard {
     }
 
     /// The second Pause holds: none where the page holds a second, so it follows the newest
-    /// again, and otherwise the newest second the files hold.
+    /// again, and otherwise the newest second the files hold. Charts that stand under a selection
+    /// or a step don't reach the seconds that came since, so there it is the last they do.
     pub(crate) fn pause_target(&self) -> Option<u64> {
         if self.request.second.is_some() {
             return None;
         }
 
-        self.files_newest_second()
+        let newest = self.files_newest_second()?;
+        let stands = self.stands.as_ref();
+        Some(stands.map_or(newest, |stands| stands.context_last.min(newest)))
     }
 
     /// Selects `second`, as the control socket's `inspect` does.
@@ -556,9 +561,11 @@ impl LiveDashboard {
     }
 
     /// What the range is laid against while a second is held: the hold's anchor second and the
-    /// last second the charts held. None while no second is held.
+    /// last second the charts held. None while no second is held and the charts do not stand.
     fn hold_anchor(&self) -> Option<crate::time_range::Anchor> {
-        let hold = self.hold.as_ref()?;
+        let Some(hold) = self.hold.as_ref() else {
+            return self.stands;
+        };
         Some(crate::time_range::Anchor {
             selected: hold.anchor_second,
             context_last: hold.last,
@@ -727,6 +734,9 @@ mod files_chart;
 pub(crate) use files_chart::Clock;
 pub(crate) use files_chart::Wanted;
 
+#[path = "live_charts_motion.rs"]
+mod charts_motion;
+
 #[path = "live_board_time.rs"]
 mod board_time;
 pub(crate) use board_time::Move;
@@ -775,7 +785,6 @@ impl LiveDashboard {
 
 impl LiveDashboard {
     fn resource_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.reading_viewport(window.viewport_size());
         let inspection_focus = self.install_inspection_focus(window, cx);
         self.board_measure_scroll();
         self.edit_frame(window, cx);
@@ -816,7 +825,6 @@ impl LiveDashboard {
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let strip = self.board_shown().then(|| self.board_strip(cx));
-
         div()
             .id("flightdeck-live")
             .track_focus(root_focus)
@@ -831,7 +839,6 @@ impl LiveDashboard {
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(crate::live_board::ink::WINDOW))
             .text_color(rgb(crate::live_board::ink::TEXT))
             .font_family(".AppleSystemUIFont")
             .text_size(px(13.0))
@@ -858,6 +865,7 @@ impl LiveDashboard {
             .on_mouse_exit(cx.listener(|this, _: &gpui::MouseExitEvent, _, cx| {
                 this.pointer_left_window(cx);
             }))
+            .child(self.plots.ground())
             .child(
                 div()
                     .flex_shrink_0()
@@ -873,22 +881,8 @@ impl LiveDashboard {
                     .children(self.edit_drawer(cx)),
             )
             .children(self.chart_inspector_overlay(cx))
-            .child(self.frame_end())
+            .child(crate::live_plot::Plots::finish_frame(cx.weak_entity()))
             .into_any_element()
-    }
-
-    /// Drawn last, so what it ends knows everything the frame drew.
-    fn frame_end(&self) -> impl gpui::IntoElement + use<> {
-        let hover = self.chart_hover.clone();
-        let finish_plots = self
-            .plots
-            .finish_frame(move || hover.as_ref()?.fraction.get());
-
-        gpui::canvas(|_, _, _| (), move |_, (), _, cx| finish_plots(cx))
-            .absolute()
-            .top_0()
-            .left_0()
-            .size(px(0.0))
     }
 
     /// The window's own focus, taken at the first frame so a key pressed before any control
@@ -920,23 +914,6 @@ impl LiveDashboard {
         }
     }
 
-    /// Whether the window draws nothing over the charts but the pointer's line and tooltip, which
-    /// a layer leaves room for.
-    fn charts_clear(&self, cx: &gpui::App) -> bool {
-        !self.settings.open
-            && !self.native.menu_open()
-            && self.chart_inspector.is_none()
-            && self.board.edit.is_none()
-            && !crate::live_plot_glide::Cover::raised(cx)
-    }
-
-    /// Whether a new second slides the charts in rather than draw them where they come to rest.
-    /// Under a menu no layer can carry a chart, and a window that drew every step of a board's
-    /// fifteen would cost several times the app's limit for as long as the menu lies there.
-    fn charts_slide(&self, clear: bool) -> bool {
-        clear && self.following_live_charts()
-    }
-
     pub(crate) fn following_live_charts(&self) -> bool {
         self.source() == crate::live_source_mode::SourceMode::Live && self.charts_follow_newest()
     }
@@ -948,7 +925,6 @@ impl LiveDashboard {
             && !self.displayed_pause()
             && self.reading_origin() != Some(crate::live_hover::Origin::Keyboard)
             && self.drag.is_none()
-            && self.chart_inspector.is_none()
     }
 }
 
@@ -970,12 +946,7 @@ impl Render for LiveDashboard {
         // them.
         #[cfg(feature = "automation")]
         self.measure_resume_frame(window, cx);
-        let clear = self.charts_clear(cx);
-        let following = window.is_visible()
-            && self.charts_slide(clear)
-            && !crate::live_plot::motion_reduced(cx);
-        self.plots
-            .begin_frame(following.then(|| cx.background_executor().now()), clear);
+        self.charts_begin_frame(window, cx);
         self.renders += 1;
         self.files_chart_rendered(SystemTime::now());
         if self.renders == 1 {

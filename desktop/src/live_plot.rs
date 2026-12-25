@@ -1,38 +1,46 @@
-use num_traits::ToPrimitive;
-use std::cell::{Cell, RefCell};
+//! The plots of a page. Every chart of it ends at one edge, which moves with the clock
+//! (`live_plot_time`), and shows pictures of the seconds around it (`charts_picture`). While the
+//! page stands still, macOS moves those pictures by itself beneath everything the window draws, so
+//! neither a menu nor a frame the window skips stops a chart. While it scrolls or changes, and in a
+//! hidden window or a picture of one, the window draws the same pictures itself
+//! (`live_plot_surface`).
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::BTreeMap;
-use std::rc::{Rc, Weak};
-use std::time::{Duration, Instant};
+use std::ops::Range;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Instant;
 
 use gpui::{
-    AnyElement, App, Bounds, Context, Entity, IntoElement, Pixels, Render, StyleRefinement, Window,
-    prelude::*,
+    AnyElement, App, Bounds, Corners, Pixels, Size, WeakEntity, Window, canvas, fill, point,
+    prelude::*, px, rgb, size,
 };
+use num_traits::ToPrimitive;
 
-use crate::chart_axes::TimeWindow;
-use crate::charts::{self, HeldCurves, Inspection, Scale};
+use crate::chart_axes::{LABEL_LINE, TIME_LABEL_TOP, TIME_LABEL_WIDTH, TimeWindow, tick_seconds};
+use crate::charts::content::{Content, Strip};
+use crate::charts::picture::{self, Bitmap, Spaces};
+use crate::charts::{self, Scale};
 use crate::data::Panel;
-use crate::live_plot_glide::{Glide, Layers, Overlay, Step, Travel, Turn};
+use crate::live_board::{MODULE_RADIUS, ink};
+use crate::live_dashboard::LiveDashboard;
 
-#[cfg(test)]
-#[path = "live_plot_motion_tests.rs"]
-mod motion_tests;
+#[path = "live_plot_stage.rs"]
+pub(crate) mod stage;
+#[path = "live_plot_surface.rs"]
+mod surface;
+#[path = "live_plot_time.rs"]
+pub(crate) mod time;
 
-#[path = "live_plot_measured.rs"]
-mod measured;
-pub(crate) use measured::Measured;
+use stage::{Actor, Easing, Scene, Stage};
+use surface::{Layout, Lying, Settling, Surface};
+use time::{Asked, Axis, Course, Pace, Way, seconds_f64};
 
 /// The most charts whose plots a page holds, well above the charts of every page together.
 const PLOTS_MAX: usize = 4096;
 
-#[derive(Clone, Copy, PartialEq)]
-enum Motion {
-    Advance { end: Instant, span: u64, speed: f32 },
-    Range { start: Instant },
-}
-
 /// Whether macOS or the app's own setting asks for no motion.
-pub(crate) fn motion_reduced(cx: &gpui::App) -> bool {
+pub(crate) fn motion_reduced(cx: &App) -> bool {
     let mac = cx.try_global::<MacMotion>();
     cx.reduce_motion() || mac.is_some_and(|mac| (mac.reduced)())
 }
@@ -45,193 +53,36 @@ pub(crate) struct MacMotion {
 
 impl gpui::Global for MacMotion {}
 
-impl Motion {
-    fn between(
-        before: TimeWindow,
-        after: TimeWindow,
-        start: Instant,
-        previous: Option<Self>,
-    ) -> Option<Self> {
-        if before.span != after.span {
-            return Some(Self::Range { start });
-        }
+/// How many things ask the window to draw the charts itself.
+#[derive(Default)]
+struct Covers(Rc<Cell<u32>>);
 
-        if after.first.checked_sub(before.first) != Some(1) {
-            return None;
-        }
+impl gpui::Global for Covers {}
 
-        // Keep the original deadline plus one second through a quarter second
-        // of delivery jitter. Restarting a one-second timer on every early tick
-        // would speed up the plot and then leave it waiting for the next tick.
-        let carry = match previous {
-            Some(Self::Advance { end, speed, .. }) => end
-                .saturating_duration_since(start)
-                .mul_f64(f64::from(speed)),
-            _ => Duration::ZERO,
-        };
-        let tick = Duration::from_secs(1);
-        let (duration, speed) = if carry <= Duration::from_millis(250) {
-            (tick + carry, 1.0)
-        } else {
-            // Catch up after a burst within one tick, carrying at most one more.
-            (tick, 1.0 + carry.min(tick).as_secs_f32())
-        };
+/// Has the window draw the charts itself for as long as it lives, so a picture of what the window
+/// draws holds them too.
+pub(crate) struct Cover(Rc<Cell<u32>>);
 
-        Some(Self::Advance {
-            end: start + duration,
-            span: after.span,
-            speed,
-        })
-    }
-
-    fn frame(self, now: Instant) -> Frame {
-        match self {
-            Self::Range { start } => {
-                let progress = now.duration_since(start).as_secs_f32() / 0.18;
-                if progress < 1.0 {
-                    Frame::Reveal { progress }
-                } else {
-                    Frame::Still
-                }
-            }
-            Self::Advance { end, span, speed } => {
-                if now >= end {
-                    return Frame::Still;
-                }
-
-                assert!(span > 0);
-                let time_left = end.duration_since(now).as_secs_f32();
-
-                Frame::Slide {
-                    span,
-                    remaining: speed * time_left,
-                    time_left,
-                }
-            }
-        }
-    }
-}
-
-/// The most steps one slide takes on a layer.
-const TRAVEL_STEPS_MAX: f32 = 256.0;
-
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub(crate) enum Frame {
-    Still,
-    Reveal {
-        progress: f32,
-    },
-    Slide {
-        span: u64,
-        remaining: f32,
-        time_left: f32,
-    },
-}
-
-impl Frame {
-    /// Aim at the visible part of a second as it enters from the right.
+impl Cover {
     #[cfg(feature = "automation")]
-    pub(crate) fn hover_fraction(self, axis: TimeWindow, second: u64) -> Option<f32> {
-        let middle = axis.fraction_of(second)?;
-        let Self::Slide { remaining, .. } = self else {
-            return Some(middle);
-        };
-        let offset = second - axis.first;
-        let visible = (axis.span - offset).to_f32()? - remaining;
-        if visible <= 0.0 {
-            return None;
-        }
-        if visible > 0.5 {
-            return Some(middle);
-        }
-        Some((offset.to_f32()? + visible * 0.5) / axis.span.to_f32()?)
+    pub(crate) fn raise(cx: &mut App) -> Self {
+        let count = Rc::clone(&cx.default_global::<Covers>().0);
+        count.set(count.get() + 1);
+        cx.refresh_windows();
+
+        Self(count)
     }
 
-    /// Spread a tick over its whole second. Aim for half a physical pixel per step,
-    /// using quarter pixels for slow plots where that takes at most six steps.
-    fn delay(self, panel: &Panel, width: Pixels, scale: f32) -> Option<Duration> {
-        match self {
-            Self::Still => None,
-            Self::Reveal { .. } => Some(Duration::from_millis(16)),
-            Self::Slide {
-                span, time_left, ..
-            } => {
-                let steps = self.steps_per_second(span, panel, width, scale);
-                let step = (1.0 / f64::from(steps)).min(f64::from(time_left));
-                Some(Duration::from_secs_f64(step.max(0.008)))
-            }
-        }
+    pub(crate) fn raised(cx: &App) -> bool {
+        cx.try_global::<Covers>()
+            .is_some_and(|covers| covers.0.get() > 0)
     }
+}
 
-    fn steps_per_second(self, span: u64, panel: &Panel, width: Pixels, scale: f32) -> f32 {
-        let whole = Self::Slide {
-            span,
-            remaining: 1.0,
-            time_left: 1.0,
-        };
-        let extra =
-            charts::incoming_span(panel, width, self).map_or(Pixels::ZERO, |(extra, _)| extra);
-        let distance = f32::from(whole.offset(width) + extra) * scale;
-        let slow = (4.0 * distance).min(6.0);
-        (2.0 * distance).max(slow).ceil().clamp(2.0, 40.0)
-    }
-
-    /// The whole way a slide has left to go on a plot `width` wide, in steps no closer than
-    /// `steps_per_second_max` allows, or none where nothing slides.
-    pub(crate) fn travel(
-        self,
-        panel: &Panel,
-        width: Pixels,
-        scale: f32,
-        steps_per_second_max: f32,
-    ) -> Option<Travel> {
-        let Self::Slide {
-            span,
-            remaining,
-            time_left,
-        } = self
-        else {
-            return None;
-        };
-
-        let pace = self
-            .steps_per_second(span, panel, width, scale)
-            .min(steps_per_second_max);
-        let count = (time_left * pace).ceil().clamp(1.0, TRAVEL_STEPS_MAX);
-        let mut steps = Vec::new();
-        let mut taken = 0.0;
-        while taken < count {
-            let left = 1.0 - taken / count;
-            let frame = Self::Slide {
-                span,
-                remaining: remaining * left,
-                time_left: time_left * left,
-            };
-            steps.push(Step {
-                distance: frame.offset(width),
-                covered: charts::covered(panel, width, frame),
-            });
-            taken += 1.0;
-        }
-
-        Some(Travel {
-            steps,
-            seconds: time_left,
-        })
-    }
-
-    pub(crate) fn offset(self, width: Pixels) -> Pixels {
-        match self {
-            Self::Still | Self::Reveal { .. } => Pixels::ZERO,
-            Self::Slide {
-                span, remaining, ..
-            } => {
-                let Some(seconds) = span.to_f32() else {
-                    unreachable!("a chart span fits in f32");
-                };
-                width / seconds * remaining
-            }
-        }
+impl Drop for Cover {
+    fn drop(&mut self) {
+        assert!(self.0.get() > 0);
+        self.0.set(self.0.get() - 1);
     }
 }
 
@@ -249,688 +100,956 @@ pub(crate) enum Look {
 /// What the key of a small plot starts with, since a page can draw the same chart large too.
 const MINI_KEY: &str = "mini:";
 
-/// What a chart's plot shows. A plot that shows the same as in the last frame keeps the
-/// primitives GPUI drew for it then, so a frame that changes nothing a chart shows, such as a
-/// frame that moves the pointer over another chart, draws no chart again.
+/// The charts that share one edge. The points of a small plot stand for more seconds, and those it
+/// has to wait for would hold back the large ones.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Group {
+    Large,
+    Small,
+}
+
+impl Look {
+    const fn group(self) -> Group {
+        match self {
+            Self::Mini => Group::Small,
+            Self::Page | Self::Tall => Group::Large,
+        }
+    }
+
+    /// The look of the plot `key` names, as far as its edge goes.
+    fn of(key: &str) -> Self {
+        if key.starts_with(MINI_KEY) {
+            Self::Mini
+        } else {
+            Self::Page
+        }
+    }
+
+    fn key(self, id: &str) -> String {
+        match self {
+            Self::Mini => format!("{MINI_KEY}{id}"),
+            Self::Page | Self::Tall => id.to_owned(),
+        }
+    }
+}
+
+/// A chart and how large its plot is.
 pub(crate) struct Shown {
-    pub(crate) edge: Rc<charts::LeftEdge>,
-    pub(crate) look: Look,
-    /// How wide the board draws the plot, whose scale fits the points drawn there.
-    width: Pixels,
-    panel: Rc<Panel>,
-    inspection: Inspection,
-    time: Option<TimeWindow>,
+    pub panel: Rc<Panel>,
+    pub look: Look,
+    pub size: Size<Pixels>,
 }
 
-impl Shown {
-    pub(crate) fn new(
-        panel: Rc<Panel>,
-        inspection: Inspection,
-        width: Pixels,
-        time: Option<TimeWindow>,
-    ) -> Self {
-        Self {
-            edge: Rc::default(),
-            look: Look::Page,
-            width,
-            inspection: charts::plot_inspection(inspection),
-            panel,
-            time,
-        }
-    }
-
-    /// What the page holds the plot under.
-    fn key(&self) -> String {
-        match self.look {
-            Look::Mini => format!("{MINI_KEY}{}", self.panel.id),
-            Look::Page | Look::Tall => self.panel.id.clone(),
-        }
-    }
-
-    /// Whether the plot of `self` looks as the plot of `other` does. Panels compare by address:
-    /// the page builds a new panel for new readings, and `Rc::make_mut` copies a panel a plot
-    /// holds rather than changing it in place.
-    fn same(&self, other: &Self) -> bool {
-        if !Rc::ptr_eq(&self.panel, &other.panel) {
-            return false;
-        }
-
-        (self.width, self.inspection, self.time, self.look)
-            == (other.width, other.inspection, other.time, other.look)
-    }
-
-    fn transition(&self, previous: &Plot, now: Instant, clock: &PlotClock) -> Option<Motion> {
-        let before = previous.shown.time?;
-        let after = self.time?;
-        if before == after {
-            return previous.motion;
-        }
-
-        clock.transition(before, after, now)
-    }
+/// What a page says of its charts before it draws them.
+pub(crate) struct Begin {
+    pub now: Instant,
+    /// What the wall clock reads at `now`, in seconds.
+    pub wall: f64,
+    /// The time the charts show, none before the page has any.
+    pub window: Option<TimeWindow>,
+    /// The wall seconds whose readings the charts hold.
+    pub read: Range<u64>,
+    pub motion: Motion,
+    /// The second the user picked, which the charts keep in view.
+    pub picked: Option<u64>,
+    /// How wide the page's plots are, in view or not, and the small ones after them.
+    pub widths: [Vec<Pixels>; 2],
+    /// Whether layers may show the charts, as they may under a shown window whose user moves no
+    /// module over the others.
+    pub layered: bool,
+    /// The screen's pixels a point takes.
+    pub scale: f32,
 }
 
-/// The limits of the last paint and of the newly arrived data, none for a chart of rows. A hover
-/// can replace the panel many times during one slide without restarting it.
-struct ValueAxis {
-    target: Option<Scale>,
-    start: Option<(Instant, Scale)>,
+/// How the charts of a page move.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Motion {
+    /// They stand where they are.
+    Stands,
+    /// They stand at the newest second read, for a user who asks for no motion.
+    Steps,
+    /// They glide with the clock.
+    Glides,
 }
 
-impl ValueAxis {
-    fn new(shown: &Shown, previous: Option<&Plot>, now: Instant) -> Self {
-        let mut target =
-            charts::plot_scale(&shown.panel, shown.inspection, &shown.edge, shown.width);
-        if let (Look::Tall, Some(scale)) = (shown.look, &mut target) {
-            shown.panel.board.label_steps(scale);
-        }
-        let start = previous.and_then(|plot| {
-            if plot.axis.target == target {
-                return plot.axis.start;
-            }
-            Some((now, plot.rendered_scale?))
-        });
+/// The right edge a page's charts share.
+#[derive(Clone, Debug)]
+struct Edge {
+    window: TimeWindow,
+    course: Edging,
+    /// How often it steps while it glides.
+    pace: Option<Pace>,
+    way: Rc<Way>,
+}
 
-        Self { target, start }
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Edging {
+    Moves(Course),
+    Stands(f64),
+}
+
+/// The least a chart trails the clock past what its points need, so a reading a little late still
+/// comes before the edge has reached it.
+const TRAIL_SPARE_SECONDS: Range<f64> = 0.5..2.5;
+/// How far the end of the range may stand from the edge for a chart that stops to stay where it
+/// is, past what it trails by.
+const STOP_SECONDS: f64 = 4.0;
+
+impl Edge {
+    /// What a chart `width` wide over `span` seconds asks of its edge, whose readings are of the
+    /// wall seconds `read`.
+    fn asked(span: u64, width: Pixels, read: &Range<u64>) -> Asked {
+        let point = charts::plot_span_seconds(span, width);
+        // A smooth curve bends into a point by the one after it.
+        let waits = u64::from(point == 1);
+        let spare = TRAIL_SPARE_SECONDS;
+        let spare = (seconds_f64(point) / 4.0).clamp(spare.start, spare.end);
+        Asked {
+            trail_seconds: seconds_f64(point + waits) + spare,
+            // Floors, to the end of the last point whose seconds were all read.
+            end: seconds_f64((read.end / point * point).saturating_sub(waits)),
+            // The points before the first in view bend the line up to it.
+            first: seconds_f64((read.start.div_ceil(point) + 2) * point),
+        }
     }
 
-    fn at(&self, now: Instant) -> Option<Scale> {
-        let target = self.target?;
-        let Some((start, previous)) = self.start else {
-            return Some(target);
+    fn of(last: Option<&Self>, begin: &Begin, widths: &[Pixels]) -> Option<Self> {
+        let window = begin.window?;
+        let asked = widths
+            .iter()
+            .map(|width| Self::asked(window.span, *width, &begin.read));
+        let asked = asked.reduce(Asked::both)?;
+        let widest = widths.iter().copied().reduce(Pixels::max)?;
+        let pace = Pace::of(f64::from(f32::from(widest) * begin.scale) / seconds_f64(window.span));
+
+        let stands = match begin.motion {
+            Motion::Stands => Some(Self::stand(last, begin, window, asked.trail_seconds)),
+            Motion::Steps => Some(seconds_f64(window.first + window.span)),
+            Motion::Glides => None,
         };
-        let progress = now.saturating_duration_since(start).as_secs_f32() / 0.36;
-        Some(previous.toward(target, progress))
-    }
-}
-
-/// One chart's plot, which GPUI draws again only when its view is new or its bounds change.
-/// The plot that replaces it keeps its curves, so a chart drawn again for a slide of its window
-/// moves the curves it drew rather than building them again.
-pub(crate) struct Plot {
-    shown: Shown,
-    axis: ValueAxis,
-    rendered_scale: Option<Scale>,
-    motion: Option<Motion>,
-    entering: Option<Instant>,
-    #[cfg(any(test, feature = "automation"))]
-    rendered: Frame,
-    clock: Weak<PlotClock>,
-    #[cfg(feature = "automation")]
-    motion_frames: Rc<Cell<u64>>,
-    measured: Rc<Measured>,
-    curves: Rc<HeldCurves>,
-    glide: Option<Rc<Glide>>,
-    /// Whether nothing the window draws lies over the charts, so a layer may.
-    clear: bool,
-    renders: Rc<Cell<u64>>,
-}
-
-impl Plot {
-    /// Whether the plot, as the window last drew it, still looks right in a frame that may
-    /// use layers, or may not where not `clear`. A plot a layer carries has no curves of its own.
-    fn stands(&self, clear: bool) -> bool {
-        let carried = self.glide.as_ref().is_some_and(|glide| glide.showing());
-        !carried || (clear && self.motion.is_some())
-    }
-
-    /// What carries the plot while it slides, none where the window has to draw it.
-    fn carrier(&self) -> Option<&Rc<Glide>> {
-        self.glide
-            .as_ref()
-            .filter(|_| self.clear)
-            .filter(|glide| glide.available())
-    }
-
-    /// The plot's turn on a layer, where its motion from `frame` on can be one.
-    fn turn(&self, frame: Frame) -> Option<Turn> {
-        let glide = self.carrier()?;
-        let time = self.shown.time?;
-        matches!(frame, Frame::Slide { .. })
-            .then(|| Turn::new(Rc::clone(glide), frame, (time, self.shown.look)))
-    }
-
-    /// Where the plot's motion stands in this frame, after it joins a slide already under way.
-    fn frame(&mut self, clock: Option<&PlotClock>, window: &Window, cx: &App) -> Frame {
-        // The dashboard has now laid out all siblings, including any that started
-        // a slide after this new plot was created.
-        if let (Some(now), Some(clock)) = (self.entering.take(), clock)
-            && let Some((_, window, motion)) = clock.last.get()
-            && self.shown.time == Some(window)
-            && matches!(motion.frame(now), Frame::Slide { .. })
-        {
-            self.motion = Some(motion);
+        if let Some(right) = stands {
+            return Some(Self {
+                window,
+                course: Edging::Stands(right),
+                pace: None,
+                way: Rc::new(Way::still(right, begin.now)),
+            });
         }
-
-        match (self.motion, clock) {
-            (Some(motion), Some(clock)) if window.is_visible() && !cx.reduce_motion() => {
-                motion.frame(clock.now.get())
-            }
-            _ => Frame::Still,
-        }
-    }
-
-    /// A plot entering mid-slide has no layout yet. Use the viewport for
-    /// its first timer so a wide line cannot wait half a second to move.
-    fn width(&self, window: &Window) -> Pixels {
-        let bounds = self.measured.rest();
-        if bounds.size.width == Pixels::ZERO {
-            window.viewport_size().width
-        } else {
-            charts::plot_bounds(bounds).size.width
-        }
-    }
-
-    /// The value axis the plot draws now. A layer shows one picture for the whole slide, so its
-    /// axis changes at once rather than leave a new high cut off until the next reading.
-    fn scale(&self) -> Option<Scale> {
-        if let Some(Motion::Advance { .. }) = self.motion
-            && self.carrier().is_none()
-            && let Some(clock) = self.clock.upgrade()
-        {
-            return self.axis.at(clock.now.get());
-        }
-        self.axis.target
-    }
-}
-
-impl Render for Plot {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.renders.set(self.renders.get() + 1);
-        let clock = self.clock.upgrade();
-        let frame = self.frame(clock.as_deref(), window, cx);
-        let width = self.width(window);
-        #[cfg(any(test, feature = "automation"))]
-        {
-            self.rendered = frame;
-        }
-        let scale = if frame == Frame::Still {
-            self.axis.target
-        } else {
-            self.scale()
+        let clock = (begin.now, begin.wall);
+        let last = last.filter(|last| last.window.span == window.span);
+        let course = match last.map(|last| last.course) {
+            Some(Edging::Moves(course)) => course.follow(clock, (window.span, asked)),
+            Some(Edging::Stands(right)) => Course::from(Some(right), clock, (window.span, asked)),
+            None => Course::from(None, clock, (window.span, asked)),
         };
-        self.rendered_scale = scale;
-        self.measured
-            .slide(self.motion.filter(|_| matches!(frame, Frame::Slide { .. })));
-        let turn = self.turn(frame);
-        if turn.is_none()
-            && let Some(glide) = &self.glide
-        {
-            glide.hide(cx);
-        }
-        let mut delay = frame.delay(&self.shown.panel, width, window.scale_factor());
-        if scale != self.axis.target {
-            delay = delay.map(|delay| delay.min(Duration::from_millis(16)));
-        }
-        if turn.is_some() {
-            // The layer moves the plot, and the next reading replaces it.
-        } else if let (Some(clock), Some(delay)) = (clock, delay) {
-            #[cfg(feature = "automation")]
-            self.motion_frames.set(self.motion_frames.get() + 1);
-            clock.request(delay, cx);
-        } else {
-            self.motion = None;
-        }
-
-        let plot = charts::plot_without_cursor(
-            Rc::clone(&self.shown.panel),
-            self.shown.inspection,
-            Rc::clone(&self.measured),
-            (self.shown.time, self.shown.look),
-            (Rc::clone(&self.shown.edge), scale),
-            (Rc::clone(&self.curves), frame, turn),
-        );
-        let opacity = match frame {
-            Frame::Reveal { progress } => 0.65 + 0.35 * progress,
-            _ => 1.0,
+        let way = match last {
+            // The same course at the same pace leads the same way, which layers already go.
+            Some(last) if last.goes((course, pace)) => Rc::clone(&last.way),
+            _ => Rc::new(Way::of(&course, pace, begin.now)),
         };
-        gpui::div().size_full().opacity(opacity).child(plot)
-    }
-}
-
-/// The plots of the charts the page drew in the last frame, by panel id. A plot holds its
-/// panel's readings, so the page lets go of a plot no frame drew.
-pub(crate) struct Plots {
-    following: Option<Instant>,
-    #[cfg(feature = "automation")]
-    motion_frames: Rc<Cell<u64>>,
-    clock: Rc<PlotClock>,
-    renders: Rc<Cell<u64>>,
-    curve_builds: Rc<Cell<u64>>,
-    /// Makes the layers that carry the charts, none where the window draws every step.
-    layers: Option<Layers>,
-    clear: bool,
-    /// Where the frame under way draws the tooltip of a chart, none while it draws none.
-    tooltip: Rc<Cell<Option<Bounds<Pixels>>>>,
-}
-
-/// One timer per dashboard. All visible plots draw the same instant, at the cadence
-/// the widest moving plot needs. Neither a timer nor a plot keeps the dashboard alive.
-struct PlotClock {
-    now: Cell<Instant>,
-    last: Cell<Option<(TimeWindow, TimeWindow, Motion)>>,
-    views: RefCell<BTreeMap<String, Held>>,
-    timer: RefCell<Option<(Instant, gpui::Task<()>)>>,
-}
-
-impl PlotClock {
-    /// Plots entering the viewport share the travel of their neighbors. Replace
-    /// the old timer once, so it cannot redraw the new slide almost immediately.
-    fn transition(&self, before: TimeWindow, after: TimeWindow, now: Instant) -> Option<Motion> {
-        let last = self.last.get();
-        if self.now.get() == now
-            && let Some((from, to, motion)) = last
-            && (from, to) == (before, after)
-        {
-            return Some(motion);
-        }
-
-        let previous = last
-            .filter(|(_, to, _)| *to == before)
-            .map(|(_, _, motion)| motion);
-        let motion = Motion::between(before, after, now, previous)?;
-        self.timer.take();
-        self.now.set(now);
-        self.last.set(Some((before, after, motion)));
-        Some(motion)
+        Some(Self {
+            window,
+            course: Edging::Moves(course),
+            pace: Some(pace),
+            way,
+        })
     }
 
-    fn request(self: &Rc<Self>, delay: Duration, cx: &App) {
-        let deadline = self.now.get() + delay;
-        let mut pending = self.timer.borrow_mut();
-        if pending.as_ref().is_some_and(|(due, _)| *due <= deadline) {
-            return;
+    fn goes(&self, (course, pace): (Course, Pace)) -> bool {
+        self.course == Edging::Moves(course) && self.pace == Some(pace)
+    }
+
+    /// Where the edge stands while nothing moves it: where it was when it stopped, so a pause or a
+    /// press shifts no chart, or as near as shows the second the user picked. At the end of the
+    /// range where the user picked another.
+    fn stand(last: Option<&Self>, begin: &Begin, window: TimeWindow, trail: f64) -> f64 {
+        let end = seconds_f64(window.first + window.span);
+        let Some(last) = last.filter(|last| last.window.span == window.span) else {
+            return end;
+        };
+        let stood = last.right(begin.now);
+        let stays = match last.course {
+            Edging::Stands(_) => last.window == window,
+            Edging::Moves(_) => (end - stood).abs() <= trail + STOP_SECONDS,
+        };
+        if !stays {
+            return end;
         }
 
-        let clock = Rc::downgrade(self);
-        let executor = cx.background_executor();
-        let timer = executor.timer(deadline.saturating_duration_since(executor.now()));
-        let task = cx.spawn(async move |cx| {
-            timer.await;
-            if let Some(clock) = clock.upgrade() {
-                cx.update(|cx| clock.advance(cx.background_executor().now(), cx));
+        let axis = Axis {
+            right: stood,
+            span: window.span,
+        };
+        match begin.picked {
+            Some(picked) if axis.fraction_of(picked).is_none() => {
+                let picked = seconds_f64(picked);
+                stood.clamp(picked + 1.0, picked + seconds_f64(window.span))
             }
-        });
-        *pending = Some((deadline, task));
+            _ => stood,
+        }
     }
 
-    fn advance(&self, now: Instant, cx: &mut App) {
-        self.timer.take();
-        self.now.set(now);
-        for held in self.views.borrow().values() {
-            if held.drawn && held.view.read(cx).motion.is_some() {
-                cx.notify(held.view.entity_id());
-            }
+    fn right(&self, now: Instant) -> f64 {
+        match self.course {
+            Edging::Stands(right) => right,
+            Edging::Moves(_) => self.way.at(now),
+        }
+    }
+
+    fn axis(&self, now: Instant) -> Axis {
+        Axis {
+            right: self.right(now),
+            span: self.window.span,
+        }
+    }
+
+    /// The seconds a chart shows from now until its next reading is due.
+    fn view(&self) -> Range<f64> {
+        let reach = self.way.reach();
+        reach.start - seconds_f64(self.window.span)..reach.end
+    }
+}
+
+/// Where a chart's plot lies in the window, which the pointer needs between two frames.
+#[derive(Default)]
+pub(crate) struct Placed {
+    plot: Cell<Bounds<Pixels>>,
+    /// The part of the window its page leaves in view.
+    mask: Cell<Bounds<Pixels>>,
+    /// The module it stands in, whose ground is drawn with it.
+    card: Cell<Option<Bounds<Pixels>>>,
+}
+
+impl Placed {
+    /// Where the plot lies in the window.
+    pub(crate) fn plot(&self) -> Bounds<Pixels> {
+        self.plot.get()
+    }
+}
+
+/// A picture on its way through a plot.
+pub(crate) struct Sprite {
+    pub image: Image,
+    /// Its size in the screen's pixels.
+    pub width: usize,
+    pub height: usize,
+    pub area: Area,
+    /// How far below the top of its area it stands.
+    pub top: Pixels,
+    pub track: Track,
+}
+
+/// What a picture is shown by.
+pub(crate) enum Image {
+    Layer(objc2_core_foundation::CFRetained<objc2_core_graphics::CGImage>),
+    Window(Arc<gpui::RenderImage>),
+}
+
+/// The part of a chart a picture shows in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Area {
+    Plot,
+    /// The row of times under it.
+    Labels,
+}
+
+/// How far the row of times reaches past the plot, which is half a label.
+const LABELS_MARGIN: Pixels = px(TIME_LABEL_WIDTH / 2.0);
+
+impl Area {
+    /// The area of a chart whose plot lies at `plot`.
+    pub(crate) fn bounds(self, plot: Bounds<Pixels>) -> Bounds<Pixels> {
+        match self {
+            Self::Plot => plot,
+            Self::Labels => Bounds::new(
+                point(
+                    plot.left() - LABELS_MARGIN,
+                    plot.bottom() + px(TIME_LABEL_TOP),
+                ),
+                size(plot.size.width + LABELS_MARGIN * 2.0, px(LABEL_LINE)),
+            ),
         }
     }
 }
 
-struct Held {
-    view: Entity<Plot>,
+/// Where the left edge of a picture goes, counted in the screen's pixels from the clock's zero.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Track {
+    /// It stands at its time.
+    Time(f64),
+    /// It stands at the start of its room, or as far left as the plot shows of it until the room
+    /// ends.
+    Within { start: f64, end: f64, padding: f64 },
+}
+
+impl Track {
+    /// How far right of the plot's left edge the picture stands while that edge is at pixel
+    /// `left`.
+    pub(crate) fn across(self, left: f64) -> f64 {
+        match self {
+            Self::Time(origin) => origin - left,
+            Self::Within {
+                start,
+                end,
+                padding,
+            } => (start - left).max(padding).min(end - left).round(),
+        }
+    }
+}
+
+/// A plot's size as its pictures need it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Measure {
+    /// How wide the plot is, in the screen's pixels.
+    pub width: f64,
+    /// The screen's pixels a second takes.
+    pub pixels_per_second: f64,
+}
+
+impl Measure {
+    /// The pixel the plot's left edge stands at while its right one is at `right`.
+    pub(crate) fn left(self, right: f64) -> f64 {
+        (right * self.pixels_per_second).round() - self.width
+    }
+}
+
+/// One chart of the page.
+struct Chart {
+    /// Whether the frame under way drew it.
     drawn: bool,
-    follows: bool,
-    glide: Option<Rc<Glide>>,
+    /// Whether that frame drew its plot, which a module without readings has none of.
+    plots: bool,
+    placed: Rc<Placed>,
+    plotted: Option<Plotted>,
+}
+
+impl Chart {
+    fn lying(&self, key: &str) -> Lying {
+        Lying {
+            key: key.to_owned(),
+            card: self.placed.card.get(),
+            mask: self.placed.mask.get(),
+            plot: (self.plots && self.plotted.is_some()).then(|| self.placed.plot.get()),
+        }
+    }
+}
+
+/// What a chart's plot shows.
+struct Plotted {
+    panel: Rc<Panel>,
+    look: Look,
+    measure: Measure,
+    content: Rc<Content>,
+    pictures: Rc<Pictures>,
+    /// Counts the contents drawn, so a layer knows a new one.
+    version: u64,
+    easing: Option<Easing>,
+    /// How many seconds in view changed how they look while the chart moved on.
+    #[cfg(feature = "automation")]
+    redrawn: usize,
+}
+
+/// The pictures of a content, each kind drawn once something shows it.
+#[derive(Default)]
+struct Pictures {
+    layers: OnceCell<Vec<Sprite>>,
+    window: OnceCell<Vec<Sprite>>,
+}
+
+/// What draws the pictures. A page drawn without it, as in a test, has every chart in its place and
+/// shows none.
+pub(crate) struct Studio {
+    /// What macOS moves the charts with, none in a window never shown.
+    pub stage: Option<Box<dyn Stage>>,
+    pub layered: Option<Spaces>,
+    pub windowed: Spaces,
+}
+
+/// The plots of the charts the page drew in the last frame, by key.
+pub(crate) struct Plots {
+    charts: RefCell<BTreeMap<String, Chart>>,
+    /// The edge of the large charts and that of the small ones.
+    edges: [Option<Edge>; 2],
+    now: Instant,
+    eases: bool,
+    /// Whether layers may show the charts of the frame under way.
+    layered: bool,
+    /// What the charts of the last frame were drawn on, which is known once all of it was laid out.
+    surface: Rc<Cell<Surface>>,
+    settling: RefCell<Settling>,
+    scale: f32,
+    studio: Option<Rc<RefCell<Studio>>>,
+    versions: Cell<u64>,
+    /// Pictures the window drew once and shows no longer.
+    retired: Rc<RefCell<Vec<Arc<gpui::RenderImage>>>>,
 }
 
 impl Plots {
     pub(crate) fn new() -> Self {
         Self {
-            following: None,
-            #[cfg(feature = "automation")]
-            motion_frames: Rc::new(Cell::new(0)),
-            clock: Rc::new(PlotClock {
-                now: Cell::new(Instant::now()),
-                last: Cell::new(None),
-                views: RefCell::default(),
-                timer: RefCell::default(),
-            }),
-            renders: Rc::new(Cell::new(0)),
-            curve_builds: Rc::new(Cell::new(0)),
-            layers: None,
-            clear: false,
-            tooltip: Rc::default(),
+            charts: RefCell::default(),
+            edges: [None, None],
+            now: Instant::now(),
+            eases: false,
+            layered: false,
+            surface: Rc::new(Cell::new(Surface::Window)),
+            settling: RefCell::default(),
+            scale: 1.0,
+            studio: None,
+            versions: Cell::new(0),
+            retired: Rc::default(),
         }
     }
 
-    /// Lets layers made by `layers` carry the charts between readings.
-    pub(crate) fn carry_with(&mut self, layers: Layers) {
-        self.layers = Some(layers);
+    pub(crate) fn draw_with(&mut self, studio: Studio) {
+        self.studio = Some(Rc::new(RefCell::new(studio)));
     }
 
-    /// Where a frame says it draws a chart's tooltip, which the layers leave room for.
-    pub(crate) fn tooltip_place(&self) -> Rc<Cell<Option<Bounds<Pixels>>>> {
-        Rc::clone(&self.tooltip)
+    /// Lets go of the plots the last frame did not draw, and moves the edges on, before the page
+    /// draws the next frame.
+    pub(crate) fn begin_frame(&mut self, begin: &Begin) {
+        let stage = self.studio.as_ref();
+        self.layered = begin.layered && stage.is_some_and(|studio| studio.borrow().stage.is_some());
+        self.scale = begin.scale;
+        self.now = begin.now;
+        self.eases = begin.motion == Motion::Glides;
+        for (edge, widths) in self.edges.iter_mut().zip(&begin.widths) {
+            *edge = Edge::of(edge.as_ref(), begin, widths);
+        }
+        let mut charts = self.charts.borrow_mut();
+        charts.retain(|_, chart| chart.drawn);
+        for chart in charts.values_mut() {
+            chart.drawn = false;
+            chart.plots = false;
+        }
     }
 
-    /// What ends a frame: it takes the layers of the charts the frame did not draw off the
-    /// window, and has the others show the line at the pointer, `pointed` across every plot, and
-    /// leave room for the tooltip.
-    pub(crate) fn finish_frame(
-        &self,
-        pointed: impl Fn() -> Option<f32> + 'static,
-    ) -> impl Fn(&mut App) + 'static {
-        let clock = Rc::clone(&self.clock);
-        let tooltip = Rc::clone(&self.tooltip);
-        move |cx| {
-            for held in clock.views.borrow().values() {
-                let Some(glide) = &held.glide else {
-                    continue;
-                };
-                if !held.drawn {
-                    glide.hide(cx);
-                    continue;
+    /// The page's ground, which covers the layers while the window draws the charts itself. Draw it
+    /// under everything else.
+    pub(crate) fn ground(&self) -> AnyElement {
+        let surface = Rc::clone(&self.surface);
+        canvas(
+            |_, _, _| (),
+            move |bounds, (), window, _| {
+                if surface.get().window_draws() {
+                    window.paint_quad(fill(bounds, rgb(ink::WINDOW)));
                 }
-
-                let plot = charts::plot_bounds(held.view.read(cx).measured.rest());
-                glide.overlay(Overlay {
-                    cursor: pointed().map(|fraction| plot.left() + plot.size.width * fraction),
-                    tooltip: tooltip.get(),
-                });
-            }
-        }
+            },
+        )
+        .absolute()
+        .inset_0()
+        .into_any_element()
     }
 
-    /// How many pixels each chart a layer carries has left to travel now.
-    #[cfg(feature = "automation")]
-    pub(crate) fn gliding(&self) -> BTreeMap<String, f32> {
-        let views = self.clock.views.borrow();
-        let carried = views.iter().filter_map(|(id, held)| {
-            let remaining = held.glide.as_ref()?.remaining()?;
-            Some((id.clone(), remaining))
-        });
-        carried.collect()
+    /// The time the page's charts show at `now`, none before it has any. That of its small charts
+    /// where `look` is one's.
+    pub(crate) fn axis(&self, look: Look, now: Instant) -> Option<Axis> {
+        self.edge(look).map(|edge| edge.axis(now))
     }
 
-    /// How many times a plot has rendered, which the page's reports give.
-    pub(crate) fn renders(&self) -> u64 {
-        self.renders.get()
-    }
-
-    #[cfg(feature = "automation")]
-    pub(crate) fn motion_frames(&self) -> u64 {
-        self.motion_frames.get()
-    }
-
-    /// Remaining travel in seconds on each sliding chart's last rendered time axis.
-    #[cfg(feature = "automation")]
-    pub(crate) fn sliding_seconds(&self, cx: &App) -> BTreeMap<String, f32> {
-        let views = self.clock.views.borrow();
-        let mut seconds = BTreeMap::new();
-        for (id, held) in views.iter().filter(|(_, held)| held.drawn) {
-            let plot = held.view.read(cx);
-            if let Frame::Slide { remaining, .. } = plot.rendered {
-                seconds.insert(id.clone(), remaining);
-            }
-        }
-        seconds
-    }
-
-    #[cfg(feature = "automation")]
-    pub(crate) fn plot_axes(&self, cx: &App) -> serde_json::Value {
-        let mut axes = serde_json::Map::new();
-        for (id, held) in self
-            .clock
-            .views
-            .borrow()
-            .iter()
-            .filter(|(_, held)| held.drawn)
-        {
-            let plot = held.view.read(cx);
-            let measured = plot.measured.rest();
-            if measured.size.width == Pixels::ZERO {
-                continue;
-            }
-            let bounds = charts::plot_bounds(measured);
-            let limits = plot
-                .rendered_scale
-                .map(|scale| [scale.minimum, scale.maximum]);
-            axes.insert(
-                id.clone(),
-                serde_json::json!({
-                    "left": f32::from(bounds.left()),
-                    "right": f32::from(bounds.right()),
-                    "limits": limits,
-                }),
-            );
-        }
-        serde_json::Value::Object(axes)
-    }
-
-    pub(crate) fn stop_motion(&self, cx: &mut App) {
-        self.clock.timer.take();
-        self.clock.last.set(None);
-        for held in self.clock.views.borrow_mut().values_mut() {
-            held.follows = false;
-            held.view.update(cx, |plot, _| {
-                plot.motion = None;
-                plot.measured.slide(None);
-                #[cfg(any(test, feature = "automation"))]
-                {
-                    plot.rendered = Frame::Still;
-                }
-            });
-        }
-    }
-
-    /// How many curves the plots have built, which the page's reports give.
-    pub(crate) fn curve_builds(&self) -> u64 {
-        self.curve_builds.get()
-    }
-
-    /// How many plots the page holds.
-    pub(crate) fn held(&self) -> usize {
-        self.clock.views.borrow().len()
-    }
-
-    /// The width of the widest plot the last frame drew, none where it drew none. Only a test
-    /// build's charts drawn from the files read it.
-    pub(crate) fn widest(&self, cx: &App) -> Option<Pixels> {
-        let views = self.clock.views.borrow();
-        let drawn = views.values().filter(|held| held.drawn);
-        drawn
-            .map(|held| held.view.read(cx).measured.rest().size.width)
-            .filter(|&width| width > Pixels::ZERO)
-            .reduce(Pixels::max)
-    }
-
-    /// Dialogs are built before this frame lays out its rows. At that point `begin_frame`
-    /// has kept precisely the last frame's plots and cleared their drawn flags.
-    pub(crate) fn last_width(&self, id: &str, cx: &App) -> Option<Pixels> {
-        let views = self.clock.views.borrow();
-        let bounds = views.get(id)?.view.read(cx).measured.rest();
-        (bounds.size.width > Pixels::ZERO).then(|| charts::plot_bounds(bounds).size.width)
-    }
-
-    /// Where the plot of the chart `id` lies.
-    #[cfg(feature = "automation")]
-    pub(crate) fn rest(&self, id: &str, cx: &App) -> Option<Bounds<Pixels>> {
-        let views = self.clock.views.borrow();
-        let held = views.get(id).filter(|held| held.drawn)?;
-        Some(held.view.read(cx).measured.rest())
-    }
-
-    /// The bounds and time axis of what the pointer will hit now.
-    #[cfg(feature = "automation")]
-    pub(crate) fn measured(
-        &self,
-        id: &str,
-        cx: &App,
-    ) -> Option<(Bounds<Pixels>, TimeWindow, Frame)> {
-        let views = self.clock.views.borrow();
-        let held = views.get(id).filter(|held| held.drawn)?;
-        let plot = held.view.read(cx);
-        let now = cx.background_executor().now();
-
-        Some((
-            plot.measured.at(now),
-            plot.shown.time?,
-            plot.measured.frame(now),
-        ))
-    }
-
-    /// The ids of the charts whose plots the last frame drew, those in view. Only the charts
-    /// drawn from the files read them.
-    pub(crate) fn drawn_ids(&self) -> std::collections::BTreeSet<String> {
-        let views = self.clock.views.borrow();
-        let drawn = views.iter().filter(|(_, held)| held.drawn);
-        drawn
-            .map(|(key, _)| key.strip_prefix(MINI_KEY).unwrap_or(key).to_owned())
-            .collect()
-    }
-
-    /// Lets go of the plots the last frame did not draw, before the page draws the next.
-    /// Layers may carry the charts while the page is `clear` of anything drawn over them.
-    pub(crate) fn begin_frame(&mut self, following: Option<Instant>, clear: bool) {
-        self.following = following;
-        self.clear = clear;
-        self.tooltip.set(None);
-        if let Some(now) = following {
-            // After all moving lines leave the viewport the clock stops ticking.
-            if self.clock.timer.borrow().is_none() {
-                self.clock.now.set(now.max(self.clock.now.get()));
-            }
-        } else {
-            self.clock.timer.take();
-            self.clock.last.set(None);
-        }
-        let mut views = self.clock.views.borrow_mut();
-        views.retain(|_, held| held.drawn);
-        for held in views.values_mut() {
-            held.drawn = false;
-        }
-    }
-
-    pub(crate) fn left_edge(&self, shown: &Shown, cx: &App) -> Rc<charts::LeftEdge> {
-        let views = self.clock.views.borrow();
-        let Some(held) = views.get(&shown.key()) else {
-            return Rc::default();
+    /// How many seconds after `now` the next second reaches `fraction` of the way across the
+    /// charts, none while they stand.
+    pub(crate) fn crossing(&self, fraction: f32, now: Instant) -> Option<f64> {
+        let edge = self.edge(Look::Page)?;
+        let Edging::Moves(_) = edge.course else {
+            return None;
         };
-        let plot = held.view.read(cx);
-        if plot.shown.same(shown) {
-            return Rc::clone(&plot.shown.edge);
-        }
-
-        if held.follows
-            && self.following.is_some()
-            && let (Some(before), Some(after)) = (plot.shown.time, shown.time)
-            && before.span == after.span
-            && matches!(after.first.checked_sub(before.first), Some(0 | 1))
-        {
-            return Rc::new(plot.curves.left_edge(&shown.panel));
-        }
-
-        Rc::default()
+        Some(edge.axis(now).until_next(fraction))
     }
 
-    /// The line of the chart `id` that `pointer` lies on, as the chart stands at `now`.
+    fn edge(&self, look: Look) -> Option<&Edge> {
+        match look.group() {
+            Group::Large => self.edges[0].as_ref(),
+            Group::Small => self.edges[1].as_ref(),
+        }
+    }
+
+    /// The ground of the module of chart `id`. Draw it under everything else of the module.
+    pub(crate) fn card(&self, id: &str) -> AnyElement {
+        let mut charts = self.charts.borrow_mut();
+        let chart = Self::chart(&mut charts, id.to_owned());
+        let placed = Rc::clone(&chart.placed);
+        let surface = Rc::clone(&self.surface);
+        canvas(
+            move |bounds, window, _| {
+                placed.card.set(Some(bounds));
+                placed.mask.set(window.content_mask().bounds);
+            },
+            move |bounds, (), window, _| {
+                if surface.get().window_draws() {
+                    let ground = fill(bounds, rgb(ink::MODULE));
+                    window.paint_quad(ground.corner_radii(px(MODULE_RADIUS)));
+                }
+            },
+        )
+        .absolute()
+        .inset_0()
+        .into_any_element()
+    }
+
+    fn chart(charts: &mut BTreeMap<String, Chart>, key: String) -> &mut Chart {
+        if charts.len() >= PLOTS_MAX {
+            charts.clear();
+        }
+        let chart = charts.entry(key).or_insert_with(|| Chart {
+            drawn: true,
+            plots: false,
+            placed: Rc::default(),
+            plotted: None,
+        });
+        chart.drawn = true;
+        chart
+    }
+
+    /// The plot that shows `shown`, and where it is laid out. A chart whose readings are those of
+    /// the last frame keeps its pictures, so a frame that moves the pointer draws no chart again.
+    pub(crate) fn plot(&self, shown: &Shown) -> (AnyElement, Rc<Placed>) {
+        let mut charts = self.charts.borrow_mut();
+        let key = shown.look.key(&shown.panel.id);
+        let chart = Self::chart(&mut charts, key);
+        chart.plots = true;
+        match self.edge(shown.look) {
+            Some(edge) => self.plot_again(&mut chart.plotted, shown, edge),
+            None => chart.plotted = None,
+        }
+
+        let placed = Rc::clone(&chart.placed);
+        let painting = self.painting(chart.plotted.as_ref(), shown.look);
+        let (laid, retired) = (Rc::clone(&placed), Rc::clone(&self.retired));
+        // A small plot stands in no module of its own.
+        let alone = shown.look == Look::Mini;
+        let labelled = chart.plotted.as_ref();
+        let labelled = labelled.is_some_and(|plotted| plotted.content.labelled());
+        let panel = Rc::clone(&shown.panel);
+        let lying = Rc::clone(&placed);
+        let element = canvas(
+            move |bounds, window, _| {
+                let plot = charts::plot_bounds(bounds);
+                laid.plot.set(plot);
+                if alone {
+                    laid.mask.set(window.content_mask().bounds.intersect(&plot));
+                }
+                plot
+            },
+            move |_, plot, window, _| {
+                crate::render_evidence::chart(&panel, plot, window);
+                let retired = std::mem::take(&mut *retired.borrow_mut());
+                for image in retired {
+                    report(&panel, window.drop_image(image));
+                }
+                if let Some(painting) = painting.filter(Painting::shows) {
+                    report(&panel, painting.paint(plot, window));
+                }
+                if labelled {
+                    paint_label_fades(plot, lying.card.get(), window);
+                }
+            },
+        );
+        (element.size_full().into_any_element(), placed)
+    }
+
+    /// How the window draws `plotted` in this frame where it has to, none where nothing draws
+    /// pictures.
+    fn painting(&self, plotted: Option<&Plotted>, look: Look) -> Option<Painting> {
+        let (plotted, edge) = plotted.zip(self.edge(look))?;
+        Some(Painting {
+            surface: Rc::clone(&self.surface),
+            studio: Rc::clone(self.studio.as_ref()?),
+            content: Rc::clone(&plotted.content),
+            pictures: Rc::clone(&plotted.pictures),
+            left: plotted.measure.left(edge.right(self.now)),
+            stretch: plotted.easing.and_then(|easing| easing.stretch(self.now)),
+            scale: self.scale,
+        })
+    }
+
+    /// Has `last` show `shown` where what it was drawn of no longer does.
+    fn plot_again(&self, last: &mut Option<Plotted>, shown: &Shown, edge: &Edge) {
+        let width = f64::from((f32::from(shown.size.width) * self.scale).round().max(1.0));
+        let measure = Measure {
+            width,
+            pixels_per_second: width / seconds_f64(edge.window.span),
+        };
+        let view = edge.view();
+        let look = shown.look;
+        let ticks = tick_seconds(edge.window.span, f32::from(shown.size.width));
+        let content =
+            |strip: Strip| Content::of((shown.panel.reached(), look), (strip, &view), ticks);
+        let size = (measure.pixels_per_second, shown.size.height, self.scale);
+        let strip = Strip::around(&view, size);
+
+        let alike = |last: &&mut Plotted| {
+            (last.measure, last.look) == (measure, look) && last.content.strip.draws_alike(strip)
+        };
+        // New readings past what the pictures were drawn for leave them as they are.
+        let same = |last: &&mut Plotted| {
+            last.content.strip.covers(&view)
+                && (Rc::ptr_eq(&last.panel, &shown.panel)
+                    || content(last.content.strip) == *last.content)
+        };
+        if let Some(last) = last.as_mut().filter(alike).filter(same) {
+            last.panel = Rc::clone(&shown.panel);
+            return;
+        }
+
+        self.versions.set(self.versions.get() + 1);
+        let mut next = Plotted {
+            panel: Rc::clone(&shown.panel),
+            look,
+            measure,
+            content: Rc::new(content(strip)),
+            pictures: Rc::default(),
+            version: self.versions.get(),
+            easing: None,
+            #[cfg(feature = "automation")]
+            redrawn: 0,
+        };
+        if let Some(last) = last.as_mut().filter(alike) {
+            let scales = last.content.scale.zip(next.content.scale);
+            let scales = scales.filter(|_| self.eases);
+            let easing = |scales| Easing::between(last.easing, scales, self.now);
+            next.easing = scales.and_then(easing);
+            #[cfg(feature = "automation")]
+            {
+                let seen = view.start..edge.right(self.now);
+                next.redrawn = last.redrawn + last.content.redrawn(&next.content, &seen);
+            }
+        }
+        self.retire(last.replace(next));
+    }
+
+    /// Lets go of what the window keeps of the pictures of `plotted`.
+    fn retire(&self, plotted: Option<Plotted>) {
+        let pictures = plotted.map(|plotted| plotted.pictures);
+        let sprites = pictures.as_ref().and_then(|pictures| pictures.window.get());
+        let images = sprites
+            .into_iter()
+            .flatten()
+            .filter_map(Sprite::window_image);
+        self.retired.borrow_mut().extend(images);
+    }
+
+    /// What ends a frame. Once everything was laid out it settles what the charts are drawn on, and
+    /// once everything was drawn it hands the layers what they show from here on. Draw it last.
+    pub(crate) fn finish_frame(page: WeakEntity<LiveDashboard>) -> AnyElement {
+        let laid_out = page.clone();
+        canvas(
+            move |_, window, cx| {
+                let viewport = window.viewport_size();
+                let settled = laid_out.read_with(cx, |page, _| page.plots.settle(viewport));
+                if settled.is_ok_and(|moves| moves) {
+                    move_on(laid_out.clone(), cx);
+                }
+            },
+            move |_, (), window, cx| {
+                let viewport = window.viewport_size();
+                let presented = page.read_with(cx, |page, _| page.plots.present(viewport));
+                if let Err(error) = presented {
+                    eprintln!("charts: {error}");
+                }
+            },
+        )
+        .absolute()
+        .size_0()
+        .into_any_element()
+    }
+
+    /// Settles what the charts of the frame laid out are drawn on. Whether the window has to draw
+    /// another frame soon, as it does until the layers have taken over. Without a studio nothing
+    /// shows the charts, so none has to move.
+    fn settle(&self, viewport: Size<Pixels>) -> bool {
+        let charts = self.charts.borrow();
+        let drawn = charts.iter().filter(|(_, chart)| chart.drawn);
+        let layout = self.layered.then(|| Layout {
+            viewport,
+            scale: self.scale,
+            charts: drawn.map(|(key, chart)| chart.lying(key)).collect(),
+        });
+        let surface = self.settling.borrow_mut().next(layout);
+        self.surface.set(surface);
+        self.studio.is_some() && surface.window_draws() && (self.layered || self.eases)
+    }
+
+    fn present(&self, viewport: Size<Pixels>) {
+        let Some(studio) = self
+            .studio
+            .as_ref()
+            .filter(|_| self.surface.get().layers_show())
+        else {
+            return;
+        };
+        let charts = self.charts.borrow();
+        let shown = charts.iter().filter(|(_, chart)| chart.drawn);
+        let mut studio = studio.borrow_mut();
+        let Some(spaces) = &studio.layered else {
+            return;
+        };
+        let actors = shown.map(|(key, chart)| {
+            let plotted = chart.plotted.as_ref().filter(|_| chart.plots);
+            let plotted = plotted.zip(self.edge(Look::of(key)));
+            Actor {
+                key,
+                card: chart.placed.card.get(),
+                mask: chart.placed.mask.get(),
+                plot: chart.placed.plot.get(),
+                plotted: plotted.map(|(plotted, edge)| stage::Plotted {
+                    sprites: plotted.pictures.layers.get_or_init(|| {
+                        Sprite::all(&plotted.content, spaces, Bitmap::layer_picture)
+                    }),
+                    version: plotted.version,
+                    measure: plotted.measure,
+                    way: &edge.way,
+                    easing: plotted.easing,
+                }),
+            }
+        });
+        let scene = Scene {
+            viewport,
+            scale: self.scale,
+            actors: actors.collect(),
+        };
+        if let Some(stage) = &mut studio.stage {
+            stage.present(&scene);
+        }
+    }
+
+    /// Where the large plot of chart `id` lies in the window, none while the page draws none.
+    #[cfg(feature = "automation")]
+    pub(crate) fn placed(&self, id: &str) -> Option<Bounds<Pixels>> {
+        let charts = self.charts.borrow();
+        let chart = charts.get(id).filter(|chart| chart.plots)?;
+        Some(chart.placed.plot.get())
+    }
+
+    /// The value axis of the large plot of chart `id`, none for a chart of rows.
+    pub(crate) fn scale(&self, id: &str) -> Option<Scale> {
+        self.charts
+            .borrow()
+            .get(id)?
+            .plotted
+            .as_ref()?
+            .content
+            .scale
+    }
+
+    /// The line of the large plot of chart `id` that `pointer` lies on at `now`.
     pub(crate) fn pointed_line(
         &self,
         id: &str,
         pointer: gpui::Point<Pixels>,
         now: Instant,
-        cx: &App,
     ) -> Option<usize> {
-        let views = self.clock.views.borrow();
-        let plot = views.get(id)?.view.read(cx);
-        let shown = &plot.shown;
-        let subject = charts::pointed::Subject {
-            panel: &shown.panel,
-            inspection: shown.inspection,
-            edge: &shown.edge,
-            scale: plot.scale(),
-        };
-        charts::pointed::pointed_line(
-            &subject,
-            charts::plot_bounds(plot.measured.at(now)),
-            pointer,
-        )
+        let charts = self.charts.borrow();
+        let chart = charts.get(id)?;
+        let plotted = chart.plotted.as_ref()?;
+        let plot = chart.placed.plot.get();
+        if !plot.contains(&pointer) {
+            return None;
+        }
+        let left = plotted.measure.left(self.edge(Look::Page)?.right(now));
+        let into = left - plotted.content.strip.origin();
+        let into = px(into.to_f32()? / self.scale);
+        let place = pointer - plot.origin + point(into, Pixels::ZERO);
+        charts::pointed::pointed_line(plotted.panel.reached(), &plotted.content, place)
     }
 
-    pub(crate) fn scale(&self, id: &str, cx: &App) -> Option<Scale> {
-        self.clock.views.borrow()[id].view.read(cx).scale()
+    /// The width of the widest plot the last frame drew, none where it drew none.
+    pub(crate) fn widest(&self) -> Option<Pixels> {
+        let charts = self.charts.borrow();
+        let drawn = charts.values().filter(|chart| chart.plots);
+        drawn
+            .map(|chart| chart.placed.plot.get().size.width)
+            .filter(|&width| width > Pixels::ZERO)
+            .reduce(Pixels::max)
     }
 
-    /// What carries a chart that `follows` the newest second. A chart first drawn at rest, as each
-    /// is before the first reading, has none until it follows.
-    fn glide(&self, follows: bool) -> Option<Rc<Glide>> {
-        let layers = self.layers.as_ref().filter(|_| follows)?;
-        Some(Rc::new(Glide::new(Rc::clone(layers))))
+    /// How wide the large plot of chart `id` was laid out last.
+    pub(crate) fn last_width(&self, id: &str) -> Option<Pixels> {
+        let width = self.charts.borrow().get(id)?.placed.plot.get().size.width;
+        (width > Pixels::ZERO).then_some(width)
     }
 
-    /// The plot that shows `shown`, and where it was laid out. The plot is the last frame's
-    /// when it showed the same, and a new view otherwise, since a view notified while the
-    /// window draws is drawn again only in the next frame.
-    pub(crate) fn plot(&self, shown: Shown, cx: &mut App) -> (AnyElement, Rc<Measured>) {
-        let mut views = self.clock.views.borrow_mut();
-        let follows = self.following.is_some() && charts::slides(&shown.panel);
-        let key = shown.key();
-        let mut entering = None;
-        let (measured, curves, motion, glide) = if let Some(held) = views.get_mut(&key) {
-            held.drawn = true;
-            let plot = held.view.read(cx);
-            let motion = self
-                .following
-                .filter(|_| follows && held.follows)
-                .and_then(|now| shown.transition(plot, now, &self.clock));
-            if plot.shown.same(&shown) && motion == plot.motion && plot.stands(self.clear) {
-                held.follows = follows;
-                return (plot_held(held.view.clone()), Rc::clone(&plot.measured));
-            }
+    /// The ids of the charts whose plots the last frame drew, those in view.
+    pub(crate) fn drawn_ids(&self) -> std::collections::BTreeSet<String> {
+        let charts = self.charts.borrow();
+        let drawn = charts.iter().filter(|(_, chart)| chart.plots);
+        drawn
+            .map(|(key, _)| key.strip_prefix(MINI_KEY).unwrap_or(key).to_owned())
+            .collect()
+    }
 
-            (
-                Rc::clone(&plot.measured),
-                Rc::clone(&plot.curves),
-                motion,
-                held.glide.clone().or_else(|| self.glide(follows)),
-            )
-        } else {
-            if views.len() >= PLOTS_MAX {
-                views.clear();
-            }
+    /// How many times a chart of the page changed what it shows so far, which its reports give.
+    pub(crate) fn versions(&self) -> u64 {
+        self.versions.get()
+    }
 
-            entering = self.following.filter(|_| follows);
-            let curves = HeldCurves::new(Rc::clone(&self.curve_builds));
-            (Rc::default(), Rc::new(curves), None, self.glide(follows))
-        };
-
-        // The page places the pointer on the new readings before the plot draws them.
-        measured.slide(motion);
-        let previous = views
-            .get(&key)
-            .filter(|_| matches!(motion, Some(Motion::Advance { .. })))
-            .map(|held| held.view.read(cx));
-        let axis = ValueAxis::new(&shown, previous, self.clock.now.get());
-        let plot = Plot {
-            rendered_scale: axis.target,
-            axis,
-            shown,
-            motion,
-            entering,
-            #[cfg(any(test, feature = "automation"))]
-            rendered: Frame::Still,
-            clock: Rc::downgrade(&self.clock),
-            #[cfg(feature = "automation")]
-            motion_frames: Rc::clone(&self.motion_frames),
-            measured: Rc::clone(&measured),
-            curves,
-            glide: glide.clone(),
-            clear: self.clear,
-            renders: Rc::clone(&self.renders),
-        };
-        let view = cx.new(|_| plot);
-        let held = Held {
-            view: view.clone(),
-            drawn: true,
-            follows,
-            glide,
-        };
-        views.insert(key, held);
-
-        (plot_held(view), measured)
+    /// How many plots the page holds.
+    pub(crate) fn held(&self) -> usize {
+        self.charts.borrow().len()
     }
 }
 
-fn plot_held(view: Entity<Plot>) -> AnyElement {
-    view.cached(StyleRefinement::default().size_full())
-        .into_any_element()
+/// Has the window draw `page` again at the screen's next refresh, as it does to move the charts
+/// itself. A frame asked of the window would come at once while macOS resizes it, and a few drawn
+/// before the first was shown leave macOS no buffer for another, which stops the app for a second.
+fn move_on(page: WeakEntity<LiveDashboard>, cx: &App) {
+    let next = cx.spawn(async move |cx| {
+        // A page that has closed has no charts to move.
+        if let Some(page) = page.upgrade() {
+            page.update(cx, |_, cx| cx.notify());
+        }
+    });
+    next.detach();
 }
+
+/// How far into the plot a time at an end of its row fades.
+const LABEL_FADE: Pixels = px(16.0);
+
+/// Has the times under `plot` fade out toward the ends of their row, as far as `card`, the module
+/// they stand in, has room for them, so a passing time is never cut.
+fn paint_label_fades(plot: Bounds<Pixels>, card: Option<Bounds<Pixels>>, window: &mut Window) {
+    let row = Area::Labels.bounds(plot);
+    let row = card.map_or(row, |card| row.intersect(&card));
+    let ink = gpui::Hsla::from(rgb(ink::MODULE));
+    let left = Bounds::from_corners(row.origin, point(plot.left() + LABEL_FADE, row.bottom()));
+    let right = Bounds::from_corners(
+        point(plot.right() - LABEL_FADE, row.top()),
+        row.bottom_right(),
+    );
+    for (bounds, degrees) in [(left, 90.0), (right, 270.0)] {
+        let stops = [
+            gpui::linear_color_stop(ink, 0.0),
+            gpui::linear_color_stop(ink.opacity(0.0), 1.0),
+        ];
+        let fade = gpui::linear_gradient(degrees, stops[0], stops[1]);
+        window.paint_quad(fill(bounds, fade));
+    }
+}
+
+/// Says why the window could not draw `panel` as it should.
+fn report(panel: &Panel, drawn: gpui::Result<()>) {
+    if let Err(error) = drawn {
+        eprintln!("chart {}: {error}", panel.id);
+    }
+}
+
+impl Sprite {
+    /// The pictures of `content`, each handed over as `image` does. None of those macOS has no
+    /// memory for.
+    fn all(content: &Content, spaces: &Spaces, image: fn(&Bitmap) -> Option<Image>) -> Vec<Self> {
+        let strip = content.strip;
+        let scale = f64::from(strip.scale);
+        let mut sprites = Vec::with_capacity(2 + content.names.len());
+        let mut add = |bitmap: Option<Bitmap>, (area, top, track): (Area, Pixels, Track)| {
+            let Some((bitmap, image)) = bitmap.and_then(|bitmap| {
+                let image = image(&bitmap)?;
+                Some((bitmap, image))
+            }) else {
+                eprintln!("macOS gave no memory for a chart's picture");
+                return;
+            };
+            sprites.push(Self {
+                image,
+                width: bitmap.width,
+                height: bitmap.height,
+                area,
+                top,
+                track,
+            });
+        };
+        let plot = picture::plot_picture(content, spaces);
+        let track = Track::Time(strip.origin());
+        add(plot, (Area::Plot, Pixels::ZERO, track));
+        if content.labelled() {
+            let track = Track::Time(strip.for_labels().origin());
+            let labels = picture::labels_picture(content, spaces);
+            add(labels, (Area::Labels, Pixels::ZERO, track));
+        }
+        for name in &content.names {
+            let at = |place: Pixels| strip.origin() + f64::from(f32::from(place)) * scale;
+            let track = Track::Within {
+                start: at(name.room.start),
+                end: at(name.room.end - name.width),
+                padding: f64::from(charts::states::NAME_PADDING) * scale,
+            };
+            let picture = picture::name_picture(name, strip.scale, spaces);
+            add(picture, (Area::Plot, name.top, track));
+        }
+        sprites
+    }
+
+    fn window_image(&self) -> Option<Arc<gpui::RenderImage>> {
+        match &self.image {
+            Image::Window(image) => Some(Arc::clone(image)),
+            Image::Layer(_) => None,
+        }
+    }
+}
+
+/// How the window draws a chart itself in one frame.
+struct Painting {
+    surface: Rc<Cell<Surface>>,
+    studio: Rc<RefCell<Studio>>,
+    content: Rc<Content>,
+    pictures: Rc<Pictures>,
+    /// The pixel the plot's left edge stands at.
+    left: f64,
+    /// How much taller the curves are than on their own scale, and how far lower they begin, as a
+    /// share of the plot's height.
+    stretch: Option<(f64, f64)>,
+    scale: f32,
+}
+
+impl Painting {
+    fn shows(&self) -> bool {
+        self.surface.get().window_draws()
+    }
+
+    fn paint(&self, plot: Bounds<Pixels>, window: &mut Window) -> gpui::Result<()> {
+        let sprites = self.pictures.window.get_or_init(|| {
+            let studio = self.studio.borrow();
+            Sprite::all(&self.content, &studio.windowed, Bitmap::window_picture)
+        });
+        for sprite in sprites {
+            self.paint_sprite(sprite, plot, window)?;
+        }
+        Ok(())
+    }
+
+    fn paint_sprite(
+        &self,
+        sprite: &Sprite,
+        plot: Bounds<Pixels>,
+        window: &mut Window,
+    ) -> gpui::Result<()> {
+        let Some(image) = sprite.window_image() else {
+            return Ok(());
+        };
+        let scale = self.scale;
+        let whole = |length: Pixels| (f32::from(length) * scale).round();
+        let side = |pixels: usize| px(pixels.to_f32().unwrap_or(f32::MAX) / scale);
+        let area = sprite.area.bounds(plot);
+        let across = sprite.track.across(self.left).to_f32().unwrap_or(f32::MAX);
+        let place = point(
+            px((whole(plot.left()) + across) / scale),
+            px(whole(area.top() + sprite.top) / scale),
+        );
+        let mut picture = Bounds::new(place, size(side(sprite.width), side(sprite.height)));
+        if let Some((grows, down)) = self.stretch.filter(|_| sprite.area == Area::Plot) {
+            let share = |share: f64| share.to_f32().unwrap_or(1.0);
+            picture.origin.y = area.top() + area.size.height * share(down);
+            picture.size.height *= share(grows);
+        }
+        window.paint_image(area, picture, Corners::default(), image, 0, false)
+    }
+}
+
+#[cfg(feature = "automation")]
+#[path = "live_plot_report.rs"]
+mod report;
+#[cfg(feature = "automation")]
+pub(crate) use report::Standing;
+
+#[cfg(test)]
+#[path = "live_plot_tests.rs"]
+mod tests;

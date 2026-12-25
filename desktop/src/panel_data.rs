@@ -42,6 +42,19 @@ pub struct Panel {
     /// readings stand further apart.
     #[serde(skip, default = "tick_seconds")]
     pub reading_seconds: u64,
+    /// The same chart over the seconds past both ends of its window too, which its plot draws
+    /// from, since what a plot shows trails the newest second. None where only the window's
+    /// readings were read.
+    #[serde(skip)]
+    pub reach: Option<Arc<Self>>,
+}
+
+impl Panel {
+    /// The chart with the readings past its window, which an inspected point is one of.
+    #[must_use]
+    pub fn reached(&self) -> &Self {
+        self.reach.as_deref().unwrap_or(self)
+    }
 }
 
 /// Where a chart's readings are thinned: each reading before `detail_first`, the first second of

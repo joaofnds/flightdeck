@@ -20,6 +20,23 @@ pub(crate) mod ink {
     pub(crate) const LIVE: u32 = 0x004c_c38a;
     pub(crate) const OTHER_APPS: u32 = 0x006d_7380;
     pub(crate) const REST_OF_MAC: u32 = 0x0045_4a55;
+
+    /// The clearest color that looks as `ink` over the window's own, so what lies under it shows
+    /// through.
+    pub(crate) fn over_window(ink: u32) -> gpui::Rgba {
+        let (window, ink) = (gpui::rgb(WINDOW), gpui::rgb(ink));
+        let channels = [(window.r, ink.r), (window.g, ink.g), (window.b, ink.b)];
+        let shares = channels.map(|(under, over)| (over - under) / (1.0 - under));
+        let opacity = shares.into_iter().fold(0.0, f32::max);
+        assert!(opacity > 0.0);
+        let [r, g, b] = channels.map(|(under, over)| under + (over - under) / opacity);
+        gpui::Rgba {
+            r,
+            g,
+            b,
+            a: opacity,
+        }
+    }
 }
 
 pub(crate) const COLUMNS: u16 = 12;

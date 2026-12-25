@@ -1156,8 +1156,8 @@ fn settings_opens_settings_and_page_answers_what_it_shows(cx: &mut TestAppContex
 
 #[gpui::test]
 fn state_reports_the_plot_edges_and_value_limits(cx: &mut TestAppContext) {
-    // Locate the graphics plot over a minute, whose highest reading is 12.5%, and read the axis
-    // over its highest reading.
+    // Read the seconds the charts of a minute show, and the axis of the graphics chart over its
+    // highest reading, which is 12.5%.
     let mut harness = ControlHarness::setup(cx);
     harness.driver.draw_every_reading_to(10_000);
 
@@ -1165,9 +1165,13 @@ fn state_reports_the_plot_edges_and_value_limits(cx: &mut TestAppContext) {
 
     let state = harness.driver.result("state");
 
-    let plot = &state["plot_axes"]["board-graphics"];
-    assert_eq!(plot["limits"], json!([0.0, 20.0]));
-    assert!(plot["left"].as_f64().unwrap() < plot["right"].as_f64().unwrap());
+    let plots = &state["plots"];
+    assert_eq!(
+        plots["charts"]["board-graphics"]["limits"],
+        json!([0.0, 20.0])
+    );
+    assert_eq!(plots["edge"]["left"], json!(9_941.0));
+    assert_eq!(plots["edge"]["right"], json!(10_001.0));
     harness.teardown();
 }
 
@@ -1175,13 +1179,14 @@ fn state_reports_the_plot_edges_and_value_limits(cx: &mut TestAppContext) {
 fn reduced_motion_leaves_the_readings_available(cx: &mut TestAppContext) {
     // Compare the same chart with animation suppressed and with the system preference restored.
     let mut harness = ControlHarness::setup(cx);
+    harness.driver.draw_every_reading_to(10_000);
     let chart = harness.driver.result("chart board-cpu");
 
     harness.driver.result("reduce-motion on");
 
     let state = harness.driver.result("state");
     assert_eq!(state["reduce_motion"], true);
-    assert_eq!(state["sliding_seconds"], serde_json::json!({}));
+    assert_eq!(state["plots"]["edge"]["glides"], false);
     assert_eq!(harness.driver.result("chart board-cpu"), chart);
     harness.driver.result("reduce-motion off");
     harness.teardown();
@@ -1422,7 +1427,7 @@ fn hover_uses_the_axis_drawn_before_the_latest_read(cx: &mut TestAppContext) {
             super::actions::execute(&["hover", "board-cpu", "10003"], &driver.view, window, cx);
         assert_eq!(
             unseen.unwrap_err(),
-            "the chart board-cpu has not drawn second 10003 yet"
+            "the chart board-cpu does not show second 10003"
         );
         super::actions::execute(&["hover", "board-cpu", "9999"], &driver.view, window, cx).unwrap();
         assert_eq!(driver.view.read(cx).reading_target().unwrap().second, 9_999);
@@ -3364,6 +3369,8 @@ impl ControlHarness {
         let (commands, receiver) = command_channel();
         let files = recording.clone();
         let window = cx.update(|cx| {
+            // Charts that glide trail the clock by the seconds their points need.
+            cx.set_reduce_motion(true);
             cx.open_window(WindowOptions::default(), |_, cx| {
                 crate::native_workflows::create_dashboard_from_files(
                     "everything".into(),

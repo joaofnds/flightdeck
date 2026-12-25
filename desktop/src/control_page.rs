@@ -27,7 +27,7 @@ impl LiveDashboard {
         let window = self.view_window();
         let board = match page_covered(self) {
             Some(_) => Value::Null,
-            None => self.board_report(cx),
+            None => self.board_report(),
         };
         let (card_when, card_unit) = self.board_tooltip_times_shown();
 
@@ -52,7 +52,7 @@ impl LiveDashboard {
             "hover_card_when": card_when,
             "hover_card_unit": card_unit,
             "hover_averages": self.board_tooltip_averages_shown(cx),
-            "hover_highest": self.board_tooltip_highest_shown(cx),
+            "hover_highest": self.board_tooltip_highest_shown(),
             "step_second": self.chart_stepped_second(),
             "board": board,
             "table": self.page_report_table(),

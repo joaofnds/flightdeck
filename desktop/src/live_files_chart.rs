@@ -62,7 +62,8 @@ const HISTORY_SECONDS_MAX: u64 = 7 * 86_400;
 fn chart_level(seconds: u64, pixels: u32) -> Level {
     let preferred = level_for(seconds, pixels);
     for level in Level::ALL {
-        let spans = (seconds + NEWEST_TRAIL_SECONDS).div_ceil(level.span_seconds()) + 1;
+        let read = seconds + 2 * reach_margin(seconds) + NEWEST_TRAIL_SECONDS;
+        let spans = read.div_ceil(level.span_seconds()) + 1;
         if level >= preferred
             && usize::try_from(spans).is_ok_and(|count| count <= crate::data::LIVE_SAMPLE_LIMIT)
         {
@@ -615,7 +616,7 @@ impl LiveDashboard {
         if !drawn.is_empty() {
             chart.window.shown = Some(drawn);
         }
-        let width = self.plots.widest(cx).map(f32::from);
+        let width = self.plots.widest().map(f32::from);
         if let Some(points) = width.and_then(|width| width.round().to_u32()) {
             chart.window.plot_points = points.max(1);
         }
@@ -830,14 +831,15 @@ impl LiveDashboard {
 
     /// The point of the charts the files drew that shows wall second `second`, the reading
     /// `name` names where they drew readings, and otherwise the newest whose reading or span
-    /// holds it: none where none does, and none where the files drew no chart.
+    /// holds it: none where none does, and none where the files drew no chart. It is a point of the
+    /// charts with the readings past their window (`Panel::reached`).
     pub(crate) fn files_point_index(
         &self,
         second: u64,
         name: Option<ReadingName>,
     ) -> Option<usize> {
         let chart = self.files_chart_shown()?;
-        files_point_index(chart.graphed(), &chart.panels_seconds, second, name)
+        files_point_index(chart.graphed(), &chart.reach_seconds, second, name)
     }
 
     /// Whether the charts the files drew read spans of more than a second, whose points an arrow
@@ -858,7 +860,7 @@ impl LiveDashboard {
         if chart.board_apart.is_some() && chart.read_second == Some(target.second) {
             return None;
         }
-        let (points, shown) = (chart.graphed(), &chart.panels_seconds);
+        let (points, shown) = (chart.graphed(), &chart.reach_seconds);
         let index = files_point_index(points, shown, target.second, None)?;
         files_point_seconds(points, shown, index)
     }
@@ -949,6 +951,17 @@ impl LiveDashboard {
         }
         let now = (chart.window.clock)().duration_since(UNIX_EPOCH).ok()?;
         now.as_secs().checked_sub(1)
+    }
+
+    /// What the clock the page's range ends at reads now, none before the page has files.
+    pub(super) fn files_clock(&self) -> Option<SystemTime> {
+        Some((self.files_chart.as_ref()?.window.clock)())
+    }
+
+    /// The wall seconds whose readings the page's charts hold, none before they have any.
+    pub(super) fn files_reach(&self) -> std::ops::Range<u64> {
+        self.files_chart_shown()
+            .map_or(0..0, |chart| chart.reach_seconds.clone())
     }
 
     /// Retention belongs to the recording even as a different page opens.
@@ -1214,6 +1227,8 @@ pub(super) struct Page {
     owners_reader: work::Cache,
     /// The wall seconds the charts of the last read show, empty before it.
     panels_seconds: std::ops::Range<u64>,
+    /// Those and the seconds past them the plots draw from.
+    reach_seconds: std::ops::Range<u64>,
     /// The range the last read was asked for, which a measured switch waits for, none before it.
     #[cfg(feature = "automation")]
     laid: Option<Laid>,
@@ -1401,6 +1416,7 @@ impl Page {
             owners: BoardOwners::default(),
             owners_reader: work::Cache::sharing(&opens),
             panels_seconds: 0..0,
+            reach_seconds: 0..0,
             #[cfg(feature = "automation")]
             laid: None,
             seconds_reader: work::Cache::sharing(&opens),
@@ -1583,6 +1599,29 @@ impl FilesChart {
         }
     }
 
+    /// Gives each of `panels` its readings over the wall seconds `reach`, which its plot draws past
+    /// its range.
+    fn draw_panels_reach(
+        &self,
+        panels: &mut [Rc<Panel>],
+        apps: &[OwnersDrawn],
+        reach: std::ops::Range<u64>,
+    ) -> Result<(), FilesError> {
+        let read = self.read_charts();
+        let reached = page_panels(&self.graphs, self.graphed(), apps, reach, read, None)
+            .map_err(FilesError::Chart)?;
+        assert_eq!(panels.len(), reached.len());
+        for (panel, reached) in panels.iter_mut().zip(reached) {
+            let panel = Rc::make_mut(panel);
+            let mut reached = Rc::unwrap_or_clone(reached);
+            panel.board.condense = self.condense;
+            reached.board.condense = self.condense;
+            reached.selected_index = reached_selected(panel, &reached);
+            panel.reach = Some(Arc::new(reached));
+        }
+        Ok(())
+    }
+
     /// Draws the charts of the points read, over wall seconds `seconds`, with the charts by owner
     /// `apps`. Whether they changed. Charts that did not change stay the charts
     /// the page holds, since a plot draws again for a chart that is not the one it drew.
@@ -1602,9 +1641,8 @@ impl FilesChart {
             self.inspected.as_deref().map(|id| (id, edges.as_slice())),
         )
         .map_err(FilesError::Chart)?;
-        for panel in &mut panels {
-            Rc::make_mut(panel).board.condense = self.condense;
-        }
+        let reach = self.reach_of(&seconds);
+        self.draw_panels_reach(&mut panels, apps, reach.clone())?;
         // Owner peaks need individual readings. A long overview stays
         // summarized until the reader narrows it to the inspection window.
         if seconds.end - seconds.start <= crate::time_range::LOADED_SECONDS
@@ -1649,7 +1687,19 @@ impl FilesChart {
             self.panels = panels;
         }
         self.panels_seconds = seconds;
+        self.reach_seconds = reach;
         Ok(changed)
+    }
+
+    /// The wall seconds the plots of the charts over wall seconds `seconds` draw from. They stop
+    /// at the newest second read, so no point stands for seconds still to come.
+    fn reach_of(&self, seconds: &std::ops::Range<u64>) -> std::ops::Range<u64> {
+        let margin = reach_margin(seconds.end - seconds.start);
+        let newest_end = self
+            .newest_wall_ns
+            .map(|wall| wall / NANOSECONDS_PER_SECOND + 1);
+        let end = newest_end.map_or(seconds.end, |end| end.min(seconds.end + margin));
+        seconds.start.saturating_sub(margin)..end.max(seconds.end)
     }
 
     fn draw_panels_edges(
@@ -1829,7 +1879,7 @@ impl FilesChart {
             leader: programs.as_ref().and_then(|programs| programs.app.clone()),
             tables: BoardTables {
                 range: range.transpose()?,
-                second: page.read_board_second(shown)?,
+                second: page.read_board_second()?,
                 programs: BoardPrograms {
                     range: programs,
                     second: page.programs_second()?,
@@ -1868,7 +1918,7 @@ impl FilesChart {
     ) -> Result<u64, FilesError> {
         let chosen = self.read_second.map(|second| second..second + 1);
         if let Some(watch) = &mut self.page.watch {
-            watch.follow_days(&self.page.recording, trailed(seconds), chosen);
+            watch.follow_days(&self.page.recording, reached(seconds, now_second), chosen);
         }
         let (mut level, mut first) = self.read_files_fitting(seconds, now_second, leader)?;
         // Each reading of a second is a point, and runs whose clocks overlap, as after the Mac's
@@ -1877,7 +1927,7 @@ impl FilesChart {
         // seconds fit whenever the requested seconds themselves would have fit.
         if level == Level::Second && self.page.points.count() > crate::data::LIVE_SAMPLE_LIMIT {
             level = Level::TenSeconds;
-            first = self.read_files_at(level, seconds, leader)?;
+            first = self.read_files_at(level, (seconds, now_second), leader)?;
         }
         // A point of a span names no reading within it, so where the charts read spans, the newest
         // reading is read from the seconds of their newest point, under a hover or a hold too.
@@ -1916,7 +1966,7 @@ impl FilesChart {
         let length = seconds.end - seconds.start;
         let mut level = self.range_level(length, now_second);
         for _ in Level::ALL {
-            let refused = match self.read_files_at(level, seconds, leader) {
+            let refused = match self.read_files_at(level, (seconds, now_second), leader) {
                 Ok(first) => return Ok((level, first)),
                 Err(error) => error,
             };
@@ -1951,12 +2001,13 @@ impl FilesChart {
 
     /// Reads the files of the charts' range `seconds` at `level`, with the seconds the readouts
     /// read where the level reads seconds. The read takes in the second before the range too,
-    /// where the range that ends at the newest reading begins while it trails the clock. It takes
-    /// the programs of the App `leader` too. The first second read of the charts' range.
+    /// where the range that ends at the newest reading begins while it trails the clock, and what
+    /// the plots draw past both ends of the range up to `now_second`. It takes the programs of the
+    /// App `leader` too. The first second read of the charts' range.
     fn read_files_at(
         &mut self,
         level: Level,
-        seconds: &std::ops::Range<u64>,
+        (seconds, now_second): (&std::ops::Range<u64>, u64),
         leader: Option<&AppKeyed>,
     ) -> Result<u64, FilesError> {
         let wanted = self.range_points(level, leader);
@@ -1965,13 +2016,11 @@ impl FilesChart {
         let Some(points) = Arc::get_mut(&mut page.points) else {
             unreachable!("only this page holds the points it prepared");
         };
-        let read = trailed(seconds);
-        let first = read.start;
         page.readers
             .get(level)
-            .read_at(&page.recording, read, level, points)
+            .read_at(&page.recording, reached(seconds, now_second), level, points)
             .map_err(FilesError::Read)?;
-        Ok(first)
+        Ok(trailed_first(seconds))
     }
 
     /// Reads the seconds of the charts' newest point up to `now_second`, where the charts read
@@ -2069,10 +2118,37 @@ impl FilesChart {
     }
 }
 
-/// The wall seconds a read of a range takes, from the second before it, where the range that ends
-/// at the newest reading begins while it trails the clock.
-fn trailed(seconds: &std::ops::Range<u64>) -> std::ops::Range<u64> {
-    seconds.start.saturating_sub(NEWEST_TRAIL_SECONDS)..seconds.end
+/// The second before a range, where the range that ends at the newest reading begins while it
+/// trails the clock.
+fn trailed_first(seconds: &std::ops::Range<u64>) -> u64 {
+    seconds.start.saturating_sub(NEWEST_TRAIL_SECONDS)
+}
+
+/// The wall seconds a read of a range takes up to `now_second`, with those its plots draw past
+/// both of its ends.
+fn reached(seconds: &std::ops::Range<u64>, now_second: u64) -> std::ops::Range<u64> {
+    let margin = reach_margin(seconds.end - seconds.start);
+    let end = (seconds.end + margin).min(now_second + 1);
+    trailed_first(seconds).saturating_sub(margin)..end.max(seconds.end)
+}
+
+/// The narrowest plot whose margins hold all it shows past its range, in points.
+const REACH_PLOT_POINTS_MIN: u32 = 120;
+
+/// How many seconds past each end of a range of `seconds` its plots draw from. What a plot shows
+/// trails the newest second by up to a point of its line and a few seconds, and its line comes in
+/// from two whole points before the first it shows.
+fn reach_margin(seconds: u64) -> u64 {
+    5 * crate::charts::board_span_seconds(seconds.max(1), REACH_PLOT_POINTS_MIN) + 3
+}
+
+/// The point of `reached` that shows the second `panel` selects.
+fn reached_selected(panel: &Panel, reached: &Panel) -> Option<usize> {
+    let second = panel.second_at(panel.selected_index?)?;
+    let count = reached.positions.as_ref()?.len();
+    (0..count)
+        .rev()
+        .find(|&index| reached.second_at(index).is_some_and(|read| read <= second))
 }
 
 impl Page {
@@ -2115,16 +2191,16 @@ impl Page {
         last > 0 && self.points.wall_second(last - 1) == second
     }
 
-    /// The wall seconds of the point that stands for the second the user points at, among the
-    /// charts of wall seconds `shown`: none where a point is one second, where no point stands for
-    /// it and where the user holds it.
-    fn pointed_span(&self, shown: &std::ops::Range<u64>) -> Option<std::ops::Range<u64>> {
+    /// The wall seconds of the point that stands for the second the user points at: none where a
+    /// point is one second, where no point stands for it and where the user holds it.
+    fn pointed_span(&self) -> Option<std::ops::Range<u64>> {
         if self.read_by != ChosenBy::Pointer
             || self.read_name.is_some()
             || self.points.level() == Level::Second
         {
             return None;
         }
+        let shown = &self.reach_seconds;
         let index = files_point_index(&self.points, shown, self.read_second?, None)?;
         files_point_seconds(&self.points, shown, index)
     }
@@ -2153,12 +2229,11 @@ impl Page {
             || self.last_read != LastRead::Succeeded
             || !self.points.holds_owners()
             || (self.read_second, self.read_by) == (chosen.second, chosen.by)
-            || files_point_index(&self.points, &self.panels_seconds, second, None).is_none()
+            || files_point_index(&self.points, &self.reach_seconds, second, None).is_none()
         {
             return false;
         }
-        let shown = self.panels_seconds.clone();
-        let before = self.pointed_span(&shown);
+        let before = self.pointed_span();
         self.read_second = chosen.second;
         self.read_name = None;
         self.read_by = ChosenBy::Pointer;
@@ -2168,14 +2243,14 @@ impl Page {
             self.facts_put_span(&mut summary);
             self.summary = Some(summary);
         }
-        if before == self.pointed_span(&shown)
+        if before == self.pointed_span()
             && let Some(table) = &mut self.board.second
         {
             // The pointer moved within the point, whose means the table holds.
             table.second = chosen.second;
             return true;
         }
-        let Ok(table) = self.read_board_second(&shown) else {
+        let Ok(table) = self.read_board_second() else {
             return false;
         };
         self.board.second = table;
@@ -2198,7 +2273,7 @@ impl Page {
             || (chosen.by == ChosenBy::Hold && self.table_listed.list == TableList::Processes)
             || chosen
                 .second
-                .is_some_and(|second| !self.panels_seconds.contains(&second))
+                .is_some_and(|second| !self.reach_seconds.contains(&second))
         {
             return false;
         }
@@ -2212,8 +2287,7 @@ impl Page {
         self.readouts_second = chosen.second;
         self.range_readout = true;
         self.summary = Some(self.readouts());
-        let shown = self.panels_seconds.clone();
-        let Ok(table) = self.read_board_second(&shown) else {
+        let Ok(table) = self.read_board_second() else {
             return false;
         };
         self.board.second = table;
@@ -2222,17 +2296,13 @@ impl Page {
     }
 
     /// The Apps a board lists at the second the page shows, or their means over the point that
-    /// stands for it among the charts of wall seconds `shown` where the user points at it, none
-    /// where the page shows the newest. The charts gave the Apps their colors, so this follows
-    /// them.
-    fn read_board_second(
-        &self,
-        shown: &std::ops::Range<u64>,
-    ) -> Result<Option<BoardTable>, ReadError> {
+    /// stands for it where the user points at it, none where the page shows the newest. The charts
+    /// gave the Apps their colors, so this follows them.
+    fn read_board_second(&self) -> Result<Option<BoardTable>, ReadError> {
         let Some(second) = self.read_second else {
             return Ok(None);
         };
-        if let Some(span) = self.pointed_span(shown) {
+        if let Some(span) = self.pointed_span() {
             return self
                 .app_colors
                 .board_table_span(&self.points, (second, &span), &self.table_listed)
@@ -2284,11 +2354,9 @@ impl Page {
     /// the graphs over them read, where they show a span.
     fn facts_put_span(&self, summary: &mut Value) {
         let points = self.graphed();
-        let pointed = self
-            .pointed_span(&self.panels_seconds)
-            .and(self.read_second);
-        let index = pointed
-            .and_then(|second| files_point_index(points, &self.panels_seconds, second, None));
+        let pointed = self.pointed_span().and(self.read_second);
+        let index =
+            pointed.and_then(|second| files_point_index(points, &self.reach_seconds, second, None));
         if let Some(index) = index {
             self.facts_put(summary, |line| points.value(index, line));
         }

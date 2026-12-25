@@ -1,9 +1,9 @@
-use gpui::{px, size};
 use objc2_core_foundation::CFData;
-use objc2_core_graphics::{CGDataProvider, kCGColorSpaceSRGB};
+use objc2_core_graphics::{CGDataProvider, CGImage, kCGColorSpaceSRGB};
 
+use super::super::content::tests::{minute, panel_of};
 use super::*;
-use crate::chart_axes::TimeWindow;
+use crate::live_plot::Look;
 
 /// The pixels of a picture, each as blue, green, red and opacity.
 struct Pixels4 {
@@ -50,55 +50,29 @@ fn draw_stack(apps: &[(&str, [Option<f32>; 60])]) -> Pixels4 {
 
 /// Draws a panel of 60 readings a line.
 fn draw_panel(panel: &serde_json::Value) -> Pixels4 {
-    // SAFETY: Core Graphics exports the name for the life of the process.
-    let space = CGColorSpace::with_name(Some(unsafe { kCGColorSpaceSRGB })).unwrap();
-    let spaces = Spaces {
-        colors: space.clone(),
-        pixels: space,
-    };
+    let content = minute(&panel_of(panel), Look::Mini);
 
-    let image = with_subject(panel, |subject, canvas| picture(subject, canvas, &spaces)).unwrap();
+    let image = image(plot_picture(&content, &spaces()));
 
     assert_eq!(CGImage::width(Some(&image)), 248);
     assert_eq!(CGImage::height(Some(&image)), 200);
-    read(&image, 4)
+    read(&image, 2)
 }
 
-/// Gives `take` what a picture of `panel` shows, 60 readings a line.
-fn with_subject<T>(panel: &serde_json::Value, take: impl FnOnce(&Subject<'_>, Canvas) -> T) -> T {
-    let window = TimeWindow {
-        first: 1000,
-        span: 60,
-    };
-    let mut panel: Panel = serde_json::from_value(panel.clone()).unwrap();
-    panel.window = Some(window);
-    panel.board.top_min = 100.0;
-    panel.positions = Some(
-        (0..60_u8)
-            .map(|second| (f32::from(second) + 0.5) / 60.0)
-            .collect(),
-    );
-    let inspection = Inspection {
-        lower: 0,
-        selected: 59,
-        upper: 59,
-    };
-    let edge = LeftEdge::default();
-    let scale = crate::charts::readings_scale(&panel, inspection);
-    let canvas = Canvas {
-        plot: size(px(120.0), px(100.0)),
-        lead: px(4.0),
-        scale: 2.0,
-    };
-    let subject = Subject {
-        panel: &panel,
-        inspection,
-        edge: &edge,
-        scale,
-        grid: &[],
-    };
+fn spaces() -> Spaces {
+    // SAFETY: Core Graphics exports the name for the life of the process.
+    let space = CGColorSpace::with_name(Some(unsafe { kCGColorSpaceSRGB })).unwrap();
+    Spaces {
+        colors: space.clone(),
+        pixels: space,
+    }
+}
 
-    take(&subject, canvas)
+fn image(bitmap: Option<Bitmap>) -> CFRetained<CGImage> {
+    match bitmap.unwrap().layer_picture() {
+        Some(Image::Layer(image)) => image,
+        _ => panic!("a bitmap gives its picture to a layer"),
+    }
 }
 
 /// Copies out the pixels of a picture drawn at two a point with `lead` points before its plot.
@@ -245,35 +219,34 @@ fn every_app_of_a_whole_stack_reaches_down_to_its_floor() {
         .map(|app| serde_json::json!({"name": "App", "color": LOW.0, "values": uneven(app)}))
         .collect();
 
-    let bases = with_subject(
-        &serde_json::json!({
+    let content = minute(
+        &panel_of(&serde_json::json!({
             "id": "live-cpu", "title": "CPU", "unit": "%", "stack": true, "lines": lines,
-        }),
-        |subject, canvas| stack_bases(&layers_and_lines(subject, canvas.bounds()).0),
+        })),
+        Look::Mini,
     );
+    let layers: Vec<Drawn> = content
+        .traces
+        .iter()
+        .map(|trace| (trace.look, trace.points(&content)))
+        .collect();
+    let bases = stack_bases(&layers);
 
     assert_eq!(bases, [0, 0, 0]);
 }
 
 #[test]
 fn a_time_label_stands_centered_on_its_second() {
-    // Goal: a label reads under the grid line of its second. Method: draw one label halfway
-    // along a plot 120 points wide with 4 points of lead, then find the columns with ink.
-    let canvas = Canvas {
-        plot: size(px(120.0), px(100.0)),
-        lead: px(4.0),
-        scale: 2.0,
-    };
-    // SAFETY: Core Graphics exports the name for the life of the process.
-    let space = CGColorSpace::with_name(Some(unsafe { kCGColorSpaceSRGB })).unwrap();
-    let spaces = Spaces {
-        colors: space.clone(),
-        pixels: space,
-    };
+    // Goal: a label reads under the grid line of its second. Method: draw one label halfway along
+    // the minute, then find the columns with ink.
+    let panel = panel_of(&serde_json::json!({
+        "id": "live-cpu", "title": "CPU", "unit": "%", "lines": [],
+    }));
+    let mut content = minute(&panel, Look::Page);
+    content.labels = vec![(1030, "16:40:30".into())];
 
-    let image = labels_picture(&[(0.5, "16:40:30".into())], canvas, &spaces).unwrap();
+    let image = image(labels_picture(&content, &spaces()));
 
-    let margin = f32::from(LABELS_MARGIN).to_usize().unwrap();
     let height = CGImage::height(Some(&image)) / 2;
     let width = CGImage::width(Some(&image)) / 2;
     let picture = read(&image, 0);
@@ -281,10 +254,38 @@ fn a_time_label_stands_centered_on_its_second() {
         .filter(|x| (0..height).any(|y| picture.at(*x, y)[3] > 0))
         .collect();
     let [first, last] = [inked[0], inked[inked.len() - 1]];
-    let center = margin + 4 + 60;
+    let center = f32::from(content.strip.for_labels().x(1030));
+    let center = center.round().to_usize().unwrap();
     assert!(first < center, "{first}");
     assert!(
         (first + last).abs_diff(center * 2) <= 2,
         "{first} to {last}"
     );
+}
+
+#[test]
+fn the_window_draws_a_picture_in_the_colors_a_layer_does() {
+    // Goal: a chart looks the same when the window takes it over from its layer. Method: read one
+    // pixel of an area that shows half of what lies under it, as each of the two gets it.
+    let panel = panel_of(&serde_json::json!({
+        "id": "live-cpu", "title": "CPU", "unit": "%",
+        "lines": [{"name": "Busy", "color": "#4080c0", "values": vec![50.0; 60], "fill": 0.5}],
+    }));
+    let bitmap = plot_picture(&minute(&panel, Look::Mini), &spaces()).unwrap();
+
+    let layer = read(&image(Some(bitmap)), 2).at(60, 75);
+    let bitmap = plot_picture(&minute(&panel, Look::Mini), &spaces()).unwrap();
+    let Some(Image::Window(window)) = bitmap.window_picture() else {
+        panic!("a bitmap gives its picture to the window");
+    };
+    let start = (75 * 2 * bitmap.width + 62 * 2) * 4;
+    let window = &window.as_bytes(0).unwrap()[start..start + 4];
+
+    // The layer's colors are multiplied by the opacity, and the window's are not.
+    assert_eq!(layer[3], window[3]);
+    for channel in 0..3 {
+        let shown = u16::from(window[channel]) * u16::from(window[3]) / 255;
+        assert!(shown.abs_diff(u16::from(layer[channel])) <= 1);
+    }
+    assert!(window[0].abs_diff(0xc0) <= 1);
 }

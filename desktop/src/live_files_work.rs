@@ -393,7 +393,7 @@ impl LiveDashboard {
                 || (self.preview_awaiting_reply() && finished.retarget(selection, wanted)));
         let preview = finished.page.range_readout;
         if current {
-            let first = finished.page.panels_seconds.start;
+            let first = finished.page.reach_seconds.start;
             let changed = self.publish_page(finished);
             if let Some(preview) = &self.preview
                 && preview.origin == crate::live_hover::Origin::Pointer
@@ -526,6 +526,7 @@ impl Job {
         }
         next.inspected.clone_from(&selection.inspected);
         next.panels_seconds.clone_from(&chart.panels_seconds);
+        next.reach_seconds.clone_from(&chart.reach_seconds);
         next.newest_wall_ns = chart.newest_wall_ns;
         next.app_colors.clone_from(&chart.app_colors);
         next.owners.clone_from(&chart.owners);

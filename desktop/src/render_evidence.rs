@@ -2,7 +2,6 @@ use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 
 use gpui::{Bounds, Pixels, Window};
 
-use crate::charts::Inspection;
 use crate::data::Panel;
 
 /// The paints one process prints, so the evidence stays a few lines however long it runs.
@@ -22,9 +21,7 @@ pub fn silent() -> bool {
     SILENT.load(Ordering::Relaxed)
 }
 
-pub fn chart(panel: &Panel, inspection: Inspection, bounds: Bounds<Pixels>, window: &Window) {
-    assert!(inspection.upper < crate::data::LIVE_SAMPLE_LIMIT);
-    assert!(inspection.lower <= inspection.upper);
+pub fn chart(panel: &Panel, bounds: Bounds<Pixels>, window: &Window) {
     assert!(panel.lines.len() <= 128);
     let index = PAINTS.load(Ordering::Relaxed);
     if index >= PAINTS_MAX || silent() {
@@ -42,12 +39,8 @@ pub fn chart(panel: &Panel, inspection: Inspection, bounds: Bounds<Pixels>, wind
         .iter()
         .take(128)
         .map(|line| {
-            line.values
-                .iter()
-                .take(inspection.upper + 1)
-                .skip(inspection.lower)
-                .filter(|value| value.is_some())
-                .count()
+            let values = line.values.iter().take(crate::data::LIVE_SAMPLE_LIMIT);
+            values.filter(|value| value.is_some()).count()
         })
         .sum();
     println!(

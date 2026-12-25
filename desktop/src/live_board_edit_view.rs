@@ -93,8 +93,18 @@ impl LiveDashboard {
 
     /// Marks `shell`, the module the pointer moves, as lifted from the page.
     pub(super) fn edit_lifted(&self, shell: Stateful<Div>, module: &Module) -> Stateful<Div> {
-        let grip = self.edit().and_then(|edit| edit.holds(module));
-        shell.when(grip == Some(Grip::Move), gpui::Styled::shadow_lg)
+        shell.when(self.edit_moves(module), gpui::Styled::shadow_lg)
+    }
+
+    /// Whether the pointer moves a module over the others.
+    pub(crate) fn edit_moving(&self) -> bool {
+        let held = self.edit().and_then(|edit| edit.held());
+        held.is_some_and(|(_, grip)| grip == Grip::Move)
+    }
+
+    /// Whether the pointer moves `module`, which then stands over the others.
+    pub(super) fn edit_moves(&self, module: &Module) -> bool {
+        self.edit().and_then(|edit| edit.holds(module)) == Some(Grip::Move)
     }
 
     /// The title `module` has.

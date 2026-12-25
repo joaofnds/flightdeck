@@ -1,10 +1,11 @@
 //! A chart of states on a board: a row for each thing that is in one state at a time, filled from
 //! where the Mac entered a state to where it left it, with the state's name inside where it fits.
 //! A stretch without a reading stays empty.
-use gpui::{Bounds, Pixels, ShapedLine, SharedString, Window, fill, point, px, rgb, size};
+use gpui::{Bounds, Pixels, point, px, size};
 use num_traits::ToPrimitive;
 
-use super::{Inspection, number, widened_start};
+use super::content::{Fill, Name, Strip};
+use super::{number, widened_start};
 use crate::data::Panel;
 
 /// The state a row spends most of its time in, which leaves the others to stand out.
@@ -20,9 +21,9 @@ const NAME_ON_DARK: u32 = 0x00c3_c7d0;
 const NAME_ON_BRIGHT: u32 = 0x0014_1518;
 /// The room between two rows.
 const ROW_GAP: f32 = 4.0;
-const NAME_SIZE: f32 = 11.0;
-const NAME_LINE: f32 = 16.0;
-const NAME_PADDING: f32 = 8.0;
+pub(super) const NAME_SIZE: f32 = 11.0;
+pub(super) const NAME_LINE: f32 = 16.0;
+pub(crate) const NAME_PADDING: f32 = 8.0;
 /// The least the battery gives or takes, in watts, to count as in use or charging. A battery at
 /// rest still reads a few milliwatts either way.
 const BATTERY_WATTS_MIN: f32 = 0.5;
@@ -103,51 +104,51 @@ pub(crate) fn row_at(plot: Bounds<Pixels>, count: usize, y: Pixels) -> Option<us
     })
 }
 
-pub(super) fn paint_states(
-    panel: &Panel,
-    rows: &[StateRow],
-    (plot, view): (Bounds<Pixels>, Inspection),
-    (window, cx): (&mut Window, &mut gpui::App),
-) {
+/// What the rows of `panel`, a chart of `rows`, are filled with over `strip`, and the names of the
+/// states that have the room.
+pub(super) fn fills(panel: &Panel, rows: &[StateRow], strip: Strip) -> (Vec<Fill>, Vec<Name>) {
     assert_eq!(rows.len(), panel.lines.len());
+    let (Some(window), Some(thinning)) = (panel.window, panel.thinning) else {
+        return (Vec::new(), Vec::new());
+    };
+
+    let plot = Bounds::new(gpui::Point::default(), size(px(1.0), strip.height));
+    let across = |cell: usize| {
+        let Some(cells) = cell.to_u64() else {
+            unreachable!("a chart's cells are counted in seconds");
+        };
+        strip.x(window.first + cells * thinning.seconds)
+    };
+    let (mut fills, mut names) = (Vec::new(), Vec::new());
     for (index, (row, line)) in rows.iter().zip(&panel.lines).enumerate() {
         let bounds = row_bounds(plot, index, rows.len());
-        let count = number(view.upper - view.lower + 1);
-        let across = |cell: usize| bounds.size.width * (number(cell - view.lower) / count);
         let mut runs: Vec<Run> = Vec::new();
-        for (cells, state) in paint_states_runs(&line.values, view) {
+        for (cells, state) in fills_runs(&line.values) {
             let Some((word, color)) = row.shown(Some(state)) else {
                 continue;
             };
             let (start, end) = (across(cells.start), across(cells.end));
             let before = runs.last().map_or(Pixels::MIN, |run| run.room_after(color));
-            let across = widened_start(start, end, before)..end;
-            let filled = Bounds::from_corners(
-                point(bounds.left() + across.start, bounds.top()),
-                point(bounds.left() + across.end, bounds.bottom()),
-            );
-            window.paint_quad(fill(filled, rgb(color)));
             runs.push(Run {
-                across,
+                across: widened_start(start, end, before)..end,
                 color,
                 word,
-                word_width: paint_states_word(word, color, window).width,
+                word_width: super::picture::name_width(word),
             });
         }
-        if bounds.size.height < px(NAME_SIZE) {
-            continue;
-        }
-
-        let top = bounds.top() + (bounds.size.height - px(NAME_LINE)) / 2.0;
-        for (word, left, ink) in paint_states_names(&runs) {
-            let shaped = paint_states_word(word, ink, window);
-            let origin = point(bounds.left() + left, top);
-            let align = gpui::TextAlign::Left;
-            if let Err(error) = shaped.paint(origin, px(NAME_LINE), align, None, window, cx) {
-                eprintln!("state name: {error}");
-            }
+        let shown = |run: &&Run| run.across.end > Pixels::ZERO && run.across.start < strip.width();
+        fills.extend(runs.iter().filter(shown).map(|run| Fill {
+            across: strip.whole_stretch(&run.across),
+            down: bounds.top()..bounds.bottom(),
+            color: run.color,
+        }));
+        if bounds.size.height >= px(NAME_SIZE) {
+            let top = bounds.top() + (bounds.size.height - px(NAME_LINE)) / 2.0;
+            names.extend(fills_names(&runs, top));
         }
     }
+    names.retain(|name| name.room.end > Pixels::ZERO && name.room.start < strip.width());
+    (fills, names)
 }
 
 /// A stretch of a row in one state, as far across the plot as it reaches.
@@ -179,38 +180,42 @@ const fn is_dark(color: u32) -> bool {
     matches!(color, CALM | WORKING)
 }
 
-/// The names `runs` have the room for, each with where it starts and its color. A bright state too
-/// short to hold its name has it just after, in its own color on the calm one that follows. That
-/// one goes without a name there, since two in a row would leave open which of them is whose. The
-/// name of a dark state would read as that of the calm one, so it has none.
-fn paint_states_names(runs: &[Run]) -> Vec<(&'static str, Pixels, u32)> {
+/// The names `runs` have the room for, `top` down the plot. A bright state too short to hold its
+/// name has it just after, in its own color on the calm one that follows. That one goes without a
+/// name there, since two in a row would leave open which of them is whose. The name of a dark state
+/// would read as that of the calm one, so it has none.
+fn fills_names(runs: &[Run], top: Pixels) -> Vec<Name> {
     let mut names = Vec::with_capacity(runs.len());
     let mut lent = false;
+    let name = |run: &Run, ink: u32, within: &std::ops::Range<Pixels>| Name {
+        word: run.word,
+        ink,
+        width: run.word_width,
+        top,
+        room: within.start.max(Pixels::ZERO) + px(NAME_PADDING)..within.end - px(NAME_PADDING),
+    };
     for (index, run) in runs.iter().enumerate() {
         let dark = is_dark(run.color);
         let own = !lent && run.holds(run);
         if own {
             let ink = if dark { NAME_ON_DARK } else { NAME_ON_BRIGHT };
-            names.push((run.word, run.across.start + px(NAME_PADDING), ink));
+            names.push(name(run, ink, &run.across));
         }
         let after = runs.get(index + 1);
         let after = after.filter(|next| next.color == CALM && next.across.start <= run.across.end);
-        lent = !own && !dark && after.is_some_and(|next| next.holds(run));
-        if lent {
-            names.push((run.word, run.across.end + px(NAME_PADDING), run.color));
+        let after = after.filter(|next| !own && !dark && next.holds(run));
+        lent = after.is_some();
+        if let Some(next) = after {
+            names.push(name(run, run.color, &(run.across.end..next.across.end)));
         }
     }
     names
 }
 
-/// The stretches of cells of `values` in view that hold one state, oldest first.
-fn paint_states_runs(
-    values: &[Option<f32>],
-    view: Inspection,
-) -> Vec<(std::ops::Range<usize>, f32)> {
+/// The stretches of cells of `values` that hold one state, oldest first.
+fn fills_runs(values: &[Option<f32>]) -> Vec<(std::ops::Range<usize>, f32)> {
     let mut runs: Vec<(std::ops::Range<usize>, f32)> = Vec::new();
-    let shown = values.iter().enumerate().take(view.upper + 1);
-    for (cell, value) in shown.skip(view.lower) {
+    for (cell, value) in values.iter().enumerate() {
         let Some(value) = *value else {
             continue;
         };
@@ -222,20 +227,6 @@ fn paint_states_runs(
         }
     }
     runs
-}
-
-fn paint_states_word(word: &'static str, color: u32, window: &Window) -> ShapedLine {
-    let run = gpui::TextRun {
-        len: word.len(),
-        font: gpui::font(".SystemUIFont"),
-        color: rgb(color).into(),
-        background_color: None,
-        underline: None,
-        strikethrough: None,
-    };
-    let word = SharedString::from(word);
-    let text = window.text_system();
-    text.shape_line(word, px(NAME_SIZE), &[run], None)
 }
 
 #[cfg(test)]

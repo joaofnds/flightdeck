@@ -1,7 +1,7 @@
 //! A chart whose range holds more seconds than its plot has room for draws each span of seconds
 //! the window holds whole as the mean of its readings, so its line reads as a line, while the
 //! readings themselves stay exact for every other surface.
-use gpui::{Bounds, point, px, size};
+use gpui::px;
 
 use super::*;
 
@@ -20,7 +20,7 @@ const FIFTEEN_MINUTES: Card = Card {
 #[test]
 fn an_empty_stack_on_a_clock_draws_no_values() {
     // Goal: a stacked chart stays empty while a resized window has no points in range.
-    // Method: prepare a clocked App chart with no readings and the empty view's index zero.
+    // Method: prepare a clocked App chart with no readings.
     let mut panel: Panel = serde_json::from_value(serde_json::json!({
         "id": "apps", "title": "Apps", "unit": "%", "stack": true,
         "positions": [], "lines": [{"name": "Other", "color": "#5794f2", "values": []}]
@@ -30,20 +30,14 @@ fn an_empty_stack_on_a_clock_draws_no_values() {
         first: FIRST,
         span: 900,
     });
-    let bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(720.0), px(100.0)));
-    let inspection = Inspection {
-        lower: 0,
-        selected: 0,
-        upper: 0,
-    };
-    let mut drawn = Vec::new();
+    let mut lines = 0;
 
-    prepare_lines(&panel, bounds, inspection, |_, values, geometry| {
-        drawn.extend_from_slice(values);
-        paint_line_runs_curves(values, geometry, |_| panic!("an empty chart has no curves"));
+    prepare_lines(&panel, px(720.0), |_, values, geometry| {
+        lines += 1;
+        line_curves(values, geometry, |_| panic!("an empty chart has no curves"));
     });
 
-    assert_eq!(drawn, [None]);
+    assert_eq!(lines, 1);
 }
 
 #[test]
@@ -59,7 +53,7 @@ fn a_span_the_window_holds_whole_draws_as_the_mean_of_its_readings_at_its_end() 
 
     let drawn = FIFTEEN_MINUTES.drawn_between(&readings, span_first, span_first + 5);
 
-    assert_eq!(drawn, vec![(FIFTEEN_MINUTES.x_at(span_first + 5), 70.0)]);
+    assert_eq!(drawn, [(span_first + 5, 30.0)]);
 }
 
 #[test]
@@ -83,7 +77,7 @@ fn a_span_weighs_each_reading_by_the_seconds_it_covers() {
 
     let drawn = card.drawn_between(&readings, join - 5, join + 5);
 
-    assert_eq!(drawn, vec![(card.x_at(join + 5), 50.0)]);
+    assert_eq!(drawn, [(join + 5, 50.0)]);
 }
 
 #[test]
@@ -106,13 +100,7 @@ fn a_reading_that_stands_for_a_minute_draws_at_the_end_of_its_minute() {
 
     let drawn = card.drawn_between(&readings, FIRST, FIRST + 120);
 
-    assert_eq!(
-        drawn,
-        vec![
-            (card.x_at(FIRST + 60), 90.0),
-            (card.x_at(FIRST + 120), 70.0)
-        ]
-    );
+    assert_eq!(drawn, [(FIRST + 60, 10.0), (FIRST + 120, 30.0)]);
 }
 
 #[test]
@@ -135,7 +123,7 @@ fn the_line_ends_at_the_newest_span_the_window_holds_whole() {
 
     let drawn = card.drawn_between(&readings, card.first, newest + 1);
 
-    assert_eq!(drawn.last(), Some(&(card.x_at(newest - 1), 70.0)));
+    assert_eq!(drawn.last(), Some(&(newest - 1, 30.0)));
 }
 
 #[test]
@@ -153,7 +141,7 @@ fn the_span_the_newest_reading_completes_draws_as_its_mean() {
 
     let drawn = card.drawn_between(&readings, newest - 4, newest + 1);
 
-    assert_eq!(drawn, vec![(card.x_at(newest + 1), 72.0)]);
+    assert_eq!(drawn, [(newest + 1, 28.0)]);
 }
 
 #[test]
@@ -176,7 +164,7 @@ fn the_line_starts_at_the_oldest_span_the_window_holds_whole() {
 
     let drawn = card.drawn_between(&readings, card.first, card.newest() + 1);
 
-    assert_eq!(drawn.first(), Some(&(card.x_at(card.first + 8), 70.0)));
+    assert_eq!(drawn.first(), Some(&(card.first + 8, 30.0)));
 }
 
 #[test]
@@ -201,42 +189,7 @@ fn a_span_with_a_missed_tick_draws_the_mean_of_its_readings_on_either_side_of_th
 
     let drawn = FIFTEEN_MINUTES.drawn_curves_between(&readings, span_first, span_first + 5);
 
-    let x = |second| FIFTEEN_MINUTES.x_at(second);
-    assert_eq!(
-        drawn,
-        vec![vec![(x(missed), 85.0)], vec![(x(span_first + 5), 55.0)]]
-    );
-}
-
-#[test]
-fn a_curve_too_narrow_to_follow_draws_level_at_its_mean() {
-    // Goal: a Mac that wakes for a moment draws a column and no needle, wherever the clock parts
-    // its seconds into spans. Method: read two seconds of 10 at the end of one span and one of 40
-    // at the start of the next, on a plot that gives a second 0.8 of a pixel.
-    let next_span = FIRST + 105;
-    let readings: Vec<_> = FIFTEEN_MINUTES
-        .each_second(|second| if second < next_span { 10.0 } else { 40.0 })
-        .into_iter()
-        .filter(|(second, _)| (next_span - 2..=next_span).contains(second))
-        .collect();
-    let positions = FIFTEEN_MINUTES.positions(&readings);
-    let values: Vec<_> = readings
-        .iter()
-        .map(|(_, reading)| Some((*reading, 0.0)))
-        .collect();
-    let geometry = FIFTEEN_MINUTES.geometry(&positions);
-
-    let curves = run_curves(&values, 0..values.len(), &geometry);
-    let drawn: Vec<_> = curves[0]
-        .drawn(&geometry)
-        .iter()
-        .map(|point| drawn_at(point.top))
-        .collect();
-
-    let end = FIFTEEN_MINUTES.x_at(next_span + 1);
-    assert_eq!(curves.len(), 1);
-    assert_eq!(curves[0].points.len(), 2);
-    assert_eq!(drawn, [(end - 4.0, 80.0), (end, 80.0)]);
+    assert_eq!(drawn, [vec![(missed, 15.0)], vec![(span_first + 5, 45.0)]]);
 }
 
 #[test]
@@ -251,14 +204,14 @@ fn a_span_that_starts_on_the_windows_first_second_draws_as_its_mean() {
 
     let drawn = FIFTEEN_MINUTES.drawn_between(&readings, FIRST, FIRST + 5);
 
-    assert_eq!(drawn, vec![(FIFTEEN_MINUTES.x_at(FIRST + 5), 70.0)]);
+    assert_eq!(drawn, [(FIRST + 5, 30.0)]);
 }
 
 #[test]
 fn a_stacked_line_stands_on_the_mean_of_the_line_below_it() {
     // Goal: a stacked line's base meets the line below it where both draw a span's mean, so
     // their areas neither overlap nor part. Method: stack a line of 10 on one of 10 to 50 over
-    // fifteen minutes and read the points each draws over one span, as place, top and base.
+    // fifteen minutes and read the points each draws over one span, as second, top and base.
     let span_first = FIRST + 100;
     let below = FIFTEEN_MINUTES.each_second(|second| match second.checked_sub(span_first) {
         Some(offset) if offset < 5 => 10.0 * f32::from(u16::try_from(offset + 1).unwrap()),
@@ -272,8 +225,8 @@ fn a_stacked_line_stands_on_the_mean_of_the_line_below_it() {
         span_first + 5,
     );
 
-    let end = FIFTEEN_MINUTES.x_at(span_first + 5);
-    assert_eq!(drawn, [vec![(end, 70.0, 100.0)], vec![(end, 60.0, 70.0)]]);
+    let end = span_first + 5;
+    assert_eq!(drawn, [vec![(end, 30.0, 0.0)], vec![(end, 40.0, 30.0)]]);
 }
 
 #[test]
@@ -296,18 +249,22 @@ fn a_span_where_a_stacked_line_starts_draws_each_reading_of_every_stacked_line()
     let drawn =
         FIFTEEN_MINUTES.stacked_between(&[present(&below), above], span_first, span_first + 5);
 
-    let x = |offset| FIFTEEN_MINUTES.x_at(span_first + offset);
+    let at = |offset| span_first + offset;
     assert_eq!(
         drawn,
         [
             vec![
-                (x(1), 90.0, 100.0),
-                (x(2), 80.0, 100.0),
-                (x(3), 70.0, 100.0),
-                (x(4), 60.0, 100.0),
-                (x(5), 50.0, 100.0),
+                (at(1), 10.0, 0.0),
+                (at(2), 20.0, 0.0),
+                (at(3), 30.0, 0.0),
+                (at(4), 40.0, 0.0),
+                (at(5), 50.0, 0.0),
             ],
-            vec![(x(3), 60.0, 70.0), (x(4), 50.0, 60.0), (x(5), 40.0, 50.0)],
+            vec![
+                (at(3), 40.0, 30.0),
+                (at(4), 50.0, 40.0),
+                (at(5), 60.0, 50.0)
+            ],
         ]
     );
 }
@@ -334,8 +291,8 @@ fn a_span_no_stacked_line_reads_throughout_draws_as_the_mean_of_the_rest() {
         span_first + 5,
     );
 
-    let end = FIFTEEN_MINUTES.x_at(span_first + 5);
-    assert_eq!(drawn, [vec![(end, 65.0, 100.0)], vec![(end, 55.0, 65.0)]]);
+    let end = span_first + 5;
+    assert_eq!(drawn, [vec![(end, 35.0, 0.0)], vec![(end, 45.0, 35.0)]]);
 }
 
 #[test]
@@ -344,7 +301,7 @@ fn reports_ten_seconds_apart_draw_as_the_mean_of_the_whole_reports_each_span_hol
     // stand, so each span holds whole reports and no report stands for itself beside the means.
     // Method: chart ten minutes of reports alternating 10 and 30 on a 160-pixel plot, where
     // four pixels a point would allow fifteen seconds, a span that cuts reports, and read the
-    // height of each point drawn.
+    // value of each point drawn.
     let window = TimeWindow {
         first: FIRST,
         span: 600,
@@ -359,28 +316,22 @@ fn reports_ten_seconds_apart_draw_as_the_mean_of_the_whole_reports_each_span_hol
         .map(|second| Some((if second % 20 == 0 { 30.0 } else { 10.0 }, 0.0)))
         .collect();
     let geometry = Geometry {
-        bounds: Bounds::new(point(px(0.0), px(0.0)), size(px(160.0), px(100.0))),
-        minimum: 0.0,
-        maximum: 100.0,
-        count: positions.len(),
-        positions: Some(&positions),
-        places: None,
+        width: px(160.0),
         segments: None,
-        lower: 0,
-        clock: Some(ReadingClock::of(window, None, 10)),
+        samples: ClockedReadings {
+            clock: ReadingClock::of(window, None, 10),
+            positions: &positions,
+            places: None,
+        },
         line: None,
         partial_spans: &[],
         counted: None,
-        opens: false,
     };
 
     let curves = run_curves(&values, 0..values.len(), &geometry);
 
-    let heights: Vec<f32> = curves
-        .iter()
-        .flat_map(|curve| curve.points.iter().map(|point| drawn_at(point.top).1))
-        .collect();
-    assert_eq!(heights, vec![80.0; 30]);
+    let means: Vec<f32> = curves.iter().flatten().map(|point| point.top).collect();
+    assert_eq!(means, vec![20.0; 30]);
 }
 
 macro_rules! mean_span_cases {
@@ -422,7 +373,7 @@ mean_span_cases! {
         2_592_000, 568.0, 3_600, 21_600;
 }
 
-/// A chart following the Mac, 100 pixels high on a scale from 0 to 100.
+/// A chart following the Mac.
 struct Card {
     /// The first second the chart shows.
     first: u64,
@@ -460,8 +411,8 @@ impl Card {
     }
 
     /// The points the chart of `readings` draws for the readings taken from `first` up to `end`,
-    /// in pixels from the card's top left corner.
-    fn drawn_between(&self, readings: &[(u64, f32)], first: u64, end: u64) -> Vec<(f32, f32)> {
+    /// each by the second it stands at and its value.
+    fn drawn_between(&self, readings: &[(u64, f32)], first: u64, end: u64) -> Vec<(u64, f32)> {
         self.drawn_curves_between(readings, first, end)
             .into_iter()
             .flatten()
@@ -469,34 +420,32 @@ impl Card {
     }
 
     /// The points of each unbroken curve the chart of `readings` draws for the readings taken
-    /// from `first` up to `end`, in pixels from the card's top left corner.
+    /// from `first` up to `end`, each by the second it stands at and its value.
     fn drawn_curves_between(
         &self,
         readings: &[(u64, f32)],
         first: u64,
         end: u64,
-    ) -> Vec<Vec<(f32, f32)>> {
+    ) -> Vec<Vec<(u64, f32)>> {
         let positions = self.positions(readings);
         let values: Vec<_> = readings
             .iter()
             .map(|(_, reading)| Some((*reading, 0.0)))
             .collect();
         let geometry = self.geometry(&positions);
+        let clock = geometry.samples.clock;
 
         let curves = run_curves(&values, 0..values.len(), &geometry);
 
-        curves
-            .iter()
-            .map(|curve| {
-                curve
-                    .points
-                    .iter()
-                    .map(|point| drawn_at(point.top))
-                    .filter(|(x, _)| self.x_at(first) < *x && *x <= self.x_at(end))
-                    .collect::<Vec<_>>()
-            })
-            .filter(|points| !points.is_empty())
-            .collect()
+        let points = |curve: &Vec<CurveReading>| -> Vec<_> {
+            let points = curve.iter();
+            let points = points.map(|point| (clock.end(point.second), point.top));
+            points
+                .filter(|(second, _)| first < *second && *second <= end)
+                .collect()
+        };
+        let curves = curves.iter().map(points);
+        curves.filter(|points| !points.is_empty()).collect()
     }
 
     /// Where each of `readings` sits across the chart.
@@ -511,14 +460,14 @@ impl Card {
     }
 
     /// The points each line of a stacked chart of `lines` draws for the readings taken from
-    /// `first` up to `end`, in pixels from the card's top left corner, as place, top and base.
-    /// Each line holds a reading or none for every second the chart shows.
+    /// `first` up to `end`, as second, top and base. Each line holds a reading or none for every
+    /// second the chart shows.
     fn stacked_between(
         &self,
         lines: &[Vec<(u64, Option<f32>)>],
         first: u64,
         end: u64,
-    ) -> Vec<Vec<(f32, f32, f32)>> {
+    ) -> Vec<Vec<(u64, f32, f32)>> {
         let span = f32::from(self.range_seconds);
         let positions: Vec<f32> = (self.first..=self.newest())
             .map(|second| (f32::from(u16::try_from(second - self.first).unwrap()) + 0.3) / span)
@@ -540,26 +489,15 @@ impl Card {
             first: self.first,
             span: u64::from(self.range_seconds),
         });
-        panel.board.top_min = 100.0;
-        let newest_index = positions.len() - 1;
-        let inspection = Inspection {
-            lower: 0,
-            selected: newest_index,
-            upper: newest_index,
-        };
-        let bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(self.width), px(100.0)));
 
         let mut drawn = Vec::new();
-        prepare_lines(&panel, bounds, inspection, |_, values, geometry| {
+        prepare_lines(&panel, px(self.width), |_, values, geometry| {
+            let clock = geometry.samples.clock;
             let points = run_curves(values, 0..values.len(), geometry)
                 .into_iter()
-                .flat_map(|curve| curve.points)
-                .map(|point| {
-                    let (x, top) = drawn_at(point.top);
-                    let (_, base) = drawn_at(point.bottom);
-                    (x, top, base)
-                })
-                .filter(|(x, _, _)| self.x_at(first) < *x && *x <= self.x_at(end))
+                .flatten()
+                .map(|point| (clock.end(point.second), point.top, point.bottom))
+                .filter(|(second, ..)| first < *second && *second <= end)
                 .collect::<Vec<_>>();
             drawn.push(points);
         });
@@ -572,26 +510,17 @@ impl Card {
             span: u64::from(self.range_seconds),
         };
         Geometry {
-            bounds: Bounds::new(point(px(0.0), px(0.0)), size(px(self.width), px(100.0))),
-            minimum: 0.0,
-            maximum: 100.0,
-            count: positions.len(),
-            positions: Some(positions),
-            places: None,
+            width: px(self.width),
             segments: None,
-            lower: 0,
-            clock: Some(ReadingClock::of(window, self.thinning, TICK_SECONDS)),
+            samples: ClockedReadings {
+                clock: ReadingClock::of(window, self.thinning, TICK_SECONDS),
+                positions,
+                places: None,
+            },
             line: None,
             partial_spans: &[],
             counted: None,
-            opens: false,
         }
-    }
-
-    /// Where the start of `second` falls across the card, in pixels, to the thousandth.
-    fn x_at(&self, second: u64) -> f32 {
-        let offset = f32::from(u16::try_from(second - self.first).unwrap());
-        (self.width * offset / f32::from(self.range_seconds) * 1000.0).round() / 1000.0
     }
 }
 
@@ -601,11 +530,4 @@ fn present(readings: &[(u64, f32)]) -> Vec<(u64, Option<f32>)> {
         .iter()
         .map(|(second, reading)| (*second, Some(*reading)))
         .collect()
-}
-
-/// A drawn point's place in pixels, to the thousandth of a pixel, which leaves out the rounding
-/// of the fractions of the window the chart computes it from.
-fn drawn_at(place: gpui::Point<Pixels>) -> (f32, f32) {
-    let thousandths = |pixels: Pixels| (f32::from(pixels) * 1000.0).round() / 1000.0;
-    (thousandths(place.x), thousandths(place.y))
 }

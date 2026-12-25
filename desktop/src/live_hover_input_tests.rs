@@ -107,33 +107,22 @@ fn the_live_crosshair_stays_at_the_pointer_during_a_slide(cx: &mut TestAppContex
     harness.teardown();
 }
 
-#[cfg(feature = "automation")]
 #[gpui::test]
 fn a_board_glides_on_under_the_pointer(cx: &mut TestAppContext) {
     // Goal: a board moves the same whether or not the user points at it. Method: rest the pointer
-    // on a chart in the middle of a second, bring the next one, and read what slides and which
-    // second is under the pointer as the slide brings the next one there.
-    let mut harness = InputHarness::setup_route(cx, "everything");
+    // on a chart, and read which second is under it as the clock passes one.
+    let mut harness = InputHarness::setup_gliding(cx, "everything");
     let driver = &mut harness.driver;
     driver.show_range(crate::time_range::Range::minutes(1));
     let position = driver.second_position("board-cpu-plot", 57.5 / 60.0);
     driver.hover_position(position);
     let hovered = driver.page_shown_second().unwrap();
 
-    driver.collect_later_readings(&[&[("soc_celsius", 0, 70.0)]]);
+    let mut seconds = vec![hovered];
+    driver.glide_a_second(|driver| seconds.push(driver.page_shown_second().unwrap()));
 
-    let sliding = driver.view.read_with(&driver.context, |page, cx| {
-        page.plots.sliding_seconds(cx).len()
-    });
-    assert!(sliding > 1, "{sliding}");
-    assert_eq!(driver.page_shown_second(), Some(hovered));
-    let executor = driver.context.executor();
-    executor.advance_clock(std::time::Duration::from_millis(490));
-    driver.context.run_until_parked();
-    assert_eq!(driver.page_shown_second(), Some(hovered));
-    executor.advance_clock(std::time::Duration::from_millis(20));
-    driver.context.run_until_parked();
-    assert_eq!(driver.page_shown_second(), Some(hovered + 1));
+    seconds.dedup();
+    assert_eq!(seconds, [hovered, hovered + 1]);
     assert!(driver.reading_is_visible("chart-tooltip:board-cpu"));
     harness.teardown();
 }

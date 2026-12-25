@@ -1,9 +1,6 @@
 use gpui::px;
 
-use super::{
-    BATTERY_WATTS_MIN, CALM, RAISED, Run, StateRow, WORKING, paint_states_names, paint_states_runs,
-};
-use crate::charts::Inspection;
+use super::{BATTERY_WATTS_MIN, CALM, RAISED, Run, StateRow, WORKING, fills_names, fills_runs};
 
 /// The word `row` shows for a `reading`.
 fn word(row: StateRow, reading: f32) -> Option<&'static str> {
@@ -60,19 +57,13 @@ fn a_battery_not_in_use_reads_a_little_either_way() {
 
 #[test]
 fn a_run_ends_where_a_reading_is_missing() {
-    // Goal: a missed second stays empty between two equal states. Method: a gap among equal
-    // cells, and cells out of view at each end.
+    // Goal: a missed second stays empty between two equal states. Method: a gap among equal cells.
     let calm = Some(0.0);
-    let values = [calm, calm, calm, None, calm, Some(1.0), Some(1.0)];
-    let view = Inspection {
-        lower: 1,
-        selected: 5,
-        upper: 5,
-    };
+    let values = [calm, calm, None, calm, Some(1.0), Some(1.0)];
 
-    let runs = paint_states_runs(&values, view);
+    let runs = fills_runs(&values);
 
-    assert_eq!(runs, [(1..3, 0.0), (4..5, 0.0), (5..6, 1.0)]);
+    assert_eq!(runs, [(0..2, 0.0), (3..4, 0.0), (4..6, 1.0)]);
 }
 
 /// A run from `start` to `end` across the plot, whose word takes forty pixels.
@@ -87,9 +78,9 @@ fn run((start, end): (f32, f32), color: u32, word: &'static str) -> Run {
 
 /// The words of `runs` and where each starts.
 fn names(runs: &[Run]) -> Vec<(&'static str, f32)> {
-    let names = paint_states_names(runs).into_iter();
+    let names = fills_names(runs, px(0.0)).into_iter();
     names
-        .map(|(word, left, _)| (word, f32::from(left)))
+        .map(|name| (name.word, f32::from(name.room.start)))
         .collect()
 }
 

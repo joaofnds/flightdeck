@@ -26,6 +26,15 @@ This document holds the rules they came down to. Check a page you build or chang
 - Give every shade and mark a key, as colors have, and keep large areas darker than the lines.
 - Keep alarm colors for what is wrong. A calm state is never the brightest bar.
 
+## A graph never stops or jumps
+
+- Let nothing the reader does stop the graphs or shift them, but picking a second, which stops them
+  where they are. Opening a menu, scrolling, resizing, arranging the page and changing it leave
+  them moving.
+- Draw no second in view a second time in another place, height or color. The edges give and take
+  back nothing.
+- Prove both with `flightctl`'s `motion` command, since the eye missed what the owner then saw.
+
 ## Things stand on one line
 
 - Start the plots of a row on one line, and give every graph one place for its key and one margin

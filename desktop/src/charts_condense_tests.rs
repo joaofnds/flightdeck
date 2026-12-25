@@ -3,7 +3,7 @@ use gpui::px;
 use super::*;
 use crate::charts::TimeWindow;
 use crate::charts::facts::{Highest, line_facts, line_stretches};
-use crate::charts::{Inspection, prepare_lines, run_curves};
+use crate::charts::{CurveReading, prepare_lines, run_curves};
 use crate::data::{LineReach, Panel, Peak};
 
 /// A second every span of these charts starts on.
@@ -42,21 +42,11 @@ fn readings(reading: impl Fn(usize) -> Option<Option<f32>>) -> Vec<Option<f32>> 
 
 /// The heights each line's curves draw, a list for each unbroken curve.
 fn heights(panel: &Panel) -> Vec<Vec<Vec<f32>>> {
-    let upper = panel.positions.as_ref().unwrap().len() - 1;
-    let inspection = Inspection {
-        lower: 0,
-        selected: upper,
-        upper,
-    };
-    let bounds = gpui::Bounds::new(
-        gpui::point(px(0.0), px(0.0)),
-        gpui::size(px(WIDTH), px(100.0)),
-    );
     let mut heights = Vec::new();
-    prepare_lines(panel, bounds, inspection, |_, values, geometry| {
+    prepare_lines(panel, px(WIDTH), |_, values, geometry| {
         let curves = run_curves(values, 0..values.len(), geometry).into_iter();
-        let tops = |curve: crate::charts::Curve| {
-            let tops = curve.readings.iter().map(|reading| reading.top);
+        let tops = |curve: Vec<CurveReading>| {
+            let tops = curve.iter().map(|reading| reading.top);
             tops.collect::<Vec<_>>()
         };
         heights.push(curves.map(tops).collect());

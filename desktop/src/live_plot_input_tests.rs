@@ -1,6 +1,15 @@
-use gpui::{TestAppContext, px};
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
+use gpui::{Bounds, Pixels, TestAppContext, px};
+use objc2_core_graphics::{CGColorSpace, kCGColorSpaceSRGB};
 
 use super::{InputDriver, InputHarness};
+use crate::charts::picture::Spaces;
+use crate::live_plot::Studio;
+use crate::live_plot::stage::{Scene, Stage};
+use crate::live_plot::time::Way;
 
 #[gpui::test]
 fn clicking_the_gutter_cannot_move_a_hold(cx: &mut TestAppContext) {
@@ -99,7 +108,129 @@ fn leaving_a_page_lets_go_of_its_plots(cx: &mut TestAppContext) {
     harness.teardown();
 }
 
-/// How many times the page and its charts' plots have rendered.
+/// What the layers under the window were last told to show, by chart.
+type Shown = Rc<RefCell<BTreeMap<String, Layer>>>;
+
+#[derive(Clone, Debug, PartialEq)]
+struct Layer {
+    version: u64,
+    way: Way,
+    plot: Bounds<Pixels>,
+}
+
+/// Keeps what it is told to show, in the place of macOS's layers.
+struct Told(Shown);
+
+impl Stage for Told {
+    fn present(&mut self, scene: &Scene<'_>) {
+        let layer = |actor: &crate::live_plot::stage::Actor<'_>| {
+            let plotted = actor.plotted.as_ref()?;
+            let layer = Layer {
+                version: plotted.version,
+                way: (**plotted.way).clone(),
+                plot: actor.plot,
+            };
+            Some((actor.key.to_owned(), layer))
+        };
+        *self.0.borrow_mut() = scene.actors.iter().filter_map(layer).collect();
+    }
+
+    #[cfg(feature = "automation")]
+    fn stands(&self, _: &str) -> Option<f64> {
+        None
+    }
+}
+
+/// Everything over a minute, on layers that keep what they are told once the page stands still.
+fn layered(cx: &mut TestAppContext) -> (InputHarness, Shown) {
+    let mut harness = InputHarness::setup_gliding(cx, "everything");
+    harness
+        .driver
+        .show_range(crate::time_range::Range::minutes(1));
+    let shown = Shown::default();
+    let spaces = || {
+        // SAFETY: Core Graphics exports the name for the life of the process.
+        let space = CGColorSpace::with_name(Some(unsafe { kCGColorSpaceSRGB })).unwrap();
+        Spaces {
+            colors: space.clone(),
+            pixels: space,
+        }
+    };
+    let studio = Studio {
+        stage: Some(Box::new(Told(Rc::clone(&shown)))),
+        layered: Some(spaces()),
+        windowed: spaces(),
+    };
+    let driver = &mut harness.driver;
+    driver.view.update(&mut driver.context, |page, cx| {
+        page.plots.draw_with(studio);
+        cx.notify();
+    });
+    driver.context.run_until_parked();
+    (harness, shown)
+}
+
+#[gpui::test]
+fn a_menu_over_the_charts_changes_nothing_of_how_they_move(cx: &mut TestAppContext) {
+    // Goal: the charts glide on under anything that opens over them. Method: open the list of what
+    // a point shows, point at an item of it and close it, and compare what the layers are told.
+    let (mut harness, shown) = layered(cx);
+    let before = shown.borrow().clone();
+    assert!(before.contains_key("board-cpu"));
+
+    harness.driver.click_control("board-condense");
+    let open = shown.borrow().clone();
+    assert!(harness.driver.reading_is_visible("board-condense-menu"));
+    harness.driver.press("down");
+    harness.driver.press("escape");
+
+    assert_eq!(open, before);
+    assert_eq!(*shown.borrow(), before);
+    harness.teardown();
+}
+
+#[gpui::test]
+fn a_new_reading_moves_no_chart_off_its_way(cx: &mut TestAppContext) {
+    // Goal: the second a reading comes in looks like any other. Method: pass three seconds, and
+    // compare how far the charts move within each tenth of them.
+    let (mut harness, shown) = layered(cx);
+    let driver = &mut harness.driver;
+    let stands = |driver: &InputDriver| {
+        let now = driver.context.executor().now();
+        shown.borrow()["board-cpu"].way.at(now)
+    };
+    let mut stood = vec![stands(driver)];
+
+    for _ in 0..3 {
+        driver.glide_a_second(|driver| stood.push(stands(driver)));
+    }
+
+    for pair in stood.windows(2) {
+        // The chart moves in steps of a pixel or a few.
+        let moved = pair[1] - pair[0];
+        assert!((moved - 0.1).abs() < 0.05, "{moved}: {stood:?}");
+    }
+    harness.teardown();
+}
+
+#[gpui::test]
+fn the_layers_let_go_of_a_page_the_user_left(cx: &mut TestAppContext) {
+    // Goal: no chart of one page shows through another. Method: go to another page and to Settings,
+    // and read which charts the layers are told to show.
+    let (mut harness, shown) = layered(cx);
+    assert!(shown.borrow().contains_key("board-disk"));
+
+    harness.driver.go_to("power-dashboard");
+    harness.driver.redraw_the_page();
+
+    let keys: Vec<String> = shown.borrow().keys().cloned().collect();
+    let drawn = harness.driver.charts_drawn();
+    assert_eq!(keys.len(), drawn, "{keys:?}");
+    assert!(!shown.borrow().contains_key("board-disk"));
+    harness.teardown();
+}
+
+/// How many times the page rendered, and how many times a chart of it changed what it shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Draws {
     page: u64,
@@ -110,7 +241,7 @@ impl InputDriver {
     fn draws(&self) -> Draws {
         self.view.read_with(&self.context, |dashboard, _| Draws {
             page: dashboard.renders,
-            plots: dashboard.plots.renders(),
+            plots: dashboard.plots.versions(),
         })
     }
 

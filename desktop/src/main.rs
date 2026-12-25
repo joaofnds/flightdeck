@@ -31,7 +31,6 @@ mod live_icons;
 mod live_inventory;
 mod live_launch;
 mod live_plot;
-mod live_plot_glide;
 mod live_projection;
 mod live_range;
 mod live_range_menu;

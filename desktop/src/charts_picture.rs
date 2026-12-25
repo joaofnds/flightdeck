@@ -1,7 +1,10 @@
-//! The curves of a line chart as one picture, which macOS can move without the window drawing
-//! again. It fills and strokes the outlines `charts_trace` gives the window's own drawing, so a
-//! plot looks the same whichever of the two shows it.
-use gpui::{Bounds, Hsla, Pixels, Point, Size, point, px, size};
+//! A chart's plot as pictures of a stretch of time. Core Graphics draws them where each second has
+//! one place, so a chart moves by moving its pictures and one drawn again for a new reading looks
+//! as it did wherever nothing changed. The window's own drawing and the layers macOS moves both
+//! show these pictures, so a chart looks the same whichever of the two shows it.
+use std::sync::Arc;
+
+use gpui::{Hsla, Pixels, Point, px};
 use num_traits::ToPrimitive;
 use objc2::runtime::AnyObject;
 use objc2_app_kit::{
@@ -10,22 +13,19 @@ use objc2_app_kit::{
 };
 use objc2_core_foundation::{CFRetained, CGFloat, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{
-    CGBitmapContextCreate, CGBitmapContextCreateImage, CGColorSpace, CGContext, CGImage,
-    CGImageAlphaInfo, CGImageByteOrderInfo, CGLineJoin,
+    CGBitmapContextCreate, CGBitmapContextCreateImage, CGBitmapContextGetBytesPerRow,
+    CGBitmapContextGetData, CGColorSpace, CGContext, CGImageAlphaInfo, CGImageByteOrderInfo,
+    CGLineJoin,
 };
 use objc2_foundation::{NSDictionary, NSString};
 
-use super::trace;
-use super::{
-    Curve, CurveLook, CurveReading, Geometry, Inspection, LeftEdge, Panel, RunPoint, Scale, alpha,
-};
-use crate::chart_axes::{TIME_LABEL_COLOR, TIME_LABEL_SIZE};
+use super::content::{Content, Fill, Name, Trace};
+use super::{CurveLook, RunPoint, alpha, board, trace};
+use crate::chart_axes::{LABEL_LINE, TIME_LABEL_COLOR, TIME_LABEL_SIZE};
+use crate::live_plot::Image;
 
 /// The widest and tallest a picture gets, in pixels, which is Metal's own limit for a layer.
 const PICTURE_PIXELS_MAX: usize = 16_384;
-
-/// How far the row of labels reaches past the plot, which is half a label.
-pub(crate) const LABELS_MARGIN: Pixels = px(crate::chart_axes::TIME_LABEL_WIDTH / 2.0);
 
 /// The color spaces of a picture.
 pub(crate) struct Spaces {
@@ -36,86 +36,139 @@ pub(crate) struct Spaces {
     pub pixels: CFRetained<CGColorSpace>,
 }
 
-/// What a picture shows.
-pub(crate) struct Subject<'a> {
-    pub panel: &'a Panel,
-    pub inspection: Inspection,
-    pub edge: &'a LeftEdge,
-    pub scale: Scale,
-    /// The time grid's lines, each as its share of the plot's width.
-    pub grid: &'a [(f32, u64)],
+/// A picture that was drawn, which can be handed to a layer or to the window's own drawing.
+pub(crate) struct Bitmap {
+    context: CFRetained<CGContext>,
+    pub width: usize,
+    pub height: usize,
 }
 
-/// Where a picture's plot lies in it, in points, and the pixels a point takes.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Canvas {
-    pub plot: Size<Pixels>,
-    /// The room left of the plot for what the slide has yet to carry out of view.
-    pub lead: Pixels,
-    pub scale: f32,
-}
-
-impl Canvas {
-    pub(crate) fn width(self) -> Pixels {
-        self.lead + self.plot.width
-    }
-
-    fn bounds(self) -> Bounds<Pixels> {
-        Bounds::new(point(self.lead, px(0.0)), self.plot)
-    }
-
-    fn pixels(self) -> Option<[usize; 2]> {
-        let pixels = [self.width(), self.plot.height]
-            .map(|side| (f32::from(side) * self.scale).ceil().to_usize());
-        let [Some(width), Some(height)] = pixels else {
+impl Bitmap {
+    /// A clear bitmap of `width` by `height` pixels to draw into in points, down from its top. None
+    /// where macOS gives no memory for it or its size is past the limit.
+    fn new([width, height]: [usize; 2], scale: f32, spaces: &Spaces) -> Option<Self> {
+        let fits = 1..=PICTURE_PIXELS_MAX;
+        if !fits.contains(&width) || !fits.contains(&height) {
             return None;
-        };
+        }
 
-        let fits =
-            (1..=PICTURE_PIXELS_MAX).contains(&width) && (1..=PICTURE_PIXELS_MAX).contains(&height);
-        fits.then_some([width, height])
+        let layout = CGImageAlphaInfo::PremultipliedFirst.0 | CGImageByteOrderInfo::Order32Little.0;
+        // SAFETY: A null pointer asks Core Graphics to own the pixels.
+        let context = unsafe {
+            CGBitmapContextCreate(
+                std::ptr::null_mut(),
+                width,
+                height,
+                8,
+                0,
+                Some(&spaces.pixels),
+                layout,
+            )
+        }?;
+
+        // Core Graphics counts up from the bottom, and a plot down from its top.
+        let scale = CGFloat::from(scale);
+        CGContext::translate_ctm(Some(&context), 0.0, height.to_f64()?);
+        CGContext::scale_ctm(Some(&context), scale, -scale);
+        CGContext::set_fill_color_space(Some(&context), Some(&spaces.colors));
+        CGContext::set_stroke_color_space(Some(&context), Some(&spaces.colors));
+        Some(Self {
+            context,
+            width,
+            height,
+        })
+    }
+
+    /// The picture as a layer takes it, none where macOS has no memory for it.
+    pub(crate) fn layer_picture(&self) -> Option<Image> {
+        CGBitmapContextCreateImage(Some(&self.context)).map(Image::Layer)
+    }
+
+    /// The picture as the window's own drawing takes it, whose colors are not multiplied by their
+    /// opacity.
+    pub(crate) fn window_picture(&self) -> Option<Image> {
+        let stride = CGBitmapContextGetBytesPerRow(Some(&self.context));
+        assert!(stride >= self.width * 4);
+        let data = CGBitmapContextGetData(Some(&self.context)).cast::<u8>();
+        assert!(!data.is_null());
+        // SAFETY: The context owns this many bytes, and nothing draws into it while they are read.
+        let rows = unsafe { std::slice::from_raw_parts(data, stride * self.height) };
+        let mut pixels = Vec::with_capacity(self.width * self.height * 4);
+        for row in rows.chunks_exact(stride) {
+            for pixel in row[..self.width * 4].as_chunks::<4>().0 {
+                pixels.extend_from_slice(&straight([pixel[0], pixel[1], pixel[2], pixel[3]]));
+            }
+        }
+
+        let (width, height) = (u32::try_from(self.width), u32::try_from(self.height));
+        let buffer = image::RgbaImage::from_raw(width.ok()?, height.ok()?, pixels)?;
+        let image = gpui::RenderImage::new(vec![image::Frame::new(buffer)]);
+        Some(Image::Window(Arc::new(image)))
     }
 }
 
-/// Draws the curves of `subject` in `spaces`, or answers none where macOS gives no memory for
-/// the picture or its size is past the limit.
-pub(crate) fn picture(
-    subject: &Subject<'_>,
-    canvas: Canvas,
-    spaces: &Spaces,
-) -> Option<CFRetained<CGImage>> {
-    let context = bitmap(canvas.pixels()?, canvas.scale, spaces)?;
-    let context = &*context;
+/// A pixel whose colors were multiplied by its opacity, its last value, as it was before.
+fn straight([blue, green, red, opacity]: [u8; 4]) -> [u8; 4] {
+    if opacity == 0 {
+        return [0; 4];
+    }
+    let of = |color: u8| {
+        let whole = (u16::from(color) * 255 + u16::from(opacity) / 2) / u16::from(opacity);
+        u8::try_from(whole).unwrap_or(u8::MAX)
+    };
+    [of(blue), of(green), of(red), opacity]
+}
+
+/// Draws `shown` over its strip.
+pub(crate) fn plot_picture(shown: &Content, spaces: &Spaces) -> Option<Bitmap> {
+    let strip = shown.strip;
+    let bitmap = Bitmap::new(strip.pixels(strip.height)?, strip.scale, spaces)?;
+    let context = &*bitmap.context;
     CGContext::set_line_join(Some(context), CGLineJoin::Round);
 
-    grid(
-        context,
-        subject.grid,
-        gpui::rgb(super::board::GRID_TIME),
-        canvas,
-    );
-    curves(context, subject, canvas);
-
-    CGBitmapContextCreateImage(Some(context))
+    grid(context, shown);
+    for fill in &shown.fills {
+        rectangle(context, fill);
+    }
+    traces(context, shown);
+    Some(bitmap)
 }
 
-/// Draws each label centered in its share of the plot's width, in one row `LABEL_LINE` tall that
-/// reaches `LABELS_MARGIN` past `canvas` on both sides.
-pub(crate) fn labels_picture(
-    labels: &[(f32, String)],
-    canvas: Canvas,
-    spaces: &Spaces,
-) -> Option<CFRetained<CGImage>> {
-    let row = Canvas {
-        plot: size(
-            canvas.width() + LABELS_MARGIN * 2.0,
-            px(crate::chart_axes::LABEL_LINE),
-        ),
-        lead: Pixels::ZERO,
-        scale: canvas.scale,
-    };
-    let context = bitmap(row.pixels()?, row.scale, spaces)?;
-    let context = &*context;
+/// Draws each label of `shown` centered on its second, in one row `LABEL_LINE` tall.
+pub(crate) fn labels_picture(shown: &Content, spaces: &Spaces) -> Option<Bitmap> {
+    let strip = shown.strip.for_labels();
+    let bitmap = Bitmap::new(strip.pixels(px(LABEL_LINE))?, strip.scale, spaces)?;
+    text(&bitmap.context, || {
+        for (second, label) in &shown.labels {
+            let look = Lettering::new(TIME_LABEL_SIZE, TIME_LABEL_COLOR);
+            let center = strip.x(*second);
+            let left = center - look.width(label) / 2.0;
+            look.draw(label, left, (px(LABEL_LINE), strip.scale));
+        }
+    });
+    Some(bitmap)
+}
+
+/// Draws the name of a state, as wide as it is.
+pub(crate) fn name_picture(name: &Name, scale: f32, spaces: &Spaces) -> Option<Bitmap> {
+    let sides = [name.width, px(super::states::NAME_LINE)];
+    let sides = sides.map(|side| (f32::from(side) * scale).ceil().to_usize());
+    let bitmap = Bitmap::new([sides[0]?, sides[1]?], scale, spaces)?;
+    text(&bitmap.context, || {
+        let look = Lettering::new(super::states::NAME_SIZE, name.ink);
+        let line = px(super::states::NAME_LINE);
+        look.draw(name.word, Pixels::ZERO, (line, scale));
+    });
+    Some(bitmap)
+}
+
+/// How wide `word` stands as the name of a state.
+pub(super) fn name_width(word: &str) -> Pixels {
+    Lettering::new(super::states::NAME_SIZE, 0).width(word)
+}
+
+/// Lets `draw` draw text into `context` as the window draws its own.
+fn text(context: &CGContext, draw: impl FnOnce()) {
     // The window's own text is smoothed and placed between pixels, and text without either
     // looks fainter beside it.
     CGContext::set_allows_font_smoothing(Some(context), true);
@@ -127,171 +180,120 @@ pub(crate) fn labels_picture(
     NSGraphicsContext::saveGraphicsState_class();
     let drawing = NSGraphicsContext::graphicsContextWithCGContext_flipped(context, true);
     NSGraphicsContext::setCurrentContext(Some(&drawing));
-    for (share, text) in labels.iter().take(64) {
-        let center = LABELS_MARGIN + canvas.lead + canvas.plot.width * *share;
-        label(text, center, canvas.scale);
-    }
+    draw();
     NSGraphicsContext::restoreGraphicsState_class();
-
-    CGBitmapContextCreateImage(Some(context))
 }
 
-fn label(text: &str, center: Pixels, scale: f32) {
-    let size = CGFloat::from(TIME_LABEL_SIZE);
-    let font = NSFont::systemFontOfSize(size);
-    let [red, green, blue, opacity] = components(gpui::rgb(TIME_LABEL_COLOR).into());
-    let ink = NSColor::colorWithSRGBRed_green_blue_alpha(red, green, blue, opacity);
-    // SAFETY: AppKit exports both names for the life of the process.
-    let names = unsafe { [NSFontAttributeName, NSForegroundColorAttributeName] };
-    let values: [&AnyObject; 2] = [&font, &ink];
-    let look = NSDictionary::from_slices(&names, &values);
-    let text = NSString::from_str(text);
-    // SAFETY: The attributes hold a font and a color under their own names.
-    let taken = unsafe { text.sizeWithAttributes(Some(&look)) };
-    let line = CGFloat::from(crate::chart_axes::LABEL_LINE);
-    let above = font.ascender();
-    // AppKit rounds the room above a baseline up to a whole point, and the window does not.
-    let top = (line - (above - font.descender())) / 2.0 + above - above.ceil();
-    // The window rounds a baseline up the screen, to a whole pixel.
-    let scale = CGFloat::from(scale);
-    let top = (top * scale).floor() / scale;
-    let left = CGFloat::from(f32::from(center)) - taken.width / 2.0;
-    // SAFETY: As above.
-    unsafe { text.drawAtPoint_withAttributes(CGPoint::new(left, top), Some(&look)) };
+/// The system's font at a size and in a color.
+struct Lettering {
+    font: objc2::rc::Retained<NSFont>,
+    look: objc2::rc::Retained<NSDictionary<NSString, AnyObject>>,
 }
 
-/// A clear bitmap of `width` by `height` pixels to draw into in points, down from its top.
-fn bitmap(
-    [width, height]: [usize; 2],
-    scale: f32,
-    spaces: &Spaces,
-) -> Option<CFRetained<CGContext>> {
-    let layout = CGImageAlphaInfo::PremultipliedFirst.0 | CGImageByteOrderInfo::Order32Little.0;
-    // SAFETY: A null pointer asks Core Graphics to own the pixels.
-    let context = unsafe {
-        CGBitmapContextCreate(
-            std::ptr::null_mut(),
-            width,
-            height,
-            8,
-            0,
-            Some(&spaces.pixels),
-            layout,
-        )
-    }?;
+impl Lettering {
+    fn new(size: f32, ink: u32) -> Self {
+        let font = NSFont::systemFontOfSize(CGFloat::from(size));
+        let [red, green, blue, opacity] = components(gpui::rgb(ink).into());
+        let ink = NSColor::colorWithSRGBRed_green_blue_alpha(red, green, blue, opacity);
+        // SAFETY: AppKit exports both names for the life of the process.
+        let names = unsafe { [NSFontAttributeName, NSForegroundColorAttributeName] };
+        let values: [&AnyObject; 2] = [&font, &ink];
+        let look = NSDictionary::from_slices(&names, &values);
+        Self { font, look }
+    }
 
-    // Core Graphics counts up from the bottom, and a plot down from its top.
-    let scale = CGFloat::from(scale);
-    CGContext::translate_ctm(Some(&context), 0.0, height.to_f64()?);
-    CGContext::scale_ctm(Some(&context), scale, -scale);
-    CGContext::set_fill_color_space(Some(&context), Some(&spaces.colors));
-    CGContext::set_stroke_color_space(Some(&context), Some(&spaces.colors));
+    fn width(&self, text: &str) -> Pixels {
+        // SAFETY: The attributes hold a font and a color under their own names.
+        let taken = unsafe { NSString::from_str(text).sizeWithAttributes(Some(&self.look)) };
+        px(taken.width.to_f32().unwrap_or(f32::MAX))
+    }
 
-    Some(context)
+    /// Draws `text` from `left` on, in the middle of a line `line` tall.
+    fn draw(&self, text: &str, left: Pixels, (line, scale): (Pixels, f32)) {
+        let above = self.font.ascender();
+        let line = CGFloat::from(f32::from(line));
+        // AppKit rounds the room above a baseline up to a whole point, and the window does not.
+        let top = (line - (above - self.font.descender())) / 2.0 + above - above.ceil();
+        // The window rounds a baseline up the screen, to a whole pixel.
+        let scale = CGFloat::from(scale);
+        let top = (top * scale).floor() / scale;
+        let place = CGPoint::new(CGFloat::from(f32::from(left)), top);
+        // SAFETY: The attributes hold a font and a color under their own names.
+        unsafe { NSString::from_str(text).drawAtPoint_withAttributes(place, Some(&self.look)) };
+    }
 }
 
-fn grid(context: &CGContext, ticks: &[(f32, u64)], ink: gpui::Rgba, canvas: Canvas) {
-    fill_color(context, ink.into());
-    for (share, _) in ticks.iter().take(64) {
-        let left = canvas.lead + canvas.plot.width * *share;
+/// The lines of the values' scale across the picture, and those of the times down it.
+fn grid(context: &CGContext, shown: &Content) {
+    let strip = shown.strip;
+    let hairline = 1.0 / CGFloat::from(strip.scale);
+    let whole = CGFloat::from(f32::from(strip.width()));
+    for (height, ink) in &shown.rules {
+        fill_color(context, gpui::rgb(*ink).into());
         let line = CGRect::new(
-            place(point(left, px(0.0))),
-            CGSize::new(
-                1.0 / CGFloat::from(canvas.scale),
-                CGFloat::from(f32::from(canvas.plot.height)),
-            ),
+            CGPoint::new(0.0, strip.whole_pixel(*height)),
+            CGSize::new(whole, hairline),
+        );
+        CGContext::fill_rect(Some(context), line);
+    }
+
+    fill_color(context, gpui::rgb(board::GRID_TIME).into());
+    for second in &shown.ticks {
+        let line = CGRect::new(
+            CGPoint::new(strip.whole_pixel(strip.x(*second)), 0.0),
+            CGSize::new(hairline, CGFloat::from(f32::from(strip.height))),
         );
         CGContext::fill_rect(Some(context), line);
     }
 }
 
-/// What a picture draws, at the seconds it stands for, so two of the same content differ only in
-/// where they lie on the plot.
-#[derive(Debug, PartialEq)]
-pub(crate) struct Content {
-    curves: Vec<(CurveLook, Vec<CurveReading>)>,
-    scale: Scale,
-    ticks: Vec<u64>,
-}
-
-impl Content {
-    /// None where a curve's points name no second.
-    pub(crate) fn of(subject: &Subject<'_>, canvas: Canvas) -> Option<Self> {
-        let mut curves = Vec::new();
-        let mut timed = true;
-        each_curve(subject, canvas.bounds(), |look, curve, _| {
-            timed = timed && curve.readings.len() == curve.points.len();
-            curves.push((look, curve.readings));
-        });
-        timed.then(|| Self {
-            curves,
-            scale: subject.scale,
-            ticks: subject.grid.iter().map(|&(_, second)| second).collect(),
-        })
-    }
-}
-
-fn each_curve(
-    subject: &Subject<'_>,
-    bounds: Bounds<Pixels>,
-    mut each: impl FnMut(CurveLook, Curve, &Geometry<'_>),
-) {
-    super::prepare_lines_on_axes(
-        subject.panel,
-        bounds,
-        subject.inspection,
-        subject.scale,
-        |line, values, geometry| {
-            let look = CurveLook::of(line, subject.panel);
-            subject
-                .edge
-                .curves(line, subject.panel, values, geometry, |curve| {
-                    each(look, curve, geometry);
-                });
-        },
+fn rectangle(context: &CGContext, fill: &Fill) {
+    fill_color(context, gpui::rgb(fill.color).into());
+    let (left, right) = (f32::from(fill.across.start), f32::from(fill.across.end));
+    let (top, bottom) = (f32::from(fill.down.start), f32::from(fill.down.end));
+    let area = CGRect::new(
+        CGPoint::new(CGFloat::from(left), CGFloat::from(top)),
+        CGSize::new(
+            CGFloat::from((right - left).max(0.0)),
+            CGFloat::from((bottom - top).max(0.0)),
+        ),
     );
+    CGContext::fill_rect(Some(context), area);
 }
 
 /// A curve's look and points.
 type Drawn = (CurveLook, Vec<RunPoint>);
 
-fn curves(context: &CGContext, subject: &Subject<'_>, canvas: Canvas) {
-    let bounds = canvas.bounds();
-    let (layers, lines) = layers_and_lines(subject, bounds);
+fn traces(context: &CGContext, shown: &Content) {
+    let drawn = |trace: &Trace| (trace.look, trace.points(shown));
+    let (layers, lines): (Vec<Drawn>, Vec<Drawn>) = shown
+        .traces
+        .iter()
+        .map(drawn)
+        .partition(|(look, _)| look.layered && look.opacity >= 1.0);
 
-    stack(context, &layers, bounds.right());
+    stack(context, &layers, shown.bend);
     for (look, points) in &lines {
-        let outline = trace::outline(*look, points, bounds.right());
+        let outline = trace::outline(*look, points, shown.bend);
         area(context, *look, &outline, &outline);
         stroke(context, *look, &outline);
     }
-}
-
-/// The opaque layers of a stack, from the lowest up, and the curves drawn over them.
-fn layers_and_lines(subject: &Subject<'_>, bounds: Bounds<Pixels>) -> (Vec<Drawn>, Vec<Drawn>) {
-    let mut drawn = Vec::new();
-    each_curve(subject, bounds, |look, curve, geometry| {
-        drawn.push((look, curve.drawn(geometry)));
-    });
-    drawn
-        .into_iter()
-        .partition(|(look, _)| look.layered && look.opacity >= 1.0)
 }
 
 /// Paints the opaque `layers` of a stack, given from the lowest up, from the top one down. Each
 /// reaches down to the base of the lowest layer under all of its length, and those under it
 /// paint over all but its own share. Core Graphics then follows each edge between two layers
 /// once instead of twice, at half the cost.
-fn stack(context: &CGContext, layers: &[Drawn], right: Pixels) {
+fn stack(context: &CGContext, layers: &[Drawn], bend: trace::Bend) {
     let outlines: Vec<_> = layers
         .iter()
-        .map(|(look, points)| trace::outline(*look, points, right))
+        .map(|(look, points)| trace::outline(*look, points, bend))
         .collect();
     let bases = stack_bases(layers);
 
     for (index, (look, _)) in layers.iter().enumerate().rev() {
         area(context, *look, &outlines[index], &outlines[bases[index]]);
-        // In the window's drawing the next layer covers the upper half of this line.
+        // The next layer would cover the upper half of a line of its whole width.
         let half = CurveLook {
             width: look.width / 2.0,
             ..*look

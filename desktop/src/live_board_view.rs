@@ -11,6 +11,7 @@ use num_traits::ToPrimitive;
 use serde_json::Value;
 
 use super::edit_view::REMOVE_ROOM;
+use super::simple_view::mini_width;
 use super::{ChartLook, chart_cursor, chart_line_value};
 use crate::chart_axes::clock;
 use crate::charts;
@@ -28,7 +29,7 @@ use crate::live_board_format::{ChartFormat, Format};
 use crate::live_dashboard::{LOADING, LiveDashboard};
 use crate::live_dashboards::Shipped;
 use crate::live_graphs::{Drawing, Graph, NamedReading};
-use crate::live_plot::Look;
+use crate::live_plot::{Look, Shown};
 use crate::live_projection::BOARD_PANELS_MAX;
 use crate::time_range::Range;
 
@@ -215,7 +216,12 @@ impl LiveDashboard {
                 .into_any_element();
         }
 
-        let shell = self.edit_lifted(shell.bg(rgb(ink::MODULE)), &module);
+        let shell = match &module {
+            // The ground of a chart lies under its curves, wherever those are drawn.
+            Module::Chart(id) if visible => shell.child(self.plots.card(id)),
+            _ => shell.bg(rgb(ink::MODULE)),
+        };
+        let shell = self.edit_lifted(shell, &module);
         let over = self.edit_over(&module, cx);
         if !visible {
             return shell.children(over).into_any_element();
@@ -241,6 +247,33 @@ impl LiveDashboard {
             .iter()
             .take(BOARD_PANELS_MAX)
             .find(|panel| panel.id == id)
+    }
+
+    /// How wide the plots of the charts on the page are, in view or not, and those of its small
+    /// ones after them.
+    pub(crate) fn board_plot_widths(&self) -> [Vec<Pixels>; 2] {
+        if !self.board_shown() {
+            return [Vec::new(), Vec::new()];
+        }
+        let modules = self.board_modules();
+        let grid = self.board_grid(&modules);
+        let large = modules.iter().filter_map(|(module, place)| {
+            let Module::Chart(id) = module else {
+                return None;
+            };
+            let keyed = keyed(self.board_panel(id)?);
+            Some(
+                frame(grid.bounds(*place).size, keyed, false)
+                    .plot
+                    .size
+                    .width,
+            )
+        });
+        let parts = modules
+            .iter()
+            .filter(|(module, _)| *module == Module::Parts);
+        let small = parts.map(|(_, place)| mini_width(grid.bounds(*place).size));
+        [large.collect(), small.collect()]
     }
 
     /// How the graph `id` gives its readings.
@@ -320,12 +353,11 @@ impl LiveDashboard {
         module: gpui::Size<Pixels>,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let ChartLook {
-            index,
-            cursor,
-            inspection,
-            time,
-        } = self.chart_look(panel);
+        // A plot with the room labels more of its axis than the ends.
+        let grid = self.board_grid(&self.board_modules());
+        let tall = self.simple_shown() || self.board_tall(&panel.id, grid);
+        let look = if tall { Look::Tall } else { Look::Page };
+        let ChartLook { index, cursor } = self.chart_look(panel, look, cx);
         let mut text = self.board_chart_text(panel, index);
         let mut frame = frame(module, keyed(panel), text.facts.is_some());
         if self.board_row_keyed(&panel.id) {
@@ -336,15 +368,11 @@ impl LiveDashboard {
             text.reading = None;
         }
 
-        let mut shown =
-            crate::live_plot::Shown::new(Rc::clone(panel), inspection, frame.plot.size.width, time);
-        // A plot with the room labels more of its axis than the ends.
-        let grid = self.board_grid(&self.board_modules());
-        if self.simple_shown() || self.board_tall(&panel.id, grid) {
-            shown.look = Look::Tall;
-        }
-        shown.edge = self.plots.left_edge(&shown, cx);
-        let (plot, measured) = self.plots.plot(shown, cx);
+        let (plot, placed) = self.plots.plot(&Shown {
+            panel: Rc::clone(panel),
+            look,
+            size: frame.plot.size,
+        });
         let area = plot_area(frame.plot);
         let chart = div()
             .absolute()
@@ -353,24 +381,20 @@ impl LiveDashboard {
             .w(area.size.width)
             .h(area.size.height)
             .child(plot)
-            .child(chart_cursor(
-                Rc::clone(&measured),
-                cursor,
-                self.chart_hover.clone(),
-            ))
-            .children(self.board_tooltip((panel, measured.rest()), (index, cursor), cx));
+            .child(chart_cursor(cursor, self.chart_hover.clone()))
+            .children(self.board_tooltip((panel, placed.plot()), (index, cursor), cx));
         // A chart being arranged is not read, so neither the pointer nor the keyboard stops at it.
         let chart = if self.edit().is_some() {
             chart.into_any_element()
         } else {
-            self.chart_events(chart, measured, panel, cx)
+            self.chart_events(chart, placed, panel, cx)
                 .into_any_element()
         };
         let heading = self.board_chart_heading(panel, &text, (&frame, module.width), cx);
         let facts = text.facts.as_deref().map(board_facts);
 
         let mut parts = vec![heading.into_any_element(), chart];
-        let axis = self.board_axis((panel, &levels), (frame.plot, module.width), cx);
+        let axis = self.board_axis((panel, &levels), (frame.plot, module.width));
         parts.extend(axis.map(IntoElement::into_any_element));
         let keys = (text.keys.as_slice(), keyed(panel));
         let key = self.board_key(&panel.id, keys, (&frame, module.width), cx);
@@ -388,7 +412,6 @@ impl LiveDashboard {
         &self,
         (panel, levels): (&Panel, &[(&str, String)]),
         (plot, module_width): (Bounds<Pixels>, Pixels),
-        cx: &Context<Self>,
     ) -> Option<Div> {
         if matches!(keyed(panel), Keyed::States | Keyed::Cores) {
             return Some(board_rows((panel, levels), plot));
@@ -397,7 +420,7 @@ impl LiveDashboard {
         if panel.lines.is_empty() || self.board_awaits(&panel.id) {
             return None;
         }
-        let scale = self.plots.scale(&panel.id, cx)?;
+        let scale = self.plots.scale(&panel.id)?;
         let format = self.board_format(&panel.id);
         Some(board_limits((panel, format), scale, (plot, module_width)))
     }
@@ -505,7 +528,9 @@ impl LiveDashboard {
             let newest = now.values.len().checked_sub(1);
             return newest.is_some_and(|newest| now.absent_at(newest));
         }
-        let absent = index.is_some_and(|index| series.absent_at(index));
+        let reached = panel.reached().lines.get(line);
+        let absent = index.zip(reached);
+        let absent = absent.is_some_and(|(index, reached)| reached.absent_at(index));
         self.files_board_apart(&panel.id, &series.name)
             .map_or(absent, |apart| {
                 apart.absent || (apart.value.is_none() && absent)
@@ -730,19 +755,19 @@ impl LiveDashboard {
     /// or the busiest where a key moved the cursor.
     fn board_tooltip_lines(
         &self,
-        (panel, bounds): (&Panel, Bounds<Pixels>),
+        (panel, plot): (&Panel, Bounds<Pixels>),
         index: Option<usize>,
         cx: &gpui::App,
     ) -> Vec<usize> {
         let lines = 0..panel.lines.len().min(LINES_MAX);
         let mut listed: Vec<usize> = match keyed(panel) {
             Keyed::Cores => {
-                let plot = charts::plot_bounds(bounds);
                 let levels = core_levels(panel);
                 let pointed = self
                     .chart_pointer
                     .and_then(|pointer| charts::cores::core_at(plot, levels, pointer.y));
-                let busy = |core: &usize| chart_line_value(panel, *core, index).unwrap_or(0.0);
+                let busy =
+                    |core: &usize| chart_line_value(panel.reached(), *core, index).unwrap_or(0.0);
                 let busiest = (0..panel.lines.len()).max_by(|a, b| busy(a).total_cmp(&busy(b)));
                 pointed.or(busiest).into_iter().collect()
             }
@@ -753,7 +778,7 @@ impl LiveDashboard {
         let now = cx.background_executor().now();
         let pointed = self
             .chart_pointer
-            .and_then(|pointer| self.plots.pointed_line(&panel.id, pointer, now, cx));
+            .and_then(|pointer| self.plots.pointed_line(&panel.id, pointer, now));
         if let Some(pointed) = pointed {
             listed.sort_by_key(|line| *line != pointed);
         }
@@ -764,12 +789,12 @@ impl LiveDashboard {
     /// its reading of `index` and, on a chart that draws means, its mean around `second`.
     fn board_tooltip_rows(
         &self,
-        (panel, bounds): (&Panel, Bounds<Pixels>),
+        (panel, plot): (&Panel, Bounds<Pixels>),
         (index, second): (Option<usize>, u64),
         cx: &gpui::App,
     ) -> Vec<TooltipRow> {
         let format = self.board_chart_format(panel);
-        let lines = self.board_tooltip_lines((panel, bounds), index, cx);
+        let lines = self.board_tooltip_lines((panel, plot), index, cx);
         let rows = lines.into_iter().map(|line| {
             let value = self.chart_line_shown(panel, line, index).0;
             let reading = if self.board_absent(panel, line, index) {
@@ -777,7 +802,7 @@ impl LiveDashboard {
             } else {
                 line_state(panel, line, value).unwrap_or_else(|| format.in_column(value))
             };
-            let average = self.board_tooltip_average((panel, line), second, cx);
+            let average = self.board_tooltip_average((panel, line), second);
             let average = average.map(|read| (read.seconds, format.in_column(Some(read.mean))));
             TooltipRow {
                 line,
@@ -793,10 +818,10 @@ impl LiveDashboard {
     #[cfg(feature = "automation")]
     pub(crate) fn board_tooltip_shown(&self, cx: &gpui::App) -> Option<Vec<String>> {
         let panel = self.board_tooltip_panel()?;
-        let bounds = self.plots.rest(&panel.id, cx)?;
+        let plot = self.plots.placed(&panel.id)?;
         let index = self.chart_inspection_index(panel);
         let at = (index, self.reading_target()?.second);
-        let rows = self.board_tooltip_rows((panel, bounds), at, cx);
+        let rows = self.board_tooltip_rows((panel, plot), at, cx);
         let named = |row: &TooltipRow| format!("{} {}", panel.lines[row.line].name, row.reading);
         Some(rows.iter().map(named).collect())
     }
@@ -806,10 +831,10 @@ impl LiveDashboard {
     #[cfg(feature = "automation")]
     pub(crate) fn board_tooltip_averages_shown(&self, cx: &gpui::App) -> Option<Value> {
         let panel = self.board_tooltip_panel()?;
-        let bounds = self.plots.rest(&panel.id, cx)?;
+        let plot = self.plots.placed(&panel.id)?;
         let index = self.chart_inspection_index(panel);
         let at = (index, self.reading_target()?.second);
-        let rows = self.board_tooltip_rows((panel, bounds), at, cx);
+        let rows = self.board_tooltip_rows((panel, plot), at, cx);
         let title = tooltip_averages_title(&rows)?;
         let averages = rows.iter().map(|row| {
             let average = row.average.as_ref();
@@ -838,14 +863,14 @@ impl LiveDashboard {
     /// What the tooltip the page shows says of the highest reading under it, none where it says
     /// nothing of it.
     #[cfg(feature = "automation")]
-    pub(crate) fn board_tooltip_highest_shown(&self, cx: &gpui::App) -> Option<String> {
+    pub(crate) fn board_tooltip_highest_shown(&self) -> Option<String> {
         let panel = self.board_tooltip_panel()?;
-        self.board_tooltip_highest(panel, self.reading_target()?.second, cx)
+        self.board_tooltip_highest(panel, self.reading_target()?.second)
     }
 
     fn board_tooltip(
         &self,
-        (panel, bounds): (&Panel, Bounds<Pixels>),
+        (panel, plot): (&Panel, Bounds<Pixels>),
         (index, fraction): (Option<usize>, Option<f32>),
         cx: &gpui::App,
     ) -> Option<Div> {
@@ -854,7 +879,7 @@ impl LiveDashboard {
         }
 
         let second = self.reading_target()?.second;
-        let rows = self.board_tooltip_rows((panel, bounds), (index, second), cx);
+        let rows = self.board_tooltip_rows((panel, plot), (index, second), cx);
         let averages = tooltip_averages_title(&rows);
         let wider = averages.as_ref().map_or(0.0, |_| TOOLTIP_AVERAGE_WIDTH);
         let tooltip = div()
@@ -871,7 +896,7 @@ impl LiveDashboard {
                     .map(|row| tooltip_row(panel, row, averages.is_some())),
             )
             .children(
-                self.board_tooltip_highest(panel, second, cx)
+                self.board_tooltip_highest(panel, second)
                     .map(|text| tooltip_note((panel, "highest"), text)),
             );
 
@@ -927,7 +952,6 @@ impl LiveDashboard {
         &self,
         (panel, line): (&Panel, usize),
         second: u64,
-        cx: &gpui::App,
     ) -> Option<SpanRead> {
         if panel.board.condense != Condense::Average {
             return None;
@@ -935,7 +959,7 @@ impl LiveDashboard {
         if matches!(keyed(panel), Keyed::States | Keyed::Cores) {
             return None;
         }
-        let width = self.plots.last_width(&panel.id, cx)?;
+        let width = self.plots.last_width(&panel.id)?;
         let newest = self.files_newest_second()?;
         span_read((panel, line), width, (newest, second))
     }
@@ -943,10 +967,10 @@ impl LiveDashboard {
     /// The highest reading the drawn point around `second` averages, and when it was read, for the
     /// line a tooltip's notes speak of, since each line of a chart of many reached its own at
     /// another second. It leaves out the unit the rows leave out.
-    fn board_tooltip_highest(&self, panel: &Panel, second: u64, cx: &gpui::App) -> Option<String> {
+    fn board_tooltip_highest(&self, panel: &Panel, second: u64) -> Option<String> {
         let line = tooltip_line(panel)?;
         let name = &panel.lines.get(line)?.name;
-        let width = self.plots.last_width(&panel.id, cx)?;
+        let width = self.plots.last_width(&panel.id)?;
         let format = self.board_chart_format(panel);
         if panel.board.condense == Condense::BusiestStretch
             && let Some(seconds) = condense::stretch_seconds(panel, width)
@@ -985,7 +1009,7 @@ impl LiveDashboard {
 
     /// What each module shows, for a command that reads the page.
     #[cfg(feature = "automation")]
-    pub(crate) fn board_report(&self, cx: &gpui::App) -> Value {
+    pub(crate) fn board_report(&self) -> Value {
         let charts = self
             .board_panels_shown()
             .into_iter()
@@ -995,7 +1019,7 @@ impl LiveDashboard {
                     .keys
                     .iter()
                     .map(|key| serde_json::json!({"name": key.name, "reading": key.reading}));
-                let width = self.plots.last_width(&panel.id, cx);
+                let width = self.plots.last_width(&panel.id);
                 let colors = text.keys.iter().map(|key| format!("#{:06x}", key.color));
                 let facts = text.facts.iter().flatten().map(
                     |(label, reading)| serde_json::json!({"label": label, "reading": reading}),

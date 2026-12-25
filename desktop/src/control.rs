@@ -11,7 +11,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::task::{Poll, Waker};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::{App, Entity, Modifiers, MouseButton, PlatformInput, Window, point, px, size};
 use serde_json::{Value, json};
@@ -326,9 +326,7 @@ async fn install_macos(line: &str, cx: &mut gpui::AsyncApp) -> String {
     }
     if let Some(window) = cx.update(|cx| install_window(cx))
         && let Some((dashboard, mut context)) = install_context(window, cx)
-        && context
-            .update(|window, cx| draw(&dashboard, window, cx))
-            .is_err()
+        && redraw(&dashboard, &mut context).await.is_none()
     {
         eprintln!("Control: the window closed before it drew what {line:?} changed");
     }
@@ -500,9 +498,7 @@ async fn respond_screenshot(
 ) -> Option<String> {
     let settled = settle(dashboard, cx, Settled::Page).await?;
     // The picture is of what the window draws, so no layer may carry a chart meanwhile.
-    let _cover = cx
-        .update(|_, cx| crate::live_plot_glide::Cover::raise(cx))
-        .ok()?;
+    let _cover = cx.update(|_, cx| crate::live_plot::Cover::raise(cx)).ok()?;
     // Two frames apart, so rows measured in the first frame lay out in the second.
     cx.update(|window, cx| draw(dashboard, window, cx)).ok()?;
     cx.background_executor().timer(SETTLE).await;
@@ -519,9 +515,7 @@ fn respond_screenshot_at_once(
     dashboard: &Entity<LiveDashboard>,
     cx: &mut gpui::AsyncWindowContext,
 ) -> Option<String> {
-    let _cover = cx
-        .update(|_, cx| crate::live_plot_glide::Cover::raise(cx))
-        .ok()?;
+    let _cover = cx.update(|_, cx| crate::live_plot::Cover::raise(cx)).ok()?;
     cx.update(|window, cx| {
         let settled = page_settled(dashboard.read(cx));
         // Rows measured in the first frame lay out in the second.
@@ -538,7 +532,7 @@ async fn respond_wait(
     cx: &mut gpui::AsyncWindowContext,
 ) -> Option<String> {
     let settled = settle(dashboard, cx, Settled::Page).await?;
-    cx.update(|window, cx| draw(dashboard, window, cx)).ok()?;
+    redraw(dashboard, cx).await?;
     if settled {
         return Some(success(&Value::Null));
     }
@@ -589,7 +583,7 @@ async fn respond_full_screen(
         if moved.ended() {
             // macOS can call the window hidden for a moment as it arrives.
             let shown = visibility_reported(dashboard, cx, Settled::Shown).await?;
-            cx.update(|window, cx| draw(dashboard, window, cx)).ok()?;
+            redraw(dashboard, cx).await?;
             return Some(answer(shown.map(|()| Value::Null)));
         }
         cx.background_executor().timer(READING_POLL).await;
@@ -616,26 +610,21 @@ async fn respond_executed(
         _ => None,
     };
     let result = if let Some(pending) = pending {
-        let result = match pending {
+        match pending {
             Ok(task) => task.await.map(|()| Value::Null),
             Err(error) => Err(error),
-        };
-        cx.update(|window, cx| draw(dashboard, window, cx)).ok()?;
-        result
+        }
     } else {
-        cx.update(|window, cx| {
-            let result = match words {
-                ["controls", ..] => tree::report(line, dashboard, window, cx),
-                ["dashboard", ..] => actions::show_dashboard(line, dashboard, cx),
-                ["press", ..] => tree::press(line, dashboard, window, cx),
-                ["type", ..] => type_text(line, window, cx),
-                _ => execute(words, dashboard, window, cx),
-            };
-            draw(dashboard, window, cx);
-            result
+        cx.update(|window, cx| match words {
+            ["controls", ..] => tree::report(line, dashboard, window, cx),
+            ["dashboard", ..] => actions::show_dashboard(line, dashboard, cx),
+            ["press", ..] => tree::press(line, dashboard, window, cx),
+            ["type", ..] => type_text(line, window, cx),
+            _ => execute(words, dashboard, window, cx),
         })
         .ok()?
     };
+    redraw(dashboard, cx).await?;
     if let (Ok(_), Some(visibility)) = (&result, reported_visibility(words))
         && let Err(error) = visibility_reported(dashboard, cx, visibility).await?
     {
@@ -874,6 +863,40 @@ pub(crate) fn page_settled(dashboard: &LiveDashboard) -> bool {
     read_ended.unwrap_or_else(|| dashboard.files_read_ended()) || dashboard.error.is_some()
 }
 
+/// How long the screen has to refresh a shown window before the harness draws the frame itself, as
+/// it must while the display sleeps.
+const REFRESH_WAIT: Duration = Duration::from_millis(250);
+/// How often the harness looks whether it has, several times a refresh.
+const REFRESH_POLL: Duration = Duration::from_millis(2);
+
+/// Has the window draw what a command changed. A shown window draws it as it does for a user, at
+/// the screen's next refresh, so its frame and the layers under it reach the screen together.
+async fn redraw(
+    dashboard: &Entity<LiveDashboard>,
+    cx: &mut gpui::AsyncWindowContext,
+) -> Option<()> {
+    let (shown, frames) = cx
+        .update(|window, cx| {
+            let frames = dashboard.read(cx).renders;
+            let shown = window.is_visible();
+            if shown {
+                window.refresh();
+            } else {
+                draw(dashboard, window, cx);
+            }
+            (shown, frames)
+        })
+        .ok()?;
+    let asked = Instant::now();
+    while shown && dashboard.read_with(cx, |page, _| page.renders) == frames {
+        if asked.elapsed() > REFRESH_WAIT {
+            return cx.update(|window, cx| draw(dashboard, window, cx)).ok();
+        }
+        cx.background_executor().timer(REFRESH_POLL).await;
+    }
+    Some(())
+}
+
 /// Draws a frame now. A hidden window gets no display refresh, so without this its hit
 /// areas and its screenshots would stay at the first frame. A window that follows macOS's
 /// visibility, as profile-resume has it, draws none while macOS hides it, since the app draws
@@ -957,14 +980,7 @@ pub(crate) fn execute(
             window.resize(size(px(number(words, 1)?), px(number(words, 2)?)));
             Ok(Value::Null)
         }
-        "key" => {
-            let keystroke =
-                gpui::Keystroke::parse(word(words, 1)?).map_err(|error| error.to_string())?;
-            let handled = window.dispatch_keystroke(keystroke.clone(), cx);
-            // A button takes the press as the key comes up, which the keystroke alone never does.
-            window.dispatch_event(PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke }), cx);
-            Ok(json!({"handled": handled}))
-        }
+        "key" => execute_key(word(words, 1)?, window, cx),
         "zoom" => {
             window.zoom_window();
             Ok(Value::Null)
@@ -980,10 +996,20 @@ pub(crate) fn execute(
         "part" => execute_part(word(words, 1)?, dashboard, cx),
         "happened" => execute_happened(word(words, 1)?, dashboard, cx),
         "accessibility" => tree::step(words, dashboard, window, cx),
+        "motion" => motion::execute(word(words, 1)?, dashboard, cx),
         "capture" => capture::capture(window, word(words, 1)?),
+        "film" => film::execute(words, window, cx),
         "move" => execute_move(words, dashboard, window, cx),
         _ => actions::execute(words, dashboard, window, cx),
     }
+}
+
+fn execute_key(key: &str, window: &mut Window, cx: &mut App) -> Result<Value, String> {
+    let keystroke = gpui::Keystroke::parse(key).map_err(|error| error.to_string())?;
+    let handled = window.dispatch_keystroke(keystroke.clone(), cx);
+    // A button takes the press as the key comes up, which the keystroke alone never does.
+    window.dispatch_event(PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke }), cx);
+    Ok(json!({"handled": handled}))
 }
 
 fn execute_reduce_motion(state: &str, cx: &mut App) -> Result<Value, String> {
@@ -1197,9 +1223,11 @@ const HELP: &[&str] = &[
     "reopen",
     "full-screen on|off",
     "zoom",
+    "motion start|stop",
     "wait",
     "screenshot PATH [at-once]",
     "capture PATH",
+    "film start PATH|stop",
     "quit",
 ];
 
@@ -1517,13 +1545,8 @@ fn state(dashboard: &LiveDashboard, window: &Window, cx: &App) -> Value {
             .map_or_else(Value::from, Value::from),
         "scroll": f32::from(dashboard.list.logical_scroll_top().offset_in_item),
         "renders": dashboard.renders,
-        "plot_renders": dashboard.plots.renders(),
-        "motion_frames": dashboard.plots.motion_frames(),
-        "sliding_seconds": dashboard.plots.sliding_seconds(cx),
-        "gliding": dashboard.plots.gliding(),
-        "plot_axes": dashboard.plots.plot_axes(cx),
+        "plots": dashboard.plots.report(cx.background_executor().now()),
         "reduce_motion": crate::live_plot::motion_reduced(cx),
-        "plots_held": dashboard.plots.held(),
     })
 }
 
@@ -1559,6 +1582,10 @@ pub mod installed;
 #[path = "control_macos.rs"]
 mod macos;
 
+#[path = "control_film.rs"]
+mod film;
+#[path = "control_motion.rs"]
+mod motion;
 #[path = "control_page.rs"]
 pub(crate) mod page;
 

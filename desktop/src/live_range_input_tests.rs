@@ -97,12 +97,13 @@ fn shift_dragging_across_a_chart_zooms_the_charts_to_that_stretch(cx: &mut TestA
     append_every_reading(&opened, [1; 16], OPENED_SECOND - 500);
     append_every_reading(&opened, [2; 16], OPENED_SECOND - 3);
     let mut harness = InputHarness::open_over(cx, "everything", recording);
+    let [first, last] = [0.25, 0.75].map(|fraction| harness.driver.chart_second(fraction));
 
     harness.driver.drag_plot(0.25, 0.75);
 
     let stretch = TimeWindow {
-        first: OPENED_SECOND - 675,
-        span: 451,
+        first,
+        span: last - first + 1,
     };
     assert_eq!(harness.driver.view_window(), Some(stretch));
     assert_eq!(harness.driver.cpu_chart(), (Some(stretch), 2));

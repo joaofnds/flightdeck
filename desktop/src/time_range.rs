@@ -276,23 +276,6 @@ pub fn on_plot(position: f32) -> bool {
     (-EDGE..=1.0 + EDGE).contains(&position)
 }
 
-/// The first and last index of `positions` that fall inside the plot, which are the readings a
-/// zoomed chart paints. A reading a hair beyond an edge counts, since rounding puts the reading
-/// at an edge a hair either side of it. When none are inside, one reading stays so the plot
-/// paints empty.
-#[must_use]
-pub fn visible(positions: &[f32]) -> (usize, usize) {
-    let lower = positions.iter().position(|position| *position >= -EDGE);
-    let upper = positions
-        .iter()
-        .rposition(|position| *position <= 1.0 + EDGE);
-    match (lower, upper) {
-        (Some(lower), Some(upper)) if lower <= upper => (lower, upper),
-        (_, Some(index)) | (Some(index), None) => (index, index),
-        (None, None) => (0, 0),
-    }
-}
-
 /// Seconds from `to` to `from`, negative when `from` is earlier.
 fn seconds_between(from: u64, to: u64) -> Option<f32> {
     let apart = from.abs_diff(to).to_f32()?;
@@ -861,18 +844,6 @@ mod tests {
         );
 
         assert_eq!(panel.positions, Some(vec![0.0, 0.5, 0.998]));
-    }
-
-    #[test]
-    fn the_visible_readings_are_the_ones_inside_the_view() {
-        // Goal: a zoomed chart paints only the readings inside its width.
-        // Method: place positions around both edges and read the first and last visible index.
-        assert_eq!(visible(&[-1.0, -0.2, 0.0, 0.5, 0.99, 1.0, 1.4]), (2, 5));
-        assert_eq!(visible(&[0.0, 0.5]), (0, 1));
-        assert_eq!(visible(&[]), (0, 0));
-        // Nothing inside: one reading stays so the chart paints an empty plot.
-        assert_eq!(visible(&[-2.0, -1.0]), (1, 1));
-        assert_eq!(visible(&[1.5, 2.0]), (0, 0));
     }
 
     #[test]

@@ -27,6 +27,7 @@ impl TimeWindow {
 
     /// The second under `fraction` of the window's width, where the right edge belongs to the
     /// last second.
+    #[cfg(any(test, feature = "automation"))]
     #[must_use]
     pub fn second_at(self, fraction: f32) -> Option<u64> {
         if !(0.0..=1.0).contains(&fraction) {
@@ -38,6 +39,12 @@ impl TimeWindow {
 
         self.first
             .checked_add(offset.min(self.span.checked_sub(1)?))
+    }
+
+    /// What the wall clock reads at `fraction` of the window's width, in seconds.
+    pub(crate) fn time_at(self, fraction: f32) -> f64 {
+        let seconds = crate::live_plot::time::seconds_f64;
+        seconds(self.first) + f64::from(fraction) * seconds(self.span)
     }
 
     /// Where `second` sits across the window, at the middle of that second.
@@ -165,58 +172,72 @@ fn paint_label(
 /// The clock label of each tick, with seconds when any tick falls between two minutes.
 #[must_use]
 pub fn tick_labels(ticks: &[(f32, u64)]) -> Vec<(f32, String)> {
-    let seconds = ticks.iter().any(|(_, second)| second % 60 != 0);
-    let interval = ticks.get(1).map_or(0, |tick| tick.1 - ticks[0].1);
-
-    ticks
-        .iter()
-        .map(|&(fraction, second)| {
-            let label = if interval >= DAY {
-                local_parts(second)
-                    .as_ref()
-                    .map_or_else(|| "Unavailable".into(), day_month)
-            } else {
-                clock(second, seconds)
-            };
-            (fraction, label)
-        })
+    let interval = ticks.get(1).map_or(60, |tick| tick.1 - ticks[0].1);
+    let labels = ticks.iter();
+    labels
+        .map(|&(fraction, second)| (fraction, tick_label(second, interval)))
         .collect()
+}
+
+/// The clock label of the tick at `second` among ticks `interval` seconds apart: a day where they
+/// are days apart, and with seconds where some fall between two minutes.
+pub(crate) fn tick_label(second: u64, interval: u64) -> String {
+    if interval >= DAY {
+        let day = local_parts(second);
+        return day.as_ref().map_or_else(|| "Unavailable".into(), day_month);
+    }
+    clock(second, !interval.is_multiple_of(60))
 }
 
 /// Picks the tick interval that gives each label the room its length takes, aligned to local time,
 /// and returns each tick's fraction of the window with its second.
 #[must_use]
 pub fn time_ticks(time: TimeWindow, width: f32) -> Vec<(f32, u64)> {
-    let mut ticks = Vec::with_capacity(16);
     if time.span == 0 {
-        return ticks;
+        return Vec::new();
     }
-    let Some(offset) = local_parts(time.first).map(|parts| parts.tm_gmtoff) else {
-        return ticks;
-    };
+    let ticks = ticks_within(&time.seconds(), tick_seconds(time.span, width)).into_iter();
+    ticks
+        .map(|second| {
+            let elapsed = number_u64(second - time.first);
+            (elapsed / number_u64(time.span), second)
+        })
+        .collect()
+}
 
+/// The seconds between two ticks of a chart `width` wide over `span` seconds, which leave each
+/// label its room.
+pub(crate) fn tick_seconds(span: u64, width: f32) -> u64 {
     let mut slots = time_slots(width, TIME_LABEL_WIDTH);
     // One label alone gives no scale. Labels without seconds are short enough to stand closer.
     let close = number_u64(SLOTS_CLOSE) * TIME_LABEL_WIDTH_CLOSE;
-    if slots < SLOTS_CLOSE && width >= close && time.span >= SPAN_CLOSE_MIN {
+    if slots < SLOTS_CLOSE && width >= close && span >= SPAN_CLOSE_MIN {
         slots = SLOTS_CLOSE;
     }
-    let mut interval = time_interval(time.span, slots);
-    if !interval.is_multiple_of(60) {
-        let apart = time_slots(width, TIME_LABEL_WIDTH_SECONDS);
-        interval = time_interval(time.span, apart.max(slots.min(SLOTS_SECONDS_MIN)));
+    let interval = time_interval(span, slots);
+    if interval.is_multiple_of(60) {
+        return interval;
     }
-    let local = time.first.saturating_add_signed(offset);
+    let apart = time_slots(width, TIME_LABEL_WIDTH_SECONDS);
+    time_interval(span, apart.max(slots.min(SLOTS_SECONDS_MIN)))
+}
+
+/// The most ticks a chart takes.
+const TICKS_MAX: usize = 32;
+
+/// The seconds from the first of `seconds` to their end that fall on every `interval` of local
+/// time.
+pub(crate) fn ticks_within(seconds: &Range<u64>, interval: u64) -> Vec<u64> {
+    assert!(interval > 0);
+    let Some(offset) = local_parts(seconds.start).map(|parts| parts.tm_gmtoff) else {
+        return Vec::new();
+    };
+    let local = seconds.start.saturating_add_signed(offset);
+    let end = local + (seconds.end - seconds.start);
+    let mut ticks = Vec::with_capacity(TICKS_MAX);
     let mut second = local.div_ceil(interval) * interval;
-    for _ in 0..16 {
-        if second > local + time.span {
-            break;
-        }
-        let elapsed = second - local;
-        ticks.push((
-            number_u64(elapsed) / number_u64(time.span),
-            second.saturating_add_signed(-offset),
-        ));
+    while second <= end && ticks.len() < TICKS_MAX {
+        ticks.push(second.saturating_add_signed(-offset));
         second += interval;
     }
     ticks

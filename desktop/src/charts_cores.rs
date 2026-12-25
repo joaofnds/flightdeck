@@ -1,10 +1,11 @@
 //! The Mac's CPU cores on a board: a row for each core, whose every stretch of time is as bright as
 //! the core was busy in it. A stretch without a reading stays empty.
-use gpui::{Bounds, Pixels, Window, fill, point, px, rgb, size};
+use gpui::{Bounds, Pixels, point, px, size};
 use num_traits::ToPrimitive;
 
+use super::content::{Fill, Strip, width_of};
 use super::facts::{LineStretch, line_stretches};
-use super::{number, panel_clock, widened_start};
+use super::{number, widened_start};
 use crate::data::Panel;
 
 /// The brightness of a core at rest, a third busy, two thirds and all of it. The first still
@@ -66,33 +67,37 @@ pub(crate) fn core_at(plot: Bounds<Pixels>, levels: &[CoreLevel], y: Pixels) -> 
     })
 }
 
-pub(super) fn paint_cores(
-    panel: &Panel,
-    levels: &[CoreLevel],
-    plot: Bounds<Pixels>,
-    window: &mut Window,
-) {
-    let Some(clock) = panel_clock(panel) else {
-        return;
+/// What the rows of `panel` are filled with over `strip`.
+pub(super) fn fills(panel: &Panel, levels: &[CoreLevel], strip: Strip) -> Vec<Fill> {
+    let Some(window) = panel.window else {
+        return Vec::new();
     };
+    let plot = Bounds::new(gpui::Point::default(), size(px(1.0), strip.height));
+    let mut fills = Vec::new();
     for core in 0..panel.lines.len() {
         let row = core_bounds(plot, levels, core);
         let mut before = Pixels::MIN;
-        for LineStretch { seconds, value } in line_stretches(panel, core, plot.size.width) {
-            let across = |second| row.left() + row.size.width * clock.fraction(second);
+        for LineStretch { seconds, value } in line_stretches(panel, core, width_of(window, strip)) {
             let gap = if seconds.end - seconds.start > 1 {
                 px(STRETCH_GAP)
             } else {
                 Pixels::ZERO
             };
-            let end = across(seconds.end);
-            let left = widened_start(across(seconds.start), end, before);
+            let end = strip.x(seconds.end);
+            let left = widened_start(strip.x(seconds.start), end, before);
             before = end;
-            let stretch =
-                Bounds::from_corners(point(left, row.top()), point(end - gap, row.bottom()));
-            window.paint_quad(fill(stretch, rgb(core_color(value))));
+            if seconds.end <= strip.first || strip.end < seconds.start {
+                continue;
+            }
+            let across = strip.whole_stretch(&(left..end));
+            fills.push(Fill {
+                across: across.start..across.end - gap,
+                down: row.top()..row.bottom(),
+                color: core_color(value),
+            });
         }
     }
+    fills
 }
 
 /// The color of a core `percent` busy.

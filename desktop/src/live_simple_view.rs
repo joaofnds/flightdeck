@@ -38,6 +38,11 @@ const HEADLINE_SIZE_LONG: f32 = 18.0;
 /// The widest a headline's letters stand on average, as a share of their size.
 const HEADLINE_GLYPH_SHARE: f32 = 0.53;
 
+/// How wide the plot of a part of the Mac is in a list as wide as `list`.
+pub(super) fn mini_width(list: Size<Pixels>) -> Pixels {
+    (list.width - px(2.0 * PART_PADDING)).max(px(1.0))
+}
+
 impl LiveDashboard {
     pub(crate) fn simple_shown(&self) -> bool {
         self.request.route == SIMPLE_ROUTE && self.board_shown()
@@ -143,7 +148,7 @@ impl LiveDashboard {
         let label = format!("{name}, {reading}");
         let shown = reading.clone();
         let plot = size(
-            cell.width - px(2.0 * PART_PADDING),
+            mini_width(cell),
             cell.height - px(PART_HEADING + PART_PADDING),
         );
         let chart = panel
@@ -166,10 +171,11 @@ impl LiveDashboard {
             .rounded(px(8.0))
             .overflow_hidden()
             .map(|tab| {
+                // The plot lies under the window's own drawing, which must let it through.
                 if picked {
-                    tab.bg(rgb(ink::RAISED))
+                    tab.bg(ink::over_window(ink::RAISED))
                 } else {
-                    tab.hover(|style| style.bg(rgb(ink::MODULE)))
+                    tab.hover(|style| style.bg(ink::over_window(ink::MODULE)))
                 }
             })
             .on_click(cx.listener(move |page, _, _, cx| page.simple_pick(part, cx)))
@@ -209,19 +215,14 @@ impl LiveDashboard {
         &self,
         panel: &std::rc::Rc<Panel>,
         bounds: gpui::Bounds<Pixels>,
-        cx: &mut Context<Self>,
+        cx: &Context<Self>,
     ) -> Div {
-        let ChartLook {
-            cursor,
-            inspection,
-            time,
-            ..
-        } = self.chart_look(panel);
-        let width = bounds.size.width;
-        let mut shown = Shown::new(std::rc::Rc::clone(panel), inspection, width, time);
-        shown.look = Look::Mini;
-        shown.edge = self.plots.left_edge(&shown, cx);
-        let (plot, measured) = self.plots.plot(shown, cx);
+        let ChartLook { cursor, .. } = self.chart_look(panel, Look::Mini, cx);
+        let (plot, _) = self.plots.plot(&Shown {
+            panel: std::rc::Rc::clone(panel),
+            look: Look::Mini,
+            size: bounds.size,
+        });
         let area = plot_area(bounds);
 
         div().absolute().inset_0().child(
@@ -232,7 +233,7 @@ impl LiveDashboard {
                 .w(area.size.width)
                 .h(area.size.height)
                 .child(plot)
-                .child(chart_cursor(measured, cursor, self.chart_hover.clone())),
+                .child(chart_cursor(cursor, self.chart_hover.clone())),
         )
     }
 
@@ -358,7 +359,9 @@ impl LiveDashboard {
                 let alone = held.and_then(|held| held.line(&panel.id, &panel.lines[line].name));
                 let value = match alone {
                     Some(alone) => alone.value.map(f32::abs),
-                    None if when.second => chart_line_value(panel, line, index).map(f32::abs),
+                    None if when.second => {
+                        chart_line_value(panel.reached(), line, index).map(f32::abs)
+                    }
                     None => facts.mean,
                 };
                 Heard {

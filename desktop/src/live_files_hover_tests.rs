@@ -16,6 +16,7 @@ use crate::live_dashboard::input_tests::close_dashboard_window;
 use crate::live_dashboards::EVERYTHING_ROUTE;
 use crate::live_hover::Target;
 use crate::live_hover::timings::tests::TimedHover;
+use crate::live_plot::Look;
 use crate::live_projection::files_projection::tests::recording_path;
 use crate::time_range::Range;
 
@@ -54,8 +55,7 @@ fn scrubbing_watched_seconds_checks_the_last_reading_after_the_pointer_stops(
     });
     assert!(reads(&context) > before);
 
-    // An append slides the next second under the pointer, which is a preview of its own once it
-    // gets there.
+    // An append brings the next second under the pointer, which is a preview of its own.
     hover(&page, &mut context, MORNING + 1);
     append_run_readouts(&recording, [2; 16], MORNING + 3, [(70.0, 0)]);
     page.update(&mut context, LiveDashboard::files_chart_wake);
@@ -63,9 +63,6 @@ fn scrubbing_watched_seconds_checks_the_last_reading_after_the_pointer_stops(
     assert_eq!(newest_second(&page, &context), MORNING + 3);
     let shown =
         |context: &VisualTestContext| page.read_with(context, |page, _| page.shown_second());
-    assert_eq!(shown(&context), Some(MORNING + 1));
-    context.executor().advance_clock(Duration::from_millis(510));
-    context.run_until_parked();
     assert_eq!(shown(&context), Some(MORNING + 2));
     assert!(page.read_with(&context, |page, _| page.preview_awaiting_reply()));
     close_dashboard_window(&mut context, &page);
@@ -560,13 +557,16 @@ fn a_hovered_second_is_the_point_the_chart_shows(cx: &mut TestAppContext) {
 
     hover(&page, &mut context, oldest);
 
-    let (shown, oldest_point) = page.read_with(&context, |page, _| {
+    let (shown, oldest_point) = page.read_with(&context, |page, cx| {
         let cpu = page
             .panels
             .iter()
             .find(|panel| panel.id == "board-cpu")
             .unwrap();
-        (page.chart_look(cpu).index, point_of(cpu, oldest).unwrap())
+        (
+            page.chart_look(cpu, Look::Page, cx).index,
+            point_of(cpu, oldest).unwrap(),
+        )
     });
     assert_eq!(shown, Some(oldest_point));
     close_dashboard_window(&mut context, &page);
@@ -590,7 +590,7 @@ fn a_hovered_second_is_where_the_chart_s_cursor_stands(cx: &mut TestAppContext) 
 
     hover(&page, &mut context, oldest);
 
-    let (cursor, oldest_position) = page.read_with(&context, |page, _| {
+    let (cursor, oldest_position) = page.read_with(&context, |page, cx| {
         let cpu = page
             .panels
             .iter()
@@ -599,7 +599,7 @@ fn a_hovered_second_is_where_the_chart_s_cursor_stands(cx: &mut TestAppContext) 
         let oldest_point = point_of(cpu, oldest).unwrap();
         let positions = cpu.positions.as_ref().unwrap();
         (
-            page.chart_look(cpu).cursor,
+            page.chart_look(cpu, Look::Page, cx).cursor,
             positions.get(oldest_point).copied(),
         )
     });
@@ -735,14 +735,14 @@ fn a_hovered_second_is_the_span_the_chart_shows(cx: &mut TestAppContext) {
 
     hover(&page, &mut context, clock - 3_000 + 5);
 
-    let (shown, points) = page.read_with(&context, |page, _| {
+    let (shown, points) = page.read_with(&context, |page, cx| {
         let cpu = page
             .panels
             .iter()
             .find(|panel| panel.id == "board-cpu")
             .unwrap();
         let points = cpu.positions.as_ref().map(Vec::len);
-        (page.chart_look(cpu).index, points)
+        (page.chart_look(cpu, Look::Page, cx).index, points)
     });
     assert_eq!((shown, points), (Some(0), Some(2)));
     close_dashboard_window(&mut context, &page);
@@ -833,14 +833,14 @@ fn an_arrow_step_over_spans_moves_one_point(cx: &mut TestAppContext) {
         page.set_range(Range::minutes(60), cx);
     });
     narrowed_to_spans(&page, &mut context);
-    let shown = |page: &LiveDashboard, _: &gpui::App| {
+    let shown = |page: &LiveDashboard, cx: &gpui::App| {
         let cpu = page
             .panels
             .iter()
             .find(|panel| panel.id == "board-cpu")
             .unwrap();
         (
-            page.chart_look(cpu).index,
+            page.chart_look(cpu, Look::Page, cx).index,
             cpu.positions.as_ref().map(Vec::len),
         )
     };

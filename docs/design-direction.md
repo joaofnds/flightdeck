@@ -76,7 +76,9 @@ Add to this list when the owner rejects a look.
 - Light mode, a page built around the fans, and a design that shows too little.
 - Lines that nearly overlap, graphs that don't name their colors, values far from the pointer, and
   gray bands behind lines.
-- A graph that steps under the pointer instead of gliding, and colors that change as it moves.
+- A graph that steps under the pointer instead of gliding, that stops while a menu is open, or that
+  loses and regains a piece at either edge.
+- Colors that change as a graph moves.
 - Flat steps in place of a line.
 
 Linear, Resend and Raycast are the level of quality to reach. The owner asked not to copy their

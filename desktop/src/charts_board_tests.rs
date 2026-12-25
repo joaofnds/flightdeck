@@ -2,8 +2,10 @@ use gpui::px;
 use serde_json::json;
 
 use super::{BoardForm, BoardPlot, Condense, Limit, SEPARATOR};
-use crate::charts::{CurveLook, Inspection, LeftEdge, Scale, TimeWindow, plot_scale};
+use crate::charts::content::tests::whole;
+use crate::charts::{CurveLook, Scale, TimeWindow};
 use crate::data::Panel;
+use crate::live_plot::Look;
 
 fn plot(limits: &[Limit], top_min: f32) -> BoardPlot {
     BoardPlot {
@@ -164,14 +166,9 @@ fn a_chart_ends_over_the_points_it_draws_and_not_over_a_second_it_averages_away(
         span: 20,
     });
     panel.board = plot(&[], 0.0);
-    let seen = Inspection {
-        lower: 0,
-        upper: 19,
-        selected: 19,
-    };
     let ends = |width: f32| {
-        let scale = plot_scale(&panel, seen, &LeftEdge::default(), px(width));
-        scale.unwrap().maximum
+        let content = whole((&panel, Look::Page), px(width));
+        content.scale.unwrap().maximum
     };
 
     assert_eq!(ends(20.0).to_bits(), 30.0_f32.to_bits());

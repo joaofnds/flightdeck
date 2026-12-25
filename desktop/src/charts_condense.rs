@@ -139,7 +139,6 @@ impl<'a> Condensed<'a> {
             clock,
             positions: panel.positions.as_deref()?,
             places: panel.places.as_deref(),
-            lower: 0,
         };
         let mut condensed = Self {
             panel,
@@ -159,16 +158,6 @@ impl<'a> Condensed<'a> {
     /// The stretch each point of line `line` draws, in time order, at that line's own height. A
     /// span the window cuts gives none, since what it holds changes as the window slides.
     pub(super) fn stretches(&self, line: usize) -> Vec<Stretch> {
-        let mut stretches = self.stretches_opened(line);
-        stretches.retain(|stretch| {
-            let read = self.clocked.at(stretch.readings.start);
-            read.is_some_and(|(second, _)| self.cut_span(second).is_none())
-        });
-        stretches
-    }
-
-    /// Those stretches and the one of the span the window opened in, which a line draws only once.
-    fn stretches_opened(&self, line: usize) -> Vec<Stretch> {
         let own = &self.panel.lines[line];
         let Some(shared) = &self.shared else {
             return self.stretches_of(own);
@@ -199,7 +188,7 @@ impl<'a> Condensed<'a> {
         values: &[Option<(f32, f32)>],
     ) -> (Vec<Option<(f32, f32)>>, Vec<bool>) {
         assert_eq!(values.len(), self.view.len());
-        let stretches = self.stretches_opened(line);
+        let stretches = self.stretches(line);
         let mut values = values.to_vec();
         let own = &self.panel.lines[line];
         if self.panel.board.condense == Condense::HighestSecond && !stacked(self.panel, own) {
@@ -274,9 +263,10 @@ impl<'a> Condensed<'a> {
             missed = false;
             previous = Some((covered.end, segment));
             let clock = self.clocked.clock;
-            let cut = self.cut_span(second);
-            let drawn = cut.is_none_or(|index| clock.window_opens_in(index, self.span));
-            if let Some(value) = value.filter(|_| drawn) {
+            let cut = clock
+                .span_index(second, self.span)
+                .is_some_and(|index| clock.window_cuts(index, self.span));
+            if let Some(value) = value.filter(|_| !cut) {
                 let candidate = self.candidate(line, (index, side), (value, covered));
                 match candidates.last_mut() {
                     Some(last) if last.joins(&candidate) => last.add(&candidate),
@@ -285,13 +275,6 @@ impl<'a> Condensed<'a> {
             }
         }
         candidates
-    }
-
-    /// The span the reading of `second` is in where the window cuts it.
-    fn cut_span(&self, second: u64) -> Option<u64> {
-        let clock = self.clocked.clock;
-        let index = clock.span_index(second, self.span);
-        index.filter(|index| clock.window_cuts(*index, self.span))
     }
 
     /// The stretch of one reading, which the ones beside it may join.

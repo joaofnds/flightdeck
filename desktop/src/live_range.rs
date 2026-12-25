@@ -4,10 +4,11 @@ use gpui::{
 
 use num_traits::ToPrimitive;
 
-use crate::chart_axes::TimeWindow;
 use crate::charts;
 use crate::live_dashboard::{Drag, LiveDashboard};
 use crate::live_hover::Origin;
+use crate::live_plot::Look;
+use crate::live_plot::time::Axis;
 use crate::time_range::Range;
 
 /// How far the pointer may move, across or down, between a press and its release for the two
@@ -19,10 +20,10 @@ impl LiveDashboard {
     pub(crate) fn drag_begin(
         &mut self,
         chart: &str,
-        (bounds, event): (Bounds<Pixels>, &MouseDownEvent),
+        (plot, event): (Bounds<Pixels>, &MouseDownEvent),
         cx: &mut Context<Self>,
     ) {
-        let Some(second) = self.second_under(bounds, event.position.x) else {
+        let Some(second) = self.second_under(plot, event.position.x, cx) else {
             return;
         };
         self.drag_begin_at(chart, (Some(second), event.position), cx);
@@ -53,7 +54,7 @@ impl LiveDashboard {
     pub(crate) fn drag_move(
         &mut self,
         chart: &str,
-        bounds: Bounds<Pixels>,
+        plot: Bounds<Pixels>,
         x: Pixels,
         cx: &mut Context<Self>,
     ) {
@@ -61,7 +62,7 @@ impl LiveDashboard {
             return;
         };
         drag.moved |= (drag.pressed_at.x - x).abs() > CLICK_TRAVEL_MAX;
-        let second = self.second_under(bounds, x);
+        let second = self.second_under(plot, x, cx);
 
         self.drag_move_at(chart, second, cx);
     }
@@ -90,10 +91,10 @@ impl LiveDashboard {
     pub(crate) fn drag_end(
         &mut self,
         chart: &str,
-        (bounds, event): (Bounds<Pixels>, &MouseUpEvent),
+        (plot, event): (Bounds<Pixels>, &MouseUpEvent),
         cx: &mut Context<Self>,
     ) {
-        let second = self.second_under(bounds, event.position.x);
+        let second = self.second_under(plot, event.position.x, cx);
 
         self.drag_end_at(chart, (second, event.position), cx);
     }
@@ -141,29 +142,28 @@ impl LiveDashboard {
     }
 
     /// The second at the pointer's horizontal place across the plot, held to the plot's edges.
-    fn second_under(&self, bounds: Bounds<Pixels>, x: Pixels) -> Option<u64> {
-        let rect = charts::plot_bounds(bounds);
-        let fraction = f32::from(x - rect.origin.x) / f32::from(rect.size.width);
+    fn second_under(&self, plot: Bounds<Pixels>, x: Pixels, cx: &Context<Self>) -> Option<u64> {
+        let fraction = f32::from(x - plot.origin.x) / f32::from(plot.size.width);
 
-        let window = self.view_window()?;
-        window.second_at(fraction.clamp(0.0, 1.0))
+        let axis = self
+            .plots
+            .axis(Look::Page, cx.background_executor().now())?;
+        axis.second_at(fraction.clamp(0.0, 1.0))
     }
 
-    /// The band that marks the stretch being selected on `chart`, or else the pinned second.
-    pub(crate) fn drag_band(&self, chart: &str) -> Option<Div> {
-        self.drag_band_in(chart, self.view_window()?)
-    }
-
-    /// The band that marks the stretch being selected on `chart`, which draws `window`, or else
-    /// the pinned second, which every chart marks as the press that pinned it did.
-    pub(crate) fn drag_band_in(&self, chart: &str, window: TimeWindow) -> Option<Div> {
+    /// The band that marks the stretch being selected on `chart`, or else the pinned second, which
+    /// every chart marks as the press that pinned it did.
+    pub(crate) fn drag_band(&self, chart: &str, cx: &Context<Self>) -> Option<Div> {
+        let axis = self
+            .plots
+            .axis(Look::Page, cx.background_executor().now())?;
         let ends = if let Some(drag) = self.drag.as_ref().filter(|drag| drag.chart == chart) {
             (drag.from, drag.to)
         } else {
             let second = self.displayed_pin()?;
             (second, second)
         };
-        let (left, right) = band_edges(window, ends)?;
+        let (left, right) = band_edges(axis, ends)?;
         let selector = format!("chart-band:{chart}");
         let ink = crate::live_board::ink::TEXT;
 
@@ -193,24 +193,14 @@ fn click(pressed_at: gpui::Point<Pixels>, released_at: gpui::Point<Pixels>) -> b
     travel.y.abs() <= CLICK_TRAVEL_MAX
 }
 
-/// The left and right edges, as fractions of the plot, of the band covering every second
-/// between `ends`, which may come in either order.
-fn band_edges(window: TimeWindow, ends: (u64, u64)) -> Option<(f32, f32)> {
-    let first = ends.0.min(ends.1);
-    let end = ends.0.max(ends.1).checked_add(1)?;
-    let span = window.span;
-    let left = first.checked_sub(window.first)?;
-    let right = end.checked_sub(window.first)?.min(span);
+/// The left and right edges, as fractions of the plot, of the band covering every second between
+/// `ends`, which may come in either order, as far as the plot shows it.
+fn band_edges(axis: Axis, ends: (u64, u64)) -> Option<(f32, f32)> {
+    let first = ends.0.min(ends.1).to_f64()?;
+    let end = ends.0.max(ends.1).checked_add(1)?.to_f64()?;
+    let edges = [first, end].map(|second| axis.fraction_at(second).clamp(0.0, 1.0));
 
-    Some((
-        band_edges_fraction(left, span)?,
-        band_edges_fraction(right, span)?,
-    ))
-}
-
-/// `part` of `whole` seconds as a fraction, from a division of the exact counts.
-fn band_edges_fraction(part: u64, whole: u64) -> Option<f32> {
-    (part.to_f64()? / whole.to_f64()?).to_f32()
+    (edges[0] < edges[1]).then_some((edges[0], edges[1]))
 }
 
 #[cfg(test)]
@@ -222,21 +212,21 @@ mod tests {
         // Goal: the band marks whole seconds from the earlier end to the later, whichever way
         // the drag went. Method: build the band of a drag in both directions in a 100-second
         // window.
-        let window = TimeWindow {
-            first: 1000,
+        let axis = Axis {
+            right: 1100.0,
             span: 100,
         };
 
-        assert_eq!(band_edges(window, (1010, 1029)), Some((0.1, 0.3)));
-        assert_eq!(band_edges(window, (1029, 1010)), Some((0.1, 0.3)));
+        assert_eq!(band_edges(axis, (1010, 1029)), Some((0.1, 0.3)));
+        assert_eq!(band_edges(axis, (1029, 1010)), Some((0.1, 0.3)));
     }
 
     #[test]
     fn the_band_of_a_drag_over_a_day_covers_the_hour_dragged() {
         // Goal: a drag over a chart of a day marks the stretch dragged, as it does over an hour.
         // Method: build the band of a drag over the sixth hour of a day-long window.
-        let day = TimeWindow {
-            first: 0,
+        let day = Axis {
+            right: 86_400.0,
             span: 86_400,
         };
 

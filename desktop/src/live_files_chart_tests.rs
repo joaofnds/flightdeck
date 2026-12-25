@@ -46,9 +46,11 @@ pub(super) const SECOND_NS: u64 = 1_000_000_000;
 #[test]
 fn extended_ranges_fit_the_widest_plot_even_at_partial_edges() {
     // At 8,192 pixels a month of ten-minute summaries exceeds the panel's
-    // 4,096 slots. Include the preceding tick and a partial leading span.
+    // 4,096 slots, and so do the seconds of an hour with those past its ends. Include the
+    // preceding tick and a partial leading span.
     for (duration, expected) in [
-        (HOUR_SECONDS, Level::Second),
+        (HALF_HOUR_SECONDS, Level::Second),
+        (HOUR_SECONDS, Level::TenSeconds),
         (6 * HOUR_SECONDS, Level::TenSeconds),
         (DAY_SECONDS, Level::Minute),
         (7 * DAY_SECONDS, Level::TenMinutes),
@@ -57,7 +59,8 @@ fn extended_ranges_fit_the_widest_plot_even_at_partial_edges() {
     ] {
         let level = super::chart_level(duration, recording_files::level::PLOT_PIXELS_MAX);
         assert_eq!(level, expected);
-        let count = (duration + 1).div_ceil(level.span_seconds()) + 1;
+        let read = duration + 2 * super::reach_margin(duration) + 1;
+        let count = read.div_ceil(level.span_seconds()) + 1;
         assert!(usize::try_from(count).unwrap() <= crate::data::LIVE_SAMPLE_LIMIT);
     }
 }
@@ -2023,6 +2026,8 @@ pub(super) fn window_from_files_after(
 ) -> (Entity<LiveDashboard>, gpui::VisualTestContext) {
     let opened = wall_second(clock_second);
     let window = cx.update(|cx| {
+        // Charts that glide trail the clock by the seconds their points need.
+        cx.set_reduce_motion(true);
         cx.open_window(gpui::WindowOptions::default(), |_, cx| {
             let clock = Box::new(move || opened);
             cx.new(|_| {

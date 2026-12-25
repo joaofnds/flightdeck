@@ -147,7 +147,7 @@ fn widest_plot_drawn(
     let ids = every_chart(page, context);
     let plots = ids.into_iter().filter_map(|id| {
         let bounds = context.debug_bounds(format!("{id}-plot").leak())?;
-        Some(bounds.size.width)
+        Some(crate::charts::plot_bounds(bounds).size.width)
     });
     plots.reduce(gpui::Pixels::max)
 }
