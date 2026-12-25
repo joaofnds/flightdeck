@@ -13,6 +13,7 @@ use super::edit_view::REMOVE_ROOM;
 use crate::chart_axes::{clock, other_day};
 use crate::charts;
 use crate::charts::facts::line_reads;
+use crate::charts::states::StateRow;
 use crate::data::Panel;
 use crate::live_board::{MODULE_PADDING, Module, ink};
 use crate::live_board_ids as id;
@@ -23,12 +24,13 @@ use crate::live_happened::{Happening, Line, Lines, happened, length_text};
 pub(crate) const HAPPENED_TITLE: &str = "What happened";
 
 /// The charts it looks through.
-const CHARTS: [&str; 6] = [
+const CHARTS: [&str; 7] = [
     id::CPU,
     id::DISK,
     id::FANS,
     id::MEMORY,
     id::NETWORK,
+    id::STATES,
     id::TEMPERATURE,
 ];
 const TOP: f32 = 34.0;
@@ -68,13 +70,15 @@ impl LiveDashboard {
             return Some(Vec::new());
         }
 
-        let [processor, disk, fans, memory, network, heat] = CHARTS.map(|id| self.board_panel(id));
+        let [processor, disk, fans, memory, network, states, heat] =
+            CHARTS.map(|id| self.board_panel(id));
         let (processor_apps, processor) = stack_lines(processor?);
         let (disk_apps, disk) = stack_lines(disk?);
         let memory = memory?;
-        let memory_all = memory.board.all.map(|all| all.top);
+        let memory_all = memory.board.installed;
         let (memory_apps, memory) = stack_lines(memory);
         let network = network?;
+        let states = states?;
         let heat = heat?;
         let lines = Lines {
             processor_apps,
@@ -89,6 +93,8 @@ impl LiveDashboard {
             fans: line(fans?, 0),
             // The processor's line draws last, over the graphics'.
             heat: line(heat, heat.lines.len().saturating_sub(1)),
+            memory_pressure: state_line(states, StateRow::MemoryPressure),
+            heat_pressure: state_line(states, StateRow::HeatPressure),
         };
         Some(happened(&lines, &(window.first..end)))
     }
@@ -219,6 +225,13 @@ fn line(panel: &Panel, index: usize) -> Line {
             .map_or_else(String::new, |line| line.name.clone()),
         reads: line_reads(panel, index),
     }
+}
+
+/// The line of the row `row` of `panel`, without a reading where it has no such row.
+fn state_line(panel: &Panel, row: StateRow) -> Line {
+    let mut rows = panel.board.form.states().iter();
+    let index = rows.position(|shown| *shown == row);
+    index.map_or_else(Line::default, |index| line(panel, index))
 }
 
 /// When it began and for how long, beside what it was. `dated` rows leave room for a day.

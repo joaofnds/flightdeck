@@ -263,6 +263,110 @@ fn the_fans_say_how_long_they_ran_and_how_hot_the_processor_got() {
 }
 
 #[test]
+fn what_macos_said_of_the_memory_and_the_heat_is_told_with_what_they_read() {
+    // Goal: a warning of macOS is in the list even where it lasted seconds, with the worst it
+    // came to. Method: a warning of the memory for two minutes that turns critical, and a heat
+    // pressure of ten seconds.
+    let heat_pressure = (0..360).map(|place| LineStretch {
+        seconds: FIRST + place * 10..FIRST + (place + 1) * 10,
+        value: if place == 60 { 1.0 } else { 0.0 },
+    });
+    let lines = Lines {
+        memory: line("Whole Mac", during(40..42, 47.0, 46.0)),
+        memory_all: Some(48.0),
+        memory_pressure: line("Memory pressure", |minute| {
+            Some(match minute {
+                40 => 1.0,
+                41 => 2.0,
+                _ => 0.0,
+            })
+        }),
+        heat: line("Processor", during(10..11, 104.0, 60.0)),
+        heat_pressure: Line {
+            name: "Heat pressure".into(),
+            reads: heat_pressure.collect(),
+        },
+        ..Lines::default()
+    };
+
+    let heat = FIRST + 600..FIRST + 610;
+    assert_eq!(
+        happened(&lines, &HOUR),
+        [
+            said(
+                minutes(40..42),
+                "Memory pressure rose to critical",
+                "Up to 47 of 48 GB in use"
+            ),
+            said(
+                heat,
+                "Heat pressure rose to moderate",
+                "Processor up to 104 °C"
+            ),
+        ]
+    );
+}
+
+#[test]
+fn pressure_that_comes_back_within_ten_minutes_is_told_once() {
+    // Goal: work in bouts, which lifts the pressure at each of them, does not fill the list with
+    // one line said over and over. Method: a minute of pressure, and another after ten and after
+    // eleven minutes of calm.
+    let pressed = |again: u64| {
+        let lines = Lines {
+            heat_pressure: line("Heat pressure", move |minute| {
+                Some(if minute == 10 || minute == again {
+                    1.0
+                } else {
+                    0.0
+                })
+            }),
+            ..Lines::default()
+        };
+        happened(&lines, &HOUR)
+    };
+
+    let title = "Heat pressure rose to moderate";
+    assert_eq!(
+        pressed(21),
+        [said(minutes(10..22), title, "For 2 min of it")]
+    );
+    assert_eq!(pressed(22).len(), 2);
+}
+
+#[test]
+fn a_mean_of_minutes_is_not_called_the_highest() {
+    // Goal: a day, which is read in spans of minutes, never gives a mean as how far the line went.
+    // Method: read an hour in spans of ten minutes, the heat pressure moderate in one of them.
+    let spans = |of: f32, rest: f32| Line {
+        name: String::new(),
+        reads: (0..6)
+            .map(|place| LineStretch {
+                seconds: FIRST + place * 600..FIRST + (place + 1) * 600,
+                value: if place == 3 { of } else { rest },
+            })
+            .collect(),
+    };
+    let lines = Lines {
+        heat: spans(88.0, 60.0),
+        heat_pressure: spans(1.0, 0.0),
+        ..Lines::default()
+    };
+
+    let found = happened(&lines, &HOUR);
+
+    let detail = "Processor 88 °C on average";
+    assert_eq!(
+        found,
+        [said(
+            minutes(30..40),
+            "Heat pressure rose to moderate",
+            detail
+        )]
+    );
+}
+
+#[test]
 fn a_stretch_keeps_its_words_while_the_range_follows_the_mac() {
     // Goal: the list does not flicker as each second comes in. Method: look at the same work from
     // ranges that end at each of twenty seconds.

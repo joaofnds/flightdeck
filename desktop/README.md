@@ -261,7 +261,8 @@ App. It speaks of the range or of the second held, never of the one under the po
 
 What happened lists the stretches of the range in which something stood out, the newest first: an
 App that used four cores or more, a busy disk or network, memory that grew by 4 GB within five
-minutes, the fans, and forty minutes or more at rest. A minute that was mostly not read ends a
+minutes, the fans, a memory or heat pressure macOS put over its calm level, and forty minutes or
+more at rest. A minute that was mostly not read ends a
 stretch. `page` answers under `happened` when each began, how long it lasted and what it was, or
 null where the page has no such module. `happened N` shows the stretch in place N of that list, from
 0, in every graph, as a press on it does.

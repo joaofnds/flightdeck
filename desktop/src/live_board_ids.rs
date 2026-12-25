@@ -7,4 +7,5 @@ pub(crate) const GRAPHICS: &str = "board-graphics";
 pub(crate) const MEMORY: &str = "board-memory";
 pub(crate) const NETWORK: &str = "board-network";
 pub(crate) const POWER: &str = "board-power";
+pub(crate) const STATES: &str = "board-states";
 pub(crate) const TEMPERATURE: &str = "board-temperature";

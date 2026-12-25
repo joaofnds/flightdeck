@@ -1,4 +1,8 @@
-use super::{BATTERY_WATTS_MIN, StateRow, paint_states_runs};
+use gpui::px;
+
+use super::{
+    BATTERY_WATTS_MIN, CALM, RAISED, Run, StateRow, WORKING, paint_states_names, paint_states_runs,
+};
 use crate::charts::Inspection;
 
 /// The word `row` shows for a `reading`.
@@ -66,4 +70,59 @@ fn a_run_ends_where_a_reading_is_missing() {
     let runs = paint_states_runs(&values, view);
 
     assert_eq!(runs, [(1..3, 0.0), (4..5, 0.0), (5..6, 1.0)]);
+}
+
+/// A run from `start` to `end` across the plot, whose word takes forty pixels.
+fn run((start, end): (f32, f32), color: u32, word: &'static str) -> Run {
+    Run {
+        across: px(start)..px(end),
+        color,
+        word,
+        word_width: px(40.0),
+    }
+}
+
+/// The words of `runs` and where each starts.
+fn names(runs: &[Run]) -> Vec<(&'static str, f32)> {
+    let names = paint_states_names(runs).into_iter();
+    names
+        .map(|(word, left, _)| (word, f32::from(left)))
+        .collect()
+}
+
+#[test]
+fn a_state_too_short_for_its_name_has_it_just_after() {
+    // Goal: a short warning says what it is, and nothing after it reads as its name.
+    // Method: put one between two calm stretches, first short and then long enough for its name.
+    let between = |end: f32| {
+        [
+            run((0.0, 100.0), CALM, "Nominal"),
+            run((100.0, end), RAISED, "Moderate"),
+            run((end, 300.0), CALM, "Nominal"),
+        ]
+    };
+
+    assert_eq!(
+        names(&between(110.0)),
+        [("Nominal", 8.0), ("Moderate", 118.0)]
+    );
+    assert_eq!(
+        names(&between(160.0)),
+        [("Nominal", 8.0), ("Moderate", 108.0), ("Nominal", 168.0)]
+    );
+}
+
+#[test]
+fn a_short_state_without_the_room_after_it_stays_without_a_name() {
+    // Goal: a name never runs into another state or over a stretch nobody read.
+    // Method: end the row with it, leave a gap after it, and follow it with another warning.
+    let short = || run((0.0, 10.0), RAISED, "Moderate");
+    let calm = |start| run((start, 200.0), CALM, "Nominal");
+
+    assert_eq!(names(&[short()]), []);
+    assert_eq!(names(&[short(), calm(20.0)]), [("Nominal", 28.0)]);
+    let raised = run((10.0, 200.0), RAISED, "Heavy");
+    assert_eq!(names(&[short(), raised]), [("Heavy", 18.0)]);
+    let working = run((0.0, 10.0), WORKING, "Charging");
+    assert_eq!(names(&[working, calm(10.0)]), [("Nominal", 18.0)]);
 }

@@ -6,6 +6,7 @@ use std::ops::Range;
 use num_traits::ToPrimitive;
 
 use crate::charts::facts::{LineStretch, seconds_f32, share};
+use crate::charts::states::StateRow;
 use crate::live_board_format::Format;
 
 /// A stretch that stood out.
@@ -43,6 +44,9 @@ pub(crate) struct Lines {
     pub(crate) fans: Line,
     /// The processor's, in degrees.
     pub(crate) heat: Line,
+    /// The place of macOS's verdict among the states of its row, zero while nothing is wrong.
+    pub(crate) memory_pressure: Line,
+    pub(crate) heat_pressure: Line,
 }
 
 /// From where a line stands out until it no longer does. It goes on through `gap` bins under
@@ -79,6 +83,14 @@ const FANS_RAN: Rule = Rule {
     on: 300.0,
     off: 1.0,
     gap: 4,
+};
+/// Of a verdict of macOS, which stands out from the first second it is not the calm one, so a bin
+/// that holds one such second counts whole. Work in bouts lifts it again and again for as long as
+/// it goes on, which is one thing to tell.
+const PRESSED: Rule = Rule {
+    on: 0.01,
+    off: 0.01,
+    gap: 10,
 };
 /// Of a line that is one while the Mac is quiet and zero while it is not.
 const QUIET: Rule = Rule {
@@ -130,6 +142,12 @@ pub(crate) fn happened(lines: &Lines, range: &Range<u64>) -> Vec<Happening> {
     }
     for seconds in stretches(&lines.fans.reads, range, FANS_RAN) {
         happenings.push(fans_ran(lines, seconds));
+    }
+    for seconds in stretches(&lines.memory_pressure.reads, range, PRESSED) {
+        happenings.extend(memory_pressed(lines, seconds));
+    }
+    for seconds in stretches(&lines.heat_pressure.reads, range, PRESSED) {
+        happenings.extend(heat_pressed(lines, seconds));
     }
     happenings.extend(quiet(&lines.processor.reads, range));
     happenings.sort_by_key(|happening| std::cmp::Reverse(happening.seconds.start));
@@ -221,24 +239,106 @@ fn memory_grew(lines: &Lines, range: &Range<u64>, seconds: Range<u64>) -> Option
 }
 
 fn fans_ran(lines: &Lines, seconds: Range<u64>) -> Happening {
-    let ran = within(&lines.fans.reads, &seconds).iter();
-    let ran = ran.filter(|read| read.value > 0.0);
-    let ran: u64 = ran.map(|read| covered(read, &seconds)).sum();
-    let mut said = Vec::with_capacity(2);
-    let all = seconds.end - seconds.start;
     // They stop and start while they cool, so a stretch is seldom theirs whole.
-    if share(seconds_f32(ran), seconds_f32(all)) < 0.95 {
-        said.push(format!("on for {} of it", length_text(ran)));
-    }
-    said.extend(highest(&lines.heat.reads, &seconds).map(|heat| {
-        let heat = Format::Degrees.reading(Some(heat.value));
-        format!("processor up to {heat}")
-    }));
+    let ran = part_of(&lines.fans.reads, &seconds).map(|ran| format!("on for {ran} of it"));
+    let said = [ran, hottest(lines, &seconds)];
     Happening {
         seconds,
         title: "The fans ran".into(),
-        detail: crate::live_simple::capitalized(&said.join(", ")),
+        detail: sentence(said),
     }
+}
+
+/// What macOS thought of the memory over `seconds`, none where it had no complaint.
+fn memory_pressed(lines: &Lines, seconds: Range<u64>) -> Option<Happening> {
+    let verdict = StateRow::MemoryPressure;
+    let word = worst(&lines.memory_pressure.reads, &seconds, verdict)?;
+    let used = most_or_usual(&lines.memory.reads, &seconds, |used| {
+        match lines.memory_all {
+            Some(all) => format!(
+                "{} of {} in use",
+                Format::Gigabytes.short(Some(used)),
+                Format::Gigabytes.limit(all, true)
+            ),
+            None => format!("{} in use", Format::Gigabytes.reading(Some(used))),
+        }
+    });
+    let pressed = pressed_for(&lines.memory_pressure.reads, &seconds);
+    Some(Happening {
+        title: format!("Memory pressure rose to {word}"),
+        detail: sentence([pressed, used]),
+        seconds,
+    })
+}
+
+/// What macOS thought of the heat over `seconds`, none where it had no complaint.
+fn heat_pressed(lines: &Lines, seconds: Range<u64>) -> Option<Happening> {
+    let verdict = StateRow::HeatPressure;
+    let word = worst(&lines.heat_pressure.reads, &seconds, verdict)?;
+    let pressed = pressed_for(&lines.heat_pressure.reads, &seconds);
+    Some(Happening {
+        title: format!("Heat pressure rose to {word}"),
+        detail: sentence([pressed, hottest(lines, &seconds)]),
+        seconds,
+    })
+}
+
+/// The word of the worst state `reads` put the row `verdict` in over `seconds`.
+fn worst(reads: &[LineStretch], seconds: &Range<u64>, verdict: StateRow) -> Option<String> {
+    let worst = highest(reads, seconds).filter(|worst| worst.value > 0.0)?;
+    let (word, _) = verdict.shown(Some(worst.value))?;
+    Some(word.to_lowercase())
+}
+
+fn hottest(lines: &Lines, seconds: &Range<u64>) -> Option<String> {
+    let heat = most_or_usual(&lines.heat.reads, seconds, |heat| {
+        Format::Degrees.reading(Some(heat))
+    })?;
+    Some(format!("processor {heat}"))
+}
+
+/// The highest of `reads` over `seconds` as `said` words it, or their mean where each of them is
+/// one already.
+fn most_or_usual(
+    reads: &[LineStretch],
+    seconds: &Range<u64>,
+    said: impl Fn(f32) -> String,
+) -> Option<String> {
+    let highest = highest(reads, seconds)?;
+    if is_short(&highest) {
+        return Some(format!("up to {}", said(highest.value)));
+    }
+    let usual = mean(reads, seconds)?;
+    Some(format!("{} on average", said(usual)))
+}
+
+/// Whether `read` covers too little to hide how high the line went.
+fn is_short(read: &LineStretch) -> bool {
+    read.seconds.end - read.seconds.start <= HIGHEST_SECONDS_MAX
+}
+
+/// How long a verdict of macOS that `reads` give stood over the calm one within `seconds`. A read
+/// of minutes gives the worst of them and not for how long, so it says nothing of that.
+fn pressed_for(reads: &[LineStretch], seconds: &Range<u64>) -> Option<String> {
+    if !within(reads, seconds).iter().all(is_short) {
+        return None;
+    }
+    let pressed = part_of(reads, seconds)?;
+    Some(format!("for {pressed} of it"))
+}
+
+/// How long `reads` stood over zero within `seconds`, none where that was nearly all of them.
+fn part_of(reads: &[LineStretch], seconds: &Range<u64>) -> Option<String> {
+    let over = within(reads, seconds).iter();
+    let over = over.filter(|read| read.value > 0.0);
+    let over: u64 = over.map(|read| covered(read, seconds)).sum();
+    let all = seconds.end - seconds.start;
+    (share(seconds_f32(over), seconds_f32(all)) < 0.95).then(|| length_text(over))
+}
+
+fn sentence(said: [Option<String>; 2]) -> String {
+    let said: Vec<_> = said.into_iter().flatten().collect();
+    crate::live_simple::capitalized(&said.join(", "))
 }
 
 fn quiet(processor: &[LineStretch], range: &Range<u64>) -> Vec<Happening> {
@@ -264,8 +364,7 @@ fn quiet(processor: &[LineStretch], range: &Range<u64>) -> Vec<Happening> {
 /// mean of minutes hides how high the line went, so it is no highest.
 fn usual_and_most(reads: &[LineStretch], seconds: &Range<u64>, format: Format) -> String {
     let usual = format.reading(mean(reads, seconds));
-    let short = |read: &LineStretch| read.seconds.end - read.seconds.start <= HIGHEST_SECONDS_MAX;
-    let most = highest(reads, seconds).filter(short);
+    let most = highest(reads, seconds).filter(is_short);
     let most = most.map_or_else(String::new, |most| {
         format!(", up to {}", format.reading(Some(most.value)))
     });
