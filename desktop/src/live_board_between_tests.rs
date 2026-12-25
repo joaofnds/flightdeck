@@ -102,9 +102,9 @@ fn the_first_frame_of_a_list_picked_has_its_rows(cx: &mut TestAppContext) {
 fn the_bar_names_the_range_picked_while_the_charts_are_read_for_it(cx: &mut TestAppContext) {
     // Goal: a press on a range is never answered by the name of the range before it, however long
     // the files take to read.
-    // Method: hold two seconds and then follow the last minute, and in the frame after each read the
-    // bar, and whether the charts still wait for their readings. The recording is an old one, so
-    // the bar would say that it waits for readings had they been read.
+    // Method: hold two seconds and then follow the last minute, and in the frame after each read
+    // the bar, and whether the charts still wait for their readings. The recording is an old one,
+    // so the bar would say that it waits for readings had they been read.
     let mut board = Board::open(cx, "between-ranges");
     board.reads_take_long();
     let names = |board: &Board| {
