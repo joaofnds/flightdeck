@@ -124,6 +124,11 @@ impl RowOwners {
         Ok(sums)
     }
 
+    /// Whether a process or a coalition of the file counts for one of them.
+    pub(in super::super) fn counts_anyone(&self) -> bool {
+        !self.keys.is_empty()
+    }
+
     pub(in super::super) fn into_keys(self) -> Vec<(KeyKind, Vec<u8>)> {
         self.keys
     }

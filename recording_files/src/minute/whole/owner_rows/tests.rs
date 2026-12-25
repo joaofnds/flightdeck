@@ -119,7 +119,8 @@ fn question_rows(bytes: &[u8]) -> Option<FileRows> {
         coalitions: COALITION_READINGS_ALL,
     };
     let mut rows = OwnerRows::default();
-    let read = minute.decode_owner_rows(bytes, &mut file, wanted, &mut rows);
+    minute.decode_owners(bytes, &mut file).ok()?;
+    let read = minute.decode_owner_rows(bytes, &file, wanted, &mut rows);
     let held = (rows.processes.held, rows.coalitions.held);
     assert!(read.is_ok() || held == (0, 0));
     let owners = (file.tables.processes.len(), file.tables.coalitions.len());

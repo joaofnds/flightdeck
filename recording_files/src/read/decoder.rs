@@ -185,20 +185,34 @@ impl FileDecoder {
         file: &(impl ReadAt + ?Sized),
         asked: Asked<'_>,
     ) -> Result<Vec<RowOwners>, ReadError> {
-        let measures = asked.unsaved().flat_map(Question::rankings);
-        let wanted = RowReadings::of(measures.map(Ranking::measured));
-        let rows = &mut self.rows;
-        match (self.minute).decode_owner_rows(file, &mut self.decoded, wanted, rows) {
-            Ok(()) | Err(ReadError::Refused) => {}
+        self.rows.clear();
+        let named = match self.minute.decode_owners(file, &mut self.decoded) {
+            Ok(()) => true,
+            Err(ReadError::Refused) => false,
             Err(error) => return Err(error),
-        }
+        };
         let tables = &self.decoded.tables;
         let grouping = self.grouping.get_or_insert_with(AppGrouping::new);
         grouping.group(tables);
-        Ok(asked
-            .unsaved()
+        let owners: Vec<_> = (asked.unsaved())
             .map(|question| RowOwners::new(question, grouping, tables))
-            .collect())
+            .collect();
+        if !named {
+            return Ok(owners);
+        }
+
+        let measures = asked.unsaved().flat_map(Question::rankings);
+        let wanted = RowReadings::of(measures.map(Ranking::measured));
+        if !owners.iter().any(RowOwners::counts_anyone) {
+            // Most minutes of a long range never ran the one process a graph follows.
+            self.rows.hold_nobody(wanted);
+            return Ok(owners);
+        }
+        let rows = &mut self.rows;
+        match (self.minute).decode_owner_rows(file, &self.decoded, wanted, rows) {
+            Ok(()) | Err(ReadError::Refused) => Ok(owners),
+            Err(error) => Err(error),
+        }
     }
 }
 

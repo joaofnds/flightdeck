@@ -38,11 +38,7 @@ impl RowReadings {
 
     fn takes(self, column: ids::Column) -> bool {
         match column {
-            ids::Column::Programs
-            | ids::Column::Processes
-            | ids::Column::Coalitions
-            | ids::Column::CoalitionPrograms
-            | ids::Column::ProcessPresence
+            ids::Column::ProcessPresence
             | ids::Column::ProcessAbsences
             | ids::Column::ProcessAttribution => true,
             ids::Column::ProcessValues(reading) => self.processes & (1 << reading) != 0,
@@ -67,6 +63,14 @@ impl OwnerRows {
         let needed = RowReadings::of(std::iter::once(measure));
         needed.processes & !self.processes.held == 0
             && needed.coalitions & !self.coalitions.held == 0
+    }
+
+    /// Lets go of the rows and holds `wanted` of nobody, for questions that ask about none of the
+    /// minute's owners.
+    pub(crate) fn hold_nobody(&mut self, wanted: RowReadings) {
+        self.clear();
+        self.processes.held = wanted.processes;
+        self.coalitions.held = wanted.coalitions;
     }
 
     /// Lets go of the rows, so these hold no reading.
@@ -292,17 +296,39 @@ fn starts_among(starts: &[u32], rows: impl Iterator<Item = u32>, found: &mut Vec
 
 impl MinuteFile {
     /// Adds to `file`, whose seconds `decode_machine` read, the file's programs, processes and
-    /// coalitions, and reads into `rows` the rows of both with the readings `wanted` of each.
-    /// `rows` holds those of the readings whose columns passed their checks, and none where this
-    /// fails.
-    pub(crate) fn decode_owner_rows(
+    /// coalitions.
+    pub(crate) fn decode_owners(
         &mut self,
         source: &(impl ReadAt + ?Sized),
         file: &mut DecodedFile,
+    ) -> Result<(), ReadError> {
+        assert_eq!(file.tables.wall_minute, self.header.wall_minute);
+        self.columns.load_where(source, |id| {
+            matches!(
+                ids::column_of(id),
+                Some(
+                    ids::Column::Programs
+                        | ids::Column::Processes
+                        | ids::Column::Coalitions
+                        | ids::Column::CoalitionPrograms
+                )
+            )
+        })?;
+        self.programs_read(source, file)?;
+        self.processes_read(source, file)?;
+        self.coalitions_read(source, file)
+    }
+
+    /// Reads into `rows` the rows of the processes and coalitions `decode_owners` added to `file`,
+    /// with the readings `wanted` of each. `rows` holds those of the readings whose columns passed
+    /// their checks, and none where this fails.
+    pub(crate) fn decode_owner_rows(
+        &mut self,
+        source: &(impl ReadAt + ?Sized),
+        file: &DecodedFile,
         wanted: RowReadings,
         rows: &mut OwnerRows,
     ) -> Result<(), ReadError> {
-        assert_eq!(file.tables.wall_minute, self.header.wall_minute);
         rows.clear();
         // Prefetching the columns of a dense minute together could hold most of the file beside
         // the rows it decodes into.
@@ -311,10 +337,6 @@ impl MinuteFile {
                 ids::column_of(id).is_some_and(|column| wanted.takes(column))
             })?;
         }
-        self.programs_read(source, file)?;
-        self.processes_read(source, file)?;
-        self.coalitions_read(source, file)?;
-
         let read = self.decode_owner_rows_readings(source, file, wanted, rows);
         if read.is_err() {
             rows.clear();
