@@ -180,14 +180,14 @@ impl LiveDashboard {
             .into_any_element()
     }
 
-    /// The part's reading, blank before the files gave any.
-    fn simple_part_text(&self, part: Part) -> String {
+    /// The part's reading, blank before the files gave any, since a dash says that none was read.
+    pub(crate) fn simple_part_text(&self, part: Part) -> String {
         self.board_panel(part.chart())
             .map_or_else(String::new, |panel| self.simple_part_reading(part, panel))
     }
 
     fn simple_part_reading(&self, part: Part, panel: &Panel) -> String {
-        if self.files_summary().is_none() {
+        if self.files_summary().is_none() || self.board_awaits(part.chart()) {
             return String::new();
         }
         let format = format_of(part);

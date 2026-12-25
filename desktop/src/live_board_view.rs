@@ -392,7 +392,8 @@ impl LiveDashboard {
         if matches!(keyed(panel), Keyed::States | Keyed::Cores) {
             return Some(board_rows((panel, levels), plot));
         }
-        if panel.lines.is_empty() {
+        // The limits of a chart yet to be read would be made up.
+        if panel.lines.is_empty() || self.board_awaits(&panel.id) {
             return None;
         }
         let scale = self.plots.scale(&panel.id, cx)?;
@@ -512,9 +513,10 @@ impl LiveDashboard {
     fn board_chart_text(&self, panel: &Panel, index: Option<usize>) -> ChartText {
         let format = self.board_chart_format(panel);
         let keyed = keyed(panel);
+        let awaits = self.board_awaits(&panel.id);
         let value = |line| self.board_value(panel, line, index);
         let reading = match keyed {
-            _ if panel.lines.is_empty() || self.board_awaits(&panel.id) => None,
+            _ if panel.lines.is_empty() || awaits => None,
             Keyed::Alone => Some(self.board_whole_when(panel, format.reading(value(0)))),
             Keyed::Singled if self.board_absent(panel, 0, index) => {
                 Some(self.board_whole_when(panel, NOT_RUNNING.into()))
@@ -525,6 +527,8 @@ impl LiveDashboard {
             Keyed::Layered | Keyed::Mirrored | Keyed::Crossing(_) | Keyed::States => None,
         };
         let named = match keyed {
+            // Dashes beside the names would say that nothing was read of them.
+            _ if awaits => 0,
             Keyed::Alone | Keyed::Cores => 0,
             Keyed::Singled => 1,
             Keyed::Stacked(layers) => layers,
@@ -561,7 +565,7 @@ impl LiveDashboard {
             whole_mac: self.board_singled().is_some()
                 && !panel.board.alone
                 && !panel.lines.is_empty()
-                && !self.board_awaits(&panel.id),
+                && !awaits,
         }
     }
 
@@ -1390,7 +1394,9 @@ fn board_limits(
         let last = scale.maximum - scale.step / 2.0;
         value > last || (mirrored && value < scale.minimum + scale.step / 2.0)
     };
+    let selector = format!("board-limits:{}", panel.id);
     div()
+        .debug_selector(move || selector)
         .absolute()
         .top_0()
         .left_0()

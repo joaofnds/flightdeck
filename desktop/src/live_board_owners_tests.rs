@@ -642,6 +642,35 @@ mod in_a_window {
     }
 
     #[gpui::test]
+    fn a_graph_that_waits_gives_neither_names_nor_limits(cx: &mut TestAppContext) {
+        // Goal: a graph about to draw shows no dash beside a name, which would say that nothing was
+        // read, and no limit that is made up and jumps once the graph draws.
+        // Method: draw the window once the graph waits and once it drew, and read each time how
+        // many names it gives and whether its limits stand in the window.
+        let mut hour = Hour::open(cx, "owners-bare");
+        let shown = |hour: &mut Hour| {
+            hour.context.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            let names = hour.graph()["lines"].as_array().unwrap().len();
+            (
+                names,
+                hour.context.debug_bounds("board-limits:own").is_some(),
+            )
+        };
+
+        hour.waits();
+        let waiting = shown(&mut hour);
+        hour.context.run_until_parked();
+        let drawn = shown(&mut hour);
+
+        assert_eq!(waiting, (0, false));
+        assert_eq!(drawn, (2, true));
+        hour.close();
+    }
+
+    #[gpui::test]
     fn a_graph_that_waits_long_says_so(cx: &mut TestAppContext) {
         // Goal: a graph of a week, which takes seconds to rank, never looks broken meanwhile.
         // Method: let time pass for a graph that waits, and tick the window.

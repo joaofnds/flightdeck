@@ -116,6 +116,13 @@ impl Board {
             .read_with(&self.context, |page, _| page.board.part)
     }
 
+    /// What the page gives beside the names of the processor and the network.
+    fn parts_read(&self) -> [String; 2] {
+        self.page.read_with(&self.context, |page, _| {
+            [Part::Processor, Part::Network].map(|part| page.simple_part_text(part))
+        })
+    }
+
     /// What the page says over its chart.
     fn said(&self) -> String {
         self.page.read_with(&self.context, |page, _| {
@@ -196,6 +203,30 @@ fn pointing_reads_the_second_and_leaves_the_words_alone(cx: &mut TestAppContext)
 
     assert!(board.shows("simple-part:Processor:–"));
     assert_eq!(board.said(), said);
+    board.close();
+}
+
+#[gpui::test]
+fn a_part_yet_to_be_read_has_no_reading_rather_than_a_dash(cx: &mut TestAppContext) {
+    // Goal: opening the page never says that the Mac gave no reading of what is still being read.
+    // Method: open Apps, which draws the processor and not the network, move to Simple, and read
+    // both parts before the files are read for it and after.
+    let mut board = Board::open_simple(cx, "simple-unread");
+    let mut route = |route: &str| {
+        board.page.update(&mut board.context, |page, cx| {
+            page.switch_route(route);
+            cx.notify();
+        });
+        let parts = board.parts_read();
+        board.context.run_until_parked();
+        (parts, board.parts_read())
+    };
+    route("apps-dashboard");
+
+    let (before, after) = route(SIMPLE_ROUTE);
+
+    assert_eq!(before, ["2.0 cores", ""]);
+    assert_eq!(after, ["2.0 cores", "–"]);
     board.close();
 }
 
