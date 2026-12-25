@@ -4,9 +4,10 @@ use std::sync::Arc;
 use gpui::{Entity, TestAppContext, VisualTestContext};
 use recording_files::lifecycle::{Appender, Recording};
 
+use super::board_rest::next_point_seconds;
 use super::everything_tests::append_tick;
 use super::tests::{HALF_HOUR_SECONDS, HOUR_SECONDS, MORNING, wall_second, window_from_files_on};
-use super::{Chosen, ChosenBy, FilesChart, Level, Points, TooFine};
+use super::{Chosen, ChosenBy, FilesChart, Level, Points, REACH_PLOT_POINTS_MIN, TooFine};
 use crate::live_dashboard::LiveDashboard;
 use crate::live_dashboard::input_tests::close_dashboard_window;
 use crate::live_dashboards::EVERYTHING_ROUTE;
@@ -89,6 +90,34 @@ impl Board {
     fn close(mut self) {
         self.appender.close();
         close_dashboard_window(&mut self.context, &self.page);
+    }
+}
+
+#[test]
+fn charts_rest_no_longer_than_any_of_their_points_takes() {
+    // Goal: no graph of a long range stops because the page waits for a point of another length.
+    // Method: from each second of five minutes, compare the second the charts are read at next
+    // with the end of the point each plot of the board draws then, narrow ones and wide.
+    const READING_SECONDS: u64 = 10;
+    for (length, widest) in [
+        (HOUR_SECONDS, 700),
+        (HOUR_SECONDS, 1_200),
+        (2 * HOUR_SECONDS, 2_000),
+    ] {
+        for newest in MORNING..MORNING + 300 {
+            let next = next_point_seconds(newest, length, (widest, READING_SECONDS));
+
+            assert!(next > newest);
+            assert!(next <= newest + 60);
+            for wide in (REACH_PLOT_POINTS_MIN..=widest).step_by(20) {
+                let width = gpui::px(f32::from(u16::try_from(wide).unwrap()));
+                let span = crate::charts::plot_span_seconds(length, width, READING_SECONDS);
+                assert!(
+                    next <= (newest / span + 1) * span,
+                    "{length} {wide} {newest}"
+                );
+            }
+        }
     }
 }
 

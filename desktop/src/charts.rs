@@ -488,7 +488,7 @@ fn mean_span_seconds(window_span: u64, width: Pixels, stride_seconds: u64) -> u6
     let seconds_per_point = window_span * POINT_SPACING_PIXELS_MIN / width * (1.0 - 1e-4);
     MEAN_SPAN_SECONDS
         .into_iter()
-        .filter(|span| stride_seconds.is_multiple_of(*span) || span.is_multiple_of(stride_seconds))
+        .filter(|span| span_holds_readings(*span, stride_seconds))
         .find(|span| span_seconds_f64(*span) >= seconds_per_point)
         .unwrap_or(MEAN_SPAN_SECONDS_MAX)
 }
@@ -498,6 +498,31 @@ fn mean_span_seconds(window_span: u64, width: Pixels, stride_seconds: u64) -> u6
 pub(crate) fn board_span_seconds(window_span: u64, points_wide: u32) -> u64 {
     let width = num_traits::ToPrimitive::to_f32(&points_wide.max(1)).unwrap_or(f32::MAX);
     mean_span_seconds(window_span, px(width), 1)
+}
+
+/// The seconds the points of a board's charts over `window_span` seconds may stand for on its
+/// plots, the shortest first, where the narrowest and the widest of them are `points_wide` wide and
+/// the readings stand `stride_seconds` apart.
+pub(crate) fn board_spans_seconds(
+    window_span: u64,
+    points_wide: std::ops::RangeInclusive<u32>,
+    stride_seconds: u64,
+) -> impl Iterator<Item = u64> {
+    let drawn = |points_wide: u32| {
+        let width = num_traits::ToPrimitive::to_f32(&points_wide.max(1)).unwrap_or(f32::MAX);
+        mean_span_seconds(window_span, px(width), stride_seconds)
+    };
+    let (shortest, longest) = (drawn(*points_wide.end()), drawn(*points_wide.start()));
+    MEAN_SPAN_SECONDS
+        .into_iter()
+        .filter(move |span| span_holds_readings(*span, stride_seconds))
+        .filter(move |span| (shortest..=longest).contains(span))
+}
+
+/// Whether a point of `span` seconds stands for whole readings `stride_seconds` apart, lying inside
+/// one or holding several.
+fn span_holds_readings(span: u64, stride_seconds: u64) -> bool {
+    stride_seconds.is_multiple_of(span) || span.is_multiple_of(stride_seconds)
 }
 
 /// The seconds each point of `panel`'s lines stands for on a plot `width` wide, none where the

@@ -12,7 +12,7 @@ use recording_files::level::Level;
 use super::work::Selection;
 use super::{
     BoardAlone, Chosen, ChosenBy, FilesChart, FilesError, Laid, LastRead, NEWEST_TRAIL_SECONDS,
-    Page, shown_name, since_epoch,
+    Page, REACH_PLOT_POINTS_MIN, shown_name, since_epoch,
 };
 use crate::live_projection::{files_point_index, page_panels};
 use crate::live_source_mode::SourceMode;
@@ -27,6 +27,22 @@ const NEWEST_REACH_SECONDS: u64 = 60;
 pub(super) struct BoardRest {
     laid: Laid,
     pub(super) seconds: std::ops::Range<u64>,
+}
+
+/// The first second after `newest` at which a point ends on any plot of a board over `length`
+/// seconds, whose widest is `points_wide` wide and whose readings stand `stride_seconds` apart, or
+/// `REST_SECONDS_MAX` after it. A graph whose point waited for that of a wider one stopped until it
+/// came.
+pub(super) fn next_point_seconds(
+    newest: u64,
+    length: u64,
+    (points_wide, stride_seconds): (u32, u64),
+) -> u64 {
+    let widths = REACH_PLOT_POINTS_MIN.min(points_wide)..=points_wide;
+    let spans = crate::charts::board_spans_seconds(length, widths, stride_seconds);
+    // Points end at the multiples of their span.
+    let ends = spans.map(|span| (newest / span + 1) * span);
+    ends.fold(newest + REST_SECONDS_MAX, u64::min)
 }
 
 impl Page {
@@ -125,14 +141,13 @@ impl FilesChart {
         }
 
         let length = self.panels_seconds.end - self.panels_seconds.start;
-        let point = crate::charts::board_span_seconds(length, self.read_width);
-        let point = point.clamp(1, REST_SECONDS_MAX);
-        // Points end at the multiples of their span, and the files hold a second one second later.
+        let stride_seconds = self.graphed().level().span_seconds();
+        // The files hold a second one second later.
         let newest = now_second.saturating_sub(NEWEST_TRAIL_SECONDS);
-        let next = (newest / point + 1) * point + NEWEST_TRAIL_SECONDS;
+        let next = next_point_seconds(newest, length, (self.read_width, stride_seconds));
         Some(BoardRest {
             laid,
-            seconds: now_second..next,
+            seconds: now_second..next + NEWEST_TRAIL_SECONDS,
         })
     }
 
