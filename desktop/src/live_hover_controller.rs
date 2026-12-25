@@ -3,7 +3,7 @@ use std::time::Instant;
 use gpui::{Context, SharedString};
 
 use super::timings::{HoverTiming, HoverTimings};
-use super::{Origin, Preview, Target};
+use super::{Preview, Target};
 use crate::live_dashboard::{ChartHover, LiveDashboard};
 
 /// Where the pointer was last seen. A hover listener trusts a hit test only `InsideWindow`, and
@@ -30,7 +30,7 @@ impl LiveDashboard {
         hovered_at: Instant,
         cx: &mut Context<Self>,
     ) {
-        if !self.set_reading_target(source, target, Origin::Pointer, cx) {
+        if !self.set_reading_target(source, target, cx) {
             return;
         }
 
@@ -45,7 +45,6 @@ impl LiveDashboard {
         &mut self,
         source: SharedString,
         target: Target,
-        origin: Origin,
         cx: &mut Context<Self>,
     ) -> bool {
         // The files bring the hovered second's readings, so a page they draw none of shows none.
@@ -53,14 +52,12 @@ impl LiveDashboard {
             return false;
         }
 
-        let changed = !self.preview.as_ref().is_some_and(|preview| {
+        let shown = self.preview.as_ref();
+        let changed = !shown.is_some_and(|preview| {
             preview.target == target && preview.base_request == self.request
         });
-        let ownership_changed = !self
-            .preview
-            .as_ref()
-            .is_some_and(|preview| preview.source == source && preview.origin == origin);
-        if !changed && !ownership_changed {
+        let kept = !changed && shown.is_some_and(|preview| preview.source == source);
+        if kept {
             return false;
         }
         if changed {
@@ -71,14 +68,10 @@ impl LiveDashboard {
         }
         if let Some(preview) = &mut self.preview {
             preview.source = source;
-            preview.origin = origin;
-            self.chart_hover = match origin {
-                Origin::Pointer => Some(std::rc::Rc::new(ChartHover {
-                    second: preview.target.second,
-                    fraction: std::cell::Cell::new(None),
-                })),
-                Origin::Keyboard => None,
-            };
+            self.chart_hover = Some(std::rc::Rc::new(ChartHover {
+                second: preview.target.second,
+                fraction: std::cell::Cell::new(None),
+            }));
         }
         if changed {
             self.rebuild();
@@ -114,10 +107,6 @@ impl LiveDashboard {
     }
 
     pub(crate) fn clear_reading_target(&mut self, source: &SharedString, cx: &mut Context<Self>) {
-        if self.reading_origin() == Some(Origin::Keyboard) {
-            return;
-        }
-
         if self.reading_target_source() == Some(source) {
             self.end_reading_preview(cx);
         }
@@ -133,9 +122,7 @@ impl LiveDashboard {
     /// that stale position.
     pub(crate) fn pointer_left_window(&mut self, cx: &mut Context<Self>) {
         self.pointer = PointerPlace::OutsideWindow;
-        if self.reading_origin() == Some(Origin::Pointer) {
-            self.end_reading_preview(cx);
-        }
+        self.end_reading_preview(cx);
     }
 
     pub(crate) fn end_reading_preview(&mut self, cx: &mut Context<Self>) {

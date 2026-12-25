@@ -322,7 +322,15 @@ impl LiveDashboard {
             cx.stop_propagation();
             return;
         }
-        let step = match (event.keystroke.key.as_str(), modifiers.platform) {
+        let key = event.keystroke.key.as_str();
+        // A control that has the focus takes a space as a press on it.
+        if key == "space" && !modifiers.modified() && self.page_focused(window, cx) {
+            self.pause(cx);
+            window.prevent_default();
+            cx.stop_propagation();
+            return;
+        }
+        let step = match (key, modifiers.platform) {
             ("z", true) if modifiers.shift => Some(Move::Forward),
             ("z", true) => Some(Move::Back),
             ("left", false) => Some(Move::Earlier),

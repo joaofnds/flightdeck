@@ -481,7 +481,7 @@ impl LiveDashboard {
 
     /// The second Pause holds: none where the page holds a second, so it follows the newest
     /// again, and otherwise the newest second the files hold. Charts that stand under a selection
-    /// or a step don't reach the seconds that came since, so there it is the last they do.
+    /// don't reach the seconds that came since, so there it is the last they do.
     pub(crate) fn pause_target(&self) -> Option<u64> {
         if self.request.second.is_some() {
             return None;
@@ -694,8 +694,8 @@ impl LiveDashboard {
             .role(gpui::Role::Group)
             .aria_label("History inspection")
             .aria_description(
-                "Left and right inspect adjacent seconds, Enter selects the one shown and \
-                 Escape returns to the selection",
+                "Left and right hold the second before and after the one shown, and Escape goes \
+                 back to the latest reading",
             )
             .track_focus(focus)
             .tab_stop(false)
@@ -778,7 +778,7 @@ impl LiveDashboard {
 
 impl LiveDashboard {
     fn resource_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let inspection_focus = self.install_inspection_focus(window, cx);
+        let inspection_focus = self.install_inspection_focus(cx);
         self.board_measure_scroll();
         self.edit_frame(window, cx);
         let body = self.inspection_body(&inspection_focus, cx);
@@ -907,6 +907,12 @@ impl LiveDashboard {
         }
     }
 
+    /// Whether a key goes to the page itself and not to a control on it.
+    pub(crate) fn page_focused(&self, window: &Window, cx: &gpui::App) -> bool {
+        let focused = window.focused(cx);
+        focused.is_none() || focused == self.root_focus
+    }
+
     pub(crate) fn following_live_charts(&self) -> bool {
         self.source() == crate::live_source_mode::SourceMode::Live && self.charts_follow_newest()
     }
@@ -914,10 +920,7 @@ impl LiveDashboard {
     /// Whether each new second moves the charts, as one does in a recording opened while it is
     /// still written.
     pub(crate) fn charts_follow_newest(&self) -> bool {
-        self.request.second.is_none()
-            && !self.displayed_pause()
-            && self.reading_origin() != Some(crate::live_hover::Origin::Keyboard)
-            && self.drag.is_none()
+        self.request.second.is_none() && !self.displayed_pause() && self.drag.is_none()
     }
 }
 

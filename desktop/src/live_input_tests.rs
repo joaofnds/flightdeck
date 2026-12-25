@@ -665,28 +665,28 @@ fn a_drag_too_short_to_zoom_pins_nothing(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn an_arrow_step_shows_the_adjacent_second(cx: &mut TestAppContext) {
-    // Goal: an arrow step on a focused chart shows the second before the one the page shows, as
-    // a hover of it does, and holds no second. Method: step left on Heat and power from the
-    // newest second, then read the second the chart shows, the held second and the charts'
-    // focus.
+fn an_arrow_step_holds_the_adjacent_second(cx: &mut TestAppContext) {
+    // Goal: an arrow step on a focused chart holds the second before the one the page shows, as a
+    // press on a chart there does, so the page never stands still while it says it is live.
+    // Method: step left on Heat and power from the newest second, then read the second the chart
+    // shows, the held second and the charts' focus.
     let mut harness = InputHarness::setup_route(cx, "power-dashboard");
     harness.driver.focus_chart();
 
     harness.driver.press("left");
 
     assert_eq!(harness.driver.shown_second(), Some(OPENED_SECOND - 2));
-    assert_eq!(harness.driver.requested_second(), None);
+    assert_eq!(harness.driver.pinned_second(), Some(OPENED_SECOND - 2));
     assert!(harness.driver.inspection_has_focus());
     harness.teardown();
 }
 
 #[gpui::test]
-fn steps_from_a_held_second_walk_back_from_it_and_keep_the_hold(cx: &mut TestAppContext) {
-    // Goal: steps on a page that holds a second move from the held second, not from the newest
-    // one, and then from the second each shows, and let go of nothing. Method: click the second
-    // before the newest on Heat and power's chart, step left twice, then read the second the
-    // chart shows and the held second.
+fn steps_from_a_held_second_take_the_hold_along(cx: &mut TestAppContext) {
+    // Goal: steps on a page that holds a second move the hold from it, not from the newest one,
+    // so the line stands at the second the page reads.
+    // Method: click the second before the newest on Heat and power's chart, step left twice, then
+    // read the second the chart shows and the held second.
     let mut harness = InputHarness::setup_route(cx, "power-dashboard");
     harness.driver.pin_previous_second();
     harness.driver.focus_chart();
@@ -695,7 +695,7 @@ fn steps_from_a_held_second_walk_back_from_it_and_keep_the_hold(cx: &mut TestApp
     harness.driver.press("left");
 
     assert_eq!(harness.driver.shown_second(), Some(OPENED_SECOND - 4));
-    assert_eq!(harness.driver.pinned_second(), Some(OPENED_SECOND - 2));
+    assert_eq!(harness.driver.pinned_second(), Some(OPENED_SECOND - 4));
     harness.teardown();
 }
 
@@ -739,27 +739,9 @@ fn a_second_arrow_step_moves_from_the_second_the_first_showed(cx: &mut TestAppCo
 }
 
 #[gpui::test]
-fn enter_holds_the_second_an_arrow_step_showed(cx: &mut TestAppContext) {
-    // Goal: Enter holds the stepped second as a click does, so the keyboard reaches a hold too,
-    // and the page goes on showing it with the charts' focus kept. Method: step left from the
-    // newest second, press Enter, then read the held second, the second the chart shows and
-    // the charts' focus.
-    let mut harness = InputHarness::setup_route(cx, "power-dashboard");
-    harness.driver.focus_chart();
-    harness.driver.press("left");
-
-    harness.driver.press("enter");
-
-    assert_eq!(harness.driver.pinned_second(), Some(OPENED_SECOND - 2));
-    assert_eq!(harness.driver.shown_second(), Some(OPENED_SECOND - 2));
-    assert!(harness.driver.inspection_has_focus());
-    harness.teardown();
-}
-
-#[gpui::test]
-fn moving_focus_off_the_charts_returns_an_arrow_step_to_the_newest_second(cx: &mut TestAppContext) {
-    // Goal: a step lasts while the charts hold focus, as a keyboard inspection of the CPU
-    // history does, so the page does not stay on a second nobody is inspecting.
+fn moving_focus_off_the_charts_keeps_the_second_an_arrow_step_held(cx: &mut TestAppContext) {
+    // Goal: a second stepped to stays while the user goes on to another control, as one pressed
+    // on a chart does.
     // Method: step left from the newest second, move focus to the next control with Tab, then
     // read the second the chart shows.
     let mut harness = InputHarness::setup_route(cx, "power-dashboard");
@@ -770,13 +752,13 @@ fn moving_focus_off_the_charts_returns_an_arrow_step_to_the_newest_second(cx: &m
     harness.driver.dispatch_tab();
 
     assert!(!harness.driver.inspection_has_focus());
-    assert_eq!(harness.driver.shown_second(), Some(OPENED_SECOND - 1));
+    assert_eq!(harness.driver.shown_second(), Some(OPENED_SECOND - 2));
     harness.teardown();
 }
 
 #[gpui::test]
 fn escape_returns_an_arrow_step_to_the_newest_second(cx: &mut TestAppContext) {
-    // Goal: Escape leaves the stepped second and shows the newest second again, holding none.
+    // Goal: Escape lets go of the stepped second and shows the newest second again.
     // Method: step left from the newest second, press Escape, then read the second the chart
     // shows and the held second.
     let mut harness = InputHarness::setup_route(cx, "power-dashboard");
@@ -787,6 +769,31 @@ fn escape_returns_an_arrow_step_to_the_newest_second(cx: &mut TestAppContext) {
 
     assert_eq!(harness.driver.shown_second(), Some(OPENED_SECOND - 1));
     assert_eq!(harness.driver.pinned_second(), None);
+    assert_eq!(harness.driver.requested_second(), None);
+    harness.teardown();
+}
+
+#[gpui::test]
+fn a_space_pauses_the_page_and_lets_it_go_on(cx: &mut TestAppContext) {
+    // Goal: Space pauses and resumes as it does wherever something plays, and presses a control
+    // that has the focus instead.
+    // Method: press Space as the window opens and again with a chart in focus, then with the focus
+    // on the tab of the first page, and read whether the page holds a second after each.
+    let mut harness = InputHarness::setup_route(cx, "power-dashboard");
+    harness.driver.activate_window();
+
+    harness.driver.press("space");
+    let paused = harness.driver.requested_second();
+    harness.driver.focus_chart();
+    harness.driver.press("space");
+    let resumed = harness.driver.requested_second();
+    harness.driver.context.update(gpui::Window::blur);
+    harness.driver.dispatch_tab();
+    harness.driver.press("space");
+
+    assert_eq!(paused, Some(OPENED_SECOND - 1));
+    assert_eq!(resumed, None);
+    assert_eq!(harness.driver.requested_second(), None);
     harness.teardown();
 }
 

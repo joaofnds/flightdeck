@@ -5,7 +5,6 @@ use std::time::UNIX_EPOCH;
 use gpui::{Context, Window};
 
 use super::LiveDashboard;
-use crate::live_hover::Origin;
 use crate::live_plot::{Begin, Cover, Motion, motion_reduced};
 
 impl LiveDashboard {
@@ -29,7 +28,7 @@ impl LiveDashboard {
             read: self.files_reach(),
             stride_seconds: self.files_stride_seconds(),
             motion,
-            picked: self.displayed_pin().or(self.chart_stepped_second()),
+            picked: self.displayed_pin(),
             widths: self.board_plot_widths(),
             layered: visible && !self.edit_moving() && !Cover::raised(cx),
             scale: window.scale_factor(),
@@ -38,11 +37,10 @@ impl LiveDashboard {
     }
 
     /// Keeps the seconds the charts show from where they are when the user begins to select a
-    /// stretch or to step, since the files would otherwise go on to the newest and leave the
-    /// charts without what they show.
+    /// stretch, since the files would otherwise go on to the newest and leave the charts without
+    /// what they show.
     fn charts_stand(&mut self) {
-        let steps = self.reading_origin() == Some(Origin::Keyboard);
-        if self.hold.is_some() || !(self.drag.is_some() || steps) {
+        if self.hold.is_some() || self.drag.is_none() {
             self.stands = None;
         } else if self.stands.is_none() {
             self.stands = self.files_anchor();

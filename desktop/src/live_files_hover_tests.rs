@@ -97,17 +97,12 @@ fn reduced_motion_checks_the_reading_that_replaces_the_hover_on_append(cx: &mut 
 }
 
 #[gpui::test]
-fn arrow_steps_show_each_second_before_checking_the_last_one(cx: &mut TestAppContext) {
-    // Step twice inside one repeat interval. Even a poll before paint must
-    // leave both previews on the plotted readings until the keys stop.
+fn arrow_steps_show_and_mark_each_second_at_once(cx: &mut TestAppContext) {
+    // Goal: holding an arrow key down shows each second it passes, with the line standing there,
+    // without waiting for the files, which are read for the last one too.
+    // Method: step twice inside one repeat interval, with a poll before each paint.
     let path = recording_path("files-step-watched");
     let (_recording, page, mut context) = watched(cx, path);
-    let reads = |context: &VisualTestContext| {
-        page.read_with(context, |page, _| {
-            super::tests::page_files_read(page.files_chart.as_ref().unwrap())
-        })
-    };
-    let before = reads(&context);
 
     for (second, temperature) in [(MORNING + 1, 55.0), (MORNING, 50.0)] {
         page.update(&mut context, |page, cx| {
@@ -117,16 +112,15 @@ fn arrow_steps_show_each_second_before_checking_the_last_one(cx: &mut TestAppCon
         context.run_until_parked();
         page.read_with(&context, |page, _| {
             assert_eq!(page.shown_second(), Some(second));
+            assert_eq!(page.pinned_second(), Some(second));
             assert_eq!(temperature_shown(page), Some(temperature));
         });
-        assert_eq!(reads(&context), before);
         context.executor().advance_clock(Duration::from_millis(20));
     }
 
     context.executor().advance_clock(Duration::from_secs(1));
     context.run_until_parked();
-    assert!(reads(&context) > before);
-    assert!(!page.read_with(&context, |page, _| page.preview_awaiting_reply()));
+    assert!(page.read_with(&context, |page, _| page.held_reading().unwrap().complete));
     close_dashboard_window(&mut context, &page);
 }
 

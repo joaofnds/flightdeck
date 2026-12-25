@@ -442,18 +442,13 @@ impl LiveDashboard {
             let first = finished.page.reach_seconds.start;
             let changed = self.publish_page(finished);
             if let Some(preview) = &self.preview
-                && preview.origin == crate::live_hover::Origin::Pointer
                 && preview.target.second < first
                 && self.hold.is_none()
                 && matches!(selection.laid, Laid::Newest(_))
                 && preview.target.reading == crate::live_hover::TargetReading::SecondAlone
             {
-                self.set_reading_target(
-                    preview.source.clone(),
-                    super::Target::of_second(first),
-                    preview.origin,
-                    cx,
-                );
+                let source = preview.source.clone();
+                self.set_reading_target(source, super::Target::of_second(first), cx);
             }
             if changed {
                 cx.notify();

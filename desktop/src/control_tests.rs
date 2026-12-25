@@ -1684,11 +1684,11 @@ fn drag_range_refuses_a_stretch_too_short_to_show(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn step_shows_the_second_beside_the_one_shown(cx: &mut TestAppContext) {
-    // Goal: step back shows the second before the one the charts show, as a Left arrow on a
+fn step_holds_the_second_beside_the_one_shown(cx: &mut TestAppContext) {
+    // Goal: step back holds the second before the one the charts show, as a Left arrow on a
     // chart does, and step forward the one after it.
     // Method: record three seconds of every reading, whose processor chart has no reading at the
-    // first, send step back twice and step forward once, and read the stepped second and the
+    // first, send step back twice and step forward once, and read the held second and the
     // chart's reading from page after each.
     let mut harness = ControlHarness::setup(cx);
     harness.driver.draw_every_reading_to(10_000);
@@ -1700,66 +1700,10 @@ fn step_shows_the_second_beside_the_one_shown(cx: &mut TestAppContext) {
     harness.driver.result("step forward");
     let forward = harness.driver.page();
 
-    assert_eq!(back["step_second"], 9_998);
+    assert_eq!(back["held_second"], 9_998);
     assert!(back["hover_second"].is_null());
     assert_eq!(back_reading, "No reading");
-    assert_eq!(forward["step_second"], 9_999);
-    harness.teardown();
-}
-
-#[gpui::test]
-fn step_hold_holds_the_second_a_step_shows(cx: &mut TestAppContext) {
-    // Goal: step hold holds the second a step shows, as Enter on a chart does.
-    // Method: record three seconds of every reading, step back once, send step hold,
-    // and read the held second and the stepped second from page.
-    let mut harness = ControlHarness::setup(cx);
-    harness.driver.draw_every_reading_to(10_000);
-    harness.driver.result("step back");
-
-    harness.driver.result("step hold");
-
-    let page = harness.driver.page();
-    assert_eq!(page["held_second"], 9_999);
-    assert!(page["step_second"].is_null());
-    harness.teardown();
-}
-
-#[gpui::test]
-fn step_end_leaves_the_second_a_step_shows(cx: &mut TestAppContext) {
-    // Goal: step end leaves the second a step shows, as Escape on a chart does, so the page
-    // shows the newest second again and holds none.
-    // Method: record three seconds of every reading, step back twice to the second the processor
-    // chart has no reading at, send step end, and read page.
-    let mut harness = ControlHarness::setup(cx);
-    harness.driver.draw_every_reading_to(10_000);
-    harness.driver.result("step back");
-    harness.driver.result("step back");
-
-    harness.driver.result("step end");
-
-    let page = harness.driver.page();
-    assert!(page["step_second"].is_null());
-    assert!(page["held_second"].is_null());
-    let graph = harness.driver.graph("board-cpu");
-    assert_eq!(graph["reading"], "7.2 of 18 cores now");
-    harness.teardown();
-}
-
-#[gpui::test]
-fn step_refuses_to_hold_or_end_a_step_the_charts_do_not_show(cx: &mut TestAppContext) {
-    // Goal: step hold and step end refuse while the charts show no step, as Enter and Escape
-    // on a chart then do nothing.
-    // Method: record three seconds of every reading, and read the reply to each
-    // command sent with no step before it.
-    let mut harness = ControlHarness::setup(cx);
-    harness.driver.draw_every_reading_to(10_000);
-
-    let hold = harness.driver.send("step hold");
-    let end = harness.driver.send("step end");
-
-    let refusal = r#"{"ok":false,"error":"the charts show no step"}"#;
-    assert_eq!(hold.as_deref(), Some(refusal));
-    assert_eq!(end.as_deref(), Some(refusal));
+    assert_eq!(forward["held_second"], 9_999);
     harness.teardown();
 }
 
@@ -1801,10 +1745,7 @@ fn step_refuses_a_word_that_names_no_step(cx: &mut TestAppContext) {
 
     assert_eq!(
         reply.as_deref(),
-        Some(
-            "{\"ok\":false,\"error\":\"unknown step \\\"sideways\\\"; use back, forward, hold \
-             or end\"}"
-        )
+        Some("{\"ok\":false,\"error\":\"unknown step \\\"sideways\\\"; use back or forward\"}")
     );
     harness.teardown();
 }

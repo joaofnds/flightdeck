@@ -5,7 +5,7 @@
 use gpui::Context;
 
 use super::LiveDashboard;
-use crate::live_hover::{Origin, Preview, Target};
+use crate::live_hover::{Preview, Target};
 use crate::live_request::Request;
 
 /// The held second's reading, and where the charts were drawn when it was held.
@@ -47,13 +47,12 @@ impl LiveDashboard {
         Some(self.range_anchor()?.context_last)
     }
 
-    /// The held second's reading of `target`: the hover's of it, where the pointer or a key shows
+    /// The held second's reading of `target`: the hover's of it, where the pointer shows
     /// it on the same page, so the hold keeps what the files read for the hover, and otherwise a
     /// new one, which the files complete as they read it.
     fn hold_reading(&mut self, target: Target) -> Preview {
         let mut fresh = Preview::of(&self.request, target);
         fresh.source = crate::live_chart_view::SELECTION_SOURCE.into();
-        fresh.origin = Origin::Keyboard;
         match self.preview.take() {
             Some(hovered) => {
                 self.hover_ended(&hovered);
@@ -99,8 +98,8 @@ impl LiveDashboard {
 }
 
 /// The held second's reading: the hover's of it, where the hover shows the same second of the
-/// same page as `request`, and otherwise `fresh`. It takes `fresh`'s source and origin, since
-/// the hold shows it from now on.
+/// same page as `request`, and otherwise `fresh`. It takes `fresh`'s source, since the
+/// hold shows it from now on.
 fn hold_adopt(hovered: Preview, fresh: Preview, request: &Request) -> Preview {
     if hovered.target != fresh.target {
         return fresh;
@@ -111,7 +110,6 @@ fn hold_adopt(hovered: Preview, fresh: Preview, request: &Request) -> Preview {
 
     Preview {
         source: fresh.source,
-        origin: fresh.origin,
         base_request: request.clone(),
         hover_start: None,
         ..hovered

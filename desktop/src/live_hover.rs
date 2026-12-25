@@ -9,12 +9,6 @@ mod geometry;
 #[path = "live_hover_timings.rs"]
 pub(crate) mod timings;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Origin {
-    Pointer,
-    Keyboard,
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub struct Target {
     pub second: u64,
@@ -30,11 +24,10 @@ pub enum TargetReading {
     Name(ReadingName),
 }
 
-/// The readings of a second the page shows in place of those it follows: a hover's, a key's
-/// step, or a held second's, which the files complete as they read it.
+/// The readings of a second the page shows in place of those it follows: a hover's or a
+/// held second's, which the files complete as they read it.
 pub struct Preview {
     pub source: gpui::SharedString,
-    pub origin: Origin,
     pub target: Target,
     /// The page's request when the preview began, which a change of the page ends it at.
     pub base_request: crate::live_request::Request,
@@ -84,7 +77,6 @@ impl Preview {
     pub fn of(request: &crate::live_request::Request, target: Target) -> Self {
         Self {
             source: gpui::SharedString::default(),
-            origin: Origin::Pointer,
             target,
             base_request: request.clone(),
             complete: false,
@@ -102,9 +94,5 @@ impl LiveDashboard {
 
     pub(crate) fn reading_target_source(&self) -> Option<&gpui::SharedString> {
         self.shown_preview().map(|preview| &preview.source)
-    }
-
-    pub(crate) fn reading_origin(&self) -> Option<Origin> {
-        self.shown_preview().map(|preview| preview.origin)
     }
 }

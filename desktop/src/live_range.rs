@@ -7,7 +7,6 @@ use num_traits::ToPrimitive;
 
 use crate::charts;
 use crate::live_dashboard::{Drag, LiveDashboard};
-use crate::live_hover::Origin;
 use crate::live_plot::time::Axis;
 use crate::time_range::{Range, SHORTEST_SECONDS};
 
@@ -87,9 +86,7 @@ impl LiveDashboard {
         self.drag_move_at(&chart, second, cx);
 
         if moved {
-            if self.reading_origin() == Some(Origin::Pointer) {
-                self.end_reading_preview(cx);
-            }
+            self.end_reading_preview(cx);
             self.chart_pointer = Some(position);
             cx.notify();
         }
@@ -179,9 +176,6 @@ impl LiveDashboard {
     /// it, as on the CPU history where one second holds several.
     fn drag_end_hovered(&self, chart: &str) -> Option<crate::live_hover::Target> {
         let preview = self.preview.as_ref()?;
-        if preview.origin != Origin::Pointer {
-            return None;
-        }
         if preview.source.as_ref() != chart {
             return None;
         }

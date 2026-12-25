@@ -226,10 +226,9 @@ them, which `scroll X Y DELTA_Y` brings up.
 `drag-range PANEL_ID FROM_SECOND TO_SECOND` shows the stretch between two seconds as dragging
 over the chart does. Each refuses a second outside the range the charts show. While a drag is held,
 `page` answers under `selecting` what the card at the pointer says of the stretch.
-`step back|forward` moves one chart point left or right, as the arrow keys do.
-On a summary chart, narrow the range to an hour or less to step by single seconds.
-`page` answers the preview under `step_second`. `step hold` holds that second, as
-Enter does, and `step end` leaves it, as Escape does.
+`step back|forward` holds the chart point left or right of the one shown, as the arrow keys do on
+a chart, and `page` answers it under `held_second`. On a summary chart, narrow the range to an hour
+or less to step by single seconds.
 `range MINUTES` shows that many minutes, and `page` answers them under `range_minutes`.
 `condense average|busiest|highest` has every graph show that of the seconds each of its points
 stands for, as the list beside the strip does. `page` answers the one in use under `condense`, and
@@ -684,7 +683,7 @@ its Data table, which gives each line's mean and highest over the range. Each Ap
 range of an hour or less.
 
 Click a chart to pause at a second, use the arrow keys to step between seconds,
-and Go to latest reading to follow the live Mac again.
+and Go to latest reading, or Escape, to follow the live Mac again. Space pauses and goes on.
 
 Open an App in the table into its programs and a program into its processes, each with the
 readings of the table's columns, and press a process for its card. **Processes** lists the

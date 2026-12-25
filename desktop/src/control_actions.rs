@@ -367,39 +367,25 @@ fn execute_retry_recording(cx: &mut App) -> Result<Value, String> {
     Ok(Value::Null)
 }
 
-/// Steps along the charts as the keys on a chart do: back and forward show the second before and
-/// after the one shown, as Left and Right do, hold holds the second a step shows, as Enter does,
-/// and end leaves it, as Escape does.
+/// Steps along the charts as the keys on a chart do: back and forward hold the second before and
+/// after the one shown, as Left and Right do.
 fn execute_step(
     words: &[&str],
     dashboard: &Entity<LiveDashboard>,
     window: &mut Window,
     cx: &mut App,
 ) -> Result<Value, String> {
-    let press = word(words, 1)?;
-    match press {
-        "back" | "forward" => {
-            if dashboard.read(cx).plots.drawn_ids().is_empty() {
-                return Err("the window draws no chart to step along".into());
-            }
-        }
-        "end" | "hold" => {
-            if dashboard.read(cx).chart_stepped_second().is_none() {
-                return Err("the charts show no step".into());
-            }
-        }
-        _ => {
-            return Err(format!(
-                "unknown step {press:?}; use back, forward, hold or end"
-            ));
-        }
+    let delta = match word(words, 1)? {
+        "back" => -1,
+        "forward" => 1,
+        step => return Err(format!("unknown step {step:?}; use back or forward")),
+    };
+    if dashboard.read(cx).plots.drawn_ids().is_empty() {
+        return Err("the window draws no chart to step along".into());
     }
 
-    dashboard.update(cx, |dashboard, cx| match press {
-        "back" => dashboard.chart_accessible_step(-1, window, cx),
-        "forward" => dashboard.chart_accessible_step(1, window, cx),
-        "hold" => dashboard.chart_step_select(cx),
-        _ => dashboard.end_reading_preview(cx),
+    dashboard.update(cx, |dashboard, cx| {
+        dashboard.chart_accessible_step(delta, window, cx);
     });
     Ok(Value::Null)
 }

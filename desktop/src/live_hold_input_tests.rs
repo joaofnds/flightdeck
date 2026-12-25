@@ -337,12 +337,13 @@ fn a_live_window_shown_before_the_next_tick_leaves_its_hover_behind(cx: &mut Tes
 fn a_pinned_window_shown_before_the_next_tick_returns_to_its_exact_reading(
     cx: &mut TestAppContext,
 ) {
-    // Hold A's peak, step away by keyboard and hide briefly while the live recording grows.
+    // Hold A's peak, point at the second before it and hide briefly while the live recording
+    // grows.
     let mut harness = open_over_readings(cx, EVERYTHING_ROUTE, &busy_at_held());
     harness.driver.hold_maximum_of_app_a();
     let peak = harness.driver.cpu_reading_at(HELD);
     let drawn = harness.driver.view_window();
-    harness.driver.step_left();
+    harness.driver.hover_second_on("board-cpu-plot", HELD - 1);
     assert_eq!(harness.driver.page_shown_second(), Some(HELD - 1));
 
     harness

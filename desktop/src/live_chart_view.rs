@@ -11,7 +11,6 @@ use crate::chart_axes::clock;
 use crate::charts;
 use crate::data::Panel;
 use crate::live_dashboard::LiveDashboard;
-use crate::live_hover::Origin;
 use crate::live_plot::{Look, Placed};
 use crate::live_projection::BOARD_PANELS_MAX;
 
@@ -51,9 +50,6 @@ impl PaintedPlot {
             && self.recording.as_deref() == page.files_shown_recording()
     }
 }
-
-/// The source of the readings an arrow step on a chart shows.
-const CHART_STEP_SOURCE: &str = "chart-step";
 
 /// The source of the readings a selection shows of its second while the reader reads it.
 pub(crate) const SELECTION_SOURCE: &str = "selection";
@@ -369,8 +365,7 @@ impl LiveDashboard {
         plot: (Rc<PaintedPlot>, Rc<Placed>),
         cx: &mut Context<Self>,
     ) {
-        let hovered = self.reading_target_source() == Some(&source)
-            && self.reading_origin() == Some(Origin::Pointer);
+        let hovered = self.reading_target_source() == Some(&source);
         if let Some(position) = self.chart_pointer
             && hovered
             && self.charts_follow_newest()
@@ -415,8 +410,7 @@ impl LiveDashboard {
             .role(gpui::Role::Slider)
             .aria_label(format!("{} history inspection", panel.title))
             .aria_description(
-                "Left and right inspect adjacent seconds. Enter selects the one shown. \
-                 Unavailable readings are gaps.",
+                "Left and right hold the second before and after. Unavailable readings are gaps.",
             )
             .when_some(second.and_then(|value| value.to_f64()), |chart, value| {
                 chart.aria_numeric_value(value).aria_numeric_value_step(1.0)
@@ -469,12 +463,12 @@ impl LiveDashboard {
         if let Some(delta) = crate::live_controls::keyboard_step(event) {
             self.chart_step(delta, cx);
         } else {
-            if self.chart_stepped_second().is_none() {
+            if event.keystroke.modifiers.modified() {
                 return;
             }
             match event.keystroke.key.as_str() {
-                "enter" => self.chart_step_select(cx),
-                "escape" => self.end_reading_preview(cx),
+                "space" => self.pause(cx),
+                "escape" if self.displayed_pause() => self.pause(cx),
                 _ => return,
             }
         }
@@ -484,8 +478,8 @@ impl LiveDashboard {
         cx.stop_propagation();
     }
 
-    /// Steps as an arrow key does, for a screen reader, and focuses the charts as a key press on
-    /// them does, so that moving focus away ends the step.
+    /// Steps as an arrow key does, for a screen reader, and focuses the charts, so that the arrow
+    /// keys go on from there.
     pub(crate) fn chart_accessible_step(
         &mut self,
         delta: i64,
@@ -518,14 +512,13 @@ impl LiveDashboard {
         }
     }
 
-    /// Shows the second `delta` seconds from the one shown, as a hover of it does: from the
-    /// second a step shows, the held second, or the newest second the charts show. Where the charts
-    /// read spans, a step moves a point. A step stops at the edges of the window the charts show,
-    /// as a hover does.
+    /// Holds the second `delta` seconds from the held one, or from the newest the charts show, as a
+    /// press on a chart there does. Where the charts read spans, a step moves a point. A step stops
+    /// at the edges of the window the charts show, as a hover does.
     pub(crate) fn chart_step(&mut self, delta: i64, cx: &mut Context<Self>) {
-        let shown = self.chart_stepped_second().or(self.request.second);
         let newest = self.plots.newest(cx.background_executor().now());
-        let Some(shown) = shown.or(newest.or(self.files_newest_second())) else {
+        let shown = self.request.second.or(newest);
+        let Some(shown) = shown.or(self.files_newest_second()) else {
             return;
         };
         let next = if self.files_read_spans() {
@@ -540,51 +533,16 @@ impl LiveDashboard {
             .view_window()
             .is_some_and(|window| window.contains(next))
         {
-            let target = crate::live_hover::Target::of_second(next);
-            self.set_reading_target(CHART_STEP_SOURCE.into(), target, Origin::Keyboard, cx);
+            self.pin_second(next, cx);
         }
     }
 
-    /// Pins the second an arrow step shows, which then reads it with its context.
-    pub(crate) fn chart_step_select(&mut self, cx: &mut Context<Self>) {
-        let Some(second) = self.chart_stepped_second() else {
-            return;
-        };
-
-        self.pin_second(second, cx);
-    }
-
-    /// The charts' focus, watched so a step ends when the charts lose it, as a keyboard
-    /// inspection of the CPU history does.
-    pub(crate) fn install_inspection_focus(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> gpui::FocusHandle {
-        if let Some(focus) = &self.inspection_focus {
-            return focus.clone();
-        }
-
-        let focus = cx.focus_handle();
-        cx.on_blur(&focus, window, |this, _, cx| {
-            if this.chart_stepped_second().is_some() {
-                this.end_reading_preview(cx);
-            }
-        })
-        .detach();
-        self.inspection_focus = Some(focus.clone());
-
-        focus
-    }
-
-    /// The second an arrow step on a chart shows, while it shows one.
-    pub(crate) fn chart_stepped_second(&self) -> Option<u64> {
-        let preview = self.preview.as_ref()?;
-        if preview.source.as_ref() != CHART_STEP_SOURCE {
-            return None;
-        }
-
-        Some(preview.target.second)
+    /// The charts' focus, under which an arrow key steps along them.
+    pub(crate) fn install_inspection_focus(&mut self, cx: &mut Context<Self>) -> gpui::FocusHandle {
+        let focus = self
+            .inspection_focus
+            .get_or_insert_with(|| cx.focus_handle());
+        focus.clone()
     }
 }
 

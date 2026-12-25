@@ -2,7 +2,6 @@ use std::rc::Rc;
 
 use gpui::{Pixels, SharedString};
 
-use super::Origin;
 use crate::live_dashboard::LiveDashboard;
 
 impl LiveDashboard {
@@ -31,10 +30,6 @@ impl LiveDashboard {
     ) -> Option<impl gpui::IntoElement> {
         use gpui::prelude::*;
         let preview = self.preview.as_ref()?;
-        if preview.origin != Origin::Pointer {
-            return None;
-        }
-
         if preview.source != source {
             return None;
         }
@@ -95,7 +90,7 @@ impl LiveDashboard {
 
         self.viewport_size = size;
         if let Some(preview) = &mut self.preview {
-            preview.retarget_geometry = preview.origin == Origin::Pointer;
+            preview.retarget_geometry = true;
         }
     }
 
