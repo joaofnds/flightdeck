@@ -8,12 +8,14 @@ use super::{number, panel_clock};
 use crate::data::Panel;
 
 /// The brightness of a core at rest, a third busy, two thirds and all of it. The first still
-/// stands out from the module, since a core at rest was read and a missing reading was not.
+/// stands out from the module, since a core at rest was read and a missing reading was not. The
+/// last stays well below the white of the Mac's lines and its text, since a busy Mac fills the
+/// whole plot with it and would outshine every graph beside it.
 const BUSY: [[f32; 3]; 4] = [
-    [46.0, 50.0, 59.0],
-    [82.0, 88.0, 101.0],
-    [152.0, 159.0, 173.0],
-    [241.0, 242.0, 245.0],
+    [44.0, 48.0, 57.0],
+    [76.0, 82.0, 95.0],
+    [119.0, 126.0, 141.0],
+    [174.0, 181.0, 195.0],
 ];
 /// The room between the cores of two performance levels.
 const LEVEL_GAP: f32 = 6.0;

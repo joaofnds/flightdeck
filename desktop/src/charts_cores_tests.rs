@@ -54,7 +54,7 @@ fn a_busier_core_is_brighter() {
         .collect();
 
     assert!(colors.is_sorted());
-    assert_eq!(colors[0], 0x002e_323b);
-    assert_eq!(colors[10], 0x00f1_f2f5);
+    assert_eq!(colors[0], 0x002c_3039);
+    assert_eq!(colors[10], 0x00ae_b5c3);
     assert_eq!(core_color(140.0), colors[10]);
 }
