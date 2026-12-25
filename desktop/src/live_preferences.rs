@@ -1,7 +1,7 @@
 //! What the user set in the live window and expects to find again: where the window stands
 //! and how large it is, the page it shows, the stretch of time the charts show, and how each
-//! dashboard is arranged. One file holds them, so they outlast closing the window and quitting
-//! the app.
+//! dashboard is arranged. With them stands the color each App had first, by which the user knows
+//! it. One file holds them, so they outlast closing the window and quitting the app.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use crate::charts::condense::Condense;
 use crate::live_dashboard::LiveDashboard;
 use crate::live_dashboards::EVERYTHING_ROUTE;
+use crate::live_projection::files_projection::{COLORS_KEPT_BYTES_MAX, ColorsKept};
 use crate::live_routes::ROUTES;
 use crate::performance::DEFAULT_PAGE;
 use crate::time_range::Range;
@@ -37,7 +38,7 @@ const WINDOW_SIDE_MAX: f32 = 32_768.0;
 /// The most kept of how the user arranged the dashboards, as the file holds it.
 const DASHBOARDS_BYTES_MAX: usize = 128 * 1024;
 
-const _: () = assert!(DASHBOARDS_BYTES_MAX + 4096 < FILE_BYTES_MAX);
+const _: () = assert!(DASHBOARDS_BYTES_MAX + COLORS_KEPT_BYTES_MAX + 4096 < FILE_BYTES_MAX);
 const _: () = assert!(WINDOW_SIDE_MIN < WINDOW_SIDE_MAX);
 
 /// Reads the preferences at `path` and keeps them for every live window this run opens.
@@ -133,6 +134,12 @@ pub(super) fn condense(cx: &App) -> Condense {
     word.and_then(Condense::of_word).unwrap_or_default()
 }
 
+/// The color each App had first, by the App's name, none where no run drew one.
+pub(super) fn app_colors(cx: &App) -> ColorsKept {
+    let store = cx.try_global::<Store>();
+    store.map_or_else(ColorsKept::new, |store| store.current.app_colors.clone())
+}
+
 /// Where a live window opens: where the last one stood, at its size there, or centered at
 /// `default` when no window was kept. A window whose display is gone, or no longer holds its
 /// corner, opens centered at the size it was kept at.
@@ -217,6 +224,9 @@ pub(super) fn remember(dashboard: &LiveDashboard, cx: &mut App) {
         .current
         .remember_view(&dashboard.request.route, dashboard.range);
     store.current.remember_condense(dashboard.board.condense);
+    if let Some(colors) = dashboard.files_app_colors() {
+        store.current.app_colors = colors.board_kept();
+    }
     for (route, kept) in dashboard.board.kept_each() {
         store.current.remember_dashboard(route, kept);
     }
@@ -275,6 +285,8 @@ struct Preferences {
     /// the page that shows it reads it, since a later Flightdeck may have written it.
     #[serde(default)]
     dashboards: BTreeMap<String, serde_json::Value>,
+    #[serde(default)]
+    app_colors: ColorsKept,
 }
 
 impl Preferences {

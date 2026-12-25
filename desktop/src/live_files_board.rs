@@ -1,6 +1,6 @@
 //! The Apps of a board, in its stacked graphs and its table. The graphs share one color for each
 //! App, so a color means the same App in every graph and in the table.
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 use std::ops::Range;
 
 use recording_files::ReadError;
@@ -14,6 +14,8 @@ use crate::live_graphs::{Graph, Graphs, Split};
 
 #[path = "live_files_board_asked.rs"]
 mod asked;
+#[path = "live_files_board_kept.rs"]
+mod kept;
 #[path = "live_files_board_leaders.rs"]
 mod leaders;
 #[path = "live_files_board_stack.rs"]
@@ -22,13 +24,15 @@ mod stack;
 mod table;
 
 pub use asked::{BoardAsked, board_rankings};
+pub use kept::{COLORS_KEPT_BYTES_MAX, ColorsKept};
 use leaders::{Leaders, slides};
 pub use stack::{NO_APP, owner_name};
 pub(super) use stack::{NO_OWNER_KEY, StackObservations, StackPoint};
 pub use table::{BoardApp, BoardTable, Opened, TABLE_MEASURES, TableList, TableListed};
 pub(super) use table::{TableRead, table_ranks_at, table_ranks_in};
 
-/// The colors the Apps of a board share, the first for the App that leads its first chart.
+/// The colors the Apps of a board share, the first for the App that led its first chart the first
+/// time the user saw one.
 const COLORS: [&str; 10] = [
     "#5b9bff", "#ffb552", "#4fd0e0", "#e79be8", "#a9cc62", "#ff8b61", "#b58cff", "#e6d56a",
     "#79dcae", "#c9a27a",
@@ -153,9 +157,9 @@ const FIRSTS_MAX: usize = 100;
 struct Holders {
     /// By the color's place in the palette, none for one nobody holds.
     held: Vec<Option<Holder>>,
-    /// The place of the color each owner had first, the last owner to get one at the end. It is
-    /// the owner's own, to have again wherever another isn't using it.
-    firsts: VecDeque<(AppKeyed, usize)>,
+    /// The color each owner had first. It is the owner's own, to have again wherever another isn't
+    /// using it.
+    firsts: BTreeMap<AppKeyed, First>,
     /// How many times colors were given out.
     turns: u64,
 }
@@ -164,6 +168,14 @@ struct Holders {
 struct Holder {
     owner: AppKeyed,
     /// The turn a chart last drew it in.
+    drawn: u64,
+}
+
+#[derive(Clone)]
+struct First {
+    /// The color's place in the palette.
+    place: usize,
+    /// The turn a chart last drew the owner in, zero where none has since the app started.
     drawn: u64,
 }
 
@@ -198,12 +210,22 @@ impl Holders {
                 owner: owner.clone(),
                 drawn: self.turns,
             });
-            if self.first(owner).is_none() {
-                self.firsts.push_back((owner.clone(), place));
+            let first = First { place, drawn: 0 };
+            self.firsts.entry(owner.clone()).or_insert(first).drawn = self.turns;
+        }
+        self.give_forgets();
+        assert!(self.firsts.len() <= FIRSTS_MAX);
+    }
+
+    /// Forgets the first color of those no chart drew for longest, past as many as are remembered.
+    fn give_forgets(&mut self) {
+        let forgotten = self.firsts.len().saturating_sub(FIRSTS_MAX);
+        for _ in 0..forgotten {
+            let longest = self.firsts.iter().min_by_key(|(_, first)| first.drawn);
+            if let Some(owner) = longest.map(|(owner, _)| owner.clone()) {
+                self.firsts.remove(&owner);
             }
         }
-        let forgotten = self.firsts.len().saturating_sub(FIRSTS_MAX);
-        self.firsts.drain(..forgotten);
     }
 
     /// The place in the palette of the color each of `wanted` gets, no two the same.
@@ -246,8 +268,7 @@ impl Holders {
 
     /// The place of the color `owner` had first.
     fn first(&self, owner: &AppKeyed) -> Option<usize> {
-        let first = self.firsts.iter().find(|(first, _)| first == owner);
-        first.map(|&(_, place)| place)
+        self.firsts.get(owner).map(|first| first.place)
     }
 }
 

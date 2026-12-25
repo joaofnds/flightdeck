@@ -1,4 +1,4 @@
-use super::{AppKeyed, BoardColors, COLORS, KeyKind};
+use super::{AppKeyed, BoardColors, COLORS, FIRSTS_MAX, KeyKind};
 
 fn app(name: &str) -> (KeyKind, Vec<u8>) {
     (KeyKind::Bundle, name.as_bytes().to_vec())
@@ -166,4 +166,70 @@ fn a_returning_app_leaves_a_color_that_is_drawn() {
 
     assert_eq!(colors.color((late.0, &late.1)), Some(COLORS[0]));
     assert_eq!(colors.color((names[0].0, &names[0].1)), Some(COLORS[1]));
+}
+
+#[test]
+fn an_app_has_its_color_again_in_the_next_run() {
+    // Goal: no App changes color because the user quit Flightdeck, whichever leads then.
+    // Method: fill every color, keep them, and have the next run draw the Apps in reverse.
+    let mut colors = BoardColors::default();
+    let names: Vec<_> = (0..COLORS.len())
+        .map(|index| app(&index.to_string()))
+        .collect();
+    colors.apps.give(&names, COLORS.len(), false);
+
+    let mut next = BoardColors::of_kept(&colors.kept());
+    let reversed: Vec<_> = names.iter().rev().cloned().collect();
+    next.apps.give(&reversed, COLORS.len(), false);
+
+    let held: Vec<_> = names
+        .iter()
+        .map(|app| next.color((app.0, &app.1)))
+        .collect();
+    assert_eq!(held, COLORS.map(Some));
+}
+
+#[test]
+fn a_color_only_a_later_flightdeck_has_is_given_anew() {
+    // Goal: going back to an older Flightdeck draws every App, each in one of its own colors.
+    // Method: read a file with a kind of App, a color and a name this build does not know.
+    let kept = [
+        ("site:example.com", COLORS[1]),
+        ("executable:node", "#123456"),
+        ("rustc", COLORS[2]),
+        ("bundle:Safari", COLORS[3]),
+    ];
+    let kept = kept.map(|(name, color)| (name.to_owned(), color.to_owned()));
+
+    let mut colors = BoardColors::of_kept(&kept.into());
+    colors
+        .apps
+        .give(&[app("Mail"), app("Safari")], COLORS.len(), false);
+
+    assert_eq!(colors.color((KeyKind::Bundle, b"Safari")), Some(COLORS[3]));
+    assert_eq!(colors.color((KeyKind::Bundle, b"Mail")), Some(COLORS[0]));
+    assert_eq!(colors.kept().len(), 2);
+}
+
+#[test]
+fn an_app_drawn_often_outlives_the_many_drawn_once() {
+    // Goal: the tools of a build, each with a name of its own, cannot take the color of an App the
+    // user sees all day.
+    // Method: draw one App in every other turn, and between them more Apps than are remembered.
+    let mut colors = BoardColors::default();
+    let often = app("often");
+    colors
+        .apps
+        .give(std::slice::from_ref(&often), COLORS.len(), false);
+    let first = colors.color((often.0, &often.1));
+    for index in 0..=FIRSTS_MAX {
+        let once = app(&format!("once {index}"));
+        colors.apps.give(&[once, often.clone()], COLORS.len(), true);
+    }
+
+    let next = BoardColors::of_kept(&colors.kept());
+
+    assert_eq!(next.apps.firsts.len(), FIRSTS_MAX);
+    let place = next.apps.first(&often).map(|place| COLORS[place]);
+    assert_eq!(place, first);
 }

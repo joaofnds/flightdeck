@@ -55,8 +55,8 @@ screen for whoever wants to watch the commands at work.
 `just desktop-automation` builds the app, `flightctl` and the helpers the app starts beside it.
 `flightctl --start FOLDER` starts the app with a hidden window, recording into `FOLDER/recording`,
 taking commands on `FOLDER/control.sock` and writing its output to `FOLDER/flightdeck.log`. It keeps
-the page, the range, the window's place and the arranged dashboards in `FOLDER/preferences.json`, so
-a second start in the same folder opens as the first was left. It answers the socket and the app's
+the page, the range, the window's place, the arranged dashboards and each App's color in
+`FOLDER/preferences.json`, so a second start in the same folder opens as the first was left. It answers the socket and the app's
 pid, then the replies to any commands given with it, and leaves the app running, so later runs drive
 it through `--socket` until `quit`. It refuses a folder whose app still takes commands, and a folder
 whose socket path is longer than macOS allows. A run that ends in `quit` returns once the app has

@@ -25,8 +25,9 @@ mod peaks;
 
 pub(super) use board::board_total_lines;
 pub use board::{
-    BoardApp, BoardAsked, BoardLeaders, BoardRanks, BoardTable, NO_APP, Opened, TABLE_MEASURES,
-    TableList, TableListed, app_measures, board_leader, board_ranked, board_rankings, owner_name,
+    BoardApp, BoardAsked, BoardLeaders, BoardRanks, BoardTable, COLORS_KEPT_BYTES_MAX, ColorsKept,
+    NO_APP, Opened, TABLE_MEASURES, TableList, TableListed, app_measures, board_leader,
+    board_ranked, board_rankings, owner_name,
 };
 use board::{TableRead, table_ranks_at, table_ranks_in};
 /// An App as the files key it.
@@ -99,6 +100,27 @@ pub struct AppColors {
 }
 
 impl AppColors {
+    /// The colors the board's Apps had first, for the next run to give them again.
+    pub fn board_kept(&self) -> ColorsKept {
+        self.board.kept()
+    }
+
+    /// The colors of charts that drew nothing yet, with each App of `kept` to have its own.
+    #[must_use]
+    pub fn of_kept(kept: &ColorsKept) -> Self {
+        Self {
+            board: board::BoardColors::of_kept(kept),
+        }
+    }
+
+    /// The colors over another recording, whose Apps have those they have in this one.
+    #[must_use]
+    pub fn elsewhere(&self) -> Self {
+        Self {
+            board: self.board.elsewhere(),
+        }
+    }
+
     /// The board's stacked charts of `points`, whose biggest are `leaders`.
     pub fn board_apps(
         &mut self,

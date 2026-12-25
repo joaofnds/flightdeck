@@ -28,9 +28,10 @@ pub(crate) mod tests;
 
 use apps::board_total_lines;
 pub use apps::{
-    AppColors, AppKeyed, BoardApp, BoardAsked, BoardLeaders, BoardRanks, BoardTable, NO_APP,
-    Opened, OwnersDrawn, TABLE_MEASURES, TableList, TableListed, app_display_name, app_measures,
-    app_name, apps_question, board_leader, board_ranked, board_rankings, owner_name,
+    AppColors, AppKeyed, BoardApp, BoardAsked, BoardLeaders, BoardRanks, BoardTable,
+    COLORS_KEPT_BYTES_MAX, ColorsKept, NO_APP, Opened, OwnersDrawn, TABLE_MEASURES, TableList,
+    TableListed, app_display_name, app_measures, app_name, apps_question, board_leader,
+    board_ranked, board_rankings, owner_name,
 };
 
 /// The width of a chart's plot at the default window, in a Retina display's device pixels

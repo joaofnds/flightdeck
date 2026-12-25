@@ -1,11 +1,15 @@
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui::{App, AppContext, Pixels, Size, TestAppContext, px, size};
+use recording_files::lifecycle::Recording;
 
 use super::super::recording_process::{Configuration, RecordingProcess};
 use super::*;
 use crate::live_dashboard::LiveDashboard;
+use crate::live_projection::files_projection::tests::append_every_reading_of_apps;
 use crate::time_range::Range;
 
 #[gpui::test]
@@ -316,6 +320,45 @@ fn a_launch_opens_the_window_as_the_last_run_left_it(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_launch_draws_each_app_in_the_color_of_the_last_run(cx: &mut TestAppContext) {
+    // Goal: an App the user knows by its color has it after quitting and after an update.
+    // Method: draw two Apps and close the window, trade their colors in the file, read it again as
+    // a launch does, and read the colors the window draws them in and keeps.
+    let mut harness = BackgroundHarness::setup(cx);
+    let recording = Recording::open(&harness.root.join("recording")).unwrap();
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    append_every_reading_of_apps(&recording, [1; 16], now.as_secs() - 10, 2);
+    harness.keep_preferences();
+    harness.launch(None);
+    harness.remember();
+    harness.close_windows();
+    let mut saved = harness.saved_preferences();
+    let colors: BTreeMap<String, String> =
+        serde_json::from_value(saved["app_colors"].clone()).unwrap();
+    let [(first, blue), (second, amber)] =
+        colors.into_iter().collect::<Vec<_>>().try_into().unwrap();
+    assert_ne!(blue, amber);
+    let traded = serde_json::json!({ first: amber, second: blue });
+    saved["app_colors"] = traded.clone();
+    std::fs::write(harness.preferences_path(), saved.to_string()).unwrap();
+
+    harness.keep_preferences();
+    harness.launch(None);
+
+    let drawn = harness.dashboard(|dashboard| {
+        let mut panels = dashboard.panels.iter();
+        let panel = panels.find(|panel| panel.id == "board-cpu");
+        let lines = panel.unwrap().lines.iter();
+        let colors = lines.filter(|line| line.legend_id.is_some());
+        colors.map(|line| line.color.clone()).collect::<Vec<_>>()
+    });
+    assert_eq!(drawn, [amber, blue]);
+    harness.remember();
+    assert_eq!(harness.saved_preferences()["app_colors"], traded);
+    harness.teardown();
+}
+
+#[gpui::test]
 fn a_launch_that_names_a_range_opens_the_window_at_it(cx: &mut TestAppContext) {
     // Goal: a range named with --minutes opens the window at it, though the user left another.
     // Method: pick the last five minutes and close the window, read the file again as a launch
@@ -499,6 +542,19 @@ impl BackgroundHarness {
         let path = self.preferences_path();
         self.cx
             .update(|cx| super::super::preferences::install(path, cx));
+    }
+
+    /// Keeps what the open window shows, as its tick does.
+    fn remember(&mut self) {
+        let window = self.cx.read(|cx| cx.windows()[0]);
+        self.cx
+            .update_window(window, |view, _, cx| {
+                let dashboard = view.downcast::<LiveDashboard>().unwrap();
+                dashboard.update(cx, |dashboard, cx| {
+                    super::super::preferences::remember(dashboard, cx);
+                });
+            })
+            .unwrap();
     }
 
     fn preferences_path(&self) -> PathBuf {

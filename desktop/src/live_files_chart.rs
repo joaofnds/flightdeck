@@ -26,7 +26,7 @@ use crate::data::Panel;
 use crate::live_graphs::{Graph, Graphs, shipped};
 use crate::live_hover::{Preview, Target};
 use crate::live_projection::files_projection::{
-    AppColors, files_points_highest, files_points_mean, files_whole_spans,
+    AppColors, ColorsKept, files_points_highest, files_points_mean, files_whole_spans,
 };
 use crate::live_projection::{
     AppKeyed, BesideLines, BoardLeaders, BoardTable, OwnersDrawn, PLOT_PIXELS, Shown, TableList,
@@ -775,6 +775,15 @@ impl LiveDashboard {
         Some(&self.files_chart_shown()?.app_colors)
     }
 
+    /// Gives each App of `kept`, which an earlier run drew, its color again once a chart draws it.
+    pub(crate) fn files_colors_restore(&mut self, kept: &ColorsKept) {
+        if let Some(chart) = &mut self.files_chart {
+            assert!(chart.last_read == LastRead::Pending);
+            assert!(!chart.work.pending());
+            chart.app_colors = AppColors::of_kept(kept);
+        }
+    }
+
     /// Line `name` of the board's chart `id` at the newest second alone, where the page chose no
     /// other. None where the charts draw that second themselves.
     pub(crate) fn files_board_now(&self, id: &str, name: &str) -> Option<&crate::data::Line> {
@@ -1447,6 +1456,7 @@ impl FilesChart {
         self.seconds_reader.discard_open_parts();
         self.owners_reader.discard_open_parts();
         let mut next = Self::new(recording);
+        next.app_colors = self.app_colors.elsewhere();
         next.window.plot_points = self.window.plot_points;
         next.window.signal.clone_from(&self.window.signal);
         let now = (self.window.clock)();
@@ -1454,10 +1464,11 @@ impl FilesChart {
         next
     }
 
-    /// Reads the files of `recording` in place of those it read, keeping nothing read of them and
-    /// all the window keeps.
+    /// Reads the files of `recording` in place of those it read, keeping nothing read of them but
+    /// each App's color, and all the window keeps.
     fn reopen(&mut self, recording: PathBuf) {
         let mut reopened = Self::new(recording);
+        reopened.app_colors = self.app_colors.elsewhere();
         std::mem::swap(&mut reopened.window, &mut self.window);
 
         *self = reopened;
