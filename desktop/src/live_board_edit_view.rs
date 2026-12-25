@@ -17,6 +17,8 @@ use crate::live_graphs::module_id;
 const COLUMN_LINE: u32 = 0xffff_ff0b;
 const LANDING: u32 = 0xffff_ff14;
 const REMOVE_SIZE: f32 = 24.0;
+/// What the parts over one module share the pointer by.
+const OVER: &str = "edit-module";
 const GRIP_SIZE: f32 = 26.0;
 const GRIP_MARK: f32 = 14.0;
 /// The room at the right of a module's heading that its remove button takes.
@@ -68,6 +70,7 @@ impl LiveDashboard {
 
         let over = div()
             .id(gpui::SharedString::from(format!("edit-{id}")))
+            .group(OVER)
             .debug_selector(move || format!("edit-module:{id}"))
             .role(gpui::Role::Group)
             .aria_label(label)
@@ -190,7 +193,8 @@ fn size_grip(module: &Module, cx: &Context<LiveDashboard>) -> Div {
         .size(px(GRIP_SIZE))
         .cursor(CursorStyle::ResizeUpLeftDownRight)
         .on_mouse_down(MouseButton::Left, press(module, Grip::Size, cx))
-        // It traces the corner itself, since the last time label of a graph ends right beside it.
+        // It traces the corner itself, since the last time label of a graph ends right beside it,
+        // and stays faint but on the module under the pointer, since every module carries one.
         .child(
             div()
                 .absolute()
@@ -200,7 +204,8 @@ fn size_grip(module: &Module, cx: &Context<LiveDashboard>) -> Div {
                 .border_r_2()
                 .border_b_2()
                 .rounded_br(px(MODULE_RADIUS))
-                .border_color(rgb(ink::VALUE)),
+                .border_color(rgb(ink::EDGE))
+                .group_hover(OVER, |mark| mark.border_color(rgb(ink::VALUE))),
         )
 }
 

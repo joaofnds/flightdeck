@@ -114,12 +114,12 @@ impl LiveDashboard {
             .flex_shrink_0()
             .items_center()
             .gap(px(4.0))
-            // They look like an undo and a redo, so they stand here only once there is one to do.
-            // The controls past them hold still.
+            // They look like an undo and a redo, so they stand here only once there is one to do,
+            // and never while the user arranges the page. The controls past them hold still.
             .children(
                 [Move::Back, Move::Forward]
                     .into_iter()
-                    .filter(|step| self.time_move_leads(*step))
+                    .filter(|step| self.edit().is_none() && self.time_move_leads(*step))
                     .map(|step| self.board_move(step, cx)),
             )
             .child(self.board_move(Move::Earlier, cx))

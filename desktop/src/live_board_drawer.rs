@@ -1,12 +1,13 @@
 //! The list of what a dashboard can show, beside it while the user arranges it. Each graph draws
 //! its own readings small, so the user picks by what it would show.
 use gpui::{
-    AnyElement, Bounds, Context, Div, IntoElement, Pixels, Stateful, div, point, prelude::*, px,
-    relative, rgb, size,
+    AnyElement, Bounds, Context, Div, IntoElement, PathBuilder, Pixels, Stateful, Window, canvas,
+    div, point, prelude::*, px, relative, rgb, size,
 };
 
 use crate::charts;
 use crate::live_board::{Module, ink};
+use crate::live_chart_view::simple_view::flow_view::ribbon;
 use crate::live_dashboard::{DRAWER_MARGIN, DRAWER_WIDTH, LiveDashboard};
 use crate::live_graphs::{Drawing, Graphs, module_id};
 
@@ -28,7 +29,8 @@ const VIEW_MARGIN: f32 = 80.0;
 const TABLE_GROUP: &str = "Apps";
 /// The heading of the graphs whose description gives them none.
 const OTHER_GROUP: &str = "Other";
-/// How long the meters of the table's tile are, as shares of its width.
+/// How long the meters of the table's tile are, as shares of its width, and how tall the bands of
+/// Where it went's.
 const SKETCH: [f32; 3] = [1.0, 0.55, 0.3];
 
 /// The drawer's headings and tiles, each with where it stands from the top.
@@ -258,28 +260,36 @@ fn tile_notice(text: &str) -> Div {
         .child(text.to_owned())
 }
 
-/// Bands from one bar to three, as Where it went draws them.
-fn flow_sketch() -> Div {
-    let bar = |share: f32| div().w_full().h(relative(share)).bg(rgb(ink::OTHER_APPS));
-    let ends = SKETCH.map(|share| bar(share / SKETCH.iter().sum::<f32>() * 0.8));
-    div()
-        .absolute()
-        .left(px(TILE_PADDING))
-        .right(px(TILE_PADDING))
-        .bottom(px(TILE_PADDING))
-        .h(px(TILE_CHART_HEIGHT - TILE_PADDING))
-        .flex()
-        .gap(px(2.0))
-        .child(div().w(relative(0.4)).h_full().bg(rgb(ink::VALUE)))
-        .child(
-            div()
-                .flex_1()
-                .h_full()
-                .flex()
-                .flex_col()
-                .justify_between()
-                .children(ends),
-        )
+/// Bands that part from one bar, as Where it went draws them.
+fn flow_sketch() -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        |bounds, (), window, _| flow_sketch_paint(bounds, window),
+    )
+    .absolute()
+    .left(px(TILE_PADDING))
+    .right(px(TILE_PADDING))
+    .bottom(px(TILE_PADDING))
+    .h(px(TILE_CHART_HEIGHT - TILE_PADDING))
+}
+
+fn flow_sketch_paint(bounds: Bounds<Pixels>, window: &mut Window) {
+    const GAP: f32 = 3.0;
+    let bands = bounds.size.height - px(2.0 * GAP);
+    let whole = SKETCH.iter().sum::<f32>();
+    let (mut leaves, mut arrives) = (bounds.top() + px(GAP), bounds.top());
+    for (share, color) in SKETCH.iter().zip([ink::VALUE, ink::LABEL, ink::OTHER_APPS]) {
+        let height = bands * (share / whole);
+        let mut path = PathBuilder::fill();
+        let ends = (leaves..leaves + height, arrives..arrives + height);
+        ribbon(&mut path, bounds.left()..bounds.right(), ends);
+        match path.build() {
+            Ok(path) => window.paint_path(path, rgb(color)),
+            Err(error) => eprintln!("Sketch of Where it went: {error}"),
+        }
+        leaves += height;
+        arrives += height + px(GAP);
+    }
 }
 
 /// Rows of times and words, as What happened draws them.

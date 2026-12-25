@@ -556,22 +556,12 @@ fn band_path(
     band: &Band,
     (bounds, reach): (Bounds<Pixels>, Reach),
 ) -> Option<Path<Pixels>> {
-    let place = |x: Pixels, y: f32| point(bounds.left() + x, bounds.top() + px(TOP + y));
-    let (from, to) = (reach.from + px(END_WIDTH), reach.to);
-    let middle = (from + to) / 2.0;
-    path.move_to(place(from, band.leaves.start));
-    path.cubic_bezier_to(
-        place(to, band.arrives.start),
-        place(middle, band.leaves.start),
-        place(middle, band.arrives.start),
-    );
-    path.line_to(place(to, band.arrives.end));
-    path.cubic_bezier_to(
-        place(from, band.leaves.end),
-        place(middle, band.arrives.end),
-        place(middle, band.leaves.end),
-    );
-    path.close();
+    let down = |end: &Range<f32>| {
+        let top = bounds.top() + px(TOP);
+        top + px(end.start)..top + px(end.end)
+    };
+    let across = bounds.left() + reach.from + px(END_WIDTH)..bounds.left() + reach.to;
+    ribbon(&mut path, across, (down(&band.leaves), down(&band.arrives)));
     match path.build() {
         Ok(path) => Some(path),
         Err(error) => {
@@ -579,4 +569,26 @@ fn band_path(
             None
         }
     }
+}
+
+/// Outlines a band `across` the window that runs level where it `leaves` and where it `arrives`.
+pub(crate) fn ribbon(
+    path: &mut PathBuilder,
+    across: Range<Pixels>,
+    (leaves, arrives): (Range<Pixels>, Range<Pixels>),
+) {
+    let middle = (across.start + across.end) / 2.0;
+    path.move_to(point(across.start, leaves.start));
+    path.cubic_bezier_to(
+        point(across.end, arrives.start),
+        point(middle, leaves.start),
+        point(middle, arrives.start),
+    );
+    path.line_to(point(across.end, arrives.end));
+    path.cubic_bezier_to(
+        point(across.start, leaves.end),
+        point(middle, arrives.end),
+        point(middle, leaves.end),
+    );
+    path.close();
 }
