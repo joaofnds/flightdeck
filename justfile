@@ -183,12 +183,14 @@ desktop-files files: sweep
 # start the root workspace's files-mode collector, with recording_build beside it, from the
 # profile they were built in, so the recipe builds those first. The tests without the automation
 # feature go first, since each run of the tests builds target/debug/flightdeck anew, and the
-# build the recipe leaves there is then the one that takes commands.
+# build the recipe leaves there is then the one that takes commands. The second run is set in
+# India's time zone, which is not CI's, so a test that expects the time of the Mac it was written
+# on fails here and not first on another Mac.
 desktop-test: sweep
     cargo build --locked -p collector --bin collector --bin recording_build --bin recording_play
     cargo test --locked --manifest-path desktop/Cargo.toml --no-default-features \
         --bin flightdeck --test control_recording
-    cargo test --locked --manifest-path desktop/Cargo.toml
+    TZ=Asia/Kolkata cargo test --locked --manifest-path desktop/Cargo.toml
     cargo run --locked --manifest-path desktop/Cargo.toml --bin text_backend_check -- --check
 
 # It loads a job into launchd, shows a window for about half a minute and takes the screen for a

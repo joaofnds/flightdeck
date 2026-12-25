@@ -14,6 +14,7 @@ use super::{
     CommandSender, HOLD_UNCHARTED, MEASUREMENTS_OFF, SCROLL_UNMOVED, command_channel, failure,
     install, range_word,
 };
+use crate::chart_axes::{clock, interval_text};
 use crate::live_dashboard::LiveDashboard;
 use crate::live_projection::files_projection::tests::{
     append_every_reading_of_apps, appender_start, cpu_second_at, recording_path,
@@ -1378,7 +1379,7 @@ fn the_page_reports_the_highest_reading_the_hover_card_names(cx: &mut TestAppCon
     driver.result("hover board-cpu 9999");
 
     let highest = driver.page()["hover_highest"].clone();
-    let time = crate::chart_axes::clock(9_999, true);
+    let time = clock(9_999, true);
     assert_eq!(highest, format!("Whole Mac reached 7.2 at {time}"));
     harness.teardown();
 }
@@ -1976,6 +1977,7 @@ fn process_find_lists_the_processes_of_the_range(cx: &mut TestAppContext) {
     harness.driver.result("wait");
 
     let search = harness.driver.page()["process"].clone();
+    let seen = format!("{} – {}", clock(9_998, true), clock(10_000, true));
     assert!(before["process"].is_null());
     let apps = before["board"]["apps"]["rows"].as_array().unwrap();
     let colors: Vec<_> = apps.iter().map(|app| &app["color"]).collect();
@@ -1992,7 +1994,7 @@ fn process_find_lists_the_processes_of_the_range(cx: &mut TestAppContext) {
                 "context": "Alpha",
                 "cpu_time": "20 ms",
                 "memory_highest": "6 MB",
-                "seen": "03:46:38 – 03:46:40",
+                "seen": seen,
                 "color": "#5b9bff",
                 "pid": 101,
                 "id": 101,
@@ -2003,7 +2005,7 @@ fn process_find_lists_the_processes_of_the_range(cx: &mut TestAppContext) {
                 "context": "Every",
                 "cpu_time": "10 ms",
                 "memory_highest": "3 MB",
-                "seen": "03:46:38 – 03:46:40",
+                "seen": seen,
                 "color": "#ffb552",
                 "pid": 100,
                 "id": 100,
@@ -2046,7 +2048,7 @@ fn process_open_shows_the_counters_of_a_listed_process(cx: &mut TestAppContext) 
             "minimum_reason": null,
             "placement": null,
             "rate": "No recorded exit · 1.0% of one core · 2 measured · 1 unavailable",
-            "ran": "03:46:38 – 03:46:40",
+            "ran": format!("{} – {}", clock(9_998, true), clock(10_000, true)),
             "cpu_time": "20 ms, 10 ms of it in the kernel",
             "memory_highest": "6 MB",
             "power": "<0.01 W",
@@ -2905,7 +2907,8 @@ fn a_dashboard_of_a_long_range_searches_its_newest_hour(cx: &mut TestAppContext)
     let search = driver.page()["process"].clone();
     assert_eq!(search["newest_hour_alone"], true);
     let interval = search["interval"].as_str().unwrap();
-    assert!(interval.starts_with("From 00:00 to 01:00"), "{interval}");
+    let hour = interval_text(&(169_200..172_800));
+    assert!(interval.starts_with(&format!("From {hour}")), "{interval}");
     harness.teardown();
 }
 
