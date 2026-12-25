@@ -1,6 +1,6 @@
 //! Where it went: what the whole Mac used of a part, split into a band for each App, and the band
 //! of the App that used most into its programs. Of an App singled out it splits only what that one
-//! used, or sets it beside all the others where it ran one program. This file works out how tall
+//! used, or sets it beside the others where it ran one program. This file works out how tall
 //! each band is and where it ends. It draws nothing.
 use std::ops::Range;
 
@@ -13,6 +13,8 @@ use crate::live_simple::Heard;
 pub(crate) const REST: &str = "All other apps";
 /// What the processes beside one singled out are called together.
 pub(crate) const REST_PROCESSES: &str = "All other processes";
+/// The most Apps named beside one singled out, past which their bands draw the eye from its own.
+const OTHERS_MAX: usize = 6;
 const PROGRAMS_REST: &str = "Other programs";
 /// What the program named as its App is called beside it.
 pub(crate) const MAIN_PROGRAM: &str = "Main program";
@@ -110,19 +112,33 @@ pub(crate) fn shares(lines: &[Heard], room: f32) -> Vec<Share> {
     shares
 }
 
-/// What all the others, `name`, used beside the only share of `shares`, of what they and it used
-/// together, `whole`. Alone, a share would fill the module and say nothing of how much it is. None
-/// beside several shares, and none where that one used all of it.
-pub(crate) fn beside(shares: &[Share], name: &str, whole: f32) -> Option<Share> {
+/// What the others used beside the only share of `shares`, which alone would fill the module and
+/// say nothing of how much of the Mac's work it is: the biggest of `others` by name, the largest
+/// first, and the rest together as `rest`. Each is gray, since the one singled out has the only
+/// color. None beside several shares, and none where that one used all of it.
+pub(crate) fn beside(shares: &[Share], mut others: Vec<(String, f32)>, rest: &str) -> Vec<Share> {
     let [singled] = shares else {
-        return None;
+        return Vec::new();
     };
-    let value = whole - singled.value;
-    (value > whole * SHARE_MIN).then(|| Share {
-        name: name.to_owned(),
-        color: ink::OTHER_APPS,
-        value,
-    })
+    let whole = singled.value + others.iter().map(|(_, value)| value).sum::<f32>();
+    let least = whole * SHARE_MIN;
+    others.sort_by(|(_, left), (_, right)| right.total_cmp(left));
+    let large = others.iter().filter(|(_, value)| *value > least).count();
+    let named = large.min(OTHERS_MAX);
+    let left: f32 = others[named..].iter().map(|(_, value)| value).sum();
+    others.truncate(named);
+    if left > least {
+        others.push((rest.to_owned(), left));
+    }
+
+    let others = others.into_iter();
+    others
+        .map(|(name, value)| Share {
+            name,
+            color: ink::OTHER_APPS,
+            value,
+        })
+        .collect()
 }
 
 /// The App of `lines`, those `shares` split, that used most.

@@ -1,5 +1,6 @@
 use super::{Band, Inner, REST, Share, bands, beside, busiest, inner, shares};
 use crate::charts::facts::LineFacts;
+use crate::live_board::ink;
 use crate::live_simple::Heard;
 
 const TOLERANCE: f32 = 0.01;
@@ -295,20 +296,45 @@ fn an_app_of_one_program_or_on_a_quiet_mac_is_not_split() {
 }
 
 #[test]
-fn a_share_alone_is_set_beside_all_the_others() {
-    // Goal: an App singled out shows how much of the Mac's work it did, not one slab of color.
-    // Method: set one App beside what every App used, then one that used all of it, and then a
-    // split that names several.
+fn a_share_alone_is_set_beside_the_biggest_of_the_others() {
+    // Goal: an App singled out shows how much of the Mac's work it did, and what did the rest.
+    // Method: set one App beside eight others, one of them too small for a band.
+    let alone = shares(&[heard("rustc", 1.0)], 300.0);
+    let others = [3.0, 9.0, 2.0, 8.0, 7.0, 6.0, 5.0, 0.01];
+    let others = others.map(|value| (format!("app {value}"), value)).to_vec();
+
+    let beside = beside(&alone, others, REST);
+
+    let read: Vec<(&str, f32)> = beside
+        .iter()
+        .map(|share| (share.name.as_str(), share.value))
+        .collect();
+    let named = [9.0, 8.0, 7.0, 6.0, 5.0, 3.0].map(|value| (format!("app {value}"), value));
+    let (last, first) = read.split_last().unwrap();
+    assert!(
+        first
+            .iter()
+            .copied()
+            .eq(named.iter().map(|(name, value)| (name.as_str(), *value)))
+    );
+    assert_eq!(last.0, REST);
+    assert!((last.1 - 2.01).abs() < TOLERANCE);
+    assert!(beside.iter().all(|share| share.color == ink::OTHER_APPS));
+}
+
+#[test]
+fn a_share_that_is_all_of_it_or_one_of_several_has_none_beside_it() {
+    // Goal: the module names no others where there are none to name.
+    // Method: set an App beside nothing, beside the rounding two reads of the same seconds may
+    // differ by, and then a split that names several beside more.
     let alone = shares(&[heard("rustc", 0.75)], 300.0);
-
-    let others = beside(&alone, REST, 5.0).expect("others used the rest");
-    assert_eq!(others.name, REST);
-    assert!((others.value - 4.25).abs() < TOLERANCE);
-
-    assert_eq!(beside(&alone, REST, 0.75), None);
-    // Two reads of the same seconds may differ by a rounding.
-    assert_eq!(beside(&alone, REST, 0.7499), None);
-
     let several = shares(&chart(&[("node", 2.0), ("rustc", 3.0)], 1.0, 0.5), 300.0);
-    assert_eq!(beside(&several, REST, 6.5), None);
+
+    let nothing = beside(&alone, Vec::new(), REST);
+    let rounding = beside(&alone, vec![("node".into(), 0.0001)], REST);
+    let named = beside(&several, vec![("git".into(), 1.0)], REST);
+
+    assert!(nothing.is_empty());
+    assert!(rounding.is_empty());
+    assert!(named.is_empty());
 }

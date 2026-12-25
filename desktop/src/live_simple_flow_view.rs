@@ -7,6 +7,8 @@ use gpui::{
     Stateful, Window, canvas, div, fill, point, prelude::*, px, rgb, rgba, size,
 };
 use num_traits::ToPrimitive;
+use recording_files::apps::KeyKind;
+use recording_files::read::OwnerProcess;
 
 use super::super::board_view::{board_notice, module_heading};
 use crate::charts;
@@ -226,11 +228,17 @@ impl LiveDashboard {
         }
     }
 
-    /// The App the chart of `part` calls `name`, none for a layer of several.
+    /// The App the chart of `part` calls `name`, or the table where the chart draws one alone, none
+    /// for a layer of several.
     fn flow_app(&self, part: Part, name: &str) -> Option<AppKeyed> {
         let panel = self.board_panel(part.chart())?;
-        let layer = panel.lines.iter().position(|line| line.name == name)?;
-        self.board_app_at(part.chart(), layer).cloned()
+        if let Some(layer) = panel.lines.iter().position(|line| line.name == name) {
+            return self.board_app_at(part.chart(), layer).cloned();
+        }
+        self.board_singled()?;
+        let mut apps = self.files_board_apps()?.apps.iter();
+        let named = apps.find(|app| app.name == name)?;
+        Some(named.key.clone())
     }
 
     /// The parts the module can split, the one it does chosen.
@@ -277,25 +285,53 @@ impl LiveDashboard {
         let awaits_programs = inner.is_none() && self.board_singled_app().is_some();
         let inner = inner.unwrap_or_default();
         if !awaits_programs && inner.of(0).is_empty() {
-            let (name, whole) = self.flow_whole(part);
-            shares.extend(whole.and_then(|whole| flow::beside(&shares, name, whole)));
+            let (others, rest) = self.flow_others(part, &shares);
+            shares.extend(flow::beside(&shares, others, rest));
         }
         (shares, inner)
     }
 
-    /// What every App used of `part`, and what those beside the one singled out are called.
-    fn flow_whole(&self, part: Part) -> (&'static str, Option<f32>) {
-        let name = if self.board_singled_app().is_some() {
-            flow::REST
-        } else {
-            flow::REST_PROCESSES
+    /// What each App but the one singled out used of `part`, and what the smallest are called
+    /// together. A process singled out leaves its own App what the App's other processes used. The
+    /// table knows that App only by the program it runs, so beside a process of a bundle all the
+    /// others are one.
+    fn flow_others(&self, part: Part, shares: &[Share]) -> (Vec<(String, f32)>, &'static str) {
+        let read = self.board_singled().zip(part.column());
+        let (Some(((kind, key), column)), Some(table), [singled]) =
+            (read, self.files_board_apps(), shares)
+        else {
+            return (Vec::new(), flow::REST);
         };
-        let whole = part.column().zip(self.files_board_apps());
-        let whole = whole.and_then(|(column, table)| {
-            let read = table.apps.iter().filter_map(|app| column.graphed(app));
-            read.sum::<f64>().to_f32()
+        let process = OwnerProcess::of(*kind, key);
+        let own = process.as_ref().map_or((*kind, key.as_slice()), |process| {
+            (KeyKind::Executable, process.executable_name)
         });
-        (name, whole)
+        let (mut others, mut left) = (Vec::with_capacity(table.apps.len()), None);
+        for app in &table.apps {
+            let value = column.graphed(app).and_then(|value| value.to_f32());
+            let value = value.unwrap_or(0.0);
+            if (app.key.0, app.key.1.as_slice()) == own {
+                left = Some((
+                    format!("Other {} processes", app.name),
+                    value - singled.value,
+                ));
+            } else {
+                others.push((app.name.clone(), value));
+            }
+        }
+        if process.is_none() {
+            return (others, flow::REST);
+        }
+        if let Some((name, value)) = left {
+            others.push((name, value.max(0.0)));
+            return (others, flow::REST);
+        }
+        let all: f32 = others.iter().map(|(_, value)| value).sum();
+        let all = (all - singled.value).max(0.0);
+        (
+            vec![(flow::REST_PROCESSES.into(), all)],
+            flow::REST_PROCESSES,
+        )
     }
 
     /// The split the page shows, for a command that reads it, none where it shows none.
