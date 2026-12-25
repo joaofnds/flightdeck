@@ -637,6 +637,7 @@ impl LiveDashboard {
                 && chart.table_listed == self.table_listed()
                 && chart.sensors_listed == self.sensors_listed()
                 && chart.condense == self.board.condense
+                && chart.laid == Some(self.page_laid())
                 && chart.app_colors.board_singled() == self.board_singled()
         })
     }
@@ -1312,8 +1313,7 @@ pub(super) struct Page {
     panels_seconds: std::ops::Range<u64>,
     /// Those and the seconds past them the plots draw from.
     reach_seconds: std::ops::Range<u64>,
-    /// The range the last read was asked for, which a measured switch waits for, none before it.
-    #[cfg(feature = "automation")]
+    /// The range the last read was asked for, none before it.
     laid: Option<Laid>,
     /// What the readouts read of the second the page chose or else the newest second the last read
     /// drew, keyed as the summary of a second keys them, none before the first read of the page.
@@ -1500,7 +1500,6 @@ impl Page {
             owners_reader: work::Cache::sharing(&opens),
             panels_seconds: 0..0,
             reach_seconds: 0..0,
-            #[cfg(feature = "automation")]
             laid: None,
             seconds_reader: work::Cache::sharing(&opens),
             seconds: Points::new(&readout_lines()),

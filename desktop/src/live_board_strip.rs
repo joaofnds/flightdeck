@@ -163,7 +163,6 @@ impl LiveDashboard {
                 self.board.strip.error = Some(error);
             }
         }
-        self.whole_fit(cx);
         cx.notify();
     }
 

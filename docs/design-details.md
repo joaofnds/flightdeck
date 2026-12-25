@@ -44,6 +44,10 @@ This document holds the rules they came down to. Check a page you build or chang
   back nothing.
 - Let the clock move the graphs on where a reading is late, and leave its seconds blank until it
   comes. A graph that waited for it stopped and then rushed, which read as a stutter.
+- Stand no graph ahead of the clock to fill its plot. Where its range began before its readings, that
+  time is blank.
+- Let the range of a recording younger than it grow a few times, each in one frame with its readings
+  and with room for what comes. One that grew every minute looked as if the graph shrank by itself.
 - Show the present in the first frame of a page that comes back from Settings, the Dock or another
   window. Graphs that stood a moment as they were left and then leapt read as a fault.
 - Have a graph no one sees stand where a graph in view would, since macOS shows its last picture

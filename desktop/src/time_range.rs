@@ -13,6 +13,11 @@ pub const HISTORY_SECONDS: u64 = 900;
 /// The seconds a page's range reaches where the files name no retention period, an hour.
 pub const LOADED_SECONDS: u64 = 3_600;
 const _: () = assert!(HISTORY_SECONDS < LOADED_SECONDS);
+/// By how much a range that holds a growing recording grows at once, each from where the recording
+/// is twice as long. Each length it takes is one a user would pick.
+const GROWTH_SECONDS: [u64; 12] = [
+    60, 120, 300, 600, 900, 1_800, 3_600, 7_200, 10_800, 21_600, 43_200, 86_400,
+];
 /// How far beyond the plot a reading may sit and still be painted, as a share of its width.
 const EDGE: f32 = 0.001;
 const HOUR_SECONDS: u64 = 3600;
@@ -105,16 +110,12 @@ impl Range {
         }
     }
 
-    /// The range a recording of `recorded` seconds shows of this one: of the default range, as much
-    /// as it can fill, so that its first minutes are not a sliver at the edge of an empty chart. It
-    /// grows by whole minutes, since a chart drawn to a new scale each second is hard to follow. A
-    /// range the user picked stays theirs.
+    /// The range a recording of `recorded` seconds shows of this one: of the default range, about
+    /// as much as it can fill, so that its first minutes are not a sliver at the edge of an empty
+    /// chart. A range the user picked stays theirs.
     pub(crate) fn filled(self, recorded: u64) -> Self {
         match self {
-            Self::History => {
-                let seconds = recorded.div_ceil(60).max(1).saturating_mul(60);
-                Self::seconds(seconds.min(HISTORY_SECONDS))
-            }
+            Self::History => Self::seconds(grown_seconds(recorded).min(HISTORY_SECONDS)),
             Self::Last(_) | Self::Between { .. } => self,
         }
     }
@@ -229,6 +230,17 @@ impl Range {
             span: last - first + 1,
         }
     }
+}
+
+/// How long a range is that holds the `recorded` seconds of a recording that goes on. It leaves
+/// room for those to come, since a chart drawn to a new scale each minute looks as if it shrank by
+/// itself.
+pub(crate) fn grown_seconds(recorded: u64) -> u64 {
+    let step = GROWTH_SECONDS
+        .into_iter()
+        .rfind(|step| step * 2 <= recorded)
+        .unwrap_or(GROWTH_SECONDS[0]);
+    recorded.max(1).div_ceil(step).saturating_mul(step)
 }
 
 /// The `seconds` around the selected second, which end at it while it is the newest the page
@@ -359,19 +371,47 @@ mod tests {
     }
 
     #[test]
-    fn a_young_recording_fills_the_default_range_by_whole_minutes() {
+    fn a_young_recording_fills_the_default_range() {
         // Goal: a new recording's charts are at least half full after its first half minute, and
-        // the default range is its own from the end of its fourteenth minute.
-        // Method: ask for the range at each side of the minutes it changes at.
+        // the default range is its own from its tenth minute on.
+        // Method: ask for the range at each side of the seconds it changes at.
         let filled = |recorded| Range::History.filled(recorded);
 
         assert_eq!(filled(0), Range::Last(60));
         assert_eq!(filled(1), Range::Last(60));
         assert_eq!(filled(60), Range::Last(60));
         assert_eq!(filled(61), Range::Last(120));
-        assert_eq!(filled(840), Range::Last(840));
-        assert_eq!(filled(841), Range::History);
+        assert_eq!(filled(600), Range::Last(600));
+        assert_eq!(filled(601), Range::History);
         assert_eq!(filled(u64::MAX), Range::History);
+    }
+
+    #[test]
+    fn a_range_that_grows_with_its_recording_seldom_changes() {
+        // Goal: the charts of a new recording change their scale a few times and not each minute,
+        // and never leave more than a third of the plot empty once it holds two minutes.
+        // Method: follow the range through a week, second by second, as the recording grows.
+        const WEEK_SECONDS: u64 = 7 * DAY_SECONDS;
+        let mut lengths = Vec::new();
+        for recorded in 1..=WEEK_SECONDS {
+            let seconds = grown_seconds(recorded);
+            if lengths.last() != Some(&seconds) {
+                lengths.push(seconds);
+            }
+            assert!(seconds >= recorded, "{recorded}");
+            assert!(
+                recorded < 120 || (seconds - recorded) * 3 <= seconds,
+                "{recorded}"
+            );
+        }
+
+        let minutes = |range: std::ops::Range<usize>| -> Vec<u64> {
+            lengths[range].iter().map(|length| length / 60).collect()
+        };
+        assert_eq!(minutes(0..12), [1, 2, 3, 4, 6, 8, 10, 15, 20, 30, 45, 60]);
+        assert_eq!(minutes(12..19), [90, 120, 180, 240, 360, 540, 720]);
+        assert_eq!(lengths.last(), Some(&WEEK_SECONDS));
+        assert_eq!(lengths.len(), 28);
     }
 
     #[test]

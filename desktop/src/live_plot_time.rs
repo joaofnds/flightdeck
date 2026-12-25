@@ -85,7 +85,8 @@ pub(crate) struct Asked {
     pub trail_seconds: f64,
     /// The wall second no chart can draw past yet.
     pub end: f64,
-    /// The wall second from which every chart has its line.
+    /// The wall second from which every chart has its line. One that shows time before it leaves
+    /// that blank until it is read, rather than stand ahead of the clock.
     pub first: f64,
 }
 
@@ -148,8 +149,10 @@ impl Course {
 
     fn caught_up_from(self, stood: Option<f64>, now: Instant) -> Self {
         // A chart that slid from outside its readings would show a stretch without any.
-        let stood = stood.filter(|&stood| (self.within(stood) - stood).abs() < SAME_SECONDS_MAX);
-        let off = stood.map(|stood| self.within(self.on_line(now)) - stood);
+        let read = self.asked.first + seconds_f64(self.span) - SAME_SECONDS_MAX
+            ..=self.waits_at() + SAME_SECONDS_MAX;
+        let stood = stood.filter(|stood| read.contains(stood));
+        let off = stood.map(|stood| self.on_line(now).min(self.waits_at()) - stood);
         Self {
             off: off.map(|off| (now, off)),
             ..self
@@ -159,15 +162,7 @@ impl Course {
     /// Where the edge stands at `now`.
     pub(crate) fn right(&self, now: Instant) -> f64 {
         let off = self.off.map_or(0.0, |off| Self::off_line(off, now));
-        self.within(self.within(self.on_line(now)) - off)
-    }
-
-    /// `right`, or the nearest to it at which the charts have their lines across, but for what
-    /// may still come late.
-    fn within(&self, right: f64) -> f64 {
-        right
-            .max(self.asked.first + seconds_f64(self.span))
-            .min(self.waits_at())
+        (self.on_line(now).min(self.waits_at()) - off).min(self.waits_at())
     }
 
     /// Where the edge waits for the next reading.

@@ -242,6 +242,51 @@ fn the_first_frame_back_from_settings_draws_the_newest_second(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn a_range_that_grows_by_itself_comes_with_its_readings(cx: &mut TestAppContext) {
+    // Goal: the default range of a new recording is longer at its second minute, and its graphs
+    // take the longer range and its readings in one frame. Method: watch sixty seconds of a live
+    // recording, record and read one more, and read which seconds the graphs stand on once the
+    // page has drawn one frame.
+    let path = recording_path("files-chart-range-grown");
+    let recording = Recording::open(&path).unwrap();
+    let mut appender = appender_start(&recording, [1; 16]);
+    let mut second = Second::new();
+    let mut append = |tick| {
+        tick_at(&mut second, MORNING + tick, tick);
+        let outcome = appender.append(&second, |_| unreachable!("no process is appended"));
+        assert_eq!(outcome, Outcome::Written);
+    };
+    (0..60).for_each(&mut append);
+    let (page, mut context) = window_from_files_on(cx, EVERYTHING_ROUTE, path, MORNING + 60);
+    let shown = |context: &VisualTestContext| {
+        page.read_with(context, |page, _| {
+            let chart = page.files_chart.as_ref().unwrap();
+            chart.panels_seconds.clone()
+        })
+    };
+    // The strip tells the page how long the recording is.
+    page.update(&mut context, LiveDashboard::tick);
+    context.run_until_parked();
+    page.update(&mut context, |_, cx| cx.notify());
+    context.run_until_parked();
+    let minute = shown(&context);
+
+    context.executor().set_block_on_ticks(1_000..=1_000);
+    append(60);
+    page.update(&mut context, |page, cx| {
+        let chart = page.files_chart.as_mut().unwrap();
+        chart.window.clock = Box::new(|| wall_second(MORNING + 61));
+        // The reading that makes the recording longer than a minute.
+        assert!(page.files_chart_read_page(cx));
+        cx.notify();
+    });
+
+    assert_eq!(minute, MORNING..MORNING + 60);
+    assert_eq!(shown(&context), MORNING - 59..MORNING + 61);
+    crate::live_dashboard::input_tests::close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
 fn a_window_shown_again_waits_for_no_long_read(cx: &mut TestAppContext) {
     // Goal: a window over a day of recording comes back at once, with the graphs it had until the
     // read of what it missed ends. Method: hide a window, record a second more, show it while a

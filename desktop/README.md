@@ -678,10 +678,10 @@ behind most of it. Everything, beside it, is a board of charts and a table of Ap
 for one moment. Apps, Memory, Disk and network, and Heat and power are boards of their own, and each
 keeps its own arrangement. Point at any chart and every module reads that second. Drag across one
 and all of them show that range, each reading beside a chart and each App in the table its average
-over it. While a recording is younger than 15 minutes, the default range is as many whole minutes as
-it needs to hold all of it. The strip under the bar holds the whole recording: drag across it to
-pick a range, drag the marked range or its ends to move or resize it, and press beside it to bring
-it there. An App keeps one color in every chart, legend and row, and its layer in a chart keeps its
+over it. While a recording is younger than 15 minutes, the default range is as long as it needs to
+hold all of it, and leaves room for what comes, so that it grows seldom. The strip under the bar
+holds the whole recording: drag across it to pick a range, drag the marked range or its ends to move
+or resize it, and press beside it to bring it there. An App keeps one color in every chart, legend and row, and its layer in a chart keeps its
 place while the range moves on. The key under a chart names the Apps that read most, and pointing at
 any layer names it. Pressing an App's row lists the programs it runs under it. The table can
 list every program or every process instead, and finds a row by part of its name. A press on a graph's title opens

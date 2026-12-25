@@ -6,14 +6,14 @@ use super::{LiveDashboard, Pinning};
 use crate::chart_axes::TimeWindow;
 use crate::live_hover::Target;
 use crate::range_words::{Asked, asked_range};
-use crate::time_range::{Range, SHORTEST_SECONDS};
+use crate::time_range::{Range, SHORTEST_SECONDS, grown_seconds};
 
 /// The most views back leads through.
 const VIEWS_MAX: usize = 50;
 /// The share of what a recording may keep that its first reading can be short of it, since it
 /// deletes its oldest readings a file at a time.
 const WHOLE_SHARE: u64 = 50;
-/// The shortest whole recording whose range is made of whole minutes.
+/// The shortest saved recording whose whole range is made of whole minutes.
 const WHOLE_MINUTES_MIN: u64 = 600;
 
 /// What the charts show of the recording: a range that follows the newest second, or one that
@@ -424,6 +424,9 @@ impl LiveDashboard {
         if missing <= kept / WHOLE_SHARE {
             return Some(Range::seconds(kept));
         }
+        if self.files_live_second().is_some() {
+            return Some(Range::seconds(grown_seconds(whole).min(kept)));
+        }
         if whole < WHOLE_MINUTES_MIN {
             return Some(Range::seconds(whole));
         }
@@ -431,9 +434,9 @@ impl LiveDashboard {
         Some(Range::seconds(whole.div_ceil(60) * 60))
     }
 
-    /// Lets the whole recording's range grow with it.
+    /// Lets the whole recording's range grow with it, before its first second leaves the charts.
     pub(super) fn whole_fit(&mut self, cx: &mut Context<Self>) {
-        if !self.shows_everything() || self.drag.is_some() {
+        if !self.shows_everything() || self.drag.is_some() || !self.board_shown() {
             return;
         }
         if let Some(range) = self.whole_range().filter(|range| *range != self.range) {

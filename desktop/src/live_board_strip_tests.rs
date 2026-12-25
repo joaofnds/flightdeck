@@ -2,8 +2,9 @@
 use gpui::{Modifiers, MouseButton, TestAppContext};
 
 use super::{Board, MORNING};
+use crate::chart_axes::TimeWindow;
 use crate::live_dashboard::Move;
-use crate::live_dashboard::files_chart::tests::open_file_damage;
+use crate::live_dashboard::files_chart::tests::{open_file_damage, wall_second};
 use crate::time_range::Range;
 
 /// The newest second of the recording the board opens.
@@ -76,9 +77,11 @@ impl Board {
 
 #[gpui::test]
 fn the_strip_covers_the_recording_from_its_first_tick(cx: &mut TestAppContext) {
-    // Goal: the whole recording means what was recorded and not all it may keep.
+    // Goal: the whole recording means what was recorded and not all it may keep, with room for what
+    // comes while it goes on.
     // Method: read the strip of six ticks in a recording that keeps a day, the first of which knows
-    // no rate and one of which was missed, and ask for the whole recording.
+    // no rate and one of which was missed, ask for the whole recording, and ask again two minutes
+    // later.
     let mut board = Board::open_with_strip(cx, "strip-whole", 2);
 
     board.page.update(&mut board.context, |page, cx| {
@@ -86,8 +89,26 @@ fn the_strip_covers_the_recording_from_its_first_tick(cx: &mut TestAppContext) {
         page.follow_everything(cx);
     });
     board.context.run_until_parked();
+    let window = |board: &Board| {
+        let window = board
+            .page
+            .read_with(&board.context, |page, _| page.view_window());
+        window.unwrap()
+    };
+    let first = window(&board);
+    board.page.update(&mut board.context, |page, cx| {
+        let chart = page.files_chart.as_mut().unwrap();
+        chart.window.clock = Box::new(|| wall_second(NEWEST + 121));
+        page.tick(cx);
+    });
+    board.context.run_until_parked();
 
-    assert_eq!(board.stands(), (0, NEWEST - MORNING, true));
+    let minute = TimeWindow {
+        first: NEWEST - 59,
+        span: 60,
+    };
+    assert_eq!(first, minute);
+    assert_eq!(window(&board).span, 180);
     board.close();
 }
 

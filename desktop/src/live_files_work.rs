@@ -284,7 +284,7 @@ impl LiveDashboard {
             .is_some_and(|chart| chart.laid == Some(self.page_laid()))
     }
 
-    fn page_laid(&self) -> Laid {
+    pub(super) fn page_laid(&self) -> Laid {
         self.held_window()
             .map_or(Laid::Newest(self.laid_range()), Laid::Held)
     }
@@ -419,6 +419,9 @@ impl LiveDashboard {
         // A read that was going on for what the page showed before has to end first, and one more
         // follows for the graphs that rank owners themselves.
         for _ in 0..3 {
+            if !self.schedule_page(false, cx) {
+                return;
+            }
             let asked = self.page_selection();
             let Some(chart) = &mut self.files_chart else {
                 return;
@@ -669,10 +672,7 @@ impl Job {
         next.board.programs.clone_from(&chart.board.programs);
         next.board.processes.clone_from(&chart.board.processes);
         next.programs_asked.clone_from(&selection.programs);
-        #[cfg(feature = "automation")]
-        {
-            next.laid = Some(selection.laid);
-        }
+        next.laid = Some(selection.laid);
         next.table_listed.clone_from(&selection.table);
         next.sensors_listed = selection.sensors;
         next.condense = selection.condense;

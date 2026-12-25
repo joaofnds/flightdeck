@@ -122,6 +122,28 @@ fn an_edge_let_go_slides_only_over_readings_the_chart_has() {
 }
 
 #[test]
+fn an_edge_never_stands_ahead_of_the_clock() {
+    // Goal: a graph of a range longer than its readings leaves their time blank, since an edge
+    // moved on to fill the plot would show a time that has not come.
+    // Method: show a minute of readings that begin forty seconds ago, and of ones that begin only
+    // after the edge.
+    let start = Instant::now();
+    let now = after(start, 0.0);
+    let later = start + Duration::from_secs(3);
+    for first in [WALL - 40.0, WALL + 40.0] {
+        let read = Asked {
+            first,
+            ..asked(WALL + 10.0)
+        };
+
+        let course = Course::from(None, now, (60, read));
+
+        assert!((course.right(start) - (WALL - 2.5)).abs() < 1e-6, "{first}");
+        assert!((course.right(later) - (WALL + 0.5)).abs() < 1e-6, "{first}");
+    }
+}
+
+#[test]
 fn a_clock_set_back_a_little_slows_the_edge_and_never_turns_it() {
     // Goal: macOS corrects the clock by small amounts, and no chart may run backwards for it.
     // Method: set the wall clock back by three tenths of a second.

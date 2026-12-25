@@ -331,6 +331,7 @@ impl LiveDashboard {
         if self.presence != Presence::Hidden {
             self.preview_tick(cx);
         }
+        self.whole_fit(cx);
         self.files_chart_tick(cx);
         self.strip_refresh(cx);
         if self.presence.visible() {
