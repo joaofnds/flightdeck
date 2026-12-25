@@ -1,4 +1,4 @@
-use super::{StackPoint, core_limits, memory_limits};
+use super::{StackPoint, absent_points, core_limits, memory_limits};
 use crate::charts::board::Limit;
 
 fn tops(limits: &[Limit]) -> Vec<f32> {
@@ -32,4 +32,18 @@ fn what_nobody_used_is_never_below_zero_and_never_guessed() {
     assert_eq!(point(Some(3.0), Some(2.0)).no_owner(), Some(0.0));
     assert_eq!(point(None, Some(2.0)).no_owner(), None);
     assert_eq!(point(Some(3.0), None).no_owner(), None);
+}
+
+#[test]
+fn a_process_was_not_running_before_its_first_reading_or_after_its_last() {
+    // Goal: a second that lost some process of the Mac, as most of a build's do, is not taken for
+    // one that lost this process where it had not started or had ended, so its mean over the range
+    // counts every second it did not run in.
+    // Method: lose a process in a second before it ran, one while it ran and one after, and in the
+    // only second of a range that never read it.
+    let ran = [None, None, Some(4.0), None, None, Some(2.0), None, None];
+    let lost = |index: usize| [0, 3, 6].contains(&index);
+
+    assert_eq!(absent_points(&ran, lost), [0, 1, 4, 6, 7]);
+    assert_eq!(absent_points(&[None], |_| true), Vec::<usize>::new());
 }

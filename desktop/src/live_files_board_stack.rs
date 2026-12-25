@@ -307,17 +307,28 @@ impl<'drawn> StackObservations<'drawn> {
         if !self.process_alone {
             return Vec::new();
         }
-        let absent = |index: &usize| {
-            line.values[*index].is_none()
-                && line.loss(*index).is_none()
-                && self.points[*index].owners.is_some()
-        };
-        (0..self.points.len()).filter(absent).collect()
+        let lost = |index| line.loss(index).is_some();
+        let mut absent = absent_points(&line.values, lost);
+        absent.retain(|index| self.points[*index].owners.is_some());
+        absent
     }
 
     pub(in super::super) fn owners(&self) -> &OwnerObservations<'drawn> {
         &self.owners
     }
+}
+
+/// The points of `values`, what a process read, at which it was not running. A tick that `lost` a
+/// process does not say which, so it may have lost this one, but only between two that read it.
+fn absent_points(values: &[Option<f32>], lost: impl Fn(usize) -> bool) -> Vec<usize> {
+    let start = values.iter().position(Option::is_some);
+    let end = values.iter().rposition(Option::is_some);
+    let ran = start.zip(end).map(|(start, end)| start..=end);
+    let absent = |index: &usize| {
+        let outside = ran.as_ref().is_some_and(|ran| !ran.contains(index));
+        values[*index].is_none() && (outside || !lost(*index))
+    };
+    (0..values.len()).filter(absent).collect()
 }
 
 impl Observations for StackObservations<'_> {

@@ -495,10 +495,11 @@ impl LiveDashboard {
             let newest = now.values.len().checked_sub(1);
             return newest.is_some_and(|newest| now.absent_at(newest));
         }
-        if let Some(apart) = self.files_board_apart(&panel.id, &series.name) {
-            return apart.absent;
-        }
-        index.is_some_and(|index| series.absent_at(index))
+        let absent = index.is_some_and(|index| series.absent_at(index));
+        self.files_board_apart(&panel.id, &series.name)
+            .map_or(absent, |apart| {
+                apart.absent || (apart.value.is_none() && absent)
+            })
     }
 
     fn board_chart_text(&self, panel: &Panel, index: Option<usize>) -> ChartText {
