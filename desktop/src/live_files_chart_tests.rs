@@ -1246,7 +1246,8 @@ fn a_page_watches_files_the_recording_makes_after_it_opened(cx: &mut TestAppCont
 fn a_read_that_failed_reads_again_at_the_next_tick(cx: &mut TestAppContext) {
     // Goal: a read of the files that fails is tried again at the page's next tick, though a watch
     // follows the files and they did not change, rather than leave its error up until the next
-    // append, which never comes once the recording stopped (TASK-224.7 scenario 11).
+    // append, which never comes once the recording stopped (TASK-224.7 scenario 11). The status
+    // meanwhile does not say that the recording has yet to begin.
     // Method: open Everything over a stopped recording, give it a wake, and tick it, which watches
     // and reads the files. Then let the page enter the recording's directory but not list it, and
     // run a wake, whose read fails. Then let the page list it again, and tick it with the files
@@ -1267,6 +1268,8 @@ fn a_read_that_failed_reads_again_at_the_next_tick(cx: &mut TestAppContext) {
             io::ErrorKind::PermissionDenied
         )))
     );
+    let status = page.read_with(cx, |page, _| page.status_at(SystemTime::now()));
+    assert_eq!(status, "No readings");
 
     tick_and_read(cx, &page);
 

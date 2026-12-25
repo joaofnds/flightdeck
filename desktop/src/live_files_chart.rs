@@ -884,7 +884,14 @@ impl LiveDashboard {
             return "Paused".into();
         }
         let Some(anchor) = self.files_anchor() else {
-            return "No readings yet".into();
+            // A notice on the page says why a read failed.
+            let failed = self.files_read_failed();
+            return if failed {
+                "No readings"
+            } else {
+                "No readings yet"
+            }
+            .into();
         };
         // The read that follows says whether the recording is late, a moment after the page is
         // back, and a word that flashes past meanwhile would read as a fault.
