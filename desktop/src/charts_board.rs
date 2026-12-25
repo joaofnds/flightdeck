@@ -13,17 +13,28 @@ pub(crate) const GRID_ZERO: u32 = 0x0047_4b55;
 pub(crate) const SEPARATOR: u32 = 0x0014_1518;
 /// The room between a limit and a reading just past it, which the stroke covers.
 const TOP_OVERSHOOT: f32 = 1.02;
+/// The most of its plot a peak takes where the chart can end further up. One that touches the top
+/// looks cut off there.
+const TOP_REACH: f32 = 0.95;
+/// Just past a limit, which the next one holds.
+const TOP_FURTHER: f32 = 1.05;
+const _: () = {
+    assert!(TOP_REACH < 1.0);
+    assert!(TOP_OVERSHOOT < TOP_FURTHER);
+};
 /// The limits a chart may end at when none of its own fits, each with the step between its
 /// labels, as a multiple of a power of ten.
-const ROUND_LIMITS: [Limit; 8] = [
-    Limit::of(1.0, 0.5),
-    Limit::of(1.5, 0.5),
-    Limit::of(2.0, 1.0),
-    Limit::of(3.0, 1.0),
-    Limit::of(4.0, 2.0),
-    Limit::of(6.0, 2.0),
-    Limit::of(8.0, 4.0),
+const ROUND_LIMITS: [Limit; 10] = [
     Limit::of(10.0, 5.0),
+    Limit::of(12.0, 4.0),
+    Limit::of(15.0, 5.0),
+    Limit::of(20.0, 10.0),
+    Limit::of(30.0, 10.0),
+    Limit::of(40.0, 20.0),
+    Limit::of(50.0, 25.0),
+    Limit::of(60.0, 20.0),
+    Limit::of(80.0, 40.0),
+    Limit::of(100.0, 50.0),
 ];
 const _: () = {
     let mut index = 1;
@@ -99,7 +110,7 @@ impl BoardPlot {
         assert!(low <= 0.0);
         assert!(high >= 0.0);
         let reach = if self.mirrored { high.max(-low) } else { high };
-        let limit = self.limit(reach);
+        let limit = self.scale_limit(reach);
 
         Scale {
             minimum: if self.mirrored { -limit.top } else { 0.0 },
@@ -115,8 +126,22 @@ impl BoardPlot {
         }
     }
 
-    fn limit(&self, reach: f32) -> Limit {
+    /// The limit that leaves a peak at `reach` clear of the top, or the last of the chart's own,
+    /// past which the Mac seldom goes.
+    fn scale_limit(&self, reach: f32) -> Limit {
         let reach = self.all.map_or(reach, |all| reach.min(all));
+        let limit = self.limit(reach);
+        if reach <= limit.top * TOP_REACH || self.limits.last() == Some(&limit) {
+            return limit;
+        }
+
+        let further = self.limit(limit.top * TOP_FURTHER);
+        assert!(further.top > limit.top);
+        further
+    }
+
+    /// The lowest limit that holds `reach`.
+    fn limit(&self, reach: f32) -> Limit {
         self.limits
             .iter()
             .copied()
@@ -131,7 +156,7 @@ fn round_limit(reach: f32) -> Limit {
         return Limit::of(1.0, 0.5);
     }
 
-    let power = 10.0_f32.powf(reach.log10().floor());
+    let power = 10.0_f32.powf(reach.log10().floor() - 1.0);
     let round = ROUND_LIMITS
         .into_iter()
         .find(|limit| reach <= limit.top * power * TOP_OVERSHOOT)

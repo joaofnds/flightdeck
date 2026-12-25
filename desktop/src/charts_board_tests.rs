@@ -34,14 +34,15 @@ fn scale(minimum: f32, maximum: f32, step: f32) -> Scale {
 
 #[test]
 fn a_chart_ends_at_the_first_of_its_own_limits_that_holds_its_readings() {
-    // Goal: a chart keeps the limits chosen for it, and one a stroke's width past a limit stays.
-    // Method: read either side of the first limit, and past the last, where a round one takes
-    // over.
+    // Goal: a chart keeps the limits chosen for it, and a reading a stroke's width past the last
+    // stays under it.
+    // Method: read either side of each limit, and well past the last, where a round one takes over.
     let cores = plot(&[Limit::of(3.0, 1.0), Limit::of(6.0, 2.0)], 0.0);
 
     assert_eq!(stepped(&cores, 0.0, 0.2), scale(0.0, 3.0, 1.0));
-    assert_eq!(stepped(&cores, 0.0, 3.05), scale(0.0, 3.0, 1.0));
-    assert_eq!(stepped(&cores, 0.0, 3.1), scale(0.0, 6.0, 2.0));
+    assert_eq!(stepped(&cores, 0.0, 2.8), scale(0.0, 3.0, 1.0));
+    assert_eq!(stepped(&cores, 0.0, 2.9), scale(0.0, 6.0, 2.0));
+    assert_eq!(stepped(&cores, 0.0, 6.05), scale(0.0, 6.0, 2.0));
     assert_eq!(stepped(&cores, 0.0, 7.0), scale(0.0, 8.0, 4.0));
 }
 
@@ -56,6 +57,18 @@ fn a_chart_without_limits_ends_at_a_round_one_and_never_below_its_lowest() {
     assert_eq!(stepped(&power, 0.0, 14.0), scale(0.0, 15.0, 5.0));
     assert_eq!(stepped(&power, 0.0, 350.0), scale(0.0, 400.0, 200.0));
     assert_eq!(stepped(&plot(&[], 0.0), 0.0, 0.0), scale(0.0, 1.0, 0.5));
+}
+
+#[test]
+fn a_peak_ends_clear_of_the_top() {
+    // Goal: a peak that ends at the top edge looks cut off, so the chart ends further up.
+    // Method: read just under each of several limits, and the lowest a chart may end at.
+    let power = plot(&[], 10.0);
+
+    assert_eq!(stepped(&power, 0.0, 99.0), scale(0.0, 120.0, 40.0));
+    assert_eq!(stepped(&power, 0.0, 147.0), scale(0.0, 200.0, 100.0));
+    assert_eq!(stepped(&power, 0.0, 9.9), scale(0.0, 12.0, 4.0));
+    assert_eq!(stepped(&power, 0.0, 94.0), scale(0.0, 100.0, 50.0));
 }
 
 #[test]
@@ -145,7 +158,7 @@ fn a_chart_ends_over_the_points_it_draws_and_not_over_a_second_it_averages_away(
     };
 
     assert_eq!(ends(20.0).to_bits(), 30.0_f32.to_bits());
-    assert_eq!(ends(400.0).to_bits(), 100.0_f32.to_bits());
+    assert_eq!(ends(400.0).to_bits(), 120.0_f32.to_bits());
 }
 
 /// A board's panel with a stacked layer and a total over it.
