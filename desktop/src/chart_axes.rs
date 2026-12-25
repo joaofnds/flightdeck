@@ -56,6 +56,11 @@ const TIME_GLYPH_WIDTH: f32 = 0.52;
 pub(crate) const TIME_LABEL_TOP: f32 = 8.5;
 pub(crate) const LABEL_LINE: f32 = 15.0;
 pub(crate) const TIME_LABEL_WIDTH: f32 = 60.0;
+/// The room a label without seconds takes in a plot too narrow for three at `TIME_LABEL_WIDTH`.
+const TIME_LABEL_WIDTH_CLOSE: f32 = 45.0;
+const SLOTS_CLOSE: u64 = 3;
+/// The shortest window whose ticks always land on whole minutes in three slots.
+const SPAN_CLOSE_MIN: u64 = 180;
 const DAY: u64 = 86_400;
 const TIME_INTERVALS: [u64; 25] = [
     1,
@@ -182,6 +187,11 @@ pub fn time_ticks(time: TimeWindow, width: f32) -> Vec<(f32, u64)> {
             break;
         }
         slots += 1;
+    }
+    // One label alone gives no scale. Labels without seconds are short enough to stand closer.
+    let close = number_u64(SLOTS_CLOSE) * TIME_LABEL_WIDTH_CLOSE;
+    if slots < SLOTS_CLOSE && width >= close && time.span >= SPAN_CLOSE_MIN {
+        slots = SLOTS_CLOSE;
     }
     let desired = time.span.div_ceil(slots);
     let interval = TIME_INTERVALS
@@ -417,6 +427,24 @@ mod tests {
             assert_eq!(second % 60, 0);
         }
         assert_eq!(narrow[1].1 - narrow[0].1, 300);
+    }
+
+    #[test]
+    fn a_narrow_plot_still_gets_enough_labels_to_give_its_scale() {
+        // Goal: a small graph shows how much time lies across it, not one lone label.
+        // Method: tick a plot with room for two labels at the usual spacing over fifteen minutes,
+        // and over one minute, whose labels carry seconds and are too long to stand closer.
+        let time = |span| TimeWindow {
+            first: 1_792_410_000,
+            span,
+        };
+        let interval = |span| {
+            let ticks = time_ticks(time(span), 150.0);
+            ticks[1].1 - ticks[0].1
+        };
+
+        assert_eq!(interval(900), 300);
+        assert_eq!(interval(60), 30);
     }
 
     #[test]
