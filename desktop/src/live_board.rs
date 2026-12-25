@@ -345,13 +345,46 @@ pub(crate) fn name_width_max(widths: &[f32], room: f32) -> f32 {
     room
 }
 
-/// The least of a name that still says what it names, five characters.
-const NAME_WIDTH_MIN: f32 = 31.0;
+/// The narrowest a long name is cut to beside others, about twelve characters. Cut any shorter, two
+/// names may read the same.
+const NAME_WIDTH_MIN: f32 = 74.0;
 
-/// Whether names `widths` wide still say what they name where none stands wider than `width_max`.
-pub(crate) fn names_readable(widths: &[f32], width_max: f32) -> bool {
-    let longest = widths.iter().copied().fold(0.0, f32::max);
-    width_max >= longest.min(NAME_WIDTH_MIN)
+/// How many of the names `widths` wide, from the first, a row of `room` holds, each with what
+/// stands `beside` it, and the widest one of those may stand. The last drop out whole before a
+/// name is cut too short to say what it names.
+pub(crate) fn names_fit(widths: &[f32], beside: &[f32], room: f32) -> (usize, f32) {
+    assert_eq!(widths.len(), beside.len());
+    let fit = (1..=widths.len()).rev().find_map(|count| {
+        let widths = &widths[..count];
+        let width_max = name_width_max(widths, room - beside[..count].iter().sum::<f32>());
+        let longest = widths.iter().copied().fold(0.0, f32::max);
+        (width_max >= longest.min(NAME_WIDTH_MIN)).then_some((count, width_max))
+    });
+    fit.unwrap_or_else(|| {
+        let beside = beside.first().copied().unwrap_or(0.0);
+        (widths.len().min(1), (room - beside).max(0.0))
+    })
+}
+
+/// About how wide `text` stands at `size`, never less than it does.
+pub(crate) fn text_width(text: &str, size: f32) -> f32 {
+    text.chars().map(glyph_width).sum::<f32>() * size
+}
+
+/// The most of its size a character like `character` takes in the font of the Mac, whose digits
+/// stand equally wide here.
+fn glyph_width(character: char) -> f32 {
+    match character {
+        ' ' | 'i' | 'j' | 'l' | 'I' | '|' | ',' | '.' | ':' | ';' | '\'' | '/' | '!' => 0.33,
+        'f' | 't' | 'r' | '(' | ')' | '[' | ']' => 0.41,
+        'M' | 'm' | 'W' | 'w' | '%' | '@' | '…' => 0.99,
+        'a'..='z' | '-' | '*' => 0.63,
+        '0'..='9' => 0.67,
+        'C' | 'D' | 'G' | 'H' | 'N' | 'O' | 'Q' | 'U' | '&' => 0.78,
+        character if character.is_ascii() => 0.71,
+        // A character of another script may take a full square.
+        _ => 1.0,
+    }
 }
 
 /// Bytes counted in powers of two, as memory is.

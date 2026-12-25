@@ -21,7 +21,7 @@ use crate::charts::trend::span_read;
 use crate::data::Panel;
 use crate::live_board::{
     FACTS_HEIGHT, Frame, Grid, KEY_BESIDE_WIDTH, KEY_ROW, Key, Keyed, MODULE_PADDING,
-    MODULE_RADIUS, Module, TIME_HEIGHT, frame, ink, name_width_max, names_readable, tall,
+    MODULE_RADIUS, Module, TIME_HEIGHT, frame, ink, names_fit, tall, text_width,
 };
 use crate::live_board_format::{ChartFormat, Format, reads_little};
 use crate::live_dashboard::{LOADING, LiveDashboard};
@@ -41,17 +41,14 @@ const TOOLTIP_WIDTH: f32 = 216.0;
 const HEADING_GAP: f32 = 8.0;
 const TITLE_PADDING: f32 = 5.0;
 const KEY_ROW_GAP: f32 = 8.0;
-/// The narrowest a long name is cut to in a row of names alone, about twelve characters.
-const KEY_NAME_WIDTH_MIN: f32 = 74.0;
 /// The line over the row of facts.
 const FACTS_BORDER: f32 = 1.0;
 const SWATCH_GAP: f32 = 5.0;
 const SWATCH_WIDTH: f32 = 8.0;
 const SWATCH_LINE_WIDTH: f32 = 10.0;
-/// The widest a character of a key's name stands on average.
-const KEY_GLYPH_WIDTH: f32 = 6.2;
-/// The widest one of a module's title or reading does.
-const HEADING_GLYPH_WIDTH: f32 = 7.5;
+const KEY_TEXT_SIZE: f32 = 11.0;
+const TITLE_SIZE: f32 = 13.0;
+const READING_SIZE: f32 = 12.0;
 /// What a part of a module that shows only under the pointer follows.
 const MODULE_GROUP: &str = "board-module";
 /// The most lines a board's chart draws.
@@ -582,31 +579,25 @@ impl LiveDashboard {
         width: Pixels,
         cx: &Context<Self>,
     ) -> Div {
-        // A short chart by App has room for the names alone.
-        let readings = !matches!(keyed, Keyed::Stacked(_) | Keyed::Singled);
         let shape = swatch_of(keyed);
         let swatch = match shape {
             Swatch::Area => SWATCH_WIDTH,
             Swatch::Line => SWATCH_LINE_WIDTH,
         };
-        let text = |text: &str| text_width(text, KEY_GLYPH_WIDTH);
+        let room = f32::from(width) - 2.0 * MODULE_PADDING + KEY_ROW_GAP;
+        let text = |text: &str| text_width(text, KEY_TEXT_SIZE);
         let names: Vec<f32> = keys.iter().map(|key| text(&key.name)).collect();
-        let name_max = |readings: bool| {
-            let reading = |key: &KeyText| text(&key.reading) + SWATCH_GAP;
-            let read: f32 = keys.iter().filter(|_| readings).map(reading).sum();
-            let beside = swatch + SWATCH_GAP + KEY_ROW_GAP;
-            let taken: f32 = read + names.iter().map(|_| beside).sum::<f32>();
-            let room = f32::from(width) - 2.0 * MODULE_PADDING + KEY_ROW_GAP - taken;
-            name_width_max(&names, room)
-        };
-        // The tooltip has the readings too, and a line whose name is cut to a letter has no other
-        // name.
-        let readings = readings && names_readable(&names, name_max(true));
-        let name_max = if readings {
-            name_max(readings)
+        let beside = swatch + SWATCH_GAP + KEY_ROW_GAP;
+        let read = keys.iter().map(|key| text(&key.reading) + SWATCH_GAP);
+        let read: Vec<f32> = read.map(|reading| reading + beside).collect();
+        // A short chart by App has room for the names alone. The tooltip has the readings too, and
+        // a line has its name nowhere else, so the readings go before a name does.
+        let read = names_fit(&names, &read, room);
+        let readings = !matches!(keyed, Keyed::Stacked(_) | Keyed::Singled) && read.0 == keys.len();
+        let (shown, name_max) = if readings {
+            read
         } else {
-            // Cut any shorter, two names may read the same, so the last of them drop out instead.
-            name_max(readings).max(KEY_NAME_WIDTH_MIN)
+            names_fit(&names, &vec![beside; names.len()], room)
         };
         let name_max = px(name_max);
 
@@ -617,13 +608,11 @@ impl LiveDashboard {
             .top(px(30.0))
             .h(px(LABEL_LINE))
             .flex()
-            // A name that does not fit wraps out of sight whole. The card at the pointer has it.
-            .flex_wrap()
             .gap(px(KEY_ROW_GAP))
             .overflow_hidden()
             .whitespace_nowrap()
-            .text_size(px(11.0))
-            .children(keys.iter().map(|key| {
+            .text_size(px(KEY_TEXT_SIZE))
+            .children(keys[..shown].iter().map(|key| {
                 if readings {
                     key_with_reading(chart, key, (shape, name_max)).into_any_element()
                 } else {
@@ -1095,7 +1084,11 @@ fn board_heading(
             .text_color(rgb(ink::VALUE))
             .child(reading)
     }));
-    let trailing = div().ml_auto().flex().flex_shrink_0().text_size(px(11.0));
+    let trailing = div()
+        .ml_auto()
+        .flex()
+        .flex_shrink_0()
+        .text_size(px(KEY_TEXT_SIZE));
     let averages = averages_text(panel, frame.plot.size.width);
     let averages = averages.filter(|averages| averages_fit(panel, text, (averages, room)));
     // The same words on every graph at once are noise, and only a reader of one needs them.
@@ -1112,17 +1105,11 @@ fn board_heading(
 /// It gives way where it does not, since the reading says more.
 fn averages_fit(panel: &Panel, text: &ChartText, (averages, width): (&str, Pixels)) -> bool {
     let reading = text.reading.as_deref().unwrap_or_default();
-    let taken = text_width(&panel.title, HEADING_GLYPH_WIDTH)
-        + text_width(reading, HEADING_GLYPH_WIDTH)
-        + text_width(averages, KEY_GLYPH_WIDTH);
+    let taken = text_width(&panel.title, TITLE_SIZE)
+        + text_width(reading, READING_SIZE)
+        + text_width(averages, KEY_TEXT_SIZE);
     let gaps = 2.0 * HEADING_GAP + 2.0 * MODULE_PADDING;
     taken + gaps <= f32::from(width)
-}
-
-/// About how wide `text` stands in characters `glyph` wide.
-fn text_width(text: &str, glyph: f32) -> f32 {
-    let characters = text.chars().count().to_f32().unwrap_or(f32::MAX);
-    characters * glyph
 }
 
 /// A module's heading, which its title starts.
@@ -1147,7 +1134,7 @@ pub(crate) fn heading_row() -> Div {
 fn heading_title(title: &str) -> Div {
     div()
         .flex_shrink_0()
-        .text_size(px(13.0))
+        .text_size(px(TITLE_SIZE))
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .child(title.to_owned())
 }

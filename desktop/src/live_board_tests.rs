@@ -280,13 +280,23 @@ fn a_long_name_gives_way_before_a_short_one() {
 }
 
 #[test]
-fn a_name_cut_to_a_letter_is_told_from_one_that_says_what_it_names() {
-    // Goal: a narrow key drops its readings before it cuts "1 min" and "15 min" to the same
-    // letter. Method: give three short names less than they need, then the room of the longest,
-    // and a long name the room of five characters.
-    let minutes = [31.0, 31.0, 37.2];
-    assert!(!super::names_readable(&minutes, 16.0));
-    assert!(super::names_readable(&minutes, 37.2));
-    assert!(super::names_readable(&[120.0], 31.0));
-    assert!(super::names_readable(&[12.4], 12.4));
+fn a_row_of_names_drops_the_last_before_it_cuts_one_to_nothing() {
+    // Goal: a narrow key neither cuts "1 min" and "15 min" to the same letter nor ends in a name
+    // cut in half.
+    // Method: fit three short names in a row with room for all and for two, two long ones in a
+    // row that cuts them to twelve characters, and in one that cannot.
+    let beside = [10.0; 3];
+    let minutes = [31.0, 31.0, 37.0];
+    let fit = |widths: &[f32], room| super::names_fit(widths, &beside[..widths.len()], room);
+
+    assert_eq!(fit(&minutes, 129.0).0, 3);
+    assert_eq!(fit(&minutes, 128.0).0, 2);
+
+    let (named, width_max) = fit(&[120.0, 120.0], 168.0);
+    assert_eq!(named, 2);
+    assert!((width_max - 74.0).abs() < 0.01);
+    assert_eq!(fit(&[120.0, 120.0], 160.0).0, 1);
+
+    assert_eq!(fit(&[], 160.0).0, 0);
+    assert_eq!(fit(&[120.0], 40.0).0, 1);
 }
