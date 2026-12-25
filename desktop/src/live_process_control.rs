@@ -8,7 +8,8 @@ use super::{
     Body, Card, Detail, Inspection, LifetimeAmount, LiveDashboard, MINIMUM_REASON, NO_READING,
     READING_COUNTERS, SEARCHING, counter_values_texts, duration, group_name, owner_name,
     placement_labels, placement_split, process_memory, process_summary_minimum,
-    process_summary_ran, process_summary_rate, process_summary_status, process_summary_total,
+    process_summary_ran, process_summary_rate, process_summary_status, process_summary_time,
+    process_summary_total,
     results::{result_row_context, result_row_use, results_caption},
     time_exact,
 };
@@ -201,6 +202,7 @@ fn report_detail(member: &Member, detail: &Detail) -> Value {
         "placement": placement_split(detail).map(placement_labels),
         "rate": process_summary_rate(detail),
         "ran": process_summary_ran(detail),
+        "cpu_time": process_summary_time(detail),
         "memory_highest": detail.observed.memory_highest.map(|bytes| process_memory(Some(bytes))),
         "status": process_summary_status(detail),
         "counters": counters,

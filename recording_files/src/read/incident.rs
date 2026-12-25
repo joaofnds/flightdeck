@@ -122,6 +122,8 @@ pub struct SampledCPU {
     pub measured: u64,
     pub unavailable: u64,
     pub change_ns: u64,
+    /// What the kernel spent of `change_ns`.
+    pub kernel_ns: u64,
     pub elapsed_ns: u64,
 }
 
@@ -156,7 +158,11 @@ impl SampledCPU {
         for field in [USER_NS, SYSTEM_NS] {
             let change = u64::try_from(usage.values[field]).map_err(|_| Refusal)?;
             self.change_ns = self.change_ns.checked_add(change).ok_or(Refusal)?;
+            if field == SYSTEM_NS {
+                self.kernel_ns = self.kernel_ns.checked_add(change).ok_or(Refusal)?;
+            }
         }
+        assert!(self.kernel_ns <= self.change_ns);
         self.measured = self.measured.strict_add(1);
         if !*duration_counted {
             self.elapsed_ns = self.elapsed_ns.checked_add(elapsed).ok_or(Refusal)?;

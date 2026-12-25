@@ -255,6 +255,25 @@ fn a_cut_range_keeps_the_final_reading_apart_from_work_inside_it() {
 }
 
 #[test]
+fn a_cut_range_counts_the_change_its_first_tick_read() {
+    // Goal: the CPU time of a range has what the process used in the range's first second.
+    // Method: read a last second whose baseline the range leaves out, with 80 ms of user time and
+    // 20 ms of the kernel's.
+    let scratch = Scratch::new("cut-change");
+    let path = recording_path(&scratch.0);
+    record_lifetime(&path, |tick, second| {
+        if tick == 4 {
+            second.processes[0].usage.values[crate::second::SYSTEM_NS] = 20_000_000;
+        }
+    });
+
+    let sampled = selected(&path, START + 3..START + 4).sampled;
+
+    assert_eq!(sampled.change_ns, 100_000_000);
+    assert_eq!(sampled.kernel_ns, 20_000_000);
+}
+
+#[test]
 fn a_final_below_the_measured_changes_exposes_the_conflict() {
     // Raise the second change past the remaining 120 ms and preserve both observations.
     let scratch = Scratch::new("conflicting-total");

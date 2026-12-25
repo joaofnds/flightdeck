@@ -2036,6 +2036,7 @@ fn process_open_shows_the_counters_of_a_listed_process(cx: &mut TestAppContext) 
             "placement": null,
             "rate": "No recorded exit · 1.0% of one core · 2 measured · 1 unavailable",
             "ran": "03:46:38 – 03:46:40",
+            "cpu_time": "20 ms, 10 ms of it in the kernel",
             "memory_highest": "6 MB",
             "status": "Partial coverage · a complete lifetime cannot be placed in this range",
             "memory": null,

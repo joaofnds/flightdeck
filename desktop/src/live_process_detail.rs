@@ -822,17 +822,17 @@ fn process_summary_cores(detail: &Detail) -> Option<String> {
     })
 }
 
-/// The CPU time the recording places in the stretch searched, a dash where it places none.
+/// The CPU time the process used in the stretch searched, a dash where no change was measured. It
+/// adds the changes the average is over, as the list the card stands beside does.
 fn process_summary_time(detail: &Detail) -> String {
-    let located = [detail.cpu.user.located_ns, detail.cpu.system.located_ns];
-    match located {
-        [Some(user), Some(system)] => format!(
-            "{}, {} of it in the kernel",
-            seconds_text(user.saturating_add(system)),
-            seconds_text(system)
-        ),
-        _ => "–".into(),
+    if detail.sampled.measured == 0 {
+        return "–".into();
     }
+    format!(
+        "{}, {} of it in the kernel",
+        seconds_text(detail.sampled.change_ns),
+        seconds_text(detail.sampled.kernel_ns)
+    )
 }
 
 /// When the process ran, as far as its samples and its exit say.
