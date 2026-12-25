@@ -22,7 +22,7 @@ mod stack;
 mod table;
 
 pub use asked::{BoardAsked, board_rankings};
-use leaders::Leaders;
+use leaders::{Leaders, slides};
 pub use stack::{NO_APP, owner_name};
 pub(super) use stack::{NO_OWNER_KEY, StackObservations, StackPoint};
 pub use table::{BoardApp, BoardTable, Opened, TABLE_MEASURES, TableList, TableListed};
@@ -72,6 +72,8 @@ pub(super) struct BoardColors {
     apps: Holders,
     parts: BTreeMap<String, Holders>,
     orders: BTreeMap<String, Vec<AppKeyed>>,
+    /// The wall seconds the colors were last given over.
+    seconds: Range<u64>,
     /// Those that lead each graph the table of Apps ranks, with what it split when they were
     /// ranked, since another dashboard may give its id to another graph.
     leaders: BTreeMap<String, (Split, Leaders)>,
@@ -143,16 +145,17 @@ impl BoardColors {
     }
 }
 
-/// The most owners whose last color a palette remembers after another took it.
-const LEFT_MAX: usize = 100;
+/// The most owners whose first color a palette remembers.
+const FIRSTS_MAX: usize = 100;
 
-/// Who holds each color of a palette, in the palette's order.
+/// Who holds each color of a palette.
 #[derive(Clone, Default)]
 struct Holders {
-    held: Vec<Holder>,
-    /// Those another owner took the color of, with its place in the palette, the last to lose it
-    /// at the end.
-    left: VecDeque<(AppKeyed, usize)>,
+    /// By the color's place in the palette, none for one nobody holds.
+    held: Vec<Option<Holder>>,
+    /// The place of the color each owner had first, the last owner to get one at the end. It is
+    /// the owner's own, to have again wherever another isn't using it.
+    firsts: VecDeque<(AppKeyed, usize)>,
     /// How many times colors were given out.
     turns: u64,
 }
@@ -167,66 +170,84 @@ struct Holder {
 impl Holders {
     fn color(&self, colors: &[&'static str], owner: (KeyKind, &[u8])) -> Option<&'static str> {
         let holds = |holder: &Holder| (holder.owner.0, holder.owner.1.as_slice()) == owner;
-        let slot = self.held.iter().position(holds)?;
-        Some(colors[slot])
+        let mut held = self.held.iter();
+        let place = held.position(|holder| holder.as_ref().is_some_and(holds))?;
+        Some(colors[place])
     }
 
-    fn holds(&self, owner: &AppKeyed) -> bool {
-        self.held.iter().any(|holder| holder.owner == *owner)
-    }
-
-    /// Gives each of `wanted` one of `count` colors. One that has a color keeps it, and one that
-    /// lost its own has it again unless its holder is wanted too, so a look at another range
-    /// leaves the colors of this one as they were. The others take a free one, or that of the
-    /// owner no chart has drawn for longest.
-    fn give(&mut self, wanted: &[AppKeyed], count: usize) {
+    /// Gives each of `wanted` one of `count` colors. While the range slides, one that has a color
+    /// keeps it, since a color that changed would repaint what the reader follows. In another
+    /// range each has its own again unless who holds it is wanted too, so coming back to a range
+    /// finds it as it was. The others take the color no chart has drawn for longest.
+    fn give(&mut self, wanted: &[AppKeyed], count: usize, slides: bool) {
         assert!(wanted.len() <= count);
         self.turns += 1;
+        self.held.resize_with(count, || None);
+
+        let places = self.give_places(wanted, slides);
         for holder in &mut self.held {
-            if wanted.contains(&holder.owner) {
-                holder.drawn = self.turns;
+            if holder
+                .as_ref()
+                .is_some_and(|holder| wanted.contains(&holder.owner))
+            {
+                *holder = None;
             }
         }
-        for owner in wanted {
-            let left = self.left.iter().find(|(left, _)| left == owner);
-            let slot = left.map(|&(_, slot)| slot);
-            if let Some(slot) = slot.filter(|&slot| self.held[slot].drawn < self.turns) {
-                self.take(slot, owner);
+        for (owner, place) in wanted.iter().zip(places) {
+            self.held[place] = Some(Holder {
+                owner: owner.clone(),
+                drawn: self.turns,
+            });
+            if self.first(owner).is_none() {
+                self.firsts.push_back((owner.clone(), place));
             }
         }
-        for owner in wanted {
-            if self.holds(owner) {
-                continue;
-            }
-            if self.held.len() < count {
-                self.held.push(Holder {
-                    owner: owner.clone(),
-                    drawn: self.turns,
-                });
-                continue;
-            }
-            let holders = self.held.iter().enumerate();
-            let Some((oldest, _)) = holders.min_by_key(|(_, holder)| holder.drawn) else {
-                unreachable!("a palette has colors");
-            };
-            self.take(oldest, owner);
-        }
+        let forgotten = self.firsts.len().saturating_sub(FIRSTS_MAX);
+        self.firsts.drain(..forgotten);
     }
 
-    /// Gives `owner` the color at `slot` of the palette, whose holder no chart draws now.
-    fn take(&mut self, slot: usize, owner: &AppKeyed) {
-        let holder = Holder {
-            owner: owner.clone(),
-            drawn: self.turns,
+    /// The place in the palette of the color each of `wanted` gets, no two the same.
+    fn give_places(&self, wanted: &[AppKeyed], slides: bool) -> Vec<usize> {
+        let mut places: Vec<Option<usize>> = vec![None; wanted.len()];
+        let settle = |places: &mut Vec<Option<usize>>, of: &dyn Fn(&AppKeyed) -> Option<usize>| {
+            for (index, owner) in wanted.iter().enumerate() {
+                let place = of(owner).filter(|place| !places.contains(&Some(*place)));
+                places[index] = places[index].or(place);
+            }
         };
-        let before = std::mem::replace(&mut self.held[slot], holder);
-        assert!(before.drawn < self.turns);
-        self.left.retain(|(left, _)| left != owner);
-        self.left.push_back((before.owner, slot));
-        if self.left.len() > LEFT_MAX {
-            self.left.pop_front();
+        let holds = |owner: &AppKeyed| self.holds(owner);
+        let first = |owner: &AppKeyed| self.first(owner);
+        if slides {
+            settle(&mut places, &holds);
+            settle(&mut places, &first);
+        } else {
+            settle(&mut places, &|owner| {
+                holds(owner).filter(|place| first(owner) == Some(*place))
+            });
+            settle(&mut places, &first);
+            settle(&mut places, &holds);
         }
-        assert!(self.left.len() <= LEFT_MAX);
+
+        let drawn = |place: &usize| self.held[*place].as_ref().map_or(0, |holder| holder.drawn);
+        for index in 0..places.len() {
+            let free = (0..self.held.len()).filter(|place| !places.contains(&Some(*place)));
+            places[index] = places[index].or(free.min_by_key(drawn));
+        }
+        let places: Vec<usize> = places.into_iter().flatten().collect();
+        assert_eq!(places.len(), wanted.len());
+        places
+    }
+
+    /// The place of the color `owner` holds.
+    fn holds(&self, owner: &AppKeyed) -> Option<usize> {
+        let mut held = self.held.iter();
+        held.position(|holder| holder.as_ref().is_some_and(|holder| holder.owner == *owner))
+    }
+
+    /// The place of the color `owner` had first.
+    fn first(&self, owner: &AppKeyed) -> Option<usize> {
+        let first = self.firsts.iter().find(|(first, _)| first == owner);
+        first.map(|&(_, place)| place)
     }
 }
 
@@ -279,6 +300,8 @@ pub(super) fn board_apps(
             .filter(|(kind, _)| *kind != KeyKind::Process)
             .cloned(),
     );
+    let slid = slides(&colors.seconds, by.seconds);
+    colors.seconds = by.seconds.clone();
     let mut leaders = std::mem::take(&mut colors.leaders);
     let mut orders = BTreeMap::new();
     let mut parts = BTreeMap::new();
@@ -298,14 +321,14 @@ pub(super) fn board_apps(
             order.retain(|app| board_apps_room(&mut wanted, app));
         } else {
             let mut held = colors.parts.remove(&graph.id).unwrap_or_default();
-            held.give(&order, PART_COLORS.len());
+            held.give(&order, PART_COLORS.len(), slid);
             parts.insert(graph.id.clone(), held);
         }
         orders.insert(graph.id.clone(), order);
     }
     colors.orders = orders;
     colors.parts = parts;
-    colors.apps.give(&wanted, COLORS.len());
+    colors.apps.give(&wanted, COLORS.len(), slid);
     board_apps_beside(graphs, points, (visible, by.asked), colors)
 }
 

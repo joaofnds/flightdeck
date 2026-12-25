@@ -184,7 +184,7 @@ impl Sums {
 
 /// Whether the range `next` still shows most of the range `last`, as one that follows the newest
 /// second or is dragged does.
-fn slides(last: &Range<u64>, next: &Range<u64>) -> bool {
+pub(super) fn slides(last: &Range<u64>, next: &Range<u64>) -> bool {
     let shared = last
         .end
         .min(next.end)
