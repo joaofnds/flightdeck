@@ -74,7 +74,7 @@ fn answer_reads_a_saved_recording_from_its_newest_second() {
     let app = &page["board"]["apps"]["rows"][0];
     assert_eq!(
         (&app["name"], &app["CPU"]),
-        (&json!("Alpha Two"), &json!("0.5"))
+        (&json!("Alpha Two"), &json!("0.50"))
     );
 }
 

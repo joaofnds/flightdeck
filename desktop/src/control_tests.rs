@@ -3103,8 +3103,8 @@ fn a_window_over_a_stated_recording_ranks_the_apps_stated(cx: &mut TestAppContex
     assert_eq!(
         listed,
         [
-            (json!("Alpha Two"), json!("0.5")),
-            (json!("beta"), json!("0.2"))
+            (json!("Alpha Two"), json!("0.50")),
+            (json!("beta"), json!("0.25"))
         ]
     );
     harness.teardown();

@@ -2,7 +2,7 @@ use gpui::{Pixels, px, size};
 use recording_files::apps::KeyKind;
 
 use super::{Column, Key, Keyed, Module, Sort, board_height, frame, module_bounds, modules};
-use crate::live_board_format::Format;
+use crate::live_board_format::{Format, reads_little};
 use crate::live_graphs::shipped;
 use crate::live_projection::BoardApp;
 
@@ -154,7 +154,33 @@ fn a_small_reading_never_reads_as_a_zero() {
     assert_eq!(Format::Cores.short(Some(0.004)), "<0.1");
     assert_eq!(Format::Rate.reading(Some(0.000_2)), "1 KB/s");
     assert_eq!(Format::Events.reading(Some(0.2)), "<1/s");
-    assert_eq!(Column::Processor.reading(&app("a", Some(0.004))), "<0.1");
+    assert_eq!(Column::Processor.reading(&app("a", Some(0.004))), "<0.01");
+}
+
+#[test]
+fn a_table_tells_apart_rows_that_did_little() {
+    // Goal: most processes use less than a tenth of a core, and the column still ranks them by
+    // eye. Method: read rows on both sides of each place the decimals change.
+    let read = |cores| Column::Processor.reading(&app("a", Some(cores)));
+    let rows = [0.005, 0.006, 0.04, 0.12, 3.21, 9.99, 10.02, 17.96].map(read);
+
+    assert_eq!(
+        rows,
+        [
+            "<0.01", "0.01", "0.04", "0.12", "3.21", "9.99", "10.0", "18.0"
+        ]
+    );
+}
+
+#[test]
+fn a_key_quiets_the_readings_that_say_least() {
+    // Goal: the Apps at work stand out among those that rest.
+    // Method: read a zero, a missing reading, a trace and work, with a unit and without.
+    let little = ["0", "–", "<0.1", "0 cores", "<1/s"];
+    let more = ["0.1", "10", "0.5 W", "none"];
+
+    assert!(little.into_iter().all(reads_little));
+    assert!(!more.into_iter().any(reads_little));
 }
 
 #[test]

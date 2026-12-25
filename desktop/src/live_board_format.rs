@@ -193,6 +193,29 @@ pub(crate) fn number(value: f32) -> String {
     whole(value)
 }
 
+/// Whether the text `reading` says that next to nothing was done, or that nothing is known, so a
+/// column of readings may quiet it beside those that say more.
+pub(crate) fn reads_little(reading: &str) -> bool {
+    let number = reading.split(' ').next();
+    matches!(number, Some("0" | "–")) || reading.starts_with('<')
+}
+
+/// `value` to two decimals under ten and one above it, for the columns of a table, whose rows are
+/// told apart by their hundredths: most of a Mac's processes use less than a tenth of a core.
+pub(crate) fn hundredths(value: f32) -> String {
+    if value == 0.0 {
+        return "0".into();
+    }
+    if value >= 9.995 {
+        return format!("{value:.1}");
+    }
+    let text = format!("{value:.2}");
+    if text == "0.00" {
+        return "<0.01".into();
+    }
+    text
+}
+
 /// Cores keep their decimal past ten, since a tenth of a core is a program's work.
 fn cores(value: f32) -> String {
     if value < 9.95 {

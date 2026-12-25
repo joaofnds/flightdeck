@@ -23,7 +23,7 @@ use crate::live_board::{
     FACTS_HEIGHT, Frame, KEY_BESIDE_WIDTH, KEY_ROW, Key, Keyed, MODULE_PADDING, MODULE_RADIUS,
     Module, TIME_HEIGHT, frame, ink, module_bounds, name_width_max, names_readable, tall,
 };
-use crate::live_board_format::Format;
+use crate::live_board_format::{Format, reads_little};
 use crate::live_dashboard::{LOADING, LiveDashboard};
 use crate::live_dashboards::Shipped;
 use crate::live_graphs::{Drawing, Graph, NamedReading};
@@ -1204,7 +1204,14 @@ fn named_reading((name, color, shape): (&str, u32, Swatch), reading: String) -> 
                 .text_color(rgb(ink::VALUE))
                 .child(name.to_owned()),
         )
-        .child(div().flex_shrink_0().child(reading))
+        .child(
+            div()
+                .flex_shrink_0()
+                .when(reads_little(&reading), |quiet| {
+                    quiet.text_color(rgb(ink::LABEL))
+                })
+                .child(reading),
+        )
 }
 
 fn board_facts(facts: &[(String, String)]) -> Div {

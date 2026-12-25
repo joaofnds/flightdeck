@@ -16,6 +16,7 @@ use crate::chart_axes::{TimeWindow, clock};
 use crate::charts;
 use crate::live_board::{COLUMNS_MEASURED_MAX, Column, MODULE_RADIUS, Module, Sort, ink};
 use crate::live_board_bar::board_stretch_text;
+use crate::live_board_format::reads_little;
 use crate::live_chart_view::board_view::{board_notice, module_heading};
 use crate::live_chart_view::edit_view::REMOVE_ROOM;
 use crate::live_dashboard::{LiveDashboard, Wanted};
@@ -972,7 +973,7 @@ fn board_table_row_meter(share: f32, color: u32, widths: Widths) -> Div {
 
 fn board_table_row_reading(column: Column, owner: &BoardApp, widths: Widths) -> Div {
     let reading = column.reading(owner);
-    let faint = matches!(reading.as_str(), "0" | "–") || reading.starts_with('<');
+    let faint = reads_little(&reading);
     div()
         .flex_shrink_0()
         .w(widths.column(column))
