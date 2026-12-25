@@ -924,6 +924,7 @@ impl LiveDashboard {
     /// another second. It leaves out the unit the rows leave out.
     fn board_tooltip_highest(&self, panel: &Panel, second: u64, cx: &gpui::App) -> Option<String> {
         let line = tooltip_line(panel)?;
+        let name = &panel.lines.get(line)?.name;
         let width = self.plots.last_width(&panel.id, cx)?;
         let format = self.board_chart_format(panel);
         if panel.board.condense == Condense::BusiestStretch
@@ -931,8 +932,10 @@ impl LiveDashboard {
         {
             let stretch = condense::stretch_at((panel, line), width, second)?;
             let reading = format.in_column(Some(stretch.value));
-            let (name, from) = (stretch_name(seconds), clock(stretch.seconds.start, true));
-            return Some(format!("Busiest {name} here {reading} from {from}"));
+            let (length, from) = (seconds_text(seconds), clock(stretch.seconds.start, true));
+            return Some(format!(
+                "{name} averaged {reading} for {length} from {from}"
+            ));
         }
         let newest = self.files_newest_second()?;
         let seconds = charts::point_seconds(panel, width)?;
@@ -942,9 +945,8 @@ impl LiveDashboard {
         } else {
             span_read((panel, line), width, (newest, second))?.highest?
         };
-        let (span, reading) = (seconds_text(seconds), format.in_column(Some(value)));
-        let read_at = clock(read_at, true);
-        Some(format!("Highest in {span} {reading} at {read_at}"))
+        let (reading, read_at) = (format.in_column(Some(value)), clock(read_at, true));
+        Some(format!("{name} reached {reading} at {read_at}"))
     }
 
     /// The charts that have a module on the page, in the order they were read.

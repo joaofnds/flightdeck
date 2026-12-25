@@ -519,11 +519,12 @@ fn condense_says_what_each_graphs_points_show() {
     let (average, busiest, highest) = (said("average"), said("busiest"), said("highest"));
 
     assert_eq!(average.0, "10 s averages");
-    let at_highest = format!("Highest in 10 s 1.0 at {}", clock(6_312));
+    let at_highest = format!("Whole Mac reached 1.0 at {}", clock(6_312));
     assert_eq!(average.1, at_highest);
     assert_eq!(busiest.0, "busiest 2 s in 10 s");
     let from = clock(6_312);
-    assert_eq!(busiest.1, format!("Busiest 2 s here 1.0 from {from}"));
+    let at_busiest = format!("Whole Mac averaged 1.0 for 2 s from {from}");
+    assert_eq!(busiest.1, at_busiest);
     assert_eq!(highest.0, "highest second in 10 s");
     assert_eq!(highest.1, at_highest);
 }
@@ -755,7 +756,7 @@ fn condense_names_no_busiest_stretch_that_was_barely_read() {
 
     let highest = page["hover_highest"].as_str().unwrap();
     assert!(
-        highest.starts_with("Busiest 10 s here 0.1 from"),
+        highest.starts_with("Whole Mac averaged 0.1 for 10 s from"),
         "{highest}"
     );
 }
