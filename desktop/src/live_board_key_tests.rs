@@ -1,4 +1,4 @@
-use super::{KEY_COLUMN_GAP, key_columns, key_fit};
+use super::{KEY_COLUMN_GAP, key_columns, key_fit, key_fit_counted};
 
 /// What a swatch and the gap after a line take beside its name.
 const BESIDE: f32 = 20.0;
@@ -19,6 +19,19 @@ fn a_row_too_narrow_for_every_reading_drops_the_last_ones_first() {
     assert_eq!(fit(185.0), (3, 1));
     assert_eq!(fit(184.0), (3, 0));
     assert_eq!(fit(159.0), (2, 0));
+}
+
+#[test]
+fn a_row_too_narrow_for_every_name_keeps_room_to_count_the_rest() {
+    // Goal: a layer without a name is never taken for one of those named beside it.
+    // Method: narrow a row of three lines past the last name, and past the second only once the
+    // count of the two others no longer stands beside it.
+    let fit = |room| key_fit_counted(&[30.0, 30.0, 40.0], &[], (BESIDE, room)).0;
+
+    assert_eq!(fit(160.0), 3);
+    assert_eq!(fit(159.0), 2);
+    assert_eq!(fit(125.0), 2);
+    assert_eq!(fit(120.0), 1);
 }
 
 #[test]

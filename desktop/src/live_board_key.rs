@@ -58,8 +58,16 @@ impl LiveDashboard {
             .iter()
             .map(|key| text(&key.reading) + SWATCH_GAP)
             .collect();
-        let (shown, name_max, readings) = key_fit(&names, &read, (beside, room));
+        let (shown, name_max, readings) = key_fit_counted(&names, &read, (beside, room));
         let name_max = px(name_max);
+        // A layer no name stands for would look like one of those named beside it.
+        let more = (shown < keys.len()).then(|| {
+            let selector = format!("board-key-more:{chart}");
+            div()
+                .debug_selector(move || selector)
+                .text_color(rgb(ink::LABEL))
+                .child(names_left_out(keys.len() - shown))
+        });
 
         key_row()
             .gap(px(KEY_ROW_GAP))
@@ -71,6 +79,7 @@ impl LiveDashboard {
                     self.board_single_press(inline, key_press(key), cx)
                 }
             }))
+            .children(more)
     }
 
     /// What names the lines of `chart`, where `frame` gives its key room.
@@ -144,6 +153,25 @@ fn key_fit(names: &[f32], readings: &[f32], (beside, room): (f32, f32)) -> (usiz
         let (shown, name_max) = names_fit(names, &vec![beside; names.len()], room);
         (shown, name_max, 0)
     })
+}
+
+/// As `key_fit`, with room for the count of the names left out where the row has none for all.
+fn key_fit_counted(
+    names: &[f32],
+    readings: &[f32],
+    (beside, room): (f32, f32),
+) -> (usize, f32, usize) {
+    let fit = key_fit(names, readings, (beside, room));
+    let left_out = names.len() - fit.0;
+    if left_out == 0 {
+        return fit;
+    }
+    let count = text_width(&names_left_out(left_out), KEY_TEXT_SIZE) + KEY_ROW_GAP;
+    key_fit(names, &[], (beside, room - count))
+}
+
+fn names_left_out(count: usize) -> String {
+    format!("+{count}")
 }
 
 /// How wide each of `columns` columns stands in a key of `room`, whose lines `names` wide go row by
