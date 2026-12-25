@@ -37,7 +37,7 @@ impl Condense {
     pub(crate) const fn meaning(self) -> &'static str {
         match self {
             Self::Average => "How much went on. Short bursts shrink.",
-            Self::BusiestStretch => "The highest level that lasted. Blips don't count.",
+            Self::BusiestStretch => "The highest level that lasted.",
             Self::HighestSecond => "Every burst at full height, however short.",
         }
     }

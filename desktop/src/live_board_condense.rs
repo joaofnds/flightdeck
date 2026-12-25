@@ -13,6 +13,7 @@ const PICKER_WIDTH: f32 = 116.0;
 /// As tall as the two lines of the strip's caption, which it faces across the strip.
 const PICKER_HEIGHT: f32 = 30.0;
 const PICKER_PADDING: f32 = 8.0;
+const MENU_GAP: f32 = 6.0;
 
 impl LiveDashboard {
     /// Has every graph draw `way` from the next read on.
@@ -126,9 +127,9 @@ impl LiveDashboard {
 
         let place = div()
             .absolute()
-            .top_full()
+            // The picker is shorter than the strip it stands beside, whose height its room takes.
+            .top(px(PICKER_HEIGHT + MENU_GAP))
             .right_0()
-            .mt(px(6.0))
             .child(list);
         deferred(place).with_priority(1)
     }
