@@ -173,6 +173,44 @@ fn charts_without_motion_stand_at_the_newest_second() {
     );
 }
 
+#[test]
+fn charts_that_begin_to_glide_are_in_their_place_at_once() {
+    // Goal: once macOS stops asking for less motion, the charts move at the pace of the clock from
+    // the next frame on. Method: draw a frame without motion, then one that glides, and see where
+    // it stands and how far it goes in a second.
+    let now = Instant::now();
+    let stepped = edge(None, &begin(Motion::Steps, (now, WALL), 60));
+
+    let shown = edge(Some(&stepped), &begin(Motion::Glides, (now, WALL), 60));
+
+    let went = shown.right(now + Duration::from_secs(1)) - shown.right(now);
+    assert!((shown.right(now) - seconds_f64(WALL) + 3.5).abs() < 0.05);
+    assert!((went - 1.0).abs() < 0.05, "{went}");
+}
+
+#[test]
+fn charts_nobody_saw_for_a_while_are_in_their_place_at_once() {
+    // Goal: a window shown again draws the present, and does not run to it from where it stood
+    // when it was hidden. A second the user held stays where it was. Method: leave a page that
+    // glides and one that stands for seven seconds, and compare where each stands before and after.
+    let now = Instant::now();
+    let later = now + Duration::from_secs(7);
+    let back = |motion: Motion, newest: u64| {
+        let mut plots = Plots::new();
+        plots.begin_frame(&begin(motion, (now, WALL), 60));
+        let stood = plots.edge("wide").unwrap().right(now);
+        plots.leave();
+        plots.begin_frame(&begin(motion, (later, newest), 60));
+        plots.edge("wide").unwrap().right(later) - stood
+    };
+
+    let glided = back(Motion::Glides, WALL + 7);
+    let stood = back(Motion::Stands, WALL);
+
+    assert!((glided - 7.0).abs() < 0.05, "{glided}");
+    assert_eq!(stood.to_bits(), 0.0_f64.to_bits());
+}
+
 /// Plots whose page has the chart `wide` and a small one, which has room for four points of a
 /// minute.
 fn unequal(now: Instant) -> Plots {

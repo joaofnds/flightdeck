@@ -349,14 +349,24 @@ impl LiveDashboard {
             return true;
         }
         let selection = Arc::new(self.page_selection());
-        let started = cx.background_executor().now();
+        let now = cx.background_executor().now();
         let Some(chart) = &mut self.files_chart else {
             return false;
         };
-        if chart.work.rests(&selection, started) {
+        if chart.work.rests(&selection, now) {
             return false;
         }
+        self.schedule_page_begin(selection, cx);
+        true
+    }
 
+    /// Begins the read for `selection`, which the page takes once it ends.
+    fn schedule_page_begin(&mut self, selection: Arc<Selection>, cx: &mut Context<Self>) {
+        let Some(chart) = &mut self.files_chart else {
+            return;
+        };
+        assert!(!chart.work.active());
+        let started = cx.background_executor().now();
         let job = Job::take(chart, Arc::clone(&selection));
         let owner = Arc::downgrade(&chart.work.owner);
         let executor = cx.background_executor().clone();
@@ -376,7 +386,6 @@ impl LiveDashboard {
             worker,
             long: false,
         });
-        true
     }
 
     /// Has the frame about to be drawn show everything the user asked for since the last one, since
@@ -529,7 +538,7 @@ impl LiveDashboard {
 
     /// Refresh a restored window before making it visible. No watch, clock
     /// tick or navigation request waits on a file read.
-    pub(crate) fn prepare_show(&mut self, cx: &gpui::App) {
+    pub(crate) fn prepare_show(&mut self, cx: &mut Context<Self>) {
         if self.settings.open
             || self.inspecting_processes()
             || self.files_loading()
@@ -543,19 +552,38 @@ impl LiveDashboard {
         self.files_chart_read_page(cx);
     }
 
-    /// macOS can request presentation before it reports a show. Only this
-    /// first frame waits for the worker so it cannot flash an expired hold.
-    pub(super) fn files_chart_read_page(&mut self, cx: &gpui::App) -> bool {
+    /// Reads the files for the first frame of a window shown again, which waits for them as it does
+    /// for what the user asks. macOS can ask for that frame before it reports the show, so the page
+    /// takes the readings whatever it knows of its window. Whether it took any.
+    pub(super) fn files_chart_read_page(&mut self, cx: &mut Context<Self>) -> bool {
+        // An earlier frame waited for the read that goes on.
+        if self.files_loading() {
+            return false;
+        }
         let selection = Arc::new(self.page_selection());
+        self.schedule_page_begin(Arc::clone(&selection), cx);
         let Some(chart) = &mut self.files_chart else {
             return false;
         };
-        let job = Job::take(chart, selection);
-        let executor = cx.background_executor().clone();
-        let worker = cx
-            .background_executor()
-            .spawn(async move { job.run(executor) });
-        self.publish_page(cx.foreground_executor().block_on(worker))
+        let Some(active) = &chart.work.active else {
+            unreachable!("a read just began");
+        };
+        let worker = Rc::clone(&active.worker);
+        let read = cx
+            .foreground_executor()
+            .block_with_timeout(ASKED_WAIT_MAX, poll_fn(|cx| worker_poll(&worker, cx)));
+        match read {
+            Ok(Some(finished)) => {
+                chart.work = Queue::default();
+                self.publish_page(finished)
+            }
+            Ok(None) => unreachable!("the page still owns the read"),
+            Err(_) => {
+                // A read wakes only the last that waited for it.
+                chart.work.waiting = Some(page_wait(&selection, &worker, cx));
+                false
+            }
+        }
     }
 }
 

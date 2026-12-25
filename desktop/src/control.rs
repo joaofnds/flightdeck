@@ -1022,7 +1022,7 @@ fn execute_show(
             dashboard.update(cx, |dashboard, cx| dashboard.window_show(window, cx));
         }
         [_, "aside"] => {
-            dashboard.update(cx, |dashboard, cx| dashboard.prepare_show(cx));
+            dashboard.update(cx, LiveDashboard::prepare_show);
             aside::show(window)?;
             // macOS tells a window that comes on the screen where the real pointer is.
             window_park(window, cx);

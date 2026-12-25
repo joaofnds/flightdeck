@@ -44,6 +44,10 @@ This document holds the rules they came down to. Check a page you build or chang
   back nothing.
 - Let the clock move the graphs on where a reading is late, and leave its seconds blank until it
   comes. A graph that waited for it stopped and then rushed, which read as a stutter.
+- Show the present in the first frame of a page that comes back from Settings, the Dock or another
+  window. Graphs that stood a moment as they were left and then leapt read as a fault.
+- Have a graph no one sees stand where a graph in view would, since macOS shows its last picture
+  while the window comes back.
 - Draw a point only once all of its seconds are read, since a mean that is still filling changes
   shape every second.
 - Prove both with `flightctl`'s `motion` command, since the eye missed what the owner then saw.

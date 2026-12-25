@@ -92,7 +92,7 @@ impl Plots {
                 pixels_per_second: plotted.measure.pixels_per_second,
                 spare: match edge.course {
                     Edging::Moves(course) => course.asked().end - edge.right(now),
-                    Edging::Stands(_) => f64::INFINITY,
+                    Edging::Stands(_) | Edging::Steps(_) => f64::INFINITY,
                 },
                 bare: !covered,
                 redrawn: plotted.redrawn,
@@ -122,7 +122,7 @@ impl Edge {
     fn report(&self, now: Instant) -> Value {
         let moves = match self.course {
             Edging::Moves(course) => Some(course),
-            Edging::Stands(_) => None,
+            Edging::Stands(_) | Edging::Steps(_) => None,
         };
         json!({
             "right": self.right(now),

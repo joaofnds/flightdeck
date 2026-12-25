@@ -171,6 +171,8 @@ struct Edge {
 enum Edging {
     Moves(Course),
     Stands(f64),
+    /// It stands until the next frame, at the newest second read.
+    Steps(f64),
 }
 
 /// The least a chart trails the clock past what its points need, so that a reading still comes
@@ -219,14 +221,20 @@ impl Edge {
         let asked = Self::asked(point, pace, &begin.read);
 
         let stands = match begin.motion {
-            Motion::Stands => Some(Self::stand(last, begin, window, asked.trail_seconds)),
-            Motion::Steps => Some(seconds_f64(window.first + window.span)),
+            Motion::Stands => {
+                let right = Self::stand(last, begin, window, asked.trail_seconds);
+                Some((right, Edging::Stands(right)))
+            }
+            Motion::Steps => {
+                let right = seconds_f64(window.first + window.span);
+                Some((right, Edging::Steps(right)))
+            }
             Motion::Glides => None,
         };
-        if let Some(right) = stands {
+        if let Some((right, course)) = stands {
             return Some(Self {
                 window,
-                course: Edging::Stands(right),
+                course,
                 pace: None,
                 way: Rc::new(Way::still(right, begin.now)),
                 picked: begin.picked,
@@ -238,7 +246,8 @@ impl Edge {
         let course = match last.map(|last| last.course) {
             Some(Edging::Moves(course)) => course.follow(clock, (window.span, asked)),
             Some(Edging::Stands(right)) => Course::from(Some(right), clock, (window.span, asked)),
-            None => Course::from(None, clock, (window.span, asked)),
+            // One that stepped stands ahead of the clock's place, and would creep until that came.
+            Some(Edging::Steps(_)) | None => Course::from(None, clock, (window.span, asked)),
         };
         let way = match last {
             // The same course at the same pace leads the same way, which layers already go.
@@ -269,7 +278,7 @@ impl Edge {
         };
         let stood = last.right(begin.now);
         let stays = match last.course {
-            Edging::Stands(_) => last.window == window,
+            Edging::Stands(_) | Edging::Steps(_) => last.window == window,
             Edging::Moves(_) => (end - stood).abs() <= trail + last.step_seconds() + STOP_SECONDS,
         };
         if !stays {
@@ -285,12 +294,12 @@ impl Edge {
     }
 
     const fn stands(&self) -> bool {
-        matches!(self.course, Edging::Stands(_))
+        !matches!(self.course, Edging::Moves(_))
     }
 
     fn right(&self, now: Instant) -> f64 {
         match self.course {
-            Edging::Stands(right) => right,
+            Edging::Stands(right) | Edging::Steps(right) => right,
             Edging::Moves(_) => self.way.at(now),
         }
     }
@@ -308,7 +317,7 @@ impl Edge {
         let reach = self.way.reach();
         let read = match self.course {
             Edging::Moves(course) => course.asked().end,
-            Edging::Stands(right) => right.ceil(),
+            Edging::Stands(right) | Edging::Steps(right) => right.ceil(),
         };
         let Some(read) = read.to_u64() else {
             unreachable!("a chart's seconds fit the clock");
@@ -569,6 +578,12 @@ impl Plots {
             chart.drawn = false;
             chart.plots = false;
         }
+    }
+
+    /// Takes that nobody sees the charts from here on. The next frame has those that moved in their
+    /// place at once, rather than on their way there from where they were.
+    pub(crate) fn leave(&mut self) {
+        self.edges.retain(|_, edge| edge.stands());
     }
 
     fn begin_frame_edges(&mut self, begin: &Begin) {

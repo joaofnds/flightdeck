@@ -211,7 +211,7 @@ fn open_window(opening: Opening, cx: &mut App) -> Result<(), String> {
         let restored = state.is_some();
         let dashboard = create_dashboard(start, state, cx);
         if restored && !hidden {
-            dashboard.update(cx, |page, cx| page.prepare_show(cx));
+            dashboard.update(cx, LiveDashboard::prepare_show);
         }
         dashboard.update(cx, |page, _| {
             // A window without layers has no charts, so this says why.

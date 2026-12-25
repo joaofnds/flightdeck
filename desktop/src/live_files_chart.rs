@@ -348,8 +348,10 @@ impl LiveDashboard {
     /// once, since the files may not change for a while.
     pub(crate) fn files_chart_tick(&mut self, cx: &mut Context<Self>) {
         let covered = self.settings.open || self.inspecting_processes();
-        if let Some(chart) = &mut self.files_chart {
-            chart.covered |= covered;
+        if covered && let Some(chart) = &mut self.files_chart {
+            chart.covered = true;
+            // The first frame back waits for what was recorded meanwhile, as for a press.
+            chart.asked = None;
         }
         if self.settings.open {
             return;
@@ -539,6 +541,7 @@ impl LiveDashboard {
     /// the files before the hide until the files are read again.
     pub(crate) fn files_chart_hidden(&mut self) {
         self.process_reads.borrow_mut().cancel();
+        self.plots.leave();
         if let Some(chart) = &mut self.files_chart {
             chart.pending = None;
             chart.work = work::Queue::default();
@@ -621,12 +624,13 @@ impl LiveDashboard {
         self.files_chart.as_mut()?.window.shown.as_mut()
     }
 
-    /// Whether the files were read for what the page shows, or are being read for it.
+    /// Whether the files were read for what the page shows since anything covered it.
     fn files_chart_measure_read(&self) -> bool {
         let chosen = Chosen::of(&self.request, self.preview.as_ref(), self.hold.as_ref());
         let needed = self.files_charts_needed();
         self.files_chart.as_ref().is_some_and(|chart| {
             chart.read_since_hidden
+                && !chart.covered
                 && chart.read_for_charts(&needed)
                 && chart.read_for_selection(&chosen)
                 && chart.programs_asked == self.programs_asked()

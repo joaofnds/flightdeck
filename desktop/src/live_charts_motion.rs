@@ -15,10 +15,11 @@ impl LiveDashboard {
         let visible = window.is_visible();
         let motion = if !self.following_live_charts() {
             Motion::Stands
-        } else if visible && !motion_reduced(cx) {
-            Motion::Glides
-        } else {
+        } else if motion_reduced(cx) {
             Motion::Steps
+        } else {
+            // A hidden window too, so that its charts are in their place when it comes back.
+            Motion::Glides
         };
 
         let begin = Begin {

@@ -30,6 +30,7 @@ use crate::chart_axes::TimeWindow;
 use crate::charts::condense::Condense;
 use crate::live_dashboards::{DASHBOARDS, EVERYTHING_ROUTE};
 use crate::live_hover::Target;
+use crate::live_plot::time::seconds_f64;
 use crate::live_projection::files_projection::tests::{
     append_every_reading, append_run, appender_start, cpu_second_at, recording_path, tick_at,
 };
@@ -209,6 +210,99 @@ fn a_page_settings_covered_waits_only_once_its_files_are_read_again(cx: &mut Tes
 
     assert_eq!(back, "Live");
     assert_eq!(page.read_with(cx, |page, _| status(page)), "Waiting");
+}
+
+#[gpui::test]
+fn the_first_frame_back_from_settings_draws_the_newest_second(cx: &mut TestAppContext) {
+    // Goal: the graphs do not stand a moment as they were before Settings covered them and then
+    // leap to the present. Method: cover Everything with Settings, record a second more, go back,
+    // and read which second the page shows once it has drawn one frame.
+    let path = recording_path("files-chart-uncovered");
+    let recording = Recording::open(&path).unwrap();
+    let mut appender = appender_start(&recording, [1; 16]);
+    append_at(&mut appender, MORNING, 0);
+    append_at(&mut appender, MORNING + 1, 1);
+    let (page, mut context) = window_from_files_on(cx, EVERYTHING_ROUTE, path, MORNING + 2);
+    context.executor().set_block_on_ticks(1_000..=1_000);
+    page.update(&mut context, |page, cx| {
+        page.open_settings(cx);
+        page.tick(cx);
+    });
+
+    append_at(&mut appender, MORNING + 2, 2);
+    page.update(&mut context, |page, cx| {
+        let chart = page.files_chart.as_mut().unwrap();
+        chart.window.clock = Box::new(|| wall_second(MORNING + 3));
+        page.leave_settings(cx);
+    });
+
+    let shown = page.read_with(&context, |page, _| page.shown_second());
+    assert_eq!(shown, Some(MORNING + 2));
+    crate::live_dashboard::input_tests::close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn a_window_shown_again_waits_for_no_long_read(cx: &mut TestAppContext) {
+    // Goal: a window over a day of recording comes back at once, with the graphs it had until the
+    // read of what it missed ends. Method: hide a window, record a second more, show it while a
+    // read outlasts the wait of a frame, and read which second it shows then and once the read
+    // has ended.
+    let path = recording_path("files-chart-shown-long-read");
+    let recording = Recording::open(&path).unwrap();
+    let mut appender = appender_start(&recording, [1; 16]);
+    append_at(&mut appender, MORNING, 0);
+    append_at(&mut appender, MORNING + 1, 1);
+    let (page, mut context) = window_from_files_on(cx, EVERYTHING_ROUTE, path, MORNING + 2);
+    let shown =
+        |context: &VisualTestContext| page.read_with(context, |page, _| page.shown_second());
+    page.update(&mut context, |page, cx| {
+        page.observe_visibility_callback(false, cx);
+    });
+    append_at(&mut appender, MORNING + 2, 2);
+
+    context.executor().set_block_on_ticks(0..=0);
+    page.update(&mut context, |page, cx| {
+        let chart = page.files_chart.as_mut().unwrap();
+        chart.window.clock = Box::new(|| wall_second(MORNING + 3));
+        page.observe_visibility_callback(true, cx);
+    });
+    let meanwhile = shown(&context);
+    context.run_until_parked();
+
+    assert_eq!(meanwhile, Some(MORNING + 1));
+    assert_eq!(shown(&context), Some(MORNING + 2));
+    crate::live_dashboard::input_tests::close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn a_hidden_window_has_its_graphs_where_a_shown_one_has_them(cx: &mut TestAppContext) {
+    // Goal: macOS draws a window coming back from the Dock with the last frame it drew hidden, so
+    // its graphs must not stand elsewhere there than in the next frame. Method: draw Everything
+    // shown, then hidden, and compare the right edge of a graph.
+    let path = recording_path("files-chart-hidden-edge");
+    let recording = Recording::open(&path).unwrap();
+    let mut appender = appender_start(&recording, [1; 16]);
+    append_at(&mut appender, MORNING, 0);
+    append_at(&mut appender, MORNING + 1, 1);
+    let (page, mut context) = window_from_files_on(cx, EVERYTHING_ROUTE, path, MORNING + 2);
+    context.update(|_, cx| cx.set_reduce_motion(false));
+    let right = |context: &mut VisualTestContext| {
+        page.update(context, |_, cx| cx.notify());
+        context.run_until_parked();
+        page.read_with(context, |page, cx| {
+            let axis = page.plots.axis("board-cpu", cx.background_executor().now());
+            axis.unwrap().right
+        })
+    };
+    let shown = right(&mut context);
+
+    let window = context.update(|window, _| window.window_handle());
+    context.simulate_window_visibility_change(window, gpui::WindowVisibility::Hidden);
+    let hidden = right(&mut context);
+
+    assert!(shown < seconds_f64(MORNING + 1), "{shown}");
+    assert_eq!(hidden.to_bits(), shown.to_bits());
+    crate::live_dashboard::input_tests::close_dashboard_window(&mut context, &page);
 }
 
 #[gpui::test]
