@@ -126,7 +126,7 @@ pub(crate) fn modules(wide: &[Placed], width: Pixels) -> Vec<Placed> {
 
 /// The most a board's rows grow to fill the window, past which its graphs stand taller than they
 /// read well.
-const ROW_GROWTH_MAX: f32 = 1.5;
+const ROW_GROWTH_MAX: f32 = 2.0;
 
 /// How far apart the columns and the rows of a board stand.
 #[derive(Clone, Copy, Debug, PartialEq)]

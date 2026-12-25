@@ -56,7 +56,7 @@ fn a_board_shorter_than_the_window_reaches_its_foot() {
     let own = f32::from(Grid::of(px(1320.0)).height(&placed));
 
     let mut room = own;
-    while room < own * 1.45 {
+    while room < own * 1.95 {
         let grid = Grid::filling(size(px(1320.0), px(room)), &placed);
         let height = f32::from(grid.height(&placed));
         assert!(height <= room, "{height} in {room}");
@@ -76,7 +76,7 @@ fn a_board_grows_its_rows_no_further_than_they_read_well() {
         grid.cell().height
     };
 
-    assert_eq!(row(9_000.0), own.cell().height * 1.5);
+    assert_eq!(row(9_000.0), own.cell().height * 2.0);
     assert_eq!(row(100.0), own.cell().height);
 }
 

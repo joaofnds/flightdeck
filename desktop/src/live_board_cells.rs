@@ -14,6 +14,10 @@ use crate::live_board::{MODULE_PADDING, ink};
 use crate::live_board_table::{rows_fade, rows_go_on, rows_keep_wheel};
 use crate::live_dashboard::LiveDashboard;
 
+#[cfg(test)]
+#[path = "live_board_cells_tests.rs"]
+mod tests;
+
 const TOP: f32 = 32.0;
 const ROW_HEIGHT: f32 = 21.0;
 const COLUMN_GAP: f32 = 28.0;
@@ -38,8 +42,9 @@ pub(super) struct Cells {
 /// Which way the cells follow each other.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Order {
-    /// Down each column, so facts that belong together stand under each other.
-    Down,
+    /// Down each of at most this many columns, so facts that belong together stand under each
+    /// other, and no more columns split them.
+    Down(usize),
     /// Along each row, so the first of many stand in view together.
     Across,
 }
@@ -52,7 +57,7 @@ impl LiveDashboard {
         width: Pixels,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let columns = columns(width, cells.column_width_min);
+        let columns = columns(width, cells.column_width_min, cells.order);
         let count = cells.listed.len().div_ceil(columns);
         let (order, listed) = (cells.order, cells.listed);
         let rows = uniform_list(
@@ -61,7 +66,7 @@ impl LiveDashboard {
             cx.processor(move |_, range: Range<usize>, _, _| {
                 let rows = range.map(|row| {
                     let shown = |column: usize| match order {
-                        Order::Down => listed.get(column * count + row),
+                        Order::Down(_) => listed.get(column * count + row),
                         Order::Across => listed.get(row * columns + column),
                     };
                     div()
@@ -115,11 +120,16 @@ impl LiveDashboard {
     }
 }
 
-/// How many columns at least `width_min` wide a module `width` wide has room for.
-fn columns(width: Pixels, width_min: f32) -> usize {
+/// How many columns at least `width_min` wide a module `width` wide has room for, and no more than
+/// `order` may take.
+fn columns(width: Pixels, width_min: f32, order: Order) -> usize {
     let room = f32::from(width) - 2.0 * MODULE_PADDING + COLUMN_GAP;
     let columns = (room / (width_min + COLUMN_GAP)).floor().to_usize();
-    columns.unwrap_or(1).max(1)
+    let columns = columns.unwrap_or(1).max(1);
+    match order {
+        Order::Down(columns_max) => columns.min(columns_max),
+        Order::Across => columns,
+    }
 }
 
 fn blank() -> Div {

@@ -6,6 +6,8 @@ use crate::live_dashboard::LiveDashboard;
 use crate::live_source_mode::SourceMode;
 use crate::live_this_mac::facts;
 
+/// The machine's own facts, its memory and files, and its heat and power, each in a column.
+const KINDS: usize = 3;
 /// The least room a fact takes.
 const COLUMN_WIDTH_MIN: f32 = 205.0;
 
@@ -29,7 +31,7 @@ impl LiveDashboard {
             listed: facts
                 .map(|(name, reading)| (SharedString::new_static(name), reading))
                 .collect(),
-            order: Order::Down,
+            order: Order::Down(KINDS),
             column_width_min: COLUMN_WIDTH_MIN,
             scroll: self.board.this_mac.clone(),
         };
