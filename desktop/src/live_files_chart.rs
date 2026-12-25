@@ -1535,7 +1535,8 @@ impl FilesChart {
         let newest_wall_ns_before = self.newest_wall_ns;
         let now_second = since_epoch(now)?.as_secs();
         let (seconds, mut apps) = self.read_range_led(laid, now_second)?;
-        apps.tables.processes = self.read_processes(&seconds)?;
+        let end = self.readings_end(laid, now_second);
+        apps.tables.processes = self.read_processes((&seconds, end))?;
 
         let finer = self.board_finer_read(&seconds, now_second, &apps.drawn)?;
         let summary = Some(self.readouts());
@@ -1548,6 +1549,17 @@ impl FilesChart {
         self.drawn_time(newest_wall_ns_before);
         self.last_read = LastRead::Succeeded;
         Ok(changed)
+    }
+
+    /// The wall second the recording's readings end before, which the last read found where the
+    /// charts follow the newest, and no later than the second the clock reads otherwise.
+    fn readings_end(&self, laid: Laid, now_second: u64) -> u64 {
+        match (laid, self.newest_wall_ns) {
+            (Laid::Newest(Range::History | Range::Last(_)), Some(newest_wall_ns)) => {
+                newest_wall_ns / NANOSECONDS_PER_SECOND + 1
+            }
+            _ => now_second,
+        }
     }
 
     /// Draws the charts of the points read, over wall seconds `seconds`, with the charts by owner

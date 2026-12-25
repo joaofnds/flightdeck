@@ -415,6 +415,30 @@ fn the_data_table_reads_the_second_its_column_names() {
     assert_eq!(dragged["rows"][0]["cells"][1], "0.1");
 }
 
+#[test]
+fn the_list_of_processes_counts_the_newest_part_of_its_range() {
+    // Goal: a process that began to work a moment ago stands in the list, though the minute the
+    // list averages over has not ended.
+    // Method: let Alpha take a whole core in the last twenty seconds of a recording whose last
+    // minute is half over, and read its mean over the minutes the list names.
+    let stated = recording_path("headless-processes-newest");
+    let text = burst_stated_until(7_210, (7_190..7_210, 0..0));
+    recording_files::stated::write(&text, &stated).unwrap();
+    let mut pages = Pages::open(&stated).unwrap();
+    result(&mut pages, "navigate everything");
+    result(&mut pages, "range 15");
+    result(&mut pages, "list processes");
+
+    let apps = result(&mut pages, "page")["board"]["apps"].clone();
+
+    let clock = |second| crate::chart_axes::clock(second, false);
+    let ends = format!(" {} – {}", clock(6_360), clock(7_209));
+    assert!(apps["note"].as_str().unwrap().ends_with(&ends));
+    assert_eq!(apps["rows"][0]["name"], "alpha");
+    // Twenty seconds at a core and 830 at a tenth of one.
+    assert_eq!(apps["rows"][0]["CPU"], "0.12");
+}
+
 /// Twenty minutes in which `alpha` uses a tenth of a core, but for three seconds of a whole one.
 fn burst_stated() -> String {
     burst_stated_over(6_312..6_315, 0..0)
@@ -422,8 +446,16 @@ fn burst_stated() -> String {
 
 /// As `burst_stated`, with the whole core over the seconds `whole`, and no reading over `missed`.
 fn burst_stated_over(whole: std::ops::Range<u32>, missed: std::ops::Range<u32>) -> String {
+    burst_stated_until(7_200, (whole, missed))
+}
+
+/// As `burst_stated_over`, of the seconds before `end`.
+fn burst_stated_until(
+    end: u32,
+    (whole, missed): (std::ops::Range<u32>, std::ops::Range<u32>),
+) -> String {
     let mut stated = String::from("cpus 1 1\nsecond 6000\n");
-    for second in (6_001..7_200).filter(|second| !missed.contains(second)) {
+    for second in (6_001..end).filter(|second| !missed.contains(second)) {
         if missed.end == second {
             // The seconds of a run follow each other.
             stated.push_str("run\n");

@@ -192,7 +192,7 @@ impl FilesChart {
         self.board.second = self.read_board_second(&shown).map_err(FilesError::Read)?;
         self.board.programs.second = self.programs_second().map_err(FilesError::Read)?;
         self.board_held_keep();
-        self.board.processes = self.read_processes(&shown)?;
+        self.board.processes = self.read_processes((&shown, now_second))?;
         self.drawn_time(newest_wall_ns_before);
         self.last_read = LastRead::Succeeded;
         Ok(true)

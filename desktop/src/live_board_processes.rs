@@ -65,11 +65,12 @@ impl BoardProcesses {
 }
 
 impl FilesChart {
-    /// Every process over the wall seconds `shown` the charts were just read for, and at the
-    /// second held, those last read where they still serve.
+    /// Every process over the wall seconds `shown` the charts were just read for, of a recording
+    /// that reads no further than `end`, and at the second held, those last read where they still
+    /// serve.
     pub(super) fn read_processes(
         &mut self,
-        shown: &Range<u64>,
+        (shown, end): (&Range<u64>, u64),
     ) -> Result<BoardProcesses, FilesError> {
         if self.table_listed.list != TableList::Processes {
             return Ok(BoardProcesses::default());
@@ -79,7 +80,7 @@ impl FilesChart {
         let last = self.board.processes.range.take();
         let range = match last.filter(|(ranked, _)| *ranked == next) {
             Some(last) => last,
-            None => (next, Listed::of(self.read_processes_range(shown))?),
+            None => (next, Listed::of(self.read_processes_range((shown, end)))?),
         };
         Ok(BoardProcesses {
             range: Some(range),
@@ -87,11 +88,14 @@ impl FilesChart {
         })
     }
 
-    fn read_processes_range(&mut self, shown: &Range<u64>) -> Result<BoardTable, FilesError> {
+    fn read_processes_range(
+        &mut self,
+        (shown, end): (&Range<u64>, u64),
+    ) -> Result<BoardTable, FilesError> {
         let questions: Vec<_> = TableList::Processes.question().into_iter().collect();
         let (points, seconds) = self.read_ranked(shown, &questions)?;
         // The span that is still filling ends past the newest second.
-        let seconds = seconds.start..seconds.end.min(shown.end);
+        let seconds = seconds.start..seconds.end.min(end).max(seconds.start);
         let colors = &self.app_colors;
         colors
             .process_table(&points, &seconds)

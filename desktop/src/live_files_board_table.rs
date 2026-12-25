@@ -277,6 +277,8 @@ impl TableListed {
 pub(in super::super) enum TableRead<'a> {
     /// The whole spans of these wall seconds.
     Range(&'a Range<u64>),
+    /// Every span read, which cover these wall seconds.
+    Read(&'a Range<u64>),
     /// The span of these wall seconds, for that second of it.
     Span(u64, &'a Range<u64>),
     /// The reading of that second, none where the recording holds none.
@@ -311,6 +313,9 @@ impl BoardTable {
                 TableRead::Second(_, Some(name)) => BoardRanks::each(table_measures(), |measure| {
                     points.ranked_of(question, measure, name)
                 }),
+                TableRead::Read(_) => {
+                    BoardRanks::each(table_measures(), |measure| points.ranked(question, measure))
+                }
                 TableRead::Range(shown) | TableRead::Span(_, shown) => {
                     let spans = files_whole_spans(points, shown);
                     BoardRanks::each(table_measures(), |measure| {
@@ -322,7 +327,9 @@ impl BoardTable {
         };
         let question = match read {
             TableRead::Second(second, _) => listed.list.question_at(second),
-            TableRead::Range(_) | TableRead::Span(..) => listed.list.question(),
+            TableRead::Range(_) | TableRead::Read(_) | TableRead::Span(..) => {
+                listed.list.question()
+            }
         };
         let every = match question {
             Some(question) => owners(&question, &|owner| listed.list.name(owner))?,
@@ -337,10 +344,10 @@ impl BoardTable {
         Ok(Self {
             span: match read {
                 TableRead::Range(_) | TableRead::Second(..) => None,
-                TableRead::Span(_, span) => Some(span.clone()),
+                TableRead::Read(span) | TableRead::Span(_, span) => Some(span.clone()),
             },
             second: match read {
-                TableRead::Range(_) => None,
+                TableRead::Range(_) | TableRead::Read(_) => None,
                 TableRead::Second(second, _) | TableRead::Span(second, _) => Some(second),
             },
             apps: ranks.map_or_else(Vec::new, |ranks| {
