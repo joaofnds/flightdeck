@@ -1457,7 +1457,9 @@ fn navigate(route: &str, dashboard: &Entity<LiveDashboard>, cx: &mut App) -> Res
 
 fn route_known(route: &str) -> Result<(), String> {
     if !ROUTES.iter().any(|(known, _)| *known == route) {
-        return Err(format!("unknown route {route:?}"));
+        let known: Vec<&str> = ROUTES.iter().map(|(known, _)| *known).collect();
+        let known = known.join(", ");
+        return Err(format!("unknown route {route:?}, the pages are {known}"));
     }
 
     Ok(())
