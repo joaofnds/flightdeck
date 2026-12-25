@@ -13,8 +13,9 @@ use crate::read::apps_tests::MORNING;
 use crate::second::Second;
 
 #[test]
-fn an_append_changes_the_generation_without_changing_the_name() {
-    // A continuation must notice the second tick appended in place to the same part.
+fn an_append_leaves_the_parts_listed_before_it_whole() {
+    // Goal: what was read of a part stands while the collector writes to it.
+    // Method: append a second tick in place, then read the part as it was listed before.
     let mut trial = Trial::one_tick();
     let before = trial.parts();
 
@@ -23,6 +24,10 @@ fn an_append_changes_the_generation_without_changing_the_name() {
 
     assert_ne!(before, after);
     assert_eq!(after, trial.parts());
+    assert!(before.held_by(&after));
+    assert!(!after.held_by(&before));
+    assert_eq!(trial.decode(&before), Ok(1));
+    assert_eq!(trial.decode(&after), Ok(2));
 }
 
 #[test]
@@ -165,12 +170,10 @@ impl Trial {
         Parts::read(&self.path, &self.seconds, None).unwrap()
     }
 
-    fn decode(&self, parts: &Parts) -> Result<(), ReadError> {
-        parts.decode(
-            &self.path,
-            0,
-            &mut OpenFileReader::new(),
-            &mut DecodedFile::new(),
-        )
+    /// Decodes the first of `parts` and counts its seconds.
+    fn decode(&self, parts: &Parts) -> Result<usize, ReadError> {
+        let mut file = DecodedFile::new();
+        parts.decode(&self.path, 0, &mut OpenFileReader::new(), &mut file)?;
+        Ok(file.seconds.len())
     }
 }

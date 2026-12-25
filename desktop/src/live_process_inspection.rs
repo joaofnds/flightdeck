@@ -28,6 +28,8 @@ mod descriptors;
 mod detail;
 
 const PATH_BYTES_MAX: usize = 1_024;
+/// How often one process is read before the page says that it cannot be.
+const READS_MAX: usize = 3;
 /// A search, one worker request, the field and the last query string. A detail read borrows the
 /// same worker slot as search.
 const INSPECTION_BYTES_MAX: usize = MATCHES_BYTES_MAX
@@ -605,6 +607,13 @@ impl Work {
         let flows = grant.as_ref().map_or(&[][..], |flows| flows.as_slice());
         #[cfg(not(all(test, feature = "automation")))]
         let flows = &[];
+        // A minute sealed under the pages takes their file away, so they start over.
+        for _read in 1..READS_MAX {
+            let read = self.inspect(member, flows);
+            if !matches!(read, Err(ReadError::Refused)) {
+                return read;
+            }
+        }
         self.inspect(member, flows)
     }
 

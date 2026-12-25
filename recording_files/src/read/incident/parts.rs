@@ -131,35 +131,18 @@ impl Parts {
         self.files[index].page.is_none()
     }
 
-    /// Growth warrants a fresh search. It cannot validate any rows already read.
-    pub(super) fn only_open_files_grew_since(&self, before: &Self) -> bool {
-        if self.root != before.root
-            || self.window != before.window
-            || self.held != before.held
-            || self.files.len() != before.files.len()
-        {
-            return false;
-        }
-        let mut grew = false;
-        for (old, new) in before.files.iter().zip(&self.files) {
-            if old == new {
-                continue;
-            }
-            #[cfg(feature = "fixtures")]
-            if old.page.is_some() || new.page.is_some() {
-                return false;
-            }
-            if old.name != new.name
-                || !matches!(old.name, FileName::Open { .. })
-                || old.version.device != new.version.device
-                || old.version.inode != new.version.inode
-                || old.version.bytes >= new.version.bytes
-            {
-                return false;
-            }
-            grew = true;
-        }
-        grew
+    /// Whether the recording listed as `now` still holds every byte of these parts, so what was
+    /// read of them stands. The collector may have appended to the open ones since.
+    pub(super) fn held_by(&self, now: &Self) -> bool {
+        self.root == now.root
+            && self.window == now.window
+            && self.held == now.held
+            && self.files.len() == now.files.len()
+            && self
+                .files
+                .iter()
+                .zip(&now.files)
+                .all(|(part, now)| part.held_by(now))
     }
 
     pub(super) fn is_predecessor(&self, index: usize) -> bool {
@@ -202,7 +185,7 @@ impl Parts {
             .open_real_directory(&directory)
             .map_err(|error| ReadError::of(&error))?;
         let file = regular_file_opened(&directory, &part.name)?;
-        part.version.check(&file)?;
+        part.check(&file)?;
         Ok(file)
     }
 
@@ -216,7 +199,8 @@ impl Parts {
         let file = self.checked_file(path, index)?;
         let part = &self.files[index];
         if matches!(part.name, FileName::Open { .. }) {
-            let recovered = reader.read(&file, decoded);
+            // The seconds the collector appends from here on are not of the generation listed.
+            let recovered = reader.read_first(&file, part.version.bytes, decoded);
             if let Some(kind) = recovered.unreadable {
                 return Err(ReadError::Unreadable(kind));
             }
@@ -241,7 +225,7 @@ impl Parts {
             crate::read::sealed_clock(decoded, minute.header().stamp)?;
         }
 
-        part.version.check(&file)
+        part.check(&file)
     }
 
     fn read_directory(
@@ -311,6 +295,40 @@ fn location(root: &Directory) -> Result<(u64, u64), ReadError> {
         .metadata()
         .map_err(|error| ReadError::of(&error))?;
     Ok((metadata.dev(), metadata.ino()))
+}
+
+impl Part {
+    fn check(&self, file: &File) -> Result<(), ReadError> {
+        if self.starts(&Version::read(file)?) {
+            Ok(())
+        } else {
+            Err(ReadError::Refused)
+        }
+    }
+
+    fn held_by(&self, now: &Self) -> bool {
+        #[cfg(feature = "fixtures")]
+        if self.page != now.page {
+            return false;
+        }
+        self.name == now.name && self.starts(&now.version)
+    }
+
+    /// Whether the file `now` found under this part's name starts with the bytes listed: the same
+    /// file, unchanged, or an open one the collector has only appended to since.
+    fn starts(&self, now: &Version) -> bool {
+        if self.version == *now {
+            return true;
+        }
+        #[cfg(feature = "fixtures")]
+        if self.page.is_some() {
+            return false;
+        }
+        matches!(self.name, FileName::Open { .. })
+            && self.version.device == now.device
+            && self.version.inode == now.inode
+            && self.version.bytes < now.bytes
+    }
 }
 
 impl Version {

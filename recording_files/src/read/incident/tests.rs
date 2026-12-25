@@ -455,7 +455,7 @@ fn a_contradictory_pid_cannot_enter_the_selected_rate() {
 
 #[test]
 fn a_page_break_in_one_tick_preserves_its_duration_and_generation() {
-    // Split a tick over two pages, then retry with a later append between pages.
+    // Split a tick over two pages, then read it again with a later append between pages.
     let scratch = Scratch::new("paged-tick");
     let path = recording_path(&scratch.0);
     let mut mac = Mac::booted_at(START - 60);
@@ -482,10 +482,11 @@ fn a_page_break_in_one_tick_preserves_its_duration_and_generation() {
 
     let first = read();
     let last = first.continuation.unwrap().page().unwrap();
-    let stale = read().continuation.unwrap();
+    let again = read().continuation.unwrap();
     mac.wait(1);
     second_at(&mut second, &mac, 2, 1);
     assert_eq!(process.append(&second), Outcome::Written);
+    let again = again.page().unwrap();
 
     assert_eq!(first.rows.len(), super::PAGE_ROWS_MAX);
     assert_eq!(last.rows.len(), 1);
@@ -493,12 +494,16 @@ fn a_page_break_in_one_tick_preserves_its_duration_and_generation() {
     assert_eq!(last.sampled.elapsed_ns, SECOND_NS);
     assert_eq!(last.sampled.measured, u64::try_from(count).unwrap());
     assert!(last.continuation.is_none());
-    assert!(matches!(stale.page(), Err(crate::ReadError::Refused)));
+    assert_eq!(again.rows, last.rows);
+    assert_eq!(again.sampled, last.sampled);
+    assert!(again.continuation.is_none());
 }
 
 #[test]
-fn an_append_also_invalidates_a_middle_page_of_the_same_tick() {
-    // The second page has another continuation, so the final check cannot protect it.
+fn an_append_leaves_the_pages_of_the_recording_as_it_was_listed() {
+    // Goal: a process can be read while the collector writes, and the pages end where the
+    // recording did when the first was read.
+    // Method: append a tick inside the interval after the first page of three.
     let scratch = Scratch::new("cached-page");
     let path = recording_path(&scratch.0);
     let mut mac = Mac::booted_at(START - 60);
@@ -512,9 +517,13 @@ fn an_append_also_invalidates_a_middle_page_of_the_same_tick() {
     mac.wait(1);
     second_at(&mut second, &mac, 2, 1);
     assert_eq!(process.append(&second), Outcome::Written);
-    let next = first.continuation.unwrap().page();
+    let middle = first.continuation.unwrap().page().unwrap();
+    let last = middle.continuation.unwrap().page().unwrap();
 
-    assert!(matches!(next, Err(crate::ReadError::Refused)));
+    assert_eq!(middle.rows.len(), super::PAGE_ROWS_MAX);
+    assert_eq!(last.rows.len(), 1);
+    assert_eq!(last.rows[0].identity.pid, count);
+    assert!(last.continuation.is_none());
 }
 
 #[test]

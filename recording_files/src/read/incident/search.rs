@@ -57,11 +57,13 @@ pub const MATCHES_BYTES_MAX: usize =
 // Each malformed byte can expand to four characters, such as "\xff".
 const SEARCH_BYTES_MAX: usize = NAME_BYTES_MAX * 4;
 const _: () = assert!(MATCHES_BYTES_MAX <= 2 * 1_024 * 1_024);
+/// A minute is sealed once a minute, and a scan of an hour takes a few seconds.
+const SCANS_MAX: usize = 3;
 
 /// Search by exact decimal PID or by part of an executable's name, ignoring case.
 /// Digits also match names. Exact PIDs come first even if the list fills.
 /// Empty text includes every name. Cancellation discards the entire result.
-/// If the recorder grows an open file, start over once from the new listing.
+/// The result is of the recording as it stood when the search began to read it.
 ///
 /// # Errors
 ///
@@ -97,6 +99,8 @@ pub fn search(
     })
 }
 
+/// Scans the recording as it stood when it was listed, whatever the collector appends meanwhile,
+/// and again from a fresh listing where a seal or a retention change took a file away.
 fn search_stable(
     path: &Path,
     seconds: &Range<u64>,
@@ -104,21 +108,23 @@ fn search_stable(
     mut scan: impl FnMut(&Parts) -> Result<Option<Matches>, ReadError>,
 ) -> Result<Option<Matches>, ReadError> {
     let mut parts = Parts::read(path, seconds, held)?;
-    for attempt in 0..2 {
+    for _scan in 0..SCANS_MAX {
         let result = scan(&parts);
-        // Growth can cause a refusal inside decode or invalidate a completed scan.
+        if matches!(result, Ok(None)) {
+            return result;
+        }
+        let now = Parts::read(path, seconds, held)?;
+        // A listing made while the collector wrote ends in part of a second, which refuses it.
+        let stands = if result.is_ok() {
+            parts.held_by(&now)
+        } else {
+            parts == now
+        };
+        if stands {
+            return result;
+        }
         // Never carry members from one listing into another.
-        if matches!(result, Ok(None) | Err(ReadError::Unreadable(_))) {
-            return result;
-        }
-        let current = Parts::read(path, seconds, held)?;
-        if current == parts {
-            return result;
-        }
-        if attempt != 0 || !current.only_open_files_grew_since(&parts) {
-            break;
-        }
-        parts = current;
+        parts = now;
     }
     Err(ReadError::Refused)
 }
@@ -557,59 +563,58 @@ mod tests {
     }
 
     #[test]
-    fn a_tick_after_the_displayed_range_cannot_interrupt_a_process_search() {
-        // Append at every opportunity in a one-tick search, including before
-        // decoding. The new pid belongs only to the tick outside the range.
-        let seconds = START..START + 1;
+    fn a_search_answers_for_the_recording_as_it_stood_when_it_began() {
+        // Goal: a Mac that never stops recording cannot make a search give up or change its
+        // answer half-way.
+        // Method: append a tick inside the interval at each opportunity a one-tick search gives in
+        // turn. Only the first comes before the search lists the recording.
+        let seconds = START..START + 60;
 
         for at in 1..=checkpoints(&seconds) {
-            let found = search_during(&seconds, at, &[Append]).unwrap().unwrap();
+            let found = search_during(&seconds, at, &[Append]);
 
-            assert_eq!(found.members.len(), 1);
+            let found = found.unwrap().unwrap();
+            let listed_after = usize::from(at == 1);
+            assert_eq!(found.members.len(), 1 + listed_after);
             assert_eq!(found.members[0].identity.pid, 1);
         }
     }
 
     #[test]
-    fn a_search_never_publishes_the_prefix_of_a_changed_recording() {
-        // Append a second pid at the last opportunity before results arrive.
+    fn a_replaced_file_is_searched_again_from_a_fresh_listing() {
+        // Goal: an answer never mixes the members of two files under one name.
+        // Method: put a longer copy, which holds a second process, under the name of the file the
+        // search just read.
         let seconds = START..START + 2;
 
-        let found = search_during(&seconds, checkpoints(&seconds), &[Append])
-            .unwrap()
-            .unwrap();
+        let found = search_during(&seconds, checkpoints(&seconds), &[Replace]);
 
-        assert_eq!(found.members.len(), 2);
-        assert_eq!(found.members[1].identity.pid, 2);
-    }
-
-    #[test]
-    fn growth_during_the_second_scan_refuses_the_search() {
-        // Write again as soon as the search resumes. A third attempt would
-        // see a stable recording and wrongly succeed.
-        let seconds = START..START + 3;
-
-        let result = search_during(&seconds, checkpoints(&seconds), &[Append, Append]);
-
-        assert!(matches!(result, Err(crate::ReadError::Refused)));
+        let pids = found.unwrap().unwrap().members;
+        let pids: Vec<_> = pids.iter().map(|member| member.identity.pid).collect();
+        assert_eq!(pids, [1, 2]);
     }
 
     #[test]
     fn cancelling_the_second_scan_discards_the_first_result() {
-        // Append after the original tick and cancel at the next opportunity.
+        // Replace the file after its only tick was read and cancel at the next opportunity.
         let seconds = START..START + 2;
 
-        let result = search_during(&seconds, checkpoints(&seconds), &[Append, Cancel]);
+        let result = search_during(&seconds, checkpoints(&seconds), &[Replace, Cancel]);
 
         assert!(result.unwrap().is_none());
     }
 
     #[test]
-    fn a_larger_replacement_is_not_an_append() {
-        // Substitute a valid longer copy under the same name after decoding.
-        let seconds = START..START + 2;
+    fn a_recording_replaced_during_every_scan_refuses_the_search() {
+        // Goal: a search ends however its files change.
+        // Method: replace the file at each opportunity the search gives.
+        let scratch = Scratch::new("search-replaced");
+        let (path, _, _writer) = one_tick(&scratch);
 
-        let result = search_during(&seconds, checkpoints(&seconds), &[Replace]);
+        let result = search(&path, START..START + 2, None, None, "tool", || {
+            replace(&scratch, &path);
+            false
+        });
 
         assert!(matches!(result, Err(crate::ReadError::Refused)));
     }
@@ -664,16 +669,21 @@ mod tests {
             second_at(&mut second, &mac, tick, 2);
             assert_eq!(process.append(&second), Outcome::Written);
             if matches!(change, Replace) {
-                let name = crate::names::open_name(START / 60, [1; 16], 0);
-                let original = path.join("open").join(name.as_str());
-                let replacement = scratch.0.join("replacement");
-                std::fs::copy(&original, &replacement).unwrap();
-                std::fs::rename(&replacement, &original).unwrap();
+                replace(&scratch, &path);
             }
             false
         });
         assert_eq!(changes.len(), 0, "search ended before the scheduled change");
         result
+    }
+
+    /// Puts a copy of the open file under its name.
+    fn replace(scratch: &Scratch, path: &std::path::Path) {
+        let name = crate::names::open_name(START / 60, [1; 16], 0);
+        let original = path.join("open").join(name.as_str());
+        let replacement = scratch.0.join("replacement");
+        std::fs::copy(&original, &replacement).unwrap();
+        std::fs::rename(&replacement, &original).unwrap();
     }
 
     fn one_tick(scratch: &Scratch) -> (std::path::PathBuf, Mac, Process) {

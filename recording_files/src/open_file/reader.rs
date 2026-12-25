@@ -888,8 +888,18 @@ impl OpenFileReader {
     /// Reads `source` into `file`, which it clears first, and keeps each second whose records are
     /// all whole, up to the first record that fails a check.
     pub fn read(&mut self, source: &(impl ReadAt + ?Sized), file: &mut DecodedFile) -> Recovered {
+        self.read_first(source, u64::MAX, file)
+    }
+
+    /// Reads the first `length` bytes of `source` into `file`, as `read` reads all of them.
+    pub(crate) fn read_first(
+        &mut self,
+        source: &(impl ReadAt + ?Sized),
+        length: u64,
+        file: &mut DecodedFile,
+    ) -> Recovered {
         file.clear();
-        let recovered = self.visit(source, u64::MAX, file);
+        let recovered = self.visit(source, length, file);
         file.whole_keep();
         recovered
     }

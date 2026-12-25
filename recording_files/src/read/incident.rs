@@ -222,8 +222,9 @@ impl<'a> Incident<'a> {
     ///
     /// # Errors
     ///
-    /// Discard earlier pages and start over on error. A seal, append or expiry can
-    /// invalidate even a continuation in the middle of a decoded tick.
+    /// Discard earlier pages and start over on error. A seal or an expiry can invalidate even a
+    /// continuation in the middle of a decoded tick. An append does not, since the pages end where
+    /// the recording did when `open` listed it.
     pub fn page(mut self) -> Result<Page<'a>, ReadError> {
         let mut rows = Vec::with_capacity(PAGE_ROWS_MAX);
         if self.position.part < self.parts.len() {
@@ -240,15 +241,15 @@ impl<'a> Incident<'a> {
         // Each page checked its own part. Recheck all parts once before publishing
         // the result, avoiding a full directory scan for every intermediate page.
         let complete = self.position.part == self.parts.len();
-        if complete
-            && self.parts
-                != Parts::read(
-                    self.path,
-                    &self.selection.seconds,
-                    self.selection.held.as_ref(),
-                )?
-        {
-            return Err(ReadError::Refused);
+        if complete {
+            let now = Parts::read(
+                self.path,
+                &self.selection.seconds,
+                self.selection.held.as_ref(),
+            )?;
+            if !self.parts.held_by(&now) {
+                return Err(ReadError::Refused);
+            }
         }
 
         let lifetime = if complete {
