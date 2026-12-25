@@ -223,7 +223,7 @@ fn a_replacement_between_listing_and_open_changes_the_files_revision() {
 
     let mut left = super::open_cache::POINT_BYTES_MAX;
     let (_, mut updated) = reader
-        .read_opens_file(&open, &points, &mut held, &mut left, kept)
+        .read_opens_file(&open, (&points, false), &mut held, &mut left, kept)
         .unwrap()
         .unwrap();
     updated.seconds = MORNING..MORNING + 120;

@@ -3,10 +3,10 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use super::super::{Asked, FileOwners, SummarizedFile};
-use super::biggest::{biggest, others};
 use crate::apps::KeyKind;
 use crate::convert::{u32_from_usize, usize_from_u32};
 use crate::minute::SpanTotals;
+use crate::read::biggest::{biggest, others};
 use crate::read::decoder::{MinuteRows, QuestionRows};
 use crate::read::open_cache::SharedBudget;
 use crate::read::question::Question;
@@ -194,7 +194,8 @@ impl QuestionSpans {
         let mut apart = vec![true; keys.len()];
         if question.ranks_biggest() {
             let rankings = rows.rankings.iter().flatten();
-            let rankings = rankings.map(|rows| rows.iter().map(|(owner, _, read)| (*owner, read)));
+            let rankings =
+                rankings.map(|rows| rows.iter().map(|(owner, _, read)| (*owner, read.sum)));
             apart = biggest(keys.len(), rankings);
         }
         (keys.into_iter().zip(apart))
@@ -209,7 +210,7 @@ impl QuestionSpans {
         if question.ranks_biggest() {
             let rankings = self.rankings.iter().map(|spans| {
                 let summaries = spans.summaries.iter();
-                summaries.map(|(&(owner, _), read)| (owner, read))
+                summaries.map(|(&(owner, _), read)| (owner, read.sum))
             });
             apart = biggest(self.owners.len(), rankings);
         }

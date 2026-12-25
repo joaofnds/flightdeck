@@ -206,7 +206,7 @@ fn an_open_file_a_seal_deleted_after_the_listing_holds_no_second() {
 
     let mut left = super::open_cache::POINT_BYTES_MAX;
     let mut held = super::open_cache::open_decoder(&mut Vec::new(), gone);
-    let read = Reader::new().read_opens_file(&open, &points, &mut held, &mut left, None);
+    let read = Reader::new().read_opens_file(&open, (&points, false), &mut held, &mut left, None);
 
     assert!(matches!(read, Ok(None)), "{:?}", read.err());
 }
@@ -817,7 +817,7 @@ fn the_chart_bounds_open_decoders_across_restarts() {
     let open = Directory::open(&path.join("open")).unwrap();
     let mut held = opens.pop().unwrap();
     let mut remaining = 10_000;
-    let limited = reader.read_opens_file(&open, &points, &mut held, &mut remaining, None);
+    let limited = reader.read_opens_file(&open, (&points, false), &mut held, &mut remaining, None);
     assert!(matches!(
         limited,
         Err(ReadError::Unreadable(io::ErrorKind::OutOfMemory))

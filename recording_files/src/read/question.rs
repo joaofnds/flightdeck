@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use super::Losses;
 use crate::apps::KeyKind;
+use crate::level::Level;
 use crate::lines::Line;
 use crate::machine::Kind;
 use crate::summary::{MEASURES, MEASURES_ALL, Measure, measure};
@@ -26,6 +27,12 @@ impl<'a> Asked<'a> {
         self.questions
             .iter()
             .filter_map(|question| Some((question, question.saved()?)))
+    }
+
+    /// Whether a read at `level` counts together the owners that did little, in the seconds of an
+    /// open file as in those of a sealed one.
+    pub(super) fn folds(self, level: Level) -> bool {
+        level > Level::Second && self.unsaved().any(|question| question.ranks_biggest())
     }
 
     /// The questions only the rows of each second answer.

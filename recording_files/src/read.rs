@@ -28,6 +28,7 @@ use crate::period::Period;
 use crate::retention::{Clock, RetentionPeriod, stamp_of};
 
 mod apps;
+mod biggest;
 mod decoder;
 mod evidence;
 pub use evidence::Evidence;
@@ -1150,6 +1151,8 @@ struct OpenPart {
     minute: Minute,
     points: Points,
     closed: bool,
+    /// Whether `Asked::folds` said so of the read it was read for.
+    folded: bool,
     ticks: usize,
     labels: usize,
 }
@@ -1747,6 +1750,7 @@ impl Reader {
         // Earlier parts of one run cannot grow. Only their points need to survive.
         names.sort_by_key(|name| open_cache::open_order(opens, name));
         let mut left = open_cache::POINT_BYTES_MAX;
+        let folds = points.asked().folds(plan.level());
         let mut previous = std::mem::take(&mut self.open_points);
         for (index, name) in names.iter().enumerate() {
             self.owner.check()?;
@@ -1756,7 +1760,9 @@ impl Reader {
                 .is_none_or(|next| open_part(next).0 != run);
             let kept = previous
                 .iter()
-                .position(|part| part.name == *name && points.can_reuse(&part.points))
+                .position(|part| {
+                    part.name == *name && part.folded == folds && points.can_reuse(&part.points)
+                })
                 .map(|index| previous.swap_remove(index));
             if !newest && let Some(part @ OpenPart { closed: true, .. }) = kept {
                 part.points.charge_open(&mut left)?;
@@ -1765,7 +1771,7 @@ impl Reader {
             }
 
             let mut decoded = open_cache::open_decoder(opens, *name);
-            let file = self.read_opens_file(&open, points, &mut decoded, &mut left, kept);
+            let file = self.read_opens_file(&open, (points, folds), &mut decoded, &mut left, kept);
             let ticks_read = decoded.read.file().seconds.len();
             let labels = decoded.read.file().tables.labels.len();
             opens.push(decoded);
@@ -1775,6 +1781,7 @@ impl Reader {
                     minute,
                     points: part_points,
                     closed: !newest,
+                    folded: folds,
                     ticks: ticks_read,
                     labels,
                 }),
@@ -1793,11 +1800,12 @@ impl Reader {
     }
 
     /// The minute and the points of the file of `open` that `held` names, of the lines of
-    /// `points`, none where the file holds nothing, read on from what `held` holds of it.
+    /// `points`, none where the file holds nothing, read on from what `held` holds of it, as a read
+    /// that `folds` its owners keeps them.
     fn read_opens_file(
         &mut self,
         open: &Directory,
-        points: &Points,
+        (points, folds): (&Points, bool),
         held: &mut OpenDecoded,
         left: &mut usize,
         kept: Option<OpenPart>,
@@ -1833,7 +1841,7 @@ impl Reader {
         rows_owners(
             &mut self.grouping,
             decoded,
-            points.asked(),
+            (points.asked(), folds),
             (points.kept_from, offset_ns),
             (&mut file, left),
         )?;
@@ -2488,6 +2496,7 @@ fn read_opens_refused(name: FileName, plan: &Plan, points: &Points) -> OpenPart 
         minute: (wall_minute, run, part),
         points: points.refused(&minute_seconds(wall_minute)),
         closed: false,
+        folded: points.asked().folds(plan.level()),
         ticks: 0,
         labels: 0,
     }

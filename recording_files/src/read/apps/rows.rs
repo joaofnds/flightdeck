@@ -5,13 +5,15 @@ use std::sync::Arc;
 
 use super::{FileOwners, Observed};
 use crate::apps::KeyKind;
-use crate::convert::usize_from_u32;
+use crate::convert::{u32_from_usize, usize_from_u32};
 use crate::level::Level;
+use crate::machine::Kind;
 use crate::minute::members::Member;
 use crate::minute::{SpanTotals, coalition_add, member_add};
 use crate::open_file::{DecodedCoalition, DecodedFile, DecodedProcess, DecodedSecond};
 use crate::read::SECOND_NS;
-use crate::read::question::{By, Ranking};
+use crate::read::biggest::{biggest, others};
+use crate::read::question::{By, Question, Ranking};
 use crate::second::{Attribution, COALITION_READINGS, PROCESS_READINGS, Tick, Usage};
 use crate::summary::Measure;
 use crate::{ReadError, Refusal};
@@ -71,6 +73,71 @@ impl RowOwners {
         let tables = &decoded.tables;
         assert_eq!(decoded.seconds.len(), tables.ticks.len());
         FileOwners::seconds(ranking, self.keys.clone(), tables, readings, retention)
+    }
+
+    /// These owners of the open file `decoded` for `question`, which ranks the biggest, with those
+    /// that did little counted together, as a sealed minute's rows count them.
+    pub(in super::super) fn folded(self, decoded: &DecodedFile, question: &Arc<Question>) -> Self {
+        let mut read = Vec::new();
+        for ranking in Question::rankings(question) {
+            // The ranking itself then says that the seconds of this measure were refused.
+            let Ok(sums) = self.folded_sums(decoded, ranking.measured()) else {
+                continue;
+            };
+            read.push(sums);
+        }
+        let rankings = (read.iter()).map(|sums| (0_u32..).zip(sums.iter().copied()));
+        let apart = biggest(self.keys.len(), rankings);
+        if !apart.contains(&false) {
+            return self;
+        }
+
+        let kept = self.keys.iter().zip(&apart);
+        let kept = kept
+            .filter(|(_, apart)| **apart)
+            .map(|(key, _)| key.clone());
+        let mut keys: Vec<_> = kept.chain([others()]).collect();
+        keys.sort_unstable();
+        keys.dedup();
+        let number = |key: &(KeyKind, Vec<u8>)| {
+            let Ok(index) = keys.binary_search(key) else {
+                unreachable!("each owner kept apart and the others have a key");
+            };
+            u32_from_usize(index)
+        };
+        let together = number(&others());
+        let numbers: Vec<u32> = (self.keys.iter().zip(&apart))
+            .map(|(key, apart)| if *apart { number(key) } else { together })
+            .collect();
+        let renumbered = |owners: Vec<Option<u32>>| {
+            let owners = owners.into_iter();
+            owners
+                .map(|owner| Some(numbers[usize_from_u32(owner?)]))
+                .collect()
+        };
+        Self {
+            by: self.by,
+            processes: renumbered(self.processes),
+            coalitions: renumbered(self.coalitions),
+            keys,
+        }
+    }
+
+    /// What each owner read of `measure` over the seconds of `decoded`, but for those a counter
+    /// has no change in.
+    fn folded_sums(&self, decoded: &DecodedFile, measure: &Measure) -> Result<Vec<i64>, Refusal> {
+        let mut sums = vec![0_i64; self.keys.len()];
+        let mut owner_seconds = vec![Observed::default(); self.keys.len()];
+        for (tick, second) in decoded.tables.ticks.iter().zip(&decoded.seconds) {
+            if measure.kind == Kind::Counter && tick.elapsed_ns.is_none() {
+                continue;
+            }
+            self.second_read(decoded, second, measure, &mut owner_seconds)?;
+            for (sum, one) in sums.iter_mut().zip(&owner_seconds) {
+                *sum = sum.checked_add(one.second.known_sum).ok_or(Refusal)?;
+            }
+        }
+        Ok(sums)
     }
 
     pub(in super::super) fn into_keys(self) -> Vec<(KeyKind, Vec<u8>)> {

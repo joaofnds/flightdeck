@@ -224,11 +224,13 @@ fn saved_columns(asked: Asked<'_>) -> Vec<u64> {
 }
 
 /// The owners each ranking of `asked` asks of the rows `decoded` holds of an open file, grouped
-/// into Apps by `grouping`, which the first read of owners makes.
+/// into Apps by `grouping`, which the first read of owners makes. Where the read `folds`, the
+/// owners that did little count together. Who they are changes as the file grows, so its rows are
+/// then read again from the first.
 pub(super) fn rows_owners(
     grouping: &mut Option<AppGrouping>,
     decoded: &DecodedFile,
-    asked: Asked<'_>,
+    (asked, folds): (Asked<'_>, bool),
     retention: (u64, i64),
     (points, left): (&mut Points, &mut usize),
 ) -> Result<(), ReadError> {
@@ -248,10 +250,16 @@ pub(super) fn rows_owners(
     grouping.group(&decoded.tables);
     for question in asked.questions {
         let owners = RowOwners::new(question, grouping, &decoded.tables);
+        let folded = folds && question.saved().is_none() && question.ranks_biggest();
+        let owners = if folded {
+            owners.folded(decoded, question)
+        } else {
+            owners
+        };
         for ranking in Question::rankings(question) {
             let first = points.owners.len();
             let before = allocated(&points.owners);
-            let kept = previous.next().map(Arc::as_ref);
+            let kept = previous.next().filter(|_| !folded).map(Arc::as_ref);
             points.owners_take(ranking, owners.seconds(decoded, ranking, retention, kept))?;
             charge(left, allocated(&points.owners).strict_sub(before))?;
             for added in &points.owners[first..] {
