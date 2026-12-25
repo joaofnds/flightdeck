@@ -1,11 +1,11 @@
 //! Private recordings only. An event page needs the actual sample part and
 //! the sweep that brackets its exits. Discovery can fill and recycle blocks
 //! while the appender determines both.
+use self::sweeps::{Pool, Rows, Sweep};
 use super::fill::{ProcessesRead, Room, SecondFill};
 use super::journal::{Journal, PAGES_MAX};
-use crate::collector::{Collector, SweptChunk};
-use crate::identity::{IdentityObservation, ProgramReference};
-use crate::processes::Process;
+use crate::collector::Collector;
+use crate::identity::ProgramReference;
 use crate::tracker::staging::Records;
 use crate::tracker::stream::{BLOCK_EVENTS, Blocks, Interval, Publication};
 use recording_files::lifecycle::{AppendPosition, AppenderStart, Recording};
@@ -17,14 +17,13 @@ use std::sync::{Arc, Mutex, TryLockError};
 use std::thread::{self, JoinHandle};
 
 mod pending;
+mod sweeps;
 #[cfg(test)]
 mod tests;
 
-const SWEEPS: usize = 2;
-
 pub struct Writer {
-    sender: Option<SyncSender<Box<Sweep>>>,
-    free: Receiver<Box<Sweep>>,
+    sender: Option<SyncSender<Sweep>>,
+    pool: Pool,
     handle: Option<JoinHandle<io::Result<()>>>,
     names: Arc<Mutex<Names>>,
     submitted: u64,
@@ -40,16 +39,8 @@ struct Names {
 }
 
 pub struct Prepared {
-    sweep: Box<Sweep>,
+    sweep: Sweep,
     interval: Interval,
-}
-
-struct Sweep {
-    boundary: Option<Boundary>,
-    processes: Vec<Process>,
-    identities: Vec<IdentityObservation>,
-    listing: Vec<i32>,
-    swept: Vec<SweptChunk>,
 }
 
 struct Boundary {
@@ -66,8 +57,8 @@ struct Worker {
     fill: SecondFill,
     previous: Option<Tick>,
     through: u64,
-    incoming: Receiver<Box<Sweep>>,
-    release: SyncSender<Box<Sweep>>,
+    incoming: Receiver<Sweep>,
+    release: SyncSender<Sweep>,
     names: Arc<Mutex<Names>>,
 }
 
@@ -95,22 +86,12 @@ impl Writer {
         blocks: Blocks,
     ) -> io::Result<Self> {
         let journal = Journal::new(recording, start)?;
-        let (sender, incoming) = mpsc::sync_channel(SWEEPS);
-        let (release, free) = mpsc::sync_channel(SWEEPS);
+        let (pool, release) = Pool::new(processes);
+        let (sender, incoming) = mpsc::sync_channel(pool.capacity());
         let names = Arc::new(Mutex::new(Names {
             tick: 0,
             held: vec![false; recording_files::bounds::RUN_PROGRAMS_MAX],
         }));
-        for _ in 0..SWEEPS {
-            let sweep = Sweep {
-                boundary: None,
-                processes: Vec::with_capacity(processes),
-                identities: Vec::with_capacity(processes),
-                listing: Vec::with_capacity(processes),
-                swept: Vec::with_capacity(processes),
-            };
-            assert!(release.try_send(Box::new(sweep)).is_ok());
-        }
         let mut fill = SecondFill::with_room(
             Room {
                 cpus: 1,
@@ -120,6 +101,7 @@ impl Writer {
             0,
         );
         fill.enable_exit_evidence();
+        let rows = Rows::new(processes);
         let worker = Worker {
             publication: blocks.publication(),
             pending: pending::Pending::start(recording.trial_directory(), blocks)?,
@@ -139,11 +121,11 @@ impl Writer {
             .name("event writer".to_owned())
             .spawn(move || {
                 let _guard = guard;
-                worker.run(&programs)
+                worker.run(rows, &programs)
             })?;
         Ok(Self {
             sender: Some(sender),
-            free,
+            pool,
             handle: Some(handle),
             submitted: 0,
             names,
@@ -163,34 +145,13 @@ impl Writer {
             .event_interval()
             .ok_or(io::ErrorKind::InvalidInput)?;
         self.reserve(&interval, last_part)?;
-        let mut sweep = self.acquire()?;
-        sweep.processes.clear();
-        sweep.identities.clear();
-        sweep.listing.clear();
-        sweep.swept.clear();
-        let processes = &collector.processes.readings;
-        let identities = collector.identities.observations();
-        let listing = collector.listed_pids();
-        assert!(processes.len() <= sweep.processes.capacity());
-        assert!(identities.len() <= sweep.identities.capacity());
-        assert!(listing.len() <= sweep.listing.capacity());
-        sweep.processes.extend_from_slice(processes);
-        sweep.identities.extend_from_slice(identities);
-        sweep.listing.extend_from_slice(listing);
-        for &(last_pid, number) in collector.stream_sweep() {
-            if number < interval.before || number > interval.through {
-                return Err(io::ErrorKind::InvalidData.into());
-            }
-            let count = usize::try_from(number - interval.before)
-                .map_err(|_| io::ErrorKind::InvalidData)?;
-            crate::push_without_growing(
-                &mut sweep.swept,
-                SweptChunk {
-                    last_pid,
-                    events_admitted: count,
-                },
-            );
-        }
+        let sweep = self.pool.capture(
+            &collector.processes.readings,
+            collector.identities.observations(),
+            collector.listed_pids(),
+            collector.stream_sweep(),
+            &interval,
+        )?;
         sample.events.clear();
         Ok(Prepared { sweep, interval })
     }
@@ -241,14 +202,7 @@ impl Writer {
         Ok(())
     }
 
-    fn acquire(&self) -> io::Result<Box<Sweep>> {
-        self.free.try_recv().map_err(|error| match error {
-            TryRecvError::Empty => io::ErrorKind::WouldBlock.into(),
-            TryRecvError::Disconnected => io::ErrorKind::BrokenPipe.into(),
-        })
-    }
-
-    fn send(&self, sweep: Box<Sweep>) -> io::Result<()> {
+    fn send(&self, sweep: Sweep) -> io::Result<()> {
         let sender = self.sender.as_ref().ok_or(io::ErrorKind::BrokenPipe)?;
         sender
             .try_send(sweep)
@@ -315,8 +269,8 @@ impl Drop for Writer {
 }
 
 impl Worker {
-    fn run(mut self, programs: &impl Programs) -> io::Result<()> {
-        let result = self.publish(programs);
+    fn run(mut self, mut rows: Rows, programs: &impl Programs) -> io::Result<()> {
+        let result = self.publish(&mut rows, programs);
         match (result, self.pending.finish()) {
             (Err(error), Err(other)) if error.kind() != io::ErrorKind::UnexpectedEof => {
                 Err(io::Error::other(format!(
@@ -328,15 +282,16 @@ impl Worker {
         }
     }
 
-    fn publish(&mut self, programs: &impl Programs) -> io::Result<()> {
+    fn publish(&mut self, rows: &mut Rows, programs: &impl Programs) -> io::Result<()> {
         for _ in 0..u64::MAX {
             match self.incoming.try_recv() {
                 Ok(mut sweep) => {
                     let boundary = sweep.boundary.take().ok_or(io::ErrorKind::InvalidData)?;
-                    self.write(&sweep, &boundary, programs)?;
+                    rows.gather(&sweep);
                     self.release
                         .try_send(sweep)
                         .map_err(|_| io::ErrorKind::BrokenPipe)?;
+                    self.write(rows, &boundary, programs)?;
                 }
                 Err(TryRecvError::Empty) => thread::park(),
                 Err(TryRecvError::Disconnected) => return Ok(()),
@@ -347,7 +302,7 @@ impl Worker {
 
     fn write(
         &mut self,
-        sweep: &Sweep,
+        sweep: &Rows,
         boundary: &Boundary,
         programs: &impl Programs,
     ) -> io::Result<()> {

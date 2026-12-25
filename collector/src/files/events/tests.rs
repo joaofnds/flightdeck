@@ -62,20 +62,25 @@ fn wait_for_return(capture: &stream::Capture) {
 }
 
 fn start(recording: &Arc<Recording>, blocks: Blocks) -> Writer {
+    start_with(
+        recording,
+        blocks,
+        |_: u32| -> model::programs::Program<'static> { panic!("unexpected name") },
+    )
+}
+
+fn start_with(
+    recording: &Arc<Recording>,
+    blocks: Blocks,
+    programs: impl Programs + Send + 'static,
+) -> Writer {
     let mut facts = [0; 64];
     let length = facts_encode(&Facts::default(), &mut facts).unwrap();
     let start = AppenderStart {
         facts: &facts[..length],
         retention_offset_ns: 0,
     };
-    Writer::spawn(
-        recording,
-        &start,
-        12_000,
-        |_: u32| -> model::programs::Program<'static> { panic!("unexpected name") },
-        blocks,
-    )
-    .unwrap()
+    Writer::spawn(recording, &start, 12_000, programs, blocks).unwrap()
 }
 
 fn position(tick: u64, part: u32) -> AppendPosition {
@@ -87,8 +92,27 @@ fn position(tick: u64, part: u32) -> AppendPosition {
     }
 }
 
-fn queue(writer: &Writer, capture: &mut stream::Capture, tick: u64, part: u32) -> io::Result<()> {
-    let mut sweep = writer.acquire()?;
+fn queue(
+    writer: &mut Writer,
+    capture: &mut stream::Capture,
+    tick: u64,
+    part: u32,
+) -> io::Result<()> {
+    queue_listing(writer, capture, tick, part, &[], &[])
+}
+
+fn queue_listing(
+    writer: &mut Writer,
+    capture: &mut stream::Capture,
+    tick: u64,
+    part: u32,
+    listing: &[i32],
+    identities: &[crate::identity::IdentityObservation],
+) -> io::Result<()> {
+    let interval = capture.cut()?;
+    let mut sweep = writer
+        .pool
+        .capture(&[], identities, listing, &[], &interval)?;
     let now = tick * 1_000_000_000;
     sweep.boundary = Some(Boundary {
         position: position(tick, part),
@@ -100,7 +124,7 @@ fn queue(writer: &Writer, capture: &mut stream::Capture, tick: u64, part: u32) -
             elapsed_ns: None,
             sources: 0,
         },
-        interval: capture.cut()?,
+        interval,
     });
     writer.send(sweep)
 }
@@ -279,9 +303,10 @@ fn an_exec_pins_its_name_after_the_block_goes_back_to_capture() {
         sample.tick.tick = tick;
         let part = u32::try_from(tick - 1).unwrap();
         let position = position(tick, part);
+        let interval = capture.cut().unwrap();
         let prepared = Prepared {
-            sweep: writer.acquire().unwrap(),
-            interval: capture.cut().unwrap(),
+            sweep: writer.pool.capture(&[], &[], &[], &[], &interval).unwrap(),
+            interval,
         };
         if tick == 1 {
             wait_for_return(&capture);
@@ -303,28 +328,34 @@ fn an_exec_pins_its_name_after_the_block_goes_back_to_capture() {
 }
 
 #[test]
-fn acquisition_can_submit_the_next_sweep_while_publication_is_still_in_flight() {
-    // Hold the final name handoff. No sweep can return until we release it.
-    // The second submission must fit and the third must immediately refuse.
+fn recording_continues_across_a_stalled_publication() {
+    // Hold the first name handoff through eight cuts and a rollover, then
+    // verify every event and its sample part in the published journal.
     let recording = trial("slow");
-    let (mut capture, blocks) = stream::channel(2).unwrap();
-    let writer = start(&recording, blocks);
-    let held = writer.names.lock().unwrap();
+    let (mut capture, blocks) = stream::channel(8).unwrap();
+    let mut writer = start(&recording, blocks);
+    let names = Arc::clone(&writer.names);
+    let held = names.lock().unwrap();
+
     let calls = crate::allocator_count::allocator_calls_in(|| {
-        for tick in 1..=2 {
+        for tick in 1..=8 {
             send_exec(&mut capture, 1);
-            queue(&writer, &mut capture, tick, 0).unwrap();
+            queue(&mut writer, &mut capture, tick, u32::from(tick > 4)).unwrap();
         }
-        assert!(
-            matches!(writer.acquire(), Err(error) if error.kind() == io::ErrorKind::WouldBlock)
-        );
     });
     drop(held);
     writer.finish().unwrap();
 
     assert_eq!(calls, 0);
-    check(&recording, 1, 0, 1, 0);
-    check(&recording, 2, 0, 1, 1);
+    for tick in 1..=8 {
+        check(
+            &recording,
+            tick,
+            u32::from(tick > 4),
+            1,
+            usize::try_from(tick - 1).unwrap(),
+        );
+    }
 }
 
 #[test]
@@ -333,9 +364,10 @@ fn the_next_burst_reuses_the_whole_pool_during_the_previous_name_handoff() {
     // allowing it to acknowledge the first tick, then read both parts from disk.
     let recording = trial("overlap");
     let (mut capture, blocks) = stream::channel(8).unwrap();
-    let writer = start(&recording, blocks);
-    let held = writer.names.lock().unwrap();
-    queue(&writer, &mut capture, 1, 0).unwrap();
+    let mut writer = start(&recording, blocks);
+    let names = Arc::clone(&writer.names);
+    let held = names.lock().unwrap();
+    queue(&mut writer, &mut capture, 1, 0).unwrap();
     let name = open_name(0, [3; 16], 0);
     let first = recording
         .path()
@@ -357,7 +389,7 @@ fn the_next_burst_reuses_the_whole_pool_during_the_previous_name_handoff() {
             wait_for_return(&capture);
         }
     }
-    queue(&writer, &mut capture, 2, 1).unwrap();
+    queue(&mut writer, &mut capture, 2, 1).unwrap();
     drop(held);
     writer.finish().unwrap();
 
@@ -374,8 +406,8 @@ fn a_missing_cut_block_refuses_publication_and_releases_the_recording() {
     send_exec(&mut capture, 1);
     let interval = capture.cut().unwrap();
     blocks.try_read(|_, _| ()).unwrap().unwrap();
-    let writer = start(&recording, blocks);
-    let mut sweep = writer.acquire().unwrap();
+    let mut writer = start(&recording, blocks);
+    let mut sweep = writer.pool.capture(&[], &[], &[], &[], &interval).unwrap();
     let mut sample = Second::new();
     sample.tick.tick = 1;
     sweep.boundary = Some(Boundary {
@@ -391,4 +423,110 @@ fn a_missing_cut_block_refuses_publication_and_releases_the_recording() {
     assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
     let (_, fresh) = stream::channel(1).unwrap();
     start(&recording, fresh).finish().unwrap();
+}
+
+#[test]
+fn the_writer_returns_all_snapshot_room_before_encoding_the_first_page() {
+    // Pause on the first program lookup. Two full listings must fit and
+    // a further reservation must fail. Only the matching snapshot knows
+    // which program each exit of the reused PID belongs to.
+    use std::time::Duration;
+
+    let recording = trial("encoding");
+    let (mut capture, blocks) = stream::channel(3).unwrap();
+    let (entered, waiting) = mpsc::sync_channel(1);
+    let (resume, paused) = mpsc::sync_channel(1);
+    let first = std::cell::Cell::new(true);
+    let mut writer = start_with(&recording, blocks, move |entry: u32| {
+        if first.replace(false) {
+            entered.send(()).unwrap();
+            paused.recv_timeout(Duration::from_secs(5)).unwrap();
+        }
+        model::programs::Program {
+            executable_name: exit_name(entry),
+            app_path: None,
+        }
+    });
+    let listing: Vec<i32> = (1..=12_000).collect();
+    queue_exit(&mut writer, &mut capture, 1, 0, &listing);
+    waiting.recv_timeout(Duration::from_secs(5)).unwrap();
+
+    let calls = crate::allocator_count::allocator_calls_in(|| {
+        for tick in 2..=3 {
+            queue_exit(&mut writer, &mut capture, tick, 1, &listing);
+        }
+        let refused = writer
+            .pool
+            .capture(&[], &[], &[], &[], &Interval::default());
+        assert!(matches!(refused, Err(error) if error.kind() == io::ErrorKind::WouldBlock));
+    });
+    resume.send(()).unwrap();
+    writer.finish().unwrap();
+
+    assert_eq!(calls, 0);
+    for tick in 1..=3 {
+        let part = u32::from(tick > 1);
+        let name = open_name(0, [3; 16], part);
+        let path = recording
+            .path()
+            .join("trial-events")
+            .join(format!("{}.{tick}.1/0", name.as_str()));
+        let mut decoded = DecodedFile::new();
+        let recovered = OpenFileReader::new().read(&File::open(path).unwrap(), &mut decoded);
+        assert!(recovered.header);
+        assert!(!recovered.stopped_early);
+        assert_eq!(decoded.events.len(), 1);
+        let event = &decoded.events[0];
+        assert_eq!(event.number, u64::from(tick));
+        let process = &decoded.tables.processes[crate::usize_from_u32(event.process)];
+        assert_eq!(process.identity.unique_id, u64::from(tick));
+        let program = &decoded.tables.programs[crate::usize_from_u32(process.program.unwrap())];
+        assert_eq!(
+            DecodedFile::text(&decoded.tables.program_text, &program.executable_name),
+            exit_name(tick)
+        );
+    }
+}
+
+fn exit_name(entry: u32) -> &'static [u8] {
+    match entry {
+        1 => b"first",
+        2 => b"second",
+        3 => b"third",
+        _ => panic!("unexpected program"),
+    }
+}
+
+fn queue_exit(
+    writer: &mut Writer,
+    capture: &mut stream::Capture,
+    tick: u32,
+    part: u32,
+    listing: &[i32],
+) {
+    use crate::identity::{IdentityObservation, ProcessCreation, ProcessIdentity};
+    use crate::tracker::{EventCreation, ExitSource, Noticed};
+
+    let creation = ProcessCreation {
+        unique_id: u64::from(tick),
+        pid_version: 1,
+    };
+    let identity = IdentityObservation {
+        pid: 1,
+        identity: ProcessIdentity::Measured {
+            creation,
+            program: ProgramReference::entry(tick),
+        },
+        ..IdentityObservation::EMPTY
+    };
+    let mut event = EventObservation::from(Event::Exit {
+        pid: 1,
+        last: Err(crate::processes::Unreadable::Gone),
+        noticed: Noticed::OnExit,
+    });
+    let mut source = ExitSource::unwatched(Ok(creation));
+    source.watched_unique_id = Some(creation.unique_id);
+    event.identity.creation = EventCreation::Exit(source);
+    capture.observe(&event).unwrap();
+    queue_listing(writer, capture, u64::from(tick), part, listing, &[identity]).unwrap();
 }

@@ -114,7 +114,7 @@ fn usage(user_ns: u64, start: u64) -> Usage {
     }
 }
 
-fn process(pid: i32, user_ns: u64) -> Process {
+pub(super) fn process(pid: i32, user_ns: u64) -> Process {
     Process {
         pid,
         usage: usage(user_ns, 0),
