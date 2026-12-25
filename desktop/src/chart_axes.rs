@@ -56,9 +56,14 @@ const TIME_GLYPH_WIDTH: f32 = 0.52;
 pub(crate) const TIME_LABEL_TOP: f32 = 8.5;
 pub(crate) const LABEL_LINE: f32 = 15.0;
 pub(crate) const TIME_LABEL_WIDTH: f32 = 60.0;
+/// The room a label with seconds takes, which is longer.
+const TIME_LABEL_WIDTH_SECONDS: f32 = 84.0;
 /// The room a label without seconds takes in a plot too narrow for three at `TIME_LABEL_WIDTH`.
 const TIME_LABEL_WIDTH_CLOSE: f32 = 45.0;
 const SLOTS_CLOSE: u64 = 3;
+/// The labels a plot too narrow for two at `TIME_LABEL_WIDTH_SECONDS` still has.
+const SLOTS_SECONDS_MIN: u64 = 2;
+const SLOTS_MAX: u64 = 16;
 /// The shortest window whose ticks always land on whole minutes in three slots.
 const SPAN_CLOSE_MIN: u64 = 180;
 const DAY: u64 = 86_400;
@@ -169,8 +174,8 @@ pub fn tick_labels(ticks: &[(f32, u64)]) -> Vec<(f32, String)> {
         .collect()
 }
 
-/// Picks the prototype's tick interval for about one label per 60 pixels, aligned to local
-/// time, and returns each tick's fraction of the window with its second.
+/// Picks the tick interval that gives each label the room its length takes, aligned to local time,
+/// and returns each tick's fraction of the window with its second.
 #[must_use]
 pub fn time_ticks(time: TimeWindow, width: f32) -> Vec<(f32, u64)> {
     let mut ticks = Vec::with_capacity(16);
@@ -181,23 +186,17 @@ pub fn time_ticks(time: TimeWindow, width: f32) -> Vec<(f32, u64)> {
         return ticks;
     };
 
-    let mut slots = 1_u64;
-    for _ in 1..16 {
-        if number_u64(slots + 1) * TIME_LABEL_WIDTH > width {
-            break;
-        }
-        slots += 1;
-    }
+    let mut slots = time_slots(width, TIME_LABEL_WIDTH);
     // One label alone gives no scale. Labels without seconds are short enough to stand closer.
     let close = number_u64(SLOTS_CLOSE) * TIME_LABEL_WIDTH_CLOSE;
     if slots < SLOTS_CLOSE && width >= close && time.span >= SPAN_CLOSE_MIN {
         slots = SLOTS_CLOSE;
     }
-    let desired = time.span.div_ceil(slots);
-    let interval = TIME_INTERVALS
-        .into_iter()
-        .find(|interval| *interval >= desired)
-        .unwrap_or(desired);
+    let mut interval = time_interval(time.span, slots);
+    if !interval.is_multiple_of(60) {
+        let apart = time_slots(width, TIME_LABEL_WIDTH_SECONDS);
+        interval = time_interval(time.span, apart.max(slots.min(SLOTS_SECONDS_MIN)));
+    }
     let local = time.first.saturating_add_signed(offset);
     let mut second = local.div_ceil(interval) * interval;
     for _ in 0..16 {
@@ -212,6 +211,21 @@ pub fn time_ticks(time: TimeWindow, width: f32) -> Vec<(f32, u64)> {
         second += interval;
     }
     ticks
+}
+
+/// How many labels, each with `label` of room, stand under a plot `width` wide.
+fn time_slots(width: f32, label: f32) -> u64 {
+    let slots = (1..=SLOTS_MAX).rev();
+    let mut fit = slots.filter(|slots| number_u64(*slots) * label <= width);
+    fit.next().unwrap_or(1)
+}
+
+/// The interval that takes no more than `slots` labels over `span` seconds.
+fn time_interval(span: u64, slots: u64) -> u64 {
+    let desired = span.div_ceil(slots);
+    let mut long = TIME_INTERVALS.into_iter();
+    long.find(|interval| *interval >= desired)
+        .unwrap_or(desired)
 }
 
 /// A ninety-day window fits in the exact integer range of a single precision float.
@@ -449,8 +463,10 @@ mod tests {
 
     #[test]
     fn time_ticks_of_a_short_window_land_on_whole_seconds() {
-        // Goal: a zoomed-in chart still gets a label about every 60 pixels.
-        // Method: tick a one-minute window 600 pixels wide and check the spacing and bounds.
+        // Goal: a zoomed-in chart still gets a label about every 100 pixels, none of which runs
+        // into the next.
+        // Method: tick a one-minute window 600 pixels wide and check the spacing and bounds, and
+        // then every width a plot has, whose labels are to stand clear of each other.
         let time = TimeWindow {
             first: 1_792_410_000,
             span: 60,
@@ -464,6 +480,12 @@ mod tests {
             assert!((time.first..=time.first + time.span).contains(second));
         }
         assert_eq!(ticks[1].1 - ticks[0].1, 10);
+
+        let label = 8.0 * TIME_LABEL_SIZE * TIME_GLYPH_WIDTH;
+        for width in (150_u16..1_200).map(f32::from) {
+            let ticks = time_ticks(time, width);
+            assert!((ticks[1].0 - ticks[0].0) * width >= label * 1.4, "{width}");
+        }
     }
 
     #[test]
