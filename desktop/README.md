@@ -79,8 +79,8 @@ health and retry availability as shown in the window, the
 viewport, the scroll position, Settings state and how many frames the page drew under `renders`.
 `plots` says how the page's charts stand. Charts whose points stand for as many seconds share their
 edges, and `edges` gives those by that many seconds: the wall second at the `left` and the `right`
-edge, whether they glide under `glides`, how far they trail the clock, and the `end` past which
-no such chart can draw yet.
+edge, whether they glide under `glides`, how far they trail the clock, and the `end` of the
+readings such a chart draws. Where `right` lies past `end`, the seconds between are blank.
 `surface` is `layers` while macOS moves the charts, `window` while the window draws them itself and
 `both` while one hands them to the other. Under `charts`, each drawn plot gives the seconds a
 point stands for under `point_seconds`, the `limits` of its value axis as `[minimum, maximum]`, the
@@ -153,7 +153,9 @@ largest `leap_pixels` it made at once, how far it went `back_pixels`, how far it
 the place the clock gives it, how many `bare_looks` found a part of its plot without a picture,
 and the `redrawn_seconds` of the watch. A chart that moves as it should leaps one pixel over a
 minute, and every other number but the first stays near 0 whatever is done to the page meanwhile.
-`stood_ms` grows with the range, since a chart moves by whole pixels.
+`stood_ms` grows with the range, since a chart moves by whole pixels. `spare_ms` under `worst` is
+the least time any chart had left before its right end reached a reading that was yet to come.
+Below 0 that reading was late, and its seconds were blank for as long.
 `screen_buffers` gives how many buffers the window draws into in turn, or why it cannot tell.
 A named action does what a press on its control does and takes no coordinates. While Settings
 or the process search stands in the page's place the window draws none of the page, so `chart`

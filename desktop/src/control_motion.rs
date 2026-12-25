@@ -131,7 +131,8 @@ struct Walk {
     back_pixels_max: f64,
     /// The farthest it stood from where the clock has it.
     off_pixels_max: f64,
-    /// The least it still had to go on with before its next reading came.
+    /// The least it still had to go on with before its next reading came, below zero where it
+    /// showed time without it.
     spare_seconds_min: f64,
     /// How many looks found a part of its plot that no picture covered.
     bare: u32,

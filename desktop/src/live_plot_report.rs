@@ -109,7 +109,8 @@ pub(crate) struct Standing {
     pub right: f64,
     pub due: f64,
     pub pixels_per_second: f64,
-    /// How many seconds it can go on for with the readings it has.
+    /// How many seconds it can go on for before its right end shows none of the readings it waits
+    /// for. Below zero it shows that many without them.
     pub spare: f64,
     /// Whether a part of its plot shows no picture.
     pub bare: bool,

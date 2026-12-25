@@ -112,6 +112,16 @@ impl Strip {
     }
 }
 
+/// What a plot shows until its next readings.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct View {
+    /// The seconds in view, whose ends may stand within one.
+    pub seconds: Range<f64>,
+    /// The end of the seconds whose readings it draws. What comes after them is still to change,
+    /// so the plot leaves it empty.
+    pub read: u64,
+}
+
 /// The times under a plot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Times {
@@ -167,6 +177,8 @@ pub(crate) struct Name {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Content {
     pub strip: Strip,
+    /// Where its readings end, past which it draws the grid alone.
+    pub read: u64,
     pub(super) traces: Vec<Trace>,
     pub(super) bend: Bend,
     pub(super) fills: Vec<Fill>,
@@ -181,7 +193,7 @@ pub(crate) struct Content {
 }
 
 impl Times {
-    /// The times under what a plot shows over `view`, for a picture of `strip`.
+    /// The times under what a plot shows of the seconds `view`, for a picture of `strip`.
     fn labels(self, strip: Strip, view: &Range<f64>) -> Vec<(u64, String)> {
         let labels = strip.for_labels();
         let ticks = chart_axes::ticks_within(&(labels.first..labels.end), self.every_seconds);
@@ -206,11 +218,18 @@ impl Content {
     /// `view`, with `times` under it.
     pub(crate) fn of(
         (panel, look): (&Panel, Look),
-        (strip, view): (Strip, &Range<f64>),
+        (strip, view): (Strip, &View),
         times: Times,
     ) -> Self {
+        let read = view.read.clamp(strip.first, strip.end);
+        // The part of the strip that has readings, which has a second even where none does.
+        let drawn = Strip {
+            end: read.max(strip.first + 1),
+            ..strip
+        };
         let mut content = Self {
             strip,
+            read,
             traces: Vec::new(),
             bend: Bend::of(panel, strip),
             fills: Vec::new(),
@@ -222,8 +241,9 @@ impl Content {
         };
         match &panel.board.form {
             BoardForm::Lines => {
-                content.traces = traces(panel, strip);
-                let (low, high) = extent(&content.traces, view);
+                content.traces = traces(panel, drawn);
+                let shown = view.seconds.start..view.seconds.end.min(seconds_f64(drawn.end));
+                let (low, high) = extent(&content.traces, &shown);
                 let mut scale = panel.board.scale(low, high);
                 if look == Look::Tall {
                     panel.board.label_steps(&mut scale);
@@ -231,9 +251,9 @@ impl Content {
                 content.scale = Some(scale);
             }
             BoardForm::States(rows) => {
-                (content.fills, content.names) = super::states::fills(panel, rows, strip);
+                (content.fills, content.names) = super::states::fills(panel, rows, drawn);
             }
-            BoardForm::Cores(levels) => content.fills = super::cores::fills(panel, levels, strip),
+            BoardForm::Cores(levels) => content.fills = super::cores::fills(panel, levels, drawn),
         }
         if look == Look::Mini {
             return content;
@@ -252,7 +272,7 @@ impl Content {
         };
         content.rules = rules.map(rule).collect();
         content.ticks = chart_axes::ticks_within(&(strip.first..strip.end), times.every_seconds);
-        content.labels = times.labels(strip, view);
+        content.labels = times.labels(strip, &view.seconds);
         content
     }
 

@@ -42,6 +42,10 @@ This document holds the rules they came down to. Check a page you build or chang
   pointer wherever it goes. The readings of the second under it are not what the reader asks for then.
 - Draw no second in view a second time in another place, height or color. The edges give and take
   back nothing.
+- Let the clock move the graphs on where a reading is late, and leave its seconds blank until it
+  comes. A graph that waited for it stopped and then rushed, which read as a stutter.
+- Draw a point only once all of its seconds are read, since a mean that is still filling changes
+  shape every second.
 - Prove both with `flightctl`'s `motion` command, since the eye missed what the owner then saw.
 
 ## Things stand on one line

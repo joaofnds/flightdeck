@@ -63,39 +63,46 @@ fn the_edge_moves_with_the_clock_whatever_instant_a_reading_comes_at() {
 }
 
 #[test]
-fn the_edge_waits_for_a_late_reading_and_then_makes_up_for_it_without_a_jump() {
-    // Goal: where the readings stop for a while the edge waits at the last of them, and once they
-    // come again it glides to where the clock has it. Method: leave out two seconds, and check
-    // that the edge never runs back, never leaps, and ends on its line.
+fn the_edge_goes_on_with_the_clock_past_a_reading_that_comes_late() {
+    // Goal: no graph stops or rushes for a reading that comes seconds late. Method: leave out four
+    // seconds, so that the edge passes the last reading there is by two of them, and compare it
+    // at every hundredth of a second with the clock less its trail.
     let start = Instant::now();
     let courses = followed(start, &[(0.5, 0.0), (1.5, 1.0), (5.5, 5.0), (6.5, 6.0)]);
 
     let edges = stood(start, &courses, 7.0);
 
-    let waiting = 480; // 4.8 seconds in, past the 3.5 at which the edge meets the last reading
-    assert!((edges[waiting - 50] - 1.0).abs() < 1e-9);
+    for (index, edge) in edges.iter().enumerate() {
+        let seconds = 0.5 + num_traits::ToPrimitive::to_f64(&index).unwrap() * 0.01;
+        assert!((edge - (seconds - 2.5)).abs() < 1e-3, "{seconds}: {edge}");
+    }
+}
+
+#[test]
+fn the_edge_stops_once_the_readings_have_and_goes_on_from_there() {
+    // Goal: a collector that stopped leaves its last readings in view, and the graphs go on from
+    // where they stand once it runs again. Method: leave out nine seconds, and check that the
+    // edge waits five past the last reading, never runs back, never leaps, and ends on its line.
+    let start = Instant::now();
+    let courses = followed(start, &[(0.5, 0.0), (1.5, 1.0), (10.5, 10.0), (11.5, 11.0)]);
+
+    let edges = stood(start, &courses, 12.0);
+
+    let waiting = 950; // Ten seconds after the start, past the 8.5 at which the edge stops.
+    assert!((edges[waiting] - 6.0).abs() < 1e-9);
     for pair in edges.windows(2) {
         assert!(pair[1] >= pair[0], "{pair:?}");
         assert!(pair[1] - pair[0] < 0.12, "{pair:?}");
     }
-    assert!((edges[edges.len() - 1] - 4.49).abs() < 0.02);
+    assert!((edges[edges.len() - 1] - 9.49).abs() < 0.02);
 }
 
 #[test]
-fn an_edge_far_behind_leaps_since_no_reader_could_follow_it() {
-    // Goal: a window shown again after a minute draws the present at once. Method: follow a clock
-    // that went on for more than half the chart's span.
-    let start = Instant::now();
-    let courses = followed(start, &[(0.5, 0.0), (45.0, 45.0)]);
-
-    assert!((courses[1].1.right(courses[1].0) - (WALL + 42.5)).abs() < 1e-3);
-}
-
-#[test]
-fn an_edge_let_go_starts_where_it_stood_and_never_shows_time_without_a_line() {
-    // Goal: letting go of a pause moves the charts on to the present from where they stood, and at
-    // no instant shows seconds the page has no readings of. Method: let go six seconds behind the
-    // clock, once with every reading and once with none before the last sixty seconds.
+fn an_edge_let_go_slides_only_over_readings_the_chart_has() {
+    // Goal: letting go of a pause moves the charts on to the present from where they stood, and
+    // where the page no longer has the readings around that place, it draws the present at once.
+    // Method: let go six seconds behind the clock, once with every reading and once with none
+    // before the last sixty seconds.
     let start = Instant::now();
     let now = after(start, 0.0);
     let behind = WALL - 8.5;
@@ -110,7 +117,7 @@ fn an_edge_let_go_starts_where_it_stood_and_never_shows_time_without_a_line() {
     assert!((course.right(start) - behind).abs() < 1e-6);
     let later = start + Duration::from_secs(1);
     assert!((course.right(later) - (WALL + 1.0 - 2.5)).abs() < 1e-6);
-    assert!((barred.right(start) - (WALL - 4.0)).abs() < 1e-6);
+    assert!((barred.right(start) - (WALL - 2.5)).abs() < 1e-6);
     assert!((barred.right(later) - (WALL + 1.0 - 2.5)).abs() < 1e-6);
 }
 

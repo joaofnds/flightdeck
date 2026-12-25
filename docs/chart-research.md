@@ -653,7 +653,7 @@ things follow, the last two by inference:
      above a burst shorter than a span the line leaves the headroom of the reading it no longer
      reaches. A board's chart scales to its points instead (Decision 5).
    - The line shows a reading later than the headings do. A plot that draws a second as a point
-     trails the clock by 2.5 seconds, and one that draws ten as a point by 12.5. The legend, hover,
+     trails the clock by 3.5 seconds, and one that draws ten as a point by 12.5. The legend, hover,
      Data table and held readings use the recording's exact values, but for a hover over a board's
      long range (Decision 5).
    - A span a missed tick splits draws each side's mean, so a reading alone between two missed
@@ -698,12 +698,22 @@ things follow, the last two by inference:
 
    Now where the right edge of a page's charts stands [follows from the clock
    alone](../desktop/src/live_plot_time.rs). It trails the clock by the seconds a point stands for,
-   one more where each second is a point (Decision 2), and a half to two and a half seconds to spare
-   for a reading that comes late. Charts whose points stand for as many seconds share an edge. One
-   edge for the whole page was tried first, and it held the large charts back for the points of the
-   small ones, by two minutes over an hour and by half an hour over a day. Where the readings do
-   stop, the edge waits at the last whole point and makes up for it over 0.4 seconds once they go
-   on. A chart that stops, for a hold, a drag or a step, stops where it is.
+   one more where each second is a point (Decision 2), and one and a half to two and a half seconds
+   to spare for a reading that comes late. Charts whose points stand for as many seconds share an
+   edge. One edge for the whole page was tried first, and it held the large charts back for the
+   points of the small ones, by two minutes over an hour and by half an hour over a day. A chart
+   that stops, for a hold, a drag or a step, stops where it is.
+
+   A reading that comes later than that leaves its seconds blank at the right end until it is there,
+   and the chart moves on meanwhile. The first version of this rule had the edge wait at the last
+   whole point and make up for it once the readings went on. With the collector held for 3 seconds a
+   chart of a minute then stood for 2.1 seconds and rushed, which is what the owner calls a stutter.
+   Only 5 seconds past the last reading does the edge wait, since the collector has then stopped and
+   a chart that went on would empty itself of the last readings there are.
+
+   A chart let go slides from where it stood to its place over 0.4 seconds where it has every reading
+   it slides over, and is there at once where it does not. After a pause of 20 seconds it used to
+   leap to the first place it had readings for and slide from there.
 
    Each chart draws pictures of a stretch of time a little longer than its range. While the page
    stands still, [macOS moves them](../desktop/src/live_plot_stage.rs) on layers beneath everything

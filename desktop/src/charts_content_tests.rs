@@ -40,15 +40,19 @@ pub(in crate::charts) fn minute(panel: &Panel, look: Look) -> Content {
 /// point.
 pub(crate) fn whole((panel, look): (&Panel, Look), width: Pixels) -> Content {
     let window = panel.window.unwrap();
-    let view = seconds_f64(window.first)..seconds_f64(window.first + window.span);
+    let read = window.first + window.span;
+    let view = View {
+        seconds: seconds_f64(window.first)..seconds_f64(read),
+        read,
+    };
     let pixels_per_second = f64::from(f32::from(width)) * 2.0 / seconds_f64(window.span);
-    let strip = Strip::around(&view, (pixels_per_second, px(100.0), 2.0));
+    let strip = Strip::around(&view.seconds, (pixels_per_second, px(100.0), 2.0));
     Content::of((panel, look), (strip, &view), PASSING)
 }
 
 /// A plot of forty seconds with room for a point each.
-fn strip(view: &Range<f64>) -> Strip {
-    Strip::around(view, (8.0, px(100.0), 2.0))
+fn strip(view: &View) -> Strip {
+    Strip::around(&view.seconds, (8.0, px(100.0), 2.0))
 }
 
 fn line(values: &[Option<f32>]) -> Panel {
@@ -64,9 +68,15 @@ fn varying() -> Vec<Option<f32>> {
     readings.map(Some).collect()
 }
 
-/// What `panel` draws over the forty seconds from `start`.
+/// What `panel` draws over the forty seconds from `start`, with every reading there is of them.
 fn forty(panel: &Panel, start: f64) -> Content {
-    let view = start..start + 40.0;
+    forty_read(panel, start, FIRST + 60)
+}
+
+/// What `panel` draws over the forty seconds from `start` of the readings before `read`.
+fn forty_read(panel: &Panel, start: f64, read: u64) -> Content {
+    let seconds = start..start + 40.0;
+    let view = View { seconds, read };
     Content::of((panel, Look::Page), (strip(&view), &view), PASSING)
 }
 
@@ -105,6 +115,23 @@ fn a_reading_past_what_a_picture_draws_leaves_its_content_as_it_is() {
     early[50..].fill(None);
 
     assert_eq!(forty(&line(&early), 1000.0), forty(&line(&whole), 1000.0));
+}
+
+#[test]
+fn a_reading_that_comes_late_fills_a_blank_and_changes_nothing_before_it() {
+    // Goal: a graph that moved past its last reading leaves the seconds after it empty, so that
+    // none of them is drawn twice. Method: draw forty seconds of which the last five are yet to be
+    // read whole, with a reading of them that would change, and then with all of them.
+    let whole = varying();
+    let mut early = whole.clone();
+    early[36] = Some(9_000.0);
+    early[37..].fill(None);
+
+    let before = forty_read(&line(&early), 1000.0, 1035);
+    let after = forty(&line(&whole), 1000.0);
+
+    assert_eq!(before.scale, after.scale);
+    assert_eq!(redrawn(&before, &after, &(1000.0..1035.0)), 0);
 }
 
 #[test]
@@ -152,7 +179,10 @@ fn a_time_an_end_would_cut_is_left_out_only_where_the_plot_stands() {
     // Goal: no half of a time stays at an end of a plot that stands, and none that passes a moving
     // one comes or goes at once.
     // Method: label forty seconds, whose first and last have a time each half past an end.
-    let view = 1000.0..1040.0;
+    let view = View {
+        seconds: 1000.0..1040.0,
+        read: 1040,
+    };
     let labelled = |stand: bool| {
         let times = Times { stand, ..PASSING };
         let panel = line(&varying());

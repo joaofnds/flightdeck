@@ -18,7 +18,7 @@ use gpui::{
 use num_traits::ToPrimitive;
 
 use crate::chart_axes::{LABEL_LINE, TIME_LABEL_TOP, TimeWindow, tick_seconds};
-use crate::charts::content::{Content, Strip, TIMES_REACH, Times};
+use crate::charts::content::{Content, Strip, TIMES_REACH, Times, View};
 use crate::charts::picture::{self, Bitmap, Spaces};
 use crate::charts::redrawn::redrawn;
 use crate::charts::{self, Scale};
@@ -173,9 +173,9 @@ enum Edging {
     Stands(f64),
 }
 
-/// The least a chart trails the clock past what its points need, so a reading a little late still
-/// comes before the edge has reached it.
-const TRAIL_SPARE_SECONDS: Range<f64> = 0.5..2.5;
+/// The least a chart trails the clock past what its points need, so that a reading still comes
+/// before the edge has reached it where the Mac is busy, and where the one before it was missed.
+const TRAIL_SPARE_SECONDS: Range<f64> = 1.5..2.5;
 /// How far the end of the range may stand from the edge for a chart that stops to stay where it
 /// is, past what it trails by and the step it takes next.
 const STOP_SECONDS: f64 = 4.0;
@@ -302,10 +302,21 @@ impl Edge {
         }
     }
 
-    /// The seconds a chart shows from now until its next reading is due.
-    fn view(&self) -> Range<f64> {
+    /// What a chart shows from now until it waits for its next reading. One that stands shows the
+    /// readings it has up to its edge.
+    fn view(&self) -> View {
         let reach = self.way.reach();
-        reach.start - seconds_f64(self.window.span)..reach.end
+        let read = match self.course {
+            Edging::Moves(course) => course.asked().end,
+            Edging::Stands(right) => right.ceil(),
+        };
+        let Some(read) = read.to_u64() else {
+            unreachable!("a chart's seconds fit the clock");
+        };
+        View {
+            seconds: reach.start - seconds_f64(self.window.span)..reach.end,
+            read,
+        }
     }
 }
 
@@ -741,14 +752,14 @@ impl Plots {
         let content =
             |strip: Strip| Content::of((shown.panel.reached(), look), (strip, &view), times);
         let size = (measure.pixels_per_second, shown.size.height, self.scale);
-        let strip = Strip::around(&view, size);
+        let strip = Strip::around(&view.seconds, size);
 
         let alike = |last: &&mut Plotted| {
             (last.measure, last.look) == (measure, look) && last.content.strip.draws_alike(strip)
         };
         // New readings past what the pictures were drawn for leave them as they are.
         let same = |last: &&mut Plotted| {
-            last.content.strip.covers(&view)
+            last.content.strip.covers(&view.seconds)
                 && (Rc::ptr_eq(&last.panel, &shown.panel)
                     || content(last.content.strip) == *last.content)
         };
@@ -791,7 +802,9 @@ impl Plots {
         let scales = scales.filter(|_| self.eases && goes_on);
         next.easing = scales.and_then(|scales| Easing::between(last.easing, scales, self.now));
 
-        let seen = edge.view().start..edge.right(self.now);
+        // A reading that came late shows where none did, and changes none of those before it.
+        let right = edge.right(self.now).min(seconds_f64(last.content.read));
+        let seen = edge.view().seconds.start..right;
         let changed = redrawn(&last.content, &next.content, &seen);
         // A scale that comes at once moves every curve in the frame that writes its values.
         let moves = next.content.scale != last.content.scale && next.easing.is_none();

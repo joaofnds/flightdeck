@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use super::super::tests::{MORNING, newest_chosen, wall_second};
 use super::super::{FilesChart, Laid, reach_margin};
 use super::Ranked;
-use crate::charts::content::{Content, Strip, Times};
+use crate::charts::content::{Content, Strip, Times, View};
 use crate::charts::redrawn::redrawn as seconds_redrawn;
 use crate::data::Panel;
 #[cfg(feature = "automation")]
@@ -144,16 +144,19 @@ impl Board {
             // A plot trails its window, so it shows a few seconds before it too.
             let margin = reach_margin(length).to_f64().unwrap() / 2.0;
             let [first, end] = [window.first, window.first + window.span].map(seconds_f64);
-            let view = first - margin..end;
+            let view = View {
+                seconds: first - margin..end,
+                read: window.first + window.span,
+            };
             let pixels_per_second = 2.0 * PLOT_WIDTH / seconds_f64(window.span);
-            let strip = Strip::around(&view, (pixels_per_second, px(250.0), 2.0));
+            let strip = Strip::around(&view.seconds, (pixels_per_second, px(250.0), 2.0));
             let times = Times {
                 every_seconds: 60,
                 stand: false,
             };
             let next = Content::of((panel.reached(), Look::Page), (strip, &view), times);
             if let Some((last, last_end)) = &last {
-                redrawn += seconds_redrawn(last, &next, &(view.start..*last_end));
+                redrawn += seconds_redrawn(last, &next, &(view.seconds.start..*last_end));
             }
             last = Some((next, end));
         }

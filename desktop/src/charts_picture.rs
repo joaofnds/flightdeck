@@ -130,6 +130,14 @@ pub(crate) fn plot_picture(shown: &Content, spaces: &Spaces) -> Option<Bitmap> {
     CGContext::set_line_join(Some(context), CGLineJoin::Round);
 
     grid(context, shown);
+    let read = CGRect::new(
+        CGPoint::new(0.0, 0.0),
+        CGSize::new(
+            CGFloat::from(f32::from(strip.x(shown.read))),
+            CGFloat::from(f32::from(strip.height)),
+        ),
+    );
+    CGContext::clip_to_rect(Some(context), read);
     for fill in &shown.fills {
         rectangle(context, fill);
     }

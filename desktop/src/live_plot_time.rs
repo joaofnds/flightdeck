@@ -1,7 +1,8 @@
 //! Where the right edge of the charts stands in time. It trails the clock by enough for every
 //! reading left of it to be in the files and for no later one to change what is drawn there, so
 //! where a chart stands follows from the clock alone. A reading that comes late, a menu that
-//! opens or a frame the window skips therefore cannot stop or shift a chart.
+//! opens or a frame the window skips therefore cannot stop or shift a chart. What comes later than
+//! the trail allows is missing at the edge until it is there, and the chart moves on meanwhile.
 use std::ops::Range;
 use std::time::{Duration, Instant};
 
@@ -68,8 +69,9 @@ impl Axis {
 
 /// How long the edge takes to make up for the time it stood still.
 const CATCH_UP_SECONDS: f64 = 0.4;
-/// The most of its width a chart catches up in one move. Past it the reader would see only a blur.
-const CATCH_UP_SPAN_SHARE_MAX: f64 = 0.5;
+/// How far the edge goes on past the last readings. Past it they have stopped rather than come
+/// late, and a chart that went on would only empty itself of the last ones.
+const LATE_SECONDS_MAX: f64 = 5.0;
 /// How far the wall clock may part from the one the edge moves by before the edge follows it. It
 /// is under a pixel of a minute, and each reading of the two clocks parts them by a little.
 const DRIFT_SECONDS_MAX: f64 = 0.05;
@@ -81,7 +83,7 @@ pub(crate) const SAME_SECONDS_MAX: f64 = 1e-6;
 pub(crate) struct Asked {
     /// How far the edge stands behind the clock.
     pub trail_seconds: f64,
-    /// The wall second no chart can draw past yet, where the edge waits.
+    /// The wall second no chart can draw past yet.
     pub end: f64,
     /// The wall second from which every chart has its line.
     pub first: f64,
@@ -101,8 +103,8 @@ pub(crate) struct Course {
 
 impl Course {
     /// The course of an edge that stood at `stood` until `now`, when the wall clock reads `wall`
-    /// seconds, for a chart of `span` seconds. It catches up from there where a reader can follow
-    /// it, and otherwise is where the clock has it at once.
+    /// seconds, for a chart of `span` seconds. It catches up from there where the chart has the
+    /// readings of all the way, and otherwise is where the clock has it at once.
     pub(crate) fn from(
         stood: Option<f64>,
         (now, wall): (Instant, f64),
@@ -145,10 +147,11 @@ impl Course {
     }
 
     fn caught_up_from(self, stood: Option<f64>, now: Instant) -> Self {
-        let most = seconds_f64(self.span) * CATCH_UP_SPAN_SHARE_MAX;
+        // A chart that slid from outside its readings would show a stretch without any.
+        let stood = stood.filter(|&stood| (self.within(stood) - stood).abs() < SAME_SECONDS_MAX);
         let off = stood.map(|stood| self.within(self.on_line(now)) - stood);
         Self {
-            off: off.filter(|off| off.abs() <= most).map(|off| (now, off)),
+            off: off.map(|off| (now, off)),
             ..self
         }
     }
@@ -159,14 +162,19 @@ impl Course {
         self.within(self.within(self.on_line(now)) - off)
     }
 
-    /// `right`, or the nearest to it at which the charts have their lines across.
+    /// `right`, or the nearest to it at which the charts have their lines across, but for what
+    /// may still come late.
     fn within(&self, right: f64) -> f64 {
         right
             .max(self.asked.first + seconds_f64(self.span))
-            .min(self.asked.end)
+            .min(self.waits_at())
     }
 
-    #[cfg(feature = "automation")]
+    /// Where the edge waits for the next reading.
+    fn waits_at(&self) -> f64 {
+        self.asked.end + LATE_SECONDS_MAX
+    }
+
     pub(crate) const fn asked(&self) -> Asked {
         self.asked
     }
@@ -268,7 +276,7 @@ impl Way {
                 at += STEP_CATCHING_UP;
                 continue;
             }
-            if right >= course.asked.end {
+            if right >= course.waits_at() {
                 break;
             }
             let next = step + pace.step_seconds();
