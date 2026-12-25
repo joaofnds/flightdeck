@@ -467,6 +467,11 @@ impl Geometry<'_> {
         clock.window_cuts(index, span_seconds) && !opening
     }
 
+    /// Whether the line draws each reading of span `index` as it is.
+    fn draws_each(&self, index: u64) -> bool {
+        self.partial_spans.binary_search(&index).is_ok()
+    }
+
     /// Where the chart's readings fall on the clock, or `None` for a chart with no clock.
     fn clock(&self) -> Option<ClockedReadings<'_>> {
         Some(ClockedReadings {
@@ -535,6 +540,69 @@ fn paint_line_runs_curves(
 struct Curve {
     readings: Vec<CurveReading>,
     points: Vec<RunPoint>,
+}
+
+/// The least a curve draws across, since a reader does not find a narrower one, as that of a
+/// process that ran for less than a second or of a Mac that woke for a minute of a day.
+const CURVE_WIDTH_MIN: Pixels = px(4.0);
+/// What stays empty between a stretch drawn wider than its seconds and the one before it.
+const WIDENED_GAP: Pixels = px(1.0);
+
+/// Where to start filling a stretch of a row that reaches from `start` to `end`, so that one alone
+/// is found as a curve is. It takes the room back to `before`, where the last stretch ends.
+fn widened_start(start: Pixels, end: Pixels, before: Pixels) -> Pixels {
+    let reach = (end - CURVE_WIDTH_MIN).max(before + WIDENED_GAP);
+    start.min(reach)
+}
+
+impl Curve {
+    /// The points the curve is drawn through. It starts where the first of its seconds does, level
+    /// with its first point, which stands at the end of the seconds it is of. A curve too narrow to
+    /// follow is drawn level at its mean.
+    fn drawn(&self, geometry: &Geometry<'_>) -> Vec<RunPoint> {
+        let (Some(first), Some(last)) = (self.points.first(), self.points.last()) else {
+            return Vec::new();
+        };
+        let began = geometry.clock.zip(self.readings.first());
+        let began = began.map_or(first.top.x, |(clock, reading)| {
+            geometry.bounds.left() + geometry.bounds.size.width * clock.fraction(reading.start)
+        });
+
+        if last.top.x - began < CURVE_WIDTH_MIN {
+            let mean = self.drawn_mean(geometry.clock);
+            return vec![mean.at(last.top.x - CURVE_WIDTH_MIN), mean];
+        }
+
+        let mut points = Vec::with_capacity(self.points.len() + 1);
+        if began < first.top.x {
+            points.push(first.at(began));
+        }
+        points.extend_from_slice(&self.points);
+        points
+    }
+
+    /// The mean height of the points, each for the seconds it stands for, where the last stands.
+    fn drawn_mean(&self, clock: Option<ReadingClock>) -> RunPoint {
+        assert!(!self.points.is_empty());
+        let (mut shares, mut top, mut bottom) = (0.0, Pixels::ZERO, Pixels::ZERO);
+        for (index, point) in self.points.iter().enumerate() {
+            let reading = clock.zip(self.readings.get(index));
+            let share = reading.map_or(1.0, |(clock, reading)| {
+                let seconds = clock.end(reading.second) - reading.start;
+                window_fraction(seconds, clock.window.span)
+            });
+            shares += share;
+            top += point.top.y * share;
+            bottom += point.bottom.y * share;
+        }
+        assert!(shares > 0.0);
+
+        let x = self.points[self.points.len() - 1].top.x;
+        RunPoint {
+            top: point(x, top / shares),
+            bottom: point(x, bottom / shares),
+        }
+    }
 }
 
 /// The unbroken curves through one run of readings. A chart with a clock leaves out the readings
@@ -610,28 +678,28 @@ fn clocked_curves(
         if interval != mean.interval {
             mean.finish(&mut readings);
         }
-        if reading.is_some() {
-            active_end = Some(covered.end);
-        }
+        active_end = reading.map(|_| covered.end).or(active_end);
         let Some((top, bottom)) = reading.filter(|_| geometry.counts(index)) else {
             // The point includes this second even though its mean has no new term.
             mean.last = second;
             continue;
         };
-        let point = CurveReading::at(second, top, bottom);
-        let Some(bucket) = interval else {
-            readings.push(point);
-            continue;
+        let point = CurveReading {
+            start: covered.start,
+            second,
+            top,
+            bottom,
         };
-        if geometry.leaves_out(clock, bucket, span) {
-            continue;
-        }
-
-        if mean.interval.is_some() || geometry.partial_spans.binary_search(&bucket).is_err() {
-            mean.interval = interval;
-            mean.add(second, top, bottom, covered.end - covered.start);
-        } else {
+        let alone = match interval {
+            Some(span_index) if geometry.leaves_out(clock, span_index, span) => continue,
+            Some(span_index) => mean.interval.is_none() && geometry.draws_each(span_index),
+            None => true,
+        };
+        if alone {
             readings.push(point);
+        } else {
+            mean.interval = interval;
+            mean.add(point, covered.end - covered.start);
         }
     }
 
@@ -686,6 +754,8 @@ fn finish_curve(
 #[derive(Default)]
 struct SpanMean {
     interval: Option<u64>,
+    /// The first second that contributes.
+    start: u64,
     last: u64,
     weight: f64,
     top: f64,
@@ -693,21 +763,25 @@ struct SpanMean {
 }
 
 impl SpanMean {
-    fn add(&mut self, second: u64, top: f32, bottom: f32, seconds: u64) {
+    fn add(&mut self, reading: CurveReading, seconds: u64) {
         let weight = span_seconds_f64(seconds);
-        self.last = second;
+        if self.weight <= 0.0 {
+            self.start = reading.start;
+        }
+        self.last = reading.second;
         self.weight += weight;
-        self.top += weight * f64::from(top);
-        self.bottom += weight * f64::from(bottom);
+        self.top += weight * f64::from(reading.top);
+        self.bottom += weight * f64::from(reading.bottom);
     }
 
     fn reading(&self) -> CurveReading {
         assert!(self.weight > 0.0);
-        CurveReading::at(
-            self.last,
-            span_mean_f32(self.top / self.weight),
-            span_mean_f32(self.bottom / self.weight),
-        )
+        CurveReading {
+            start: self.start,
+            second: self.last,
+            top: span_mean_f32(self.top / self.weight),
+            bottom: span_mean_f32(self.bottom / self.weight),
+        }
     }
 
     fn finish(&mut self, readings: &mut Vec<CurveReading>) {
@@ -833,8 +907,6 @@ fn for_each_run(
     }
 }
 
-const DOT_RADIUS: Pixels = px(1.5);
-
 /// Draws one unbroken curve, in time order, with the area beneath it, moving the paths `frame`
 /// holds from the last paint where it holds the curve.
 fn paint_curve(
@@ -845,26 +917,12 @@ fn paint_curve(
     frame: Option<&mut CurveFrame<'_>>,
     window: &mut Window,
 ) {
-    let CurveLook { tint, ink, .. } = CurveLook::of(line, panel);
+    let CurveLook { ink, .. } = CurveLook::of(line, panel);
     if curve.points.is_empty() {
         return;
     }
 
     let paths = held_curve_paths(line, panel, curve, geometry, frame);
-    if let Some(position) = paths.dot {
-        window.paint_quad(
-            fill(
-                Bounds::new(
-                    position - point(DOT_RADIUS, DOT_RADIUS),
-                    size(DOT_RADIUS * 2.0, DOT_RADIUS * 2.0),
-                ),
-                rgb(tint),
-            )
-            .corner_radii(DOT_RADIUS),
-        );
-        return;
-    }
-
     if let Some((area, fill)) = paths.area {
         window.paint_path(area, fill);
     }
@@ -878,9 +936,9 @@ pub(crate) fn slides(panel: &Panel) -> bool {
     panel.board.form == board::BoardForm::Lines
 }
 
-/// The paths of `curve`, including isolated points: those `frame` holds for the curve
-/// painted in its order last, moved to where `curve` stands, where that curve had the shape
-/// `curve` has, and newly built ones otherwise.
+/// The paths of `curve`: those `frame` holds for the curve painted in its order last, moved to
+/// where `curve` stands, where that curve had the shape `curve` has, and newly built ones
+/// otherwise.
 fn held_curve_paths(
     line: &crate::data::Line,
     panel: &Panel,
@@ -890,7 +948,8 @@ fn held_curve_paths(
 ) -> CurvePaths {
     assert!(!curve.points.is_empty());
     let look = CurveLook::of(line, panel);
-    let Curve { readings, points } = curve;
+    let points = curve.drawn(geometry);
+    let readings = curve.readings;
     let Some(frame) = frame else {
         return curve_paths(look, &points, geometry.bounds);
     };
@@ -898,7 +957,7 @@ fn held_curve_paths(
     let Some(clock) = geometry.clock() else {
         return curve_paths(look, &points, geometry.bounds);
     };
-    assert_eq!(readings.len(), points.len());
+    assert!(!readings.is_empty());
 
     let window = clock.clock.window;
     let mut visible = geometry.bounds;
@@ -924,7 +983,7 @@ fn held_curve_paths(
 /// How a line's curve is drawn, whatever its points.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct CurveLook {
-    /// The color of the area, and of a reading alone.
+    /// The color of the area.
     tint: u32,
     /// The color of the stroke.
     ink: u32,
@@ -982,7 +1041,6 @@ pub(crate) mod picture;
 /// The paths of one curve: its tessellated stroke, and the area beneath it with its fill.
 #[derive(Clone)]
 struct CurvePaths {
-    dot: Option<Point<Pixels>>,
     stroke: Option<Path<Pixels>>,
     area: Option<(Path<Pixels>, gpui::Rgba)>,
 }
@@ -1000,7 +1058,6 @@ impl CurvePaths {
         };
 
         Self {
-            dot: self.dot.map(|position| position + offset),
             stroke: self.stroke.as_ref().map(moved),
             area: self.area.as_ref().map(|(path, fill)| (moved(path), *fill)),
         }
@@ -1362,19 +1419,11 @@ impl ClockedReadings<'_> {
 /// A reading taken in `second`, or a mean ending with that second's tick.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct CurveReading {
+    /// The first of the seconds it stands for.
+    start: u64,
     second: u64,
     top: f32,
     bottom: f32,
-}
-
-impl CurveReading {
-    fn at(second: u64, top: f32, bottom: f32) -> Self {
-        Self {
-            second,
-            top,
-            bottom,
-        }
-    }
 }
 
 /// Where a reading or a curve's point sits on the plot: the top of its line and the bottom of
@@ -1383,6 +1432,16 @@ impl CurveReading {
 struct RunPoint {
     top: gpui::Point<Pixels>,
     bottom: gpui::Point<Pixels>,
+}
+
+impl RunPoint {
+    /// The same heights at `x` across the plot.
+    fn at(self, x: Pixels) -> Self {
+        Self {
+            top: point(x, self.top.y),
+            bottom: point(x, self.bottom.y),
+        }
+    }
 }
 
 /// The value axis of a chart: its bounds and the spacing of its labelled ticks.
@@ -2174,6 +2233,18 @@ mod live_tests {
         plot: Bounds<Pixels>,
         held: &HeldCurves,
     ) -> CurvePaths {
+        let mut paths = painted_curves(panel, inspection, plot, held);
+
+        assert_eq!(paths.len(), 1);
+        paths.remove(0)
+    }
+
+    fn painted_curves(
+        panel: &Panel,
+        inspection: Inspection,
+        plot: Bounds<Pixels>,
+        held: &HeldCurves,
+    ) -> Vec<CurvePaths> {
         let mut paths = Vec::new();
         let scale = readings_scale(panel, inspection);
         let edge = held.left_edge(panel);
@@ -2184,9 +2255,7 @@ mod live_tests {
                 });
             });
         });
-
-        assert_eq!(paths.len(), 1);
-        paths.remove(0)
+        paths
     }
 
     /// The paths a plot that holds no curves yet builds for `held_paths`.
@@ -2332,29 +2401,44 @@ mod live_tests {
     }
 
     #[test]
-    fn an_isolated_mean_leaves_only_after_its_dot_clears_the_plot() {
-        // At half a pixel per second, a dot still crosses the edge two
-        // seconds after its centre leaves. A missed first second leaves
-        // the mean without a line to the edge.
+    fn a_short_stretch_of_a_row_reaches_back_into_the_room_before_it() {
+        // Goal: a second of a core or a state is found in a long range, and the seconds missed
+        // before it still show. Method: a stretch a point wide with plenty of room, with less than
+        // it wants and with none, and one that is wide by itself.
+        let start = |end: f32, before: f32| widened_start(px(100.0), px(end), px(before));
+
+        assert_eq!(start(101.0, 0.0), px(97.0));
+        assert_eq!(start(101.0, 97.5), px(98.5));
+        assert_eq!(start(101.0, 100.0), px(100.0));
+        assert_eq!(start(130.0, 0.0), px(100.0));
+    }
+
+    #[test]
+    fn a_mean_alone_draws_over_its_seconds_until_they_have_left_the_plot() {
+        // Goal: a reading between two missed stretches is found, and slides out as it was drawn.
+        // Method: a missed first second and nine read ones, half a point each, then blank seconds
+        // until the ninth ended two seconds before the plot does.
         let held = HeldCurves::new(Rc::new(Cell::new(0)));
         let mut values = [None; 900];
         values[1..10].fill(Some(50.0));
         let mut plot = plot_at(0.0, 0.0);
         plot.size.width = px(450.0);
-        painted_paths(&live_panel(1000, &values), LIVE_INSPECTION, plot, &held);
-        for first in 1001..1012 {
-            painted_paths(
-                &live_panel(first, &[None; 900]),
-                LIVE_INSPECTION,
-                plot,
-                &held,
-            );
-        }
-        let blank = live_panel(1012, &[None; 900]);
+        let blank = |first| {
+            let panel = live_panel(first, &[None; 900]);
+            painted_curves(&panel, LIVE_INSPECTION, plot, &held)
+        };
+        let across = |paths: &CurvePaths| {
+            let (area, _) = paths.area.as_ref().unwrap();
+            [area.bounds.left(), area.bounds.right()]
+        };
 
-        let after = painted_paths(&blank, LIVE_INSPECTION, plot, &held);
+        let first = painted_paths(&live_panel(1000, &values), LIVE_INSPECTION, plot, &held);
+        let leaving = (1001..=1011).map(blank).last().unwrap();
 
-        assert_eq!(after.dot.unwrap().x, px(-1.0));
+        assert_eq!(across(&first), [px(0.5), px(5.0)]);
+        assert_eq!(leaving.len(), 1);
+        assert_eq!(across(&leaving[0]), [px(-5.0), px(-0.5)]);
+        assert!(blank(1012).is_empty());
     }
 
     #[test]

@@ -4,7 +4,7 @@ use gpui::{Bounds, Pixels, Window, fill, point, px, rgb, size};
 use num_traits::ToPrimitive;
 
 use super::facts::{LineStretch, line_stretches};
-use super::{number, panel_clock};
+use super::{number, panel_clock, widened_start};
 use crate::data::Panel;
 
 /// The brightness of a core at rest, a third busy, two thirds and all of it. The first still
@@ -77,16 +77,19 @@ pub(super) fn paint_cores(
     };
     for core in 0..panel.lines.len() {
         let row = core_bounds(plot, levels, core);
+        let mut before = Pixels::MIN;
         for LineStretch { seconds, value } in line_stretches(panel, core, plot.size.width) {
-            let across = |second| row.size.width * clock.fraction(second);
+            let across = |second| row.left() + row.size.width * clock.fraction(second);
             let gap = if seconds.end - seconds.start > 1 {
                 px(STRETCH_GAP)
             } else {
                 Pixels::ZERO
             };
-            let left = row.left() + across(seconds.start);
-            let width = row.left() + across(seconds.end) - gap - left;
-            let stretch = Bounds::new(point(left, row.top()), size(width, row.size.height));
+            let end = across(seconds.end);
+            let left = widened_start(across(seconds.start), end, before);
+            before = end;
+            let stretch =
+                Bounds::from_corners(point(left, row.top()), point(end - gap, row.bottom()));
             window.paint_quad(fill(stretch, rgb(core_color(value))));
         }
     }

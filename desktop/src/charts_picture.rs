@@ -17,7 +17,7 @@ use objc2_foundation::{NSDictionary, NSString};
 
 use super::trace;
 use super::{
-    Curve, CurveLook, CurveReading, DOT_RADIUS, Inspection, LeftEdge, Panel, RunPoint, Scale, alpha,
+    Curve, CurveLook, CurveReading, Geometry, Inspection, LeftEdge, Panel, RunPoint, Scale, alpha,
 };
 use crate::chart_axes::{TIME_LABEL_COLOR, TIME_LABEL_SIZE};
 
@@ -219,7 +219,7 @@ impl Content {
     pub(crate) fn of(subject: &Subject<'_>, canvas: Canvas) -> Option<Self> {
         let mut curves = Vec::new();
         let mut timed = true;
-        each_curve(subject, canvas.bounds(), |look, curve| {
+        each_curve(subject, canvas.bounds(), |look, curve, _| {
             timed = timed && curve.readings.len() == curve.points.len();
             curves.push((look, curve.readings));
         });
@@ -234,7 +234,7 @@ impl Content {
 fn each_curve(
     subject: &Subject<'_>,
     bounds: Bounds<Pixels>,
-    mut each: impl FnMut(CurveLook, Curve),
+    mut each: impl FnMut(CurveLook, Curve, &Geometry<'_>),
 ) {
     super::prepare_lines_on_axes(
         subject.panel,
@@ -246,7 +246,7 @@ fn each_curve(
             subject
                 .edge
                 .curves(line, subject.panel, values, geometry, |curve| {
-                    each(look, curve);
+                    each(look, curve, geometry);
                 });
         },
     );
@@ -261,23 +261,17 @@ fn curves(context: &CGContext, subject: &Subject<'_>, canvas: Canvas) {
 
     stack(context, &layers, bounds.right());
     for (look, points) in &lines {
-        match points.as_slice() {
-            [] => {}
-            [point] => dot(context, *look, point.top),
-            points => {
-                let outline = trace::outline(*look, points, bounds.right());
-                area(context, *look, &outline, &outline);
-                stroke(context, *look, &outline);
-            }
-        }
+        let outline = trace::outline(*look, points, bounds.right());
+        area(context, *look, &outline, &outline);
+        stroke(context, *look, &outline);
     }
 }
 
 /// The opaque layers of a stack, from the lowest up, and the curves drawn over them.
 fn layers_and_lines(subject: &Subject<'_>, bounds: Bounds<Pixels>) -> (Vec<Drawn>, Vec<Drawn>) {
     let mut drawn = Vec::new();
-    each_curve(subject, bounds, |look, curve| {
-        drawn.push((look, curve.points));
+    each_curve(subject, bounds, |look, curve, geometry| {
+        drawn.push((look, curve.drawn(geometry)));
     });
     drawn
         .into_iter()
@@ -291,27 +285,18 @@ fn layers_and_lines(subject: &Subject<'_>, bounds: Bounds<Pixels>) -> (Vec<Drawn
 fn stack(context: &CGContext, layers: &[Drawn], right: Pixels) {
     let outlines: Vec<_> = layers
         .iter()
-        .map(|(look, points)| match points.as_slice() {
-            [_, _, ..] => trace::outline(*look, points, right),
-            points => points.to_vec(),
-        })
+        .map(|(look, points)| trace::outline(*look, points, right))
         .collect();
     let bases = stack_bases(layers);
 
     for (index, (look, _)) in layers.iter().enumerate().rev() {
-        match outlines[index].as_slice() {
-            [] => {}
-            [point] => dot(context, *look, point.top),
-            outline => {
-                area(context, *look, outline, &outlines[bases[index]]);
-                // In the window's drawing the next layer covers the upper half of this line.
-                let half = CurveLook {
-                    width: look.width / 2.0,
-                    ..*look
-                };
-                stroke(context, half, outline);
-            }
-        }
+        area(context, *look, &outlines[index], &outlines[bases[index]]);
+        // In the window's drawing the next layer covers the upper half of this line.
+        let half = CurveLook {
+            width: look.width / 2.0,
+            ..*look
+        };
+        stroke(context, half, &outlines[index]);
     }
 }
 
@@ -335,18 +320,6 @@ fn stands_on(upper: &[RunPoint], lower: &[RunPoint]) -> bool {
             .iter()
             .zip(lower)
             .all(|(above, below)| above.bottom == below.top)
-}
-
-fn dot(context: &CGContext, look: CurveLook, center: Point<Pixels>) {
-    let side = CGFloat::from(f32::from(DOT_RADIUS * 2.0));
-    fill_color(context, gpui::rgb(look.tint).into());
-    CGContext::fill_ellipse_in_rect(
-        Some(context),
-        CGRect::new(
-            place(center - point(DOT_RADIUS, DOT_RADIUS)),
-            CGSize::new(side, side),
-        ),
-    );
 }
 
 /// Fills from the top of `outline` down to the bottom of `base`.

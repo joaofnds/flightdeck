@@ -94,6 +94,19 @@ fn names(runs: &[Run]) -> Vec<(&'static str, f32)> {
 }
 
 #[test]
+fn a_short_warning_takes_room_from_the_calm_before_it() {
+    // Goal: a second of high pressure in a calm day is found, and no calm one hides it.
+    // Method: ask how far back a state may reach after a calm stretch and after a warning.
+    let calm = run((0.0, 100.0), CALM, "Nominal");
+    let warning = run((0.0, 100.0), RAISED, "Moderate");
+
+    assert_eq!(calm.room_after(RAISED), px(0.0));
+    assert_eq!(calm.room_after(WORKING), px(100.0));
+    assert_eq!(warning.room_after(CALM), px(100.0));
+    assert_eq!(warning.room_after(RAISED), px(100.0));
+}
+
+#[test]
 fn a_state_too_short_for_its_name_has_it_just_after() {
     // Goal: a short warning says what it is, and nothing after it reads as its name.
     // Method: put one between two calm stretches, first short and then long enough for its name.

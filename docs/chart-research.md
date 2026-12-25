@@ -634,7 +634,8 @@ things follow, the last two by inference:
    once and then kept like any other point. Where the first second was missed it begins later. A
    range that cuts a reading of many seconds holds none of that reading, so its line covers those
    few seconds whether or not the recording has it. A missed tick breaks the line, no mean reaches
-   across it, and each side of the break draws the mean of its own readings in the span. A
+   across it, and each side of the break draws the mean of its own readings in the span. After a
+   break the line starts level where its first second does, as at the range's first second. A
    reading that covers more than one span, such as a ten-second reading older than sixteen
    minutes, draws as it is. On a stacked chart, a span where an App starts or stops draws each
    reading on every line, so each line stands on the one below it. Every chart drawn against the
@@ -659,7 +660,14 @@ things follow, the last two by inference:
      Data table and held readings use the recording's exact values, but for a hover over a board's
      long range (Decision 5).
    - A span a missed tick splits draws each side's mean, so a reading alone between two missed
-     ticks in one span draws as a curve of one point.
+     ticks in one span draws as a curve of one point. Until 2026-12-25 that was a dot 3 points
+     across, and in pictures of the app it was hard to find. A process that ran for under a second
+     was one dot in a quarter of an hour, and of a Mac that slept through the night but for a
+     minute or two an hour, each wake was a few specks on every chart. Such a curve now draws level
+     over its seconds as a column, at least 4 points across (`CURVE_WIDTH_MIN` in
+     `desktop/src/charts.rs`). A curve narrower than that whose seconds lie in two spans draws at
+     the mean of both, since the two points stood so close that the line between them was a
+     needle. The rows of cores and of states keep the same least width.
 
    Still open: the owner judges the line on the release build before the work is called done.
 
@@ -737,7 +745,7 @@ things follow, the last two by inference:
      it started and ended, which is what a reader who follows one looks for. Means over the range
      still count those seconds as nothing used, so that they agree with the table. An App keeps its
      zeros, since the processes of a build come and go within a second and breaks at each would
-     leave dots. Where one graph read the process in a second and another did not, as when it exited
+     cut it to pieces. Where one graph read the process in a second and another did not, as when it exited
      before macOS was asked for its memory, the other says "No reading" there, since it did run.
    - A graph of states fills a row for each thing that is in one state at a time, such as the memory
      pressure, from where it entered the state to where it left it, with the state's name inside.

@@ -143,6 +143,33 @@ fn a_missing_reading_leaves_a_gap_and_no_zero() {
 }
 
 #[test]
+fn a_reading_alone_draws_wide_enough_to_be_found() {
+    // Goal: a process that ran for a second in a long range is no speck. Method: read one second,
+    // which ends 62 points along and is two wide, and look for its area four points back and no
+    // further.
+    let mut values = [None; 60];
+    values[30] = Some(50.0);
+
+    let picture = draw(&values, &serde_json::json!({"fill": 0.4}));
+
+    let filled: Vec<_> = (0..120).filter(|x| picture.at(*x, 75) != EMPTY).collect();
+    assert_eq!(filled, [58, 59, 60, 61]);
+}
+
+#[test]
+fn a_line_starts_where_its_first_second_does() {
+    // Goal: the second after a gap doesn't look missing too. Method: read from the thirtieth second
+    // on, which begins 60 points along.
+    let mut values = [Some(50.0); 60];
+    values[..30].fill(None);
+
+    let picture = draw(&values, &serde_json::json!({"fill": 0.4}));
+
+    assert_eq!(picture.at(59, 75), EMPTY);
+    assert_ne!(picture.at(60, 75), EMPTY);
+}
+
+#[test]
 fn a_zero_draws_a_line_along_the_bottom() {
     // Goal: a measured zero looks unlike a missing reading. Method: draw zeros and read the
     // plot's last row.

@@ -51,11 +51,7 @@ impl HeldCurves {
                 .partition_point(|reading| clock.end(reading.second) <= start.saturating_sub(2));
             let next = shape.readings.get(cut).copied();
             if next.is_none() && outside == cut {
-                // A dot can straddle the edge after its centre has left.
-                let past = start.saturating_sub(2) - clock.end(shape.readings[cut - 1].second);
-                if width * super::window_fraction(past, clock.window.span) >= super::DOT_RADIUS {
-                    continue;
-                }
+                continue;
             }
             let named = panel.lines.iter().any(|line| {
                 line.legend_id.as_ref().unwrap_or(&line.name) == &shape.line
@@ -165,5 +161,9 @@ fn curve_start(
     };
     let starts = covered.start < begins_before && stands_for < begins_before;
     let starts = starts && clock.end(point.second) > first;
-    starts.then(|| CurveReading::at(clock.second_ending(first), point.top, point.bottom))
+    starts.then(|| CurveReading {
+        start: first,
+        second: clock.second_ending(first),
+        ..*point
+    })
 }

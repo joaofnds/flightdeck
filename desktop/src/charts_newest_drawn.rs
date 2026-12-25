@@ -16,6 +16,8 @@ thread_local! {
 #[derive(Clone, Copy)]
 struct NewestPoint {
     visible_segment: Option<gpui::Pixels>,
+    /// How far down the window it stood.
+    top: gpui::Pixels,
     /// The value it stood at, in the chart's own units.
     value: f32,
     /// The seconds each point of the line stood for, or none on a chart without a clock.
@@ -50,6 +52,7 @@ pub(super) fn remember(
     };
     let point = NewestPoint {
         visible_segment,
+        top: newest.top.y,
         value,
         span_seconds,
     };
@@ -64,6 +67,12 @@ pub(crate) fn forget() {
 
 pub(super) fn visible_segment(panel: &str, line: &str) -> Option<gpui::Pixels> {
     newest_point(panel, line)?.visible_segment
+}
+
+/// How far down the window the newest point of the line `line` on the panel `panel` stood when this
+/// thread last drew it, or none before it drew one.
+pub(crate) fn top(panel: &str, line: &str) -> Option<gpui::Pixels> {
+    newest_point(panel, line).map(|point| point.top)
 }
 
 /// The value the newest point of the line `line` on the panel `panel` stood at when this

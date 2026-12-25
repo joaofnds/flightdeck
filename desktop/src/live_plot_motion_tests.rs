@@ -1,5 +1,6 @@
 use super::*;
 use crate::charts::board::BoardForm;
+use crate::charts::newest_drawn;
 use gpui::px;
 use std::time::{Duration, Instant};
 
@@ -289,16 +290,7 @@ fn history_moves_smoothly_when_a_peak_enters_or_leaves(cx: &mut gpui::TestAppCon
     });
     let heights = |window: &mut Window, cx: &mut App| {
         window.draw(cx).clear(cx);
-        let mut dots: Vec<_> = window
-            .painted_quads()
-            .into_iter()
-            .filter(|quad| quad.background == gpui::Background::from(gpui::rgb(0x0057_94f2)))
-            .map(|quad| quad.bounds.center().y.as_f32())
-            .collect();
-        assert_eq!(dots.len(), 2);
-        // The growing plot stands above the shrinking one, whichever was painted first.
-        dots.sort_by(f32::total_cmp);
-        [dots[0], dots[1]]
+        ["growing", "shrinking"].map(|id| newest_drawn::top(id, "Busy").unwrap().as_f32())
     };
     context.update(|window, cx| {
         let before = heights(window, cx);
@@ -316,12 +308,12 @@ fn history_moves_smoothly_when_a_peak_enters_or_leaves(cx: &mut gpui::TestAppCon
         let halfway = frame(180);
         let after = frame(500);
 
-        assert!(after[0] - before[0] > 80.0, "{before:?} {after:?}");
-        assert!(before[1] - after[1] > 80.0);
+        assert!(after[0] - before[0] > 40.0, "{before:?} {after:?}");
+        assert!(before[1] - after[1] > 40.0);
         for i in 0..2 {
             assert!((arrival[i] - before[i]).abs() < 0.01);
-            assert!((early[i] - before[i]).abs() < 2.0);
-            assert!((halfway[i] - before[i].midpoint(after[i])).abs() < 1.0);
+            assert!((early[i] - before[i]).abs() < 1.0);
+            assert!((halfway[i] - before[i].midpoint(after[i])).abs() < 0.5);
         }
     });
 }

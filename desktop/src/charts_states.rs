@@ -4,7 +4,7 @@
 use gpui::{Bounds, Pixels, ShapedLine, SharedString, Window, fill, point, px, rgb, size};
 use num_traits::ToPrimitive;
 
-use super::{Inspection, number};
+use super::{Inspection, number, widened_start};
 use crate::data::Panel;
 
 /// The state a row spends most of its time in, which leaves the others to stand out.
@@ -114,12 +114,14 @@ pub(super) fn paint_states(
         let bounds = row_bounds(plot, index, rows.len());
         let count = number(view.upper - view.lower + 1);
         let across = |cell: usize| bounds.size.width * (number(cell - view.lower) / count);
-        let mut runs = Vec::new();
+        let mut runs: Vec<Run> = Vec::new();
         for (cells, state) in paint_states_runs(&line.values, view) {
             let Some((word, color)) = row.shown(Some(state)) else {
                 continue;
             };
-            let across = across(cells.start)..across(cells.end);
+            let (start, end) = (across(cells.start), across(cells.end));
+            let before = runs.last().map_or(Pixels::MIN, |run| run.room_after(color));
+            let across = widened_start(start, end, before)..end;
             let filled = Bounds::from_corners(
                 point(bounds.left() + across.start, bounds.top()),
                 point(bounds.left() + across.end, bounds.bottom()),
@@ -157,10 +159,24 @@ struct Run {
 }
 
 impl Run {
+    /// Where the room starts that a short state of `color` after this one may take. A bright state
+    /// takes a dark one's, since it is the one to find.
+    fn room_after(&self, color: u32) -> Pixels {
+        if is_dark(self.color) && !is_dark(color) {
+            self.across.start
+        } else {
+            self.across.end
+        }
+    }
+
     /// Whether the name of `named` has the room inside it.
     fn holds(&self, named: &Self) -> bool {
         self.across.end - self.across.start >= named.word_width + px(2.0 * NAME_PADDING)
     }
+}
+
+const fn is_dark(color: u32) -> bool {
+    matches!(color, CALM | WORKING)
 }
 
 /// The names `runs` have the room for, each with where it starts and its color. A bright state too
@@ -171,7 +187,7 @@ fn paint_states_names(runs: &[Run]) -> Vec<(&'static str, Pixels, u32)> {
     let mut names = Vec::with_capacity(runs.len());
     let mut lent = false;
     for (index, run) in runs.iter().enumerate() {
-        let dark = matches!(run.color, CALM | WORKING);
+        let dark = is_dark(run.color);
         let own = !lent && run.holds(run);
         if own {
             let ink = if dark { NAME_ON_DARK } else { NAME_ON_BRIGHT };

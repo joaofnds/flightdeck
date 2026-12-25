@@ -8,13 +8,6 @@ pub(super) fn curve_paths(
     points: &[RunPoint],
     plot: Bounds<Pixels>,
 ) -> CurvePaths {
-    if let [point] = points {
-        return CurvePaths {
-            dot: Some(point.top),
-            stroke: None,
-            area: None,
-        };
-    }
     let outline = outline(look, points, plot.right());
     let area = if look.opacity <= 0.0 {
         None
@@ -23,7 +16,6 @@ pub(super) fn curve_paths(
     };
 
     CurvePaths {
-        dot: None,
         stroke: stroke(&outline, look.width / 2.0),
         area,
     }

@@ -119,6 +119,19 @@ fn a_line_with_no_reading_at_the_pointer_is_never_pointed_at() {
 }
 
 #[test]
+fn a_reading_alone_can_be_pointed_at() {
+    // Goal: a column that is drawn for one reading answers the pointer. Method: point into the one
+    // of a reading that stands a point right of the pointer.
+    let alone = panel(
+        serde_json::json!({"fill": 0.2, "positions": [0.505, 1.0], "lines": [
+            {"name": "Processor", "color": "#5794f2", "values": [70.0, null]},
+        ]}),
+    );
+
+    assert_eq!(pointed(&alone, 35.0), Some(0));
+}
+
+#[test]
 fn the_pointer_is_on_the_row_of_states_it_lies_in() {
     // Goal: a chart of states names the row under the pointer. Method: two rows of 50 points.
     let mut states = panel(serde_json::json!({"lines": [

@@ -88,7 +88,8 @@ fn pointed_line_crossings(
             subject
                 .edge
                 .curves(line, subject.panel, values, geometry, |curve| {
-                    if let Some(crossing) = pointed_line_curve_at(look, &curve.points, x) {
+                    let points = curve.drawn(geometry);
+                    if let Some(crossing) = pointed_line_curve_at(look, &points, x) {
                         visit(index, look, crossing);
                     }
                 });

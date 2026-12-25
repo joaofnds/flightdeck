@@ -209,6 +209,37 @@ fn a_span_with_a_missed_tick_draws_the_mean_of_its_readings_on_either_side_of_th
 }
 
 #[test]
+fn a_curve_too_narrow_to_follow_draws_level_at_its_mean() {
+    // Goal: a Mac that wakes for a moment draws a column and no needle, wherever the clock parts
+    // its seconds into spans. Method: read two seconds of 10 at the end of one span and one of 40
+    // at the start of the next, on a plot that gives a second 0.8 of a pixel.
+    let next_span = FIRST + 105;
+    let readings: Vec<_> = FIFTEEN_MINUTES
+        .each_second(|second| if second < next_span { 10.0 } else { 40.0 })
+        .into_iter()
+        .filter(|(second, _)| (next_span - 2..=next_span).contains(second))
+        .collect();
+    let positions = FIFTEEN_MINUTES.positions(&readings);
+    let values: Vec<_> = readings
+        .iter()
+        .map(|(_, reading)| Some((*reading, 0.0)))
+        .collect();
+    let geometry = FIFTEEN_MINUTES.geometry(&positions);
+
+    let curves = run_curves(&values, 0..values.len(), &geometry);
+    let drawn: Vec<_> = curves[0]
+        .drawn(&geometry)
+        .iter()
+        .map(|point| drawn_at(point.top))
+        .collect();
+
+    let end = FIFTEEN_MINUTES.x_at(next_span + 1);
+    assert_eq!(curves.len(), 1);
+    assert_eq!(curves[0].points.len(), 2);
+    assert_eq!(drawn, [(end - 4.0, 80.0), (end, 80.0)]);
+}
+
+#[test]
 fn a_span_that_starts_on_the_windows_first_second_draws_as_its_mean() {
     // Goal: a span the window shows from its first second is whole, so it draws as its mean.
     // Method: chart fifteen minutes from the start of a span, with readings of 10 to 50 in it,
@@ -445,13 +476,7 @@ impl Card {
         first: u64,
         end: u64,
     ) -> Vec<Vec<(f32, f32)>> {
-        let span = f32::from(self.range_seconds);
-        let positions: Vec<f32> = readings
-            .iter()
-            .map(|(second, _)| {
-                (f32::from(u16::try_from(second - self.first).unwrap()) + 0.3) / span
-            })
-            .collect();
+        let positions = self.positions(readings);
         let values: Vec<_> = readings
             .iter()
             .map(|(_, reading)| Some((*reading, 0.0)))
@@ -471,6 +496,17 @@ impl Card {
                     .collect::<Vec<_>>()
             })
             .filter(|points| !points.is_empty())
+            .collect()
+    }
+
+    /// Where each of `readings` sits across the chart.
+    fn positions(&self, readings: &[(u64, f32)]) -> Vec<f32> {
+        let span = f32::from(self.range_seconds);
+        readings
+            .iter()
+            .map(|(second, _)| {
+                (f32::from(u16::try_from(second - self.first).unwrap()) + 0.3) / span
+            })
             .collect()
     }
 
