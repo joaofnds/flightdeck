@@ -99,7 +99,9 @@ impl OwnerPoints {
             let mut places = Vec::with_capacity(taken.len());
             for read in &file.points[taken.clone()] {
                 // Floors a point's second to its span's first.
-                let first = read.second - read.second.strict_rem(level.span_seconds());
+                let first = read
+                    .second
+                    .strict_sub(read.second.strict_rem(level.span_seconds()));
                 let place = points.place(first);
                 let point = &mut points.read[place].1;
                 point.totals.add(read.totals)?;
@@ -241,8 +243,9 @@ impl PointsRead {
                 everyone: Together::default(),
                 losses: Losses::default(),
             };
+            let place = self.read.len();
             self.read.push((first, point));
-            self.read.len() - 1
+            place
         })
     }
 }
