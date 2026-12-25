@@ -249,5 +249,6 @@ fn sliding_geometry(first: u64, span: u16, card_width: f32, positions: &[f32]) -
         line: None,
         partial_spans: &[],
         counted: None,
+        opens: false,
     }
 }

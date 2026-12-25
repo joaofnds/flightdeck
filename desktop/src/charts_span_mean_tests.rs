@@ -340,6 +340,7 @@ fn reports_ten_seconds_apart_draw_as_the_mean_of_the_whole_reports_each_span_hol
         line: None,
         partial_spans: &[],
         counted: None,
+        opens: false,
     };
 
     let curves = run_curves(&values, 0..values.len(), &geometry);
@@ -547,6 +548,7 @@ impl Card {
             line: None,
             partial_spans: &[],
             counted: None,
+            opens: false,
         }
     }
 

@@ -627,7 +627,13 @@ things follow, the last two by inference:
    only one second of a span, so the plot uncovers the remaining width over that same tick.
    The left edge clips the previous drawing's completed points as they leave. Recomputing a
    mean from the seconds still in view would change its height. Dropping the whole span would
-   cut off a segment still inside the plot. A missed tick breaks the line, no mean reaches
+   cut off a segment still inside the plot. A range that has just opened has no previous drawing,
+   and until 2026-12-25 its line began at its first whole span, which left up to a point's width
+   of every plot empty beside the axis, as if the readings were missing. The line now starts at
+   the range's first second, at the height of what the range holds of the span it cuts, computed
+   once and then kept like any other point. Where the first second was missed it begins later. A
+   range that cuts a reading of many seconds holds none of that reading, so its line covers those
+   few seconds whether or not the recording has it. A missed tick breaks the line, no mean reaches
    across it, and each side of the break draws the mean of its own readings in the span. A
    reading that covers more than one span, such as a ten-second reading older than sixteen
    minutes, draws as it is. On a stacked chart, a span where an App starts or stops draws each

@@ -1,9 +1,11 @@
 //! A tick can remove a whole span from the data while its curve still crosses
 //! the plot. Preserve the completed readings, including breaks and stack bases,
-//! until the left edge passes them.
+//! until the left edge passes them. A range that just opened has none to
+//! preserve, so its line starts at the window's first second on the mean of the
+//! readings the range holds of the span it cuts.
 use super::{
-    Curve, CurveLook, CurveReading, Geometry, HeldCurves, Panel, RunPoint, paint_line_runs_curves,
-    panel_clock,
+    Curve, CurveLook, CurveReading, Geometry, HeldCurves, Panel, ReadingClock, RunPoint,
+    paint_line_runs_curves, panel_clock,
 };
 use crate::data::Line;
 
@@ -15,7 +17,9 @@ pub(crate) struct LeftEdge {
 struct Run {
     line: String,
     span: u64,
+    /// The points past the left edge, none for a line that began within the window.
     readings: Vec<CurveReading>,
+    /// The first point within the window.
     next: Option<CurveReading>,
 }
 
@@ -26,18 +30,20 @@ impl HeldCurves {
             return edge;
         };
         let start = clock.window.first;
+        let drawn = self.curves.borrow();
 
-        for last in self.curves.borrow().iter() {
+        for last in drawn.iter() {
             let shape = &last.shape;
+            if shape.span != clock.window.span {
+                continue;
+            }
+
             let width = shape.size.width;
             let span = clock.span_seconds(width);
             let whole = start.next_multiple_of(span);
             let cut = shape
                 .readings
                 .partition_point(|reading| clock.covered(reading.second).start < whole);
-            if cut == 0 || shape.span != clock.window.span {
-                continue;
-            }
 
             // Up to two seconds can still be in flight. One extra neighbour
             // keeps the tangent of the crossing segment unchanged.
@@ -51,11 +57,11 @@ impl HeldCurves {
                     continue;
                 }
             }
-            let drawn = panel.lines.iter().any(|line| {
+            let named = panel.lines.iter().any(|line| {
                 line.legend_id.as_ref().unwrap_or(&line.name) == &shape.line
                     && CurveLook::of(line, panel) == shape.look
             });
-            if !drawn {
+            if !named {
                 continue;
             }
 
@@ -73,17 +79,6 @@ impl HeldCurves {
 }
 
 impl LeftEdge {
-    pub(super) fn extent(&self, mut range: (f32, f32)) -> (f32, f32) {
-        for run in &self.runs {
-            for reading in &run.readings {
-                range.0 = range.0.min(reading.top).min(reading.bottom);
-                range.1 = range.1.max(reading.top).max(reading.bottom);
-            }
-        }
-
-        range
-    }
-
     pub(super) fn curves(
         &self,
         line: &Line,
@@ -102,14 +97,16 @@ impl LeftEdge {
         };
         let span = clock.span_seconds(geometry.bounds.size.width);
         let mut crossing = None;
+        let mut ended = false;
         for run in &self.runs {
             if run.line != *identity || run.span != span {
                 continue;
             }
 
             if run.next.is_some() {
-                crossing = Some(run);
+                crossing = crossing.or(Some(run));
             } else {
+                ended = true;
                 draw(Curve {
                     points: run.readings.iter().map(point).collect(),
                     readings: run.readings.clone(),
@@ -117,15 +114,56 @@ impl LeftEdge {
             }
         }
 
-        paint_line_runs_curves(values, geometry, |mut curve| {
-            if let Some(run) = crossing.take()
-                && run.next.as_ref() == curve.readings.first()
+        let mut curves = curves_of(values, geometry, false);
+        let joined = crossing.zip(curves.first_mut());
+        let joined = joined.filter(|(run, curve)| run.next.as_ref() == curve.readings.first());
+        if let Some((run, curve)) = joined {
+            curve.readings.splice(..0, run.readings.iter().copied());
+            curve.points.splice(..0, run.readings.iter().map(point));
+        } else if crossing.is_some() || !ended {
+            // The window opened here, or finer readings came for the seconds the coarser ones drew.
+            curves = curves_of(values, geometry, true);
+            if let Some(curve) = curves.first_mut()
+                && let Some(start) = curve_start(clock, &curve.readings, (values, geometry))
             {
-                curve.readings.splice(..0, run.readings.iter().copied());
-                curve.points.splice(..0, run.readings.iter().map(point));
+                curve.readings.insert(0, start);
+                curve.points.insert(0, point(&start));
             }
+        }
 
-            draw(curve);
-        });
+        curves.into_iter().for_each(draw);
     }
+}
+
+/// The curves of a line, with the mean of the span its window opened in where it `opens` there.
+fn curves_of(values: &[Option<(f32, f32)>], geometry: &Geometry<'_>, opens: bool) -> Vec<Curve> {
+    let geometry = Geometry { opens, ..*geometry };
+    let mut curves = Vec::new();
+    paint_line_runs_curves(values, &geometry, |curve| curves.push(curve));
+    curves
+}
+
+/// Where the line starts whose readings begin with the window: at its first second, as high as the
+/// line's first point, since that is the mean of the readings nearest it. A reading of many seconds
+/// that the window cuts is not among its readings, so the first may begin that much later. None for
+/// a line that begins later still, or whose first point stands there already.
+fn curve_start(
+    clock: ReadingClock,
+    readings: &[CurveReading],
+    (values, geometry): (&[Option<(f32, f32)>], &Geometry<'_>),
+) -> Option<CurveReading> {
+    let first = clock.window.first;
+    let (second, covered) = geometry.clock()?.at(geometry.lower)?;
+    values.first().copied().flatten()?;
+    let begins_before = first + clock.stride(second);
+
+    let point = readings.first()?;
+    let span = clock.span_seconds(geometry.bounds.size.width);
+    let stands_for = match clock.span_index(point.second, span) {
+        Some(index) => index * span,
+        None => clock.covered(point.second).start,
+    };
+    let starts = covered.start < begins_before && stands_for < begins_before;
+    let starts = starts && clock.end(point.second) > first;
+    starts.then(|| CurveReading::at(clock.second_ending(first), point.top, point.bottom))
 }

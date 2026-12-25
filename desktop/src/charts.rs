@@ -327,6 +327,7 @@ fn prepare_lines_on_axes(
             line: Some(line),
             partial_spans: &partial_spans,
             counted,
+            opens: false,
         };
         paint(line, values, &geometry);
     });
@@ -443,12 +444,21 @@ pub(crate) struct Geometry<'a> {
     pub(crate) partial_spans: &'a [u64],
     /// Which of the readings in view a point of the line counts, or `None` where all of them do.
     pub(crate) counted: Option<&'a [bool]>,
+    /// Whether the window just opened here, so the line starts with the mean of the readings it
+    /// holds of the span its first second cuts.
+    pub(crate) opens: bool,
 }
 
 impl Geometry<'_> {
     /// Whether a point of the line counts the reading in view `index`.
     fn counts(&self, index: usize) -> bool {
         self.counted.is_none_or(|counted| counted[index])
+    }
+
+    /// Whether the line draws nothing for span `index` of `span_seconds`, which the window cuts.
+    fn leaves_out(&self, clock: ReadingClock, index: u64, span_seconds: u64) -> bool {
+        let opening = self.opens && clock.window_opens_in(index, span_seconds);
+        clock.window_cuts(index, span_seconds) && !opening
     }
 
     /// Where the chart's readings fall on the clock, or `None` for a chart with no clock.
@@ -607,7 +617,7 @@ fn clocked_curves(
             readings.push(point);
             continue;
         };
-        if clock.window_cuts(bucket, span) {
+        if geometry.leaves_out(clock, bucket, span) {
             continue;
         }
 
@@ -1279,6 +1289,29 @@ impl ReadingClock {
         let window = &self.window;
         first < window.first || first + span_seconds > window.first + window.span
     }
+
+    /// Whether the window holds the end of span `index` of `span_seconds` and not its beginning.
+    fn window_opens_in(&self, index: u64, span_seconds: u64) -> bool {
+        let first = index * span_seconds;
+        let window = &self.window;
+        first < window.first && first + span_seconds <= window.first + window.span
+    }
+
+    /// The second a reading is taken in whose point stands at the start of `second`.
+    fn second_ending(&self, second: u64) -> u64 {
+        let stride = match self.spacing {
+            Spacing::Reports { .. } => return second,
+            Spacing::Ticks => match self.thinning {
+                Some(thinning) if second <= thinning.detail_first => thinning.seconds,
+                _ => TICK_SECONDS,
+            },
+        };
+        let Some(taken) = second.checked_sub(stride) else {
+            panic!("a window starts past the clock's zero by what a reading covers");
+        };
+        assert_eq!(self.end(taken), second);
+        taken
+    }
 }
 
 /// The share of a window of `span` seconds that `seconds` cover.
@@ -1410,14 +1443,17 @@ pub(crate) fn plot_scale(
         return None;
     }
 
-    let drawn = plot_scale_extent(panel, inspection, width);
-    let (low, high) = edge.extent(drawn);
+    let (low, high) = plot_scale_extent((panel, edge), inspection, width);
     Some(panel.board.scale(low, high))
 }
 
 /// The range of the points the lines of a chart draw on a plot `width` wide. A second far
 /// above the mean its span draws at would leave most of the plot empty.
-fn plot_scale_extent(panel: &Panel, inspection: Inspection, width: Pixels) -> (f32, f32) {
+fn plot_scale_extent(
+    (panel, edge): (&Panel, &LeftEdge),
+    inspection: Inspection,
+    width: Pixels,
+) -> (f32, f32) {
     if panel_clock(panel).is_none() {
         return readings_extent(panel, inspection);
     }
@@ -1430,8 +1466,8 @@ fn plot_scale_extent(panel: &Panel, inspection: Inspection, width: Pixels) -> (f
     };
     let bounds = Bounds::new(gpui::Point::default(), size(width, px(1.0)));
     let mut extent = (0.0_f32, 0.0_f32);
-    prepare_lines_on_axes(panel, bounds, inspection, any, |_, values, geometry| {
-        paint_line_runs_curves(values, geometry, |curve| {
+    prepare_lines_on_axes(panel, bounds, inspection, any, |line, values, geometry| {
+        edge.curves(line, panel, values, geometry, |curve| {
             for reading in &curve.readings {
                 extent.0 = extent.0.min(reading.top).min(reading.bottom);
                 extent.1 = extent.1.max(reading.top).max(reading.bottom);
@@ -1918,6 +1954,7 @@ mod live_tests {
             line: None,
             partial_spans: &[],
             counted: None,
+            opens: false,
         }
     }
 
@@ -2222,15 +2259,15 @@ mod live_tests {
     fn a_curve_whose_window_slid_with_no_new_reading_is_moved_rather_than_built_again() {
         // Goal: a plot painted again after its window slid a second with no reading arriving or
         // leaving draws its curve as a new build would, without building it again.
-        // Method: paint the readings of 1002 to 1900 in the window from 1001 and then from 1002
+        // Method: paint the readings of 1002 to 1899 in the window from 1000 and then from 1001
         // through one held set of curves, and compare the second paint with a new build.
         let builds = Rc::new(Cell::new(0));
         let held = HeldCurves::new(Rc::clone(&builds));
-        held_paths(1001, 1900, plot_at(0.0, 0.0), &held);
+        held_paths(1000, 1899, plot_at(0.0, 0.0), &held);
 
-        let moved = held_paths(1002, 1900, plot_at(0.0, 0.0), &held);
+        let moved = held_paths(1001, 1899, plot_at(0.0, 0.0), &held);
 
-        let built = built_paths(1002, 1900, plot_at(0.0, 0.0));
+        let built = built_paths(1001, 1899, plot_at(0.0, 0.0));
         assert_eq!(builds.get(), 1);
         assert_same_shapes(&moved, &built);
         assert_eq!(area_fill(&moved), area_fill(&built));
@@ -2255,17 +2292,17 @@ mod live_tests {
     #[test]
     fn a_curve_that_gained_a_reading_is_built_again() {
         // Goal: a curve that gained a point is built again, so no paint draws the curve it
-        // had. Method: paint the readings of 1002 to 1900 in the window from 1001 and then those
-        // to 1901 in the window from 1002 through one held set of curves, and compare the second
+        // had. Method: paint the readings of 1002 to 1899 in the window from 1000 and then those
+        // to 1900 in the window from 1001 through one held set of curves, and compare the second
         // paint with a new build.
         let builds = Rc::new(Cell::new(0));
         let held = HeldCurves::new(Rc::clone(&builds));
-        held_paths(1001, 1900, plot_at(0.0, 0.0), &held);
+        held_paths(1000, 1899, plot_at(0.0, 0.0), &held);
 
-        let painted = held_paths(1002, 1901, plot_at(0.0, 0.0), &held);
+        let painted = held_paths(1001, 1900, plot_at(0.0, 0.0), &held);
 
         assert_eq!(builds.get(), 2);
-        assert_same_shapes(&painted, &built_paths(1002, 1901, plot_at(0.0, 0.0)));
+        assert_same_shapes(&painted, &built_paths(1001, 1900, plot_at(0.0, 0.0)));
     }
 
     #[test]
@@ -2291,10 +2328,11 @@ mod live_tests {
     #[test]
     fn an_isolated_mean_leaves_only_after_its_dot_clears_the_plot() {
         // At half a pixel per second, a dot still crosses the edge two
-        // seconds after its centre leaves.
+        // seconds after its centre leaves. A missed first second leaves
+        // the mean without a line to the edge.
         let held = HeldCurves::new(Rc::new(Cell::new(0)));
         let mut values = [None; 900];
-        values[..10].fill(Some(50.0));
+        values[1..10].fill(Some(50.0));
         let mut plot = plot_at(0.0, 0.0);
         plot.size.width = px(450.0);
         painted_paths(&live_panel(1000, &values), LIVE_INSPECTION, plot, &held);
@@ -2339,6 +2377,183 @@ mod live_tests {
         let halfway = held_paths(1001, 1899, plot, &held);
 
         assert_same_shapes(&halfway, &before.moved(point(px(-0.2), px(0.0))));
+    }
+
+    const AVERAGE: condense::Condense = condense::Condense::Average;
+
+    /// Where a chart of 900 seconds from `first`, whose points say `condense` of ten each, draws
+    /// those of its one line, as the seconds past the window's first and the heights they stand at.
+    fn opened_points(
+        (first, condense): (u64, condense::Condense),
+        values: &[Option<f32>; 900],
+        held: &HeldCurves,
+    ) -> Vec<(f32, f32)> {
+        let mut panel = live_panel(first, values);
+        panel.board.condense = condense;
+        drawn_points(&panel, 900.0, held)
+    }
+
+    /// The points of the one line of `panel`, whose range is `span` seconds, on a plot 450 wide.
+    fn drawn_points(panel: &Panel, span: f32, held: &HeldCurves) -> Vec<(f32, f32)> {
+        let mut plot = plot_at(0.0, 0.0);
+        plot.size.width = px(450.0);
+        let upper = panel.positions.as_ref().unwrap().len() - 1;
+        let inspection = Inspection {
+            lower: 0,
+            selected: upper,
+            upper,
+        };
+        painted_paths(panel, inspection, plot, held);
+        let curves = held.curves.borrow();
+        let clock = panel_clock(panel).unwrap();
+        let readings = curves[0].shape.readings.iter();
+
+        readings
+            .map(|reading| {
+                let past = clock.fraction(clock.end(reading.second)) * span;
+                (past.round(), reading.top)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_range_that_opens_within_a_mean_starts_at_its_first_second() {
+        // Goal: a range leaves no empty strip before its line, and what it draws there never
+        // changes. Method: open one three seconds before a ten-second span ends, its own seconds
+        // of it at 40, then slide it by a second.
+        let held = HeldCurves::new(Rc::new(Cell::new(0)));
+        let mut values = [Some(10.0); 900];
+        values[..3].fill(Some(40.0));
+
+        let opened = opened_points((1007, AVERAGE), &values, &held);
+        let slid = opened_points((1008, AVERAGE), &[Some(10.0); 900], &held);
+
+        assert_eq!(opened[..3], [(0.0, 40.0), (3.0, 40.0), (13.0, 10.0)]);
+        assert_eq!(slid[..3], [(-1.0, 40.0), (2.0, 40.0), (12.0, 10.0)]);
+    }
+
+    #[test]
+    fn a_range_that_opens_within_a_point_picks_from_the_seconds_it_holds() {
+        // Goal: no way of drawing a point leaves an empty strip before the line.
+        // Method: open a range four seconds before a ten-second span ends, one of them far above
+        // the others, with points of the busiest two seconds and then of the highest one.
+        let mut values = [Some(10.0); 900];
+        values[1] = Some(90.0);
+
+        for (condense, height) in [
+            (condense::Condense::BusiestStretch, 50.0),
+            (condense::Condense::HighestSecond, 90.0),
+        ] {
+            let held = HeldCurves::new(Rc::new(Cell::new(0)));
+            let opened = opened_points((1006, condense), &values, &held);
+            let slid = opened_points((1007, condense), &[Some(10.0); 900], &held);
+
+            assert_eq!(opened[..3], [(0.0, height), (4.0, height), (14.0, 10.0)]);
+            assert_eq!(slid[..3], [(-1.0, height), (3.0, height), (13.0, 10.0)]);
+        }
+    }
+
+    #[test]
+    fn a_range_moved_past_what_it_showed_starts_at_its_first_second() {
+        // Goal: a range opens where the user moves it, as it does where they first pick it.
+        // Method: draw a range, then the one a minute before it on the same plot.
+        let held = HeldCurves::new(Rc::new(Cell::new(0)));
+        opened_points((1067, AVERAGE), &[Some(10.0); 900], &held);
+
+        let moved = opened_points((1007, AVERAGE), &[Some(20.0); 900], &held);
+
+        assert_eq!(moved[..2], [(0.0, 20.0), (3.0, 20.0)]);
+    }
+
+    #[test]
+    fn a_line_that_begins_within_a_range_keeps_its_beginning_as_the_range_slides() {
+        // Goal: what a line drew never changes as it leaves.
+        // Method: slide a range until its first second is the first a line read.
+        let held = HeldCurves::new(Rc::new(Cell::new(0)));
+        let mut values = [Some(10.0); 900];
+        values[0] = None;
+        opened_points((1006, AVERAGE), &values, &held);
+
+        for _ in 0..2 {
+            let slid = opened_points((1007, AVERAGE), &[Some(10.0); 900], &held);
+
+            assert_eq!(slid[0], (3.0, 10.0));
+        }
+    }
+
+    /// An hour from 1004, which cuts the first of its readings of ten seconds each, from 1010 on.
+    fn hour_panel(values: &[Option<f32>; 359]) -> Panel {
+        let mut panel = live_panel(1004, values);
+        let positions = (0..359_u16).map(|index| (f32::from(index * 10 + 6) + 0.3) / 3600.0);
+        panel.positions = Some(positions.collect());
+        panel.window = Some(TimeWindow {
+            first: 1004,
+            span: 3600,
+        });
+        panel.thinning = Some(Thinning {
+            detail_first: 1004 + 3600,
+            seconds: 10,
+        });
+        panel
+    }
+
+    #[test]
+    fn a_range_that_cuts_a_reading_of_many_seconds_starts_at_its_first_second() {
+        // Goal: a long range leaves no strip where it cuts one of its longer readings, and a
+        // missed reading still leaves one.
+        // Method: open an hour four seconds into a reading, then with the next one missed.
+        let held = || HeldCurves::new(Rc::new(Cell::new(0)));
+        let mut values = [Some(10.0); 359];
+        values[0] = Some(40.0);
+
+        let opened = drawn_points(&hour_panel(&values), 3600.0, &held());
+        values[0] = None;
+        let missed = drawn_points(&hour_panel(&values), 3600.0, &held());
+
+        assert_eq!(opened[..3], [(0.0, 40.0), (16.0, 40.0), (76.0, 10.0)]);
+        assert_eq!(missed[0], (76.0, 10.0));
+    }
+
+    #[test]
+    fn a_line_that_ended_leaves_as_it_was_drawn() {
+        // Goal: what a line drew never changes as it leaves, after its last reading either.
+        // Method: slide a range into the last span a line read, whose readings differ.
+        let held = HeldCurves::new(Rc::new(Cell::new(0)));
+        let mut values = [None; 900];
+        values[..14].copy_from_slice(&[Some(10.0); 14]);
+        values[10] = Some(50.0);
+        opened_points((1000, AVERAGE), &values, &held);
+
+        let mut values = [None; 900];
+        values[..3].fill(Some(10.0));
+        let slid = opened_points((1011, AVERAGE), &values, &held);
+
+        assert_eq!(held.curves.borrow().len(), 1);
+        assert_eq!(slid.last(), Some(&(3.0, 20.0)));
+    }
+
+    #[test]
+    fn a_range_that_opens_on_a_missed_second_begins_after_it() {
+        // Goal: a missing reading never looks measured. Method: miss the first second of a range.
+        let held = HeldCurves::new(Rc::new(Cell::new(0)));
+        let mut values = [Some(10.0); 900];
+        values[0] = None;
+
+        let opened = opened_points((1000, AVERAGE), &values, &held);
+
+        assert_eq!(opened[0], (10.0, 10.0));
+    }
+
+    #[test]
+    fn a_range_read_again_in_finer_seconds_still_starts_at_its_first_second() {
+        // Goal: the readings a range gets once it has drawn leave no strip either. Method: draw a
+        // range and then other readings of the same seconds.
+        let held = HeldCurves::new(Rc::new(Cell::new(0)));
+        opened_points((1007, AVERAGE), &[Some(10.0); 900], &held);
+
+        let finer = opened_points((1007, AVERAGE), &[Some(20.0); 900], &held);
+
+        assert_eq!(finer[..2], [(0.0, 20.0), (3.0, 20.0)]);
     }
 
     #[test]
