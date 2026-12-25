@@ -777,6 +777,10 @@ impl Tracker {
 
     /// Takes the events the queue holds now, waiting for none and arming no timer.
     fn poll_wait(&mut self) -> io::Result<usize> {
+        self.poll_from(0)
+    }
+
+    fn poll_from(&mut self, first: usize) -> io::Result<usize> {
         let none_pending = Timespec {
             tv_sec: 0,
             tv_nsec: 0,
@@ -784,7 +788,7 @@ impl Tracker {
         take_events(
             self.queue.as_raw_fd(),
             &[],
-            &mut self.eventlist,
+            &mut self.eventlist[first..EVENTS_PER_WAIT_MAX],
             Some(&none_pending),
         )
     }
@@ -1027,10 +1031,10 @@ impl Tracker {
     fn follow_until_wake_end(
         &mut self,
         first: usize,
-        (woke, count): (Wake, usize),
+        (mut woke, mut count): (Wake, usize),
         meter: &mut Meter,
         mut capture: Option<&mut ProgramCapture<'_>>,
-    ) -> io::Result<()> {
+    ) -> io::Result<Wake> {
         self.throttle.woke(woke);
         let looked = match self.throttle.step(clock::now()) {
             Step::Look(cause) => {
@@ -1038,7 +1042,13 @@ impl Tracker {
                     Cause::Leading => self.counts.leading_walks += 1,
                     Cause::Trailing => self.counts.trailing_walks += 1,
                 }
-                self.discover(meter)?;
+                if self.walk_fell_short(meter)? {
+                    if !woke.due && self.discoveries.is_empty() && count < EVENTS_PER_WAIT_MAX {
+                        self.before_listing(&mut woke, &mut count, meter)?;
+                    }
+                    self.counts.short_walk_rescans += 1;
+                    meter.measure(Source::Scans, || self.rescan())?;
+                }
                 true
             }
             Step::ArmAt(at_ticks) => {
@@ -1060,7 +1070,36 @@ impl Tracker {
         if looked {
             self.look_end(meter, capture)?;
         }
-        Ok(())
+        Ok(woke)
+    }
+
+    /// Never extend a batch past a deadline it already holds. Once a walk has
+    /// queued owners, a later exit could select the same PID again in the listing.
+    /// Only take notices already waiting, so a later fork still gets its own look.
+    fn before_listing(
+        &mut self,
+        woke: &mut Wake,
+        count: &mut usize,
+        meter: &mut Meter,
+    ) -> io::Result<()> {
+        assert!(!woke.due);
+        assert!(self.discoveries.is_empty());
+        assert!(*count < EVENTS_PER_WAIT_MAX);
+        meter.measure(Source::Events, || {
+            let first = *count;
+            match self.poll_from(first) {
+                Ok(0) => return Ok(()),
+                Ok(more) => *count += more,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => return Ok(()),
+                Err(error) => return Err(error),
+            }
+            let pending = self.handle_notices(first, *count)?;
+            self.throttle.woke(pending);
+            woke.due |= pending.due;
+            woke.look_timer_fired |= pending.look_timer_fired;
+            woke.forked |= pending.forked;
+            Ok(())
+        })
     }
 
     fn follow_until_read_execs(
@@ -1269,20 +1308,7 @@ impl Tracker {
                     Err(error) if error.kind() == io::ErrorKind::Interrupted => return Ok(None),
                     result => result?,
                 };
-                let room = self.batch_room();
-                let woke = follow_until_handle(
-                    &self.eventlist[..count],
-                    &mut self.events,
-                    room,
-                    &mut self.event_scratch,
-                    &mut self.counts,
-                    &mut self.exits,
-                    |pid, notice| {
-                        let index = known_index(pid, self.known.len())?;
-                        self.known[index].note_exit(notice, self.scans);
-                        Ok(())
-                    },
-                )?;
+                let woke = self.handle_notices(0, count)?;
                 Ok(Some((woke, count)))
             })
             .map_err(wake_failure)?;
@@ -1290,8 +1316,25 @@ impl Tracker {
             return Ok(None);
         };
         self.follow_until_wake_end(first, (woke, count), meter, capture)
-            .map_err(wake_failure)?;
-        Ok(Some(woke))
+            .map(Some)
+            .map_err(wake_failure)
+    }
+
+    fn handle_notices(&mut self, first: usize, count: usize) -> io::Result<Wake> {
+        let room = self.batch_room();
+        follow_until_handle(
+            (&self.eventlist[..count], first),
+            &mut self.events,
+            room,
+            &mut self.event_scratch,
+            &mut self.counts,
+            &mut self.exits,
+            |pid, notice| {
+                let index = known_index(pid, self.known.len())?;
+                self.known[index].note_exit(notice, self.scans);
+                Ok(())
+            },
+        )
     }
 
     /// An interrupted wait can end the run before the tick drains its events. When any are
@@ -1459,7 +1502,7 @@ fn exec_identity(watched: Option<u64>, identity: &mut ProcessIdentity) {
 /// `events`, up to `room` of them, queues each exit among the `exits` to read, counts each
 /// fork, and returns what the wait woke for. An event that reports an error is that error.
 fn follow_until_handle(
-    eventlist: &[Kevent],
+    (eventlist, first): (&[Kevent], usize),
     events: &mut Vec<EventObservation>,
     room: usize,
     scratch: &mut EventObservation,
@@ -1468,10 +1511,11 @@ fn follow_until_handle(
     mut note_exit: impl FnMut(i32, &Kevent) -> io::Result<()>,
 ) -> io::Result<Wake> {
     assert!(eventlist.len() <= EVENTS_PER_WAIT_MAX);
-    assert!(exits.is_empty());
+    assert!(first <= eventlist.len());
+    assert!(exits.len() <= first);
 
     let mut wake = Wake::default();
-    for (position, event) in eventlist.iter().enumerate() {
+    for (position, event) in eventlist.iter().enumerate().skip(first) {
         if event.flags & EV_ERROR != 0 {
             return Err(io::Error::from_raw_os_error(errno_of(event.data)?));
         }
@@ -2144,7 +2188,7 @@ pub(crate) mod tests {
         let mut scratch = EventObservation::EMPTY;
 
         let wake = follow_until_handle(
-            eventlist,
+            (eventlist, 0),
             &mut events,
             EVENTS_PER_WAIT_MAX,
             &mut scratch,

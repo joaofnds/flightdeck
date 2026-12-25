@@ -5,6 +5,134 @@ use crate::identity::{IdentityAvailability, ProgramBytes, ProgramReference};
 use crate::programs::{sweep::Sweep, test_dictionary::TestDictionary};
 
 #[test]
+fn a_fork_already_waiting_before_a_fallback_shares_its_listing() {
+    // Goal: a notice queued behind an empty walk needs no second full listing.
+    // Method: deliver a fork with another real fork pending on the parent's private queue.
+    let parent = std::process::id().cast_signed();
+    let mut tracker = watching_only(parent);
+    let mut meter = Meter::default();
+    let mut child = tests::ExitChild(tests::spawn_held("/bin/cat", &[]));
+    let pid = child.0.id().cast_signed();
+
+    tracker
+        .poll_inner(&mut meter, None, |tracker| {
+            let index = known_index(parent, tracker.known.len())?;
+            tracker.eventlist[0] = tests::process_event(index, NOTE_FORK);
+            Ok(1)
+        })
+        .unwrap();
+    let counts = tracker.counts();
+    let starts = starts_of(&mut tracker);
+    tests::release(&mut child.0);
+    child.0.wait().unwrap();
+
+    assert_eq!(2, counts.forks);
+    assert_eq!(1, counts.short_walk_rescans);
+    assert_eq!(1, starts.iter().filter(|&&start| start == pid).count());
+}
+
+#[test]
+fn a_fallback_at_the_deadline_leaves_a_later_fork_for_the_next_tick() {
+    // Serve a deadline and fork together with another real fork already on the queue.
+    let mut tracker = watching_only(std::process::id().cast_signed());
+    let mut child = tests::ExitChild(tests::spawn_held("/bin/cat", &[]));
+    let parent = known_index(std::process::id().cast_signed(), tracker.known.len()).unwrap();
+
+    let wake = tracker
+        .follow_until_wake(&mut Meter::default(), None, |tracker| {
+            tracker.eventlist[0] = tests::process_event(parent, NOTE_FORK);
+            tracker.eventlist[1] = tests::timer_event(DEADLINE_TIMER);
+            Ok(2)
+        })
+        .unwrap()
+        .unwrap();
+    let pending = tracker.poll_wait().unwrap();
+    tests::release(&mut child.0);
+    child.0.wait().unwrap();
+
+    assert!(wake.due);
+    assert_eq!(1, tracker.counts().forks);
+    assert!(tracker.eventlist[..pending].iter().any(|notice| {
+        notice.filter == EVFILT_PROC && notice.ident == parent && notice.fflags & NOTE_FORK != 0
+    }));
+}
+
+fn watching_only(pid: i32) -> Tracker {
+    let mut tracker = tests::tracker_alone(Duration::ZERO, EVENTS_PER_TICK_MAX);
+    let mut meter = Meter::default();
+    tracker.changes.clear();
+    tracker
+        .changes
+        .push(watch(known_index(pid, tracker.known.len()).unwrap()));
+    tracker.submit_watches(&mut meter).unwrap();
+    tracker.newest = empty_run_start(&tracker);
+    tracker
+}
+
+#[test]
+fn a_queued_exit_keeps_its_pid_after_an_exec_in_the_first_batch() {
+    // Reap a watched child before serving a fork and exec. The exit occupies
+    // the next slot, so reading its index relative to the second read is wrong.
+    let mut child = tests::ExitChild(tests::spawn_held("/bin/cat", &[]));
+    let pid = child.0.id().cast_signed();
+    let parent = std::process::id().cast_signed();
+    let mut tracker = watching_only(pid);
+    let mut meter = Meter::default();
+    tests::release(&mut child.0);
+    child.0.wait().unwrap();
+
+    let allocations = crate::allocator_count::allocator_calls_in(|| {
+        tracker
+            .poll_inner(&mut meter, None, |tracker| {
+                let index = known_index(parent, tracker.known.len())?;
+                tracker.eventlist[0] = tests::process_event(index, NOTE_FORK | NOTE_EXEC);
+                Ok(1)
+            })
+            .unwrap();
+    });
+    let mut events = tracker.drain_events();
+
+    assert_eq!(0, allocations);
+    assert_eq!(Some(Event::Exec { pid: parent }), events.next());
+    assert!(matches!(
+        events.next(),
+        Some(Event::Exit { pid: found, noticed: Noticed::OnExit, .. }) if found == pid
+    ));
+}
+
+#[test]
+fn a_deadline_taken_before_the_fallback_still_ends_the_wait() {
+    // Queue an already due one-shot timer behind the first fork notice.
+    let mut tracker = tests::tracker_alone(Duration::ZERO, EVENTS_PER_TICK_MAX);
+    tracker.newest = empty_run_start(&tracker);
+    let mut timer = follow_until_timer(DEADLINE_TIMER, 1).unwrap();
+    timer.flags |= EV_RECEIPT;
+    let count = take_events(
+        tracker.queue.as_raw_fd(),
+        &[timer],
+        &mut tracker.eventlist[..1],
+        Some(&Timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        }),
+    )
+    .unwrap();
+    assert_eq!(1, count);
+    assert_eq!(0, tracker.eventlist[0].data);
+
+    let wake = tracker
+        .follow_until_wake(&mut Meter::default(), None, |tracker| {
+            tracker.eventlist[0] = tests::process_event(1, NOTE_FORK);
+            Ok(1)
+        })
+        .unwrap()
+        .unwrap();
+
+    assert!(wake.due);
+    assert_eq!(1, tracker.counts().short_walk_rescans);
+}
+
+#[test]
 fn a_child_reaped_while_reading_an_exec_still_has_one_start() {
     // Goal: a child present at the fork wake can disappear during the same batch's exec read.
     // Method: reap it when the dictionary receives the exec's program, before reading starts.
@@ -353,7 +481,7 @@ fn a_look_finds_a_new_process_by_walking_without_listing_every_pid() {
     tracker.drain_observations().for_each(drop);
     let scans_before = tracker.scans;
 
-    tracker.discover(&mut meter).unwrap();
+    assert!(!tracker.walk_fell_short(&mut meter).unwrap());
     tracker.look_end(&mut meter, None).unwrap();
     let starts = starts_of(&mut tracker);
     child.wait().unwrap();

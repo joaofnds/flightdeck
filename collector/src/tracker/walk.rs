@@ -80,8 +80,8 @@ pub(super) fn newest_listed(timebase: Timebase, listing: &[i32]) -> io::Result<i
 
 impl Tracker {
     /// Resolve PID presence and reuse before slower reads can outlive a child.
-    /// The old watch stays active until its exec and exit have used its identity.
-    pub(super) fn discover(&mut self, meter: &mut Meter) -> io::Result<()> {
+    /// A short walk needs a listing before the old watches give up their identities.
+    pub(super) fn walk_fell_short(&mut self, meter: &mut Meter) -> io::Result<bool> {
         assert!(self.discoveries.is_empty());
         assert!(self.forks_looked <= self.counts.forks);
         let forks = self.counts.forks - self.forks_looked;
@@ -98,11 +98,7 @@ impl Tracker {
             )?;
             self.newest = walked.newest;
             self.forks_looked = self.counts.forks;
-            if walked.accounted_to_last_found < forks {
-                self.counts.short_walk_rescans += 1;
-                self.rescan()?;
-            }
-            Ok(())
+            Ok(walked.accounted_to_last_found < forks)
         })
     }
 }
