@@ -237,7 +237,9 @@ pub(crate) struct Frame {
 }
 
 pub(crate) const KEY_ROW: f32 = 24.0;
-pub(crate) const KEY_BESIDE_WIDTH: f32 = 196.0;
+/// Room for a name of about thirty characters, such as `WebKit.WebContent.Development`, beside its
+/// reading.
+pub(crate) const KEY_BESIDE_WIDTH: f32 = 240.0;
 pub(crate) const FACTS_HEIGHT: f32 = 26.0;
 pub(crate) const TIME_HEIGHT: f32 = 24.0;
 const KEY_COLUMN_WIDTH: f32 = 176.0;

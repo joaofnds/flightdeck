@@ -3,16 +3,17 @@ use gpui::{Context, IntoElement, Window, canvas, deferred, div, prelude::*, px, 
 
 use crate::charts;
 use crate::charts::condense::Condense;
-use crate::live_board::ink;
+use crate::live_board::{MODULE_PADDING, ink};
 use crate::live_dashboard::LiveDashboard;
 use crate::live_icons::{Icon, icon};
 
 const WIDTH: f32 = 292.0;
 /// Room for the longest way beside its chevron.
-const PICKER_WIDTH: f32 = 116.0;
+const PICKER_WIDTH: f32 = 124.0;
 /// As tall as the two lines of the strip's caption, which it faces across the strip.
 const PICKER_HEIGHT: f32 = 30.0;
-const PICKER_PADDING: f32 = 8.0;
+/// As far as a module's text stands within its edge, so that both end on one line.
+const PICKER_PADDING: f32 = MODULE_PADDING;
 const MENU_GAP: f32 = 6.0;
 
 impl LiveDashboard {
@@ -57,6 +58,9 @@ impl LiveDashboard {
             .w(px(PICKER_WIDTH))
             .h(px(PICKER_HEIGHT))
             .px(px(PICKER_PADDING))
+            .flex()
+            .flex_col()
+            .items_end()
             .rounded(px(6.0))
             .hover(|style| style.bg(rgb(ink::RAISED)))
             .focusable()
