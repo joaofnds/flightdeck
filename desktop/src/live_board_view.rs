@@ -587,6 +587,7 @@ impl LiveDashboard {
                 name: panel.lines[row.line].name.clone(),
                 color: line_color(panel, row.line, value),
                 sums: row.sums(),
+                remains: row.line >= panel.board.owners.count,
                 reading: state.unwrap_or_else(|| format.short(value)),
                 app: self.board_app_at(&panel.id, row.line).cloned(),
             }

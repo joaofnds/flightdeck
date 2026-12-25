@@ -29,11 +29,14 @@ const BUTTON_PADDING: f32 = 6.0;
 const BUTTON_GAP: f32 = 6.0;
 
 /// A line of a chart as its key names it.
+#[derive(Clone)]
 pub(super) struct KeyText {
     pub(super) name: String,
     pub(super) color: u32,
     /// Whether it sums several layers, each in a color of its own.
     pub(super) sums: bool,
+    /// Whether it stands for every owner of a stack that the key does not name, or for no owner.
+    pub(super) remains: bool,
     pub(super) reading: String,
     /// The App it names, none for a line of the Mac, of several Apps or of programs.
     pub(super) app: Option<AppKeyed>,
@@ -55,8 +58,9 @@ impl LiveDashboard {
         };
         let room = f32::from(width) - 2.0 * MODULE_PADDING + KEY_ROW_GAP;
         let text = |text: &str| text_width(text, KEY_TEXT_SIZE);
-        let names: Vec<f32> = keys.iter().map(|key| text(&key.name)).collect();
         let beside = swatch + SWATCH_GAP + KEY_ROW_GAP;
+        let keys = key_folded(keys, (beside, room));
+        let names: Vec<f32> = keys.iter().map(|key| text(&key.name)).collect();
         // A short chart by App has room for the names alone.
         let readable = match keyed {
             Keyed::Stacked(_) | Keyed::Singled => 0,
@@ -270,6 +274,32 @@ fn key_fit(names: &[f32], readings: &[f32], (beside, room): (f32, f32)) -> (usiz
         let (shown, name_max) = names_fit(names, &vec![beside; names.len()], room);
         (shown, name_max, 0)
     })
+}
+
+/// `keys` as a row of `room` has them, each with what stands `beside` its name. Where a stack has
+/// more owners named than fit, the last of them join those the key has one line for, so that the
+/// row still names every color of the plot.
+fn key_folded(keys: &[KeyText], (beside, room): (f32, f32)) -> Vec<KeyText> {
+    let owners = keys.iter().take_while(|key| !key.remains).count();
+    let (named, remaining) = keys.split_at(owners);
+    let width = |key: &KeyText| text_width(&key.name, KEY_TEXT_SIZE);
+    let remaining_widths: Vec<f32> = remaining.iter().map(width).collect();
+    let fits = |count: &usize| {
+        let mut widths: Vec<f32> = named[..*count].iter().map(width).collect();
+        widths.extend(&remaining_widths);
+        names_fit(&widths, &vec![beside; widths.len()], room).0 == widths.len()
+    };
+    let count = (0..=owners).rev().find(fits);
+    let Some(count) = count.filter(|count| *count < owners && !remaining.is_empty()) else {
+        return keys.to_vec();
+    };
+
+    let mut folded = [&named[..count], remaining].concat();
+    let others = &mut folded[count];
+    others.sums = true;
+    // It read what those the key names in more room did not, which this row says of nobody.
+    others.reading.clear();
+    folded
 }
 
 /// As `key_fit`, with room for the count of the names left out where the row has none for all.

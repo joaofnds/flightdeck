@@ -102,7 +102,7 @@
       "help": "The memory macOS charges each App for, as Activity Monitor shows it. That counts what it compressed or moved to swap, so the Apps can pass the line of what the Mac has in use.",
       "reading": "footprint_bytes",
       "by": "app",
-      "apart": 3,
+      "apart": 6,
       "whole": "memory_used_bytes",
       "facts": [
         {"reading": "memory_file_backed_bytes", "name": "Cached"},
@@ -118,7 +118,7 @@
       "help": "The bytes each App's processes read from and wrote to disk.",
       "reading": "disk_bytes",
       "by": "app",
-      "apart": 2,
+      "apart": 6,
       "whole": "storage.read_write_bps"
     },
     {
@@ -128,7 +128,7 @@
       "help": "The power each App's processes drew. The rest of the Mac is what the display, the memory and its other parts drew.",
       "reading": "energy_nj",
       "by": "app",
-      "apart": 2,
+      "apart": 6,
       "whole": "power_watts"
     }
   ],
