@@ -989,6 +989,8 @@ pub(crate) fn execute(
         }
         "help" => Ok(json!(HELP)),
         "drag" => drag(words, window, cx),
+        "drag-on" => drag_on(words, window, cx),
+        "release" => drag_release(words, window, cx),
         "strip" => execute_strip(words, dashboard, window, cx),
         "edit" => edit::execute(words, dashboard, window, cx),
         "part" => execute_part(word(words, 1)?, dashboard, cx),
@@ -1236,7 +1238,9 @@ const HELP: &[&str] = &[
     "move X Y",
     "click X Y",
     "double-click X Y",
-    "drag X Y TO_X TO_Y",
+    "drag X Y TO_X TO_Y [hold]",
+    "drag-on X Y",
+    "release X Y",
     "scroll X Y DELTA_Y",
     "scroll-x X Y DELTA_X",
     "exit X Y",
@@ -1398,12 +1402,38 @@ fn execute_strip(
     Ok(drag_between(from, to, window, cx))
 }
 
-/// Drags from one point of the words `drag X Y TO_X TO_Y` to the other.
+/// Drags from one point of the words `drag X Y TO_X TO_Y` to the other, and with `hold` after them
+/// leaves the button down there.
 fn drag(words: &[&str], window: &mut Window, cx: &mut App) -> Result<Value, String> {
     let from = point(px(number(words, 1)?), px(number(words, 2)?));
     let to = point(px(number(words, 3)?), px(number(words, 4)?));
 
-    Ok(drag_between(from, to, window, cx))
+    match words.get(5) {
+        None => Ok(drag_between(from, to, window, cx)),
+        Some(&"hold") => Ok(json!({"handled": drag_hold(from, to, window, cx)})),
+        Some(other) => Err(format!("drag takes hold after its points, not {other}")),
+    }
+}
+
+/// Moves the pointer with the button down, as a drag begun before goes on.
+fn drag_on(words: &[&str], window: &mut Window, cx: &mut App) -> Result<Value, String> {
+    let to = PlatformInput::MouseMove(gpui::MouseMoveEvent {
+        position: point(px(number(words, 1)?), px(number(words, 2)?)),
+        pressed_button: Some(MouseButton::Left),
+        modifiers: Modifiers::default(),
+    });
+    Ok(json!({"handled": drag_events([to], window, cx)}))
+}
+
+/// Lets the button go at a point.
+fn drag_release(words: &[&str], window: &mut Window, cx: &mut App) -> Result<Value, String> {
+    let release = PlatformInput::MouseUp(gpui::MouseUpEvent {
+        button: MouseButton::Left,
+        position: point(px(number(words, 1)?), px(number(words, 2)?)),
+        modifiers: Modifiers::default(),
+        click_count: 1,
+    });
+    Ok(json!({"handled": drag_events([release], window, cx)}))
 }
 
 /// Presses at one point, moves to another with the button down, and releases there.

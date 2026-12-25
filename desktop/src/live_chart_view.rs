@@ -277,6 +277,9 @@ impl LiveDashboard {
                 if !this.chart_anchor_matches(&hover.panel) || !hover.same_page(this) {
                     return;
                 }
+                if this.drag_seconds().is_some() {
+                    return;
+                }
 
                 if *hovered {
                     if !this.pointer_inside_window() {
@@ -314,7 +317,9 @@ impl LiveDashboard {
             return;
         }
 
-        self.drag_move(source, placed.plot(), position.x, cx);
+        if self.drag_seconds().is_some() {
+            return;
+        }
         if self.chart_pointer != Some(position) {
             self.chart_pointer = Some(position);
             cx.notify();
@@ -332,7 +337,7 @@ impl LiveDashboard {
         position: gpui::Point<gpui::Pixels>,
         cx: &mut Context<Self>,
     ) {
-        if !plot.same_page(self) {
+        if !plot.same_page(self) || self.drag_seconds().is_some() {
             return;
         }
 

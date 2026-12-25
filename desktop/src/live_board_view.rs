@@ -890,6 +890,12 @@ impl LiveDashboard {
         (index, fraction): (Option<usize>, Option<f32>),
         cx: &gpui::App,
     ) -> Option<Div> {
+        if let Some([when, length]) = self.drag_words(&panel.id) {
+            let tooltip = tooltip_card(panel).flex().items_baseline().gap(px(10.0));
+            let length = div().text_color(rgb(ink::LABEL)).child(length);
+            let when = div().font_weight(gpui::FontWeight::SEMIBOLD).child(when);
+            return Some(self.tooltip_overlay(0.0, tooltip.child(when).child(length)));
+        }
         if self.reading_target_source().map(SharedString::as_ref) != Some(panel.id.as_str()) {
             return None;
         }
@@ -898,14 +904,8 @@ impl LiveDashboard {
         let rows = self.board_tooltip_rows((panel, plot), (index, second), cx);
         let averages = tooltip_averages_title(&rows);
         let wider = averages.as_ref().map_or(0.0, |_| TOOLTIP_AVERAGE_WIDTH);
-        let tooltip = div()
-            .debug_selector(|| format!("chart-tooltip:{}", panel.id))
+        let tooltip = tooltip_card(panel)
             .w(px(TOOLTIP_WIDTH + wider))
-            .p(px(10.0))
-            .shadow_md()
-            .bg(rgb(ink::RAISED))
-            .border_1()
-            .border_color(rgb(ink::EDGE))
             .child(self.board_tooltip_title(panel, second, averages.as_deref()))
             .children(
                 rows.into_iter()
@@ -1066,6 +1066,17 @@ impl LiveDashboard {
             "simple": self.simple_report(),
         })
     }
+}
+
+/// The card at the pointer over the chart of `panel`.
+fn tooltip_card(panel: &Panel) -> Div {
+    div()
+        .debug_selector(|| format!("chart-tooltip:{}", panel.id))
+        .p(px(10.0))
+        .shadow_md()
+        .bg(rgb(ink::RAISED))
+        .border_1()
+        .border_color(rgb(ink::EDGE))
 }
 
 /// The line of `panel` a tooltip's notes speak of: its only line, or the whole its layers add up

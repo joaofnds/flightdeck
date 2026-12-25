@@ -1593,6 +1593,59 @@ fn drag_range_shows_the_stretch_dragged_over_a_chart(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_drag_half_done_marks_its_stretch_on_every_graph_wherever_the_pointer_goes(
+    cx: &mut TestAppContext,
+) {
+    // Goal: while the user picks a stretch, every graph marks it, the card says its times and
+    // length, no graph shows the second under the pointer, and leaving the graph's edge or crossing
+    // into another one goes on with the drag.
+    // Method: hold a drag over the processor's graph at a seventh of a second a point, move it
+    // under the window's edge and over the memory's, read what the page says, and let it go.
+    let mut harness = ControlHarness::setup(cx);
+    let driver = &mut harness.driver;
+    driver.draw_every_reading_to(10_000);
+    driver.draw_frame();
+    let plot = driver.context.debug_bounds("board-cpu-plot").unwrap();
+    let memory = driver.context.debug_bounds("board-memory-plot").unwrap();
+    let (from, y) = (f32::from(plot.center().x), f32::from(plot.center().y));
+
+    driver.result(&format!("drag {from} {y} {} {y} hold", from + 60.0));
+    let near = driver.page()["selecting"].clone();
+    let below = f32::from(memory.center().y);
+    driver.result(&format!("drag-on {} {below}", from + 120.0));
+    let far = driver.page();
+    let marked = ["chart-band:board-cpu", "chart-band:board-memory"]
+        .map(|band| driver.context.debug_bounds(band).is_some());
+    driver.result("drag-on 2 2");
+    let edge = driver.page()["selecting"].clone();
+    driver.result("release 2 2");
+    let picked = driver.page();
+
+    assert!(near[0].is_string());
+    assert_ne!(near, far["selecting"]);
+    assert_ne!(far["selecting"], edge);
+    assert!(far["hover_second"].is_null());
+    assert_eq!(marked, [true, true]);
+    assert!(picked["selecting"].is_null());
+    assert_ne!(picked["last_second"], far["last_second"]);
+    harness.teardown();
+}
+
+#[gpui::test]
+fn a_drag_goes_no_further_with_a_word_it_does_not_know(cx: &mut TestAppContext) {
+    // Goal: a drag misspelled never leaves the button down. Method: send one with another word.
+    let mut harness = ControlHarness::setup(cx);
+
+    let reply = harness.driver.send("drag 1 1 2 2 held");
+
+    assert_eq!(
+        reply.as_deref(),
+        Some(r#"{"ok":false,"error":"drag takes hold after its points, not held"}"#)
+    );
+    harness.teardown();
+}
+
+#[gpui::test]
 fn edit_holds_still_when_there_is_a_range_to_go_back_to(cx: &mut TestAppContext) {
     // Goal: the button that begins an edit stays under the pointer when a zoom brings Back beside
     // it.

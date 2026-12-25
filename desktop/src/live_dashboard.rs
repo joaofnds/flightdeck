@@ -871,6 +871,7 @@ impl LiveDashboard {
                     .child(body)
                     .children(self.edit_drawer(cx)),
             )
+            .children(self.drag_listener(cx))
             .children(self.notices(cx))
             .children(self.chart_inspector_overlay(cx))
             .child(crate::live_plot::Plots::finish_frame(cx.weak_entity()))

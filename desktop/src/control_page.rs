@@ -52,6 +52,7 @@ impl LiveDashboard {
             "hover_averages": self.board_tooltip_averages_shown(cx),
             "hover_highest": self.board_tooltip_highest_shown(),
             "step_second": self.chart_stepped_second(),
+            "selecting": self.drag.as_ref().and_then(|drag| self.drag_words(&drag.chart)),
             "board": board,
             "table": self.page_report_table(),
             "settings": self.page_report_settings(cx),

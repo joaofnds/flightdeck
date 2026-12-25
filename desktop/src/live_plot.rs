@@ -836,7 +836,6 @@ impl Plots {
     }
 
     /// Where the large plot of chart `id` lies in the window, none while the page draws none.
-    #[cfg(feature = "automation")]
     pub(crate) fn placed(&self, id: &str) -> Option<Bounds<Pixels>> {
         let charts = self.charts.borrow();
         let chart = charts.get(id).filter(|chart| chart.plots)?;

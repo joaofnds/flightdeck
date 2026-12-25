@@ -1,5 +1,6 @@
 use gpui::{
-    Bounds, Context, Div, MouseDownEvent, MouseUpEvent, Pixels, div, prelude::*, px, relative,
+    Bounds, Context, DispatchPhase, Div, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
+    canvas, div, prelude::*, px, relative,
 };
 
 use num_traits::ToPrimitive;
@@ -8,7 +9,7 @@ use crate::charts;
 use crate::live_dashboard::{Drag, LiveDashboard};
 use crate::live_hover::Origin;
 use crate::live_plot::time::Axis;
-use crate::time_range::Range;
+use crate::time_range::{Range, SHORTEST_SECONDS};
 
 /// How far the pointer may move, across or down, between a press and its release for the two
 /// to be a click rather than a drag.
@@ -49,21 +50,69 @@ impl LiveDashboard {
         cx.notify();
     }
 
-    /// Stretches the selection on `chart` to the second under the pointer.
-    pub(crate) fn drag_move(
-        &mut self,
-        chart: &str,
-        plot: Bounds<Pixels>,
-        x: Pixels,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(drag) = self.drag.as_mut().filter(|drag| drag.chart == chart) else {
+    /// Hears the pointer while a stretch is being selected, wherever in the window it goes, since
+    /// a drag often leaves the plot it began on.
+    pub(crate) fn drag_listener(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+        self.drag.as_ref()?;
+        let page = cx.entity().downgrade();
+        let listener = canvas(
+            |_, _, _| (),
+            move |_, (), window, _| {
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                    if phase != DispatchPhase::Capture {
+                        return;
+                    }
+                    // The window has closed where its page is gone.
+                    if let Some(page) = page.upgrade() {
+                        page.update(cx, |page, cx| page.drag_follow(event.position, cx));
+                    }
+                });
+            },
+        );
+        Some(listener.absolute().size_0())
+    }
+
+    /// Stretches the selection to the second under the pointer at `position`. Once the pointer has
+    /// moved, the page leaves the second it hovered, since the stretch is what the user looks at.
+    pub(crate) fn drag_follow(&mut self, position: gpui::Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(drag) = &mut self.drag else {
             return;
         };
-        drag.moved |= (drag.pressed_at.x - x).abs() > CLICK_TRAVEL_MAX;
-        let second = self.second_under((chart, plot), x, cx);
+        let Some(plot) = self.plots.placed(&drag.chart) else {
+            return;
+        };
+        drag.moved |= (drag.pressed_at.x - position.x).abs() > CLICK_TRAVEL_MAX;
+        let (chart, moved) = (drag.chart.clone(), drag.moved);
+        let second = self.second_under((&chart, plot), position.x, cx);
+        self.drag_move_at(&chart, second, cx);
 
-        self.drag_move_at(chart, second, cx);
+        if moved {
+            if self.reading_origin() == Some(Origin::Pointer) {
+                self.end_reading_preview(cx);
+            }
+            self.chart_pointer = Some(position);
+            cx.notify();
+        }
+    }
+
+    /// The seconds being selected, from the first to the end of the last, none before the pointer
+    /// has moved from where it pressed.
+    pub(crate) fn drag_seconds(&self) -> Option<std::ops::Range<u64>> {
+        let drag = self.drag.as_ref().filter(|drag| drag.moved)?;
+        Some(drag.from.min(drag.to)..drag.from.max(drag.to) + 1)
+    }
+
+    /// What the card at the pointer says of the stretch being selected on `chart`: its times, and
+    /// how long it is or that it is too short to show.
+    pub(crate) fn drag_words(&self, chart: &str) -> Option<[String; 2]> {
+        let drag = self.drag.as_ref().filter(|drag| drag.chart == chart)?;
+        let seconds = self.drag_seconds()?;
+        let length = if Range::selection(drag.from, drag.to).is_some() {
+            crate::live_happened::length_text(seconds.end - seconds.start)
+        } else {
+            format!("Shorter than {SHORTEST_SECONDS} s")
+        };
+        Some([crate::live_board_bar::board_span_text(&seconds), length])
     }
 
     /// Stretches the selection on `chart` to `second`.
@@ -154,11 +203,13 @@ impl LiveDashboard {
         axis.second_at(fraction.clamp(0.0, 1.0))
     }
 
-    /// The band that marks the stretch being selected on `chart`, or else the pinned second, which
-    /// every chart marks as the press that pinned it did.
+    /// The band that marks the stretch being selected, or else the pinned second, on `chart`, since
+    /// every chart shows the same time.
     pub(crate) fn drag_band(&self, chart: &str, cx: &Context<Self>) -> Option<Div> {
         let axis = self.plots.axis(chart, cx.background_executor().now())?;
-        let ends = if let Some(drag) = self.drag.as_ref().filter(|drag| drag.chart == chart) {
+        let selected = self.drag.as_ref();
+        let selected = selected.filter(|drag| drag.moved || drag.chart == chart);
+        let ends = if let Some(drag) = selected {
             (drag.from, drag.to)
         } else {
             let second = self.displayed_pin()?;

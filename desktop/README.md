@@ -224,7 +224,8 @@ pointer out of the window. The window draws only the charts in view, so it refus
 them, which `scroll X Y DELTA_Y` brings up.
 `hold SECOND` holds a second as a click on a chart does, and
 `drag-range PANEL_ID FROM_SECOND TO_SECOND` shows the stretch between two seconds as dragging
-over the chart does. Each refuses a second outside the range the charts show.
+over the chart does. Each refuses a second outside the range the charts show. While a drag is held,
+`page` answers under `selecting` what the card at the pointer says of the stretch.
 `step back|forward` moves one chart point left or right, as the arrow keys do.
 On a summary chart, narrow the range to an hour or less to step by single seconds.
 `page` answers the preview under `step_second`. `step hold` holds that second, as
@@ -331,7 +332,9 @@ first, each with its page, its second and `complete_ms`, the time the app measur
 handling the pointer move to the page holding that second's complete readings. It is null
 for a hover that ended, or whose read failed, before then. `count` counts every hover since
 launch. The socket answers at the window's own pace, so its round trip cannot time a hover.
-Pointer commands take window coordinates in points, `double-click X Y` among them. `key KEYSTROKE`
+Pointer commands take window coordinates in points, `double-click X Y` among them. `drag` with
+`hold` after its points leaves the button down, `drag-on X Y` moves it on and `release X Y` lets it
+go, so a drag half done, or a button while it is pressed, can be captured. `key KEYSTROKE`
 presses one key and lets it go, such as `key cmd-z`, and `type TEXT` types the rest of the line into
 whatever has the keyboard, which `press` gives a field, and refuses a key that nothing takes.
 `scroll-x X Y DELTA_X` sends a horizontal wheel delta to inspect tables wider than their viewport. A
