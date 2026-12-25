@@ -701,9 +701,8 @@ impl Acquisition {
         Ok(times)
     }
 
-    /// Writes what the run cost and counted over the ticks after its first, and the processes
-    /// it missed, which started between the two marker children of `marks`, less those live at
-    /// the first scan, with what `collector` counted.
+    /// Writes what the run cost and counted over the ticks after its first, and compares
+    /// observed starts across all ticks with the estimate between markers.
     fn report(
         &self,
         out: &mut impl io::Write,
@@ -711,19 +710,28 @@ impl Acquisition {
         timebase: Timebase,
         marks: Marks<'_>,
     ) -> io::Result<()> {
-        let whole = match &self.whole {
-            Some(whole) if whole.ticks() > 0 => whole,
-            _ => return writeln!(out, "whole run: no tick past the first to report"),
+        let Some(whole) = &self.whole else {
+            return writeln!(out, "whole run: no tick past the first to report");
         };
 
         let end = Mark::take(&self.meter, timebase, collector)?;
-        let children_end_ns = processes::read_own_children_cpu_ns()?;
         let (last, last_cpu_ns) = match marks.last {
             Ok(marker) => (Ok(marker.pid), Some(marker.cpu_ns)),
             // A marker child that failed may have spent CPU the children's time holds.
             Err(error) => (Err(error), None),
         };
         let markers = Markers::of(marks.first, last);
+        if whole.ticks() == 0 {
+            writeln!(out, "whole run: no tick past the first to report")?;
+            return run_report::report_starts(
+                out,
+                &markers,
+                marks.live_at_first_scan,
+                self.warm_up_starts,
+                &end,
+            );
+        }
+        let children_end_ns = processes::read_own_children_cpu_ns()?;
         whole.report(
             out,
             "whole run, ticks",
@@ -735,7 +743,7 @@ impl Acquisition {
                 &Source::OF_FILES
             },
         )?;
-        run_report::report_missed(
+        run_report::report_starts(
             out,
             &markers,
             marks.live_at_first_scan,

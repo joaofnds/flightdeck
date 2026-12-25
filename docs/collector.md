@@ -64,8 +64,13 @@ the cutoff even while a large cleanup continues. The app reports failures and ou
 work from the [latest pass](recording-format.md#retention). A separate diagnostic thread
 writes reports from a bounded queue, so a blocked destination cannot stop acquisition.
 Where the app asks, one more thread reads the standard input the app holds
-open and stops the run when it ends. Marker children at the start and end of a run supply the
-pids that bound the count of processes it missed.
+open and stops the run when it ends. Two marker children bracket a run. Their PIDs
+give an estimate of starts after subtracting the PIDs already live at the first scan.
+The report separates starts kept in samples, starts dropped from full samples and
+the unexplained difference. The markers include time before tracking starts and
+after it stops, so the difference alone cannot establish how many starts went unseen.
+If the markers fail, wrap visibly or leave too few PIDs for the observed forks or
+starts, the report keeps the sample counts and omits the estimate.
 
 The recorder saves the tracker's first PID listing before any rescan can replace it.
 A [discovery thread](../collector/src/collector/follower.rs) starts before the hardware
@@ -225,6 +230,14 @@ walk accounts for fewer pids than the forks since it last looked, it lists every
 the list with the one it knows and watches each new pid
 ([recording-research.md](recording-research.md#how-the-collector-finds-new-processes)). An exec
 or an exit starts no look.
+
+When a batch calls for a search, the tracker checks PIDs before reading programs
+or final usage for older notices. It still reports those execs and exits before the
+new starts. Only an exit matching the current watch can mark its owner as exited.
+An unreaped owner can still appear in a listing, so the tracker checks for a live
+replacement before reporting another start at that PID. If the child disappears
+after discovery, its start can survive without an identity. If it disappears before
+discovery, the parent notice alone cannot supply its PID.
 
 Each listing reuses the PID buffer allocated at startup. The native call fills its spare
 capacity, and the collector exposes only the returned, count-checked and PID-validated

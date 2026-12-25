@@ -1,5 +1,5 @@
 //! What a run of the collector cost and counted, as it reports it over a span of its ticks, and
-//! the processes it missed over the whole run.
+//! how the starts it observed compare with the marker estimate over the whole run.
 use std::ffi::{c_char, c_int, c_void};
 use std::io::{self, Write};
 use std::time::Duration;
@@ -7,7 +7,7 @@ use std::time::Duration;
 use crate::clock::Timebase;
 use crate::collector::Collector;
 use crate::cost::{Cost, Meter, Snapshot, Source};
-use crate::processes::{self, Unreadable, Usage};
+use crate::processes::{Unreadable, Usage};
 use crate::tracker::{Counts, Event, Noticed};
 use crate::u64_from_usize;
 
@@ -463,11 +463,6 @@ impl Markers {
             // The pids wrapped between the marks.
             return None;
         }
-        if forks_counted >= processes_started_pid_lap() {
-            // The pids may have wrapped past the first mark again.
-            return None;
-        }
-
         let between = u64::from((self.last - self.first - 1).cast_unsigned());
         let mut live_between = 0;
         for pid in live_at_first_scan {
@@ -478,85 +473,71 @@ impl Markers {
         // Each pid counted is a distinct one between the marks, and one of the listing's.
         assert!(live_between <= between);
         assert!(live_between <= u64_from_usize(live_at_first_scan.len()));
-        Some(between - live_between)
+        // A wrap can still leave the second marker higher. Coalesced fork
+        // notifications give a lower bound that must fit between the markers.
+        let estimate = between - live_between;
+        (forks_counted <= estimate).then_some(estimate)
     }
 }
 
-/// The pids macOS gives out before it wraps to low pids again.
-fn processes_started_pid_lap() -> u64 {
-    const { assert!(processes::PID_MAX > 0) };
-
-    u64::from(processes::PID_MAX.cast_unsigned())
-}
-
-/// The processes that started over a run, as the run's report counts them.
+/// The markers bracket a longer interval than tracking. A difference can include
+/// children reaped before the first scan or started after the final drain.
 struct Starts {
-    /// The processes started over the run, or `None` where pids may have wrapped.
-    started: Option<u64>,
-    /// The starts an event reported.
-    found: u64,
-    /// The starts dropped from a full event list, which no event reported.
+    estimated: Option<u64>,
+    sampled: u64,
     dropped: u64,
 }
 
 impl Starts {
-    /// The processes started that no event reported, or `None` where the run gives no count
-    /// of the processes started or found more than it counted.
-    fn missed(&self) -> Option<u64> {
-        self.started
-            .and_then(|started| started.checked_sub(self.found))
+    /// A full sample still counts the starts it could not keep. The independent
+    /// journal can contain those starts, so they are not evidence of discovery loss.
+    fn unexplained(&self) -> Option<u64> {
+        self.estimated?
+            .checked_sub(self.sampled)?
+            .checked_sub(self.dropped)
     }
 }
 
-/// Writes how many processes started between the `markers`, less those `live_at_first_scan`,
-/// and how many of them the run did not find, where it `found` the starts of that many, with
-/// `end` taken after its last tick.
-pub fn report_missed(
+/// Report observed starts even if a marker failed or the PIDs wrapped.
+pub fn report_starts(
     out: &mut impl Write,
     markers: &io::Result<Markers>,
     live_at_first_scan: &[i32],
-    found: u64,
+    sampled: u64,
     end: &Mark,
 ) -> io::Result<()> {
-    match markers {
-        Ok(markers) => report_missed_starts(
-            out,
-            &Starts {
-                started: markers.processes_started(live_at_first_scan, end.counts.forks),
-                found,
-                dropped: end.counts.dropped_starts,
-            },
-        ),
-        Err(error) => writeln!(
-            out,
-            "  processes missed are not counted, a marker child failed: {error}"
-        ),
-    }
+    let estimated = match markers {
+        Ok(markers) => markers.processes_started(live_at_first_scan, end.counts.forks),
+        Err(_) => None,
+    };
+    let starts = Starts {
+        estimated,
+        sampled,
+        dropped: end.counts.dropped_starts,
+    };
+    report_starts_line(out, &starts, markers.as_ref().err())
 }
 
-/// Writes how many processes started over the run and how many of them no event reported,
-/// which holds the starts dropped from a full event list.
-fn report_missed_starts(out: &mut impl Write, starts: &Starts) -> io::Result<()> {
-    let &Starts {
-        started,
-        found,
-        dropped,
-    } = starts;
-
-    match (started, starts.missed()) {
-        (Some(started), Some(missed)) => {
-            assert!(missed <= started);
-            assert!(found <= started);
-            writeln!(
-                out,
-                "  processes started over the run {started}, found {found}, missed {missed}, \
-             {dropped} of them dropped from a full event list"
-            )
-        }
-        _ => writeln!(
+fn report_starts_line(
+    out: &mut impl Write,
+    starts: &Starts,
+    marker_error: Option<&io::Error>,
+) -> io::Result<()> {
+    write!(
+        out,
+        "  process starts in samples {}, dropped from samples {}, ",
+        starts.sampled, starts.dropped
+    )?;
+    if let Some(error) = marker_error {
+        writeln!(out, "marker child failed: {error}")
+    } else if let (Some(estimated), Some(unexplained)) = (starts.estimated, starts.unexplained()) {
+        writeln!(
             out,
-            "  pids may have wrapped over the run, so the processes missed are not counted"
-        ),
+            "estimated between markers {estimated}, unexplained {unexplained} \
+             (includes time outside tracking)"
+        )
+    } else {
+        writeln!(out, "marker estimate unavailable")
     }
 }
 

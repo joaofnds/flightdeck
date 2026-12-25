@@ -1,5 +1,5 @@
 //! What a run of the collector's files mode reports of itself. On its standard error when it
-//! ends, it reports what it cost by each of its sources and the processes it missed. In each
+//! ends, it reports what it cost by each of its sources and the starts it observed. In each
 //! second it records, it keeps what its own process spent.
 
 #[cfg(test)]
@@ -56,9 +56,8 @@ mod tests {
     }
 
     #[test]
-    fn a_run_that_ends_reports_its_cost_by_source_and_the_processes_it_missed() {
-        // Goal: a files run says what it cost, by the sources it has, and how many processes it
-        // missed.
+    fn a_run_that_ends_reports_its_cost_by_source_and_observed_starts() {
+        // Goal: a files run reports its cost by source and the starts it observed.
         // Method: record three seconds into a new recording, started where the run ends before
         // the next hour does, and read the standard error.
         let scratch = Scratch::new("files-report-ends");
@@ -91,7 +90,7 @@ mod tests {
         assert!(source_ms(report[1], "sealing") > 0.0, "{}", report[1]);
         assert!(report[2].starts_with("  last tick read "), "{}", report[2]);
         assert!(
-            report[3].starts_with("  processes started over the run ") || report[3] == WRAPPED,
+            report[3].starts_with("  process starts in samples "),
             "{}",
             report[3]
         );
@@ -134,10 +133,6 @@ mod tests {
         assert!(builder_ms(builders) > 0.0, "{errors}");
     }
 
-    /// What the report says when the pids may have wrapped over the run, so no count is given.
-    const WRAPPED: &str =
-        "  pids may have wrapped over the run, so the processes missed are not counted";
-
     /// The ms of CPU a second the report's `line` of sources gives `source`.
     fn source_ms(line: &str, source: &str) -> f64 {
         let sources = line.strip_prefix("  ms of CPU a second: ").unwrap();
@@ -168,8 +163,7 @@ mod tests {
 
     #[test]
     fn a_run_of_one_tick_says_it_has_no_ticks_past_the_first_to_report() {
-        // Goal: a run whose only tick is its first, which warms the collector up and which no
-        // report counts, ends without a cost it never measured.
+        // Goal: a warm-up tick still counts starts, even though it measures no cost.
         // Method: record one second and read the standard error.
         let scratch = Scratch::new("files-report-one");
 
@@ -183,6 +177,12 @@ mod tests {
 
         assert!(output.status.success());
         let errors = String::from_utf8(output.stderr).unwrap();
+        assert!(
+            errors
+                .lines()
+                .any(|line| line.starts_with("  process starts in samples ")),
+            "{errors}"
+        );
         assert!(
             errors
                 .lines()

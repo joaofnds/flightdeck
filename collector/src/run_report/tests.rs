@@ -19,7 +19,7 @@ fn counts_the_pids_between_the_marks_less_those_live_at_the_first_scan() {
     };
     assert_eq!(
         Some(7),
-        markers.processes_started(&[50, 103, 105, 110, 200], 1_000)
+        markers.processes_started(&[50, 103, 105, 110, 200], 7)
     );
 }
 
@@ -82,35 +82,43 @@ fn gives_no_count_once_the_forks_counted_could_fill_a_lap_of_pids() {
         first: 100,
         last: 110,
     };
-    assert_eq!(
-        None,
-        markers.processes_started(&[], processes_started_pid_lap())
-    );
+    assert_eq!(None, markers.processes_started(&[], 100_000));
 }
 
 #[test]
-fn counts_as_missed_the_processes_started_but_never_found() {
-    // Goal: the processes missed are those started less those found.
+fn rejects_an_increasing_marker_pair_too_close_for_the_observed_forks() {
+    // A lap can end above the first PID. Ten parent notices require at least ten
+    // new processes, even when notifications for one parent were coalesced.
+    let markers = Markers {
+        first: 100,
+        last: 110,
+    };
+    assert_eq!(None, markers.processes_started(&[], 10));
+}
+
+#[test]
+fn compares_sampled_starts_with_the_marker_estimate() {
+    // Goal: compare the observed starts with the PID estimate.
     // Method: take 7 found from 10 started.
     let starts = Starts {
-        started: Some(10),
-        found: 7,
+        estimated: Some(10),
+        sampled: 7,
         dropped: 0,
     };
-    assert_eq!(Some(3), starts.missed());
+    assert_eq!(Some(3), starts.unexplained());
 }
 
 #[test]
-fn gives_no_miss_count_when_more_were_found_than_the_pids_say_started() {
-    // Goal: more found than started means the count of starts is wrong, so no miss count
+fn gives_no_difference_when_the_marker_estimate_is_too_small() {
+    // Goal: more found than started means the count of starts is wrong, so no difference
     // is given.
     // Method: take 11 found from 10 started.
     let starts = Starts {
-        started: Some(10),
-        found: 11,
+        estimated: Some(10),
+        sampled: 11,
         dropped: 0,
     };
-    assert_eq!(None, starts.missed());
+    assert_eq!(None, starts.unexplained());
 }
 
 #[test]
@@ -137,22 +145,69 @@ fn reports_the_events_dropped_from_a_full_event_list_by_kind() {
 }
 
 #[test]
-fn reports_the_dropped_starts_among_the_processes_missed() {
-    // Goal: the missed line says how many of the processes missed were dropped from a full
-    // event list.
-    // Method: write the missed line for a run that found 7 of 10 starts and dropped 2.
+fn separates_known_sample_drops_from_the_marker_estimate() {
+    // Goal: a start observed beyond sample capacity is still a discovery.
+    // Method: of ten estimated starts, seven fit and two more were observed.
     let mut written = Vec::new();
 
     let starts = Starts {
-        started: Some(10),
-        found: 7,
+        estimated: Some(10),
+        sampled: 7,
         dropped: 2,
     };
-    report_missed_starts(&mut written, &starts).unwrap();
+    report_starts_line(&mut written, &starts, None).unwrap();
 
     assert_eq!(
-        "  processes started over the run 10, found 7, missed 3, \
-         2 of them dropped from a full event list\n",
+        "  process starts in samples 7, dropped from samples 2, \
+         estimated between markers 10, unexplained 1 (includes time outside tracking)\n",
+        String::from_utf8(written).unwrap()
+    );
+}
+
+#[test]
+fn keeps_the_sample_counts_when_the_pid_estimate_is_unusable() {
+    // Goal: marker uncertainty cannot erase observed counts.
+    // Method: wrap the markers or let observed starts exceed their estimate.
+    for estimated in [None, Some(8)] {
+        let starts = Starts {
+            estimated,
+            sampled: 7,
+            dropped: 2,
+        };
+        let mut written = Vec::new();
+
+        report_starts_line(&mut written, &starts, None).unwrap();
+
+        assert_eq!(
+            "  process starts in samples 7, dropped from samples 2, marker estimate unavailable\n",
+            String::from_utf8(written).unwrap()
+        );
+    }
+}
+
+#[test]
+fn a_failed_marker_still_reports_the_observed_counts() {
+    // Fail the marker after seven starts fit and another two exceeded sample capacity.
+    let mut written = Vec::new();
+    let end = Mark {
+        snapshot: Snapshot::take(&Meter::default(), Timebase::read().unwrap()).unwrap(),
+        counts: Counts {
+            dropped_starts: 2,
+            ..Counts::default()
+        },
+    };
+
+    report_starts(
+        &mut written,
+        &Err(io::Error::other("no child")),
+        &[],
+        7,
+        &end,
+    )
+    .unwrap();
+
+    assert_eq!(
+        "  process starts in samples 7, dropped from samples 2, marker child failed: no child\n",
         String::from_utf8(written).unwrap()
     );
 }
