@@ -160,9 +160,7 @@ impl Range {
             }
             Self::Last(seconds) => format!("{seconds} seconds"),
             Self::Between { .. } => {
-                let window = self.window(anchor);
-                let last = window.first + window.span - 1;
-                crate::chart_axes::interval_label(window.first, last)
+                crate::chart_axes::interval_text(&self.window(anchor).seconds())
             }
         }
     }

@@ -1,4 +1,5 @@
 use super::{Asked, asked_range};
+use crate::chart_axes::interval_text;
 use crate::live_time_navigation::local_second;
 
 /// A Tuesday at 14:20:30, away from any clock change.
@@ -31,6 +32,19 @@ macro_rules! rows {
             }
         )*
     };
+}
+
+#[test]
+fn the_ends_a_range_is_named_by_ask_for_it_again() {
+    // Goal: a reader who types what the bar says gets the range it says it of. Method: read the
+    // name of a range of whole minutes and that of one that starts and ends within one.
+    for (first, end) in [("13:00:00", "14:10:00"), ("13:00:05", "13:07:35")] {
+        let [first, end] = [first, end].map(|time| at(&format!("2026-12-22 {time}")));
+        let name = interval_text(&(first..end));
+
+        let last = end - 1;
+        assert_eq!(asked(&name), Ok(Asked::Between { first, last }));
+    }
 }
 
 rows! {

@@ -1,3 +1,5 @@
+use std::ops::Range;
+
 use gpui::{App, Hsla, Pixels, TextRun, Window, font, point, px, rgb};
 use num_traits::ToPrimitive;
 
@@ -9,6 +11,12 @@ pub struct TimeWindow {
 }
 
 impl TimeWindow {
+    /// The wall seconds the window shows.
+    #[must_use]
+    pub fn seconds(self) -> Range<u64> {
+        self.first..self.first + self.span
+    }
+
     /// Whether `second` is one of the window's.
     #[must_use]
     pub fn contains(self, second: u64) -> bool {
@@ -257,21 +265,28 @@ fn clock_text(parts: &libc::tm, seconds: bool) -> String {
     }
 }
 
-/// The first and the last second of an interval, to the second.
-pub(crate) fn interval_label(first: u64, last: u64) -> String {
-    interval_text(first, last, true)
+/// The longest stretch whose ends are named to the second.
+pub(crate) const TO_SECOND_MAX: u64 = 600;
+
+/// Whether the ends of the wall seconds `seconds` are named to the second, as those of a short
+/// stretch are where it does not start and end with a minute.
+pub(crate) fn ends_to_second(seconds: &Range<u64>) -> bool {
+    let minutes = seconds.start.is_multiple_of(60) && seconds.end.is_multiple_of(60);
+    !minutes && seconds.end - seconds.start <= TO_SECOND_MAX
 }
 
-/// The times an interval starts and ends at, to the second where `seconds`. Distinguishes dates
-/// across midnight and repeated times across a clock change.
-pub(crate) fn interval_text(first: u64, last: u64, seconds: bool) -> String {
-    let (Some(start), Some(end)) = (local_parts(first), local_parts(last)) else {
+/// The times the wall seconds `seconds` start and end at. The end is when the last of them ends, so
+/// the two lie as far apart as the interval is long, and typing them asks for the same seconds.
+/// Distinguishes dates across midnight and repeated times across a clock change.
+pub(crate) fn interval_text(seconds: &Range<u64>) -> String {
+    let (Some(start), Some(end)) = (local_parts(seconds.start), local_parts(seconds.end)) else {
         return "Unavailable".into();
     };
+    let to_second = ends_to_second(seconds);
     let dates = (start.tm_year, start.tm_yday) != (end.tm_year, end.tm_yday);
     let offsets = start.tm_gmtoff != end.tm_gmtoff;
     let label = |parts: &libc::tm| {
-        let mut text = clock_text(parts, seconds);
+        let mut text = clock_text(parts, to_second);
         if dates {
             text = format!("{} {text}", day_month(parts));
         }
@@ -290,20 +305,20 @@ pub(crate) fn other_day(second: u64, last: u64) -> Option<String> {
     ((of.tm_year, of.tm_yday) != (end.tm_year, end.tm_yday)).then(|| day_month(&of))
 }
 
-/// The times of the first and last second of a stretch, whose end is none where it follows the
-/// Mac. A day is named where it is not `today`'s, and both where the stretch crosses midnight.
-pub(crate) fn stretch_text(first: u64, last: Option<u64>, today: u64, seconds: bool) -> String {
+/// The times a stretch starts and ends at, whose end is none where it follows the Mac. A day is
+/// named where it is not `today`'s, and both where the stretch crosses midnight.
+pub(crate) fn stretch_text(first: u64, end: Option<u64>, today: u64, seconds: bool) -> String {
     let dated = |day: Option<String>, second: u64| {
         let time = clock(second, seconds);
         day.map_or_else(|| time.clone(), |day| format!("{day} {time}"))
     };
-    let Some(last) = last else {
+    let Some(end) = end else {
         return format!("{} – now", dated(other_day(first, today), first));
     };
-    let crossed = other_day(first, last);
-    let last_day = crossed.as_ref().and_then(|_| other_day(last, first));
+    let crossed = other_day(first, end);
+    let end_day = crossed.as_ref().and_then(|_| other_day(end, first));
     let first_day = crossed.or_else(|| other_day(first, today));
-    format!("{} – {}", dated(first_day, first), dated(last_day, last))
+    format!("{} – {}", dated(first_day, first), dated(end_day, end))
 }
 
 fn day_month(parts: &libc::tm) -> String {

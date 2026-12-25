@@ -277,8 +277,8 @@ impl TableListed {
 pub(in super::super) enum TableRead<'a> {
     /// The whole spans of these wall seconds.
     Range(&'a Range<u64>),
-    /// Every span read, which cover these wall seconds.
-    Read(&'a Range<u64>),
+    /// Every span read, which cover these wall seconds where they are not those of the range.
+    Read(Option<&'a Range<u64>>),
     /// The span of these wall seconds, for that second of it.
     Span(u64, &'a Range<u64>),
     /// The reading of that second, none where the recording holds none.
@@ -344,7 +344,8 @@ impl BoardTable {
         Ok(Self {
             span: match read {
                 TableRead::Range(_) | TableRead::Second(..) => None,
-                TableRead::Read(span) | TableRead::Span(_, span) => Some(span.clone()),
+                TableRead::Read(span) => span.cloned(),
+                TableRead::Span(_, span) => Some(span.clone()),
             },
             second: match read {
                 TableRead::Range(_) | TableRead::Read(_) => None,

@@ -308,6 +308,26 @@ fn the_list_of_every_process_reads_the_second_held(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn every_list_says_it_averages_the_range_shown(cx: &mut TestAppContext) {
+    // Goal: the bar names the range, and no list beside it gives the same one other ends.
+    // Method: read what each list says it averages, over the last seconds and over a range picked
+    // on a graph.
+    let mut board = Board::open(cx, "board-input-list-notes");
+    let notes = |board: &mut Board| {
+        ["board-lists:Processes", "board-lists:Apps"].map(|list| {
+            board.press(list);
+            let page = &board.page;
+            page.read_with(&board.context, |page, _| page.board_table_note())
+        })
+    };
+
+    assert_eq!(notes(&mut board), ["range averages"; 2]);
+    board.drag("board-cpu-plot", MORNING, MORNING + 4);
+    assert_eq!(notes(&mut board), ["range averages"; 2]);
+    board.close();
+}
+
+#[gpui::test]
 fn a_narrow_window_keeps_the_search_that_leaves_out_rows(cx: &mut TestAppContext) {
     // Goal: the user always sees why rows are missing, and can empty the search that hides them.
     // Method: find one App of two, narrow the window to where the table has about its least room,

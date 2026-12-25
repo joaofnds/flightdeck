@@ -9,7 +9,7 @@ use gpui::{
     rgb,
 };
 
-use crate::chart_axes::TimeWindow;
+use crate::chart_axes::{TO_SECOND_MAX, ends_to_second, interval_text, stretch_text};
 use crate::charts;
 use crate::live_board::ink;
 use crate::live_dashboard::{Ending, LiveDashboard, Move, STATUS_LIVE};
@@ -31,8 +31,6 @@ const FOLLOW_WIDTH_MIN: f32 = 92.0;
 const CLOSE_WIDTH: f32 = 1290.0;
 /// The window's width under which every control stands closer still.
 const CLOSER_WIDTH: f32 = 1100.0;
-/// The longest range whose ends read to the second.
-pub(crate) const SECONDS_SPAN_MAX: u64 = 600;
 
 impl LiveDashboard {
     pub(crate) fn board_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -318,9 +316,7 @@ impl LiveDashboard {
     /// The range the charts show, or the one a drag on the strip would leave them showing.
     fn board_range_label(&self) -> String {
         match self.strip_stretch() {
-            Some(stretch) => {
-                crate::chart_axes::interval_label(stretch.first, stretch.first + stretch.span - 1)
-            }
+            Some(stretch) => interval_text(&stretch.seconds()),
             None => self.range_label(),
         }
     }
@@ -334,22 +330,17 @@ impl LiveDashboard {
         self.board_range_text()
     }
 
-    /// The first and last second the charts show.
+    /// The times the charts start and end at, the end being now where they follow the Mac.
     pub(crate) fn board_range_text(&self) -> Option<String> {
         let window = self.view_window()?;
-        let last = window.first + window.span - 1;
-        let last_named = (!self.following_live_charts()).then_some(last);
-        Some(board_stretch_text(window, last_named))
+        if !self.following_live_charts() {
+            return Some(board_span_text(&window.seconds()));
+        }
+        // The seconds stay when the start of a range that moves passes a whole minute.
+        let to_second = window.span <= TO_SECOND_MAX;
+        let today = today_or(window.first + window.span - 1);
+        Some(stretch_text(window.first, None, today, to_second))
     }
-}
-
-/// The ends of `window`, the last being the second `last` or now where it is none. To the minute
-/// it ends where that second does, so fifteen minutes read as fifteen.
-pub(crate) fn board_stretch_text(window: TimeWindow, last: Option<u64>) -> String {
-    let seconds = window.span <= SECONDS_SPAN_MAX;
-    let today = today_or(window.first + window.span - 1);
-    let end = last.map(|last| if seconds { last } else { last + 1 });
-    crate::chart_axes::stretch_text(window.first, end, today, seconds)
 }
 
 /// The clock's second, or `last` under a clock set before 1970, which has no day.
@@ -359,12 +350,10 @@ pub(crate) fn today_or(last: u64) -> u64 {
         .map_or(last, |now| now.as_secs())
 }
 
-/// The times `span`, the wall seconds a reading is a mean over, starts and ends at, to the second
-/// where it does not begin and end with a minute.
+/// The times the wall seconds `span` start and end at.
 pub(crate) fn board_span_text(span: &std::ops::Range<u64>) -> String {
-    let minutes = span.start.is_multiple_of(60) && span.end.is_multiple_of(60);
-    let seconds = !minutes && span.end - span.start <= SECONDS_SPAN_MAX;
-    crate::chart_axes::stretch_text(span.start, Some(span.end), today_or(span.end), seconds)
+    let today = today_or(span.end);
+    stretch_text(span.start, Some(span.end), today, ends_to_second(span))
 }
 
 /// Moves the window by a press on its bar, or zooms it by a double one, as macOS does.

@@ -17,7 +17,7 @@ use super::{ConnectionPage, Detail, HeldSample, Inspection, Listed, LiveDashboar
 use crate::chart_axes::{clock, interval_text, other_day};
 use crate::charts::{BLUE, FOCUS_RING, ORANGE};
 use crate::live_board::{GAP, PAGE_PADDING, ink};
-use crate::live_board_bar::{SECONDS_SPAN_MAX, today_or};
+use crate::live_board_bar::today_or;
 use crate::live_board_format::{decimal_bytes, hundredths};
 use crate::live_controls::{action, surface};
 use crate::live_dashboards::Shipped;
@@ -285,12 +285,9 @@ impl Inspection {
         if self.window.is_some() {
             return format!("At {}{day}", clock(first, true));
         }
-        let to_second = self.seconds.end.saturating_sub(first) <= SECONDS_SPAN_MAX;
-        // To the minute it ends where its last second does, as the range in the bar.
-        let end = if to_second { last } else { self.seconds.end };
-        let interval = interval_text(first, end, to_second);
+        let interval = interval_text(&self.seconds);
         // Across midnight the interval names both days itself.
-        let day = if other_day(first, end).is_none() {
+        let day = if other_day(first, self.seconds.end).is_none() {
             day.as_str()
         } else {
             ""

@@ -225,8 +225,7 @@ impl LiveDashboard {
         let label = shown.map_or_else(
             || format!("Processor, {seconds}"),
             |shown| {
-                let last = shown.first + shown.span - 1;
-                let ends = crate::chart_axes::interval_label(shown.first, last);
+                let ends = crate::chart_axes::interval_text(&shown.seconds());
                 format!("Processor, {seconds}, showing {ends}")
             },
         );

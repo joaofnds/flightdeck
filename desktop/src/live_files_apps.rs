@@ -187,14 +187,14 @@ impl AppColors {
         BoardTable::of(read, Some(ranks), listed, &self.board)
     }
 
-    /// The means of every process, which `points` hold alone, over the wall seconds `read` that
-    /// their spans cover.
+    /// The means of every process, which `points` hold alone. `span` is the wall seconds their
+    /// spans cover where those are not the range shown.
     pub fn process_table(
         &self,
         points: &Points,
-        read: &Range<u64>,
+        span: Option<&Range<u64>>,
     ) -> Result<BoardTable, ReadError> {
-        let read = (points, TableRead::Read(read));
+        let read = (points, TableRead::Read(span));
         BoardTable::of(read, None, &TableListed::every_process(), &self.board)
     }
 

@@ -96,9 +96,10 @@ impl FilesChart {
         let (points, seconds) = self.read_ranked(shown, &questions)?;
         // The span that is still filling ends past the newest second.
         let seconds = seconds.start..seconds.end.min(end).max(seconds.start);
+        let span = (seconds != *shown).then_some(&seconds);
         let colors = &self.app_colors;
         colors
-            .process_table(&points, &seconds)
+            .process_table(&points, span)
             .map_err(FilesError::Read)
     }
 
