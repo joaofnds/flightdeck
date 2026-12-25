@@ -17,7 +17,7 @@ use gpui::{
 };
 use num_traits::ToPrimitive;
 
-use crate::chart_axes::{LABEL_LINE, TIME_LABEL_TOP, TIME_LABEL_WIDTH, TimeWindow, tick_seconds};
+use crate::chart_axes::{LABEL_LINE, TIME_LABEL_TOP, TimeWindow, tick_seconds};
 use crate::charts::content::{Content, Strip};
 use crate::charts::picture::{self, Bitmap, Spaces};
 #[cfg(feature = "automation")]
@@ -331,20 +331,14 @@ pub(crate) enum Area {
     Labels,
 }
 
-/// How far the row of times reaches past the plot, which is half a label.
-const LABELS_MARGIN: Pixels = px(TIME_LABEL_WIDTH / 2.0);
-
 impl Area {
     /// The area of a chart whose plot lies at `plot`.
     pub(crate) fn bounds(self, plot: Bounds<Pixels>) -> Bounds<Pixels> {
         match self {
             Self::Plot => plot,
             Self::Labels => Bounds::new(
-                point(
-                    plot.left() - LABELS_MARGIN,
-                    plot.bottom() + px(TIME_LABEL_TOP),
-                ),
-                size(plot.size.width + LABELS_MARGIN * 2.0, px(LABEL_LINE)),
+                point(plot.left(), plot.bottom() + px(TIME_LABEL_TOP)),
+                size(plot.size.width, px(LABEL_LINE)),
             ),
         }
     }
@@ -645,7 +639,6 @@ impl Plots {
         let labelled = chart.plotted.as_ref();
         let labelled = labelled.is_some_and(|plotted| plotted.content.labelled());
         let panel = Rc::clone(&shown.panel);
-        let lying = Rc::clone(&placed);
         let element = canvas(
             move |bounds, window, _| {
                 let plot = charts::plot_bounds(bounds);
@@ -661,7 +654,7 @@ impl Plots {
                     report(&panel, painting.paint(plot, window));
                 }
                 if labelled {
-                    paint_label_fades(plot, lying.card.get(), window);
+                    paint_label_fades(plot, window);
                 }
             },
         );
@@ -931,18 +924,16 @@ fn move_on(page: WeakEntity<LiveDashboard>, cx: &App) {
     next.detach();
 }
 
-/// How far into the plot a time at an end of its row fades.
-const LABEL_FADE: Pixels = px(16.0);
+/// How far from the ends of its row a passing time begins to fade.
+const LABEL_FADE: Pixels = px(20.0);
 
-/// Has the times under `plot` fade out toward the ends of their row, as far as `card`, the module
-/// they stand in, has room for them, so a passing time is never cut.
-fn paint_label_fades(plot: Bounds<Pixels>, card: Option<Bounds<Pixels>>, window: &mut Window) {
+/// Has the times under `plot` fade out toward its ends, where the curves above them end too.
+fn paint_label_fades(plot: Bounds<Pixels>, window: &mut Window) {
     let row = Area::Labels.bounds(plot);
-    let row = card.map_or(row, |card| row.intersect(&card));
     let ink = gpui::Hsla::from(rgb(ink::MODULE));
-    let left = Bounds::from_corners(row.origin, point(plot.left() + LABEL_FADE, row.bottom()));
+    let left = Bounds::from_corners(row.origin, point(row.left() + LABEL_FADE, row.bottom()));
     let right = Bounds::from_corners(
-        point(plot.right() - LABEL_FADE, row.top()),
+        point(row.right() - LABEL_FADE, row.top()),
         row.bottom_right(),
     );
     for (bounds, degrees) in [(left, 90.0), (right, 270.0)] {
