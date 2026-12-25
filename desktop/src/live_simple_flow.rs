@@ -1,6 +1,7 @@
 //! Where it went: what the whole Mac used of a part, split into a band for each App, and the band
 //! of the App that used most into its programs. Of an App singled out it splits only what that one
-//! used. This file works out how tall each band is and where it ends. It draws nothing.
+//! used, or sets it beside all the others where it ran one program. This file works out how tall
+//! each band is and where it ends. It draws nothing.
 use std::ops::Range;
 
 use num_traits::ToPrimitive;
@@ -9,7 +10,9 @@ use crate::live_board::ink;
 use crate::live_simple::Heard;
 
 /// What the smallest Apps are called together, where the module has no room to name each.
-const REST: &str = "All other apps";
+pub(crate) const REST: &str = "All other apps";
+/// What the processes beside one singled out are called together.
+pub(crate) const REST_PROCESSES: &str = "All other processes";
 const PROGRAMS_REST: &str = "Other programs";
 /// What the program named as its App is called beside it.
 pub(crate) const MAIN_PROGRAM: &str = "Main program";
@@ -105,6 +108,21 @@ pub(crate) fn shares(lines: &[Heard], room: f32) -> Vec<Share> {
             .filter(|share| share.value > least),
     );
     shares
+}
+
+/// What all the others, `name`, used beside the only share of `shares`, of what they and it used
+/// together, `whole`. Alone, a share would fill the module and say nothing of how much it is. None
+/// beside several shares, and none where that one used all of it.
+pub(crate) fn beside(shares: &[Share], name: &str, whole: f32) -> Option<Share> {
+    let [singled] = shares else {
+        return None;
+    };
+    let value = whole - singled.value;
+    (value > whole * SHARE_MIN).then(|| Share {
+        name: name.to_owned(),
+        color: ink::OTHER_APPS,
+        value,
+    })
 }
 
 /// The App of `lines`, those `shares` split, that used most.

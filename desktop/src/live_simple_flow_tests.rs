@@ -1,4 +1,4 @@
-use super::{Band, Inner, Share, bands, busiest, inner, shares};
+use super::{Band, Inner, REST, Share, bands, beside, busiest, inner, shares};
 use crate::charts::facts::LineFacts;
 use crate::live_simple::Heard;
 
@@ -292,4 +292,23 @@ fn an_app_of_one_program_or_on_a_quiet_mac_is_not_split() {
     assert_eq!(alone, Inner::default());
     assert_eq!(nearly_alone, Inner::default());
     assert_eq!(quiet, Inner::default());
+}
+
+#[test]
+fn a_share_alone_is_set_beside_all_the_others() {
+    // Goal: an App singled out shows how much of the Mac's work it did, not one slab of color.
+    // Method: set one App beside what every App used, then one that used all of it, and then a
+    // split that names several.
+    let alone = shares(&[heard("rustc", 0.75)], 300.0);
+
+    let others = beside(&alone, REST, 5.0).expect("others used the rest");
+    assert_eq!(others.name, REST);
+    assert!((others.value - 4.25).abs() < TOLERANCE);
+
+    assert_eq!(beside(&alone, REST, 0.75), None);
+    // Two reads of the same seconds may differ by a rounding.
+    assert_eq!(beside(&alone, REST, 0.7499), None);
+
+    let several = shares(&chart(&[("node", 2.0), ("rustc", 3.0)], 1.0, 0.5), 300.0);
+    assert_eq!(beside(&several, REST, 6.5), None);
 }

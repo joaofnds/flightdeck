@@ -142,9 +142,12 @@ fn where_it_went_splits_the_app_singled_out(cx: &mut TestAppContext) {
     assert!(!board.shows("flow:steady helper:0.4 cores"));
     assert!(!board.shows("flow:Steady:0.6 cores"));
     assert!(board.shows("flow:Surge:0.20 cores"));
+    // It ran one program, so the others show how much of the work it did.
+    assert!(board.shows("flow:All other apps:0.60 cores"));
 
     board.press("board-app:Steady");
     assert!(board.shows("flow:steady helper:0.40 cores"));
+    assert!(!board.shows("flow:All other apps:0.20 cores"));
     assert!(!board.shows("flow:Other apps:0.1 cores"));
     board.close();
 }

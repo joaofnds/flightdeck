@@ -727,10 +727,16 @@ impl LiveDashboard {
             return chart.board.processes.table(self.board_second_named());
         }
 
-        let second = chart.board.second.as_ref();
+        self.files_board_apps()
+    }
+
+    /// Every App and what it read over the time the page shows, whatever the table lists.
+    pub(crate) fn files_board_apps(&self) -> Option<&BoardTable> {
+        let board = &self.files_chart_shown()?.board;
+        let second = board.second.as_ref();
         second
             .filter(|_| self.board_second_named())
-            .or(chart.board.range.as_ref())
+            .or(board.range.as_ref())
     }
 
     /// Whether the board lists every process where more ran than one read may keep.

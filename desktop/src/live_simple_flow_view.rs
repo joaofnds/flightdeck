@@ -6,6 +6,7 @@ use gpui::{
     AnyElement, Bounds, Context, Div, IntoElement, Path, PathBuilder, Pixels, SharedString, Size,
     Stateful, Window, canvas, div, fill, point, prelude::*, px, rgb, rgba, size,
 };
+use num_traits::ToPrimitive;
 
 use super::super::board_view::{board_notice, module_heading};
 use crate::charts;
@@ -265,7 +266,7 @@ impl LiveDashboard {
         lines: &[Heard],
         (room, calm): (f32, f32),
     ) -> (Vec<Share>, Inner) {
-        let shares = flow::shares(lines, room);
+        let mut shares = flow::shares(lines, room);
         let inner = flow::busiest(&shares, lines).and_then(|(index, app)| {
             let programs = self.board_programs()?;
             let parts = &programs.parts;
@@ -273,7 +274,28 @@ impl LiveDashboard {
             (programs.app == self.flow_app(part, &app.name))
                 .then(|| flow::inner(&shares, index, parts, (room, calm)))
         });
-        (shares, inner.unwrap_or_default())
+        let awaits_programs = inner.is_none() && self.board_singled_app().is_some();
+        let inner = inner.unwrap_or_default();
+        if !awaits_programs && inner.of(0).is_empty() {
+            let (name, whole) = self.flow_whole(part);
+            shares.extend(whole.and_then(|whole| flow::beside(&shares, name, whole)));
+        }
+        (shares, inner)
+    }
+
+    /// What every App used of `part`, and what those beside the one singled out are called.
+    fn flow_whole(&self, part: Part) -> (&'static str, Option<f32>) {
+        let name = if self.board_singled_app().is_some() {
+            flow::REST
+        } else {
+            flow::REST_PROCESSES
+        };
+        let whole = part.column().zip(self.files_board_apps());
+        let whole = whole.and_then(|(column, table)| {
+            let read = table.apps.iter().filter_map(|app| column.graphed(app));
+            read.sum::<f64>().to_f32()
+        });
+        (name, whole)
     }
 
     /// The split the page shows, for a command that reads it, none where it shows none.

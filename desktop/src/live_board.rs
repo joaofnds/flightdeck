@@ -384,6 +384,8 @@ pub(crate) enum Column {
 }
 
 pub(crate) const COLUMNS_MEASURED_MAX: usize = 5;
+const GIBIBYTE: f64 = 1_073_741_824.0;
+const MEGABYTE: f64 = 1e6;
 
 impl Column {
     /// The columns of `list` after the names. A process is one, so its PID stands where the others
@@ -425,6 +427,16 @@ impl Column {
             Self::Processes => app.processes,
             Self::Pid => app.pid.map(f64::from),
         }
+    }
+
+    /// What `app` reads in this column, in the unit the graph of the same part gives it.
+    pub(crate) fn graphed(self, app: &BoardApp) -> Option<f64> {
+        let unit = match self {
+            Self::Memory => GIBIBYTE,
+            Self::Disk => MEGABYTE,
+            _ => 1.0,
+        };
+        self.value(app).map(|value| value / unit)
     }
 
     pub(crate) fn reading(self, app: &BoardApp) -> String {
