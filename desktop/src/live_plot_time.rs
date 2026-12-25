@@ -61,7 +61,7 @@ const CATCH_UP_SPAN_SHARE_MAX: f64 = 0.5;
 /// is under a pixel of a minute, and each reading of the two clocks parts them by a little.
 const DRIFT_SECONDS_MAX: f64 = 0.05;
 /// How far two places of the edge may lie apart and be the same, which is what rounding leaves.
-const SAME_SECONDS_MAX: f64 = 1e-6;
+pub(crate) const SAME_SECONDS_MAX: f64 = 1e-6;
 
 /// What charts ask of the edge they share.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -215,6 +215,10 @@ impl Pace {
         }
     }
 
+    pub(crate) fn step_seconds(self) -> f64 {
+        1.0 / self.steps_per_second
+    }
+
     /// `seconds`, or the least time past them that is a whole number of steps.
     pub(crate) fn whole(self, seconds: f64) -> f64 {
         (seconds * self.steps_per_second - 1e-6).ceil() / self.steps_per_second
@@ -254,7 +258,7 @@ impl Way {
             if right >= course.asked.end {
                 break;
             }
-            let next = step + 1.0 / pace.steps_per_second;
+            let next = step + pace.step_seconds();
             // A hair past the step, so rounding never finds the one before it there.
             at += Duration::from_secs_f64((next - right).max(0.0) + 1e-5);
         }

@@ -1,8 +1,9 @@
 //! Which surface the charts of a frame are drawn on. macOS puts what the window draws and the
 //! layers under it on the screen at times of its own, a frame apart or more where a frame is slow
 //! to draw. So the window draws the charts itself while anything on the page changes places or a
-//! chart shows something else than it did, such as another range, whose words the window draws. It
-//! hands them to the layers once all of it stands still and the layers lie where it does.
+//! chart shows something else than it did, such as another range or a second its edge jumped to,
+//! whose words the window draws. It hands them to the layers once all of it stands still and the
+//! layers lie where it does.
 use gpui::{Bounds, Pixels, Size};
 
 /// How many frames after a frame was drawn it has reached the screen. macOS gives the window three
@@ -29,6 +30,9 @@ pub(super) struct Lying {
     /// Tells what the chart shows from what it showed before, which its next readings leave as it
     /// is. None while it has none.
     pub began: Option<u64>,
+    /// The frame that last had its right edge jump, which gliding leaves as it is. None while it
+    /// has no plot.
+    pub edge_began: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

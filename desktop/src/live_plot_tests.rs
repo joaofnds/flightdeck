@@ -55,6 +55,47 @@ fn charts_that_stop_stay_where_they_were() {
 }
 
 #[test]
+fn charts_of_a_long_range_stop_where_they_were() {
+    // Goal: a pause shifts the charts of hours as little as those of a minute. Method: stop the
+    // charts of four hours, whose edge takes twelve seconds a step and has a point every two
+    // minutes, at each second between two points.
+    const SPAN: u64 = 4 * 60 * 60;
+    let now = Instant::now();
+    for newest in WALL..WALL + 240 {
+        let gliding = edge(None, &begin(Motion::Glides, (now, newest), SPAN));
+
+        let stops = edge(Some(&gliding), &begin(Motion::Stands, (now, newest), SPAN));
+
+        let shift = stops.right(now) - gliding.right(now);
+        assert_eq!(shift.to_bits(), 0.0_f64.to_bits(), "{newest}: {shift}");
+    }
+}
+
+#[test]
+fn only_an_edge_that_jumps_begins_again() {
+    // Goal: the window draws the charts itself while they jump, and leaves them to the layers
+    // while they glide. Method: glide, pause and go on, then pick a range that ended earlier.
+    let mut now = Instant::now();
+    let mut plots = Plots::new();
+    let mut began = |motion: Motion, newest: u64| {
+        now += Duration::from_millis(16);
+        plots.begin_frame(&begin(motion, (now, newest), 60));
+        plots.edge("wide").unwrap().began
+    };
+
+    let glides = began(Motion::Glides, WALL);
+    let glides_on = began(Motion::Glides, WALL);
+    let pauses = began(Motion::Stands, WALL);
+    let goes_on = began(Motion::Glides, WALL);
+    let jumps = began(Motion::Stands, WALL - 30);
+    let stands = began(Motion::Stands, WALL - 30);
+
+    assert_eq!([glides_on, pauses, goes_on], [glides; 3]);
+    assert_ne!(jumps, glides);
+    assert_eq!(stands, jumps);
+}
+
+#[test]
 fn a_second_picked_past_an_end_of_the_charts_moves_them_as_far_as_that_second() {
     // Goal: a step past an edge brings one second in and no more. Method: pick the second after the
     // right edge, then the one before the left edge.
@@ -163,30 +204,60 @@ fn a_first_curve_comes_in_on_its_own_scale() {
     // Goal: a chart that waited for its readings never shows them stretched on the way to their
     // scale, and one whose readings outgrow its scale still glides to the next. Method: draw a
     // chart without a reading, then with some that need a taller scale, then with taller ones.
-    let panel = |reading: Option<f32>| {
-        let mut panel = panel_of(&serde_json::json!({
-            "id": "cpu", "title": "CPU", "unit": "%",
-            "lines": [{"name": "Busy", "color": "#4080c0", "values": vec![reading; 60]}],
-        }));
-        panel.window = Some(TimeWindow {
-            first: WALL - 60,
-            span: 60,
-        });
-        panel
-    };
     let mut plots = Plots::new();
     plots.begin_frame(&begin(Motion::Glides, (Instant::now(), WALL), 60));
-    let eases = |reading: Option<f32>| {
-        plots.plot(&Shown {
-            panel: Rc::new(panel(reading)),
-            look: Look::Page,
-            size: size(WIDE, px(100.0)),
-        });
-        let charts = plots.charts.borrow();
-        charts["cpu"].plotted.as_ref().unwrap().easing.is_some()
-    };
 
-    assert!(!eases(None));
-    assert!(!eases(Some(900.0)));
-    assert!(eases(Some(5000.0)));
+    assert!(!eases(&plots, panel_busy(None)));
+    assert!(!eases(&plots, panel_busy(Some(900.0))));
+    assert!(eases(&plots, panel_busy(Some(1900.0))));
+}
+
+#[test]
+fn a_scale_many_times_taller_comes_at_once() {
+    // Goal: the traffic before a download never fills its chart as a blur on the way to the scale
+    // of the download. Method: draw readings that need a scale fifty times as tall, then small
+    // ones again, whose picture is squeezed on its way and stays sharp.
+    let mut plots = Plots::new();
+    plots.begin_frame(&begin(Motion::Glides, (Instant::now(), WALL), 60));
+
+    assert!(!eases(&plots, panel_busy(Some(90.0))));
+    assert!(!eases(&plots, panel_busy(Some(4500.0))));
+    assert!(eases(&plots, panel_busy(Some(90.0))));
+}
+
+#[test]
+fn a_chart_that_jumps_takes_its_next_scale_at_once() {
+    // Goal: curves that stand somewhere else at once are never stretched as if they had been there
+    // before. Method: draw a chart, then a taller one half a minute earlier.
+    let mut plots = Plots::new();
+    plots.begin_frame(&begin(Motion::Stands, (Instant::now(), WALL), 60));
+    eases(&plots, panel_busy(Some(900.0)));
+    plots.begin_frame(&begin(Motion::Stands, (Instant::now(), WALL - 30), 60));
+    plots.eases = true;
+
+    assert!(!eases(&plots, panel_busy(Some(1900.0))));
+}
+
+/// A chart of the minute before `WALL` whose line reads `reading` at each second.
+fn panel_busy(reading: Option<f32>) -> Panel {
+    let mut panel = panel_of(&serde_json::json!({
+        "id": "cpu", "title": "CPU", "unit": "%",
+        "lines": [{"name": "Busy", "color": "#4080c0", "values": vec![reading; 60]}],
+    }));
+    panel.window = Some(TimeWindow {
+        first: WALL - 60,
+        span: 60,
+    });
+    panel
+}
+
+/// Has `plots` draw `panel` next, and says whether it goes to its scale from the last one's.
+fn eases(plots: &Plots, panel: Panel) -> bool {
+    plots.plot(&Shown {
+        panel: Rc::new(panel),
+        look: Look::Page,
+        size: size(WIDE, px(100.0)),
+    });
+    let charts = plots.charts.borrow();
+    charts["cpu"].plotted.as_ref().unwrap().easing.is_some()
 }

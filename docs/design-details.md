@@ -96,6 +96,10 @@ This document holds the rules they came down to. Check a page you build or chang
   and never go back to the name before it.
 - Carry the graphs along with a drag on the strip, one read after another, since the user finds a
   time by what the graphs show at it.
+- Leave every graph where it stands when the user pauses, at any range, and go from the pause to the
+  newest readings in one picture, however long it lasted.
+- Let a graph glide to its next value scale only while that keeps its lines sharp. A picture
+  stretched many times is a blur, which flashed over the traffic graph as each download began.
 - Count a press of Enter made before the results came, and act on it when they do.
 - Settle within a tenth of a second at a quarter hour and within half a second over a day, and name
   each action that takes longer.
@@ -127,6 +131,8 @@ This document holds the rules they came down to. Check a page you build or chang
   processes took it to twice its limit for two seconds, and nothing on the page showed it.
 - Take the picture macOS shows, with `flightctl`'s `capture`, and not only the one the window draws.
   Charts move on layers of their own, and an opaque ground over one hides it in that picture alone.
+- Film a pause that lasts longer than half the range, and a graph whose readings grow fifty times.
+  Each drew wrong pictures for a quarter of a second that no single picture showed.
 - Hold each button down for a picture, since one that never looks pressed shows in no other.
 - Follow something that ran for under a second, and open the recording of a Mac that slept. Both draw
   a reading with nothing beside it.

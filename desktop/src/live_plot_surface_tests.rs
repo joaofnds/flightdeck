@@ -21,6 +21,7 @@ fn page_of(top: f32, began: u64) -> Layout {
             mask: bounds,
             plot: Some(bounds),
             began: Some(began),
+            edge_began: Some(1),
         }],
     }
 }

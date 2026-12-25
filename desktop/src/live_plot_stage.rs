@@ -67,6 +67,10 @@ pub(crate) struct Plotted<'a> {
 
 /// How long a chart takes to go from one value scale to the next.
 const EASE_SECONDS: f64 = 0.25;
+/// How many times as tall as it was drawn a picture may stand on its way from one scale to the
+/// next. A taller one is a blur, such as that of the traffic before a download, which would fill
+/// the plot.
+const EASE_GROWS_MAX: f64 = 2.5;
 
 /// A chart on its way from one value scale to another.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -78,7 +82,7 @@ pub(crate) struct Easing {
 
 impl Easing {
     /// The way of a chart from the scale `from` to `to`, which begins `now`. One still on its way,
-    /// `last`, goes on from where it is.
+    /// `last`, goes on from where it is. None where the chart shows the next scale at once.
     pub(crate) fn between(
         last: Option<Self>,
         (from, to): (Scale, Scale),
@@ -89,11 +93,13 @@ impl Easing {
         if limits(from) == limits(to) {
             return last;
         }
-        Some(Self {
+        let easing = Self {
             from: last.map_or(from, |last| last.scale(now)),
             to,
             began: now,
-        })
+        };
+        let (grows, _) = easing.begins();
+        (grows <= EASE_GROWS_MAX).then_some(easing)
     }
 
     fn progress(self, now: Instant) -> f64 {

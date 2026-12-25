@@ -35,7 +35,7 @@ pub(crate) mod time;
 
 use stage::{Actor, Easing, Scene, Stage};
 use surface::{Layout, Lying, Settling, Surface};
-use time::{Asked, Axis, Course, Pace, Way, seconds_f64};
+use time::{Asked, Axis, Course, Pace, SAME_SECONDS_MAX, Way, seconds_f64};
 
 /// The most charts whose plots a page holds, well above the charts of every page together.
 const PLOTS_MAX: usize = 4096;
@@ -161,6 +161,8 @@ struct Edge {
     /// How often it steps while it glides.
     pace: Option<Pace>,
     way: Rc<Way>,
+    /// The frame of the page that last had it jump, or first had it.
+    began: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -173,7 +175,7 @@ enum Edging {
 /// comes before the edge has reached it.
 const TRAIL_SPARE_SECONDS: Range<f64> = 0.5..2.5;
 /// How far the end of the range may stand from the edge for a chart that stops to stay where it
-/// is, past what it trails by.
+/// is, past what it trails by and the step it takes next.
 const STOP_SECONDS: f64 = 4.0;
 
 impl Edge {
@@ -194,6 +196,21 @@ impl Edge {
         }
     }
 
+    /// Whether the edge stands at `now` where `last` did, but for the step it may just have taken.
+    fn goes_on(&self, last: &Self, now: Instant) -> bool {
+        if self.window.span != last.window.span {
+            return false;
+        }
+
+        let step = self.step_seconds().max(last.step_seconds());
+        (self.right(now) - last.right(now)).abs() <= step + SAME_SECONDS_MAX
+    }
+
+    /// How far it moves at once while it glides, none while it stands.
+    fn step_seconds(&self) -> f64 {
+        self.pace.map_or(0.0, Pace::step_seconds)
+    }
+
     fn of(last: Option<&Self>, begin: &Begin, window: TimeWindow, point: u64) -> Option<Self> {
         let widest = begin.widths.values().copied().reduce(Pixels::max)?;
         let pace = Pace::of(f64::from(f32::from(widest) * begin.scale) / seconds_f64(window.span));
@@ -210,6 +227,7 @@ impl Edge {
                 course: Edging::Stands(right),
                 pace: None,
                 way: Rc::new(Way::still(right, begin.now)),
+                began: 0,
             });
         }
         let clock = (begin.now, begin.wall);
@@ -229,6 +247,7 @@ impl Edge {
             course: Edging::Moves(course),
             pace: Some(pace),
             way,
+            began: 0,
         })
     }
 
@@ -247,7 +266,7 @@ impl Edge {
         let stood = last.right(begin.now);
         let stays = match last.course {
             Edging::Stands(_) => last.window == window,
-            Edging::Moves(_) => (end - stood).abs() <= trail + STOP_SECONDS,
+            Edging::Moves(_) => (end - stood).abs() <= trail + last.step_seconds() + STOP_SECONDS,
         };
         if !stays {
             return end;
@@ -410,7 +429,7 @@ struct Chart {
 }
 
 impl Chart {
-    fn lying(&self, key: &str) -> Lying {
+    fn lying(&self, key: &str, edge: Option<&Edge>) -> Lying {
         let plotted = self.plotted.as_ref().filter(|_| self.plots);
         Lying {
             key: key.to_owned(),
@@ -418,6 +437,7 @@ impl Chart {
             mask: self.placed.mask.get(),
             plot: plotted.map(|_| self.placed.plot.get()),
             began: plotted.map(|plotted| plotted.began),
+            edge_began: plotted.and(edge).map(|edge| edge.began),
         }
     }
 }
@@ -433,6 +453,8 @@ struct Plotted {
     version: u64,
     /// The version that began what it shows, which the readings that follow only go on with.
     began: u64,
+    /// What `Edge::began` was in the last frame that drew it.
+    edge_began: u64,
     easing: Option<Easing>,
     /// How many seconds in view changed how they look while the chart moved on.
     #[cfg(feature = "automation")]
@@ -483,6 +505,8 @@ pub(crate) struct Plots {
     points: BTreeMap<String, u64>,
     /// The edge of the charts whose points stand for as many seconds.
     edges: BTreeMap<u64, Edge>,
+    /// Counts the frames of the page.
+    frame: u64,
     now: Instant,
     eases: bool,
     /// Whether layers may show the charts of the frame under way.
@@ -502,6 +526,7 @@ impl Plots {
             charts: RefCell::default(),
             points: BTreeMap::new(),
             edges: BTreeMap::new(),
+            frame: 0,
             now: Instant::now(),
             eases: false,
             layered: false,
@@ -524,6 +549,7 @@ impl Plots {
         let stage = self.studio.as_ref();
         self.layered = begin.layered && stage.is_some_and(|studio| studio.borrow().stage.is_some());
         self.scale = begin.scale;
+        self.frame += 1;
         self.now = begin.now;
         self.eases = begin.motion == Motion::Glides;
         self.begin_frame_edges(begin);
@@ -549,8 +575,13 @@ impl Plots {
             if self.edges.contains_key(point) {
                 continue;
             }
-            let edge = Edge::of(last.get(point), begin, window, *point);
-            self.edges.extend(edge.map(|edge| (*point, edge)));
+            let last = last.get(point);
+            let Some(mut edge) = Edge::of(last, begin, window, *point) else {
+                continue;
+            };
+            let goes_on = last.filter(|last| edge.goes_on(last, begin.now));
+            edge.began = goes_on.map_or(self.frame, |last| last.began);
+            self.edges.insert(*point, edge);
         }
     }
 
@@ -724,6 +755,7 @@ impl Plots {
         };
         if let Some(last) = last.as_mut().filter(alike).filter(same) {
             last.panel = Rc::clone(&shown.panel);
+            last.edge_began = edge.began;
             return;
         }
 
@@ -740,14 +772,17 @@ impl Plots {
             }),
             version: self.versions.get(),
             began: self.versions.get(),
+            edge_began: edge.began,
             easing: None,
             #[cfg(feature = "automation")]
             redrawn: 0,
         };
         if let Some(last) = last.as_mut().filter(alike) {
             let scales = last.content.scale.zip(next.content.scale);
-            // A chart without a curve yet shows none on its scale, so none leaves it.
-            let scales = scales.filter(|_| self.eases && last.content.curves());
+            // A chart without a curve yet shows none on its scale, so none leaves it. Neither does
+            // one whose edge jumped, since its curves then stand somewhere else at once.
+            let goes_on = last.edge_began == edge.began && last.content.curves();
+            let scales = scales.filter(|_| self.eases && goes_on);
             let easing = |scales| Easing::between(last.easing, scales, self.now);
             next.easing = scales.and_then(easing);
             let seen = view.start..edge.right(self.now);
@@ -799,7 +834,9 @@ impl Plots {
         let layout = self.layered.then(|| Layout {
             viewport,
             scale: self.scale,
-            charts: drawn.map(|(key, chart)| chart.lying(key)).collect(),
+            charts: drawn
+                .map(|(key, chart)| chart.lying(key, self.edge(key)))
+                .collect(),
         });
         let surface = self.settling.borrow_mut().next(layout);
         self.surface.set(surface);
