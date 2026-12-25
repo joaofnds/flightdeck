@@ -256,8 +256,8 @@ impl LiveDashboard {
         })
     }
 
-    /// Whether a module as tall as that of the graph `id`, and in the same row of the page, names its
-    /// lines in a row between its heading and its plot.
+    /// Whether a module in the same row and as tall as graph `id` names its lines
+    /// between its heading and its plot.
     fn board_row_keyed(&self, id: &str) -> bool {
         let modules = self.board_modules();
         let of = |module: &Module, id: &str| matches!(module, Module::Chart(chart) if chart == id);
