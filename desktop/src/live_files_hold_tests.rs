@@ -1050,6 +1050,49 @@ fn pausing_a_page_the_files_draw_holds_the_second_it_shows(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+fn a_page_let_go_of_goes_from_the_held_readings_to_the_newest_at_once(cx: &mut TestAppContext) {
+    // Goal: letting go of a hold never shows the readings of when it began as the newest ones on
+    // the way to those, which put three pictures on the screen after a pause of a minute.
+    // Method: pause Heat and power, let twenty seconds pass that read more degrees, and let go.
+    // Read the very next frame once where the files take long and once where they are quick.
+    let shown = |name: &str, ticks| {
+        let path = recording_path(name);
+        let recording = Recording::open(&path).unwrap();
+        append_run_readouts(
+            &recording,
+            [1; 16],
+            MORNING,
+            [(50.0, 0), (55.0, 1), (60.0, 2)],
+        );
+        let mut cx = cx.clone();
+        let (page, mut context) =
+            window_from_files_on(&mut cx, "power-dashboard", path, MORNING + 3);
+        page.update(&mut context, LiveDashboard::pause);
+        context.run_until_parked();
+        append_run_readouts(&recording, [2; 16], MORNING + 20, [(70.0, 0), (75.0, 1)]);
+
+        context.executor().set_block_on_ticks(ticks);
+        page.update(&mut context, |page, cx| {
+            let chart = page.files_chart.as_mut().unwrap();
+            chart.window.clock = Box::new(|| wall_second(MORNING + 22));
+            page.pause(cx);
+        });
+        let shown = page.read_with(&context, |page, _| {
+            let moves = page.following_live_charts();
+            (temperature_shown(page), page.page_updating(), moves)
+        });
+        close_dashboard_window(&mut context, &page);
+        shown
+    };
+
+    let long = shown("files-hold-let-go-long", 0..=0);
+    let quick = shown("files-hold-let-go-quick", 1_000..=1_000);
+
+    assert_eq!(long, (Some(60.0), true, false));
+    assert_eq!(quick, (Some(75.0), false, true));
+}
+
+#[gpui::test]
 fn a_range_dragged_over_a_page_the_files_draw_holds_its_newest_second(cx: &mut TestAppContext) {
     // Goal: a range dragged over a page the files draw holds the range's newest second, so the
     // page stops following the files as they gain seconds (GLOSSARY Hold).

@@ -458,15 +458,22 @@ impl LiveDashboard {
 
         let preview = self.preview_awaiting_reply();
         let chosen = Chosen::of(&self.request, self.preview.as_ref(), self.hold.as_ref());
-        let range = self.laid_range();
+        let asked = PageControls::of(self);
         if let Some(chart) = &mut self.files_chart {
             if !chart.read_since_hidden && chart.last_read != LastRead::Pending {
                 // A wake before the first frame just requests that frame.
                 return refresh || self.files_chart_read_page(cx);
             }
+            // The plot of a hold ends soon after the second it began at, which is not the newest
+            // once the page is let go of.
+            let resumes = chart.controls.is_some_and(|shown| asked.resumes(shown));
             // An append can also arrive between a move and its frame. Show
             // that second from the plot while the worker reads the append.
-            if (!refresh || preview) && chart.pending.is_none() && chart.select_in_range(&chosen) {
+            if !resumes
+                && (!refresh || preview)
+                && chart.pending.is_none()
+                && chart.select_in_range(&chosen)
+            {
                 // The plot gives immediate feedback. Check access, boot facts
                 // and the preceding CPU interval once the preview settles.
                 let defer =
@@ -477,7 +484,7 @@ impl LiveDashboard {
                     return true;
                 }
             } else {
-                chart.begin_page_update(&chosen, range);
+                chart.begin_page_update(&chosen, asked);
             }
         }
         self.schedule_page(refresh, cx)

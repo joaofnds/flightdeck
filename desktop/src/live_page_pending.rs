@@ -29,6 +29,11 @@ impl PageControls {
         }
     }
 
+    /// Whether a page asked for these controls lets go of the hold it shows with `shown`.
+    pub(super) const fn resumes(self, shown: Self) -> bool {
+        shown.paused && !self.paused
+    }
+
     /// The second the page is about, none for a range. A drag holds a time anchor, so only a pin
     /// or a hover narrows the page to one reading within the interval.
     pub(super) fn exact_second(self, chart: &FilesChart) -> Option<u64> {
@@ -53,14 +58,16 @@ impl Pending {
 
 impl FilesChart {
     /// Keeps what the page displays named while the worker reads another second for it, or the
-    /// charts of `range` where that is another one. Drawn over the new range, the old readings
-    /// would shrink into a corner of it for the frames the read takes.
-    pub(super) fn begin_page_update(&mut self, chosen: &Chosen, range: Range) {
+    /// charts of the range `asked` where that is another one, or the newest ones after a hold.
+    /// Drawn over the new range, the old readings would shrink into a corner of it for the frames
+    /// the read takes.
+    pub(super) fn begin_page_update(&mut self, chosen: &Chosen, asked: PageControls) {
         let Some(controls) = self.controls else {
             return;
         };
         let retarget = (self.read_second, self.read_name) != (chosen.second, chosen.name)
-            || controls.range != range;
+            || controls.range != asked.range
+            || asked.resumes(controls);
         if !retarget || self.pending.is_some() || self.last_read != LastRead::Succeeded {
             return;
         }
