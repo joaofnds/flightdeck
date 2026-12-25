@@ -34,6 +34,9 @@ This document holds the rules they came down to. Check a page you build or chang
 - Set a heading over the column it names, and a reading beside the name its row already has.
 - Fill the window. A page shorter than it grows its rows, up to twice their height.
 - Start a line at the left edge of its graph, and end the axis clear of the highest peak.
+- Give one range the same first and last moment on every page, in the bar and in every heading.
+- Draw what ran for a second as a column at least four points wide. A dot of the same reading was
+  lost beside the others, and a line one point wide read as a needle.
 
 ## What does not fit drops out whole
 
@@ -62,6 +65,16 @@ This document holds the rules they came down to. Check a page you build or chang
 - Make a pressed row lead to the graphs, and let Escape or a second press undo it.
 - Say "Whole Mac" on the graphs that cannot follow the App or process looked at.
 
+## A page never empties while it reads
+
+- Keep the old page, rows or results in place until the new ones are read, so that nothing blinks.
+- Show a graph still being read as its title alone. A line at zero there is a made-up reading.
+- Say that something is being read only after half a second of it, since a word that flashes past
+  reads as a fault.
+- Count a press of Enter made before the results came, and act on it when they do.
+- Settle within a tenth of a second at a quarter hour and within half a second over a day, and name
+  each action that takes longer.
+
 ## Controls wait to be needed
 
 - Keep one that is seldom used quiet until the pointer is near it, and leave out one that leads
@@ -77,3 +90,9 @@ This document holds the rules they came down to. Check a page you build or chang
   in single pictures and found by a list of each App's color at every step.
 - Look at the pictures at full size, since labels that touch and cut letters vanish in small ones.
 - Compare each number on the page with every other place that gives it.
+- Take a picture the moment after each press as well as once the page has settled, since blank and
+  half-drawn pages show only in the first.
+- Time every action over a full day, not only each page. Following one process took over 100 s
+  there while each page settled in half a second.
+- Follow something that ran for under a second, and open the recording of a Mac that slept. Both draw
+  a reading with nothing beside it.
