@@ -10,7 +10,7 @@ use super::{
     placement_labels, placement_split, process_memory, process_summary_disk,
     process_summary_minimum, process_summary_power, process_summary_ran, process_summary_rate,
     process_summary_status, process_summary_time, process_summary_total,
-    results::{result_color, result_row_context, result_row_use, results_caption},
+    results::{result_color, result_row_context, result_row_use},
     time_exact,
 };
 use crate::live_projection::files_projection::AppColors;
@@ -38,11 +38,11 @@ impl LiveDashboard {
         match panel.body() {
             Body::NoReading => report["notice"] = json!(NO_READING),
             Body::Failed(reason) => report["notice"] = json!(reason),
-            Body::Results(matches) => {
-                report["caption"] = json!(results_caption(matches, &panel.text));
-                report["results"] = report_results(matches, self.files_app_colors());
+            Body::Results(listed) => {
+                report["caption"] = json!(panel.results_caption(listed));
+                report["results"] = report_results(&listed.matches, self.files_app_colors());
             }
-            Body::Searching => report["notice"] = json!(SEARCHING),
+            Body::Searching => report["notice"] = json!(panel.long.then_some(SEARCHING)),
         }
         report["detail"] = match panel.card() {
             None => Value::Null,
@@ -113,10 +113,10 @@ impl LiveDashboard {
     fn process_press_listed(&self, key: &str) -> Option<usize> {
         let reads = self.process_reads.borrow();
         let panel = reads.inspection.as_ref()?;
-        let Body::Results(matches) = panel.body() else {
+        let Body::Results(listed) = panel.body() else {
             return None;
         };
-        let mut members = matches.members.iter();
+        let mut members = listed.matches.members.iter();
         members.position(|member| report_key(member) == key)
     }
 

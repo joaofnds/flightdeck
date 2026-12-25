@@ -13,7 +13,7 @@ use recording_files::read::incident::flow::{FLOWS_MAX, Report};
 use recording_files::read::incident::flow::{Flow, Interface, Transport};
 use recording_files::read::incident::search::{Group, Matches, Member};
 
-use super::{ConnectionPage, Detail, HeldSample, Inspection, LiveDashboard, Transfer};
+use super::{ConnectionPage, Detail, HeldSample, Inspection, Listed, LiveDashboard, Transfer};
 use crate::chart_axes::{clock, interval_text, other_day};
 use crate::charts::{BLUE, FOCUS_RING, ORANGE};
 use crate::live_board::{GAP, PAGE_PADDING, ink};
@@ -40,6 +40,7 @@ const NO_READING: &str = "No reading at this second. Go back to pick another.";
 /// What a search of a longer range than it reads says of the hour it covers.
 const NEWEST_HOUR: &str = "Only the newest hour of the range is searched. To search another \
                            hour, go back and drag across it on a graph, or hold a second.";
+/// Said once a search goes on for long.
 const SEARCHING: &str = "Searching the recording…";
 const READING_COUNTERS: &str = "Reading process counters…";
 
@@ -49,7 +50,7 @@ enum Body<'panel> {
     NoReading,
     /// The read failed, for the reason given.
     Failed(String),
-    Results(&'panel Rc<Matches>),
+    Results(&'panel Listed),
     Searching,
 }
 
@@ -110,16 +111,16 @@ impl LiveDashboard {
                     })))
                     .child(reason),
             ),
-            Body::Results(matches) => body.child(
+            Body::Results(listed) => body.child(
                 div()
                     .flex()
                     .flex_1()
                     .min_h_0()
                     .gap(px(GAP))
-                    .child(panel.results(matches, self.files_app_colors(), cx))
+                    .child(panel.results(listed, self.files_app_colors(), cx))
                     .children(panel.card().map(|card| process_card(&card, cx))),
             ),
-            Body::Searching => body.child(note(SEARCHING)),
+            Body::Searching => body.children(panel.long.then(|| note(SEARCHING))),
         };
         Some(body.into_any_element())
     }
@@ -189,8 +190,8 @@ impl LiveDashboard {
     ) {
         let reads = self.process_reads.borrow();
         let listed = reads.inspection.as_ref();
-        let listed = listed.and_then(|panel| panel.matches.as_ref());
-        let member = listed.map(|matches| matches.members[index].clone());
+        let listed = listed.and_then(|panel| panel.listed.as_ref());
+        let member = listed.map(|listed| listed.matches.members[index].clone());
         drop(reads);
         self.process_graphs(member, window, cx);
     }
@@ -239,10 +240,10 @@ impl LiveDashboard {
         let listed = reads
             .inspection
             .as_ref()
-            .and_then(|panel| panel.matches.as_ref());
+            .and_then(|panel| panel.listed.as_ref());
 
         match (results.upgrade(), listed) {
-            (Some(results), Some(listed)) => Rc::ptr_eq(&results, listed),
+            (Some(results), Some(listed)) => Rc::ptr_eq(&results, &listed.matches),
             _ => false,
         }
     }
@@ -315,9 +316,9 @@ impl Inspection {
         if self.window.is_some() && self.held.is_none() {
             return Body::NoReading;
         }
-        match (&self.matches, &self.error) {
+        match (&self.listed, &self.error) {
             // The card says why its own read failed.
-            (Some(matches), _) => Body::Results(matches),
+            (Some(listed), _) => Body::Results(listed),
             (None, Some(ReadError::Refused)) => {
                 Body::Failed("The recording changed while its processes were read.".into())
             }
@@ -331,7 +332,7 @@ impl Inspection {
     /// The card beside the results, none while no process is picked and while the results
     /// themselves are not read.
     fn card(&self) -> Option<Card<'_>> {
-        self.matches.as_ref()?;
+        self.listed.as_ref()?;
         let member = self.selected.as_ref()?;
         Some(match (&self.error, &self.detail) {
             (Some(ReadError::Refused), _) => {

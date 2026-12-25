@@ -24,7 +24,7 @@ const FAILED_REST_FACTOR: u32 = 50;
 const FAILED_REST_MAX: Duration = Duration::from_secs(60);
 /// How long a read goes on before the page says so. Most end sooner, and a word that shows for a
 /// moment flickers.
-const LONG_READ: Duration = Duration::from_millis(500);
+pub(super) const LONG_READ: Duration = Duration::from_millis(500);
 
 #[derive(Default)]
 pub(super) struct Queue {

@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
 
 use gpui::{AppContext, Context, Entity, Focusable, Window};
 use num_traits::ToPrimitive;
@@ -20,6 +21,7 @@ use recording_files::second::{
     DISK_READ_BYTES, DISK_WRITTEN_BYTES, ENERGY_NJ, FOOTPRINT_BYTES, NetworkBytes, RESIDENT_BYTES,
 };
 
+use super::work::LONG_READ;
 use super::{LiveDashboard, PageControls, ReadingName};
 use crate::live_projection::AppKeyed;
 use crate::native_input::{FIELD_BACKGROUND, Field, TextInput};
@@ -35,28 +37,33 @@ const PATH_BYTES_MAX: usize = 1_024;
 const READS_MAX: usize = 3;
 /// A search, one worker request, the field and the last query string. A detail read borrows the
 /// same worker slot as search.
-const INSPECTION_BYTES_MAX: usize = MATCHES_BYTES_MAX
+const INSPECTION_BYTES_MAX: usize = 2 * MATCHES_BYTES_MAX
     + size_of::<Inspection>()
     + size_of::<Work>()
     + size_of::<Answer>()
     + size_of::<Detail>()
     + PATH_BYTES_MAX
-    + 4 * crate::native_text::TEXT_BYTES_MAX;
+    + 5 * crate::native_text::TEXT_BYTES_MAX;
 const _: () = {
     // One decoder without a cache of its own, beside the open-file caches of the charts and of
-    // their readouts. A search result is either in flight or shown, since changing the search
-    // releases the previous list before starting a replacement.
+    // their readouts. One search result can be in flight while the one before is still shown.
     let payload = INCIDENT_BYTES_MAX + 2 * OPEN_CACHE_BYTES_MAX + INSPECTION_BYTES_MAX;
     assert!(payload <= 851 * 1_024 * 1_024);
 };
+
+/// The worker of the search, which stops once `stop` is set.
+struct Active {
+    stop: Arc<AtomicBool>,
+    started: Instant,
+}
 
 /// The search of the recording's processes, which one worker at a time reads for.
 #[derive(Default)]
 pub(in crate::live_dashboard) struct ProcessReads {
     view: Option<gpui::WeakEntity<LiveDashboard>>,
     inspection: Option<Box<Inspection>>,
-    /// What stops the worker, none while none runs.
-    active: Option<Arc<AtomicBool>>,
+    /// The worker, none while none runs.
+    active: Option<Active>,
 }
 
 impl Drop for ProcessReads {
@@ -90,12 +97,21 @@ struct Inspection {
     text: String,
     /// The process the search was opened for, shown once the results list it.
     wanted: Option<Wanted>,
-    matches: Option<Rc<Matches>>,
+    /// The results shown, those of the text before while `text` is searched for.
+    listed: Option<Listed>,
+    /// Whether the window's last tick found the search still going on after `LONG_READ`.
+    long: bool,
     selected: Option<Member>,
     #[cfg(feature = "automation")]
     reveal: Option<descriptors::Reveal>,
     detail: Option<Box<Detail>>,
     error: Option<ReadError>,
+}
+
+/// What the search for `text` found.
+struct Listed {
+    matches: Rc<Matches>,
+    text: String,
 }
 
 struct Detail {
@@ -350,9 +366,9 @@ impl LiveDashboard {
         reads
             .inspection
             .as_ref()?
-            .matches
+            .listed
             .as_ref()
-            .map(Rc::downgrade)
+            .map(|listed| Rc::downgrade(&listed.matches))
     }
 
     pub(crate) fn leave_processes(&mut self) {
@@ -459,7 +475,8 @@ impl LiveDashboard {
             wanted,
             #[cfg(all(test, feature = "automation"))]
             test_flows: None,
-            matches: None,
+            listed: None,
+            long: false,
             selected: None,
             #[cfg(feature = "automation")]
             reveal: None,
@@ -495,13 +512,16 @@ impl LiveDashboard {
         let text = &field.read(cx).text.content;
         if panel.text != *text {
             panel.text.clone_from(text);
-            panel.reset();
+            // The results stay until those of the new text take their place.
+            panel.wanted = None;
+            panel.deselect();
+            panel.long &= !panel.found();
             reads.stop_work();
             cx.notify();
             return;
         }
-        let listed = panel.matches.as_ref();
-        let listed = listed.is_some_and(|list| !list.members.is_empty());
+        let listed = panel.listed.as_ref().filter(|_| panel.found());
+        let listed = listed.is_some_and(|listed| !listed.matches.members.is_empty());
         drop(reads);
         if submitted.is_some() && listed {
             self.process_follow(0, window, cx);
@@ -557,7 +577,10 @@ impl LiveDashboard {
             request,
             cancelled: Arc::clone(&cancelled),
         };
-        reads.active = Some(cancelled);
+        reads.active = Some(Active {
+            stop: cancelled,
+            started: cx.background_executor().now(),
+        });
         let slot = Rc::downgrade(&self.process_reads);
         let worker = cx.background_executor().spawn(async move { work.run() });
         cx.spawn(async move |_, cx| {
@@ -581,23 +604,33 @@ impl ProcessReads {
     }
 
     fn stop_work(&self) {
-        if let Some(stop) = &self.active {
-            stop.store(true, Ordering::Relaxed);
+        if let Some(active) = &self.active {
+            active.stop.store(true, Ordering::Relaxed);
         }
+    }
+
+    /// At a tick of the window at `now`, whether the search that goes on became long since the
+    /// last.
+    pub(super) fn long_begins(&mut self, now: Instant) -> bool {
+        let (Some(active), Some(panel)) = (&self.active, &mut self.inspection) else {
+            return false;
+        };
+        let long = !panel.found() && now.duration_since(active.started) >= LONG_READ;
+        long && !std::mem::replace(&mut panel.long, true)
     }
 
     fn finish(
         &mut self,
         result: Result<Option<Answer>, ReadError>,
     ) -> Option<Entity<LiveDashboard>> {
-        let Some(stop) = self.active.take() else {
+        let Some(Active { stop, .. }) = self.active.take() else {
             unreachable!("only the active worker can finish");
         };
         if !stop.load(Ordering::Relaxed)
             && let Some(panel) = &mut self.inspection
         {
             match result {
-                Ok(Some(Answer::Found(matches))) => panel.found(matches),
+                Ok(Some(Answer::Found(matches))) => panel.list(matches),
                 Ok(Some(Answer::Inspected(detail))) => panel.detail = Some(detail),
                 Ok(Some(Answer::Retained)) => return None,
                 Ok(Some(Answer::Changed(cutoff))) => {
@@ -606,7 +639,13 @@ impl ProcessReads {
                     panel.error = cutoff.err();
                 }
                 Ok(None) => unreachable!("only a cancelled read stops early"),
-                Err(error) => panel.error = Some(error),
+                Err(error) => {
+                    // What another text found never stands for a search that failed.
+                    if !panel.found() {
+                        panel.clear_results();
+                    }
+                    panel.error = Some(error);
+                }
             }
         }
         self.view.as_ref()?.upgrade()
@@ -620,14 +659,24 @@ impl Inspection {
         self.clear_results();
     }
 
+    /// Whether the results shown are those of the text searched for.
+    fn found(&self) -> bool {
+        let listed = self.listed.as_ref();
+        listed.is_some_and(|listed| listed.text == self.text)
+    }
+
     /// Lists `matches`, or shows the process the search was opened for.
-    fn found(&mut self, matches: Matches) {
+    fn list(&mut self, matches: Matches) {
         let wanted = self.wanted.take();
         let place = wanted.and_then(|wanted| {
             let mut members = matches.members.iter();
             members.position(|member| wanted.names(member))
         });
-        self.matches = Some(Rc::new(matches));
+        self.listed = Some(Listed {
+            matches: Rc::new(matches),
+            text: self.text.clone(),
+        });
+        self.long = false;
         if let Some(place) = place {
             self.select(place);
         }
@@ -635,7 +684,8 @@ impl Inspection {
 
     /// A retention change keeps the selected identity for a fresh detail read.
     fn clear_results(&mut self) {
-        self.matches = None;
+        self.listed = None;
+        self.long = false;
         #[cfg(feature = "automation")]
         {
             self.reveal = None;
@@ -646,10 +696,10 @@ impl Inspection {
 
     /// Opens the card of the result at `index`, beside the results.
     fn select(&mut self, index: usize) {
-        let Some(list) = &self.matches else {
+        let Some(listed) = &self.listed else {
             return;
         };
-        let member = list.members[index].clone();
+        let member = listed.matches.members[index].clone();
         self.deselect();
         self.selected = Some(member);
     }
@@ -668,7 +718,8 @@ impl Inspection {
     /// The oldest second the list and the card were read from, on the recording's clock.
     fn first_stamp(&self) -> Option<u64> {
         let detail = self.detail.as_ref().and_then(|detail| detail.first_stamp);
-        let list = self.matches.as_ref().and_then(|list| list.first_stamp);
+        let listed = self.listed.as_ref();
+        let list = listed.and_then(|listed| listed.matches.first_stamp);
         detail.into_iter().chain(list).min()
     }
 
@@ -679,7 +730,7 @@ impl Inspection {
         if self.error.is_some() {
             return None;
         }
-        if self.matches.is_none() {
+        if !self.found() {
             return Some(Request::Find(self.text.clone()));
         }
         let selected = self.selected.as_ref().filter(|_| self.detail.is_none())?;

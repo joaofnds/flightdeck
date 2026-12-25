@@ -354,6 +354,10 @@ impl LiveDashboard {
                 chart.watch_let_go();
             }
             if self.presence.visible() {
+                let now = cx.background_executor().now();
+                if self.process_reads.borrow_mut().long_begins(now) {
+                    cx.notify();
+                }
                 self.check_inspection_retention(cx);
             }
             return;

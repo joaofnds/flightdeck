@@ -8,7 +8,9 @@ use gpui::{
 use recording_files::apps::KeyKind;
 use recording_files::read::incident::search::{Matches, Member};
 
-use super::{Inspection, LiveDashboard, UNKNOWN_APP, group_name, note, seconds_text};
+use super::{
+    Inspection, Listed, LiveDashboard, SEARCHING, UNKNOWN_APP, group_name, note, seconds_text,
+};
 use crate::chart_axes::{
     LABEL_LINE, TIME_LABEL_TOP, TimeWindow, clock, paint_time_labels, time_ticks,
 };
@@ -36,13 +38,14 @@ const RAN_WIDTH_MIN: f32 = 2.0;
 const ROW_GROUP: &str = "process-row";
 
 impl Inspection {
-    /// The list of `matches`, whose bars have the colors the graphs draw their Apps in.
+    /// The results `listed`, whose bars have the colors the graphs draw their Apps in.
     pub(super) fn results(
         &self,
-        matches: &Rc<Matches>,
+        listed: &Listed,
         colors: Option<&AppColors>,
         cx: &mut Context<LiveDashboard>,
     ) -> Div {
+        let matches = &listed.matches;
         let members = matches.members.iter().enumerate();
         let rows = members.map(|(index, member)| {
             let color = result_color(member, colors);
@@ -63,7 +66,7 @@ impl Inspection {
             .flex_col()
             .overflow_hidden()
             .child(
-                note(results_caption(matches, &self.text))
+                note(self.results_caption(listed))
                     .flex_shrink_0()
                     .px(px(ROW_PADDING))
                     .pt(px(8.0)),
@@ -88,6 +91,15 @@ impl Inspection {
         .flex_shrink_0()
         .text_size(px(11.0))
         .text_color(rgb(ink::LABEL))
+    }
+
+    /// The line over the results `listed`, which says so once the search for others goes on for
+    /// long.
+    pub(super) fn results_caption(&self, listed: &Listed) -> String {
+        if self.long {
+            return SEARCHING.into();
+        }
+        results_caption(&listed.matches, &listed.text)
     }
 
     /// Whether the results ran at different times, which those of one held second cannot have.
@@ -179,9 +191,9 @@ impl Inspection {
     }
 }
 
-/// The line over the results of the search for `text`, which counts them and says what the search
-/// left out.
-pub(super) fn results_caption(matches: &Matches, text: &str) -> String {
+/// The line over the results of a search for `text` that ended, which counts them and says what the
+/// search left out.
+fn results_caption(matches: &Matches, text: &str) -> String {
     let mut caption = match matches.members.len() {
         0 => "No process matches".into(),
         1 => "1 process".into(),

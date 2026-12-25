@@ -96,6 +96,9 @@ mod loading;
 mod plot;
 #[path = "live_process_history_input_tests.rs"]
 mod process_history;
+#[cfg(feature = "automation")]
+#[path = "live_process_search_tests.rs"]
+mod process_search;
 #[path = "live_range_input_tests.rs"]
 mod range;
 #[path = "live_resource_input_tests.rs"]

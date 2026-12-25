@@ -17,7 +17,7 @@ use crate::live_projection::files_projection::tests::{appender_start, tick_at};
 const PROCESSES: &str = "board-lists:Processes";
 
 /// Opens the search from the row that ends the table's list of every process.
-fn open_search(driver: &mut InputDriver) {
+pub(super) fn open_search(driver: &mut InputDriver) {
     driver.click(PROCESSES);
     driver.click("board-search");
 }
@@ -554,7 +554,7 @@ const EXAMPLE_APP: &str = "/Applications/Example.app";
 const WORKER_CPU_PERCENT: [Option<i64>; 5] = [Some(10), None, Some(10), Some(60), Some(120)];
 
 /// Opens the Apps dashboard over Example's recording, tall enough to show its table.
-fn open_example(cx: &mut TestAppContext) -> InputHarness {
+pub(super) fn open_example(cx: &mut TestAppContext) -> InputHarness {
     let recording = InputHarness::recording();
     let mut appender = appender_start(&Recording::open(&recording).unwrap(), [1; 16]);
     let mut second = Second::new();
