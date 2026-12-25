@@ -6,7 +6,7 @@ use gpui::{
     px, rgb, rgba,
 };
 
-use crate::live_board::{COLUMNS, Grid, Module, Place, ink, place};
+use crate::live_board::{COLUMNS, Grid, MODULE_RADIUS, Module, Place, ink, place};
 use crate::live_board_arrange::Grip;
 use crate::live_chart_view::happened_view::HAPPENED_TITLE;
 use crate::live_chart_view::sensors_view::SENSORS_TITLE;
@@ -18,7 +18,7 @@ const COLUMN_LINE: u32 = 0xffff_ff0b;
 const LANDING: u32 = 0xffff_ff14;
 const REMOVE_SIZE: f32 = 24.0;
 const GRIP_SIZE: f32 = 26.0;
-const GRIP_CLEAR: f32 = 18.0;
+const GRIP_MARK: f32 = 14.0;
 /// The room at the right of a module's heading that its remove button takes.
 pub(crate) const REMOVE_ROOM: f32 = 36.0;
 /// The room under the last module for one to be put there.
@@ -190,24 +190,16 @@ fn size_grip(module: &Module, cx: &Context<LiveDashboard>) -> Div {
         .size(px(GRIP_SIZE))
         .cursor(CursorStyle::ResizeUpLeftDownRight)
         .on_mouse_down(MouseButton::Left, press(module, Grip::Size, cx))
-        // The last time label of a chart would otherwise run under the mark.
+        // It traces the corner itself, since the last time label of a graph ends right beside it.
         .child(
             div()
                 .absolute()
                 .right_0()
-                .bottom(px(4.0))
-                .size(px(GRIP_CLEAR))
-                .bg(rgb(ink::MODULE)),
-        )
-        .child(
-            div()
-                .absolute()
-                .right(px(6.0))
-                .bottom(px(6.0))
-                .size(px(8.0))
+                .bottom_0()
+                .size(px(GRIP_MARK))
                 .border_r_2()
                 .border_b_2()
-                .rounded_br(px(3.0))
+                .rounded_br(px(MODULE_RADIUS))
                 .border_color(rgb(ink::VALUE)),
         )
 }
