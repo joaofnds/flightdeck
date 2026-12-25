@@ -635,7 +635,7 @@ fn fans_said(fans: &Heard, readings: &Readings) -> Option<String> {
         }
         .into()
     } else {
-        format!("The fans ran for {} of it.", lasted(active))
+        format!("The fans ran for {} of that time.", lasted(active))
     })
 }
 

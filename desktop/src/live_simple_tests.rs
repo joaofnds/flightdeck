@@ -637,7 +637,7 @@ mod for_the_whole_mac {
                 &[
                     &[
                         "It averaged 60 °C in the last 30 minutes.",
-                        "The fans ran for 10 minutes of it.",
+                        "The fans ran for 10 minutes of that time.",
                         "node did 61% of the processor's work.",
                     ],
                     &["macOS reports no heat pressure."],
