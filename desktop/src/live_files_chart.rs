@@ -751,13 +751,14 @@ impl LiveDashboard {
         Some(&self.files_chart_shown()?.app_colors)
     }
 
-    /// Line `name` of the board's chart `id` at the newest second alone, as the page follows it,
-    /// none where the charts draw that second themselves.
+    /// Line `name` of the board's chart `id` at the newest second alone, where the page chose no
+    /// other. None where the charts draw that second themselves.
     pub(crate) fn files_board_now(&self, id: &str, name: &str) -> Option<&crate::data::Line> {
-        if self.board_second_named() || !self.following_live_charts() {
+        let chart = self.files_chart_shown()?;
+        if self.board_second_named() || chart.read_second.is_some() {
             return None;
         }
-        let panels = self.files_chart_shown()?.board_newest.as_ref()?;
+        let panels = chart.board_newest.as_ref()?;
         let panel = panels.iter().find(|panel| panel.id == id)?;
         panel.lines.iter().find(|line| line.name == name)
     }

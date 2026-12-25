@@ -11,6 +11,7 @@ use crate::live_dashboard::LiveDashboard;
 use crate::live_dashboard::input_tests::close_dashboard_window;
 use crate::live_dashboards::EVERYTHING_ROUTE;
 use crate::live_projection::files_projection::tests::{appender_start, recording_path};
+use crate::live_source_mode::SourceMode;
 use crate::time_range::Range;
 
 /// A board over the hour that ends at the newest second of a recording that goes on.
@@ -119,6 +120,36 @@ fn a_long_range_keeps_its_charts_until_the_next_point_and_its_readouts_follow(
 
     assert!(!Arc::ptr_eq(&before, &board.points()));
     assert_eq!(board.names(), ["Steady", "Surge"]);
+    board.close();
+}
+
+#[gpui::test]
+fn an_opened_recording_gives_its_newest_second_beside_a_long_range(cx: &mut TestAppContext) {
+    // Goal: the readings a page gives for a second are that second's, and never the mean of the
+    // many seconds a point of a long range stands for.
+    // Method: over an hour, open a recording whose newest second alone has Surge in it, and read
+    // Surge's row.
+    let mut board = Board::open(cx, "board-rest-shown");
+    let path = recording_path("board-rest-opened");
+    let mut appender = appender_start(&Recording::open(&path).unwrap(), [2; 16]);
+    for tick in 0..=65 {
+        append_tick(&mut appender, tick, tick == 65);
+    }
+
+    board.page.update(&mut board.context, |page, cx| {
+        let chart = page.files_chart.as_mut().unwrap();
+        chart.window.clock = Box::new(|| wall_second(MORNING + 66));
+        page.begin_recording(path, cx).detach();
+    });
+    board.context.run_until_parked();
+
+    let source = board
+        .page
+        .read_with(&board.context, |page, _| page.source());
+    assert_eq!(source, SourceMode::Recorded);
+    assert_eq!(board.points().level(), Level::TenSeconds);
+    assert!(board.shows("board-key-reading:board-cpu:Surge:0.5"));
+    appender.close();
     board.close();
 }
 
