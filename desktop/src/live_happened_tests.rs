@@ -59,7 +59,7 @@ fn an_app_that_worked_hard_is_told_from_when_it_began_to_when_it_stopped() {
         [said(
             minutes(12..23),
             "Builder worked hard",
-            "6.3 cores on average, up to 9.0 cores"
+            "6.3 cores on average, 9.0 cores in its busiest 10 seconds"
         )]
     );
 }
@@ -148,7 +148,7 @@ fn the_disk_names_an_app_only_where_it_moved_half_of_the_data() {
         };
         happened(&lines, &HOUR)
     };
-    let rates = "200 MB/s on average, up to 200 MB/s";
+    let rates = "200 MB/s on average";
 
     assert_eq!(
         busy(150.0),
@@ -160,6 +160,39 @@ fn the_disk_names_an_app_only_where_it_moved_half_of_the_data() {
             minutes(5..7),
             "The disk was busy",
             &format!("{rates}, with Copier ahead at 90 MB/s")
+        )]
+    );
+}
+
+#[test]
+fn a_peak_of_one_second_is_said_to_be_one() {
+    // Goal: a peak the graph's averages never come near does not read as if they were wrong.
+    // Method: a second at 800 MB/s among a minute of them at 200, in a range of two minutes.
+    let reads = (0..120).map(|place| {
+        let start = FIRST + place;
+        LineStretch {
+            seconds: start..start + 1,
+            value: match place {
+                50 => 800.0,
+                30..90 => 200.0,
+                _ => 0.0,
+            },
+        }
+    });
+    let lines = Lines {
+        disk: Line {
+            name: "Whole Mac".into(),
+            reads: reads.collect(),
+        },
+        ..Lines::default()
+    };
+
+    assert_eq!(
+        happened(&lines, &(FIRST..FIRST + 120)),
+        [said(
+            FIRST + 30..FIRST + 90,
+            "The disk was busy",
+            "210 MB/s on average, 800 MB/s in its busiest second"
         )]
     );
 }
@@ -179,10 +212,7 @@ fn the_network_says_which_way_the_most_went() {
         };
         let found = happened(&lines, &HOUR);
         assert_eq!(found.len(), 1);
-        assert_eq!(
-            found[0].detail,
-            "9.0 MB/s on average, up to 9.0 MB/s, app not recorded"
-        );
+        assert_eq!(found[0].detail, "9.0 MB/s on average, app not recorded");
         found[0].title.clone()
     };
 

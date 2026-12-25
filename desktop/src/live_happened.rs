@@ -370,15 +370,23 @@ fn quiet(processor: &[LineStretch], range: &Range<u64>) -> Vec<Happening> {
     quiet.collect()
 }
 
-/// The mean and the highest reading of `reads` over `seconds`, in words. One that is itself the
-/// mean of minutes hides how high the line went, so it is no highest.
+/// The mean and the highest reading of `reads` over `seconds`, in words. The highest says how long
+/// it lasted, since the graph beside it draws the mean of longer spans and may not come near it.
+/// One that is itself the mean of minutes hides how high the line went, so it is no highest.
 fn usual_and_most(reads: &[LineStretch], seconds: &Range<u64>, format: Format) -> String {
     let usual = format.reading(mean(reads, seconds));
-    let most = highest(reads, seconds).filter(is_short);
-    let most = most.map_or_else(String::new, |most| {
-        format!(", up to {}", format.reading(Some(most.value)))
-    });
-    format!("{usual} on average{most}")
+    let Some(most) = highest(reads, seconds).filter(is_short) else {
+        return format!("{usual} on average");
+    };
+    let reached = format.reading(Some(most.value));
+    if reached == usual {
+        return format!("{usual} on average");
+    }
+    let lasted = match most.seconds.end - most.seconds.start {
+        1 => "second".into(),
+        several => format!("{several} seconds"),
+    };
+    format!("{usual} on average, {reached} in its busiest {lasted}")
 }
 
 /// The stretches of `range` in which `reads` stood out by `rule`, from the first reading that
