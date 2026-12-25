@@ -168,6 +168,8 @@ PROCESS_KEY` presses the row's Details, which opens the card. `process` with a w
 presses that control: `apps` goes back to the page behind, `results` closes the card, `graphs` goes
 from the card to the graphs, `whole-range` searches past the held second, and `retry` reads again.
 
+The card's `power`, `disk_read` and `disk_written` give the power the process drew on average while
+it ran and the bytes it moved, each null where no reading gave it.
 With a second held, `page` reports the process card's `process.detail.memory`.
 `resident` and `footprint` give the displayed readings. `resident_bytes` and
 `footprint_bytes` give exact byte counts, including zero, or null for each
@@ -181,7 +183,8 @@ the rows show bytes received and sent in the interval ending at that tick.
 Loopback, other interfaces and unknown interfaces have separate rows.
 “Reported sockets only” means macOS may have omitted other traffic. “Partial”
 means some of the reported sockets also lack comparable readings. “Unavailable”
-has no rows. A measured zero has rows with `0 B`. Without a hold the field is null.
+has no rows, and the card then says nothing of the network. A measured zero has
+rows with `0 B`. Without a hold the field is null.
 
 For a single process sample, `process.detail.transfer` reports disk writes,
 the number of matched connections and measured bytes left unattributed in

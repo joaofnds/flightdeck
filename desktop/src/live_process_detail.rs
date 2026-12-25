@@ -18,6 +18,7 @@ use crate::chart_axes::{clock, interval_text, other_day};
 use crate::charts::{BLUE, FOCUS_RING, ORANGE};
 use crate::live_board::{GAP, PAGE_PADDING, ink};
 use crate::live_board_bar::{SECONDS_SPAN_MAX, today_or};
+use crate::live_board_format::{decimal_bytes, hundredths};
 use crate::live_controls::{action, surface};
 use crate::live_dashboards::Shipped;
 use crate::live_icons::{Icon, icon};
@@ -506,19 +507,16 @@ impl HeldSample {
     }
 
     fn view(&self, cx: &mut Context<LiveDashboard>) -> Div {
-        let status = self.network_status();
-        let written = self.transfer.as_ref().map(|transfer| {
-            let written = transfer.disk_written.and_then(|bytes| bytes.to_f64());
-            written.map_or_else(|| "Unavailable".into(), crate::live_board::binary_bytes)
+        // Only a recording that reads the bytes of sockets has any to show, and can leave some of
+        // them unattributed.
+        let network = self.network.as_ref().map(|_| {
+            let status = self.network_status();
+            fact("Network", status.into())
+                .debug_selector(move || format!("process-network:{status}"))
         });
-        let network = fact("Network", status.into())
-            .debug_selector(move || format!("process-network:{status}"));
-        // Only a recording that reads the bytes of sockets can leave some of them unattributed.
         let connections = self.transfer.as_ref().filter(|_| self.network.is_some());
         let section = facts()
-            .child(self.memory_view())
-            .children(written.map(|written| fact("Disk written", written)))
-            .child(network)
+            .children(network)
             .children(self.network_rows().into_iter().map(NetworkReading::view))
             .children(connections.map(|transfer| transfer.view(cx)));
         #[cfg(feature = "automation")]
@@ -777,11 +775,13 @@ fn process_summary(detail: &Detail) -> Div {
         (false, Some(cores)) => fact("Average CPU", format!("{cores} while it ran")),
     };
     let cpu = cpu.debug_selector(move || format!("process-rate:{rate}"));
-    if held {
+    if let Some(held) = &detail.held {
         let exited = detail.cpu.exited;
         return facts()
             .children(exited.then(|| fact("Ran", "Exited in this second".into())))
-            .child(cpu);
+            .child(cpu)
+            .child(held.memory_view())
+            .children(process_summary_used(detail));
     }
 
     let ran = process_summary_ran(detail);
@@ -797,7 +797,39 @@ fn process_summary(detail: &Detail) -> Div {
             fact("Most memory", memory.clone())
                 .debug_selector(move || format!("process-memory-highest:{memory}"))
         }))
+        .children(process_summary_used(detail))
         .children(process_summary_missing(detail))
+}
+
+/// The lines for the power the process drew and the bytes it moved.
+fn process_summary_used(detail: &Detail) -> [Div; 3] {
+    let [read, written] = process_summary_disk(detail);
+    let power = process_summary_power(detail);
+    let power = if detail.held.is_some() {
+        fact("Power", power.unwrap_or_else(|| "–".into()))
+    } else {
+        let power = power.map(|power| format!("{power} while it ran"));
+        fact("Average power", power.unwrap_or_else(|| "–".into()))
+    };
+    [
+        power,
+        fact("Disk read", read.unwrap_or_else(|| "–".into())),
+        fact("Disk written", written.unwrap_or_else(|| "–".into())),
+    ]
+}
+
+/// The power the process drew, as the table of Apps gives it, none where no energy was read.
+fn process_summary_power(detail: &Detail) -> Option<String> {
+    let watts = detail.observed.energy.watts()?.to_f32()?;
+    Some(format!("{} W", hundredths(watts)))
+}
+
+/// The bytes the process read from disk and those it wrote there, none where no change was read.
+fn process_summary_disk(detail: &Detail) -> [Option<String>; 2] {
+    detail.observed.disk_bytes.map(|bytes| {
+        let megabytes = bytes?.to_f64()? / 1e6;
+        Some(decimal_bytes(megabytes.to_f32()?))
+    })
 }
 
 /// How many readings of the process are missing, none where the recording holds every one.

@@ -2043,6 +2043,9 @@ fn process_open_shows_the_counters_of_a_listed_process(cx: &mut TestAppContext) 
             "ran": "03:46:38 – 03:46:40",
             "cpu_time": "20 ms, 10 ms of it in the kernel",
             "memory_highest": "6 MB",
+            "power": "<0.01 W",
+            "disk_read": "10 MB",
+            "disk_written": "10 MB",
             "status": "Partial coverage · a complete lifetime cannot be placed in this range",
             "memory": null,
             "network": null,
@@ -2717,9 +2720,11 @@ fn a_held_process_keeps_measured_zero_network_bytes(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_held_process_without_network_readings_shows_unavailable(cx: &mut TestAppContext) {
-    // Hold a second with CPU and disk readings only and check that the process card
-    // reports the missing network measurement instead of counting zero bytes.
+fn a_held_process_without_network_readings_shows_none(cx: &mut TestAppContext) {
+    // Goal: the card of a process whose recording reads no bytes of sockets says nothing of the
+    // network, rather than zero bytes or a line that never has a reading.
+    // Method: hold a second with CPU and disk readings only, open a process, and read the network
+    // from page and from the card.
     let mut harness = ControlHarness::setup(cx);
     let driver = &mut harness.driver;
     driver.draw_every_reading_to(10_000);
@@ -2732,7 +2737,7 @@ fn a_held_process_without_network_readings_shows_unavailable(cx: &mut TestAppCon
         driver
             .context
             .debug_bounds("process-network:Unavailable")
-            .is_some()
+            .is_none()
     );
     harness.teardown();
 }

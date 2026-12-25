@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use gpui::{AppContext, Context, Entity, Focusable, Window};
+use num_traits::ToPrimitive;
 use recording_files::ReadError;
 use recording_files::read::OwnerProcess;
 use recording_files::read::incident::flow::{self, Flow};
@@ -15,7 +16,9 @@ use recording_files::read::incident::{
     INCIDENT_BYTES_MAX, Incident, LifetimeCPU, OPEN_CACHE_BYTES_MAX, Observation, Record,
     SampledCPU, Selection,
 };
-use recording_files::second::{DISK_WRITTEN_BYTES, FOOTPRINT_BYTES, NetworkBytes, RESIDENT_BYTES};
+use recording_files::second::{
+    DISK_READ_BYTES, DISK_WRITTEN_BYTES, ENERGY_NJ, FOOTPRINT_BYTES, NetworkBytes, RESIDENT_BYTES,
+};
 
 use super::{LiveDashboard, PageControls, ReadingName};
 use crate::live_projection::AppKeyed;
@@ -111,12 +114,44 @@ struct Observed {
     seconds: Option<RangeInclusive<u64>>,
     /// Its highest memory footprint, none where no sample read one.
     memory_highest: Option<u64>,
+    /// The bytes it read from disk and those it wrote there, none where no sample read a change.
+    disk_bytes: [Option<u64>; 2],
+    energy: Energy,
+}
+
+/// The energy a process used over the ticks that read it, which divided by their time is its power.
+#[derive(Default)]
+struct Energy {
+    nanojoules: u64,
+    elapsed_ns: u64,
+    /// The tick counted last, since an exec inside one gives it two samples.
+    tick_ns: Option<u64>,
+}
+
+impl Energy {
+    fn add(&mut self, change: u64, row: &Observation) -> Option<()> {
+        let elapsed = row.elapsed_ns?;
+        self.nanojoules = self.nanojoules.checked_add(change)?;
+        if self.tick_ns != Some(row.continuous_ns) {
+            self.elapsed_ns = self.elapsed_ns.checked_add(elapsed)?;
+            self.tick_ns = Some(row.continuous_ns);
+        }
+        Some(())
+    }
+
+    /// None where no tick read a change.
+    fn watts(&self) -> Option<f64> {
+        let [energy, elapsed] = [self.nanojoules, self.elapsed_ns].map(|count| count.to_f64());
+        let elapsed = elapsed.filter(|elapsed| *elapsed > 0.0)?;
+        Some(energy? / elapsed)
+    }
 }
 
 impl Observed {
-    fn add(&mut self, row: &Observation) {
+    /// Refuses changes a recording cannot hold, whose sum passes what a counter counts to.
+    fn add(&mut self, row: &Observation) -> Result<(), ReadError> {
         let Record::Sample { usage, .. } = &row.record else {
-            return;
+            return Ok(());
         };
         let second = row.place.name().wall_second;
         self.seconds = Some(match &self.seconds {
@@ -128,6 +163,25 @@ impl Observed {
         {
             self.memory_highest = self.memory_highest.max(Some(bytes));
         }
+
+        // A change with no time to it is the first of a run, whose counters started before it.
+        let measured = row.elapsed_ns.is_some_and(|elapsed| elapsed > 0);
+        let change = |field: usize| {
+            let change = usage.values[field];
+            let measured = measured && usage.has(field);
+            measured.then(|| u64::try_from(change).map_err(|_| ReadError::Refused))
+        };
+        let fields = [DISK_READ_BYTES, DISK_WRITTEN_BYTES];
+        for (total, field) in self.disk_bytes.iter_mut().zip(fields) {
+            if let Some(change) = change(field).transpose()? {
+                let sum = total.unwrap_or(0).checked_add(change);
+                *total = Some(sum.ok_or(ReadError::Refused)?);
+            }
+        }
+        if let Some(change) = change(ENERGY_NJ).transpose()? {
+            self.energy.add(change, row).ok_or(ReadError::Refused)?;
+        }
+        Ok(())
     }
 }
 
@@ -733,7 +787,7 @@ impl Work {
             }
             let page = incident.page()?;
             for row in &page.rows {
-                observed.add(row);
+                observed.add(row)?;
             }
             if let Some(sample) = &mut held {
                 for row in &page.rows {
