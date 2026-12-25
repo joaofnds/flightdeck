@@ -344,14 +344,13 @@ fn an_incident_row_selects_the_same_snapshot_after_the_worker_exits() {
     use model::programs::Program;
     use recording_files::apps::KeyKind;
     use recording_files::facts::{Facts, facts_encode};
-    use recording_files::lifecycle::{Appender, AppenderStart, Outcome, Recording, Run, Shared};
+    use recording_files::lifecycle::{Appender, AppenderStart, Outcome, Run, Shared};
     use recording_files::read::incident::{Incident, Selection};
     let mut child = Workload::new();
-    let (root, stores) = saved::grants("descriptor-history");
+    let (root, recording, stores) = saved::with_recording("descriptor-history");
     let mut trial = Trial::new(stores, &mut [child.child()]).unwrap();
     let identity = trial.enrollment()[0].unwrap();
     let path = root.join("files");
-    let recording = Recording::create_trial(&path).unwrap();
     let run = Run {
         boot: saved::now().boot,
         identity: [7; 16],

@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use super::{
     Coverage, Detail, Enrollment, Error, Layout, Place, ProcessIdentity, Report, Source, Store,
+    Witness,
 };
 use crate::directory::Directory;
 use crate::lifecycle::sensitive::Archive;
@@ -82,6 +83,66 @@ pub struct Reading {
     pub count: u32,
 }
 
+/// Read-only access alongside the ordinary files. The incident supplies the
+/// directory identity, never an archive path or a grant from a command.
+pub struct History {
+    parent: Directory,
+    path: std::path::PathBuf,
+    recording: (u64, u64),
+}
+
+impl History {
+    pub(crate) fn open(path: &Path, recording: (u64, u64)) -> Option<Self> {
+        if path.file_name()? != "files" || recording == (0, 0) {
+            return None;
+        }
+        let parent = Directory::open(&path.join("..")).ok()?;
+        crate::lifecycle::owned_private(parent.file())
+            .ok()?
+            .then_some(Self {
+                parent,
+                path: path.to_owned(),
+                recording,
+            })
+    }
+
+    /// An absent archive is off. Never start, repair or expire a writer's
+    /// archive as a side effect of inspecting an ordinary recording.
+    pub fn lookup(
+        &self,
+        source: Source,
+        now: &ClockReading,
+        place: Place,
+        identity: ProcessIdentity,
+        sampled_ns: u64,
+        take: impl FnMut(i32, Detail<'_>),
+    ) -> Result<Option<(Reading, Witness)>, Error> {
+        let mut storage = match Storage::existing(&self.parent, source, Layout::Minutes) {
+            Ok(storage) => storage,
+            Err(Error::Missing) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        if storage.recording != Some(self.recording) {
+            return Err(Error::Denied);
+        }
+        let state = storage.saved()?.ok_or(Error::Denied)?;
+        if !state.valid_at(now) || place.boot != state.boot {
+            return Err(Error::Denied);
+        }
+        let floor = state
+            .earliest_ns
+            .max(super::super::earliest(now, state.period));
+        state.check_sample(sampled_ns, floor)?;
+        let (reading, report, rows) =
+            find(&mut storage, state, place, identity, sampled_ns, floor)?;
+        let mut witness = Witness::read(&storage, state)?;
+        witness.recording = Some((self.path.clone(), self.recording));
+        witness.check(now, reading.interval)?;
+        report.show(source, &rows, take, || witness.valid())?;
+        Ok(Some((reading, witness)))
+    }
+}
+
 impl Store {
     /// Explicit opt-in only. A replacement gets a fresh grant even at the same instant.
     pub fn allow_minutes(parent: &Path, source: Source, now: &ClockReading) -> Result<Self, Error> {
@@ -114,8 +175,7 @@ impl Store {
     /// prevent removal of the permission itself.
     pub fn revoke_minutes(parent: &Path, source: Source) -> Result<(), Error> {
         let directory = Directory::open(parent)?;
-        let mut storage = Storage::open(&directory, source, Layout::Minutes)?;
-        storage.erase()
+        Storage::erase_minutes(&directory, source)
     }
 
     /// Invalidate permission before queuing deletion with the writer.
@@ -247,51 +307,86 @@ impl Store {
     ) -> Result<Reading, Error> {
         let state = self.lookup_access(now, Layout::Minutes, place.boot, sampled_ns)?;
         let storage = &mut self.archive.storage;
-        let (times, complete) = storage.times()?;
-        if !complete {
-            return Err(Error::Damaged);
+        let (reading, report, rows) = find(
+            storage,
+            state,
+            place,
+            identity,
+            sampled_ns,
+            state.earliest_ns,
+        )?;
+        report.show(self.source, &rows, take, || !storage.withdrawn())?;
+        Ok(reading)
+    }
+}
+
+fn find(
+    storage: &mut Storage,
+    state: Access,
+    place: Place,
+    identity: ProcessIdentity,
+    sampled_ns: u64,
+    floor: u64,
+) -> Result<(Reading, Report, Vec<u8>), Error> {
+    let (times, complete) = storage.times()?;
+    if !complete {
+        return Err(Error::PendingDeletion);
+    }
+
+    let mut found = None;
+    for key in times {
+        if key < floor || key > state.last_ns {
+            return Err(Error::PendingDeletion);
+        }
+        // A batch straddling a cut may still contain an expired prefix.
+        // Check the boundary as well as the requested second before serving either.
+        let boundary =
+            floor > state.granted_ns && key.strict_sub(floor) < MINUTE + NANOSECONDS_PER_SECOND;
+        if !boundary
+            && (key < sampled_ns || key.strict_sub(sampled_ns) >= MINUTE + NANOSECONDS_PER_SECOND)
+        {
+            continue;
         }
 
-        let mut found = None;
-        for key in times {
-            if key < sampled_ns || key.strict_sub(sampled_ns) >= MINUTE + NANOSECONDS_PER_SECOND {
+        let bytes = read(storage, &state, key)?;
+        let ticks = codec::decode(storage.source, &state, key, &bytes)?;
+        for tick in ticks {
+            if tick.interval.first_ns < floor {
+                if tick.place == place && tick.sampled_ns == sampled_ns {
+                    return Err(Error::Expired);
+                }
+                return Err(Error::PendingDeletion);
+            }
+            if tick.place != place || tick.sampled_ns != sampled_ns {
                 continue;
             }
 
-            let bytes = read(storage, &state, key)?;
-            let ticks = codec::decode(self.source, &state, key, &bytes)?;
-            for tick in ticks {
-                if tick.place != place || tick.sampled_ns != sampled_ns {
-                    continue;
-                }
-
-                for process in tick.processes {
-                    if process.identity == identity {
-                        if found.is_some() {
-                            return Err(Error::Damaged);
-                        }
-                        found = Some((
-                            tick.interval,
-                            process.report(tick.interval),
-                            process.rows.to_vec(),
-                        ));
+            for process in tick.processes {
+                if process.identity == identity {
+                    if found.is_some() {
+                        return Err(Error::Damaged);
                     }
+                    found = Some((
+                        tick.interval,
+                        process.report(tick.interval),
+                        process.rows.to_vec(),
+                    ));
                 }
             }
         }
-
-        let (interval, report, rows) = found.ok_or(Error::Missing)?;
-        if interval.first_ns < state.earliest_ns || storage.saved()? != Some(state) {
-            return Err(Error::Denied);
-        }
-
-        report.show(self.source, &rows, take, || !storage.withdrawn())?;
-        Ok(Reading {
-            interval,
-            count: report.count,
-            coverage: report.coverage,
-        })
     }
+
+    let (interval, report, rows) = found.ok_or(Error::Missing)?;
+    if interval.first_ns < state.earliest_ns || storage.saved()? != Some(state) {
+        return Err(Error::Denied);
+    }
+
+    let reading = Reading {
+        interval,
+        count: report.count,
+        coverage: report.coverage,
+    };
+    Ok((reading, report, rows))
 }
 
 fn check_previous(storage: &mut Storage, state: &Access, first: &Sample<'_>) -> Result<(), Error> {

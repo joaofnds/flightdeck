@@ -1,4 +1,5 @@
 use std::cell::Cell;
+use std::os::unix::fs::DirBuilderExt;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -2243,7 +2244,53 @@ fn a_descriptor_reveal_rechecks_the_grant(cx: &mut TestAppContext) {
     harness.teardown();
 }
 
-fn descriptor_archive(label: &str) -> PathBuf {
+#[gpui::test]
+fn a_reveal_cannot_follow_a_replaced_recording(cx: &mut TestAppContext) {
+    // Substitute another authorized recording at the same path after drawing the button.
+    let mut harness = ControlHarness::setup(cx);
+    let driver = &mut harness.driver;
+    let trial = driver.open_descriptors("descriptor-original");
+    driver.result("process open 00000000000000000000000000000001:1001");
+    let old = recording_path("descriptor-moved");
+    std::fs::rename(&trial.root, old).unwrap();
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&trial.root)
+        .unwrap();
+    recording_files::overnight::write(&trial.recording, 10_000).unwrap();
+    descriptor_archive(&trial.root);
+
+    driver.click_descriptor("Reveal files");
+
+    driver.view.update(&mut driver.context, |page, _| {
+        assert!(!page.descriptor_shown("FD 7 · /hidden-path"));
+    });
+    harness.teardown();
+}
+
+#[gpui::test]
+fn opening_another_recording_conceals_the_same_held_process(cx: &mut TestAppContext) {
+    // Both recordings have identical process identities, run names and timestamps.
+    let mut harness = ControlHarness::setup(cx);
+    let driver = &mut harness.driver;
+    driver.open_descriptors("private-overnight");
+    let open = "process open 00000000000000000000000000000001:1001";
+    driver.result(open);
+    driver.click_descriptor("Reveal files");
+    assert!(driver.context.debug_bounds("Hide files").is_some());
+
+    driver.open_overnight("other-overnight", 10_000);
+    driver.result(open);
+
+    let process = &driver.page()["process"];
+    assert_eq!(process["detail"]["transfer"]["connections"], 0);
+    assert!(process["detail"].get("descriptors").is_none());
+    assert!(driver.context.debug_bounds("Reveal files").is_none());
+    assert!(driver.context.debug_bounds("Hide files").is_none());
+    harness.teardown();
+}
+
+fn descriptor_archive(root: &std::path::Path) {
     use recording_files::lifecycle::sensitive::descriptors::minutes::{
         Interval, Observation, Sample,
     };
@@ -2251,12 +2298,6 @@ fn descriptor_archive(label: &str) -> PathBuf {
         Coverage, Detail, Source, Store, rows,
     };
     use recording_files::retention::ClockReading;
-    use std::os::unix::fs::DirBuilderExt;
-    let root = recording_path(&format!("private-{label}"));
-    std::fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&root)
-        .unwrap();
     let held = upload_flow();
     let now = ClockReading {
         boot: held.place.boot,
@@ -2278,7 +2319,7 @@ fn descriptor_archive(label: &str) -> PathBuf {
         (Source::Files, 1, 7, file),
         (Source::Network, 2, 8, listener),
     ] {
-        let mut store = Store::start_minutes(&root, source, grant, &now).unwrap();
+        let mut store = Store::start_minutes(root, source, grant, &now).unwrap();
         let enrollment = store.enroll().unwrap();
         let mut bytes = Vec::with_capacity(1024);
         assert!(rows::append(&mut bytes, 1024, number, detail));
@@ -2303,7 +2344,6 @@ fn descriptor_archive(label: &str) -> PathBuf {
         store.save_minute(&enrollment, &now, &[tick]).unwrap();
         store.stop(&now).unwrap();
     }
-    root
 }
 
 fn revoke_files(trial: &crate::descriptor_trial::Trial) {
@@ -3440,7 +3480,10 @@ impl ControlDriver {
 
     fn load_overnight(&mut self, label: &str) -> PathBuf {
         let root = recording_path(label);
-        std::fs::create_dir(&root).unwrap();
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&root)
+            .unwrap();
         let files = root.join("files");
         recording_files::overnight::write(&files, 10_000).unwrap();
         self.clock_second.set(31_601);
@@ -3465,7 +3508,8 @@ impl ControlDriver {
         use recording_files::retention::ClockReading;
         use std::sync::Arc;
         let recording = self.open_overnight(label, 10_000);
-        let root = descriptor_archive(label);
+        let root = recording.parent().unwrap().to_owned();
+        descriptor_archive(&root);
         let trial = Arc::new(crate::descriptor_trial::Trial {
             recording,
             root,

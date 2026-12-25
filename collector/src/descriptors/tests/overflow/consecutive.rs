@@ -15,11 +15,10 @@ fn three_bursts_keep_one_lifetime_and_distinct_resources_across_rollover() {
     // Change the file and TCP endpoints on the same child each tick. Restart
     // after exit, then check the three holds and the entire lifetime.
     let mut child = Workload::new();
-    let (root, stores) = saved::grants("consecutive");
+    let (root, first, stores) = saved::with_recording("consecutive");
     let trial = Trial::new(stores, &mut [child.child()]).unwrap();
     let identity = trial.enrollment()[0].unwrap();
     let path = root.join("files");
-    let first = Recording::create_trial(&path).unwrap();
     let expected = record(&first, trial, identity, &mut child);
     drop(first);
     let reopened = Recording::open(&path).unwrap();

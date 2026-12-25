@@ -90,13 +90,9 @@ impl Archive {
         {
             return Err(Error::Denied);
         }
-        let verified = grant.filter(|id| *id != 0 && now.boot != 0);
         if let Some(state) = saved
-            && Some(state.grant) == verified
-            && state.boot == now.boot
-            && state.granted_ns <= state.earliest_ns
-            && state.earliest_ns <= state.last_ns
-            && state.last_ns <= now.continuous_ns
+            && Some(state.grant) == grant
+            && state.valid_at(now)
         {
             archive.access = Some(state);
             archive.change(now, period, state.stopped)?;
@@ -266,6 +262,27 @@ impl Archive {
             return Err(Error::Expired);
         }
         self.storage.reveal(&state, time, show)
+    }
+}
+
+impl Access {
+    fn check_sample(&self, sampled_ns: u64, floor: u64) -> Result<(), Error> {
+        if self.granted_ns.saturating_sub(sampled_ns) >= NANOSECONDS_PER_SECOND {
+            return Err(Error::Missing);
+        }
+        if floor.saturating_sub(sampled_ns) >= NANOSECONDS_PER_SECOND {
+            return Err(Error::Expired);
+        }
+        Ok(())
+    }
+
+    fn valid_at(&self, now: &ClockReading) -> bool {
+        self.grant != 0
+            && self.boot != 0
+            && self.boot == now.boot
+            && self.granted_ns <= self.earliest_ns
+            && self.earliest_ns <= self.last_ns
+            && self.last_ns <= now.continuous_ns
     }
 }
 

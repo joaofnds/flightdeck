@@ -46,7 +46,7 @@ pub struct History {
     pub(crate) opened: Option<Box<[Opened; 2]>>,
 }
 
-fn current_time() -> io::Result<ClockReading> {
+pub(crate) fn current_time() -> io::Result<ClockReading> {
     retention_reading(Timebase::read()?)
 }
 
@@ -213,6 +213,8 @@ fn capture<const N: usize>(
     let root = scratch::directory().join("descriptors");
     DirBuilder::new().mode(0o700).create(&root)?;
     let recording = root.join("files");
+    let ordinary =
+        Recording::create_trial(&recording).map_err(|error| io::Error::other(error.to_string()))?;
     let timebase = Timebase::read()?;
     let start = retention_reading(timebase)?;
     let mut files = Err("Off");
@@ -232,8 +234,6 @@ fn capture<const N: usize>(
     if !matches!(trial.enrollment(), [Ok(_)]) {
         return Err(io::Error::other("could not enroll the first child"));
     }
-    let ordinary =
-        Recording::create_trial(&recording).map_err(|error| io::Error::other(error.to_string()))?;
     let mut appender = capture_appender(&ordinary, &start)?;
     let history = capture_ticks(timebase, first, replay, &mut appender, &mut trial)?;
     // Both saves can outlast a child's control timeout. Only the scans need live children.

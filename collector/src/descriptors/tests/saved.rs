@@ -1,4 +1,5 @@
 use super::*;
+use recording_files::lifecycle::Recording;
 use recording_files::lifecycle::sensitive::Error;
 use recording_files::lifecycle::sensitive::descriptors::Store;
 use recording_files::retention::{ClockReading, RetentionPeriod};
@@ -10,14 +11,31 @@ pub(super) fn now() -> ClockReading {
 }
 
 pub(super) fn grants(name: &str) -> (PathBuf, [Store; 2]) {
+    let root = private_root(name);
+    let stores = allow(&root);
+    (root, stores)
+}
+
+pub(super) fn with_recording(name: &str) -> (PathBuf, Recording, [Store; 2]) {
+    let root = private_root(name);
+    let recording = Recording::create_trial(&root.join("files")).unwrap();
+    let stores = allow(&root);
+    (root, recording, stores)
+}
+
+fn private_root(name: &str) -> PathBuf {
     let root = scratch::directory().join(name);
     std::fs::DirBuilder::new()
         .mode(0o700)
         .create(&root)
         .unwrap();
-    let files = Store::start_minutes(&root, Source::Files, 1, &now()).unwrap();
-    let network = Store::start_minutes(&root, Source::Network, 2, &now()).unwrap();
-    (root, [files, network])
+    root
+}
+
+fn allow(root: &std::path::Path) -> [Store; 2] {
+    let files = Store::start_minutes(root, Source::Files, 1, &now()).unwrap();
+    let network = Store::start_minutes(root, Source::Network, 2, &now()).unwrap();
+    [files, network]
 }
 
 pub(super) fn reopen(root: &std::path::Path) -> [Store; 2] {

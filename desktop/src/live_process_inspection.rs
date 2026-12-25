@@ -588,7 +588,7 @@ impl LiveDashboard {
                 .filter(|access| access.0.recording == path)
                 .map(|access| Arc::clone(&access.0)),
             #[cfg(feature = "automation")]
-            reveal: panel.reveal,
+            reveal: panel.reveal.clone(),
             path: path.into(),
             kept_from: panel.kept_from,
             first_stamp: panel.first_stamp(),
@@ -847,6 +847,8 @@ impl Work {
         };
         let mut incident =
             Incident::for_process(&self.path, selection, member.boot, &member.identity)?;
+        #[cfg(feature = "automation")]
+        let history = self.held.and_then(|_| incident.descriptor_history());
         let mut held = self.held.map(|_| HeldSample::default());
         let mut observed = Observed::default();
         #[cfg(feature = "automation")]
@@ -875,15 +877,16 @@ impl Work {
                     && let Some(sample) = &mut held
                     && sample.transfer.is_some()
                     && let Some((place, identity, time)) = observation
-                    && let Some(trial) = &self.trial
+                    && let Some(history) = &history
                 {
-                    sample.descriptors = Some(descriptors::Page::read(
-                        trial,
+                    sample.descriptors = descriptors::Page::read(
+                        history,
+                        self.trial.as_deref(),
                         place,
                         identity,
                         time,
-                        self.reveal,
-                    ));
+                        self.reveal.as_ref(),
+                    );
                 }
                 return Ok(Some(Answer::Inspected(Box::new(Detail {
                     sampled: page.sampled,

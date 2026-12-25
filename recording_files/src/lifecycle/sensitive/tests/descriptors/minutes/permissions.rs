@@ -1,5 +1,201 @@
 use super::*;
+use crate::lifecycle::sensitive::descriptors::minutes::History;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::Path;
+
+fn recording(root: &Path) -> History {
+    let path = root.join("files");
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&path)
+        .unwrap();
+    let metadata = path.metadata().unwrap();
+    History::open(&path, (metadata.dev(), metadata.ino())).unwrap()
+}
+
+#[test]
+fn an_inaccessible_recording_cannot_prevent_withdrawal() {
+    // Break the ordinary directory before withdrawing the private permission.
+    use std::os::unix::fs::PermissionsExt;
+    let (scratch, _) = root();
+    let history = recording(&scratch.0);
+    let mut store = Store::allow_minutes(&scratch.0, Source::Files, &at(1)).unwrap();
+    save_pair(&mut store, &at(4)).unwrap();
+    drop(store);
+    let files = scratch.0.join("files");
+    std::fs::set_permissions(&files, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    Store::revoke_minutes(&scratch.0, Source::Files).unwrap();
+
+    std::fs::set_permissions(&files, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(!scratch.0.join("allow-files").exists());
+    assert_eq!(
+        std::fs::read_dir(scratch.0.join("trial-paths"))
+            .unwrap()
+            .count(),
+        0
+    );
+    let result = history.lookup(
+        Source::Files,
+        &at(5),
+        PLACE,
+        PROCESS,
+        SECOND,
+        |_, _| panic!(),
+    );
+    assert!(matches!(result, Err(Error::Denied)));
+}
+
+#[test]
+fn an_unremoved_minute_closes_the_newer_history_too() {
+    // Block the cleanup of the first batch. Keep the second batch readable on disk.
+    let (scratch, _) = root();
+    let history = recording(&scratch.0);
+    let mut store = Store::allow_minutes(&scratch.0, Source::Files, &at(1)).unwrap();
+    save_empty_list(&mut store, 2).unwrap();
+    save_empty_list(&mut store, 3).unwrap();
+    let key = scratch.0.join("trial-paths").join((2 * SECOND).to_string());
+    let copy = scratch.0.join("blocked");
+    std::fs::rename(&key, &copy).unwrap();
+    std::fs::create_dir(&key).unwrap();
+    let period = RetentionPeriod::from_seconds(60).unwrap();
+    assert_eq!(store.maintain(&at(62), period), Err(Error::PendingDeletion));
+    drop(store);
+    let place = Place {
+        tick: 3,
+        wall_ns: at(3).wall_ns,
+        ..PLACE
+    };
+
+    let result = history.lookup(
+        Source::Files,
+        &at(62),
+        place,
+        PROCESS,
+        3 * SECOND,
+        |_, _| panic!(),
+    );
+
+    assert!(matches!(result, Err(Error::PendingDeletion)));
+    std::fs::remove_dir(&key).unwrap();
+    std::fs::rename(copy, key).unwrap();
+    drop(Store::restore_minutes(&scratch.0, Source::Files, &at(62), period).unwrap());
+    // At 62 a scan late in second 2 could still be valid. By 63 the entire
+    // second has expired, even though cleanup removed the evidence of its time.
+    let expired = history.lookup(
+        Source::Files,
+        &at(63),
+        Place {
+            tick: 2,
+            wall_ns: at(2).wall_ns,
+            ..PLACE
+        },
+        PROCESS,
+        2 * SECOND,
+        |_, _| panic!(),
+    );
+    assert!(matches!(expired, Err(Error::Expired)));
+}
+
+#[test]
+fn inspecting_a_recording_never_creates_or_repairs_private_history() {
+    // Both an absent archive and a withdrawn permission are read-only cases.
+    let (scratch, _) = root();
+    let history = recording(&scratch.0);
+    let inspect = || {
+        history.lookup(
+            Source::Files,
+            &at(5),
+            PLACE,
+            PROCESS,
+            SECOND,
+            |_, _| panic!(),
+        )
+    };
+    assert!(inspect().unwrap().is_none());
+    assert!(!scratch.0.join("trial-paths").exists());
+    let mut store = Store::allow_minutes(&scratch.0, Source::Files, &at(1)).unwrap();
+    save_pair(&mut store, &at(4)).unwrap();
+    assert!(matches!(inspect(), Err(Error::Busy)));
+    drop(store);
+    let minute = scratch
+        .0
+        .join("trial-paths")
+        .join(LAST.first_ns.to_string());
+    let before = std::fs::read(&minute).unwrap();
+    std::fs::remove_file(scratch.0.join("allow-files")).unwrap();
+
+    assert!(matches!(inspect(), Err(Error::Denied)));
+    assert_eq!(std::fs::read(minute).unwrap(), before);
+}
+
+#[test]
+fn replacing_the_recording_cancels_the_held_and_the_new_read() {
+    // Keep the original inode alive. Try both the original and the replacement incident.
+    let (scratch, _) = root();
+    let original = recording(&scratch.0);
+    let mut store = Store::allow_minutes(&scratch.0, Source::Files, &at(1)).unwrap();
+    save_pair(&mut store, &at(4)).unwrap();
+    drop(store);
+    let (_, witness) = original
+        .lookup(Source::Files, &at(5), PLACE, PROCESS, SECOND, |_, _| {})
+        .unwrap()
+        .unwrap();
+    assert!(witness.valid());
+
+    std::fs::rename(scratch.0.join("files"), scratch.0.join("old")).unwrap();
+    let replacement = recording(&scratch.0);
+
+    assert!(!witness.valid());
+    for history in [original, replacement] {
+        let held = history.lookup(
+            Source::Files,
+            &at(5),
+            PLACE,
+            PROCESS,
+            SECOND,
+            |_, _| panic!(),
+        );
+        assert!(matches!(held, Err(Error::Denied)));
+    }
+}
+
+#[test]
+fn a_reopened_card_expires_from_the_first_instant_of_the_scan() {
+    // Compare fresh and cached reads on either side of the shorter cutoff.
+    for (period, limit) in [(60, 60), (86_400, 43_200)] {
+        let (scratch, _) = root();
+        let history = recording(&scratch.0);
+        let mut store = Store::allow_minutes(&scratch.0, Source::Files, &at(1)).unwrap();
+        save_pair(&mut store, &at(4)).unwrap();
+        store
+            .maintain(&at(4), RetentionPeriod::from_seconds(period).unwrap())
+            .unwrap();
+        drop(store);
+        let mut now = at(limit + 1);
+        now.continuous_ns = FIRST.first_ns + limit * SECOND - 1;
+        let mut found = Vec::new();
+        let (reading, witness) = history
+            .lookup(Source::Files, &now, PLACE, PROCESS, SECOND, |fd, detail| {
+                let Detail::File { path, .. } = detail else {
+                    panic!()
+                };
+                found.push((fd, path == MARKER));
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(reading.interval, FIRST);
+        assert_eq!(found, [(9, true)]);
+        assert_eq!(witness.check(&now, FIRST), Ok(()));
+        assert_eq!(witness.check(&at(1), FIRST), Err(Error::Denied));
+
+        now.continuous_ns += 1;
+
+        assert_eq!(witness.check(&now, FIRST), Err(Error::Expired));
+        let held = history.lookup(Source::Files, &now, PLACE, PROCESS, SECOND, |_, _| panic!());
+        assert!(matches!(held, Err(Error::Expired)));
+    }
+}
 
 fn restore(root: &Path, source: Source) -> Result<Store, Error> {
     Store::restore_minutes(root, source, &at(5), RetentionPeriod::DEFAULT)
@@ -132,11 +328,7 @@ fn a_damaged_permission_invalidates_an_open_hold() {
     ));
 }
 
-#[test]
-fn withdrawal_during_reveal_stops_at_the_first_row() {
-    // The callback itself can cancel permission. Do not serve the second file.
-    let (scratch, _) = root();
-    let mut store = Store::allow_minutes(&scratch.0, Source::Files, &at(1)).unwrap();
+fn save_two_files(store: &mut Store) {
     let mut bytes = one_file();
     bytes.reserve(128);
     assert!(rows::append(&mut bytes, 128, 10, FILE));
@@ -158,6 +350,42 @@ fn withdrawal_during_reveal_stops_at_the_first_row() {
     store
         .save_minute(&store.enroll().unwrap(), &at(2), &[sample])
         .unwrap();
+}
+
+#[test]
+fn a_reopened_card_stops_on_withdrawal_between_rows() {
+    // Remove the persisted grant after receiving the first descriptor.
+    let (scratch, _) = root();
+    let history = recording(&scratch.0);
+    let mut store = Store::allow_minutes(&scratch.0, Source::Files, &at(1)).unwrap();
+    save_two_files(&mut store);
+    drop(store);
+    let mut seen = Vec::new();
+
+    let result = history.lookup(
+        Source::Files,
+        &at(3),
+        PLACE,
+        PROCESS,
+        SECOND,
+        |number, _| {
+            seen.push(number);
+            if seen.len() == 1 {
+                std::fs::remove_file(scratch.0.join("allow-files")).unwrap();
+            }
+        },
+    );
+
+    assert_eq!(seen, [9]);
+    assert!(matches!(result, Err(Error::Denied)));
+}
+
+#[test]
+fn withdrawal_during_reveal_stops_at_the_first_row() {
+    // The callback itself can cancel permission. Do not serve the second file.
+    let (scratch, _) = root();
+    let mut store = Store::allow_minutes(&scratch.0, Source::Files, &at(1)).unwrap();
+    save_two_files(&mut store);
     let cancel = store.withdrawal().unwrap();
     let mut seen = Vec::new();
 

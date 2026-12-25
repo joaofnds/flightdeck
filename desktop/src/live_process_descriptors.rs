@@ -1,4 +1,4 @@
-//! A held observation from the controlled recording. Only the local process
+//! A held observation from the selected recording. Only the local process
 //! card can ask for text. Neither the command reply nor a queued click owns it.
 use std::cell::RefCell;
 use std::fmt::Write;
@@ -6,10 +6,9 @@ use std::sync::Arc;
 
 use gpui::{Context, Div, IntoElement, div, prelude::*, px};
 use recording_files::lifecycle::sensitive::Error;
-use recording_files::lifecycle::sensitive::descriptors::minutes::{Interval, Reading};
-use recording_files::lifecycle::sensitive::descriptors::{Detail, Source, Store, Witness};
+use recording_files::lifecycle::sensitive::descriptors::minutes::{History, Reading};
+use recording_files::lifecycle::sensitive::descriptors::{Detail, Source, Witness};
 use recording_files::read::Place;
-use recording_files::retention::RetentionPeriod;
 use recording_files::second::ProcessIdentity;
 use serde_json::{Value, json};
 
@@ -20,10 +19,11 @@ use crate::live_controls::action;
 
 const PAGE: usize = 8;
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) struct Reveal {
     source: Source,
     first: usize,
+    witness: Arc<Witness>,
 }
 
 pub(super) struct Page {
@@ -37,68 +37,78 @@ struct Snapshot {
     listeners: u32,
     local_sockets: u32,
     first: usize,
-    witness: Option<Witness>,
+    witness: Option<Arc<Witness>>,
     clock: fn() -> std::io::Result<recording_files::retention::ClockReading>,
     lines: RefCell<Vec<String>>,
 }
 
 impl Snapshot {
     fn read(
-        trial: &Trial,
+        history: &History,
+        trial: Option<&Trial>,
         source: Source,
         place: Place,
         identity: ProcessIdentity,
         time: u64,
-        reveal: Option<Reveal>,
+        reveal: Option<&Reveal>,
     ) -> Self {
-        let capture = match source {
+        let capture = trial.map_or(Ok(()), |trial| match source {
             Source::Files => trial.files,
             Source::Network => trial.network,
-        };
+        });
         let mut snapshot = Self {
             reading: Err("Unavailable"),
             listeners: 0,
             local_sockets: 0,
             first: 0,
             witness: None,
-            clock: trial.clock,
+            clock: trial.map_or(crate::descriptor_trial::current_time, |trial| trial.clock),
             lines: RefCell::default(),
         };
         if let Err(status) = capture {
             snapshot.reading = Err(status);
             return snapshot;
         }
-        let Ok(now) = (trial.clock)() else {
+        let Ok(now) = (snapshot.clock)() else {
             return snapshot;
         };
-        let selected = reveal.filter(|choice| choice.source == source);
+        let selected = reveal.filter(|choice| choice.source == source && choice.witness.valid());
         let mut index = 0;
-        let result = Store::restore_minutes(&trial.root, source, &now, RetentionPeriod::DEFAULT)
-            .and_then(|mut store| {
-                let report =
-                    store.lookup_interval(&now, place, identity, time, |number, detail| {
-                        match detail {
-                            Detail::Internet {
-                                transport: 6,
-                                state: Some(1),
-                                ..
-                            } => snapshot.listeners += 1,
-                            Detail::Local { .. } => snapshot.local_sockets += 1,
-                            _ => {}
-                        }
-                        if let Some(choice) = selected
-                            && index >= choice.first
-                            && snapshot.lines.get_mut().len() < PAGE
-                        {
-                            snapshot.first = choice.first;
-                            snapshot.lines.get_mut().push(line(number, detail));
-                        }
-                        index += 1;
-                    })?;
-                snapshot.witness = Some(store.witness()?);
-                Ok(report)
-            });
-        snapshot.finish(result)
+        let result = history.lookup(source, &now, place, identity, time, |number, detail| {
+            match detail {
+                Detail::Internet {
+                    transport: 6,
+                    state: Some(1),
+                    ..
+                } => snapshot.listeners += 1,
+                Detail::Local { .. } => snapshot.local_sockets += 1,
+                _ => {}
+            }
+            if let Some(choice) = selected
+                && index >= choice.first
+                && snapshot.lines.get_mut().len() < PAGE
+            {
+                snapshot.first = choice.first;
+                snapshot.lines.get_mut().push(line(number, detail));
+            }
+            index += 1;
+        });
+        match result {
+            Ok(Some((report, witness))) => {
+                if let Some(choice) = selected
+                    && !choice.witness.same_access(&witness)
+                {
+                    snapshot.lines.get_mut().clear();
+                }
+                snapshot.witness = Some(Arc::new(witness));
+                snapshot.finish(Ok(report))
+            }
+            Ok(None) => {
+                snapshot.reading = Err("Off");
+                snapshot
+            }
+            Err(error) => snapshot.finish(Err(error)),
+        }
     }
 
     fn finish(mut self, result: Result<Reading, Error>) -> Self {
@@ -120,15 +130,13 @@ impl Snapshot {
     // Recheck even after a worker completed and before drawing a cached page.
     fn current(&self) -> Result<Reading, &'static str> {
         let report = self.reading?;
-        let reason = if !self.witness.as_ref().is_some_and(Witness::valid) {
-            "Denied"
-        } else if let Ok(now) = (self.clock)() {
-            if current_at(report.interval, now.continuous_ns) {
-                return Ok(report);
-            }
-            "Expired"
-        } else {
-            "Unavailable"
+        let reason = match (&self.witness, (self.clock)()) {
+            (Some(witness), Ok(now)) => match witness.check(&now, report.interval) {
+                Ok(()) => return Ok(report),
+                Err(Error::Expired) => "Expired",
+                Err(_) => "Denied",
+            },
+            _ => "Unavailable",
         };
         self.lines.borrow_mut().clear();
         Err(reason)
@@ -183,15 +191,6 @@ impl Snapshot {
     }
 }
 
-// A cached reveal needs the whole scan to be in the past and its earliest
-// possible observation to be younger than the private twelve-hour limit.
-fn current_at(interval: Interval, now_ns: u64) -> bool {
-    now_ns >= interval.last_ns
-        && now_ns
-            .checked_sub(interval.first_ns)
-            .is_some_and(|age| age < 43_200_000_000_000)
-}
-
 fn line(number: i32, detail: Detail<'_>) -> String {
     use model::byte_display::append;
     let mut text = format!("FD {number} · ");
@@ -233,17 +232,31 @@ fn line(number: i32, detail: Detail<'_>) -> String {
 
 impl Page {
     pub(super) fn read(
-        trial: &Trial,
+        history: &History,
+        trial: Option<&Trial>,
         place: Place,
         identity: ProcessIdentity,
         time: u64,
-        reveal: Option<Reveal>,
-    ) -> Self {
-        Self {
-            files: Snapshot::read(trial, Source::Files, place, identity, time, reveal),
-            network: Snapshot::read(trial, Source::Network, place, identity, time, reveal),
-            offered: Arc::new(()),
+        reveal: Option<&Reveal>,
+    ) -> Option<Self> {
+        let files = Snapshot::read(history, trial, Source::Files, place, identity, time, reveal);
+        let network = Snapshot::read(
+            history,
+            trial,
+            Source::Network,
+            place,
+            identity,
+            time,
+            reveal,
+        );
+        if files.reading == Err("Off") && network.reading == Err("Off") {
+            return None;
         }
+        Some(Self {
+            files,
+            network,
+            offered: Arc::new(()),
+        })
     }
 
     pub(super) fn counts(&self) -> Value {
@@ -267,7 +280,7 @@ impl Page {
                 {
                     // Reread on the incident worker so a reveal rechecks the grant.
                     panel.detail = None;
-                    panel.reveal = next;
+                    panel.reveal.clone_from(&next);
                 }
             });
         }))
@@ -301,8 +314,15 @@ impl Page {
                 .child(note(snapshot.title(source, reading)));
             if let Ok(report) = reading
                 && report.count > 0
+                && let Some(witness) = &snapshot.witness
             {
-                let show = |first| Some(Reveal { source, first });
+                let show = |first| {
+                    Some(Reveal {
+                        source,
+                        first,
+                        witness: Arc::clone(witness),
+                    })
+                };
                 if lines.is_empty() {
                     row = row
                         .child(note(hidden))
@@ -359,18 +379,4 @@ impl LiveDashboard {
                 })
             })
     }
-}
-
-#[test]
-fn a_descriptor_reveal_expires_from_the_start_of_its_scan() {
-    // Check both edges with a nonzero scan duration so exchanging them fails.
-    let scan = Interval {
-        first_ns: 10,
-        last_ns: 20,
-    };
-
-    assert!(!current_at(scan, 19));
-    assert!(current_at(scan, 20));
-    assert!(current_at(scan, 43_200_000_000_009));
-    assert!(!current_at(scan, 43_200_000_000_010));
 }

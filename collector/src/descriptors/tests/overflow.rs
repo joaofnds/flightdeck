@@ -19,11 +19,10 @@ fn an_overflowing_exit_survives_restart_with_only_its_observed_resources() {
     // Split start and exec at the first page boundary. Delay the ordinary append
     // until the child exits, seal on restart, then inspect the original held tick.
     let mut child = Workload::new();
-    let (root, stores) = saved::grants("overflow");
+    let (root, first, stores) = saved::with_recording("overflow");
     let trial = Trial::new(stores, &mut [child.child()]).unwrap();
     let identity = trial.enrollment()[0].unwrap();
     let path = root.join("files");
-    let first = Recording::create_trial(&path).unwrap();
     let place = record_burst(&first, [3; 16], identity, Some(trial), &mut child);
     drop(first);
     let mut next = Workload::new();

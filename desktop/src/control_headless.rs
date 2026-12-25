@@ -127,9 +127,13 @@ fn trial_page(trial: &Arc<Trial>, replay: Replay) -> Result<String, String> {
 
 fn trial_pages(trial: &Arc<Trial>) -> Result<Pages, String> {
     let mut pages = open_pages(&trial.recording)?;
-    pages
-        .context
-        .update(|cx| cx.set_global(DescriptorAccess(Arc::clone(trial))));
+    // Only the exact-row check and capture diagnostics need the harness.
+    // History and restart use the same opener as --recording.
+    if trial.history.opened.is_some() || trial.files.is_err() || trial.network.is_err() {
+        pages
+            .context
+            .update(|cx| cx.set_global(DescriptorAccess(Arc::clone(trial))));
+    }
     trial_command(&mut pages, "navigate apps-dashboard")?;
 
     Ok(pages)

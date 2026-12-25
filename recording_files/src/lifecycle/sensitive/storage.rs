@@ -58,6 +58,7 @@ pub(super) struct Storage {
     directory: Directory,
     lock: Arc<Locked>,
     pub(super) identity: [u8; 17],
+    pub(super) recording: Option<(u64, u64)>,
     listing: Listing,
     pub(super) layout: Layout,
     pub(super) source: Source,
@@ -85,6 +86,11 @@ impl Source {
 
 impl Storage {
     pub fn open(parent: &Directory, source: Source, layout: Layout) -> Result<Self, Error> {
+        Self::ensure_directory(parent, source)?;
+        Self::existing(parent, source, layout)
+    }
+
+    fn ensure_directory(parent: &Directory, source: Source) -> Result<(), Error> {
         if !owned_private(parent.file())? {
             return Err(Error::Denied);
         }
@@ -96,7 +102,33 @@ impl Storage {
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
             Err(error) => return Err(error.into()),
         }
-        let directory = parent.open_real_directory(&name)?;
+        Ok(())
+    }
+
+    // Erasing private data must work even when the ordinary recording
+    // is missing, replaced by a link, or no longer owner-only.
+    pub(super) fn erase_minutes(parent: &Directory, source: Source) -> Result<(), Error> {
+        Self::ensure_directory(parent, source)?;
+        Self::locked(parent, source, Layout::Minutes)?.erase()
+    }
+
+    pub(super) fn existing(
+        parent: &Directory,
+        source: Source,
+        layout: Layout,
+    ) -> Result<Self, Error> {
+        let mut storage = Self::locked(parent, source, layout)?;
+        if layout == Layout::Minutes {
+            storage.recording = permission::recording(parent)?;
+        }
+        Ok(storage)
+    }
+
+    fn locked(parent: &Directory, source: Source, layout: Layout) -> Result<Self, Error> {
+        if !owned_private(parent.file())? {
+            return Err(Error::Denied);
+        }
+        let directory = parent.open_real_directory(&source.name())?;
         if !owned_private(directory.file())? {
             return Err(Error::Denied);
         }
@@ -121,6 +153,7 @@ impl Storage {
                 source,
             }),
             identity,
+            recording: None,
             listing: Listing::new(),
             layout,
             source,

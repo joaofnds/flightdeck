@@ -22,7 +22,7 @@ mod tests;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Parts {
-    root: (u64, u64),
+    pub(super) root: (u64, u64),
     held: Option<([u8; 16], u32)>,
     window: ReadWindow,
     files: Vec<Part>,

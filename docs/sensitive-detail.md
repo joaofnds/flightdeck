@@ -210,6 +210,21 @@ validates each complete observation before saving it and again before returning
 any rows. It rejects duplicate descriptor numbers, conflicting observations,
 and a scan outside the selected second.
 
+In an automation build, the ordinary saved-recording process card can also
+read those observations after the writer exits. At opt-in each permission
+records the device and inode of the private parent and its `files` directory.
+The [incident reader](../recording_files/src/read/incident.rs) checks the
+same recording through the last page. A copy of `files` has no private
+history. Copying its siblings too does not transfer permission. A standalone
+grant made before `files` existed cannot authorize a later recording.
+
+The card opens only existing archives. If a writer holds the lock, the card
+reports that source unavailable. The card never starts a scan, repairs a
+recording or deletes rows. A reveal applies only to the access record that
+offered it. Replacing the recording or withdrawing access invalidates a
+pending reveal. The installed app still excludes these controlled scans
+and reads.
+
 Each choice has a [writer](../collector/src/descriptors/trial/queue.rs) and
 four queue slots. Each slot holds up to two complete ticks within 4 MiB.
 The scanner tries to add a tick to the newest queued slot unless a save

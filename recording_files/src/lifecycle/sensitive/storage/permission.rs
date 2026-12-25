@@ -9,7 +9,22 @@ use std::os::unix::fs::MetadataExt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 
-const PERMISSION_BYTES: usize = 41;
+const PERMISSION_BYTES: usize = 57;
+
+// A standalone archive has no ordinary recording. Creating a "files" directory
+// later must never confer the right to inspect an earlier grant.
+pub(super) fn recording(parent: &Directory) -> Result<Option<(u64, u64)>, Error> {
+    let files = match parent.open_real_directory(&Name::text("files")) {
+        Ok(files) => files,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    if !owned_private(files.file())? {
+        return Err(Error::Denied);
+    }
+    let metadata = files.file().metadata()?;
+    Ok(Some((metadata.dev(), metadata.ino())))
+}
 
 pub(super) struct Locked {
     pub(super) _lock: RecordingLock,
@@ -79,8 +94,12 @@ impl Storage {
         bytes[..17].copy_from_slice(&self.identity);
         bytes[17..21].copy_from_slice(&self.lock.parent.file().metadata()?.uid().to_le_bytes());
         bytes[21..37].copy_from_slice(&grant.to_le_bytes());
-        let check = crc32c(&bytes[..37]);
-        bytes[37..].copy_from_slice(&check.to_le_bytes());
+        if let Some((device, inode)) = self.recording {
+            bytes[37..45].copy_from_slice(&device.to_le_bytes());
+            bytes[45..53].copy_from_slice(&inode.to_le_bytes());
+        }
+        let check = crc32c(&bytes[..53]);
+        bytes[53..].copy_from_slice(&check.to_le_bytes());
         Ok(bytes)
     }
 
@@ -123,6 +142,7 @@ impl Storage {
             parent: self.lock.parent.duplicate()?,
             name: self.lock.name(),
             expected: self.permission_bytes(grant)?,
+            recording: self.recording,
         }))
     }
 }
@@ -131,11 +151,15 @@ pub(in crate::lifecycle::sensitive) struct Permission {
     parent: Directory,
     name: Name,
     expected: [u8; PERMISSION_BYTES],
+    recording: Option<(u64, u64)>,
 }
 
 impl Permission {
     pub(in crate::lifecycle::sensitive) fn valid(&self) -> Result<bool, Error> {
-        Ok(read(&self.parent, &self.name)?.is_some_and(|(_, bytes)| bytes == self.expected))
+        Ok(
+            read(&self.parent, &self.name)?.is_some_and(|(_, bytes)| bytes == self.expected)
+                && recording(&self.parent)? == self.recording,
+        )
     }
 }
 

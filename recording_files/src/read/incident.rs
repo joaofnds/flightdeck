@@ -174,6 +174,16 @@ impl SampledCPU {
 }
 
 impl<'a> Incident<'a> {
+    /// Retain the same directory identity that the last incident page rechecks.
+    /// Use only after that page confirms the process and sample.
+    #[cfg(feature = "fixtures")]
+    #[must_use]
+    pub fn descriptor_history(
+        &self,
+    ) -> Option<crate::lifecycle::sensitive::descriptors::minutes::History> {
+        crate::lifecycle::sensitive::descriptors::minutes::History::open(self.path, self.parts.root)
+    }
+
     /// # Errors
     ///
     /// Refuses an invalid selection or a recording whose parts cannot be listed safely.

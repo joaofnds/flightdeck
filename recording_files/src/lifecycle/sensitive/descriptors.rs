@@ -30,12 +30,57 @@ pub struct Enrollment(Weak<()>);
 pub struct Witness {
     access: File,
     permission: Option<super::storage::Permission>,
+    state: Access,
+    recording: Option<(std::path::PathBuf, (u64, u64))>,
 }
 
 impl Witness {
+    fn read(storage: &super::Storage, state: Access) -> Result<Self, Error> {
+        let access = storage.marker()?;
+        let permission = storage.permission_witness(state.grant)?;
+        if storage.saved()? != Some(state) {
+            return Err(Error::Denied);
+        }
+        Ok(Self {
+            access,
+            permission,
+            state,
+            recording: None,
+        })
+    }
+
+    /// A queued reveal is good only for the access record that offered it.
+    #[must_use]
+    pub fn same_access(&self, other: &Self) -> bool {
+        let (Ok(first), Ok(second)) = (self.access.metadata(), other.access.metadata()) else {
+            return false;
+        };
+        first.dev() == second.dev() && first.ino() == second.ino() && self.valid()
+    }
+
+    pub fn check(&self, now: &ClockReading, interval: minutes::Interval) -> Result<(), Error> {
+        if !self.valid() || !self.state.valid_at(now) || interval.last_ns > now.continuous_ns {
+            return Err(Error::Denied);
+        }
+        if interval.first_ns
+            < self
+                .state
+                .earliest_ns
+                .max(super::earliest(now, self.state.period))
+        {
+            return Err(Error::Expired);
+        }
+        Ok(())
+    }
+
     #[must_use]
     pub fn valid(&self) -> bool {
-        self.access
+        self.recording.as_ref().is_none_or(|(path, expected)| {
+            path.symlink_metadata().is_ok_and(|metadata| {
+                metadata.is_dir() && (metadata.dev(), metadata.ino()) == *expected
+            })
+        }) && self
+            .access
             .metadata()
             .is_ok_and(|metadata| metadata.nlink() == 1)
             && self
@@ -185,13 +230,7 @@ impl Store {
     /// Ask after lookup. Every replacement of the access record cancels earlier witnesses.
     pub fn witness(&self) -> Result<Witness, Error> {
         let state = self.archive.access.ok_or(Error::Denied)?;
-        let access = self.archive.storage.marker()?;
-        let permission = self.archive.storage.permission_witness(state.grant)?;
-        if self.archive.storage.saved()? != Some(state) {
-            return Err(Error::Denied);
-        }
-
-        Ok(Witness { access, permission })
+        Witness::read(&self.archive.storage, state)
     }
 
     pub fn stop(&mut self, now: &ClockReading) -> Result<(), Error> {
@@ -261,13 +300,7 @@ impl Store {
             return Err(Error::Denied);
         }
 
-        if state.granted_ns.saturating_sub(sampled_ns) >= super::NANOSECONDS_PER_SECOND {
-            return Err(Error::Missing);
-        }
-        if state.earliest_ns.saturating_sub(sampled_ns) >= super::NANOSECONDS_PER_SECOND {
-            return Err(Error::Expired);
-        }
-
+        state.check_sample(sampled_ns, state.earliest_ns)?;
         Ok(state)
     }
 
