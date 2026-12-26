@@ -1566,6 +1566,15 @@ builds them in one profile and runs the window.
   `told::LINES` gives. A value the second lacks is `-`, so a missing reading never looks like a
   zero. A changed order or count of values takes a new version, and an app that does not know
   the version shows no newest second.
+- **Cores.** Right after the readings the process sends
+  [how busy each core was](../collector/src/files/told/cores.rs) in the same second, in whole
+  percent and in the order macOS numbers the cores. It tells of 64 at most.
+
+  ```text
+  cores 1 tick percent percent ...
+  ```
+
+  A core the second lacks is `-`, and a second that read none has no percent at all.
 - **Cleanup.** With progress enabled, the collector repeats the last completed retention
   pass after each append result and at shutdown. Until the first pass there is no report.
 

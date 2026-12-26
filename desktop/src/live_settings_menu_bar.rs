@@ -186,7 +186,7 @@ fn menu_bar_check(one: &ReadingChoice, form: Form) -> impl IntoElement {
         .debug_selector(move || selector)
         .role(gpui::Role::CheckBox)
         .aria_label(format!(
-            "{} as a {}",
+            "{}, {}",
             reading.name(),
             form.label().to_lowercase()
         ))
@@ -260,25 +260,35 @@ fn menu_bar_look_colors(one: &ReadingChoice) -> impl IntoElement {
         .child(div().flex().items_center().children(swatches))
         .child(menu_bar_look_other(one));
 
-    div().flex().flex_col().gap(px(4.0)).child(line).children(
-        menu_bar_paint_text(reading, one.paint).map(|text| {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(4.0))
+        .child(line)
+        .children(menu_bar_paint_text(one).map(|text| {
             div()
                 .pl(px(LABEL_WIDTH + 8.0))
                 .text_size(px(12.0))
                 .line_height(px(18.0))
                 .text_color(rgb(ink::LABEL))
                 .child(text)
-        }),
-    )
+        }))
 }
 
-/// When a reading by level changes its color, which no control says.
-fn menu_bar_paint_text(reading: Reading, paint: Paint) -> Option<&'static str> {
-    (paint == Paint::Level).then_some(match reading {
-        Reading::Memory => "Orange once macOS warns of memory, red once it is critical.",
-        Reading::Battery => "Orange from 20% down, red from 10% down.",
-        _ => "Orange from 80% up, red from 95% up.",
-    })
+/// What no control says of the color of `one`: when it changes by level, and what stays without
+/// the colors of the Apps.
+fn menu_bar_paint_text(one: &ReadingChoice) -> Option<&'static str> {
+    match (one.paint, one.reading) {
+        (Paint::Level, Reading::Memory) => {
+            Some("Orange once macOS warns of memory, red once it is critical.")
+        }
+        (Paint::Level, Reading::Battery) => Some("Orange from 20% down, red from 10% down."),
+        (Paint::Level, _) => Some("Orange from 80% up, red from 95% up."),
+        (Paint::Apps, _) if one.shows(Form::Cores) => {
+            Some("Cores stay in one color, since macOS doesn't say which app each one runs.")
+        }
+        (Paint::Apps | Paint::Ink | Paint::Fixed(_), _) => None,
+    }
 }
 
 /// One color to pick, as large as a control around it.
@@ -332,7 +342,8 @@ fn menu_bar_look_figures(one: &ReadingChoice) -> impl IntoElement {
     let reading = one.reading;
     let figures = reading.figures().iter().map(|figure| {
         let figure = *figure;
-        settings_control(id(reading, figure.label()), figure.label())
+        let part = format!("number {}", figure.label());
+        settings_control(id(reading, &part), figure.label())
             .picked(one.figure == figure)
             .child(figure.label())
             .on_click(changes(move |choice| {

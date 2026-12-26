@@ -72,6 +72,15 @@ fn a_form_chosen_again_goes() {
 }
 
 #[test]
+fn only_the_processor_has_a_bar_for_each_core() {
+    let takes = |reading: &Reading| reading.forms().any(|form| form == Form::Cores);
+
+    let taking: Vec<_> = Reading::ALL.iter().copied().filter(takes).collect();
+
+    assert_eq!(taking, [Reading::Processor]);
+}
+
+#[test]
 fn a_reading_without_an_end_takes_no_bar() {
     let mut fans = ReadingChoice::new(Reading::Fans);
 

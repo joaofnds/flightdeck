@@ -11,6 +11,7 @@ fn showing(share: Option<f64>, level: Level) -> Showing {
     Showing {
         reading: Reading::Processor,
         share,
+        cores: Vec::new(),
         level,
         number: Vec::new(),
         says: String::new(),

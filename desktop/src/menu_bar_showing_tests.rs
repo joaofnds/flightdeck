@@ -1,6 +1,8 @@
 //! Goal: the menu bar gives a reading as the window does, asks for attention only when it is due,
 //! and never gives a missing one as a zero.
 //! Method: each test tells of a second and compares what is said of one reading of it.
+use collector::files::told::Cores;
+
 use super::*;
 use crate::menu_bar_choice::Choice;
 use crate::menu_bar_recent::tests::recent;
@@ -28,6 +30,18 @@ mod the_processor {
     #[test]
     fn fills_the_share_of_its_cores_that_work() {
         assert_eq!(showing(Reading::Processor, &BUSY).share, Some(0.25));
+    }
+
+    #[test]
+    fn has_a_bar_for_each_core_where_the_user_wants_one() {
+        let mut choice = Choice::default();
+        choice.of_mut(Reading::Processor).toggle(Form::Cores);
+        let mut recent = recent(&BUSY);
+        recent.take_cores(&Cores::parse("cores 1 1 50 -").unwrap());
+
+        let showing = Showing::of(choice.of(Reading::Processor), true, &recent);
+
+        assert_eq!(showing.cores, [Some(0.5), None]);
     }
 
     #[test]

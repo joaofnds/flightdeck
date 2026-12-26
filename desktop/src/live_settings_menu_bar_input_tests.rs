@@ -5,6 +5,7 @@ use gpui::TestAppContext;
 
 use super::InputHarness;
 use crate::live_launch::menu_bar_choice;
+use crate::menu_bar_choice::reading::Figure;
 use crate::menu_bar_choice::{Choice, Form, GraphWidth, Names, Paint, Reading};
 
 /// The choice once `presses` were made in Settings, one after the other.
@@ -44,6 +45,22 @@ fn a_check_pressed_again_takes_the_reading_away(cx: &mut TestAppContext) {
     let choice = chosen(cx, &["menu-bar-Memory-Bar"]);
 
     let expected = usual(|choice| choice.of_mut(Reading::Memory).toggle(Form::Bar));
+    assert_eq!(choice, expected);
+}
+
+#[gpui::test]
+fn a_figure_of_an_open_reading_is_its_own(cx: &mut TestAppContext) {
+    let choice = chosen(
+        cx,
+        &[
+            "menu-bar-Processor-look",
+            "menu-bar-Processor-number Percent",
+        ],
+    );
+
+    let expected = usual(|choice| {
+        choice.of_mut(Reading::Processor).figure = Figure::Percent;
+    });
     assert_eq!(choice, expected);
 }
 

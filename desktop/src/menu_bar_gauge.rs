@@ -16,10 +16,10 @@ const RING_WIDTH: CGFloat = 3.0;
 /// The least a reading fills, in steps of half a point.
 const STEPS_MIN: f64 = 2.0;
 /// How much of the menu bar's ink shows how far a reading could reach, on any wallpaper.
-const GROUND_ALPHA: CGFloat = 0.18;
-const OUTLINE_ALPHA: CGFloat = 0.55;
+pub(super) const GROUND_ALPHA: CGFloat = 0.18;
+pub(super) const OUTLINE_ALPHA: CGFloat = 0.55;
 /// How long each dash of a missing reading's outline is, and each gap.
-const DASH: f64 = 2.0;
+pub(super) const DASH: f64 = 2.0;
 
 /// A bar or a ring.
 pub(super) struct Gauge {
@@ -178,7 +178,7 @@ pub(super) fn faded(ink: Ink, alpha: CGFloat) -> CFRetained<CGColor> {
 }
 
 /// A layer in `parent` that fills nothing by itself.
-fn shape_layer(parent: &CALayer) -> Retained<CAShapeLayer> {
+pub(super) fn shape_layer(parent: &CALayer) -> Retained<CAShapeLayer> {
     let layer = CAShapeLayer::new();
     layer.setFillColor(None);
     parent.addSublayer(&layer);

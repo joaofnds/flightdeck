@@ -1,4 +1,6 @@
 //! Where each part of the menu bar's item stands, from what the user chose. It draws nothing.
+use collector::files::told::CORES_MAX;
+
 use crate::menu_bar_choice::{Choice, Form, Names, Reading, Spacing, Text};
 use crate::menu_bar_showing::{Mac, widest};
 
@@ -15,6 +17,9 @@ const LETTERS_WIDTH: f64 = 6.0;
 const BAR_WIDTH: f64 = 8.0;
 /// Bars that stand alone need no more to be told apart.
 const BAR_WIDTH_ALONE: f64 = 7.0;
+/// The bar of one core, and the room to the next.
+pub(crate) const CORE_WIDTH: f64 = 2.0;
+const CORE_GAP: f64 = 1.0;
 /// The warning beside what the item shows, and the room after it.
 pub(crate) const MARK_WIDTH: f64 = 16.0;
 const MARK_GAP: f64 = 6.0;
@@ -118,6 +123,7 @@ impl Layout {
                     Form::Bar if bars_stand_alone(choice) => BAR_WIDTH_ALONE,
                     Form::Bar => BAR_WIDTH,
                     Form::Ring => HEIGHT,
+                    Form::Cores => cores_width(mac.cores),
                     Form::Number => {
                         let texts = widest(one, named.is_some(), mac);
                         number_width(&texts, one.figure.lines(), choice.text, ruler)
@@ -138,6 +144,26 @@ impl Layout {
             pieces: row.pieces,
         }
     }
+}
+
+/// How much room a bar for each of `cores` takes, for as many as the recorder tells of.
+fn cores_width(cores: u64) -> f64 {
+    let told = usize::try_from(cores).unwrap_or(CORES_MAX);
+    core_left(told.clamp(1, CORES_MAX)) - CORE_GAP
+}
+
+/// How many cores have a bar in `width`.
+pub(crate) fn cores_within(width: f64) -> usize {
+    let cores = (0..CORES_MAX).take_while(|core| core_left(*core) < width);
+    cores.count()
+}
+
+/// How far the bar of `core` stands from the first.
+pub(crate) fn core_left(core: usize) -> f64 {
+    let Ok(core) = u16::try_from(core) else {
+        unreachable!("the recorder tells of far fewer cores than {core}");
+    };
+    f64::from(core) * (CORE_WIDTH + CORE_GAP)
 }
 
 /// How wide the widest of `texts` is, one of which stands on each of `lines`.

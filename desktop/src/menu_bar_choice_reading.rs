@@ -83,7 +83,11 @@ impl Reading {
             Self::Processor | Self::Memory | Self::Graphics | Self::Battery
         );
         let forms = Form::ALL.iter().copied();
-        forms.filter(move |form| ends || !matches!(form, Form::Bar | Form::Ring))
+        forms.filter(move |form| match form {
+            Form::Bar | Form::Ring => ends,
+            Form::Cores => self == Self::Processor,
+            Form::Number | Form::Graph => true,
+        })
     }
 
     /// The figures its number can give, the usual one first.
@@ -144,18 +148,27 @@ impl Reading {
 pub(crate) enum Form {
     Bar,
     Ring,
+    /// A thin bar for each core.
+    Cores,
     Number,
     Graph,
 }
 
 impl Form {
     /// In the order they stand in beside each other.
-    pub(crate) const ALL: &'static [Self] = &[Self::Bar, Self::Ring, Self::Number, Self::Graph];
+    pub(crate) const ALL: &'static [Self] = &[
+        Self::Bar,
+        Self::Ring,
+        Self::Cores,
+        Self::Number,
+        Self::Graph,
+    ];
 
     pub(crate) const fn label(self) -> &'static str {
         match self {
             Self::Bar => "Bar",
             Self::Ring => "Ring",
+            Self::Cores => "Cores",
             Self::Number => "Number",
             Self::Graph => "Graph",
         }

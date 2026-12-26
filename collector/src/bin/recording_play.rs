@@ -19,7 +19,7 @@ use std::process::ExitCode;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use collector::files::told::{self, LINE_BYTES_MAX, Progress, Readings, Reason};
+use collector::files::told::{self, Cores, LINE_BYTES_MAX, Progress, Readings, Reason};
 use recording_files::stated::{TEXT_BYTES_MAX, Writing};
 
 /// The arguments one run reads: three flags with a value and one without.
@@ -244,6 +244,7 @@ impl Playing {
             let mut buffer = [0; LINE_BYTES_MAX];
             tell(self.progress.encode(&mut buffer))?;
             tell(Readings::of(self.writing.written()).encode(&mut buffer))?;
+            tell(Cores::of(self.writing.written()).encode(&mut buffer))?;
         }
         Ok(())
     }

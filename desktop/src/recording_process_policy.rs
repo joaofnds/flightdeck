@@ -2,7 +2,7 @@
 //! since the app began supervising, so a test steps them as it likes.
 use std::time::Duration;
 
-use collector::files::told::{self, Progress, Readings, Reason};
+use collector::files::told::{self, Cores, Progress, Readings, Reason};
 use recording_files::lifecycle::Cleanup;
 
 use crate::menu_bar_recent::Recent;
@@ -178,6 +178,8 @@ impl Policy {
             told.report(now, latest, unsaved);
         } else if let Some(readings) = Readings::parse(line) {
             recent.take(now, &readings);
+        } else if let Some(cores) = Cores::parse(line) {
+            recent.take_cores(&cores);
         } else if let Some(pass) = told::cleanup_parse(line) {
             *cleanup = Some(pass);
         } else if line == told::UNSAVED {

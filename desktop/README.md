@@ -108,8 +108,8 @@ the window again on the page, the range and the hold the closed one was left on.
 app puts no item in the menu bar until `menu-bar` puts it there and answers whether it stands in
 the bar, the titles of its menu, its `width` in points, under `says` what it tells a pointer that
 rests on it, which begins with what is wrong while it bears its warning sign, and under `shows` what
-it shows. That is each of its `readings`, with how full its bar is, its number and its words, what
-each App has of those it shows `by_app`, and its `graphs`. A graph stands as `plots` says of the
+it shows. That is each of its `readings`, with how full its bar is, how busy each core is where it
+shows them, its number and its words, what each App has of those it shows `by_app`, and its `graphs`. A graph stands as `plots` says of the
 page's charts, with every layer from the lowest up under `layers`, each with its color and its
 newest reading. `menu-bar choice` answers what the user chose for it to show, and `menu-bar choose
 JSON` has it show what such an answer says, with what the JSON leaves out as Flightdeck ships it.

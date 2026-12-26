@@ -2,7 +2,7 @@
 use std::collections::VecDeque;
 use std::time::Duration;
 
-use collector::files::told::Readings;
+use collector::files::told::{Cores, Readings};
 use recording_files::lines::Line;
 
 use crate::menu_bar_popover::NOW_SECONDS;
@@ -13,6 +13,8 @@ use crate::menu_bar_popover::NOW_SECONDS;
 pub(crate) struct Recent {
     /// By their ticks, the oldest first, of the last `NOW_SECONDS` ticks.
     readings: VecDeque<Readings>,
+    /// How busy each core was in those of the ticks that told it.
+    cores: VecDeque<Cores>,
     /// The moment the newest was told.
     told: Duration,
 }
@@ -23,11 +25,27 @@ impl Recent {
         let goes_on = |last: &Readings| last.tick < readings.tick;
         if !self.readings.back().is_none_or(goes_on) {
             self.readings.clear();
+            self.cores.clear();
         }
         self.readings.push_back(*readings);
         self.readings
             .retain(|held| readings.tick - held.tick < NOW_SECONDS);
+        self.cores
+            .retain(|held| readings.tick - held.tick < NOW_SECONDS);
         self.told = now;
+    }
+
+    /// Takes how busy each core was in the second told last, whose readings come first.
+    pub(crate) fn take_cores(&mut self, cores: &Cores) {
+        let newest = self.readings.back();
+        let of_newest = newest.is_some_and(|newest| newest.tick == cores.tick);
+        let taken = self
+            .cores
+            .back()
+            .is_some_and(|last| last.tick == cores.tick);
+        if of_newest && !taken {
+            self.cores.push_back(*cores);
+        }
     }
 
     /// Whether what it holds stands for the Mac at `now`.
@@ -49,6 +67,20 @@ impl Recent {
             .filter_map(|readings| readings.value(line));
         let (sum, count) = read.fold((0.0, 0_u32), |(sum, count), value| (sum + value, count + 1));
         (count > 0).then(|| sum / f64::from(count))
+    }
+
+    /// The share each core was busy for over the seconds that read it, none for one that none did.
+    pub(crate) fn cores(&self) -> Vec<Option<f64>> {
+        let told = self.cores.iter().map(|cores| cores.busy_percents().len());
+        let share = |core: usize| {
+            let seconds = self.cores.iter();
+            let read = seconds.filter_map(|cores| *cores.busy_percents().get(core)?);
+            let (sum, count) = read.fold((0.0, 0_u32), |(sum, count), percent| {
+                (sum + f64::from(percent), count + 1)
+            });
+            (count > 0).then(|| sum / f64::from(count) / 100.0)
+        };
+        (0..told.max().unwrap_or(0)).map(share).collect()
     }
 
     /// The newest reading of `line`, none where no second held has one.

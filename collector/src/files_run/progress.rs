@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use collector::clock::Timebase;
 use collector::diagnostics;
-use collector::files::told::{self, Progress, Readings, Reason};
+use collector::files::told::{self, Cores, Progress, Readings, Reason};
 use recording_files::lifecycle::{ChildBuild, Cleanup, Outcome, Sealer};
 use recording_files::second::Second;
 
@@ -120,7 +120,9 @@ impl Reporter {
         assert_eq!(second.tick.tick, self.current.appended);
         if self.requested {
             second.machine.sort_unstable_by_key(|value| value.series);
-            send(&[Readings::of(second).encode(&mut [0; told::LINE_BYTES_MAX])]);
+            let mut buffer = [0; told::LINE_BYTES_MAX];
+            send(&[Readings::of(second).encode(&mut buffer)]);
+            send(&[Cores::of(second).encode(&mut buffer)]);
         }
     }
 
@@ -277,7 +279,10 @@ mod tests {
 
         reporter.readings_to(&mut second, |parts| lines.push(parts.concat()));
 
-        assert_eq!(lines, ["readings 1 1 5 - - - 8e0 - - - - - - - - - -"]);
+        assert_eq!(
+            lines,
+            ["readings 1 1 5 - - - 8e0 - - - - - - - - - -", "cores 1 1"]
+        );
     }
 
     #[test]

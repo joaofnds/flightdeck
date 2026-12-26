@@ -856,6 +856,19 @@ mod the_last_seconds {
     }
 
     #[test]
+    fn hold_what_each_core_did() {
+        // Goal: the menu bar shows each core without reading the files.
+        // Method: tell of one second as the recorder does, its cores after its readings.
+        let mut policy = running_since(Duration::ZERO);
+        policy.told(SECOND, READ);
+        policy.told(SECOND, "cores 1 7 25 100");
+
+        let recent = policy.recent(SECOND).unwrap();
+
+        assert_eq!(recent.cores(), [Some(0.25), Some(1.0)]);
+    }
+
+    #[test]
     fn stand_for_nothing_once_the_process_falls_silent() {
         // Goal: the menu bar never shows an old second as now.
         // Method: tell of one second and ask for it more than five seconds on.

@@ -5,7 +5,7 @@ use recording_files::lines::Line;
 use crate::live_board_format::{ChartFormat, Format, whole};
 use crate::live_graph_readings::line_units;
 use crate::menu_bar_choice::reading::Figure;
-use crate::menu_bar_choice::{Reading, ReadingChoice};
+use crate::menu_bar_choice::{Form, Reading, ReadingChoice};
 use crate::menu_bar_recent::Recent;
 
 /// Stands in the place of a number nobody read.
@@ -27,6 +27,9 @@ pub(crate) struct Showing {
     /// How full its bar and its ring are, from 0 to 1. None where nobody read it, and where it has
     /// no end.
     pub share: Option<f64>,
+    /// How busy each core was, from 0 to 1, where it shows a bar for each. None for one nobody
+    /// read.
+    pub cores: Vec<Option<f64>>,
     pub level: Level,
     /// Its number, a line for each way where it has one for each.
     pub number: Vec<String>,
@@ -57,9 +60,11 @@ impl Showing {
     pub(crate) fn of(choice: &ReadingChoice, named: bool, recent: &Recent) -> Self {
         let reading = choice.reading;
         let share = share(reading, recent);
+        let cores = choice.shows(Form::Cores).then(|| recent.cores());
         Self {
             reading,
             share,
+            cores: cores.unwrap_or_default(),
             level: level(reading, share, recent),
             number: number(choice, named, recent),
             says: says(choice, recent).unwrap_or_else(|| "no reading".to_owned()),

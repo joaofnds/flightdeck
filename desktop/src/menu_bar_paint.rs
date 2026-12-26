@@ -32,6 +32,16 @@ impl Ink {
         }
     }
 
+    /// What draws a reading of `level` in `paint`, none for one in the colors of its Apps.
+    pub(crate) const fn paint(self, paint: Paint, level: Level) -> Option<u32> {
+        match paint {
+            Paint::Apps => None,
+            Paint::Level => Some(self.level(level)),
+            Paint::Ink => Some(self.color()),
+            Paint::Fixed(color) => Some(color),
+        }
+    }
+
     /// What draws a reading that asks for as much attention as `level`.
     pub(crate) const fn level(self, level: Level) -> u32 {
         match (level, self) {
@@ -83,19 +93,14 @@ pub(crate) fn slices(
     let Some(share) = showing.share else {
         return Vec::new();
     };
-    let whole = |color| {
-        vec![Slice {
-            color,
-            from: 0.0,
-            to: share,
-        }]
+    let Some(color) = ink.paint(paint, showing.level) else {
+        return slices_by_app(share, apps.unwrap_or_default());
     };
-    match paint {
-        Paint::Ink => whole(ink.color()),
-        Paint::Level => whole(ink.level(showing.level)),
-        Paint::Fixed(color) => whole(color),
-        Paint::Apps => slices_by_app(share, apps.unwrap_or_default()),
-    }
+    vec![Slice {
+        color,
+        from: 0.0,
+        to: share,
+    }]
 }
 
 fn slices_by_app(share: f64, apps: &[AppShare]) -> Vec<Slice> {

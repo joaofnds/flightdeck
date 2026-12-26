@@ -23,7 +23,7 @@ mod tests {
 
     use std::os::unix::process::CommandExt;
 
-    use collector::files::told::{PROGRESS_ENV, PROTOCOL, Progress, Readings, Reason};
+    use collector::files::told::{Cores, PROGRESS_ENV, PROTOCOL, Progress, Readings, Reason};
     use recording_files::full_disk::{Disk, fill, free};
     use recording_files::lifecycle::Recording;
     use recording_files::parts::Parts;
@@ -158,6 +158,16 @@ mod tests {
         assert!(last.value(Line::MemoryTotal).unwrap() > 0.0);
         assert!(last.value(Line::LogicalCpus).unwrap() >= 1.0);
         assert!(last.value(Line::CpuBusySum).unwrap() > 0.0);
+        let cores = told.lines().filter_map(Cores::parse).next_back().unwrap();
+        let count = last.value(Line::LogicalCpus);
+        assert_eq!(cores.tick, last.tick);
+        assert_eq!(
+            count,
+            u32::try_from(cores.busy_percents().len())
+                .ok()
+                .map(f64::from)
+        );
+        assert!(cores.busy_percents().iter().all(Option::is_some));
     }
 
     #[test]

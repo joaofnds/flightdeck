@@ -10,6 +10,7 @@ use objc2_app_kit::{NSAutoresizingMaskOptions, NSColor, NSImageScaling, NSImageV
 use objc2_core_foundation::{CGFloat, CGPoint, CGRect, CGSize};
 use objc2_quartz_core::{CAMediaTimingFunction, CATransaction, kCAMediaTimingFunctionEaseOut};
 
+use super::core_bars::CoreBars;
 use super::gauge::{Gauge, Shape};
 use super::ink_of;
 use super::letters::{Words, symbol};
@@ -44,6 +45,7 @@ enum Drawn {
     Letters(Vec<Words>),
     Symbol(Retained<NSImageView>),
     Gauge(Reading, Gauge),
+    Cores(Reading, CoreBars),
     Number(Reading, Vec<Words>),
     Graph(Reading, Retained<PlotView>),
 }
@@ -175,6 +177,7 @@ impl StripView {
             Part::Form(reading, Form::Ring) => {
                 Drawn::Gauge(reading, Gauge::new(parent, Shape::Ring, room))
             }
+            Part::Form(reading, Form::Cores) => Drawn::Cores(reading, CoreBars::new(parent, room)),
             Part::Form(reading, Form::Number) => {
                 let rows = choice.of(reading).figure.lines();
                 let look = (number_size(rows), choice.text);
@@ -264,7 +267,9 @@ impl Strip {
             drawn,
         } = self;
         for drawn in drawn {
-            let (Drawn::Gauge(reading, _) | Drawn::Number(reading, _)) = drawn else {
+            let (Drawn::Gauge(reading, _) | Drawn::Cores(reading, _) | Drawn::Number(reading, _)) =
+                drawn
+            else {
                 continue;
             };
             let mut showings = shown.showings.iter();
@@ -277,6 +282,13 @@ impl Strip {
                     let paint = choice.of(*reading).paint;
                     gauge.fill(&slices(showing, paint, ink, apps));
                     gauge.track(choice.track, ink, showing.share.is_none());
+                }
+                Drawn::Cores(reading, cores) => {
+                    let paint = choice.of(*reading).paint;
+                    // No reading says which App a core ran.
+                    let color = ink.paint(paint, showing.level).unwrap_or(ink.color());
+                    cores.fill(&showing.cores, color);
+                    cores.track(choice.track, ink);
                 }
                 Drawn::Number(_, lines) => {
                     for (line, text) in lines.iter_mut().zip(&showing.number) {
@@ -303,7 +315,7 @@ impl Strip {
                     view.setContentTintColor(paint.as_deref());
                 }
                 Drawn::Graph(_, plot) => plot.track(self.choice.track, ink),
-                Drawn::Gauge(..) => {}
+                Drawn::Gauge(..) | Drawn::Cores(..) => {}
             }
         }
     }
@@ -317,6 +329,7 @@ impl Strip {
                     }
                 }
                 Drawn::Gauge(_, gauge) => gauge.scale(scale),
+                Drawn::Cores(_, cores) => cores.scale(scale),
                 Drawn::Symbol(_) | Drawn::Graph(..) => {}
             }
         }
@@ -333,6 +346,7 @@ impl Drawn {
             }
             Self::Symbol(view) => view.removeFromSuperview(),
             Self::Gauge(_, gauge) => gauge.remove(),
+            Self::Cores(_, cores) => cores.remove(),
             Self::Graph(_, plot) => plot.removeFromSuperview(),
         }
     }

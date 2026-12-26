@@ -918,13 +918,16 @@ things follow, the last two by inference:
    - [The choice](../desktop/src/menu_bar_choice.rs) is of nine readings, each as a bar, a ring, a
      number or a graph, in any order, by App where the recording has Apps for it, in the menu bar's
      own ink, in a color of the user's own, or in one that turns orange and red as the reading runs
-     high. iStat Menus and Stats offer the same forms. Two of theirs are left out: a bar for each
-     core, which 18 cores leave no room for, and an item of its own for each reading, since macOS
-     hides whole items where the notch leaves no room.
+     high. iStat Menus and Stats offer the same forms. An item of its own for each reading, which
+     both have, is left out, since macOS hides whole items where the notch leaves no room.
+   - The processor also has a bar for each core. They are two points wide and one apart, so the 18
+     of an M5 Pro take less room than a graph. They are in one color even by App, since no reading
+     says which App a core ran. All of them are [one path](../desktop/src/menu_bar_core_bars.rs) on
+     one layer, since what macOS charges for is a layer that changes.
    - A reading without an end, such as a temperature or a disk's traffic, takes no bar and no ring,
      since a full one would mean nothing.
-   - A bar that nobody read is a dashed outline, a number a dash, and a graph stays empty. A bar of
-     zero has a foot of one point, so the two never look alike.
+   - A bar that nobody read is a dashed outline, a core a dashed line, a number a dash, and a graph
+     stays empty. A bar of zero has a foot of one point, so the two never look alike.
    - The bars, rings and numbers give the mean of the last five seconds, since one second jumps
      about, and change every two unless the user wants another pace. A number keeps the room of its
      widest value, so that nothing beside it moves.

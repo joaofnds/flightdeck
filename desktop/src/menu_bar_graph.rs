@@ -253,11 +253,8 @@ pub(crate) fn paint(
     (choice, style): (&ReadingChoice, GraphStyle),
     (ink, level): (Ink, Level),
 ) {
-    let color = match choice.paint {
-        Paint::Apps => return,
-        Paint::Ink => ink.color(),
-        Paint::Level => ink.level(level),
-        Paint::Fixed(color) => color,
+    let Some(color) = ink.paint(choice.paint, level) else {
+        return;
     };
     let fill = match style {
         GraphStyle::Area => FILL_AREA,

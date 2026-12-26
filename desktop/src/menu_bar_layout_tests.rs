@@ -80,6 +80,18 @@ fn a_number_keeps_the_room_of_its_widest() {
 }
 
 #[test]
+fn a_bar_for_each_core_takes_two_points_and_one_between() {
+    let layout = laid(&choice(&[(Reading::Processor, Form::Cores)]));
+
+    assert_eq!(spans(&layout), [(6.0, 6.0), (16.0, 53.0)]);
+}
+
+#[test]
+fn a_room_holds_as_many_cores_as_it_was_laid_out_for() {
+    assert_eq!(cores_within(cores_width(18)), 18);
+}
+
+#[test]
 fn two_ways_stand_one_over_the_other() {
     // "↓ 888 MB/s" has ten characters of 4.5 points.
     let layout = laid(&choice(&[(Reading::Network, Form::Number)]));

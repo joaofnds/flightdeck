@@ -83,6 +83,70 @@ fn the_newest_is_that_of_the_last_second_with_one() {
     assert_eq!(recent.newest(Line::GpuActive), Some(20.0));
 }
 
+mod each_core {
+    use super::*;
+
+    /// How busy each core was over ticks that told `lines` after their readings.
+    fn cores(lines: &[(u64, &str)]) -> Vec<Option<f64>> {
+        let mut recent = Recent::default();
+        for (tick, busy) in lines {
+            recent.take(Duration::ZERO, &readings(*tick, &[]));
+            if let Some(cores) = Cores::parse(&format!("cores 1 {busy}")) {
+                recent.take_cores(&cores);
+            }
+        }
+        recent.cores()
+    }
+
+    #[test]
+    fn has_the_mean_of_its_own_seconds() {
+        let cores = cores(&[(1, "1 0 100"), (2, "2 50 50")]);
+
+        assert_eq!(cores, [Some(0.25), Some(0.75)]);
+    }
+
+    #[test]
+    fn that_a_second_lacks_has_the_mean_of_the_others() {
+        assert_eq!(cores(&[(1, "1 30"), (2, "2 -")]), [Some(0.3)]);
+    }
+
+    #[test]
+    fn that_no_second_read_is_missing() {
+        assert_eq!(cores(&[(1, "1 30 -")]), [Some(0.3), None]);
+    }
+
+    #[test]
+    fn counts_no_second_from_before_a_long_gap() {
+        assert_eq!(cores(&[(1, "1 90"), (9, "9 10")]), [Some(0.1)]);
+    }
+
+    #[test]
+    fn is_unknown_once_the_seconds_that_told_it_passed() {
+        assert_eq!(cores(&[(1, "1 90"), (9, "")]), []);
+    }
+
+    #[test]
+    fn begins_afresh_with_a_recorder_that_counts_from_the_start_again() {
+        assert_eq!(cores(&[(3, "3 90"), (1, "1 10")]), [Some(0.1)]);
+    }
+
+    #[test]
+    fn told_twice_counts_once() {
+        let mut recent = Recent::default();
+        recent.take(Duration::ZERO, &readings(1, &[]));
+
+        recent.take_cores(&Cores::parse("cores 1 1 90").unwrap());
+        recent.take_cores(&Cores::parse("cores 1 1 10").unwrap());
+
+        assert_eq!(recent.cores(), [Some(0.9)]);
+    }
+
+    #[test]
+    fn of_another_second_than_the_newest_is_left_out() {
+        assert_eq!(cores(&[(2, "1 90")]), []);
+    }
+}
+
 mod what_was_told {
     use super::*;
 

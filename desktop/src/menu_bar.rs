@@ -31,6 +31,8 @@ use strip::StripView;
 #[cfg(feature = "automation")]
 #[path = "menu_bar_controls.rs"]
 mod controls;
+#[path = "menu_bar_core_bars.rs"]
+mod core_bars;
 #[path = "menu_bar_gauge.rs"]
 mod gauge;
 #[path = "menu_bar_letters.rs"]
