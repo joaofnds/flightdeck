@@ -1,6 +1,6 @@
-//! Reads on over a range that slides, as the minute a graph draws all day does. The readings held of
-//! it stay, and only those after them come from the files, which then cost no more over a longer
-//! range.
+//! Reads on over a range that slides, as the minute a graph draws all day does. The readings held
+//! of it stay, and only those after them come from the files, which then cost no more over a
+//! longer range.
 use std::ops::Range;
 use std::path::Path;
 use std::sync::Arc;
