@@ -199,7 +199,7 @@ fn check(recording: &Recording, tick: u64, part: u32, count: usize, before: usiz
     let mut decoded = DecodedFile::new();
     for index in 0..count.div_ceil(BLOCK_EVENTS) {
         let file = File::open(path.join(index.to_string())).unwrap();
-        let recovered = reader.read(&file, &mut decoded);
+        let recovered = reader.read_journal(&file, &mut decoded);
         assert!(recovered.header);
         assert_eq!(recovered.unreadable, None);
         assert!(!recovered.stopped_early);
@@ -506,7 +506,8 @@ fn the_writer_returns_all_snapshot_room_before_encoding_the_first_page() {
             .join("trial-events")
             .join(format!("{}.{tick}.1/0", name.as_str()));
         let mut decoded = DecodedFile::new();
-        let recovered = OpenFileReader::new().read(&File::open(path).unwrap(), &mut decoded);
+        let recovered =
+            OpenFileReader::new().read_journal(&File::open(path).unwrap(), &mut decoded);
         assert!(recovered.header);
         assert!(!recovered.stopped_early);
         assert_eq!(decoded.events.len(), 1);

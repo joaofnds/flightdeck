@@ -1532,3 +1532,143 @@ fn a_reader_refuses_network_bytes_without_a_positive_interval() {
     assert_eq!(read_tick(None), 0);
     assert_eq!(read_tick(Some(0)), 0);
 }
+
+fn journal_bytes(run: &[u8]) -> Vec<u8> {
+    let mut records = super::RecordWriter::new();
+    let mut bytes = Vec::new();
+    let mut second = Second::new();
+    second.tick.wall_ns = MINUTE_NS;
+    second.tick.tick = 1;
+    records.header(&header(), &mut bytes).unwrap();
+    records
+        .item(&mut bytes, |out| {
+            super::tick_encode(&second, out)?;
+            out.bytes(run)
+        })
+        .unwrap();
+    records.flush_piece(super::PIECE_LAST, &mut bytes).unwrap();
+    bytes
+}
+
+#[test]
+fn only_a_journal_read_takes_a_run_of_events() {
+    // Decode literal rows for a reused PID across the unsigned wrap, then
+    // use the same reader on those bytes as an ordinary recording.
+    let bytes = journal_bytes(&[13, 2, 42, 2, 3, 4, 5, 0, 2, 0, 6, 8, 10, 0, 1, 7]);
+    let mut reader = OpenFileReader::new();
+    let mut file = DecodedFile::new();
+
+    let page = reader.read_journal(&bytes[..], &mut file);
+
+    assert!(!page.stopped_early);
+    assert_eq!(file.events.len(), 2);
+    assert_eq!(file.events[0].number, 42);
+    assert_eq!(file.tables.processes[0].identity.unique_id, u64::MAX - 1);
+    assert_eq!(file.events[1].number, 43);
+    assert_eq!(file.events[1].coalition, 7);
+    assert_eq!(
+        file.tables.processes[1].identity,
+        ProcessIdentity {
+            pid: 1,
+            unique_id: 1,
+            pid_version: 4,
+            start_awake_ns: 2,
+        }
+    );
+    assert!(reader.read(&bytes[..], &mut file).stopped_early);
+    assert!(file.events.is_empty());
+}
+
+#[test]
+fn a_bad_run_leaves_no_events_or_processes_from_its_tick() {
+    // Follow one complete exec with a second run under a valid checksum.
+    for bad in [
+        &[13, 0, 2][..],                // no rows
+        &[13, 1, 2, 0, 0, 0, 0, 1, 2],  // unknown program
+        &[13, 1, 2, 0, 0, 0, 0, 0, 1],  // missing coalition
+        &[13, 1, 2, 0, 0, 0, 0, 0, 10], // exec with exit evidence
+    ] {
+        let bytes = journal_bytes(&[&[13, 1, 1, 2, 4, 2, 0, 0, 2][..], bad].concat());
+        let mut file = DecodedFile::new();
+
+        let page = OpenFileReader::new().read_journal(&bytes[..], &mut file);
+
+        assert!(page.stopped_early);
+        assert!(file.seconds.is_empty());
+        assert!(file.tables.processes.is_empty());
+        assert!(file.events.is_empty());
+    }
+}
+
+#[test]
+fn a_journal_writer_refuses_another_minute_and_an_oversized_program() {
+    // Retry each invalid input on the same writer and check its next page.
+    let mut page = Second::new();
+    page.tick.tick = 1;
+    page.events.push(SecondEvent {
+        exit: None,
+        number: 1,
+        kind: EventKind::Exec,
+        identity: identity(1),
+        program: 0,
+    });
+    let mut writer = super::JournalPageWriter::new();
+    let long = |_: u32| Program {
+        executable_name: &[b'x'; super::NAME_BYTES_MAX + 1],
+        app_path: None,
+    };
+
+    let minute = writer.write(&header(), &page, &programs, &mut io::sink());
+    page.tick.wall_ns = MINUTE_NS;
+    let name = writer.write(&header(), &page, &long, &mut io::sink());
+    let mut bytes = Vec::new();
+    writer
+        .write(&header(), &page, &programs, &mut bytes)
+        .unwrap();
+
+    assert!(minute.is_err());
+    assert!(name.is_err());
+    let mut file = DecodedFile::new();
+    assert!(
+        !OpenFileReader::new()
+            .read_journal(&bytes[..], &mut file)
+            .stopped_early
+    );
+    assert_eq!(file.tables.programs.len(), 1);
+    assert_eq!(file.tables.program_text, programs(0).executable_name);
+}
+
+#[test]
+fn leaving_out_a_program_does_not_make_an_inconsistent_exit_valid() {
+    // Fill the text table, then supply a program for an exit with no known image.
+    let (source, _) = read(&exit_fixture(15, 9));
+    let mut page = Second::new();
+    page.tick = source.tables.ticks[0];
+    let long = |_: u32| Program {
+        executable_name: &[b'x'; 2048],
+        app_path: Some(&[b'y'; 2048]),
+    };
+    let full = u32::try_from(super::PROGRAM_TEXT_BYTES_MAX / 4096).unwrap();
+    for program in 0..=full {
+        page.events.push(SecondEvent {
+            exit: None,
+            number: u64::from(program) + 1,
+            kind: EventKind::Exec,
+            identity: source.tables.processes[0].identity,
+            program,
+        });
+    }
+    let last = page.events.last_mut().unwrap();
+    last.kind = EventKind::Exit(ExitNoticed::OnExit);
+    last.exit = source.events[1].exit;
+    last.exit.as_mut().unwrap().image = Err(ProgramUnavailable::Gone);
+    let mut writer = super::JournalPageWriter::new();
+
+    let result = writer.write(&header(), &page, &long, &mut io::sink());
+
+    assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidData);
+    page.events.last_mut().unwrap().program = PROGRAM_UNREAD;
+    writer
+        .write(&header(), &page, &long, &mut io::sink())
+        .unwrap();
+}

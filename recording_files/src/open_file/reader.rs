@@ -29,7 +29,7 @@ use crate::varint::Cursor;
 use crate::{ReadError, Refusal};
 
 /// The nanoseconds of a wall minute.
-const MINUTE_NS: u64 = 60_000_000_000;
+pub(super) const MINUTE_NS: u64 = 60_000_000_000;
 
 /// A program of a file's table: its executable's name and its bundle's path, as ranges of the
 /// file's program text.
@@ -811,6 +811,8 @@ impl ReadPlace {
 
 /// What a read has counted, checked against the format's bounds as each item comes.
 struct Counts {
+    #[cfg(feature = "fixtures")]
+    journal: bool,
     lengths: Lengths,
     /// The lengths where the second under way started.
     second_start: Lengths,
@@ -824,6 +826,8 @@ struct Counts {
 impl Counts {
     fn new() -> Self {
         Self {
+            #[cfg(feature = "fixtures")]
+            journal: false,
             lengths: Lengths::default(),
             second_start: Lengths::default(),
             next_piece: 0,
@@ -889,6 +893,21 @@ impl OpenFileReader {
     /// all whole, up to the first record that fails a check.
     pub fn read(&mut self, source: &(impl ReadAt + ?Sized), file: &mut DecodedFile) -> Recovered {
         self.read_first(source, u64::MAX, file)
+    }
+
+    /// Trial pages can use packed event runs. Ordinary files never accept them.
+    #[cfg(feature = "fixtures")]
+    pub fn read_journal(
+        &mut self,
+        source: &(impl ReadAt + ?Sized),
+        file: &mut DecodedFile,
+    ) -> Recovered {
+        file.clear();
+        self.place.restart();
+        self.place.counts.journal = true;
+        let recovered = self.records.visit(source, u64::MAX, &mut self.place, file);
+        file.whole_keep();
+        recovered
     }
 
     /// Reads the first `length` bytes of `source` into `file`, as `read` reads all of them.
@@ -1298,6 +1317,8 @@ impl<V: Visit> Items<'_, V> {
     fn item_read(&mut self, tag: u8, cursor: &mut Cursor<'_>) -> Result<(), ReadError> {
         let lengths = &mut self.counts.lengths;
         match tag {
+            #[cfg(feature = "fixtures")]
+            super::journal::ITEM_RUN if self.counts.journal => return self.read_run(cursor),
             ITEM_PROGRAM => return self.program_read(cursor),
             ITEM_PROCESS => return self.process_read(cursor),
             ITEM_COALITION | ITEM_COALITION_NAMED => {
@@ -1386,6 +1407,14 @@ impl<V: Visit> Items<'_, V> {
             pid_version: cursor.signed_i32()?,
             start_awake_ns: cursor.unsigned()?,
         };
+        self.process_named(&identity, cursor)
+    }
+
+    fn process_named(
+        &mut self,
+        identity: &ProcessIdentity,
+        cursor: &mut Cursor<'_>,
+    ) -> Result<(), ReadError> {
         let lengths = &mut self.counts.lengths;
         let program = match cursor.index(lengths.programs.strict_add(1))? {
             0 => None,
@@ -1395,7 +1424,62 @@ impl<V: Visit> Items<'_, V> {
         counted(&mut lengths.processes, PROCESS_ROWS_MAX)?;
         self.network.processes[usize_from_u32(process)] = identity.can_attribute_network();
         self.gauges.begin(process);
-        self.visit.process(FileProcess { identity, program })
+        self.visit.process(FileProcess {
+            identity: *identity,
+            program,
+        })
+    }
+
+    #[cfg(feature = "fixtures")]
+    fn read_run(&mut self, cursor: &mut Cursor<'_>) -> Result<(), ReadError> {
+        use super::journal::{BASE, EVIDENCE, RUN_MAX};
+        use crate::read::incident::TRIAL_PAGE_EVENTS;
+
+        let count = cursor.index(RUN_MAX + 1)?;
+        let first = cursor.unsigned()?;
+        let lengths = &self.counts.lengths;
+        if count == 0 || first == 0 || lengths.events.strict_add(count) > TRIAL_PAGE_EVENTS {
+            return Err(ReadError::Refused);
+        }
+
+        let mut previous = BASE;
+        for index in 0..count {
+            let number = first.checked_add(u64_from_usize(index)).ok_or(Refusal)?;
+            let identity = ProcessIdentity {
+                pid: previous.pid.wrapping_add(cursor.signed_i32()?),
+                unique_id: previous.unique_id.wrapping_add_signed(cursor.signed()?),
+                pid_version: cursor.signed_i32()?,
+                start_awake_ns: previous
+                    .start_awake_ns
+                    .wrapping_add_signed(cursor.signed()?),
+            };
+            previous = identity;
+            let process = u32_from_usize(self.counts.lengths.processes);
+            self.process_named(&identity, cursor)?;
+
+            let tag = cursor.byte()?;
+            let (kind, coalition, noticed) = match tag {
+                1 => (1, cursor.unsigned()?, 0),
+                2 => (2, 0, 0),
+                3 | 11 => (3, 0, 1),
+                4 | 12 => (3, 0, 2),
+                _ => return Err(ReadError::Refused),
+            };
+            let exit = (tag & EVIDENCE != 0)
+                .then(|| crate::exit::ExitEvidence::read(cursor))
+                .transpose()?;
+            counted(&mut self.counts.lengths.events, EVENTS_MAX)?;
+            self.visit.event(&DecodedEvent {
+                exit,
+                number,
+                kind,
+                process,
+                coalition,
+                noticed,
+            })?;
+        }
+
+        Ok(())
     }
 
     fn program_read(&mut self, cursor: &mut Cursor<'_>) -> Result<(), ReadError> {

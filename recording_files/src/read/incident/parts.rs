@@ -222,7 +222,11 @@ impl Parts {
         let part = &self.files[index];
         if matches!(part.name, FileName::Open { .. }) {
             // The seconds the collector appends from here on are not of the generation listed.
-            let recovered = reader.read_first(&file, part.version.bytes, decoded);
+            let recovered = match part {
+                #[cfg(feature = "fixtures")]
+                Part { page: Some(_), .. } => reader.read_journal(&file, decoded),
+                _ => reader.read_first(&file, part.version.bytes, decoded),
+            };
             if let Some(kind) = recovered.unreadable {
                 return Err(ReadError::Unreadable(kind));
             }

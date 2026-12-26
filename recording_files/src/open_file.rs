@@ -21,6 +21,10 @@ use crate::second::{
 };
 use crate::varint::Writer;
 
+#[cfg(feature = "fixtures")]
+mod journal;
+#[cfg(feature = "fixtures")]
+pub use journal::JournalPageWriter;
 mod reader;
 mod rows;
 #[cfg(test)]
@@ -934,7 +938,9 @@ fn series_encode(series: Series, writer: &mut Writer<'_>) -> Result<(), crate::R
 }
 
 fn name_encode(name: &[u8], writer: &mut Writer<'_>) -> Result<(), crate::Refusal> {
-    assert!(name.len() <= NAME_BYTES_MAX);
+    if name.len() > NAME_BYTES_MAX {
+        return Err(crate::Refusal);
+    }
     writer.unsigned(u64_from_usize(name.len()))?;
     writer.bytes(name)
 }

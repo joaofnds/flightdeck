@@ -4,7 +4,7 @@ use recording_files::bounds::FACTS_BYTES_MAX;
 use recording_files::directory::{Directory, Listing, Synced};
 use recording_files::lifecycle::{AppendPosition, AppenderStart, Recording};
 use recording_files::names::{Name, WRITTEN_NAME_BYTES_MAX, open_name};
-use recording_files::open_file::{Appended, OpenFileWriter, OpenHeader, Programs};
+use recording_files::open_file::{JournalPageWriter, OpenHeader, Programs};
 use recording_files::read::incident::TRIAL_PAGE_EVENTS;
 use recording_files::second::{Second, Tick};
 use std::io::{self, Write};
@@ -19,7 +19,7 @@ const _: () = assert!(PAGES_MAX * TRIAL_PAGE_EVENTS <= 1 << 24);
 
 pub(crate) struct Journal {
     root: Directory,
-    writer: OpenFileWriter,
+    writer: JournalPageWriter,
     facts: Box<[u8]>,
     retention_offset_ns: i64,
     pending: Option<Pending>,
@@ -60,7 +60,7 @@ impl Journal {
         discard_unpublished(&root)?;
         Ok(Self {
             root,
-            writer: OpenFileWriter::new(),
+            writer: JournalPageWriter::new(),
             facts: start.facts.into(),
             retention_offset_ns: start.retention_offset_ns,
             pending: None,
@@ -86,14 +86,18 @@ impl Journal {
             retention_offset_ns: self.retention_offset_ns,
             facts: &self.facts,
         };
-        self.writer.begin(&header, &mut file)?;
-        let result = self.writer.append_from(page, programs, &mut file)?;
-        if !matches!(result, Appended::Written) {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
         // Flush each file to the device. The directory sync before rename
         // requests the hardware flush once for the whole sweep.
-        file.sync_all()?;
+        if let Err(error) = self
+            .writer
+            .write(&header, page, programs, &mut file)
+            .and_then(|()| file.sync_all())
+        {
+            // The named page may be incomplete. Only startup cleanup can
+            // reclaim the pending directory, even if the caller retries.
+            self.pending = None;
+            return Err(error);
+        }
         pending.events += page.events.len();
         pending.last = Some(last);
         Ok(())
@@ -174,25 +178,18 @@ impl Pending {
         if !self.events.is_multiple_of(TRIAL_PAGE_EVENTS)
             || self.events >= PAGES_MAX * TRIAL_PAGE_EVENTS
             || !(1..=TRIAL_PAGE_EVENTS).contains(&page.events.len())
-            || !page.machine.is_empty()
-            || !page.labels.is_empty()
-            || !page.label_text.is_empty()
-            || !page.processes.is_empty()
-            || !page.network.is_empty()
-            || !page.coalitions.is_empty()
         {
             return Err(io::ErrorKind::InvalidData.into());
         }
-        let mut last = self.last;
-        for event in &page.events {
-            if event.number == 0
-                || last.is_some_and(|number| number.checked_add(1) != Some(event.number))
-            {
-                return Err(io::ErrorKind::InvalidData.into());
-            }
-            last = Some(event.number);
+        let first = page.events[0].number;
+        if self
+            .last
+            .is_some_and(|number| number.checked_add(1) != Some(first))
+        {
+            return Err(io::ErrorKind::InvalidData.into());
         }
-        last.ok_or_else(|| io::ErrorKind::InvalidData.into())
+
+        Ok(page.events[page.events.len() - 1].number)
     }
 }
 

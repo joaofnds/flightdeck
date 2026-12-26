@@ -259,7 +259,7 @@ fn check_pages(
         let pages = directory(place);
         for index in 0..TOTAL.div_ceil(BLOCK) {
             let file = std::fs::File::open(pages.join(index.to_string())).unwrap();
-            let recovered = reader.read(&file, &mut decoded);
+            let recovered = reader.read_journal(&file, &mut decoded);
             assert!(recovered.header);
             assert!(!recovered.stopped_early);
             assert_eq!(recovered.whole_length, file.metadata().unwrap().len());

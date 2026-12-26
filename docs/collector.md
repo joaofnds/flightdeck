@@ -123,6 +123,19 @@ The diagram shows ordinary recording. In the private `--trial-events` run, acqui
 waits on a separate timer so discovery can use the tracker throughout the wait.
 At the deadline, acquisition checks for one pending batch without waiting.
 
+The trial writes process events in pages of up to 4,096. The writer stores each
+process identity beside its event, so it can leave building a process table to
+the reader. It stores program names once per page and writes events in order. Each
+run of up to 512 events gives its first event number and starts with a fresh base
+for the PID, unique ID and start time. The writer stores changes in those fields
+and keeps the PID version, program reference and exit evidence with the event.
+The incident reader reconstructs the identities and checks every event number
+against the published sweep. Ordinary sample files reject these runs.
+
+The writer syncs each page in a private directory. Once the event count matches
+the sweep, it syncs the directory and renames it to publish the sweep. If a page
+write or sync fails before publication, the next startup discards the pending pages.
+
 Each tick has an absolute deadline, a whole number of seconds after the run started, on
 `mach_continuous_time`. That clock keeps counting while the Mac sleeps, so a sleep shows up
 as slipped ticks rather than as a pause in the clock. The collector registers the deadline as

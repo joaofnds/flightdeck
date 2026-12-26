@@ -72,7 +72,8 @@ fn a_quiet_tick_and_the_next_event_publish_without_allocating() {
     assert_eq!(fs::read_dir(quiet).unwrap().count(), 0);
     let path = root.join(format!("{}.2.1/0", name.as_str()));
     let mut decoded = DecodedFile::new();
-    let recovered = OpenFileReader::new().read(&fs::File::open(path).unwrap(), &mut decoded);
+    let recovered =
+        OpenFileReader::new().read_journal(&fs::File::open(path).unwrap(), &mut decoded);
     assert!(!recovered.stopped_early);
     assert_eq!(decoded.tables.ticks, [page.tick]);
     assert_eq!(decoded.events.len(), 1);
@@ -137,4 +138,65 @@ fn a_second_writer_cannot_remove_an_active_page() {
     journal.publish(position(1), &page().tick, 1, 0).unwrap();
     drop(journal);
     assert!(start(&recording).is_ok());
+}
+
+#[test]
+fn consecutive_creations_fit_in_one_disk_block_without_losing_identities() {
+    // Cross the four-byte event number boundary in a full page of consecutive creations.
+    let recording = recording("journal-creations");
+    let mut journal = start(&recording).unwrap();
+    let mut page = page();
+    let first = page.events[0];
+    page.events.clear();
+    for index in 0..TRIAL_PAGE_EVENTS {
+        let mut event = first;
+        event.kind = EventKind::Start { coalition: 17 };
+        event.number = (1 << 21) - 100 + crate::u64_from_usize(index);
+        event.identity.pid += i32::try_from(index).unwrap();
+        event.identity.unique_id += crate::u64_from_usize(index);
+        page.events.push(event);
+    }
+
+    let calls = crate::allocator_count::allocator_calls_in(|| {
+        journal
+            .append(position(1), &page, &|_| unreachable!())
+            .unwrap();
+    });
+    let bytes = fs::read(recording.path().join("trial-events/pending/0")).unwrap();
+
+    assert_eq!(calls, 0);
+    assert!(bytes.len() <= 4096, "{} bytes", bytes.len());
+    let mut decoded = DecodedFile::new();
+    let recovered = OpenFileReader::new().read_journal(&bytes[..], &mut decoded);
+    assert!(!recovered.stopped_early);
+    assert_eq!(decoded.events.len(), page.events.len());
+    for (event, expected) in decoded.events.iter().zip(&page.events) {
+        let process = decoded.tables.processes[crate::usize_from_u32(event.process)];
+        assert_eq!(event.number, expected.number);
+        assert_eq!(event.kind, 1);
+        assert_eq!(event.coalition, 17);
+        assert_eq!(process.identity, expected.identity);
+    }
+}
+
+#[test]
+fn a_failed_page_cannot_be_published_as_an_empty_sweep() {
+    // Leave a hole in the event numbers after the page file has been created.
+    let recording = recording("journal-hole");
+    let mut journal = start(&recording).unwrap();
+    let mut page = page();
+    page.events.push(SecondEvent {
+        number: 3,
+        ..page.events[0]
+    });
+
+    let append = journal.append(position(1), &page, &|_| unreachable!());
+    let publish = journal.publish(position(1), &page.tick, 0, 0);
+
+    assert!(append.is_err());
+    assert!(publish.is_err());
+    assert!(recording.path().join("trial-events/pending/0").exists());
+    drop(journal);
+    let _next = start(&recording).unwrap();
+    assert!(!recording.path().join("trial-events/pending").exists());
 }
