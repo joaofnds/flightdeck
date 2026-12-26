@@ -43,6 +43,10 @@ pub use collection::{
 };
 #[cfg(feature = "automation")]
 pub(crate) use menu_bar::menu_bar_report;
+pub(crate) use menu_bar::{
+    choice as menu_bar_choice, choose as menu_bar_choose, pick_color as menu_bar_pick_color,
+    pick_color_end as menu_bar_pick_color_end, said as menu_bar_said,
+};
 #[cfg(feature = "automation")]
 pub(crate) use popover::{popover_report, popover_window};
 #[cfg(feature = "automation")]
@@ -125,6 +129,7 @@ fn run_install(installed: Installed, cx: &mut App) {
     collection::install(collector, cx);
     if let Some(preferences_path) = preferences_path {
         preferences::install(preferences_path, cx);
+        menu_bar::install_choice(cx);
     }
     if let Some(reopening) = reopening {
         // A controlled app observes a build, so it stays out of the user's menu bar.

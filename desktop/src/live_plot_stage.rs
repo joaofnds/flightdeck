@@ -565,7 +565,7 @@ pub(crate) fn window_view(window: &Window) -> Result<Retained<NSView>, String> {
 }
 
 /// Changes layers at once, without the fade macOS gives a changed layer.
-fn transaction<T>(change: impl FnOnce() -> T) -> T {
+pub(crate) fn transaction<T>(change: impl FnOnce() -> T) -> T {
     CATransaction::begin();
     CATransaction::setDisableActions(true);
     let result = change();
@@ -573,7 +573,7 @@ fn transaction<T>(change: impl FnOnce() -> T) -> T {
     result
 }
 
-fn color(ink: u32) -> CFRetained<CGColor> {
+pub(crate) fn color(ink: u32) -> CFRetained<CGColor> {
     let ink = gpui::rgb(ink);
     CGColor::new_srgb(ink.r.into(), ink.g.into(), ink.b.into(), 1.0)
 }

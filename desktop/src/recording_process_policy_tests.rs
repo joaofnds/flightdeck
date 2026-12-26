@@ -834,3 +834,45 @@ mod a_recording_that_fails {
         policy.status(SECOND).is_some() && !policy.failing(SECOND)
     }
 }
+
+mod the_last_seconds {
+    use recording_files::lines::Line;
+
+    use super::*;
+
+    /// Eighteen cores of which four and a half worked, and nothing else read.
+    const READ: &str = "readings 1 7 1796119200 4.5e2 1.8e1 - - - - - - - - - - - -";
+
+    #[test]
+    fn stand_for_the_mac_while_the_process_tells_of_them() {
+        // Goal: the menu bar shows what the recorder read, without reading its files.
+        // Method: tell of one second and ask for it five seconds on.
+        let mut policy = running_since(Duration::ZERO);
+        policy.told(SECOND, READ);
+
+        let recent = policy.recent(6 * SECOND).unwrap();
+
+        assert_eq!(recent.mean(Line::CpuBusySum), Some(450.0));
+    }
+
+    #[test]
+    fn stand_for_nothing_once_the_process_falls_silent() {
+        // Goal: the menu bar never shows an old second as now.
+        // Method: tell of one second and ask for it more than five seconds on.
+        let mut policy = running_since(Duration::ZERO);
+        policy.told(SECOND, READ);
+
+        assert_eq!(policy.recent(7 * SECOND), None);
+    }
+
+    #[test]
+    fn end_with_the_process_that_told_of_them() {
+        // Goal: a recording that stopped leaves no reading that looks live.
+        // Method: tell of one second and let the process exit within it.
+        let mut policy = running_since(Duration::ZERO);
+        policy.told(SECOND, READ);
+        policy.exited(SECOND, "exited with code 1");
+
+        assert_eq!(policy.recent(SECOND), None);
+    }
+}

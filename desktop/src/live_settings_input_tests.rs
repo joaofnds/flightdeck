@@ -119,7 +119,7 @@ impl InputDriver {
         self.context.run_until_parked();
     }
 
-    fn click_settings_control(&mut self, selector: &'static str) {
+    pub(super) fn click_settings_control(&mut self, selector: &'static str) {
         let bounds = self.context.debug_bounds(selector).expect(selector);
         self.context
             .simulate_click(bounds.center(), Modifiers::none());

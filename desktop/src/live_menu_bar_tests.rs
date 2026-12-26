@@ -1,4 +1,5 @@
-//! Goal: the menu bar's graph keeps up with the recording at the least cost, with no window.
+//! Goal: the menu bar keeps up with the recording at the least cost, with no window, and shows what
+//! the user chose.
 //! Method: each test gives it what the app's timer does, the clock and how far the recorder came,
 //! and reads what its layers were told to show.
 use std::path::Path;
@@ -114,7 +115,7 @@ fn it_reads_the_two_points_its_line_bends_in_from(cx: &mut TestAppContext) {
     let recording = recording_path("menu-bar-bends");
     append(&recording, [1; 16], 8, 2);
     let showing = install(cx, &recording);
-    let read = GraphReader::new(recording, AppColors::default()).read(FIRST + 12);
+    let read = GraphReader::new(recording, AppColors::default(), wanted()).read(FIRST + 12);
 
     follow(cx, 11.1, 11);
 
@@ -130,7 +131,7 @@ fn it_shows_nothing_before_the_recorder_wrote_anything(cx: &mut TestAppContext) 
     let recording = recorded("menu-bar-unwritten");
     let showing = install(cx, &recording);
 
-    cx.update(|cx| super::follow(clock(5.5), None, cx));
+    cx.update(|cx| super::follow(clock(5.5), None, None, cx));
     cx.run_until_parked();
 
     assert!(showing.borrow().is_empty());
@@ -212,6 +213,130 @@ fn it_saves_the_colors_of_new_apps_as_flightdeck_quits(cx: &mut TestAppContext) 
     );
 }
 
+mod what_the_seconds_read {
+    use collector::files::told::Readings;
+    use recording_files::lines::Line;
+
+    use super::*;
+    use crate::menu_bar_recent::tests::readings;
+
+    /// Has the menu bar show a Mac whose graphics were busy for `percent` in each second from
+    /// `FIRST` up to the one `seconds` after it, and gives the graphics' share it then shows.
+    fn told(cx: &TestAppContext, seconds: u64, percent: f64) -> Option<f64> {
+        let mut recent = Recent::default();
+        for tick in 0..=seconds {
+            let read = readings(tick, &[(Line::GpuActive, percent)]);
+            let read = Readings {
+                wall_second: FIRST + tick,
+                ..read
+            };
+            recent.take(Duration::from_secs(tick), &read);
+        }
+        cx.update(|cx| super::super::follow(clock(5.5), None, Some(&recent), cx));
+        graphics(cx)
+    }
+
+    fn graphics(cx: &TestAppContext) -> Option<f64> {
+        cx.read(|cx| {
+            let mut showings = cx.global::<MenuBar>().showings.iter();
+            let graphics = showings.find(|showing| showing.reading == Reading::Graphics);
+            graphics.unwrap().share
+        })
+    }
+
+    #[gpui::test]
+    fn shows_in_the_bars(cx: &mut TestAppContext) {
+        install(cx, &recording_path("menu-bar-told"));
+
+        assert_eq!(told(cx, 3, 50.0), Some(0.5));
+    }
+
+    #[gpui::test]
+    fn stays_until_the_next_is_due(cx: &mut TestAppContext) {
+        // A new user has the bars change every two seconds.
+        install(cx, &recording_path("menu-bar-stays"));
+        told(cx, 2, 50.0);
+
+        assert_eq!(told(cx, 3, 80.0), Some(0.5));
+        assert_eq!(told(cx, 4, 80.0), Some(0.8));
+    }
+
+    #[gpui::test]
+    fn names_the_newest_second_without_a_graph(cx: &mut TestAppContext) {
+        // The popover says since when nobody read the Mac, whatever the menu bar shows.
+        install(cx, &recording_path("menu-bar-newest"));
+
+        told(cx, 4, 50.0);
+
+        assert_eq!(cx.read(newest_second), Some(FIRST + 4));
+    }
+
+    #[gpui::test]
+    fn goes_once_nobody_reads_the_mac(cx: &mut TestAppContext) {
+        install(cx, &recording_path("menu-bar-untold"));
+        told(cx, 3, 50.0);
+
+        cx.update(|cx| super::super::follow(clock(9.5), None, None, cx));
+
+        assert_eq!(graphics(cx), None);
+    }
+}
+
+mod a_choice {
+    use super::*;
+    use crate::menu_bar_choice::Form;
+
+    /// A choice of the processor's number alone, which needs nothing of the files.
+    fn number() -> Choice {
+        let mut choice = Choice::of_kept(&serde_json::json!({"readings": []}));
+        choice.of_mut(Reading::Processor).toggle(Form::Number);
+        choice
+    }
+
+    #[gpui::test]
+    fn comes_back_in_the_next_run(cx: &mut TestAppContext) {
+        let path = scratch::directory().join("menu-bar-chosen.json");
+        cx.update(|cx| preferences::install(path.clone(), cx));
+        cx.update(|cx| choose(number(), cx));
+
+        cx.update(|cx| {
+            preferences::remember_colors(cx);
+            cx.set_global(Chosen::default());
+            preferences::install(path, cx);
+            install_choice(cx);
+        });
+
+        assert_eq!(cx.read(choice), number());
+    }
+
+    #[gpui::test]
+    fn of_what_flightdeck_ships_is_not_kept(cx: &mut TestAppContext) {
+        // A later Flightdeck may ship another, which a user who chose nothing then gets.
+        let path = scratch::directory().join("menu-bar-shipped.json");
+        cx.update(|cx| preferences::install(path, cx));
+        cx.update(|cx| choose(number(), cx));
+
+        cx.update(|cx| choose(Choice::default(), cx));
+
+        assert_eq!(cx.read(preferences::menu_bar), None);
+    }
+
+    #[gpui::test]
+    fn without_a_graph_leaves_the_files_unread(cx: &mut TestAppContext) {
+        let recording = recorded("menu-bar-numbers");
+        let showing = install(cx, &recording);
+        cx.update(|cx| {
+            choose(number(), cx);
+            arranged(Vec::new(), cx);
+        });
+
+        follow(cx, 5.5, 3);
+
+        assert!(showing.borrow().is_empty());
+        assert!(cx.read(|cx| cx.global::<MenuBar>().reader.is_none()));
+    }
+}
+
 fn saved_colors(preferences: &Path) -> serde_json::Value {
     let saved = std::fs::read(preferences).unwrap();
     let mut saved: serde_json::Value = serde_json::from_slice(&saved).unwrap();
@@ -236,6 +361,11 @@ fn append(recording: &Path, run: [u8; 16], seconds: u64, apps: usize) {
     append_every_reading_of_apps(&recording, run, FIRST + seconds, apps);
 }
 
+/// What a new user's graphs need of the files.
+fn wanted() -> Wanted {
+    Wanted::of(&Choice::default()).unwrap()
+}
+
 /// Has the app keep the graph of `recording`, and gives what its layers are told.
 fn install(cx: &TestAppContext, recording: &Path) -> Showing {
     let showing = Showing::default();
@@ -243,13 +373,14 @@ fn install(cx: &TestAppContext, recording: &Path) -> Showing {
         stage: Some(Box::new(Told(Rc::clone(&showing)))),
         spaces: spaces(),
     };
-    cx.update(|cx| super::install(recording.to_path_buf(), studio, cx));
+    let studios = vec![(Reading::Processor, Some(studio))];
+    cx.update(|cx| super::install(recording.to_path_buf(), studios, cx));
     showing
 }
 
 /// Passes a tick of the app's timer `seconds` after `FIRST`, by which the recorder has written
 /// `appended` ticks.
 fn follow(cx: &TestAppContext, seconds: f64, appended: u64) {
-    cx.update(|cx| super::follow(clock(seconds), Some(appended), cx));
+    cx.update(|cx| super::follow(clock(seconds), Some(appended), None, cx));
     cx.run_until_parked();
 }

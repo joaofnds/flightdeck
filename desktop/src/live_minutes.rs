@@ -59,8 +59,14 @@ impl MinutesReader {
         assert!(asked.every_seconds > 0);
         let splits = asked.graphs.splits();
         let measures: Vec<usize> = splits.map(|(_, split)| split.measure).collect();
+        let lines = page_lines(&asked.graphs, Shown::Every);
+        let points = if measures.is_empty() {
+            Points::new(&lines)
+        } else {
+            Points::with_apps(&lines, &measures)
+        };
         Self {
-            points: Points::with_apps(&page_lines(&asked.graphs, Shown::Every), &measures),
+            points,
             recording,
             asked,
             reader: Reader::new(),

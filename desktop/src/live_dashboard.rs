@@ -421,6 +421,7 @@ impl LiveDashboard {
     pub fn navigate(&mut self, route: &str, cx: &mut Context<Self>) {
         if self.settings.open {
             self.settings.open = false;
+            crate::live_launch::menu_bar_pick_color_end(cx);
             if self.request.route == route {
                 self.native.cancel_open();
                 cx.notify();

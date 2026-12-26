@@ -928,7 +928,13 @@ menu_bar_refusal_cases! {
     menu_bar_refuses_a_pick_with_no_title: "menu-bar pick", "menu-bar pick needs an item's title";
     menu_bar_refuses_what_it_does_not_take:
         "menu-bar wave",
-        "menu-bar takes click, pick TITLE, capture [dark|light] PATH or popover, not \"wave\"";
+        "menu-bar takes click, pick TITLE, choice, choose JSON, color #RRGGBB, capture \
+         [dark|light] PATH or popover, not \"wave\"";
+    menu_bar_refuses_a_choice_that_is_no_json:
+        "menu-bar choose bars",
+        "menu-bar choose needs JSON: expected value at line 1 column 2";
+    menu_bar_refuses_a_color_it_cannot_read:
+        "menu-bar color blue", "menu-bar color needs a color such as #5b9bff";
     menu_bar_refuses_a_picture_with_no_path: "menu-bar capture", "menu-bar capture needs a path";
     menu_bar_refuses_to_drive_a_closed_popover:
         "menu-bar popover move 10 10", "the popover is closed; open it with menu-bar click";

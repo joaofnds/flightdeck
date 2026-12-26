@@ -909,16 +909,34 @@ things follow, the last two by inference:
    the newest second alone in between, which leaves 2.1% and 2.8%. What the Apps table says of the
    whole range moves on with the graphs.
 
-6. **The menu bar shows the processor's last minute, drawn as the window draws it.** The owner picked
-   the graph on 2026-12-26 from four designs shown on the same recorded minutes ("I really like that
-   one"). The others were a needle, the name of the busiest App and numbers alone. The owner also
-   asked for the numbers, for upright bars of the processor, the memory and the graphics, and for a
-   choice between them, which come after it.
-   - [Its layers](../desktop/src/menu_bar_graph.rs) are the Apps of the Processor chart in the colors
-     the window gives them, since both read one set of colors. It is 60 points wide and 18 tall, and
-     a point stands for five seconds.
+6. **The menu bar shows what the user chose, and until they do the processor's last minute by App
+   beside bars for memory and graphics.** The owner picked the graph on 2026-12-26 from four designs
+   shown on the same recorded minutes ("I really like that one"). The others were a needle, the name
+   of the busiest App and numbers alone. The same day they asked for upright bars of the processor,
+   the memory and the graphics, saw them drawn four ways beside the graph, and settled on a choice:
+   "If we have to choose, I would say by app, but I would like it to be configurable."
+   - [The choice](../desktop/src/menu_bar_choice.rs) is of nine readings, each as a bar, a ring, a
+     number or a graph, in any order, by App where the recording has Apps for it, in the menu bar's
+     own ink, in a color of the user's own, or in one that turns orange and red as the reading runs
+     high. iStat Menus and Stats offer the same forms. Two of theirs are left out: a bar for each
+     core, which 18 cores leave no room for, and an item of its own for each reading, since macOS
+     hides whole items where the notch leaves no room.
+   - A reading without an end, such as a temperature or a disk's traffic, takes no bar and no ring,
+     since a full one would mean nothing.
+   - A bar that nobody read is a dashed outline, a number a dash, and a graph stays empty. A bar of
+     zero has a foot of one point, so the two never look alike.
+   - The bars, rings and numbers give the mean of the last five seconds, since one second jumps
+     about, and change every two unless the user wants another pace. A number keeps the room of its
+     widest value, so that nothing beside it moves.
+   - A bar by App splits what the last five seconds read as the Apps shared the ten before the last
+     read of the files. An App with less than a sixteenth of it would be thinner than a point, so it
+     joins the gray at the top.
+   - [The graph's layers](../desktop/src/menu_bar_graph.rs) are the Apps of the Processor chart in
+     the colors the window gives them, since both read one set of colors. It is 60 points wide and 18
+     tall, and a point stands for five seconds.
    - It ends at all the Mac's cores. Nothing beside it says where it ends, so on a scale that fits
-     its readings one busy core would look like all of them.
+     its readings one busy core would look like all of them. Every graph of a reading that has an end
+     ends there.
    - It leaves out the line of the whole Mac. The line is as thick as a core and a half is high here,
      so on a Mac at rest it was all one saw.
    - Its ground is the menu bar's own ink at 14%, so that both ends show on any wallpaper and a minute
@@ -930,11 +948,14 @@ things follow, the last two by inference:
      2026-12-26. The popover has the newest seconds.
    - A read takes only the new seconds from the files and keeps the minute it holds. On one recorded
      trace a read of ten new seconds took 3.1 ms so, against 4.3 ms where it read the minute again.
-   - The app with its window closed took 0.073% of a core over five minutes with it, on a MacBook
-     Pro Mac17,8 (M5 Pro) that ran builds and tests, and 0.067% while the Mac was calmer. A build
-     that read every second of the minute once in five seconds ran beside it, and took 0.121% and
-     0.113%. Without the graph the app took 0.03%. The colors of new Apps are saved every ten
-     minutes and at quit, since saving them at each read waited for the disk.
+     Each more graph by App costs about as much again, so two are read every 20 seconds and more every
+     30, and trail the clock by as much more.
+   - The app with its window closed took 0.071% of a core over five minutes with what a new user
+     has, on a MacBook Pro Mac17,8 (M5 Pro), and 0.084% while the Mac also built software. The
+     recorder tells the app what the bars and numbers show. Reading that from the files took 2.4 ms
+     each time, which every two seconds is the limit by itself.
+   - A look that also has six numbers which change every second took 0.127%, over the limit, since
+     macOS draws each changed number in about 0.04 ms.
 
    A click on it opens [its popover](../desktop/src/menu_bar_popover.rs), which the owner saw with the
    graph. It draws the last five minutes the same way in 300 by 76 points, with the time at both ends

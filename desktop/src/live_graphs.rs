@@ -51,7 +51,7 @@ pub(crate) struct Dashboard {
 }
 
 /// The graphs a dashboard has, in the order that gives Apps their colors.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Graphs(Vec<Graph>);
 
 #[derive(Clone, Debug, PartialEq)]

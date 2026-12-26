@@ -6,6 +6,7 @@ const ICON_SIZE: f32 = 16.0;
 #[derive(Clone, Copy)]
 pub(crate) enum Icon {
     Back,
+    Check,
     Chevron,
     Close,
     Earlier,
@@ -33,6 +34,7 @@ pub(crate) fn icon(shape: Icon) -> AnyElement {
                 Icon::Earlier => {
                     icon_line(&mut path, [at(14.5, 6.5), at(9.0, 12.0), at(14.5, 17.5)]);
                 }
+                Icon::Check => icon_line(&mut path, [at(6.0, 12.5), at(10.5, 17.0), at(18.0, 7.5)]),
                 Icon::Chevron => {
                     icon_line(&mut path, [at(6.5, 9.5), at(12.0, 15.0), at(17.5, 9.5)]);
                 }

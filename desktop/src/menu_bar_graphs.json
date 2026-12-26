@@ -1,0 +1,39 @@
+{
+  "graphs": [
+    {"id": "menu-bar-processor", "title": "Processor", "reading": "cpu_percent"},
+    {"id": "menu-bar-memory", "title": "Memory", "reading": "memory_used_bytes"},
+    {"id": "menu-bar-graphics", "title": "Graphics", "reading": "gpu_active_percent"},
+    {"id": "menu-bar-temperature", "title": "Temperature", "reading": "cpu_celsius"},
+    {"id": "menu-bar-fans", "title": "Fans", "reading": "fan_mean_rpm"},
+    {"id": "menu-bar-power", "title": "Power", "reading": "power_watts"},
+    {"id": "menu-bar-disk", "title": "Disk", "reading": "storage.read_write_bps"},
+    {
+      "id": "menu-bar-disk-ways",
+      "title": "Disk",
+      "lines": [
+        {"reading": "storage.read_bps", "name": "Read"},
+        {"reading": "storage.write_bps", "name": "Written"}
+      ],
+      "mirrored": true
+    },
+    {
+      "id": "menu-bar-network",
+      "title": "Network",
+      "lines": [
+        {"reading": "network_rx_bps", "name": "In"},
+        {"reading": "network_tx_bps", "name": "Out"}
+      ]
+    },
+    {
+      "id": "menu-bar-network-ways",
+      "title": "Network",
+      "lines": [
+        {"reading": "network_rx_bps", "name": "In"},
+        {"reading": "network_tx_bps", "name": "Out"}
+      ],
+      "mirrored": true
+    },
+    {"id": "menu-bar-battery", "title": "Battery", "reading": "battery.charge_percent"}
+  ],
+  "modules": []
+}

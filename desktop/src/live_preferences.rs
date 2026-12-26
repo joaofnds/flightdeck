@@ -22,6 +22,7 @@ use crate::live_projection::files_projection::{
     AppColors, COLORS_KEPT_BYTES_MAX, ColorsKept, SizesKept,
 };
 use crate::live_routes::ROUTES;
+use crate::menu_bar_choice::Choice;
 use crate::performance::DEFAULT_PAGE;
 use crate::time_range::Range;
 
@@ -90,6 +91,23 @@ pub(super) fn unread(cx: &App) -> Option<String> {
 pub(super) fn dashboard(route: &str, cx: &App) -> Option<serde_json::Value> {
     let store = cx.try_global::<Store>()?;
     store.current.dashboards.get(route).cloned()
+}
+
+/// What the user chose for the menu bar to show, as it was kept, none where they left it as
+/// Flightdeck ships it.
+pub(super) fn menu_bar(cx: &App) -> Option<serde_json::Value> {
+    cx.try_global::<Store>()?.current.menu_bar.clone()
+}
+
+/// Keeps that the menu bar shows `choice` from now on. The window's next tick saves it, so a color
+/// the user drags through does not wait for the disk at each step.
+pub(super) fn remember_menu_bar(choice: &Choice, cx: &mut App) {
+    if !cx.has_global::<Store>() {
+        return;
+    }
+
+    let store = cx.global_mut::<Store>();
+    store.current.remember_menu_bar(choice);
 }
 
 fn install_quit_callback(cx: &mut App) -> std::future::Ready<()> {
@@ -304,6 +322,10 @@ struct Preferences {
     /// the page that shows it reads it, since a later Flightdeck may have written it.
     #[serde(default)]
     dashboards: BTreeMap<String, serde_json::Value>,
+    /// What the menu bar shows, none for what Flightdeck ships. It stays as it was found until the
+    /// user chooses something else, since a later Flightdeck may have written it.
+    #[serde(default)]
+    menu_bar: Option<serde_json::Value>,
     #[serde(default)]
     app_colors: ColorsKept,
     #[serde(default)]
@@ -337,6 +359,10 @@ impl Preferences {
             self.app_colors = kept;
             self.app_sizes = colors.board_kept_sizes();
         }
+    }
+
+    fn remember_menu_bar(&mut self, choice: &Choice) {
+        self.menu_bar = (*choice != Choice::default()).then(|| choice.kept());
     }
 
     fn remember_condense(&mut self, way: Condense) {

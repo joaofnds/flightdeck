@@ -172,6 +172,10 @@ impl RecordingProcess {
         self.policy.progress()
     }
 
+    pub fn recent(&self) -> Option<&crate::menu_bar_recent::Recent> {
+        self.policy.recent(self.observed)
+    }
+
     pub fn cleanup(&self) -> Option<&recording_files::lifecycle::Cleanup> {
         self.policy.cleanup()
     }

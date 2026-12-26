@@ -100,7 +100,8 @@ impl MacReading {
     }
 }
 
-fn line_units(line: Line) -> Units {
+/// How every graph gives `line`.
+pub(crate) fn line_units(line: Line) -> Units {
     match line {
         Line::CpuBusy
         | Line::CpuLevelBusy(_)

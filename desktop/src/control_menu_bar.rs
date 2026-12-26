@@ -6,8 +6,13 @@ use super::{
     READING_POLL, READING_POLLS_MAX, SETTLE, WORDS_MAX, aside, capture, execute_key, failure,
     install_shown, pointer, window_park, word,
 };
-use crate::live_launch::{menu_bar_controls, menu_bar_report, popover_report, popover_window};
+use crate::live_launch::{
+    menu_bar_choice, menu_bar_choose, menu_bar_controls, menu_bar_report, popover_report,
+    popover_window,
+};
 use crate::menu_bar::{Bar, Command, Controls};
+use crate::menu_bar_choice::{Choice, Paint};
+use crate::menu_bar_color_panel::ColorPanel;
 
 const POPOVER_CLOSED: &str = "the popover is closed; open it with menu-bar click";
 
@@ -18,6 +23,12 @@ enum Request {
     Click,
     /// The menu's item with this title.
     Pick(String),
+    /// What the user chose for the item to show.
+    Choice,
+    /// To pick this color in the panel of colors that Settings opened.
+    PickColor(u32),
+    /// To show what this says instead, in the words of `Choice`.
+    Choose(Value),
     /// A picture of the item as it stands in this menu bar, saved at this path.
     Capture(Bar, String),
     Popover(Vec<String>),
@@ -28,7 +39,7 @@ enum Request {
 /// app, so they run here, between updates.
 pub(super) async fn answer(line: &str, cx: &mut AsyncApp) -> String {
     let words: Vec<&str> = line.split_whitespace().take(WORDS_MAX).collect();
-    let request = match request(&words) {
+    let request = match request(line, &words) {
         Ok(request) => request,
         Err(error) => return failure(&error),
     };
@@ -43,6 +54,23 @@ pub(super) async fn answer(line: &str, cx: &mut AsyncApp) -> String {
 
     super::answer(match request {
         Request::Report => Ok(report(&controls, cx)),
+        Request::Choice => Ok(cx.update(|cx| menu_bar_choice(cx).kept())),
+        Request::PickColor(color) => {
+            let panel = cx.update(|cx| Some(cx.try_global::<ColorPanel>()?.picks(color)));
+            match panel {
+                Some(picks) => {
+                    picks();
+                    Ok(cx.update(|cx| menu_bar_choice(cx).kept()))
+                }
+                None => {
+                    Err("the panel of colors is closed; open it with Other… in Settings".into())
+                }
+            }
+        }
+        Request::Choose(kept) => Ok(cx.update(|cx| {
+            menu_bar_choose(Choice::of_kept(&kept), cx);
+            menu_bar_choice(cx).kept()
+        })),
         Request::Capture(bar, path) => capture_item(&controls, bar, &path, cx).await,
         Request::Click => {
             controls.click();
@@ -58,13 +86,24 @@ pub(super) async fn answer(line: &str, cx: &mut AsyncApp) -> String {
     })
 }
 
-fn request(words: &[&str]) -> Result<Request, String> {
+fn request(line: &str, words: &[&str]) -> Result<Request, String> {
     let rest = words.get(2..).unwrap_or_default();
     match words.get(1).copied() {
         None => Ok(Request::Report),
         Some("click") => Ok(Request::Click),
         Some("pick") if rest.is_empty() => Err("menu-bar pick needs an item's title".to_owned()),
         Some("pick") => Ok(Request::Pick(rest.join(" "))),
+        Some("choice") => Ok(Request::Choice),
+        Some("color") => match rest.join(" ").try_into() {
+            Ok(Paint::Fixed(color)) => Ok(Request::PickColor(color)),
+            _ => Err("menu-bar color needs a color such as #5b9bff".to_owned()),
+        },
+        Some("choose") => {
+            let kept = line.split_once("choose").map_or("", |(_, kept)| kept);
+            let kept = serde_json::from_str(kept);
+            let kept = kept.map_err(|error| format!("menu-bar choose needs JSON: {error}"))?;
+            Ok(Request::Choose(kept))
+        }
         Some("capture") => {
             let (bar, path) = match rest {
                 ["dark", path @ ..] => (Bar::Dark, path),
@@ -81,18 +120,20 @@ fn request(words: &[&str]) -> Result<Request, String> {
             Ok(Request::Popover(words.collect()))
         }
         Some(other) => Err(format!(
-            "menu-bar takes click, pick TITLE, capture [dark|light] PATH or popover, not {other:?}"
+            "menu-bar takes click, pick TITLE, choice, choose JSON, color #RRGGBB, \
+             capture [dark|light] PATH or popover, not {other:?}"
         )),
     }
 }
 
 fn report(controls: &Controls, cx: &AsyncApp) -> Value {
-    let (graph, popover) = cx.update(|cx| (menu_bar_report(cx), popover_report(cx)));
+    let (shows, popover) = cx.update(|cx| (menu_bar_report(cx), popover_report(cx)));
     json!({
         "shown": controls.shown(),
         "items": controls.titles(),
-        "warning": controls.warning(),
-        "graph": graph,
+        "width": controls.width(),
+        "says": controls.says(),
+        "shows": shows,
         "popover": popover,
     })
 }

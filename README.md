@@ -17,11 +17,13 @@ open -a Flightdeck
 
 Open Flightdeck to start recording. Closing the window keeps it recording
 in the menu bar, where a small graph shows which apps kept your processor busy
-over the last minute. Click the graph for the last five minutes, the apps
-behind them, and your Mac's memory, temperature, fans, disk and network. Click
-a moment there to open the window at that second. A warning sign beside the graph
-means that readings are being lost, and a click says why. Right-click the graph
-and choose **Quit Flightdeck** to stop recording. After you log in or restart
+over the last minute, beside a bar for memory and one for graphics. Under
+**Menu bar** in Settings you choose what it shows: bars, rings, numbers or graphs
+of nine readings, in the order and the colors you want. Click it for the last five
+minutes, the apps behind them, and your Mac's memory, temperature, fans, disk and
+network. Click a moment there to open the window at that second. A warning sign
+there means that readings are being lost, and a click says why. Right-click it and
+choose **Quit Flightdeck** to stop recording. After you log in or restart
 your Mac, open Flightdeck again to resume recording.
 
 ## Trace a CPU spike

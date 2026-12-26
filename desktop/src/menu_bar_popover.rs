@@ -34,7 +34,9 @@ pub(crate) const NOW_SECONDS: u64 = 5;
 static GRAPHS: LazyLock<Graphs> = LazyLock::new(|| {
     let rows = Dashboard::described(include_str!("menu_bar_popover.json"));
     let rows = rows.unwrap_or_else(|error| unreachable!("the rows are described wrong: {error}"));
-    let processor = live_graphs::shipped().graphs.only(menu_bar_graph::GRAPH);
+    let processor = live_graphs::shipped()
+        .graphs
+        .only(menu_bar_graph::PROCESSOR_BY_APP);
     processor.with(&rows.graphs)
 });
 
@@ -93,8 +95,8 @@ fn whole_values(panel: &Panel) -> Vec<Option<f32>> {
     whole.map_or_else(Vec::new, |line| line.values.clone())
 }
 
-/// Has `panel` draw its lines as one, their sum, since a row has room for no more.
-fn add_lines_up(panel: &mut Panel) {
+/// Has `panel` draw its lines as one, their sum, where there is room for no more.
+pub(crate) fn add_lines_up(panel: &mut Panel) {
     if let Some(reached) = panel.reach.as_mut().map(Arc::make_mut) {
         add_lines_up_of(reached);
     }
@@ -142,7 +144,7 @@ impl PopoverRead {
             unreachable!("the popover reads the processor");
         };
         let whole = whole_values(processor.reached());
-        if !menu_bar_graph::fit(&mut processor) {
+        if !menu_bar_graph::fit_cores(&mut processor) {
             return None;
         }
 

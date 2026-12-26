@@ -1,5 +1,6 @@
 //! Flightdeck's item in the macOS menu bar. GPUI has no menu bar item of its own, so this
 //! drives the macOS status bar directly.
+use std::cell::RefCell;
 
 use gpui::{Bounds, Pixels, Size, point, px, size};
 use num_traits::ToPrimitive;
@@ -8,32 +9,42 @@ use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, Sel};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSAccessibility, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
-    NSApplication, NSAutoresizingMaskOptions, NSEventMask, NSEventModifierFlags, NSEventType,
-    NSMenu, NSMenuItem, NSStatusBar, NSStatusBarButton, NSStatusItem, NSView,
+    NSApplication, NSEventMask, NSEventModifierFlags, NSEventType, NSMenu, NSMenuItem, NSStatusBar,
+    NSStatusBarButton, NSStatusItem, NSView,
 };
-use objc2_core_foundation::{CGFloat, CGPoint, CGRect, CGSize};
-use objc2_core_graphics::CGColor;
-use objc2_foundation::{NSArray, NSNumber, NSString};
+use objc2_core_foundation::{CGFloat, CGSize};
+use objc2_foundation::{NSArray, NSNumber, NSProcessInfo, NSString};
 
-use crate::menu_bar_graph::PLOT;
+use crate::live_plot::{Studio, stage};
+use crate::menu_bar_choice::{Choice, Reading};
+use crate::menu_bar_layout::{Layout, PADDING};
+use crate::menu_bar_paint::Ink;
+use crate::menu_bar_showing::{Mac, Showing};
 #[cfg(feature = "automation")]
 pub use controls::{Bar, Controls};
+use letters::ScreenRuler;
 use mark::MarkView;
+use plot_view::PlotViews;
+pub(crate) use strip::Shown;
+use strip::StripView;
 
 #[cfg(feature = "automation")]
 #[path = "menu_bar_controls.rs"]
 mod controls;
+#[path = "menu_bar_gauge.rs"]
+mod gauge;
+#[path = "menu_bar_letters.rs"]
+mod letters;
 #[path = "menu_bar_mark.rs"]
 mod mark;
+#[path = "menu_bar_plot_view.rs"]
+mod plot_view;
+#[path = "menu_bar_strip.rs"]
+mod strip;
 
 const NAME: &str = "Flightdeck";
-/// The room at each end of the item, which macOS lights up with it while it is pressed.
-const PADDING: CGFloat = 6.0;
-const MARK_GAP: CGFloat = 6.0;
-const GRAPH_RADIUS: CGFloat = 3.0;
-/// How much of the menu bar's own ink the graph's ground takes, so that its ends show on any
-/// wallpaper while the Mac rests.
-const GROUND_ALPHA: CGFloat = 0.14;
+/// What one of `Mac`'s gigabytes is.
+const GIBIBYTE: u64 = 1 << 30;
 
 /// What the user asked of the menu bar item.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,32 +65,52 @@ pub struct Place {
     pub item: Bounds<Pixels>,
 }
 
+/// What each graph of the item is drawn on, none for one that stays where it was drawn.
+pub(crate) type Studios = Vec<(Reading, Option<Studio>)>;
+
 /// The item while it stands in the menu bar. Dropping it removes it from the bar.
 pub struct MenuBarItem {
     item: Retained<NSStatusItem>,
     button: Retained<NSStatusBarButton>,
-    graph: Retained<GraphView>,
+    strip: Retained<StripView>,
     mark: Retained<MarkView>,
+    mac: Mac,
+    stands: RefCell<Stands>,
     _target: Retained<Target>,
     /// The menu the item opens, which a command picks from.
     #[cfg(feature = "automation")]
     menu: Retained<NSMenu>,
 }
 
+/// What the item was last told to show.
+struct Stands {
+    choice: Choice,
+    /// What is wrong, none where nothing is.
+    warning: Option<String>,
+    /// What each reading says in words.
+    words: Vec<String>,
+}
+
 impl MenuBarItem {
-    /// Puts the item in the menu bar. A click opens the popover under it, and a right click or a
-    /// Control-click opens a menu that shows the window or quits. macOS calls `on_command` on the
-    /// main thread, outside any GPUI update.
-    pub fn new(on_command: impl Fn(Command) + 'static) -> Result<Self, String> {
+    /// Puts the item in the menu bar, where it shows `choice`, and gives what its graphs are drawn
+    /// on. A click opens the popover under it, and a right click or a Control-click opens a menu
+    /// that shows the window or quits. macOS calls `on_command` on the main thread, outside any
+    /// GPUI update.
+    pub(crate) fn new(
+        choice: &Choice,
+        on_command: impl Fn(Command) + 'static,
+    ) -> Result<(Self, Studios), String> {
         let main_thread =
             MainThreadMarker::new().ok_or("The menu bar item must be made on the main thread")?;
-        let [width, height] = [PLOT.width, PLOT.height].map(|side| CGFloat::from(f32::from(side)));
-        let item = NSStatusBar::systemStatusBar().statusItemWithLength(length(false));
+        let mac = mac();
+        let layout = Layout::of(choice, mac, false, &ScreenRuler);
+        let item = NSStatusBar::systemStatusBar().statusItemWithLength(layout.width);
         let button = item
             .button(main_thread)
             .ok_or("The menu bar item has no button")?;
         button.setAccessibilityLabel(Some(&NSString::from_str(NAME)));
-        let graph = GraphView::new(main_thread, &button, CGSize::new(width, height))?;
+        let strip = StripView::new(main_thread, &button, choice);
+        let studios = studios(strip.arrange(choice, &layout));
         let mark = MarkView::new(main_thread, &button, PADDING)?;
 
         let menu = NSMenu::new(main_thread);
@@ -112,40 +143,95 @@ impl MenuBarItem {
             button.setAction(Some(sel!(click:)));
         }
         button.sendActionOn(NSEventMask::LeftMouseUp | NSEventMask::RightMouseUp);
-        Ok(Self {
+        let item = Self {
             item,
             button,
-            graph,
+            strip,
             mark,
+            mac,
+            stands: RefCell::new(Stands {
+                choice: choice.clone(),
+                warning: None,
+                words: Vec::new(),
+            }),
             _target: target,
             #[cfg(feature = "automation")]
             menu,
+        };
+        Ok((item, studios))
+    }
+
+    /// Has the item look as `choice` says from now on, and gives what its graphs are drawn on then.
+    pub(crate) fn arrange(&self, choice: &Choice) -> Studios {
+        choice.clone_into(&mut self.stands.borrow_mut().choice);
+        self.lay_out()
+    }
+
+    /// Shows the readings of now, and has the bars glide to them where the user wants motion.
+    pub(crate) fn show(&self, shown: Shown, glides: bool) {
+        let words: Vec<_> = shown.showings.iter().map(Showing::words).collect();
+        self.strip.show(shown, glides);
+        let mut stands = self.stands.borrow_mut();
+        if stands.words != words {
+            stands.words = words;
+            self.say(&stands);
+        }
+    }
+
+    /// Marks the item with a warning that says `words`, none where nothing is wrong. Gives what its
+    /// graphs are drawn on where the mark moves them, none where all stays.
+    pub(crate) fn warn(&self, words: Option<&str>) -> Option<Studios> {
+        let mut stands = self.stands.borrow_mut();
+        if stands.warning.as_deref() == words {
+            return None;
+        }
+        let marks = stands.warning.is_some() != words.is_some();
+        stands.warning = words.map(str::to_owned);
+        self.say(&stands);
+        drop(stands);
+        marks.then(|| {
+            self.mark.setHidden(words.is_none());
+            self.lay_out()
         })
     }
 
-    /// What the item's graph is drawn on, as large as `menu_bar_graph::PLOT`.
-    pub fn graph(&self) -> &NSView {
-        &self.graph
+    fn lay_out(&self) -> Studios {
+        let stands = self.stands.borrow();
+        let marked = stands.warning.is_some();
+        let layout = Layout::of(&stands.choice, self.mac, marked, &ScreenRuler);
+        self.item.setLength(layout.width);
+        studios(self.strip.arrange(&stands.choice, &layout))
     }
 
-    /// Marks the item with a warning that says `words`, none where nothing is wrong.
-    pub fn warn(&self, words: Option<&str>) {
-        let warning = self.button.toolTip().map(|words| words.to_string());
-        if warning.as_deref() == words {
-            return;
-        }
-        let label = words.map_or_else(|| NAME.to_owned(), |words| format!("{NAME}, {words}"));
+    /// Tells the pointer and a screen reader what the item shows, which has no other words.
+    fn say(&self, stands: &Stands) {
+        let lines: Vec<_> = stands
+            .warning
+            .iter()
+            .chain(&stands.words)
+            .cloned()
+            .collect();
+        let label = std::iter::once(NAME).chain(lines.iter().map(String::as_str));
+        let label: Vec<_> = label.collect();
         self.button
-            .setAccessibilityLabel(Some(&NSString::from_str(&label)));
-        self.button
-            .setToolTip(words.map(NSString::from_str).as_deref());
-        self.mark.setHidden(words.is_none());
-        self.item.setLength(length(words.is_some()));
+            .setAccessibilityLabel(Some(&NSString::from_str(&label.join(", "))));
+        let words = (!lines.is_empty()).then(|| NSString::from_str(&lines.join("\n")));
+        self.button.setToolTip(words.as_deref());
+    }
+
+    /// How wide the item is, in points.
+    pub(crate) fn width(&self) -> f64 {
+        self.item.length()
+    }
+
+    /// Which ink the menu bar writes in now.
+    pub(crate) fn ink(&self) -> Ink {
+        ink_of(&self.strip)
     }
 
     /// The pixels a point takes on the screen the item is on.
     pub fn scale(&self) -> f32 {
-        let window = self.graph.window();
+        let window = self.strip.window();
         let scale = window.map(|window| window.backingScaleFactor());
         scale.and_then(|scale| scale.to_f32()).unwrap_or(1.0)
     }
@@ -153,7 +239,7 @@ impl MenuBarItem {
     /// Where the item stands, none while macOS shows it on no screen or has yet to put it in the
     /// menu bar, below which a new item is for a moment.
     pub fn place(&self) -> Option<Place> {
-        let window = self.graph.window()?;
+        let window = self.strip.window()?;
         let screen = window.screen()?;
         let number = NSString::from_str("NSScreenNumber");
         let number = screen.deviceDescription().objectForKey(&number)?;
@@ -182,11 +268,30 @@ impl MenuBarItem {
     }
 }
 
-/// How wide the item is, with the mark or without.
-fn length(marked: bool) -> CGFloat {
-    let graph = CGFloat::from(f32::from(PLOT.width));
-    let mark = if marked { mark::SIDE + MARK_GAP } else { 0.0 };
-    PADDING + mark + graph + PADDING
+/// What draws on each of `graphs`. One that macOS gives no layers stays empty.
+fn studios(graphs: PlotViews) -> Studios {
+    let studios = graphs.into_iter().filter_map(|(reading, plot)| {
+        let studio = plot.map(|plot| stage::within(&plot)).transpose();
+        match studio {
+            Ok(studio) => Some((reading, studio)),
+            Err(error) => {
+                eprintln!("menu bar graph: {error}");
+                None
+            }
+        }
+    });
+    studios.collect()
+}
+
+/// How large this Mac is.
+fn mac() -> Mac {
+    let process = NSProcessInfo::processInfo();
+    let cores = process.processorCount();
+    Mac {
+        cores: u64::try_from(cores).unwrap_or(u64::MAX),
+        // Floors, as macOS says it.
+        memory_gigabytes: process.physicalMemory() / GIBIBYTE,
+    }
 }
 
 impl Drop for MenuBarItem {
@@ -195,77 +300,19 @@ impl Drop for MenuBarItem {
     }
 }
 
-define_class!(
-    // SAFETY: NSView asks nothing of a subclass that draws nothing, and GraphView does not
-    // implement Drop.
-    #[unsafe(super(NSView))]
-    #[thread_kind = MainThreadOnly]
-    #[name = "FlightdeckMenuBarGraph"]
-    struct GraphView;
-
-    impl GraphView {
-        /// The menu bar turns light or dark with the wallpaper behind it.
-        #[unsafe(method(viewDidChangeEffectiveAppearance))]
-        fn view_did_change_effective_appearance(&self) {
-            self.ground();
-        }
-
-        /// Leaves every click to the button under it.
-        #[unsafe(method(hitTest:))]
-        fn hit_test(&self, _point: CGPoint) -> *mut NSView {
-            std::ptr::null_mut()
-        }
-    }
-);
-
-impl GraphView {
-    /// The view, `size` large, at the right end of `button`.
-    fn new(
-        main_thread: MainThreadMarker,
-        button: &NSStatusBarButton,
-        size: CGSize,
-    ) -> Result<Retained<Self>, String> {
-        let room = button.bounds().size;
-        let corner = CGPoint::new(
-            room.width - PADDING - size.width,
-            (room.height - size.height) / 2.0,
-        );
-        let this = Self::alloc(main_thread).set_ivars(());
-        // SAFETY: This is NSView's designated initializer, on the main thread.
-        let this: Retained<Self> =
-            unsafe { msg_send![super(this), initWithFrame: CGRect::new(corner, size)] };
-        this.setAutoresizingMask(
-            NSAutoresizingMaskOptions::ViewMinXMargin
-                | NSAutoresizingMaskOptions::ViewMinYMargin
-                | NSAutoresizingMaskOptions::ViewMaxYMargin,
-        );
-        this.setWantsLayer(true);
-        button.addSubview(&this);
-        let layer = this.layer().ok_or("The menu bar item has no layer")?;
-        layer.setCornerRadius(GRAPH_RADIUS);
-        layer.setMasksToBounds(true);
-        this.ground();
-        Ok(this)
-    }
-
-    /// Fills the ground under the graph with the ink the menu bar writes in now.
-    fn ground(&self) {
-        let ink = if ink_is_light(self) { 1.0 } else { 0.0 };
-        if let Some(layer) = self.layer() {
-            layer.setBackgroundColor(Some(&CGColor::new_srgb(ink, ink, ink, GROUND_ALPHA)));
-        }
-    }
-}
-
-/// Whether the menu bar that `view` stands in writes in white, as it does over a dark wallpaper.
-fn ink_is_light(view: &NSView) -> bool {
+/// What the menu bar that `view` stands in writes in, white over a dark wallpaper.
+fn ink_of(view: &NSView) -> Ink {
     // SAFETY: AppKit exports the names for the life of the process.
     let (light, dark) = unsafe { (NSAppearanceNameAqua, NSAppearanceNameDarkAqua) };
     let names = NSArray::from_slice(&[light, dark]);
     let shown = view
         .effectiveAppearance()
         .bestMatchFromAppearancesWithNames(&names);
-    shown.is_some_and(|name| &*name == dark)
+    if shown.is_some_and(|name| &*name == dark) {
+        Ink::Light
+    } else {
+        Ink::Dark
+    }
 }
 
 fn menu_item(

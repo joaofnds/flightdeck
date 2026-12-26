@@ -107,6 +107,8 @@ mod resource;
 mod scroll;
 #[path = "live_settings_input_tests.rs"]
 mod settings;
+#[path = "live_settings_menu_bar_input_tests.rs"]
+mod settings_menu_bar;
 #[path = "live_settings_retention_tests.rs"]
 mod settings_retention;
 #[path = "live_source_mode_input_tests.rs"]

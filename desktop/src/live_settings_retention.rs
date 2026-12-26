@@ -6,16 +6,17 @@
 use std::io;
 use std::path::Path;
 
-use gpui::{Context, IntoElement, Stateful, div, prelude::*, px, rgb};
+use gpui::{Context, IntoElement, div, prelude::*, px, rgb};
 use recording_files::directory::Directory;
 use recording_files::lifecycle::{Cleanup, root_open};
 use recording_files::retention::RetentionPeriod;
 
-use crate::charts::{self, ORANGE};
-use crate::live_board::ink;
-use crate::live_controls::{Ground, Lit, action};
+use crate::charts::ORANGE;
+use crate::live_controls::action;
 use crate::live_dashboard::LiveDashboard;
-use crate::live_settings::{settings_row, settings_value};
+use crate::live_settings::{
+    Picked, settings_control, settings_group, settings_row, settings_value,
+};
 use crate::live_source_mode::SourceMode;
 
 /// What the page shows of the period, and what a read or a save refused.
@@ -387,9 +388,9 @@ impl LiveDashboard {
             .items_center()
             .gap(px(12.0))
             .child(
-                settings_retention_group()
+                settings_group()
                     .child(
-                        settings_retention_control("retention-decrease", "Keep readings for less")
+                        settings_control("retention-decrease", "Keep readings for less")
                             .child("−")
                             .on_click(
                                 cx.listener(|this, _, _, cx| this.keep_readings_for_less(cx)),
@@ -397,15 +398,14 @@ impl LiveDashboard {
                     )
                     .child(settings_view_retention_amount(shown))
                     .child(
-                        settings_retention_control(
-                            "retention-increase",
-                            "Keep readings for longer",
-                        )
-                        .child("+")
-                        .on_click(cx.listener(|this, _, _, cx| this.keep_readings_for_longer(cx))),
+                        settings_control("retention-increase", "Keep readings for longer")
+                            .child("+")
+                            .on_click(
+                                cx.listener(|this, _, _, cx| this.keep_readings_for_longer(cx)),
+                            ),
                     ),
             )
-            .child(settings_retention_group().children(
+            .child(settings_group().children(
                 RetentionUnit::ALL.map(|unit| Self::settings_view_retention_unit(unit, shown, cx)),
             ))
     }
@@ -417,11 +417,8 @@ impl LiveDashboard {
     ) -> impl IntoElement + use<> {
         let selected = shown.unit == unit;
 
-        settings_retention_control(unit.selector(), unit.label())
-            .aria_selected(selected)
-            .when(selected, |control| {
-                control.bg(rgb(ink::SELECTED)).text_color(rgb(ink::TEXT))
-            })
+        settings_control(unit.selector(), unit.label())
+            .picked(selected)
             .child(unit.label())
             .on_click(cx.listener(move |this, _, _, cx| this.keep_readings_in(unit, cx)))
     }
@@ -463,37 +460,6 @@ fn set_retention_save_files(recording: &Path, period: RetentionPeriod) -> io::Re
 }
 
 /// What holds controls that set one thing together.
-fn settings_retention_group() -> gpui::Div {
-    div()
-        .flex()
-        .items_center()
-        .p(px(2.0))
-        .gap(px(2.0))
-        .rounded(px(7.0))
-        .bg(rgb(ink::RAISED))
-}
-
-fn settings_retention_control(id: &'static str, label: &'static str) -> Stateful<gpui::Div> {
-    div()
-        .id(id)
-        .debug_selector(move || id.into())
-        .role(gpui::Role::Button)
-        .aria_label(label)
-        .focusable()
-        .tab_stop(true)
-        .focus_visible(charts::focus_ring)
-        .min_w(px(24.0))
-        .h(px(24.0))
-        .px(px(8.0))
-        .rounded(px(5.0))
-        .flex()
-        .items_center()
-        .justify_center()
-        .text_size(px(12.0))
-        .text_color(rgb(ink::LABEL))
-        .lit_words(Ground::Raised)
-}
-
 /// What a press would delete, and the two answers.
 fn settings_view_retention_question(
     question: String,

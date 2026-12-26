@@ -178,9 +178,12 @@ fn tick(entity: &WeakEntity<LiveDashboard>, cx: &mut App) {
 /// last tick.
 fn menu_bar_follow(cx: &mut App) {
     let appended = collector_progress(cx).map(|progress| progress.appended);
-    super::menu_bar::follow(std::time::SystemTime::now(), appended, cx);
-    if let Some(item) = cx.try_global::<crate::menu_bar::MenuBarItem>() {
-        item.warn(collector_failing(cx).as_deref());
+    let recent = collector_recent(cx).cloned();
+    super::menu_bar::follow(std::time::SystemTime::now(), appended, recent.as_ref(), cx);
+    let item = cx.try_global::<crate::menu_bar::MenuBarItem>();
+    let studios = item.and_then(|item| item.warn(collector_failing(cx).as_deref()));
+    if let Some(studios) = studios {
+        super::menu_bar::arranged(studios, cx);
     }
     super::popover::follow(appended, cx);
 }
@@ -215,6 +218,12 @@ fn dashboard_tick(dashboard: &mut LiveDashboard, cx: &mut Context<LiveDashboard>
 pub fn collector_progress(cx: &App) -> Option<&collector::files::told::Progress> {
     cx.try_global::<Collection>()
         .and_then(|collection| collection.session.progress())
+}
+
+/// What the last seconds read, none where the recorder told of none for long.
+pub(super) fn collector_recent(cx: &App) -> Option<&crate::menu_bar_recent::Recent> {
+    cx.try_global::<Collection>()
+        .and_then(|collection| collection.session.recent())
 }
 
 pub fn collector_cleanup(cx: &App) -> Option<&recording_files::lifecycle::Cleanup> {

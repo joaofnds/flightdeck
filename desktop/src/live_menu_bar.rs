@@ -1,6 +1,8 @@
-//! Keeps the menu bar's graph with the recording for as long as the app runs, whether its window is
-//! open or closed. The app's timer calls `follow` at each tick, which reads the recording only
-//! once the graph's next points have been written, since the layers move the graph in between.
+//! Keeps the menu bar with the recording for as long as the app runs, whether its window is open or
+//! closed. The app's timer calls `follow` at each tick. The bars, the rings and the numbers show
+//! what the recorder told of last, and the graphs read the recording only once their next points
+//! have been written, since the layers move them in between.
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -9,70 +11,271 @@ use gpui::{App, Global};
 use recording_files::read::ReadingName;
 
 use super::preferences;
-#[cfg(feature = "automation")]
 use crate::data::Panel;
 use crate::live_minutes::MinutesError;
 use crate::live_plot::{Begin, Look, Motion, Plots, Shown, Studio, motion_reduced};
-use crate::menu_bar::MenuBarItem;
-use crate::menu_bar_graph::{GraphRead, GraphReader, PLOT, READ_EVERY_SECONDS};
+use crate::menu_bar::{self, MenuBarItem, Studios};
+use crate::menu_bar_choice::{Choice, Names, Paint, Reading, ReadingChoice};
+use crate::menu_bar_color_panel::ColorPanel;
+use crate::menu_bar_graph::{self, GraphRead, GraphReader, Wanted};
+use crate::menu_bar_paint::{AppShare, Ink};
+use crate::menu_bar_recent::Recent;
+use crate::menu_bar_showing::{Level, Showing};
 
 /// How often the colors given to new Apps are saved. A save waits for the disk, and a Mac that
 /// builds software starts new Apps all the time.
 const COLORS_SAVED_SECONDS: u64 = 600;
 
-/// The graph of the live recording that the menu bar's item shows.
-pub(super) struct MenuBarGraph {
-    plots: Plots,
+/// What the user chose for the menu bar to show. An app without it shows what a new user sees.
+#[derive(Default)]
+struct Chosen(Choice);
+
+impl Global for Chosen {}
+
+/// What the menu bar's item shows of the live recording.
+pub(super) struct MenuBar {
+    recording: PathBuf,
+    /// What each of the last seconds read says, by which the item shows it.
+    showings: Vec<Showing>,
+    beat: Beat,
+    /// What each App has of the readings shown by App.
+    apps: BTreeMap<Reading, Vec<AppShare>>,
+    graphs: Vec<Graph>,
+    /// What the menu bar wrote in when the graphs were last drawn.
+    ink: Ink,
+    /// The newest wall second told or read, none before the first.
+    newest: Option<u64>,
+    /// What the graphs and the bars by App need of the files, none where the user has neither.
+    wanted: Option<Wanted>,
     schedule: Schedule,
-    /// None while a read has it.
+    /// None before the first read, and while a read has it.
     reader: Option<GraphReader>,
+    reads: bool,
     /// Why the last read failed, so that each reason is reported once.
     failed: Option<MinutesError>,
     /// The newest second read when the colors were last saved.
     colors_saved: Option<u64>,
+}
+
+impl Global for MenuBar {}
+
+/// What the item last showed the Mac of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Beat {
+    /// Nothing yet, or something else than the user wants now.
+    Due,
+    /// Seconds that nobody read.
+    Unread,
+    /// This stretch of `Refresh::seconds`.
+    Of(u64),
+}
+
+struct Graph {
+    reading: Reading,
+    plots: Plots,
     #[cfg(feature = "automation")]
     panel: Option<Rc<Panel>>,
 }
 
-impl Global for MenuBarGraph {}
-
-/// Has `studio` show the graph of `recording`.
-pub(super) fn install(recording: PathBuf, studio: Studio, cx: &mut App) {
-    let mut plots = Plots::new();
-    plots.draw_with(studio);
-    let colors = preferences::colors(cx);
-    cx.set_global(MenuBarGraph {
-        plots,
-        schedule: Schedule::new(READ_EVERY_SECONDS),
-        reader: Some(GraphReader::new(recording, colors)),
-        failed: None,
-        colors_saved: None,
-        #[cfg(feature = "automation")]
-        panel: None,
-    });
+/// Takes what the user chose in an earlier run.
+pub(super) fn install_choice(cx: &mut App) {
+    if let Some(kept) = preferences::menu_bar(cx) {
+        cx.set_global(Chosen(Choice::of_kept(&kept)));
+    }
 }
 
-/// The newest wall second the graph has read, none before its first.
-pub(super) fn newest_second(cx: &App) -> Option<u64> {
-    let newest = cx.try_global::<MenuBarGraph>()?.schedule.newest?;
-    Some(newest.wall_second)
+/// What the user has the menu bar show.
+pub(crate) fn choice(cx: &App) -> Choice {
+    let chosen = cx.try_global::<Chosen>();
+    chosen.map_or_else(Choice::default, |chosen| chosen.0.clone())
 }
 
-/// Reads the graph at `now` where the recorder, whose last tick written is `appended`, wrote what
-/// its next points need.
-pub(super) fn follow(now: SystemTime, appended: Option<u64>, cx: &mut App) {
-    let Some(appended) = appended.filter(|_| cx.has_global::<MenuBarGraph>()) else {
-        return;
-    };
-    let graph = cx.global_mut::<MenuBarGraph>();
-    if !graph.schedule.due(appended) {
+/// Has the menu bar show `choice` from now on, and in every later run.
+pub(crate) fn choose(choice: Choice, cx: &mut App) {
+    if cx.default_global::<Chosen>().0 == choice {
         return;
     }
-    let Some(mut reader) = graph.reader.take() else {
+    preferences::remember_menu_bar(&choice, cx);
+    cx.set_global(Chosen(choice));
+    let choice = &cx.global::<Chosen>().0;
+    if let Some(item) = cx.try_global::<MenuBarItem>() {
+        let studios = item.arrange(choice);
+        arranged(studios, cx);
+    }
+    cx.refresh_windows();
+}
+
+/// What the reading `one` is of reads now, in words.
+pub(crate) fn said(one: &ReadingChoice, cx: &App) -> String {
+    let unread = Recent::default();
+    let recent = super::collection::collector_recent(cx).unwrap_or(&unread);
+    Showing::of(one, true, recent).says
+}
+
+/// Opens macOS's panel of colors, which gives `reading` each color the user picks there.
+pub(crate) fn pick_color(reading: Reading, cx: &mut App) {
+    let shown = match choice(cx).of(reading).paint {
+        Paint::Fixed(color) => color,
+        Paint::Apps | Paint::Level | Paint::Ink => Ink::Light.color(),
+    };
+    let application = cx.to_async();
+    let hidden = super::background::controlled(cx);
+    let panel = ColorPanel::open(shown, hidden, move |color| {
+        application.update(|cx| {
+            let mut choice = choice(cx);
+            choice.of_mut(reading).paint = Paint::Fixed(color);
+            choose(choice, cx);
+        });
+    });
+    match panel {
+        Ok(panel) => cx.set_global(panel),
+        Err(error) => eprintln!("{error}"),
+    }
+}
+
+/// Closes the panel of colors, where it is open, once nothing shows what it changes.
+pub(crate) fn pick_color_end(cx: &mut App) {
+    if cx.has_global::<ColorPanel>() {
+        cx.remove_global::<ColorPanel>();
+    }
+}
+
+/// Has the menu bar show `recording`, each graph on one of `studios`.
+pub(super) fn install(recording: PathBuf, studios: Studios, cx: &mut App) {
+    cx.set_global(MenuBar {
+        recording,
+        showings: Vec::new(),
+        beat: Beat::Due,
+        apps: BTreeMap::new(),
+        graphs: Vec::new(),
+        ink: Ink::Light,
+        newest: None,
+        wanted: None,
+        schedule: Schedule::new(1),
+        reader: None,
+        reads: false,
+        failed: None,
+        colors_saved: None,
+    });
+    arranged(studios, cx);
+}
+
+/// Takes that the item was arranged for the choice there is now, whose graphs `studios` draw.
+pub(super) fn arranged(studios: Studios, cx: &mut App) {
+    if !cx.has_global::<MenuBar>() {
+        return;
+    }
+    let choice = choice(cx);
+    let wanted = Wanted::of(&choice);
+    let bar = cx.global_mut::<MenuBar>();
+    bar.apps
+        .retain(|reading, _| choice.of(*reading).paint == Paint::Apps);
+    bar.reader = bar
+        .reader
+        .take()
+        .filter(|reader| Some(reader.wanted()) == wanted.as_ref());
+    let mut last = std::mem::take(&mut bar.graphs);
+    for (reading, studio) in studios {
+        let stays = last.iter().position(|graph| graph.reading == reading);
+        let graph = match (studio, stays) {
+            (None, Some(stays)) => last.swap_remove(stays),
+            (studio, _) => Graph::new(reading, studio),
+        };
+        bar.graphs.push(graph);
+    }
+    let every_seconds = wanted.as_ref().map_or(1, Wanted::every_seconds);
+    bar.schedule = Schedule::new(every_seconds);
+    bar.wanted = wanted;
+    bar.beat = Beat::Due;
+}
+
+/// The newest wall second the menu bar has shown, none before the first.
+pub(super) fn newest_second(cx: &App) -> Option<u64> {
+    cx.try_global::<MenuBar>()?.newest
+}
+
+/// Shows the Mac at `now`, of which the recorder told `recent` last and wrote tick `appended`.
+pub(super) fn follow(
+    now: SystemTime,
+    appended: Option<u64>,
+    recent: Option<&Recent>,
+    cx: &mut App,
+) {
+    if !cx.has_global::<MenuBar>() {
+        return;
+    }
+    follow_ink(cx);
+    follow_recent(recent, cx);
+    if let Some(appended) = appended {
+        follow_graphs(now, appended, cx);
+    }
+}
+
+/// Has the graphs drawn again where the menu bar turned light or dark since they were.
+fn follow_ink(cx: &mut App) {
+    let Some(ink) = cx.try_global::<MenuBarItem>().map(MenuBarItem::ink) else {
         return;
     };
+    let bar = cx.global_mut::<MenuBar>();
+    if bar.ink != ink {
+        bar.ink = ink;
+        bar.schedule.read(None);
+    }
+}
 
-    graph.schedule.asks(appended);
+/// Shows what the last seconds read once the user wants the next of it.
+fn follow_recent(recent: Option<&Recent>, cx: &mut App) {
+    let choice = choice(cx);
+    let bar = cx.global_mut::<MenuBar>();
+    let second = recent.and_then(Recent::wall_second);
+    // Floors to the stretch the second lies in.
+    let beat = second.map_or(Beat::Unread, |second| {
+        Beat::Of(second / choice.refresh.seconds())
+    });
+    if bar.beat == beat {
+        return;
+    }
+
+    bar.beat = beat;
+    bar.newest = second.or(bar.newest);
+    let unread = Recent::default();
+    let recent = recent.unwrap_or(&unread);
+    let named = choice.names != Names::None;
+    let shown = choice.shown();
+    bar.showings = shown.map(|one| Showing::of(one, named, recent)).collect();
+    show(cx);
+}
+
+/// Has the item show what there is to show.
+fn show(cx: &App) {
+    let bar = cx.global::<MenuBar>();
+    if let Some(item) = cx.try_global::<MenuBarItem>() {
+        let shown = menu_bar::Shown {
+            showings: bar.showings.clone(),
+            apps: bar.apps.clone(),
+        };
+        item.show(shown, !motion_reduced(cx));
+    }
+}
+
+/// Reads the graphs at `now` where the recorder, whose last tick written is `appended`, wrote what
+/// their next points need.
+fn follow_graphs(now: SystemTime, appended: u64, cx: &mut App) {
+    let bar = cx.global::<MenuBar>();
+    let Some(wanted) = bar.wanted.clone() else {
+        return;
+    };
+    if bar.reads || !bar.schedule.due(appended) {
+        return;
+    }
+    let colors = preferences::colors(cx);
+    let bar = cx.global_mut::<MenuBar>();
+    let last = bar.reader.take();
+    let mut reader =
+        last.unwrap_or_else(|| GraphReader::new(bar.recording.clone(), colors, wanted));
+
+    bar.reads = true;
+    bar.schedule.asks(appended);
     let end = since_epoch(now).as_secs() + 1;
     let clock = (Instant::now(), now);
     let reading = cx.background_executor().spawn(async move {
@@ -81,14 +284,14 @@ pub(super) fn follow(now: SystemTime, appended: Option<u64>, cx: &mut App) {
     });
     let shows = cx.spawn(async move |cx| {
         let (reader, read) = reading.await;
-        cx.update(|cx| follow_shows((reader, read), clock, cx));
+        cx.update(|cx| follow_graphs_show((reader, read), clock, cx));
     });
     shows.detach();
 }
 
 /// Shows what the reader read once `clock` gave an instant and what the wall clock read then, and
 /// saves the colors it gave where the last save is long ago.
-fn follow_shows(
+fn follow_graphs_show(
     (reader, read): (GraphReader, Result<Option<GraphRead>, MinutesError>),
     clock: (Instant, SystemTime),
     cx: &mut App,
@@ -101,27 +304,41 @@ fn follow_shows(
     let scale = cx
         .try_global::<MenuBarItem>()
         .map_or(1.0, MenuBarItem::scale);
-    let graph = cx.global_mut::<MenuBarGraph>();
-    graph.reader = Some(reader);
+    let choice = choice(cx);
+    let bar = cx.global_mut::<MenuBar>();
+    bar.reads = false;
+    if bar.wanted.as_ref() != Some(reader.wanted()) {
+        // The user chose something else while it read.
+        return;
+    }
+    let wanted = reader.wanted().clone();
+    bar.reader = Some(reader);
     let failed = read.as_ref().err().cloned();
-    if let Some(failed) = failed.as_ref().filter(|_| failed != graph.failed) {
+    if let Some(failed) = failed.as_ref().filter(|_| failed != bar.failed) {
         eprintln!("menu bar graph: {failed:?}");
     }
-    graph.failed = failed;
+    bar.failed = failed;
     let read = read.ok().flatten();
-    graph.schedule.read(read.as_ref().map(|read| read.newest));
+    bar.schedule.read(read.as_ref().map(|read| read.newest));
     let Some(read) = read else {
         return;
     };
 
     let newest = read.newest.wall_second;
-    graph.show(read, clock, (motion, scale));
-    if graph.saves_colors(newest) {
+    bar.newest = Some(newest);
+    let apps = read.app_shares(&choice);
+    let shares = apps != bar.apps;
+    bar.apps = apps;
+    bar.show_graphs(read, (&choice, &wanted), clock, (motion, scale));
+    if bar.saves_colors(newest) {
         preferences::remember_colors(cx);
+    }
+    if shares {
+        show(cx);
     }
 }
 
-impl MenuBarGraph {
+impl MenuBar {
     /// Whether to save the colors now that second `newest` was read, which it then counts from.
     fn saves_colors(&mut self, newest: u64) -> bool {
         // The clock may have been set back.
@@ -133,17 +350,13 @@ impl MenuBarGraph {
         saves
     }
 
-    fn show(
+    fn show_graphs(
         &mut self,
         read: GraphRead,
+        (choice, wanted): (&Choice, &Wanted),
         (asked, wall): (Instant, SystemTime),
         (motion, scale): (Motion, f32),
     ) {
-        let shown = Shown {
-            panel: Rc::new(read.panel),
-            look: Look::Mini,
-            size: PLOT,
-        };
         let now = Instant::now();
         let begin = Begin {
             now,
@@ -151,12 +364,54 @@ impl MenuBarGraph {
             window: Some(read.window),
             read: read.seconds,
             stride_seconds: 1,
-            read_every_seconds: READ_EVERY_SECONDS,
+            read_every_seconds: wanted.every_seconds(),
             motion,
             picked: None,
-            widths: [(shown.look.key(&shown.panel.id), PLOT.width)].into(),
+            widths: BTreeMap::new(),
             layered: true,
             scale,
+        };
+        for (reading, panel) in read.panels {
+            let mut graphs = self.graphs.iter_mut();
+            let graph = graphs.find(|graph| graph.reading == reading);
+            let (Some(graph), Some(mut panel)) = (graph, panel) else {
+                continue;
+            };
+            let mut showings = self.showings.iter();
+            let showing = showings.find(|showing| showing.reading == reading);
+            let level = showing.map_or(Level::Usual, |showing| showing.level);
+            let look = (choice.of(reading), choice.graph_style);
+            menu_bar_graph::paint(&mut panel, look, (self.ink, level));
+            graph.show(panel, wanted, &begin);
+        }
+    }
+}
+
+impl Graph {
+    fn new(reading: Reading, studio: Option<Studio>) -> Self {
+        let mut plots = Plots::new();
+        if let Some(studio) = studio {
+            plots.draw_with(studio);
+        }
+        Self {
+            reading,
+            plots,
+            #[cfg(feature = "automation")]
+            panel: None,
+        }
+    }
+
+    fn show(&mut self, panel: Panel, wanted: &Wanted, begin: &Begin) {
+        let shown = Shown {
+            panel: Rc::new(panel),
+            look: Look::Mini,
+            size: wanted.plot(),
+        };
+        let widths = [(shown.look.key(&shown.panel.id), shown.size.width)].into();
+        let begin = Begin {
+            widths,
+            read: begin.read.clone(),
+            ..*begin
         };
         self.plots.show_alone(&begin, &shown);
         #[cfg(feature = "automation")]
@@ -166,34 +421,48 @@ impl MenuBarGraph {
     }
 }
 
-/// What the menu bar's graph shows: how it stands, as `plots` says of the page's, and its layers
-/// from the lowest up. None before its first reading.
+/// What the menu bar's item shows: what it says of each reading, what each App has of those by App,
+/// and each graph as it stands, as `plots` says of the page's, with its layers from the lowest up.
 #[cfg(feature = "automation")]
 pub(crate) fn menu_bar_report(cx: &App) -> Option<serde_json::Value> {
-    let graph = cx.try_global::<MenuBarGraph>()?;
-    let panel = graph.panel.as_ref()?;
-    let mut report = graph.plots.report(Instant::now());
-    let lines = panel.lines.iter();
-    report["layers"] = lines
-        .map(|line| {
-            let newest = line.values.iter().rev().find_map(|value| *value);
-            serde_json::json!({"name": line.name, "color": line.color, "newest": newest})
-        })
-        .collect();
-    Some(report)
+    let bar = cx.try_global::<MenuBar>()?;
+    let graphs = bar.graphs.iter().filter_map(|graph| {
+        let panel = graph.panel.as_ref()?;
+        let mut report = graph.plots.report(Instant::now());
+        let lines = panel.lines.iter();
+        report["reading"] = serde_json::json!(graph.reading);
+        report["layers"] = lines
+            .map(|line| {
+                let newest = line.values.iter().rev().find_map(|value| *value);
+                serde_json::json!({"name": line.name, "color": line.color, "newest": newest})
+            })
+            .collect();
+        Some(report)
+    });
+    let apps = bar.apps.iter().map(|(reading, apps)| {
+        let apps = apps.iter().map(
+            |app| serde_json::json!({"color": format!("#{:06x}", app.color), "share": app.share}),
+        );
+        serde_json::json!({"reading": reading, "apps": apps.collect::<Vec<_>>()})
+    });
+    Some(serde_json::json!({
+        "readings": bar.showings,
+        "by_app": apps.collect::<Vec<_>>(),
+        "graphs": graphs.collect::<Vec<_>>(),
+    }))
 }
 
-/// When a read of the graph finds its next points whole. It counts by the recorder's ticks, a
+/// When a read of the graphs finds their next points whole. It counts by the recorder's ticks, a
 /// second apart, so it never reads while a second of a point is yet to be written.
 pub(super) struct Schedule {
     every_seconds: u64,
     newest: Option<ReadingName>,
-    /// The tick the recorder had written when the graph was last read.
+    /// The tick the recorder had written when the graphs were last read.
     asked: Option<u64>,
 }
 
 impl Schedule {
-    /// That of a graph read at each whole `every_seconds` of the clock, where a point ends.
+    /// That of graphs read at each whole `every_seconds` of the clock, where a point ends.
     pub(super) fn new(every_seconds: u64) -> Self {
         assert!(every_seconds > 0);
         Self {

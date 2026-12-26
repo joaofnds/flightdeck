@@ -2,8 +2,10 @@
 //! since the app began supervising, so a test steps them as it likes.
 use std::time::Duration;
 
-use collector::files::told::{self, Progress, Reason};
+use collector::files::told::{self, Progress, Readings, Reason};
 use recording_files::lifecycle::Cleanup;
+
+use crate::menu_bar_recent::Recent;
 
 #[cfg(test)]
 #[path = "recording_process_policy_tests.rs"]
@@ -66,6 +68,8 @@ enum State {
         told: Told,
         /// A pass may finish before the first sample.
         cleanup: Option<Cleanup>,
+        /// What the last seconds it wrote read.
+        recent: Box<Recent>,
         /// Whether a minute still awaits a retry, independent of any pause.
         unsaved: bool,
         /// The reason it gave for the exit to come, where it wrote one.
@@ -133,6 +137,7 @@ impl Policy {
             greeted: false,
             told: Told::Starting(reason.take()),
             cleanup: None,
+            recent: Box::default(),
             unsaved: false,
             stopping: None,
             refused: None,
@@ -140,14 +145,15 @@ impl Policy {
     }
 
     /// The running process wrote `line`: first the protocol it speaks, then that it records,
-    /// that it paused and why, whether a minute is unsaved, cleanup results, or why it will stop.
-    /// A first line of another protocol asks for the process to end, and a later line of
-    /// no known form changes nothing.
+    /// that it paused and why, whether a minute is unsaved, cleanup results, what a second read, or
+    /// why it will stop. A first line of another protocol asks for the process to end, and a
+    /// later line of no known form changes nothing.
     pub fn told(&mut self, now: Duration, line: &str) -> Action {
         let State::Running {
             greeted,
             told,
             cleanup,
+            recent,
             unsaved,
             stopping,
             ..
@@ -170,6 +176,8 @@ impl Policy {
             *stopping = Some(reason_bounded(why));
         } else if let Some(latest) = Progress::parse(line) {
             told.report(now, latest, unsaved);
+        } else if let Some(readings) = Readings::parse(line) {
+            recent.take(now, &readings);
         } else if let Some(pass) = told::cleanup_parse(line) {
             *cleanup = Some(pass);
         } else if line == told::UNSAVED {
@@ -210,6 +218,14 @@ impl Policy {
     pub fn cleanup(&self) -> Option<&Cleanup> {
         match &self.state {
             State::Running { cleanup, .. } => cleanup.as_ref(),
+            _ => None,
+        }
+    }
+
+    /// What the last seconds read, none where they lie too long before `now` to stand for it.
+    pub fn recent(&self, now: Duration) -> Option<&Recent> {
+        match &self.state {
+            State::Running { recent, .. } => Some(&**recent).filter(|recent| recent.stands(now)),
             _ => None,
         }
     }

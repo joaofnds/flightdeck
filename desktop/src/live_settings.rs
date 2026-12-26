@@ -1,9 +1,9 @@
 //! The Settings page: how long the recording keeps its readings, how much of the disk they take,
-//! what this run recorded, and which Flightdeck this is.
-use gpui::{App, Context, IntoElement, SharedString, div, prelude::*, px, rgb};
+//! what this run recorded, what the menu bar shows, and which Flightdeck this is.
+use gpui::{App, Context, IntoElement, SharedString, Stateful, div, prelude::*, px, rgb};
 
 use crate::live_board::{PAGE_PADDING, ink};
-use crate::live_controls::surface;
+use crate::live_controls::{Ground, Lit, surface};
 use crate::live_dashboard::LiveDashboard;
 use crate::live_happened::length_text;
 use crate::live_source_mode::SourceMode;
@@ -19,6 +19,8 @@ pub struct Settings {
     pub open: bool,
     pub(crate) retention: crate::live_settings_retention::RetentionChoice,
     pub(crate) space: crate::live_settings_space::SpaceUsed,
+    /// The reading of the menu bar whose look the page shows, none while all are closed.
+    pub(crate) menu_bar_opened: Option<crate::menu_bar_choice::Reading>,
 }
 
 impl LiveDashboard {
@@ -65,6 +67,7 @@ impl LiveDashboard {
                     .flex_col()
                     .child(settings_heading())
                     .child(self.settings_view_recording(cx))
+                    .child(self.settings_view_menu_bar(cx))
                     .child(settings_view_about()),
             )
     }
@@ -129,7 +132,7 @@ fn settings_heading() -> impl IntoElement {
 }
 
 /// A section of the page, whose rows stand under its `title` on a dashboard module's surface.
-fn settings_section(title: &'static str) -> gpui::Div {
+pub(crate) fn settings_section(title: &'static str) -> gpui::Div {
     surface()
         .w_full()
         .mt(px(20.0))
@@ -152,7 +155,7 @@ pub(crate) fn settings_row(
     id: &'static str,
     name: &'static str,
     description: Option<String>,
-) -> gpui::Stateful<gpui::Div> {
+) -> Stateful<gpui::Div> {
     let heard = match &description {
         Some(description) => format!("{name}. {description}"),
         None => name.to_owned(),
@@ -191,6 +194,58 @@ fn settings_row_description(description: String) -> impl IntoElement {
         .line_height(px(18.0))
         .text_color(rgb(ink::LABEL))
         .child(description)
+}
+
+/// The ground of a few controls of one setting.
+pub(crate) fn settings_group() -> gpui::Div {
+    div()
+        .flex()
+        .items_center()
+        .p(px(2.0))
+        .gap(px(2.0))
+        .rounded(px(7.0))
+        .bg(rgb(ink::RAISED))
+}
+
+/// A control of a `settings_group`, which a screen reader calls `label`.
+pub(crate) fn settings_control(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+) -> Stateful<gpui::Div> {
+    let id = id.into();
+    let selector = id.to_string();
+
+    div()
+        .id(id)
+        .debug_selector(move || selector)
+        .role(gpui::Role::Button)
+        .aria_label(label)
+        .focusable()
+        .tab_stop(true)
+        .focus_visible(crate::charts::focus_ring)
+        .min_w(px(24.0))
+        .h(px(24.0))
+        .px(px(8.0))
+        .rounded(px(5.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(px(12.0))
+        .text_color(rgb(ink::LABEL))
+        .lit_words(Ground::Raised)
+}
+
+/// A control that stands for what is set now, where it is `picked`.
+pub(crate) trait Picked: Sized {
+    fn picked(self, picked: bool) -> Self;
+}
+
+impl Picked for Stateful<gpui::Div> {
+    fn picked(self, picked: bool) -> Self {
+        self.aria_selected(picked).when(picked, |control| {
+            control.bg(rgb(ink::SELECTED)).text_color(rgb(ink::TEXT))
+        })
+    }
 }
 
 /// What a row reads, where nothing sets it.

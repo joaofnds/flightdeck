@@ -43,12 +43,17 @@ impl Controls {
         self.item.isVisible()
     }
 
-    /// What the item says is wrong, none where it bears no mark.
-    pub fn warning(&self) -> Option<String> {
+    /// How wide the item is, in points.
+    pub fn width(&self) -> f64 {
+        self.item.length()
+    }
+
+    /// What the item says to a pointer that rests on it, none before it has any reading.
+    pub fn says(&self) -> Option<String> {
         self.button.toolTip().map(|words| words.to_string())
     }
 
-    /// What the item's graph and mark are drawn on.
+    /// What the item is drawn on.
     pub fn view(&self) -> &NSView {
         &self.button
     }

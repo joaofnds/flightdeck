@@ -16,7 +16,7 @@ use crate::data::Panel;
 use crate::live_board::ink;
 use crate::live_controls::action;
 use crate::live_plot::{Begin, Cover, Look, Motion, Plots, Shown, motion_reduced};
-use crate::menu_bar_graph::GRAPH;
+use crate::menu_bar_graph::PROCESSOR_BY_APP;
 use crate::menu_bar_popover::{APPS, AppSaid, PLOT, PLOT_SMALL, ROWS, RowSaid, Said};
 
 const PADDING: f32 = 14.0;
@@ -54,7 +54,7 @@ pub(super) fn sides(notice: Option<&Notice>, cx: &App) -> Size<Pixels> {
 
 /// What names the processor's plot among those of the popover.
 pub(super) fn processor_key() -> String {
-    Look::Mini.key(GRAPH)
+    Look::Mini.key(PROCESSOR_BY_APP)
 }
 
 impl Render for Popover {

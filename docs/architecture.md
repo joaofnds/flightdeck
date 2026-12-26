@@ -150,11 +150,20 @@ The window opened again, from the menu bar item or by opening the app, draws the
 before its first frame, then reads the files as any shown window does. A window that showed a
 recording the user opened shows the live recording when it opens again.
 
-The menu bar item reads the live recording's files apart from the window, so it shows the processor's
-last minute whether a window is open or not ([`live_menu_bar.rs`](../desktop/src/live_menu_bar.rs)).
-It reads them once every ten seconds, when the recorder has written the last second of the graph's
-next two points, and macOS moves the graph in between
-([Decision 6](chart-research.md#decisions)). Each read takes only the seconds after those it holds
+The menu bar item shows what [the user chose](../desktop/src/menu_bar_choice.rs), whether a window
+is open or not ([`live_menu_bar.rs`](../desktop/src/live_menu_bar.rs)). The preferences keep the
+choice, which each build reads as far as it knows it.
+
+Its bars, rings and numbers show the mean of the last five seconds, which the recorder
+[tells the app](../desktop/src/menu_bar_recent.rs) as it writes each second, so they read no file.
+Once nothing was told for five seconds they show that nobody reads the Mac. Each is a
+[layer](../desktop/src/menu_bar_strip.rs) that changes alone, since macOS draws a menu bar button
+whole wherever its picture or its text changes.
+
+Its graphs, and the parts of the Apps in a bar, come from the live recording's files. The item reads
+them once every ten seconds, when the recorder has written the last second of the graphs' next
+points, and macOS moves the graphs in between ([Decision 6](chart-research.md#decisions)). It reads
+less often where the user has several of them by App, and never where they have none. Each read takes only the seconds after those it holds
 from the files ([`onward.rs`](../recording_files/src/read/onward.rs)). Both read one set of App
 colors.
 

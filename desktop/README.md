@@ -106,10 +106,15 @@ button does. The app goes on recording with no window, and answers every command
 `menu-bar`, `quit` and `help` with `the window is closed; open it with show`. `show` then opens
 the window again on the page, the range and the hold the closed one was left on. A controlled
 app puts no item in the menu bar until `menu-bar` puts it there and answers whether it stands in
-the bar, the titles of its menu, what its warning sign says is wrong under `warning`, null while it
-bears none, and how its graph stands under `graph`, null before the graph's first reading. That is
-what `plots` says of the page's charts, with every layer from the lowest up under `layers`, each
-with its color and its newest reading. `menu-bar capture PATH` saves a picture of the item, drawn
+the bar, the titles of its menu, its `width` in points, under `says` what it tells a pointer that
+rests on it, which begins with what is wrong while it bears its warning sign, and under `shows` what
+it shows. That is each of its `readings`, with how full its bar is, its number and its words, what
+each App has of those it shows `by_app`, and its `graphs`. A graph stands as `plots` says of the
+page's charts, with every layer from the lowest up under `layers`, each with its color and its
+newest reading. `menu-bar choice` answers what the user chose for it to show, and `menu-bar choose
+JSON` has it show what such an answer says, with what the JSON leaves out as Flightdeck ships it.
+`menu-bar color #RRGGBB` picks a color in macOS's color panel once a click on Other… in Settings
+opened it, which stays off the screen in a controlled app. `menu-bar capture PATH` saves a picture of the item, drawn
 from the layers the app hands macOS, since macOS draws the menu bar in a process of its own.
 `menu-bar capture dark PATH` and `light` picture it as it looks over a dark wallpaper or a light
 one. `menu-bar click` clicks the item as a left click does, and `menu-bar pick TITLE` picks an item
@@ -696,8 +701,9 @@ The app reads the retention setting from its recording and defaults to one day.
 It leaves other directories in Application Support untouched.
 
 A default launch keeps running once its window closes, with no Dock icon, so collection goes on
-and no reading is missed. Its item in the menu bar shows what the processor did over the last
-minute, each App in the color the window gives it. A click on it opens the popover, which brings the
+and no reading is missed. Its item in the menu bar shows what the user chose under Menu bar in
+Settings, and until they do what the processor did over the last minute, each App in the color the
+window gives it, beside a bar for memory and one for graphics. A click on it opens the popover, which brings the
 window back, as does opening the app again, and a right click or Control-click opens a menu that
 brings it back too and has Quit. Quit asks the
 recording process to stop, so it seals what it holds, and kills it and the programs it started if

@@ -50,6 +50,7 @@ pub(super) fn install(reopening: Reopening, cx: &mut App) {
     .detach();
     cx.on_window_closed(|cx, _window_id| {
         if live_window(cx).is_none() {
+            super::menu_bar::pick_color_end(cx);
             cx.set_activation_policy(ActivationPolicy::Accessory);
         }
     })
@@ -68,6 +69,12 @@ pub(super) fn reopening(cx: &App) -> &Reopening {
     &cx.global::<Background>().reopening
 }
 
+/// Whether the app takes commands, and so stays out of the way of whoever sits at the Mac.
+pub(super) fn controlled(cx: &App) -> bool {
+    let background = cx.try_global::<Background>();
+    background.is_some_and(|background| background.reopening.controlled)
+}
+
 /// Puts Flightdeck in the menu bar, where a click opens the popover and its menu quits.
 pub(super) fn install_menu_bar(cx: &mut App) {
     if let Err(error) = install_menu_bar_item(cx) {
@@ -77,7 +84,7 @@ pub(super) fn install_menu_bar(cx: &mut App) {
 
 fn install_menu_bar_item(cx: &mut App) -> Result<(), String> {
     let application = cx.to_async();
-    let item = MenuBarItem::new(move |command| {
+    let (item, studios) = MenuBarItem::new(&super::menu_bar::choice(cx), move |command| {
         application.update(|cx| match command {
             Command::Popover => popover::toggle(cx),
             Command::Show => {
@@ -88,9 +95,8 @@ fn install_menu_bar_item(cx: &mut App) -> Result<(), String> {
         });
     })?;
 
-    let studio = crate::live_plot::stage::within(item.graph())?;
     let recording = reopening(cx).files.clone();
-    super::menu_bar::install(recording, studio, cx);
+    super::menu_bar::install(recording, studios, cx);
     cx.set_global(item);
     Ok(())
 }
