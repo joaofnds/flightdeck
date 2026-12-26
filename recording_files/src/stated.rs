@@ -437,6 +437,13 @@ impl Writing {
         Ok(())
     }
 
+    /// The second written last, once `second_end` ended it.
+    #[must_use]
+    pub fn written(&self) -> &Second {
+        assert!(!self.stated);
+        &self.second
+    }
+
     /// A run of the chip the text states, numbered after the runs before it.
     fn run_begin(&mut self) -> Result<RunWriting, String> {
         if self.runs == RUNS_MAX {

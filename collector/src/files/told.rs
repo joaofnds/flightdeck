@@ -28,5 +28,8 @@ mod tests;
 mod progress;
 pub use progress::{Progress, Reason, cleanup_encode, cleanup_parse};
 
+mod readings;
+pub use readings::{LINES, Readings};
+
 /// Set to "1" by supervisors that can read progress in addition to the protocol 1 transitions.
 pub const PROGRESS_ENV: &str = "FLIGHTDECK_RECORDING_PROGRESS";

@@ -5,8 +5,9 @@ use std::sync::{Arc, Mutex};
 
 use collector::clock::Timebase;
 use collector::diagnostics;
-use collector::files::told::{self, Progress, Reason};
+use collector::files::told::{self, Progress, Readings, Reason};
 use recording_files::lifecycle::{ChildBuild, Cleanup, Outcome, Sealer};
+use recording_files::second::Second;
 
 use super::{TICK_PERIOD_NS, checkpoint::Position, tell};
 
@@ -108,6 +109,21 @@ impl Reporter {
         Ok(())
     }
 
+    /// Tells what `second` read, once it is written, so what the app shows of it is recorded.
+    /// Leaves its values sorted by series, as a line reads them, since a tick fills them in the
+    /// order it reads the Mac.
+    pub(super) fn readings(&self, second: &mut Second) {
+        self.readings_to(second, tell);
+    }
+
+    fn readings_to(&self, second: &mut Second, mut send: impl FnMut(&[&str])) {
+        assert_eq!(second.tick.tick, self.current.appended);
+        if self.requested {
+            second.machine.sort_unstable_by_key(|value| value.series);
+            send(&[Readings::of(second).encode(&mut [0; told::LINE_BYTES_MAX])]);
+        }
+    }
+
     pub(super) fn checkpoint_failed(&mut self) {
         self.current.reason = Reason::Checkpoint;
         self.publish();
@@ -205,6 +221,8 @@ impl AppendTimes {
 mod tests {
     use super::{AppendTimes, Position, Reason, Reporter};
     use recording_files::lifecycle::Outcome;
+    use recording_files::machine::code;
+    use recording_files::second::{MachineValue, Series};
 
     #[test]
     fn cleanup_repeats_even_if_the_first_sample_never_arrives() {
@@ -229,6 +247,53 @@ mod tests {
         assert_eq!(lines.len(), 2);
         assert_eq!(super::Progress::parse(&lines[0]), Some(reporter.current));
         assert_eq!(lines[1], "cleanup 1 0 1 0 0");
+    }
+
+    #[test]
+    fn a_written_second_tells_its_readings_to_an_app_that_asked() {
+        // Goal: the app hears the newest second's readings without reading the files.
+        // Method: write a second whose values stand in the order they were read, not sorted, and
+        // read what the reporter sends of it once it was asked to.
+        let mut reporter = Reporter::new();
+        reporter.requested = true;
+        let mut second = super::Second::new();
+        second.tick.tick = 1;
+        second.tick.wall_ns = 5_000_000_000;
+        for (name, value) in [("cpu_user_ticks", 0), ("memory_total_bytes", 8)] {
+            second.machine.push(MachineValue {
+                series: Series {
+                    reading: code(name),
+                    instance: 0,
+                },
+                value,
+            });
+        }
+        assert!(!second.machine.is_sorted_by_key(|value| value.series));
+        reporter.current.sampled = 1;
+        reporter
+            .outcome(Outcome::Written, Ok(Position::default()))
+            .unwrap();
+        let mut lines = Vec::new();
+
+        reporter.readings_to(&mut second, |parts| lines.push(parts.concat()));
+
+        assert_eq!(lines, ["readings 1 1 5 - - - 8e0 - - - - - - - - - -"]);
+    }
+
+    #[test]
+    fn a_run_no_app_asked_keeps_its_readings_to_itself() {
+        // Goal: a run on the command line prints its state alone.
+        // Method: write a second and read what a reporter that was not asked sends of it.
+        let mut reporter = Reporter::new();
+        reporter.requested = false;
+        let mut second = super::Second::new();
+        second.tick.tick = 1;
+        reporter.current.appended = 1;
+        let mut lines = Vec::new();
+
+        reporter.readings_to(&mut second, |parts| lines.push(parts.concat()));
+
+        assert_eq!(lines, Vec::<String>::new());
     }
 
     #[test]

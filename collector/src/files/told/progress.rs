@@ -126,7 +126,8 @@ pub fn cleanup_parse(line: &str) -> Option<Cleanup> {
     Some(cleanup)
 }
 
-fn encode_line<'a>(
+/// `message` as one line without its newline.
+pub(super) fn encode_line<'a>(
     buffer: &'a mut [u8; LINE_BYTES_MAX],
     message: std::fmt::Arguments<'_>,
 ) -> &'a str {
@@ -136,12 +137,12 @@ fn encode_line<'a>(
     let length = LINE_BYTES_MAX.strict_sub(remaining.len());
     assert!(length < LINE_BYTES_MAX);
     let Ok(line) = str::from_utf8(&buffer[..length]) else {
-        unreachable!("the report holds only ASCII words and numbers");
+        unreachable!("a line holds only ASCII words and numbers");
     };
     line
 }
 
-fn parse_number(field: &str) -> Option<u64> {
+pub(super) fn parse_number(field: &str) -> Option<u64> {
     if !field.as_bytes().first()?.is_ascii_digit() {
         return None;
     }

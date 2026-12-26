@@ -23,7 +23,7 @@ mod tests {
 
     use std::os::unix::process::CommandExt;
 
-    use collector::files::told::{PROGRESS_ENV, PROTOCOL, Progress, Reason};
+    use collector::files::told::{PROGRESS_ENV, PROTOCOL, Progress, Readings, Reason};
     use recording_files::full_disk::{Disk, fill, free};
     use recording_files::lifecycle::Recording;
     use recording_files::parts::Parts;
@@ -130,6 +130,34 @@ mod tests {
         if open.is_empty() {
             assert_eq!(last.backlog_ns, 0);
         }
+    }
+
+    #[test]
+    fn each_written_second_tells_the_app_what_it_read() {
+        // Goal: an app that shows the newest second hears its readings as it is written.
+        // Method: record three seconds with progress asked for, and read this Mac's memory and
+        // processor from the last line of readings.
+        use recording_files::lines::Line;
+        let scratch = Scratch::new("files-readings");
+
+        let output = timed(&scratch.path.join("recording"), 3)
+            .env(PROGRESS_ENV, "1")
+            .output()
+            .unwrap();
+
+        assert!(output.status.success(), "{output:?}");
+        let told = String::from_utf8(output.stdout).unwrap();
+        let readings: Vec<_> = told.lines().filter_map(Readings::parse).collect();
+        let appended = told
+            .lines()
+            .filter_map(Progress::parse)
+            .next_back()
+            .unwrap();
+        let last = readings.last().unwrap();
+        assert_eq!(last.tick, appended.appended);
+        assert!(last.value(Line::MemoryTotal).unwrap() > 0.0);
+        assert!(last.value(Line::LogicalCpus).unwrap() >= 1.0);
+        assert!(last.value(Line::CpuBusySum).unwrap() > 0.0);
     }
 
     #[test]

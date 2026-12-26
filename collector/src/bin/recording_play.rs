@@ -19,7 +19,7 @@ use std::process::ExitCode;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use collector::files::told::{self, LINE_BYTES_MAX, Progress, Reason};
+use collector::files::told::{self, LINE_BYTES_MAX, Progress, Readings, Reason};
 use recording_files::stated::{TEXT_BYTES_MAX, Writing};
 
 /// The arguments one run reads: three flags with a value and one without.
@@ -241,7 +241,9 @@ impl Playing {
         self.count(wall_second, statement == "miss");
         // The app hears of the seconds that pass, and not of each one made before it started.
         if now()?.as_secs() <= wall_second.strict_add(1) {
-            tell(self.progress.encode(&mut [0; LINE_BYTES_MAX]))?;
+            let mut buffer = [0; LINE_BYTES_MAX];
+            tell(self.progress.encode(&mut buffer))?;
+            tell(Readings::of(self.writing.written()).encode(&mut buffer))?;
         }
         Ok(())
     }

@@ -595,7 +595,8 @@ executable name and the path of its outermost `.app` bundle, which the collector
 each new open file, since a file's program table starts empty (`collector/src/files.rs`).
 
 **Told line.** One line the collector writes to its standard output at each change of the
-recording's state, which the app reads (`collector/src/files/told.rs`).
+recording's state, or, for an app that asks, at each second for its progress and its readings,
+which the app reads (`collector/src/files/told.rs`).
 
 ## Where the code is
 
@@ -612,7 +613,8 @@ recording's state, which the app reads (`collector/src/files/told.rs`).
 - `collector/src/identity.rs`: the identity of a process and the program it runs.
 - `collector/src/files.rs` and `files/fill.rs`: the run's program dictionary and the filling of
   each tick's second.
-- `collector/src/files/told.rs`: the lines that tell the app the recording's state.
+- `collector/src/files/told.rs`: the lines that tell the app the recording's state and the
+  readings of each second.
 - `collector/src/stop.rs`: the stop request and its deadline.
 - `collector/src/run_report.rs` and `cost.rs`: the run's report and the per-source cost meter
   behind it.

@@ -1553,6 +1553,19 @@ builds them in one profile and runs the window.
   `reserve` or `backlog`. A checkpoint failure gives `checkpoint`. A gap retries on the
   next tick. A failed interface scan clears just that scan's readings. The next good scan
   establishes a new network baseline. Other sources keep recording.
+- **Readings.** With progress enabled, the process sends
+  [the readings of each written second](../collector/src/files/told/readings.rs) right after
+  that second's result, so an app that shows the newest second need not read it from the files.
+  A second that was not written sends none, so the app never shows a reading the recording lacks.
+
+  ```text
+  readings 1 tick wall_second value value ...
+  ```
+
+  The values are lines of the whole Mac, computed as the charts compute them and in the order
+  `told::LINES` gives. A value the second lacks is `-`, so a missing reading never looks like a
+  zero. A changed order or count of values takes a new version, and an app that does not know
+  the version shows no newest second.
 - **Cleanup.** With progress enabled, the collector repeats the last completed retention
   pass after each append result and at shutdown. Until the first pass there is no report.
 
