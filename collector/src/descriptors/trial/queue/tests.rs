@@ -791,11 +791,10 @@ fn a_saved_interval_spans_only_the_verified_processes_in_the_tick() {
         row.result = Ok(Coverage::default());
         row
     });
-    let missing = Gap::Failed(crate::descriptors::Failure::Gone);
     scans[0].result = Err(crate::descriptors::Failure::Gone);
     scans[3].files.gap = Some(Gap::Full);
     let mut missed = tick(3, 0..0);
-    missed.files.gap = Some(Gap::Full);
+    missed.files.gap = Some(Gap::Missed);
     let mut later = tick(4, 0..0);
     later.files.count = 0;
     later.result = Ok(Coverage::default());
@@ -804,7 +803,7 @@ fn a_saved_interval_spans_only_the_verified_processes_in_the_tick() {
     writer.offer(std::slice::from_mut(&mut missed), &mut Vec::new(), 0);
     writer.offer(std::slice::from_mut(&mut later), &mut Vec::new(), 0);
     writer.start_save(&at(5)).unwrap();
-    assert_eq!(writer.finish_save(), Err(SaveError::Gap(missing)));
+    assert_eq!(writer.finish_save(), Err(SaveError::Gap(Gap::Full)));
     drop(writer);
 
     let mut store = Store::open_minutes(
@@ -832,6 +831,28 @@ fn a_saved_interval_spans_only_the_verified_processes_in_the_tick() {
     }
     assert_eq!(lookup(&missed), Err(Error::Missing));
     assert_eq!(lookup(&later).unwrap().interval, later.interval);
+}
+
+#[test]
+fn a_refused_scan_cannot_hide_a_later_tick_lost_to_overflow_or_expiry() {
+    // Cross a minute in a single save. Even with no verified lists to publish,
+    // the reply must report the lost tick after the vanished process.
+    for (name, reason) in [("later-full", Gap::Full), ("later-expired", Gap::Expired)] {
+        let mut destination = file_destination(name);
+        let mut pending = Pending::new();
+        let mut slot = Buffer::new();
+        let mut gone = tick(59, 0..0);
+        gone.result = Err(crate::descriptors::Failure::Gone);
+        let mut lost = tick(60, 0..0);
+        lost.files.gap = Some(reason);
+        assert!(slot.try_copy(Source::Files, &[gone], &[]));
+        assert!(slot.try_copy(Source::Files, &[lost], &[]));
+        pending.append(&slot, || None);
+
+        let saved = destination.save(&at(61), &pending.data, 2, || Ok(at(61).continuous_ns));
+
+        assert_eq!(saved, Err(SaveError::Gap(reason)));
+    }
 }
 
 #[test]

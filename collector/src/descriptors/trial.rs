@@ -400,6 +400,15 @@ fn same_minute(first: &Tick, next: &Tick) -> bool {
         && next.sampled_ns.saturating_sub(first.sampled_ns) < MINUTE
 }
 
+// A save reports one gap. Keep the first refusal unless a row was lost
+// to expiry or overflow. Apply the same rule within a tick and across ticks.
+fn save_gap(gap: &mut Option<Gap>, reason: Gap) {
+    let first = gap.get_or_insert(reason);
+    if reason == Gap::Full || (reason == Gap::Expired && *first != Gap::Full) {
+        *first = reason;
+    }
+}
+
 fn save_samples<'a>(
     batch: &'a Batch,
     ticks: &[Tick],
@@ -409,7 +418,7 @@ fn save_samples<'a>(
     let mut samples = Vec::with_capacity(ticks.len());
     for tick in ticks {
         if let Some(reason) = tick.gap {
-            gap.get_or_insert(reason);
+            save_gap(gap, reason);
         }
         let indexes = &batch.indexes[tick.verified.clone()];
         if let Some(interval) = tick.interval {

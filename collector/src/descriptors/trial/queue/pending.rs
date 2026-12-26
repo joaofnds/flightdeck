@@ -1,7 +1,7 @@
 //! Each slot owns complete ticks. Only the worker shares lists across ticks,
 //! so neither a lost offer nor an acknowledged save can leave a dangling offset.
 
-use super::super::{Batch, Process, Tick};
+use super::super::{Batch, Process, Tick, save_gap};
 use super::buffer::{Position, Queued};
 use super::{BYTES, Buffer, PROCESSES, erase};
 use crate::descriptors::Gap;
@@ -78,7 +78,7 @@ impl Pending {
                     data.indexes.push(index);
                 }
                 Err(reason) => {
-                    gap.get_or_insert(reason);
+                    save_gap(&mut gap, reason);
                 }
             }
         }
