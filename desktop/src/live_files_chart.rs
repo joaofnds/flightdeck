@@ -475,7 +475,9 @@ impl LiveDashboard {
                 // A pointer can cross a gap and reach a recorded span while the gap's
                 // read is still in flight. Never reuse that plot across a change of range or hold.
                 && chart.pending.as_ref().is_none_or(|pending| {
-                    preview && chart.points.level() != Level::Second && pending.controls.same_view(asked)
+                    preview
+                        && chart.points.level() != Level::Second
+                        && pending.controls.same_view(asked)
                 })
                 && chart.select_in_range(&chosen)
             {
