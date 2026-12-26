@@ -591,6 +591,8 @@ async fn respond_executed(
             Ok(task) => task.await.map(|()| Value::Null),
             Err(error) => Err(error),
         }
+    } else if let ["show", asked @ ..] = words {
+        aside::respond(asked, dashboard, cx)?.map(|()| Value::Null)
     } else {
         cx.update(|window, cx| match words {
             ["controls", ..] => tree::report(line, dashboard, window, cx),
@@ -935,7 +937,6 @@ pub(crate) fn execute(
         "page" => Ok(dashboard.read(cx).page_report(cx)),
         "chart" => dashboard.read(cx).chart_report(word(words, 1)?),
         "hovers" => Ok(dashboard.read(cx).hover_timings.report()),
-        "show" => execute_show(words, dashboard, window, cx),
         "minimize" => {
             window.minimize_window();
             Ok(Value::Null)
@@ -979,28 +980,6 @@ pub(crate) fn execute(
         "move" => execute_move(words, dashboard, window, cx),
         _ => actions::execute(words, dashboard, window, cx),
     }
-}
-
-fn execute_show(
-    words: &[&str],
-    dashboard: &Entity<LiveDashboard>,
-    window: &mut Window,
-    cx: &mut App,
-) -> Result<Value, String> {
-    match words {
-        [_] => {
-            aside::end(window)?;
-            dashboard.update(cx, |dashboard, cx| dashboard.window_show(window, cx));
-        }
-        [_, "aside"] => {
-            dashboard.update(cx, LiveDashboard::prepare_show);
-            aside::show(window)?;
-            // macOS tells a window that comes on the screen where the real pointer is.
-            window_park(window, cx);
-        }
-        _ => return Err("show takes aside or nothing".to_owned()),
-    }
-    Ok(Value::Null)
 }
 
 fn execute_key(key: &str, window: &mut Window, cx: &mut App) -> Result<Value, String> {
