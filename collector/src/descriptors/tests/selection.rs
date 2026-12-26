@@ -73,3 +73,55 @@ fn only_the_replacement_survives_a_watched_exit_and_conflicting_rows() {
     assert!(selected.is_some());
     assert_eq!(selection.processes, [replacement]);
 }
+
+#[cfg(feature = "incident-probe")]
+#[test]
+fn the_handoff_preserves_only_the_requested_lifetime_and_the_appended_time() {
+    // The chosen process sorts last. A sibling and a future tick must never
+    // enter the first frame, even when the frame storage is reused.
+    use crate::descriptors::stream::{Encoder, Samples};
+    let sibling = ProcessIdentity {
+        pid: 5,
+        unique_id: 402,
+        ..FIRST
+    };
+    let (position, mut second) = sample_enrolled(&[Ok(FIRST), Ok(sibling)], 2);
+    second.tick.awake_ns = 30;
+    second.tick.elapsed_ns = Some(20);
+    second.tick.sources = 1;
+    let mut encoder = Encoder::new(position.boot, NonZeroU64::new(FIRST.unique_id));
+    let mut bytes = Encoder::buffer();
+    let mut samples = Samples::empty();
+
+    let calls = crate::allocator_count::allocator_calls_in(|| {
+        encoder.encode(position, &second, &mut bytes).unwrap();
+    });
+    let decoded = samples.read(&mut bytes.as_slice()).unwrap();
+
+    assert_eq!(calls, 0);
+    assert_eq!(decoded, Some((second.tick, position.part.unwrap())));
+    assert_eq!(samples.rows(), &[FIRST]);
+    assert!(samples.read(&mut bytes.as_slice()).is_err());
+    assert!(encoder.encode(position, &second, &mut bytes).is_err());
+    assert_eq!(samples.read(&mut &[0; 8][..]).unwrap(), None);
+}
+
+#[cfg(feature = "incident-probe")]
+#[test]
+fn the_handoff_refuses_a_torn_or_oversized_sample() {
+    use crate::descriptors::stream::{Encoder, Samples};
+    let (position, second) = sample_enrolled(&[Ok(FIRST)], 1);
+    let mut bytes = Encoder::buffer();
+    Encoder::new(position.boot, None)
+        .encode(position, &second, &mut bytes)
+        .unwrap();
+    let mut samples = Samples::empty();
+
+    for end in 0..bytes.len() {
+        let error = samples.read(&mut &bytes[..end]).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::UnexpectedEof);
+    }
+    bytes[28..32].copy_from_slice(&u32::MAX.to_le_bytes());
+    let error = samples.read(&mut bytes.as_slice()).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+}

@@ -93,62 +93,163 @@ pub(crate) fn create(mode: &str) -> Result<(Trial, Replay), String> {
     Ok((trial, replay))
 }
 
-/// Run the actual recorder. Restrict its private observations to the controlled
-/// child and reap both processes before the desktop reads anything from disk.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Recorder {
+    Only(Source),
+    Both,
+    Live,
+}
+
+pub(crate) struct Recorded {
+    pub path: PathBuf,
+    pub pid: i32,
+    pub key: String,
+    pub opened: Option<Opened>,
+}
+
+/// Run the actual recorder. Only the controlled child can contribute private
+/// observations. Reap both processes before the final read on a new card.
 pub(crate) fn recorded<T>(
-    sources: &str,
-    inspect: impl FnOnce(&std::path::Path, u64, i32, &str, Option<&Opened>) -> Result<T, String>,
-) -> Result<T, String> {
-    let (path, pid, key, opened) = controlled(|child| {
-        let root = scratch::directory().join("descriptors");
-        let path = root.join("files");
-        let pid = i32::try_from(child.process.id()).map_err(io::Error::other)?;
-        let mut creation = Err(collector::programs::CreationError::NotRead);
-        collector::programs::read_creation(pid, false, &mut creation);
-        let id = creation
-            .map_err(|_| io::Error::other("missing child identity"))?
-            .unique_id;
-        let boot = current_time()?.boot;
-        let mut recorder = Command::new(collector::helpers::helper("collector")?);
-        if sources == "both" {
-            recorder.arg("--trial-events");
-        }
-        let mut process = recorder
-            .env_clear()
-            .arg("--files")
-            .arg(&path)
-            .args([
-                "--seconds",
-                "3",
-                "--trial-descriptors",
-                sources,
-                &id.to_string(),
-            ])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()?;
+    mode: Recorder,
+    inspect: impl Fn(&Recorded, u64, usize) -> Result<T, String>,
+) -> Result<(Option<T>, T), String> {
+    let ticks = if mode == Recorder::Live { 7 } else { 3 };
+    let (trial, live) = controlled(|child| {
+        let (mut process, mut trial) = recorded_start(child, mode, ticks)?;
+        // Keep the result until after the recorder is reaped, even on a failed hold.
+        let live = if mode == Recorder::Live {
+            recorded_live(child, &mut process, &mut trial, &inspect).map(Some)
+        } else {
+            Ok(None)
+        };
         let status = create_recording_reap(&mut process, 1500)?;
         if !status.success() {
             return Err(io::Error::other(format!(
                 "collector failed ({status}), build with incident-probe"
             )));
         }
-        let opened = (cfg!(debug_assertions) && sources == "both")
-            .then(|| Opened::request(&mut child.control))
-            .transpose()?;
-        Ok((path, pid, format!("{boot:032x}:{id}"), opened))
+        if cfg!(debug_assertions) && mode == Recorder::Both {
+            trial.opened = Some(Opened::request(&mut child.control)?);
+        }
+        Ok((trial, live))
     })?;
 
-    let now = current_time().map_err(|error| error.to_string())?;
-    let second = recording_files::read::Reader::new()
-        .newest_second(&path, now.wall_ns / 1_000_000_000 + 1)
-        .map_err(|_| "unreadable trial recording")?
-        .ok_or("no recorded second")?;
-    let answer = inspect(&path, second, pid, &key, opened.as_ref());
+    let answer = live.map_err(|error| error.to_string()).and_then(|live| {
+        let second = recorded_second(&trial, ticks).map_err(|error| error.to_string())?;
+        let stopped = inspect(&trial, second, usize::from(live.is_some()))?;
+        Ok((live, stopped))
+    });
     std::fs::remove_dir_all(scratch::directory().join("descriptors"))
         .map_err(|error| format!("trial cleanup failed: {}", error.kind()))?;
     answer
+}
+
+fn recorded_start(child: &Worker, mode: Recorder, ticks: u64) -> io::Result<(Child, Recorded)> {
+    let path = scratch::directory().join("descriptors/files");
+    let pid = i32::try_from(child.process.id()).map_err(io::Error::other)?;
+    let mut creation = Err(collector::programs::CreationError::NotRead);
+    collector::programs::read_creation(pid, false, &mut creation);
+    let id = creation
+        .map_err(|_| io::Error::other("missing child identity"))?
+        .unique_id;
+    let boot = current_time()?.boot;
+    let mut recorder = Command::new(collector::helpers::helper("collector")?);
+    let sources = match mode {
+        Recorder::Only(Source::Files) => "files",
+        Recorder::Only(Source::Network) => "network",
+        Recorder::Both | Recorder::Live => {
+            recorder.arg("--trial-events");
+            "both"
+        }
+    };
+    if mode == Recorder::Live {
+        recorder.args(["--trial-flush-ticks", "2"]);
+    }
+    let process = recorder
+        .env_clear()
+        .arg("--files")
+        .arg(&path)
+        .args([
+            "--seconds",
+            &ticks.to_string(),
+            "--trial-descriptors",
+            sources,
+            &id.to_string(),
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let trial = Recorded {
+        path,
+        pid,
+        key: format!("{boot:032x}:{id}"),
+        opened: None,
+    };
+    Ok((process, trial))
+}
+
+fn recorded_live<T>(
+    child: &mut Worker,
+    process: &mut Child,
+    trial: &mut Recorded,
+    inspect: impl FnOnce(&Recorded, u64, usize) -> Result<T, String>,
+) -> io::Result<T> {
+    let root = scratch::directory().join("descriptors");
+    let start = std::time::Instant::now();
+    for _ in 0..200 {
+        if start.elapsed() >= WITHIN || process.try_wait()?.is_some() {
+            break;
+        }
+        if recorded_live_published(&root.join("trial-paths"))?
+            && recorded_live_published(&root.join("trial-peers"))?
+        {
+            // The child's current handles must differ from the first recorded lists.
+            child.add_pair()?;
+            if cfg!(debug_assertions) {
+                trial.opened = Some(Opened::request(&mut child.control)?);
+            }
+            let second = recorded_second(trial, 1)?;
+            let result = inspect(trial, second, 0).map_err(io::Error::other)?;
+            if process.try_wait()?.is_some() {
+                return Err(io::Error::other("collector exited during the first hold"));
+            }
+            return Ok(result);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Err(io::Error::other("no live publication of both sources"))
+}
+
+// A completed batch has a decimal name. The grant and staging file do not.
+// This fresh archive holds at most seven ticks and its control files.
+fn recorded_live_published(path: &std::path::Path) -> io::Result<bool> {
+    let entries = match std::fs::read_dir(path) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    for entry in entries.take(16) {
+        let name = entry?.file_name();
+        if name.as_encoded_bytes().iter().all(u8::is_ascii_digit) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+// A fresh trial has just one run. Resolve its ticks on disk even when a
+// minute boundary splits the recording while the card is open.
+fn recorded_second(trial: &Recorded, tick: u64) -> io::Result<u64> {
+    let now = current_time()?.wall_ns / 1_000_000_000;
+    let mut points = recording_files::read::Points::new(&[]);
+    recording_files::read::Reader::new()
+        .read_seconds(&trial.path, now.saturating_sub(60)..now + 1, &mut points)
+        .map_err(|_| io::Error::other("unreadable trial recording"))?;
+    (0..points.count())
+        .find(|&index| points.place(index).tick == tick)
+        .map(|index| points.wall_second(index))
+        .ok_or_else(|| io::Error::other(format!("missing recorded tick {tick}")))
 }
 
 fn controlled<T>(run: impl FnOnce(&mut Worker) -> io::Result<T>) -> Result<T, String> {

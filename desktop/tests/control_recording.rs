@@ -301,6 +301,22 @@ mod automation {
 
     #[test]
     #[ignore = "requires the incident-probe collector beside flightdeck"]
+    fn the_recorder_keeps_only_the_requested_histories_after_the_child_exits_and_while_live() {
+        // Change the child's handles after publication. The first card must still show
+        // its original lists while the recorder runs, and the final one the extra pair.
+        let reply = held_descriptors_history("recorder-live");
+
+        assert_eq!(
+            reply,
+            serde_json::json!({"ok":true, "result":{
+                "live":held_descriptors_counts(5, 1),
+                "stopped":held_descriptors_counts(6, 2)
+            }})
+        );
+    }
+
+    #[test]
+    #[ignore = "requires the incident-probe collector beside flightdeck"]
     fn the_recorder_keeps_only_the_requested_histories_after_the_child_exits() {
         // Reopen a real recording with no trial metadata and inspect the child's last tick.
         for (mode, off) in [

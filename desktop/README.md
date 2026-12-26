@@ -540,9 +540,10 @@ repository root.
 ```sh
 just descriptor-check
 target/debug/flightctl --descriptor-trial recorder --command page
+target/debug/flightctl --descriptor-trial recorder-live --command page
 ```
 
-The check records three ticks of ordinary system activity. Only the controlled
+The first command after the build records three ticks of ordinary system activity. Only the controlled
 child can contribute private file and socket lists. After the recorder and
 child exit, the desktop opens the recording, searches by PID and requires the
 child's boot and kernel identity. The debug check compares the revealed rows
@@ -552,14 +553,31 @@ and three Internet sockets including one listener. Use `recorder-files` or
 `recorder-network` to check one permission with the other off. The two-source
 check uses the independent event journal. The single-source checks use inline events.
 
-The helper built with `incident-probe` accepts
+The `recorder-live` check records seven ticks. It asks for publication every
+two ticks, waits for both archives to publish and opens one more file and
+listener in the child. The first tick on the live process card must still
+show the original lists. After shutdown the last tick must show six files
+and four Internet sockets including two listeners. Debug builds verify
+the individual entries. Only counts appear in `result.live` and
+`result.stopped`.
+
+Build both `collector` and `recording_build` with `incident-probe`. The collector accepts
 `--trial-descriptors files|network|both all|KERNEL_ID` only with
-`--seconds 1` through `--seconds 60`. The last argument is a nonzero kernel
+`--seconds 1` through `--seconds 599`. The last argument is a nonzero kernel
 lifetime ID on this boot. The explicit alternative `all` requests every
 eligible process of the recording user. `--files` must name `files` under a
-parent the collector can create exclusively. The trial queues verified lists
-until shutdown, when it saves the sources separately. An interrupted trial
-can lose unsaved observations. A failed run attempts to withdraw its grants.
+parent the collector can create exclusively.
+
+After each successful ordinary append the collector hands the helper
+the selected process identities through four reusable buffers. The helper
+checks process creation and ownership around the scan. Each source saves
+independently at the next minute boundary or after 60 ticks. Use
+`--trial-flush-ticks N` (1 through 60) for shorter batches. Live inspection
+can read published batches. The final partial batch is saved at clean
+shutdown. An interrupted trial can lose unpublished observations. A full
+handoff queue leaves a gap and reports the missed tick on standard error.
+A failed startup withdraws its grants. Once the scanner starts, a failed
+save leaves earlier publications intact and the other source keeps running.
 A manual collector run leaves private paths or endpoints beside the recording.
 Remove the entire trial parent when finished. The installed collector and
 ordinary recordings leave this option disabled.

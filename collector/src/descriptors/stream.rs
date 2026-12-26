@@ -1,0 +1,181 @@
+//! Private socket between a trial recorder and its same-build scanner.
+//! Only appended times and lifetimes cross it. Paths and sockets stay in the helper.
+use super::{AppendPosition, ProcessIdentity, Second, selection::Selection};
+use recording_files::bounds::SECOND_PROCESSES_MAX;
+use recording_files::second::Tick;
+use std::io::{self, Read, Write};
+use std::num::NonZeroU64;
+
+pub struct Start {
+    pub device: u64,
+    pub inode: u64,
+    pub boot: u128,
+    pub run: [u8; 16],
+    pub files: u128,
+    pub network: u128,
+    pub only: Option<NonZeroU64>,
+    pub flush_ticks: u8,
+}
+
+impl Start {
+    pub fn send(&self, out: &mut impl Write) -> io::Result<()> {
+        out.write_all(&self.device.to_le_bytes())?;
+        out.write_all(&self.inode.to_le_bytes())?;
+        out.write_all(&self.boot.to_le_bytes())?;
+        out.write_all(&self.run)?;
+        out.write_all(&self.only.map_or(0, NonZeroU64::get).to_le_bytes())?;
+        out.write_all(&self.files.to_le_bytes())?;
+        out.write_all(&self.network.to_le_bytes())?;
+        out.write_all(&[self.flush_ticks])
+    }
+
+    pub fn read(input: &mut impl Read) -> io::Result<Self> {
+        let device = u64::from_le_bytes(read(input)?);
+        let inode = u64::from_le_bytes(read(input)?);
+        let boot = u128::from_le_bytes(read(input)?);
+        let run = read(input)?;
+        let only = NonZeroU64::new(u64::from_le_bytes(read(input)?));
+        let files = u128::from_le_bytes(read(input)?);
+        let network = u128::from_le_bytes(read(input)?);
+        let [flush_ticks @ 1..=60] = read(input)? else {
+            return Err(io::ErrorKind::InvalidData.into());
+        };
+        Ok(Self {
+            device,
+            inode,
+            boot,
+            run,
+            files,
+            network,
+            only,
+            flush_ticks,
+        })
+    }
+}
+
+fn read<const N: usize>(input: &mut impl Read) -> io::Result<[u8; N]> {
+    let mut bytes = [0; N];
+    input.read_exact(&mut bytes)?;
+    Ok(bytes)
+}
+
+pub struct Encoder {
+    selection: Selection,
+    only: Option<NonZeroU64>,
+}
+
+impl Encoder {
+    #[must_use]
+    pub fn new(boot: u128, only: Option<NonZeroU64>) -> Self {
+        Self {
+            selection: Selection::new(boot),
+            only,
+        }
+    }
+
+    #[must_use]
+    pub fn buffer() -> Vec<u8> {
+        Vec::with_capacity(49 + 24 * SECOND_PROCESSES_MAX)
+    }
+
+    pub fn encode(
+        &mut self,
+        position: AppendPosition,
+        second: &Second,
+        bytes: &mut Vec<u8>,
+    ) -> io::Result<()> {
+        let place = self
+            .selection
+            .select(position, second)
+            .ok_or(io::ErrorKind::InvalidData)?;
+        let rows = &mut self.selection.processes;
+        if let Some(only) = self.only {
+            rows.retain(|row| row.unique_id == only.get());
+        }
+        let count = u32::try_from(rows.len()).map_err(|_| io::ErrorKind::InvalidData)?;
+        bytes.clear();
+        bytes.extend_from_slice(&place.tick.to_le_bytes());
+        bytes.extend_from_slice(&place.wall_ns.to_le_bytes());
+        bytes.extend_from_slice(&second.tick.continuous_ns.to_le_bytes());
+        bytes.extend_from_slice(&place.part.to_le_bytes());
+        bytes.extend_from_slice(&count.to_le_bytes());
+        bytes.extend_from_slice(&second.tick.awake_ns.to_le_bytes());
+        bytes.extend_from_slice(&second.tick.elapsed_ns.unwrap_or(0).to_le_bytes());
+        bytes.push(second.tick.sources);
+        for row in rows {
+            bytes.extend_from_slice(&row.pid.to_le_bytes());
+            bytes.extend_from_slice(&row.pid_version.to_le_bytes());
+            bytes.extend_from_slice(&row.unique_id.to_le_bytes());
+            bytes.extend_from_slice(&row.start_awake_ns.to_le_bytes());
+        }
+        Ok(())
+    }
+}
+
+/// A zero tick explicitly closes the stream. EOF anywhere else is a failed handoff.
+pub struct Samples {
+    rows: Vec<ProcessIdentity>,
+    last: u64,
+}
+
+impl Samples {
+    #[must_use]
+    pub fn empty() -> Self {
+        Self {
+            rows: Vec::with_capacity(SECOND_PROCESSES_MAX),
+            last: 0,
+        }
+    }
+
+    pub fn read(&mut self, input: &mut impl Read) -> io::Result<Option<(Tick, u32)>> {
+        self.rows.clear();
+        let tick = u64::from_le_bytes(read(input)?);
+        if tick == 0 {
+            return Ok(None);
+        }
+        let wall_ns = u64::from_le_bytes(read(input)?);
+        let continuous_ns = u64::from_le_bytes(read(input)?);
+        let part = u32::from_le_bytes(read(input)?);
+        let count = u32::from_le_bytes(read(input)?);
+        if tick <= self.last || crate::usize_from_u32(count) > SECOND_PROCESSES_MAX {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let awake_ns = u64::from_le_bytes(read(input)?);
+        let elapsed_ns = NonZeroU64::new(u64::from_le_bytes(read(input)?)).map(NonZeroU64::get);
+        let [sources] = read(input)?;
+        let mut previous = 0;
+        for _ in 0..count {
+            let pid = i32::from_le_bytes(read(input)?);
+            let pid_version = i32::from_le_bytes(read(input)?);
+            let unique_id = u64::from_le_bytes(read(input)?);
+            let start_awake_ns = u64::from_le_bytes(read(input)?);
+            if pid <= previous || pid > crate::processes::PID_MAX || unique_id == 0 {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            previous = pid;
+            self.rows.push(ProcessIdentity {
+                pid,
+                pid_version,
+                unique_id,
+                start_awake_ns,
+            });
+        }
+        self.last = tick;
+        Ok(Some((
+            Tick {
+                tick,
+                wall_ns,
+                continuous_ns,
+                awake_ns,
+                elapsed_ns,
+                sources,
+            },
+            part,
+        )))
+    }
+
+    #[must_use]
+    pub fn rows(&self) -> &[ProcessIdentity] {
+        &self.rows
+    }
+}

@@ -166,6 +166,36 @@ impl Store {
         Ok(Self { archive, source })
     }
 
+    /// Pass the exact one-shot grant to a helper over the recorder's private socket.
+    #[cfg(feature = "fixtures")]
+    pub fn grant_trial(
+        directory: &Directory,
+        source: Source,
+        now: &ClockReading,
+    ) -> Result<u128, Error> {
+        let store = Self::allow_minutes_in(directory, source, now)?;
+        Ok(store.archive.access.ok_or(Error::Denied)?.grant)
+    }
+
+    /// Transfer a freshly opened trial to its helper. A missing or stopped
+    /// grant is never a request to recover, erase or restart a recording.
+    #[cfg(feature = "fixtures")]
+    pub fn resume_trial(
+        directory: &Directory,
+        source: Source,
+        expected: u128,
+        now: &ClockReading,
+    ) -> Result<Self, Error> {
+        let storage = Storage::open(directory, source, Layout::Minutes)?;
+        let (_, grant) = storage.permission()?.ok_or(Error::Denied)?;
+        let state = storage.saved()?.ok_or(Error::Denied)?;
+        if grant != expected || state.grant != grant || state.stopped || !state.valid_at(now) {
+            return Err(Error::Denied);
+        }
+        let archive = Archive::recover(storage, Some(grant), now, state.period)?;
+        Ok(Self { archive, source })
+    }
+
     /// Restore the user's choice under the same lock as archive recovery.
     /// A missing choice still requires cleanup of any interrupted deletion.
     pub fn restore_minutes(

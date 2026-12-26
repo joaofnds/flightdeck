@@ -16,7 +16,7 @@ use serde_json::json;
 use super::{
     CommandSender, HELP, LINE_LIMIT, READING_POLL, command_channel, failure, install, success,
 };
-use crate::descriptor_trial::{Replay, Trial};
+use crate::descriptor_trial::{Recorded, Recorder, Replay, Trial};
 
 #[path = "control_descriptors.rs"]
 mod descriptors;
@@ -104,28 +104,18 @@ pub fn run_trial(mode: &str) -> Result<(), String> {
     if line.trim() != "page" {
         return Err("a descriptor trial takes one page command".into());
     }
-    if let Some(sources) = match mode {
-        "recorder" => Some("both"),
-        "recorder-files" => Some("files"),
-        "recorder-network" => Some("network"),
+    if let Some(recorder) = match mode {
+        "recorder" => Some(Recorder::Both),
+        "recorder-live" => Some(Recorder::Live),
+        "recorder-files" => Some(Recorder::Only(Source::Files)),
+        "recorder-network" => Some(Recorder::Only(Source::Network)),
         _ => None,
     } {
-        let answer =
-            crate::descriptor_trial::recorded(sources, |path, time, pid, process, opened| {
-                let mut pages = open_pages(path)?;
-                trial_command(&mut pages, "navigate apps-dashboard")?;
-                trial_command(&mut pages, &format!("inspect {time}"))?;
-                trial_command(&mut pages, "process find")?;
-                // The unfiltered list contains only the busiest processes. Narrow by
-                // PID, then require the exact boot and kernel identity from the child.
-                trial_command(&mut pages, &format!("process search {pid}"))?;
-                trial_command(&mut pages, &format!("process open {process}"))?;
-                if let Some(opened) = opened {
-                    descriptors::during(&mut pages, time, process, opened, 0)
-                        .map_err(|error| error.to_string())?;
-                }
-                Ok(success(&trial_counts(&mut pages)?))
-            })?;
+        let (during, stopped) = crate::descriptor_trial::recorded(recorder, trial_recorded)?;
+        let answer = match during {
+            Some(counts) => success(&json!({"live":counts, "stopped":stopped})),
+            None => success(&stopped),
+        };
         return writeln!(io::stdout().lock(), "{answer}").map_err(|error| error.to_string());
     }
     if mode == "during" {
@@ -139,6 +129,22 @@ pub fn run_trial(mode: &str) -> Result<(), String> {
     std::fs::remove_dir_all(&trial.root)
         .map_err(|error| format!("trial cleanup failed: {}", error.kind()))?;
     writeln!(io::stdout().lock(), "{}", answer?).map_err(|error| error.to_string())
+}
+
+fn trial_recorded(trial: &Recorded, time: u64, pairs: usize) -> Result<serde_json::Value, String> {
+    let mut pages = open_pages(&trial.path).map_err(|_| "cannot open trial recording")?;
+    trial_command(&mut pages, "navigate apps-dashboard")?;
+    trial_command(&mut pages, &format!("inspect {time}"))?;
+    trial_command(&mut pages, "process find")?;
+    // The unfiltered list contains only the busiest processes. Narrow by
+    // PID, then require the exact boot and kernel identity from the child.
+    trial_command(&mut pages, &format!("process search {}", trial.pid))?;
+    trial_command(&mut pages, &format!("process open {}", trial.key))?;
+    if let Some(opened) = &trial.opened {
+        descriptors::during(&mut pages, time, &trial.key, opened, pairs)
+            .map_err(|error| error.to_string())?;
+    }
+    trial_counts(&mut pages)
 }
 
 fn trial_during() -> Result<String, String> {

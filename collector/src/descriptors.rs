@@ -2,6 +2,8 @@
 
 mod native;
 mod selection;
+#[cfg(feature = "incident-probe")]
+pub mod stream;
 mod trial;
 
 pub use trial::early::PendingScans;

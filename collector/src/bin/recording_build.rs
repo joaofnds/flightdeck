@@ -21,6 +21,13 @@ use recording_files::build_process::build_file;
 use recording_files::lifecycle::OTHER_BUILD_EXIT_STATUS;
 use recording_files::period::{Period, PeriodName};
 
+#[cfg(feature = "incident-probe")]
+#[path = "recording_build/descriptors.rs"]
+mod descriptors;
+#[cfg(feature = "incident-probe")]
+#[path = "recording_build/saves.rs"]
+mod saves;
+
 fn main() -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     // The build is read before any other argument, since another build may lay them out
@@ -33,6 +40,13 @@ fn main() -> ExitCode {
             of.map_or_else(|| "unnamed".to_owned(), |of| format!("{of:016x}"))
         );
         return ExitCode::from(OTHER_BUILD_EXIT_STATUS);
+    }
+    #[cfg(feature = "incident-probe")]
+    if let [flag, _, mode] = &arguments[..]
+        && flag == "--build"
+        && mode == "--descriptor-worker"
+    {
+        return descriptors::run().map_or_else(|error| failed(&error), |()| ExitCode::SUCCESS);
     }
     let build = match parsed(&arguments) {
         Ok(build) => build,

@@ -816,7 +816,9 @@ fn descriptor_trials_require_a_source_scope_and_bounded_duration() {
                 "--files",
                 "a/files",
                 "--seconds",
-                "60",
+                "315",
+                "--trial-flush-ticks",
+                "2",
                 "--trial-descriptors",
                 source,
                 scope,
@@ -830,11 +832,14 @@ fn descriptor_trials_require_a_source_scope_and_bounded_duration() {
             }
         }
     }
+    assert!(options_of(&["--files", "a/files", "--trial-flush-ticks", "1"]).is_err());
     for tail in [
         &["both"][..],
         &["both", "0", "--seconds", "1"],
         &["both", "all"],
-        &["both", "all", "--seconds", "61"],
+        &["both", "all", "--seconds", "600"],
+        &["both", "all", "--seconds", "2", "--trial-flush-ticks", "0"],
+        &["both", "all", "--seconds", "2", "--trial-flush-ticks", "61"],
         &[
             "files",
             "all",
@@ -863,7 +868,7 @@ fn descriptor_trials_refuse_existing_parents_before_touching_grants() {
     std::fs::write(&grant, b"keep").unwrap();
     let request = super::descriptors::Request::parse("both", "42").unwrap();
 
-    let error = request.run(&path, |_| unreachable!()).unwrap_err();
+    let error = request.run(&path, |_, _| unreachable!()).unwrap_err();
 
     assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
     assert_eq!(std::fs::read(grant).unwrap(), b"keep");
@@ -885,7 +890,7 @@ fn descriptor_trials_withdraw_the_first_grant_on_partial_start() {
     let request = super::descriptors::Request::parse("both", "42").unwrap();
 
     let error = request
-        .run(&path, |root| {
+        .run(&path, |root, _| {
             let _recording = Recording::create_trial(&path).unwrap();
             let _store = Store::allow_minutes_in(root, Source::Files, &now).unwrap();
             assert!(parent.join("allow-files").exists());
@@ -899,4 +904,61 @@ fn descriptor_trials_withdraw_the_first_grant_on_partial_start() {
     assert_eq!(error.kind(), std::io::ErrorKind::Interrupted);
     assert!(!moved.join("allow-files").exists());
     assert_eq!(std::fs::read(parent.join("allow-files")).unwrap(), b"keep");
+}
+
+#[test]
+#[cfg(feature = "incident-probe")]
+fn descriptor_trials_cannot_transfer_a_replaced_or_withdrawn_grant() {
+    // Both choices refer to the same source, boot, directory and time.
+    // Only the second grant can start a worker after the replacement.
+    use collector::descriptors::Source;
+    use recording_files::directory::Directory;
+    use recording_files::lifecycle::sensitive::descriptors::Store;
+    use std::os::unix::fs::DirBuilderExt;
+    let directory = ScratchDirectory::new("trial-transfer");
+    let private = directory.0.join("private");
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&private)
+        .unwrap();
+    let parent = Directory::open(&private).unwrap();
+    let now = super::reading(Timebase::read().unwrap()).unwrap();
+    let grant = || Store::grant_trial(&parent, Source::Files, &now).unwrap();
+    let withdraw = || Store::revoke_minutes_in(&parent, Source::Files).unwrap();
+    let resume = |id| Store::resume_trial(&parent, Source::Files, id, &now);
+    let first = grant();
+    withdraw();
+    let second = grant();
+
+    assert!(resume(first).is_err());
+    assert!(resume(second).is_ok());
+    withdraw();
+    assert!(resume(second).is_err());
+}
+
+#[test]
+#[cfg(feature = "incident-probe")]
+fn descriptor_trials_keep_previous_evidence_when_a_running_source_fails() {
+    // A runtime error must not trigger partial-start rollback on either grant.
+    use collector::descriptors::Source;
+    use recording_files::lifecycle::sensitive::descriptors::Store;
+    let directory = ScratchDirectory::new("trial-running-error");
+    let parent = directory.0.join("private");
+    let path = parent.join("files");
+    let now = super::reading(Timebase::read().unwrap()).unwrap();
+    let request = super::descriptors::Request::parse("both", "42").unwrap();
+
+    let error = request
+        .run(&path, |root, active| {
+            let _recording = Recording::create_trial(&path).unwrap();
+            let _files = Store::allow_minutes_in(root, Source::Files, &now).unwrap();
+            let _network = Store::allow_minutes_in(root, Source::Network, &now).unwrap();
+            *active = true;
+            Err(std::io::ErrorKind::StorageFull.into())
+        })
+        .unwrap_err();
+
+    assert_eq!(error.kind(), std::io::ErrorKind::StorageFull);
+    assert!(parent.join("allow-files").exists());
+    assert!(parent.join("allow-network").exists());
 }

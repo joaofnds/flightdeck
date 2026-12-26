@@ -179,11 +179,13 @@ desktop-files files: sweep
     cargo build --locked -p collector --bin collector --bin recording_build
     cargo run --locked --manifest-path desktop/Cargo.toml -- --files {{files}}
 
-# Exercise the probe-only collector and inspect its recording after both processes exit.
+# Inspect the probe-only recording during capture and after both processes exit.
 # desktop-test rebuilds the ordinary helpers before the rest of the suite.
 descriptor-check: sweep
     cargo clippy --locked -p collector --all-targets --features incident-probe -- --deny warnings
     cargo test --locked -p collector --features incident-probe --bin collector descriptor_trials
+    cargo test --locked -p collector --features incident-probe --lib descriptors::tests::selection
+    cargo test --locked -p collector --features incident-probe --bin recording_build saves::
     cargo build --locked -p collector --features incident-probe --bin collector --bin recording_build
     cargo test --locked -p collector --features incident-probe --test files_state \
         the_event_trial_seals_only_samples_and_publishes_each_sweep

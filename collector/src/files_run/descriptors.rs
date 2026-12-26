@@ -1,6 +1,7 @@
 //! An explicit, finite trial in a fresh recording. Only confirmed ordinary
 //! appends reach the private writers. Each source can finish independently.
-use collector::descriptors::{Gap, PendingScans, SaveError, Source};
+use collector::descriptors::Source;
+use collector::descriptors::stream::{Encoder, Start};
 use collector::diagnostics;
 use recording_files::directory::{Directory, Listing};
 use recording_files::lifecycle::AppendPosition;
@@ -8,14 +9,23 @@ use recording_files::lifecycle::sensitive::descriptors::Store;
 use recording_files::retention::ClockReading;
 use recording_files::second::Second;
 use std::io;
+use std::io::{Read, Write};
 use std::num::NonZeroU64;
+use std::os::fd::OwnedFd;
 use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::MetadataExt;
+use std::os::unix::net::UnixStream;
 use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Request {
     single: Option<Source>,
     only: Option<NonZeroU64>,
+    pub(super) flush_ticks: u8,
 }
 
 impl Request {
@@ -30,7 +40,11 @@ impl Request {
             "all" => None,
             id => Some(id.parse().ok()?),
         };
-        Some(Self { single, only })
+        Some(Self {
+            single,
+            only,
+            flush_ticks: 60,
+        })
     }
 
     /// The grants and archives are siblings of files. Owning just a fresh
@@ -38,7 +52,7 @@ impl Request {
     pub(super) fn run(
         self,
         path: &Path,
-        record: impl FnOnce(&Directory) -> io::Result<()>,
+        record: impl FnOnce(&Directory, &mut bool) -> io::Result<()>,
     ) -> io::Result<()> {
         if path.file_name() != Some(std::ffi::OsStr::new("files")) {
             return Err(io::ErrorKind::InvalidInput.into());
@@ -52,8 +66,11 @@ impl Request {
         {
             return Err(io::ErrorKind::AlreadyExists.into());
         }
-        let result = record(&directory);
-        if result.is_err() {
+        // Roll back only a partial start. Once active, failure of either
+        // source must not erase the other source or an earlier publication.
+        let mut active = false;
+        let result = record(&directory, &mut active);
+        if !active && result.is_err() {
             // The recording and both writers have dropped, even on a partial start.
             let mut failed = false;
             for source in [Source::Files, Source::Network] {
@@ -73,87 +90,276 @@ impl Request {
     pub(super) fn start(
         self,
         parent: &Directory,
+        path: &Path,
         run: AppendPosition,
         now: &ClockReading,
-    ) -> io::Result<Box<dyn Capture>> {
-        let allow = |source| {
-            Store::allow_minutes_in(parent, source, now)
+    ) -> io::Result<Box<Capture>> {
+        let grant = |source| {
+            if self.single.is_some_and(|only| only != source) {
+                return Ok(0);
+            }
+            Store::grant_trial(parent, source, now)
                 .map_err(|error| io::Error::other(format!("descriptor grant: {error:?}")))
         };
-        match self.single {
-            Some(source) => CaptureRun::start([allow(source)?], run, self.only),
-            None => CaptureRun::start(
-                [allow(Source::Files)?, allow(Source::Network)?],
-                run,
-                self.only,
-            ),
+        let metadata = parent.file().metadata()?;
+        let start = Start {
+            device: metadata.dev(),
+            inode: metadata.ino(),
+            boot: run.boot,
+            run: run.run,
+            files: grant(Source::Files)?,
+            network: grant(Source::Network)?,
+            only: self.only,
+            flush_ticks: self.flush_ticks,
+        };
+        let (worker, socket) = Worker::start(path, &start)?;
+        Capture::new(worker, socket, Encoder::new(run.boot, self.only))
+    }
+}
+
+const DEADLINE: Duration = Duration::from_secs(10);
+const BUFFERS: usize = 4;
+
+struct Worker(Child);
+
+impl Worker {
+    fn start(path: &Path, start: &Start) -> io::Result<(Self, UnixStream)> {
+        let (mut socket, peer) = UnixStream::pair()?;
+        peer.set_read_timeout(Some(Duration::from_secs(1)))?;
+        socket.set_read_timeout(Some(DEADLINE))?;
+        socket.set_write_timeout(Some(DEADLINE))?;
+        let child = Command::new(collector::helpers::helper("recording_build")?)
+            .args([
+                "--build",
+                &format!("{:016x}", collector::recording::BUILD),
+                "--descriptor-worker",
+            ])
+            .current_dir(path.parent().ok_or(io::ErrorKind::InvalidInput)?)
+            .stdin(Stdio::from(OwnedFd::from(peer.try_clone()?)))
+            .stdout(Stdio::from(OwnedFd::from(peer)))
+            .spawn()?;
+        let worker = Self(child);
+        start.send(&mut socket)?;
+        let mut reply = [0];
+        socket.read_exact(&mut reply)?;
+        if reply != *b"R" {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok((worker, socket))
+    }
+
+    fn terminate(&mut self) {
+        if let Err(error) = self.0.kill() {
+            diagnostics::error(format_args!(
+                "collector: stopping descriptor worker: {error}"
+            ));
         }
     }
-}
 
-pub(super) trait Capture: Send {
-    fn observe(&mut self, second: &Second) -> io::Result<()>;
-    fn confirm(&mut self, position: AppendPosition, second: &Second) -> io::Result<()>;
-    fn finish(self: Box<Self>, now: &ClockReading) -> io::Result<()>;
-}
-
-struct CaptureRun<const N: usize> {
-    scans: PendingScans<N>,
-    sources: [Source; N],
-}
-
-impl<const N: usize> CaptureRun<N> {
-    fn start(
-        stores: [Store; N],
-        run: AppendPosition,
-        only: Option<NonZeroU64>,
-    ) -> io::Result<Box<dyn Capture>> {
-        let sources = stores.each_ref().map(Store::source);
-        let mut scans = PendingScans::eligible(stores, run, 1)?;
-        if let Some(id) = only {
-            scans = scans.only(id);
+    fn finish(&mut self, deadline: Instant) -> io::Result<()> {
+        while Instant::now() < deadline {
+            if let Some(status) = self.0.try_wait()? {
+                if status.success() {
+                    return Ok(());
+                }
+                return Err(io::Error::other(format!("descriptor worker: {status}")));
+            }
+            thread::sleep(Duration::from_millis(10));
         }
-        Ok(Box::new(Self { scans, sources }))
+        Err(io::ErrorKind::TimedOut.into())
     }
 }
 
-impl<const N: usize> Capture for CaptureRun<N> {
-    fn observe(&mut self, second: &Second) -> io::Result<()> {
-        self.scans.observe(second)
-    }
-
-    fn confirm(&mut self, position: AppendPosition, second: &Second) -> io::Result<()> {
-        self.scans.confirm(position, second)
-    }
-
-    // Collect at most one minute. Encode only at shutdown,
-    // outside acquisition, and always stop both stores even if a save fails.
-    fn finish(self: Box<Self>, now: &ClockReading) -> io::Result<()> {
-        let mut trial = self.scans.finish();
-        let mut incomplete = false;
-        for source in self.sources {
-            if let Err(error) = trial.save(now, source) {
-                incomplete |= failed(source, &error);
+impl Drop for Worker {
+    fn drop(&mut self) {
+        if !matches!(self.0.try_wait(), Ok(Some(_))) {
+            self.terminate();
+            if let Err(error) = self.finish(Instant::now() + Duration::from_secs(1)) {
+                diagnostics::error(format_args!(
+                    "collector: reaping descriptor worker: {error}"
+                ));
             }
         }
-        trial
-            .stop(now)
-            .map_err(|error| io::Error::other(format!("descriptor stop: {error:?}")))?;
-        if incomplete {
-            return Err(io::Error::other("descriptor recording incomplete"));
+    }
+}
+
+pub(super) struct Capture {
+    worker: Worker,
+    encoder: Encoder,
+    free: Receiver<Vec<u8>>,
+    queue: Option<SyncSender<Vec<u8>>>,
+    sender: Option<JoinHandle<io::Result<()>>>,
+    missed: u64,
+    failed: bool,
+}
+
+impl Capture {
+    fn new(worker: Worker, socket: UnixStream, encoder: Encoder) -> io::Result<Box<Self>> {
+        let (release, free) = mpsc::sync_channel(BUFFERS);
+        for _ in 0..BUFFERS {
+            release
+                .try_send(Encoder::buffer())
+                .map_err(|_| io::ErrorKind::BrokenPipe)?;
+        }
+        let (queue, pending) = mpsc::sync_channel(BUFFERS);
+        let sender = thread::Builder::new()
+            .name("descriptor handoff".into())
+            .spawn(move || send(socket, &pending, &release))?;
+        Ok(Box::new(Self {
+            worker,
+            encoder,
+            free,
+            queue: Some(queue),
+            sender: Some(sender),
+            missed: 0,
+            failed: false,
+        }))
+    }
+
+    // A private worker failure must never interrupt the ordinary event journal.
+    // Report the trial failure only after both writers have drained.
+    pub(super) fn confirm(&mut self, position: AppendPosition, second: &Second) {
+        if !self.failed
+            && position.part.is_some()
+            && let Err(error) = self.offer(position, second)
+        {
+            self.failed = true;
+            diagnostics::error(format_args!(
+                "collector: descriptor handoff failed: {error}"
+            ));
+        }
+    }
+
+    fn offer(&mut self, position: AppendPosition, second: &Second) -> io::Result<()> {
+        let mut bytes = match self.free.try_recv() {
+            Ok(bytes) => bytes,
+            Err(TryRecvError::Empty) => {
+                self.missed += 1;
+                diagnostics::error(format_args!(
+                    "collector: descriptor queue full at tick {}",
+                    position.tick
+                ));
+                return Ok(());
+            }
+            Err(TryRecvError::Disconnected) => return Err(io::ErrorKind::BrokenPipe.into()),
+        };
+        self.encoder.encode(position, second, &mut bytes)?;
+        self.queue
+            .as_ref()
+            .ok_or(io::ErrorKind::BrokenPipe)?
+            .try_send(bytes)
+            .map_err(|_| io::ErrorKind::BrokenPipe)?;
+        self.sender
+            .as_ref()
+            .ok_or(io::ErrorKind::BrokenPipe)?
+            .thread()
+            .unpark();
+        Ok(())
+    }
+
+    pub(super) fn finish(mut self: Box<Self>) -> io::Result<()> {
+        let deadline = Instant::now() + DEADLINE;
+        self.queue.take();
+        self.sender
+            .as_ref()
+            .ok_or(io::ErrorKind::BrokenPipe)?
+            .thread()
+            .unpark();
+        self.worker.finish(deadline)?;
+        self.join(deadline)?;
+        if self.failed {
+            return Err(io::Error::other("descriptor handoff failed"));
+        }
+        if self.missed > 0 {
+            diagnostics::error(format_args!(
+                "collector: {} descriptor samples missed",
+                self.missed
+            ));
+        }
+        Ok(())
+    }
+
+    fn join(&mut self, deadline: Instant) -> io::Result<()> {
+        if let Some(sender) = self.sender.take() {
+            self.queue.take();
+            sender.thread().unpark();
+            while !sender.is_finished() {
+                if Instant::now() >= deadline {
+                    return Err(io::ErrorKind::TimedOut.into());
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+            sender
+                .join()
+                .map_err(|_| io::Error::other("descriptor sender panicked"))??;
         }
         Ok(())
     }
 }
 
-// A per-process refusal can accompany a successful save of the other processes.
-// Report it without discarding either stream or logging private details.
-fn failed(source: Source, error: &SaveError) -> bool {
-    diagnostics::error(format_args!(
-        "collector: {source:?} descriptor save: {error:?}"
-    ));
-    !matches!(
-        error,
-        SaveError::Gap(Gap::Failed(_) | Gap::Missed | Gap::Off)
-    )
+impl Drop for Capture {
+    fn drop(&mut self) {
+        if self.sender.is_some() {
+            self.worker.terminate();
+            if let Err(error) = self.join(Instant::now() + Duration::from_secs(1)) {
+                diagnostics::error(format_args!(
+                    "collector: joining descriptor sender: {error}"
+                ));
+            }
+        }
+    }
+}
+
+fn send(
+    mut socket: UnixStream,
+    pending: &Receiver<Vec<u8>>,
+    free: &SyncSender<Vec<u8>>,
+) -> io::Result<()> {
+    for _ in 0..u64::MAX {
+        match pending.try_recv() {
+            Ok(bytes) => {
+                socket.write_all(&bytes)?;
+                free.try_send(bytes)
+                    .map_err(|_| io::ErrorKind::BrokenPipe)?;
+            }
+            Err(TryRecvError::Empty) => thread::park(),
+            Err(TryRecvError::Disconnected) => return socket.write_all(&0_u64.to_le_bytes()),
+        }
+    }
+    unreachable!("descriptor sender exceeded its wake bound")
+}
+
+#[cfg(test)]
+#[path = "../allocator_count.rs"]
+mod allocator_count;
+
+#[test]
+fn descriptor_trials_transfer_and_recycle_buffers_without_allocating() {
+    // Fill every slot, drain the socket and check that the sender returns
+    // the original allocations in order, followed by one end marker.
+    use allocator_count::allocator_calls_in;
+    let (socket, mut peer) = UnixStream::pair().unwrap();
+    let (release, free) = mpsc::sync_channel(BUFFERS);
+    let (queue, pending) = mpsc::sync_channel(BUFFERS);
+    let mut pointers = Vec::with_capacity(BUFFERS);
+    for value in 1..=BUFFERS {
+        let mut bytes = Encoder::buffer();
+        bytes.push(u8::try_from(value).unwrap());
+        pointers.push(bytes.as_ptr());
+        let calls = allocator_calls_in(|| queue.try_send(bytes).unwrap());
+        assert_eq!(calls, 0);
+    }
+    drop(queue);
+
+    let sender =
+        thread::spawn(move || allocator_calls_in(|| send(socket, &pending, &release).unwrap()));
+    let mut output = Vec::new();
+    peer.read_to_end(&mut output).unwrap();
+    assert_eq!(sender.join().unwrap(), 0);
+    assert_eq!(&output[..BUFFERS], &[1, 2, 3, 4]);
+    assert_eq!(&output[BUFFERS..], &[0; 8]);
+    for pointer in pointers {
+        let returned = free.try_recv().unwrap();
+        assert_eq!(returned.as_ptr(), pointer);
+    }
 }

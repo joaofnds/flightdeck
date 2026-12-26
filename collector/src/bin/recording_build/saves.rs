@@ -1,0 +1,244 @@
+//! Cut both sources before the first tick of the next minute. Each writer
+//! acknowledges independently and already splits a delayed batch by minute.
+
+use collector::descriptors::{Gap, PendingScans, SaveError, Source};
+use recording_files::retention::ClockReading;
+use recording_files::second::Tick;
+use std::io;
+
+const SECOND_NS: u64 = 1_000_000_000;
+const MINUTE_NS: u64 = 60 * SECOND_NS;
+
+pub(super) struct Saves<const N: usize> {
+    streams: [Stream; N],
+    minute: Batch,
+    flush_ticks: usize,
+    incomplete: bool,
+}
+
+impl<const N: usize> Saves<N> {
+    pub(super) fn new(sources: [Source; N], flush_ticks: usize) -> Self {
+        assert!((1..=60).contains(&flush_ticks));
+        Self {
+            streams: sources.map(Stream::new),
+            minute: Batch::default(),
+            flush_ticks,
+            incomplete: false,
+        }
+    }
+
+    pub(super) fn before(&mut self, scans: &mut PendingScans<N>, now: &ClockReading, tick: &Tick) {
+        let boundary = self.minute.before(tick, self.flush_ticks);
+        for stream in &mut self.streams {
+            let source = stream.source;
+            match stream.request(boundary, || scans.poll_save(source)) {
+                Ok(true) => {
+                    if let Err(error) = scans.start_save(now, source) {
+                        self.incomplete |= stream.acknowledge(Err(error)).is_err();
+                    }
+                }
+                Ok(false) => {}
+                Err(_) => self.incomplete = true,
+            }
+        }
+    }
+
+    // Both workers must stop, even if a pending write or the final partial
+    // minute fails. Only shutdown can wait for an outstanding save.
+    pub(super) fn finish(self, scans: PendingScans<N>, now: &ClockReading) -> io::Result<()> {
+        let mut trial = scans.finish();
+        let mut incomplete = self.incomplete;
+        for mut stream in self.streams {
+            if stream.saving {
+                incomplete |= stream
+                    .acknowledge(trial.finish_save(stream.source))
+                    .is_err();
+            }
+            if stream.enabled && self.minute.ticks > 0 {
+                incomplete |= stream.acknowledge(trial.save(now, stream.source)).is_err();
+            }
+        }
+        trial
+            .stop(now)
+            .map_err(|error| io::Error::other(format!("descriptor stop: {error:?}")))?;
+        if incomplete {
+            return Err(io::Error::other("descriptor recording incomplete"));
+        }
+        Ok(())
+    }
+}
+
+struct Stream {
+    source: Source,
+    enabled: bool,
+    saving: bool,
+    due: bool,
+}
+
+impl Stream {
+    fn new(source: Source) -> Self {
+        Self {
+            source,
+            enabled: true,
+            saving: false,
+            due: false,
+        }
+    }
+
+    // One deferred request covers every tick since the outstanding cut.
+    // Poll even between boundaries so a late reply releases it immediately.
+    fn request(
+        &mut self,
+        boundary: bool,
+        poll: impl FnOnce() -> Result<bool, SaveError>,
+    ) -> io::Result<bool> {
+        self.due |= boundary;
+        if self.saving {
+            match poll() {
+                Ok(false) => return Ok(false),
+                reply => self.acknowledge(reply.map(|_| ()))?,
+            }
+        }
+        if self.enabled && self.due {
+            self.due = false;
+            self.saving = true;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    fn acknowledge(&mut self, result: Result<(), SaveError>) -> io::Result<()> {
+        self.saving = false;
+        if let Err(error) = result {
+            eprintln!(
+                "recording_build: {:?} descriptor save: {error:?}",
+                self.source
+            );
+            match error {
+                SaveError::Gap(Gap::Off) => self.enabled = false,
+                // No offers, or a refusal among otherwise saved observations.
+                SaveError::Gap(Gap::Missed | Gap::Failed(_)) => {}
+                SaveError::Gap(Gap::Full | Gap::Expired) | SaveError::Storage(_) => {
+                    return Err(io::Error::other("descriptor recording incomplete"));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct Batch {
+    wall_minute: u64,
+    first_ns: u64,
+    ticks: usize,
+}
+
+impl Batch {
+    fn before(&mut self, tick: &Tick, flush_ticks: usize) -> bool {
+        // Floor the wall time to a minute number even if the clock stepped back.
+        let wall_minute = tick.wall_ns / MINUTE_NS;
+        let boundary = self.ticks > 0
+            && (self.ticks == flush_ticks
+                || wall_minute != self.wall_minute
+                || tick.continuous_ns.saturating_sub(self.first_ns) >= MINUTE_NS);
+        if self.ticks == 0 || boundary {
+            self.wall_minute = wall_minute;
+            self.first_ns = tick.continuous_ns;
+            self.ticks = 0;
+        }
+        self.ticks += 1;
+        boundary
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tick(wall: u64, continuous: u64) -> Tick {
+        Tick {
+            tick: continuous,
+            wall_ns: wall * SECOND_NS,
+            continuous_ns: continuous * SECOND_NS,
+            awake_ns: continuous * SECOND_NS,
+            elapsed_ns: None,
+            sources: 0,
+        }
+    }
+
+    #[test]
+    fn the_first_sample_after_a_minute_closes_the_previous_batch() {
+        // Cross a wall boundary, set the clock back and hold it within that minute.
+        // Elapsed time must close the last batch even while the wall clock lags.
+        let mut minute = Batch::default();
+        assert!(!minute.before(&tick(58, 1), 60));
+        assert!(!minute.before(&tick(59, 2), 60));
+        assert!(minute.before(&tick(60, 3), 60));
+        assert!(minute.before(&tick(59, 4), 60));
+        assert!(!minute.before(&tick(59, 63), 60));
+        assert!(minute.before(&tick(59, 64), 60));
+    }
+
+    #[test]
+    fn a_short_interval_counts_the_first_sample_after_every_cut() {
+        // Start near the wall boundary and force the next save after two samples.
+        let mut minute = Batch::default();
+        let cuts = [59, 60, 61, 62, 63, 64].map(|second| minute.before(&tick(second, second), 2));
+        assert_eq!(cuts, [false, true, false, true, false, true]);
+    }
+
+    #[test]
+    fn a_late_reply_releases_one_deferred_save_without_delaying_the_other_source() {
+        // Let two boundaries pass while only files are busy. The first free
+        // turn must request the entire deferred prefix, even between boundaries.
+        let mut files = Stream::new(Source::Files);
+        let mut network = Stream::new(Source::Network);
+        for stream in [&mut files, &mut network] {
+            assert!(stream.request(true, || unreachable!()).unwrap());
+        }
+        for _ in 0..2 {
+            assert!(!files.request(true, || Ok(false)).unwrap());
+            assert!(network.request(true, || Ok(true)).unwrap());
+        }
+
+        assert!(files.request(false, || Ok(true)).unwrap());
+        assert!(!files.request(false, || Ok(true)).unwrap());
+    }
+
+    #[test]
+    fn empty_offers_and_refusals_leave_the_next_save_enabled() {
+        // A missing process can return. Its empty save cannot disable the grant.
+        for gap in [
+            Gap::Missed,
+            Gap::Failed(collector::descriptors::Failure::Gone),
+        ] {
+            let mut stream = Stream::new(Source::Files);
+            assert!(stream.request(true, || unreachable!()).unwrap());
+            assert!(stream.request(true, || Err(SaveError::Gap(gap))).unwrap());
+        }
+    }
+
+    #[test]
+    fn a_revocation_stops_its_source_and_a_full_source_can_retry() {
+        // Deliver revocation and overflow as the replies to two outstanding saves.
+        let mut files = Stream::new(Source::Files);
+        let mut network = Stream::new(Source::Network);
+        assert!(files.request(true, || unreachable!()).unwrap());
+        assert!(network.request(true, || unreachable!()).unwrap());
+
+        assert!(
+            !files
+                .request(true, || Err(SaveError::Gap(Gap::Off)))
+                .unwrap()
+        );
+        assert!(!files.request(true, || unreachable!()).unwrap());
+        assert!(
+            network
+                .request(false, || Err(SaveError::Gap(Gap::Full)))
+                .is_err()
+        );
+        assert!(network.request(true, || unreachable!()).unwrap());
+        assert!(!files.request(true, || unreachable!()).unwrap());
+    }
+}

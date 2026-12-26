@@ -326,6 +326,57 @@ impl<const N: usize> PendingScans<N> {
         {
             return Err(io::ErrorKind::InvalidData.into());
         }
+        self.offer(slot, place);
+        Ok(())
+    }
+
+    /// The scanner helper receives lifetimes only after a successful ordinary append.
+    /// The encoder has already removed exits and conflicts. The native identity and
+    /// ownership checks still bracket every observation.
+    #[cfg(feature = "incident-probe")]
+    pub fn scan_appended(
+        &mut self,
+        tick: &Tick,
+        part: u32,
+        samples: &crate::descriptors::stream::Samples,
+    ) -> io::Result<()> {
+        self.maintain();
+        if !self.waiting.is_empty() || !matches!(self.trial.scope, Scope::Eligible) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let history = &mut self.trial.history;
+        if history.began.is_none_or(|began| tick.continuous_ns < began) {
+            return Ok(());
+        }
+        let mut slot = self.free.pop().ok_or(io::ErrorKind::WouldBlock)?;
+        let rows = &mut history.selection.processes;
+        rows.clear();
+        rows.extend_from_slice(samples.rows());
+        if let Some(only) = self.only {
+            rows.retain(|row| row.unique_id == only.get());
+        }
+        slot.exchange(history);
+        let result = slot.observe(history, tick.continuous_ns, &self.trial.scope);
+        slot.exchange(history);
+        if result.is_ok() && history.now().is_some() {
+            self.offer(
+                &mut slot,
+                recording_files::read::Place {
+                    boot: self.boot,
+                    run: self.run,
+                    part,
+                    tick: tick.tick,
+                    wall_ns: tick.wall_ns,
+                },
+            );
+        }
+        slot.clear();
+        self.free.push(slot);
+        result
+    }
+
+    fn offer(&mut self, slot: &mut Slot, place: recording_files::read::Place) {
+        let history = &mut self.trial.history;
         // Only the latest confirmed tick is visible here. The archive worker
         // owns previous offers and shares identical lists across ticks.
         history.snapshots.clear();
@@ -342,6 +393,5 @@ impl<const N: usize> PendingScans<N> {
                 writer.offer(&mut history.snapshots, bytes, 0);
             }
         }
-        Ok(())
     }
 }
