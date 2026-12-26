@@ -1,4 +1,5 @@
 use std::cell::Cell;
+use std::io::{Read, Write};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -3926,6 +3927,32 @@ fn a_quit_removes_the_socket_the_app_made(cx: &mut TestAppContext) {
 
     assert!(served);
     assert!(!path.exists());
+}
+
+#[test]
+fn a_connection_tells_the_app_to_quit_once_the_answer_is_written() {
+    // Goal: whoever sends quit is always answered, though the app takes the connection's thread
+    // with it as it ends. Answered the other way round, one quit in a few closed the socket first.
+    // Method: send quit over a pair of sockets, answer it as the window does, and read what the
+    // other end holds at the moment the window hears it may quit.
+    let (mut asking, answering) = std::os::unix::net::UnixStream::pair().unwrap();
+    asking.set_nonblocking(true).unwrap();
+    let (sender, commands) = command_channel();
+    let connection = std::thread::spawn(move || super::converse(answering, &sender));
+    asking.write_all(b"quit\n").unwrap();
+
+    let Ok(super::Message::Command(command)) = commands.receiver.recv() else {
+        panic!("quit reached the window as no command");
+    };
+    command.reply.send("answered".into()).unwrap();
+    let told = commands.receiver.recv().unwrap();
+    let mut answer = [0; 9];
+    asking.read_exact(&mut answer).unwrap();
+
+    assert!(matches!(told, super::Message::Quit));
+    assert_eq!(&answer, b"answered\n");
+    drop(asking);
+    assert_eq!(connection.join().unwrap(), Ok(()));
 }
 
 #[gpui::test]

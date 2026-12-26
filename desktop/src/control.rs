@@ -46,10 +46,17 @@ pub struct Command {
     reply: mpsc::Sender<String>,
 }
 
+/// What a connection hands the window.
+enum Message {
+    Command(Command),
+    /// The connection has written its answer to `quit`, so the app may end.
+    Quit,
+}
+
 /// The window's end of the socket's commands, whose task sleeps until a command arrives, so a
 /// controlled window wakes for nothing between commands and its CPU is the app's own.
 pub struct Commands {
-    receiver: mpsc::Receiver<Command>,
+    receiver: mpsc::Receiver<Message>,
     waiting: Arc<Mutex<Option<Waker>>>,
     /// The socket the commands arrive on, where `serve` made one.
     socket: Option<Socket>,
@@ -83,7 +90,7 @@ impl Socket {
 
 /// The socket's end of the window's commands, which wakes the window's task with each.
 pub struct CommandSender {
-    sender: mpsc::Sender<Command>,
+    sender: mpsc::Sender<Message>,
     waiting: Arc<Mutex<Option<Waker>>>,
 }
 
@@ -101,9 +108,9 @@ pub fn command_channel() -> (CommandSender, Commands) {
 }
 
 impl CommandSender {
-    /// Hands the window `command` and wakes its task, or fails once the window has closed.
-    fn send(&self, command: Command) -> Result<(), mpsc::SendError<Command>> {
-        self.sender.send(command)?;
+    /// Hands the window `message` and wakes its task, or fails once the window has closed.
+    fn send(&self, message: Message) -> Result<(), mpsc::SendError<Message>> {
+        self.sender.send(message)?;
         self.wake();
         Ok(())
     }
@@ -117,7 +124,7 @@ impl CommandSender {
             reply,
         };
 
-        match self.send(command) {
+        match self.send(Message::Command(command)) {
             Ok(()) => Some(replies),
             Err(mpsc::SendError(_)) => None,
         }
@@ -149,14 +156,14 @@ impl Drop for CommandSender {
 }
 
 impl Commands {
-    /// The next command the socket sends, once it arrives, or none once the socket is gone.
-    async fn next(&self) -> Option<Command> {
+    /// What the socket hands the window next, once it arrives, or none once the socket is gone.
+    async fn next(&self) -> Option<Message> {
         std::future::poll_fn(|context| {
             // The waker is left under the lock the sender takes after its send, so a command
             // sent between the look and the wait still wakes the task.
             let mut waiting = self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
             match self.receiver.try_recv() {
-                Ok(command) => Poll::Ready(Some(command)),
+                Ok(message) => Poll::Ready(Some(message)),
                 Err(mpsc::TryRecvError::Disconnected) => Poll::Ready(None),
                 Err(mpsc::TryRecvError::Empty) => {
                     *waiting = Some(context.waker().clone());
@@ -210,6 +217,8 @@ fn accept(listener: &UnixListener, commands: &CommandSender) {
     }
 }
 
+/// Answers the commands of `stream` one after another. The app takes this thread with it as it
+/// ends, so it is told to quit only once the answer to `quit` is written, or could not be.
 fn converse(stream: UnixStream, commands: &CommandSender) -> Result<(), String> {
     let mut writer = stream.try_clone().map_err(|error| error.to_string())?;
     let mut reader = BufReader::new(stream);
@@ -229,8 +238,18 @@ fn converse(stream: UnixStream, commands: &CommandSender) -> Result<(), String> 
         let answer = replies
             .recv_timeout(REPLY_TIMEOUT)
             .unwrap_or_else(|error| failure(&format!("no reply from the window: {error}")));
-        writeln!(writer, "{answer}").map_err(|error| error.to_string())?;
+        let written = writeln!(writer, "{answer}");
+        if quits(&line) {
+            let told = commands.send(Message::Quit);
+            told.map_err(|_| "the window has closed".to_owned())?;
+        }
+        written.map_err(|error| error.to_string())?;
     }
+}
+
+/// Whether the command `line` ends the app.
+fn quits(line: &str) -> bool {
+    line.split_whitespace().next() == Some("quit")
 }
 
 /// The answer to a command sent while the app has no window to carry it out.
@@ -250,7 +269,14 @@ pub fn install(mut commands: Commands, cx: &mut App) {
         // The window whose pointer the socket already took over.
         let mut parked = None;
         install_park(&mut parked, cx);
-        while let Some(command) = commands.next().await {
+        while let Some(message) = commands.next().await {
+            let command = match message {
+                Message::Command(command) => command,
+                Message::Quit => {
+                    cx.update(|cx| cx.quit());
+                    continue;
+                }
+            };
             install_park(&mut parked, cx);
             let answer = install_answer(&command.line, cx).await;
             // A show may have opened a window, which the real pointer must not hover either.
@@ -291,8 +317,12 @@ fn window_park(window: &mut Window, cx: &mut App) {
     window.dispatch_event(PlatformInput::MouseExited(exit), cx);
 }
 
-/// The reply to one command, which the app's window carries out.
+/// The reply to one command, which the app's window carries out, but for `quit`, which the app
+/// takes once its connection has written this answer.
 async fn install_answer(line: &str, cx: &mut gpui::AsyncApp) -> String {
+    if quits(line) {
+        return success(&Value::Null);
+    }
     if line.split_whitespace().next() == Some("menu-bar") {
         return install_menu_bar(line, cx).await;
     }
@@ -337,14 +367,10 @@ async fn install_macos(line: &str, cx: &mut gpui::AsyncApp) -> String {
 }
 
 /// The reply to one command sent while the app has no window: show opens the window again, as a
-/// click on the menu bar item does, and quit and help need none.
+/// click on the menu bar item does, and help needs none.
 async fn install_answer_closed(line: &str, cx: &mut gpui::AsyncApp) -> String {
     let result = match line.split_whitespace().next() {
         Some("show") => return install_reopened(cx).await,
-        Some("quit") => {
-            cx.update(|cx| cx.quit());
-            Ok(Value::Null)
-        }
         Some("help") => Ok(json!(HELP)),
         _ => Err(WINDOW_CLOSED.to_owned()),
     };
@@ -987,10 +1013,6 @@ pub(crate) fn execute(
         "key" => execute_key(word(words, 1)?, window, cx),
         "zoom" => {
             window.zoom_window();
-            Ok(Value::Null)
-        }
-        "quit" => {
-            cx.quit();
             Ok(Value::Null)
         }
         "help" => Ok(json!(HELP)),
