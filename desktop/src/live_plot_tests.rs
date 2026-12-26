@@ -74,6 +74,32 @@ fn charts_of_a_long_range_stop_where_they_were() {
 }
 
 #[test]
+fn a_chart_takes_every_step_as_far_as_the_one_before() {
+    // Goal: no chart stutters, however wide its plot is. Method: take a plot half a pixel wider
+    // than whole, whose every step is a pixel, and one half as wide as the widest, whose every
+    // second step is, through five minutes of steps.
+    for (widest, width, steps) in [(365.25, 365.25, 1), (528.0, 264.0, 2)] {
+        let begun = Begin {
+            widths: BTreeMap::from([("wide".to_owned(), px(widest))]),
+            ..begin(Motion::Glides, (Instant::now(), WALL), 60)
+        };
+        let pace = edge(None, &begun).pace.unwrap();
+        let measure = Measure::of(px(width), 2.0, 60);
+
+        let first = (seconds_f64(WALL) / pace.step_seconds()).round();
+        let at = |place: u32| (first + f64::from(place)) * pace.step_seconds() + 1e-5;
+        let lefts: Vec<_> = (0..5_000)
+            .map(|place| measure.left(pace.step(at(place))))
+            .collect();
+
+        for (place, passed) in lefts.windows(steps + 1).enumerate() {
+            let moved = passed[steps] - passed[0];
+            assert!((moved - 1.0).abs() < 0.01, "{width}, {place}: {moved}");
+        }
+    }
+}
+
+#[test]
 fn only_an_edge_that_jumps_begins_again() {
     // Goal: the window draws the charts itself while they jump, and leaves them to the layers
     // while they glide. Method: glide, pause and go on, then pick a range that ended earlier.

@@ -220,7 +220,10 @@ impl Edge {
 
     fn of(last: Option<&Self>, begin: &Begin, window: TimeWindow, point: u64) -> Option<Self> {
         let widest = begin.widths.values().copied().reduce(Pixels::max)?;
-        let pace = Pace::of(f64::from(f32::from(widest) * begin.scale) / seconds_f64(window.span));
+        // From the pixels the pictures move by. A plot half a pixel wider than whole took a step of
+        // two every other minute while its steps were timed by its own width.
+        let widest = Measure::of(widest, begin.scale, window.span);
+        let pace = Pace::of(widest.pixels_per_second);
         let asked = Self::asked(point, pace, &begin.read);
 
         let stands = match begin.motion {
@@ -452,10 +455,25 @@ pub(crate) struct Measure {
     pub pixels_per_second: f64,
 }
 
+/// How far below half a pixel a place still rounds up, more than the wall clock's seconds lose in
+/// a product. A plot half as wide as the widest is on a half every other step, and what was lost
+/// would otherwise decide each time which way it goes.
+const HALF_PIXEL_SPARE: f64 = 1e-3;
+
 impl Measure {
+    /// That of a plot `width` wide on a screen of `scale` pixels a point, which shows `span`
+    /// seconds.
+    pub(crate) fn of(width: Pixels, scale: f32, span: u64) -> Self {
+        let width = f64::from((f32::from(width) * scale).round().max(1.0));
+        Self {
+            width,
+            pixels_per_second: width / seconds_f64(span),
+        }
+    }
+
     /// The pixel the plot's left edge stands at while its right one is at `right`.
     pub(crate) fn left(self, right: f64) -> f64 {
-        (right * self.pixels_per_second).round() - self.width
+        (right * self.pixels_per_second + HALF_PIXEL_SPARE).round() - self.width
     }
 }
 
@@ -788,11 +806,7 @@ impl Plots {
 
     /// Has `last` show `shown` where what it was drawn of no longer does.
     fn plot_again(&self, last: &mut Option<Plotted>, shown: &Shown, edge: &Edge) {
-        let width = f64::from((f32::from(shown.size.width) * self.scale).round().max(1.0));
-        let measure = Measure {
-            width,
-            pixels_per_second: width / seconds_f64(edge.window.span),
-        };
+        let measure = Measure::of(shown.size.width, self.scale, edge.window.span);
         let view = edge.view();
         let look = shown.look;
         let every_seconds = tick_seconds(edge.window.span, f32::from(shown.size.width));
