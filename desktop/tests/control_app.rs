@@ -379,6 +379,27 @@ usage user_ns 200000000
     }
 
     #[test]
+    fn every_color_picked_in_the_panel_of_colors_is_taken() {
+        // Goal: a user who opens macOS's panel of colors again picks there as they did before.
+        // Method: open the look of the menu bar's memory in Settings, twice open the panel from
+        // there and pick a color, and read each time what color memory has.
+        let app = App::start("colors");
+        app.ask("menu-bar");
+        app.ask("settings");
+        app.ask("press Memory, how it looks");
+
+        let taken = ["#ff0000", "#00ff00"].map(|color| {
+            app.ask("press Another color");
+            let choice = app.ask(&format!("menu-bar color {color}"));
+            let readings = choice["readings"].as_array().unwrap();
+            let memory = readings.iter().find(|one| one["reading"] == "memory");
+            memory.unwrap()["paint"].clone()
+        });
+
+        assert_eq!(taken, ["#ff0000", "#00ff00"]);
+    }
+
+    #[test]
     fn every_control_has_a_name() {
         // Goal: a screen reader and a check reach every control by a name, on every page and in
         // everything that opens over one, and the app draws no two under one identity, over which

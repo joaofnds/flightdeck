@@ -118,6 +118,8 @@ pub(crate) fn pick_color(reading: Reading, cx: &mut App) {
         Paint::Fixed(color) => color,
         Paint::Apps | Paint::Level | Paint::Ink => Ink::Light.color(),
     };
+    // macOS has one panel, which the last to hold it closes, so that one lets go of it first.
+    pick_color_end(cx);
     let application = cx.to_async();
     let hidden = super::background::controlled(cx);
     let panel = ColorPanel::open(shown, hidden, move |color| {
