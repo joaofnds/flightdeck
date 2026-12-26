@@ -60,8 +60,9 @@ pub struct Room {
 /// What the filling of a second keeps from one tick to the next. Each table's `at` is the tick
 /// it was last read in plus one, zero where never, so a change is known only where that is the
 /// tick before.
-pub struct SecondFill {
-    processes: ProcessTables,
+/// The journal resolves the same identities without calculating sampled process rows.
+pub struct SecondFill<const PROCESS_ROWS: bool = true> {
+    processes: ProcessTables<PROCESS_ROWS>,
     position: Option<AppendPosition>,
     exit_cpu: Vec<ExitCPU>,
     record_exit_evidence: bool,
@@ -100,7 +101,7 @@ pub struct SecondFill {
 /// reusing freed entries first. A sweep visits only active entries, even after
 /// a burst that touched the entire PID space. Only sampled processes need
 /// counters, and only the last two sweeps need storage for those.
-struct ProcessTables {
+struct ProcessTables<const PROCESS_ROWS: bool> {
     /// Each slot's entry number plus one, zero where empty, found by the pid's hash and the
     /// slots after it.
     slots: Vec<u32>,
@@ -203,8 +204,27 @@ impl SecondFill {
     pub fn with_room(room: Room, recording_pid: i32) -> Self {
         Self::with_event_room(room, recording_pid, EVENTS_PER_TICK_MAX)
     }
+}
 
-    pub(super) fn with_event_room(room: Room, recording_pid: i32, events: usize) -> Self {
+#[cfg(any(test, feature = "incident-probe"))]
+pub(super) type JournalFill = SecondFill<false>;
+
+#[cfg(any(test, feature = "incident-probe"))]
+impl JournalFill {
+    pub(super) fn for_journal(processes: usize) -> Self {
+        let room = Room {
+            cpus: 0,
+            coalitions: 0,
+            processes,
+        };
+        let mut fill = Self::with_event_room(room, 0, crate::tracker::stream::BLOCK_EVENTS);
+        fill.enable_exit_evidence();
+        fill
+    }
+}
+
+impl<const PROCESS_ROWS: bool> SecondFill<PROCESS_ROWS> {
+    fn with_event_room(room: Room, recording_pid: i32, events: usize) -> Self {
         assert!(events <= EVENTS_PER_TICK_MAX);
         assert!(recording_pid >= 0);
         assert!(recording_pid <= crate::processes::PID_MAX);
@@ -764,7 +784,12 @@ impl SecondFill {
         self.processes.swept_images.clear();
         self.processes.observed_replaced.clear();
         self.process_rows_left_out = 0;
-        for process in read.processes {
+        // Keep the journal's live identities within the same sweep prefix as the sample.
+        let mut processes = read.processes;
+        if !PROCESS_ROWS && processes.len() > SECOND_PROCESSES_MAX {
+            processes = &processes[..SECOND_PROCESSES_MAX];
+        }
+        for process in processes {
             self.fill_processes_live(second, read, process, tick, program_number);
         }
     }
@@ -903,7 +928,7 @@ impl SecondFill {
         tick: u64,
         program_number: &impl Fn(ProgramReference) -> u32,
     ) {
-        if second.processes.len() == second.processes.capacity() {
+        if PROCESS_ROWS && second.processes.len() == second.processes.capacity() {
             self.process_rows_left_out += 1;
             return;
         }
@@ -917,49 +942,46 @@ impl SecondFill {
             });
         let (creation, program) = program_of_identity(identity, program_number);
         let start = process.usage.awake_ns_at_start;
-        let readings = readings_of(process);
         let tables = &mut self.processes;
-        let baseline = match tables.previous(pid_index, creation, tick) {
-            Some(previous) => Baseline::Read(previous),
-            // Without its creation, the next tick could not tell that this one counted it.
-            None if creation.is_some() && read.started_since(start) => Baseline::Start,
-            None => Baseline::Unknown,
-        };
         if tables.read_at[pid_index] != 0
             && tables.unique_ids[pid_index] != 0
             && creation.is_none_or(|id| id.unique_id != tables.unique_ids[pid_index])
         {
             tables.replace(pid_index);
         }
-        let values = tables.usage(pid_index, baseline, start, &readings, Absence::Overflow);
-        let attribution = attribution_of(baseline.read(), creation, program);
+        let identity = identity_of(process.pid, creation, start);
+        tables.current[pid_index].identity = Some(identity);
+        if PROCESS_ROWS {
+            let baseline = match tables.previous(pid_index, creation, tick) {
+                Some(previous) => Baseline::Read(previous),
+                // Without a creation the next tick cannot identify this baseline.
+                None if creation.is_some() && read.started_since(start) => Baseline::Start,
+                None => Baseline::Unknown,
+            };
+            let readings = readings_of(process);
+            let usage = tables.usage(pid_index, baseline, start, &readings, Absence::Overflow);
+            let row = SecondProcess {
+                identity,
+                program: program.unwrap_or(PROGRAM_UNREAD),
+                usage,
+                attribution: attribution_of(baseline.read(), creation, program),
+            };
+            self.push_process(second, row);
+        }
+        let tables = &mut self.processes;
         tables.remember(pid_index, creation, start, program.ok(), tick);
         if !tables.observed_unique_ids.is_empty()
             && let Some(creation) = creation
         {
             tables.observe(pid_index, creation, &process.usage);
         }
-        let identity = identity_of(process.pid, creation, start);
-        self.remember_row(pid_index, identity, values);
-        second.processes.push(SecondProcess {
-            identity,
-            program: program.unwrap_or(PROGRAM_UNREAD),
-            usage: values,
-            attribution,
-        });
     }
 
-    /// Keep the evidence needed after the output block is returned.
-    fn remember_row(
-        &mut self,
-        index: usize,
-        identity: ProcessIdentity,
-        usage: Usage<PROCESS_READINGS>,
-    ) {
-        self.processes.current[index].row = Some(identity);
-        if identity.pid == self.recording_pid {
-            self.recording_usage = Some(usage);
+    fn push_process(&mut self, second: &mut Second, row: SecondProcess) {
+        if row.identity.pid == self.recording_pid {
+            self.recording_usage = Some(row.usage);
         }
+        crate::push_without_growing(&mut second.processes, row);
     }
 
     /// Only a private trial records exit evidence.
@@ -1071,7 +1093,7 @@ impl SecondFill {
         )
     }
 
-    /// Fill a final row and return its identity and program for the exit event.
+    /// Resolve the exit's identity and program even when only the event is recorded.
     fn fill_processes_exit(
         &mut self,
         second: &mut Second,
@@ -1100,45 +1122,45 @@ impl SecondFill {
             self.processes
                 .retire_name(index, ended.unique_id, sweep, tick);
         }
-        let live = self.processes.current[index].row;
+        let live = self.processes.current[index].identity;
         if exit.overflow.start
             && ended.is_some()
             && let Some(row) = live.filter(|row| same_process(row, &identity))
         {
             identity.start_awake_ns = row.start_awake_ns;
         }
-        let row = ended.is_some() && live == Some(identity);
+        let already_seen = ended.is_some() && live == Some(identity);
         let baseline = ended
             .filter(|_| last.is_ok() && !exit.overflow.start)
             .map_or(Baseline::Unknown, |ended| {
                 let started = read.started_since(start);
                 self.processes.baseline_exited(index, ended, started, tick)
             });
-        let values = self
-            .processes
-            .usage_exited(baseline, start, last, exit.overflow);
         // No read named the program of a process that exited before one could.
-        let program = match creation {
-            Err(reason) => Err(program_unavailable(reason)),
-            Ok(_) => program,
-        };
-        let attribution = attribution_of(baseline.read(), ended, program);
-        let program = program.unwrap_or(PROGRAM_UNREAD);
-        if row {
-            return (identity, program);
+        let program = creation.map_err(program_unavailable).and(program);
+        let number = program.unwrap_or(PROGRAM_UNREAD);
+        if already_seen {
+            return (identity, number);
         }
-        if second.processes.len() == second.processes.capacity() {
+        if PROCESS_ROWS && second.processes.len() == second.processes.capacity() {
             self.process_rows_left_out += 1;
-            return (identity, program);
+            return (identity, number);
         }
-        self.remember_row(index, identity, values);
-        second.processes.push(SecondProcess {
-            identity,
-            program,
-            usage: values,
-            attribution,
-        });
-        (identity, program)
+        // A later exit in another block may have lost its start clock.
+        self.processes.current[index].identity = Some(identity);
+        if PROCESS_ROWS {
+            let usage = self
+                .processes
+                .usage_exited(baseline, start, last, exit.overflow);
+            let row = SecondProcess {
+                identity,
+                program: number,
+                usage,
+                attribution: attribution_of(baseline.read(), ended, program),
+            };
+            self.push_process(second, row);
+        }
+        (identity, number)
     }
 
     /// Each coalition's totals, as changes since the tick before for a coalition read then, with
@@ -1204,22 +1226,23 @@ impl SecondFill {
     }
 }
 
-/// Only the last row and the last two name outcomes for this PID have meaning
+/// Only the last identity and the last two name outcomes for this PID have meaning
 /// after a block is returned. Positions count from the sweep's first event.
 #[derive(Default)]
 struct Current {
-    row: Option<ProcessIdentity>,
+    identity: Option<ProcessIdentity>,
     named: Option<(ProcessCreation, u32, usize)>,
     unavailable: Option<(ProcessCreation, ProgramUnavailable)>,
 }
 
-impl ProcessTables {
+impl<const PROCESS_ROWS: bool> ProcessTables<PROCESS_ROWS> {
     /// Only a live sweep supplies a counter baseline. An event-only process
     /// keeps its identity but never takes space for a full set of counters.
     fn with_room(processes: usize) -> Self {
         let entries = crate::usize_from_u32(crate::processes::PID_MAX.cast_unsigned()) + 1;
         assert!(entries < crate::usize_from_u32(u32::MAX));
         let rows = processes.min(SECOND_PROCESSES_MAX);
+        let samples = if PROCESS_ROWS { rows } else { 0 };
         let mut free: Vec<u32> = Vec::with_capacity(entries);
         // The lowest entries are taken first, so a run touches as few pages as it can.
         free.extend((0..entries).rev().map(u32_of));
@@ -1229,9 +1252,9 @@ impl ProcessTables {
             free,
             active: Vec::with_capacity(entries),
             listed_at: vec![0; entries],
-            counter_row: vec![0; entries],
-            counters: Vec::with_capacity(rows),
-            next: Vec::with_capacity(rows),
+            counter_row: vec![0; if PROCESS_ROWS { entries } else { 0 }],
+            counters: Vec::with_capacity(samples),
+            next: Vec::with_capacity(samples),
             unique_ids: vec![0; entries],
             pid_versions: vec![0; entries],
             starts: vec![0; entries],
@@ -1506,12 +1529,21 @@ impl ProcessTables {
         })
     }
 
-    /// The read at the tick before of the exited process `ended` at pid `index`: the pid's own
-    /// where it is of the same unique id, or else the one a live read of another creation took
-    /// its place from in this tick.
-    fn previous_exited(&self, index: usize, ended: ProcessCreation, tick: u64) -> Option<Previous> {
+    /// Retire the last read of this creation. The sample can also take a counter
+    /// baseline from a read displaced by another creation in this sweep.
+    fn take_previous_exited(
+        &mut self,
+        index: usize,
+        ended: ProcessCreation,
+        tick: u64,
+    ) -> Option<Previous> {
         if let Some(previous) = self.previous(index, Some(ended), tick) {
+            // Both writers retire the exited creation. Never retire its replacement.
+            self.read_at[index] = 0;
             return Some(previous);
+        }
+        if !PROCESS_ROWS {
+            return None;
         }
         let (place, replaced) = self.displaced_read(index, ended.unique_id)?;
         if replaced.read_at != tick {
@@ -1532,13 +1564,13 @@ impl ProcessTables {
     /// `started` after the tick before used all of its final reading since then, unless this
     /// tick's live row holds part of it or a read of it was displaced past the room.
     fn baseline_exited(
-        &self,
+        &mut self,
         index: usize,
         ended: ProcessCreation,
         started: bool,
         tick: u64,
     ) -> Baseline {
-        if let Some(previous) = self.previous_exited(index, ended, tick) {
+        if let Some(previous) = self.take_previous_exited(index, ended, tick) {
             return Baseline::Read(previous);
         }
 
@@ -1583,7 +1615,11 @@ impl ProcessTables {
             pid_version: self.pid_versions[index],
             start: self.starts[index],
             program: self.programs[index],
-            counter_row: self.counter_row[index],
+            counter_row: if PROCESS_ROWS {
+                self.counter_row[index]
+            } else {
+                0
+            },
         });
     }
 
@@ -1604,10 +1640,9 @@ impl ProcessTables {
         values
     }
 
-    /// An exited process's readings, counters as changes since `baseline`. The pid's own read
-    /// is forgotten, since its process is gone.
+    /// An exited process's readings, counters as changes since `baseline`.
     fn usage_exited(
-        &mut self,
+        &self,
         baseline: Baseline,
         start: u64,
         last: &Result<crate::processes::Usage, Unreadable>,
@@ -1629,13 +1664,6 @@ impl ProcessTables {
         };
 
         let before = self.counters_at(baseline, start);
-        if let Baseline::Read(Previous {
-            row: PreviousRow::Table(index),
-            ..
-        }) = baseline
-        {
-            self.read_at[index] = 0;
-        }
         let readings = exit_readings(usage);
         let mut values = usage_since(before, &readings, Absence::Gone);
         if overflow.user || readings[USER_NS].is_none() {

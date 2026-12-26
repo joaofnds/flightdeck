@@ -128,12 +128,17 @@ fn a_replacement_read_in_the_same_tick_leaves_the_exited_process_its_last_read()
         Some(7),
     );
 
+    let mut journal = crate::files::fill::JournalFill::for_journal(1);
+    blocks::split_at(&mut journal, &before, 1, 0, |_| {});
+
+    let events = blocks::split_at(&mut journal, &read, 2, 0, |_| {});
     let second = second_of(&mut fill, &read, 2);
 
     assert_eq!(
         evidence(&second).cpu,
         minimum(300, 40, recorded::FinalCPUUnavailable::UsageGone)
     );
+    assert_eq!(evidence(&events), evidence(&second));
 }
 
 #[test]

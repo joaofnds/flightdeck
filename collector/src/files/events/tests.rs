@@ -1,4 +1,5 @@
 use super::*;
+use crate::files::Room;
 use crate::tracker::{Event, EventObservation, stream};
 use recording_files::facts::{Facts, facts_encode};
 use recording_files::names::open_name;
@@ -9,9 +10,8 @@ use std::os::unix::fs::DirBuilderExt;
 mod recording_pipeline;
 
 #[test]
-fn a_large_sweep_respects_the_process_row_limit() {
-    let limit = recording_files::bounds::SECOND_PROCESSES_MAX;
-    assert_eq!(event_page(limit + 1).processes.capacity(), limit);
+fn an_event_page_reserves_no_process_rows() {
+    assert_eq!(event_page().processes.capacity(), 0);
 }
 
 #[test]

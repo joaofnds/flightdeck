@@ -2,7 +2,7 @@
 //! the sweep that brackets its exits. Discovery can fill and recycle blocks
 //! while the appender determines both.
 use self::sweeps::{Pool, Rows, Sweep};
-use super::fill::{ProcessesRead, Room, SecondFill};
+use super::fill::{JournalFill, ProcessesRead, SecondFill};
 use super::journal::{Journal, PAGES_MAX};
 use crate::collector::Collector;
 use crate::identity::ProgramReference;
@@ -54,7 +54,7 @@ struct Worker {
     publication: Publication,
     journal: Journal,
     page: Second,
-    fill: SecondFill,
+    fill: JournalFill,
     previous: Option<Tick>,
     through: u64,
     incoming: Receiver<Sweep>,
@@ -92,22 +92,13 @@ impl Writer {
             tick: 0,
             held: vec![false; recording_files::bounds::RUN_PROGRAMS_MAX],
         }));
-        let mut fill = SecondFill::with_event_room(
-            Room {
-                cpus: 1,
-                coalitions: 1,
-                processes,
-            },
-            0,
-            BLOCK_EVENTS,
-        );
-        fill.enable_exit_evidence();
+        let fill = JournalFill::for_journal(processes);
         let rows = Rows::new(processes);
         let worker = Worker {
             publication: blocks.publication(),
             pending: pending::Pending::start(recording.trial_directory(), blocks)?,
             journal,
-            page: event_page(processes),
+            page: event_page(),
             fill,
             previous: None,
             through: 0,
@@ -269,9 +260,8 @@ impl Drop for Writer {
     }
 }
 
-// The sweep and each page of exits use the same process space in turn.
-// Machine readings, labels, network and coalitions stay in the ordinary sample.
-fn event_page(processes: usize) -> Second {
+// Process rows and machine readings stay in the ordinary sample.
+fn event_page() -> Second {
     Second {
         tick: Tick {
             tick: 0,
@@ -284,9 +274,7 @@ fn event_page(processes: usize) -> Second {
         machine: Vec::new(),
         labels: Vec::new(),
         label_text: Vec::new(),
-        processes: Vec::with_capacity(
-            processes.clamp(BLOCK_EVENTS, recording_files::bounds::SECOND_PROCESSES_MAX),
-        ),
+        processes: Vec::new(),
         network: Vec::new(),
         coalitions: Vec::new(),
         events: Vec::with_capacity(BLOCK_EVENTS),
@@ -359,7 +347,6 @@ impl Worker {
         self.page.tick = tick;
         self.fill
             .begin_sweep(&mut self.page, &read, tick.tick, &ProgramReference::number);
-        self.page.processes.clear();
         self.write_pages(&read, boundary, programs)?;
         self.fill
             .finish_sweep(&read, tick.tick, &ProgramReference::number);
@@ -405,7 +392,6 @@ impl Worker {
                 fill.receive_staged(page, read, tick, records, &ProgramReference::number)
                     .map_err(|_| io::ErrorKind::InvalidData.into())
             })?;
-            page.processes.clear();
             if page.events.first().map(|event| event.number) != Some(first) {
                 return Err(io::ErrorKind::InvalidData.into());
             }

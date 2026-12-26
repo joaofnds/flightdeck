@@ -1,5 +1,67 @@
 use super::*;
+use crate::files::fill::JournalFill;
 use crate::tracker::staging;
+
+#[test]
+fn the_journal_keeps_live_names_only_through_the_last_sampled_process() {
+    // Exit the processes on either side of the sample limit in the next tick.
+    let limit = i32::try_from(SECOND_PROCESSES_MAX).unwrap();
+    let mut before = TickRead::default();
+    before
+        .processes
+        .extend((1..limit).map(|pid| process(pid, 10)));
+    let before = before
+        .live(process(limit, 40), measured(creation(6, 1), 1))
+        .live(process(limit + 1, 50), measured(creation(7, 1), 2));
+    let now = TickRead::default()
+        .exit(limit, creation(6, 1), usage(80, 0))
+        .exit(limit + 1, creation(7, 1), usage(90, 0));
+    let mut journal = JournalFill::for_journal(SECOND_PROCESSES_MAX + 1);
+    split_at(&mut journal, &before, 1, 0, |_| {});
+
+    let result = split_at(&mut journal, &now, 2, 1, |_| {});
+
+    assert_eq!(result.events[0].program, 1);
+    assert_eq!(result.events[1].program, PROGRAM_UNREAD);
+}
+
+#[test]
+fn a_journal_exit_keeps_the_start_clock_from_the_previous_block() {
+    // Repeat the exit with an overflowed start clock after returning the first block.
+    let id = creation(7, 1);
+    let mut read =
+        TickRead::default()
+            .exit(42, id, usage(100, 4))
+            .exit(42, id, usage(100, u64::MAX));
+    let EventCreation::Exit(source) = &mut read.event_identities[1].creation else {
+        unreachable!();
+    };
+    source.overflow.start = true;
+    let mut journal = JournalFill::for_journal(1);
+
+    let result = split_at(&mut journal, &read, 1, 1, |_| {});
+
+    assert!(result.processes.is_empty());
+    assert_eq!(result.events[1].identity.start_awake_ns, 4);
+}
+
+#[test]
+fn a_journal_exit_releases_the_previous_program_even_if_the_pid_is_still_listed() {
+    // The empty final block releases the exit evidence's own reference to the program.
+    let id = creation(6, 1);
+    let before = TickRead::default().live(process(42, 40), measured(id, 1));
+    let mut now = TickRead::default().exit(42, id, usage(88, 0));
+    now.listing.push(42);
+    let mut journal = JournalFill::for_journal(1);
+    let first = split_at(&mut journal, &before, 1, 0, |_| {});
+    assert!(first.processes.is_empty());
+    assert!(journal.retained_programs().any(|program| program == 1));
+
+    let result = split_at(&mut journal, &now, 2, 1, |_| {});
+
+    assert_eq!(result.events[0].program, 1);
+    assert_eq!(journal.retained_programs().next(), None);
+}
 
 #[test]
 fn the_same_exit_after_the_sweep_keeps_one_row() {
@@ -39,8 +101,8 @@ fn a_late_refusal_stops_the_page_after_the_last_whole_event() {
     assert_eq!(page.events.len(), 1);
 }
 
-fn split_at(
-    run: &mut SecondFill,
+pub(super) fn split_at<const PROCESS_ROWS: bool>(
+    run: &mut SecondFill<PROCESS_ROWS>,
     read: &TickRead,
     tick: u64,
     cut: usize,
@@ -83,10 +145,7 @@ fn split_at(
     result
 }
 
-#[test]
-fn the_block_boundary_preserves_programs_usage_and_exit_evidence() {
-    // Goal: a boundary cannot change a name, counter delta, exit or the recorder's own cost.
-    // Method: compare every split of two lifetimes at a reused PID and two execs to one block.
+fn ticks_with_pid_reuse_and_execs() -> (TickRead, TickRead, TickRead) {
     let old = creation(7, 1);
     let next = creation(8, 1);
     let before = TickRead::default()
@@ -111,6 +170,14 @@ fn the_block_boundary_preserves_programs_usage_and_exit_evidence() {
     let after = TickRead::default()
         .exit(42, creation(6, 2), usage(120, 0))
         .exit(43, next, usage(50, 0));
+    (before, now, after)
+}
+
+#[test]
+fn the_block_boundary_preserves_programs_usage_and_exit_evidence() {
+    // Goal: a boundary cannot change a name, counter delta, exit or the recorder's own cost.
+    // Method: compare every split of two lifetimes at a reused PID and two execs to one block.
+    let (before, now, after) = ticks_with_pid_reuse_and_execs();
     let prepared = || {
         let mut run = fill_from(42);
         run.enable_exit_evidence();
@@ -146,6 +213,28 @@ fn the_block_boundary_preserves_programs_usage_and_exit_evidence() {
     assert_eq!(whole.events[2].program, 2);
     assert_eq!(last.events[0].program, 5);
     assert_eq!(last.events[1].program, 3);
+}
+
+#[test]
+fn the_journal_preserves_exit_evidence_across_every_split_of_a_reused_pid() {
+    // Compare each split to a sample with all events in one block.
+    let (before, now, after) = ticks_with_pid_reuse_and_execs();
+    let mut reference = fill();
+    reference.enable_exit_evidence();
+    second_of(&mut reference, &before, 1);
+    let whole = second_of(&mut reference, &now, 2);
+    let last = second_of(&mut reference, &after, 3);
+
+    for cut in 0..=now.events.len() {
+        let mut journal = JournalFill::for_journal(2);
+        split_at(&mut journal, &before, 1, 0, |_| {});
+        let journal_now = split_at(&mut journal, &now, 2, cut, |_| {});
+        let journal_after = split_at(&mut journal, &after, 3, 0, |_| {});
+        assert!(journal_now.processes.is_empty());
+        assert_eq!(journal_now.events, whole.events, "cut {cut}");
+        assert_eq!(journal_after.events, last.events, "cut {cut}");
+        assert_eq!(journal.exit_cpu(), reference.exit_cpu(), "cut {cut}");
+    }
 }
 
 #[test]
