@@ -72,7 +72,8 @@ fn compare(work: Workload) {
                 let persisted = if journal { total } else { total - omitted };
                 println!(
                     "pass={pass} descriptors={descriptors:?} journal={journal} cpu_ns={cpu} \
-                     ticks={TICKS} live={} events={total} prefix_omissions={omitted} persisted={persisted}",
+                     ticks={TICKS} live={} events={total} prefix_omissions={omitted} \
+                     persisted={persisted}",
                     work.live()
                 );
             }
