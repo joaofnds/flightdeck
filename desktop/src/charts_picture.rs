@@ -2,7 +2,6 @@
 //! one place, so a chart moves by moving its pictures and one drawn again for a new reading looks
 //! as it did wherever nothing changed. The window's own drawing and the layers macOS moves both
 //! show these pictures, so a chart looks the same whichever of the two shows it.
-use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{Hsla, Pixels, Point, px};
@@ -15,16 +14,16 @@ use objc2_app_kit::{
 use objc2_core_foundation::{CFRetained, CGFloat, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{
     CGBitmapContextCreate, CGBitmapContextCreateImage, CGBitmapContextGetBytesPerRow,
-    CGBitmapContextGetData, CGColorSpace, CGContext, CGImageAlphaInfo, CGImageByteOrderInfo,
-    CGLineJoin,
+    CGBitmapContextGetData, CGColorSpace, CGContext, CGImage, CGImageAlphaInfo,
+    CGImageByteOrderInfo, CGLineJoin,
 };
 use objc2_foundation::{NSDictionary, NSString};
 
 use super::content::{Content, Fill, Name, Trace};
+use super::converter::{Converter, PIXEL_BYTES, Rows};
 use super::kept::kept_until;
 use super::{CURVE_WIDTH_MIN, CurveLook, RunPoint, alpha, board, trace};
 use crate::chart_axes::{LABEL_LINE, TIME_LABEL_COLOR, TIME_LABEL_SIZE};
-use crate::live_plot::Image;
 
 /// The least height of a layer of a stack that a line parts from the next. Lines between thinner
 /// ones take more room than the layers do.
@@ -36,12 +35,33 @@ const STROKE_REACH: Pixels = px(2.0);
 
 /// The color spaces of a picture.
 pub(crate) struct Spaces {
-    /// What the app's own colors are given in.
-    pub colors: CFRetained<CGColorSpace>,
-    /// What the picture's pixels are in. In the window's own space macOS shows them as they are,
-    /// and in any other it converts each of them first.
-    pub pixels: CFRetained<CGColorSpace>,
+    /// What the app's own colors are given in, as macOS reads those of the window's own drawing.
+    colors: CFRetained<CGColorSpace>,
+    /// What the picture's pixels are in. In the screen's own space macOS shows those of a layer as
+    /// they are, and in any other it converts each of them first.
+    pixels: CFRetained<CGColorSpace>,
+    converter: Converter,
 }
+
+impl Spaces {
+    /// None where macOS has no way from `pixels` to `colors`.
+    pub(crate) fn new(
+        colors: CFRetained<CGColorSpace>,
+        pixels: CFRetained<CGColorSpace>,
+    ) -> Option<Self> {
+        let converter = Converter::new(&pixels, &colors)?;
+        Some(Self {
+            colors,
+            pixels,
+            converter,
+        })
+    }
+}
+
+/// A picture as a layer takes it.
+pub(crate) type LayerPicture = CFRetained<CGImage>;
+/// A picture as the window's own drawing takes it.
+pub(crate) type WindowPicture = Arc<gpui::RenderImage>;
 
 /// A picture that was drawn, which can be handed to a layer or to the window's own drawing.
 pub(crate) struct Bitmap {
@@ -50,11 +70,8 @@ pub(crate) struct Bitmap {
     pub height: usize,
 }
 
-/// A plot's picture with what it shows, from which its next picture keeps what stays.
-pub(crate) struct Print {
-    pub content: Rc<Content>,
-    pub bitmap: Bitmap,
-}
+/// What a plot showed and its picture, from which its next picture keeps what stays.
+pub(crate) type Print<'a> = (&'a Content, &'a Bitmap);
 
 impl Bitmap {
     /// A clear bitmap of `width` by `height` pixels to draw into in points, down from its top. None
@@ -99,7 +116,7 @@ impl Bitmap {
         assert!(shift + until <= last.width);
         let [to, from] = [&*self, last].map(|bitmap| {
             let stride = CGBitmapContextGetBytesPerRow(Some(&bitmap.context));
-            assert!(stride >= bitmap.width * 4);
+            assert!(stride >= bitmap.width * PIXEL_BYTES);
             let data = CGBitmapContextGetData(Some(&bitmap.context)).cast::<u8>();
             assert!(!data.is_null());
             (data, stride)
@@ -114,61 +131,49 @@ impl Bitmap {
         };
         let rows = to_rows.chunks_exact_mut(to.1);
         for (to, from) in rows.zip(from_rows.chunks_exact(from.1)) {
-            to[..until * 4].copy_from_slice(&from[shift * 4..(shift + until) * 4]);
+            let kept = shift * PIXEL_BYTES..(shift + until) * PIXEL_BYTES;
+            to[..until * PIXEL_BYTES].copy_from_slice(&from[kept]);
         }
     }
 
     /// The picture as a layer takes it, none where macOS has no memory for it.
-    pub(crate) fn layer_picture(&self) -> Option<Image> {
-        CGBitmapContextCreateImage(Some(&self.context)).map(Image::Layer)
+    pub(crate) fn layer_picture(&self) -> Option<LayerPicture> {
+        CGBitmapContextCreateImage(Some(&self.context))
     }
 
-    /// The picture as the window's own drawing takes it, whose colors are not multiplied by their
-    /// opacity.
-    pub(crate) fn window_picture(&self) -> Option<Image> {
+    /// The picture as the window's own drawing takes it, none where macOS cannot convert it. It was
+    /// drawn in `spaces`.
+    pub(crate) fn window_picture(&self, spaces: &Spaces) -> Option<WindowPicture> {
         let stride = CGBitmapContextGetBytesPerRow(Some(&self.context));
-        assert!(stride >= self.width * 4);
         let data = CGBitmapContextGetData(Some(&self.context)).cast::<u8>();
         assert!(!data.is_null());
         // SAFETY: The context owns this many bytes, and nothing draws into it while they are read.
-        let rows = unsafe { std::slice::from_raw_parts(data, stride * self.height) };
-        let mut pixels = Vec::with_capacity(self.width * self.height * 4);
-        for row in rows.chunks_exact(stride) {
-            for pixel in row[..self.width * 4].as_chunks::<4>().0 {
-                pixels.extend_from_slice(&straight([pixel[0], pixel[1], pixel[2], pixel[3]]));
-            }
-        }
+        let bytes = unsafe { std::slice::from_raw_parts(data, stride * self.height) };
+        let pixels = spaces.converter.window_pixels(&Rows {
+            bytes,
+            stride,
+            width: self.width,
+            height: self.height,
+        })?;
 
         let (width, height) = (u32::try_from(self.width), u32::try_from(self.height));
         let buffer = image::RgbaImage::from_raw(width.ok()?, height.ok()?, pixels)?;
         let image = gpui::RenderImage::new(vec![image::Frame::new(buffer)]);
-        Some(Image::Window(Arc::new(image)))
+        Some(Arc::new(image))
     }
-}
-
-/// A pixel whose colors were multiplied by its opacity, its last value, as it was before.
-fn straight([blue, green, red, opacity]: [u8; 4]) -> [u8; 4] {
-    if opacity == 0 {
-        return [0; 4];
-    }
-    let of = |color: u8| {
-        let whole = (u16::from(color) * 255 + u16::from(opacity) / 2) / u16::from(opacity);
-        u8::try_from(whole).unwrap_or(u8::MAX)
-    };
-    [of(blue), of(green), of(red), opacity]
 }
 
 /// Draws `shown` over its strip, but for what `last` holds of it.
 pub(crate) fn plot_picture(
     shown: &Content,
-    last: Option<&Print>,
+    last: Option<Print<'_>>,
     spaces: &Spaces,
 ) -> Option<Bitmap> {
     let strip = shown.strip;
     let mut bitmap = Bitmap::new(strip.pixels(strip.height)?, strip.scale, spaces)?;
     let mut from = 0;
     if let Some((last, kept)) = last.and_then(|last| plot_picture_kept(shown, last)) {
-        bitmap.keep(&last.bitmap, kept);
+        bitmap.keep(last, kept);
         from = kept.1;
     }
     let from = from.to_f64()? / f64::from(strip.scale);
@@ -199,20 +204,20 @@ pub(crate) fn plot_picture(
     Some(bitmap)
 }
 
-/// How far right in `last` the first column of a picture of `shown` stands, and how many columns
-/// from there on both have alike. None where they have none.
-fn plot_picture_kept<'print>(
+/// The picture of `last`, how far right in it the first column of a picture of `shown` stands, and
+/// how many columns from there on both have alike. None where they have none.
+fn plot_picture_kept<'a>(
     shown: &Content,
-    last: &'print Print,
-) -> Option<(&'print Print, (usize, usize))> {
+    (last, picture): Print<'a>,
+) -> Option<(&'a Bitmap, (usize, usize))> {
     let strip = shown.strip;
-    let until = kept_until(&last.content, shown)?;
+    let until = kept_until(last, shown)?;
     // A curve of one short reading is widened back past the second the reading starts at.
     let from = strip.x(until) - CURVE_WIDTH_MIN - STROKE_REACH;
     let from = f32::from(from) * strip.scale;
     let columns = from.floor().to_usize().filter(|columns| *columns > 0)?;
-    let shift = (strip.origin() - last.content.strip.origin()).to_usize()?;
-    Some((last, (shift, columns)))
+    let shift = (strip.origin() - last.strip.origin()).to_usize()?;
+    Some((picture, (shift, columns)))
 }
 
 /// Draws a time under a plot, as wide as it is.

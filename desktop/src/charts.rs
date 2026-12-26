@@ -623,6 +623,8 @@ impl CurveLook {
 #[path = "charts_trace.rs"]
 mod trace;
 
+#[path = "charts_converter.rs"]
+mod converter;
 #[path = "charts_picture.rs"]
 pub(crate) mod picture;
 

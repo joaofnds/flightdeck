@@ -1,5 +1,5 @@
 use objc2_core_foundation::CFData;
-use objc2_core_graphics::{CGDataProvider, CGImage, kCGColorSpaceSRGB};
+use objc2_core_graphics::{CGDataProvider, CGImage, kCGColorSpaceDisplayP3, kCGColorSpaceSRGB};
 
 use super::super::content::tests::{minute, panel_of};
 use super::super::content::{Strip, View};
@@ -64,17 +64,11 @@ fn draw_panel(panel: &serde_json::Value) -> Pixels4 {
 pub(crate) fn spaces() -> Spaces {
     // SAFETY: Core Graphics exports the name for the life of the process.
     let space = CGColorSpace::with_name(Some(unsafe { kCGColorSpaceSRGB })).unwrap();
-    Spaces {
-        colors: space.clone(),
-        pixels: space,
-    }
+    Spaces::new(space.clone(), space).unwrap()
 }
 
-fn image(bitmap: Option<Bitmap>) -> CFRetained<CGImage> {
-    match bitmap.unwrap().layer_picture() {
-        Some(Image::Layer(image)) => image,
-        _ => panic!("a bitmap gives its picture to a layer"),
-    }
+fn image(bitmap: Option<Bitmap>) -> LayerPicture {
+    bitmap.unwrap().layer_picture().unwrap()
 }
 
 /// Copies out the pixels of a picture drawn at two a point with `lead` points before its plot.
@@ -263,30 +257,38 @@ fn a_time_label_stands_centered_on_its_second() {
 }
 
 #[test]
-fn the_window_draws_a_picture_in_the_colors_a_layer_does() {
-    // Goal: a chart looks the same when the window takes it over from its layer. Method: read one
-    // pixel of an area that shows half of what lies under it, as each of the two gets it.
+fn the_window_shows_a_picture_drawn_for_a_wide_color_screen_in_the_apps_own_colors() {
+    // Goal: a chart looks the same when the window takes it over from its layer. Method: draw an
+    // area that shows half of what lies under it in Display P3, whose blue the app's own is a paler
+    // one of, and read a pixel of it and a clear one as the window gets them.
     let panel = panel_of(&serde_json::json!({
         "id": "live-cpu", "title": "CPU", "unit": "%",
         "lines": [{"name": "Busy", "color": "#4080c0", "values": vec![50.0; 60], "fill": 0.5}],
     }));
-    let bitmap = plot_picture(&minute(&panel, Look::Mini), None, &spaces()).unwrap();
+    // SAFETY: Core Graphics exports both names for the life of the process.
+    let names = unsafe { [kCGColorSpaceSRGB, kCGColorSpaceDisplayP3] };
+    let [own, screen] = names.map(|name| CGColorSpace::with_name(Some(name)).unwrap());
+    let spaces = Spaces::new(own, screen).unwrap();
+    let bitmap = plot_picture(&minute(&panel, Look::Mini), None, &spaces).unwrap();
 
-    let layer = read(&image(Some(bitmap)), 2).at(60, 75);
-    let bitmap = plot_picture(&minute(&panel, Look::Mini), None, &spaces()).unwrap();
-    let Some(Image::Window(window)) = bitmap.window_picture() else {
-        panic!("a bitmap gives its picture to the window");
+    let window = bitmap.window_picture(&spaces).unwrap();
+
+    let window = Pixels4 {
+        bytes: window.as_bytes(0).unwrap().to_vec(),
+        row: bitmap.width * 4,
+        scale: 2,
+        lead: 2,
     };
-    let start = (75 * 2 * bitmap.width + 62 * 2) * 4;
-    let window = &window.as_bytes(0).unwrap()[start..start + 4];
-
-    // The layer's colors are multiplied by the opacity, and the window's are not.
-    assert_eq!(layer[3], window[3]);
-    for channel in 0..3 {
-        let shown = u16::from(window[channel]) * u16::from(window[3]) / 255;
-        assert!(shown.abs_diff(u16::from(layer[channel])) <= 1);
+    let [blue, green, red, opacity] = window.at(60, 75);
+    assert_eq!(opacity, 128);
+    for (shown, own) in [(blue, 0xc0), (green, 0x80), (red, 0x40_u8)] {
+        assert!(shown.abs_diff(own) <= 2, "{shown} for {own}");
     }
-    assert!(window[0].abs_diff(0xc0) <= 1);
+    assert_eq!(window.at(60, 25), EMPTY);
+    let layer = read(&bitmap.layer_picture().unwrap(), 2).at(60, 75);
+    assert_eq!(layer[3], opacity);
+    // Half of red, which Display P3 needs more of for the same color.
+    assert!(layer[2] > 0x40 / 2 + 4, "{layer:?}");
 }
 
 /// The color of an App in the pictures below, its first second and the one it ends before.
@@ -337,21 +339,18 @@ fn moving(chart: &Moving, read: u64) -> Content {
 /// whole drawing, at the reading with the most.
 fn moving_parted(chart: &Moving, least: u8) -> usize {
     let spaces = spaces();
-    let mut print: Option<Print> = None;
+    let mut before: Option<(Content, Bitmap)> = None;
     let mut most = 0;
     for read in 25..55 {
-        let content = Rc::new(moving(chart, read));
-        let kept = print
-            .as_ref()
-            .and_then(|print| plot_picture_kept(&content, print));
-        assert_eq!(kept.is_some(), print.is_some());
+        let content = moving(chart, read);
+        let last_print = before.as_ref().map(|(content, bitmap)| (content, bitmap));
+        let kept = last_print.and_then(|last| plot_picture_kept(&content, last));
+        assert_eq!(kept.is_some(), last_print.is_some());
 
-        let bitmap = plot_picture(&content, print.as_ref(), &spaces);
+        let bitmap = plot_picture(&content, last_print, &spaces);
         let whole = plot_picture(&content, None, &spaces);
         let [shown, whole] = [&bitmap, &whole].map(|bitmap| {
-            let Some(Image::Layer(picture)) = bitmap.as_ref().unwrap().layer_picture() else {
-                panic!("a bitmap gives its picture to a layer");
-            };
+            let picture = bitmap.as_ref().unwrap().layer_picture().unwrap();
             self::read(&picture, 0)
         });
         assert_eq!(shown.row, whole.row);
@@ -363,7 +362,7 @@ fn moving_parted(chart: &Moving, least: u8) -> usize {
         let colors = rows.flat_map(|(shown, whole)| shown[16..].iter().zip(&whole[16..]));
         let parted = colors.filter(|(shown, whole)| shown.abs_diff(**whole) > least);
         most = most.max(parted.count());
-        print = bitmap.map(|bitmap| Print { content, bitmap });
+        before = bitmap.map(|bitmap| (content, bitmap));
     }
     most
 }

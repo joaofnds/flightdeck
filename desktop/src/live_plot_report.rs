@@ -24,6 +24,7 @@ impl Plots {
                 Surface::Layers => "layers",
             },
             "versions": self.versions.get(),
+            "drawings": self.drawings.get(),
             "held": self.held(),
             "charts": charts,
         })

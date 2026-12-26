@@ -21,9 +21,9 @@ use objc2_quartz_core::{
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 use super::time::Way;
-use super::{Area, Image, Measure, Sprite, Studio};
+use super::{Area, Measure, Sprite, Studio};
 use crate::charts::Scale;
-use crate::charts::picture::Spaces;
+use crate::charts::picture::{LayerPicture, Spaces};
 use crate::live_board::{MODULE_RADIUS, ink};
 
 /// What shows the charts of a page under the window's drawing.
@@ -57,7 +57,7 @@ pub(crate) struct Actor<'a> {
 }
 
 pub(crate) struct Plotted<'a> {
-    pub sprites: &'a [Sprite],
+    pub sprites: &'a [Sprite<LayerPicture>],
     /// Tells its pictures from those before them.
     pub version: u64,
     pub measure: Measure,
@@ -196,10 +196,12 @@ pub(crate) fn install(window: &Window) -> Result<Studio, String> {
         .ok_or("macOS has no sRGB color space")?;
     let screen = view.window().and_then(|window| window.colorSpace());
     let screen = screen.and_then(|space| space.CGColorSpace());
-    let spaces = |pixels: CFRetained<CGColorSpace>| Spaces {
-        colors: colors.clone(),
-        pixels,
-    };
+    // A screen whose colors macOS cannot convert has its layers in sRGB, at the cost of having
+    // macOS convert each of those.
+    let spaces = screen
+        .and_then(|screen| Spaces::new(colors.clone(), screen.into()))
+        .or_else(|| Spaces::new(colors.clone(), colors))
+        .ok_or("macOS cannot convert a picture's colors")?;
     let layers = Layers {
         ground: transaction(|| ground(&beneath)),
         viewport: Size::default(),
@@ -208,9 +210,7 @@ pub(crate) fn install(window: &Window) -> Result<Studio, String> {
     };
     Ok(Studio {
         stage: Some(Box::new(layers)),
-        layered: Some(spaces(screen.map_or_else(|| colors.clone(), Into::into))),
-        // macOS reads the colors of the window's own drawing as sRGB.
-        windowed: spaces(colors.clone()),
+        spaces,
     })
 }
 
@@ -390,7 +390,7 @@ impl Clip {
     }
 
     /// Shows the pictures of `sprites`, on the layers it has as far as they go.
-    fn show(&mut self, sprites: &[&Sprite], scale: f32) {
+    fn show(&mut self, sprites: &[&Sprite<LayerPicture>], scale: f32) {
         for picture in self
             .pictures
             .drain(sprites.len().min(self.pictures.len())..)
@@ -410,11 +410,9 @@ impl Clip {
             };
             let sides = CGSize::new(side(sprite.width), side(sprite.height));
             layer.setBounds(CGRect::new(CGPoint::new(0.0, 0.0), sides));
-            if let Image::Layer(image) = &sprite.image {
-                let contents: *const CGImage = &raw const **image;
-                // SAFETY: A layer takes a CGImage as its contents, and retains it.
-                unsafe { layer.setContents(Some(&*contents.cast::<AnyObject>())) };
-            }
+            let contents: *const CGImage = &raw const *sprite.picture;
+            // SAFETY: A layer takes a CGImage as its contents, and retains it.
+            unsafe { layer.setContents(Some(&*contents.cast::<AnyObject>())) };
         }
     }
 
@@ -422,7 +420,7 @@ impl Clip {
     /// animation they stand where the way ends, so a chart whose next reading is late stops there.
     fn carry(
         &self,
-        sprites: &[&Sprite],
+        sprites: &[&Sprite<LayerPicture>],
         plotted: &Plotted<'_>,
         (screen, (now, media)): (f32, (Instant, f64)),
     ) {

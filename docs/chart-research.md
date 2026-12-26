@@ -723,7 +723,11 @@ things follow, the last two by inference:
    resize, [the window draws the same pictures itself](../desktop/src/live_plot_surface.rs) in the
    same frame as the text beside them, since macOS shows what a layer and what the window draws up
    to a frame apart. It hands the charts back once six frames in a row lie alike. A hidden window and
-   a screenshot are drawn that way too.
+   a screenshot are drawn that way too. Both show one drawing of each chart, which
+   [macOS converts](../desktop/src/charts_converter.rs) for the window in a quarter of a
+   millisecond, and a chart out of view keeps its drawing. When each of the two drew its own, every
+   scroll drew every chart in view again as it began and once more as it ended, up to 18 ms for one
+   stack of 64 Apps, and the page stood for two to four of the screen's refreshes.
 
    Drawing the layers above the window, as the first build did, needed a hole for each card and
    menu, and a handover each time one opened or closed. Having the window draw every step needs
@@ -882,8 +886,8 @@ things follow, the last two by inference:
    checks, and 2.0% in a minute under a full build, whose cores run at a faster clock.
    WindowServer took 13% to 18%, and one tour of every dashboard over half an hour peaked at 417
    MB. The first build took 4.2% while the Mac was busy. Flat fills replaced a gradient of one
-   color, which Core Graphics works out for every pixel. The pictures are in the window's own
-   color space, so macOS converts none of them. The page draws once a second, where it also drew
+   color, which Core Graphics works out for every pixel. The pictures are in the screen's own
+   color space, so macOS converts none of a layer. The page draws once a second, where it also drew
    when a read started and when an age no board shows had changed. A stack is painted from its top
    layer down, each reaching behind the ones under it, since painting each layer's own band
    followed every edge between two layers twice and took twice as long. An App that ended keeps

@@ -3,10 +3,9 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use gpui::{Bounds, Pixels, TestAppContext, px};
-use objc2_core_graphics::{CGColorSpace, kCGColorSpaceSRGB};
 
 use super::{InputDriver, InputHarness};
-use crate::charts::picture::Spaces;
+use crate::charts::picture::tests::spaces;
 use crate::live_plot::Studio;
 use crate::live_plot::stage::{Scene, Stage};
 use crate::live_plot::time::Way;
@@ -143,23 +142,19 @@ impl Stage for Told {
 
 /// Everything over a minute, on layers that keep what they are told once the page stands still.
 fn layered(cx: &mut TestAppContext) -> (InputHarness, Shown) {
-    let mut harness = InputHarness::setup_gliding(cx, "everything");
+    layered_route(cx, "everything")
+}
+
+/// The page `route` in the same way.
+fn layered_route(cx: &mut TestAppContext, route: &str) -> (InputHarness, Shown) {
+    let mut harness = InputHarness::setup_gliding(cx, route);
     harness
         .driver
         .show_range(crate::time_range::Range::minutes(1));
     let shown = Shown::default();
-    let spaces = || {
-        // SAFETY: Core Graphics exports the name for the life of the process.
-        let space = CGColorSpace::with_name(Some(unsafe { kCGColorSpaceSRGB })).unwrap();
-        Spaces {
-            colors: space.clone(),
-            pixels: space,
-        }
-    };
     let studio = Studio {
         stage: Some(Box::new(Told(Rc::clone(&shown)))),
-        layered: Some(spaces()),
-        windowed: spaces(),
+        spaces: spaces(),
     };
     let driver = &mut harness.driver;
     driver.view.update(&mut driver.context, |page, cx| {
@@ -255,6 +250,46 @@ fn a_chart_of_another_range_comes_with_the_words_of_its_frame(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn a_scroll_draws_no_chart_again(cx: &mut TestAppContext) {
+    // Goal: a scroll starts and ends without a stall, since the window and the layers show one
+    // drawing of each chart. A page that drew its charts again for each of the two stopped for four
+    // of the screen's refreshes as a scroll began. Method: let the layers show Everything, scroll
+    // by less than the next chart is away, and count the drawings once the layers show it again.
+    let (mut harness, _) = layered(cx);
+    let driver = &mut harness.driver;
+    let (drawn, held) = (driver.drawings(), driver.plots_held());
+    assert!(driver.layers_draw());
+
+    driver.scroll_by(px(20.0));
+
+    assert_eq!(driver.plots_held(), held);
+    assert!(driver.layers_draw());
+    assert_eq!(driver.drawings(), drawn);
+    harness.teardown();
+}
+
+#[gpui::test]
+fn a_chart_that_scrolls_back_into_view_is_not_drawn_again(cx: &mut TestAppContext) {
+    // Goal: no scroll stalls where a chart comes back, since a stack of Apps takes longer to draw
+    // than the screen shows a frame. Method: scroll the first chart of Heat and power out of view
+    // and back, and count the drawings from when it was gone.
+    let (mut harness, shown) = layered_route(cx, "power-dashboard");
+    let driver = &mut harness.driver;
+    driver.resize_window(1320.0, 500.0);
+    assert!(shown.borrow().contains_key("board-power"));
+
+    driver.scroll_by(px(1500.0));
+    let gone = !shown.borrow().contains_key("board-power");
+    let drawn = driver.drawings();
+    driver.scroll_by(px(-1500.0));
+
+    assert!(gone);
+    assert!(shown.borrow().contains_key("board-power"));
+    assert_eq!(driver.drawings(), drawn);
+    harness.teardown();
+}
+
+#[gpui::test]
 fn the_layers_let_go_of_a_page_the_user_left(cx: &mut TestAppContext) {
     // Goal: no chart of one page shows through another. Method: go to another page and to Settings,
     // and read which charts the layers are told to show.
@@ -291,6 +326,12 @@ impl InputDriver {
         self.view.read_with(&self.context, |dashboard, _| {
             !dashboard.plots.window_draws()
         })
+    }
+
+    /// How many times a chart was drawn.
+    fn drawings(&self) -> u64 {
+        self.view
+            .read_with(&self.context, |dashboard, _| dashboard.plots.drawings())
     }
 
     fn plots_held(&self) -> usize {

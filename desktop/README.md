@@ -82,7 +82,8 @@ edges, and `edges` gives those by that many seconds: the wall second at the `lef
 edge, whether they glide under `glides`, how far they trail the clock, and the `end` of the
 readings such a chart draws. Where `right` lies past `end`, the seconds between are blank.
 `surface` is `layers` while macOS moves the charts, `window` while the window draws them itself and
-`both` while one hands them to the other. Under `charts`, each drawn plot gives the seconds a
+`both` while one hands them to the other. `drawings` counts the times a chart was drawn, which a
+scroll over charts already seen does not raise. Under `charts`, each drawn plot gives the seconds a
 point stands for under `point_seconds`, the `limits` of its value axis as `[minimum, maximum]`, the
 seconds it was `drawn` for, the second the screen shows at
 its right edge now under `on_screen`, and under `redrawn_seconds` how many seconds in view have

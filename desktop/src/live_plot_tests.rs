@@ -350,11 +350,10 @@ fn no_word_is_cut_on_its_way_through_a_plot() {
         top: Pixels::ZERO,
         room: px(20.0)..px(150.0),
     });
-    let plot = picture::plot_picture(&content, None, &spaces());
-    let sprites = Sprite::all((&content, plot.as_ref()), &spaces(), Bitmap::layer_picture);
-    let words: Vec<_> = sprites.iter().filter(|word| word.fade.is_some()).collect();
+    let origin = content.strip.origin();
+    let words = Drawing::of(&Rc::new(content), None, &spaces()).words;
 
-    let passes = (-700..700_i32).map(|pixel| content.strip.origin() + f64::from(pixel));
+    let passes = (-700..700_i32).map(|pixel| origin + f64::from(pixel));
     let mut whole = vec![false; words.len()];
     for left in passes {
         for (word, whole) in words.iter().zip(&mut whole) {
@@ -376,14 +375,14 @@ fn a_word_is_seldom_seen_half_drawn_however_long_the_range() {
     // at that of hours, and add up how long it is neither whole nor gone.
     for width in [300.0, 3.0] {
         let content = whole((&panel_busy(Some(1.0)), Look::Page), px(width));
-        let plot = picture::plot_picture(&content, None, &spaces());
-        let sprites = Sprite::all((&content, plot.as_ref()), &spaces(), Bitmap::layer_picture);
-        let time = &sprites[1];
+        let pixels_per_second = content.strip.pixels_per_second;
+        let words = Drawing::of(&Rc::new(content), None, &spaces()).words;
+        let time = &words[0];
         let Track::Time(stands) = time.track else {
             unreachable!("the first word under a plot is a time");
         };
         let gone = stands + f64::from(f32::from(time.area.reach())) * 2.0;
-        let step = content.strip.pixels_per_second / 100.0;
+        let step = pixels_per_second / 100.0;
         let lefts = (-100..100_i32).map(|place| gone + f64::from(place) * step);
         let half_drawn = lefts.filter(|left| {
             let (_, shows) = time.stands(*left, (100_000.0, 2.0));

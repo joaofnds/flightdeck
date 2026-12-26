@@ -33,12 +33,17 @@ fn narrowing_the_window_keeps_the_page_from_its_top(cx: &mut TestAppContext) {
 
 impl InputDriver {
     fn scroll_down(&mut self, distance: gpui::Pixels) {
+        self.scroll_by(distance);
+        assert_eq!(self.scrolled(), distance);
+    }
+
+    /// Scrolls the page down by `distance`, or up where that is below zero.
+    pub(super) fn scroll_by(&mut self, distance: gpui::Pixels) {
         self.view.update(&mut self.context, |dashboard, cx| {
             dashboard.list.scroll_by(distance);
             cx.notify();
         });
         self.context.run_until_parked();
-        assert_eq!(self.scrolled(), distance);
     }
 
     /// How far down the page the top of the viewport is.

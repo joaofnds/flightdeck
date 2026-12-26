@@ -19,7 +19,7 @@ use num_traits::ToPrimitive;
 
 use crate::chart_axes::{LABEL_LINE, TIME_LABEL_TOP, TimeWindow, tick_seconds};
 use crate::charts::content::{Content, Strip, TIMES_REACH, View};
-use crate::charts::picture::{self, Bitmap, Print, Spaces};
+use crate::charts::picture::{self, Bitmap, LayerPicture, Spaces, WindowPicture};
 use crate::charts::redrawn::redrawn;
 use crate::charts::{self, Scale};
 use crate::data::Panel;
@@ -353,8 +353,8 @@ impl Placed {
 }
 
 /// A picture on its way through a plot.
-pub(crate) struct Sprite {
-    pub image: Image,
+pub(crate) struct Sprite<Picture> {
+    pub picture: Picture,
     /// Its size in the screen's pixels.
     pub width: usize,
     pub height: usize,
@@ -366,7 +366,7 @@ pub(crate) struct Sprite {
     pub fade: Option<Fade>,
 }
 
-impl Sprite {
+impl<Picture> Sprite<Picture> {
     /// How far right of the left edge of its plot it stands while that edge is at pixel `left`, and
     /// how much of it shows there, for a plot `width` pixels wide.
     pub(crate) fn stands(&self, left: f64, (width, scale): (f64, f32)) -> (f64, f64) {
@@ -381,12 +381,6 @@ impl Sprite {
         let shows = fade.opacity(&(across..across + own), &(-reach..width + reach));
         (across, shows)
     }
-}
-
-/// What a picture is shown by.
-pub(crate) enum Image {
-    Layer(objc2_core_foundation::CFRetained<objc2_core_graphics::CGImage>),
-    Window(Arc<gpui::RenderImage>),
 }
 
 /// The part of a chart a picture shows in.
@@ -520,43 +514,64 @@ struct Plotted {
     redrawn: usize,
 }
 
-/// The pictures of a content, each kind drawn once something shows it.
+/// What `Plotted::edge_began` is of a chart that comes back into view, whose edge began in no frame
+/// it remembers. The first frame is 1.
+const NO_FRAME: u64 = 0;
+
+impl Plotted {
+    /// Has the chart keep no more than its drawing, from which the frame that brings it back goes
+    /// on. A stack of Apps takes longer to draw than the screen shows a frame, so a scroll would
+    /// stall where one comes back. It comes back on the scale it has by then, and goes to none.
+    fn leave_view(&mut self) {
+        self.pictures.window_retire();
+        self.easing = None;
+        self.edge_began = NO_FRAME;
+    }
+}
+
+/// The pictures of a content. It is drawn once, when something first shows it, and both the layers
+/// and the window show that drawing, so a chart goes from one to the other within a frame.
 struct Pictures {
-    layers: OnceCell<Vec<Sprite>>,
-    /// The plot as the layers show it, or as they last did until these are drawn, which then keep
-    /// what stays of it.
-    print: RefCell<Option<Print>>,
+    /// That of the content before until this one is drawn, which then keeps what stays of it.
+    drawing: RefCell<Option<Drawing>>,
+    /// Counts the drawings of every chart.
+    drawings: Rc<Cell<u64>>,
+    layers: OnceCell<Vec<Sprite<LayerPicture>>>,
     /// None while the layers show the chart, since the window keeps two copies of each.
-    window: RefCell<Option<Vec<Sprite>>>,
+    window: RefCell<Option<Vec<Sprite<WindowPicture>>>>,
     retired: Retired,
 }
 
 /// Pictures the window drew once and shows no longer. It keeps each until told to let go of it.
-type Retired = Rc<RefCell<Vec<Arc<gpui::RenderImage>>>>;
+type Retired = Rc<RefCell<Vec<WindowPicture>>>;
 
 impl Pictures {
-    /// The pictures of `content` as the layers take them.
-    fn layers(&self, content: &Rc<Content>, spaces: &Spaces) -> &[Sprite] {
-        self.layers.get_or_init(|| {
-            let last = self.print.take();
-            let plot = picture::plot_picture(content, last.as_ref(), spaces);
-            let sprites = Sprite::all((content, plot.as_ref()), spaces, Bitmap::layer_picture);
-            let print = plot.map(|bitmap| Print {
-                content: Rc::clone(content),
-                bitmap,
-            });
-            *self.print.borrow_mut() = print;
-            sprites
-        })
+    /// The pictures of `content`, each as `hand` gives it over.
+    fn sprites<Picture>(
+        &self,
+        (content, spaces): (&Rc<Content>, &Spaces),
+        hand: impl Fn(&Bitmap) -> Option<Picture>,
+    ) -> Vec<Sprite<Picture>> {
+        let mut drawing = self.drawing.borrow_mut();
+        let drawn = match drawing.take() {
+            Some(drawn) if Rc::ptr_eq(&drawn.content, content) => drawn,
+            last => {
+                self.drawings.set(self.drawings.get() + 1);
+                Drawing::of(content, last.as_ref(), spaces)
+            }
+        };
+        drawing.insert(drawn).sprites(hand)
+    }
+
+    fn layers(&self, content: &Rc<Content>, spaces: &Spaces) -> &[Sprite<LayerPicture>] {
+        self.layers
+            .get_or_init(|| self.sprites((content, spaces), Bitmap::layer_picture))
     }
 
     fn window_retire(&self) {
         let sprites = self.window.take().into_iter().flatten();
-        let images = sprites.filter_map(|sprite| match sprite.image {
-            Image::Window(image) => Some(image),
-            Image::Layer(_) => None,
-        });
-        self.retired.borrow_mut().extend(images);
+        let pictures = sprites.map(|sprite| sprite.picture);
+        self.retired.borrow_mut().extend(pictures);
     }
 }
 
@@ -571,12 +586,12 @@ impl Drop for Pictures {
 pub(crate) struct Studio {
     /// What macOS moves the charts with, none in a window never shown.
     pub stage: Option<Box<dyn Stage>>,
-    pub layered: Option<Spaces>,
-    pub windowed: Spaces,
+    pub spaces: Spaces,
 }
 
-/// The plots of the charts the page drew in the last frame, by key.
+/// The plots of the charts of a page, by key.
 pub(crate) struct Plots {
+    /// Each chart the page drew in the last frame, and those of it out of view it drew before.
     charts: RefCell<BTreeMap<String, Chart>>,
     /// The seconds a point of each chart of the page stands for, by what names the chart.
     points: BTreeMap<String, u64>,
@@ -594,6 +609,8 @@ pub(crate) struct Plots {
     scale: f32,
     studio: Option<Rc<RefCell<Studio>>>,
     versions: Cell<u64>,
+    /// Counts the times a chart was drawn.
+    drawings: Rc<Cell<u64>>,
     retired: Retired,
 }
 
@@ -612,6 +629,7 @@ impl Plots {
             scale: 1.0,
             studio: None,
             versions: Cell::new(0),
+            drawings: Rc::default(),
             retired: Rc::default(),
         }
     }
@@ -620,8 +638,8 @@ impl Plots {
         self.studio = Some(Rc::new(RefCell::new(studio)));
     }
 
-    /// Lets go of the plots the last frame did not draw, and moves the edges on, before the page
-    /// draws the next frame.
+    /// Lets go of the plots of a page the user left, and moves the edges on, before the page draws
+    /// the next frame.
     pub(crate) fn begin_frame(&mut self, begin: &Begin) {
         let stage = self.studio.as_ref();
         self.layered = begin.layered && stage.is_some_and(|studio| studio.borrow().stage.is_some());
@@ -631,8 +649,11 @@ impl Plots {
         self.eases = begin.motion == Motion::Glides;
         self.begin_frame_edges(begin);
         let mut charts = self.charts.borrow_mut();
-        charts.retain(|_, chart| chart.drawn);
+        charts.retain(|key, chart| chart.drawn || begin.widths.contains_key(key));
         for chart in charts.values_mut() {
+            if let Some(plotted) = chart.plotted.as_mut().filter(|_| !chart.drawn) {
+                plotted.leave_view();
+            }
             chart.drawn = false;
             chart.plots = false;
         }
@@ -837,8 +858,9 @@ impl Plots {
             measure,
             content: Rc::new(content(strip)),
             pictures: Rc::new(Pictures {
+                drawing: RefCell::default(),
+                drawings: Rc::clone(&self.drawings),
                 layers: OnceCell::new(),
-                print: RefCell::default(),
                 window: RefCell::default(),
                 retired: Rc::clone(&self.retired),
             }),
@@ -850,7 +872,7 @@ impl Plots {
             redrawn: 0,
         };
         if let Some(last) = last.as_mut().filter(alike) {
-            next.pictures.print.replace(last.pictures.print.take());
+            next.pictures.drawing.replace(last.pictures.drawing.take());
             self.plot_again_after(&mut next, last, edge);
         }
         *last = Some(next);
@@ -936,9 +958,7 @@ impl Plots {
         let charts = self.charts.borrow();
         let shown = charts.iter().filter(|(_, chart)| chart.drawn);
         let mut studio = studio.borrow_mut();
-        let Some(spaces) = &studio.layered else {
-            return;
-        };
+        let Studio { stage, spaces } = &mut *studio;
         let actors = shown.map(|(key, chart)| {
             let plotted = chart.plotted.as_ref().filter(|_| chart.plots);
             let plotted = plotted.zip(self.edge(key));
@@ -961,7 +981,7 @@ impl Plots {
             scale: self.scale,
             actors: actors.collect(),
         };
-        if let Some(stage) = &mut studio.stage {
+        if let Some(stage) = stage {
             stage.present(&scene);
         }
 
@@ -1048,6 +1068,12 @@ impl Plots {
         self.versions.get()
     }
 
+    /// How many times a chart of the page was drawn so far, for the layers and the window alike.
+    #[cfg(test)]
+    pub(crate) fn drawings(&self) -> u64 {
+        self.drawings.get()
+    }
+
     /// Whether the window drew the charts of the last frame itself.
     #[cfg(test)]
     pub(crate) fn window_draws(&self) -> bool {
@@ -1084,72 +1110,114 @@ fn report(panel: &Panel, drawn: gpui::Result<()>) {
     }
 }
 
-impl Sprite {
-    /// The pictures of `content`, whose plot is `plot`, each handed over as `image` does. None of
-    /// those macOS has no memory for.
-    fn all(
-        (content, plot): (&Content, Option<&Bitmap>),
-        spaces: &Spaces,
-        image: fn(&Bitmap) -> Option<Image>,
-    ) -> Vec<Self> {
+/// What a content was drawn as.
+struct Drawing {
+    content: Rc<Content>,
+    /// None where macOS had no memory for it.
+    plot: Option<Sprite<Bitmap>>,
+    /// The times under the plot and the names of its states.
+    words: Vec<Sprite<Bitmap>>,
+}
+
+impl Drawing {
+    /// That of `content`, whose plot keeps what stays of `last`.
+    fn of(content: &Rc<Content>, last: Option<&Self>, spaces: &Spaces) -> Self {
         let strip = content.strip;
-        let scale = f64::from(strip.scale);
-        let words = content.names.len() + content.labels.len();
-        let mut sprites = Vec::with_capacity(1 + words);
-        let mut add = |bitmap: Option<&Bitmap>,
-                       (area, top): (Area, Pixels),
-                       (track, fade): (Track, Option<Fade>)| {
-            let Some((bitmap, image)) = bitmap.and_then(|bitmap| Some((bitmap, image(bitmap)?)))
-            else {
-                eprintln!("macOS gave no memory for a chart's picture");
-                return;
-            };
-            sprites.push(Self {
-                image,
-                width: bitmap.width,
-                height: bitmap.height,
-                area,
-                top,
-                track,
-                fade,
-            });
+        let print = last.and_then(|last| {
+            let plot = last.plot.as_ref()?;
+            Some((&*last.content, &plot.picture))
+        });
+        let plot = Sprite::of(
+            picture::plot_picture(content, print, spaces),
+            (Area::Plot, Pixels::ZERO),
+            |_| (Track::Time(strip.origin()), None),
+        );
+
+        let fade = |ground: u32| {
+            let over = WORD_FADES_SECONDS * strip.pixels_per_second;
+            Some(Fade { over, ground })
         };
-        let over = WORD_FADES_SECONDS * strip.pixels_per_second;
-        let track = Track::Time(strip.origin());
-        add(plot, (Area::Plot, Pixels::ZERO), (track, None));
-        for (second, label) in &content.labels {
-            let picture = picture::label_picture(label, strip.scale, spaces);
-            let width = picture.as_ref().map_or(0, |picture| picture.width);
-            let fade = Fade {
-                over,
-                ground: ink::MODULE,
-            };
-            let track = Track::Time(strip.centered(*second, width));
-            add(
-                picture.as_ref(),
+        let labels = content.labels.iter().filter_map(|(second, label)| {
+            Sprite::of(
+                picture::label_picture(label, strip.scale, spaces),
                 (Area::Labels, Pixels::ZERO),
-                (track, Some(fade)),
-            );
-        }
-        for name in &content.names {
-            let at = |place: Pixels| strip.origin() + f64::from(f32::from(place)) * scale;
+                |width| {
+                    let track = Track::Time(strip.centered(*second, width));
+                    (track, fade(ink::MODULE))
+                },
+            )
+        });
+        let scale = f64::from(strip.scale);
+        let at = |place: Pixels| strip.origin() + f64::from(f32::from(place)) * scale;
+        let names = content.names.iter().filter_map(|name| {
             let track = Track::Within {
                 start: at(name.room.start),
                 end: at(name.room.end - name.width),
                 padding: f64::from(charts::states::NAME_PADDING) * scale,
             };
-            let fade = Fade {
-                over,
-                ground: name.ground,
-            };
-            let picture = picture::name_picture(name, strip.scale, spaces);
-            add(
-                picture.as_ref(),
+            Sprite::of(
+                picture::name_picture(name, strip.scale, spaces),
                 (Area::Plot, name.top),
-                (track, Some(fade)),
-            );
+                |_| (track, fade(name.ground)),
+            )
+        });
+        let words = labels.chain(names).collect();
+        Self {
+            content: Rc::clone(content),
+            plot,
+            words,
         }
-        sprites
+    }
+
+    /// Its pictures as `hand` gives them over.
+    fn sprites<Picture>(&self, hand: impl Fn(&Bitmap) -> Option<Picture>) -> Vec<Sprite<Picture>> {
+        let sprites = self.plot.iter().chain(&self.words);
+        sprites.filter_map(|sprite| sprite.handed(&hand)).collect()
+    }
+}
+
+impl Sprite<Bitmap> {
+    /// A `bitmap` in its `area`, `top` below its top, which goes the way `goes` gives for its
+    /// width. None where macOS had no memory for it.
+    fn of(
+        bitmap: Option<Bitmap>,
+        (area, top): (Area, Pixels),
+        goes: impl FnOnce(usize) -> (Track, Option<Fade>),
+    ) -> Option<Self> {
+        let Some(picture) = bitmap else {
+            eprintln!("macOS gave no memory for a chart's picture");
+            return None;
+        };
+        let (track, fade) = goes(picture.width);
+        Some(Self {
+            width: picture.width,
+            height: picture.height,
+            picture,
+            area,
+            top,
+            track,
+            fade,
+        })
+    }
+
+    /// The same with its picture as `hand` gives it over, none where that gives none.
+    fn handed<Picture>(
+        &self,
+        hand: impl Fn(&Bitmap) -> Option<Picture>,
+    ) -> Option<Sprite<Picture>> {
+        let Some(picture) = hand(&self.picture) else {
+            eprintln!("macOS gave no memory to show a chart's picture");
+            return None;
+        };
+        Some(Sprite {
+            picture,
+            width: self.width,
+            height: self.height,
+            area: self.area,
+            top: self.top,
+            track: self.track,
+            fade: self.fade,
+        })
     }
 }
 
@@ -1177,14 +1245,10 @@ impl Painting {
     fn paint(&self, plot: Bounds<Pixels>, window: &mut Window) -> gpui::Result<()> {
         let mut sprites = self.pictures.window.borrow_mut();
         let sprites = sprites.get_or_insert_with(|| {
-            let studio = self.studio.borrow();
-            let spaces = &studio.windowed;
-            let plot = picture::plot_picture(&self.content, None, spaces);
-            Sprite::all(
-                (&self.content, plot.as_ref()),
-                spaces,
-                Bitmap::window_picture,
-            )
+            let spaces = &self.studio.borrow().spaces;
+            let drawn = (&self.content, spaces);
+            self.pictures
+                .sprites(drawn, |bitmap| bitmap.window_picture(spaces))
         });
         for sprite in sprites.iter() {
             self.paint_sprite(sprite, plot, window)?;
@@ -1194,13 +1258,10 @@ impl Painting {
 
     fn paint_sprite(
         &self,
-        sprite: &Sprite,
+        sprite: &Sprite<WindowPicture>,
         plot: Bounds<Pixels>,
         window: &mut Window,
     ) -> gpui::Result<()> {
-        let Image::Window(image) = &sprite.image else {
-            unreachable!("the window draws the pictures made for it");
-        };
         let scale = self.scale;
         let whole = |length: Pixels| (f32::from(length) * scale).round();
         let side = |pixels: usize| px(pixels.to_f32().unwrap_or(f32::MAX) / scale);
@@ -1224,7 +1285,7 @@ impl Painting {
             area,
             picture,
             Corners::default(),
-            Arc::clone(image),
+            Arc::clone(&sprite.picture),
             0,
             false,
         )?;
