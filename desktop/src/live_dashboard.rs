@@ -779,6 +779,7 @@ impl LiveDashboard {
     fn resource_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let inspection_focus = self.install_inspection_focus(cx);
         self.board_measure_scroll();
+        self.board_table_keep();
         self.edit_frame(window, cx);
         let body = self.inspection_body(&inspection_focus, cx);
 

@@ -122,6 +122,7 @@ impl LiveDashboard {
     /// that stale position.
     pub(crate) fn pointer_left_window(&mut self, cx: &mut Context<Self>) {
         self.pointer = PointerPlace::OutsideWindow;
+        self.board.table.still.pointer_left();
         self.end_reading_preview(cx);
     }
 

@@ -111,8 +111,8 @@ fn chart_data_opens_the_visible_series_statistics_and_closes(cx: &mut TestAppCon
 
 #[gpui::test]
 fn chart_data_that_goes_on_below_its_window_fades_there(cx: &mut TestAppContext) {
-    // Goal: a row cut by the end of the dialog reads as one to scroll to. Method: open the data in a
-    // window tall enough for it, and in one that is not.
+    // Goal: a row cut by the end of the dialog reads as one to scroll to. Method: open the data in
+    // a window tall enough for it, and in one that is not.
     let mut harness = InputHarness::setup_power_gap(cx);
     let mut fades = Vec::new();
     for height in [900.0, 160.0] {

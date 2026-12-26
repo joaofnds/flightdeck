@@ -4,14 +4,16 @@ use std::path::PathBuf;
 use gpui::{
     Entity, Focusable, Modifiers, MouseButton, Pixels, Point, TestAppContext, VisualTestContext,
 };
+use recording_files::lifecycle::Recording;
 
-use super::everything_tests::recording;
+use super::everything_tests::{append_tick, recording};
 use super::tests::{MORNING, window_from_files_on};
 use crate::live_board::WINDOW_SIZE_MIN;
 use crate::live_dashboard::LiveDashboard;
 use crate::live_dashboard::input_tests::close_dashboard_window;
 use crate::live_dashboards::EVERYTHING_ROUTE;
 use crate::live_projection::TableList;
+use crate::live_projection::files_projection::tests::{appender_start, recording_path};
 
 #[path = "live_board_between_tests.rs"]
 mod between;
@@ -43,7 +45,11 @@ impl Board {
 
     /// The board over the same six seconds of `recording`.
     fn open_on(cx: &mut TestAppContext, recording: PathBuf) -> Self {
-        let clock = MORNING + 6;
+        Self::open_at(cx, recording, MORNING + 6)
+    }
+
+    /// The board over the last six seconds of `recording` as wall second `clock` begins.
+    fn open_at(cx: &mut TestAppContext, recording: PathBuf, clock: u64) -> Self {
         let (page, mut context) = window_from_files_on(cx, EVERYTHING_ROUTE, recording, clock);
         page.update(&mut context, |page, cx| {
             page.board_find_begin(cx);
@@ -203,6 +209,64 @@ fn pressing_a_heading_sorts_and_pressing_a_chevron_opens_an_app_into_its_program
     assert!(board.shows("board-part:surge"));
     board.press("board-open:Surge");
     assert_eq!(table_names(&board), ["Surge", "Steady"]);
+    board.close();
+}
+
+#[gpui::test]
+fn no_row_moves_from_under_the_pointer_while_the_recording_goes_on(cx: &mut TestAppContext) {
+    // Goal: a press lands on the row the user aimed at, and the rest of the time the table is in
+    // order. Method: point at Steady, which leads, have Surge pass it for six seconds, and point
+    // elsewhere.
+    let path = recording_path("board-input-still");
+    let mut appender = appender_start(&Recording::open(&path).unwrap(), [1; 16]);
+    for tick in 0..6 {
+        append_tick(&mut appender, tick, tick == 5);
+    }
+    let mut board = Board::open_at(cx, path, MORNING + 12);
+    let move_to = |board: &mut Board, place| {
+        let keys = Modifiers::none();
+        board.context.simulate_mouse_move(place, None, keys);
+        board.context.run_until_parked();
+    };
+    let steady = board.context.debug_bounds("board-app:Steady").unwrap();
+    move_to(&mut board, steady.center());
+
+    for tick in 6..12 {
+        append_tick(&mut appender, tick, true);
+    }
+    appender.close();
+    board
+        .page
+        .update(&mut board.context, LiveDashboard::files_chart_read);
+    board.context.run_until_parked();
+
+    assert_eq!(table_names(&board), ["Steady", "Surge"]);
+    move_to(&mut board, gpui::point(gpui::px(1.0), gpui::px(1.0)));
+    assert_eq!(table_names(&board), ["Surge", "Steady"]);
+    board.close();
+}
+
+#[gpui::test]
+fn a_pointer_that_comes_from_a_graph_finds_the_rows_in_the_order_of_the_range(
+    cx: &mut TestAppContext,
+) {
+    // Goal: the rows are held in the order of what they read, and not of the second the pointer
+    // left on its way to them. Method: point at the last second, in which Surge led, and move onto
+    // the table, whose means over the range Steady leads, before the files are read again.
+    let mut board = Board::open(cx, "board-input-from-graph");
+    board.point_at("board-cpu-plot", MORNING + 5);
+    assert_eq!(table_names(&board), ["Surge", "Steady"]);
+    let row = board.context.debug_bounds("board-app:Surge").unwrap();
+
+    for nudge in [0.0, 1.0] {
+        let place = row.center() + gpui::point(gpui::px(nudge), gpui::px(0.0));
+        board
+            .context
+            .simulate_mouse_move(place, None, Modifiers::none());
+    }
+    board.context.run_until_parked();
+
+    assert_eq!(table_names(&board), ["Steady", "Surge"]);
     board.close();
 }
 

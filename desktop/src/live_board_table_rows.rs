@@ -9,6 +9,8 @@ use crate::live_projection::{
     BoardApp, BoardTable, Opened, TableList, TableListed, app_display_name,
 };
 
+use super::still::Still;
+
 /// The most rows listed apart under one opened, past which none is large. A search lists all it
 /// names.
 const UNDER_SHOWN_MAX: usize = 9;
@@ -43,7 +45,7 @@ pub(crate) enum Shows {
 /// brought the list yet.
 pub(crate) fn table_rows(
     table: &BoardTable,
-    sort: Sort,
+    (sort, still): (Sort, &Still),
     find: &str,
     asked: &TableListed,
 ) -> Vec<TableRow> {
@@ -54,11 +56,12 @@ pub(crate) fn table_rows(
     let listed = Listed {
         table,
         sort,
+        still,
         find: &find,
         opened: &asked.opened,
     };
     let mut rows = Vec::with_capacity(owners.len());
-    for index in order(sort, owners) {
+    for index in still.order(sort, owners) {
         let row = match asked.list {
             TableList::Apps => TableRow {
                 depth: 0,
@@ -94,14 +97,6 @@ pub(crate) fn table_rows(
     rows
 }
 
-/// The places of `owners` in the order of `sort`. Those kept together are no owner, so they rank
-/// with none and end the list.
-fn order(sort: Sort, owners: &[BoardApp]) -> Vec<usize> {
-    let mut order = sort.order(owners);
-    order.sort_by_key(|&index| owners[index].key.0 == KeyKind::Ungrouped);
-    order
-}
-
 /// The name macOS gives what `owner` ran, which the row may shorten.
 fn exact_name(owner: &BoardApp) -> Option<String> {
     let (kind, key) = &owner.key;
@@ -121,6 +116,7 @@ fn exact_name(owner: &BoardApp) -> Option<String> {
 struct Listed<'a> {
     table: &'a BoardTable,
     sort: Sort,
+    still: &'a Still,
     find: &'a str,
     opened: &'a [Opened],
 }
@@ -165,7 +161,7 @@ impl Listed<'_> {
                 Vec::new()
             };
         };
-        let order = order(self.sort, owners);
+        let order = self.still.order(self.sort, owners);
         let found = order.iter().copied();
         let found = found.filter(|&index| {
             self.names(&owners[index])

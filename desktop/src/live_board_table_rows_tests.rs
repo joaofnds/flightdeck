@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use recording_files::apps::KeyKind;
 
-use super::{Shows, TableRow, table_rows};
+use super::{Shows, Still, TableRow, table_rows};
 use crate::live_board::Sort;
 use crate::live_projection::{BoardApp, BoardTable, Opened, TableList, TableListed};
 
@@ -63,7 +63,7 @@ fn names(table: &BoardTable, find: &str) -> Vec<String> {
 }
 
 fn names_listed(table: &BoardTable, find: &str, asked: &TableListed) -> Vec<String> {
-    let rows = table_rows(table, Sort::default(), find, asked);
+    let rows = table_rows(table, (Sort::default(), &Still::default()), find, asked);
     let name = |row: &TableRow| {
         let owner = row.owner(table);
         owner.map_or_else(|| "Loading".into(), |owner| owner.name.clone())
@@ -102,7 +102,7 @@ fn programs_past_the_ninth_add_up_in_one_row() {
 
     let rows = table_rows(
         &table,
-        Sort::default(),
+        (Sort::default(), &Still::default()),
         "",
         &apps(&[Opened::App(table.apps[0].key.clone())]),
     );
@@ -248,7 +248,14 @@ fn a_table_of_every_process_ends_with_the_way_to_those_it_leaves_out() {
     // Method: list two processes of one program and the others together, find one by its PID, then
     // look for a name the list has not.
     let table = table_of_every_process();
-    let rows = |find| table_rows(&table, Sort::default(), find, &PROCESSES);
+    let rows = |find| {
+        table_rows(
+            &table,
+            (Sort::default(), &Still::default()),
+            find,
+            &PROCESSES,
+        )
+    };
     let pids = |rows: &[TableRow]| {
         let pids = rows.iter().map(|row| row.owner(&table)?.pid);
         pids.collect::<Vec<_>>()
@@ -265,7 +272,7 @@ fn a_row_of_every_process_leads_to_its_process_and_opens_into_nothing() {
     // Goal: a press on a process shows its card, as it does under its program.
     // Method: take the first row of the list.
     let table = table_of_every_process();
-    let rows = table_rows(&table, Sort::default(), "", &PROCESSES);
+    let rows = table_rows(&table, (Sort::default(), &Still::default()), "", &PROCESSES);
 
     assert_eq!(rows[0].process(&table).unwrap().pid, 65);
     assert_eq!(rows[0].opens(&table), None);
@@ -282,7 +289,7 @@ fn a_list_no_read_has_brought_shows_no_row_of_another() {
     };
 
     assert_eq!(table.owners(TableList::Processes), None);
-    assert!(table_rows(&table, Sort::default(), "", &PROCESSES).is_empty());
+    assert!(table_rows(&table, (Sort::default(), &Still::default()), "", &PROCESSES).is_empty());
 }
 
 /// The table of Mail and Notes with Mail's Engine opened into the processes 7 and 65, and git as an
@@ -324,7 +331,12 @@ fn process_key(pid: u8) -> Vec<u8> {
 
 /// Each row's name after as many dashes as rows opened over it.
 fn outline(table: &BoardTable, find: &str, opened: &[Opened]) -> Vec<String> {
-    let rows = table_rows(table, Sort::default(), find, &apps(opened));
+    let rows = table_rows(
+        table,
+        (Sort::default(), &Still::default()),
+        find,
+        &apps(opened),
+    );
     let named = |row: &TableRow| {
         let name = &row.owner(table).unwrap().name;
         format!("{}{name}", "-".repeat(row.depth))
@@ -364,7 +376,12 @@ fn a_row_of_a_process_leads_to_that_process_while_it_ran_that_program() {
     // Goal: a shell that became another program opens the card of the program the row reads.
     // Method: take the process of the first row under Engine, and that of Engine's own row.
     let (table, opened) = table_of_processes();
-    let rows = table_rows(&table, Sort::default(), "", &apps(&opened));
+    let rows = table_rows(
+        &table,
+        (Sort::default(), &Still::default()),
+        "",
+        &apps(&opened),
+    );
 
     let process = rows[2].process(&table).unwrap();
 

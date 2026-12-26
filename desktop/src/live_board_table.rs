@@ -2,6 +2,7 @@
 use std::collections::BTreeMap;
 use std::ops::Range;
 use std::rc::Rc;
+use std::time::Instant;
 
 use gpui::{
     AnyElement, Bounds, Context, Div, Entity, Focusable, IntoElement, Pixels, ScrollHandle,
@@ -38,8 +39,11 @@ use crate::native_input::{Field, TextInput};
 
 #[path = "live_board_table_rows.rs"]
 mod rows;
+#[path = "live_board_table_still.rs"]
+mod still;
 
 use rows::{Shows, TableRow, table_rows};
+use still::{Ordered, Still};
 
 const HEADINGS_TOP: f32 = 34.0;
 const ROW_HEIGHT: f32 = 24.0;
@@ -153,6 +157,7 @@ pub(crate) struct TableState {
     pub(crate) find: Option<Entity<TextInput>>,
     find_text: String,
     scroll: gpui::UniformListScrollHandle,
+    pub(crate) still: Still,
 }
 
 /// How wide the parts of a table's row are, and the readings it has room for.
@@ -270,7 +275,18 @@ impl LiveDashboard {
                     .left_0()
                     .right_0()
                     .bottom_0()
+                    .id("board-apps-list")
                     .on_scroll_wheel(cx.listener(Self::board_table_scrolled))
+                    .on_mouse_move(cx.listener(|page, _: &gpui::MouseMoveEvent, _, _| {
+                        page.board.table.still.pointer_moved(Instant::now());
+                        page.board_table_keep();
+                    }))
+                    .on_hover(cx.listener(|page, hovered: &bool, _, cx| {
+                        if !hovered {
+                            page.board.table.still.pointer_left();
+                            cx.notify();
+                        }
+                    }))
                     .child(rows),
             )
             .child(rows_fade(rows_scroll(&self.board.table.scroll)))
@@ -419,11 +435,35 @@ impl LiveDashboard {
             list: self.board_table_shows(),
             opened: state.listed.opened.clone(),
         };
-        let mut rows = table_rows(table, self.board_table_sort(), &state.find_text, &listed);
+        let order = (self.board_table_sort(), &state.still);
+        let mut rows = table_rows(table, order, &state.find_text, &listed);
         if !self.board_waits_long() {
             rows.retain(|row| row.shows != Shows::Awaited);
         }
         rows
+    }
+
+    /// Keeps the rows where they are while the pointer is among them, whatever they read by now,
+    /// but for another range or second. A pointer that comes from a graph finds those of the second
+    /// it left, which make way for those of the range.
+    pub(crate) fn board_table_keep(&mut self) {
+        let ordered = Ordered {
+            list: self.board_table_shows(),
+            sort: self.board_table_sort(),
+            range: self.displayed_range(),
+            second: self.files_board_table().and_then(|table| table.second),
+        };
+        let mut still = std::mem::take(&mut self.board.table.still);
+        if still.holds(Instant::now(), ordered)
+            && let Some(table) = self.files_board_table()
+        {
+            let opened = table.opened.values().map(Vec::as_slice);
+            for owners in table.owners(ordered.list).into_iter().chain(opened) {
+                let order = still.order(ordered.sort, owners);
+                still.keep(order.iter().map(|&index| &owners[index]));
+            }
+        }
+        self.board.table.still = still;
     }
 
     /// Gives the table its field that finds a row.
