@@ -53,6 +53,8 @@ const LABEL_LINE: f32 = 16.0;
 const ROWS_LINE: f32 = 13.0;
 const LABEL_GAP: f32 = 6.0;
 const TOOLTIP_WIDTH: f32 = 216.0;
+/// The most a tooltip of one App or process grows to, for the whole of its name.
+const TOOLTIP_WIDTH_ALONE_MAX: f32 = 420.0;
 /// How wide a tooltip's column of averages stands, room for its title and what parts the two.
 const TOOLTIP_AVERAGE_WIDTH: f32 = 80.0;
 pub(crate) const HEADING_GAP: f32 = 8.0;
@@ -918,8 +920,17 @@ impl LiveDashboard {
         let rows = self.board_tooltip_rows((panel, plot), (index, second), cx);
         let averages = tooltip_averages_title(&rows);
         let wider = averages.as_ref().map_or(0.0, |_| TOOLTIP_AVERAGE_WIDTH);
+        let width = px(TOOLTIP_WIDTH + wider);
+        // A process's name ends in its PID, which is all that tells it from the others of its
+        // program. The names of many Apps come and go under the pointer, so theirs moves no edge.
         let tooltip = tooltip_card(panel)
-            .w(px(TOOLTIP_WIDTH + wider))
+            .map(|card| {
+                if panel.board.alone {
+                    card.min_w(width).max_w(px(TOOLTIP_WIDTH_ALONE_MAX))
+                } else {
+                    card.w(width)
+                }
+            })
             .child(self.board_tooltip_title(panel, second, averages.as_deref()))
             .children(
                 rows.into_iter()
