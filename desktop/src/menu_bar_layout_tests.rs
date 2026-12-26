@@ -80,6 +80,16 @@ fn a_number_keeps_the_room_of_its_widest() {
 }
 
 #[test]
+fn a_small_number_takes_less_room() {
+    let mut choice = choice(&[(Reading::Memory, Form::Number)]);
+
+    choice.text_size = TextSize::Small;
+
+    // "8.8 GB" has six characters of 5.5 points.
+    assert_eq!(spans(&laid(&choice)), [(6.0, 6.0), (16.0, 33.0)]);
+}
+
+#[test]
 fn a_bar_for_each_core_takes_two_points_and_one_between() {
     let layout = laid(&choice(&[(Reading::Processor, Form::Cores)]));
 

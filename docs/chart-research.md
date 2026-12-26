@@ -927,6 +927,8 @@ things follow, the last two by inference:
    - A reading without an end, such as a temperature or a disk's traffic, takes no bar and no ring,
      since a full one would mean nothing.
    - The network's number can be in bits a second, which is what a link is sold by.
+   - A number is written in the menu bar's own ink unless the user wants it in its reading's color. A
+     reading by App keeps the ink, since each App has a color of its own.
    - A bar that nobody read is a dashed outline, a core a dashed line, a number a dash, and a graph
      stays empty. A bar of zero has a foot of one point, so the two never look alike.
    - The bars, rings and numbers give the mean of the last five seconds, since one second jumps
@@ -959,7 +961,8 @@ things follow, the last two by inference:
      recorder tells the app what the bars and numbers show. Reading that from the files took 2.4 ms
      each time, which every two seconds is the limit by itself.
    - A look that also has six numbers which change every second took 0.127%, over the limit, since
-     macOS draws each changed number in about 0.04 ms.
+     macOS draws each changed number in about 0.04 ms. Side by side, the app took as long where it drew
+     each number once into a picture and showed that again, so a number is a text layer of macOS.
 
    A click on it opens [its popover](../desktop/src/menu_bar_popover.rs), which the owner saw with the
    graph. It draws the last five minutes the same way in 300 by 76 points, with the time at both ends

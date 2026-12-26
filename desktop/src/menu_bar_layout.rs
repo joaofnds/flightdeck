@@ -1,7 +1,7 @@
 //! Where each part of the menu bar's item stands, from what the user chose. It draws nothing.
 use collector::files::told::CORES_MAX;
 
-use crate::menu_bar_choice::{Choice, Form, Names, Reading, Spacing, Text};
+use crate::menu_bar_choice::{Choice, Form, Names, Reading, Spacing, Text, TextSize};
 use crate::menu_bar_showing::{Mac, widest};
 
 /// How tall the bars, the rings and the graphs are. macOS leaves an item about 22 points.
@@ -55,9 +55,15 @@ pub(crate) trait Ruler {
     fn symbol(&self, name: &str, height: f64) -> f64;
 }
 
-/// The size of a number, which is smaller where two stand one over the other.
-pub(crate) const fn number_size(lines: usize) -> f64 {
-    if lines > 1 { 9.0 } else { 13.0 }
+/// The size of a number the user wants `size` large, which is smaller where two stand one over the
+/// other.
+pub(crate) const fn number_size(lines: usize, size: TextSize) -> f64 {
+    match (lines, size) {
+        (1, TextSize::Regular) => 13.0,
+        (1, TextSize::Small) => 11.0,
+        (_, TextSize::Regular) => 9.0,
+        (_, TextSize::Small) => 8.0,
+    }
 }
 
 /// How far the parts of an item stand apart.
@@ -126,7 +132,8 @@ impl Layout {
                     Form::Cores => cores_width(mac.cores),
                     Form::Number => {
                         let texts = widest(one, named.is_some(), mac);
-                        number_width(&texts, one.figure.lines(), choice.text, ruler)
+                        let size = number_size(one.figure.lines(), choice.text_size);
+                        number_width(&texts, size, choice.text, ruler)
                     }
                     Form::Graph => f64::from(choice.graph_width.points()),
                 };
@@ -166,11 +173,9 @@ pub(crate) fn core_left(core: usize) -> f64 {
     f64::from(core) * (CORE_WIDTH + CORE_GAP)
 }
 
-/// How wide the widest of `texts` is, one of which stands on each of `lines`.
-fn number_width(texts: &[String], lines: usize, weight: Text, ruler: &impl Ruler) -> f64 {
-    let widths = texts
-        .iter()
-        .map(|text| ruler.number(text, number_size(lines), weight));
+/// How wide the widest of `texts` is, written `size` large.
+fn number_width(texts: &[String], size: f64, weight: Text, ruler: &impl Ruler) -> f64 {
+    let widths = texts.iter().map(|text| ruler.number(text, size, weight));
     // A text drawn into less than its width loses its last digit.
     widths.fold(0.0, f64::max).ceil()
 }

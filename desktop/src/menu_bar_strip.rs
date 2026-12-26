@@ -16,7 +16,7 @@ use super::ink_of;
 use super::letters::{Words, symbol};
 use super::plot_view::{PlotView, PlotViews};
 use crate::live_plot::stage::{color, transaction};
-use crate::menu_bar_choice::{Choice, Form, Reading};
+use crate::menu_bar_choice::{Choice, Form, NumberColor, Reading};
 use crate::menu_bar_layout::{
     HEIGHT, Layout, Part, Piece, SYMBOL_ALONE, SYMBOL_ALONE_HEIGHT, SYMBOL_HEIGHT, number_size,
 };
@@ -180,7 +180,7 @@ impl StripView {
             Part::Form(reading, Form::Cores) => Drawn::Cores(reading, CoreBars::new(parent, room)),
             Part::Form(reading, Form::Number) => {
                 let rows = choice.of(reading).figure.lines();
-                let look = (number_size(rows), choice.text);
+                let look = (number_size(rows, choice.text_size), choice.text);
                 let lines = (0..rows).map(|row| Words::number(parent, room, (row, rows), look));
                 Drawn::Number(reading, lines.collect())
             }
@@ -276,22 +276,26 @@ impl Strip {
             let Some(showing) = showings.find(|showing| showing.reading == *reading) else {
                 continue;
             };
+            let paint = choice.of(*reading).paint;
+            // Neither a core nor a number is any one App's.
+            let whole = ink.paint(paint, showing.level).unwrap_or(ink.color());
             match drawn {
                 Drawn::Gauge(reading, gauge) => {
                     let apps = shown.apps.get(reading).map(Vec::as_slice);
-                    let paint = choice.of(*reading).paint;
                     gauge.fill(&slices(showing, paint, ink, apps));
                     gauge.track(choice.track, ink, showing.share.is_none());
                 }
-                Drawn::Cores(reading, cores) => {
-                    let paint = choice.of(*reading).paint;
-                    // No reading says which App a core ran.
-                    let color = ink.paint(paint, showing.level).unwrap_or(ink.color());
-                    cores.fill(&showing.cores, color);
+                Drawn::Cores(_, cores) => {
+                    cores.fill(&showing.cores, whole);
                     cores.track(choice.track, ink);
                 }
                 Drawn::Number(_, lines) => {
+                    let paint = match choice.number_color {
+                        NumberColor::MenuBar => ink.color(),
+                        NumberColor::Reading => whole,
+                    };
                     for (line, text) in lines.iter_mut().zip(&showing.number) {
+                        line.ink(paint);
                         line.say(text);
                     }
                 }
@@ -301,21 +305,20 @@ impl Strip {
     }
 
     /// Gives all that does not go by a reading the menu bar's own ink.
-    fn ink(&self, ink: Ink) {
-        let paint = color(ink.color());
-        for drawn in &self.drawn {
+    fn ink(&mut self, ink: Ink) {
+        for drawn in &mut self.drawn {
             match drawn {
-                Drawn::Letters(lines) | Drawn::Number(_, lines) => {
+                Drawn::Letters(lines) => {
                     for line in lines {
-                        line.ink(&paint);
+                        line.ink(ink.color());
                     }
                 }
                 Drawn::Symbol(view) => {
-                    let paint = NSColor::colorWithCGColor(&paint);
+                    let paint = NSColor::colorWithCGColor(&color(ink.color()));
                     view.setContentTintColor(paint.as_deref());
                 }
                 Drawn::Graph(_, plot) => plot.track(self.choice.track, ink),
-                Drawn::Gauge(..) | Drawn::Cores(..) => {}
+                Drawn::Gauge(..) | Drawn::Cores(..) | Drawn::Number(..) => {}
             }
         }
     }

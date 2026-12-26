@@ -33,6 +33,8 @@ fn a_choice_comes_back_from_the_file_as_it_was_saved() {
         names: Names::Symbols,
         spacing: Spacing::Compact,
         text: Text::Bold,
+        text_size: TextSize::Small,
+        number_color: NumberColor::Reading,
         track: Track::Outlined,
         graph_style: GraphStyle::Line,
         graph_width: GraphWidth::Wide,

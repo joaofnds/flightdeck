@@ -14,7 +14,9 @@ use crate::live_settings::{
     Picked, settings_control, settings_group, settings_row, settings_section, settings_value,
 };
 use crate::menu_bar::MenuBarItem;
-use crate::menu_bar_choice::{Choice, Form, Move, Paint, Pick, Reading, ReadingChoice};
+use crate::menu_bar_choice::{
+    Choice, Form, Move, NumberColor, Paint, Pick, Reading, ReadingChoice,
+};
 
 const ROW_HEIGHT: f32 = 32.0;
 /// How wide the column of a form is, whose check stands in the middle of it.
@@ -206,7 +208,8 @@ fn menu_bar_check(one: &ReadingChoice, form: Form) -> impl IntoElement {
 
 /// How the reading of an open row looks, and where it stands among the others.
 fn menu_bar_look(choice: &Choice, one: &ReadingChoice) -> impl IntoElement {
-    let colored = one.forms().iter().any(|form| *form != Form::Number);
+    let drawn = one.forms().iter().any(|form| *form != Form::Number);
+    let numbered = one.shows(Form::Number) && choice.number_color == NumberColor::Reading;
     let counted = one.reading.figures().len() > 1;
 
     div()
@@ -215,7 +218,9 @@ fn menu_bar_look(choice: &Choice, one: &ReadingChoice) -> impl IntoElement {
         .flex()
         .flex_col()
         .gap(px(8.0))
-        .when(colored, |look| look.child(menu_bar_look_colors(one)))
+        .when(drawn || numbered, |look| {
+            look.child(menu_bar_look_colors(one, drawn))
+        })
         .when(counted, |look| look.child(menu_bar_look_figures(one)))
         .child(menu_bar_look_order(choice, one.reading))
 }
@@ -232,8 +237,13 @@ fn menu_bar_look_line(label: &'static str) -> gpui::Div {
     )
 }
 
-fn menu_bar_look_colors(one: &ReadingChoice) -> impl IntoElement {
+/// The colors of `one`, which has none by App unless something but its number is `drawn`.
+fn menu_bar_look_colors(one: &ReadingChoice, drawn: bool) -> impl IntoElement {
     let reading = one.reading;
+    let paint = match one.paint {
+        Paint::Apps if !drawn => Paint::Ink,
+        paint => paint,
+    };
     let named = [
         ("By App", Paint::Apps),
         ("By level", Paint::Level),
@@ -241,15 +251,15 @@ fn menu_bar_look_colors(one: &ReadingChoice) -> impl IntoElement {
     ];
     let named = named
         .into_iter()
-        .filter(|(_, paint)| reading.takes_paint(*paint));
-    let named = named.map(|(label, paint)| {
+        .filter(|(_, other)| reading.takes_paint(*other) && (drawn || *other != Paint::Apps));
+    let named = named.map(|(label, other)| {
         settings_control(id(reading, label), label)
-            .picked(one.paint == paint)
+            .picked(paint == other)
             .child(label)
-            .on_click(changes(move |choice| choice.of_mut(reading).paint = paint))
+            .on_click(changes(move |choice| choice.of_mut(reading).paint = other))
     });
     let swatches = PALETTE.map(|(name, color)| {
-        menu_bar_swatch(reading, name, color, one.paint == Paint::Fixed(color))
+        menu_bar_swatch(reading, name, color, paint == Paint::Fixed(color))
             .on_click(changes(move |choice| {
                 choice.of_mut(reading).paint = Paint::Fixed(color);
             }))
@@ -381,6 +391,14 @@ fn menu_bar_rows(choice: &Choice) -> Vec<AnyElement> {
         row("Names").of(choice.names, |choice, names| choice.names = names),
         row("Spacing").of(choice.spacing, |choice, spacing| choice.spacing = spacing),
         row("Text").of(choice.text, |choice, text| choice.text = text),
+        row("Text size").of(choice.text_size, |choice, size| choice.text_size = size),
+        said(
+            "Number color",
+            "By App keeps the menu bar's, since each app has its own.",
+        )
+        .of(choice.number_color, |choice, color| {
+            choice.number_color = color;
+        }),
         said("Background", "Behind bars, rings and graphs.")
             .of(choice.track, |choice, track| choice.track = track),
         said("Graph style", "For graphs of one color.").of(choice.graph_style, |choice, style| {

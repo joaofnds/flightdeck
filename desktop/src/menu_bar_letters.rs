@@ -7,10 +7,10 @@ use objc2_app_kit::{
     NSFontWeightSemibold, NSImage, NSImageSymbolConfiguration, NSStringDrawing,
 };
 use objc2_core_foundation::{CFType, CGFloat, CGPoint, CGRect, CGSize};
-use objc2_core_graphics::CGColor;
 use objc2_foundation::{NSDictionary, NSString};
 use objc2_quartz_core::{CALayer, CATextLayer, kCAAlignmentCenter, kCAAlignmentLeft};
 
+use crate::live_plot::stage::color;
 use crate::menu_bar_choice::Text;
 use crate::menu_bar_layout::Ruler;
 
@@ -77,6 +77,8 @@ fn count(lines: usize) -> CGFloat {
 pub(super) struct Words {
     layer: Retained<CATextLayer>,
     said: String,
+    /// The color it is in, none before it has one.
+    inked: Option<u32>,
 }
 
 impl Words {
@@ -140,6 +142,7 @@ impl Words {
         Self {
             layer,
             said: String::new(),
+            inked: None,
         }
     }
 
@@ -152,8 +155,12 @@ impl Words {
         unsafe { self.layer.setString(Some(&NSString::from_str(text))) };
     }
 
-    pub(super) fn ink(&self, color: &CGColor) {
-        self.layer.setForegroundColor(Some(color));
+    /// Has it in the color `paint`. macOS draws a line again for each color it is given.
+    pub(super) fn ink(&mut self, paint: u32) {
+        if self.inked != Some(paint) {
+            self.inked = Some(paint);
+            self.layer.setForegroundColor(Some(&color(paint)));
+        }
     }
 
     pub(super) fn remove(self) {

@@ -17,6 +17,8 @@ pub(crate) struct Choice {
     pub names: Names,
     pub spacing: Spacing,
     pub text: Text,
+    pub text_size: TextSize,
+    pub number_color: NumberColor,
     pub track: Track,
     pub graph_style: GraphStyle,
     pub graph_width: GraphWidth,
@@ -77,6 +79,15 @@ picks! {
 picks! {
     /// How heavy the numbers are.
     Text { #[default] Regular: "Regular", Bold: "Bold" }
+}
+picks! {
+    /// How large the numbers are.
+    TextSize { Small: "Small", #[default] Regular: "Regular" }
+}
+picks! {
+    /// What a number is written in. No one color is every App's, so a reading by App has the menu
+    /// bar's here too.
+    NumberColor { #[default] MenuBar: "Menu bar", Reading: "Reading's own" }
 }
 picks! {
     /// What shows how far a bar, a ring or a graph could reach.
@@ -153,6 +164,8 @@ impl Default for Choice {
             names: Names::default(),
             spacing: Spacing::default(),
             text: Text::default(),
+            text_size: TextSize::default(),
+            number_color: NumberColor::default(),
             track: Track::default(),
             graph_style: GraphStyle::default(),
             graph_width: GraphWidth::default(),
@@ -171,6 +184,8 @@ impl Choice {
         of_kept_field(&mut choice.names, kept, "names");
         of_kept_field(&mut choice.spacing, kept, "spacing");
         of_kept_field(&mut choice.text, kept, "text");
+        of_kept_field(&mut choice.text_size, kept, "text_size");
+        of_kept_field(&mut choice.number_color, kept, "number_color");
         of_kept_field(&mut choice.track, kept, "track");
         of_kept_field(&mut choice.graph_style, kept, "graph_style");
         of_kept_field(&mut choice.graph_width, kept, "graph_width");

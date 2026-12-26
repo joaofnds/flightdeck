@@ -6,7 +6,7 @@ use gpui::TestAppContext;
 use super::InputHarness;
 use crate::live_launch::menu_bar_choice;
 use crate::menu_bar_choice::reading::Figure;
-use crate::menu_bar_choice::{Choice, Form, GraphWidth, Names, Paint, Reading};
+use crate::menu_bar_choice::{Choice, Form, GraphWidth, Names, NumberColor, Paint, Reading};
 
 /// The choice once `presses` were made in Settings, one after the other.
 fn chosen(cx: &mut TestAppContext, presses: &[&'static str]) -> Choice {
@@ -70,6 +70,27 @@ fn a_color_of_an_open_reading_is_its_own(cx: &mut TestAppContext) {
 
     let expected = usual(|choice| {
         choice.of_mut(Reading::Memory).paint = Paint::Fixed(0x00b5_8cff);
+    });
+    assert_eq!(choice, expected);
+}
+
+#[gpui::test]
+fn a_number_alone_takes_a_color_once_numbers_have_their_readings(cx: &mut TestAppContext) {
+    let choice = chosen(
+        cx,
+        &[
+            "menu-bar-Number color-Reading's own",
+            "menu-bar-Power-Number",
+            "menu-bar-Power-look",
+            "menu-bar-Power-Orange",
+        ],
+    );
+
+    let expected = usual(|choice| {
+        choice.number_color = NumberColor::Reading;
+        let power = choice.of_mut(Reading::Power);
+        power.toggle(Form::Number);
+        power.paint = Paint::Fixed(0x00ff_a64d);
     });
     assert_eq!(choice, expected);
 }
