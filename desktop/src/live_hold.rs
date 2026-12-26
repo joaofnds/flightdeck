@@ -42,9 +42,12 @@ impl LiveDashboard {
         cx.notify();
     }
 
-    /// The last second of the window the charts are drawn in, which a hold keeps.
+    /// The last second of the window the charts are drawn in, which a hold keeps. While a read goes
+    /// on, the charts of the view before it can end past the newest second the new view knows of.
     pub(crate) fn live_window_last(&self) -> Option<u64> {
-        Some(self.range_anchor()?.context_last)
+        let newest = self.range_anchor()?.context_last;
+        let drawn = self.view_window()?.seconds();
+        Some(newest.max(drawn.end - 1))
     }
 
     /// The held second's reading of `target`: the hover's of it, where the pointer shows

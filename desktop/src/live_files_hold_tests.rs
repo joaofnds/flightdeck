@@ -23,6 +23,7 @@ use super::tests::{
 };
 use crate::chart_axes::TimeWindow;
 use crate::live_dashboard::LiveDashboard;
+use crate::live_dashboard::board_time::Move;
 use crate::live_dashboard::input_tests::close_dashboard_window;
 use crate::live_dashboards::EVERYTHING_ROUTE;
 use crate::live_hover::Target;
@@ -1085,6 +1086,71 @@ fn a_page_let_go_of_goes_from_the_held_readings_to_the_newest_at_once(cx: &mut T
 
     assert_eq!(long, (Some(60.0), true, false));
     assert_eq!(quick, (Some(75.0), false, true));
+}
+
+#[gpui::test]
+fn a_second_the_charts_show_can_be_held_before_the_live_mac_is_read_again(cx: &mut TestAppContext) {
+    // Goal: every second in view can be picked. A click past the last reading of a range that
+    // makes way for the newest seconds ended the app.
+    // Method: record three seconds, nothing for ten minutes, and one more, show a range that ends
+    // while nothing was recorded, let go of it, and pick a second past its last reading while the
+    // files take long.
+    let path = recording_path("files-hold-gap-let-go");
+    let recording = Recording::open(&path).unwrap();
+    append_run_readouts(&recording, [1; 16], MORNING, [(50.0, 0); 3]);
+    append_run_readouts(&recording, [2; 16], MORNING + 600, [(70.0, 0)]);
+    let (page, mut context) = window_from_files_on(cx, "power-dashboard", path, MORNING + 601);
+    page.update(&mut context, |page, cx| {
+        page.select_range(Range::selection(MORNING, MORNING + 300).unwrap(), cx);
+    });
+    context.run_until_parked();
+
+    context.executor().set_block_on_ticks(0..=0);
+    page.update(&mut context, LiveDashboard::pause);
+    let updating = page.read_with(&context, |page, _| page.page_updating());
+    hold(&page, &mut context, MORNING + 200);
+
+    let held = page.read_with(&context, |page, _| page.pinned_second());
+    assert!(updating);
+    assert_eq!(held, Some(MORNING + 200));
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn a_second_the_charts_show_can_be_held_before_an_older_hold_is_read_again(
+    cx: &mut TestAppContext,
+) {
+    // Goal: every second in view can be picked. A click past the end of the hold the Back button
+    // returns to ended the app while the charts still showed the newer seconds.
+    // Method: hold a second, pick another range, let go, hold one twenty seconds newer, go back to
+    // the first hold, and pick the newer second again while the files take long.
+    let path = recording_path("files-hold-went-back");
+    let recording = Recording::open(&path).unwrap();
+    append_run_readouts(&recording, [1; 16], MORNING, [(50.0, 0); 3]);
+    let (page, mut context) = window_from_files_on(cx, "power-dashboard", path, MORNING + 3);
+    hold(&page, &mut context, MORNING + 1);
+    page.update(&mut context, |page, cx| {
+        page.set_range(Range::minutes(5), cx);
+        page.pause(cx);
+    });
+    append_run_readouts(&recording, [2; 16], MORNING + 20, [(70.0, 0); 2]);
+    page.update(&mut context, |page, cx| {
+        let chart = page.files_chart.as_mut().unwrap();
+        chart.window.clock = Box::new(|| wall_second(MORNING + 22));
+        page.files_chart_read(cx);
+    });
+    context.run_until_parked();
+    hold(&page, &mut context, MORNING + 21);
+
+    context.executor().set_block_on_ticks(0..=0);
+    page.update(&mut context, |page, cx| page.time_move(Move::Back, cx));
+    let updating = page.read_with(&context, |page, _| page.page_updating());
+    hold(&page, &mut context, MORNING + 21);
+
+    let held = page.read_with(&context, |page, _| page.pinned_second());
+    assert!(updating);
+    assert_eq!(held, Some(MORNING + 21));
+    close_dashboard_window(&mut context, &page);
 }
 
 #[gpui::test]
