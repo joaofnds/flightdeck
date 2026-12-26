@@ -112,7 +112,8 @@ it shows. That is each of its `readings`, with how full its bar is, how busy eac
 shows them, its number and its words, what each App has of those it shows `by_app`, and its `graphs`. A graph stands as `plots` says of the
 page's charts, with every layer from the lowest up under `layers`, each with its color and its
 newest reading. `menu-bar choice` answers what the user chose for it to show, and `menu-bar choose
-JSON` has it show what such an answer says, with what the JSON leaves out as Flightdeck ships it.
+JSON` has it show what such an answer says. What the JSON leaves out is as Flightdeck ships it, but
+a reading left out of the `readings` it gives shows nothing.
 `menu-bar color #RRGGBB` picks a color in macOS's color panel once a click on Other… in Settings
 opened it, which stays off the screen in a controlled app. `menu-bar capture PATH` saves a picture of the item, drawn
 from the layers the app hands macOS, since macOS draws the menu bar in a process of its own.

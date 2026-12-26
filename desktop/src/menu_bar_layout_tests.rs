@@ -72,6 +72,16 @@ fn bars_without_names_stand_close() {
 }
 
 #[test]
+fn compact_bars_stand_closer_still() {
+    let mut choice = choice(&[(Reading::Memory, Form::Bar), (Reading::Graphics, Form::Bar)]);
+    choice.names = Names::None;
+
+    choice.spacing = Spacing::Compact;
+
+    assert_eq!(spans(&laid(&choice)), [(6.0, 7.0), (15.0, 7.0)]);
+}
+
+#[test]
 fn a_number_keeps_the_room_of_its_widest() {
     // "8.8 GB" has six characters of 6.5 points.
     let layout = laid(&choice(&[(Reading::Memory, Form::Number)]));

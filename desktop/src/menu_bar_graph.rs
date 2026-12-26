@@ -188,7 +188,7 @@ impl GraphReader {
 }
 
 impl GraphRead {
-    /// What each App had of the readings that `choice` has by App, since the read before.
+    /// What each App had of the readings that `choice` has by App, in the last seconds read.
     pub(crate) fn app_shares(&self, choice: &Choice) -> BTreeMap<Reading, Vec<AppShare>> {
         let panels = self.panels.iter();
         let by_app = panels.filter(|(reading, _)| choice.of(*reading).paint == Paint::Apps);

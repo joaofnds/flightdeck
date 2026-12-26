@@ -15,7 +15,7 @@ use crate::live_settings::{
 };
 use crate::menu_bar::MenuBarItem;
 use crate::menu_bar_choice::{
-    Choice, Form, Move, NumberColor, Paint, Pick, Reading, ReadingChoice,
+    Choice, Form, Move, NumberColor, Paint, Pick, Reading, ReadingChoice, Track,
 };
 
 const ROW_HEIGHT: f32 = 32.0;
@@ -210,7 +210,6 @@ fn menu_bar_check(one: &ReadingChoice, form: Form) -> impl IntoElement {
 fn menu_bar_look(choice: &Choice, one: &ReadingChoice) -> impl IntoElement {
     let drawn = one.forms().iter().any(|form| *form != Form::Number);
     let numbered = one.shows(Form::Number) && choice.number_color == NumberColor::Reading;
-    let counted = one.reading.figures().len() > 1;
 
     div()
         .pl(px(NAME_LEFT))
@@ -221,8 +220,21 @@ fn menu_bar_look(choice: &Choice, one: &ReadingChoice) -> impl IntoElement {
         .when(drawn || numbered, |look| {
             look.child(menu_bar_look_colors(one, drawn))
         })
-        .when(counted, |look| look.child(menu_bar_look_figures(one)))
+        .when(figure_shows(one), |look| {
+            look.child(menu_bar_look_figures(one))
+        })
         .child(menu_bar_look_order(choice, one.reading))
+}
+
+/// Whether another figure of `one` would look otherwise in the menu bar. Only a number gives it,
+/// and a graph of one color where it draws each way or both together.
+fn figure_shows(one: &ReadingChoice) -> bool {
+    let mut figures = one.reading.figures().iter();
+    let graphed = one.shows(Form::Graph) && one.paint != Paint::Apps;
+    figures.any(|figure| {
+        let numbered = one.shows(Form::Number) && *figure != one.figure;
+        numbered || graphed && figure.lines() != one.figure.lines()
+    })
 }
 
 /// A line of an open row, which sets what `label` names.
@@ -399,7 +411,7 @@ fn menu_bar_rows(choice: &Choice) -> Vec<AnyElement> {
         .of(choice.number_color, |choice, color| {
             choice.number_color = color;
         }),
-        said("Background", "Behind bars, rings and graphs.")
+        said("Background", menu_bar_track_text(choice))
             .of(choice.track, |choice, track| choice.track = track),
         said("Graph style", "For graphs of one color.").of(choice.graph_style, |choice, style| {
             choice.graph_style = style;
@@ -408,9 +420,19 @@ fn menu_bar_rows(choice: &Choice) -> Vec<AnyElement> {
             choice.graph_width = width;
         }),
         row("Graph time").of(choice.graph_time, |choice, time| choice.graph_time = time),
-        said("Update every", "Bars, rings and numbers.")
+        said("Update every", "Bars, rings, cores and numbers.")
             .of(choice.refresh, |choice, refresh| choice.refresh = refresh),
     ]
+}
+
+/// What stands behind what, and what an outline leaves as it is.
+fn menu_bar_track_text(choice: &Choice) -> &'static str {
+    let cores = choice.of(Reading::Processor).shows(Form::Cores);
+    if cores && choice.track == Track::Outlined {
+        "Cores are too thin for an outline, so they stay filled."
+    } else {
+        "Behind bars, rings, cores and graphs."
+    }
 }
 
 struct Row {
@@ -445,7 +467,7 @@ fn menu_bar_end(choice: &Choice, cx: &App) -> impl IntoElement {
     settings_row(
         "menu-bar-width",
         "Width",
-        Some("macOS hides what does not fit beside the notch.".to_owned()),
+        Some("macOS hides all of it where it does not fit beside the notch.".to_owned()),
     )
     .children(width.map(|width| settings_value(format!("{width:.0} points"))))
     .when(changed, |row| row.child(reset))

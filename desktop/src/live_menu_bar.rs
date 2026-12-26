@@ -15,7 +15,7 @@ use crate::data::Panel;
 use crate::live_minutes::MinutesError;
 use crate::live_plot::{Begin, Look, Motion, Plots, Shown, Studio, motion_reduced};
 use crate::menu_bar::{self, MenuBarItem, Studios};
-use crate::menu_bar_choice::{Choice, Names, Paint, Reading, ReadingChoice};
+use crate::menu_bar_choice::{Choice, Form, Names, Paint, Reading, ReadingChoice};
 use crate::menu_bar_color_panel::ColorPanel;
 use crate::menu_bar_graph::{self, GraphRead, GraphReader, Wanted};
 use crate::menu_bar_paint::{AppShare, Ink};
@@ -48,6 +48,8 @@ pub(super) struct MenuBar {
     /// What the graphs and the bars by App need of the files, none where the user has neither.
     wanted: Option<Wanted>,
     schedule: Schedule,
+    /// The last tick the recorder said it wrote, which stays once it stops.
+    appended: Option<u64>,
     /// None before the first read, and while a read has it.
     reader: Option<GraphReader>,
     reads: bool,
@@ -73,7 +75,7 @@ enum Beat {
 struct Graph {
     reading: Reading,
     plots: Plots,
-    #[cfg(feature = "automation")]
+    #[cfg(any(test, feature = "automation"))]
     panel: Option<Rc<Panel>>,
 }
 
@@ -154,6 +156,7 @@ pub(super) fn install(recording: PathBuf, studios: Studios, cx: &mut App) {
         newest: None,
         wanted: None,
         schedule: Schedule::new(1),
+        appended: None,
         reader: None,
         reads: false,
         failed: None,
@@ -208,7 +211,9 @@ pub(super) fn follow(
     }
     follow_ink(cx);
     follow_recent(recent, cx);
-    if let Some(appended) = appended {
+    let bar = cx.global_mut::<MenuBar>();
+    bar.appended = appended.or(bar.appended);
+    if let Some(appended) = bar.appended {
         follow_graphs(now, appended, cx);
     }
 }
@@ -221,7 +226,7 @@ fn follow_ink(cx: &mut App) {
     let bar = cx.global_mut::<MenuBar>();
     if bar.ink != ink {
         bar.ink = ink;
-        bar.schedule.read(None);
+        bar.schedule.again();
     }
 }
 
@@ -230,6 +235,7 @@ fn follow_recent(recent: Option<&Recent>, cx: &mut App) {
     let choice = choice(cx);
     let bar = cx.global_mut::<MenuBar>();
     let second = recent.and_then(Recent::wall_second);
+    bar.newest = second.or(bar.newest);
     // Floors to the stretch the second lies in.
     let beat = second.map_or(Beat::Unread, |second| {
         Beat::Of(second / choice.refresh.seconds())
@@ -239,13 +245,28 @@ fn follow_recent(recent: Option<&Recent>, cx: &mut App) {
     }
 
     bar.beat = beat;
-    bar.newest = second.or(bar.newest);
     let unread = Recent::default();
     let recent = recent.unwrap_or(&unread);
     let named = choice.names != Names::None;
     let shown = choice.shown();
-    bar.showings = shown.map(|one| Showing::of(one, named, recent)).collect();
+    let showings: Vec<_> = shown.map(|one| Showing::of(one, named, recent)).collect();
+    if turns_a_graph(&choice, &bar.showings, &showings) {
+        bar.schedule.again();
+    }
+    bar.showings = showings;
     show(cx);
+}
+
+/// Whether a graph in the color of its reading's level has another from `last` to `next`.
+fn turns_a_graph(choice: &Choice, last: &[Showing], next: &[Showing]) -> bool {
+    next.iter().any(|next| {
+        let one = choice.of(next.reading);
+        let mut last = last.iter();
+        let last = last.find(|last| last.reading == next.reading);
+        one.paint == Paint::Level
+            && one.shows(Form::Graph)
+            && last.is_some_and(|last| last.level != next.level)
+    })
 }
 
 /// Has the item show what there is to show.
@@ -327,7 +348,8 @@ fn follow_graphs_show(
     };
 
     let newest = read.newest.wall_second;
-    bar.newest = Some(newest);
+    // The recorder may have told of later seconds while the read went on.
+    bar.newest = bar.newest.max(Some(newest));
     let apps = read.app_shares(&choice);
     let shares = apps != bar.apps;
     bar.apps = apps;
@@ -398,7 +420,7 @@ impl Graph {
         Self {
             reading,
             plots,
-            #[cfg(feature = "automation")]
+            #[cfg(any(test, feature = "automation"))]
             panel: None,
         }
     }
@@ -416,7 +438,7 @@ impl Graph {
             ..*begin
         };
         self.plots.show_alone(&begin, &shown);
-        #[cfg(feature = "automation")]
+        #[cfg(any(test, feature = "automation"))]
         {
             self.panel = Some(shown.panel);
         }
@@ -493,6 +515,12 @@ impl Schedule {
 
     pub(super) fn asks(&mut self, appended: u64) {
         self.asked = Some(appended);
+    }
+
+    /// Has the graphs read again at once, since they are to look otherwise.
+    fn again(&mut self) {
+        self.asked = None;
+        self.newest = None;
     }
 
     /// Takes the newest reading that the read found, none where it found none.

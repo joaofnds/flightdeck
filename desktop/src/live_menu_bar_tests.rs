@@ -68,6 +68,15 @@ mod the_schedule {
     }
 
     #[test]
+    fn asks_again_for_the_same_tick_once_the_graphs_look_otherwise() {
+        let mut schedule = read(4, 100);
+
+        schedule.again();
+
+        assert!(schedule.due(100));
+    }
+
+    #[test]
     fn asks_at_every_tick_until_it_finds_a_reading() {
         let mut schedule = Schedule::new(5);
         schedule.asks(1);
@@ -262,6 +271,17 @@ mod what_the_seconds_read {
     }
 
     #[gpui::test]
+    fn names_a_second_the_bars_are_yet_to_show(cx: &mut TestAppContext) {
+        // The bars change every two seconds, and the popover counts from the last one read.
+        install(cx, &recording_path("menu-bar-between"));
+        told(cx, 4, 50.0);
+
+        told(cx, 5, 50.0);
+
+        assert_eq!(cx.read(newest_second), Some(FIRST + 5));
+    }
+
+    #[gpui::test]
     fn names_the_newest_second_without_a_graph(cx: &mut TestAppContext) {
         // The popover says since when nobody read the Mac, whatever the menu bar shows.
         install(cx, &recording_path("menu-bar-newest"));
@@ -269,6 +289,35 @@ mod what_the_seconds_read {
         told(cx, 4, 50.0);
 
         assert_eq!(cx.read(newest_second), Some(FIRST + 4));
+    }
+
+    #[gpui::test]
+    fn gives_a_graph_the_color_of_a_level_at_once(cx: &mut TestAppContext) {
+        // The recorder wrote no tick since the graph was read, which alone would have it wait.
+        let mut choice = Choice::default();
+        choice.of_mut(Reading::Processor).paint = Paint::Level;
+        cx.update(|cx| cx.set_global(Chosen(choice)));
+        install(cx, &recorded("menu-bar-level"));
+        follow(cx, 5.5, 3);
+        let usual = graph_color(cx);
+
+        let busy = readings(9, &[(Line::CpuBusySum, 1000.0), (Line::LogicalCpus, 10.0)]);
+        let mut recent = Recent::default();
+        recent.take(Duration::from_secs(9), &busy);
+        cx.update(|cx| super::super::follow(clock(5.5), Some(3), Some(&recent), cx));
+        cx.run_until_parked();
+
+        assert_ne!(graph_color(cx), usual);
+    }
+
+    /// The color of the one line of the processor's graph.
+    fn graph_color(cx: &TestAppContext) -> String {
+        cx.read(|cx| {
+            let graphs = &cx.global::<MenuBar>().graphs;
+            let lines = &graphs[0].panel.as_ref().unwrap().lines;
+            assert_eq!(lines.len(), 1);
+            lines[0].color.clone()
+        })
     }
 
     #[gpui::test]
@@ -284,7 +333,7 @@ mod what_the_seconds_read {
 
 mod a_choice {
     use super::*;
-    use crate::menu_bar_choice::Form;
+    use crate::menu_bar_choice::{Form, GraphWidth};
 
     /// A choice of the processor's number alone, which needs nothing of the files.
     fn number() -> Choice {
@@ -319,6 +368,26 @@ mod a_choice {
         cx.update(|cx| choose(Choice::default(), cx));
 
         assert_eq!(cx.read(preferences::menu_bar), None);
+    }
+
+    #[gpui::test]
+    fn made_while_the_recorder_is_stopped_shows_in_the_graph(cx: &mut TestAppContext) {
+        let recording = recorded("menu-bar-stopped");
+        let first = install(cx, &recording);
+        follow(cx, 5.5, 3);
+        assert_eq!(first.borrow().len(), 1);
+
+        let mut wide = Choice::default();
+        wide.graph_width = GraphWidth::Wide;
+        let second = Showing::default();
+        cx.update(|cx| {
+            choose(wide, cx);
+            arranged(vec![(Reading::Processor, Some(studio(&second)))], cx);
+            super::super::follow(clock(6.5), None, None, cx);
+        });
+        cx.run_until_parked();
+
+        assert_eq!(second.borrow().len(), 1);
     }
 
     #[gpui::test]
@@ -369,13 +438,17 @@ fn wanted() -> Wanted {
 /// Has the app keep the graph of `recording`, and gives what its layers are told.
 fn install(cx: &TestAppContext, recording: &Path) -> Showing {
     let showing = Showing::default();
-    let studio = Studio {
-        stage: Some(Box::new(Told(Rc::clone(&showing)))),
-        spaces: spaces(),
-    };
-    let studios = vec![(Reading::Processor, Some(studio))];
+    let studios = vec![(Reading::Processor, Some(studio(&showing)))];
     cx.update(|cx| super::install(recording.to_path_buf(), studios, cx));
     showing
+}
+
+/// A studio whose layers tell `showing` what they are told.
+fn studio(showing: &Showing) -> Studio {
+    Studio {
+        stage: Some(Box::new(Told(Rc::clone(showing)))),
+        spaces: spaces(),
+    }
 }
 
 /// Passes a tick of the app's timer `seconds` after `FIRST`, by which the recorder has written

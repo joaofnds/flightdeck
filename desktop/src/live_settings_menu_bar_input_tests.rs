@@ -8,14 +8,18 @@ use crate::live_launch::menu_bar_choice;
 use crate::menu_bar_choice::reading::Figure;
 use crate::menu_bar_choice::{Choice, Form, GraphWidth, Names, NumberColor, Paint, Reading};
 
-/// The choice once `presses` were made in Settings, one after the other.
-fn chosen(cx: &mut TestAppContext, presses: &[&'static str]) -> Choice {
+/// Settings, tall enough to have every row in view.
+fn opened(cx: &mut TestAppContext) -> InputHarness {
     let mut harness = InputHarness::setup(cx);
-    // Tall enough to have every row in view.
     let size = gpui::size(gpui::px(1100.0), gpui::px(2400.0));
     harness.driver.context.simulate_resize(size);
     harness.driver.click_settings_control("board-settings");
+    harness
+}
 
+/// The choice once `presses` were made in Settings, one after the other.
+fn chosen(cx: &mut TestAppContext, presses: &[&'static str]) -> Choice {
+    let mut harness = opened(cx);
     for press in presses {
         harness.driver.click_settings_control(press);
     }
@@ -53,15 +57,43 @@ fn a_figure_of_an_open_reading_is_its_own(cx: &mut TestAppContext) {
     let choice = chosen(
         cx,
         &[
+            "menu-bar-Processor-Number",
             "menu-bar-Processor-look",
             "menu-bar-Processor-number Percent",
         ],
     );
 
     let expected = usual(|choice| {
-        choice.of_mut(Reading::Processor).figure = Figure::Percent;
+        let processor = choice.of_mut(Reading::Processor);
+        processor.toggle(Form::Number);
+        processor.figure = Figure::Percent;
     });
     assert_eq!(choice, expected);
+}
+
+/// Whether an open Network offers what its number counts, once `presses` were made in Settings.
+fn network_counts(cx: &mut TestAppContext, presses: &[&'static str]) -> bool {
+    let mut harness = opened(cx);
+    for press in presses.iter().chain(&["menu-bar-Network-look"]) {
+        harness.driver.click_settings_control(press);
+    }
+
+    let together = harness
+        .driver
+        .context
+        .debug_bounds("menu-bar-Network-number Together");
+    harness.teardown();
+    together.is_some()
+}
+
+#[gpui::test]
+fn a_reading_without_its_number_offers_nothing_to_count(cx: &mut TestAppContext) {
+    assert!(!network_counts(cx, &[]));
+}
+
+#[gpui::test]
+fn a_graph_of_two_ways_offers_to_draw_them_together(cx: &mut TestAppContext) {
+    assert!(network_counts(cx, &["menu-bar-Network-Graph"]));
 }
 
 #[gpui::test]

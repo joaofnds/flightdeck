@@ -77,22 +77,13 @@ struct Gaps {
 impl Gaps {
     fn of(choice: &Choice) -> Self {
         // Nothing but bars reads as one gauge, whose bars stand close.
-        if bars_stand_alone(choice) {
-            return Self {
-                readings: 3.0,
-                parts: 3.0,
-            };
-        }
-        match choice.spacing {
-            Spacing::Compact => Self {
-                readings: 5.0,
-                parts: 3.0,
-            },
-            Spacing::Regular => Self {
-                readings: 8.0,
-                parts: 4.0,
-            },
-        }
+        let (readings, parts) = match (choice.spacing, bars_stand_alone(choice)) {
+            (Spacing::Compact, true) => (2.0, 2.0),
+            (Spacing::Regular, true) => (3.0, 3.0),
+            (Spacing::Compact, false) => (5.0, 3.0),
+            (Spacing::Regular, false) => (8.0, 4.0),
+        };
+        Self { readings, parts }
     }
 }
 

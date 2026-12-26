@@ -10,6 +10,8 @@ use crate::menu_bar_recent::Recent;
 
 /// Stands in the place of a number nobody read.
 const MISSING: &str = "–";
+/// A number that is not a zero and would read as one.
+const NEXT_TO_NOTHING: &str = "<0.1";
 /// What the names of what a disk and a network move stand for, the way in first.
 const DISK_WAYS: [&str; 2] = ["R", "W"];
 const NETWORK_WAYS: [&str; 2] = ["↓", "↑"];
@@ -234,12 +236,15 @@ pub(crate) fn widest(choice: &ReadingChoice, named: bool, mac: Mac) -> Vec<Strin
     let text = |texts: &[&str]| texts.iter().map(|text| (*text).to_owned()).collect();
     match choice.figure {
         Figure::Cores => {
-            let cores = if mac.cores < 10 { "8.8" } else { "88.8" };
-            vec![if named {
-                cores.to_owned()
-            } else {
-                format!("{cores} cores")
-            }]
+            let most = if mac.cores < 10 { "8.8" } else { "88.8" };
+            let texts = [most, NEXT_TO_NOTHING].map(|cores| {
+                if named {
+                    cores.to_owned()
+                } else {
+                    format!("{cores} cores")
+                }
+            });
+            texts.into()
         }
         Figure::Percent => text(&["100%"]),
         Figure::Used | Figure::Free if mac.memory_gigabytes < 100 => text(&["88 GB", "8.8 GB"]),

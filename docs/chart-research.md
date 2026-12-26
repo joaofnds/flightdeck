@@ -947,6 +947,8 @@ things follow, the last two by inference:
      ends there.
    - The line of the whole Mac is what lies along the foot. It is as thick as a core and a half is
      high here, so at its own height it was all one saw on a Mac at rest.
+   - A graph that takes its color from its reading's level is drawn again as soon as the level
+     changes, so that it never stands calm beside a red bar.
    - Its ground is the menu bar's own ink at 14%, so that both ends show on any wallpaper and a minute
      with no reading looks empty rather than like a Mac at rest.
    - macOS glides it as it does the window's charts, so the app works on it only to read new
@@ -957,7 +959,8 @@ things follow, the last two by inference:
    - A read takes only the new seconds from the files and keeps the minute it holds. On one recorded
      trace a read of ten new seconds took 3.1 ms so, against 4.3 ms where it read the minute again.
      Each more graph by App costs about as much again, so two are read every 20 seconds and more every
-     30, and trail the clock by as much more.
+     30, and trail the clock by as much more. A graph over more minutes than one is read as a point
+     of it ends, which over five minutes makes that up to 40.
    - The app with its window closed took 0.071% of a core over five minutes with what a new user
      has, on a MacBook Pro Mac17,8 (M5 Pro), and 0.084% while the Mac also built software. The
      recorder tells the app what the bars and numbers show. Reading that from the files took 2.4 ms

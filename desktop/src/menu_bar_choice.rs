@@ -270,6 +270,14 @@ fn of_kept_field<T: DeserializeOwned>(field: &mut T, kept: &Value, name: &str) {
     }
 }
 
+/// What `kept`, which is `of` a choice, says to this build, none where it knows nothing of it.
+fn known<T: DeserializeOwned>(kept: &Value, of: &str) -> Option<T> {
+    let known = T::deserialize(kept);
+    known
+        .inspect_err(|error| eprintln!("The menu bar leaves out {of} it does not know: {error}"))
+        .ok()
+}
+
 /// Each reading once: those of `entries` in their order, then those they lack, which show nothing
 /// until the user has them.
 fn of_kept_readings(entries: &[Value]) -> Vec<ReadingChoice> {
@@ -303,7 +311,7 @@ impl ReadingChoice {
     /// What `kept` says of a reading, none where it names none this build has. What the reading
     /// cannot do stays out.
     fn of_kept(kept: &Value) -> Option<Self> {
-        let mut choice = Self::new(Reading::deserialize(kept.get("reading")?).ok()?);
+        let mut choice = Self::new(known(kept.get("reading")?, "a reading")?);
         let reading = choice.reading;
         let mut paint = choice.paint;
         of_kept_field(&mut paint, kept, "paint");
@@ -317,8 +325,8 @@ impl ReadingChoice {
         }
         let shows = kept.get("shows").and_then(Value::as_array);
         let shows = shows.into_iter().flatten();
-        let shows: Vec<_> = shows
-            .filter_map(|form| Form::deserialize(form).ok())
+        let shows: Vec<Form> = shows
+            .filter_map(|form| known(form, "a form of a reading"))
             .collect();
         choice.shows = reading
             .forms()

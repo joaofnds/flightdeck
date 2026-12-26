@@ -59,6 +59,19 @@ mod the_processor {
     }
 
     #[test]
+    fn that_hardly_works_has_room_to_say_so() {
+        let mac = Mac {
+            cores: 8,
+            memory_gigabytes: 48,
+        };
+        let mut choice = Choice::default();
+        let choice = choice.of_mut(Reading::Processor);
+        choice.figure = Figure::Cores;
+
+        assert!(widest(choice, true, mac).contains(&"<0.1".to_owned()));
+    }
+
+    #[test]
     fn gives_its_share_in_percent() {
         assert_eq!(numbers(Reading::Processor, Figure::Percent, &BUSY), ["25%"]);
     }

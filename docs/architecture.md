@@ -161,11 +161,13 @@ Once nothing was told for five seconds they show that nobody reads the Mac. Each
 whole wherever its picture or its text changes.
 
 Its graphs, and the parts of the Apps in a bar, come from the live recording's files. The item reads
-them once every ten seconds, when the recorder has written the last second of the graphs' next
-points, and macOS moves the graphs in between ([Decision 6](chart-research.md#decisions)). It reads
-less often where the user has several of them by App, and never where they have none. Each read takes only the seconds after those it holds
-from the files ([`onward.rs`](../recording_files/src/read/onward.rs)). Both read one set of App
-colors.
+them when the recorder has written the last second of the graphs' next points, and macOS moves the
+graphs in between ([Decision 6](chart-research.md#decisions)). For a new user that is once every ten
+seconds. It is less often, down to once every 40, where the user has several graphs by App or a
+point stands for more seconds, and never where they have neither a graph nor a bar by App. Each read
+takes only the seconds after those it holds from the files
+([`onward.rs`](../recording_files/src/read/onward.rs)). The menu bar and the window read one set of
+App colors.
 
 A click on the item opens a [popover](../desktop/src/live_popover.rs), a window of its own that takes
 the keys without bringing the app forward. It reads the last five minutes once a second while it is
