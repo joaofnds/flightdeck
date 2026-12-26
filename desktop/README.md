@@ -106,10 +106,13 @@ button does. The app goes on recording with no window, and answers every command
 `menu-bar`, `quit` and `help` with `the window is closed; open it with show`. `show` then opens
 the window again on the page, the range and the hold the closed one was left on. A controlled
 app puts no item in the menu bar until `menu-bar` puts it there and answers whether it stands in
-the bar and the titles of its menu. `menu-bar click` clicks the item as a left click does, and
-`menu-bar pick TITLE` picks an item of its menu, such as `menu-bar pick Quit Flightdeck`. Each
-reaches the app through the item's own button and menu, and one that shows the window answers
-once macOS reports it shown.
+the bar, the titles of its menu and how its graph stands under `graph`, null before the graph's
+first reading. That is what `plots` says of the page's charts, with every layer from the lowest up
+under `layers`, each with its color and its newest reading. `menu-bar capture PATH` saves a picture
+of the graph, drawn from the layers the app hands macOS, since macOS draws the menu bar in a process
+of its own. `menu-bar click` clicks the item as a left click does, and `menu-bar pick TITLE` picks an
+item of its menu, such as `menu-bar pick Quit Flightdeck`. Each reaches the app through the item's
+own button and menu, and one that shows the window answers once macOS reports it shown.
 
 `show aside` shows the window past the right edge of the rightmost screen, without the focus and out
 of the pointer's reach, so that whoever sits there keeps working. One point of it stays on the
@@ -681,7 +684,8 @@ The app reads the retention setting from its recording and defaults to one day.
 It leaves other directories in Application Support untouched.
 
 A default launch keeps running once its window closes, with no Dock icon, so collection goes on
-and no reading is missed. Its item in the menu bar brings the window back, as does opening the
+and no reading is missed. Its item in the menu bar shows what the processor did over the last
+minute, each App in the color the window gives it, and brings the window back, as does opening the
 app again, and a right click or Control-click on the item opens a menu with Quit. Quit asks the
 recording process to stop, so it seals what it holds, and kills it and the programs it started if
 it has not exited within five seconds. A launch with `--files` quits with its last window, unless

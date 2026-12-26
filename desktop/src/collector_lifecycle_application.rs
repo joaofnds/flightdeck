@@ -72,7 +72,10 @@ pub(super) fn start_recording_timer(
 ) -> Result<(), String> {
     let application = cx.to_async();
     let ticks = start(Box::new(move || {
-        application.update(|cx| cx.global_mut::<Collection>().session.tick());
+        application.update(|cx| {
+            cx.global_mut::<Collection>().session.tick();
+            menu_bar_follow(cx);
+        });
     }))?;
     cx.global_mut::<Collection>().recording_ticks = Some(ticks);
     Ok(())
@@ -168,6 +171,13 @@ fn tick(entity: &WeakEntity<LiveDashboard>, cx: &mut App) {
     if entity.update(cx, dashboard_tick).is_err() {
         cx.global_mut::<Collection>().session.tick();
     }
+    menu_bar_follow(cx);
+}
+
+/// Has the menu bar show what the recorder has written since the last tick.
+fn menu_bar_follow(cx: &mut App) {
+    let appended = collector_progress(cx).map(|progress| progress.appended);
+    super::menu_bar::follow(std::time::SystemTime::now(), appended, cx);
 }
 
 fn dashboard_tick(dashboard: &mut LiveDashboard, cx: &mut Context<LiveDashboard>) {

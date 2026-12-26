@@ -16,7 +16,8 @@ open -a Flightdeck
 ```
 
 Open Flightdeck to start recording. Closing the window keeps it recording
-in the menu bar. Click the menu bar icon to reopen the window, or right-click
+in the menu bar, where a small graph shows which apps kept your processor busy
+over the last minute. Click the graph to reopen the window, or right-click
 it and choose **Quit Flightdeck** to stop recording. After you log in or
 restart your Mac, open Flightdeck again to resume recording.
 

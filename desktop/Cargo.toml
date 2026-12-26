@@ -42,6 +42,8 @@ features = [
     "std",
     "NSApplication",
     "NSAccessibility",
+    "NSAccessibilityProtocols",
+    "NSAppearance",
     "NSAttributedString",
     "NSButton",
     "NSCell",

@@ -120,7 +120,8 @@ impl AppColors {
         }
     }
 
-    /// The colors over another recording, whose Apps have those they have in this one.
+    /// The colors of another board, over this recording or another, whose Apps have those they have
+    /// on this one from here on.
     #[must_use]
     pub fn elsewhere(&self) -> Self {
         Self {

@@ -121,7 +121,7 @@ impl Limit {
 
 impl BoardPlot {
     /// The scale that holds readings from `low` to `high`, whose ends alone it labels.
-    pub(super) fn scale(&self, low: f32, high: f32) -> Scale {
+    pub(crate) fn scale(&self, low: f32, high: f32) -> Scale {
         assert!(low <= 0.0);
         assert!(high >= 0.0);
         let reach = if self.mirrored { high.max(-low) } else { high };

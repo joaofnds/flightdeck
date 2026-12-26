@@ -34,6 +34,9 @@ pub(crate) mod stage;
 mod surface;
 #[path = "live_plot_time.rs"]
 pub(crate) mod time;
+#[cfg(test)]
+#[path = "live_plot_told.rs"]
+pub(crate) mod told;
 
 use fade::Fade;
 use stage::{Actor, Easing, Scene, Stage};
@@ -775,15 +778,7 @@ impl Plots {
     /// the last frame keeps its pictures, so a frame that moves the pointer draws no chart again.
     pub(crate) fn plot(&self, shown: &Shown) -> (AnyElement, Rc<Placed>) {
         let mut charts = self.charts.borrow_mut();
-        let key = shown.look.key(&shown.panel.id);
-        let edge = self.edge(&key);
-        let chart = Self::chart(&mut charts, key);
-        chart.plots = true;
-        match edge {
-            Some(edge) => self.plot_again(&mut chart.plotted, shown, edge),
-            None => chart.plotted = None,
-        }
-
+        let (chart, edge) = self.plot_shown(&mut charts, shown);
         let placed = Rc::clone(&chart.placed);
         let painting = self.painting(chart.plotted.as_ref(), edge);
         let laid = Rc::clone(&placed);
@@ -807,6 +802,39 @@ impl Plots {
             },
         );
         (element.size_full().into_any_element(), placed)
+    }
+
+    /// The chart of `shown`, which shows it from here on, and its edge.
+    fn plot_shown<'charts>(
+        &self,
+        charts: &'charts mut BTreeMap<String, Chart>,
+        shown: &Shown,
+    ) -> (&'charts mut Chart, Option<&Edge>) {
+        let key = shown.look.key(&shown.panel.id);
+        let edge = self.edge(&key);
+        let chart = Self::chart(charts, key);
+        chart.plots = true;
+        match edge {
+            Some(edge) => self.plot_again(&mut chart.plotted, shown, edge),
+            None => chart.plotted = None,
+        }
+        (chart, edge)
+    }
+
+    /// Shows `shown` alone on all of the layers. It takes no frame of a window, so a chart in the
+    /// menu bar is drawn while the app has none.
+    pub(crate) fn show_alone(&mut self, begin: &Begin, shown: &Shown) {
+        self.begin_frame(begin);
+        let all = Bounds::new(gpui::Point::default(), shown.size);
+        {
+            let mut charts = self.charts.borrow_mut();
+            let (chart, _) = self.plot_shown(&mut charts, shown);
+            chart.placed.plot.set(all);
+            chart.placed.mask.set(all);
+        }
+
+        self.surface.set(Surface::Layers);
+        self.present(shown.size);
     }
 
     /// How the window draws `plotted` in this frame where it has to, none where nothing draws

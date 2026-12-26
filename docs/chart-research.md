@@ -907,6 +907,28 @@ things follow, the last two by inference:
    the newest second alone in between, which leaves 2.1% and 2.8%. What the Apps table says of the
    whole range moves on with the graphs.
 
+6. **The menu bar shows the processor's last minute, drawn as the window draws it.** The owner picked
+   the graph on 2026-12-26 from four designs shown on the same recorded minutes ("I really like that
+   one"). The others were a needle, the name of the busiest App and numbers alone. The owner also
+   asked for the numbers, for upright bars of the processor, the memory and the graphics, and for a
+   choice between them, which come after it.
+   - [Its layers](../desktop/src/menu_bar_graph.rs) are the Apps of the Processor chart in the colors
+     the window gives them, since both read one set of colors. It is 60 points wide and 18 tall, and
+     a point stands for five seconds.
+   - It ends at all the Mac's cores. Nothing beside it says where it ends, so on a scale that fits
+     its readings one busy core would look like all of them.
+   - It leaves out the line of the whole Mac. The line is as thick as a core and a half is high here,
+     so on a Mac at rest it was all one saw.
+   - Its ground is the menu bar's own ink at 14%, so that both ends show on any wallpaper and a minute
+     with no reading looks empty rather than like a Mac at rest.
+   - macOS glides it as it does the window's charts, so the app works on it only to read a new
+     point, once in five seconds.
+   - The app with its window closed took 0.16% of a core over five minutes with it, and 0.03%
+     without it, on a MacBook Pro Mac17,8 (M5 Pro) that ran builds. A read took about 4 ms while the
+     Mac was calm, most of it to rank the Apps, and up to four times as long while it was not. The
+     colors of new Apps are saved every ten minutes and at quit, since saving them at each read
+     waited for the disk.
+
 Ideas from the sources not yet tried: a rate cue beside the current value, and a normal range drawn
 behind the trend.
 

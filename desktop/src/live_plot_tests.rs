@@ -3,6 +3,7 @@
 //! compares where it stands.
 use std::time::Duration;
 
+use super::told::{Showing, Told};
 use super::*;
 use crate::charts::content::Name;
 use crate::charts::content::tests::{panel_of, whole};
@@ -392,6 +393,36 @@ fn a_word_is_seldom_seen_half_drawn_however_long_the_range() {
         let hundredths = half_drawn.count();
         assert!((1..=51).contains(&hundredths), "{width}: {hundredths}");
     }
+}
+
+#[test]
+fn a_chart_with_no_window_glides_on_layers_from_its_first_picture() {
+    // Goal: the menu bar's graph is there as soon as it has readings and moves by itself between
+    // them, though no window draws a frame for it. Method: show a chart alone once, and read what
+    // the layers were told and how far that has it go in the five seconds to its next readings.
+    let showing = Showing::default();
+    let mut plots = Plots::new();
+    plots.draw_with(Studio {
+        stage: Some(Box::new(Told(Rc::clone(&showing)))),
+        spaces: spaces(),
+    });
+    let now = Instant::now();
+
+    plots.show_alone(
+        &begin(Motion::Glides, (now, WALL), 60),
+        &Shown {
+            panel: Rc::new(panel_busy(Some(50.0))),
+            look: Look::Mini,
+            size: size(WIDE, px(18.0)),
+        },
+    );
+
+    let showing = showing.borrow();
+    let layer = &showing[&Look::Mini.key("cpu")];
+    let all = Bounds::new(point(px(0.0), px(0.0)), size(WIDE, px(18.0)));
+    let went = layer.way.at(now + Duration::from_secs(5)) - layer.way.at(now);
+    assert_eq!(layer.plot, all);
+    assert!((went - 5.0).abs() < 0.1, "{went}");
 }
 
 /// A chart whose line reads `reading` at each second.

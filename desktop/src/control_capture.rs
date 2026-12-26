@@ -1,6 +1,7 @@
 //! The picture macOS shows of the window, with the layers `screenshot` leaves out.
 use gpui::{App, Bounds, Entity, Pixels, Window};
 use num_traits::ToPrimitive;
+use objc2_app_kit::NSView;
 use objc2_core_foundation::{CFRetained, CGFloat, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{
     CGBitmapContextCreate, CGColorSpace, CGContext, CGImage, CGImageAlphaInfo,
@@ -21,12 +22,9 @@ pub(super) fn capture(
     window: &Window,
     cx: &App,
 ) -> Result<Value, String> {
-    let number = window_number(window)?;
-    let picture = window_picture(number).ok_or("macOS gave no picture of the window")?;
-    let pixels = pixels(&picture, 1)?;
-    pixels
-        .save(path)
-        .map_err(|error| format!("{path}: {error}"))?;
+    let picture = window_picture(window_number(window)?);
+    let picture = picture.ok_or("macOS gave no picture of the window")?;
+    let pixels = saved(pixels(&picture, 1)?, path)?;
 
     let points = f32::from(window.viewport_size().width);
     let scale = pixels.width().to_f32().unwrap_or(f32::MAX) / points;
@@ -40,6 +38,37 @@ pub(super) fn capture(
         "height": pixels.height(),
         "blank": blank.map(|(id, _)| id).collect::<Vec<_>>(),
     }))
+}
+
+/// Saves what the layers of `view` show now to `path`. macOS draws the menu bar in a process of its
+/// own, so the app has no window there to take a picture of.
+pub(super) fn save_view(view: &NSView, path: &str) -> Result<image::RgbaImage, String> {
+    let layer = view.layer().ok_or("the view has no layer")?;
+    // SAFETY: The layer is drawn at once and never changed.
+    let shown = unsafe { layer.presentationLayer() }.ok_or("macOS shows none of the view")?;
+    let scale = view
+        .window()
+        .map_or(1.0, |window| window.backingScaleFactor());
+    let size = view.bounds().size;
+    let pixels_of = |length: CGFloat| (length * scale).round().to_u32();
+    let (Some(width), Some(height)) = (pixels_of(size.width), pixels_of(size.height)) else {
+        return Err("the view is too large for a picture".into());
+    };
+    let space = CGColorSpace::new_device_rgb().ok_or("macOS gave no color space")?;
+    let mut pixels = image::RgbaImage::new(width, height);
+    let context = context(&mut pixels, &space)?;
+    CGContext::scale_ctm(Some(&context), scale, scale);
+    shown.renderInContext(&context);
+    drop(context);
+
+    saved(pixels, path)
+}
+
+fn saved(pixels: image::RgbaImage, path: &str) -> Result<image::RgbaImage, String> {
+    pixels
+        .save(path)
+        .map_err(|error| format!("{path}: {error}"))?;
+    Ok(pixels)
 }
 
 /// Whether `pixels`, `scale` of them a point, have one color all over `plot`.
@@ -97,21 +126,7 @@ pub(super) fn pixels(picture: &CGImage, shrink: usize) -> Result<image::RgbaImag
         .or_else(CGColorSpace::new_device_rgb)
         .ok_or("macOS gave no color space")?;
     let mut pixels = image::RgbaImage::new(columns, rows);
-    let layout = CGImageAlphaInfo::PremultipliedLast.0 | CGImageByteOrderInfo::Order32Big.0;
-    // SAFETY: The buffer holds `rows` rows of `columns` four-byte pixels and outlives the
-    // context.
-    let context = unsafe {
-        CGBitmapContextCreate(
-            pixels.as_mut_ptr().cast(),
-            width,
-            height,
-            8,
-            width * 4,
-            Some(&space),
-            layout,
-        )
-    }
-    .ok_or("macOS gave no memory for the picture")?;
+    let context = context(&mut pixels, &space)?;
     let side = |pixels: u32| CGFloat::from(pixels);
     let bounds = CGRect::new(
         CGPoint::new(0.0, 0.0),
@@ -120,4 +135,30 @@ pub(super) fn pixels(picture: &CGImage, shrink: usize) -> Result<image::RgbaImag
     CGContext::draw_image(Some(&context), bounds, Some(picture));
 
     Ok(pixels)
+}
+
+/// What draws into `pixels`, whose colors are of `space`.
+fn context(
+    pixels: &mut image::RgbaImage,
+    space: &CGColorSpace,
+) -> Result<CFRetained<CGContext>, String> {
+    let sides = [pixels.width(), pixels.height()].map(usize::try_from);
+    let [Ok(width), Ok(height)] = sides else {
+        unreachable!("a picture's sides fit in memory");
+    };
+    let layout = CGImageAlphaInfo::PremultipliedLast.0 | CGImageByteOrderInfo::Order32Big.0;
+    // SAFETY: The buffer holds `height` rows of `width` four-byte pixels, and each caller lets go
+    // of the context before it.
+    let context = unsafe {
+        CGBitmapContextCreate(
+            pixels.as_mut_ptr().cast(),
+            width,
+            height,
+            8,
+            width * 4,
+            Some(space),
+            layout,
+        )
+    };
+    context.ok_or_else(|| "macOS gave no memory for the picture".into())
 }

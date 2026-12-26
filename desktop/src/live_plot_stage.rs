@@ -190,7 +190,22 @@ pub(crate) fn install(window: &Window) -> Result<Studio, String> {
     let view = window_view(window)?;
     clear(window, &view)?;
     let beneath = beneath(&view, main_thread)?;
+    studio(&view, &beneath, main_thread)
+}
 
+/// Has a chart drawn on layers in `view`, which draws nothing itself, such as one in the menu bar.
+pub(crate) fn within(view: &NSView) -> Result<Studio, String> {
+    let main_thread = MainThreadMarker::new().ok_or("a chart moves on the main thread")?;
+    let layer = view.layer().ok_or("macOS gave a view no layer")?;
+    studio(view, &layer, main_thread)
+}
+
+/// What draws on layers in `beneath` for the screen that shows `view`.
+fn studio(
+    view: &NSView,
+    beneath: &CALayer,
+    main_thread: MainThreadMarker,
+) -> Result<Studio, String> {
     // SAFETY: Core Graphics exports the name for the life of the process.
     let colors = CGColorSpace::with_name(Some(unsafe { kCGColorSpaceSRGB }))
         .ok_or("macOS has no sRGB color space")?;
@@ -203,7 +218,7 @@ pub(crate) fn install(window: &Window) -> Result<Studio, String> {
         .or_else(|| Spaces::new(colors.clone(), colors))
         .ok_or("macOS cannot convert a picture's colors")?;
     let layers = Layers {
-        ground: transaction(|| ground(&beneath)),
+        ground: transaction(|| ground(beneath)),
         viewport: Size::default(),
         props: BTreeMap::new(),
         main_thread,

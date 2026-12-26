@@ -1,14 +1,11 @@
-use std::cell::RefCell;
-use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use gpui::{Bounds, Pixels, TestAppContext, px};
+use gpui::{TestAppContext, px};
 
 use super::{InputDriver, InputHarness};
 use crate::charts::picture::tests::spaces;
 use crate::live_plot::Studio;
-use crate::live_plot::stage::{Scene, Stage};
-use crate::live_plot::time::Way;
+use crate::live_plot::told::{Showing, Told};
 
 #[gpui::test]
 fn clicking_the_gutter_cannot_move_a_hold(cx: &mut TestAppContext) {
@@ -107,51 +104,18 @@ fn leaving_a_page_lets_go_of_its_plots(cx: &mut TestAppContext) {
     harness.teardown();
 }
 
-/// What the layers under the window were last told to show, by chart.
-type Shown = Rc<RefCell<BTreeMap<String, Layer>>>;
-
-#[derive(Clone, Debug, PartialEq)]
-struct Layer {
-    version: u64,
-    way: Way,
-    plot: Bounds<Pixels>,
-}
-
-/// Keeps what it is told to show, in the place of macOS's layers.
-struct Told(Shown);
-
-impl Stage for Told {
-    fn present(&mut self, scene: &Scene<'_>) {
-        let layer = |actor: &crate::live_plot::stage::Actor<'_>| {
-            let plotted = actor.plotted.as_ref()?;
-            let layer = Layer {
-                version: plotted.version,
-                way: (**plotted.way).clone(),
-                plot: actor.plot,
-            };
-            Some((actor.key.to_owned(), layer))
-        };
-        *self.0.borrow_mut() = scene.actors.iter().filter_map(layer).collect();
-    }
-
-    #[cfg(feature = "automation")]
-    fn stands(&self, _: &str) -> Option<f64> {
-        None
-    }
-}
-
 /// Everything over a minute, on layers that keep what they are told once the page stands still.
-fn layered(cx: &mut TestAppContext) -> (InputHarness, Shown) {
+fn layered(cx: &mut TestAppContext) -> (InputHarness, Showing) {
     layered_route(cx, "everything")
 }
 
 /// The page `route` in the same way.
-fn layered_route(cx: &mut TestAppContext, route: &str) -> (InputHarness, Shown) {
+fn layered_route(cx: &mut TestAppContext, route: &str) -> (InputHarness, Showing) {
     let mut harness = InputHarness::setup_gliding(cx, route);
     harness
         .driver
         .show_range(crate::time_range::Range::minutes(1));
-    let shown = Shown::default();
+    let shown = Showing::default();
     let studio = Studio {
         stage: Some(Box::new(Told(Rc::clone(&shown)))),
         spaces: spaces(),

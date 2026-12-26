@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use num_traits::ToPrimitive;
 use recording_files::apps::KeyKind;
 
-use super::{AppKeyed, BoardColors, COLORS, OWNERS_MAX, Palette};
+use super::{AppKeyed, AppsPalette, BoardColors, COLORS, OWNERS_MAX, Palette};
 
 /// The longest name kept, past any App's own. An App with a longer one gets its color anew in each
 /// run.
@@ -23,13 +23,15 @@ pub type SizesKept = BTreeMap<String, u8>;
 
 impl BoardColors {
     pub(in super::super) fn kept(&self) -> ColorsKept {
-        let owned = self.apps.owned().take(OWNERS_MAX);
+        let palette = self.apps.held();
+        let owned = palette.owned().take(OWNERS_MAX);
         let kept = owned.filter_map(|(app, color, _)| Some((kept_name(app)?, color.to_owned())));
         kept.collect()
     }
 
     pub(in super::super) fn kept_sizes(&self) -> SizesKept {
-        let owned = self.apps.owned().take(OWNERS_MAX);
+        let palette = self.apps.held();
+        let owned = palette.owned().take(OWNERS_MAX);
         let kept = owned.filter_map(|(app, _, size)| {
             let percent = (size * 100.0).round().to_u8()?;
             (percent > 0).then_some((kept_name(app)?, percent))
@@ -47,10 +49,10 @@ impl BoardColors {
                 apps.own(&app, (color, f64::from(percent) / 100.0));
             }
         }
-        Self::with(apps)
+        Self::with(AppsPalette::of(apps))
     }
 
-    /// The board's colors over another recording, whose Apps have the colors they have in this one.
+    /// The colors of another board, whose Apps have the colors they have on this one from here on.
     pub(in super::super) fn elsewhere(&self) -> Self {
         Self::with(self.apps.clone())
     }

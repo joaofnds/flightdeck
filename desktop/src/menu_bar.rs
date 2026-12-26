@@ -1,17 +1,28 @@
 //! Flightdeck's item in the macOS menu bar. GPUI has no menu bar item of its own, so this
 //! drives the macOS status bar directly.
 
+use num_traits::ToPrimitive;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, Sel};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSApplication, NSEventMask, NSEventModifierFlags, NSEventType, NSImage, NSMenu, NSMenuItem,
-    NSSquareStatusItemLength, NSStatusBar, NSStatusItem,
+    NSAccessibility, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
+    NSApplication, NSAutoresizingMaskOptions, NSEventMask, NSEventModifierFlags, NSEventType,
+    NSMenu, NSMenuItem, NSStatusBar, NSStatusBarButton, NSStatusItem, NSView,
 };
-use objc2_foundation::NSString;
+use objc2_core_foundation::{CGFloat, CGPoint, CGRect, CGSize};
+use objc2_core_graphics::CGColor;
+use objc2_foundation::{NSArray, NSString};
 
-/// The SF Symbol the item shows, a gauge as on the dashboard of a vehicle.
-const SYMBOL: &str = "gauge.with.dots.needle.67percent";
+use crate::menu_bar_graph::PLOT;
+
+const NAME: &str = "Flightdeck";
+/// The room beside the graph at each end, which macOS lights up with it while the item is pressed.
+const PADDING: CGFloat = 6.0;
+const GRAPH_RADIUS: CGFloat = 3.0;
+/// How much of the menu bar's own ink the graph's ground takes, so that its ends show on any
+/// wallpaper while the Mac rests.
+const GROUND_ALPHA: CGFloat = 0.14;
 
 /// What the user asked of the menu bar item.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,6 +34,7 @@ pub enum Command {
 /// The item while it stands in the menu bar. Dropping it removes it from the bar.
 pub struct MenuBarItem {
     item: Retained<NSStatusItem>,
+    graph: Retained<GraphView>,
     _target: Retained<Target>,
     /// The menu the item opens, which a command picks from.
     #[cfg(feature = "automation")]
@@ -36,13 +48,14 @@ impl MenuBarItem {
     pub fn new(on_command: impl Fn(Command) + 'static) -> Result<Self, String> {
         let main_thread =
             MainThreadMarker::new().ok_or("The menu bar item must be made on the main thread")?;
-        let image = image()?;
-
-        let item = NSStatusBar::systemStatusBar().statusItemWithLength(NSSquareStatusItemLength);
-
+        let [width, height] = [PLOT.width, PLOT.height].map(|side| CGFloat::from(f32::from(side)));
+        let item = NSStatusBar::systemStatusBar().statusItemWithLength(width + PADDING * 2.0);
         let button = item
             .button(main_thread)
             .ok_or("The menu bar item has no button")?;
+        button.setAccessibilityLabel(Some(&NSString::from_str(NAME)));
+        let graph = GraphView::new(main_thread, &button, CGSize::new(width, height))?;
+
         let menu = NSMenu::new(main_thread);
         let target = Target::new(
             main_thread,
@@ -67,7 +80,6 @@ impl MenuBarItem {
             sel!(quit:),
             "q",
         ));
-        button.setImage(Some(&image));
         // The button holds its target without retaining it, so this item keeps it alive.
         unsafe {
             button.setTarget(Some(&target));
@@ -76,10 +88,23 @@ impl MenuBarItem {
         button.sendActionOn(NSEventMask::LeftMouseUp | NSEventMask::RightMouseUp);
         Ok(Self {
             item,
+            graph,
             _target: target,
             #[cfg(feature = "automation")]
             menu,
         })
+    }
+
+    /// What the item's graph is drawn on, as large as `menu_bar_graph::PLOT`.
+    pub fn graph(&self) -> &NSView {
+        &self.graph
+    }
+
+    /// The pixels a point takes on the screen the item is on.
+    pub fn scale(&self) -> f32 {
+        let window = self.graph.window();
+        let scale = window.map(|window| window.backingScaleFactor());
+        scale.and_then(|scale| scale.to_f32()).unwrap_or(1.0)
     }
 
     /// The item as a command drives it, which it clicks or picks from outside any GPUI update,
@@ -88,6 +113,7 @@ impl MenuBarItem {
     pub fn controls(&self) -> Controls {
         Controls {
             item: self.item.clone(),
+            graph: self.graph.clone(),
             menu: self.menu.clone(),
         }
     }
@@ -106,6 +132,7 @@ impl Drop for MenuBarItem {
 #[derive(Clone)]
 pub struct Controls {
     item: Retained<NSStatusItem>,
+    graph: Retained<GraphView>,
     menu: Retained<NSMenu>,
 }
 
@@ -114,6 +141,11 @@ impl Controls {
     /// Whether the item stands in the menu bar.
     pub fn shown(&self) -> bool {
         self.item.isVisible()
+    }
+
+    /// What the item's graph is drawn on.
+    pub fn graph(&self) -> &NSView {
+        &self.graph
     }
 
     /// The titles of the menu's items, without its separators, in the menu's order.
@@ -169,15 +201,77 @@ impl Controls {
     }
 }
 
-fn image() -> Result<Retained<NSImage>, String> {
-    let name = NSString::from_str(SYMBOL);
-    let description = NSString::from_str("Flightdeck");
-    let image =
-        NSImage::imageWithSystemSymbolName_accessibilityDescription(&name, Some(&description))
-            .ok_or_else(|| format!("macOS has no {SYMBOL} symbol"))?;
-    // A template image takes the menu bar's colour, light or dark.
-    image.setTemplate(true);
-    Ok(image)
+define_class!(
+    // SAFETY: NSView asks nothing of a subclass that draws nothing, and GraphView does not
+    // implement Drop.
+    #[unsafe(super(NSView))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "FlightdeckMenuBarGraph"]
+    struct GraphView;
+
+    impl GraphView {
+        /// The menu bar turns light or dark with the wallpaper behind it.
+        #[unsafe(method(viewDidChangeEffectiveAppearance))]
+        fn view_did_change_effective_appearance(&self) {
+            self.ground();
+        }
+
+        /// Leaves every click to the button under it.
+        #[unsafe(method(hitTest:))]
+        fn hit_test(&self, _point: CGPoint) -> *mut NSView {
+            std::ptr::null_mut()
+        }
+    }
+);
+
+impl GraphView {
+    /// The view, `size` large, in the middle of `button`.
+    fn new(
+        main_thread: MainThreadMarker,
+        button: &NSStatusBarButton,
+        size: CGSize,
+    ) -> Result<Retained<Self>, String> {
+        let room = button.bounds().size;
+        let corner = CGPoint::new(
+            (room.width - size.width) / 2.0,
+            (room.height - size.height) / 2.0,
+        );
+        let this = Self::alloc(main_thread).set_ivars(());
+        // SAFETY: This is NSView's designated initializer, on the main thread.
+        let this: Retained<Self> =
+            unsafe { msg_send![super(this), initWithFrame: CGRect::new(corner, size)] };
+        this.setAutoresizingMask(
+            NSAutoresizingMaskOptions::ViewMinXMargin
+                | NSAutoresizingMaskOptions::ViewMaxXMargin
+                | NSAutoresizingMaskOptions::ViewMinYMargin
+                | NSAutoresizingMaskOptions::ViewMaxYMargin,
+        );
+        this.setWantsLayer(true);
+        button.addSubview(&this);
+        let layer = this.layer().ok_or("The menu bar item has no layer")?;
+        layer.setCornerRadius(GRAPH_RADIUS);
+        layer.setMasksToBounds(true);
+        this.ground();
+        Ok(this)
+    }
+
+    /// Fills the ground under the graph with the ink the menu bar writes in now.
+    fn ground(&self) {
+        // SAFETY: AppKit exports the names for the life of the process.
+        let (light, dark) = unsafe { (NSAppearanceNameAqua, NSAppearanceNameDarkAqua) };
+        let names = NSArray::from_slice(&[light, dark]);
+        let shown = self
+            .effectiveAppearance()
+            .bestMatchFromAppearancesWithNames(&names);
+        let ink = if shown.is_some_and(|name| &*name == dark) {
+            1.0
+        } else {
+            0.0
+        };
+        if let Some(layer) = self.layer() {
+            layer.setBackgroundColor(Some(&CGColor::new_srgb(ink, ink, ink, GROUND_ALPHA)));
+        }
+    }
 }
 
 fn menu_item(

@@ -3,6 +3,7 @@
 //! did would repaint what the reader follows. Where two of the largest in a graph share one from an
 //! earlier run, the smaller takes another before this run first draws it.
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use recording_files::apps::KeyKind;
 
@@ -31,6 +32,32 @@ const SIZE_KEPT: f64 = 1.0 - 1.0 / 512.0;
 /// How much less a color has to weigh, as a share of what the one an owner has weighs, before a new
 /// run gives it to them instead, so that no run repaints an App for little.
 const WEIGHT_BETTER: f64 = 0.5;
+
+/// The palette of the Apps, which every board of the app draws from, on any thread. Two that each
+/// gave out colors would give one App two.
+#[derive(Clone)]
+pub(super) struct AppsPalette(Arc<Mutex<Palette>>);
+
+impl AppsPalette {
+    pub(super) fn of(palette: Palette) -> Self {
+        Self(Arc::new(Mutex::new(palette)))
+    }
+
+    pub(super) fn color(&self, app: (KeyKind, &[u8])) -> Option<&'static str> {
+        self.held().color(app)
+    }
+
+    pub(super) fn give(&self, stacks: &[Vec<Layer>]) {
+        self.held().give(stacks);
+    }
+
+    pub(super) fn held(&self) -> MutexGuard<'_, Palette> {
+        let Ok(palette) = self.0.lock() else {
+            unreachable!("nothing panics while it holds the palette");
+        };
+        palette
+    }
+}
 
 /// An owner of a layer, and the share it has of the graph.
 pub(super) type Layer = (AppKeyed, f64);

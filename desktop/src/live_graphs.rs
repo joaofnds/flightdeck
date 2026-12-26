@@ -255,6 +255,11 @@ impl std::ops::Deref for Graphs {
 }
 
 impl Graphs {
+    /// The graph `id` alone, for what shows it outside a dashboard.
+    pub(crate) fn only(&self, id: &str) -> Self {
+        Self(self.graph(id).cloned().into_iter().collect())
+    }
+
     pub(crate) fn graph(&self, id: &str) -> Option<&Graph> {
         self.iter().find(|graph| graph.id == id)
     }

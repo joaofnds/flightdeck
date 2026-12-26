@@ -18,7 +18,9 @@ use crate::charts::condense::Condense;
 use crate::live_board::WINDOW_SIZE_MIN;
 use crate::live_dashboard::LiveDashboard;
 use crate::live_dashboards::EVERYTHING_ROUTE;
-use crate::live_projection::files_projection::{COLORS_KEPT_BYTES_MAX, ColorsKept, SizesKept};
+use crate::live_projection::files_projection::{
+    AppColors, COLORS_KEPT_BYTES_MAX, ColorsKept, SizesKept,
+};
 use crate::live_routes::ROUTES;
 use crate::performance::DEFAULT_PAGE;
 use crate::time_range::Range;
@@ -62,6 +64,8 @@ pub(super) fn install(path: PathBuf, cx: &mut App) {
         cx.set_global(Unread(damage));
     }
 
+    let kept = AppColors::of_kept(&preferences.app_colors, &preferences.app_sizes);
+    cx.set_global(Colors(kept));
     cx.set_global(Store {
         path,
         saved: preferences.clone(),
@@ -89,9 +93,7 @@ pub(super) fn dashboard(route: &str, cx: &App) -> Option<serde_json::Value> {
 }
 
 fn install_quit_callback(cx: &mut App) -> std::future::Ready<()> {
-    if cx.has_global::<Store>() {
-        cx.global_mut::<Store>().save();
-    }
+    remember_colors(cx);
     std::future::ready(())
 }
 
@@ -134,14 +136,27 @@ pub(super) fn condense(cx: &App) -> Condense {
     word.and_then(Condense::of_word).unwrap_or_default()
 }
 
-/// The color each App had first and how large it was, by the App's name, none where no run drew
-/// one.
-pub(super) fn app_colors(cx: &App) -> (ColorsKept, SizesKept) {
-    let kept = |store: &Store| {
-        let current = &store.current;
-        (current.app_colors.clone(), current.app_sizes.clone())
-    };
-    cx.try_global::<Store>().map_or_else(Default::default, kept)
+/// The colors of the live recording's Apps, those of the last run first. All that asks for them
+/// shares them, so that an App has one color in the window and in the menu bar.
+pub(super) fn colors(cx: &mut App) -> AppColors {
+    cx.default_global::<Colors>().0.elsewhere()
+}
+
+#[derive(Default)]
+struct Colors(AppColors);
+
+impl Global for Colors {}
+
+/// Saves the colors given out while no window was open to save them, with all else kept.
+pub(super) fn remember_colors(cx: &mut App) {
+    let colors = colors(cx);
+    if !cx.has_global::<Store>() {
+        return;
+    }
+
+    let store = cx.global_mut::<Store>();
+    store.current.remember_colors(&colors);
+    store.save();
 }
 
 /// Where a live window opens: where the last one stood, at its size there, or centered at
@@ -229,12 +244,7 @@ pub(super) fn remember(dashboard: &LiveDashboard, cx: &mut App) {
         .remember_view(&dashboard.request.route, dashboard.range);
     store.current.remember_condense(dashboard.board.condense);
     if let Some(colors) = dashboard.files_app_colors() {
-        let kept = colors.board_kept();
-        // Sizes change with every reading, so the file takes them only as an App joins or leaves.
-        if store.current.app_colors != kept {
-            store.current.app_colors = kept;
-            store.current.app_sizes = colors.board_kept_sizes();
-        }
+        store.current.remember_colors(colors);
     }
     for (route, kept) in dashboard.board.kept_each() {
         store.current.remember_dashboard(route, kept);
@@ -317,6 +327,15 @@ impl Preferences {
             }
             // A selection names seconds of this run, which mean nothing to the next.
             Range::Between { .. } => {}
+        }
+    }
+
+    fn remember_colors(&mut self, colors: &AppColors) {
+        let kept = colors.board_kept();
+        // Sizes change with every reading, so the file takes them only as an App joins or leaves.
+        if self.app_colors != kept {
+            self.app_colors = kept;
+            self.app_sizes = colors.board_kept_sizes();
         }
     }
 

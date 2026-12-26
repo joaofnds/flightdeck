@@ -71,6 +71,9 @@ fn install_menu_bar_item(cx: &mut App) -> Result<(), String> {
         });
     })?;
 
+    let studio = crate::live_plot::stage::within(item.graph())?;
+    let recording = cx.global::<Background>().reopening.files.clone();
+    super::menu_bar::install(recording, studio, cx);
     cx.set_global(item);
     Ok(())
 }

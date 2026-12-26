@@ -31,7 +31,7 @@ pub use asked::{BoardAsked, board_asks, board_rankings};
 pub use kept::{COLORS_KEPT_BYTES_MAX, ColorsKept, SizesKept};
 use layers::{Layers, Sizes};
 use leaders::Leaders;
-use palette::{Layer, OWNERS_MAX, Palette};
+use palette::{AppsPalette, Layer, OWNERS_MAX, Palette};
 pub(super) use stack::{NO_OWNER_KEY, StackObservations, StackPoint};
 pub use stack::{REST_OF_MAC, owner_name};
 pub use table::{BoardApp, BoardTable, Opened, TABLE_MEASURES, TableList, TableListed};
@@ -158,7 +158,7 @@ impl Followed {
 /// each graph last drew, by the graph's id.
 #[derive(Clone)]
 pub(super) struct BoardColors {
-    apps: Palette,
+    apps: AppsPalette,
     parts: BTreeMap<String, Palette>,
     orders: BTreeMap<String, Order>,
     /// Whom each graph the table of Apps ranks draws, with what it split when they were ranked,
@@ -171,13 +171,13 @@ pub(super) struct BoardColors {
 
 impl Default for BoardColors {
     fn default() -> Self {
-        Self::with(Palette::of(&COLORS))
+        Self::with(AppsPalette::of(Palette::of(&COLORS)))
     }
 }
 
 impl BoardColors {
     /// The colors of a board that drew nothing yet, whose Apps have those of `apps`.
-    fn with(apps: Palette) -> Self {
+    fn with(apps: AppsPalette) -> Self {
         Self {
             apps,
             parts: BTreeMap::new(),
@@ -364,22 +364,21 @@ pub(super) fn board_apps_of(
     charts.collect()
 }
 
-/// The Apps of `points` ranked over wall seconds `shown`, whose plots show those from `first` on,
-/// none where the read took no Apps, as before its first reading. The charts and the table share
-/// one ranking, which costs more than either of them.
+/// The Apps of `points` ranked over wall seconds `shown` by each reading taken of them, whose plots
+/// show those from `first` on, none where the read took no Apps, as before its first reading. The
+/// charts and the table share one ranking, which costs more than either of them.
 pub fn board_ranked(
     points: &Points,
     shown: &Range<u64>,
     first: u64,
 ) -> Result<Option<BoardShown>, ReadError> {
-    let measures = app_measures();
-    let read = points.app_measures();
-    if !measures.iter().all(|measure| read.contains(measure)) {
+    let measures = points.app_measures();
+    if measures.is_empty() {
         return Ok(None);
     }
     let range = files_whole_spans(points, shown);
     let ranked = |seconds: Range<u64>| {
-        BoardRanks::each(measures.clone(), |measure| {
+        BoardRanks::each(measures.to_vec(), |measure| {
             points.ranked_apps_in(measure, seconds.clone())
         })
     };

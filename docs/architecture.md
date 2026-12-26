@@ -150,6 +150,12 @@ The window opened again, from the menu bar item or by opening the app, draws the
 before its first frame, then reads the files as any shown window does. A window that showed a
 recording the user opened shows the live recording when it opens again.
 
+The menu bar item reads the live recording's files apart from the window, so it shows the processor's
+last minute whether a window is open or not ([`live_menu_bar.rs`](../desktop/src/live_menu_bar.rs)).
+It reads them once every five seconds, when the recorder has written the last second of the graph's
+next point, and macOS moves the graph in between
+([Decision 6](chart-research.md#decisions)). Both read one set of App colors.
+
 ## Running as a launch agent
 
 launchd keeps the app running, and the app keeps collection running. The app runs from the user's

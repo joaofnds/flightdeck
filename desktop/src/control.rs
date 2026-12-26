@@ -394,8 +394,12 @@ async fn install_menu_bar(line: &str, cx: &mut gpui::AsyncApp) -> String {
 
     let command = match request {
         MenuBarRequest::Report => {
-            return success(&json!({"shown": controls.shown(), "items": controls.titles()}));
+            let graph = cx.update(|cx| crate::live_launch::menu_bar_report(cx));
+            return success(&json!({
+                "shown": controls.shown(), "items": controls.titles(), "graph": graph,
+            }));
         }
+        MenuBarRequest::Capture(path) => return answer(menu_bar_capture(&controls, &path)),
         MenuBarRequest::Click => controls.click(),
         MenuBarRequest::Pick(title) => controls.pick(&title),
     };
@@ -413,6 +417,13 @@ enum MenuBarRequest {
     Click,
     /// The menu's item with this title.
     Pick(String),
+    /// A picture of the item's graph as it stands now, saved at this path.
+    Capture(String),
+}
+
+fn menu_bar_capture(controls: &crate::menu_bar::Controls, path: &str) -> Result<Value, String> {
+    let picture = capture::save_view(controls.graph(), path)?;
+    Ok(json!({"path": path, "width": picture.width(), "height": picture.height()}))
 }
 
 fn menu_bar_request(words: &[&str]) -> Result<MenuBarRequest, String> {
@@ -423,7 +434,13 @@ fn menu_bar_request(words: &[&str]) -> Result<MenuBarRequest, String> {
             Some(title) if !title.is_empty() => Ok(MenuBarRequest::Pick(title.join(" "))),
             _ => Err("menu-bar pick needs an item's title".to_owned()),
         },
-        Some(other) => Err(format!("menu-bar takes click or pick TITLE, not {other:?}")),
+        Some("capture") => match words.get(2..) {
+            Some(path) if !path.is_empty() => Ok(MenuBarRequest::Capture(path.join(" "))),
+            _ => Err("menu-bar capture needs a path".to_owned()),
+        },
+        Some(other) => Err(format!(
+            "menu-bar takes click, pick TITLE or capture PATH, not {other:?}"
+        )),
     }
 }
 
@@ -1277,7 +1294,7 @@ const HELP: &[&str] = &[
     "controls [TEXT]",
     "press NAME | press #PLACE",
     "accessibility increment|decrement TITLE",
-    "menu-bar [click|pick TITLE]",
+    "menu-bar [click|pick TITLE|capture PATH]",
     "main-menu [pick TITLE]",
     "open-panel [cancel]",
     "reopen",

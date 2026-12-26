@@ -45,11 +45,11 @@ fn the_apps_have_their_colors_again_once_the_one_singled_out_is_let_go() {
 fn an_app_has_its_color_again_in_the_next_run() {
     // Goal: no App changes color because the user quit Flightdeck, whichever leads then.
     // Method: fill every color, keep them, and have the next run draw the Apps in reverse.
-    let mut colors = BoardColors::default();
+    let colors = BoardColors::default();
     let names = apps();
     colors.apps.give(&[stack(&names)]);
 
-    let mut next = BoardColors::of_kept(&colors.kept(), &colors.kept_sizes());
+    let next = BoardColors::of_kept(&colors.kept(), &colors.kept_sizes());
     let reversed: Vec<_> = names.iter().rev().cloned().collect();
     next.apps.give(&[stack(&reversed)]);
 
@@ -68,10 +68,30 @@ fn a_color_only_a_later_flightdeck_has_is_given_anew() {
     ];
     let kept = kept.map(|(name, color)| (name.to_owned(), color.to_owned()));
 
-    let mut colors = BoardColors::of_kept(&kept.into(), &SizesKept::new());
+    let colors = BoardColors::of_kept(&kept.into(), &SizesKept::new());
     colors.apps.give(&[stack(&[app("Mail"), app("Safari")])]);
 
     assert_eq!(colors.color((KeyKind::Bundle, b"Safari")), Some(COLORS[3]));
     assert_eq!(colors.color((KeyKind::Bundle, b"Mail")), Some(COLORS[0]));
     assert_eq!(colors.kept().len(), 2);
+}
+
+#[test]
+fn an_app_first_drawn_in_one_place_has_that_color_in_the_other() {
+    // Goal: the menu bar and the window never show one App in two colors, whichever draws it first.
+    // Method: have the board beside the window's draw an App, then have the window draw another
+    // before it, which would have taken the first color.
+    let window = BoardColors::default();
+    let beside = window.elsewhere();
+    let (node, rustc) = (app("node"), app("rustc"));
+
+    beside.apps.give(&[stack(std::slice::from_ref(&node))]);
+    window.apps.give(&[stack(&[rustc.clone(), node.clone()])]);
+
+    let both = [node, rustc];
+    assert_eq!(
+        colors_of(&window, &both),
+        [Some(COLORS[0]), Some(COLORS[1])]
+    );
+    assert_eq!(colors_of(&beside, &both), colors_of(&window, &both));
 }

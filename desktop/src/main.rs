@@ -52,6 +52,7 @@ mod live_time_navigation;
 mod live_timer;
 mod live_wake;
 mod menu_bar;
+mod menu_bar_graph;
 mod native_input;
 mod native_text;
 mod native_workflows;

@@ -26,7 +26,7 @@ use crate::data::Panel;
 use crate::live_graphs::{Graph, Graphs, shipped};
 use crate::live_hover::{Preview, Target};
 use crate::live_projection::files_projection::{
-    AppColors, ColorsKept, SizesKept, files_points_highest, files_points_mean, files_whole_spans,
+    AppColors, files_points_highest, files_points_mean, files_whole_spans,
 };
 use crate::live_projection::{
     AppKeyed, BesideLines, BoardLeaders, BoardTable, OwnersDrawn, PLOT_PIXELS, Shown, TableList,
@@ -851,13 +851,12 @@ impl LiveDashboard {
         Some(&self.files_chart_shown()?.app_colors)
     }
 
-    /// Gives each App of `colors`, which an earlier run drew, its color again once a chart draws
-    /// it, and has it as large as `sizes` has it.
-    pub(crate) fn files_colors_restore(&mut self, colors: &ColorsKept, sizes: &SizesKept) {
+    /// Gives each App the color it has in `colors`, which others draw from too.
+    pub(crate) fn files_colors_share(&mut self, colors: AppColors) {
         if let Some(chart) = &mut self.files_chart {
             assert!(chart.last_read == LastRead::Pending);
             assert!(!chart.work.pending());
-            chart.app_colors = AppColors::of_kept(colors, sizes);
+            chart.app_colors = colors;
         }
     }
 

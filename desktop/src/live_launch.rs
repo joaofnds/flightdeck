@@ -21,6 +21,8 @@ mod background;
 mod buffers;
 #[path = "collector_lifecycle_application.rs"]
 mod collection;
+#[path = "live_menu_bar.rs"]
+mod menu_bar;
 #[path = "live_preferences.rs"]
 mod preferences;
 #[path = "recording_process.rs"]
@@ -39,6 +41,8 @@ pub(crate) use collection::collector_status;
 pub use collection::{
     collector_cleanup, collector_notice, collector_progress, collector_runs, retry_collector,
 };
+#[cfg(feature = "automation")]
+pub(crate) use menu_bar::menu_bar_report;
 #[cfg(feature = "automation")]
 pub(crate) use recording_process::exited_unreaped;
 
@@ -291,9 +295,9 @@ fn create_dashboard(
         if restored {
             return;
         }
-        // Before the range has the files read, since a read under way holds colors of its own.
-        let (colors, sizes) = preferences::app_colors(cx);
-        dashboard.files_colors_restore(&colors, &sizes);
+        // Before the range has the files read, since a read under way holds the colors it began
+        // with.
+        dashboard.files_colors_share(preferences::colors(cx));
         dashboard.range_apply(range, cx);
         dashboard.board.condense = preferences::condense(cx);
         dashboard.native.notice = preferences::unread(cx);
