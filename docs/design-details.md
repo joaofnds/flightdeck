@@ -98,6 +98,9 @@ This document holds the rules they came down to. Check a page you build or chang
 - Keep each row where it is while the pointer moves among them or scrolls them, with its readings
   going on, and put them in order again once the pointer leaves or rests. Rows that changed places
   every other second had a press single out another App than the one aimed at.
+- Move a row only to pass one that says less. Rows that say the same keep the order they had, since
+  most of a graph's data reads under a tenth and changed places every second. Putting those by name
+  moved more rows still, each time one of them came to say more or less.
 - Show when each process ran as a bar on the graphs' clock.
 - Open details beside the list they came from, with at least the readings its columns give.
 - Make a pressed row lead to the graphs, and let Escape or a second press undo it.

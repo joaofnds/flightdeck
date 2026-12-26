@@ -1,4 +1,4 @@
-//! The places the table of Apps keeps for its rows while the pointer is among them.
+//! The order the table of Apps lists its rows in, which moves each no more than it has to.
 use recording_files::apps::KeyKind;
 
 use crate::live_board::Sort;
@@ -19,13 +19,12 @@ pub(crate) type Still = crate::live_still::Still<Ordered, AppKeyed>;
 
 impl Still {
     /// The places of `owners` in the order of `sort`, but those kept where they were. Those the
-    /// table keeps together are no owner, so they rank with none and end the list.
+    /// table keeps together are no owner, so they end the list.
     pub(crate) fn order(&self, sort: Sort, owners: &[BoardApp]) -> Vec<usize> {
         let mut order = sort.order(owners);
-        order.sort_by_key(|&index| {
-            let key = &owners[index].key;
-            (key.0 == KeyKind::Ungrouped, self.place(key))
-        });
+        let says = |owner: usize| sort.column.says(&owners[owner]);
+        self.arrange(&mut order, says, |owner| &owners[owner].key);
+        order.sort_by_key(|&owner| owners[owner].key.0 == KeyKind::Ungrouped);
         order
     }
 }

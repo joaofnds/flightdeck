@@ -508,6 +508,15 @@ impl Column {
         self.value(app).map(|value| value / unit)
     }
 
+    /// What the row of `app` says in this column.
+    pub(crate) fn says(self, app: &BoardApp) -> String {
+        if self == Self::Name {
+            app.name.clone()
+        } else {
+            self.reading(app)
+        }
+    }
+
     /// What the table says of `app` in this column, a dash where the recording holds no reading.
     pub(crate) fn reading(self, app: &BoardApp) -> String {
         // A process is one, so a mean below one would only say how much of the range it ran.

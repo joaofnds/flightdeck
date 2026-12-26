@@ -38,15 +38,13 @@ pub(crate) struct ChartInspector {
 }
 
 impl ChartInspector {
-    /// Puts the rows of `panel`, the chart the table reads over `range`, in order, but those the
-    /// pointer keeps where they are.
-    fn arrange(&mut self, panel: &Panel, range: Range) {
-        let holds = self.still.holds(Instant::now(), range);
-        self.lines = chart_data_lines(panel, &self.summaries, &self.still);
-        if holds {
-            let lines = self.lines.iter().map(|&line| &panel.lines[line]);
-            self.still.keep(lines.map(chart_data_key));
-        }
+    /// Puts the rows of `panel`, the chart the table reads over `range` in `format`, in order, but
+    /// those the pointer keeps where they are.
+    fn arrange(&mut self, (panel, format): (&Panel, ChartFormat), range: Range) {
+        self.still.settle(Instant::now(), range);
+        self.lines = chart_data_lines((panel, format), &self.summaries, &self.still);
+        let lines = self.lines.iter().map(|&line| &panel.lines[line]);
+        self.still.keep(lines.map(chart_data_key));
     }
 }
 
@@ -166,7 +164,8 @@ impl LiveDashboard {
             scroll,
             close_stop,
         };
-        inspector.arrange(panel, self.displayed_range());
+        let format = self.board_chart_format(panel);
+        inspector.arrange((panel, format), self.displayed_range());
         self.chart_inspector = Some(inspector);
         cx.notify();
     }
@@ -178,25 +177,23 @@ impl LiveDashboard {
         Some(&inspector.panel_id)
     }
 
+    /// Sums up the chart of the open table again, and closes a table whose chart the page has not
+    /// any more.
     pub(crate) fn refresh_chart_inspector(&mut self) {
         let view = self.view_window();
-        let range = self.displayed_range();
         let Some(inspector) = &mut self.chart_inspector else {
             return;
         };
 
         if let Some(panel) = chart_inspector_panel(&self.panels, &inspector.panel_id) {
             inspector.summaries = chart_summaries(panel, view);
-            inspector.arrange(panel, range);
-        } else {
-            self.chart_inspector = None;
         }
+        self.chart_inspector_arrange();
     }
 
     /// Tells the open table whether the pointer is in use `among` its rows, which keeps them where
     /// they are, or left them.
     fn chart_inspector_pointed(&mut self, among: bool) {
-        let range = self.displayed_range();
         let Some(inspector) = &mut self.chart_inspector else {
             return;
         };
@@ -206,9 +203,18 @@ impl LiveDashboard {
         } else {
             inspector.still.pointer_left();
         }
-        if let Some(panel) = chart_inspector_panel(&self.panels, &inspector.panel_id) {
-            inspector.arrange(panel, range);
-        }
+        self.chart_inspector_arrange();
+    }
+
+    /// Puts the rows of the open table in order, or closes it where the page has not its chart.
+    fn chart_inspector_arrange(&mut self) {
+        let inspector = self.chart_inspector.take();
+        self.chart_inspector = inspector.and_then(|mut inspector| {
+            let panel = chart_inspector_panel(&self.panels, &inspector.panel_id)?;
+            let format = self.board_chart_format(panel);
+            inspector.arrange((panel, format), self.displayed_range());
+            Some(inspector)
+        });
     }
 
     pub(crate) fn chart_inspector_overlay(
@@ -719,10 +725,10 @@ fn chart_data_gap_note(summaries: &[SampleSummary]) -> Option<String> {
 
 /// The lines of `panel` the table has a row for, from the top down: those of a stack of Apps with
 /// the whole first, then the Apps that did something in the range, the one with the highest mean
-/// first but for those `still` keeps, and what no App of them accounts for, and those of any other
+/// first but where `still` keeps them, and what no App of them accounts for, and those of any other
 /// chart as it draws them.
 fn chart_data_lines(
-    panel: &Panel,
+    (panel, format): (&Panel, ChartFormat),
     summaries: &[SampleSummary],
     still: &Still<Range, String>,
 ) -> Vec<usize> {
@@ -735,7 +741,8 @@ fn chart_data_lines(
     // An App nobody read comes after one that read nothing.
     let mean = |app: usize| summaries[app].mean.unwrap_or(f32::NEG_INFINITY);
     apps.sort_by(|&left, &right| mean(right).total_cmp(&mean(left)));
-    apps.sort_by_key(|&app| still.place(chart_data_key(&panel.lines[app])));
+    let says = |app: usize| format.in_column(summaries[app].mean);
+    still.arrange(&mut apps, says, |app| chart_data_key(&panel.lines[app]));
     let first = std::iter::once(whole);
 
     first.chain(apps).chain(owners..whole).collect()
@@ -1167,7 +1174,11 @@ mod tests {
         let cells = chart_data_cells(bun, String::new(), &summaries[0]);
 
         assert_eq!(
-            chart_data_lines(&panel, &summaries, &Still::default()),
+            chart_data_lines(
+                (&panel, of_the_mac(Format::Percent)),
+                &summaries,
+                &Still::default()
+            ),
             [3, 0, 2]
         );
         assert_eq!(cells[2], "20%");
@@ -1185,8 +1196,11 @@ mod tests {
     #[test]
     fn a_stack_of_apps_lists_the_largest_first_and_what_is_left_last() {
         // Goal: the App that used the most is read first, wherever its layer stands, and what no
-        // App of the graph accounts for is not among them, however large.
-        // Method: two Apps, the smaller one the lower layer, under more of the others.
+        // App of the graph accounts for is not among them, however large. Apps that read alike
+        // stay in the order they had.
+        // Method: three Apps, the largest the highest layer and the others a hundredth apart,
+        // under more of the others, once as the table opens and once where it listed the other
+        // of the two first.
         let mut panel = clocked_panel(1000, &[None, None]);
         let line = |name: &str, value: f32| {
             let mut line = panel.lines[0].clone();
@@ -1195,21 +1209,33 @@ mod tests {
             line
         };
         panel.lines = vec![
+            line("zsh", 5.01),
             line("bun", 5.0),
             line("rustc", 20.0),
             line("Other apps", 30.0),
             line("Rest of the Mac", 2.0),
-            line("Whole Mac", 57.0),
+            line("Whole Mac", 62.0),
         ];
-        panel.board.owners.count = 2;
+        panel.board.owners.count = 3;
 
         let summaries = chart_summaries(&panel, panel.window);
 
-        let lines = chart_data_lines(&panel, &summaries, &Still::default());
-        let names: Vec<&str> = lines.iter().map(|&line| &*panel.lines[line].name).collect();
+        let names = |still: &Still<_, _>| {
+            let of = (&panel, of_the_mac(Format::Percent));
+            let lines = chart_data_lines(of, &summaries, still).into_iter();
+            let names: Vec<&str> = lines.map(|line| &*panel.lines[line].name).collect();
+            names.join(", ")
+        };
+
+        let mut still = Still::default();
         assert_eq!(
-            names,
-            ["Whole Mac", "rustc", "bun", "Other apps", "Rest of the Mac"]
+            names(&still),
+            "Whole Mac, rustc, zsh, bun, Other apps, Rest of the Mac"
+        );
+        still.keep([&"bun".into(), &"zsh".into()]);
+        assert_eq!(
+            names(&still),
+            "Whole Mac, rustc, bun, zsh, Other apps, Rest of the Mac"
         );
     }
 

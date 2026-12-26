@@ -442,9 +442,9 @@ impl LiveDashboard {
         rows
     }
 
-    /// Keeps the rows where they are while the pointer is among them, whatever they read by now,
-    /// but for another range or second. A pointer that comes from a graph finds those of the second
-    /// it left, which make way for those of the range.
+    /// Settles where each row stands: where it stood while the pointer is among them, whatever it
+    /// reads by now, but for another range or second. A pointer that comes from a graph finds those
+    /// of the second it left, which make way for those of the range.
     pub(crate) fn board_table_keep(&mut self) {
         let ordered = Ordered {
             list: self.board_table_shows(),
@@ -453,14 +453,15 @@ impl LiveDashboard {
             second: self.files_board_table().and_then(|table| table.second),
         };
         let mut still = std::mem::take(&mut self.board.table.still);
-        if still.holds(Instant::now(), ordered)
-            && let Some(table) = self.files_board_table()
-        {
+        still.settle(Instant::now(), ordered);
+        if let Some(table) = self.files_board_table() {
             let opened = table.opened.values().map(Vec::as_slice);
+            let mut rows = Vec::new();
             for owners in table.owners(ordered.list).into_iter().chain(opened) {
                 let order = still.order(ordered.sort, owners);
-                still.keep(order.iter().map(|&index| &owners[index].key));
+                rows.extend(order.into_iter().map(|index| &owners[index].key));
             }
+            still.keep(rows);
         }
         self.board.table.still = still;
     }
