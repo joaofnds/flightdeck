@@ -21,7 +21,7 @@ const DIRECTIONS: [&str; 2] = ["#dcc79a", "#94876b"];
 const LAYERS: [&str; 4] = ["#949cac", "#6b7282", "#d3a75e", "#414754"];
 const PROCESSOR_HEAT: &str = "#ff9d5c";
 /// The opacity under a line that stands alone, and under each side of a mirrored graph.
-const FILL_ALONE: f32 = 0.13;
+pub(crate) const FILL_ALONE: f32 = 0.13;
 const FILL_MIRRORED: f32 = 0.55;
 
 /// What the recording says of the Mac that made it, each none before a file says it.
@@ -80,6 +80,8 @@ fn lines_drawn(
         })
         .collect();
     let units = lines[0].reading.units;
+    let limits = lines_limits((lines, stand), mac);
+    let installed = limits.last().filter(|_| memory_used_alone(lines));
     // The line to read first draws last, over the others.
     if stand == Stand::Apart {
         drawn.reverse();
@@ -96,7 +98,8 @@ fn lines_drawn(
         },
         board: BoardPlot {
             mirrored: stand == Stand::Mirrored || lines.iter().any(|line| line.reading.signed()),
-            limits: lines_limits((lines, stand), mac),
+            installed: installed.map(|installed| installed.top),
+            limits,
             ..plot(units)
         },
         ..graph_specification(graph, drawn)
@@ -161,7 +164,7 @@ fn cores_drawn(graph: &Graph, mac: Mac<'_>) -> Specification {
 }
 
 /// Where the axis of a graph of `lines` may end. What memory holds adds up to nearly all of it,
-/// so that stack ends where the memory installed does.
+/// so that stack ends where the memory installed does, and so does a line of all that is used.
 fn lines_limits((lines, stand): (&[NamedReading], Stand), mac: Mac<'_>) -> Vec<Limit> {
     let of_memory = lines.iter().all(|line| {
         matches!(
@@ -169,10 +172,16 @@ fn lines_limits((lines, stand): (&[NamedReading], Stand), mac: Mac<'_>) -> Vec<L
             Line::MemoryApp | Line::MemoryWired | Line::MemoryCompressed | Line::MemoryFileBacked
         )
     });
+    let holds_all = (of_memory && stand == Stand::Stacked) || memory_used_alone(lines);
     match mac.memory_bytes {
-        Some(installed) if of_memory && stand == Stand::Stacked => memory_limits(installed),
+        Some(installed) if holds_all => memory_limits(installed),
         _ => lines[0].reading.units.format.limits().to_vec(),
     }
+}
+
+/// Whether a graph of `lines` draws all the memory the Mac uses and nothing else.
+fn memory_used_alone(lines: &[NamedReading]) -> bool {
+    matches!(lines, [line] if line.reading.line == Line::MemoryUsed)
 }
 
 /// Where a graph of all the Mac's memory ends.

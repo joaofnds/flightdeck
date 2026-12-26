@@ -23,15 +23,15 @@ mod buffers;
 mod collection;
 #[path = "live_menu_bar.rs"]
 mod menu_bar;
+#[path = "live_popover.rs"]
+mod popover;
 #[path = "live_preferences.rs"]
 mod preferences;
 #[path = "recording_process.rs"]
 mod recording_process;
 
 #[cfg(feature = "automation")]
-pub(crate) use background::menu_bar_controls;
-#[cfg(feature = "automation")]
-pub(crate) use background::shown;
+pub(crate) use background::{live_window, menu_bar_controls, shown};
 #[cfg(feature = "automation")]
 pub(crate) use buffers::screen_buffers;
 #[cfg(feature = "automation")]
@@ -43,6 +43,8 @@ pub use collection::{
 };
 #[cfg(feature = "automation")]
 pub(crate) use menu_bar::menu_bar_report;
+#[cfg(feature = "automation")]
+pub(crate) use popover::{popover_report, popover_window};
 #[cfg(feature = "automation")]
 pub(crate) use recording_process::exited_unreaped;
 
@@ -219,7 +221,7 @@ fn open_window(opening: Opening, cx: &mut App) -> Result<(), String> {
         }
         dashboard.update(cx, |page, _| {
             // A window without layers has no charts, so this says why.
-            match crate::live_plot::stage::install(window) {
+            match crate::live_plot::stage::install(window, crate::live_board::ink::WINDOW) {
                 Ok(studio) => page.plots.draw_with(studio),
                 Err(error) => eprintln!("Flightdeck cannot draw its charts: {error}"),
             }

@@ -11,9 +11,10 @@ use recording_files::read::ReadingName;
 use super::preferences;
 #[cfg(feature = "automation")]
 use crate::data::Panel;
+use crate::live_minutes::MinutesError;
 use crate::live_plot::{Begin, Look, Motion, Plots, Shown, Studio, motion_reduced};
 use crate::menu_bar::MenuBarItem;
-use crate::menu_bar_graph::{GraphError, GraphRead, GraphReader, PLOT};
+use crate::menu_bar_graph::{GraphRead, GraphReader, PLOT};
 
 /// How often the colors given to new Apps are saved. A save waits for the disk, and a Mac that
 /// builds software starts new Apps all the time.
@@ -26,7 +27,7 @@ pub(super) struct MenuBarGraph {
     /// None while a read has it.
     reader: Option<GraphReader>,
     /// Why the last read failed, so that each reason is reported once.
-    failed: Option<GraphError>,
+    failed: Option<MinutesError>,
     /// The newest second read when the colors were last saved.
     colors_saved: Option<u64>,
     #[cfg(feature = "automation")]
@@ -79,7 +80,7 @@ pub(super) fn follow(now: SystemTime, appended: Option<u64>, cx: &mut App) {
 }
 
 /// Shows what `reader` read, and saves the colors it gave where the last save is long ago.
-fn follow_shows(reader: GraphReader, read: Result<Option<GraphRead>, GraphError>, cx: &mut App) {
+fn follow_shows(reader: GraphReader, read: Result<Option<GraphRead>, MinutesError>, cx: &mut App) {
     let motion = if motion_reduced(cx) {
         Motion::Steps
     } else {
@@ -165,7 +166,7 @@ pub(crate) fn menu_bar_report(cx: &App) -> Option<serde_json::Value> {
 
 /// When a read of the graph finds its next point whole. It counts by the recorder's ticks, a second
 /// apart, so it never reads while a second of the point is yet to be written.
-struct Schedule {
+pub(super) struct Schedule {
     point_seconds: u64,
     newest: Option<ReadingName>,
     /// The tick the recorder had written when the graph was last read.
@@ -173,7 +174,7 @@ struct Schedule {
 }
 
 impl Schedule {
-    fn new(point_seconds: u64) -> Self {
+    pub(super) fn new(point_seconds: u64) -> Self {
         assert!(point_seconds > 0);
         Self {
             point_seconds,
@@ -183,7 +184,7 @@ impl Schedule {
     }
 
     /// Whether to read now that the recorder has written its tick `appended`.
-    fn due(&self, appended: u64) -> bool {
+    pub(super) fn due(&self, appended: u64) -> bool {
         if self.asked == Some(appended) {
             return false;
         }
@@ -199,19 +200,19 @@ impl Schedule {
         written.is_none_or(|ticks| ticks >= next - end)
     }
 
-    fn asks(&mut self, appended: u64) {
+    pub(super) fn asks(&mut self, appended: u64) {
         self.asked = Some(appended);
     }
 
     /// Takes the newest reading that the read found, none where it found none.
-    fn read(&mut self, newest: Option<ReadingName>) {
+    pub(super) fn read(&mut self, newest: Option<ReadingName>) {
         self.newest = newest;
     }
 }
 
 /// How long after the epoch `now` is. A clock set before it reads as the epoch, where no recording
 /// has a reading.
-fn since_epoch(now: SystemTime) -> Duration {
+pub(super) fn since_epoch(now: SystemTime) -> Duration {
     now.duration_since(UNIX_EPOCH).unwrap_or(Duration::ZERO)
 }
 

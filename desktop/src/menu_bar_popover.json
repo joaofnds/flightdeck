@@ -1,0 +1,33 @@
+{
+  "graphs": [
+    {
+      "id": "popover-memory",
+      "title": "Memory",
+      "reading": "memory_used_bytes"
+    },
+    {
+      "id": "popover-temperature",
+      "title": "Temperature",
+      "reading": "cpu_celsius"
+    },
+    {
+      "id": "popover-fans",
+      "title": "Fans",
+      "reading": "fan_mean_rpm"
+    },
+    {
+      "id": "popover-disk",
+      "title": "Disk",
+      "reading": "storage.read_write_bps"
+    },
+    {
+      "id": "popover-network",
+      "title": "Network",
+      "lines": [
+        { "reading": "network_rx_bps", "name": "In" },
+        { "reading": "network_tx_bps", "name": "Out" }
+      ]
+    }
+  ],
+  "modules": []
+}

@@ -324,7 +324,7 @@ async fn install_answer(line: &str, cx: &mut gpui::AsyncApp) -> String {
         return success(&Value::Null);
     }
     if line.split_whitespace().next() == Some("menu-bar") {
-        return install_menu_bar(line, cx).await;
+        return menu_bar::answer(line, cx).await;
     }
     if line.split_whitespace().next().is_some_and(macos::takes) {
         return install_macos(line, cx).await;
@@ -378,72 +378,6 @@ async fn install_answer_closed(line: &str, cx: &mut gpui::AsyncApp) -> String {
     answer(result)
 }
 
-/// The reply to a `menu-bar` command, which drives the app's menu bar item, put in the menu bar
-/// first where the app left it out. macOS calls the item's actions outside any GPUI update, and
-/// they update the app, so they run here, between updates.
-async fn install_menu_bar(line: &str, cx: &mut gpui::AsyncApp) -> String {
-    let words: Vec<&str> = line.split_whitespace().take(WORDS_MAX).collect();
-    let request = match menu_bar_request(&words) {
-        Ok(request) => request,
-        Err(error) => return failure(&error),
-    };
-    let controls = match cx.update(crate::live_launch::menu_bar_controls) {
-        Ok(controls) => controls,
-        Err(error) => return failure(&error),
-    };
-
-    let command = match request {
-        MenuBarRequest::Report => {
-            let graph = cx.update(|cx| crate::live_launch::menu_bar_report(cx));
-            return success(&json!({
-                "shown": controls.shown(), "items": controls.titles(), "graph": graph,
-            }));
-        }
-        MenuBarRequest::Capture(path) => return answer(menu_bar_capture(&controls, &path)),
-        MenuBarRequest::Click => controls.click(),
-        MenuBarRequest::Pick(title) => controls.pick(&title),
-    };
-    match command {
-        Ok(crate::menu_bar::Command::Show) => answer(install_shown(cx).await),
-        Ok(crate::menu_bar::Command::Quit) => success(&Value::Null),
-        Err(error) => failure(&error),
-    }
-}
-
-/// What a `menu-bar` command asks of the item.
-enum MenuBarRequest {
-    /// Whether the item stands in the menu bar, and its menu's items.
-    Report,
-    Click,
-    /// The menu's item with this title.
-    Pick(String),
-    /// A picture of the item's graph as it stands now, saved at this path.
-    Capture(String),
-}
-
-fn menu_bar_capture(controls: &crate::menu_bar::Controls, path: &str) -> Result<Value, String> {
-    let picture = capture::save_view(controls.graph(), path)?;
-    Ok(json!({"path": path, "width": picture.width(), "height": picture.height()}))
-}
-
-fn menu_bar_request(words: &[&str]) -> Result<MenuBarRequest, String> {
-    match words.get(1).copied() {
-        None => Ok(MenuBarRequest::Report),
-        Some("click") => Ok(MenuBarRequest::Click),
-        Some("pick") => match words.get(2..) {
-            Some(title) if !title.is_empty() => Ok(MenuBarRequest::Pick(title.join(" "))),
-            _ => Err("menu-bar pick needs an item's title".to_owned()),
-        },
-        Some("capture") => match words.get(2..) {
-            Some(path) if !path.is_empty() => Ok(MenuBarRequest::Capture(path.join(" "))),
-            _ => Err("menu-bar capture needs a path".to_owned()),
-        },
-        Some(other) => Err(format!(
-            "menu-bar takes click, pick TITLE or capture PATH, not {other:?}"
-        )),
-    }
-}
-
 /// Opens the closed window again, and answers once macOS reports it shown.
 async fn install_reopened(cx: &mut gpui::AsyncApp) -> String {
     if let Err(error) = cx.update(crate::live_launch::shown) {
@@ -480,9 +414,7 @@ fn install_context(
 
 /// The app's window, where it has one.
 fn install_window(cx: &App) -> Option<gpui::WindowHandle<LiveDashboard>> {
-    let window = cx.windows().first().copied()?;
-
-    window.downcast::<LiveDashboard>()
+    crate::live_launch::live_window(cx)
 }
 
 /// The reply to one command, or none once the window is gone.
@@ -1295,6 +1227,7 @@ const HELP: &[&str] = &[
     "press NAME | press #PLACE",
     "accessibility increment|decrement TITLE",
     "menu-bar [click|pick TITLE|capture PATH]",
+    "menu-bar popover [move X Y|click X Y|exit X Y|key KEYSTROKE|capture PATH]",
     "main-menu [pick TITLE]",
     "open-panel [cancel]",
     "reopen",
@@ -1686,6 +1619,8 @@ pub mod installed;
 
 #[path = "control_macos.rs"]
 mod macos;
+#[path = "control_menu_bar.rs"]
+mod menu_bar;
 
 #[path = "control_film.rs"]
 mod film;

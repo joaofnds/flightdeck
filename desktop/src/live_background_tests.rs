@@ -137,8 +137,8 @@ fn showing_with_the_window_open_opens_no_second_window(cx: &mut TestAppContext) 
 
 #[cfg(feature = "automation")]
 #[gpui::test]
-fn a_click_on_the_menu_bar_icon_times_its_show_from_the_click(cx: &mut TestAppContext) {
-    // Goal: the app's own show of its window, which a click on the menu bar icon makes, begins
+fn a_show_from_the_menu_bar_is_timed_from_the_click(cx: &mut TestAppContext) {
+    // Goal: the app's own show of its window, which Open in the menu bar makes, begins
     // its measurement epoch as it shows the window, since a frame may draw before macOS reports
     // the show, and that report begins no second epoch. Method: open the window and turn
     // measurements on, show it as a click does and read the epoch count, then report the show as

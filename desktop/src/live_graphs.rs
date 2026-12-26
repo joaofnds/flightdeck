@@ -260,6 +260,12 @@ impl Graphs {
         Self(self.graph(id).cloned().into_iter().collect())
     }
 
+    /// These graphs, and after them those of `others`.
+    pub(crate) fn with(mut self, others: &Self) -> Self {
+        self.0.extend_from_slice(&others.0);
+        self
+    }
+
     pub(crate) fn graph(&self, id: &str) -> Option<&Graph> {
         self.iter().find(|graph| graph.id == id)
     }

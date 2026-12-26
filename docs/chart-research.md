@@ -929,6 +929,15 @@ things follow, the last two by inference:
      colors of new Apps are saved every ten minutes and at quit, since saving them at each read
      waited for the disk.
 
+   A click on it opens [its popover](../desktop/src/menu_bar_popover.rs), which the owner saw with the
+   graph. It draws the last five minutes the same way in 300 by 76 points, with the time at both ends
+   and the readings in words.
+   - It names the five Apps that used the most, on average or in the second under the pointer, since
+     its graph has as many layers as the window's and no room for their key.
+   - Memory, temperature, fans, disk and network have one line each. Disk and network draw the sum of
+     what went both ways, since two lines in 18 points of height read as one.
+   - While it stood open with the window closed, the app took 0.6% of a core on the same Mac.
+
 Ideas from the sources not yet tried: a rate cue beside the current value, and a normal range drawn
 behind the trend.
 

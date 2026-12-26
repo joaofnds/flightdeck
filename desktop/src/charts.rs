@@ -64,6 +64,17 @@ pub fn plot_bounds(bounds: Bounds<Pixels>) -> Bounds<Pixels> {
     )
 }
 
+/// The box the plot draws in, which keeps room above and right of the plot for its strokes.
+pub(crate) fn plot_area(plot: Bounds<Pixels>) -> Bounds<Pixels> {
+    Bounds::new(
+        point(plot.left() - PLOT_INSETS.left, plot.top() - PLOT_INSETS.top),
+        size(
+            plot.size.width + PLOT_INSETS.left + PLOT_INSETS.right,
+            plot.size.height + PLOT_INSETS.top + PLOT_INSETS.bottom,
+        ),
+    )
+}
+
 #[must_use]
 pub fn color(value: &str) -> u32 {
     match u32::from_str_radix(value.trim_start_matches('#'), 16) {

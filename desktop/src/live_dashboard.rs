@@ -32,7 +32,7 @@ pub(crate) fn observe_visibility(
 }
 
 impl LiveDashboard {
-    /// Shows the window as the app's own show, which a click on the menu bar icon makes: puts
+    /// Shows the window as the app's own show, which Open in the menu bar makes: puts
     /// the app in the Dock, begins the show's measurement epoch, brings the window forward and
     /// makes the app active.
     pub(crate) fn window_show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -857,7 +857,7 @@ impl LiveDashboard {
             .on_mouse_exit(cx.listener(|this, _: &gpui::MouseExitEvent, _, cx| {
                 this.pointer_left_window(cx);
             }))
-            .child(self.plots.ground())
+            .child(self.plots.ground(crate::live_board::ink::WINDOW))
             .child(
                 div()
                     .flex_shrink_0()
@@ -931,6 +931,12 @@ impl LiveDashboard {
 
     fn newest_followed(&self) -> bool {
         self.request.second.is_none() && self.drag.is_none()
+    }
+}
+
+impl crate::live_plot::Page for LiveDashboard {
+    fn plots(&self) -> &crate::live_plot::Plots {
+        &self.plots
     }
 }
 

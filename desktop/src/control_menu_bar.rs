@@ -1,0 +1,160 @@
+//! `menu-bar`, which drives the app's item in the menu bar and the popover a click on it opens.
+use gpui::{AnyWindowHandle, AsyncApp};
+use serde_json::{Value, json};
+
+use super::{
+    READING_POLL, READING_POLLS_MAX, SETTLE, WORDS_MAX, aside, capture, execute_key, failure,
+    install_shown, pointer, window_park, word,
+};
+use crate::live_launch::{menu_bar_controls, menu_bar_report, popover_report, popover_window};
+use crate::menu_bar::{Command, Controls};
+
+const POPOVER_CLOSED: &str = "the popover is closed; open it with menu-bar click";
+
+/// What a `menu-bar` command asks of the item.
+enum Request {
+    /// Whether the item stands in the menu bar, its menu's items, and what it shows.
+    Report,
+    Click,
+    /// The menu's item with this title.
+    Pick(String),
+    /// A picture of the item's graph as it stands now, saved at this path.
+    Capture(String),
+    Popover(Vec<String>),
+}
+
+/// The reply to the `menu-bar` command in `line`. The item is put in the menu bar first where the
+/// app left it out. macOS calls the item's actions outside any GPUI update, and they update the
+/// app, so they run here, between updates.
+pub(super) async fn answer(line: &str, cx: &mut AsyncApp) -> String {
+    let words: Vec<&str> = line.split_whitespace().take(WORDS_MAX).collect();
+    let request = match request(&words) {
+        Ok(request) => request,
+        Err(error) => return failure(&error),
+    };
+    if let Request::Popover(words) = &request {
+        let words: Vec<&str> = words.iter().map(String::as_str).collect();
+        return super::answer(popover(&words, cx).await);
+    }
+    let controls = match cx.update(menu_bar_controls) {
+        Ok(controls) => controls,
+        Err(error) => return failure(&error),
+    };
+
+    super::answer(match request {
+        Request::Report => Ok(report(&controls, cx)),
+        Request::Capture(path) => capture_graph(&controls, &path),
+        Request::Click => match controls.click() {
+            Ok(()) => clicked(cx).await,
+            Err(error) => Err(error),
+        },
+        Request::Pick(title) => match controls.pick(&title) {
+            Ok(Command::Show) => install_shown(cx).await,
+            Ok(Command::Quit) => Ok(Value::Null),
+            Ok(Command::Popover) => unreachable!("no item of the menu opens the popover"),
+            Err(error) => Err(error),
+        },
+        Request::Popover(_) => unreachable!("the popover was asked above"),
+    })
+}
+
+fn request(words: &[&str]) -> Result<Request, String> {
+    let rest = words.get(2..).unwrap_or_default();
+    match words.get(1).copied() {
+        None => Ok(Request::Report),
+        Some("click") => Ok(Request::Click),
+        Some("pick") if rest.is_empty() => Err("menu-bar pick needs an item's title".to_owned()),
+        Some("pick") => Ok(Request::Pick(rest.join(" "))),
+        Some("capture") if rest.is_empty() => Err("menu-bar capture needs a path".to_owned()),
+        Some("capture") => Ok(Request::Capture(rest.join(" "))),
+        Some("popover") => {
+            let words = rest.iter().map(|word| (*word).to_owned());
+            Ok(Request::Popover(words.collect()))
+        }
+        Some(other) => Err(format!(
+            "menu-bar takes click, pick TITLE, capture PATH or popover, not {other:?}"
+        )),
+    }
+}
+
+fn report(controls: &Controls, cx: &AsyncApp) -> Value {
+    let (graph, popover) = cx.update(|cx| (menu_bar_report(cx), popover_report(cx)));
+    json!({
+        "shown": controls.shown(),
+        "items": controls.titles(),
+        "graph": graph,
+        "popover": popover,
+    })
+}
+
+fn capture_graph(controls: &Controls, path: &str) -> Result<Value, String> {
+    let picture = capture::save_view(controls.graph(), path)?;
+    Ok(json!({"path": path, "width": picture.width(), "height": picture.height()}))
+}
+
+/// What the popover a click opened shows, null where the click closed it. The popover of a
+/// controlled app opens hidden, so it is stood out of the user's way first.
+async fn clicked(cx: &mut AsyncApp) -> Result<Value, String> {
+    let Some(window) = cx.update(|cx| popover_window(cx)) else {
+        return Ok(Value::Null);
+    };
+    // macOS tells a window at once that it moved, which GPUI hears only outside its updates.
+    let shown = update(window, cx, |window, _| aside::platform_window(window))?;
+    aside::stand_hidden(&shown)?;
+    update(window, cx, |window, cx| {
+        // macOS tells a window that comes on the screen where the real pointer is.
+        window_park(window, cx);
+        Ok(())
+    })?;
+
+    for _ in 0..READING_POLLS_MAX {
+        if update(window, cx, |window, _| Ok(window.is_visible()))? {
+            return popover_settled(cx).await;
+        }
+        cx.background_executor().timer(READING_POLL).await;
+    }
+    Err("macOS did not show the popover".into())
+}
+
+/// Carries out `words` in the popover, and answers what it shows then, null where they closed it.
+async fn popover(words: &[&str], cx: &mut AsyncApp) -> Result<Value, String> {
+    let window = cx.update(|cx| popover_window(cx)).ok_or(POPOVER_CLOSED)?;
+    match words {
+        [] => {}
+        ["capture"] => return Err("menu-bar popover capture needs a path".into()),
+        ["capture", path @ ..] => {
+            let path = path.join(" ");
+            return update(window, cx, |window, _| {
+                let picture = capture::window_picture(capture::window_number(window)?);
+                let picture = picture.ok_or("macOS gave no picture of the popover")?;
+                let picture = capture::saved(capture::pixels(&picture, 1)?, &path)?;
+                let (width, height) = (picture.width(), picture.height());
+                Ok(json!({"path": path, "width": width, "height": height}))
+            });
+        }
+        ["key", ..] => {
+            update(window, cx, |window, cx| {
+                execute_key(word(words, 1)?, window, cx)
+            })?;
+        }
+        _ => {
+            update(window, cx, |window, cx| pointer(words, window, cx))?;
+        }
+    }
+    popover_settled(cx).await
+}
+
+/// What the popover shows once it has drawn what it was last told, null where it closed.
+async fn popover_settled(cx: &mut AsyncApp) -> Result<Value, String> {
+    cx.background_executor().timer(SETTLE).await;
+    Ok(cx.update(|cx| popover_report(cx)).unwrap_or(Value::Null))
+}
+
+fn update<T>(
+    window: AnyWindowHandle,
+    cx: &mut AsyncApp,
+    change: impl FnOnce(&mut gpui::Window, &mut gpui::App) -> Result<T, String>,
+) -> Result<T, String> {
+    let changed = window.update(cx, |_, window, cx| change(window, cx));
+    changed.map_err(|_| POPOVER_CLOSED.to_owned())?
+}

@@ -1,6 +1,7 @@
 //! Flightdeck's item in the macOS menu bar. GPUI has no menu bar item of its own, so this
 //! drives the macOS status bar directly.
 
+use gpui::{Bounds, Pixels, Size, point, px, size};
 use num_traits::ToPrimitive;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, Sel};
@@ -12,7 +13,7 @@ use objc2_app_kit::{
 };
 use objc2_core_foundation::{CGFloat, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::CGColor;
-use objc2_foundation::{NSArray, NSString};
+use objc2_foundation::{NSArray, NSNumber, NSString};
 
 use crate::menu_bar_graph::PLOT;
 
@@ -27,8 +28,20 @@ const GROUND_ALPHA: CGFloat = 0.14;
 /// What the user asked of the menu bar item.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
+    /// To open what stands under the item, or to close it.
+    Popover,
     Show,
     Quit,
+}
+
+/// Where the item stands on its screen.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Place {
+    /// What macOS knows the screen by.
+    pub display: u64,
+    pub screen: Size<Pixels>,
+    /// Counted from the upper left corner of the screen.
+    pub item: Bounds<Pixels>,
 }
 
 /// The item while it stands in the menu bar. Dropping it removes it from the bar.
@@ -42,9 +55,9 @@ pub struct MenuBarItem {
 }
 
 impl MenuBarItem {
-    /// Puts the item in the menu bar. A click shows the window, and a right click or a
-    /// Control-click opens a menu that can also quit. macOS calls `on_command` on the main
-    /// thread, outside any GPUI update.
+    /// Puts the item in the menu bar. A click opens the popover under it, and a right click or a
+    /// Control-click opens a menu that shows the window or quits. macOS calls `on_command` on the
+    /// main thread, outside any GPUI update.
     pub fn new(on_command: impl Fn(Command) + 'static) -> Result<Self, String> {
         let main_thread =
             MainThreadMarker::new().ok_or("The menu bar item must be made on the main thread")?;
@@ -107,6 +120,30 @@ impl MenuBarItem {
         scale.and_then(|scale| scale.to_f32()).unwrap_or(1.0)
     }
 
+    /// Where the item stands, none while macOS shows it on no screen or has yet to put it in the
+    /// menu bar, below which a new item is for a moment.
+    pub fn place(&self) -> Option<Place> {
+        let window = self.graph.window()?;
+        let screen = window.screen()?;
+        let number = NSString::from_str("NSScreenNumber");
+        let number = screen.deviceDescription().objectForKey(&number)?;
+        let number = number.downcast::<NSNumber>().ok()?;
+        let (item, screen) = (window.frame(), screen.frame());
+        let length = |points: CGFloat| points.to_f32().map(px);
+        // AppKit counts up from the bottom of the screen.
+        let top = (screen.origin.y + screen.size.height) - (item.origin.y + item.size.height);
+        let corner = point(length(item.origin.x - screen.origin.x)?, length(top)?);
+        let sides = |sides: CGSize| Some(size(length(sides.width)?, length(sides.height)?));
+        if top >= item.size.height {
+            return None;
+        }
+        Some(Place {
+            display: u64::from(number.unsignedIntValue()),
+            screen: sides(screen.size)?,
+            item: Bounds::new(corner, sides(item.size)?),
+        })
+    }
+
     /// The item as a command drives it, which it clicks or picks from outside any GPUI update,
     /// as macOS does.
     #[cfg(feature = "automation")]
@@ -162,8 +199,8 @@ impl Controls {
         titles
     }
 
-    /// Clicks the item as a left click does, which shows the window.
-    pub fn click(&self) -> Result<Command, String> {
+    /// Clicks the item as a left click does, which opens the popover or closes it.
+    pub fn click(&self) -> Result<(), String> {
         let main_thread =
             MainThreadMarker::new().ok_or("The menu bar item is clicked on the main thread")?;
         let button = self
@@ -171,7 +208,7 @@ impl Controls {
             .button(main_thread)
             .ok_or("The menu bar item has no button")?;
         unsafe { button.performClick(None) };
-        Ok(Command::Show)
+        Ok(())
     }
 
     /// Picks the menu's item titled `title`, as the user does once the menu is open, and says
@@ -322,7 +359,7 @@ define_class!(
             if wants_menu {
                 self.open_menu();
             } else {
-                (self.ivars().on_command)(Command::Show);
+                (self.ivars().on_command)(Command::Popover);
             }
         }
 

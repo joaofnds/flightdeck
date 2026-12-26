@@ -174,10 +174,12 @@ fn tick(entity: &WeakEntity<LiveDashboard>, cx: &mut App) {
     menu_bar_follow(cx);
 }
 
-/// Has the menu bar show what the recorder has written since the last tick.
+/// Has the menu bar, and what a click there opened, show what the recorder has written since the
+/// last tick.
 fn menu_bar_follow(cx: &mut App) {
     let appended = collector_progress(cx).map(|progress| progress.appended);
     super::menu_bar::follow(std::time::SystemTime::now(), appended, cx);
+    super::popover::follow(appended, cx);
 }
 
 fn dashboard_tick(dashboard: &mut LiveDashboard, cx: &mut Context<LiveDashboard>) {

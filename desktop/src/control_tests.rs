@@ -153,7 +153,7 @@ fn a_hidden_window_that_ignores_macos_draws_a_frame_for_a_command(cx: &mut TestA
 
 #[gpui::test]
 fn show_times_from_the_show_it_makes(cx: &mut TestAppContext) {
-    // Goal: `show` shows the window as a click on the menu bar icon does, so its epoch begins as
+    // Goal: `show` shows the window as Open in the menu bar does, so its epoch begins as
     // it shows the window, before macOS's report of the show, which may come after the frame
     // that read the page's readings, and that report begins no second epoch. Method: send
     // profile-resume, then `show`, and read the epoch count; then report the show as macOS does
@@ -927,8 +927,10 @@ macro_rules! menu_bar_refusal_cases {
 menu_bar_refusal_cases! {
     menu_bar_refuses_a_pick_with_no_title: "menu-bar pick", "menu-bar pick needs an item's title";
     menu_bar_refuses_what_it_does_not_take:
-        "menu-bar wave", "menu-bar takes click, pick TITLE or capture PATH, not \"wave\"";
+        "menu-bar wave", "menu-bar takes click, pick TITLE, capture PATH or popover, not \"wave\"";
     menu_bar_refuses_a_picture_with_no_path: "menu-bar capture", "menu-bar capture needs a path";
+    menu_bar_refuses_to_drive_a_closed_popover:
+        "menu-bar popover move 10 10", "the popover is closed; open it with menu-bar click";
 }
 
 #[gpui::test]

@@ -216,8 +216,7 @@ fn reopen(main: MainThreadMarker, cx: &mut AsyncApp) -> Result<Value, String> {
     let application = NSApplication::sharedApplication(main);
     let delegate = application.delegate().ok_or("the app has no delegate")?;
     let shows = cx.update(|cx: &mut App| {
-        let window = cx.windows().first().copied();
-        window.is_some_and(|window| {
+        install_window(cx).is_some_and(|window| {
             window
                 .update(cx, |_, window, _| window.is_visible())
                 .unwrap_or(false)

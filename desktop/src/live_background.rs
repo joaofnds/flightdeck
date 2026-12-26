@@ -4,8 +4,9 @@
 
 use std::path::PathBuf;
 
-use gpui::{ActivationPolicy, App, Entity, Global};
+use gpui::{ActivationPolicy, App, Entity, Global, WindowHandle};
 
+use super::popover;
 use crate::live_dashboard::LiveDashboard;
 use crate::menu_bar::{Command, MenuBarItem};
 
@@ -48,14 +49,26 @@ pub(super) fn install(reopening: Reopening, cx: &mut App) {
     })
     .detach();
     cx.on_window_closed(|cx, _window_id| {
-        if cx.windows().is_empty() {
+        if live_window(cx).is_none() {
             cx.set_activation_policy(ActivationPolicy::Accessory);
         }
     })
     .detach();
 }
 
-/// Puts Flightdeck in the menu bar, where a click shows the window and its menu quits.
+/// The live window, none while the user has it closed. The popover is a window of its own.
+pub fn live_window(cx: &App) -> Option<WindowHandle<LiveDashboard>> {
+    let windows = cx.windows();
+    let mut live = windows.iter().filter_map(gpui::AnyWindowHandle::downcast);
+    live.next()
+}
+
+/// What a live window needs to open again, and the popover to read the same recording.
+pub(super) fn reopening(cx: &App) -> &Reopening {
+    &cx.global::<Background>().reopening
+}
+
+/// Puts Flightdeck in the menu bar, where a click opens the popover and its menu quits.
 pub(super) fn install_menu_bar(cx: &mut App) {
     if let Err(error) = install_menu_bar_item(cx) {
         eprintln!("Flightdeck menu bar item failed: {error}");
@@ -66,13 +79,17 @@ fn install_menu_bar_item(cx: &mut App) -> Result<(), String> {
     let application = cx.to_async();
     let item = MenuBarItem::new(move |command| {
         application.update(|cx| match command {
-            Command::Show => show(cx),
+            Command::Popover => popover::toggle(cx),
+            Command::Show => {
+                popover::close(cx);
+                show(cx);
+            }
             Command::Quit => cx.quit(),
         });
     })?;
 
     let studio = crate::live_plot::stage::within(item.graph())?;
-    let recording = cx.global::<Background>().reopening.files.clone();
+    let recording = reopening(cx).files.clone();
     super::menu_bar::install(recording, studio, cx);
     cx.set_global(item);
     Ok(())
@@ -115,20 +132,26 @@ pub fn show(cx: &mut App) {
 
 /// Brings the live window forward as `show` does, and says why where it could not.
 pub fn shown(cx: &mut App) -> Result<(), String> {
-    let Some(window) = cx.windows().first().copied() else {
+    let Some(window) = live_window(cx) else {
         cx.set_activation_policy(ActivationPolicy::Regular);
         let reopened = reopen(cx).map_err(|error| format!("Reopen Flightdeck window: {error}"));
         cx.activate(true);
         return reopened;
     };
 
-    match window.downcast::<LiveDashboard>() {
-        Some(window) => window
-            .update(cx, |dashboard, window, cx| {
-                dashboard.window_show(window, cx);
-            })
-            .map_err(|error| format!("Show Flightdeck window: {error}")),
-        None => Err("Show Flightdeck window: the window is not the live window".to_owned()),
+    let shown = window.update(cx, |dashboard, window, cx| {
+        dashboard.window_show(window, cx);
+    });
+    shown.map_err(|error| format!("Show Flightdeck window: {error}"))
+}
+
+/// Brings the live window forward as `show` does, and has it hold `second`.
+pub(super) fn show_second(second: u64, cx: &mut App) {
+    show(cx);
+    let held = live_window(cx)
+        .map(|window| window.update(cx, |dashboard, _, cx| dashboard.show_second(second, cx)));
+    if let Some(Err(error)) = held {
+        eprintln!("Hold a second in the Flightdeck window: {error}");
     }
 }
 

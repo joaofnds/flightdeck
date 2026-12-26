@@ -64,7 +64,7 @@ pub(super) fn save_view(view: &NSView, path: &str) -> Result<image::RgbaImage, S
     saved(pixels, path)
 }
 
-fn saved(pixels: image::RgbaImage, path: &str) -> Result<image::RgbaImage, String> {
+pub(super) fn saved(pixels: image::RgbaImage, path: &str) -> Result<image::RgbaImage, String> {
     pixels
         .save(path)
         .map_err(|error| format!("{path}: {error}"))?;

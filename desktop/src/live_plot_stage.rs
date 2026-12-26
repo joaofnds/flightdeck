@@ -184,11 +184,11 @@ struct Clip {
 }
 
 /// Has the charts of `window` drawn on layers under what the window draws, which leaves them in
-/// view wherever it draws nothing.
-pub(crate) fn install(window: &Window) -> Result<Studio, String> {
+/// view wherever it draws nothing. Under both lies the window's ground, in `ink`.
+pub(crate) fn install(window: &Window, ink: u32) -> Result<Studio, String> {
     let main_thread = MainThreadMarker::new().ok_or("a chart moves on the main thread")?;
     let view = window_view(window)?;
-    clear(window, &view)?;
+    clear(window, &view, ink)?;
     let beneath = beneath(&view, main_thread)?;
     studio(&view, &beneath, main_thread)
 }
@@ -540,13 +540,13 @@ fn beneath(view: &NSView, main_thread: MainThreadMarker) -> Result<Retained<CALa
         .ok_or_else(|| "macOS gave a view no layer".into())
 }
 
-/// Has macOS put the window's drawing over what lies beneath it, on a ground of the window's own
-/// color. The window stays opaque, so nothing behind it is drawn.
-fn clear(window: &Window, view: &NSView) -> Result<(), String> {
+/// Has macOS put the window's drawing over what lies beneath it, on a ground of `ink`. The window
+/// stays opaque, so nothing behind it is drawn.
+fn clear(window: &Window, view: &NSView, ink: u32) -> Result<(), String> {
     window.set_background_appearance(gpui::WindowBackgroundAppearance::Transparent);
     let shown = view.window().ok_or("the view stands in no window")?;
     shown.setOpaque(true);
-    let ink = gpui::rgb(ink::WINDOW);
+    let ink = gpui::rgb(ink);
     let [red, green, blue] = [ink.r, ink.g, ink.b].map(CGFloat::from);
     let color = NSColor::colorWithSRGBRed_green_blue_alpha(red, green, blue, 1.0);
     shown.setBackgroundColor(Some(&color));

@@ -23,8 +23,24 @@ thread_local! {
 /// Stands `window` past the right edge of the rightmost screen, on top of every other window and
 /// in every space, so that nothing there covers what is left of it.
 pub(super) fn show(window: &Window) -> Result<(), String> {
-    let main = MainThreadMarker::new().ok_or("a command runs off the main thread")?;
     let shown = platform_window(window)?;
+    let before = shown.frame().origin;
+    stand(&shown)?;
+    BEFORE.with(|place| place.set(place.get().or(Some(before))));
+    Ok(())
+}
+
+/// Stands the window `shown` there where it opened hidden. One on the screen stays where it is, as
+/// the popover of an app that somebody uses does.
+pub(super) fn stand_hidden(shown: &NSWindow) -> Result<(), String> {
+    if shown.isVisible() {
+        return Ok(());
+    }
+    stand(shown)
+}
+
+fn stand(shown: &NSWindow) -> Result<(), String> {
+    let main = MainThreadMarker::new().ok_or("a command runs off the main thread")?;
     let screens = NSScreen::screens(main);
     let screens = screens.iter().map(|screen| screen.frame());
     let rightmost = screens.max_by(|one, other| {
@@ -33,7 +49,6 @@ pub(super) fn show(window: &Window) -> Result<(), String> {
     });
     let screen = rightmost.ok_or("the Mac has no screen")?;
 
-    let before = shown.frame().origin;
     let aside = NSPoint::new(screen.origin.x + screen.size.width - SHOWN, screen.origin.y);
     // macOS brings a window it puts in order onto the screen, so only one that already is there can
     // go past its edge. It stays clear until it has.
@@ -47,7 +62,6 @@ pub(super) fn show(window: &Window) -> Result<(), String> {
     );
     shown.setFrameOrigin(aside);
     shown.setAlphaValue(1.0);
-    BEFORE.with(|place| place.set(place.get().or(Some(before))));
     Ok(())
 }
 
@@ -64,7 +78,7 @@ pub(super) fn end(window: &Window) -> Result<(), String> {
     Ok(())
 }
 
-fn platform_window(window: &Window) -> Result<Retained<NSWindow>, String> {
+pub(super) fn platform_window(window: &Window) -> Result<Retained<NSWindow>, String> {
     let view = crate::live_plot::stage::window_view(window)?;
     view.window().ok_or_else(|| "the window has no view".into())
 }

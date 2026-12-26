@@ -156,6 +156,12 @@ It reads them once every five seconds, when the recorder has written the last se
 next point, and macOS moves the graph in between
 ([Decision 6](chart-research.md#decisions)). Both read one set of App colors.
 
+A click on the item opens a [popover](../desktop/src/live_popover.rs), a window of its own that takes
+the keys without bringing the app forward. It reads the last five minutes once a second while it is
+open and nothing while it is closed. It opens once its first read is done, or after 200 ms where the
+disk is busy. A press on its graph opens the live window holding that second, over the range the user
+follows where the range they left it on lacks the second.
+
 ## Running as a launch agent
 
 launchd keeps the app running, and the app keeps collection running. The app runs from the user's
@@ -241,7 +247,7 @@ which can only bring the window forward or end an open early.
 
 **The agent.** `--agent` runs the user's own window with no Dock icon and no window, the menu bar
 item standing, and records as the app always does, ticked every 250 ms until the first window's
-timer takes over. It opens its window on a reopen, on a click of the menu bar item and on
+timer takes over. It opens its window on a reopen, from the menu bar item and on
 `<label>.show`. A Quit exits with status 0, which `KeepAlive` leaves stopped. SIGTERM, which
 launchd sends a job it stops at a bootout or a logout, quits the agent as a Quit does. Its handler
 only writes to a pipe that the main run loop reads, and a handler, unlike an ignored signal, is

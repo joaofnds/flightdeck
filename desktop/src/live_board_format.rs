@@ -242,6 +242,16 @@ impl ChartFormat {
         }
     }
 
+    /// As `reading`, against all the Mac has of it, `installed`, where that has an end.
+    pub(crate) fn whole(self, value: Option<f32>, installed: Option<f32>) -> String {
+        match installed.filter(|_| value.is_some()) {
+            Some(installed) => {
+                format!("{} of {}", self.short(value), self.format.limit(installed))
+            }
+            None => self.reading(value),
+        }
+    }
+
     /// As `Format::in_column`.
     pub(crate) fn in_column(self, value: Option<f32>) -> String {
         let number = self.hundredths(value);

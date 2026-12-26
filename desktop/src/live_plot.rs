@@ -24,7 +24,6 @@ use crate::charts::redrawn::redrawn;
 use crate::charts::{self, Scale};
 use crate::data::Panel;
 use crate::live_board::{MODULE_RADIUS, ink};
-use crate::live_dashboard::LiveDashboard;
 
 #[path = "live_plot_fade.rs"]
 pub(crate) mod fade;
@@ -592,6 +591,11 @@ pub(crate) struct Studio {
     pub spaces: Spaces,
 }
 
+/// A view of a window whose frames draw the plots it holds.
+pub(crate) trait Page: 'static {
+    fn plots(&self) -> &Plots;
+}
+
 /// The plots of the charts of a page, by key.
 pub(crate) struct Plots {
     /// Each chart the page drew in the last frame, and those of it out of view it drew before.
@@ -692,15 +696,15 @@ impl Plots {
         }
     }
 
-    /// The page's ground, which covers the layers while the window draws the charts itself. Draw it
-    /// under everything else.
-    pub(crate) fn ground(&self) -> AnyElement {
+    /// The page's ground, in the `ink` its window was given, which covers the layers while the
+    /// window draws the charts itself. Draw it under everything else.
+    pub(crate) fn ground(&self, ink: u32) -> AnyElement {
         let surface = Rc::clone(&self.surface);
         canvas(
             |_, _, _| (),
             move |bounds, (), window, _| {
                 if surface.get().window_draws() {
-                    window.paint_quad(fill(bounds, rgb(ink::WINDOW)));
+                    window.paint_quad(fill(bounds, rgb(ink)));
                 }
             },
         )
@@ -932,20 +936,20 @@ impl Plots {
 
     /// What ends a frame. Once everything was laid out it settles what the charts are drawn on, and
     /// once everything was drawn it hands the layers what they show from here on. Draw it last.
-    pub(crate) fn finish_frame(page: WeakEntity<LiveDashboard>) -> AnyElement {
+    pub(crate) fn finish_frame(page: WeakEntity<impl Page>) -> AnyElement {
         let laid_out = page.clone();
         canvas(
             move |_, window, cx| {
                 let viewport = window.viewport_size();
-                let settled = laid_out.read_with(cx, |page, _| page.plots.settle(viewport));
+                let settled = laid_out.read_with(cx, |page, _| page.plots().settle(viewport));
                 if settled.is_ok_and(|moves| moves) {
                     move_on(laid_out.clone(), cx);
                 }
             },
             move |_, (), window, cx| {
                 let presented = page.read_with(cx, |page, _| {
-                    page.plots.present(window.viewport_size());
-                    page.plots.let_go(window)
+                    page.plots().present(window.viewport_size());
+                    page.plots().let_go(window)
                 });
                 if let Err(error) = presented.flatten() {
                     eprintln!("charts: {error}");
@@ -1117,7 +1121,7 @@ impl Plots {
 /// Has the window draw `page` again at the screen's next refresh, as it does to move the charts
 /// itself. A frame asked of the window would come at once while macOS resizes it, and a few drawn
 /// before the first was shown leave macOS no buffer for another, which stops the app for a second.
-fn move_on(page: WeakEntity<LiveDashboard>, cx: &App) {
+fn move_on(page: WeakEntity<impl Page>, cx: &App) {
     let next = cx.spawn(async move |cx| {
         // A page that has closed has no charts to move.
         if let Some(page) = page.upgrade() {

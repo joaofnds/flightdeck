@@ -98,7 +98,7 @@ file watchers. Both counters cover the whole app process. The app checks that bo
 operations run off the main thread.
 
 `show` shows and
-focuses this window as a click on the menu bar icon does, so once `profile-resume` has run it
+focuses this window as Open Flightdeck does in the menu bar, so once `profile-resume` has run it
 starts a measurement epoch; `minimize` minimizes it. Each answers once macOS reports the
 window shown or hidden, so a `state` sent next reads `window_visible` as the command left it,
 and answers an error where macOS reports nothing in five seconds. `close` closes the window as its close
@@ -113,6 +113,15 @@ of the graph, drawn from the layers the app hands macOS, since macOS draws the m
 of its own. `menu-bar click` clicks the item as a left click does, and `menu-bar pick TITLE` picks an
 item of its menu, such as `menu-bar pick Quit Flightdeck`. Each reaches the app through the item's
 own button and menu, and one that shows the window answers once macOS reports it shown.
+
+A click on the item opens the popover, or closes the open one. `menu-bar click` answers what the
+popover then shows, null once it is closed: where it stands on its screen, `said`, which is every
+word in it, the second the pointer is at under `pointed`, and `plots`, as the page's.
+`menu-bar popover` answers the same of the open one. `menu-bar popover move X Y`, `click X Y`,
+`exit X Y` and `key KEYSTROKE` act in it as the commands of the same names do in the window, and
+`menu-bar popover capture PATH` saves the picture macOS shows of it. The popover of a controlled app
+opens past the edge of the screen and takes no keys, as `show aside` stands the window, so whoever
+sits there keeps working. No command presses the real item or takes the keys from the popover.
 
 `show aside` shows the window past the right edge of the rightmost screen, without the focus and out
 of the pointer's reach, so that whoever sits there keeps working. One point of it stays on the
@@ -685,8 +694,9 @@ It leaves other directories in Application Support untouched.
 
 A default launch keeps running once its window closes, with no Dock icon, so collection goes on
 and no reading is missed. Its item in the menu bar shows what the processor did over the last
-minute, each App in the color the window gives it, and brings the window back, as does opening the
-app again, and a right click or Control-click on the item opens a menu with Quit. Quit asks the
+minute, each App in the color the window gives it. A click on it opens the popover, which brings the
+window back, as does opening the app again, and a right click or Control-click opens a menu that
+brings it back too and has Quit. Quit asks the
 recording process to stop, so it seals what it holds, and kills it and the programs it started if
 it has not exited within five seconds. A launch with `--files` quits with its last window, unless
 a control socket drives it, since `show` then opens the window again.

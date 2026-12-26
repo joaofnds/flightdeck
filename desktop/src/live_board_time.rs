@@ -488,6 +488,28 @@ impl LiveDashboard {
         );
     }
 
+    /// Holds `second` of the live recording, which the user picked outside the window. The charts
+    /// keep a stretch that holds it, and otherwise go back to the range that follows the newest
+    /// second.
+    pub(crate) fn show_second(&mut self, second: u64, cx: &mut Context<Self>) {
+        let range = match self.range {
+            Range::Between { first, last } if (first..=last).contains(&second) => self.range,
+            range => self.views.followed(range),
+        };
+        // From the clock, since a page that was hidden or just opened has yet to read that far.
+        let newest = self.files_live_second().unwrap_or(second);
+        let view = View {
+            range,
+            held: Some(Held {
+                target: Target::of_second(second),
+                pinning: Pinning::Pinned,
+                last: newest.max(second),
+            }),
+            whole: self.views.whole && range == self.range,
+        };
+        self.view_visit(view, cx);
+    }
+
     /// Whether `step` leads anywhere from here.
     pub(crate) fn time_move_leads(&self, step: Move) -> bool {
         let shown = self.asked_window();

@@ -6,7 +6,6 @@ use gpui::{
 };
 use num_traits::ToPrimitive;
 
-use super::board_view::plot_area;
 use super::{chart_line_value, chart_marks};
 use crate::chart_axes::clock;
 use crate::charts;
@@ -231,7 +230,7 @@ impl LiveDashboard {
             look: Look::Mini,
             size: bounds.size,
         });
-        let area = plot_area(bounds);
+        let area = charts::plot_area(bounds);
 
         div().absolute().inset_0().child(
             div()

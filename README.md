@@ -17,9 +17,11 @@ open -a Flightdeck
 
 Open Flightdeck to start recording. Closing the window keeps it recording
 in the menu bar, where a small graph shows which apps kept your processor busy
-over the last minute. Click the graph to reopen the window, or right-click
-it and choose **Quit Flightdeck** to stop recording. After you log in or
-restart your Mac, open Flightdeck again to resume recording.
+over the last minute. Click the graph for the last five minutes, the apps
+behind them, and your Mac's memory, temperature, fans, disk and network. Click
+a moment there to open the window at that second. Right-click the graph and
+choose **Quit Flightdeck** to stop recording. After you log in or restart your
+Mac, open Flightdeck again to resume recording.
 
 ## Trace a CPU spike
 

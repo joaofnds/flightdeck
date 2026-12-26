@@ -391,7 +391,7 @@ impl LiveDashboard {
             look,
             size: frame.plot.size,
         });
-        let area = plot_area(frame.plot);
+        let area = charts::plot_area(frame.plot);
         let chart = div()
             .absolute()
             .left(area.left())
@@ -693,17 +693,10 @@ impl LiveDashboard {
     /// has an end.
     fn board_whole(&self, panel: &Panel, value: Option<f32>) -> String {
         let format = self.board_chart_format(panel);
+        let reading = format.whole(value, panel.board.installed);
         if value.is_none() {
-            return format.reading(value);
+            return reading;
         }
-
-        let reading = match panel.board.installed {
-            Some(installed) => {
-                let installed = format.format.limit(installed);
-                format!("{} of {installed}", format.short(value))
-            }
-            None => format.reading(value),
-        };
         self.board_whole_when(panel, reading)
     }
 
@@ -1229,18 +1222,6 @@ fn fact_name(fact: &NamedReading, summary: &Value) -> String {
         }
         (None, None) => unreachable!("a fact the Mac doesn't name has a name"),
     }
-}
-
-/// The box the plot draws in, which keeps room above and right of the plot for its strokes.
-pub(super) fn plot_area(plot: Bounds<Pixels>) -> Bounds<Pixels> {
-    let insets = charts::PLOT_INSETS;
-    Bounds::new(
-        point(plot.left() - insets.left, plot.top() - insets.top),
-        size(
-            plot.size.width + insets.left + insets.right,
-            plot.size.height + insets.top + insets.bottom,
-        ),
-    )
 }
 
 /// `heading`, which the title of `panel` starts, and what the chart reads after it. A `large` one
