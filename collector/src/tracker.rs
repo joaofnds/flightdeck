@@ -616,6 +616,25 @@ impl Tracker {
         limits: Limits,
         stream: Option<stream::Capture>,
     ) -> io::Result<Self> {
+        let mut tracker = Self::allocate(timebase, look_interval, limits, stream)?;
+        tracker.rescan()?;
+        tracker.look_end(&mut Meter::default(), None)?;
+        tracker.newest = walk::newest_listed(timebase, &tracker.listing)?;
+
+        assert_eq!(1, tracker.scans);
+        assert!(tracker.timers.is_empty());
+        assert!(tracker.starts.is_empty());
+        assert!(tracker.exits.is_empty());
+        assert!(EVENTS_PER_WAIT_MAX <= tracker.eventlist.len());
+        Ok(tracker)
+    }
+
+    fn allocate(
+        timebase: Timebase,
+        look_interval: Duration,
+        limits: Limits,
+        stream: Option<stream::Capture>,
+    ) -> io::Result<Self> {
         assert!(limits.process_limit > 0);
         assert!(limits.events_per_tick_max > 0);
 
@@ -665,15 +684,6 @@ impl Tracker {
         } else {
             tracker.events.reserve_exact(limits.events_per_tick_max);
         }
-        tracker.rescan()?;
-        tracker.look_end(&mut Meter::default(), None)?;
-        tracker.newest = walk::newest_listed(timebase, &tracker.listing)?;
-
-        assert_eq!(1, tracker.scans);
-        assert!(tracker.timers.is_empty());
-        assert!(tracker.starts.is_empty());
-        assert!(tracker.exits.is_empty());
-        assert!(EVENTS_PER_WAIT_MAX <= tracker.eventlist.len());
         Ok(tracker)
     }
 

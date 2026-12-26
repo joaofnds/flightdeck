@@ -1,7 +1,6 @@
 use super::super::{
     EVENTS_PER_TICK_MAX, Event, EventObservation, Noticed, Tracker, staging, stream,
 };
-use super::{record_event, tracker_with_event_capacity};
 use crate::processes::Unreadable;
 
 pub(crate) use stream::BLOCK_EVENTS as BLOCK;
@@ -19,11 +18,9 @@ pub(crate) struct Capture {
 
 impl Capture {
     pub(crate) fn new() -> Self {
-        let mut tracker = tracker_with_event_capacity(EVENTS_PER_TICK_MAX);
         let (capture, blocks) = stream::channel(1).unwrap();
-        tracker.attach(capture);
         Self {
-            tracker,
+            tracker: isolated(Some(capture)),
             blocks,
             through: 0,
             count: 0,
@@ -32,10 +29,7 @@ impl Capture {
 
     pub(crate) fn push(&mut self, input: EventObservation) {
         assert!(self.count < BLOCK);
-        let tracker = &mut self.tracker;
-        let first = tracker.events.len();
-        record_event(&mut tracker.events, &mut tracker.counts, input);
-        tracker.batch_complete(first).unwrap();
+        admit(&mut self.tracker, input);
         self.count += 1;
     }
 
@@ -123,4 +117,38 @@ fn burst(total: usize) -> impl Iterator<Item = EventObservation> {
         })
         .take(total)
         .map(EventObservation::from)
+}
+
+// Start before the first host listing. Only replayed observations may reach
+// either sink, even if a real process happens to use one of the fixture PIDs.
+pub(crate) fn isolated(capture: Option<stream::Capture>) -> Tracker {
+    Tracker::allocate(
+        crate::clock::Timebase::read().unwrap(),
+        std::time::Duration::from_secs(1),
+        super::Limits {
+            process_limit: 12_000,
+            events_per_tick_max: EVENTS_PER_TICK_MAX,
+        },
+        capture,
+    )
+    .unwrap()
+}
+
+pub(crate) fn admit(tracker: &mut Tracker, input: EventObservation) {
+    let first = tracker.events.len();
+    let room = tracker.batch_room();
+    let kind = super::EventKind::of(&input.event);
+    super::record(
+        &mut tracker.events,
+        room,
+        &mut tracker.counts,
+        &mut tracker.event_scratch,
+        kind,
+        |event| {
+            *event = input;
+            Ok(())
+        },
+    )
+    .unwrap();
+    tracker.batch_complete(first).unwrap();
 }
