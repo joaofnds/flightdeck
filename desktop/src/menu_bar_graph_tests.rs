@@ -7,6 +7,7 @@ use super::*;
 use crate::live_projection::files_projection::tests::{
     append_every_reading_of_apps, append_run, recording_path,
 };
+use crate::menu_bar_choice::reading::Figure;
 
 const FIRST: u64 = 1_796_119_200;
 
@@ -174,6 +175,16 @@ fn each_way_of_the_network_stands_on_its_own_side() {
     let panel = panel(&read);
     assert_eq!(panel.lines.len(), 2);
     assert!(panel.board.mirrored);
+}
+
+#[test]
+fn a_network_in_bits_draws_as_one_in_bytes() {
+    let mut choice = graph(Reading::Network, Paint::Ink);
+    let bytes = Wanted::of(&choice);
+
+    choice.of_mut(Reading::Network).figure = Figure::SplitBits;
+
+    assert_eq!(Wanted::of(&choice), bytes);
 }
 
 #[test]

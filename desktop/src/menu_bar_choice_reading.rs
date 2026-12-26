@@ -100,7 +100,12 @@ impl Reading {
             Self::Fans => &[Figure::Speed],
             Self::Power => &[Figure::Watts],
             Self::Disk => &[Figure::Total, Figure::Split],
-            Self::Network => &[Figure::Split, Figure::Total],
+            Self::Network => &[
+                Figure::Split,
+                Figure::Total,
+                Figure::SplitBits,
+                Figure::TotalBits,
+            ],
         }
     }
 
@@ -189,15 +194,17 @@ pub(crate) enum Figure {
     Watts,
     /// Both ways together.
     Total,
+    TotalBits,
     /// Each way on its own, one over the other.
     Split,
+    SplitBits,
 }
 
 impl Figure {
     /// How many numbers it has, which stand one over the other.
     pub(crate) const fn lines(self) -> usize {
         match self {
-            Self::Split => 2,
+            Self::Split | Self::SplitBits => 2,
             _ => 1,
         }
     }
@@ -213,7 +220,9 @@ impl Figure {
             Self::Speed => "Speed",
             Self::Watts => "Watts",
             Self::Total => "Together",
+            Self::TotalBits => "Together, in bits",
             Self::Split => "Each way",
+            Self::SplitBits => "Each way, in bits",
         }
     }
 }

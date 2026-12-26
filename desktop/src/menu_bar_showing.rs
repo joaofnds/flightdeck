@@ -2,7 +2,7 @@
 use num_traits::ToPrimitive;
 use recording_files::lines::Line;
 
-use crate::live_board_format::{ChartFormat, Format, whole};
+use crate::live_board_format::{ChartFormat, Format, bit_rate, whole};
 use crate::live_graph_readings::line_units;
 use crate::menu_bar_choice::reading::Figure;
 use crate::menu_bar_choice::{Form, Reading, ReadingChoice};
@@ -121,11 +121,13 @@ fn level(reading: Reading, share: Option<f64>, recent: &Recent) -> Level {
 
 fn number(choice: &ReadingChoice, named: bool, recent: &Recent) -> Vec<String> {
     let reading = choice.reading;
-    if choice.figure == Figure::Split {
+    if choice.figure.lines() == 2 {
         let ways = ways(reading).into_iter().zip(reading.lines());
-        return ways
-            .map(|(way, line)| format!("{way} {}", said(Format::Rate, mean(*line, recent))))
-            .collect();
+        let said = ways.map(|(way, line)| {
+            let rate = mean(*line, recent).map(|value| rate(choice.figure, value));
+            format!("{way} {}", rate.as_deref().unwrap_or(MISSING))
+        });
+        return said.collect();
     }
     vec![figure(choice, named, recent).unwrap_or_else(|| MISSING.to_owned())]
 }
@@ -138,8 +140,12 @@ fn ways(reading: Reading) -> [&'static str; 2] {
     }
 }
 
-fn said(format: Format, value: Option<f32>) -> String {
-    value.map_or_else(|| MISSING.to_owned(), |value| format.reading(Some(value)))
+/// `megabytes` a second in what `figure` gives a rate in.
+fn rate(figure: Figure, megabytes: f32) -> String {
+    match figure {
+        Figure::SplitBits | Figure::TotalBits => bit_rate(megabytes),
+        _ => Format::Rate.reading(Some(megabytes)),
+    }
 }
 
 /// The one number of `choice`, none where nobody read it.
@@ -159,8 +165,8 @@ fn figure(choice: &ReadingChoice, named: bool, recent: &Recent) -> Option<String
         Figure::Fahrenheit => Format::Degrees.short(Some(fahrenheit(first()?))),
         Figure::Speed => Format::Fans.reading(Some(first()?)),
         Figure::Watts => Format::Watts.reading(Some(first()?)),
-        Figure::Total => Format::Rate.reading(Some(total(reading, recent)?)),
-        Figure::Split => unreachable!("each way has a number of its own"),
+        Figure::Total | Figure::TotalBits => rate(choice.figure, total(reading, recent)?),
+        Figure::Split | Figure::SplitBits => unreachable!("each way has a number of its own"),
     })
 }
 
@@ -212,7 +218,7 @@ fn says(choice: &ReadingChoice, recent: &Recent) -> Option<String> {
         Reading::Power => Format::Watts.reading(Some(first()?)),
         Reading::Disk | Reading::Network => {
             let [into, out] = [0, 1].map(|way| mean(reading.lines()[way], recent));
-            let [into, out] = [into?, out?].map(|way| Format::Rate.reading(Some(way)));
+            let [into, out] = [into?, out?].map(|way| rate(choice.figure, way));
             match reading {
                 Reading::Disk => format!("reads {into}, writes {out}"),
                 _ => format!("{into} in, {out} out"),
@@ -242,11 +248,15 @@ pub(crate) fn widest(choice: &ReadingChoice, named: bool, mac: Mac) -> Vec<Strin
         Figure::Speed => text(&["8,888 rpm"]),
         Figure::Watts => text(&["188 W"]),
         Figure::Total => text(&["888 MB/s"]),
-        Figure::Split => {
-            let ways = ways(choice.reading).into_iter();
-            ways.map(|way| format!("{way} 888 MB/s")).collect()
-        }
+        Figure::TotalBits => text(&["888 Mbps"]),
+        Figure::Split => each_way(choice.reading, "888 MB/s"),
+        Figure::SplitBits => each_way(choice.reading, "888 Mbps"),
     }
+}
+
+fn each_way(reading: Reading, rate: &str) -> Vec<String> {
+    let ways = ways(reading).into_iter();
+    ways.map(|way| format!("{way} {rate}")).collect()
 }
 
 #[cfg(test)]

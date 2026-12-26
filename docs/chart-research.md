@@ -926,6 +926,7 @@ things follow, the last two by inference:
      one layer, since what macOS charges for is a layer that changes.
    - A reading without an end, such as a temperature or a disk's traffic, takes no bar and no ring,
      since a full one would mean nothing.
+   - The network's number can be in bits a second, which is what a link is sold by.
    - A bar that nobody read is a dashed outline, a core a dashed line, a number a dash, and a graph
      stays empty. A bar of zero has a foot of one point, so the two never look alike.
    - The bars, rings and numbers give the mean of the last five seconds, since one second jumps

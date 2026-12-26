@@ -201,6 +201,41 @@ mod a_reading_nobody_read {
     }
 }
 
+mod a_network_in_bits {
+    use super::*;
+
+    const MOVED: [(Line, f64); 2] = [
+        (Line::NetworkReceived, 12_500_000.0),
+        (Line::NetworkSent, 4_000.0),
+    ];
+
+    #[test]
+    fn gives_eight_for_each_byte() {
+        assert_eq!(
+            numbers(Reading::Network, Figure::SplitBits, &MOVED),
+            ["↓ 100 Mbps", "↑ 32 kbps"]
+        );
+    }
+
+    #[test]
+    fn gives_both_ways_together() {
+        assert_eq!(
+            numbers(Reading::Network, Figure::TotalBits, &MOVED),
+            ["100 Mbps"]
+        );
+    }
+
+    #[test]
+    fn says_so_in_words() {
+        let mut choice = Choice::default();
+        choice.of_mut(Reading::Network).figure = Figure::SplitBits;
+
+        let showing = Showing::of(choice.of(Reading::Network), true, &recent(&MOVED));
+
+        assert_eq!(showing.words(), "Network 100 Mbps in, 32 kbps out");
+    }
+}
+
 #[test]
 fn a_disk_gives_both_ways_together() {
     let moved = [(Line::DiskRead, 1e6), (Line::DiskWritten, 2e6)];

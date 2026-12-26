@@ -16,7 +16,6 @@ use crate::data::Panel;
 use crate::live_graphs::{self, Dashboard, Graphs};
 use crate::live_minutes::{Asked, MinutesError, MinutesReader};
 use crate::live_projection::files_projection::AppColors;
-use crate::menu_bar_choice::reading::Figure;
 use crate::menu_bar_choice::{Choice, Form, GraphStyle, GraphTime, Paint, Reading, ReadingChoice};
 use crate::menu_bar_layout::HEIGHT;
 use crate::menu_bar_paint::{AppShare, Ink, app_shares};
@@ -119,7 +118,7 @@ impl Wanted {
 /// color and one place in both.
 fn graph_of(choice: &ReadingChoice) -> &'static str {
     let by_app = choice.paint == Paint::Apps;
-    let split = choice.figure == Figure::Split;
+    let split = choice.figure.lines() == 2;
     match choice.reading {
         Reading::Processor if by_app => PROCESSOR_BY_APP,
         Reading::Processor => "menu-bar-processor",

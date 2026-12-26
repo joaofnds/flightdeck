@@ -390,11 +390,25 @@ fn rate(megabytes: f32) -> String {
 
 /// Bytes counted in powers of ten, as disks and networks are, given in megabytes.
 pub(crate) fn decimal_bytes(megabytes: f32) -> String {
-    if megabytes == 0.0 {
-        return "0 KB".into();
+    decimal(megabytes, BYTES)
+}
+
+/// A rate given in megabytes a second as the bits that networks are sold by.
+pub(crate) fn bit_rate(megabytes: f32) -> String {
+    decimal(megabytes * 8.0, BIT_RATES)
+}
+
+/// The names of a thousand, a million and a billion of what is counted.
+const BYTES: [&str; 3] = ["KB", "MB", "GB"];
+const BIT_RATES: [&str; 3] = ["kbps", "Mbps", "Gbps"];
+
+/// `millions` in the one of the units `names` that suits its size.
+fn decimal(millions: f32, names: [&'static str; 3]) -> String {
+    if millions == 0.0 {
+        return format!("0 {}", names[0]);
     }
-    let (unit, name) = decimal_unit(megabytes);
-    let amount = megabytes / unit;
+    let (unit, name) = decimal_unit_of(millions, names);
+    let amount = millions / unit;
     if unit < 1.0 {
         return format!("{} {name}", whole(amount.max(1.0)));
     }
@@ -404,10 +418,16 @@ pub(crate) fn decimal_bytes(megabytes: f32) -> String {
 /// How many megabytes make the unit that bytes of the size of `megabytes` are given in, and its
 /// name.
 fn decimal_unit(megabytes: f32) -> (f32, &'static str) {
-    match megabytes {
-        megabytes if megabytes < 0.95 => (0.001, "KB"),
-        megabytes if megabytes < 999.5 => (1.0, "MB"),
-        _ => (1000.0, "GB"),
+    decimal_unit_of(megabytes, BYTES)
+}
+
+/// How many millions make the one of the units `names` that `millions` are given in, and its name.
+fn decimal_unit_of(millions: f32, names: [&'static str; 3]) -> (f32, &'static str) {
+    let [thousand, million, billion] = names;
+    match millions {
+        millions if millions < 0.95 => (0.001, thousand),
+        millions if millions < 999.5 => (1.0, million),
+        _ => (1000.0, billion),
     }
 }
 
