@@ -135,6 +135,88 @@ fn every_frame_over_a_long_range_shows_the_point_under_the_pointer(cx: &mut Test
 }
 
 #[gpui::test]
+fn a_move_across_a_gap_keeps_the_time_with_the_readings(cx: &mut TestAppContext) {
+    // Draw three frames before the first hover's timer fires. The files must answer the
+    // gap, but the next point is already in the chart.
+    let mut hour = Hour::open(cx, "span-cross-gap");
+    let page = hour.page.clone();
+    hour.context.update(|window, cx| {
+        let mut draw = |second| {
+            page.update(cx, |page, cx| {
+                page.hover_reading_target(
+                    "board-cpu".into(),
+                    Target::of_second(second),
+                    Instant::now(),
+                    cx,
+                );
+            });
+            window.refresh();
+            window.draw(cx).clear(cx);
+            let drawn = page.read(cx);
+            let cpu = drawn.panels.iter().find(|p| p.id == "board-cpu").unwrap();
+            let look = drawn.chart_look(cpu, crate::live_plot::Look::Page, cx);
+            assert!(look.cursor.is_some(), "no cursor at {second}");
+            #[cfg(feature = "automation")]
+            let tooltip = (
+                drawn.board_tooltip_times_shown(),
+                drawn.board_tooltip_shown(cx).unwrap(),
+                drawn.board_tooltip_highest_shown(),
+            );
+            #[cfg(not(feature = "automation"))]
+            let tooltip = look.index;
+            (
+                drawn.page_updating(),
+                table_of(drawn),
+                drawn.files_pointed_span(),
+                tooltip,
+            )
+        };
+        let (pending, table, span, tooltip) = draw(MORNING + 25);
+        assert!(!pending);
+        assert_eq!(span, Some(MORNING + 20..MORNING + 30));
+        assert_eq!(draw(MORNING - 5), (true, table, span, tooltip));
+        let (pending, table, span, _) = draw(MORNING + 45);
+        assert!(!pending);
+        assert_eq!(span, Some(MORNING + 40..MORNING + 50));
+        assert_eq!(table, (Some(MORNING + 45), Some((40, 50))));
+    });
+    // The test window's pointer stayed outside the plot. Its deferred hit test ends the hover.
+    hour.context.run_until_parked();
+    assert_eq!(hour.table(), (None, None));
+    hour.close();
+}
+
+#[gpui::test]
+fn a_hover_can_leave_a_gap_on_a_dragged_range(cx: &mut TestAppContext) {
+    let mut hour = Hour::open(cx, "span-cross-drag");
+    hour.page.update(&mut hour.context, |page, cx| {
+        page.select_range(
+            Range::Between {
+                first: MORNING + 61 - HOUR_SECONDS,
+                last: MORNING + 60,
+            },
+            cx,
+        );
+    });
+    hour.context.run_until_parked();
+    hour.page.update(&mut hour.context, |page, cx| {
+        let held = page.displayed_range();
+        assert!(matches!(held, Range::Between { .. }));
+        point_at(page, MORNING - 5, cx);
+        page.files_schedule(false, cx);
+        assert!(page.page_updating());
+        point_at(page, MORNING + 45, cx);
+        page.files_schedule(false, cx);
+        assert!(!page.page_updating());
+        assert_eq!(page.displayed_range(), held);
+        assert_eq!(table_of(page), (Some(MORNING + 45), Some((40, 50))));
+    });
+    hour.context.run_until_parked();
+    assert_eq!(hour.table(), (Some(MORNING + 45), Some((40, 50))));
+    hour.close();
+}
+
+#[gpui::test]
 fn picking_the_second_under_the_pointer_reads_that_second_alone(cx: &mut TestAppContext) {
     // Goal: a held second keeps its exact readings, though the pointer showed means over the
     // point around it.
