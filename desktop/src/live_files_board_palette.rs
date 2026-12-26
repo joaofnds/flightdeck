@@ -9,7 +9,7 @@ use recording_files::apps::KeyKind;
 use super::super::{AppKeyed, program_name};
 
 /// How many owners a palette remembers the colors of, past those it draws.
-pub(super) const OWNERS_MAX: usize = 512;
+pub(super) const OWNERS_MAX: usize = 2_048;
 /// What an owner in view counts for at least, as a share of its graph. A small one may grow, so two
 /// of them weigh a color down more than one does.
 const WEIGHT_MIN: f64 = 0.02;

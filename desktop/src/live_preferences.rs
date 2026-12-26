@@ -30,7 +30,7 @@ mod tests;
 pub(super) const FILE_NAME: &str = "preferences.json";
 pub(super) const DIRECTORY_MODE: u32 = 0o700;
 /// The largest file read.
-const FILE_BYTES_MAX: usize = 2 * 1024 * 1024;
+const FILE_BYTES_MAX: usize = 8 * 1024 * 1024;
 /// The shortest and the longest side of a frame in points, past which the frame is damaged.
 const WINDOW_SIDE_MIN: f32 = 200.0;
 const WINDOW_SIDE_MAX: f32 = 32_768.0;

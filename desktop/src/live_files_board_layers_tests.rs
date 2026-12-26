@@ -125,32 +125,23 @@ fn those_a_key_names_have_layers_however_low() {
 }
 
 #[test]
-fn a_full_graph_gives_up_what_nobody_would_miss() {
-    // Goal: a graph with as many layers as it may have repaints one that is seen only for an App
-    // that stands far over it.
-    // Method: fill a graph of two, and offer it a third App while both are seen, while it stands
-    // far over the lower one, and while one can't be seen.
-    let filled = || {
-        let mut layers = Layers::default();
-        layers.follow(
-            &sizes(&[("One", 50.0, 5.0), ("Two", 20.0, 2.0)]),
-            &MINUTE,
-            (2, 0),
-        );
-        layers
-    };
-    let offered = |one: f64, two: f64, three: f64| {
-        let mut layers = filled();
-        let apps = [
-            ("One", 50.0, one),
-            ("Two", 20.0, two),
-            ("Three", 30.0, three),
-        ];
-        layers.follow(&sizes(&apps), &LATER, (2, 0));
-        names(&layers).join(" ")
-    };
+fn a_full_graph_repaints_none_it_draws() {
+    // Goal: a graph with as many layers as it may have changes no color on the screen.
+    // Method: fill a graph of two, let one of them sink too low to be seen, and offer it a third
+    // App that stands far over both.
+    let mut layers = Layers::default();
+    layers.follow(
+        &sizes(&[("One", 50.0, 5.0), ("Two", 20.0, 2.0)]),
+        &MINUTE,
+        (2, 0),
+    );
+    let next = [
+        ("One", 50.0, 5.0),
+        ("Two", 20.0, 0.5),
+        ("Three", 900.0, 90.0),
+    ];
 
-    assert_eq!(offered(5.0, 2.0, 8.0), "One Two");
-    assert_eq!(offered(5.0, 2.0, 8.1), "One Three");
-    assert_eq!(offered(0.5, 2.0, 1.1), "Two Three");
+    layers.follow(&sizes(&next), &LATER, (2, 0));
+
+    assert_eq!(names(&layers), ["One", "Two"]);
 }

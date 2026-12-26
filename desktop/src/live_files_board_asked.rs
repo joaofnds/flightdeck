@@ -10,7 +10,7 @@ use recording_files::apps::KeyKind;
 use recording_files::read::{By, OwnerProcess, Points, Question};
 
 use super::super::{AppKeyed, Shown};
-use super::{Followed, FollowedRanks, LAYERS_ASKED_MAX, Order};
+use super::{Followed, FollowedRanks, LAYERS_MAX, Order};
 use crate::live_graphs::{Graph, Graphs, Split};
 
 /// Whom each graph that asks for itself draws apart, by the graph's id.
@@ -121,7 +121,7 @@ impl BoardAsked {
                 before: Some(&ranked(0..seconds.start)?),
                 point_seconds,
             };
-            followed.follow(&ranks, (split, seconds), LAYERS_ASKED_MAX);
+            followed.follow(&ranks, (split, seconds), LAYERS_MAX);
             // A new order leaves the question as it was, so the files are not read again.
             let mut apart = followed.order.keys();
             apart.sort();

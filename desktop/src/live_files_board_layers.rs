@@ -2,7 +2,7 @@
 //! slides. Everyone who takes a height that can be seen has a layer from before their first second
 //! comes into view until their last one has left, so no second that was drawn changes its color or
 //! its place.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
 use num_traits::ToPrimitive;
@@ -15,9 +15,6 @@ use super::leaders::{ratio, slides};
 /// How many times a graph's height the least layer it draws goes into it. On a plot 250 points tall
 /// that one is a point.
 const HEIGHTS_MAX: f64 = 250.0;
-/// How many times higher than the least one drawn a newcomer has to stand to take its layer, where
-/// a graph has as many as it may.
-const TAKES_MIN: f64 = 4.0;
 
 #[derive(Clone, Default)]
 pub(super) struct Layers {
@@ -34,8 +31,9 @@ impl Layers {
 
     /// Follows the range to `seconds`, over which each owner draws as `sizes` say, and gives at
     /// most `count` of them layers, the `named` that read most whatever their height, since a key
-    /// names them on a Mac that rests. A newcomer goes on top of the others. A range that holds
-    /// little of the last one starts anew, with the owner of most at the bottom.
+    /// names them on a Mac that rests. A newcomer goes on top of the others, and has no layer while
+    /// `count` have one. A range that holds little of the last one starts anew, with the owner of
+    /// most at the bottom.
     pub(super) fn follow(
         &mut self,
         sizes: &Sizes,
@@ -51,32 +49,14 @@ impl Layers {
         // One that read nothing in view leaves no trace of its layer.
         self.owners.retain(|owner| sizes.size(owner).sum > 0.0);
 
-        let least = sizes.least();
-        for owner in sizes.above(least, named) {
-            if self.owners.contains(owner) {
-                continue;
-            }
-            if self.owners.len() >= count {
-                let Some(place) = self.follow_yields(sizes, (owner, least)) else {
-                    continue;
-                };
-                self.owners.remove(place);
-            }
-            self.owners.push(owner.clone());
-        }
+        let drawn: BTreeSet<&AppKeyed> = self.owners.iter().collect();
+        let newcomers = sizes
+            .above(sizes.least(), named)
+            .filter(|owner| !drawn.contains(owner));
+        let newcomers = newcomers.take(count - drawn.len()).cloned();
+        let newcomers: Vec<AppKeyed> = newcomers.collect();
+        self.owners.extend(newcomers);
         assert!(self.owners.len() <= count);
-    }
-
-    /// The place of the layer that `newcomer` takes in a graph that has no room for one more, none
-    /// where each says more than the newcomer's own would. One under `least` can't be seen, so
-    /// nobody misses it.
-    fn follow_yields(&self, sizes: &Sizes, (newcomer, least): (&AppKeyed, f64)) -> Option<usize> {
-        let heights = self.owners.iter().map(|owner| sizes.size(owner).height);
-        let (place, lowest) = heights
-            .enumerate()
-            .min_by(|(_, left), (_, right)| left.total_cmp(right))?;
-        let height = sizes.size(newcomer).height;
-        (lowest < least || lowest * TAKES_MIN < height).then_some(place)
     }
 }
 

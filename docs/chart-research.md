@@ -849,14 +849,21 @@ things follow, the last two by inference:
      has one](../desktop/src/live_files_board_layers.rs), from before its first second comes into
      view until its last has left the plot, which is a little after it has left the range. The order
      holds while the range slides, and a newcomer goes on top, since below the others it would lift
-     them. A chart holds 64 layers, which the busiest stretches of the owner's recording filled, and
-     past them an App must stand four times higher than the lowest to take its layer. Another range
-     starts anew with the biggest at the bottom.
+     them. Another range starts anew with the biggest at the bottom.
      Read again second by second from the owner's recording, the charts of Processor, Memory, Disk
      and Power redrew no second in 600 reads over a minute, 300 over five, 200 over fifteen, 150
      over an hour and 60 over six hours. With the order left to change they redrew hundreds over a
      minute. Beside six layers the new chart costs no more, 2.3% of a core against 2.5% with fifteen
      charts over a minute on a busy Mac.
+   - A chart has room for 512 layers, which is more than any range needed. It held 64 at first, and
+     the charts that ask the files for their own Apps 24, which the busiest stretches of the
+     recording filled then. Over eight hours of it on 2026-12-25 and 26, with several builds at
+     once, a minute needed a median of 52 to 70 layers and up to 185, a quarter of an hour
+     142 and up to 294. A full chart drew the next App gray and gave it a color once another had
+     left, over seconds in view. Replayed second by second, it repainted an App on the Processor
+     chart in 53 of 840 reads over a minute, and with room for all of them in none of 1,440, nor on
+     Memory and Power. Beside 64 layers the page costs up to 0.3% of a core more, on a MacBook Pro
+     Mac17,8 (M5 Pro), and a day of 237 layers opens as fast and holds 35 MB more.
    - The key names as many Apps as before, those that read most, and sums the others as "Other
      apps" beside a swatch of several colors. Names may change there as the range moves on, since
      that repaints nothing. The hover card lists the eight largest and always the one under the

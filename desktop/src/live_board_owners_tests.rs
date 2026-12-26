@@ -864,6 +864,34 @@ fn no_second_changes_its_look_while_the_page_follows_a_busy_mac() {
     }
 }
 
+/// What the tools of a build read at `second`: three start in every one, run for up to 21 seconds
+/// and never come back, so a minute shows about two hundred.
+fn a_build(second: u32) -> String {
+    let first = second.saturating_sub(21) * 3;
+    let tools = (first..(second + 1) * 3).filter_map(|tool| {
+        let end = tool / 3 + 2 + tool * 7 % 20;
+        let faults = u64::from(1 + tool * 37 % 97);
+        (second < end).then(|| reads(&format!("Tool{tool}"), 1_000 + tool, faults))
+    });
+    tools.collect()
+}
+
+#[test]
+fn no_second_changes_its_look_while_a_build_runs_hundreds_of_tools() {
+    // Goal: an App keeps its color however many run beside it. A graph with fewer layers than Apps
+    // drew some of them gray and gave them a color once another had left.
+    // Method: follow a build for two minutes, and compare what each read draws of the seconds the
+    // last one drew too.
+    let mut board = Board::open("owners-build", 180, &both_ways(4), |second| {
+        a_build(second.to_u32().unwrap())
+    });
+
+    for id in ["memory", "faults"] {
+        assert_eq!(board.redrawn(id, 60, 60..180), 0, "{id}");
+        assert!(board.layers(id).len() > 150, "{id}");
+    }
+}
+
 /// A graph whose Apps the table ranks and one that asks for its own, whose keys name `apart` each.
 fn both_ways(apart: usize) -> [Value; 2] {
     [("memory", "footprint_bytes"), ("faults", "faults")].map(|(id, reading)| {

@@ -77,11 +77,10 @@ pub fn board_leader(ranked: &RankedOwners) -> Option<AppKeyed> {
     (ranked.reading(app).sum > 0).then(|| (app.kind, app.key.clone()))
 }
 
-/// The most layers a graph draws whose Apps the table ranks. A Mac that builds software runs more
-/// Apps in a minute than that, and those left over are the smallest.
-const LAYERS_MAX: usize = 64;
-/// The most layers of a graph that asks the recording for itself, since it reads each one's rows.
-const LAYERS_ASKED_MAX: usize = 24;
+/// The most layers a graph draws. An App past them is gray until another leaves, and then changes
+/// color where it was drawn already, so they have to be more than any range needs. A Mac that
+/// builds software needed 294.
+const LAYERS_MAX: usize = 512;
 /// The most lines a chart has, which are those of a stack: its layers, the others, the rest of the
 /// Mac and the whole.
 pub const CHART_LINES_MAX: usize = LAYERS_MAX + 3;
