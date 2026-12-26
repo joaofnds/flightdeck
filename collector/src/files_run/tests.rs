@@ -560,6 +560,23 @@ fn a_tick_read_long_after_its_deadline_takes_the_number_of_the_tick_it_was_read_
 }
 
 #[test]
+fn a_tick_stands_in_the_wall_second_it_fell_due_in() {
+    // Goal: a tick's wall time is when it fell due, however late its read began, so ticks a second
+    // apart stand in seconds of their own (docs/recording-format.md, Two ticks in one wall second).
+    // Method: read tick 1 of a schedule after a wall time that itself came after the tick was due.
+    let mut run = AcquisitionRun::open("tick-due", super::Isolation::Ordinary);
+    let schedule = Schedule::starting_now(1).unwrap();
+    std::thread::sleep(Duration::from_millis(1));
+    let after_due = collector::recording::observation_times(run.timebase).unwrap();
+
+    run.tick(&schedule, 1, schedule.deadline(1));
+
+    let tick = run.acquisition.second.tick;
+    assert!(tick.continuous_ns > after_due.continuous_ns);
+    assert!(tick.wall_ns <= after_due.wall_ns);
+}
+
+#[test]
 fn the_sweep_names_the_part_that_took_the_tick() {
     // Goal: a user can locate a sample after the wall clock rolls back within a minute.
     // Method: append two real sweeps to the same minute in reverse wall order.

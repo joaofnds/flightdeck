@@ -606,7 +606,8 @@ impl Acquisition {
         let started_at = now();
         let late = Duration::from_nanos(timebase.nanoseconds(started_at.saturating_sub(deadline))?);
         let tick = schedule.tick_read(requested, started_at);
-        let times = self.record_read(collector, timebase, tick)?;
+        let mut times = self.record_read(collector, timebase, tick)?;
+        times.wall_ns = wall_due(&times, timebase.nanoseconds(schedule.deadline(tick))?);
         #[cfg(any(test, feature = "incident-probe"))]
         if let Some(probe) = &mut self.probe {
             probe.observe(tick, collector);
@@ -852,6 +853,16 @@ impl Acquisition {
             cost.disk_written_bytes()
         )
     }
+}
+
+/// The wall time at which the tick read at `times` fell due, `due_ns` on the continuous clock. A
+/// read begins some milliseconds late, and how many varies, so where ticks fall due just before a
+/// wall second ends, the time it began would name some of them by the next second and leave theirs
+/// with no reading.
+fn wall_due(times: &ObservationTimes, due_ns: u64) -> u64 {
+    let late = times.continuous_ns.saturating_sub(due_ns);
+    // A user can set the wall clock back to the epoch.
+    times.wall_ns.saturating_sub(late)
 }
 
 /// The CPU time the builders spent from `start_ns` to `end_ns` of the children's, less the

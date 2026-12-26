@@ -324,6 +324,10 @@ size, core clusters and the boot's wall time) appear once in the header.
 
 ### Two ticks in one wall second
 
+A tick's wall time is when it fell due, and not when its read began. A read begins some milliseconds
+late, and how many varies, so a run whose ticks fell due just before a wall second ended would name
+some of them by the next second. A chart would then show a second missed that was read.
+
 Two ticks can fall in one wall second, so only a later wall second is a set back. A file may hold
 two seconds of one wall second, kept in tick order, and the tick number tells them apart. A run
 opens a new file, with the next part, when the wall clock goes back to an earlier wall second than
