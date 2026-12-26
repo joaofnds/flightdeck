@@ -1117,6 +1117,32 @@ fn a_second_the_charts_show_can_be_held_before_the_live_mac_is_read_again(cx: &m
 }
 
 #[gpui::test]
+fn a_range_later_than_the_one_shown_can_be_picked(cx: &mut TestAppContext) {
+    // Goal: the user goes from an older range to any later one, such as from one thing What
+    // happened lists to another. A hold keeps the newest second there is and not only the last in
+    // view, which is before the range picked. Method: record three seconds and, twenty later, three
+    // more, and show six seconds around the first and then around the last.
+    let path = recording_path("files-hold-later-range");
+    let recording = Recording::open(&path).unwrap();
+    append_run_readouts(&recording, [1; 16], MORNING, [(50.0, 0); 3]);
+    append_run_readouts(&recording, [2; 16], MORNING + 20, [(70.0, 0); 3]);
+    let (page, mut context) = window_from_files_on(cx, "power-dashboard", path, MORNING + 23);
+
+    let mut shown = Vec::new();
+    for first in [MORNING, MORNING + 17] {
+        page.update(&mut context, |page, cx| {
+            page.select_range(Range::selection(first, first + 5).unwrap(), cx);
+        });
+        context.run_until_parked();
+        let seconds = page.read_with(&context, |page, _| page.view_window().unwrap().seconds());
+        shown.push(seconds);
+    }
+
+    assert_eq!(shown, [MORNING..MORNING + 6, MORNING + 17..MORNING + 23]);
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
 fn a_second_the_charts_show_can_be_held_before_an_older_hold_is_read_again(
     cx: &mut TestAppContext,
 ) {
