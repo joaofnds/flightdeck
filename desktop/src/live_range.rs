@@ -105,7 +105,7 @@ impl LiveDashboard {
         let drag = self.drag.as_ref().filter(|drag| drag.chart == chart)?;
         let seconds = self.drag_seconds()?;
         let length = if Range::selection(drag.from, drag.to).is_some() {
-            crate::live_happened::length_text(seconds.end - seconds.start)
+            crate::time_range::length_words(seconds.end - seconds.start)
         } else {
             format!("Shorter than {SHORTEST_SECONDS} s")
         };

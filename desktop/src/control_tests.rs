@@ -1649,6 +1649,8 @@ fn a_drag_half_done_marks_its_stretch_on_every_graph_wherever_the_pointer_goes(
 
     assert!(near[0].is_string());
     assert_ne!(near, far["selecting"]);
+    let length = far["selecting"][1].as_str().unwrap();
+    assert_eq!(length, "2 min 16 s");
     assert_ne!(far["selecting"], edge);
     assert!(far["hover_second"].is_null());
     assert_eq!(marked, [true, true]);

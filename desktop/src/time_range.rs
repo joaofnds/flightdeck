@@ -60,6 +60,32 @@ impl Anchor {
     }
 }
 
+/// How long `seconds` are, in the units a person would give them.
+pub(crate) fn length_words(seconds: u64) -> String {
+    match seconds {
+        60 => "1 minute".into(),
+        HOUR_SECONDS => "1 hour".into(),
+        DAY_SECONDS => "1 day".into(),
+        seconds if seconds % DAY_SECONDS == 0 => {
+            format!("{} days", seconds / DAY_SECONDS)
+        }
+        seconds if seconds > HOUR_SECONDS && seconds % HOUR_SECONDS == 0 => {
+            format!("{} hours", seconds / HOUR_SECONDS)
+        }
+        // Dragging along the recording gives lengths such as 6,508 seconds, which nobody
+        // reads as a time. One of hours rounds down to the minute.
+        seconds if seconds > LONGEST_IN_MINUTES => {
+            let minutes = seconds % HOUR_SECONDS / 60;
+            format!("{} h {minutes} min", seconds / HOUR_SECONDS)
+        }
+        seconds if seconds % 60 == 0 => format!("{} minutes", seconds / 60),
+        seconds if seconds > LONGEST_IN_SECONDS => {
+            format!("{} min {} s", seconds / 60, seconds % 60)
+        }
+        seconds => format!("{seconds} seconds"),
+    }
+}
+
 impl Range {
     /// The selection a drag from one second to another makes, or none when it is too short.
     #[must_use]
@@ -140,26 +166,7 @@ impl Range {
     pub fn length_label(self, anchor: &Anchor) -> String {
         match self.shown(anchor.reach_seconds) {
             Self::History => "15 minutes".into(),
-            Self::Last(60) => "1 minute".into(),
-            Self::Last(HOUR_SECONDS) => "1 hour".into(),
-            Self::Last(DAY_SECONDS) => "1 day".into(),
-            Self::Last(seconds) if seconds % DAY_SECONDS == 0 => {
-                format!("{} days", seconds / DAY_SECONDS)
-            }
-            Self::Last(seconds) if seconds > HOUR_SECONDS && seconds % HOUR_SECONDS == 0 => {
-                format!("{} hours", seconds / HOUR_SECONDS)
-            }
-            // Dragging along the recording gives lengths such as 6,508 seconds, which nobody
-            // reads as a time. One of hours rounds down to the minute.
-            Self::Last(seconds) if seconds > LONGEST_IN_MINUTES => {
-                let minutes = seconds % HOUR_SECONDS / 60;
-                format!("{} h {minutes} min", seconds / HOUR_SECONDS)
-            }
-            Self::Last(seconds) if seconds % 60 == 0 => format!("{} minutes", seconds / 60),
-            Self::Last(seconds) if seconds > LONGEST_IN_SECONDS => {
-                format!("{} min {} s", seconds / 60, seconds % 60)
-            }
-            Self::Last(seconds) => format!("{seconds} seconds"),
+            Self::Last(seconds) => length_words(seconds),
             Self::Between { .. } => {
                 crate::chart_axes::interval_text(&self.window(anchor).seconds())
             }
@@ -313,6 +320,16 @@ mod tests {
             context_last: second,
             reach_seconds,
         }
+    }
+
+    #[test]
+    fn a_length_is_never_told_shorter_than_it_is_by_much() {
+        // Goal: a stretch of nearly a minute and a half never reads as a minute.
+        // Method: name lengths on both sides of where the words take another unit.
+        assert_eq!(length_words(85), "85 seconds");
+        assert_eq!(length_words(100), "1 min 40 s");
+        assert_eq!(length_words(3_600), "1 hour");
+        assert_eq!(length_words(6_508), "1 h 48 min");
     }
 
     #[test]
