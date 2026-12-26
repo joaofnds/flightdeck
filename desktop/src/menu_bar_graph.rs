@@ -12,7 +12,7 @@ use recording_files::read::ReadingName;
 use crate::chart_axes::TimeWindow;
 use crate::charts;
 use crate::charts::board::Limit;
-use crate::data::Panel;
+use crate::data::{Line, Panel};
 use crate::live_graphs::{self, Dashboard, Graphs};
 use crate::live_minutes::{Asked, MinutesError, MinutesReader};
 use crate::live_projection::files_projection::AppColors;
@@ -207,33 +207,58 @@ impl GraphRead {
 /// all of it. False where no reading says where that is.
 fn fit(reading: Reading, panel: &mut Panel) -> bool {
     match reading {
-        Reading::Processor if panel.id == PROCESSOR_BY_APP => return fit_cores(panel),
+        Reading::Processor if panel.id == PROCESSOR_BY_APP => {
+            if !end_at_cores(panel) {
+                return false;
+            }
+        }
         Reading::Processor | Reading::Graphics | Reading::Battery => {
             each_part(panel, |part| part.board.limits = vec![EVERY_PERCENT]);
         }
         Reading::Network if !panel.board.mirrored => add_lines_up(panel),
         _ => {}
     }
-    each_part(panel, leave_out_whole);
+    each_part(panel, lower_whole);
     true
+}
+
+/// Has `panel`, the processor's graph by App, draw where it is tall enough to tell a Mac at rest
+/// from one nobody read. False where no reading counts the Mac's cores.
+pub(crate) fn fit_cores(panel: &mut Panel) -> bool {
+    let ends = end_at_cores(panel);
+    each_part(panel, |part| part.lines.retain(|line| !is_whole(line)));
+    ends
 }
 
 /// Has `panel`, the processor's graph by App, end at all the Mac's cores. False where no reading
 /// counts them.
-pub(crate) fn fit_cores(panel: &mut Panel) -> bool {
+fn end_at_cores(panel: &mut Panel) -> bool {
     let Some(every_core) = panel.board.all else {
         return false;
     };
-    each_part(panel, |part| {
-        part.board.limits = vec![every_core];
-        leave_out_whole(part);
-    });
+    each_part(panel, |part| part.board.limits = vec![every_core]);
     true
 }
 
-/// Leaves out the line over a stack, which would cover the layers of a Mac at rest.
-fn leave_out_whole(panel: &mut Panel) {
-    panel.lines.retain(|line| line.stack != Some(false));
+/// Whether `line` is the one over a stack, of the whole Mac.
+fn is_whole(line: &Line) -> bool {
+    line.stack == Some(false)
+}
+
+/// Has the line over a stack lie at its foot in each second that was read. At its own height it
+/// would cover the layers of a Mac at rest, and without it that Mac would look like one nobody
+/// read.
+fn lower_whole(panel: &mut Panel) {
+    let read = |index: usize| panel.lines.iter().any(|line| line.values[index].is_some());
+    let Some(place) = panel.lines.iter().position(is_whole) else {
+        return;
+    };
+    let count = panel.lines[place].values.len();
+    let foot = (0..count).map(|index| read(index).then_some(0.0)).collect();
+
+    let whole = &mut panel.lines[place];
+    whole.values = foot;
+    whole.extremes = None;
 }
 
 /// Has `change` change what `panel` shows, and the same of the seconds past its window.
@@ -245,14 +270,19 @@ fn each_part(panel: &mut Panel, change: impl Fn(&mut Panel)) {
 }
 
 /// Has `panel`, the graph of the reading `choice` is of, look as the user chose. One by App has the
-/// colors of its Apps, and any other one of its own, which the menu bar's `ink` and the `level` of
-/// the reading may give it.
+/// colors of its Apps over a foot in the menu bar's `ink`, and any other one of its own, which the
+/// ink and the `level` of the reading may give it.
 pub(crate) fn paint(
     panel: &mut Panel,
     (choice, style): (&ReadingChoice, GraphStyle),
     (ink, level): (Ink, Level),
 ) {
     let Some(color) = ink.paint(choice.paint, level) else {
+        each_part(panel, |part| {
+            for whole in part.lines.iter_mut().filter(|line| is_whole(line)) {
+                whole.color = format!("#{:06x}", ink.color());
+            }
+        });
         return;
     };
     let fill = match style {

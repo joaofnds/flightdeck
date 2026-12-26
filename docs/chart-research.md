@@ -929,8 +929,10 @@ things follow, the last two by inference:
    - The network's number can be in bits a second, which is what a link is sold by.
    - A number is written in the menu bar's own ink unless the user wants it in its reading's color. A
      reading by App keeps the ink, since each App has a color of its own.
-   - A bar that nobody read is a dashed outline, a core a dashed line, a number a dash, and a graph
-     stays empty. A bar of zero has a foot of one point, so the two never look alike.
+   - A bar that nobody read is a dashed outline, a core a dashed line and a number a dash, and a
+     graph is empty over the seconds that nobody read. A bar of zero has a foot of one point, and a
+     graph by App a line along its foot over every second read, so the two never look alike. Without
+     that line, a disk at rest for a quarter of a minute looked like a gap as long.
    - The bars, rings and numbers give the mean of the last five seconds, since one second jumps
      about, and change every two unless the user wants another pace. A number keeps the room of its
      widest value, so that nothing beside it moves.
@@ -943,8 +945,8 @@ things follow, the last two by inference:
    - It ends at all the Mac's cores. Nothing beside it says where it ends, so on a scale that fits
      its readings one busy core would look like all of them. Every graph of a reading that has an end
      ends there.
-   - It leaves out the line of the whole Mac. The line is as thick as a core and a half is high here,
-     so on a Mac at rest it was all one saw.
+   - The line of the whole Mac is what lies along the foot. It is as thick as a core and a half is
+     high here, so at its own height it was all one saw on a Mac at rest.
    - Its ground is the menu bar's own ink at 14%, so that both ends show on any wallpaper and a minute
      with no reading looks empty rather than like a Mac at rest.
    - macOS glides it as it does the window's charts, so the app works on it only to read new

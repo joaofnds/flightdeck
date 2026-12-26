@@ -104,14 +104,36 @@ fn no_line_covers_its_layers() {
     )
     .unwrap();
 
-    let names = |panel: &Panel| {
-        let lines = panel.lines.iter();
-        lines.map(|line| line.name.clone()).collect::<Vec<_>>()
+    let highest = |panel: &Panel| {
+        let whole = panel.lines.iter().find(|line| is_whole(line));
+        let read = whole.unwrap().values.iter().flatten().copied();
+        read.reduce(f32::max)
     };
-    let layers = ["Every", "Other apps", "Rest of the Mac"];
     let panel = panel(&read);
-    assert_eq!(names(panel), layers);
-    assert_eq!(names(panel.reached()), layers);
+    assert_eq!(highest(panel), Some(0.0));
+    assert_eq!(highest(panel.reached()), Some(0.0));
+}
+
+#[test]
+fn a_stack_has_a_foot_only_where_a_second_was_read() {
+    // Two runs of three seconds each left out the ones between.
+    let read = read(
+        "menu-bar-foot",
+        |recording| {
+            append_every_reading_of_apps(recording, [1; 16], FIRST, 1);
+            append_every_reading_of_apps(recording, [2; 16], FIRST + 20, 1);
+        },
+        FIRST + 23,
+    )
+    .unwrap();
+
+    let panel = panel(&read);
+    let whole = panel.lines.iter().position(is_whole).unwrap();
+    let read = |line: &Line| line.values.iter().map(Option::is_some).collect::<Vec<_>>();
+    let foot = read(&panel.lines[whole]);
+    assert_eq!(foot, read(&panel.lines[0]));
+    assert!(foot.contains(&true));
+    assert!(foot.contains(&false));
 }
 
 #[test]
