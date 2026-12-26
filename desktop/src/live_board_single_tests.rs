@@ -132,6 +132,20 @@ fn a_process_whose_memory_was_never_read_is_not_said_to_have_rested(cx: &mut Tes
 }
 
 #[gpui::test]
+fn a_process_that_ran_in_no_second_of_a_range_has_no_average_of_it(cx: &mut TestAppContext) {
+    // Goal: a heading never says that something was not running on average. Method: follow Surge,
+    // which ran in the last second alone, and pick the seconds before it.
+    let mut board = Board::open(cx, "single-range");
+    board.press("board-lists:Processes");
+    board.press("board-app:surge");
+
+    board.drag("board-cpu-plot", MORNING, MORNING + 4);
+
+    assert!(board.shows("board-reading:board-cpu:Not running"));
+    board.close();
+}
+
+#[gpui::test]
 fn an_app_singled_out_reads_a_dash_at_a_missed_second(cx: &mut TestAppContext) {
     // Goal: a missed second never reads as a zero of the App singled out, and a second it didn't
     // run in does.

@@ -559,9 +559,12 @@ impl LiveDashboard {
         let value = |line| self.board_value(panel, line, index);
         let reading = match keyed {
             _ if panel.lines.is_empty() || awaits => None,
-            Keyed::Alone => Some(self.board_whole_when(panel, format.reading(value(0)))),
+            Keyed::Alone => Some(match value(0) {
+                None => self.board_unread_when(panel, format.reading(None)),
+                read => self.board_whole_when(panel, format.reading(read)),
+            }),
             Keyed::Singled if self.board_absent(panel, 0, index) => {
-                Some(self.board_whole_when(panel, NOT_RUNNING.into()))
+                Some(self.board_unread_when(panel, NOT_RUNNING.into()))
             }
             Keyed::Singled => Some(self.board_whole(panel, value(0))),
             Keyed::Stacked(_) => Some(self.board_whole(panel, value(panel.lines.len() - 1))),
@@ -708,6 +711,15 @@ impl LiveDashboard {
             return format!("{reading} {}", self.board_when());
         }
         reading
+    }
+
+    /// `words`, which the heading of `panel` has in place of a reading, with when that was. What
+    /// was never read has no average.
+    fn board_unread_when(&self, panel: &Panel, words: String) -> String {
+        if self.board_averages() {
+            return words;
+        }
+        self.board_whole_when(panel, words)
     }
 
     /// Whether the graph `id` was arranged large, so its heading says what the others would all
