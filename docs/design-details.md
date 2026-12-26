@@ -72,6 +72,10 @@ This document holds the rules they came down to. Check a page you build or chang
 
 - Leave out a reading, then a name, before cutting either in half, and count the names left out, as
   in "+2".
+- Fade a word that passes an end of its graph as a whole, and never let the end cut it. "Not in use"
+  read "use" at the left of a graph, and nearly every live one had "00" where a time had been. Fade
+  it in half a second at any range, since one that faded by its place stood half drawn for long.
+- Leave out the last thing a line says before any part of it, since "ahead at 2…" reads as a number.
 - Give names the room first. Drop a hash or a prefix that names share, and drop bars before letters.
 - Fade a list only at an edge with more rows behind it.
 - Label a graph's time at least twice, on even steps, and let no two labels touch.
@@ -90,6 +94,9 @@ This document holds the rules they came down to. Check a page you build or chang
 
 - Fill it with the busiest first instead of waiting for a search, and never let it blink or give up
   because the Mac is busy.
+- Keep each row where it is while the pointer moves among them, with its readings going on, and put
+  them in order again once the pointer leaves or rests. Rows that changed places every other second
+  had a press single out another App than the one aimed at.
 - Show when each process ran as a bar on the graphs' clock.
 - Open details beside the list they came from, with at least the readings its columns give.
 - Make a pressed row lead to the graphs, and let Escape or a second press undo it.
@@ -139,6 +146,11 @@ This document holds the rules they came down to. Check a page you build or chang
 
 - Use every page the way the owner would, at a minute, a quarter hour, four hours and a day, in a
   narrow and a wide window, on a busy and a resting Mac, and on a recording that has just begun.
+- Walk every page again on the build that ships, since a fix can break what the walk before it saw.
+  Ten faults stood in one release whose measurements and random presses all passed.
+- Look into a measurement that is off once in fifty, since what comes every two minutes is no
+  chance. A graph's step of two pixels was that rare, and its cause was a width half a pixel off.
+- Count how often names and rows change places over half a minute, since no picture shows it.
 - Walk the same pages twice and compare what should not have changed. Colors that moved were missed
   in single pictures and found by a list of each App's color at every step.
 - Look at the pictures at full size, since labels that touch and cut letters vanish in small ones.
