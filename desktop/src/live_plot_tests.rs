@@ -4,7 +4,9 @@
 use std::time::Duration;
 
 use super::*;
-use crate::charts::content::tests::panel_of;
+use crate::charts::content::Name;
+use crate::charts::content::tests::{panel_of, whole};
+use crate::charts::picture::tests::spaces;
 
 const WALL: u64 = 1_796_119_200;
 /// A plot this wide has room for a point every second of a minute.
@@ -304,6 +306,67 @@ fn a_chart_that_jumps_takes_its_next_scale_at_once() {
     plots.eases = true;
 
     assert!(!eases(&plots, panel_busy(Some(1900.0))));
+}
+
+#[test]
+fn no_word_is_cut_on_its_way_through_a_plot() {
+    // Goal: a reader never meets half a time, or "use" of "Not in use". Method: move a minute with
+    // its times, and the name of a state that lasts for a part of it, past a plot pixel by pixel,
+    // and look where each word stands whenever any of it shows.
+    const PLOT: f64 = 600.0;
+    let panel = panel_busy(Some(1.0));
+    let mut content = whole((&panel, Look::Page), px(300.0));
+    content.names.push(Name {
+        word: "Not in use",
+        ink: 0,
+        ground: 0,
+        width: px(52.0),
+        top: Pixels::ZERO,
+        room: px(20.0)..px(150.0),
+    });
+    let plot = picture::plot_picture(&content, None, &spaces());
+    let sprites = Sprite::all((&content, plot.as_ref()), &spaces(), Bitmap::layer_picture);
+    let words: Vec<_> = sprites.iter().filter(|word| word.fade.is_some()).collect();
+
+    let passes = (-700..700_i32).map(|pixel| content.strip.origin() + f64::from(pixel));
+    let mut whole = vec![false; words.len()];
+    for left in passes {
+        for (word, whole) in words.iter().zip(&mut whole) {
+            let (across, shows) = word.stands(left, (PLOT, 2.0));
+            let reach = f64::from(f32::from(word.area.reach())) * 2.0;
+            let clear = across.min(PLOT - across - word.width.to_f64().unwrap()) + reach;
+            assert!(shows <= 0.0 || clear > 0.0, "{across} shows {shows}");
+            *whole |= shows >= 1.0;
+        }
+    }
+
+    assert_eq!(whole, [true; 8]);
+}
+
+#[test]
+fn a_word_is_seldom_seen_half_drawn_however_long_the_range() {
+    // Goal: a time that comes or goes is on its way for a moment, and no graph that stands keeps
+    // one half drawn. Method: move a time past the left end of a plot at the pace of a minute and
+    // at that of hours, and add up how long it is neither whole nor gone.
+    for width in [300.0, 3.0] {
+        let content = whole((&panel_busy(Some(1.0)), Look::Page), px(width));
+        let plot = picture::plot_picture(&content, None, &spaces());
+        let sprites = Sprite::all((&content, plot.as_ref()), &spaces(), Bitmap::layer_picture);
+        let time = &sprites[1];
+        let Track::Time(stands) = time.track else {
+            unreachable!("the first word under a plot is a time");
+        };
+        let gone = stands + f64::from(f32::from(time.area.reach())) * 2.0;
+        let step = content.strip.pixels_per_second / 100.0;
+        let lefts = (-100..100_i32).map(|place| gone + f64::from(place) * step);
+        let half_drawn = lefts.filter(|left| {
+            let (_, shows) = time.stands(*left, (100_000.0, 2.0));
+            shows > 0.0 && shows < 1.0
+        });
+
+        let hundredths = half_drawn.count();
+        assert!((1..=51).contains(&hundredths), "{width}: {hundredths}");
+    }
 }
 
 /// A chart whose line reads `reading` at each second.

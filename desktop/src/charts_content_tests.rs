@@ -24,12 +24,6 @@ pub(crate) fn panel_of(json: &serde_json::Value) -> Panel {
     panel
 }
 
-/// A time every ten seconds, on its way past.
-const PASSING: Times = Times {
-    every_seconds: 10,
-    stand: false,
-};
-
 /// What the minute of `panel` draws on a plot 120 points wide and 100 tall, two points a second and
 /// two pixels a point.
 pub(in crate::charts) fn minute(panel: &Panel, look: Look) -> Content {
@@ -47,7 +41,7 @@ pub(crate) fn whole((panel, look): (&Panel, Look), width: Pixels) -> Content {
     };
     let pixels_per_second = f64::from(f32::from(width)) * 2.0 / seconds_f64(window.span);
     let strip = Strip::around(&view.seconds, (pixels_per_second, px(100.0), 2.0));
-    Content::of((panel, look), (strip, &view), PASSING)
+    Content::of((panel, look), (strip, &view), 10)
 }
 
 /// A plot of forty seconds with room for a point each.
@@ -77,7 +71,7 @@ fn forty(panel: &Panel, start: f64) -> Content {
 fn forty_read(panel: &Panel, start: f64, read: u64) -> Content {
     let seconds = start..start + 40.0;
     let view = View { seconds, read };
-    Content::of((panel, Look::Page), (strip(&view), &view), PASSING)
+    Content::of((panel, Look::Page), (strip(&view), &view), 10)
 }
 
 #[test]
@@ -170,29 +164,10 @@ fn each_second_with_a_label_has_a_line_down_the_plot() {
 
     assert_eq!(content.ticks, [1000, 1010, 1020, 1030, 1040, 1050, 1060]);
     let labelled: Vec<u64> = content.labels.iter().map(|(second, _)| *second).collect();
-    assert!(content.ticks.iter().all(|second| labelled.contains(second)));
-    assert!(!minute(&line(&[Some(1.0); 60]), Look::Mini).labelled());
-}
-
-#[test]
-fn a_time_an_end_would_cut_is_left_out_only_where_the_plot_stands() {
-    // Goal: no half of a time stays at an end of a plot that stands, and none that passes a moving
-    // one comes or goes at once.
-    // Method: label forty seconds, whose first and last have a time each half past an end.
-    let view = View {
-        seconds: 1000.0..1040.0,
-        read: 1040,
-    };
-    let labelled = |stand: bool| {
-        let times = Times { stand, ..PASSING };
-        let panel = line(&varying());
-        let content = Content::of((&panel, Look::Page), (strip(&view), &view), times);
-        let labels = content.labels.into_iter().map(|(second, _)| second);
-        labels
-            .filter(|second| (1000..=1040).contains(second))
-            .collect::<Vec<_>>()
-    };
-
-    assert_eq!(labelled(true), [1010, 1020, 1030]);
-    assert_eq!(labelled(false), [1000, 1010, 1020, 1030, 1040]);
+    assert_eq!(labelled, content.ticks);
+    assert!(
+        minute(&line(&[Some(1.0); 60]), Look::Mini)
+            .labels
+            .is_empty()
+    );
 }

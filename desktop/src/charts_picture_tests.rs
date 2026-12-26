@@ -2,7 +2,7 @@ use objc2_core_foundation::CFData;
 use objc2_core_graphics::{CGDataProvider, CGImage, kCGColorSpaceSRGB};
 
 use super::super::content::tests::{minute, panel_of};
-use super::super::content::{Strip, Times, View};
+use super::super::content::{Strip, View};
 use super::*;
 use crate::live_plot::Look;
 use crate::live_plot::time::seconds_f64;
@@ -61,7 +61,7 @@ fn draw_panel(panel: &serde_json::Value) -> Pixels4 {
     read(&image, 2)
 }
 
-fn spaces() -> Spaces {
+pub(crate) fn spaces() -> Spaces {
     // SAFETY: Core Graphics exports the name for the life of the process.
     let space = CGColorSpace::with_name(Some(unsafe { kCGColorSpaceSRGB })).unwrap();
     Spaces {
@@ -239,29 +239,26 @@ fn every_app_of_a_whole_stack_reaches_down_to_its_floor() {
 
 #[test]
 fn a_time_label_stands_centered_on_its_second() {
-    // Goal: a label reads under the grid line of its second. Method: draw one label halfway along
-    // the minute, then find the columns with ink.
+    // Goal: a label reads under the grid line of its second. Method: draw one, then find the
+    // columns with ink from where it is placed for a second halfway along the minute.
     let panel = panel_of(&serde_json::json!({
         "id": "live-cpu", "title": "CPU", "unit": "%", "lines": [],
     }));
-    let mut content = minute(&panel, Look::Page);
-    content.labels = vec![(1030, "16:40:30".into())];
+    let strip = minute(&panel, Look::Page).strip;
 
-    let image = image(labels_picture(&content, &spaces()));
+    let image = image(label_picture("16:40:30", strip.scale, &spaces()));
 
-    let height = CGImage::height(Some(&image)) / 2;
-    let width = CGImage::width(Some(&image)) / 2;
+    let [width, height] = [CGImage::width(Some(&image)), CGImage::height(Some(&image))];
     let picture = read(&image, 0);
-    let inked: Vec<usize> = (0..width)
-        .filter(|x| (0..height).any(|y| picture.at(*x, y)[3] > 0))
+    let inked: Vec<usize> = (0..width / 2)
+        .filter(|x| (0..height / 2).any(|y| picture.at(*x, y)[3] > 0))
         .collect();
-    let [first, last] = [inked[0], inked[inked.len() - 1]];
-    let center = f32::from(content.strip.for_labels().x(1030));
-    let center = center.round().to_usize().unwrap();
-    assert!(first < center, "{first}");
+    let [first, last] = [inked[0], inked[inked.len() - 1]].map(|column| column.to_f64().unwrap());
+    let middle = strip.centered(1030, width) + first + last + 1.0;
+    assert!(first < last);
     assert!(
-        (first + last).abs_diff(center * 2) <= 2,
-        "{first} to {last}"
+        (middle - 1030.0 * strip.pixels_per_second).abs() <= 3.0,
+        "{middle}"
     );
 }
 
@@ -332,11 +329,7 @@ fn moving(chart: &Moving, read: u64) -> Content {
     let seconds = seconds_f64(read) - 20.0..seconds_f64(read);
     let strip = Strip::around(&seconds, (chart.pixels_per_second, px(100.0), 2.0));
     let view = View { seconds, read };
-    let times = Times {
-        every_seconds: 10,
-        stand: false,
-    };
-    Content::of((&panel, Look::Page), (strip, &view), times)
+    Content::of((&panel, Look::Page), (strip, &view), 10)
 }
 
 /// Moves a `chart` of `moving` on for thirty readings, each picture keeping what it can of the

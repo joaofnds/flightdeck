@@ -187,9 +187,10 @@ const fn is_dark(color: u32) -> bool {
 fn fills_names(runs: &[Run], top: Pixels) -> Vec<Name> {
     let mut names = Vec::with_capacity(runs.len());
     let mut lent = false;
-    let name = |run: &Run, ink: u32, within: &std::ops::Range<Pixels>| Name {
+    let name = |run: &Run, (ink, ground): (u32, u32), within: &std::ops::Range<Pixels>| Name {
         word: run.word,
         ink,
+        ground,
         width: run.word_width,
         top,
         room: within.start.max(Pixels::ZERO) + px(NAME_PADDING)..within.end - px(NAME_PADDING),
@@ -199,14 +200,15 @@ fn fills_names(runs: &[Run], top: Pixels) -> Vec<Name> {
         let own = !lent && run.holds(run);
         if own {
             let ink = if dark { NAME_ON_DARK } else { NAME_ON_BRIGHT };
-            names.push(name(run, ink, &run.across));
+            names.push(name(run, (ink, run.color), &run.across));
         }
         let after = runs.get(index + 1);
         let after = after.filter(|next| next.color == CALM && next.across.start <= run.across.end);
         let after = after.filter(|next| !own && !dark && next.holds(run));
         lent = after.is_some();
         if let Some(next) = after {
-            names.push(name(run, run.color, &(run.across.end..next.across.end)));
+            let lies = run.across.end..next.across.end;
+            names.push(name(run, (run.color, next.color), &lies));
         }
     }
     names

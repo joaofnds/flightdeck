@@ -18,7 +18,7 @@ use gpui::{
 use num_traits::ToPrimitive;
 
 use crate::chart_axes::{LABEL_LINE, TIME_LABEL_TOP, TimeWindow, tick_seconds};
-use crate::charts::content::{Content, Strip, TIMES_REACH, Times, View};
+use crate::charts::content::{Content, Strip, TIMES_REACH, View};
 use crate::charts::picture::{self, Bitmap, Print, Spaces};
 use crate::charts::redrawn::redrawn;
 use crate::charts::{self, Scale};
@@ -26,6 +26,8 @@ use crate::data::Panel;
 use crate::live_board::{MODULE_RADIUS, ink};
 use crate::live_dashboard::LiveDashboard;
 
+#[path = "live_plot_fade.rs"]
+pub(crate) mod fade;
 #[path = "live_plot_stage.rs"]
 pub(crate) mod stage;
 #[path = "live_plot_surface.rs"]
@@ -33,6 +35,7 @@ mod surface;
 #[path = "live_plot_time.rs"]
 pub(crate) mod time;
 
+use fade::Fade;
 use stage::{Actor, Easing, Scene, Stage};
 use surface::{Layout, Lying, Settling, Surface};
 use time::{Asked, Axis, Course, Pace, SAME_SECONDS_MAX, Way, seconds_f64};
@@ -356,6 +359,25 @@ pub(crate) struct Sprite {
     /// How far below the top of its area it stands.
     pub top: Pixels,
     pub track: Track,
+    /// How it comes and goes, none for the plot itself, which its edges cut.
+    pub fade: Option<Fade>,
+}
+
+impl Sprite {
+    /// How far right of the left edge of its plot it stands while that edge is at pixel `left`, and
+    /// how much of it shows there, for a plot `width` pixels wide.
+    pub(crate) fn stands(&self, left: f64, (width, scale): (f64, f32)) -> (f64, f64) {
+        let across = self.track.across(left);
+        let Some(fade) = self.fade else {
+            return (across, 1.0);
+        };
+        let Some(own) = self.width.to_f64() else {
+            unreachable!("a picture's sides are within its limit");
+        };
+        let reach = f64::from(f32::from(self.area.reach()) * scale);
+        let shows = fade.opacity(&(across..across + own), &(-reach..width + reach));
+        (across, shows)
+    }
 }
 
 /// What a picture is shown by.
@@ -728,9 +750,6 @@ impl Plots {
         let laid = Rc::clone(&placed);
         // A small plot stands in no module of its own.
         let alone = shown.look == Look::Mini;
-        let labelled = chart.plotted.as_ref();
-        let labelled = labelled.is_some_and(|plotted| plotted.content.labelled());
-        let passing = labelled && edge.is_some_and(|edge| !edge.stands());
         let panel = Rc::clone(&shown.panel);
         let element = canvas(
             move |bounds, window, _| {
@@ -745,9 +764,6 @@ impl Plots {
                 crate::render_evidence::chart(&panel, plot, window);
                 if let Some(painting) = painting.filter(Painting::shows) {
                     report(&panel, painting.paint(plot, window));
-                }
-                if passing {
-                    paint_label_fades(plot, window);
                 }
             },
         );
@@ -764,6 +780,7 @@ impl Plots {
             content: Rc::clone(&plotted.content),
             pictures: Rc::clone(&plotted.pictures),
             left: plotted.measure.left(edge.right(self.now)),
+            width: plotted.measure.width,
             stretch: plotted.easing.and_then(|easing| easing.stretch(self.now)),
             scale: self.scale,
         })
@@ -778,12 +795,9 @@ impl Plots {
         };
         let view = edge.view();
         let look = shown.look;
-        let times = Times {
-            every_seconds: tick_seconds(edge.window.span, f32::from(shown.size.width)),
-            stand: edge.stands(),
-        };
-        let content =
-            |strip: Strip| Content::of((shown.panel.reached(), look), (strip, &view), times);
+        let every_seconds = tick_seconds(edge.window.span, f32::from(shown.size.width));
+        let panel = shown.panel.reached();
+        let content = |strip: Strip| Content::of((panel, look), (strip, &view), every_seconds);
         let size = (measure.pixels_per_second, shown.size.height, self.scale);
         let strip = Strip::around(&view.seconds, size);
 
@@ -1045,21 +1059,9 @@ fn move_on(page: WeakEntity<LiveDashboard>, cx: &App) {
     next.detach();
 }
 
-/// Has the times that pass under `plot` fade out as they leave it.
-fn paint_label_fades(plot: Bounds<Pixels>, window: &mut Window) {
-    let row = Area::Labels.bounds(plot);
-    let ink = gpui::Hsla::from(rgb(ink::MODULE));
-    let left = Bounds::from_corners(row.origin, point(plot.left(), row.bottom()));
-    let right = Bounds::from_corners(point(plot.right(), row.top()), row.bottom_right());
-    for (bounds, degrees) in [(left, 90.0), (right, 270.0)] {
-        let stops = [
-            gpui::linear_color_stop(ink, 0.0),
-            gpui::linear_color_stop(ink.opacity(0.0), 1.0),
-        ];
-        let fade = gpui::linear_gradient(degrees, stops[0], stops[1]);
-        window.paint_quad(fill(bounds, fade));
-    }
-}
+/// How long a word that passes takes to come and to go. One that took a part of its way instead
+/// would stand half drawn for a minute over a range of hours, as if it were a fault.
+const WORD_FADES_SECONDS: f64 = 0.5;
 
 /// Says why the window could not draw `panel` as it should.
 fn report(panel: &Panel, drawn: gpui::Result<()>) {
@@ -1078,8 +1080,11 @@ impl Sprite {
     ) -> Vec<Self> {
         let strip = content.strip;
         let scale = f64::from(strip.scale);
-        let mut sprites = Vec::with_capacity(2 + content.names.len());
-        let mut add = |bitmap: Option<&Bitmap>, (area, top, track): (Area, Pixels, Track)| {
+        let words = content.names.len() + content.labels.len();
+        let mut sprites = Vec::with_capacity(1 + words);
+        let mut add = |bitmap: Option<&Bitmap>,
+                       (area, top): (Area, Pixels),
+                       (track, fade): (Track, Option<Fade>)| {
             let Some((bitmap, image)) = bitmap.and_then(|bitmap| Some((bitmap, image(bitmap)?)))
             else {
                 eprintln!("macOS gave no memory for a chart's picture");
@@ -1092,14 +1097,25 @@ impl Sprite {
                 area,
                 top,
                 track,
+                fade,
             });
         };
+        let over = WORD_FADES_SECONDS * strip.pixels_per_second;
         let track = Track::Time(strip.origin());
-        add(plot, (Area::Plot, Pixels::ZERO, track));
-        if content.labelled() {
-            let track = Track::Time(strip.for_labels().origin());
-            let labels = picture::labels_picture(content, spaces);
-            add(labels.as_ref(), (Area::Labels, Pixels::ZERO, track));
+        add(plot, (Area::Plot, Pixels::ZERO), (track, None));
+        for (second, label) in &content.labels {
+            let picture = picture::label_picture(label, strip.scale, spaces);
+            let width = picture.as_ref().map_or(0, |picture| picture.width);
+            let fade = Fade {
+                over,
+                ground: ink::MODULE,
+            };
+            let track = Track::Time(strip.centered(*second, width));
+            add(
+                picture.as_ref(),
+                (Area::Labels, Pixels::ZERO),
+                (track, Some(fade)),
+            );
         }
         for name in &content.names {
             let at = |place: Pixels| strip.origin() + f64::from(f32::from(place)) * scale;
@@ -1108,8 +1124,16 @@ impl Sprite {
                 end: at(name.room.end - name.width),
                 padding: f64::from(charts::states::NAME_PADDING) * scale,
             };
+            let fade = Fade {
+                over,
+                ground: name.ground,
+            };
             let picture = picture::name_picture(name, strip.scale, spaces);
-            add(picture.as_ref(), (Area::Plot, name.top, track));
+            add(
+                picture.as_ref(),
+                (Area::Plot, name.top),
+                (track, Some(fade)),
+            );
         }
         sprites
     }
@@ -1123,6 +1147,8 @@ struct Painting {
     pictures: Rc<Pictures>,
     /// The pixel the plot's left edge stands at.
     left: f64,
+    /// How many pixels the plot is wide.
+    width: f64,
     /// How much taller the curves are than on their own scale, and how far lower they begin, as a
     /// share of the plot's height.
     stretch: Option<(f64, f64)>,
@@ -1165,7 +1191,11 @@ impl Painting {
         let whole = |length: Pixels| (f32::from(length) * scale).round();
         let side = |pixels: usize| px(pixels.to_f32().unwrap_or(f32::MAX) / scale);
         let area = sprite.area.bounds(plot);
-        let across = sprite.track.across(self.left).to_f32().unwrap_or(f32::MAX);
+        let (across, shows) = sprite.stands(self.left, (self.width, scale));
+        if shows <= 0.0 {
+            return Ok(());
+        }
+        let across = across.to_f32().unwrap_or(f32::MAX);
         let place = point(
             px((whole(plot.left()) + across) / scale),
             px(whole(area.top() + sprite.top) / scale),
@@ -1183,7 +1213,14 @@ impl Painting {
             Arc::clone(image),
             0,
             false,
-        )
+        )?;
+        // The window draws no picture in part, so what fades has its ground drawn over it instead.
+        if let Some(fade) = sprite.fade.filter(|_| shows < 1.0) {
+            let hides = (1.0 - shows).to_f32().unwrap_or(1.0);
+            let ground = gpui::Hsla::from(rgb(fade.ground)).opacity(hides);
+            window.paint_quad(fill(picture.intersect(&area), ground));
+        }
+        Ok(())
     }
 }
 

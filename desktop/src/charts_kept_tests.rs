@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 
 use super::kept_until;
 use crate::charts::content::tests::panel_of;
-use crate::charts::content::{Content, Strip, Times, View};
+use crate::charts::content::{Content, Strip, View};
 use crate::live_plot::Look;
 use crate::live_plot::time::seconds_f64;
 
@@ -43,11 +43,7 @@ fn drawn(panel: &Value, read: u64) -> Content {
     let seconds = seconds_f64(read) - 30.0..seconds_f64(read);
     let strip = Strip::around(&seconds, (8.0, px(100.0), 2.0));
     let view = View { seconds, read };
-    let times = Times {
-        every_seconds: 10,
-        stand: false,
-    };
-    Content::of((&panel_of(panel), Look::Page), (strip, &view), times)
+    Content::of((&panel_of(panel), Look::Page), (strip, &view), 10)
 }
 
 #[test]

@@ -143,6 +143,7 @@ impl Easing {
 const LAST_STEP_SECONDS: f64 = 0.05;
 
 const ACROSS: &str = "position.x";
+const SHOWS: &str = "opacity";
 
 pub(crate) struct Layers {
     /// Holds every chart, and counts down from the window's top.
@@ -423,36 +424,51 @@ impl Clip {
         &self,
         sprites: &[&Sprite],
         plotted: &Plotted<'_>,
-        (scale, (now, media)): (f32, (Instant, f64)),
+        (screen, (now, media)): (f32, (Instant, f64)),
     ) {
-        let scale = f64::from(scale);
+        let scale = f64::from(screen);
         let way = plotted.way;
         let passed = now.saturating_duration_since(way.from).as_secs_f64();
         for (layer, sprite) in self.pictures.iter().zip(sprites) {
             let reach = f64::from(f32::from(sprite.area.reach()));
-            let across =
-                |right: f64| reach + sprite.track.across(plotted.measure.left(right)) / scale;
+            let stands = |right: f64| {
+                let left = plotted.measure.left(right);
+                sprite.stands(left, (plotted.measure.width, screen))
+            };
+            let across = |right: f64| reach + stands(right).0 / scale;
+            let shows = |right: f64| stands(right).1;
+            let end = way.reach().end;
             let top = (f64::from(f32::from(sprite.top)) * scale).round() / scale;
-            layer.setPosition(CGPoint::new(across(way.reach().end), top));
-            if way.steps.len() == 1 {
-                layer.removeAnimationForKey(&NSString::from_str(ACROSS));
-                continue;
-            }
-            let motion = stepped(way, across);
-            motion.setBeginTime(media - passed);
-            layer.addAnimation_forKey(&motion, Some(&NSString::from_str(ACROSS)));
+            layer.setPosition(CGPoint::new(across(end), top));
+            layer.setOpacity(shows(end).to_f32().unwrap_or(1.0));
+            let moves = way.steps.len() > 1;
+            let mut steps = way.steps.iter();
+            let fades = steps.any(|(_, right)| shows(*right).total_cmp(&shows(end)).is_ne());
+            let step = |part: &str, changes: bool, value: &dyn Fn(f64) -> f64| {
+                let part = NSString::from_str(part);
+                if !changes {
+                    layer.removeAnimationForKey(&part);
+                    return;
+                }
+                let motion = stepped(way, &part, value);
+                motion.setBeginTime(media - passed);
+                layer.addAnimation_forKey(&motion, Some(&part));
+            };
+            step(ACROSS, moves, &across);
+            step(SHOWS, fades, &shows);
         }
     }
 }
 
-/// An animation that steps a layer to `across` of each place `way` steps to, at its time.
-fn stepped(way: &Way, across: impl Fn(f64) -> CGFloat) -> Retained<CAAnimation> {
+/// An animation that steps the `part` of a layer to its `value` at each place `way` steps to, at
+/// its time.
+fn stepped(way: &Way, part: &NSString, value: &dyn Fn(f64) -> CGFloat) -> Retained<CAAnimation> {
     let last = way.steps[way.steps.len() - 1].0;
     let seconds = last + LAST_STEP_SECONDS;
     let steps = way.steps.iter();
     let values: Vec<_> = steps
         .clone()
-        .map(|(_, right)| number(across(*right)))
+        .map(|(_, right)| number(value(*right)))
         .collect();
     // Each value lasts until the time of the next, and one time more ends the last.
     let ends = std::iter::once(1.0);
@@ -460,7 +476,7 @@ fn stepped(way: &Way, across: impl Fn(f64) -> CGFloat) -> Retained<CAAnimation> 
     let times: Vec<_> = times.map(NSNumber::new_f64).collect();
     assert_eq!(times.len(), values.len() + 1);
 
-    let motion = CAKeyframeAnimation::animationWithKeyPath(Some(&NSString::from_str(ACROSS)));
+    let motion = CAKeyframeAnimation::animationWithKeyPath(Some(part));
     // SAFETY: The key path names a number, and so does each value. QuartzCore exports the mode's
     // name for the life of the process.
     unsafe {

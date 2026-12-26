@@ -215,30 +215,32 @@ fn plot_picture_kept<'print>(
     Some((last, (shift, columns)))
 }
 
-/// Draws each label of `shown` centered on its second, in one row `LABEL_LINE` tall.
-pub(crate) fn labels_picture(shown: &Content, spaces: &Spaces) -> Option<Bitmap> {
-    let strip = shown.strip.for_labels();
-    let bitmap = Bitmap::new(strip.pixels(px(LABEL_LINE))?, strip.scale, spaces)?;
-    text(&bitmap.context, || {
-        for (second, label) in &shown.labels {
-            let look = Lettering::new(TIME_LABEL_SIZE, TIME_LABEL_COLOR);
-            let center = strip.x(*second);
-            let left = center - look.width(label) / 2.0;
-            look.draw(label, left, (px(LABEL_LINE), strip.scale));
-        }
-    });
-    Some(bitmap)
+/// Draws a time under a plot, as wide as it is.
+pub(crate) fn label_picture(label: &str, scale: f32, spaces: &Spaces) -> Option<Bitmap> {
+    let look = Lettering::new(TIME_LABEL_SIZE, TIME_LABEL_COLOR);
+    word_picture((label, &look), px(LABEL_LINE), (scale, spaces))
 }
 
 /// Draws the name of a state, as wide as it is.
 pub(crate) fn name_picture(name: &Name, scale: f32, spaces: &Spaces) -> Option<Bitmap> {
-    let sides = [name.width, px(super::states::NAME_LINE)];
+    let look = Lettering::new(super::states::NAME_SIZE, name.ink);
+    word_picture(
+        (name.word, &look),
+        px(super::states::NAME_LINE),
+        (scale, spaces),
+    )
+}
+
+fn word_picture(
+    (word, look): (&str, &Lettering),
+    line: Pixels,
+    (scale, spaces): (f32, &Spaces),
+) -> Option<Bitmap> {
+    let sides = [look.width(word), line];
     let sides = sides.map(|side| (f32::from(side) * scale).ceil().to_usize());
     let bitmap = Bitmap::new([sides[0]?, sides[1]?], scale, spaces)?;
     text(&bitmap.context, || {
-        let look = Lettering::new(super::states::NAME_SIZE, name.ink);
-        let line = px(super::states::NAME_LINE);
-        look.draw(name.word, Pixels::ZERO, (line, scale));
+        look.draw(word, Pixels::ZERO, (line, scale));
     });
     Some(bitmap)
 }
@@ -511,4 +513,4 @@ fn place(position: Point<Pixels>) -> CGPoint {
 
 #[cfg(test)]
 #[path = "charts_picture_tests.rs"]
-mod tests;
+pub(crate) mod tests;
