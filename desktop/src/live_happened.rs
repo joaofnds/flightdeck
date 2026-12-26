@@ -14,7 +14,14 @@ use crate::live_board_format::Format;
 pub(crate) struct Happening {
     pub(crate) seconds: Range<u64>,
     pub(crate) title: String,
-    pub(crate) detail: String,
+    /// What is said of it, the most telling first, so a narrow module leaves out the last.
+    pub(crate) details: Vec<String>,
+}
+
+impl Happening {
+    pub(crate) fn detail(&self) -> String {
+        self.details.join(", ")
+    }
 }
 
 /// What one line of a graph read over the range, each reading over the seconds it alone covers.
@@ -128,7 +135,7 @@ pub(crate) fn happened(lines: &Lines, range: &Range<u64>) -> Vec<Happening> {
         let stretches = stretches(&app.reads, range, WORKED);
         happenings.extend(stretches.into_iter().map(|seconds| Happening {
             title: format!("{} worked hard", app.name),
-            detail: usual_and_most(&app.reads, &seconds, Format::Cores),
+            details: usual_and_most(&app.reads, &seconds, Format::Cores),
             seconds,
         }));
     }
@@ -139,8 +146,12 @@ pub(crate) fn happened(lines: &Lines, range: &Range<u64>) -> Vec<Happening> {
     for seconds in stretches(&moved, range, NETWORK_BUSY) {
         happenings.push(network_busy(lines, &moved, seconds));
     }
+    let mut told = range.start;
     for seconds in stretches(&grown(&lines.memory.reads, range), range, MEMORY_GREW) {
-        happenings.extend(memory_grew(lines, range, seconds));
+        // The last reading of the rise before it is the first this one may have begun from.
+        let from = seconds.start.saturating_sub(GROWTH_SECONDS).max(told);
+        told = seconds.end - 1;
+        happenings.extend(memory_grew(lines, &(from..seconds.end)));
     }
     for seconds in stretches(&lines.fans.reads, range, FANS_RAN) {
         happenings.push(fans_ran(lines, seconds));
@@ -162,9 +173,9 @@ fn disk_busy(lines: &Lines, seconds: Range<u64>) -> Happening {
     let apps = lines.disk_apps.iter();
     let leader = apps.max_by(|left, right| moved(left).total_cmp(&moved(right)));
     let leader = leader.filter(|app| moved(app) > 0.0);
-    let most = leader.map_or_else(String::new, |app| {
+    let most = leader.map(|app| {
         let rate = Format::Rate.reading(Some(moved(app)));
-        format!(", with {} ahead at {rate}", app.name)
+        format!("with {} ahead at {rate}", app.name)
     });
     let leader = leader.filter(|app| share(moved(app), whole) >= LED_SHARE_MIN);
     let rates = usual_and_most(&lines.disk.reads, &seconds, Format::Rate);
@@ -172,12 +183,12 @@ fn disk_busy(lines: &Lines, seconds: Range<u64>) -> Happening {
         Some(app) => Happening {
             seconds,
             title: format!("{} kept the disk busy", app.name),
-            detail: rates,
+            details: rates,
         },
         None => Happening {
             seconds,
             title: "The disk was busy".into(),
-            detail: format!("{rates}{most}"),
+            details: rates.into_iter().chain(most).collect(),
         },
     }
 }
@@ -190,35 +201,31 @@ fn network_busy(lines: &Lines, moved: &[LineStretch], seconds: Range<u64>) -> Ha
     } else {
         "A large upload"
     };
-    let rates = usual_and_most(moved, &seconds, Format::Rate);
+    let mut details = usual_and_most(moved, &seconds, Format::Rate);
+    details.push("app not recorded".into());
     Happening {
         seconds,
         title: title.into(),
-        detail: format!("{rates}, app not recorded"),
+        details,
     }
 }
 
-/// What the memory in use did over `seconds`, those in which it stood well over what it had been
-/// some minutes before, and over those minutes. None where nothing was read in them.
-fn memory_grew(lines: &Lines, range: &Range<u64>, seconds: Range<u64>) -> Option<Happening> {
-    let before = seconds
-        .start
-        .saturating_sub(GROWTH_SECONDS)
-        .max(range.start);
-    let seconds = before..seconds.end;
-    let high = highest(&lines.memory.reads, &seconds)?;
-    // It climbed from the last time it was lowest.
-    let low = lowest(&lines.memory.reads, &(seconds.start..high.seconds.end))?;
+/// The most the memory in use rose over `seconds`, none where that is too little to tell.
+fn memory_grew(lines: &Lines, seconds: &Range<u64>) -> Option<Happening> {
+    let (low, high) = rise(within(&lines.memory.reads, seconds))?;
+    let growth = high.value - low.value;
+    if growth < MEMORY_GREW.on {
+        return None;
+    }
     let seconds = low.seconds.start..high.seconds.end;
 
     let grew = |app: &Line| {
         let at = |wanted: &LineStretch| mean(&app.reads, &wanted.seconds);
-        Some(at(&high)? - at(&low)?)
+        Some(at(high)? - at(low)?)
     };
     let apps = lines.memory_apps.iter();
     let apps = apps.filter_map(|app| Some((app, grew(app)?)));
     let leader = apps.max_by(|(_, left), (_, right)| left.total_cmp(right));
-    let growth = high.value - low.value;
     let leader = leader.filter(|(_, grew)| share(*grew, growth) >= LED_SHARE_MIN);
     let leader = leader.filter(|_| lines.memory_of.is_none());
 
@@ -230,9 +237,9 @@ fn memory_grew(lines: &Lines, range: &Range<u64>, seconds: Range<u64>) -> Option
         ),
         None => format!("Reached {}", Format::Gigabytes.reading(Some(high.value))),
     };
-    let whose = leader.map_or_else(String::new, |(app, grew)| {
+    let whose = leader.map(|(app, grew)| {
         let grew = Format::Gigabytes.reading(Some(grew));
-        format!(", with {} up by {grew}", app.name)
+        format!("with {} up by {grew}", app.name)
     });
     let memory = match &lines.memory_of {
         Some(name) => format!("{name}'s memory"),
@@ -242,7 +249,7 @@ fn memory_grew(lines: &Lines, range: &Range<u64>, seconds: Range<u64>) -> Option
     Some(Happening {
         seconds,
         title: format!("{memory} grew by {growth}"),
-        detail: format!("{reached}{whose}"),
+        details: std::iter::once(reached).chain(whose).collect(),
     })
 }
 
@@ -253,7 +260,7 @@ fn fans_ran(lines: &Lines, seconds: Range<u64>) -> Happening {
     Happening {
         seconds,
         title: "The fans ran".into(),
-        detail: sentence(said),
+        details: sentence(said),
     }
 }
 
@@ -276,7 +283,7 @@ fn memory_pressed(lines: &Lines, seconds: Range<u64>) -> Option<Happening> {
     let pressed = pressed_for(&lines.memory_pressure.reads, &seconds);
     Some(Happening {
         title: format!("Memory pressure rose to {word}"),
-        detail: sentence([pressed, used]),
+        details: sentence([pressed, used]),
         seconds,
     })
 }
@@ -288,7 +295,7 @@ fn heat_pressed(lines: &Lines, seconds: Range<u64>) -> Option<Happening> {
     let pressed = pressed_for(&lines.heat_pressure.reads, &seconds);
     Some(Happening {
         title: format!("Heat pressure rose to {word}"),
-        detail: sentence([pressed, hottest(lines, &seconds)]),
+        details: sentence([pressed, hottest(lines, &seconds)]),
         seconds,
     })
 }
@@ -346,9 +353,12 @@ fn part_of(reads: &[LineStretch], seconds: &Range<u64>) -> Option<String> {
     (share(seconds_f32(over), seconds_f32(all)) < 0.95).then(|| length_text(over))
 }
 
-fn sentence(said: [Option<String>; 2]) -> String {
-    let said: Vec<_> = said.into_iter().flatten().collect();
-    crate::live_simple::capitalized(&said.join(", "))
+fn sentence(said: [Option<String>; 2]) -> Vec<String> {
+    let mut said: Vec<_> = said.into_iter().flatten().collect();
+    if let Some(first) = said.first_mut() {
+        *first = crate::live_simple::capitalized(first);
+    }
+    said
 }
 
 fn quiet(processor: &[LineStretch], range: &Range<u64>) -> Vec<Happening> {
@@ -364,7 +374,7 @@ fn quiet(processor: &[LineStretch], range: &Range<u64>) -> Vec<Happening> {
         Happening {
             seconds,
             title: "Quiet".into(),
-            detail: format!("{} on average", Format::Cores.reading(used)),
+            details: vec![format!("{} on average", Format::Cores.reading(used))],
         }
     });
     quiet.collect()
@@ -373,20 +383,22 @@ fn quiet(processor: &[LineStretch], range: &Range<u64>) -> Vec<Happening> {
 /// The mean and the highest reading of `reads` over `seconds`, in words. The highest says how long
 /// it lasted, since the graph beside it draws the mean of longer spans and may not come near it.
 /// One that is itself the mean of minutes hides how high the line went, so it is no highest.
-fn usual_and_most(reads: &[LineStretch], seconds: &Range<u64>, format: Format) -> String {
+fn usual_and_most(reads: &[LineStretch], seconds: &Range<u64>, format: Format) -> Vec<String> {
     let usual = format.reading(mean(reads, seconds));
+    let mut said = vec![format!("{usual} on average")];
     let Some(most) = highest(reads, seconds).filter(is_short) else {
-        return format!("{usual} on average");
+        return said;
     };
     let reached = format.reading(Some(most.value));
     if reached == usual {
-        return format!("{usual} on average");
+        return said;
     }
     let lasted = match most.seconds.end - most.seconds.start {
         1 => "second".into(),
         several => format!("{several} seconds"),
     };
-    format!("{usual} on average, {reached} in its busiest {lasted}")
+    said.push(format!("{reached} in its busiest {lasted}"));
+    said
 }
 
 /// The stretches of `range` in which `reads` stood out by `rule`, from the first reading that
@@ -565,12 +577,20 @@ fn highest(reads: &[LineStretch], seconds: &Range<u64>) -> Option<LineStretch> {
         .cloned()
 }
 
-/// The lowest of `reads` over `seconds`, the last of several as low.
-fn lowest(reads: &[LineStretch], seconds: &Range<u64>) -> Option<LineStretch> {
-    let reads = within(reads, seconds).iter().rev();
-    reads
-        .min_by(|left, right| left.value.total_cmp(&right.value))
-        .cloned()
+/// The most `reads` rose, from the last reading as low as where it began to the first as high as
+/// where it ended.
+fn rise(reads: &[LineStretch]) -> Option<(&LineStretch, &LineStretch)> {
+    let mut low = reads.first()?;
+    let mut most = (low, low);
+    for read in reads {
+        if read.value <= low.value {
+            low = read;
+        }
+        if read.value - low.value > most.1.value - most.0.value {
+            most = (low, read);
+        }
+    }
+    Some(most)
 }
 
 /// How long `seconds` are, as short as a narrow column needs it.

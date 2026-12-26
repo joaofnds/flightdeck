@@ -14,7 +14,7 @@ use crate::live_dashboards::EVERYTHING_ROUTE;
 use crate::live_projection::files_projection::tests::{appender_start, recording_path, tick_at};
 
 /// The minute from `MORNING` in which Steady used five cores from the twentieth second to the
-/// thirty fifth, and next to nothing before and after.
+/// thirty fifth, eight in one of them, and next to nothing before and after.
 fn worked_recording(label: &str) -> PathBuf {
     let path = recording_path(label);
     let recording = Recording::open(&path).unwrap();
@@ -22,10 +22,10 @@ fn worked_recording(label: &str) -> PathBuf {
     for tick in 0..60 {
         let mut second = Second::new();
         tick_at(&mut second, MORNING + tick, tick);
-        let cpu_ns = if (20..35).contains(&tick) {
-            5 * SECOND_NS
-        } else {
-            SECOND_NS / 100
+        let cpu_ns = match tick {
+            25 => 8 * SECOND_NS,
+            20..35 => 5 * SECOND_NS,
+            _ => SECOND_NS / 100,
         };
         second.processes.push(process(0, cpu_ns, 1 << 30));
         assert_eq!(appender.append(&second, two_apps), Outcome::Written);
@@ -100,6 +100,35 @@ fn a_press_shows_the_stretch_in_every_graph(cx: &mut TestAppContext) {
         .read_with(&board.context, |page, _| page.view_window().unwrap());
     assert_eq!(window.first, MORNING + 10);
     assert_eq!(window.span, 35);
+    board.close();
+}
+
+#[gpui::test]
+fn a_narrow_list_leaves_out_what_it_has_no_room_for_whole(cx: &mut TestAppContext) {
+    // Goal: no reader meets a number cut short. Method: narrow the module until not all said of the
+    // one thing on it fits, and see where each part of that stands.
+    let mut board = open(cx, "happened-narrow");
+    let lines = |board: &mut Board| {
+        ["board-happening:0:0", "board-happening:0:1"]
+            .map(|said| board.context.debug_bounds(said).unwrap())
+            .map(|said| (said.top(), said.right()))
+    };
+    let wide = lines(&mut board);
+    board.page.update(&mut board.context, |page, cx| {
+        for (module, place) in &mut page.board.dashboard.modules {
+            if *module == Module::Happened {
+                place.columns = 3;
+            }
+        }
+        cx.notify();
+    });
+    board.context.run_until_parked();
+    let row = board.context.debug_bounds("board-happening:0").unwrap();
+    let narrow = lines(&mut board);
+
+    assert_eq!(wide[0].0, wide[1].0);
+    assert!(narrow[0].1 <= row.right());
+    assert!(narrow[1].0 > narrow[0].0, "{narrow:?}");
     board.close();
 }
 

@@ -199,13 +199,13 @@ impl LiveDashboard {
         }
         let list = self.happened_list().map(|list| {
             let list = list.into_iter().map(|happening| {
-                let seconds = happening.seconds;
+                let seconds = &happening.seconds;
                 serde_json::json!({
                     "first": seconds.start,
                     "began": clock(seconds.start, true),
                     "lasted": length_text(seconds.end - seconds.start),
                     "title": happening.title,
-                    "detail": happening.detail,
+                    "detail": happening.detail(),
                 })
             });
             list.collect::<Vec<_>>()
@@ -253,21 +253,34 @@ fn happened_row(
     let lasted = length_text(happening.seconds.end - happening.seconds.start);
     let label = format!(
         "{}, {time}, {lasted}, {}",
-        happening.title, happening.detail
+        happening.title,
+        happening.detail()
     );
-    let words = |upper: String, lower: String| {
-        let line = |text: String, color: u32| {
-            div()
-                .h(px(ROW_LINE))
-                .line_height(px(ROW_LINE))
-                .truncate()
-                .text_color(rgb(color))
-                .child(text)
-        };
-        (line(upper, ink::TEXT), line(lower, ink::LABEL))
+    let line = |color: u32| {
+        div()
+            .h(px(ROW_LINE))
+            .line_height(px(ROW_LINE))
+            .text_color(rgb(color))
     };
-    let (time, lasted) = words(time, lasted);
-    let (title, detail) = words(happening.title.clone(), happening.detail.clone());
+    let time = line(ink::LABEL).truncate().child(time);
+    let lasted = line(ink::LABEL).truncate().child(lasted);
+    let title = line(ink::TEXT).truncate().child(happening.title.clone());
+    // What has no room goes to a line no one sees, since a number cut short reads as another.
+    let details = happening.details.iter().enumerate();
+    let details = details.map(|(place, said)| {
+        let parted = if place == 0 { "" } else { ", " };
+        let selector = format!("board-happening:{index}:{place}");
+        div()
+            .debug_selector(move || selector)
+            .max_w_full()
+            .truncate()
+            .child(format!("{parted}{said}"))
+    });
+    let details = line(ink::LABEL)
+        .flex()
+        .flex_wrap()
+        .overflow_hidden()
+        .children(details);
 
     div()
         .id(("board-happening", index))
@@ -286,8 +299,8 @@ fn happened_row(
             div()
                 .flex_shrink_0()
                 .w(px(if dated { TIME_WIDTH_DATED } else { TIME_WIDTH }))
-                .child(time.text_color(rgb(ink::LABEL)))
+                .child(time)
                 .child(lasted),
         )
-        .child(div().flex_1().min_w_0().child(title).child(detail))
+        .child(div().flex_1().min_w_0().child(title).child(details))
 }

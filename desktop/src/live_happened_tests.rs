@@ -36,7 +36,11 @@ fn said(seconds: Range<u64>, title: &str, detail: &str) -> Happening {
     Happening {
         seconds,
         title: title.into(),
-        detail: detail.into(),
+        details: detail
+            .split(", ")
+            .filter(|said| !said.is_empty())
+            .map(str::to_owned)
+            .collect(),
     }
 }
 
@@ -212,7 +216,7 @@ fn the_network_says_which_way_the_most_went() {
         };
         let found = happened(&lines, &HOUR);
         assert_eq!(found.len(), 1);
-        assert_eq!(found[0].detail, "9.0 MB/s on average, app not recorded");
+        assert_eq!(found[0].detail(), "9.0 MB/s on average, app not recorded");
         found[0].title.clone()
     };
 
@@ -258,6 +262,40 @@ fn memory_that_grew_says_by_how_much_and_whose_most_of_it_was() {
 }
 
 #[test]
+fn no_two_rises_of_the_memory_are_told_as_one() {
+    // Goal: the list has a rise once, and says nothing of memory that only came back down.
+    // Method: rise by 8 GB, fall back, and rise again within the minutes a rise is looked for in,
+    // by enough to tell and by too little, and once more from a fall below where the hour began.
+    let rises = |values: &[f32]| {
+        let values = values.to_vec();
+        let memory = move |minute: u64| {
+            let place = usize::try_from(minute.saturating_sub(20)).unwrap();
+            values.get(place).or(values.last()).copied()
+        };
+        let lines = Lines {
+            memory: line("Whole Mac", memory),
+            ..Lines::default()
+        };
+        let mut found = happened(&lines, &HOUR);
+        found.reverse();
+        let told = found
+            .into_iter()
+            .map(|rise| (rise.title.clone(), rise.detail()));
+        told.collect::<Vec<_>>()
+    };
+    let rise = |by: &str, to: &str| {
+        let title = format!("Memory grew by {by} GB");
+        (title, format!("Reached {to} GB"))
+    };
+
+    let low = [10.0, 18.0, 10.5, 10.5, 10.5];
+    let [again, slightly] = [16.0, 13.0].map(|high| rises(&[&low[..], &[high, 10.5]].concat()));
+    assert_eq!(again, [rise("8.0", "18"), rise("5.5", "16")]);
+    assert_eq!(slightly, [rise("8.0", "18")]);
+    assert_eq!(rises(&[30.0, 10.0, 15.0]), [rise("5.0", "15")]);
+}
+
+#[test]
 fn the_memory_of_one_app_is_never_told_as_the_mac_s() {
     // Goal: while one App is singled out, its growth has its name, and a warning about the whole
     // Mac's memory does not come with what that App had in use.
@@ -273,7 +311,8 @@ fn the_memory_of_one_app_is_never_told_as_the_mac_s() {
 
     let found = happened(&lines, &HOUR);
 
-    let told = found.iter().map(|one| (&*one.title, &*one.detail));
+    let told: Vec<_> = found.iter().map(|one| (&one.title, one.detail())).collect();
+    let told = told.iter().map(|(title, detail)| (&***title, &**detail));
     assert_eq!(
         told.collect::<Vec<_>>(),
         [
