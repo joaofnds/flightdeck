@@ -472,9 +472,19 @@ impl LiveDashboard {
             // that second from the plot while the worker reads the append.
             if !resumes
                 && (!refresh || preview)
-                && chart.pending.is_none()
+                // A pointer can cross a gap and reach a recorded span while the gap's
+                // read is still in flight. Never reuse that plot across a change of range or hold.
+                && chart.pending.as_ref().is_none_or(|pending| {
+                    preview && chart.points.level() != Level::Second && pending.controls.same_view(asked)
+                })
                 && chart.select_in_range(&chosen)
             {
+                chart.pending = None;
+                // A second selected locally has a cursor even before its read comes back.
+                // Keep it with the point if the next move reaches a gap.
+                if preview && chart.points.level() != Level::Second {
+                    chart.controls = Some(asked);
+                }
                 // The plot gives immediate feedback. Check access, boot facts
                 // and the preceding CPU interval once the preview settles.
                 let defer =
@@ -941,8 +951,10 @@ impl LiveDashboard {
     /// The wall seconds the charts' readings under the pointer are means over, none where they are
     /// one second's own, as those of the second the user holds are.
     pub(crate) fn files_pointed_span(&self) -> Option<std::ops::Range<u64>> {
-        let target = &self.preview.as_ref()?.target;
-        if !self.files_read_spans() || target.name().is_some() {
+        // While a gap is being read the tooltip still shows the previous point.
+        // Its time must follow the same target as its values and peak.
+        let target = self.reading_target()?;
+        if self.preview.is_none() || !self.files_read_spans() || target.name().is_some() {
             return None;
         }
         let chart = self.files_chart_shown()?;

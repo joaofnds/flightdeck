@@ -34,6 +34,11 @@ impl PageControls {
         shown.paused && !self.paused
     }
 
+    /// Moving onto a chart can name a second without changing its range or hold.
+    pub(super) fn same_view(self, asked: Self) -> bool {
+        self.range == asked.range && self.pin == asked.pin && self.paused == asked.paused
+    }
+
     /// The second the page is about, none for a range. A drag holds a time anchor, so only a pin
     /// or a hover narrows the page to one reading within the interval.
     pub(super) fn exact_second(self, chart: &FilesChart) -> Option<u64> {
