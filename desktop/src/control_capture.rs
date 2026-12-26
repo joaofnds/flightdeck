@@ -66,7 +66,28 @@ pub(super) fn save_view(view: &NSView, path: &str) -> Result<image::RgbaImage, S
     shown.renderInContext(&context);
     drop(context);
 
+    for pixel in pixels.pixels_mut() {
+        *pixel = unmultiplied(*pixel);
+    }
     saved(pixels, path)
+}
+
+/// `pixel` in its own color. Core Graphics gives a color as dark as its opacity leaves it over
+/// black, and a file holds the color apart from the opacity, so without this a white layer that
+/// the wallpaper shows through would be saved as gray.
+fn unmultiplied(pixel: image::Rgba<u8>) -> image::Rgba<u8> {
+    let [red, green, blue, opacity] = pixel.0;
+    if opacity == 0 {
+        return pixel;
+    }
+
+    let whole = |part: u8| {
+        let part = u32::from(part) * u32::from(u8::MAX);
+        // Rounds to the nearest.
+        let part = (part + u32::from(opacity) / 2) / u32::from(opacity);
+        u8::try_from(part).unwrap_or(u8::MAX)
+    };
+    image::Rgba([whole(red), whole(green), whole(blue), opacity])
 }
 
 pub(super) fn saved(pixels: image::RgbaImage, path: &str) -> Result<image::RgbaImage, String> {
@@ -167,3 +188,7 @@ fn context(
     };
     context.ok_or_else(|| "macOS gave no memory for the picture".into())
 }
+
+#[cfg(test)]
+#[path = "control_capture_tests.rs"]
+mod tests;
