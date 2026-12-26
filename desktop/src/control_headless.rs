@@ -104,6 +104,30 @@ pub fn run_trial(mode: &str) -> Result<(), String> {
     if line.trim() != "page" {
         return Err("a descriptor trial takes one page command".into());
     }
+    if let Some(sources) = match mode {
+        "recorder" => Some("both"),
+        "recorder-files" => Some("files"),
+        "recorder-network" => Some("network"),
+        _ => None,
+    } {
+        let answer =
+            crate::descriptor_trial::recorded(sources, |path, time, pid, process, opened| {
+                let mut pages = open_pages(path)?;
+                trial_command(&mut pages, "navigate apps-dashboard")?;
+                trial_command(&mut pages, &format!("inspect {time}"))?;
+                trial_command(&mut pages, "process find")?;
+                // The unfiltered list contains only the busiest processes. Narrow by
+                // PID, then require the exact boot and kernel identity from the child.
+                trial_command(&mut pages, &format!("process search {pid}"))?;
+                trial_command(&mut pages, &format!("process open {process}"))?;
+                if let Some(opened) = opened {
+                    descriptors::during(&mut pages, time, process, opened, 0)
+                        .map_err(|error| error.to_string())?;
+                }
+                Ok(success(&trial_counts(&mut pages)?))
+            })?;
+        return writeln!(io::stdout().lock(), "{answer}").map_err(|error| error.to_string());
+    }
     if mode == "during" {
         let answer = trial_during()?;
         return writeln!(io::stdout().lock(), "{answer}").map_err(|error| error.to_string());

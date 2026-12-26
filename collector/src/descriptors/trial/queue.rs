@@ -314,10 +314,11 @@ impl Writer {
         let (reply, replies) = sync_channel(1);
         let (done, ended) = sync_channel(1);
         let reader = Arc::clone(&queue);
+        let pending = Pending::new();
         let worker = thread::Builder::new()
             .name("descriptor writer".into())
             .spawn(move || {
-                destination.run(&reader, &inbox, &reply);
+                destination.run(&reader, &inbox, &reply, pending);
                 drop(done);
             })?;
         Ok(Self {
@@ -517,9 +518,14 @@ impl Destination {
         result
     }
 
-    fn run(mut self, queue: &Queue, inbox: &Receiver<Command>, reply: &SyncSender<Reply>) {
+    fn run(
+        mut self,
+        queue: &Queue,
+        inbox: &Receiver<Command>,
+        reply: &SyncSender<Reply>,
+        mut pending: Pending,
+    ) {
         let source = self.store.source();
-        let mut pending = Pending::new();
         let mut received = 0;
         let mut retry = None;
         // A flush wakes an idle writer immediately. Between flushes collect
@@ -560,14 +566,7 @@ impl Destination {
                 Ok(Command::Stop(mut now, done)) => {
                     pending.clear();
                     queue.control.revoke(source);
-                    let result = if self.store.recording() {
-                        (queue.clock)().ok_or(Error::Storage).and_then(|current| {
-                            now.continuous_ns = now.continuous_ns.max(current);
-                            self.store.stop(&now)
-                        })
-                    } else {
-                        Ok(())
-                    };
+                    let result = self.run_stop(queue, &mut now);
                     if matches!(result, Err(Error::PendingDeletion)) {
                         retry = Some(Instant::now());
                     }
@@ -584,6 +583,15 @@ impl Destination {
             }
         }
         panic!("descriptor trial exceeded its command bound");
+    }
+
+    fn run_stop(&mut self, queue: &Queue, now: &mut ClockReading) -> Result<(), Error> {
+        if !self.store.recording() {
+            return Ok(());
+        }
+        let current = (queue.clock)().ok_or(Error::Storage)?;
+        now.continuous_ns = now.continuous_ns.max(current);
+        self.store.stop(now)
     }
 
     fn run_save(

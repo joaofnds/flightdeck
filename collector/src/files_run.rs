@@ -28,6 +28,8 @@ use collector::run_report::{self, Mark, MarkerChild, Markers, Span};
 use collector::schedule::Schedule;
 use collector::tracker::EVENTS_PER_TICK_MAX;
 use recording_files::bounds::FACTS_BYTES_MAX;
+#[cfg(feature = "incident-probe")]
+use recording_files::directory::Directory;
 use recording_files::lifecycle::{
     Appender, AppenderStart, BUILD_DEADLINE, BuilderOfAnotherBuild, ChildBuild, Failure, Outcome,
     PASS_PERIOD_SECONDS, RECORDING_PATH_BYTES_MAX, Recording, Run, Sealer, Shared, StartRefusal,
@@ -38,6 +40,8 @@ use recording_files::second::Second;
 use crate::stop;
 
 mod checkpoint;
+#[cfg(feature = "incident-probe")]
+mod descriptors;
 mod progress;
 
 #[cfg(any(test, feature = "incident-probe"))]
@@ -61,6 +65,21 @@ pub fn run(options: &FilesOptions) -> io::Result<()> {
             .name("input".to_owned())
             .spawn(input_watch)?;
     }
+    #[cfg(feature = "incident-probe")]
+    if let Some(request) = options.descriptors {
+        return request.run(&options.path, |root| record(options, Some((request, root))));
+    }
+    record(
+        options,
+        #[cfg(feature = "incident-probe")]
+        None,
+    )
+}
+
+fn record(
+    options: &FilesOptions,
+    #[cfg(feature = "incident-probe")] trial: Option<(descriptors::Request, &Directory)>,
+) -> io::Result<()> {
     let timebase = Timebase::read()?;
     let mut out = diagnostics::diagnostic_group();
     let Started {
@@ -73,6 +92,11 @@ pub fn run(options: &FilesOptions) -> io::Result<()> {
         mut appender,
         mut acquisition,
     } = run_start(options, timebase, run_builder)?;
+    #[cfg(feature = "incident-probe")]
+    if let Some((request, root)) = trial {
+        acquisition.descriptors =
+            Some(request.start(root, appender.position(0), &reading(timebase)?)?);
+    }
     let sealing = Arc::new(AtomicBool::new(true));
     let seals = Arc::clone(&acquisition.reporter.seals);
     let seal_thread = run_seal_thread(sealer, timebase, unsaved_told, &sealing, seals)?;
@@ -96,10 +120,7 @@ pub fn run(options: &FilesOptions) -> io::Result<()> {
         run.and(stopped).map(|()| (meter, last))
     });
     #[cfg(feature = "incident-probe")]
-    let recorded = match acquisition.events.take() {
-        Some(writer) => writer.finish().and(recorded),
-        None => recorded,
-    };
+    let recorded = acquisition.finish_writers(timebase).and(recorded);
     appender.end();
     acquisition.append_times.report(timebase);
     let (passes, sealing_meter) = seal_thread
@@ -377,6 +398,8 @@ struct Acquisition {
     probe: Option<incident::Probe>,
     #[cfg(feature = "incident-probe")]
     events: Option<collector::files::events::Writer>,
+    #[cfg(feature = "incident-probe")]
+    descriptors: Option<Box<dyn descriptors::Capture>>,
     reporter: progress::Reporter,
     append_times: progress::AppendTimes,
     fill: SecondFill,
@@ -436,6 +459,8 @@ impl Acquisition {
             probe: None,
             #[cfg(feature = "incident-probe")]
             events: None,
+            #[cfg(feature = "incident-probe")]
+            descriptors: None,
             second: Second::new(),
             meter,
             whole: None,
@@ -451,6 +476,19 @@ impl Acquisition {
     fn with_probe(mut self, probe: Option<incident::Probe>) -> Self {
         self.probe = probe;
         self
+    }
+
+    #[cfg(feature = "incident-probe")]
+    fn finish_writers(&mut self, timebase: Timebase) -> io::Result<()> {
+        let events = self
+            .events
+            .take()
+            .map_or(Ok(()), collector::files::events::Writer::finish);
+        let descriptors = self
+            .descriptors
+            .take()
+            .map_or(Ok(()), |scans| scans.finish(&reading(timebase)?));
+        events.and(descriptors)
     }
 
     #[cfg(feature = "incident-probe")]
@@ -572,6 +610,8 @@ impl Acquisition {
         due: TickDue,
         times: &ObservationTimes,
     ) -> io::Result<Outcome> {
+        let checkpoint = checkpoints.sampled(times);
+        self.record_append_fill(collector, due.tick, times)?;
         let tick = due.tick;
         let Self {
             reporter,
@@ -582,17 +622,6 @@ impl Acquisition {
             part_last,
             ..
         } = self;
-        let checkpoint = checkpoints.sampled(times);
-        meter.measure(Source::Appending, || {
-            fill.fill(second, collector, tick, times, ProgramReference::number);
-            Ok(())
-        })?;
-        if let Some(network) = &mut self.network {
-            meter.measure(Source::Network, || {
-                network.record(second);
-                Ok(())
-            })?;
-        }
         meter.measure(Source::Appending, || {
             reporter.writing(
                 tick,
@@ -602,11 +631,15 @@ impl Acquisition {
             )?;
             let start = clock::now();
             #[cfg(feature = "incident-probe")]
-            let prepared = self
-                .events
-                .as_mut()
-                .map(|writer| writer.prepare(collector, *part_last, second))
-                .transpose()?;
+            let (outcome, prepared) = match &mut self.events {
+                Some(writer) => {
+                    let (outcome, sweep) =
+                        writer.append(collector, *part_last, second, appender)?;
+                    (outcome, Some(sweep))
+                }
+                None => (appender.append_from(second, collector.programs()?), None),
+            };
+            #[cfg(not(feature = "incident-probe"))]
             let outcome = appender.append_from(second, collector.programs()?);
             append_times.observe(start, clock::now(), due.next_deadline);
             reporter.outcome(
@@ -616,6 +649,10 @@ impl Acquisition {
             let position = appender.position(tick);
             assert_eq!(position.part.is_some(), outcome == Outcome::Written);
             fill.locate(position);
+            #[cfg(feature = "incident-probe")]
+            if let Some(scans) = &mut self.descriptors {
+                scans.confirm(position, second)?;
+            }
             let reclaim = position.part.is_some() && *part_last != position.part;
             #[cfg(feature = "incident-probe")]
             if let (Some(writer), Some(prepared)) = (&mut self.events, prepared) {
@@ -629,6 +666,32 @@ impl Acquisition {
             }
             Ok(outcome)
         })
+    }
+
+    fn record_append_fill(
+        &mut self,
+        collector: &Collector,
+        tick: u64,
+        times: &ObservationTimes,
+    ) -> io::Result<()> {
+        let second = &mut self.second;
+        self.meter.measure(Source::Appending, || {
+            self.fill
+                .fill(second, collector, tick, times, ProgramReference::number);
+            Ok(())
+        })?;
+        if let Some(network) = &mut self.network {
+            self.meter.measure(Source::Network, || {
+                network.record(second);
+                Ok(())
+            })?;
+        }
+        #[cfg(feature = "incident-probe")]
+        if let Some(scans) = &mut self.descriptors {
+            self.meter
+                .measure(Source::Appending, || scans.observe(second))?;
+        }
+        Ok(())
     }
 
     /// Counts tick `tick`, which ran `late` and is followed by `following`, in the run's report,
@@ -997,10 +1060,19 @@ pub struct FilesOptions {
     /// Record per-process socket byte deltas in a fresh private recording.
     pub trial_network: bool,
     events: Events,
+    #[cfg(feature = "incident-probe")]
+    descriptors: Option<descriptors::Request>,
 }
 
 impl FilesOptions {
     fn isolation(&self, probe: bool) -> Isolation {
+        #[cfg(feature = "incident-probe")]
+        if self.descriptors.is_some() {
+            return Isolation::Trial {
+                exit_cpu: self.trial_exit_cpu || probe || self.events == Events::Journal,
+                network: self.trial_network,
+            };
+        }
         Isolation::of(
             self.trial_exit_cpu || self.events == Events::Journal,
             probe,
@@ -1015,7 +1087,7 @@ impl FilesOptions {
 pub fn options(arguments: &[String]) -> Result<FilesOptions, String> {
     let usage = || {
         let events = if cfg!(feature = "incident-probe") {
-            " [--trial-events]"
+            " [--trial-events] [--trial-descriptors files|network|both all|KERNEL_ID]"
         } else {
             ""
         };
@@ -1030,6 +1102,8 @@ pub fn options(arguments: &[String]) -> Result<FilesOptions, String> {
     let mut trial_exit_cpu = false;
     let mut trial_network = false;
     let mut events = Events::Inline;
+    #[cfg(feature = "incident-probe")]
+    let mut descriptors = None;
     let mut words = arguments.iter();
     for _word in 0..arguments.len() {
         let Some(flag) = words.next() else {
@@ -1046,11 +1120,21 @@ pub fn options(arguments: &[String]) -> Result<FilesOptions, String> {
             "--until-input-ends" if !until_input_ends => until_input_ends = true,
             "--trial-exit-cpu" if !trial_exit_cpu => trial_exit_cpu = true,
             "--trial-network" if !trial_network => trial_network = true,
+            #[cfg(feature = "incident-probe")]
+            "--trial-descriptors" if descriptors.is_none() => {
+                let sources = words.next().ok_or_else(usage)?;
+                let scope = words.next().ok_or_else(usage)?;
+                descriptors = Some(descriptors::Request::parse(sources, scope).ok_or_else(usage)?);
+            }
             "--trial-events" if cfg!(feature = "incident-probe") && events == Events::Inline => {
                 events = Events::Journal;
             }
             _ => return Err(usage()),
         }
+    }
+    #[cfg(feature = "incident-probe")]
+    if descriptors.is_some() && !matches!(seconds, Some(1..=60)) {
+        return Err("descriptor trials require --seconds 1 through 60".into());
     }
     path.ok_or_else(usage).map(|path| FilesOptions {
         path,
@@ -1059,5 +1143,7 @@ pub fn options(arguments: &[String]) -> Result<FilesOptions, String> {
         trial_exit_cpu,
         trial_network,
         events,
+        #[cfg(feature = "incident-probe")]
+        descriptors,
     })
 }

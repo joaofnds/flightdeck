@@ -149,12 +149,20 @@ impl History {
 impl Store {
     /// Explicit opt-in only. A replacement gets a fresh grant even at the same instant.
     pub fn allow_minutes(parent: &Path, source: Source, now: &ClockReading) -> Result<Self, Error> {
+        Self::allow_minutes_in(&Directory::open(parent)?, source, now)
+    }
+
+    /// Keep a private trial bound to its original directory even if the path changes.
+    pub fn allow_minutes_in(
+        directory: &Directory,
+        source: Source,
+        now: &ClockReading,
+    ) -> Result<Self, Error> {
         use std::io::Read;
-        let directory = Directory::open(parent)?;
         let mut bytes = [0; 16];
         std::fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
         let grant = u128::from_ne_bytes(bytes);
-        let archive = Archive::start(&directory, source, Layout::Minutes, grant, now)?;
+        let archive = Archive::start(directory, source, Layout::Minutes, grant, now)?;
         Ok(Self { archive, source })
     }
 
@@ -177,8 +185,12 @@ impl Store {
     /// Withdraw while recording is stopped. A damaged history must never
     /// prevent removal of the permission itself.
     pub fn revoke_minutes(parent: &Path, source: Source) -> Result<(), Error> {
-        let directory = Directory::open(parent)?;
-        Storage::erase_minutes(&directory, source)
+        Self::revoke_minutes_in(&Directory::open(parent)?, source)
+    }
+
+    /// Roll back in the directory that received the grant, never a replacement.
+    pub fn revoke_minutes_in(directory: &Directory, source: Source) -> Result<(), Error> {
+        Storage::erase_minutes(directory, source)
     }
 
     /// Retry after `PendingDeletion`. A retention cut can leave a valid grant,

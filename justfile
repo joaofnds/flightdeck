@@ -179,6 +179,17 @@ desktop-files files: sweep
     cargo build --locked -p collector --bin collector --bin recording_build
     cargo run --locked --manifest-path desktop/Cargo.toml -- --files {{files}}
 
+# Exercise the probe-only collector and inspect its recording after both processes exit.
+# desktop-test rebuilds the ordinary helpers before the rest of the suite.
+descriptor-check: sweep
+    cargo clippy --locked -p collector --all-targets --features incident-probe -- --deny warnings
+    cargo test --locked -p collector --features incident-probe --bin collector descriptor_trials
+    cargo build --locked -p collector --features incident-probe --bin collector --bin recording_build
+    cargo test --locked -p collector --features incident-probe --test files_state \
+        the_event_trial_seals_only_samples_and_publishes_each_sweep
+    cargo test --locked --manifest-path desktop/Cargo.toml --test control_recording \
+        the_recorder_keeps_only_the_requested_histories_after_the_child_exits -- --ignored
+
 # Test the desktop workspace, then check its text backend. The tests of the recording process
 # start the root workspace's files-mode collector, with recording_build beside it, from the
 # profile they were built in, so the recipe builds those first. The tests without the automation
@@ -186,7 +197,7 @@ desktop-files files: sweep
 # build the recipe leaves there is then the one that takes commands. The second run is set in
 # India's time zone, which is not CI's, so a test that expects the time of the Mac it was written
 # on fails here and not first on another Mac.
-desktop-test: sweep
+desktop-test: sweep descriptor-check
     cargo build --locked -p collector --bin collector --bin recording_build --bin recording_play
     cargo test --locked --manifest-path desktop/Cargo.toml --no-default-features \
         --bin flightdeck --test control_recording

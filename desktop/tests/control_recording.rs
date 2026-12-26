@@ -300,6 +300,34 @@ mod automation {
     }
 
     #[test]
+    #[ignore = "requires the incident-probe collector beside flightdeck"]
+    fn the_recorder_keeps_only_the_requested_histories_after_the_child_exits() {
+        // Reopen a real recording with no trial metadata and inspect the child's last tick.
+        for (mode, off) in [
+            ("recorder", None),
+            ("recorder-files", Some("network")),
+            ("recorder-network", Some("files")),
+        ] {
+            let mut expected = held_descriptors_counts(5, 1);
+            if let Some(source) = off {
+                expected[source] = serde_json::json!({"status":"Off"});
+            }
+            if off == Some("files") {
+                // Both unnamed Unix sockets are skipped before path inspection.
+                expected["network"]["unsupported"] = 0.into();
+            }
+
+            let reply = held_descriptors_history(mode);
+
+            assert_eq!(
+                reply,
+                serde_json::json!({"ok":true, "result":expected}),
+                "{mode}"
+            );
+        }
+    }
+
+    #[test]
     fn descriptor_trials_report_only_the_selected_sources_after_exit() {
         // Each run takes one real snapshot and opens the exited child's held process card.
         // Look for both the listener and private markers that must never reach stdout.

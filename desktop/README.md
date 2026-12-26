@@ -534,6 +534,36 @@ A network count includes listeners. Coverage describes the whole scan.
 An off or unavailable choice has no count. No command reveals a path,
 address or port. The installed bundle excludes the trial.
 
+For a check through the collector executable, run the following from the
+repository root.
+
+```sh
+just descriptor-check
+target/debug/flightctl --descriptor-trial recorder --command page
+```
+
+The check records three ticks of ordinary system activity. Only the controlled
+child can contribute private file and socket lists. After the recorder and
+child exit, the desktop opens the recording, searches by PID and requires the
+child's boot and kernel identity. The debug check compares the revealed rows
+with the child's own list. The command returns only counts under `result`
+and removes the recording. Expect five file entries including a local socket,
+and three Internet sockets including one listener. Use `recorder-files` or
+`recorder-network` to check one permission with the other off. The two-source
+check uses the independent event journal. The single-source checks use inline events.
+
+The helper built with `incident-probe` accepts
+`--trial-descriptors files|network|both all|KERNEL_ID` only with
+`--seconds 1` through `--seconds 60`. The last argument is a nonzero kernel
+lifetime ID on this boot. The explicit alternative `all` requests every
+eligible process of the recording user. `--files` must name `files` under a
+parent the collector can create exclusively. The trial queues verified lists
+until shutdown, when it saves the sources separately. An interrupted trial
+can lose unsaved observations. A failed run attempts to withdraw its grants.
+A manual collector run leaves private paths or endpoints beside the recording.
+Remove the entire trial parent when finished. The installed collector and
+ordinary recordings leave this option disabled.
+
 To inspect a recording with the ordinary appender and both private writers
 still open, run the two-sample check.
 

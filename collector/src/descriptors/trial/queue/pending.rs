@@ -33,7 +33,7 @@ impl Pending {
                 bytes: Vec::with_capacity(BYTES),
             },
             consumed: 0,
-            latest: HashMap::with_capacity(PROCESSES),
+            latest: HashMap::with_capacity(ROWS),
             spare: Vec::with_capacity(BYTES),
         }
     }

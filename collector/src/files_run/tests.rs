@@ -83,6 +83,8 @@ fn the_files_mode_takes_a_recording_and_its_seconds() {
             trial_exit_cpu: false,
             trial_network: false,
             events: super::Events::Inline,
+            #[cfg(feature = "incident-probe")]
+            descriptors: None,
         })
     );
 }
@@ -102,6 +104,8 @@ fn the_files_mode_takes_a_stop_at_the_end_of_its_input() {
             trial_exit_cpu: false,
             trial_network: false,
             events: super::Events::Inline,
+            #[cfg(feature = "incident-probe")]
+            descriptors: None,
         })
     );
 }
@@ -122,6 +126,8 @@ fn the_files_mode_takes_a_trial_of_exit_cpu() {
             trial_exit_cpu: true,
             trial_network: false,
             events: super::Events::Inline,
+            #[cfg(feature = "incident-probe")]
+            descriptors: None,
         })
     );
 }
@@ -799,4 +805,98 @@ fn the_trial_event_writer_requires_the_probe_and_an_explicit_flag() {
         assert!(parsed.is_err());
     }
     assert!(options_of(&["--files", "a/files", "--trial-events", "--trial-events"]).is_err());
+}
+
+#[test]
+fn descriptor_trials_require_a_source_scope_and_bounded_duration() {
+    // Invalid requests must never fall back to scanning every eligible process.
+    for source in ["files", "network", "both"] {
+        for scope in ["all", "1234"] {
+            let result = options_of(&[
+                "--files",
+                "a/files",
+                "--seconds",
+                "60",
+                "--trial-descriptors",
+                source,
+                scope,
+            ]);
+            assert_eq!(result.is_ok(), cfg!(feature = "incident-probe"));
+            if let Ok(options) = result {
+                assert!(matches!(
+                    options.isolation(false),
+                    super::Isolation::Trial { .. }
+                ));
+            }
+        }
+    }
+    for tail in [
+        &["both"][..],
+        &["both", "0", "--seconds", "1"],
+        &["both", "all"],
+        &["both", "all", "--seconds", "61"],
+        &[
+            "files",
+            "all",
+            "--trial-descriptors",
+            "both",
+            "all",
+            "--seconds",
+            "1",
+        ],
+        &["unknown", "all", "--seconds", "1"],
+    ] {
+        let mut args = vec!["--files", "a/files", "--trial-descriptors"];
+        args.extend_from_slice(tail);
+        assert!(options_of(&args).is_err());
+    }
+}
+
+#[cfg(feature = "incident-probe")]
+#[test]
+fn descriptor_trials_refuse_existing_parents_before_touching_grants() {
+    // An empty files path alone cannot protect its siblings. Leave a sentinel
+    // where archive recovery would otherwise clean up an old permission.
+    let directory = ScratchDirectory::new("descriptor-existing");
+    let path = directory.recording();
+    let grant = directory.0.join("allow-files");
+    std::fs::write(&grant, b"keep").unwrap();
+    let request = super::descriptors::Request::parse("both", "42").unwrap();
+
+    let error = request.run(&path, |_| unreachable!()).unwrap_err();
+
+    assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+    assert_eq!(std::fs::read(grant).unwrap(), b"keep");
+    assert!(!path.exists());
+}
+
+#[cfg(feature = "incident-probe")]
+#[test]
+fn descriptor_trials_withdraw_the_first_grant_on_partial_start() {
+    // Fail after granting only files and check the permission after the
+    // store has dropped. An ordinary drop alone leaves the grant active.
+    use collector::descriptors::Source;
+    use recording_files::lifecycle::sensitive::descriptors::Store;
+    let directory = ScratchDirectory::new("descriptor-partial");
+    let parent = directory.0.join("private");
+    let path = parent.join("files");
+    let moved = directory.0.join("moved");
+    let now = super::reading(Timebase::read().unwrap()).unwrap();
+    let request = super::descriptors::Request::parse("both", "42").unwrap();
+
+    let error = request
+        .run(&path, |root| {
+            let _recording = Recording::create_trial(&path).unwrap();
+            let _store = Store::allow_minutes_in(root, Source::Files, &now).unwrap();
+            assert!(parent.join("allow-files").exists());
+            std::fs::rename(&parent, &moved).unwrap();
+            std::fs::create_dir(&parent).unwrap();
+            std::fs::write(parent.join("allow-files"), b"keep").unwrap();
+            Err(std::io::ErrorKind::Interrupted.into())
+        })
+        .unwrap_err();
+
+    assert_eq!(error.kind(), std::io::ErrorKind::Interrupted);
+    assert!(!moved.join("allow-files").exists());
+    assert_eq!(std::fs::read(parent.join("allow-files")).unwrap(), b"keep");
 }

@@ -528,3 +528,35 @@ fn expiration_while_the_writer_is_full_cannot_reopen_the_queue() {
     );
     trial.stop(&now()).unwrap();
 }
+
+#[test]
+fn only_the_requested_lifetime_is_scanned_even_with_a_readable_sibling() {
+    // Include both real children in the ordinary sample. Count native start
+    // checks as well as visible observations to catch filtering after a scan.
+    let (_root, stores) = grants("restricted");
+    let timebase = Timebase::read().unwrap();
+    let mut first = Workload::new();
+    let mut sibling = Workload::new();
+    let one = target(timebase, first.child()).unwrap();
+    let two = target(timebase, sibling.child()).unwrap();
+    let (run, _) = sample_enrolled(&[], 1);
+    let mut scans = PendingScans::eligible(stores, run, 1)
+        .unwrap()
+        .only(std::num::NonZeroU64::new(one.unique_id).unwrap());
+    let (position, sample) = sample_enrolled(&[Ok(one), Ok(two)], 1);
+
+    START_READS.set((0, 0));
+    scans.observe(&sample).unwrap();
+    scans.confirm(position, &sample).unwrap();
+
+    assert_eq!(START_READS.get(), (1, one.pid));
+    let place = place_of(position, &sample).unwrap();
+    let mut trial = scans.finish();
+    for source in [Source::Files, Source::Network] {
+        assert!(trial.report(place, one, source).is_ok());
+        assert_eq!(trial.report(place, two, source), Err(Gap::Missed));
+    }
+    trial.stop(&now()).unwrap();
+    first.finish();
+    sibling.finish();
+}

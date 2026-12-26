@@ -8,7 +8,7 @@ use crate::collector::Collector;
 use crate::identity::ProgramReference;
 use crate::tracker::staging::Records;
 use crate::tracker::stream::{BLOCK_EVENTS, Blocks, Interval, Publication};
-use recording_files::lifecycle::{AppendPosition, AppenderStart, Recording};
+use recording_files::lifecycle::{AppendPosition, Appender, AppenderStart, Outcome, Recording};
 use recording_files::open_file::Programs;
 use recording_files::second::{Second, Tick};
 use std::io;
@@ -127,12 +127,13 @@ impl Writer {
 
     /// Reserve even a possible rollover before the ordinary append. Otherwise
     /// a new part alone could make the entire previous history unreadable.
-    pub fn prepare(
+    pub fn append(
         &mut self,
         collector: &Collector,
         last_part: Option<u32>,
         sample: &mut Second,
-    ) -> io::Result<Prepared> {
+        appender: &mut Appender,
+    ) -> io::Result<(Outcome, Prepared)> {
         let interval = *collector
             .event_interval()
             .ok_or(io::ErrorKind::InvalidInput)?;
@@ -144,8 +145,13 @@ impl Writer {
             collector.stream_sweep(),
             &interval,
         )?;
-        sample.events.clear();
-        Ok(Prepared { sweep, interval })
+        // The journal owns the persisted events. Keep the exit evidence for
+        // descriptor confirmation even when a live process reused the PID.
+        let programs = collector.programs()?;
+        let inline = std::mem::take(&mut sample.events);
+        let outcome = appender.append_from(sample, programs);
+        sample.events = inline;
+        Ok((outcome, Prepared { sweep, interval }))
     }
 
     fn reserve(&mut self, interval: &Interval, last_part: Option<u32>) -> io::Result<()> {

@@ -93,6 +93,64 @@ pub(crate) fn create(mode: &str) -> Result<(Trial, Replay), String> {
     Ok((trial, replay))
 }
 
+/// Run the actual recorder. Restrict its private observations to the controlled
+/// child and reap both processes before the desktop reads anything from disk.
+pub(crate) fn recorded<T>(
+    sources: &str,
+    inspect: impl FnOnce(&std::path::Path, u64, i32, &str, Option<&Opened>) -> Result<T, String>,
+) -> Result<T, String> {
+    let (path, pid, key, opened) = controlled(|child| {
+        let root = scratch::directory().join("descriptors");
+        let path = root.join("files");
+        let pid = i32::try_from(child.process.id()).map_err(io::Error::other)?;
+        let mut creation = Err(collector::programs::CreationError::NotRead);
+        collector::programs::read_creation(pid, false, &mut creation);
+        let id = creation
+            .map_err(|_| io::Error::other("missing child identity"))?
+            .unique_id;
+        let boot = current_time()?.boot;
+        let mut recorder = Command::new(collector::helpers::helper("collector")?);
+        if sources == "both" {
+            recorder.arg("--trial-events");
+        }
+        let mut process = recorder
+            .env_clear()
+            .arg("--files")
+            .arg(&path)
+            .args([
+                "--seconds",
+                "3",
+                "--trial-descriptors",
+                sources,
+                &id.to_string(),
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let status = create_recording_reap(&mut process, 1500)?;
+        if !status.success() {
+            return Err(io::Error::other(format!(
+                "collector failed ({status}), build with incident-probe"
+            )));
+        }
+        let opened = (cfg!(debug_assertions) && sources == "both")
+            .then(|| Opened::request(&mut child.control))
+            .transpose()?;
+        Ok((path, pid, format!("{boot:032x}:{id}"), opened))
+    })?;
+
+    let now = current_time().map_err(|error| error.to_string())?;
+    let second = recording_files::read::Reader::new()
+        .newest_second(&path, now.wall_ns / 1_000_000_000 + 1)
+        .map_err(|_| "unreadable trial recording")?
+        .ok_or("no recorded second")?;
+    let answer = inspect(&path, second, pid, &key, opened.as_ref());
+    std::fs::remove_dir_all(scratch::directory().join("descriptors"))
+        .map_err(|error| format!("trial cleanup failed: {}", error.kind()))?;
+    answer
+}
+
 fn controlled<T>(run: impl FnOnce(&mut Worker) -> io::Result<T>) -> Result<T, String> {
     if std::env::var_os(scratch::RETAIN).is_some() {
         return Err("a descriptor trial cannot retain its scratch directory".into());
@@ -152,7 +210,7 @@ fn create_recording_child<T>(run: impl FnOnce(&mut Worker) -> io::Result<T>) -> 
     let mut child = Worker { process, control };
     let result = child.ready().and_then(|()| run(&mut child));
     drop(child.control);
-    let status = create_recording_reap(&mut child.process)?;
+    let status = create_recording_reap(&mut child.process, 100)?;
     if !status.success() {
         return Err(io::Error::other(format!(
             "the controlled child failed with {status}"
@@ -198,8 +256,11 @@ fn create_recording_exclude_inherited() -> io::Result<()> {
     Ok(())
 }
 
-fn create_recording_reap(process: &mut Child) -> io::Result<std::process::ExitStatus> {
-    for _ in 0..100 {
+fn create_recording_reap(
+    process: &mut Child,
+    attempts: usize,
+) -> io::Result<std::process::ExitStatus> {
+    for _ in 0..attempts {
         if let Some(status) = process.try_wait()? {
             return Ok(status);
         }

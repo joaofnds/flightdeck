@@ -13,6 +13,7 @@ use std::io;
 /// Only the newest confirmed tick is available for live inspection.
 pub struct PendingScans<const N: usize> {
     trial: Trial<N>,
+    only: Option<std::num::NonZeroU64>,
     boot: u128,
     run: [u8; 16],
     free: Vec<Slot>,
@@ -149,6 +150,13 @@ impl<const N: usize> PendingScans<N> {
         Self::start(trial, run, count)
     }
 
+    /// Narrow automatic selection to a single kernel lifetime on this boot.
+    #[must_use]
+    pub fn only(mut self, unique_id: std::num::NonZeroU64) -> Self {
+        self.only = Some(unique_id);
+        self
+    }
+
     fn start(trial: Trial<N>, run: AppendPosition, count: usize) -> io::Result<Self> {
         let enabled = trial.history.control.acquiring();
         let capacity = match trial.scope {
@@ -160,6 +168,7 @@ impl<const N: usize> PendingScans<N> {
         }
         Ok(Self {
             trial,
+            only: None,
             boot: run.boot,
             run: run.run,
             free: (0..count).map(|_| Slot::new(enabled, capacity)).collect(),
@@ -243,6 +252,12 @@ impl<const N: usize> PendingScans<N> {
         if !history.selection.sample(self.boot, self.run, second) {
             self.free.push(slot);
             return Err(io::ErrorKind::InvalidInput.into());
+        }
+        if let Some(only) = self.only {
+            history
+                .selection
+                .processes
+                .retain(|row| row.unique_id == only.get());
         }
         slot.tick = Some(second.tick);
         if history.began.is_some_and(|began| sampled >= began) {
