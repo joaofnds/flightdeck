@@ -1226,7 +1226,7 @@ const HELP: &[&str] = &[
     "controls [TEXT]",
     "press NAME | press #PLACE",
     "accessibility increment|decrement TITLE",
-    "menu-bar [click|pick TITLE|capture PATH]",
+    "menu-bar [click|pick TITLE|capture [dark|light] PATH]",
     "menu-bar popover [move X Y|click X Y|exit X Y|key KEYSTROKE|capture PATH]",
     "main-menu [pick TITLE]",
     "open-panel [cancel]",

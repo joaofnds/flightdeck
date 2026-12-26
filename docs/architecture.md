@@ -162,6 +162,14 @@ open and nothing while it is closed. It opens once its first read is done, or af
 disk is busy. A press on its graph opens the live window holding that second, over the range the user
 follows where the range they left it on lacks the second.
 
+The app follows the recording process whether a window is open or not, so the item bears a warning
+sign once the recording lacks readings or cannot save them
+([`failing`](../desktop/src/recording_process_policy.rs)): six seconds after the last one, when the
+process says that it cannot write, and from its exit until the next process reads. The popover gives
+the words and offers the retry that a stopped recording waits for. A reading that macOS refuses and
+an old file that could not be deleted cost no second, so the popover tells of them and the item bears
+no sign.
+
 ## Running as a launch agent
 
 launchd keeps the app running, and the app keeps collection running. The app runs from the user's

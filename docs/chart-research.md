@@ -938,6 +938,11 @@ things follow, the last two by inference:
      what went both ways, since two lines in 18 points of height read as one.
    - While it stood open with the window closed, the app took 0.6% of a core on the same Mac.
 
+   A warning sign stands left of the graph while the recording lacks readings, since a graph that
+   ended a while ago looks like one of a Mac at rest from across the room. The graph stays, as the
+   window's do. The popover says what is wrong above its own graph, in as much more height as the
+   words take, so that nothing in it is covered or squeezed.
+
 Ideas from the sources not yet tried: a rate cue beside the current value, and a normal range drawn
 behind the trend.
 

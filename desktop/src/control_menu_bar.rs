@@ -7,7 +7,7 @@ use super::{
     install_shown, pointer, window_park, word,
 };
 use crate::live_launch::{menu_bar_controls, menu_bar_report, popover_report, popover_window};
-use crate::menu_bar::{Command, Controls};
+use crate::menu_bar::{Bar, Command, Controls};
 
 const POPOVER_CLOSED: &str = "the popover is closed; open it with menu-bar click";
 
@@ -18,8 +18,8 @@ enum Request {
     Click,
     /// The menu's item with this title.
     Pick(String),
-    /// A picture of the item's graph as it stands now, saved at this path.
-    Capture(String),
+    /// A picture of the item as it stands in this menu bar, saved at this path.
+    Capture(Bar, String),
     Popover(Vec<String>),
 }
 
@@ -43,11 +43,11 @@ pub(super) async fn answer(line: &str, cx: &mut AsyncApp) -> String {
 
     super::answer(match request {
         Request::Report => Ok(report(&controls, cx)),
-        Request::Capture(path) => capture_graph(&controls, &path),
-        Request::Click => match controls.click() {
-            Ok(()) => clicked(cx).await,
-            Err(error) => Err(error),
-        },
+        Request::Capture(bar, path) => capture_item(&controls, bar, &path, cx).await,
+        Request::Click => {
+            controls.click();
+            clicked(cx).await
+        }
         Request::Pick(title) => match controls.pick(&title) {
             Ok(Command::Show) => install_shown(cx).await,
             Ok(Command::Quit) => Ok(Value::Null),
@@ -65,14 +65,23 @@ fn request(words: &[&str]) -> Result<Request, String> {
         Some("click") => Ok(Request::Click),
         Some("pick") if rest.is_empty() => Err("menu-bar pick needs an item's title".to_owned()),
         Some("pick") => Ok(Request::Pick(rest.join(" "))),
-        Some("capture") if rest.is_empty() => Err("menu-bar capture needs a path".to_owned()),
-        Some("capture") => Ok(Request::Capture(rest.join(" "))),
+        Some("capture") => {
+            let (bar, path) = match rest {
+                ["dark", path @ ..] => (Bar::Dark, path),
+                ["light", path @ ..] => (Bar::Light, path),
+                path => (Bar::Own, path),
+            };
+            if path.is_empty() {
+                return Err("menu-bar capture needs a path".to_owned());
+            }
+            Ok(Request::Capture(bar, path.join(" ")))
+        }
         Some("popover") => {
             let words = rest.iter().map(|word| (*word).to_owned());
             Ok(Request::Popover(words.collect()))
         }
         Some(other) => Err(format!(
-            "menu-bar takes click, pick TITLE, capture PATH or popover, not {other:?}"
+            "menu-bar takes click, pick TITLE, capture [dark|light] PATH or popover, not {other:?}"
         )),
     }
 }
@@ -82,13 +91,24 @@ fn report(controls: &Controls, cx: &AsyncApp) -> Value {
     json!({
         "shown": controls.shown(),
         "items": controls.titles(),
+        "warning": controls.warning(),
         "graph": graph,
         "popover": popover,
     })
 }
 
-fn capture_graph(controls: &Controls, path: &str) -> Result<Value, String> {
-    let picture = capture::save_view(controls.graph(), path)?;
+async fn capture_item(
+    controls: &Controls,
+    bar: Bar,
+    path: &str,
+    cx: &AsyncApp,
+) -> Result<Value, String> {
+    controls.stand_in(bar);
+    // macOS shows what the layers were given once this turn of the run loop ends.
+    cx.background_executor().timer(SETTLE).await;
+    let picture = capture::save_view(controls.view(), path);
+    controls.stand_in(Bar::Own);
+    let picture = picture?;
     Ok(json!({"path": path, "width": picture.width(), "height": picture.height()}))
 }
 

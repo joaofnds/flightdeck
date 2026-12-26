@@ -14,6 +14,7 @@ pub(crate) enum Icon {
     Later,
     Pause,
     Settings,
+    Warning,
     ZoomOut,
 }
 
@@ -52,6 +53,13 @@ pub(crate) fn icon(shape: Icon) -> AnyElement {
                     }
                 }
                 Icon::Settings => icon_settings(&mut path, at, unit),
+                Icon::Warning => {
+                    path.add_polygon(&[at(12.0, 3.5), at(21.5, 20.0), at(2.5, 20.0)], true);
+                    for (start, end) in [(9.5, 14.0), (16.0, 17.5)] {
+                        path.move_to(at(12.0, start));
+                        path.line_to(at(12.0, end));
+                    }
+                }
                 Icon::ZoomOut => icon_zoom_out(&mut path, at, unit),
             }
             match path.build() {

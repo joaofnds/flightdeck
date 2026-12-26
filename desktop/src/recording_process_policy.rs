@@ -78,7 +78,8 @@ enum State {
 }
 
 enum Told {
-    Starting,
+    /// It has given no reading yet, and starts again where the last one ended for the reason held.
+    Starting(Option<String>),
     /// Paused, for the reason the process gave.
     Paused(String),
     Watching(Watch),
@@ -89,9 +90,17 @@ struct Watch {
     latest: Progress,
     received: Duration,
     /// A write in flight has no result yet. Keep the last warning until it does.
-    warning: Option<String>,
+    warning: Option<Warning>,
     /// A pause can arrive even if the corresponding report cannot fit in the pipe.
     pause: Option<String>,
+}
+
+/// What a report of progress says is wrong.
+#[derive(Clone, Copy)]
+struct Warning {
+    message: &'static str,
+    /// Whether readings are lost or may be, rather than one kind of them alone.
+    losing: bool,
 }
 
 impl Policy {
@@ -116,11 +125,13 @@ impl Policy {
 
     /// A process started at `now`, as `step` asked.
     pub fn started(&mut self, now: Duration) {
-        assert!(matches!(self.state, State::Waiting { .. }));
+        let State::Waiting { reason, .. } = &mut self.state else {
+            unreachable!("only a recording that waits starts");
+        };
         self.state = State::Running {
             started: now,
             greeted: false,
-            told: Told::Starting,
+            told: Told::Starting(reason.take()),
             cleanup: None,
             unsaved: false,
             stopping: None,
@@ -177,7 +188,9 @@ impl Policy {
                 watch.pause = None;
             }
         } else if line == told::RECORDING {
-            *told = Told::Starting;
+            if matches!(told, Told::Paused(_)) {
+                *told = Told::Starting(None);
+            }
         } else if let Some(why) = line.strip_prefix(told::PAUSED) {
             *told = Told::Paused(reason_bounded(why));
         }
@@ -275,7 +288,10 @@ impl Policy {
                 let recording = match told {
                     Told::Watching(watch) => watch.status(now, *unsaved),
                     Told::Paused(reason) => Some(format!("Recording paused: {reason}")),
-                    Told::Starting => Some(status_starting(now.saturating_sub(*started))),
+                    Told::Starting(again) => {
+                        let ran = now.saturating_sub(*started);
+                        Some(status_starting(ran, again.as_deref()))
+                    }
                 };
                 let warning = cleanup.as_ref().and_then(status_cleanup);
                 let notice = match (recording, warning) {
@@ -292,6 +308,25 @@ impl Policy {
                 reason: Some(reason),
             } => Some((status_restart(until.saturating_sub(now), reason), false)),
             State::Stopped { reason } => Some((format!("Recording stopped: {reason}"), true)),
+        }
+    }
+
+    /// Whether the recording lacks the readings of `now`, or cannot save what it read, for which
+    /// `status` then has the words. One that has just started fails only once it takes long.
+    pub fn failing(&self, now: Duration) -> bool {
+        match &self.state {
+            State::Running {
+                told: Told::Watching(watch),
+                unsaved,
+                ..
+            } => *unsaved || watch.failing(now),
+            State::Running {
+                told: Told::Starting(None),
+                started,
+                ..
+            } => now.saturating_sub(*started) >= SILENCE_LIMIT,
+            State::Waiting { reason, .. } => reason.is_some(),
+            State::Running { .. } | State::Stopped { .. } => true,
         }
     }
 }
@@ -330,7 +365,10 @@ impl Told {
                     pause = Some(std::mem::take(reason));
                     None
                 }
-                Self::Starting if latest.appended == 0 => Some(status_starting(Duration::ZERO)),
+                Self::Starting(_) if latest.appended == 0 => Some(Warning {
+                    message: STARTING,
+                    losing: false,
+                }),
                 _ => None,
             }
         } else {
@@ -375,11 +413,17 @@ impl Watch {
         (next.reason == last.reason || next.reason == Reason::Checkpoint).then_some(self.received)
     }
 
+    fn failing(&self, now: Duration) -> bool {
+        self.pause.is_some()
+            || self.warning.is_some_and(|warning| warning.losing)
+            || now.saturating_sub(self.received) >= STALL_LIMIT
+    }
+
     fn status(&self, now: Duration, unsaved: bool) -> Option<String> {
         if let Some(reason) = &self.pause {
             return Some(format!("Recording paused: {reason}"));
         }
-        let mut message = self.warning.clone();
+        let mut message = self.warning.map(|warning| warning.message.to_owned());
         if unsaved {
             match &mut message {
                 None => message = Some(DEFERRED.to_owned()),
@@ -405,11 +449,14 @@ impl Watch {
     }
 }
 
-fn report_warning(report: &Progress) -> Option<String> {
+fn report_warning(report: &Progress) -> Option<Warning> {
     let message = match report.reason {
         Reason::Writing => unreachable!("a write in flight keeps the previous warning"),
         Reason::Recording if report.interfaces_failed => {
-            "Network traffic could not be read. Everything else is still recorded."
+            return Some(Warning {
+                message: "Network traffic could not be read. Everything else is still recorded.",
+                losing: false,
+            });
         }
         Reason::Recording => return None,
         Reason::Gap => "The newest reading could not be saved.",
@@ -418,7 +465,10 @@ fn report_warning(report: &Progress) -> Option<String> {
         Reason::Backlog => "Recording paused: too many readings wait to be saved",
         Reason::Checkpoint => "The newest readings may not be saved yet.",
     };
-    Some(message.to_owned())
+    Some(Warning {
+        message,
+        losing: true,
+    })
 }
 
 /// The notice of a restart, for `reason`, with `left` of its wait to go. The whole seconds left
@@ -427,21 +477,26 @@ fn report_warning(report: &Progress) -> Option<String> {
 /// next tick starts the process.
 fn status_restart(left: Duration, reason: &str) -> String {
     if left.is_zero() {
-        return format!("Restarting the recording: {reason}");
+        return status_restarting(reason);
     }
     let left_seconds = left.as_millis().div_ceil(1_000);
     format!("Recording restarts in {left_seconds} s: {reason}")
 }
 
+fn status_restarting(reason: &str) -> String {
+    format!("Restarting the recording: {reason}")
+}
+
 /// The notice of a process that has just started, which the first progress report ends.
 pub const STARTING: &str = "Starting the recording";
 
-/// The notice of a process that has run for `ran` without a progress report.
-fn status_starting(ran: Duration) -> String {
-    if ran < SILENCE_LIMIT {
-        return STARTING.to_owned();
+/// The notice of a process that has run for `ran` without a progress report, `again` where one
+/// before it ended, for that reason.
+fn status_starting(ran: Duration, again: Option<&str>) -> String {
+    if ran >= SILENCE_LIMIT {
+        return format!("{STARTING}: no readings for {} s", ran.as_secs());
     }
-    format!("{STARTING}: no readings for {} s", ran.as_secs())
+    again.map_or_else(|| STARTING.to_owned(), status_restarting)
 }
 
 /// `reason` cut to `REASON_BYTES_MAX` at a character's boundary.

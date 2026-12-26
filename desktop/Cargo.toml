@@ -54,6 +54,7 @@ features = [
     "NSFont",
     "NSGraphicsContext",
     "NSImage",
+    "NSImageView",
     "NSMenu",
     "NSMenuItem",
     "NSOpenPanel",

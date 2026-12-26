@@ -179,6 +179,9 @@ fn tick(entity: &WeakEntity<LiveDashboard>, cx: &mut App) {
 fn menu_bar_follow(cx: &mut App) {
     let appended = collector_progress(cx).map(|progress| progress.appended);
     super::menu_bar::follow(std::time::SystemTime::now(), appended, cx);
+    if let Some(item) = cx.try_global::<crate::menu_bar::MenuBarItem>() {
+        item.warn(collector_failing(cx).as_deref());
+    }
     super::popover::follow(appended, cx);
 }
 
@@ -241,6 +244,18 @@ pub fn collector_status(cx: &App) -> Option<(String, bool)> {
 /// says nothing of a start until it takes long.
 pub fn collector_notice(cx: &App) -> Option<(String, bool)> {
     collector_status(cx).filter(|(status, _)| status != super::recording_process::STARTING)
+}
+
+/// What is wrong with the recording, none where nothing is or where it still keeps every second.
+pub(super) fn collector_failing(cx: &App) -> Option<String> {
+    let session = &cx.try_global::<Collection>()?.session;
+    if !session.failing() {
+        return None;
+    }
+    let Some((status, _)) = session.status() else {
+        unreachable!("a recording that fails says why");
+    };
+    Some(status)
 }
 
 pub fn retry_collector(cx: &mut App) {

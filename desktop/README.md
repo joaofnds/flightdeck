@@ -106,22 +106,25 @@ button does. The app goes on recording with no window, and answers every command
 `menu-bar`, `quit` and `help` with `the window is closed; open it with show`. `show` then opens
 the window again on the page, the range and the hold the closed one was left on. A controlled
 app puts no item in the menu bar until `menu-bar` puts it there and answers whether it stands in
-the bar, the titles of its menu and how its graph stands under `graph`, null before the graph's
-first reading. That is what `plots` says of the page's charts, with every layer from the lowest up
-under `layers`, each with its color and its newest reading. `menu-bar capture PATH` saves a picture
-of the graph, drawn from the layers the app hands macOS, since macOS draws the menu bar in a process
-of its own. `menu-bar click` clicks the item as a left click does, and `menu-bar pick TITLE` picks an
-item of its menu, such as `menu-bar pick Quit Flightdeck`. Each reaches the app through the item's
-own button and menu, and one that shows the window answers once macOS reports it shown.
+the bar, the titles of its menu, what its warning sign says is wrong under `warning`, null while it
+bears none, and how its graph stands under `graph`, null before the graph's first reading. That is
+what `plots` says of the page's charts, with every layer from the lowest up under `layers`, each
+with its color and its newest reading. `menu-bar capture PATH` saves a picture of the item, drawn
+from the layers the app hands macOS, since macOS draws the menu bar in a process of its own.
+`menu-bar capture dark PATH` and `light` picture it as it looks over a dark wallpaper or a light
+one. `menu-bar click` clicks the item as a left click does, and `menu-bar pick TITLE` picks an item
+of its menu, such as `menu-bar pick Quit Flightdeck`. Each reaches the app through the item's own
+button and menu, and one that shows the window answers once macOS reports it shown.
 
 A click on the item opens the popover, or closes the open one. `menu-bar click` answers what the
-popover then shows, null once it is closed: where it stands on its screen, `said`, which is every
-word in it, the second the pointer is at under `pointed`, and `plots`, as the page's.
-`menu-bar popover` answers the same of the open one. `menu-bar popover move X Y`, `click X Y`,
-`exit X Y` and `key KEYSTROKE` act in it as the commands of the same names do in the window, and
-`menu-bar popover capture PATH` saves the picture macOS shows of it. The popover of a controlled app
-opens past the edge of the screen and takes no keys, as `show aside` stands the window, so whoever
-sits there keeps working. No command presses the real item or takes the keys from the popover.
+popover then shows, null once it is closed: where it stands on its screen, `notice`, what it says is
+wrong with the recording, `said`, which is every other word in it, the second the pointer is at
+under `pointed`, and `plots`, as the page's. `menu-bar popover` answers the same of the open one.
+`menu-bar popover move X Y`, `click X Y`, `exit X Y` and `key KEYSTROKE` act in it as the commands
+of the same names do in the window, and `menu-bar popover capture PATH` saves the picture macOS
+shows of it. The popover of a controlled app opens past the edge of the screen and takes no keys, as
+`show aside` stands the window, so whoever sits there keeps working. No command presses the real
+item or takes the keys from the popover.
 
 `show aside` shows the window past the right edge of the rightmost screen, without the focus and out
 of the pointer's reach, so that whoever sits there keeps working. One point of it stays on the

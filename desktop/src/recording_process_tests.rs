@@ -466,6 +466,24 @@ pub(in super::super) fn collector_built() -> PathBuf {
     collector
 }
 
+/// A session whose process said three times that it stopped since `reason`, as soon as it started.
+pub(in super::super) fn session_stopped(reason: &str) -> RecordingProcess {
+    let nowhere = PathBuf::from("/nonexistent");
+    let mut session = RecordingProcess::new(Configuration {
+        binary: nowhere.join("collector"),
+        recording: nowhere.join("recording"),
+        played: None,
+    });
+    for run in 0..3 {
+        let now = Duration::from_secs(run * 5);
+        session.policy.started(now);
+        session.policy.told(now, collector::files::told::PROTOCOL);
+        session.policy.told(now, &format!("stopped: {reason}"));
+        session.policy.exited(now, "exited with code 1");
+    }
+    session
+}
+
 /// The status of `session` once it offers a retry, ticking it for up to a minute, or the status
 /// it holds when the minute passes.
 fn stopped_status(session: &mut RecordingProcess) -> Option<(String, bool)> {

@@ -63,15 +63,21 @@ fn the_window_says_nothing_of_a_start_until_it_goes_wrong(cx: &mut TestAppContex
 fn the_same_recorder_recovers_from_silence_with_the_window_open_and_closed(
     cx: &mut TestAppContext,
 ) {
-    // Goal: The notice follows actual progress before, during and after showing a window.
+    // Goal: The notice, and what the menu bar marks, follow actual progress before, during and
+    // after showing a window.
     // Method: Suspend the real recorder twice and deliver ticks on each side of a window close.
     let recording = scratch::directory().join("recording-silence");
     install_recording(cx, &recording);
     let hidden = || cx.update(|app| app.global_mut::<Collection>().session.tick());
     wait_until(cx, hidden, |app| collector_status(app).is_none());
+    assert_eq!(cx.read(collector_failing), None);
     let pid = leader_of(&recording);
     signal(pid, libc::SIGSTOP);
     wait_until(cx, hidden, stalled);
+    assert_eq!(
+        cx.read(collector_failing),
+        cx.read(collector_status).map(|status| status.0)
+    );
 
     let window = recording_window(cx, &recording);
     let dashboard = window.root(cx).unwrap().downgrade();
@@ -97,6 +103,7 @@ fn the_same_recorder_recovers_from_silence_with_the_window_open_and_closed(
     signal(pid, libc::SIGCONT);
     wait_until(cx, step, |app| collector_status(app).is_none());
 
+    assert_eq!(cx.read(collector_failing), None);
     assert_eq!(leader_of(&recording), pid);
     cx.update(gpui::App::shutdown);
 }

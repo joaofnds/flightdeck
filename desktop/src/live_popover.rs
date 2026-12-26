@@ -9,14 +9,18 @@ use gpui::{
 };
 
 use super::background;
-use super::menu_bar::{Schedule, since_epoch};
+use super::collection::collector_notice;
+use super::menu_bar::{Schedule, newest_second, since_epoch};
 use super::preferences;
 use crate::live_board::ink;
 use crate::live_minutes::{MinutesError, MinutesRead, MinutesReader};
 use crate::live_plot::{Page, Plots, stage};
 use crate::menu_bar::{MenuBarItem, Place};
-use crate::menu_bar_popover::{self, PopoverRead};
+use crate::menu_bar_popover::{self, NOW_SECONDS, PopoverRead};
+use notice::Notice;
 
+#[path = "live_popover_notice.rs"]
+mod notice;
 #[path = "live_popover_view.rs"]
 mod view;
 
@@ -52,6 +56,8 @@ pub(super) struct Popover {
     read: Option<PopoverRead>,
     /// How far across the processor's plot the pointer is, none while it is elsewhere.
     pointed: Option<f32>,
+    /// What is wrong with the recording, none while nothing is.
+    notice: Option<Notice>,
     focus: FocusHandle,
     /// Where it was opened on its screen.
     #[cfg(feature = "automation")]
@@ -103,20 +109,26 @@ pub(crate) fn popover_report(cx: &App) -> Option<serde_json::Value> {
         "y": f32::from(place.top()),
         "width": f32::from(place.size.width),
         "height": f32::from(place.size.height),
+        "notice": popover.notice,
         "pointed": popover.pointed_second(now),
         "said": popover.said(now),
         "plots": popover.plots.report(now),
     }))
 }
 
-/// Reads the minutes again where the popover is open and the recorder, whose last tick written is
-/// `appended`, wrote another.
+/// Has the open popover say how the recording goes, and read the minutes again where the recorder,
+/// whose last tick written is `appended`, wrote another.
 pub(super) fn follow(appended: Option<u64>, cx: &mut App) {
     let opened = cx.try_global::<Opened>().and_then(|opened| opened.window);
-    let Some((window, appended)) = opened.zip(appended) else {
+    let Some(window) = opened else {
         return;
     };
-    let followed = window.update(cx, |popover, _, cx| popover.follow(appended, cx));
+    let followed = window.update(cx, |popover, window, cx| {
+        popover.follow_status(window, cx);
+        if let Some(appended) = appended {
+            popover.follow(appended, cx);
+        }
+    });
     if let Err(error) = followed {
         eprintln!("Flightdeck's popover closed on its own: {error}");
         cx.global_mut::<Opened>().window = None;
@@ -130,9 +142,12 @@ fn open(
     clock: Box<dyn Fn() -> SystemTime>,
     cx: &mut App,
 ) -> Result<(), String> {
+    let now = since_epoch(clock()).as_secs();
+    let notice = notice_of(newest_second(cx), now, cx);
+    let sides = view::sides(notice.as_ref(), cx);
     let bounds = match &place {
-        Some(place) => Bounds::new(corner(place), view::sides()),
-        None => Bounds::centered(None, view::sides(), cx),
+        Some(place) => Bounds::new(corner(place), sides),
+        None => Bounds::centered(None, sides, cx),
     };
     let reopening = background::reopening(cx);
     // A command shows the popover of a controlled app, out of the user's way.
@@ -153,7 +168,11 @@ fn open(
         ..Default::default()
     };
     let window = cx.open_window(options, |window, cx| {
-        cx.new(|cx| Popover::new(reader, clock, window, cx))
+        cx.new(|cx| {
+            let mut popover = Popover::new(reader, clock, window, cx);
+            popover.notice = notice;
+            popover
+        })
     });
     let window = window.map_err(|error| error.to_string())?;
     #[cfg(feature = "automation")]
@@ -168,9 +187,16 @@ fn open(
 /// Where the upper left corner of the popover stands on the screen: under the item's left edge, or
 /// as near to it as leaves the popover whole.
 fn corner(place: &Place) -> Point<Pixels> {
-    let right = place.screen.width - view::sides().width - SIDE_GAP;
+    let right = place.screen.width - view::width() - SIDE_GAP;
     let left = place.item.left().min(right).max(SIDE_GAP);
     point(left, place.item.bottom() + BELOW_BAR)
+}
+
+/// What is wrong with the recording at the second `now`, where `newest` is its newest reading.
+fn notice_of(newest: Option<u64>, now: u64, cx: &App) -> Option<Notice> {
+    let status = collector_notice(cx)?;
+    let last = newest.filter(|newest| now.saturating_sub(*newest) > NOW_SECONDS);
+    Some(Notice::new(status, last, now))
 }
 
 impl Popover {
@@ -196,6 +222,7 @@ impl Popover {
             plots,
             read: None,
             pointed: None,
+            notice: None,
             focus,
             #[cfg(feature = "automation")]
             place: Bounds::default(),
@@ -242,6 +269,32 @@ impl Popover {
             self.schedule.asks(appended);
             Self::show_once(reading, cx);
         }
+    }
+
+    /// Says what is wrong with the recording now, in a popover as much taller as that takes.
+    fn follow_status(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let read = self.read.as_ref().map(|read| read.newest().wall_second);
+        let now = since_epoch((self.clock)()).as_secs();
+        let notice = notice_of(read.or_else(|| newest_second(cx)), now, cx);
+        if notice == self.notice {
+            return;
+        }
+        let before = view::sides(self.notice.as_ref(), cx);
+        let had_button = self.notice.as_ref().is_some_and(Notice::retries);
+        self.notice = notice;
+        let sides = view::sides(self.notice.as_ref(), cx);
+        if sides != before {
+            window.resize(sides);
+        }
+        if had_button {
+            // The button may have the keys, which would leave with it.
+            window.focus(&self.focus, cx);
+        }
+        #[cfg(feature = "automation")]
+        {
+            self.place.size = sides;
+        }
+        cx.notify();
     }
 
     /// Begins to read the minutes up to now, none while another read goes on.

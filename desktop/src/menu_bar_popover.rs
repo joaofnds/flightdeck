@@ -28,7 +28,7 @@ pub(crate) const ROWS: usize = 5;
 const SPAN_SECONDS: u64 = 300;
 /// How old the newest reading may be for the popover to call it that of now. The recorder writes
 /// one a second, and an older one stands for a Mac that nobody read since.
-const NOW_SECONDS: u64 = 5;
+pub(crate) const NOW_SECONDS: u64 = 5;
 
 /// The graphs it reads: the processor's, and below it one for each row.
 static GRAPHS: LazyLock<Graphs> = LazyLock::new(|| {

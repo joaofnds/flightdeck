@@ -38,12 +38,20 @@ impl Harness {
     }
 
     fn setup_over(cx: &TestAppContext, recording: PathBuf) -> Self {
-        let cx = cx.clone();
         let session = RecordingProcess::new(Configuration {
             binary: PathBuf::from("/nonexistent/collector"),
             recording: recording.clone(),
             played: None,
         });
+        Self::setup_recorded_by(cx, recording, session)
+    }
+
+    fn setup_recorded_by(
+        cx: &TestAppContext,
+        recording: PathBuf,
+        session: RecordingProcess,
+    ) -> Self {
+        let cx = cx.clone();
         let reopening = Reopening {
             files: recording.clone(),
             controlled: false,
@@ -155,7 +163,7 @@ fn it_is_as_tall_as_all_it_holds(cx: &mut TestAppContext) {
     let mut popover = harness.open();
 
     let button = popover.debug_bounds("Open Flightdeck").unwrap();
-    let sides = view::sides();
+    let sides = harness.cx.update(|cx| view::sides(None, cx));
     assert_eq!(button.bottom(), sides.height - px(14.0));
     assert_eq!(button.right(), sides.width - px(14.0));
 }
@@ -306,6 +314,106 @@ fn the_window_opens_while_the_popover_stands(cx: &mut TestAppContext) {
 
     assert_eq!(shown, Ok(()));
     assert!(harness.cx.read(|cx| live_window(cx).is_some()));
+}
+
+mod with_a_recording_in_trouble {
+    use super::*;
+    use crate::live_launch::collection::start_recording_timer;
+    use crate::live_launch::recording_process::tests::session_stopped;
+
+    /// A tick of the app's timer, which the test sends.
+    type Tick = Rc<std::cell::RefCell<Option<Box<dyn FnMut()>>>>;
+
+    impl Harness {
+        /// The app over three seconds of a recording that stopped since `reason`.
+        fn setup_stopped(cx: &TestAppContext, label: &str, reason: &str) -> Self {
+            let recording = recording_path(label);
+            append(&recording, 1, 0);
+            Self::setup_recorded_by(cx, recording, session_stopped(reason))
+        }
+
+        /// How tall the popover is and how tall it is without a notice.
+        fn heights(&self) -> (Pixels, Pixels) {
+            let window = self.window().unwrap();
+            self.cx.update(|cx| {
+                let shown = window.update(cx, |_, window, _| window.bounds().size.height);
+                (shown.unwrap(), view::sides(None, cx).height)
+            })
+        }
+
+        /// What it says is wrong, as the control socket gives it.
+        fn notice(&self) -> Option<Notice> {
+            let window = self.window().unwrap();
+            self.cx.read(|cx| window.read(cx).unwrap().notice.clone())
+        }
+    }
+
+    #[gpui::test]
+    fn it_opens_tall_enough_to_say_what_is_wrong(cx: &mut TestAppContext) {
+        let harness = Harness::setup_stopped(cx, "popover-in-trouble", "the disk is full");
+
+        let mut popover = harness.open();
+
+        let status = ("Recording stopped: the disk is full".to_owned(), true);
+        assert_eq!(harness.notice(), Some(Notice::new(status, None, FIRST)));
+        let (shown, without) = harness.heights();
+        let notice = popover.debug_bounds("popover-notice").unwrap();
+        assert_eq!(shown, without + notice.size.height + px(12.0));
+        let button = popover.debug_bounds("Open Flightdeck").unwrap();
+        assert_eq!(button.bottom(), shown - px(14.0));
+    }
+
+    #[gpui::test]
+    fn a_press_on_try_again_starts_the_recording_and_takes_the_notice_away(
+        cx: &mut TestAppContext,
+    ) {
+        let harness = Harness::setup_stopped(cx, "popover-retry", "the disk is full");
+        let mut popover = harness.open();
+        let retry = popover.debug_bounds("Try again").unwrap();
+
+        popover.simulate_click(retry.center(), Modifiers::none());
+
+        assert_eq!(harness.notice(), None);
+        assert!(popover.debug_bounds("popover-notice").is_none());
+        let (shown, without) = harness.heights();
+        assert_eq!(shown, without);
+    }
+
+    #[gpui::test]
+    fn escape_still_closes_it_after_a_press_on_try_again(cx: &mut TestAppContext) {
+        let harness = Harness::setup_stopped(cx, "popover-retry-escape", "the disk is full");
+        let mut popover = harness.open();
+        let retry = popover.debug_bounds("Try again").unwrap();
+        popover.simulate_click(retry.center(), Modifiers::none());
+
+        popover.simulate_keystrokes("escape");
+
+        assert!(harness.window().is_none());
+    }
+
+    #[gpui::test]
+    fn an_open_one_says_so_as_the_recording_fails(cx: &mut TestAppContext) {
+        let harness = Harness::setup(cx, "popover-fails");
+        harness.open();
+        assert_eq!(harness.notice(), None);
+        let held: Tick = Rc::default();
+        let holding = Rc::clone(&held);
+        let started = harness.cx.update(|cx| {
+            start_recording_timer(cx, move |tick| {
+                *holding.borrow_mut() = Some(tick);
+                Ok(Box::new(()))
+            })
+        });
+        started.unwrap();
+
+        // The recorder it starts is missing.
+        (held.borrow_mut().as_mut().unwrap())();
+        harness.cx.run_until_parked();
+
+        assert!(harness.notice().is_some());
+        let (shown, without) = harness.heights();
+        assert!(shown > without);
+    }
 }
 
 mod the_corner {

@@ -58,6 +58,11 @@ pub(super) fn save_view(view: &NSView, path: &str) -> Result<image::RgbaImage, S
     let mut pixels = image::RgbaImage::new(width, height);
     let context = context(&mut pixels, &space)?;
     CGContext::scale_ctm(Some(&context), scale, scale);
+    // The layers of a view that counts from its upper edge would come out upside down.
+    if view.isFlipped() {
+        CGContext::translate_ctm(Some(&context), 0.0, size.height);
+        CGContext::scale_ctm(Some(&context), 1.0, -1.0);
+    }
     shown.renderInContext(&context);
     drop(context);
 

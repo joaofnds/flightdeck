@@ -52,6 +52,12 @@ pub(super) fn install(recording: PathBuf, studio: Studio, cx: &mut App) {
     });
 }
 
+/// The newest wall second the graph has read, none before its first.
+pub(super) fn newest_second(cx: &App) -> Option<u64> {
+    let newest = cx.try_global::<MenuBarGraph>()?.schedule.newest?;
+    Some(newest.wall_second)
+}
+
 /// Reads the graph at `now` where the recorder, whose last tick written is `appended`, wrote what
 /// its next point needs.
 pub(super) fn follow(now: SystemTime, appended: Option<u64>, cx: &mut App) {

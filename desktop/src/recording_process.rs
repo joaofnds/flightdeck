@@ -164,6 +164,10 @@ impl RecordingProcess {
         self.policy.status(self.observed)
     }
 
+    pub fn failing(&self) -> bool {
+        self.policy.failing(self.observed)
+    }
+
     pub fn progress(&self) -> Option<&told::Progress> {
         self.policy.progress()
     }

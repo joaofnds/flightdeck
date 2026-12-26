@@ -691,3 +691,146 @@ fn a_restarted_recorder_has_no_cleanup_result_until_its_own_first_pass() {
     assert_eq!(policy.cleanup(), None);
     assert_eq!(policy.status(now), None);
 }
+
+#[test]
+fn a_start_after_an_exit_keeps_saying_why_until_the_first_reading() {
+    // Goal: what the user reads of a recording that exits over and over neither blinks at each
+    // start nor hides why it restarts.
+    // Method: let a run of a minute exit, start the next one and give it its first reading.
+    let mut policy = Policy::new();
+    let now = started_when_due(&mut policy, Duration::ZERO) + 60 * SECOND;
+    policy.exited(now, "exited with code 1");
+
+    let started = started_when_due(&mut policy, now);
+    let starting = policy.status(started);
+    policy.told(started, "recording");
+    let announced = policy.status(started);
+    policy.told(started + SECOND, "progress 1 recording 1 1 0 0 0 0 0 0 0");
+
+    let notice = "Restarting the recording: the recording process exited with code 1";
+    assert_eq!(starting, Some((notice.to_owned(), false)));
+    assert_eq!(announced, starting);
+    assert_eq!(policy.status(started + SECOND), None);
+}
+
+/// Goal: the menu bar marks a recording that lacks readings or cannot save them, and none that goes
+/// on.
+/// Method: bring a recording into each state and ask whether it fails there.
+mod a_recording_that_fails {
+    use super::*;
+
+    const GOES_ON: &str = "progress 1 recording 1 1 0 0 0 0 0 0 0";
+
+    /// Whether a recording that had one reading saved fails once it wrote `line`.
+    fn fails_after(line: &str) -> bool {
+        let mut policy = running_since(Duration::ZERO);
+        policy.told(Duration::ZERO, GOES_ON);
+        assert!(!policy.failing(Duration::ZERO));
+        policy.told(SECOND, line);
+        policy.failing(SECOND)
+    }
+
+    #[test]
+    fn stopped_after_three_quick_exits() {
+        assert!(quick_exits(3, "stopped: the disk is full").failing(3_600 * SECOND));
+    }
+
+    #[test]
+    fn waits_to_restart_and_starts_again() {
+        let mut policy = Policy::new();
+        let now = started_when_due(&mut policy, Duration::ZERO) + 60 * SECOND;
+        policy.exited(now, "exited with code 1");
+        assert!(policy.failing(now));
+
+        let started = started_when_due(&mut policy, now);
+        assert!(policy.failing(started));
+
+        policy.told(started, GOES_ON);
+        assert!(!policy.failing(started));
+    }
+
+    #[test]
+    fn paused_before_and_after_its_first_reading() {
+        let mut policy = running_since(Duration::ZERO);
+        policy.told(Duration::ZERO, "paused: the disk is full");
+        assert!(policy.failing(Duration::ZERO));
+
+        assert!(fails_after("paused: the disk is full"));
+    }
+
+    #[test]
+    fn stalled_for_six_seconds() {
+        let mut policy = running_since(Duration::ZERO);
+        policy.told(Duration::ZERO, GOES_ON);
+
+        assert!(!policy.failing(Duration::from_millis(5_999)));
+        assert!(policy.failing(6 * SECOND));
+
+        policy.told(7 * SECOND, "progress 1 recording 2 2 0 0 0 0 0 0 0");
+        assert!(!policy.failing(7 * SECOND));
+    }
+
+    #[test]
+    fn silent_for_ten_seconds_from_its_start() {
+        let policy = running_since(Duration::ZERO);
+
+        assert!(!policy.failing(Duration::from_millis(9_999)));
+        assert!(policy.failing(10 * SECOND));
+    }
+
+    #[test]
+    fn cannot_save_a_reading() {
+        assert!(fails_after("progress 1 gap 2 1 1 0 0 0 0 0 0"));
+    }
+
+    #[test]
+    fn has_a_full_disk() {
+        assert!(fails_after("progress 1 disk-full 2 1 1 0 0 0 0 0 0"));
+    }
+
+    #[test]
+    fn has_too_little_room() {
+        assert!(fails_after("progress 1 reserve 2 1 1 0 0 0 0 0 0"));
+    }
+
+    #[test]
+    fn falls_behind() {
+        assert!(fails_after("progress 1 backlog 2 1 1 0 0 0 0 0 0"));
+    }
+
+    #[test]
+    fn cannot_make_its_readings_last() {
+        assert!(fails_after("progress 1 checkpoint 2 1 1 0 0 0 0 0 0"));
+    }
+
+    #[test]
+    fn cannot_save_a_minute() {
+        assert!(fails_after("unsaved"));
+    }
+
+    #[test]
+    fn is_not_one_that_starts() {
+        assert!(!Policy::new().failing(Duration::ZERO));
+        let mut retried = quick_exits(3, "stopped: the disk is full");
+        retried.retry(3_600 * SECOND);
+        assert!(!retried.failing(3_600 * SECOND));
+    }
+
+    #[test]
+    fn is_not_one_without_its_network_readings() {
+        assert!(warns_and_goes_on("progress 1 recording 2 2 0 0 0 0 0 0 1"));
+    }
+
+    #[test]
+    fn is_not_one_that_cannot_delete_old_readings() {
+        assert!(warns_and_goes_on("cleanup 1 0 0 0 1"));
+    }
+
+    /// Whether a recording that wrote `line` has something to tell the user and does not fail.
+    fn warns_and_goes_on(line: &str) -> bool {
+        let mut policy = running_since(Duration::ZERO);
+        policy.told(Duration::ZERO, GOES_ON);
+        policy.told(SECOND, line);
+        policy.status(SECOND).is_some() && !policy.failing(SECOND)
+    }
+}

@@ -3,11 +3,12 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use gpui::{
-    AnyElement, Bounds, Context, Div, Pixels, Render, SharedString, Size, Window, div, point,
+    AnyElement, App, Bounds, Context, Div, Pixels, Render, SharedString, Size, Window, div, point,
     prelude::*, px, rgb, size,
 };
 
 use super::Popover;
+use super::notice::{self, Notice};
 use super::since_epoch;
 use crate::chart_axes::clock;
 use crate::charts;
@@ -36,13 +37,19 @@ const OPEN: f32 = 30.0;
 /// The words of the button that brings the window forward.
 pub(super) const OPEN_NAME: &str = "Open Flightdeck";
 
-/// As large as all it holds, which never changes, so that it stands still while it is read.
-pub(super) fn sides() -> Size<Pixels> {
+pub(super) fn width() -> Pixels {
+    PLOT.width + px(PADDING * 2.0)
+}
+
+/// As large as all it holds. That changes with `notice` alone, so that it stands still while it is
+/// read.
+pub(super) fn sides(notice: Option<&Notice>, cx: &App) -> Size<Pixels> {
+    let notice = notice.map_or(px(0.0), |notice| notice.height(cx));
     let graph = px(HEADING + GRAPH_GAP) + PLOT.height + px(TIMES_GAP + TIMES);
     let apps = px(APPS_GAP + HEADING + APPS_HEADING_GAP) + px(APP) * charts::number(APPS);
     let rows = px(RULE_GAP + RULE + ROWS_GAP) + px(ROW) * charts::number(ROWS);
-    let height = px(PADDING * 2.0) + graph + apps + rows + px(OPEN_GAP + OPEN);
-    size(PLOT.width + px(PADDING * 2.0), height)
+    let height = px(PADDING * 2.0) + notice + graph + apps + rows + px(OPEN_GAP + OPEN);
+    size(width(), height)
 }
 
 /// What names the processor's plot among those of the popover.
@@ -72,9 +79,10 @@ impl Render for Popover {
             .flex()
             .flex_col()
             .text_color(rgb(ink::TEXT))
-            .text_size(px(12.0))
+            .text_size(notice::FONT_SIZE)
             .line_height(px(HEADING))
             .child(self.plots.ground(ink::MODULE))
+            .children(self.notice.as_ref().map(|notice| notice.view(cx)))
             .child(heading("Processor", said.processor))
             .child(self.graph(now, cx))
             .child(self.times(now))
