@@ -110,6 +110,27 @@ fn chart_data_opens_the_visible_series_statistics_and_closes(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn chart_data_that_goes_on_below_its_window_fades_there(cx: &mut TestAppContext) {
+    // Goal: a row cut by the end of the dialog reads as one to scroll to. Method: open the data in a
+    // window tall enough for it, and in one that is not.
+    let mut harness = InputHarness::setup_power_gap(cx);
+    let mut fades = Vec::new();
+    for height in [900.0, 160.0] {
+        harness
+            .driver
+            .context
+            .simulate_resize(gpui::size(gpui::px(1200.0), gpui::px(height)));
+        harness.driver.click("board-title:board-power");
+        fades.push(harness.driver.reading_is_visible("rows-fade"));
+        harness.driver.click("chart-data-close");
+    }
+
+    assert_eq!(fades, [false, true]);
+    assert!(!harness.driver.reading_is_visible("rows-fade"));
+    harness.teardown();
+}
+
+#[gpui::test]
 fn the_keyboard_opens_the_data_table_from_a_graph_s_title(cx: &mut TestAppContext) {
     // Goal: the table is within reach without a pointer.
     // Method: tab past the bar's thirteen stops to the first graph's title and press Enter.

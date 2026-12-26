@@ -11,6 +11,7 @@ use crate::chart_axes::{TimeWindow, clock};
 use crate::data::{LineExtremes, NamedReading, Panel, Peak};
 use crate::live_board::{MODULE_RADIUS, ink};
 use crate::live_board_format::{ChartFormat, reads_little};
+use crate::live_board_table::rows_fade;
 use crate::live_controls::{Ground, Lit, action};
 use crate::live_dashboard::LiveDashboard;
 use crate::live_projection::{BOARD_PANELS_MAX, CHART_LINES_MAX};
@@ -197,7 +198,7 @@ impl LiveDashboard {
         inspector: &ChartInspector,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        div()
+        let dialog = div()
             .id("chart-data-dialog")
             .role(gpui::Role::Dialog)
             .aria_label(format!("{} data", panel.title))
@@ -212,17 +213,10 @@ impl LiveDashboard {
                 }
                 cx.stop_propagation();
             }))
-            .w_full()
-            .max_w(px(CHART_DATA_WIDTH))
-            .max_h(px((f32::from(self.viewport_size.height) - 48.0).max(120.0)))
+            .min_h_0()
             .overflow_scroll()
             .track_scroll(&inspector.scroll)
             .p(px(16.0))
-            .rounded(px(MODULE_RADIUS))
-            .shadow_lg()
-            .border_1()
-            .border_color(rgb(ink::EDGE))
-            .bg(rgb(ink::MODULE))
             .font_features(gpui::FontFeatures(Arc::new(vec![("tnum".into(), 1)])))
             .text_size(px(12.0))
             .line_height(px(16.0))
@@ -239,7 +233,21 @@ impl LiveDashboard {
                     .into_iter()
                     .map(|note| div().mt(px(4.0)).text_color(rgb(ink::LABEL)).child(note)),
             )
-            .child(self.chart_inspector_table(panel, inspector, cx))
+            .child(self.chart_inspector_table(panel, inspector, cx));
+        div()
+            .relative()
+            .flex()
+            .flex_col()
+            .w_full()
+            .max_w(px(CHART_DATA_WIDTH))
+            .max_h(px((f32::from(self.viewport_size.height) - 48.0).max(120.0)))
+            .rounded(px(MODULE_RADIUS))
+            .shadow_lg()
+            .border_1()
+            .border_color(rgb(ink::EDGE))
+            .bg(rgb(ink::MODULE))
+            .child(dialog)
+            .child(rows_fade(inspector.scroll.clone()))
     }
 
     /// What the open table says of the readings its rows leave out, each a line of its own.
