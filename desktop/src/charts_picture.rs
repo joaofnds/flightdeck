@@ -367,7 +367,7 @@ fn traces(context: &CGContext, shown: &Content, from: Pixels) {
         .traces
         .iter()
         .filter_map(drawn)
-        .partition(|(look, _)| look.layered && look.opacity >= 1.0);
+        .partition(|(look, _)| look.is_layer());
 
     stack(context, &layers, shown.bend);
     for (look, points) in &lines {

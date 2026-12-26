@@ -629,6 +629,11 @@ impl CurveLook {
 
         alone
     }
+
+    /// Whether it fills a layer of a stack, unlike the line over one, which bends as they do.
+    fn is_layer(&self) -> bool {
+        self.layered && self.opacity >= 1.0
+    }
 }
 
 #[path = "charts_trace.rs"]

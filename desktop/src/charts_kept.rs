@@ -38,7 +38,7 @@ fn kept_until_ticks((last, next): (&[u64], &[u64]), first: u64) -> u64 {
 /// draws nothing while it has no height, as before its App starts.
 fn kept_until_traces((last, next): (&[Trace], &[Trace]), first: u64) -> u64 {
     let drawn = |trace: &Trace, dot: &&Dot| {
-        dot.end > first && (!trace.look.layered || dot.top > dot.bottom)
+        dot.end > first && (!trace.look.is_layer() || dot.top > dot.bottom)
     };
     let start = |trace: &&Trace| {
         let dot = trace.dots.iter().find(|dot| drawn(trace, dot))?;

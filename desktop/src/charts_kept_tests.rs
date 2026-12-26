@@ -109,6 +109,26 @@ fn a_chart_in_another_color_or_to_another_scale_keeps_nothing() {
 }
 
 #[test]
+fn a_line_at_nothing_in_another_color_is_drawn_again() {
+    // A layer without a height draws nothing, and the line over a stack draws at any.
+    let whole = |color, end| {
+        let mut values = vec![None; 60];
+        values[..end].fill(Some(0.0));
+        let mut whole = app(color, &values);
+        whole["stack"] = json!(false);
+        whole
+    };
+    let last = stack(&[app(BLUE, &turning(0, 40)), whole(AMBER, 40)], 40);
+
+    let kept = kept_until(
+        &last,
+        &stack(&[app(BLUE, &turning(0, 41)), whole(GREEN, 41)], 41),
+    );
+
+    assert_eq!(kept, None);
+}
+
+#[test]
 fn seconds_the_last_picture_left_blank_are_drawn() {
     // Goal: a reading that comes late shows. Method: draw forty seconds of which the last five were
     // yet to be read, then all of them.
