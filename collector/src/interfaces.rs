@@ -203,8 +203,8 @@ impl Interfaces {
 }
 
 /// Reads into `readings` the interface each message of `dump` names, skipping loopback and the
-/// messages of other kinds. A message the dump cannot hold, or that names no interface, is
-/// an error.
+/// messages of other kinds. A message the dump cannot hold, that names no interface, or that
+/// names one again is an error.
 fn read_messages(dump: &[u8], readings: &mut Vec<Interface>) -> Result<(), ReadError> {
     assert!(readings.is_empty());
 
@@ -226,6 +226,13 @@ fn read_messages(dump: &[u8], readings: &mut Vec<Interface>) -> Result<(), ReadE
 
         if c_int::from(header[MESSAGE_TYPE_OFFSET]) == RTM_IFINFO2 {
             if let Some(interface) = read_interface(message)? {
+                // A second holds one count of each interface, so a dump that lists one twice
+                // says nothing of it.
+                let same =
+                    |read: &Interface| read.index == interface.index && read.name == interface.name;
+                if readings.iter().any(same) {
+                    return Err(ReadError::InvalidMessage);
+                }
                 push_without_growing(readings, interface);
             }
         }
@@ -531,6 +538,19 @@ mod tests {
         let read = read_dump(&dump).unwrap();
 
         assert!(read.is_empty());
+    }
+
+    #[test]
+    fn refuses_a_dump_that_names_an_interface_twice() {
+        // Goal: an interface listed twice is an error, never two counts of one interface in a
+        // second, which has room for one.
+        // Method: read a dump of two messages naming en0.
+        let mut dump = message(RTM_IFINFO2, 0, b"en0");
+        dump.extend(message(RTM_IFINFO2, 0, b"en0"));
+
+        let read = read_dump(&dump);
+
+        assert_eq!(ReadError::InvalidMessage, read.unwrap_err());
     }
 
     #[test]
