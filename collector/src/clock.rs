@@ -58,7 +58,8 @@ impl Timebase {
     }
 
     /// The nonallocating conversion used by sources whose read errors are recoverable.
-    pub(crate) fn checked_nanoseconds(self, ticks: u64) -> Option<u64> {
+    #[must_use]
+    pub fn checked_nanoseconds(self, ticks: u64) -> Option<u64> {
         assert!(self.numerator > 0);
         assert!(self.denominator > 0);
 

@@ -212,7 +212,7 @@ unsafe extern "C" {
     fn clock_gettime(clock: c_uint, time: *mut Timespec) -> c_int;
 }
 
-fn thread_cpu_ns() -> io::Result<u64> {
+pub fn thread_cpu_ns() -> io::Result<u64> {
     thread_cpu_ns_of(CLOCK_THREAD_CPUTIME_ID)
 }
 
@@ -233,12 +233,7 @@ fn thread_cpu_ns_of(clock: c_uint) -> io::Result<u64> {
 /// Returns `time` in nanoseconds, or an error where it is negative, its nanoseconds hold a
 /// second or more, or a u64 cannot hold it.
 fn thread_cpu_ns_from(time: Timespec) -> io::Result<u64> {
-    let invalid = || {
-        io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("a clock gave {} s and {} ns", time.tv_sec, time.tv_nsec),
-        )
-    };
+    let invalid = || io::Error::from(io::ErrorKind::InvalidData);
     let seconds = u64::try_from(time.tv_sec).map_err(|_| invalid())?;
     let nanoseconds = u64::try_from(time.tv_nsec).map_err(|_| invalid())?;
     if nanoseconds >= NANOSECONDS_PER_SECOND {
@@ -765,6 +760,21 @@ mod tests {
         };
 
         assert_eq!(1_999_999_999, thread_cpu_ns_from(time).unwrap());
+    }
+
+    #[test]
+    fn refusing_a_bad_thread_clock_reading_allocates_nothing() {
+        // A deadline report must survive a bad clock. Count even the error's destruction.
+        let time = Timespec {
+            tv_sec: -1,
+            tv_nsec: 0,
+        };
+
+        let calls = crate::allocator_count::allocator_calls_in(|| {
+            assert!(thread_cpu_ns_from(time).is_err());
+        });
+
+        assert_eq!(calls, 0);
     }
 
     #[test]

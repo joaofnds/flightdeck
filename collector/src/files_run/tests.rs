@@ -599,6 +599,7 @@ fn the_sweep_names_the_part_that_took_the_tick() {
                     next_deadline: u64::MAX,
                 },
                 &times,
+                &mut super::deadline::Timing::start(collector::clock::now),
             )
             .unwrap();
         assert_eq!(outcome, super::Outcome::Written);
@@ -653,6 +654,7 @@ fn a_failed_append_replaces_the_good_state_and_retries_with_the_same_sources() {
                 &checkpoints,
                 due,
                 &times,
+                &mut super::deadline::Timing::start(collector::clock::now),
             )
             .unwrap();
 

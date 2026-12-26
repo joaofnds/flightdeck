@@ -228,6 +228,24 @@ second carries tick 20. Ticks 11 through 19 have no readings. Its gauges are sti
 but App rates are unavailable across that gap. A valid tick 21 can recover rates using the
 actual elapsed acquisition time since tick 20.
 
+When a sample skips one or more ticks, even during warm-up, the collector sends one
+`collector: missed deadline` line to the best-effort diagnostic queue. It names the requested
+tick, the tick recorded and the next tick due. `missed_before` counts deadlines skipped while
+waiting and `missed_after` counts those skipped during the work. A late start that still leaves
+time to finish before the next deadline produces no line.
+
+`late_ns` measures how late the work started. With a separate sample timer, `timer_late_ns`
+measures lateness when the wait returned and `poll_wait_ns` measures the time spent taking
+the tracker just afterwards. `active_ns` measures elapsed time from choosing the tick through
+the end of the work. Compare it with `cpu_ns` on the sampling thread to spot time off CPU.
+
+The six parts of `active_ns` are reading, preparation, filling the second, reporting before
+the write, appending and work after the append. Some fields detail time already counted.
+`read_ns` includes the process sweep, event drain, coalitions and SMC sensors. The first
+three include `tracker_wait_ns`. When the independent event journal runs, `after_append_ns`
+includes `submit_ns`, the handoff to its writer. An unused timer or submission reads `none`.
+If the thread clock fails, `cpu_ns` reads `unavailable`.
+
 Each second holds what the recording process itself spent since the tick before: its CPU time
 and its memory footprint, copied from its own process row, which the Self-monitoring page draws.
 When a run ends, the collector writes to its standard error what it cost and counted over its

@@ -40,6 +40,7 @@ use recording_files::second::Second;
 use crate::stop;
 
 mod checkpoint;
+mod deadline;
 #[cfg(feature = "incident-probe")]
 mod descriptors;
 mod progress;
@@ -596,17 +597,19 @@ impl Acquisition {
         schedule: &Schedule,
         checkpoints: &checkpoint::Checkpoints,
         requested: u64,
-        mut now: impl FnMut() -> u64,
+        now: impl FnMut() -> u64,
     ) -> io::Result<Option<TickRecorded>> {
         let timebase = checkpoints.timebase;
         let deadline = schedule.deadline(requested);
         if !self.record_wait(collector, deadline)? {
             return Ok(None);
         }
-        let started_at = now();
+        let mut timing = deadline::Timing::start(now);
+        let started_at = timing.start;
         let late = Duration::from_nanos(timebase.nanoseconds(started_at.saturating_sub(deadline))?);
         let tick = schedule.tick_read(requested, started_at);
         let mut times = self.record_read(collector, timebase, tick)?;
+        timing.read_end = (timing.now)();
         times.wall_ns = wall_due(&times, timebase.nanoseconds(schedule.deadline(tick))?);
         #[cfg(any(test, feature = "incident-probe"))]
         if let Some(probe) = &mut self.probe {
@@ -616,15 +619,30 @@ impl Acquisition {
             tick,
             next_deadline: schedule.deadline(tick.strict_add(1)),
         };
-        self.record_append(collector, appender, checkpoints, due, &times)?;
+        self.record_append(collector, appender, checkpoints, due, &times, &mut timing)?;
         #[cfg(any(test, feature = "incident-probe"))]
         if let Some(probe) = &mut self.probe {
             probe.converted(tick, self.fill.exit_cpu().iter().map(Into::into));
         }
-        let following = schedule.first_ahead_of(now()).max(tick + 1);
+        timing.end = (timing.now)();
+        let following = schedule.first_ahead_of(timing.end).max(tick + 1);
+        let recorded = TickRecorded { tick, following };
+        if let Err(error) = timing.report(
+            timebase,
+            requested,
+            &recorded,
+            late,
+            collector.read_times(),
+            diagnostics::error,
+        ) {
+            diagnostics::error(format_args!(
+                "collector: missed deadline requested={requested} tick={tick} \
+                 following={following} timing failed: {error}"
+            ));
+        }
         self.record_count(collector, timebase, requested, late, following)?;
         self.last_tick = tick;
-        Ok(Some(TickRecorded { tick, following }))
+        Ok(Some(recorded))
     }
 
     /// Fills the tick due, read at `times`, into the second and appends it to the open file,
@@ -636,27 +654,25 @@ impl Acquisition {
         checkpoints: &checkpoint::Checkpoints,
         due: TickDue,
         times: &ObservationTimes,
+        timing: &mut deadline::Timing<impl FnMut() -> u64>,
     ) -> io::Result<Outcome> {
         let checkpoint = checkpoints.sampled(times);
+        timing.fill_start = (timing.now)();
         self.record_append_fill(collector, due.tick, times)?;
+        timing.fill_end = (timing.now)();
         let tick = due.tick;
-        let Self {
-            reporter,
-            append_times,
-            fill,
-            second,
-            meter,
-            part_last,
-            ..
-        } = self;
-        meter.measure(Source::Appending, || {
-            reporter.writing(
+        let second = &mut self.second;
+        let fill = &mut self.fill;
+        let part_last = &mut self.part_last;
+
+        self.meter.measure(Source::Appending, || {
+            self.reporter.writing(
                 tick,
                 fill.lost_values(),
                 collector.interfaces.failed(),
                 checkpoint,
             )?;
-            let start = clock::now();
+            timing.append_start = (timing.now)();
             #[cfg(feature = "incident-probe")]
             let (outcome, prepared) = match &mut self.events {
                 Some(writer) => {
@@ -668,8 +684,10 @@ impl Acquisition {
             };
             #[cfg(not(feature = "incident-probe"))]
             let outcome = appender.append_from(second, collector.programs()?);
-            append_times.observe(start, clock::now(), due.next_deadline);
-            reporter.outcome(
+            timing.append_end = (timing.now)();
+            self.append_times
+                .observe(timing.append_start, timing.append_end, due.next_deadline);
+            self.reporter.outcome(
                 outcome,
                 checkpoints.observe(appender, &second.tick, outcome),
             )?;
@@ -683,7 +701,9 @@ impl Acquisition {
             let reclaim = position.part.is_some() && *part_last != position.part;
             #[cfg(feature = "incident-probe")]
             if let (Some(writer), Some(prepared)) = (&mut self.events, prepared) {
+                let start = (timing.now)();
                 writer.submit(prepared, collector, position, second, fill, reclaim)?;
+                timing.submit = Some((timing.now)() - start);
                 *part_last = position.part;
                 return Ok(outcome);
             }

@@ -59,12 +59,27 @@ pub struct Collector {
     counts_previous: Counts,
     /// What the tracker counted in the last tick.
     counts_tick: Counts,
+    read_times: ReadTimes,
     interval: Option<stream::Interval>,
     sample_timer: Option<SampleTimer>,
     stream_sweep: Vec<(i32, u64)>,
     cpu_limit: usize,
     process_limit: usize,
     coalition_limit: usize,
+}
+
+/// Elapsed continuous clock ticks in the last read. Waiting for the tracker is
+/// part of the sweep, event drain and coalition reads, not extra elapsed time.
+#[derive(Default)]
+pub struct ReadTimes {
+    pub sweep: u64,
+    pub events: u64,
+    pub coalitions: u64,
+    pub smc: u64,
+    pub tracker_wait: u64,
+    /// Only a separate sample timer wakes before acquisition polls the tracker.
+    pub timer_late: Option<u64>,
+    pub poll_wait: u64,
 }
 
 /// Bound the work between chances to discover a short-lived process. An empty poll costs
@@ -191,6 +206,7 @@ impl Collector {
             sample_timer,
             counts_previous: Counts::default(),
             counts_tick: Counts::default(),
+            read_times: ReadTimes::default(),
             interval: None,
             cpu_limit,
             process_limit: limits.process_limit,
@@ -246,6 +262,11 @@ impl Collector {
     }
 
     #[must_use]
+    pub fn read_times(&self) -> &ReadTimes {
+        &self.read_times
+    }
+
+    #[must_use]
     pub fn capacities(&self) -> Capacities {
         Capacities {
             cpus: self.cpu_limit,
@@ -267,6 +288,8 @@ impl Collector {
     ) -> io::Result<()> {
         // The journal needs the dictionary throughout the wait. Let the follower handle
         // process notices, then poll for a batch that raced the timer.
+        self.read_times.timer_late = None;
+        self.read_times.poll_wait = 0;
         if let Some(timer) = &mut self.sample_timer {
             self.follower.acquire()?.tracker.set_event_room(event_room);
             self.identities.clear();
@@ -276,7 +299,12 @@ impl Collector {
             if !due {
                 return Err(io::ErrorKind::Interrupted.into());
             }
-            return self.follower.acquire()?.poll();
+            let woke = crate::clock::now();
+            self.read_times.timer_late = Some(woke.saturating_sub(deadline));
+            let mut tracking = self.follower.acquire()?;
+            self.read_times.poll_wait = crate::clock::now() - woke;
+
+            return tracking.poll();
         }
         let mut tracking = self.follower.acquire()?;
         let Tracking {
@@ -455,9 +483,11 @@ impl Collector {
         self.follower
             .poll_borrowed(meter, dictionary.as_deref_mut())?;
         self.read_inner_optional(meter, dictionary.as_deref_mut())?;
+        self.follower.wait = 0;
+        let sweep_start = crate::clock::now();
         // The dictionary still belongs to the recording after the worker joins. The
         // final sweep must compare and name processes even when it runs on its own.
-        if dictionary.is_some() || self.follower.acquire()?.dictionary.is_some() {
+        if dictionary.is_some() || self.follower.acquire_timed()?.dictionary.is_some() {
             self.read_processes_with_identity(
                 meter,
                 dictionary.as_deref_mut(),
@@ -468,14 +498,18 @@ impl Collector {
         } else {
             meter.measure(Source::Processes, || self.read_processes())?;
             self.follower
-                .acquire()?
+                .acquire_timed()?
                 .tracker
                 .observe(&self.listing, meter)?;
         }
+        let events_start = crate::clock::now();
+        self.read_times.sweep = events_start - sweep_start;
         if last {
             self.stop_following()?;
         }
         self.read_inner_events(meter)?;
+        let coalitions_start = crate::clock::now();
+        self.read_times.events = coalitions_start - events_start;
         meter.measure(Source::Coalitions, || {
             read_coalitions(
                 &self.events,
@@ -487,7 +521,11 @@ impl Collector {
         meter.measure(Source::Coalitions, || {
             self.read_coalition_programs(dictionary, &mut coalitions::programs::Native)
         })?;
+        self.read_times.tracker_wait = self.follower.wait;
+        let smc_start = crate::clock::now();
+        self.read_times.coalitions = smc_start - coalitions_start;
         self.read_sensors(meter)?;
+        self.read_times.smc = crate::clock::now() - smc_start;
 
         assert!(!self.listing.is_empty());
         assert!(self.events.len() <= EVENTS_PER_TICK_MAX);
@@ -499,7 +537,7 @@ impl Collector {
     /// Transfer the events, drop counts and discovery charges together. Release the tracker
     /// before the coalition reads, which may themselves need another process listing.
     fn read_inner_events(&mut self, meter: &mut Meter) -> io::Result<()> {
-        let mut tracking = self.follower.acquire()?;
+        let mut tracking = self.follower.acquire_timed()?;
         tracking.charge(meter)?;
         meter.measure(Source::Events, || {
             self.events.clear();
@@ -528,7 +566,7 @@ impl Collector {
         supplied: Option<&mut (dyn ProgramDictionary + '_)>,
         calls: &mut impl coalitions::programs::ProcessCalls,
     ) -> io::Result<()> {
-        let recording = self.follower.acquire()?.dictionary.is_some();
+        let recording = self.follower.acquire_timed()?.dictionary.is_some();
         let dictionary: &mut dyn ProgramDictionary = match (recording, supplied) {
             (true, None) => &mut self.follower,
             (false, supplied) => {
@@ -625,7 +663,7 @@ impl Collector {
     ) -> io::Result<()> {
         // Keep listing, reconciliation and the interleaved polls in one order. No
         // background poll can slip between reading a chunk and dating its observations.
-        let mut tracking = self.follower.acquire()?;
+        let mut tracking = self.follower.acquire_timed()?;
         let Tracking {
             tracker,
             capture,

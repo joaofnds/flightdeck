@@ -15,6 +15,8 @@ use crate::programs::sweep::Sweep;
 use crate::tracker::{DiscoveryWait, Tracker};
 
 pub(super) struct Follower {
+    /// Time acquisition spent taking the tracker during the sweep, drain and coalition reads.
+    pub(super) wait: u64,
     shared: Arc<Mutex<Tracking>>,
     worker: Option<(PipeWriter, JoinHandle<()>)>,
 }
@@ -52,11 +54,27 @@ impl Follower {
         } else {
             None
         };
-        Ok(Self { shared, worker })
+        Ok(Self {
+            shared,
+            worker,
+            wait: 0,
+        })
     }
 
     pub(super) fn acquire(&self) -> io::Result<MutexGuard<'_, Tracking>> {
-        let mut tracking = self.shared.lock().map_err(|_| io::ErrorKind::Other)?;
+        Self::acquire_from(&self.shared)
+    }
+
+    pub(super) fn acquire_timed(&mut self) -> io::Result<MutexGuard<'_, Tracking>> {
+        let start = crate::clock::now();
+        let tracking = Self::acquire_from(&self.shared)?;
+        self.wait += crate::clock::now() - start;
+
+        Ok(tracking)
+    }
+
+    fn acquire_from(shared: &Mutex<Tracking>) -> io::Result<MutexGuard<'_, Tracking>> {
+        let mut tracking = shared.lock().map_err(|_| io::ErrorKind::Other)?;
         if let Some(error) = tracking.failure.take() {
             return Err(error);
         }
@@ -122,7 +140,11 @@ impl ProgramDictionary for Follower {
         bytes: &ProgramBytes,
         program: &mut Option<ProgramReference>,
     ) -> Result<(), IdentityAvailability> {
-        with_dictionary(&self.shared, |names| names.intern_program(bytes, program))
+        let start = crate::clock::now();
+        with_dictionary(&self.shared, |names| {
+            self.wait += crate::clock::now() - start;
+            names.intern_program(bytes, program)
+        })
     }
 }
 
