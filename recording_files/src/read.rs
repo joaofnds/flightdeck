@@ -34,6 +34,7 @@ mod evidence;
 pub use evidence::Evidence;
 pub(crate) use evidence::Losses;
 pub mod incident;
+mod onward;
 mod open_cache;
 mod plan;
 mod question;
@@ -68,6 +69,8 @@ mod groups_tests;
 mod levels_tests;
 #[cfg(test)]
 mod newest_tests;
+#[cfg(test)]
+mod onward_tests;
 #[cfg(test)]
 mod refusals_tests;
 #[cfg(test)]
@@ -604,7 +607,6 @@ impl Points {
     pub fn emptied(mut self) -> Self {
         self.clear(Level::Second, &(0..0));
         self.kept_from = 0;
-        self.first_stamp = u64::MAX;
         self
     }
 
@@ -808,6 +810,7 @@ impl Points {
     }
 
     fn clear(&mut self, level: Level, seconds: &Range<u64>) {
+        self.first_stamp = u64::MAX;
         self.level = level;
         self.seconds = seconds.clone();
         self.owners.clear();
@@ -990,6 +993,7 @@ impl Points {
     /// Adds the points of `other` within wall seconds `seconds`, and its Apps.
     fn extend(&mut self, other: &Self, seconds: &Range<u64>) {
         assert!(self.reads_as(other));
+        self.first_stamp = self.first_stamp.min(other.first_stamp);
         self.owners.extend(other.owners.iter().cloned());
         let lines = self.lines.len();
         let count = self.places.len();

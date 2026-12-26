@@ -6,12 +6,14 @@ use std::collections::{BTreeMap, btree_map::Entry};
 use super::{AppSecond, Observed};
 use crate::convert::{u32_from_usize, usize_from_u32};
 
+#[derive(Clone)]
 pub(super) enum Seconds {
     Full(Box<[Observed]>),
     Runs(Runs),
 }
 
 /// Each reading's run, and what the readings of each run say.
+#[derive(Clone)]
 pub(super) struct Runs {
     length: usize,
     starts: Box<[Starts]>,

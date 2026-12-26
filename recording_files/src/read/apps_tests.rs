@@ -2288,35 +2288,45 @@ pub(super) fn record_programs<const PROGRAMS: usize>(
     let mut second = Second::new();
     for tick in ticks {
         second_at(&mut second, mac, tick, 0);
-        for (program, ran) in (0_u32..).zip(ran(tick)) {
-            let (value, attribution) = match ran {
-                Ran::Using(value) => (value, Attribution::App),
-                Ran::Withheld => (SECOND_NS, Attribution::WithheldAcrossExec),
-                Ran::Not => continue,
-            };
-            let mut values = [0; PROCESS_READINGS];
-            for &reading in readings {
-                values[reading] = i64::try_from(value).unwrap();
-            }
-            second.processes.push(SecondProcess {
-                identity: ProcessIdentity {
-                    pid: 100 + i32::try_from(program).unwrap(),
-                    unique_id: 100 + u64::from(program),
-                    pid_version: 0,
-                    start_awake_ns: 0,
-                },
-                program,
-                usage: Usage::read(values),
-                attribution,
-            });
-        }
+        programs_run(&mut second, readings, ran(tick));
         assert_eq!(process.appender.append(&second, programs), Outcome::Written);
         mac.wait(1);
     }
 }
 
+/// Adds to `second` the process of each program as `ran` gives them, program 0's first, each
+/// reading only process readings `readings`, each the value `ran` gives.
+pub(super) fn programs_run<const PROGRAMS: usize>(
+    second: &mut Second,
+    readings: &[usize],
+    ran: [Ran; PROGRAMS],
+) {
+    for (program, ran) in (0_u32..).zip(ran) {
+        let (value, attribution) = match ran {
+            Ran::Using(value) => (value, Attribution::App),
+            Ran::Withheld => (SECOND_NS, Attribution::WithheldAcrossExec),
+            Ran::Not => continue,
+        };
+        let mut values = [0; PROCESS_READINGS];
+        for &reading in readings {
+            values[reading] = i64::try_from(value).unwrap();
+        }
+        second.processes.push(SecondProcess {
+            identity: ProcessIdentity {
+                pid: 100 + i32::try_from(program).unwrap(),
+                unique_id: 100 + u64::from(program),
+                pid_version: 0,
+                start_awake_ns: 0,
+            },
+            program,
+            usage: Usage::read(values),
+            attribution,
+        });
+    }
+}
+
 /// Program 0 runs from Steady's bundle and program 1 from Surge's.
-fn two_apps(program: u32) -> Program<'static> {
+pub(super) fn two_apps(program: u32) -> Program<'static> {
     let (executable_name, app_path) = match program {
         0 => (b"steady".as_slice(), STEADY.as_bytes()),
         _ => (b"surge".as_slice(), SURGE.as_bytes()),
@@ -2370,7 +2380,7 @@ fn open_file_of_minute(open: &Path, wall_minute: u64) -> (String, Vec<u8>) {
 }
 
 /// The key and reading of each ranked App, highest first.
-fn readings(apps: &RankedOwners) -> Vec<(&str, OwnerReading)> {
+pub(super) fn readings(apps: &RankedOwners) -> Vec<(&str, OwnerReading)> {
     keys(apps)
         .into_iter()
         .zip(apps.ranked().iter().map(|app| apps.reading(app)))

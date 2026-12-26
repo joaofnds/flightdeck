@@ -188,6 +188,23 @@ struct FileTick {
     name: Name,
 }
 
+impl FileTick {
+    /// The tick in a file that holds only the points of indexes `taken`. No reading names a tick
+    /// of another point, which then has the index of none.
+    fn within(&self, taken: &Range<usize>) -> Self {
+        let point_index = usize_from_u32(self.point_index);
+        let point_index = if taken.contains(&point_index) {
+            u32_from_usize(point_index.strict_sub(taken.start))
+        } else {
+            u32::MAX
+        };
+        Self {
+            point_index,
+            ..*self
+        }
+    }
+}
+
 /// The causes kept apart within the members that could not be measured.
 #[derive(Clone, Copy, Default)]
 #[cfg_attr(test, derive(Debug, PartialEq, Eq))]
@@ -608,6 +625,56 @@ impl FileOwners {
                 None
             }
         }
+    }
+
+    /// Whether these hold a point or a loss at wall second `second` or after it.
+    pub(super) fn reaches(&self, second: u64) -> bool {
+        match &self.readings {
+            FileReadings::Loss { second: lost, .. } => *lost >= second,
+            FileReadings::Seconds { .. } | FileReadings::Spans { .. } | FileReadings::Packed(_) => {
+                self.points.last().is_some_and(|last| last.second >= second)
+            }
+        }
+    }
+
+    /// These owners, whose question asks about wall seconds `seconds` alone, as an answer to
+    /// `question`, which asks the same of every second. None where they hold none of `seconds`.
+    pub(super) fn within(&self, question: &Arc<Question>, seconds: &Range<u64>) -> Option<Self> {
+        assert!(question.takes_every_second());
+        let taken = self.taken(seconds);
+        let readings = match &self.readings {
+            FileReadings::Loss {
+                second,
+                tick,
+                losses,
+            } => seconds.contains(second).then_some(FileReadings::Loss {
+                second: *second,
+                tick: *tick,
+                losses: *losses,
+            }),
+            FileReadings::Seconds {
+                ticks,
+                tick_indexes,
+                seconds,
+            } => (!taken.is_empty()).then(|| FileReadings::Seconds {
+                ticks: ticks.iter().map(|tick| tick.within(&taken)).collect(),
+                tick_indexes: tick_indexes.clone(),
+                seconds: seconds.clone(),
+            }),
+            FileReadings::Spans { .. } | FileReadings::Packed(_) => {
+                unreachable!("only a read of seconds asks about some of them")
+            }
+        };
+        Some(Self {
+            question: Arc::clone(question),
+            measure: self.measure,
+            keys: packed::Keys::Owned(self.keys.iter().cloned().collect()),
+            points: self.points[taken].to_vec(),
+            starts: self.starts.clone(),
+            readings: readings?,
+            whole: self.whole.clone(),
+            run_part: self.run_part,
+        })
     }
 
     /// Whether the run and part these owners' points are of read the reading `name` names.
