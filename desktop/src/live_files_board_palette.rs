@@ -14,8 +14,8 @@ pub(super) const OWNERS_MAX: usize = 2_048;
 /// What an owner in view counts for at least, as a share of its graph. A small one may grow, so two
 /// of them weigh a color down more than one does.
 const WEIGHT_MIN: f64 = 0.02;
-/// What one of the largest owners of a graph the newcomer is in counts for besides, however small
-/// it is, since the graph's key and the top of the table name them side by side.
+/// What one of those that read most of a graph the newcomer is in counts for besides, however low
+/// its layer is, since the graph's key and the top of the table name them side by side.
 const WEIGHT_NAMED: f64 = 1.0;
 /// The owners of a graph that are named side by side.
 const NAMED: usize = 10;
@@ -59,8 +59,27 @@ impl AppsPalette {
     }
 }
 
-/// An owner of a layer, and the share it has of the graph.
-pub(super) type Layer = (AppKeyed, f64);
+/// An owner's layer of a graph.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Layer {
+    pub(super) owner: AppKeyed,
+    /// The share it has of the graph's height.
+    pub(super) share: f64,
+    /// The owner's readings added up. A program that ran for a moment stands higher than one that
+    /// read far more in all, whom the graph's key names.
+    pub(super) sum: f64,
+}
+
+impl Layer {
+    /// That of a graph which draws `owner` and nobody else.
+    pub(super) fn alone(owner: &AppKeyed) -> Self {
+        Self {
+            owner: owner.clone(),
+            share: 1.0,
+            sum: 1.0,
+        }
+    }
+}
 
 #[derive(Clone)]
 pub(super) struct Palette {
@@ -73,21 +92,24 @@ pub(super) struct Palette {
 /// What the graphs draw at once, with each owner under the key its color is known by.
 struct View {
     stacks: Vec<Vec<Layer>>,
-    /// The least share of each stack's owners that its graph names.
+    /// The least sum of each stack's owners that its graph names.
     named: Vec<f64>,
     keys: BTreeSet<AppKeyed>,
 }
 
 impl View {
     fn of(stacks: &[Vec<Layer>]) -> Self {
-        let keyed = |((kind, name), share): &Layer| (color_key((*kind, name)), *share);
+        let keyed = |layer: &Layer| Layer {
+            owner: color_key((layer.owner.0, &layer.owner.1)),
+            ..*layer
+        };
         let stacks = stacks.iter().map(|stack| stack.iter().map(keyed).collect());
         let stacks: Vec<Vec<Layer>> = stacks.collect();
-        let keys = stacks.iter().flatten().map(|(key, _)| key.clone());
+        let keys = stacks.iter().flatten().map(|layer| layer.owner.clone());
         let named = stacks.iter().map(|stack| {
-            let mut shares: Vec<f64> = stack.iter().map(|(_, share)| *share).collect();
-            shares.sort_by(|left, right| right.total_cmp(left));
-            shares.get(NAMED - 1).copied().unwrap_or(0.0)
+            let mut sums: Vec<f64> = stack.iter().map(|layer| layer.sum).collect();
+            sums.sort_by(|left, right| right.total_cmp(left));
+            sums.get(NAMED - 1).copied().unwrap_or(0.0)
         });
         Self {
             keys: keys.collect(),
@@ -158,18 +180,18 @@ impl Palette {
         for colored in self.owners.values_mut() {
             colored.size *= SIZE_KEPT;
         }
-        for (key, share) in view.stacks.iter().flatten() {
-            if let Some(colored) = self.owners.get_mut(key) {
+        for layer in view.stacks.iter().flatten() {
+            if let Some(colored) = self.owners.get_mut(&layer.owner) {
                 colored.drawn = self.turns;
-                colored.size = colored.size.max(*share);
+                colored.size = colored.size.max(layer.share);
             }
         }
 
         let tallest = view.stacks.iter().map(Vec::len).max().unwrap_or(0);
-        for layer in 0..tallest {
+        for place in 0..tallest {
             for stack in &view.stacks {
-                if let Some((key, share)) = stack.get(layer) {
-                    self.give_one(key, *share, &view);
+                if let Some(layer) = stack.get(place) {
+                    self.give_one(layer, &view);
                 }
             }
         }
@@ -177,14 +199,14 @@ impl Palette {
     }
 
     /// Takes the color of an earlier run from each owner the graph of `stack` names, those of at
-    /// least the share `named`, the smallest first, that shares it with a larger one named there
+    /// least the sum `named`, the smallest first, that shares it with a larger one named there
     /// while another color weighs much less. One this run has drawn keeps its color, whoever shares
     /// it.
     fn give_apart(&mut self, (stack, named): (&[Layer], f64), view: &View) {
-        let known = stack.iter().filter(|(_, share)| *share >= named);
-        let known = known.filter_map(|(key, share)| {
-            let colored = *self.owners.get(key)?;
-            Some((key, colored, colored.size.max(*share)))
+        let known = stack.iter().filter(|layer| layer.sum >= named);
+        let known = known.filter_map(|layer| {
+            let colored = *self.owners.get(&layer.owner)?;
+            Some((&layer.owner, colored, colored.size.max(layer.share)))
         });
         let mut known: Vec<_> = known.collect();
         known.sort_by(|(_, _, left), (_, _, right)| left.total_cmp(right));
@@ -206,12 +228,12 @@ impl Palette {
         }
     }
 
-    fn give_one(&mut self, key: &AppKeyed, share: f64, view: &View) {
-        if self.owners.contains_key(key) {
+    fn give_one(&mut self, layer: &Layer, view: &View) {
+        if self.owners.contains_key(&layer.owner) {
             return;
         }
 
-        let weights = self.give_weights(key, view);
+        let weights = self.give_weights(&layer.owner, view);
         let place = (0..self.colors.len()).min_by(|&left, &right| {
             let (left, right) = (weights[left], weights[right]);
             left.0.total_cmp(&right.0).then(left.1.cmp(&right.1))
@@ -221,10 +243,10 @@ impl Palette {
         };
         let colored = OwnColor {
             place,
-            size: share,
+            size: layer.share,
             drawn: self.turns,
         };
-        self.owners.insert(key.clone(), colored);
+        self.owners.insert(layer.owner.clone(), colored);
     }
 
     /// What each color weighs to a newcomer known by `newcomer`, and how many owners it has.
@@ -237,19 +259,19 @@ impl Palette {
             weights[colored.place].1 += 1;
         }
         for (stack, named) in view.stacks.iter().zip(&view.named) {
-            let joins = stack.iter().any(|(key, _)| key == newcomer);
-            for (layer, (key, share)) in stack.iter().enumerate() {
-                let Some(colored) = self.owners.get(key) else {
+            let joins = stack.iter().any(|layer| layer.owner == *newcomer);
+            for (place, layer) in stack.iter().enumerate() {
+                let Some(colored) = self.owners.get(&layer.owner) else {
                     continue;
                 };
-                let under = layer.checked_sub(1).and_then(|under| stack.get(under));
-                let beside = [under, stack.get(layer + 1)];
+                let under = place.checked_sub(1).and_then(|under| stack.get(under));
+                let beside = [under, stack.get(place + 1)];
                 let mut beside = beside.into_iter().flatten();
-                weights[colored.place].0 += share.max(WEIGHT_MIN);
-                if joins && *share >= *named {
+                weights[colored.place].0 += layer.share.max(WEIGHT_MIN);
+                if joins && layer.sum >= *named {
                     weights[colored.place].0 += WEIGHT_NAMED;
                 }
-                if beside.any(|(key, _)| key == newcomer) {
+                if beside.any(|layer| layer.owner == *newcomer) {
                     weights[colored.place].0 += WEIGHT_BESIDE;
                 }
             }

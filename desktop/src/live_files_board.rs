@@ -98,13 +98,14 @@ impl Order {
     /// That of a graph that draws `owner` and nobody else.
     fn alone(owner: &AppKeyed) -> Self {
         Self {
-            layers: vec![(owner.clone(), 1.0)],
+            layers: vec![Layer::alone(owner)],
             named: vec![0],
         }
     }
 
     fn keys(&self) -> Vec<AppKeyed> {
-        self.layers.iter().map(|(owner, _)| owner.clone()).collect()
+        let layers = self.layers.iter();
+        layers.map(|layer| layer.owner.clone()).collect()
     }
 }
 
@@ -143,8 +144,7 @@ impl Followed {
         self.leaders.follow(ranks.range, seconds, split.apart);
 
         let owners = self.layers.owners();
-        let layers = owners.iter();
-        let layers = layers.map(|owner| (owner.clone(), sizes.share(owner)));
+        let layers = owners.iter().map(|owner| sizes.layer(owner));
         let named = self.leaders.named().iter();
         let place = |named: &AppKeyed| owners.iter().position(|owner| owner == named);
         self.order = Order {
@@ -215,8 +215,8 @@ impl BoardColors {
 
     /// The App the layer `layer` of the graph `graph` last drew, counted from the lowest.
     pub(super) fn app_at(&self, graph: &str, layer: usize) -> Option<&AppKeyed> {
-        let (owner, _) = self.orders.get(graph)?.layers.get(layer)?;
-        Some(owner)
+        let layer = self.orders.get(graph)?.layers.get(layer)?;
+        Some(&layer.owner)
     }
 
     /// Whom a graph draws apart, or the App singled out alone where the graph splits Apps.
@@ -302,7 +302,7 @@ pub(super) fn board_apps(
     // The table names the App singled out in its color even where no graph splits Apps.
     let singled = colors.singled.iter();
     let singled = singled.filter(|(kind, _)| *kind != KeyKind::Process);
-    let mut stacks: Vec<Vec<Layer>> = singled.map(|app| vec![(app.clone(), 1.0)]).collect();
+    let mut stacks: Vec<Vec<Layer>> = singled.map(|app| vec![Layer::alone(app)]).collect();
     let mut followed = std::mem::take(&mut colors.followed);
     let mut orders = BTreeMap::new();
     let mut parts = BTreeMap::new();

@@ -11,6 +11,7 @@ use recording_files::read::RankedOwners;
 
 use super::super::AppKeyed;
 use super::leaders::{ratio, slides};
+use super::palette::Layer;
 
 /// How many times a graph's height the least layer it draws goes into it. On a plot 250 points tall
 /// that one is a point.
@@ -110,12 +111,17 @@ impl Sizes {
         }
     }
 
-    /// The share `owner` has of the height of the graph.
-    pub(super) fn share(&self, owner: &AppKeyed) -> f64 {
-        if self.height > 0.0 {
-            self.size(owner).height / self.height
-        } else {
-            0.0
+    /// The layer `owner` has of the graph.
+    pub(super) fn layer(&self, owner: &AppKeyed) -> Layer {
+        let size = self.size(owner);
+        Layer {
+            owner: owner.clone(),
+            share: if self.height > 0.0 {
+                size.height / self.height
+            } else {
+                0.0
+            },
+            sum: size.sum,
         }
     }
 

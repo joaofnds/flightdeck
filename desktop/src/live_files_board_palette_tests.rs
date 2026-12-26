@@ -8,10 +8,22 @@ fn app(name: &str) -> AppKeyed {
     (KeyKind::Bundle, name.as_bytes().to_vec())
 }
 
-/// A stack of Apps from the lowest layer up, each with its share of the graph.
+/// The layer of an App that has `share` of the graph's height and whose readings add up to `sum`.
+fn layer(name: &str, (share, sum): (f64, f64)) -> Layer {
+    Layer {
+        owner: app(name),
+        share,
+        sum,
+    }
+}
+
+/// A stack of Apps from the lowest layer up, each with its share of the graph, as steady as the
+/// next.
 fn stack(layers: &[(&str, f64)]) -> Vec<Layer> {
     let layers = layers.iter();
-    layers.map(|&(name, share)| (app(name), share)).collect()
+    layers
+        .map(|&(name, share)| layer(name, (share, share)))
+        .collect()
 }
 
 fn color(palette: &Palette, name: &str) -> &'static str {
@@ -97,6 +109,30 @@ fn a_newcomer_never_takes_the_color_beside_it() {
 }
 
 #[test]
+fn a_newcomer_keeps_clear_of_a_steady_app_among_tools_that_stand_higher() {
+    // Goal: an App that works all day, which the graph's key names first, looks unlike a tool that
+    // starts beside it, though the tools of a build each stand far higher for a moment.
+    // Method: give each of twelve Apps a color of its own, the steady one lowest and two of the
+    // tools the briefest, then start another tool and read whose color it takes.
+    let colors: &[&str] = &[
+        "#000001", "#000002", "#000003", "#000004", "#000005", "#000006", "#000007", "#000008",
+        "#000009", "#00000a", "#00000b", "#00000c",
+    ];
+    let mut palette = Palette::of(colors);
+    let mut layers = vec![layer("steady", (0.03, 60.0))];
+    layers.extend(["brief", "briefer"].map(|name| layer(name, (0.5, 1.0))));
+    let tools = ["a", "b", "c", "d", "e", "f", "g", "h", "i"];
+    layers.extend(tools.map(|name| layer(name, (0.5, 5.0))));
+    palette.give(std::slice::from_ref(&layers));
+    layers.push(layer("late", (0.5, 5.0)));
+
+    palette.give(&[layers]);
+
+    let briefest = ["brief", "briefer"].map(|name| color(&palette, name));
+    assert!(briefest.contains(&color(&palette, "late")));
+}
+
+#[test]
 fn every_build_of_a_test_program_has_one_color() {
     // Goal: a program built again looks as it did before.
     // Method: draw two test programs of one name, which cargo ends in another hash each time.
@@ -106,9 +142,9 @@ fn every_build_of_a_test_program_has_one_color() {
         build("suite-f48f1ca735e29302"),
         build("suite-0123456789abcdef"),
     );
-    palette.give(&[vec![(first.clone(), 0.5)]]);
+    palette.give(&[vec![Layer::alone(&first)]]);
 
-    palette.give(&[vec![(build("cargo"), 0.5), (second.clone(), 0.5)]]);
+    palette.give(&[vec![Layer::alone(&build("cargo")), Layer::alone(&second)]]);
 
     let color = |(kind, name): &AppKeyed| palette.color((*kind, name));
     assert_eq!(color(&second), Some(COLORS[0]));

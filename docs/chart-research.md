@@ -871,7 +871,9 @@ things follow, the last two by inference:
    - An App's color is its own for good, on every page and range and after a restart. A Mac that
      builds software has more Apps than colors a reader can tell apart, so several share one. A new
      App takes the color that shows least on the page and never one its layer would touch, and
-     nobody's changes once given. Before, two Apps that shared a color and met in a chart made one
+     nobody's changes once given. It keeps clear of the ten that read most in its graph, which the
+     key and the table name. Keeping clear of the ten that stood highest left an App that works all
+     day, such as `WindowServer`, to share its color with the tools of a build. Before, two Apps that shared a color and met in a chart made one
      of them move, and on 2026-12-25 five pages over ten ranges changed an App's color 13 times,
      Brave Browser's among three. Ten colors were too few. The second ten are deeper shades, at
      least 17 apart by CIEDE2000 from each other and from the first, whose closest two are 13 apart.

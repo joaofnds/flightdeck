@@ -13,7 +13,11 @@ fn apps() -> Vec<AppKeyed> {
 
 /// A stack of `apps`, each as large as the next.
 fn stack(apps: &[AppKeyed]) -> Vec<Layer> {
-    apps.iter().map(|app| (app.clone(), 0.01)).collect()
+    let layers = apps.iter().map(|app| Layer {
+        share: 0.01,
+        ..Layer::alone(app)
+    });
+    layers.collect()
 }
 
 fn colors_of(colors: &BoardColors, apps: &[AppKeyed]) -> Vec<Option<&'static str>> {
