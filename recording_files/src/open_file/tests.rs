@@ -367,12 +367,16 @@ fn a_file_written_before_coalitions_named_a_program_reads_as_it_did() {
     let mut second = Second::new();
     second_at(&mut second, 0, 0);
     writer
+        .records
         .item(&mut sink, |out| {
             super::tick_encode(&second, out)?;
             out.bytes(&[4, 41, 8, 0, 8])
         })
         .unwrap();
-    writer.flush_piece(super::PIECE_LAST, &mut sink).unwrap();
+    writer
+        .records
+        .flush_piece(super::PIECE_LAST, &mut sink)
+        .unwrap();
 
     let (file, recovered) = read(&sink);
 
@@ -398,12 +402,16 @@ fn a_coalition_of_a_program_the_file_does_not_hold_invalidates_the_whole_tick() 
     let mut second = Second::new();
     second_at(&mut second, 0, 0);
     writer
+        .records
         .item(&mut sink, |out| {
             super::tick_encode(&second, out)?;
             out.bytes(&[12, 41, 0])
         })
         .unwrap();
-    writer.flush_piece(super::PIECE_LAST, &mut sink).unwrap();
+    writer
+        .records
+        .flush_piece(super::PIECE_LAST, &mut sink)
+        .unwrap();
 
     let (file, recovered) = read(&sink);
 
@@ -1183,6 +1191,7 @@ fn exit_fixture(length: u8, unique_id: u8) -> Vec<u8> {
     let mut second = Second::new();
     second_at(&mut second, 0, 0);
     writer
+        .records
         .item(&mut sink, |out| {
             super::tick_encode(&second, out)?;
             out.bytes(&[2, 1, b'p', 0, 3, 18, unique_id, 4, 7, 1])?;
@@ -1190,7 +1199,10 @@ fn exit_fixture(length: u8, unique_id: u8) -> Vec<u8> {
             out.bytes(&[length, 3, 9, 4, 8, 1, 0, 12, 0, 200, 1, 100, 7, 0, 1, 1])
         })
         .unwrap();
-    writer.flush_piece(super::PIECE_LAST, &mut sink).unwrap();
+    writer
+        .records
+        .flush_piece(super::PIECE_LAST, &mut sink)
+        .unwrap();
     sink
 }
 
@@ -1398,6 +1410,7 @@ fn invalid_network_targets_leave_only_the_last_whole_second_in_every_reader() {
         let mut bytes = sink.clone();
         writer.mark();
         writer
+            .records
             .item(&mut bytes, |out| {
                 super::tick_encode(&second, out)?;
                 // Three existing processes, then one missing its unique ID and one with PID zero.
@@ -1406,9 +1419,15 @@ fn invalid_network_targets_leave_only_the_last_whole_second_in_every_reader() {
                 out.bytes(&[11, 1, 1, 2, 3, 4, 5, 6, 0])
             })
             .unwrap();
-        writer.flush_piece(0, &mut bytes).unwrap();
-        writer.item(&mut bytes, |out| out.bytes(suffix)).unwrap();
-        writer.flush_piece(super::PIECE_LAST, &mut bytes).unwrap();
+        writer.records.flush_piece(0, &mut bytes).unwrap();
+        writer
+            .records
+            .item(&mut bytes, |out| out.bytes(suffix))
+            .unwrap();
+        writer
+            .records
+            .flush_piece(super::PIECE_LAST, &mut bytes)
+            .unwrap();
         bytes
     };
 
@@ -1501,13 +1520,17 @@ fn a_reader_refuses_network_bytes_without_a_positive_interval() {
         writer.begin(&header(), &mut bytes).unwrap();
         writer.mark();
         writer
+            .records
             .item(&mut bytes, |out| {
                 super::tick_encode(&second, out)?;
                 out.bytes(&[3, 10, 1, 1, 1, 0, 7, 0, 8])?;
                 out.bytes(&[11, 0, 0, 0, 0, 0, 0, 0, 0])
             })
             .unwrap();
-        writer.flush_piece(super::PIECE_LAST, &mut bytes).unwrap();
+        writer
+            .records
+            .flush_piece(super::PIECE_LAST, &mut bytes)
+            .unwrap();
         whole_read(&bytes).file().seconds.len()
     };
 
