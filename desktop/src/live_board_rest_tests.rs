@@ -11,6 +11,7 @@ use super::{Chosen, ChosenBy, FilesChart, Level, Points, REACH_PLOT_POINTS_MIN, 
 use crate::live_dashboard::LiveDashboard;
 use crate::live_dashboard::input_tests::close_dashboard_window;
 use crate::live_dashboards::EVERYTHING_ROUTE;
+use crate::live_projection::TableList;
 use crate::live_projection::files_projection::tests::{appender_start, recording_path};
 use crate::live_source_mode::SourceMode;
 use crate::time_range::{HISTORY_SECONDS, Range};
@@ -336,6 +337,37 @@ fn moving_to_another_dashboard_first_lets_the_old_rows_go(cx: &mut TestAppContex
     board.context.run_until_parked();
 
     assert!(!held);
+    assert_eq!(board.names(), ["Steady"]);
+    board.close();
+}
+
+#[gpui::test]
+fn a_dashboard_returned_to_before_another_was_read_is_read_again(cx: &mut TestAppContext) {
+    // Goal: charts whose rows were let go never pass for charts at rest, since a list of programs
+    // at the second held ranks those rows, which ended the app.
+    // Method: hold a second of half an hour as the table lists programs, begin the read of the
+    // Memory dashboard, return before it ends, and look at the rows and the points then held.
+    let mut board = Board::open(cx, "board-rows-returned");
+    board.page.update(&mut board.context, |page, cx| {
+        page.set_range(Range::Last(HALF_HOUR_SECONDS), cx);
+        page.board_list(TableList::Programs, cx);
+        page.pin_second(MORNING + 30, cx);
+    });
+    board.context.run_until_parked();
+    let route = board
+        .page
+        .read_with(&board.context, |page, _| page.request.route.clone());
+
+    let held = board.page.update(&mut board.context, |page, cx| {
+        page.switch_route("memory-dashboard");
+        page.files_chart_read(cx);
+        page.switch_route(&route);
+        page.files_chart.as_ref().unwrap().points.holds_owners()
+    });
+    board.context.run_until_parked();
+
+    assert!(!held);
+    assert!(board.points().holds_owners());
     assert_eq!(board.names(), ["Steady"]);
     board.close();
 }

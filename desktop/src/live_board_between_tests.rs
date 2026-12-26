@@ -6,7 +6,7 @@ use gpui::{Context, TestAppContext, px};
 use super::{Board, MORNING, table_names};
 use crate::live_dashboard::LiveDashboard;
 use crate::live_projection::{AppKeyed, Opened, TableList};
-use crate::live_simple::Part;
+use crate::live_simple::{Part, SIMPLE_ROUTE};
 
 impl Board {
     /// Has every read take longer than a frame waits for one.
@@ -26,6 +26,24 @@ impl Board {
     fn list_at_once(&mut self, list: TableList) {
         self.page
             .update(&mut self.context, |page, cx| page.board_list(list, cx));
+    }
+
+    /// Turns to the page `route`, and draws it before the files are read for it.
+    fn turn_at_once(&mut self, route: &str) {
+        self.page
+            .update(&mut self.context, |page, cx| page.navigate(route, cx));
+    }
+
+    /// Picks `second`, and draws the window before the files are read for it.
+    fn pick_at_once(&mut self, second: u64) {
+        self.page
+            .update(&mut self.context, |page, cx| page.pin_second(second, cx));
+    }
+
+    /// The App the page splits into its programs, none until a read brings them.
+    fn app_split(&self) -> Option<String> {
+        self.page
+            .read_with(&self.context, |page, _| page.board_programs()?.app_name())
     }
 
     /// The key of the App named Surge.
@@ -131,6 +149,26 @@ fn the_flow_keeps_the_part_it_splits_until_the_one_picked_is_read(cx: &mut TestA
         [brief, long, drawn(&board)],
         [Part::Processor, Part::Memory, Part::Memory]
     );
+    board.close();
+}
+
+#[gpui::test]
+fn a_second_picked_on_a_page_still_read_waits_for_its_programs(cx: &mut TestAppContext) {
+    // Goal: a press during a read, which lets go of the rows of the charts before it, never ends
+    // the app. Method: turn to the Simple page, whose reads take long, pick the one second Surge
+    // led before its read ends, and read whose programs the page has then and after.
+    let mut board = Board::open_programs(cx, "between-programs");
+    board.turn_at_once("memory-dashboard");
+    board.context.run_until_parked();
+    board.reads_take_long();
+
+    board.turn_at_once(SIMPLE_ROUTE);
+    board.pick_at_once(MORNING + 4);
+    let meanwhile = board.app_split();
+    board.context.run_until_parked();
+
+    assert_eq!(meanwhile, None);
+    assert_eq!(board.app_split().as_deref(), Some("Surge"));
     board.close();
 }
 
