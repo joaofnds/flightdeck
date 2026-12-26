@@ -1,4 +1,5 @@
 //! How a page follows the pointer over a range whose charts read spans.
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -96,6 +97,8 @@ fn every_frame_over_a_long_range_shows_the_point_under_the_pointer(cx: &mut Test
 
     let page = hour.page.clone();
     hour.context.update(|window, cx| {
+        let panels = page.read(cx).panels.clone();
+        assert!(!panels.is_empty());
         for (offset, span) in [
             (5, (0, 10)),
             (25, (20, 30)),
@@ -108,6 +111,10 @@ fn every_frame_over_a_long_range_shows_the_point_under_the_pointer(cx: &mut Test
             window.draw(cx).clear(cx);
 
             let drawn = page.read(cx);
+            assert_eq!(drawn.panels.len(), panels.len());
+            for (shown, first) in drawn.panels.iter().zip(&panels) {
+                assert!(Rc::ptr_eq(shown, first), "redrew {}", first.id);
+            }
             assert_eq!(drawn.shown_second(), Some(MORNING + offset));
             assert_eq!(table_of(drawn), (Some(MORNING + offset), Some(span)));
             assert!(!drawn.files_loading());

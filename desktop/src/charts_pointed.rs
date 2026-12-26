@@ -65,13 +65,18 @@ impl Distance {
 
 /// Where the curve of `trace` passes `x`, none where it does not reach there.
 fn pointed_line_curve_at(content: &Content, trace: &Trace, x: Pixels) -> Option<RunPoint> {
-    let points = trace.points(content);
+    let points = trace.points_near(content, x);
+    assert!(points.len() <= 4, "one segment and its two neighbours");
     let (first, last) = (points.first()?, points.last()?);
     if points.len() == 1 || x < first.top.x || x > last.top.x {
         return None;
     }
 
     let outline = trace::outline(trace.look, &points, content.bend);
+    pointed_line_crossing(&outline, x)
+}
+
+fn pointed_line_crossing(outline: &[RunPoint], x: Pixels) -> Option<RunPoint> {
     let after = outline.partition_point(|sample| sample.top.x < x);
     let right = outline.get(after)?;
     let left = outline[after.saturating_sub(1)];

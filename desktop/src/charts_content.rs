@@ -275,6 +275,16 @@ impl Trace {
     /// starts where the first of its seconds does, level with its first point. A curve too narrow
     /// to follow is drawn level at its mean, wide enough to find.
     pub(super) fn points(&self, content: &Content) -> Vec<RunPoint> {
+        self.project(content, None)
+    }
+
+    /// The two points around the pointer and at most one neighbour on each side. Those are all
+    /// the points the tangents of the segment under the pointer depend on.
+    pub(super) fn points_near(&self, content: &Content, x: Pixels) -> Vec<RunPoint> {
+        self.project(content, Some(x))
+    }
+
+    fn project(&self, content: &Content, near: Option<Pixels>) -> Vec<RunPoint> {
         let place = |dot: &Dot| {
             let x = content.strip.x(dot.end);
             RunPoint {
@@ -287,13 +297,28 @@ impl Trace {
         };
 
         let (began, ended) = (content.strip.x(first.start), content.strip.x(last.end));
+        if near.is_some_and(|x| x < began.min(ended - CURVE_WIDTH_MIN) || x > ended) {
+            return Vec::new();
+        }
         if ended - began < CURVE_WIDTH_MIN {
             let mean = place(&self.mean());
             return vec![mean.at(ended - CURVE_WIDTH_MIN), mean];
         }
-        let mut points = Vec::with_capacity(self.dots.len() + 1);
-        points.push(place(first).at(began));
-        points.extend(self.dots.iter().map(place));
+        // Index zero is the level start before the first dot. The first dot at or past x
+        // ends the segment. At a repeated second take the first crossing, as the stroke does.
+        let count = self.dots.len() + 1;
+        let range = near.map_or(0..count, |x| {
+            let right = 1 + self
+                .dots
+                .partition_point(|dot| content.strip.x(dot.end) < x);
+            right.saturating_sub(2)..count.min(right + 2)
+        });
+        let mut points = Vec::with_capacity(range.len());
+        if range.start == 0 {
+            points.push(place(first).at(began));
+        }
+        let dots = &self.dots[range.start.saturating_sub(1)..range.end - 1];
+        points.extend(dots.iter().map(place));
         points
     }
 

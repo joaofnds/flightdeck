@@ -1,4 +1,4 @@
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::data::Panel;
@@ -96,6 +96,9 @@ pub struct LiveDashboard {
     files_chart: Option<files_chart::FilesChart>,
     process_reads: Rc<std::cell::RefCell<files_chart::ProcessReads>>,
     pub panels: Vec<Rc<Panel>>,
+    /// The files' panels before zooming. A new read can replace them without changing the
+    /// window. Keep only their identities so a range change can free the old readings at once.
+    panel_sources: Vec<Weak<Panel>>,
     presence: Presence,
     /// Why the window cannot follow the files, as when its timers failed to start, shown above
     /// the page.
@@ -246,6 +249,7 @@ impl LiveDashboard {
             files_chart: None,
             process_reads: Rc::default(),
             panels: Vec::with_capacity(8),
+            panel_sources: Vec::new(),
             presence: Presence::Shown,
             error: None,
             settings: crate::live_settings::Settings::default(),

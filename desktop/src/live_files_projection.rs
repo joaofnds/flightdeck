@@ -523,16 +523,22 @@ pub fn files_point_index(
     name: Option<ReadingName>,
 ) -> Option<usize> {
     let (drawn, domain) = files_drawn(points, seconds)?;
-    match name {
+    if !(domain.first..domain.end).contains(&second) {
+        return None;
+    }
+    let end = points.count_before(second + 1);
+    let index = match name {
         Some(name) if points.level() == Level::Second => {
             assert_eq!(name.wall_second, second);
-            (0..drawn.count()).find(|&index| drawn.place(index).name() == name)
+            (points.count_before(second)..end).find(|&index| points.place(index).name() == name)?
         }
-        _ => (0..drawn.count()).rev().find(|&index| {
-            let first = drawn.wall_second(index);
-            (first..first + domain.stride).contains(&second)
-        }),
-    }
+        _ => {
+            let last = end.checked_sub(1)?;
+            // The point before a gap ends short of the pointer.
+            (second - points.wall_second(last) < domain.stride).then_some(last)?
+        }
+    };
+    index.checked_sub(drawn.first)
 }
 
 /// The wall seconds point `index` of the charts drawn of `points` over wall seconds `seconds`
@@ -592,15 +598,8 @@ fn files_drawn<'points>(
     }
 
     let domain = Domain::spanning(&whole, points.level().span_seconds());
-    // The points run oldest first, so those before the charts' first second come first and
-    // those from their end on come last.
-    let first = (0..points.count())
-        .take_while(|&index| points.wall_second(index) < domain.first)
-        .count();
-    let end = first
-        + (first..points.count())
-            .take_while(|&index| points.wall_second(index) < domain.end)
-            .count();
+    let first = points.count_before(domain.first);
+    let end = points.count_before(domain.end);
     Some((FilesPoints { points, first, end }, domain))
 }
 
