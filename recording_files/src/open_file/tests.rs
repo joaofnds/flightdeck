@@ -1409,8 +1409,8 @@ fn invalid_network_targets_leave_only_the_last_whole_second_in_every_reader() {
     let mut with_suffix = |suffix: &[u8]| {
         let mut bytes = sink.clone();
         writer.mark();
-        writer
-            .records
+        let records = &mut writer.records;
+        records
             .item(&mut bytes, |out| {
                 super::tick_encode(&second, out)?;
                 // Three existing processes, then one missing its unique ID and one with PID zero.
@@ -1419,15 +1419,9 @@ fn invalid_network_targets_leave_only_the_last_whole_second_in_every_reader() {
                 out.bytes(&[11, 1, 1, 2, 3, 4, 5, 6, 0])
             })
             .unwrap();
-        writer.records.flush_piece(0, &mut bytes).unwrap();
-        writer
-            .records
-            .item(&mut bytes, |out| out.bytes(suffix))
-            .unwrap();
-        writer
-            .records
-            .flush_piece(super::PIECE_LAST, &mut bytes)
-            .unwrap();
+        records.flush_piece(0, &mut bytes).unwrap();
+        records.item(&mut bytes, |out| out.bytes(suffix)).unwrap();
+        records.flush_piece(super::PIECE_LAST, &mut bytes).unwrap();
         bytes
     };
 
