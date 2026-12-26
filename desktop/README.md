@@ -686,8 +686,8 @@ or resize it, and press beside it to bring it there. An App keeps one color in e
 place while the range moves on. The key under a chart names the Apps that read most, and pointing at
 any layer names it. Pressing an App's row lists the programs it runs under it. The table can
 list every program or every process instead, and finds a row by part of its name. A press on a graph's title opens
-its Data table, which gives each line's mean and highest over the range. Each App's highest needs a
-range of an hour or less.
+its Data table, which gives each line's mean and highest over the range, the App with the highest
+mean first. Each App's highest needs a range of an hour or less.
 
 Click a chart to pause at a second, use the arrow keys to step between seconds,
 and Go to latest reading, or Escape, to follow the live Mac again. Space pauses and goes on.

@@ -278,8 +278,7 @@ impl LiveDashboard {
                     .id("board-apps-list")
                     .on_scroll_wheel(cx.listener(Self::board_table_scrolled))
                     .on_mouse_move(cx.listener(|page, _: &gpui::MouseMoveEvent, _, _| {
-                        page.board.table.still.pointer_moved(Instant::now());
-                        page.board_table_keep();
+                        page.board_table_pointed();
                     }))
                     .on_hover(cx.listener(|page, hovered: &bool, _, cx| {
                         if !hovered {
@@ -460,7 +459,7 @@ impl LiveDashboard {
             let opened = table.opened.values().map(Vec::as_slice);
             for owners in table.owners(ordered.list).into_iter().chain(opened) {
                 let order = still.order(ordered.sort, owners);
-                still.keep(order.iter().map(|&index| &owners[index]));
+                still.keep(order.iter().map(|&index| &owners[index].key));
             }
         }
         self.board.table.still = still;
@@ -561,7 +560,14 @@ impl LiveDashboard {
         window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) {
+        self.board_table_pointed();
         rows_keep_wheel(&self.board.table.scroll, event, window, cx);
+    }
+
+    /// Keeps the rows where they are, since the pointer is in use among them.
+    fn board_table_pointed(&mut self) {
+        self.board.table.still.pointer_moved(Instant::now());
+        self.board_table_keep();
     }
 
     fn board_table_headings(&self, widths: Widths, cx: &mut Context<Self>) -> Div {

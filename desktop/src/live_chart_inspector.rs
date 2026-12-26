@@ -1,5 +1,6 @@
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Instant;
 
 use gpui::{
     Context, FocusHandle, ScrollAnchor, ScrollHandle, SharedString, Window, anchored, deferred,
@@ -8,13 +9,15 @@ use gpui::{
 use num_traits::ToPrimitive;
 
 use crate::chart_axes::{TimeWindow, clock};
-use crate::data::{LineExtremes, NamedReading, Panel, Peak};
+use crate::data::{Line, LineExtremes, NamedReading, Panel, Peak};
 use crate::live_board::{MODULE_RADIUS, ink};
 use crate::live_board_format::{ChartFormat, reads_little};
 use crate::live_board_table::rows_fade;
 use crate::live_controls::{Ground, Lit, action};
 use crate::live_dashboard::LiveDashboard;
 use crate::live_projection::{BOARD_PANELS_MAX, CHART_LINES_MAX};
+use crate::live_still::Still;
+use crate::time_range::Range;
 
 use super::board_view::{line_color, line_state, swatch_area};
 #[cfg(feature = "automation")]
@@ -23,11 +26,28 @@ use super::{chart_line_incomplete, chart_line_value};
 pub(crate) struct ChartInspector {
     panel_id: String,
     summaries: Vec<SampleSummary>,
+    /// The lines the table has a row for, from the top down.
+    lines: Vec<usize>,
+    /// Which Apps keep their row while the pointer is among them.
+    still: Still<Range, String>,
     /// What the keyboard scrolls, since GPUI brings no focused element into view itself.
     scroll: ScrollHandle,
     close_stop: ChartDataStop,
     /// The control that holds each row's maximum.
     maximum_stops: Vec<ChartDataStop>,
+}
+
+impl ChartInspector {
+    /// Puts the rows of `panel`, the chart the table reads over `range`, in order, but those the
+    /// pointer keeps where they are.
+    fn arrange(&mut self, panel: &Panel, range: Range) {
+        let holds = self.still.holds(Instant::now(), range);
+        self.lines = chart_data_lines(panel, &self.summaries, &self.still);
+        if holds {
+            let lines = self.lines.iter().map(|&line| &panel.lines[line]);
+            self.still.keep(lines.map(chart_data_key));
+        }
+    }
 }
 
 /// One control of the dialog the keyboard reaches.
@@ -132,9 +152,11 @@ impl LiveDashboard {
         };
         window.focus(&close_stop.focus, cx);
         let view = self.view_window();
-        self.chart_inspector = Some(ChartInspector {
+        let mut inspector = ChartInspector {
             panel_id: panel.id.clone(),
             summaries: chart_summaries(panel, view),
+            lines: Vec::new(),
+            still: Still::default(),
             maximum_stops: (0..CHART_LINES_MAX)
                 .map(|_| ChartDataStop {
                     focus: cx.focus_handle(),
@@ -143,7 +165,9 @@ impl LiveDashboard {
                 .collect(),
             scroll,
             close_stop,
-        });
+        };
+        inspector.arrange(panel, self.displayed_range());
+        self.chart_inspector = Some(inspector);
         cx.notify();
     }
 
@@ -156,14 +180,34 @@ impl LiveDashboard {
 
     pub(crate) fn refresh_chart_inspector(&mut self) {
         let view = self.view_window();
+        let range = self.displayed_range();
         let Some(inspector) = &mut self.chart_inspector else {
             return;
         };
 
         if let Some(panel) = chart_inspector_panel(&self.panels, &inspector.panel_id) {
             inspector.summaries = chart_summaries(panel, view);
+            inspector.arrange(panel, range);
         } else {
             self.chart_inspector = None;
+        }
+    }
+
+    /// Tells the open table whether the pointer is in use `among` its rows, which keeps them where
+    /// they are, or left them.
+    fn chart_inspector_pointed(&mut self, among: bool) {
+        let range = self.displayed_range();
+        let Some(inspector) = &mut self.chart_inspector else {
+            return;
+        };
+
+        if among {
+            inspector.still.pointer_moved(Instant::now());
+        } else {
+            inspector.still.pointer_left();
+        }
+        if let Some(panel) = chart_inspector_panel(&self.panels, &inspector.panel_id) {
+            inspector.arrange(panel, range);
         }
     }
 
@@ -398,9 +442,7 @@ impl LiveDashboard {
         };
 
         let mut stops = vec![inspector.close_stop.clone()];
-        let panel = chart_inspector_panel(&self.panels, &inspector.panel_id);
-        let lines = panel.map(|panel| chart_data_lines(panel, &inspector.summaries));
-        for line_index in lines.unwrap_or_default() {
+        for &line_index in &inspector.lines {
             let held = inspector.summaries[line_index]
                 .maximum
                 .is_some_and(|maximum| maximum.place.is_some());
@@ -495,12 +537,26 @@ impl LiveDashboard {
             let stop = &inspector.maximum_stops[row.line];
             Self::chart_inspector_table_row((panel, columns), row, stop, cx)
         });
+        let rows: Vec<_> = rows.collect();
 
         div()
+            .id("chart-data-table")
+            .on_mouse_move(cx.listener(|page, _: &gpui::MouseMoveEvent, _, _| {
+                page.chart_inspector_pointed(true);
+            }))
+            .on_scroll_wheel(cx.listener(|page, _: &gpui::ScrollWheelEvent, _, _| {
+                page.chart_inspector_pointed(true);
+            }))
+            .on_hover(cx.listener(|page, hovered: &bool, _, cx| {
+                if !hovered {
+                    page.chart_inspector_pointed(false);
+                    cx.notify();
+                }
+            }))
             .min_w(px(CHART_DATA_COLUMN_WIDTH * 6.0))
             .mt(px(8.0))
             .child(chart_data_row((headings, columns), None, None).text_color(rgb(ink::LABEL)))
-            .children(rows.collect::<Vec<_>>())
+            .children(rows)
             .children(marked.then(|| {
                 div()
                     .mt(px(8.0))
@@ -530,9 +586,10 @@ impl LiveDashboard {
         let format = self.board_chart_format(panel);
         let index = self.chart_inspection_index(panel);
         let long = self.chart_inspector_long();
-        chart_data_lines(panel, &inspector.summaries)
-            .into_iter()
-            .map(|line| {
+        inspector
+            .lines
+            .iter()
+            .map(|&line| {
                 let summary = &inspector.summaries[line];
                 let (value, partial) = self.chart_inspector_shown_second(panel, line, index);
                 let partial = partial && !owners_share_losses(panel);
@@ -660,20 +717,33 @@ fn chart_data_gap_note(summaries: &[SampleSummary]) -> Option<String> {
     ))
 }
 
-/// The lines of `panel` the table has a row for, from the top down: those of a stack of Apps as the
-/// card under the pointer lists them, the whole first, without the Apps that did nothing in the
-/// range, and those of any other chart as it draws them.
-fn chart_data_lines(panel: &Panel, summaries: &[SampleSummary]) -> Vec<usize> {
+/// The lines of `panel` the table has a row for, from the top down: those of a stack of Apps with
+/// the whole first, then the Apps that did something in the range, the one with the highest mean
+/// first but for those `still` keeps, and what no App of them accounts for, and those of any other
+/// chart as it draws them.
+fn chart_data_lines(
+    panel: &Panel,
+    summaries: &[SampleSummary],
+    still: &Still<Range, String>,
+) -> Vec<usize> {
     let owners = panel.board.owners.count;
-    let lines = 0..panel.lines.len().min(CHART_LINES_MAX);
     if owners < 2 {
-        return lines.collect();
+        return (0..summaries.len()).collect();
     }
     let whole = panel.lines.len() - 1;
-    let did = lines.filter(|line| *line >= owners || !summaries[*line].idle());
-    let mut lines: Vec<usize> = did.collect();
-    lines.sort_by_key(|line| *line != whole);
-    lines
+    let mut apps: Vec<usize> = (0..owners).filter(|&app| !summaries[app].idle()).collect();
+    // An App nobody read comes after one that read nothing.
+    let mean = |app: usize| summaries[app].mean.unwrap_or(f32::NEG_INFINITY);
+    apps.sort_by(|&left, &right| mean(right).total_cmp(&mean(left)));
+    apps.sort_by_key(|&app| still.place(chart_data_key(&panel.lines[app])));
+    let first = std::iter::once(whole);
+
+    first.chain(apps).chain(owners..whole).collect()
+}
+
+/// What tells the row of `line` from the others while they change places.
+fn chart_data_key(line: &Line) -> &String {
+    line.legend_id.as_ref().unwrap_or(&line.name)
 }
 
 /// What the Data table's row of `line` of `panel` says, beside what its selected second reads.
@@ -754,6 +824,7 @@ fn chart_data_row(
 ) -> gpui::Div {
     let line = &cells[0];
     let name = div()
+        .debug_selector(|| format!("chart-data-line:{line}"))
         .flex_1()
         .min_w_0()
         .flex()
@@ -979,6 +1050,7 @@ mod tests {
     use crate::chart_axes::TimeWindow;
     use crate::data::{LineReach, Peak};
     use crate::live_board_format::{ChartFormat, Format};
+    use crate::live_still::Still;
 
     use super::{
         SampleMaximum, SampleSummary, chart_data_cells, chart_data_gap_note, chart_data_lines,
@@ -1094,7 +1166,10 @@ mod tests {
         let bun = (&panel, 0, of_the_mac(Format::Percent));
         let cells = chart_data_cells(bun, String::new(), &summaries[0]);
 
-        assert_eq!(chart_data_lines(&panel, &summaries), [3, 0, 2]);
+        assert_eq!(
+            chart_data_lines(&panel, &summaries, &Still::default()),
+            [3, 0, 2]
+        );
         assert_eq!(cells[2], "20%");
         assert_eq!(cells[3], "30%");
         let note = chart_data_loss_note(&summaries).unwrap();
@@ -1105,6 +1180,37 @@ mod tests {
         assert_eq!(chart_data_loss_note(&summaries[2..3]), None);
         // Each row misses its own readings, which its last cell counts.
         assert_eq!(chart_data_gap_note(&summaries), None);
+    }
+
+    #[test]
+    fn a_stack_of_apps_lists_the_largest_first_and_what_is_left_last() {
+        // Goal: the App that used the most is read first, wherever its layer stands, and what no
+        // App of the graph accounts for is not among them, however large.
+        // Method: two Apps, the smaller one the lower layer, under more of the others.
+        let mut panel = clocked_panel(1000, &[None, None]);
+        let line = |name: &str, value: f32| {
+            let mut line = panel.lines[0].clone();
+            line.name = name.into();
+            line.values = vec![Some(value); 2];
+            line
+        };
+        panel.lines = vec![
+            line("bun", 5.0),
+            line("rustc", 20.0),
+            line("Other apps", 30.0),
+            line("Rest of the Mac", 2.0),
+            line("Whole Mac", 57.0),
+        ];
+        panel.board.owners.count = 2;
+
+        let summaries = chart_summaries(&panel, panel.window);
+
+        let lines = chart_data_lines(&panel, &summaries, &Still::default());
+        let names: Vec<&str> = lines.iter().map(|&line| &*panel.lines[line].name).collect();
+        assert_eq!(
+            names,
+            ["Whole Mac", "rustc", "bun", "Other apps", "Rest of the Mac"]
+        );
     }
 
     #[test]

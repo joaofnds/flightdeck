@@ -93,10 +93,11 @@ This document holds the rules they came down to. Check a page you build or chang
 ## A list answers before it is asked
 
 - Fill it with the busiest first instead of waiting for a search, and never let it blink or give up
-  because the Mac is busy.
-- Keep each row where it is while the pointer moves among them, with its readings going on, and put
-  them in order again once the pointer leaves or rests. Rows that changed places every other second
-  had a press single out another App than the one aimed at.
+  because the Mac is busy. A graph's data lists its Apps so too. In the order of the graph's layers
+  the second largest App of a minute stood in row 46 of 72.
+- Keep each row where it is while the pointer moves among them or scrolls them, with its readings
+  going on, and put them in order again once the pointer leaves or rests. Rows that changed places
+  every other second had a press single out another App than the one aimed at.
 - Show when each process ran as a bar on the graphs' clock.
 - Open details beside the list they came from, with at least the readings its columns give.
 - Make a pressed row lead to the graphs, and let Escape or a second press undo it.

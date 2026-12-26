@@ -1,10 +1,13 @@
 //! Goal: a press lands on the row the user aimed at, and a table no one aims at is in order.
 //! Method: have two Apps trade places, and one more come, with the pointer moving among the rows,
 //! resting, gone, and with another order asked for.
+use std::time::Instant;
+
 use recording_files::apps::KeyKind;
 
 use super::*;
 use crate::live_board::Column;
+use crate::live_still::REST_MAX;
 
 const ORDERED: Ordered = Ordered {
     list: TableList::Apps,
@@ -36,7 +39,7 @@ fn listed(still: &mut Still, (now, ordered): (Instant, Ordered), owners: &[Board
     let holds = still.holds(now, ordered);
     let order = still.order(ordered.sort, owners);
     if holds {
-        still.keep(order.iter().map(|&index| &owners[index]));
+        still.keep(order.iter().map(|&index| &owners[index].key));
     }
     let names = order.iter().map(|&index| &*owners[index].name);
     names.collect::<Vec<_>>().join(" ")

@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use gpui::{
     Entity, Focusable, Modifiers, MouseButton, Pixels, Point, TestAppContext, VisualTestContext,
 };
-use recording_files::lifecycle::Recording;
+use recording_files::lifecycle::{Appender, Recording};
 
 use super::everything_tests::{append_tick, recording};
 use super::tests::{MORNING, window_from_files_on};
@@ -59,6 +59,27 @@ impl Board {
         Self { page, context }
     }
 
+    /// The board over six seconds Steady led, and what goes on recording the six after them.
+    fn open_before_surge(cx: &mut TestAppContext, label: &str) -> (Self, Appender) {
+        let path = recording_path(label);
+        let mut appender = appender_start(&Recording::open(&path).unwrap(), [1; 16]);
+        for tick in 0..6 {
+            append_tick(&mut appender, tick, tick == 5);
+        }
+        (Self::open_at(cx, path, MORNING + 12), appender)
+    }
+
+    /// Records six seconds in which Surge passes Steady, and reads them.
+    fn surge_passes(&mut self, mut appender: Appender) {
+        for tick in 6..12 {
+            append_tick(&mut appender, tick, true);
+        }
+        appender.close();
+        self.page
+            .update(&mut self.context, LiveDashboard::files_chart_read);
+        self.context.run_until_parked();
+    }
+
     fn at(&mut self, plot: &'static str, second: u64) -> Point<Pixels> {
         let window = self
             .page
@@ -74,6 +95,10 @@ impl Board {
 
     fn point_at(&mut self, plot: &'static str, second: u64) {
         let place = self.at(plot, second);
+        self.move_to(place);
+    }
+
+    fn move_to(&mut self, place: Point<Pixels>) {
         self.context
             .simulate_mouse_move(place, None, Modifiers::none());
         self.context.run_until_parked();
@@ -190,6 +215,16 @@ fn table_names(board: &Board) -> Vec<String> {
     page.read_with(&board.context, |page, _| page.board_table_names())
 }
 
+/// The Apps of the open data of a graph, from the top row down.
+fn data_names(board: &mut Board) -> [&'static str; 2] {
+    let mut top = |line: &'static str| board.context.debug_bounds(line).unwrap().top();
+    if top("chart-data-line:Steady") < top("chart-data-line:Surge") {
+        ["Steady", "Surge"]
+    } else {
+        ["Surge", "Steady"]
+    }
+}
+
 #[gpui::test]
 fn pressing_a_heading_sorts_and_pressing_a_chevron_opens_an_app_into_its_programs(
     cx: &mut TestAppContext,
@@ -217,33 +252,69 @@ fn no_row_moves_from_under_the_pointer_while_the_recording_goes_on(cx: &mut Test
     // Goal: a press lands on the row the user aimed at, and the rest of the time the table is in
     // order. Method: point at Steady, which leads, have Surge pass it for six seconds, and point
     // elsewhere.
-    let path = recording_path("board-input-still");
-    let mut appender = appender_start(&Recording::open(&path).unwrap(), [1; 16]);
-    for tick in 0..6 {
-        append_tick(&mut appender, tick, tick == 5);
-    }
-    let mut board = Board::open_at(cx, path, MORNING + 12);
-    let move_to = |board: &mut Board, place| {
-        let keys = Modifiers::none();
-        board.context.simulate_mouse_move(place, None, keys);
-        board.context.run_until_parked();
-    };
+    let (mut board, appender) = Board::open_before_surge(cx, "board-input-still");
     let steady = board.context.debug_bounds("board-app:Steady").unwrap();
-    move_to(&mut board, steady.center());
+    board.move_to(steady.center());
 
-    for tick in 6..12 {
-        append_tick(&mut appender, tick, true);
-    }
-    appender.close();
-    board
-        .page
-        .update(&mut board.context, LiveDashboard::files_chart_read);
-    board.context.run_until_parked();
+    board.surge_passes(appender);
 
     assert_eq!(table_names(&board), ["Steady", "Surge"]);
-    move_to(&mut board, gpui::point(gpui::px(1.0), gpui::px(1.0)));
+    board.move_to(gpui::point(gpui::px(1.0), gpui::px(1.0)));
     assert_eq!(table_names(&board), ["Surge", "Steady"]);
     board.close();
+}
+
+#[gpui::test]
+fn the_data_of_a_graph_lists_the_largest_app_first_and_keeps_its_rows_under_the_pointer(
+    cx: &mut TestAppContext,
+) {
+    // Goal: the App that used the most is the first one read, however late it came, and a press
+    // lands on the row the user aimed at. Method: open the data of the processor's graph while
+    // Steady leads, have Surge pass it for six seconds with the pointer on Steady's row, and point
+    // elsewhere.
+    let (mut board, appender) = Board::open_before_surge(cx, "board-input-data-still");
+    board.press("board-title:board-cpu");
+    assert_eq!(data_names(&mut board), ["Steady", "Surge"]);
+    let steady = board.context.debug_bounds("chart-data-line:Steady");
+    board.move_to(steady.unwrap().center());
+
+    board.surge_passes(appender);
+
+    assert_eq!(data_names(&mut board), ["Steady", "Surge"]);
+    board.move_to(gpui::point(gpui::px(1.0), gpui::px(1.0)));
+    assert_eq!(data_names(&mut board), ["Surge", "Steady"]);
+    board.close();
+}
+
+#[gpui::test]
+fn rows_the_wheel_scrolls_stay_where_they_are(cx: &mut TestAppContext) {
+    // Goal: a user who scrolls through the rows with the pointer at rest finds each where it was.
+    // Method: turn the wheel over the table, and over the data of the processor's graph, without a
+    // move of the pointer, and have Surge pass Steady.
+    for (label, title) in [
+        ("board-input-wheel", None),
+        ("board-input-data-wheel", Some("board-title:board-cpu")),
+    ] {
+        let (mut board, appender) = Board::open_before_surge(cx, label);
+        let steady = title.map_or("board-app:Steady", |title| {
+            board.press(title);
+            "chart-data-line:Steady"
+        });
+        let place = board.context.debug_bounds(steady).unwrap().center();
+        board.context.simulate_event(gpui::ScrollWheelEvent {
+            position: place,
+            ..Default::default()
+        });
+
+        board.surge_passes(appender);
+
+        let names = match title {
+            Some(_) => data_names(&mut board).map(String::from).to_vec(),
+            None => table_names(&board),
+        };
+        assert_eq!(names, ["Steady", "Surge"], "{steady}");
+        board.close();
+    }
 }
 
 #[gpui::test]
