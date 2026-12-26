@@ -25,6 +25,7 @@ fn begin(motion: Motion, (now, newest): (Instant, u64), span: u64) -> Begin {
         }),
         read: newest - 2 * span..newest,
         stride_seconds: 1,
+        read_every_seconds: 1,
         motion,
         picked: None,
         widths: BTreeMap::from([("wide".to_owned(), WIDE)]),

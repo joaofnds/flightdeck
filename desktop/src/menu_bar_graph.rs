@@ -20,6 +20,9 @@ pub(crate) const PLOT: Size<Pixels> = size(px(60.0), px(18.0));
 /// The graph of the window it shows.
 pub(crate) const GRAPH: &str = "board-cpu";
 const SPAN_SECONDS: u64 = 60;
+/// How often it is read, which is what the app costs while its window is closed. It is as many
+/// seconds as two points stand for.
+pub(crate) const READ_EVERY_SECONDS: u64 = 10;
 
 /// What reads the graph, one read at a time.
 pub(crate) struct GraphReader(MinutesReader);
@@ -36,17 +39,16 @@ pub(crate) struct GraphRead {
 
 impl GraphReader {
     pub(crate) fn new(recording: PathBuf, colors: AppColors) -> Self {
+        let point_seconds = charts::plot_span_seconds(SPAN_SECONDS, PLOT.width, 1);
+        // A point that a read finds short would change in view once the next has all of it.
+        assert!(READ_EVERY_SECONDS.is_multiple_of(point_seconds));
         let asked = Asked {
             graphs: live_graphs::shipped().graphs.only(GRAPH),
             span_seconds: SPAN_SECONDS,
-            point_seconds: Self::point_seconds(),
+            point_seconds,
+            every_seconds: READ_EVERY_SECONDS,
         };
         Self(MinutesReader::new(recording, colors, asked))
-    }
-
-    /// The seconds a point of the graph stands for.
-    pub(crate) fn point_seconds() -> u64 {
-        charts::plot_span_seconds(SPAN_SECONDS, PLOT.width, 1)
     }
 
     /// Reads the graph up to wall second `end`, none where the recording has no reading for it.

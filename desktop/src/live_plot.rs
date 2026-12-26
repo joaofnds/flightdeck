@@ -133,6 +133,8 @@ pub(crate) struct Begin {
     /// The wall seconds whose readings the charts hold, and how many each reading stands for.
     pub read: Range<u64>,
     pub stride_seconds: u64,
+    /// How often the recording is read for them.
+    pub read_every_seconds: u64,
     pub motion: Motion,
     /// The second the user picked.
     pub picked: Option<u64>,
@@ -189,15 +191,15 @@ const STOP_SECONDS: f64 = 4.0;
 
 impl Edge {
     /// What the charts whose points stand for `point` seconds ask of their edge at `pace`, where
-    /// their readings are of the wall seconds `read`.
-    fn asked(point: u64, pace: Pace, read: &Range<u64>) -> Asked {
+    /// their readings are of the wall seconds `read` and are read every `every` seconds.
+    fn asked(point: u64, pace: Pace, (read, every): (&Range<u64>, u64)) -> Asked {
         // A smooth curve bends into a point by the one after it.
         let waits = u64::from(point == 1);
         let spare = TRAIL_SPARE_SECONDS;
         let spare = (seconds_f64(point) / 4.0).clamp(spare.start, spare.end);
         Asked {
             // Whole steps, so that every edge of the page takes its steps at the same instants.
-            trail_seconds: pace.whole(seconds_f64(point + waits) + spare),
+            trail_seconds: pace.whole(seconds_f64((point + waits).max(every)) + spare),
             // Floors, to the end of the last point whose seconds were all read.
             end: seconds_f64((read.end / point * point).saturating_sub(waits)),
             // The points before the first in view bend the line up to it.
@@ -226,7 +228,7 @@ impl Edge {
         // two every other minute while its steps were timed by its own width.
         let widest = Measure::of(widest, begin.scale, window.span);
         let pace = Pace::of(widest.pixels_per_second);
-        let asked = Self::asked(point, pace, &begin.read);
+        let asked = Self::asked(point, pace, (&begin.read, begin.read_every_seconds));
 
         let stands = match begin.motion {
             Motion::Stands => {

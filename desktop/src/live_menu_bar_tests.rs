@@ -10,7 +10,9 @@ use recording_files::lifecycle::Recording;
 
 use super::*;
 use crate::charts::picture::tests::spaces;
+use crate::live_plot::time::seconds_f64;
 use crate::live_plot::told::{Showing, Told};
+use crate::live_projection::files_projection::AppColors;
 use crate::live_projection::files_projection::tests::{
     append_every_reading_of_apps, recording_path,
 };
@@ -92,6 +94,38 @@ fn it_shows_the_newest_minute_with_no_window_open(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn it_never_shows_a_second_it_is_yet_to_read(cx: &mut TestAppContext) {
+    // The next read comes once ten more seconds are written, and a busy Mac holds it up by one.
+    let recording = recording_path("menu-bar-trails");
+    append(&recording, [1; 16], 7, 2);
+    let showing = install(cx, &recording);
+
+    follow(cx, 10.5, 10);
+
+    let showing = showing.borrow();
+    let way = &showing.values().next().unwrap().way;
+    let next_read = way.from + Duration::from_secs(11);
+    assert!(way.at(next_read) <= seconds_f64(FIRST + 10));
+}
+
+#[gpui::test]
+fn it_reads_the_two_points_its_line_bends_in_from(cx: &mut TestAppContext) {
+    // A read a second past a point holds the least of the first one.
+    let recording = recording_path("menu-bar-bends");
+    append(&recording, [1; 16], 8, 2);
+    let showing = install(cx, &recording);
+    let read = GraphReader::new(recording, AppColors::default()).read(FIRST + 12);
+
+    follow(cx, 11.1, 11);
+
+    let showing = showing.borrow();
+    let way = &showing.values().next().unwrap().way;
+    let left = way.at(way.from) - 60.0;
+    let first_whole = read.unwrap().unwrap().seconds.start.next_multiple_of(5);
+    assert!(seconds_f64(first_whole + 2 * 5) <= left);
+}
+
+#[gpui::test]
 fn it_shows_nothing_before_the_recorder_wrote_anything(cx: &mut TestAppContext) {
     let recording = recorded("menu-bar-unwritten");
     let showing = install(cx, &recording);
@@ -144,7 +178,7 @@ fn it_saves_the_colors_of_new_apps_together_every_ten_minutes(cx: &mut TestAppCo
     let first = saved_colors(&preferences);
 
     append(&recording, [2; 16], 5, 3);
-    follow(cx, 10.5, 5);
+    follow(cx, 10.5, 12);
     let soon = saved_colors(&preferences);
     append(&recording, [3; 16], 600, 3);
     follow(cx, 605.5, 1);
@@ -166,7 +200,7 @@ fn it_saves_the_colors_of_new_apps_as_flightdeck_quits(cx: &mut TestAppContext) 
     install(cx, &recording);
     follow(cx, 5.5, 3);
     append(&recording, [2; 16], 5, 3);
-    follow(cx, 10.5, 5);
+    follow(cx, 10.5, 12);
     let given = cx.update(|cx| preferences::colors(cx).board_kept());
     assert_eq!(given.len(), 3);
 

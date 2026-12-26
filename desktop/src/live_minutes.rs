@@ -30,6 +30,8 @@ pub(crate) struct Asked {
     pub span_seconds: u64,
     /// The seconds a point stands for on the plot whose points stand for the most.
     pub point_seconds: u64,
+    /// How often they are read.
+    pub every_seconds: u64,
 }
 
 /// The graphs as one read found them.
@@ -54,6 +56,7 @@ impl MinutesReader {
     pub(crate) fn new(recording: PathBuf, colors: AppColors, asked: Asked) -> Self {
         assert!(asked.point_seconds > 0);
         assert!(asked.span_seconds > 0);
+        assert!(asked.every_seconds > 0);
         let splits = asked.graphs.splits();
         let measures: Vec<usize> = splits.map(|(_, split)| split.measure).collect();
         Self {
@@ -69,11 +72,19 @@ impl MinutesReader {
     pub(crate) fn read(&mut self, end: u64) -> Result<Option<MinutesRead>, MinutesError> {
         let span = self.asked.span_seconds;
         // A line bends in from two points before the first in view, and it trails the clock by
-        // more than one.
-        let margin = 5 * self.asked.point_seconds;
+        // more than one, or by more than what passes between two reads.
+        let point = self.asked.point_seconds;
+        let margin = 4 * point + point.max(self.asked.every_seconds);
         let reaches = |end: u64| end.saturating_sub(span + margin)..end;
-        self.reader
-            .read_seconds(&self.recording, reaches(end), &mut self.points)
+        // Reading on ranks a list of owners for each read of the range. A list for every second
+        // of minutes takes longer than all of the seconds afresh.
+        let read_seconds = if self.asked.every_seconds > 1 {
+            Reader::read_seconds_onward
+        } else {
+            Reader::read_seconds
+        };
+        let points = &mut self.points;
+        read_seconds(&mut self.reader, &self.recording, reaches(end), points)
             .map_err(MinutesError::Read)?;
         let Some(newest) = self.points.count().checked_sub(1) else {
             return Ok(None);

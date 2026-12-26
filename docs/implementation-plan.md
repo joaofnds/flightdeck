@@ -157,7 +157,7 @@ Measure the desktop process alone while its window is closed. Test normal record
 
 Require less than 300 ms of CPU time in every rolling 300 awake seconds. Report the highest CPU use over any 60 awake seconds separately. A short burst counts toward the five-minute total but has no separate limit.
 
-**The menu bar's graph passes this limit on a busy Mac.** The limit was set while a closed window drew nothing. With [the graph](chart-research.md#decisions), one five-minute run took about 470 ms on an M5 Pro that ran builds, against about 75 ms without it. Whether the limit rises for it is the owner's to decide.
+**The limit covers the menu bar's graph.** It was set while a closed window drew nothing, and the owner kept it on 2026-12-26 once the app also drew [the graph](chart-research.md#decisions). With the graph, one five-minute run took 220 ms on an M5 Pro that ran builds and tests, against 364 ms for the build before it in the same minutes and about 75 ms without the graph. The build before it took about 470 ms on a busier Mac, which the same saving brings to about 285 ms by estimate, so the margin there is thin.
 
 Measure at least five consecutive awake minutes per condition. Never combine separate waits. Bound the uncertainty at both edges of each window. A lower bound of 300 ms or more fails the check. A pass requires the upper bound to stay below 300 ms throughout. Leave shorter or inconclusive observations open.
 

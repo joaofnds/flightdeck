@@ -132,6 +132,7 @@ impl Popover {
                 .as_ref()
                 .map_or(0..0, |read| read.minutes.seconds.clone()),
             stride_seconds: 1,
+            read_every_seconds: 1,
             motion: if motion_reduced(cx) {
                 Motion::Steps
             } else {

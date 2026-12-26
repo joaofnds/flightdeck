@@ -28,6 +28,7 @@ impl LiveDashboard {
             window: self.view_window(),
             read: self.files_reach(),
             stride_seconds: self.files_stride_seconds(),
+            read_every_seconds: 1,
             motion,
             picked: self.displayed_pin(),
             widths: self.board_plot_widths(),

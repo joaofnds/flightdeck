@@ -152,9 +152,11 @@ recording the user opened shows the live recording when it opens again.
 
 The menu bar item reads the live recording's files apart from the window, so it shows the processor's
 last minute whether a window is open or not ([`live_menu_bar.rs`](../desktop/src/live_menu_bar.rs)).
-It reads them once every five seconds, when the recorder has written the last second of the graph's
-next point, and macOS moves the graph in between
-([Decision 6](chart-research.md#decisions)). Both read one set of App colors.
+It reads them once every ten seconds, when the recorder has written the last second of the graph's
+next two points, and macOS moves the graph in between
+([Decision 6](chart-research.md#decisions)). Each read takes only the seconds after those it holds
+from the files ([`onward.rs`](../recording_files/src/read/onward.rs)). Both read one set of App
+colors.
 
 A click on the item opens a [popover](../desktop/src/live_popover.rs), a window of its own that takes
 the keys without bringing the app forward. It reads the last five minutes once a second while it is

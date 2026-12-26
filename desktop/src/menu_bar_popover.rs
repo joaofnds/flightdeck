@@ -81,6 +81,7 @@ pub(crate) fn reader(recording: PathBuf, colors: AppColors) -> MinutesReader {
         graphs: GRAPHS.clone(),
         span_seconds: SPAN_SECONDS,
         point_seconds: charts::plot_span_seconds(SPAN_SECONDS, PLOT_SMALL.width, 1),
+        every_seconds: 1,
     };
     MinutesReader::new(recording, colors, asked)
 }

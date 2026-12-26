@@ -923,13 +923,18 @@ things follow, the last two by inference:
      so on a Mac at rest it was all one saw.
    - Its ground is the menu bar's own ink at 14%, so that both ends show on any wallpaper and a minute
      with no reading looks empty rather than like a Mac at rest.
-   - macOS glides it as it does the window's charts, so the app works on it only to read a new
-     point, once in five seconds.
-   - The app with its window closed took 0.16% of a core over five minutes with it, and 0.03%
-     without it, on a MacBook Pro Mac17,8 (M5 Pro) that ran builds. A read took about 4 ms while the
-     Mac was calm, most of it to rank the Apps, and up to four times as long while it was not. The
-     colors of new Apps are saved every ten minutes and at quit, since saving them at each read
-     waited for the disk.
+   - macOS glides it as it does the window's charts, so the app works on it only to read new
+     points. It reads two at a time, once in ten seconds, so its newest end trails the clock by 11.5
+     seconds rather than the 6.5 it would with a read for each point. The owner kept
+     [the limit](implementation-plan.md#hidden-desktop-cpu) on a closed window at 0.1% of a core on
+     2026-12-26. The popover has the newest seconds.
+   - A read takes only the new seconds from the files and keeps the minute it holds. On one recorded
+     trace a read of ten new seconds took 3.1 ms so, against 4.3 ms where it read the minute again.
+   - The app with its window closed took 0.073% of a core over five minutes with it, on a MacBook
+     Pro Mac17,8 (M5 Pro) that ran builds and tests, and 0.067% while the Mac was calmer. A build
+     that read every second of the minute once in five seconds ran beside it, and took 0.121% and
+     0.113%. Without the graph the app took 0.03%. The colors of new Apps are saved every ten
+     minutes and at quit, since saving them at each read waited for the disk.
 
    A click on it opens [its popover](../desktop/src/menu_bar_popover.rs), which the owner saw with the
    graph. It draws the last five minutes the same way in 300 by 76 points, with the time at both ends
