@@ -20,6 +20,8 @@ use std::sync::Arc;
 pub(super) mod early;
 mod latest;
 mod queue;
+#[cfg(test)]
+pub(crate) mod replay;
 use queue::Writer;
 
 pub struct Trial<const SOURCES: usize> {

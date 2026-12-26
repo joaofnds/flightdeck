@@ -4,6 +4,9 @@ use recording_files::facts::{Facts, facts_encode};
 use recording_files::names::open_name;
 use recording_files::open_file::{DecodedFile, OpenFileReader};
 use std::fs::File;
+use std::os::unix::fs::DirBuilderExt;
+
+mod recording_pipeline;
 
 #[test]
 fn a_large_sweep_respects_the_process_row_limit() {
@@ -71,7 +74,10 @@ fn the_writer_reuses_one_block_before_the_cut_and_publishes_the_whole_burst() {
 
 pub(super) fn trial(name: &str) -> Arc<Recording> {
     let root = scratch::directory().join(format!("event-writer-{name}"));
-    std::fs::create_dir(&root).unwrap();
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&root)
+        .unwrap();
     let path = root.join("files");
     Arc::new(Recording::create_trial(&path).unwrap())
 }

@@ -5,6 +5,8 @@ mod selection;
 mod trial;
 
 pub use trial::early::PendingScans;
+#[cfg(test)]
+pub(crate) use trial::replay;
 pub use trial::{SaveError, Trial};
 #[cfg(test)]
 mod tests;

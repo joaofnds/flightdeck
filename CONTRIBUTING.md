@@ -155,6 +155,34 @@ See [retention](docs/recording-format.md#retention) for how it expires readings.
 
 ## Recording inspection tools
 
+To compare the recorder on identical process activity, run the replay alone.
+It uses temporary recordings and synthetic inputs. It never needs permission
+to inspect other processes.
+
+```sh
+cargo test --release --locked -p collector --lib recording_pipeline -- --ignored --nocapture --test-threads=1
+```
+
+The replay runs six combinations in both orders. Each gets 62 simulated
+seconds with 915 live processes per tick, PID reuse and consecutive bursts
+of 100,000, 200,000 and 300,000 events. Compare `Off`, `Observe` (select
+processes and encode synthetic files and listeners) and `Save` (also write
+both histories), each with the event journal disabled and enabled.
+The smaller replay runs in `just check-root`.
+
+`cpu_ns` counts process CPU from the first input through worker shutdown,
+including input generation, queue barriers and polling for publication.
+`prefix_omissions` counts events beyond the ordinary list's capacity.
+With the journal enabled, the replay requires every event on disk, including
+those beyond that limit. It reports the verified count as `persisted`.
+
+Outside the timed interval, the replay checks each event, seals the recording
+on restart and inspects a reused PID on both sides of the minute boundary.
+It checks the file and listener through the same historical lookup as the
+desktop. The replay advances time after each publication and excludes native
+discovery, descriptor system calls and the hourly builder. Keep the live
+rolling-minute CPU check separate.
+
 To measure process tracking under a load you choose, `forkrate` forks children at a fixed
 rate, `followprobe` counts the children the tracker finds and misses at a given look interval,
 and `burst_minute` runs `followprobe` 15 seconds into one minute of the collector, with a
