@@ -1,6 +1,6 @@
 use gpui::px;
 
-use super::super::content::tests::{minute, panel_of};
+use super::super::content::tests::{minute, panel_of, whole};
 use super::*;
 use crate::charts::states::StateRow;
 use crate::live_plot::Look;
@@ -135,4 +135,31 @@ fn the_pointer_is_on_the_row_of_states_it_lies_in() {
 
     assert_eq!(pointed(&states, 75.0), Some(0));
     assert_eq!(pointed(&states, 25.0), Some(1));
+}
+
+#[test]
+fn the_neighbours_of_the_pointer_give_the_same_crossing_as_the_whole_drawing() {
+    // Sweep across turns, the level start, a gap and an isolated reading at two scales.
+    // Compare both edges of the local curve with the stroke used to draw the whole chart.
+    let mut values: Vec<_> = (0..60_u16).map(|i| Some(f32::from(i * 37 % 97))).collect();
+    values[25..35].fill(None);
+    values[30] = Some(70.0);
+    for stacked in [false, true] {
+        let chart = panel(serde_json::json!({"stack": stacked, "lines": [
+            {"name": "Processor", "color": "#5794f2", "values": values},
+        ]}));
+        for width in [120_u16, 720] {
+            let content = whole((&chart, Look::Page), px(f32::from(width)));
+            assert!(!content.traces().is_empty());
+            for trace in content.traces() {
+                let points = trace.points(&content);
+                let drawn = trace::outline(trace.look, &points, content.bend);
+                for pixel in 0..=2 * width {
+                    let x = px(f32::from(pixel) / 2.0);
+                    let expected = pointed_line_crossing(&drawn, x).filter(|_| x >= drawn[0].top.x);
+                    assert_eq!(pointed_line_curve_at(&content, trace, x), expected);
+                }
+            }
+        }
+    }
 }

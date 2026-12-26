@@ -226,9 +226,8 @@ impl LiveDashboard {
         if points.level() == Level::Second || !points.lines().contains(&source) {
             return None;
         }
-        let highs = (0..points.count())
-            .filter(|&index| within.contains(&points.wall_second(index)))
-            .filter_map(|index| points.high(index, source));
+        let indices = points.count_before(within.start)..points.count_before(within.end);
+        let highs = indices.filter_map(|index| points.high(index, source));
         // The first of equals, as over seconds.
         let highest =
             highs.reduce(|high, next| if next.value > high.value { next } else { high })?;
@@ -752,13 +751,25 @@ impl LiveDashboard {
             return;
         };
 
-        let mut panels = chart.panels.clone();
-        if let Some(window) = self.view_window() {
-            for panel in panels.iter_mut().filter(|panel| panel.window.is_some()) {
-                zoom_panel(panel, window);
+        // Moving the pointer changes the readouts, but the plots can keep their pictures if
+        // they still have the same panels. Zooming again would copy every line of every chart.
+        let view = self.view_window();
+        let same = self.panels.len() == chart.panels.len()
+            && self.panel_sources.len() == chart.panels.len()
+            && chart.panels.iter().enumerate().all(|(index, source)| {
+                self.panel_sources[index].as_ptr() == Rc::as_ptr(source)
+                    && self.panels[index].window == source.window.map(|old| view.unwrap_or(old))
+            });
+        if !same {
+            let mut panels = chart.panels.clone();
+            if let Some(window) = view {
+                for panel in &mut panels {
+                    zoom_panel(panel, window);
+                }
             }
+            self.panel_sources = chart.panels.iter().map(Rc::downgrade).collect();
+            self.panels = panels;
         }
-        self.panels = panels;
         self.refresh_chart_inspector();
     }
 

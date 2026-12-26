@@ -648,6 +648,19 @@ impl Points {
         }
     }
 
+    /// How many points start before `second`. A chart can find either edge of a range
+    /// without walking the history. Ticks in the same wall second stay together.
+    #[must_use]
+    pub fn count_before(&self, second: u64) -> usize {
+        if self.level == Level::Second {
+            // Floor the timestamp to the wall second that holds it, as wall_second does.
+            self.places
+                .partition_point(|place| place.wall_ns / SECOND_NS < second)
+        } else {
+            self.spans.partition_point(|&start| start < second)
+        }
+    }
+
     /// The number of recorded ticks represented by this point, including ticks
     /// on which a particular reading was absent.
     #[must_use]

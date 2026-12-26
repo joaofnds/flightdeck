@@ -230,6 +230,32 @@ fn the_chart_leaves_out_the_points_before_its_first_second() {
 }
 
 #[test]
+fn the_pointer_finds_each_run_of_a_repeated_second_inside_a_shorter_view() {
+    // Look up two runs at the same second in a window that cuts off their first tick.
+    // Without a name the later run wins. Neither run fills the gap before the third.
+    let path = recording_path("files-point-repeated");
+    let recording = Recording::open(&path).unwrap();
+    append_run(&recording, [1; 16], MORNING);
+    append_run(&recording, [2; 16], MORNING);
+    append_run(&recording, [3; 16], MORNING + 5);
+    let mut points = Points::new(&[]);
+    Reader::new()
+        .read_seconds(&path, MORNING..MORNING + 8, &mut points)
+        .unwrap();
+    let view = MORNING + 1..MORNING + 6;
+    let lookup = |offset, name| super::files_point_index(&points, &view, MORNING + offset, name);
+
+    assert_eq!(lookup(0, None), None);
+    assert_eq!(lookup(1, Some(place(1, 1, 1))), Some(0));
+    assert_eq!(lookup(1, Some(place(2, 1, 1))), Some(1));
+    assert_eq!(lookup(1, None), Some(1));
+    assert_eq!(lookup(1, Some(place(3, 1, 1))), None);
+    assert_eq!(lookup(4, None), None);
+    assert_eq!(lookup(5, None), Some(4));
+    assert_eq!(lookup(6, None), None);
+}
+
+#[test]
 fn a_day_draws_a_point_for_each_minute_the_files_hold() {
     // Goal: a chart of a day draws from the files' minutes, each point standing for the minute
     // it summarizes, since a day has more seconds than its plot has pixels.

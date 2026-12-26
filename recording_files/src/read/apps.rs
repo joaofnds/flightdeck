@@ -713,6 +713,7 @@ impl FileOwners {
         tick: Option<u64>,
         totals: &mut SpanTotals,
     ) -> Result<bool, Refusal> {
+        assert!(!taken.is_empty(), "only rank files in the selected span");
         if let Some(held) = tick {
             let FileReadings::Seconds { ticks, .. } = &self.readings else {
                 return Ok(false);
@@ -977,7 +978,9 @@ impl RankedOwners {
                 continue;
             }
             let taken = file.taken(seconds);
-            if !file.add_totals(&taken, tick, &mut totals)? {
+            // A pointer often asks for a single span in a day. Skip every owner of the
+            // other files together, after accounting for any lost evidence above.
+            if taken.is_empty() || !file.add_totals(&taken, tick, &mut totals)? {
                 continue;
             }
             // A file the range holds whole ranks each owner by its summary over the file.
