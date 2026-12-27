@@ -67,7 +67,7 @@ pub fn run(options: &FilesOptions) -> io::Result<()> {
             .spawn(input_watch)?;
     }
     #[cfg(feature = "incident-probe")]
-    if let Some(request) = options.descriptors {
+    if let Some(request) = options.descriptors.filter(|request| request.trial()) {
         return request.run(&options.path, |root, active| {
             record(options, Some((request, root, active)))
         });
@@ -94,6 +94,16 @@ fn record(
         started.acquisition.descriptors = Some(request.start(root, &options.path, run, &now)?);
         Some(active)
     } else {
+        if let Some(request) = options.descriptors.filter(|request| !request.trial()) {
+            let run = started.appender.position(0);
+            let root = started.recording.trial_directory();
+            match reading(timebase).and_then(|now| request.start(root, &options.path, run, &now)) {
+                Ok(capture) => started.acquisition.descriptors = Some(capture),
+                Err(error) => diagnostics::error(format_args!(
+                    "collector: starting process history failed: {error}"
+                )),
+            }
+        }
         None
     };
     record_started(
@@ -147,7 +157,8 @@ fn record_started(
         run.and(stopped).map(|()| (meter, last))
     });
     #[cfg(feature = "incident-probe")]
-    let recorded = acquisition.finish_writers().and(recorded);
+    let recorded = acquisition.finish_writers(&mut appender).and(recorded);
+    #[cfg(not(feature = "incident-probe"))]
     appender.end();
     acquisition.append_times.report(timebase);
     let (passes, sealing_meter) = seal_thread
@@ -506,11 +517,13 @@ impl Acquisition {
     }
 
     #[cfg(feature = "incident-probe")]
-    fn finish_writers(&mut self) -> io::Result<()> {
+    fn finish_writers(&mut self, appender: &mut Appender) -> io::Result<()> {
         let events = self
             .events
             .take()
             .map_or(Ok(()), collector::files::events::Writer::finish);
+        // Let the sealer finish the ordinary files even if private storage stalls.
+        appender.end();
         let descriptors = self
             .descriptors
             .take()
@@ -1122,7 +1135,7 @@ pub struct FilesOptions {
 impl FilesOptions {
     fn isolation(&self, probe: bool) -> Isolation {
         #[cfg(feature = "incident-probe")]
-        if self.descriptors.is_some() {
+        if self.descriptors.is_some_and(descriptors::Request::trial) {
             return Isolation::Trial {
                 exit_cpu: self.trial_exit_cpu || probe || self.events == Events::Journal,
                 network: self.trial_network,
@@ -1133,6 +1146,28 @@ impl FilesOptions {
             probe,
             self.trial_network,
         )
+    }
+
+    #[cfg(feature = "incident-probe")]
+    fn with_descriptors(mut self, flush: Option<u8>) -> Result<Self, String> {
+        if let Some(request) = &mut self.descriptors {
+            if request.trial() {
+                if !matches!(self.seconds, Some(1..=599)) {
+                    return Err("descriptor trials require --seconds 1 through 599".into());
+                }
+            } else if (self.seconds.is_none() && !self.until_input_ends)
+                || self.trial_exit_cpu
+                || self.trial_network
+                || self.events != Events::Inline
+                || self.path.file_name() != Some(std::ffi::OsStr::new("recording"))
+            {
+                return Err(files_usage());
+            }
+            request.flush_ticks = flush.unwrap_or(60);
+        } else if flush.is_some() {
+            return Err(files_usage());
+        }
+        Ok(self)
     }
 }
 
@@ -1180,23 +1215,19 @@ pub fn options(arguments: &[String]) -> Result<FilesOptions, String> {
                 let scope = words.next().ok_or_else(usage)?;
                 descriptors = Some(descriptors::Request::parse(sources, scope).ok_or_else(usage)?);
             }
+            #[cfg(feature = "incident-probe")]
+            "--process-history" if descriptors.is_none() => {
+                let scope = words.next().ok_or_else(usage)?;
+                descriptors = Some(descriptors::Request::history(scope).ok_or_else(usage)?);
+            }
             "--trial-events" if cfg!(feature = "incident-probe") && events == Events::Inline => {
                 events = Events::Journal;
             }
             _ => return Err(usage()),
         }
     }
-    #[cfg(feature = "incident-probe")]
-    if let Some(request) = &mut descriptors {
-        if !matches!(seconds, Some(1..=599)) {
-            return Err("descriptor trials require --seconds 1 through 599".into());
-        }
-        request.flush_ticks = flush.unwrap_or(60);
-    } else if flush.is_some() {
-        return Err(usage());
-    }
-    path.ok_or_else(usage).map(|path| FilesOptions {
-        path,
+    let options = FilesOptions {
+        path: path.ok_or_else(usage)?,
         seconds,
         until_input_ends,
         trial_exit_cpu,
@@ -1204,13 +1235,17 @@ pub fn options(arguments: &[String]) -> Result<FilesOptions, String> {
         events,
         #[cfg(feature = "incident-probe")]
         descriptors,
-    })
+    };
+    #[cfg(feature = "incident-probe")]
+    let options = options.with_descriptors(flush)?;
+    Ok(options)
 }
 
 fn files_usage() -> String {
     let events = if cfg!(feature = "incident-probe") {
         " [--trial-events] [--trial-descriptors files|network|both \
             all|KERNEL_ID|children:KERNEL_ID \
+            [--trial-flush-ticks 1..60]] [--process-history all|children:KERNEL_ID \
             [--trial-flush-ticks 1..60]]"
     } else {
         ""

@@ -827,6 +827,54 @@ fn the_trial_event_writer_requires_the_probe_and_an_explicit_flag() {
 }
 
 #[test]
+fn process_history_keeps_the_ordinary_recording_and_requires_an_explicit_scope() {
+    // History must never create trial grants or widen an invalid selection.
+    for (scope, stop) in [
+        ("children:123", &["--until-input-ends"][..]),
+        ("all", &["--seconds", "600", "--trial-flush-ticks", "1"]),
+    ] {
+        let mut args = vec!["--files", "a/recording", "--process-history", scope];
+        args.extend_from_slice(stop);
+        let parsed = options_of(&args);
+        assert_eq!(parsed.is_ok(), cfg!(feature = "incident-probe"));
+        if let Ok(options) = parsed {
+            assert_eq!(options.isolation(false), super::Isolation::Ordinary);
+        }
+    }
+    for tail in [
+        &["all"][..],
+        &["children:0", "--seconds", "1"],
+        &["1234", "--seconds", "1"],
+        &[
+            "all",
+            "--seconds",
+            "1",
+            "--trial-descriptors",
+            "both",
+            "all",
+        ],
+        &["all", "--seconds", "1", "--trial-events"],
+        &["all", "--seconds", "1", "--process-history", "all"],
+        &["all", "--seconds", "1", "--trial-flush-ticks", "61"],
+    ] {
+        let mut args = vec!["--files", "a/recording", "--process-history"];
+        args.extend_from_slice(tail);
+        assert!(options_of(&args).is_err());
+    }
+    assert!(
+        options_of(&[
+            "--files",
+            "a/files",
+            "--process-history",
+            "all",
+            "--seconds",
+            "1"
+        ])
+        .is_err()
+    );
+}
+
+#[test]
 fn descriptor_trials_require_a_source_scope_and_bounded_duration() {
     // Invalid requests must never fall back to scanning every eligible process.
     for source in ["files", "network", "both"] {

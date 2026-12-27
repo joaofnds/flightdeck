@@ -1,5 +1,5 @@
-//! An explicit, finite trial in a fresh recording. Only confirmed ordinary
-//! appends reach the private writers. Each source can finish independently.
+//! Only confirmed ordinary appends reach the private writers. A finite trial
+//! creates grants in a fresh directory. Process history may only resume them.
 use collector::descriptors::Source;
 use collector::descriptors::stream::{Encoder, Start};
 use collector::diagnostics;
@@ -25,9 +25,15 @@ use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Request {
-    single: Option<Source>,
+    sources: Sources,
     scope: Scope,
     pub(super) flush_ticks: u8,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Sources {
+    Trial(Option<Source>),
+    Permissions,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,24 +45,38 @@ enum Scope {
 
 impl Request {
     pub(super) fn parse(sources: &str, scope: &str) -> Option<Self> {
-        let single = match sources {
-            "files" => Some(Source::Files),
-            "network" => Some(Source::Network),
-            "both" => None,
+        let sources = match sources {
+            "files" => Sources::Trial(Some(Source::Files)),
+            "network" => Sources::Trial(Some(Source::Network)),
+            "both" => Sources::Trial(None),
             _ => return None,
         };
+        Self::with_scope(sources, scope)
+    }
+
+    pub(super) fn history(scope: &str) -> Option<Self> {
+        Self::with_scope(Sources::Permissions, scope)
+    }
+
+    fn with_scope(sources: Sources, scope: &str) -> Option<Self> {
         let scope = if scope == "all" {
             Scope::All
         } else if let Some(parent) = scope.strip_prefix("children:") {
             Scope::Children(parent.parse().ok()?)
-        } else {
+        } else if matches!(sources, Sources::Trial(_)) {
             Scope::One(scope.parse().ok()?)
+        } else {
+            return None;
         };
         Some(Self {
-            single,
+            sources,
             scope,
             flush_ticks: 60,
         })
+    }
+
+    pub(super) fn trial(self) -> bool {
+        matches!(self.sources, Sources::Trial(_))
     }
 
     /// The grants and archives are siblings of files. Owning just a fresh
@@ -66,6 +86,9 @@ impl Request {
         path: &Path,
         record: impl FnOnce(&Directory, &mut bool) -> io::Result<()>,
     ) -> io::Result<()> {
+        let Sources::Trial(single) = self.sources else {
+            return Err(io::ErrorKind::InvalidInput.into());
+        };
         if path.file_name() != Some(std::ffi::OsStr::new("files")) {
             return Err(io::ErrorKind::InvalidInput.into());
         }
@@ -86,7 +109,7 @@ impl Request {
             // The recording and both writers have dropped, even on a partial start.
             let mut failed = false;
             for source in [Source::Files, Source::Network] {
-                if self.single.is_none_or(|only| only == source) {
+                if single.is_none_or(|only| only == source) {
                     failed |= Store::revoke_minutes_in(&directory, source).is_err();
                 }
             }
@@ -101,19 +124,24 @@ impl Request {
 
     pub(super) fn start(
         self,
-        parent: &Directory,
+        directory: &Directory,
         path: &Path,
         run: AppendPosition,
         now: &ClockReading,
     ) -> io::Result<Box<Capture>> {
         let grant = |source| {
-            if self.single.is_some_and(|only| only != source) {
+            let Sources::Trial(single) = self.sources else {
+                return Ok(0);
+            };
+            if single.is_some_and(|only| only != source) {
                 return Ok(0);
             }
-            Store::grant_trial(parent, source, now)
+            Store::grant_trial(directory, source, now)
                 .map_err(|error| io::Error::other(format!("descriptor grant: {error:?}")))
         };
-        let metadata = parent.file().metadata()?;
+        // Bind a trial to its newly created parent. Bind history to the
+        // recording whose exclusive lock the ordinary appender holds.
+        let metadata = directory.file().metadata()?;
         let start = Start {
             device: metadata.dev(),
             inode: metadata.ino(),
@@ -127,7 +155,7 @@ impl Request {
             },
             flush_ticks: self.flush_ticks,
         };
-        let (worker, socket) = Worker::start(path, &start)?;
+        let (worker, socket) = Worker::start(path, &start, self.sources)?;
         let family = match self.scope {
             Scope::Children(id) => Some((
                 id,
@@ -135,17 +163,26 @@ impl Request {
             )),
             Scope::All | Scope::One(_) => None,
         };
-        Capture::new(worker, socket, Encoder::new(run.boot, start.only), family)
+        Capture::new(
+            worker,
+            socket,
+            Encoder::new(run.boot, start.only),
+            family,
+            self.sources,
+        )
     }
 }
 
 const DEADLINE: Duration = Duration::from_secs(10);
+// The desktop gives the process group five seconds. Reserve a second each
+// for stopping a stuck sender, reaping the worker and ordinary shutdown.
+const HISTORY_DRAIN: Duration = Duration::from_secs(2);
 const BUFFERS: usize = 4;
 
 struct Worker(Child);
 
 impl Worker {
-    fn start(path: &Path, start: &Start) -> io::Result<(Self, UnixStream)> {
+    fn start(path: &Path, start: &Start, sources: Sources) -> io::Result<(Self, UnixStream)> {
         let (mut socket, peer) = UnixStream::pair()?;
         peer.set_read_timeout(Some(Duration::from_secs(1)))?;
         socket.set_read_timeout(Some(DEADLINE))?;
@@ -154,7 +191,10 @@ impl Worker {
             .args([
                 "--build",
                 &format!("{:016x}", collector::recording::BUILD),
-                "--descriptor-worker",
+                match sources {
+                    Sources::Trial(_) => "--descriptor-worker",
+                    Sources::Permissions => "--process-history-worker",
+                },
             ])
             .current_dir(path.parent().ok_or(io::ErrorKind::InvalidInput)?)
             .stdin(Stdio::from(OwnedFd::from(peer.try_clone()?)))
@@ -207,6 +247,7 @@ impl Drop for Worker {
 
 pub(super) struct Capture {
     worker: Worker,
+    sources: Sources,
     encoder: Encoder,
     family: Option<(NonZeroU64, i32)>,
     free: Receiver<Vec<u8>>,
@@ -222,6 +263,7 @@ impl Capture {
         socket: UnixStream,
         encoder: Encoder,
         family: Option<(NonZeroU64, i32)>,
+        sources: Sources,
     ) -> io::Result<Box<Self>> {
         let (release, free) = mpsc::sync_channel(BUFFERS);
         for _ in 0..BUFFERS {
@@ -235,6 +277,7 @@ impl Capture {
             .spawn(move || send(socket, &pending, &release))?;
         Ok(Box::new(Self {
             worker,
+            sources,
             encoder,
             family,
             free,
@@ -300,8 +343,22 @@ impl Capture {
         Ok(())
     }
 
-    pub(super) fn finish(mut self: Box<Self>) -> io::Result<()> {
-        let deadline = Instant::now() + DEADLINE;
+    pub(super) fn finish(self: Box<Self>) -> io::Result<()> {
+        if matches!(self.sources, Sources::Trial(_)) {
+            return self.drain();
+        }
+        if let Err(error) = self.drain() {
+            diagnostics::error(format_args!("collector: process history failed: {error}"));
+        }
+        Ok(())
+    }
+
+    fn drain(mut self: Box<Self>) -> io::Result<()> {
+        let deadline = Instant::now()
+            + match self.sources {
+                Sources::Trial(_) => DEADLINE,
+                Sources::Permissions => HISTORY_DRAIN,
+            };
         self.queue.take();
         self.sender
             .as_ref()
@@ -399,6 +456,29 @@ fn send(
 #[cfg(test)]
 #[path = "../allocator_count.rs"]
 mod allocator_count;
+
+#[test]
+fn process_history_stops_a_stalled_private_worker_before_the_desktop_deadline() {
+    // A worker that finishes in four seconds would succeed with the ten-second
+    // trial limit. The live supervisor must time it out and reap it instead.
+    let child = Command::new("/bin/sleep").arg("4").spawn().unwrap();
+    let (socket, mut peer) = UnixStream::pair().unwrap();
+    let capture = Capture::new(
+        Worker(child),
+        socket,
+        Encoder::new(1, None),
+        None,
+        Sources::Permissions,
+    )
+    .unwrap();
+
+    let result = capture.drain();
+
+    assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
+    let mut bytes = Vec::new();
+    peer.read_to_end(&mut bytes).unwrap();
+    assert_eq!(bytes, [0; 8]);
+}
 
 #[test]
 fn descriptor_trials_transfer_and_recycle_buffers_without_allocating() {

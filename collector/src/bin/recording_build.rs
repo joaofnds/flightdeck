@@ -44,9 +44,13 @@ fn main() -> ExitCode {
     #[cfg(feature = "incident-probe")]
     if let [flag, _, mode] = &arguments[..]
         && flag == "--build"
-        && mode == "--descriptor-worker"
+        && matches!(
+            mode.as_str(),
+            "--descriptor-worker" | "--process-history-worker"
+        )
     {
-        return descriptors::run().map_or_else(|error| failed(&error), |()| ExitCode::SUCCESS);
+        return descriptors::run(mode == "--process-history-worker")
+            .map_or_else(|error| failed(&error), |()| ExitCode::SUCCESS);
     }
     let build = match parsed(&arguments) {
         Ok(build) => build,
