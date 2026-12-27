@@ -568,6 +568,15 @@ one deletion, then confirms deletion of file history. After the other two childr
 `prior` and `continued` show only socket history, from before and after deletion.
 The reply contains states and counts only. The check removes its recording.
 
+Run `target/debug/flightctl --descriptor-trial withdraw-network --command page`
+with the same helpers to turn off internet socket history during recording.
+The trial waits for both sources to save, then confirms deletion during
+the next unsaved minute. The open card must lose access to socket details.
+After restart and process exit, the trial checks each second around
+confirmation for uninterrupted file history. The file lists grow from five
+entries to six before withdrawal and seven afterward. They still include
+the local Unix socket path. Internet endpoints and listeners stay unavailable.
+
 To check retention separately, run `target/debug/flightctl --descriptor-trial retention --command page`
 with the same helpers. Allow about 90 seconds. The trial shortens retention
 from two minutes to one in Settings. It checks that both lists on the older

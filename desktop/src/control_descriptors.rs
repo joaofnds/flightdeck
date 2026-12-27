@@ -33,23 +33,32 @@ pub(super) fn during(
     verify_lists(pages, &mut view, opened, pairs, &concealed)
 }
 
-pub(super) fn sockets_after_deletion(
+pub(super) fn after_deletion(
     pages: &mut Pages,
     opened: &Opened,
     pairs: usize,
+    remaining: Source,
 ) -> io::Result<()> {
     let mut view = window(pages)?;
     let concealed = pages.answer("page");
-    if view.debug_bounds("Reveal files").is_some() {
+    let (hidden, list, count) = match remaining {
+        Source::Files => (["Reveal sockets", "Hide sockets"], &opened.files, 5 + pairs),
+        Source::Network => (["Reveal files", "Hide files"], &opened.network, 3 + pairs),
+    };
+    if hidden
+        .iter()
+        .any(|label| view.debug_bounds(label).is_some())
+        || view.debug_bounds(WRONG).is_some()
+        || ROWS.iter().any(|label| view.debug_bounds(label).is_some())
+    {
         return Err(Error::other(
-            "deleted file history still has a reveal control",
+            "deleted history still has controls or visible rows",
         ));
     }
-    let rows = opened
-        .network
-        .get(..3 + pairs)
-        .ok_or_else(|| Error::other("missing child sockets"))?;
-    verify_rows(pages, &mut view, Source::Network, rows, &concealed)
+    let rows = list
+        .get(..count)
+        .ok_or_else(|| Error::other("missing child handles"))?;
+    verify_rows(pages, &mut view, remaining, rows, &concealed)
 }
 
 pub(super) fn verify(pages: &mut Pages, trial: &Trial) -> io::Result<String> {

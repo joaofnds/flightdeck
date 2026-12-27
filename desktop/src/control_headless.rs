@@ -120,7 +120,7 @@ pub fn run_trial(mode: &str) -> Result<(), String> {
         };
         return writeln!(io::stdout().lock(), "{answer}").map_err(|error| error.to_string());
     }
-    if matches!(mode, "settings" | "retention") {
+    if matches!(mode, "settings" | "retention" | "withdraw-network") {
         let answer = history::run(mode)?;
         return writeln!(io::stdout().lock(), "{answer}").map_err(|error| error.to_string());
     }

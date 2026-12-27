@@ -69,15 +69,25 @@ impl Session<'_> {
         .map_err(|error| error.to_string())
     }
 
-    pub fn change_first(&mut self) -> Result<(), String> {
+    pub fn add_first_pair(&mut self) -> Result<(), String> {
         self.workers[0]
             .add_pair()
-            .map_err(|error| error.to_string())?;
-        if cfg!(debug_assertions) {
-            for (child, worker) in self.children.iter_mut().zip(&mut self.workers) {
-                child.opened =
-                    Some(Opened::request(&mut worker.control).map_err(|error| error.to_string())?);
-            }
+            .map_err(|error| error.to_string())
+    }
+
+    pub fn change_first(&mut self) -> Result<(), String> {
+        self.add_first_pair()?;
+        self.finish_changes(0)?;
+        self.finish_changes(1)
+    }
+
+    // Asking for the exact handles ends this child's command loop.
+    pub fn finish_changes(&mut self, index: usize) -> Result<(), String> {
+        if cfg!(debug_assertions) && self.children[index].opened.is_none() {
+            self.children[index].opened = Some(
+                Opened::request(&mut self.workers[index].control)
+                    .map_err(|error| error.to_string())?,
+            );
         }
         Ok(())
     }

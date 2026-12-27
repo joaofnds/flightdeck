@@ -301,6 +301,33 @@ mod automation {
 
     #[test]
     #[ignore = "requires the incident-probe collector beside flightdeck"]
+    fn the_recorder_keeps_only_the_requested_histories_after_the_child_exits_with_network_off() {
+        // Withdraw socket history during an unsaved minute. Revisit the saved,
+        // pending and subsequent file lists after a restart and process exit.
+        let before = held_descriptors_counts(9, 5);
+        let files_only = |files, listeners| {
+            let mut detail = held_descriptors_counts(files, listeners);
+            detail["network"] = serde_json::json!({"status":"Denied"});
+            detail
+        };
+        let saved = files_only(5, 1);
+        let continued = files_only(7, 3);
+
+        let reply = held_descriptors_history("withdraw-network");
+
+        assert_eq!(
+            reply,
+            serde_json::json!({"ok":true, "result":{
+                "before":before, "held":files_only(9, 5),
+                "remaining":{"files":"on","network":"off"},
+                "saved":saved, "pending":files_only(6, 2),
+                "continued":continued, "restarted":continued
+            }})
+        );
+    }
+
+    #[test]
+    #[ignore = "requires the incident-probe collector beside flightdeck"]
     fn the_recorder_keeps_only_the_requested_histories_after_the_child_exits_and_data_ages() {
         // Check that shortening retention expires both lists on a held card.
         // Restore the period and reopen the newer card after both children exit.

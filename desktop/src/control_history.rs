@@ -11,6 +11,8 @@ use std::time::{Duration, SystemTime};
 
 #[path = "control_history_retention.rs"]
 mod retention;
+#[path = "control_history_withdrawal.rs"]
+mod withdrawal;
 
 struct Observed {
     first: u64,
@@ -28,10 +30,12 @@ struct Minute {
 pub(super) fn run(mode: &str) -> Result<String, String> {
     crate::render_evidence::silence();
     log::set_max_level(log::LevelFilter::Error);
-    if mode == "retention" {
-        return retention::run();
+    match mode {
+        "retention" => retention::run(),
+        "withdraw-network" => withdrawal::run(),
+        "settings" => crate::descriptor_trial::settings(inspect, after_exit),
+        _ => Err("unknown process history trial".into()),
     }
-    crate::descriptor_trial::settings(inspect, after_exit)
 }
 
 fn inspect(session: &mut Session<'_>) -> Result<Observed, String> {
@@ -201,8 +205,13 @@ fn after_exit(children: &[Recorded; 2], observed: Observed) -> Result<String, St
                 return Err("revoked file history still available".into());
             }
             if let Some(opened) = &child.opened {
-                super::descriptors::sockets_after_deletion(&mut pages, opened, count)
-                    .map_err(|error| error.to_string())?;
+                super::descriptors::after_deletion(
+                    &mut pages,
+                    opened,
+                    count,
+                    super::Source::Network,
+                )
+                .map_err(|error| error.to_string())?;
             }
             sockets.push(detail["network"].take());
         }
