@@ -301,6 +301,26 @@ mod automation {
 
     #[test]
     #[ignore = "requires the incident-probe collector beside flightdeck"]
+    fn the_recorder_keeps_only_the_requested_histories_after_the_child_exits_and_data_ages() {
+        // Check that shortening retention expires both lists on a held card.
+        // Restore the period and reopen the newer card after both children exit.
+        let expired = serde_json::json!({"status":"Expired"});
+        let recent = held_descriptors_counts(6, 2);
+
+        let reply = held_descriptors_history("retention");
+
+        assert_eq!(
+            reply,
+            serde_json::json!({"ok":true, "result":{
+                "before":held_descriptors_counts(5, 1),
+                "expired":{"files":expired, "network":expired},
+                "retained":recent, "reopened":recent
+            }})
+        );
+    }
+
+    #[test]
+    #[ignore = "requires the incident-probe collector beside flightdeck"]
     fn the_recorder_keeps_only_the_requested_histories_after_the_child_exits_and_restarts() {
         // A third child starts and exits within the unsaved minute. Check
         // its card between two holds where only the other children exist.

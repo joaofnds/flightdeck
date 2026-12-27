@@ -1,8 +1,8 @@
 //! Two controlled children outlive the first recording process. The
 //! restarted app sees the same recording and no inherited desktop state.
 use super::{
-    DirBuilder, DirBuilderExt, Opened, Recorded, Worker, controlled, create_recording_child,
-    recorded_identity, recorded_live_published, recorded_points,
+    DirBuilder, DirBuilderExt, Opened, PathBuf, Recorded, Worker, controlled,
+    create_recording_child, recorded_identity, recorded_live_published, recorded_points,
 };
 
 pub(crate) struct Session<'a> {
@@ -83,13 +83,17 @@ impl Session<'_> {
     }
 
     pub fn published(&self) -> Result<[usize; 2], String> {
+        Ok(self.batches()?.each_ref().map(Vec::len))
+    }
+
+    pub fn batches(&self) -> Result<[Vec<PathBuf>; 2], String> {
         let parent = self.children[0]
             .path
             .parent()
             .ok_or("missing history folder")?;
-        let count =
+        let list =
             |name| recorded_live_published(&parent.join(name)).map_err(|error| error.to_string());
-        Ok([count("trial-paths")?, count("trial-peers")?])
+        Ok([list("trial-paths")?, list("trial-peers")?])
     }
 
     pub fn latest(&self) -> Result<u64, String> {

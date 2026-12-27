@@ -237,8 +237,8 @@ fn recorded_wait(process: &mut Child, batches: usize) -> io::Result<()> {
         if start.elapsed() >= WITHIN || process.try_wait()?.is_some() {
             break;
         }
-        if recorded_live_published(&root.join("trial-paths"))? >= batches
-            && recorded_live_published(&root.join("trial-peers"))? >= batches
+        if recorded_live_published(&root.join("trial-paths"))?.len() >= batches
+            && recorded_live_published(&root.join("trial-peers"))?.len() >= batches
         {
             return Ok(());
         }
@@ -249,20 +249,24 @@ fn recorded_wait(process: &mut Child, batches: usize) -> io::Result<()> {
 
 // A completed batch has a decimal name. The grant and staging file do not.
 // The short trials save up to ten batches. Settings saves by the minute.
-fn recorded_live_published(path: &std::path::Path) -> io::Result<usize> {
+fn recorded_live_published(path: &std::path::Path) -> io::Result<Vec<PathBuf>> {
     let entries = match std::fs::read_dir(path) {
         Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(0),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(error),
     };
-    let mut count = 0;
-    for entry in entries.take(16) {
-        let name = entry?.file_name();
+    let mut batches = Vec::new();
+    for (index, entry) in entries.take(17).enumerate() {
+        if index == 16 {
+            return Err(io::Error::other("too many entries in the trial archive"));
+        }
+        let entry = entry?;
+        let name = entry.file_name();
         if name.as_encoded_bytes().iter().all(u8::is_ascii_digit) {
-            count += 1;
+            batches.push(entry.path());
         }
     }
-    Ok(count)
+    Ok(batches)
 }
 
 // A fresh trial has just one run. Resolve its ticks on disk even when a

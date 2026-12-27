@@ -120,8 +120,8 @@ pub fn run_trial(mode: &str) -> Result<(), String> {
         };
         return writeln!(io::stdout().lock(), "{answer}").map_err(|error| error.to_string());
     }
-    if mode == "settings" {
-        let answer = history::run()?;
+    if matches!(mode, "settings" | "retention") {
+        let answer = history::run(mode)?;
         return writeln!(io::stdout().lock(), "{answer}").map_err(|error| error.to_string());
     }
     if mode == "recorder-children" {
@@ -238,12 +238,16 @@ fn trial_open(trial: &Recorded, time: u64) -> Result<Pages, String> {
 }
 
 fn trial_recorded(trial: &Recorded, time: u64, pairs: usize) -> Result<serde_json::Value, String> {
+    trial_counts(&mut trial_checked(trial, time, pairs)?)
+}
+
+fn trial_checked(trial: &Recorded, time: u64, pairs: usize) -> Result<Pages, String> {
     let mut pages = trial_open(trial, time)?;
     if let Some(opened) = &trial.opened {
         descriptors::during(&mut pages, time, &trial.key, opened, pairs)
             .map_err(|error| error.to_string())?;
     }
-    trial_counts(&mut pages)
+    Ok(pages)
 }
 
 fn trial_during() -> Result<String, String> {

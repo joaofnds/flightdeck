@@ -9,6 +9,9 @@ use crate::live_launch;
 use serde_json::{Value, json};
 use std::time::{Duration, SystemTime};
 
+#[path = "control_history_retention.rs"]
+mod retention;
+
 struct Observed {
     first: u64,
     last: u64,
@@ -22,9 +25,12 @@ struct Minute {
     child: Recorded,
 }
 
-pub(super) fn run() -> Result<String, String> {
+pub(super) fn run(mode: &str) -> Result<String, String> {
     crate::render_evidence::silence();
     log::set_max_level(log::LevelFilter::Error);
+    if mode == "retention" {
+        return retention::run();
+    }
     crate::descriptor_trial::settings(inspect, after_exit)
 }
 
