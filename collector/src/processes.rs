@@ -20,7 +20,8 @@ pub struct Usage {
     pub system_ns: u64,
     pub energy_nj: u64,
     pub instructions: u64,
-    pub super_instructions: u64,
+    /// The part of its user and system time it spent on the Mac's fastest cores.
+    pub fastest_ns: u64,
     pub cycles: u64,
     pub idle_wakeups: u64,
     pub interrupt_wakeups: u64,
@@ -173,6 +174,8 @@ const _: () = assert!(offset_of!(RusageInfoV6, diskio_bytesread) == 144);
 const _: () = assert!(offset_of!(RusageInfoV6, diskio_byteswritten) == 152);
 const _: () = assert!(offset_of!(RusageInfoV6, instructions) == 248);
 const _: () = assert!(offset_of!(RusageInfoV6, cycles) == 256);
+const _: () = assert!(offset_of!(RusageInfoV6, user_ptime) == 304);
+const _: () = assert!(offset_of!(RusageInfoV6, system_ptime) == 312);
 const _: () = assert!(offset_of!(RusageInfoV6, pinstructions) == 320);
 const _: () = assert!(offset_of!(RusageInfoV6, energy_nj) == 336);
 
@@ -439,6 +442,11 @@ fn usage_of(timebase: Timebase, usage: &RusageInfoV6, overflow: &mut UsageOverfl
     let start = timebase.checked_nanoseconds(usage.proc_start_abstime);
     let user = timebase.checked_nanoseconds(usage.user_time);
     let system = timebase.checked_nanoseconds(usage.system_time);
+    // Each half rounds down on its own, as the user and the system time do, so the part never
+    // passes the whole.
+    let user_fastest = timebase.checked_nanoseconds(usage.user_ptime);
+    let system_fastest = timebase.checked_nanoseconds(usage.system_ptime);
+    let fastest = user_fastest.and_then(|user| user.checked_add(system_fastest?));
     *overflow = UsageOverflow {
         start: start.is_none(),
         user: user.is_none(),
@@ -453,7 +461,7 @@ fn usage_of(timebase: Timebase, usage: &RusageInfoV6, overflow: &mut UsageOverfl
         system_ns: system.unwrap_or(u64::MAX),
         energy_nj: usage.energy_nj,
         instructions: usage.instructions,
-        super_instructions: usage.pinstructions,
+        fastest_ns: fastest.unwrap_or(u64::MAX),
         cycles: usage.cycles,
         idle_wakeups: usage.pkg_idle_wkups,
         interrupt_wakeups: usage.interrupt_wkups,
@@ -755,6 +763,25 @@ mod tests {
         assert!(!overflow.start);
         assert_eq!(usage.system_ns, 51);
         assert_eq!(usage.awake_ns_at_start, 30);
+    }
+
+    #[test]
+    fn the_time_on_the_fastest_cores_adds_the_user_and_the_system_part() {
+        // Goal: the time on the fastest cores covers both halves of the CPU time, as CPU time
+        // itself does, and a sum or a conversion past the limit is never a small number.
+        // Method: convert three-nanosecond ticks of each half, then of halves too large to add.
+        // SAFETY: the native layout contains only integers and byte arrays.
+        let mut raw = unsafe { std::mem::zeroed::<RusageInfoV6>() };
+        raw.user_ptime = 11;
+        raw.system_ptime = 6;
+        let mut overflow = UsageOverflow::default();
+
+        let both = usage_of(Timebase::OVERFLOWING_TICKS, &raw, &mut overflow);
+        raw.user_ptime = u64::MAX;
+        let beyond = usage_of(Timebase::OVERFLOWING_TICKS, &raw, &mut overflow);
+
+        assert_eq!(both.fastest_ns, 51);
+        assert_eq!(beyond.fastest_ns, u64::MAX);
     }
 
     #[test]

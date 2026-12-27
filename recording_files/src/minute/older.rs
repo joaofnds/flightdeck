@@ -21,8 +21,10 @@ use crate::convert::{u32_from_usize, u64_from_usize, usize_from_u32};
 use crate::exit::ExitEvidence;
 use crate::machine::Kind;
 use crate::open_file::{DecodedEvent, FileCoalition, FileProcess, FileProgram, OpenTables, Rows};
-use crate::second::{Absence, Attribution, ProcessIdentity};
-use crate::summary::{AppSecond, MEASURES};
+use crate::second::{
+    Absence, Attribution, COALITION_FASTEST_NS, PROCESS_READINGS, ProcessIdentity,
+};
+use crate::summary::{AppSecond, MEASURES, MEASURES_LATER};
 use crate::varint::Cursor;
 
 pub const OLDER_MAGIC: [u8; 8] = *b"FDMINUT4";
@@ -35,8 +37,8 @@ pub mod ids {
     use super::RowKind;
     use crate::convert::u64_from_usize;
     use crate::minute::ids::{self, Column};
-    use crate::second::{COALITION_READINGS, PROCESS_READINGS, Series};
-    use crate::summary::MEASURES;
+    use crate::second::{FASTEST_NS, Series};
+    use crate::summary::MEASURES_LATER;
 
     pub const APPS: u64 = 1 << 56;
     pub const GROUPS: u64 = (1 << 56) | 1;
@@ -53,6 +55,7 @@ pub mod ids {
     /// The seconds of each process group under measure `measure`.
     #[must_use]
     pub fn group_seconds(measure: usize) -> u64 {
+        assert!(measure < MEASURES_LATER);
         (5 << 56) | (2 << 16) | u64_from_usize(measure)
     }
 
@@ -82,6 +85,7 @@ pub mod ids {
 
     #[must_use]
     pub fn values(kind: RowKind, reading: usize) -> u64 {
+        assert!(reading < super::readings(kind));
         presence(kind) | (1 << 16) | u64_from_usize(reading)
     }
 
@@ -114,24 +118,32 @@ pub mod ids {
         if let Some(series) = machine_of(id) {
             return Some(Column::Machine(series.reading));
         }
-        if let Some(measure) = (0..MEASURES.len()).find(|&measure| group_seconds(measure) == id) {
+        if let Some(measure) = (0..MEASURES_LATER).find(|&measure| group_seconds(measure) == id) {
             return Some(Column::GroupSums(measure));
         }
-        [
-            (RowKind::Process, PROCESS_READINGS),
-            (RowKind::Coalition, COALITION_READINGS),
-        ]
-        .into_iter()
-        .find_map(|(kind, readings)| {
-            if presence(kind) == id {
-                return Some(Column::RowSeconds(kind));
-            }
-            if absences(kind) == id {
-                return Some(Column::RowStatuses(kind));
-            }
-            let reading = (0..readings).find(|&reading| values(kind, reading) == id)?;
-            Some(Column::RowValues(kind, reading))
-        })
+        [RowKind::Process, RowKind::Coalition]
+            .into_iter()
+            .find_map(|kind| {
+                if presence(kind) == id {
+                    return Some(Column::RowSeconds(kind));
+                }
+                if absences(kind) == id {
+                    return Some(Column::RowStatuses(kind));
+                }
+                let reading =
+                    (0..super::readings(kind)).find(|&reading| values(kind, reading) == id)?;
+                // Instructions run on the fastest cores stood where the time on them does.
+                let kept = kind == RowKind::Coalition || reading != FASTEST_NS;
+                kept.then_some(Column::RowValues(kind, reading))
+            })
+    }
+}
+
+/// How many readings a row of `kind` had.
+pub(super) fn readings(kind: RowKind) -> usize {
+    match kind {
+        RowKind::Process => PROCESS_READINGS,
+        RowKind::Coalition => COALITION_FASTEST_NS,
     }
 }
 
@@ -519,7 +531,7 @@ fn index_in(value: i64, count: usize) -> Result<usize, Refusal> {
 /// coalition.
 const SPAN_BITS: u32 = 3;
 const COALITION_BIT: u32 = 23;
-const _: () = assert!(3 + 2 * MEASURES.len() == 23);
+const _: () = assert!(3 + 2 * MEASURES_LATER == 23);
 const _: () = assert!(SPANS <= 8);
 
 /// Reads into `members` the members a column gives each process group: each process or coalition,

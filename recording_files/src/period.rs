@@ -22,7 +22,7 @@ use crate::lines::{LINE_INSTANCES_MAX, LineCode};
 use crate::machine::Kind;
 use crate::minute::SpanTotals;
 use crate::read_at::ReadAt;
-use crate::summary::{AppSummary, LineSummary, MEASURES};
+use crate::summary::{AppSummary, LATER_MEMBERS, LineSummary, MEASURES, MEASURES_LATER};
 use crate::varint::{Cursor, Writer};
 use crate::{ReadError, Refusal};
 use lines::{LineCodes, LineShape};
@@ -1051,10 +1051,11 @@ impl PeriodFile {
         if MEASURES[measure].kind == Kind::Counter {
             self.elapsed_prepare(source)?;
         }
+        let kept = self.holds_measure(level, measure);
         let shape = RowShape {
             period: self.period,
             level,
-            measure,
+            measure: if kept { measure } else { LATER_MEMBERS },
             totals: self.header.totals(self.period, level),
             ticks: &self.ticks,
         };
@@ -1076,10 +1077,23 @@ impl PeriodFile {
             };
             let kind = usize::from(groups);
             self.rows[kind].read(&mut file, (row, counts[kind]), shape, &mut self.codes)?;
-            self.codes
-                .summaries(shape, |span, summary| each(owner, span, summary))?;
+            self.codes.summaries(shape, |span, summary| {
+                if kept {
+                    each(owner, span, summary);
+                } else {
+                    each(owner, span, &summary.unread(shape.totals[span].elapsed_ns));
+                }
+            })?;
         }
         Ok(())
+    }
+
+    /// Whether the file is of a version that kept the summaries of measure `measure` at `level`.
+    fn holds_measure(&self, level: Level, measure: usize) -> bool {
+        let mut columns = OWNER_GROUPS
+            .map(|groups| ids::owner(level, groups, measure, 0))
+            .into_iter();
+        measure < MEASURES_LATER || columns.any(|id| self.columns.entry(id).is_some())
     }
 
     /// The Apps, or where `groups` the process groups, the file keeps.

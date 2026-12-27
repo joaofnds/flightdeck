@@ -11,7 +11,10 @@ use crate::bounds::{
 };
 use crate::convert::usize_from_u32;
 use crate::read_at::ReadAt;
-use crate::second::{COALITION_READINGS, PROCESS_GAUGE_FIRST, PROCESS_READINGS};
+use crate::second::{
+    COALITION_CPU_NS, COALITION_FASTEST_NS, COALITION_READINGS, FASTEST_NS, PROCESS_GAUGE_FIRST,
+    PROCESS_READINGS, SYSTEM_NS, USER_NS,
+};
 use crate::sparse::Codes;
 use crate::{ReadError, Refusal};
 
@@ -23,18 +26,20 @@ pub enum RowKind {
 }
 
 impl RowKind {
-    fn readings(self) -> usize {
-        match self {
-            Self::Process => PROCESS_READINGS,
-            Self::Coalition => COALITION_READINGS,
-        }
-    }
-
     /// The most rows of the kind a file holds, and the most one second does.
     fn rows_max(self) -> [usize; 2] {
         match self {
             Self::Process => [PROCESS_ROWS_MAX, SECOND_PROCESSES_MAX],
             Self::Coalition => [COALITION_ROWS_MAX, SECOND_COALITIONS_MAX],
+        }
+    }
+
+    /// The part of its CPU time an owner spent on the Mac's fastest cores, which Flightdeck 0.8.19
+    /// and before did not record, and the readings of that CPU time.
+    fn part(self) -> (usize, &'static [usize]) {
+        match self {
+            Self::Process => (FASTEST_NS, &[USER_NS, SYSTEM_NS]),
+            Self::Coalition => (COALITION_FASTEST_NS, &[COALITION_CPU_NS]),
         }
     }
 
@@ -95,7 +100,7 @@ impl MinuteFile {
             (Format::Older, _) => {
                 statuses.resize(rows, RowStatus::default());
                 let column = self.column(source, older::ids::absences(kind))?;
-                older::absences_decode(column, kind.readings(), statuses)?;
+                older::absences_decode(column, older::readings(kind), statuses)?;
                 if kind == RowKind::Process {
                     let column = self.column(source, older::ids::ATTRIBUTIONS)?;
                     older::attributions_decode(column, statuses)?;
@@ -116,7 +121,21 @@ impl MinuteFile {
                 statuses_read(codes, reader, rows, statuses)?;
             }
         }
+        if !self.holds_part(kind) {
+            let (part, cpu) = kind.part();
+            for status in statuses {
+                status.withhold_part(part, cpu);
+            }
+        }
         Ok(())
+    }
+
+    /// Whether the file holds what part of its CPU time each owner of `kind` spent on the fastest
+    /// cores.
+    fn holds_part(&self, kind: RowKind) -> bool {
+        let (part, _) = kind.part();
+        let column = ids::row_values(kind, part);
+        self.format == Format::Current && self.columns.entry(column).is_some()
     }
 
     /// Hands `each` the value of reading `reading` of each row of `placed`, by the row's place,
@@ -128,6 +147,10 @@ impl MinuteFile {
         placed: &RowsPlaced,
         mut each: impl FnMut(usize, Option<i64>),
     ) -> Result<(), ReadError> {
+        if reading == kind.part().0 && !self.holds_part(kind) {
+            (0..placed.statuses.len()).for_each(|place| each(place, None));
+            return Ok(());
+        }
         let id = match self.format {
             Format::Older => older::ids::values(kind, reading),
             Format::Current => ids::row_values(kind, reading),

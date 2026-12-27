@@ -10,9 +10,9 @@ use crate::lines::LineCode;
 use crate::machine::Kind;
 use crate::minute::{Observed, RowKind};
 use crate::read::Evidence;
-use crate::second::{COALITION_READINGS, PROCESS_READINGS, Series};
+use crate::second::{COALITION_FASTEST_NS, FASTEST_NS, PROCESS_READINGS, Series};
 use crate::steps::{MEASURE_STEPS, gauge_kept, sum_kept};
-use crate::summary::{AppSummary, LineSummary, MEASURES};
+use crate::summary::{AppSummary, LineSummary, MEASURES, MEASURES_LATER};
 use crate::test_files::{EVERY_ITEM_OLDER, EVERY_ITEM_OPEN, columns_of, columns_written};
 
 fn open_file() -> DecodedFile {
@@ -221,15 +221,21 @@ fn each_column_id_of_an_older_minute_names_what_reads_it_now() {
             Column::Machine(30),
         ),
     ];
-    for (kind, readings) in [(Process, PROCESS_READINGS), (Coalition, COALITION_READINGS)] {
+    // A coalition's last reading came later, and a process's place of the time on the fastest
+    // cores held the instructions run there.
+    for (kind, readings) in [
+        (Process, PROCESS_READINGS),
+        (Coalition, COALITION_FASTEST_NS),
+    ] {
         made.push((older_ids::presence(kind), Column::RowSeconds(kind)));
         made.push((older_ids::absences(kind), Column::RowStatuses(kind)));
-        made.extend((0..readings).map(|reading| {
+        let taken = (0..readings).filter(|&reading| kind == Coalition || reading != FASTEST_NS);
+        made.extend(taken.map(|reading| {
             let id = older_ids::values(kind, reading);
             (id, Column::RowValues(kind, reading))
         }));
     }
-    made.extend((0..MEASURES.len()).map(|measure| {
+    made.extend((0..MEASURES_LATER).map(|measure| {
         (
             older_ids::group_seconds(measure),
             Column::GroupSums(measure),
@@ -239,6 +245,7 @@ fn each_column_id_of_an_older_minute_names_what_reads_it_now() {
     for (id, column) in made {
         assert_eq!(older_ids::column_of(id), Some(column), "{id:#x}");
     }
-    let unread = [2 << 56, 3 << 56, 42 << 56];
-    assert_eq!(unread.map(older_ids::column_of), [None; 3]);
+    let instructions = older_ids::values(Process, FASTEST_NS);
+    let unread = [2 << 56, 3 << 56, 42 << 56, instructions];
+    assert_eq!(unread.map(older_ids::column_of), [None; 4]);
 }

@@ -126,9 +126,9 @@ Each tick reads what the collector reads (docs/collector.md, One tick). One seco
 - **Each process the tick read, live or exited during the tick:**
   - its index in the file's process table;
   - **its readings, each with its own presence:** CPU time (user and system), energy,
-    instructions, super-core instructions, cycles, idle and interrupt wakeups, page-ins, disk bytes
-    read and written, faults, context switches, Mach and Unix system calls, resident memory,
-    memory footprint and threads. A bitmap says which readings are present, and each absent one
+    instructions, the part of its CPU time it spent on the [fastest cores](#fastest), cycles, idle
+    and interrupt wakeups, page-ins, disk bytes read and written, faults, context switches, Mach and
+    Unix system calls, resident memory, memory footprint and threads. A bitmap says which readings are present, and each absent one
     has its reason: refused, gone, another creation under the pid, no baseline, a counter that went
     back, an overflow, an exit whose final usage is not known. Each counter is withheld on its
     own, so a process can have a known CPU change beside a wakeups counter that went back;
@@ -272,6 +272,17 @@ instructions carries digits no page shows and no two seconds share, which compre
 A file an older version wrote holds the digits as they were read. Nothing marks which a file holds,
 since a reader takes either as it is.
 
+<a id="fastest"></a>
+**The time on the fastest cores.** An Apple chip has two or more kinds of core, and macOS counts, in
+each process's usage and in each coalition's, how much of the CPU time went by on its performance
+level 0, which `sysctl hw.perflevel0.name` calls Super on an M5 Pro and Performance on chips before
+it. *Measured* on 2026-12-28 on an M5 Pro with 6 super and 12 performance cores: of 18 busy threads'
+24.1 s of CPU time it gave 8.9 s as spent there, which is 6 cores for 1.5 s, and of a background
+process's none. The time on the other cores is the rest of the CPU time. macOS does not say which
+numbered core a process ran on, so no file does. The reading takes no call of its own, since the
+calls that give the CPU time give it. A process row kept the instructions it ran on those cores in
+its place until 0.8.19, which no page drew.
+
 **Per-process GPU time is not recorded.** The GPU driver names each client only by a process ID,
 which cannot say which process created it after the ID is reused, so the collector keeps it
 unavailable (`collector/src/collector.rs`, `prepare_process_gpu`). Recording it later is a new
@@ -396,7 +407,7 @@ raw_length   u32 little-endian, the piece's decompressed length, at most 256 KiB
 payload      one zstd frame of raw_length bytes, made with ZSTD_compress2
 ```
 
-- The header record comes first: magic `FDOPEN03`, format version, run, part, wall minute, boot,
+- The header record comes first: magic `FDOPEN03`, format version, which is 2, run, part, wall minute, boot,
   the run's retention offset and the machine's facts. The facts are, in order, the model, the
   chip, the architecture, the CPU and GPU core counts, the memory size, the chip's two
   performance levels (each a name and a count of logical CPUs) and the boot's wall time in
@@ -417,6 +428,9 @@ payload      one zstd frame of raw_length bytes, made with ZSTD_compress2
   assume a quarter of processes change at rest, which these counts suggest is high.
 - **Gauges** (resident memory, footprint, threads) are stored as their change since the same
   process's previous second in the file, and as read where the file first names the process.
+- **Version 1**, which 0.8.19 and before wrote, holds a process's super-core instructions where the
+  time on the fastest cores stands now, and nine totals of a coalition rather than ten. A reader
+  skips the first and gives both rows' time on the fastest cores as not read.
 - **A coalition's entry** is item 4 and the coalition's ID where it names no program. Where it
   names one, it is item 12, the ID and the program's index, after that program's own item.
 - **Recovery** reads record by record and stops at the first that fails: a length shorter than its
@@ -566,13 +580,15 @@ bytes and no codes.
    measured, 1 missing, 2 refused and 3 dropped. A combined measure counts the member once, with a
    drop taking precedence over refusal and then absence. A group's members are its processes and the
    coalitions whose program is one of its own. A coalition is a member only under the measures macOS
-   totals, which are CPU, disk, power and idle wakeups, so memory, threads and page-ins count
-   processes alone.
+   totals, which are CPU, the time on either kind of core, disk, power and idle wakeups, so memory,
+   threads and page-ins count processes alone.
 5. <a id="sums"></a>**The sums of a group**, `(11 << 56) | (1 << 32)` with the measure's number, one
    column a measure: what the group's members read together in each second of the file, in the
    measure's step, 0 in a second none was read in. A member adds nothing where one of the measure's
    readings is absent from its row, and, under a counter measure, where its App takes none of its
-   changes, as across an exec. A gauge's level counts there. An App's second is the sum of its
+   changes, as across an exec. A gauge's level counts there. Measure 10 is the time on the
+   [fastest cores](#fastest) and 11 the time on the others, whose sum takes each member's CPU time
+   less its time on the fastest, 0 where rounding puts that below 0. An App's second is the sum of its
    groups', which is exact since each member of an App is in exactly one of its groups.
 6. <a id="machine"></a>**The whole Mac's columns**, `12 << 56` with the reading's code, one column a
    reading: how many instances it has, then for each the numbers it skips after the one before and a
@@ -605,7 +621,9 @@ bytes and no codes.
     the same [length and payload](#optional-exit-evidence) as item 10 of a second, by second and
     then by process.
 12. **The values of the rows**, `| (1 << 32)` with the reading's number, one column a reading: the
-    value of each row that holds it, process by process and each process's by its seconds. *Measured*
+    value of each row that holds it, process by process and each process's by its seconds. The time
+    on the fastest cores is number 18, since 4 names the instructions a file of 0.8.19 and before
+    holds. *Measured*
     in recording-research.md, Compression: data sorted by process first compressed 1.9 to 7.8 times
     better than data sorted by time first.
 13. **The coalitions**, `14 << 56`: each one's id as its change from the one before, then its program
@@ -1032,7 +1050,8 @@ so time without a process still affects the mean of a measured App. A denominato
 cannot establish that the App was idle.
 
 **For each App and each process group, and each measure** (CPU, power, disk read, disk written,
-disk read and written, idle wakeups, page-ins, resident memory, memory footprint, threads):
+disk read and written, idle wakeups, page-ins, resident memory, memory footprint, threads, the time
+on the [fastest cores](#fastest) and the time on the others):
 - **a counter measure** keeps the sum of the App's changes, and the elapsed time of the span's
   seconds in which every member's change was withheld. The mean is the change sum over the span's
   elapsed sum less that withheld time. A second with no elapsed time, such as a run's first tick or
@@ -1098,6 +1117,12 @@ minutes and boots.
 Readers check the current magic and version before decoding a file. Unknown versions
 are unreadable. A new measurement gets a distinct column ID. Absent sensor readings
 remain gaps, and an existing ID never names a different measurement.
+
+A minute, hour or day file 0.8.19 and before wrote has no column for the time on the fastest cores
+or on the others. A read answers those two measures there as readings nobody took, for each App and
+process group in each second or span in which its CPU time says it ran, so a chart breaks its line
+and never draws a core as unused. An hour built from such minutes and newer ones counts the older
+seconds the same way.
 
 An hour past a day old cannot be written again, since its minutes are [gone](#letting-go). So a
 version that changes the hour or day file must go on reading FDHOURF4 and FDDAYFL3, where every
@@ -1193,7 +1218,7 @@ version before it could delete the files of another magic and build them again.
   differ, so the merged highest is the higher of the two, and only a ranking of the biggest is
   answered so. On 2026-12-25, on an M5 Pro, a day of 1,377 programs under four readings took 1.8 s
   of CPU so and 67 s from the rows.
-- **Questions the files keep no sums for.** A minute, hour or day file keeps sums of ten readings
+- **Questions the files keep no sums for.** A minute, hour or day file keeps sums of twelve readings
   for each App and process group. `Points::asking` also takes any other reading a process row
   holds, a process or an executable of every App, or a filter by name or pid. A read answers those
   from the process and coalition rows of the minute files, decoding only the columns of the

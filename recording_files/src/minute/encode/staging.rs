@@ -12,7 +12,7 @@ use crate::convert::{u16_from_usize, u32_from_usize, usize_from_u32};
 use crate::minute::events::ProcessEvent;
 use crate::minute::machine::MachineStaged;
 use crate::minute::status::RowStatus;
-use crate::minute::{coalition_add, member_add};
+use crate::minute::{RowKind, coalition_add, ids, member_add};
 use crate::open_file::{DecodedCoalition, DecodedEvent, DecodedProcess, Rows, Visit};
 use crate::second::{COALITION_READINGS, MachineValue, PROCESS_READINGS, Series, Tick};
 use crate::summary::{AppSecond, MEASURES};
@@ -247,12 +247,13 @@ impl ItemRows {
                 groups: start..self.groups.min(start.strict_add(self.chunk())),
             };
         }
-        let reading = index.strict_sub(sums);
-        if reading < PROCESS_READINGS {
-            Item::Process(reading)
-        } else {
-            Item::Coalition(reading.strict_sub(PROCESS_READINGS))
-        }
+        let place = index.strict_sub(sums);
+        let mut processes = ids::readings_in_order(RowKind::Process).map(Item::Process);
+        let coalitions = ids::readings_in_order(RowKind::Coalition).map(Item::Coalition);
+        let Some(item) = processes.by_ref().chain(coalitions).nth(place) else {
+            unreachable!("a seal counts the readings of a row as it goes over them");
+        };
+        item
     }
 
     /// How many values `item` holds.

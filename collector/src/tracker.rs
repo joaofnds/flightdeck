@@ -921,7 +921,7 @@ impl Tracker {
                         system_ns: 0,
                         energy_nj: 0,
                         instructions: 0,
-                        super_instructions: 0,
+                        fastest_ns: 0,
                         cycles: 0,
                         idle_wakeups: 0,
                         interrupt_wakeups: 0,

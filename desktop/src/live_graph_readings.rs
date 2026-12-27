@@ -186,7 +186,9 @@ fn driver_units(statistic: GpuStatistic) -> Units {
 pub(crate) fn measure_units(index: usize) -> Units {
     match measure(index).name {
         // Nanoseconds of CPU time per second, of which 1e9 keep one core busy.
-        "cpu_ns" | "user_ns" | "system_ns" => Units::of(Format::Cores, 1e9),
+        "cpu_ns" | "user_ns" | "system_ns" | "fastest_ns" | "slower_ns" => {
+            Units::of(Format::Cores, 1e9)
+        }
         "resident_bytes" | "footprint_bytes" => Units::of(Format::Gigabytes, GIBIBYTE),
         "disk_bytes" | "disk_read_bytes" | "disk_written_bytes" => Units::of(Format::Rate, 1e6),
         // Nanojoules per second.
@@ -194,7 +196,7 @@ pub(crate) fn measure_units(index: usize) -> Units {
         "threads" => Units::of(Format::Count, 1.0),
         "idle_wakeups" | "interrupt_wakeups" | "pageins" | "faults" | "context_switches"
         | "mach_syscalls" | "unix_syscalls" => Units::of(Format::Events, 1.0),
-        "instructions" | "super_instructions" | "cycles" => Units::of(Format::Instructions, 1.0),
+        "instructions" | "cycles" => Units::of(Format::Instructions, 1.0),
         name => unreachable!("no graph has a unit for {name}"),
     }
 }

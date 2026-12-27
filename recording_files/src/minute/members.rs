@@ -22,7 +22,7 @@ use crate::second::{
 };
 use crate::sparse::Codes;
 use crate::steps::{MEASURE_STEPS, gauge_kept, sum_kept};
-use crate::summary::{AppSecond, AppSummary, MEASURES, Measure, Name};
+use crate::summary::{AppSecond, AppSummary, LATER_MEMBERS, MEASURES, Measure, Name};
 
 #[cfg(test)]
 mod tests;
@@ -614,6 +614,32 @@ impl MembersUnder<'_> {
         one.second.known = members.checked_sub(one.second.unknown).ok_or(Refusal)?;
         Ok(one)
     }
+}
+
+/// Hands `each` that nobody read any member of each group of the rows `rows` that `wanted` takes,
+/// in each second it had one in, under a measure the file is too old to hold.
+pub(super) fn members_unread(
+    members: &GroupMembers,
+    rows: Range<usize>,
+    wanted: impl Fn(usize) -> bool,
+    mut each: impl FnMut(usize, usize, &Observed) -> Result<(), Refusal>,
+) -> Result<(), Refusal> {
+    let mut under = members.under(LATER_MEMBERS, rows.start);
+    for group in rows {
+        if !wanted(group) {
+            under.skip(members.seconds);
+            continue;
+        }
+        for second in 0..members.seconds {
+            let mut one = under.next()?;
+            if one.has_member() {
+                one.second.unknown = one.second.unknown.strict_add(one.second.known);
+                one.second.known = 0;
+                each(group, second, &one)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Hands `each` what each group of the rows `rows` that `wanted` takes read under measure `measure`

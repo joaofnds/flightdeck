@@ -85,7 +85,7 @@ const SECOND_NS: u64 = 1_000_000_000;
 pub mod ids {
     use super::RowKind;
     use crate::convert::u64_from_usize;
-    use crate::second::{COALITION_READINGS, PROCESS_READINGS};
+    use crate::second::{COALITION_FASTEST_NS, COALITION_READINGS, FASTEST_NS, PROCESS_READINGS};
     use crate::summary::MEASURES;
 
     pub const SECONDS: u64 = 5 << 56;
@@ -141,7 +141,23 @@ pub mod ids {
             RowKind::Coalition => COALITION_READINGS,
         };
         assert!(reading < readings);
-        table(kind) | VALUES | u64_from_usize(reading)
+        // Until Flightdeck 0.8.19 the place of the time on the fastest cores held the instructions
+        // run there, so the time has a number past every reading's.
+        let number = match kind {
+            RowKind::Process if reading == FASTEST_NS => PROCESS_READINGS,
+            RowKind::Process | RowKind::Coalition => reading,
+        };
+        table(kind) | VALUES | u64_from_usize(number)
+    }
+
+    /// The readings of a row of `kind`, in the order of their columns.
+    pub(in crate::minute) fn readings_in_order(kind: RowKind) -> impl Iterator<Item = usize> {
+        let (readings, last) = match kind {
+            RowKind::Process => (PROCESS_READINGS, FASTEST_NS),
+            RowKind::Coalition => (COALITION_READINGS, COALITION_FASTEST_NS),
+        };
+        let before = (0..readings).filter(move |&reading| reading != last);
+        before.chain(std::iter::once(last))
     }
 
     /// What a minute file's column holds, as its id names it.
@@ -253,7 +269,7 @@ pub fn member_add(
         second.unknown = second.unknown.strict_add(1);
         return Ok(());
     }
-    readings_add(second, usage, measure.readings)
+    readings_add(second, usage, (measure.readings, measure.without_last))
 }
 
 /// Adds a coalition's value under `measure` to its App's second as `member_add` adds a process's,
@@ -266,26 +282,33 @@ pub(crate) fn coalition_add(
     if measure.coalition_readings.is_empty() {
         return Ok(());
     }
-    readings_add(second, usage, measure.coalition_readings)
+    let readings = (measure.coalition_readings, measure.without_last);
+    readings_add(second, usage, readings)
 }
 
-/// Adds the sum of `usage`'s readings `readings` to `second`, unknown where one is absent.
+/// Adds the sum of `usage`'s readings `readings` to `second`, unknown where one is absent. Where it
+/// is `without_last`, that is the part of the others the last of them leaves. Each was rounded to a
+/// step of its own, so the last can pass the others by a step, where it leaves nothing.
 fn readings_add<const READINGS: usize>(
     second: &mut AppSecond,
     usage: &Usage<READINGS>,
-    readings: &[usize],
+    (readings, without_last): (&[usize], bool),
 ) -> Result<(), Refusal> {
     if !readings.iter().all(|&reading| usage.has(reading)) {
         second.unknown = second.unknown.strict_add(1);
         return Ok(());
     }
     second.known = second.known.strict_add(1);
-    for &reading in readings {
-        second.known_sum = second
-            .known_sum
-            .checked_add(usage.values[reading])
-            .ok_or(Refusal)?;
+    let (added, taken) = readings.split_at(readings.len().strict_sub(usize::from(without_last)));
+    let sum = |readings: &[usize]| {
+        let mut values = readings.iter().map(|&reading| usage.values[reading]);
+        values.try_fold(0_i64, i64::checked_add).ok_or(Refusal)
+    };
+    let mut read = sum(added)?;
+    if without_last {
+        read = read.checked_sub(sum(taken)?).ok_or(Refusal)?.max(0);
     }
+    second.known_sum = second.known_sum.checked_add(read).ok_or(Refusal)?;
     Ok(())
 }
 

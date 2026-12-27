@@ -312,6 +312,8 @@ fn each_column_of_the_owners_seconds_keeps_the_measure_it_was_sealed_under() {
             "pageins",
             "footprint_bytes",
             "threads",
+            "fastest_ns",
+            "slower_ns",
         ]
     );
 }

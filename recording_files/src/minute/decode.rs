@@ -9,7 +9,7 @@ use std::ops::Range;
 use super::events::ProcessEvent;
 use super::hour::HourRoom;
 use super::ids::Column;
-use super::members::{GroupMembers, Observed, sums_read};
+use super::members::{GroupMembers, Observed, members_unread, sums_read};
 use super::names::{GroupNamed, NamesRoom, names_read};
 use super::rows::RowsPlaced;
 use super::{Format, MINUTE_MAGIC, OLDER_MAGIC, SPANS, SpanTotals, ids, older};
@@ -24,6 +24,7 @@ use crate::open_file::OpenTables;
 use crate::read_at::ReadAt;
 use crate::second::{MachineValue, Tick};
 use crate::sparse::Codes;
+use crate::summary::MEASURES_LATER;
 use crate::varint::Cursor;
 use crate::{ReadError, Refusal};
 
@@ -421,6 +422,13 @@ impl MinuteFile {
         spans
     }
 
+    /// Whether the file is of a version that kept the sums of measure `measure`.
+    fn holds_measure(&self, measure: usize) -> bool {
+        measure < MEASURES_LATER
+            || self.format == Format::Current
+                && self.columns.entry(ids::group_sums(measure)).is_some()
+    }
+
     /// Hands `each` what each process group of the rows `rows` of the file's `groups` read under
     /// measure `measure` in each second it had a member in, by the group and the second's place in
     /// the file. A column that fails its checks part way has handed out some of them.
@@ -448,6 +456,9 @@ impl MinuteFile {
             return Err(ReadError::Refused);
         }
         self.members_hold(source, groups)?;
+        if !self.holds_measure(measure) {
+            return Ok(members_unread(&self.members, rows, wanted, each)?);
+        }
         let members = std::mem::take(&mut self.members);
         let read = match self.format {
             Format::Current => self

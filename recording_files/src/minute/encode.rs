@@ -33,7 +33,7 @@ use crate::exit::{EXIT_BYTES_MAX, ExitEvidence};
 use crate::facts::facts_decode;
 use crate::open_file::{DecodedEvent, DecodedFile, OpenFileReader, OpenTables, Rows, Visit};
 use crate::read_at::ReadAt;
-use crate::second::{COALITION_READINGS, PROCESS_GAUGE_FIRST, PROCESS_READINGS, Series, Tick};
+use crate::second::{PROCESS_GAUGE_FIRST, Series, Tick};
 use crate::sparse::{BLOCK_CODES, CodesWriter};
 use crate::steps::{COALITION_STEPS, PROCESS_STEPS};
 use crate::summary::MEASURES;
@@ -618,11 +618,7 @@ fn values_columns(
     staging: &mut Staging<'_, impl MinuteRows>,
     rows: KindRows<'_>,
 ) -> io::Result<()> {
-    let readings = match rows.kind {
-        RowKind::Process => PROCESS_READINGS,
-        RowKind::Coalition => COALITION_READINGS,
-    };
-    for reading in 0..readings {
+    for reading in ids::readings_in_order(rows.kind) {
         let (item, step) = match rows.kind {
             RowKind::Process => (Item::Process(reading), PROCESS_STEPS[reading]),
             RowKind::Coalition => (Item::Coalition(reading), COALITION_STEPS[reading]),

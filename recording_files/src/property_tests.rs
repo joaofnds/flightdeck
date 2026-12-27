@@ -20,12 +20,12 @@ use crate::names::{day_of_date, minute_temp_name, period_temp_name, temporary_pa
 use crate::open_file::{DecodedFile, OpenFileReader, OpenFileWriter, OpenHeader, OpenTables};
 use crate::period::{DayBuilder, HourBuilder, LeftOut, Period, PeriodFile, PeriodName};
 use crate::second::{
-    Absence, Attribution, EventKind, MachineValue, PROCESS_READINGS, PROGRAM_UNREAD,
-    ProcessIdentity, RESIDENT_BYTES, Second, SecondCoalition, SecondEvent, SecondProcess, Tick,
-    USER_NS, Usage,
+    Absence, Attribution, COALITION_READINGS, EventKind, MachineValue, PROCESS_READINGS,
+    PROGRAM_UNREAD, ProcessIdentity, RESIDENT_BYTES, Second, SecondCoalition, SecondEvent,
+    SecondProcess, Tick, USER_NS, Usage,
 };
 use crate::steps::TIME_STEP_NS;
-use crate::summary::MEASURES;
+use crate::summary::{MEASURES, MEASURES_LATER};
 use crate::test_files::{
     EVERY_ITEM_OLDER, FACTS_TWO_LEVELS, columns_of, columns_written, magic_of, minute_with_header,
     period_with_header,
@@ -118,7 +118,7 @@ fn open_file_of(wall_minute: u64, processes: u64) -> Vec<u8> {
         second.coalitions.push(SecondCoalition {
             coalition: 9,
             program: if offset % 2 == 0 { 3 } else { PROGRAM_UNREAD },
-            usage: Usage::read([1; 9]),
+            usage: Usage::read([1; COALITION_READINGS]),
         });
         second.events.push(SecondEvent {
             exit: None,
@@ -613,7 +613,7 @@ fn group_seconds_handed(
         .ok()?;
 
     let sums = |&id: &u64| minute.column_of(id) == Some(Column::GroupSums(measure));
-    assert!(ids.iter().any(sums));
+    assert!(measure >= MEASURES_LATER || ids.iter().any(sums));
     Some(handed)
 }
 

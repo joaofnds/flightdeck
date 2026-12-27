@@ -12,10 +12,10 @@ use recording_files::machine::{
     CORE_STATE_STRIDE, DISKS_MAX, DisksScan, INTERFACES_MAX, STATES_MAX, code, detail,
 };
 use recording_files::second::{
-    Absence, Attribution, COALITION_READINGS, EventKind, FOOTPRINT_BYTES, Label, MachineValue,
-    PROCESS_GAUGE_FIRST, PROCESS_READINGS, PROGRAM_UNREAD, ProcessIdentity, ProgramUnavailable,
-    SOURCE_BATTERY, SOURCE_DISKS, SOURCE_IOREPORT, SOURCE_SMC, SOURCE_SYSTEM, SYSTEM_NS, Second,
-    SecondCoalition, SecondEvent, SecondProcess, Series, Tick, USER_NS, Usage,
+    Absence, Attribution, COALITION_READINGS, EventKind, FASTEST_NS, FOOTPRINT_BYTES, Label,
+    MachineValue, PROCESS_GAUGE_FIRST, PROCESS_READINGS, PROGRAM_UNREAD, ProcessIdentity,
+    ProgramUnavailable, SOURCE_BATTERY, SOURCE_DISKS, SOURCE_IOREPORT, SOURCE_SMC, SOURCE_SYSTEM,
+    SYSTEM_NS, Second, SecondCoalition, SecondEvent, SecondProcess, Series, Tick, USER_NS, Usage,
 };
 use recording_files::steps::{
     COALITION_STEPS, PROCESS_STEPS, TIME_STEP_NS, celsius_kept, change_kept, gauge_kept,
@@ -1195,6 +1195,7 @@ impl<const PROCESS_ROWS: bool> SecondFill<PROCESS_ROWS> {
                     coalition.disk_written_bytes,
                     coalition.gpu_ns,
                     coalition.energy_nj,
+                    coalition.fastest_ns,
                 ],
             });
         }
@@ -1682,6 +1683,9 @@ impl<const PROCESS_ROWS: bool> ProcessTables<PROCESS_ROWS> {
         }
         if overflow.system || readings[SYSTEM_NS].is_none() {
             values.withhold(SYSTEM_NS, Absence::Overflow);
+        }
+        if readings[FASTEST_NS].is_none() {
+            values.withhold(FASTEST_NS, Absence::Overflow);
         }
 
         values
@@ -2535,7 +2539,7 @@ fn process_readings(
         signed(usage.system_ns),
         signed(usage.energy_nj),
         signed(usage.instructions),
-        signed(usage.super_instructions),
+        signed(usage.fastest_ns),
         signed(usage.cycles),
         signed(usage.idle_wakeups),
         signed(usage.interrupt_wakeups),

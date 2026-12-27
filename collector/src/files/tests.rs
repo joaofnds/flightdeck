@@ -1,7 +1,8 @@
 use recording_files::bounds::{RUN_PROGRAMS_MAX, SECOND_COALITIONS_MAX, SECOND_PROCESSES_MAX};
 use recording_files::machine::{code, detail};
 use recording_files::second::{
-    Absence, Attribution, PROGRAM_UNREAD, ProgramUnavailable, SOURCE_BATTERY, Second, SecondProcess,
+    Absence, Attribution, COALITION_CPU_NS, COALITION_FASTEST_NS, FASTEST_NS, PROGRAM_UNREAD,
+    ProgramUnavailable, SOURCE_BATTERY, Second, SecondProcess, USER_NS,
 };
 use recording_files::steps::{MEMORY_STEP_BYTES, SOME, TIME_STEP_NS};
 
@@ -109,7 +110,7 @@ fn usage(user_steps: u64, start: u64) -> Usage {
         system_ns: 0,
         energy_nj: 0,
         instructions: 0,
-        super_instructions: 0,
+        fastest_ns: 0,
         cycles: 0,
         idle_wakeups: 0,
         interrupt_wakeups: 0,
@@ -346,7 +347,7 @@ fn a_process_s_change_counts_what_the_second_before_left_out() {
         read.usage.user_ns = TOTALS_WITHIN_STEPS[tick] * time_ns(1) / 10; // exact
         let tick = u64::try_from(tick).unwrap();
         let second = second_of(&mut fill, &TickRead::default().live(read, identity), tick);
-        second.processes[0].usage.values[recording_files::second::USER_NS]
+        second.processes[0].usage.values[USER_NS]
     });
 
     assert_eq!(changes[1..], changes_within_steps(TIME_STEP_NS));
@@ -369,6 +370,35 @@ fn a_process_s_footprint_is_kept_in_whole_pages() {
         second.processes[0].usage.values[recording_files::second::FOOTPRINT_BYTES],
         MEMORY_STEP_BYTES
     );
+}
+
+#[test]
+fn a_process_row_and_a_coalition_row_hold_the_time_on_the_fastest_cores() {
+    // Goal: a second says how much of the CPU time ran on the Mac's fastest cores, of a process
+    // and of a coalition macOS reads no process of.
+    // Method: two ticks of one process and of one coalition, each with 7 steps of its 9 there.
+    let mut fill = fill();
+    let identity = measured(creation(7, 0), 1);
+    let mut next = process(42, 9);
+    next.usage.fastest_ns = time_ns(7);
+    let later = Coalition {
+        cpu_ns: time_ns(9),
+        fastest_ns: time_ns(7),
+        ..coalition(9)
+    };
+    let first = TickRead::default().live(process(42, 0), identity);
+    let mut before = second_of(&mut fill, &first, 1);
+    fill.fill_coalitions(&mut before, &[coalition(9)], 1, |_coalition| Some(0));
+
+    let mut second = second_of(&mut fill, &TickRead::default().live(next, identity), 2);
+    fill.fill_coalitions(&mut second, &[later], 2, |_coalition| Some(0));
+
+    let process = second.processes[0].usage.values;
+    let coalition = second.coalitions[0].usage.values;
+    assert_eq!(process[USER_NS], 9 * TIME_STEP_NS);
+    assert_eq!(process[FASTEST_NS], 7 * TIME_STEP_NS);
+    assert_eq!(coalition[COALITION_CPU_NS], 9 * TIME_STEP_NS);
+    assert_eq!(coalition[COALITION_FASTEST_NS], 7 * TIME_STEP_NS);
 }
 
 #[test]
@@ -830,11 +860,15 @@ fn a_coalition_that_counts_for_no_app_takes_no_row_and_keeps_its_baseline() {
         });
         let mut second = Second::new();
         fill.fill_coalitions(&mut second, &readings, tick, named(tick));
-        let cpu_ns = recording_files::second::COALITION_CPU_NS;
         second
             .coalitions
             .iter()
-            .map(|row| (row.coalition, row.usage.values[cpu_ns] / TIME_STEP_NS))
+            .map(|row| {
+                (
+                    row.coalition,
+                    row.usage.values[COALITION_CPU_NS] / TIME_STEP_NS,
+                )
+            })
             .collect::<Vec<_>>()
     };
 
@@ -861,7 +895,7 @@ fn a_coalition_s_change_counts_what_the_second_before_left_out() {
         let mut second = Second::new();
         let tick = u64::try_from(tick).unwrap();
         fill.fill_coalitions(&mut second, &[read], tick, |_| Some(5));
-        second.coalitions[0].usage.values[recording_files::second::COALITION_CPU_NS]
+        second.coalitions[0].usage.values[COALITION_CPU_NS]
     });
 
     assert_eq!(changes[1..], changes_within_steps(TIME_STEP_NS));
@@ -880,6 +914,7 @@ fn coalition(id: u64) -> Coalition {
         disk_written_bytes: 0,
         gpu_ns: 0,
         energy_nj: 0,
+        fastest_ns: 0,
     }
 }
 

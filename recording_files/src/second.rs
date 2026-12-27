@@ -11,16 +11,16 @@ use crate::bounds::{
 };
 use crate::varint::{Cursor, Writer};
 
-/// The readings of a process, in the order their columns are numbered: CPU time in user and
-/// system mode, energy, instructions, super-core instructions, cycles, idle and interrupt
-/// wakeups, page-ins, disk bytes read and written, faults, context switches, Mach and Unix
-/// system calls, then the gauges, resident memory, memory footprint and threads.
+/// The readings of a process: CPU time in user and system mode, energy, instructions, the part of
+/// its CPU time it spent on the Mac's fastest cores, cycles, idle and interrupt wakeups, page-ins,
+/// disk bytes read and written, faults, context switches, Mach and Unix system calls, then the
+/// gauges, resident memory, memory footprint and threads.
 pub const PROCESS_READING_NAMES: [&str; PROCESS_READINGS] = [
     "user_ns",
     "system_ns",
     "energy_nj",
     "instructions",
-    "super_instructions",
+    "fastest_ns",
     "cycles",
     "idle_wakeups",
     "interrupt_wakeups",
@@ -40,7 +40,7 @@ pub const USER_NS: usize = 0;
 pub const SYSTEM_NS: usize = 1;
 pub const ENERGY_NJ: usize = 2;
 pub const INSTRUCTIONS: usize = 3;
-pub const SUPER_INSTRUCTIONS: usize = 4;
+pub const FASTEST_NS: usize = 4;
 pub const CYCLES: usize = 5;
 pub const IDLE_WAKEUPS: usize = 6;
 pub const INTERRUPT_WAKEUPS: usize = 7;
@@ -59,8 +59,9 @@ pub const THREADS: usize = 17;
 pub const PROCESS_GAUGE_FIRST: usize = RESIDENT_BYTES;
 pub const PROCESS_GAUGES: usize = PROCESS_READINGS - PROCESS_GAUGE_FIRST;
 /// A coalition's totals, all counters: tasks started and exited, CPU time, interrupt and idle
-/// wakeups, disk bytes read and written, GPU time and energy.
-pub const COALITION_READINGS: usize = 9;
+/// wakeups, disk bytes read and written, GPU time, energy and the part of its CPU time it spent on
+/// the Mac's fastest cores.
+pub const COALITION_READINGS: usize = 10;
 pub const COALITION_CPU_NS: usize = 2;
 pub const COALITION_INTERRUPT_WAKEUPS: usize = 3;
 pub const COALITION_IDLE_WAKEUPS: usize = 4;
@@ -68,10 +69,11 @@ pub const COALITION_DISK_READ_BYTES: usize = 5;
 pub const COALITION_DISK_WRITTEN_BYTES: usize = 6;
 pub const COALITION_GPU_NS: usize = 7;
 pub const COALITION_ENERGY_NJ: usize = 8;
+pub const COALITION_FASTEST_NS: usize = 9;
 
 const _: () = assert!(THREADS == PROCESS_READINGS - 1);
 const _: () = assert!(PROCESS_GAUGES == 3);
-const _: () = assert!(COALITION_ENERGY_NJ == COALITION_READINGS - 1);
+const _: () = assert!(COALITION_FASTEST_NS == COALITION_READINGS - 1);
 
 /// Why a reading is absent from a second. Zero is no reason, so a decoder refuses it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,7 +84,8 @@ pub enum Absence {
     Gone,
     /// Another creation holds the pid, so the change would cross two processes.
     OtherCreation,
-    /// The run's first tick of the process, or the first after a missed tick, has no change.
+    /// The run's first tick of the process, or the first after a missed tick, has no change. So has
+    /// a reading of a file from before Flightdeck recorded it.
     NoBaseline,
     /// The counter went back.
     WentBack,
@@ -93,6 +96,18 @@ pub enum Absence {
 }
 
 impl Absence {
+    /// Why a row that lacks `cpu`, its readings of CPU time, has no part of that time either. A
+    /// file from before Flightdeck recorded the part lacks it in every row, as a first tick does.
+    pub(crate) fn of_part(cpu: impl IntoIterator<Item = Option<Self>>) -> Self {
+        let absences = cpu.into_iter().flatten();
+        let gravest = absences.max_by_key(|absence| match absence {
+            Self::Overflow => 2,
+            Self::Refused => 1,
+            _ => 0,
+        });
+        gravest.unwrap_or(Self::NoBaseline)
+    }
+
     pub(crate) fn code(self) -> u8 {
         match self {
             Self::Refused => 1,

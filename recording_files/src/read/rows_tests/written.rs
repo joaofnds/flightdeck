@@ -89,18 +89,24 @@ fn process_value(row: &SecondProcess, index: usize) -> Option<i64> {
     if measure.kind == Kind::Counter && row.attribution == Attribution::WithheldAcrossExec {
         return None;
     }
-    sum_of(&row.usage, measure.readings)
+    sum_of(&row.usage, measure.readings, measure.without_last)
 }
 
 fn coalition_value(row: &SecondCoalition, index: usize) -> Option<i64> {
-    sum_of(&row.usage, measure(index).coalition_readings)
+    let measure = measure(index);
+    sum_of(&row.usage, measure.coalition_readings, measure.without_last)
 }
 
-fn sum_of<const READINGS: usize>(usage: &Usage<READINGS>, readings: &[usize]) -> Option<i64> {
-    readings
-        .iter()
-        .map(|&reading| usage.has(reading).then_some(usage.values[reading]))
-        .sum()
+fn sum_of<const READINGS: usize>(
+    usage: &Usage<READINGS>,
+    readings: &[usize],
+    without_last: bool,
+) -> Option<i64> {
+    let value = |&reading: &usize| usage.has(reading).then_some(usage.values[reading]);
+    let sum: i64 = readings.iter().map(value).sum::<Option<i64>>()?;
+    let last = readings.last().and_then(value).filter(|_| without_last);
+    // The last is counted once in the sum, which leaves it out.
+    Some(last.map_or(sum, |last| (sum - 2 * last).max(0)))
 }
 
 fn add(totals: &mut BTreeMap<Owner, Total>, owner: Owner, value: Option<i64>) {

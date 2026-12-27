@@ -1,6 +1,6 @@
 use model::programs::Program;
 
-use super::{HourBuilder, Period, PeriodFile, PeriodName, ids};
+use super::{DayBuilder, HourBuilder, Period, PeriodFile, PeriodName, ids};
 use crate::ReadError;
 use crate::level::Level;
 use crate::minute::MinuteEncoder;
@@ -8,7 +8,7 @@ use crate::open_file::{DecodedFile, OpenFileReader, OpenFileWriter, OpenHeader};
 use crate::second::{
     Attribution, PROCESS_READINGS, ProcessIdentity, Second, SecondProcess, Tick, USER_NS, Usage,
 };
-use crate::summary::{Name, Named, Reading};
+use crate::summary::{AppSummary, MEASURES, MEASURES_LATER, Name, Named, Reading};
 use crate::test_files::{
     MinuteSecond, columns_of, columns_written, minute_sealed, period_with_header,
 };
@@ -151,6 +151,74 @@ fn refuses_hour_app_summaries_without_their_rows() {
         let read = hour.owner_summaries(bytes.as_slice(), Level::Minute, (0, groups));
 
         assert_eq!(read, Err(ReadError::Refused));
+    }
+}
+
+/// `hour`, built now, without the measures Flightdeck 0.8.19 did not keep.
+fn hour_built_before(hour: &[u8]) -> Vec<u8> {
+    let magic = Period::Hour.magic();
+    let mut columns = columns_of(hour, magic);
+    columns.0.retain(|column| {
+        let mut levels = Period::Hour.levels().iter();
+        !levels.any(|&level| {
+            ids::owner_of(level, column.id).is_some_and(|(_, measure, _)| measure >= MEASURES_LATER)
+        })
+    });
+    columns_written(&columns, magic).unwrap()
+}
+
+/// Checks that each span of `read` that an App ran in, which `cpu` says, has as many members as it
+/// had and a reading of none of them.
+fn assert_unread(read: &[Vec<Option<AppSummary>>], cpu: &[Vec<Option<AppSummary>>]) {
+    assert_eq!(read.len(), cpu.len());
+    let spans = |apps: &[Vec<Option<AppSummary>>]| apps.concat();
+    let mut ran = 0;
+    for (read, cpu) in spans(read).into_iter().zip(spans(cpu)) {
+        assert_eq!(read.is_some(), cpu.is_some());
+        let (Some(read), Some(cpu)) = (read, cpu) else {
+            continue;
+        };
+        ran += 1;
+        assert_eq!((read.sum, read.high, read.evidence.measured), (0, None, 0));
+        assert_eq!(read.evidence.missing, cpu.evidence.measured);
+        assert!(read.withheld > 0);
+        read.check_evidence().unwrap();
+    }
+    assert!(ran > 0);
+}
+
+#[test]
+fn an_hour_of_an_older_version_says_nobody_read_the_time_on_the_fastest_cores() {
+    // Goal: a week that reaches back past an update draws a gap there, never an idle super core,
+    // and the day file built from those hours keeps it.
+    // Method: take the later measures out of an hour, read them at both levels, build the hour's
+    // day and read them there.
+    let bytes = hour_built_before(&hour_file());
+    let mut hour = PeriodFile::read(bytes.as_slice(), Period::Hour).unwrap();
+    let mut day = Vec::new();
+    let name = PeriodName {
+        start: HOUR / 24,
+        stamp: 6,
+    };
+    let left_out = DayBuilder::day()
+        .build(&[bytes.as_slice()], name, &mut day)
+        .unwrap();
+    let mut read_day = PeriodFile::read(day.as_slice(), Period::Day).unwrap();
+
+    assert_eq!(left_out, super::LeftOut::default());
+    for measure in MEASURES_LATER..MEASURES.len() {
+        for &level in Period::Hour.levels() {
+            let mut read = |measure| {
+                let read = hour.owner_summaries(bytes.as_slice(), level, (measure, false));
+                read.unwrap()
+            };
+            assert_unread(&read(measure), &read(0));
+        }
+        let mut read = |measure| {
+            let read = read_day.owner_summaries(day.as_slice(), Level::Hour, (measure, false));
+            read.unwrap()
+        };
+        assert_unread(&read(measure), &read(0));
     }
 }
 
@@ -299,7 +367,7 @@ fn each_owner_column_id_names_its_level_measure_and_chunk() {
     let mut made = Vec::new();
     for level in Level::ALL {
         for groups in [false, true] {
-            for measure in 0..crate::summary::MEASURES.len() {
+            for measure in 0..MEASURES.len() {
                 for chunk in [0, 7] {
                     made.push((
                         level,
@@ -338,7 +406,7 @@ fn the_oldest_input_tick_bounds_the_life_of_both_summaries() {
         start: HOUR / 24,
         stamp: 5,
     };
-    super::DayBuilder::day()
+    DayBuilder::day()
         .build(&[bytes.as_slice()], day_name, &mut day_bytes)
         .unwrap();
     let mut day = PeriodFile::read(day_bytes.as_slice(), Period::Day).unwrap();

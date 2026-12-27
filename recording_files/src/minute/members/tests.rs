@@ -176,6 +176,11 @@ fn a_group_nobody_asks_for_moves_none_of_the_others() {
     assert_eq!(seconds, both);
 }
 
+/// What a member withholds whose CPU time macOS refused, and one whose CPU time overflowed: that
+/// and the time on the slower cores, the last of the measures.
+const CPU_REFUSED: u64 = 2 | 2 << 22;
+const CPU_DROPPED: u64 = 3 | 3 << 22;
+
 macro_rules! refused_members_cases {
     ($($name:ident: $edit:expr;)*) => {$(
         #[test]
@@ -187,7 +192,8 @@ macro_rules! refused_members_cases {
             // each a second, what it withholds and how many more do the same.
             assert_eq!(codes[..3], [zigzag(2), zigzag(0), zigzag(-1)]);
             assert_eq!(codes[3..6], [zigzag(0), zigzag(0), zigzag(1)]);
-            assert_eq!(codes[6..13], [2, zigzag(1), 2, 0, zigzag(1), 3, 0]);
+            assert_eq!(codes[6..10], [2, zigzag(1), CPU_REFUSED, 0]);
+            assert_eq!(codes[10..13], [zigzag(1), CPU_DROPPED, 0]);
             let edit: fn(&mut Vec<u64>) = $edit;
 
             edit(&mut codes);
@@ -207,11 +213,11 @@ refused_members_cases! {
     refuses_more_odd_members_than_a_file_holds_rows: |codes| codes[6] = u64::MAX;
     refuses_an_odd_member_past_the_file: |codes| codes[7] = zigzag(3);
     refuses_an_odd_member_that_withholds_nothing: |codes| codes[8] = 0;
-    refuses_an_odd_member_that_withholds_a_measure_there_is_not: |codes| codes[8] = 1 << 20;
+    refuses_an_odd_member_that_withholds_a_measure_there_is_not: |codes| codes[8] = 1 << 24;
     refuses_more_alike_than_a_u32: |codes| codes[9] = u64::from(u32::MAX);
     refuses_more_odd_members_than_the_group_has: |codes| codes[9] = 2;
     refuses_odd_members_out_of_order: |codes| (codes[10], codes[11]) = (0, 1);
-    refuses_one_way_twice: |codes| (codes[10], codes[11]) = (0, 2);
+    refuses_one_way_twice: |codes| (codes[10], codes[11]) = (0, CPU_REFUSED);
     refuses_members_that_end_early: |codes| assert!(codes.pop().is_some());
     refuses_members_of_another_group: |codes| codes.push(0);
 }

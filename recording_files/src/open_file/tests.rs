@@ -83,7 +83,7 @@ fn coalition(coalition: u64, program: u32) -> SecondCoalition {
     SecondCoalition {
         coalition,
         program,
-        usage: Usage::read([1, 0, 30, 0, 0, 0, 0, 0, 0]),
+        usage: Usage::read([1, 0, 30, 0, 0, 0, 0, 0, 0, 20]),
     }
 }
 

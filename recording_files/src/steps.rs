@@ -8,8 +8,9 @@
 use crate::convert::u32_from_u64;
 use crate::machine::{Kind, code};
 use crate::second::{
-    COALITION_CPU_NS, COALITION_ENERGY_NJ, COALITION_GPU_NS, COALITION_READINGS, CYCLES, ENERGY_NJ,
-    FOOTPRINT_BYTES, INSTRUCTIONS, PROCESS_READINGS, SUPER_INSTRUCTIONS, SYSTEM_NS, USER_NS,
+    COALITION_CPU_NS, COALITION_ENERGY_NJ, COALITION_FASTEST_NS, COALITION_GPU_NS,
+    COALITION_READINGS, CYCLES, ENERGY_NJ, FASTEST_NS, FOOTPRINT_BYTES, INSTRUCTIONS,
+    PROCESS_READINGS, SYSTEM_NS, USER_NS,
 };
 use crate::summary::{AppSummary, MEASURES};
 
@@ -42,7 +43,7 @@ pub const PROCESS_STEPS: [i64; PROCESS_READINGS] = {
     steps[SYSTEM_NS] = TIME_STEP_NS;
     steps[ENERGY_NJ] = ENERGY_STEP_NJ;
     steps[INSTRUCTIONS] = INSTRUCTIONS_STEP;
-    steps[SUPER_INSTRUCTIONS] = INSTRUCTIONS_STEP;
+    steps[FASTEST_NS] = TIME_STEP_NS;
     steps[CYCLES] = INSTRUCTIONS_STEP;
     steps[FOOTPRINT_BYTES] = MEMORY_STEP_BYTES;
     steps
@@ -54,6 +55,7 @@ pub const COALITION_STEPS: [i64; COALITION_READINGS] = {
     steps[COALITION_CPU_NS] = TIME_STEP_NS;
     steps[COALITION_GPU_NS] = TIME_STEP_NS;
     steps[COALITION_ENERGY_NJ] = ENERGY_STEP_NJ;
+    steps[COALITION_FASTEST_NS] = TIME_STEP_NS;
     steps
 };
 
@@ -63,23 +65,24 @@ pub const MEASURE_STEPS: [i64; MEASURES.len()] = {
     let mut steps = [1; MEASURES.len()];
     let mut index = 0;
     while index < steps.len() {
-        let readings = SAVED[index].readings;
-        steps[index] = PROCESS_STEPS[readings[0]];
-        let mut at = 0;
-        while at < readings.len() {
-            assert!(PROCESS_STEPS[readings[at]] == steps[index]);
-            at += 1;
-        }
-        let coalition_readings = SAVED[index].coalition_readings;
-        let mut at = 0;
-        while at < coalition_readings.len() {
-            assert!(COALITION_STEPS[coalition_readings[at]] == steps[index]);
-            at += 1;
-        }
+        let measure = &SAVED[index];
+        steps[index] = PROCESS_STEPS[measure.readings[0]];
+        steps_shared(measure.readings, &PROCESS_STEPS, steps[index]);
+        steps_shared(measure.coalition_readings, &COALITION_STEPS, steps[index]);
         index += 1;
     }
     steps
 };
+
+/// Fails the build where one of `readings`, whose steps `steps` gives, is kept to another than
+/// `shared`.
+const fn steps_shared(readings: &[usize], steps: &[i64], shared: i64) {
+    let mut left = readings;
+    while let [reading, rest @ ..] = left {
+        assert!(steps[*reading] == shared);
+        left = rest;
+    }
+}
 
 /// The step of whole-Mac reading `reading`, one for a reading kept as it was read.
 #[must_use]

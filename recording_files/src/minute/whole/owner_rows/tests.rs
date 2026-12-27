@@ -2,7 +2,7 @@
 //! Flightdeck 0.8.17 sealed.
 use super::{OwnerRows, ReadingRows, RowReadings};
 use crate::minute::ids::Column;
-use crate::minute::{MinuteFile, RowKind};
+use crate::minute::{MinuteFile, OLDER_MAGIC, RowKind};
 use crate::open_file::DecodedFile;
 use crate::property_tests::{column_files_swept, minute_file};
 use crate::second::{Attribution, COALITION_READINGS, PROCESS_READINGS, Usage};
@@ -106,8 +106,10 @@ fn columns_of_rows(valid: &[u8]) -> Vec<u64> {
             .filter(|&column| matches!(column, Some(Column::RowValues(of, _)) if of == kind))
             .count()
     };
-    assert_eq!(values(RowKind::Process), PROCESS_READINGS);
-    assert_eq!(values(RowKind::Coalition), COALITION_READINGS);
+    // Nothing reads a process's instructions on the fastest cores, which an older file holds.
+    let later = usize::from(magic_of(valid) == OLDER_MAGIC);
+    assert_eq!(values(RowKind::Process), PROCESS_READINGS - later);
+    assert_eq!(values(RowKind::Coalition), COALITION_READINGS - later);
     held
 }
 

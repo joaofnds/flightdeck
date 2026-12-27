@@ -259,13 +259,16 @@ pub(crate) fn spin_on_this_thread_for(cpu_time: Duration) {
     }
 }
 
+/// How far the change of a part can pass the change of its whole where both are right, since
+/// the user and the system half of each total round down to a nanosecond on their own.
+const ROUNDED_NS_MAX: u64 = 2;
+
 #[derive(Debug, Clone, Copy)]
 pub struct Snapshot {
     at_ns: u64,
     cpu_ns: u64,
     energy_nj: u64,
-    instructions: u64,
-    super_instructions: u64,
+    fastest_ns: u64,
     disk_written_bytes: u64,
     spent_ns: [u64; Source::ALL.len()],
 }
@@ -285,8 +288,7 @@ impl Snapshot {
             at_ns: timebase.nanoseconds(clock::now())?,
             cpu_ns: take_cpu_ns(&own)?,
             energy_nj: own.energy_nj,
-            instructions: own.instructions,
-            super_instructions: own.super_instructions,
+            fastest_ns: own.fastest_ns,
             disk_written_bytes: own.disk_written_bytes,
             spent_ns: meter.spent_ns,
         })
@@ -312,19 +314,13 @@ impl Snapshot {
         let cpu_ns = self.cost_since_counter(earlier, "CPU time", |snapshot| snapshot.cpu_ns)?;
         let energy_nj =
             self.cost_since_counter(earlier, "energy", |snapshot| snapshot.energy_nj)?;
-        let instructions =
-            self.cost_since_counter(earlier, "instructions", |snapshot| snapshot.instructions)?;
-        let super_instructions =
-            self.cost_since_counter(earlier, "super core instructions", |snapshot| {
-                snapshot.super_instructions
-            })?;
-        if super_instructions > instructions {
+        let fastest_ns = self.cost_since_counter(earlier, "time on super cores", |snapshot| {
+            snapshot.fastest_ns
+        })?;
+        if fastest_ns > cpu_ns + ROUNDED_NS_MAX {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                format!(
-                    "this process ran {super_instructions} instructions on super cores of \
-                     {instructions} in all"
-                ),
+                format!("this process ran {fastest_ns} ns on super cores of {cpu_ns} ns in all"),
             ));
         }
         let disk_written_bytes =
@@ -340,8 +336,7 @@ impl Snapshot {
             elapsed: Duration::from_nanos(elapsed_ns),
             cpu: Duration::from_nanos(cpu_ns),
             energy_nj,
-            instructions,
-            super_instructions,
+            fastest: Duration::from_nanos(fastest_ns.min(cpu_ns)),
             disk_written_bytes,
             spent,
         })
@@ -392,8 +387,7 @@ pub struct Cost {
     elapsed: Duration,
     cpu: Duration,
     energy_nj: u64,
-    instructions: u64,
-    super_instructions: u64,
+    fastest: Duration,
     disk_written_bytes: u64,
     spent: [Duration; Source::ALL.len()],
 }
@@ -414,17 +408,15 @@ impl Cost {
         f64_from_u64(self.energy_nj) / self.elapsed.as_secs_f64() / 1_000_000.0
     }
 
-    /// The share of the instructions run that ran on super cores, or `None` where none ran.
+    /// The share of the CPU time spent on super cores, or `None` where none was spent.
     #[must_use]
     pub fn share_on_super_cores(&self) -> Option<f64> {
-        assert!(self.super_instructions <= self.instructions);
+        assert!(self.fastest <= self.cpu);
 
-        if self.instructions == 0 {
+        if self.cpu.is_zero() {
             return None;
         }
-        // Rounding to the nearest f64 keeps the order of two counts, so the share stays at
-        // or under 1.
-        Some(f64_from_u64(self.super_instructions) / f64_from_u64(self.instructions))
+        Some(self.fastest.div_duration_f64(self.cpu))
     }
 
     #[must_use]
@@ -484,8 +476,7 @@ mod tests {
         cpu_ns: 1_000,
         energy_nj: 2_000,
         spent_ns: [7; Source::ALL.len()],
-        instructions: 500,
-        super_instructions: 100,
+        fastest_ns: 100,
         disk_written_bytes: 4_096,
     };
 
@@ -497,8 +488,7 @@ mod tests {
             cpu_ns: EARLIER.cpu_ns + cpu_ns,
             energy_nj: EARLIER.energy_nj + energy_nj,
             spent_ns,
-            instructions: EARLIER.instructions + 4_000,
-            super_instructions: EARLIER.super_instructions + 3_000,
+            fastest_ns: EARLIER.fastest_ns + cpu_ns / 4 * 3,
             disk_written_bytes: EARLIER.disk_written_bytes + 8_192,
         };
 
@@ -523,14 +513,14 @@ mod tests {
     }
 
     #[test]
-    fn refuses_more_super_core_instructions_than_instructions_in_all() {
-        // Goal: a span whose super core instructions outnumber every instruction it ran is an
-        // error, never a share past 100%.
-        // Method: take the cost to a snapshot 2 instructions later, 3 of them on super cores.
+    fn refuses_more_time_on_super_cores_than_time_in_all() {
+        // Goal: a span with more time on super cores than CPU time is an error, never a share
+        // past 100%.
+        // Method: take the cost to a snapshot 5 ns of CPU time later, 8 of them on super cores.
         let later = Snapshot {
             at_ns: EARLIER.at_ns + 1,
-            instructions: EARLIER.instructions + 2,
-            super_instructions: EARLIER.super_instructions + 3,
+            cpu_ns: EARLIER.cpu_ns + 5,
+            fastest_ns: EARLIER.fastest_ns + 8,
             ..EARLIER
         };
 
@@ -656,10 +646,10 @@ mod tests {
     }
 
     #[test]
-    fn gives_no_share_where_no_instructions_ran() {
-        // Goal: a span that ran no instructions gives no share on super cores, never a made-up
-        // share of 0.
-        // Method: take the cost to a snapshot a nanosecond later that ran no instructions.
+    fn gives_no_share_where_no_cpu_time_was_spent() {
+        // Goal: a span without CPU time gives no share on super cores, never a made-up share
+        // of 0.
+        // Method: take the cost to a snapshot a nanosecond later with the same CPU time.
         let later = Snapshot {
             at_ns: EARLIER.at_ns + 1,
             ..EARLIER
@@ -703,23 +693,23 @@ mod tests {
     }
 
     #[test]
-    fn gives_the_share_of_instructions_run_on_super_cores() {
-        // Goal: super core instructions read as their share of every instruction run.
-        // Method: run 3,000 of 4,000 instructions on super cores.
-        let cost = ten_seconds_later(0, 0, 0);
+    fn gives_the_share_of_the_cpu_time_spent_on_super_cores() {
+        // Goal: the time on super cores reads as its share of the CPU time.
+        // Method: spend 4,000 ns, three quarters of it on super cores.
+        let cost = ten_seconds_later(4_000, 0, 0);
 
         assert!((cost.share_on_super_cores().unwrap() - 0.75).abs() < 1e-12);
     }
 
     #[test]
-    fn gives_a_share_of_1_where_every_instruction_ran_on_super_cores() {
-        // Goal: a span whose every instruction ran on super cores gives a share of 1, never an
-        // error or a share refused as past 1.
-        // Method: take the cost to a snapshot 4,000 instructions later, all on super cores.
+    fn gives_a_share_of_1_where_all_the_time_was_on_super_cores() {
+        // Goal: a span spent on super cores alone gives a share of 1, never an error or a share
+        // past 1, even where rounding put the part 2 ns past the whole.
+        // Method: take the cost to a snapshot 4,000 ns later with 4,002 ns on super cores.
         let later = Snapshot {
             at_ns: EARLIER.at_ns + 1,
-            instructions: EARLIER.instructions + 4_000,
-            super_instructions: EARLIER.super_instructions + 4_000,
+            cpu_ns: EARLIER.cpu_ns + 4_000,
+            fastest_ns: EARLIER.fastest_ns + 4_002,
             ..EARLIER
         };
 

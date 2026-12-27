@@ -297,10 +297,10 @@ fn report_cost(
     match cost.share_on_super_cores() {
         Some(super_share) => write!(
             out,
-            "{:.0}% of instructions on Super cores",
+            "{:.0}% of its CPU time on super cores",
             super_share * 100.0
         )?,
-        None => write!(out, "no instructions run")?,
+        None => write!(out, "no CPU time spent")?,
     }
     writeln!(
         out,

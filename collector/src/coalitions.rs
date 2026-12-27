@@ -31,6 +31,8 @@ pub struct Coalition {
     pub disk_written_bytes: u64,
     pub gpu_ns: u64,
     pub energy_nj: u64,
+    /// The part of `cpu_ns` spent on the Mac's fastest cores.
+    pub fastest_ns: u64,
 }
 
 impl Coalition {
@@ -42,7 +44,7 @@ impl Coalition {
     }
 }
 
-/// The first 96 bytes of `struct coalition_resource_usage`, which the call fills only up to
+/// The first 184 bytes of `struct coalition_resource_usage`, which the call fills only up to
 /// the size it is given.
 #[repr(C)]
 #[derive(Default)]
@@ -59,9 +61,20 @@ struct CoalitionResourceUsage {
     cpu_time_billed_to_me: u64,
     cpu_time_billed_to_others: u64,
     energy: u64,
+    logical_immediate_writes: u64,
+    logical_deferred_writes: u64,
+    logical_invalidated_writes: u64,
+    logical_metadata_writes: u64,
+    logical_immediate_writes_to_external: u64,
+    logical_deferred_writes_to_external: u64,
+    logical_invalidated_writes_to_external: u64,
+    logical_metadata_writes_to_external: u64,
+    energy_billed_to_me: u64,
+    energy_billed_to_others: u64,
+    cpu_ptime: u64,
 }
 
-const _: () = assert!(size_of::<CoalitionResourceUsage>() == 96);
+const _: () = assert!(size_of::<CoalitionResourceUsage>() == 184);
 const _: () = assert!(offset_of!(CoalitionResourceUsage, tasks_started) == 0);
 const _: () = assert!(offset_of!(CoalitionResourceUsage, tasks_exited) == 8);
 const _: () = assert!(offset_of!(CoalitionResourceUsage, cpu_time) == 24);
@@ -71,6 +84,7 @@ const _: () = assert!(offset_of!(CoalitionResourceUsage, bytesread) == 48);
 const _: () = assert!(offset_of!(CoalitionResourceUsage, byteswritten) == 56);
 const _: () = assert!(offset_of!(CoalitionResourceUsage, gpu_time) == 64);
 const _: () = assert!(offset_of!(CoalitionResourceUsage, energy) == 88);
+const _: () = assert!(offset_of!(CoalitionResourceUsage, cpu_ptime) == 176);
 
 unsafe extern "C" {
     fn coalition_info_resource_usage(
@@ -153,6 +167,7 @@ impl Coalitions {
                     disk_written_bytes: usage.byteswritten,
                     gpu_ns: usage.gpu_time,
                     energy_nj: usage.energy,
+                    fastest_ns: self.timebase.nanoseconds(usage.cpu_ptime)?,
                 };
                 push_without_growing(&mut self.readings, coalition);
             }
@@ -272,6 +287,7 @@ mod tests {
         disk_written_bytes: 0,
         gpu_ns: 0,
         energy_nj: 0,
+        fastest_ns: 0,
     };
 
     fn own_coalition() -> u64 {
@@ -301,6 +317,7 @@ mod tests {
             "grew {} ns",
             after.cpu_ns - before.cpu_ns
         );
+        assert!(after.fastest_ns <= after.cpu_ns);
     }
 
     #[test]

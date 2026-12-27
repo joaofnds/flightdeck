@@ -106,7 +106,7 @@ pub fn process() -> Process {
             system_ns: 3,
             energy_nj: 4,
             instructions: 5,
-            super_instructions: 6,
+            fastest_ns: 6,
             cycles: 7,
             idle_wakeups: 8,
             interrupt_wakeups: 9,

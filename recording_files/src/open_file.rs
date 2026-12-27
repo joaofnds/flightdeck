@@ -41,7 +41,11 @@ pub(crate) use rows::{FAIL_MAP, fail_next_release, fail_next_reuse, peak_mapping
 
 /// The magic an open file's header starts with.
 pub const OPEN_MAGIC: [u8; 8] = *b"FDOPEN03";
-pub const FORMAT_VERSION: u64 = 1;
+pub const FORMAT_VERSION: u64 = 2;
+/// The version Flightdeck 0.8.19 and before wrote. Where a process's row holds its time on the
+/// fastest cores now, theirs holds the instructions it ran there, and a coalition's row ends before
+/// that time.
+pub const FORMAT_VERSION_OLDER: u64 = 1;
 
 /// The kinds of record.
 const RECORD_HEADER: u8 = 1;

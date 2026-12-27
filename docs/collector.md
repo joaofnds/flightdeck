@@ -537,10 +537,11 @@ processes. The usage and the counts are refused for the processes of other users
 of all processes.
 
 **`proc_pid_rusage`.** The collector asks for its sixth version (`RUSAGE_INFO_V6`), which gives
-a process's CPU time, energy, instructions and cycles, disk bytes read and written, wakeups,
-page-ins, resident memory and memory footprint, the figure Activity Monitor shows as a
-process's memory. All but the two memory readings are counters since the process started. It
-and `proc_pidinfo` together cost about 4 to 12 µs a process.
+a process's CPU time and the part of it spent on the Mac's fastest cores, energy, instructions
+and cycles, disk bytes read and written, wakeups, page-ins, resident memory and memory
+footprint, the figure Activity Monitor shows as a process's memory. All but the two memory
+readings are counters since the process started. It and `proc_pidinfo` together cost about 4 to
+12 µs a process.
 
 **Process identity.** macOS reuses pids. The collector reads the kernel's process unique ID and
 PID version around usage and executable-path acquisition, and each file's process table keeps

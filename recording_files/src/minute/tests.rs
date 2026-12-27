@@ -16,9 +16,10 @@ use crate::second::{
     ProcessIdentity, ProgramUnavailable, RESIDENT_BYTES, Second, SecondCoalition, SecondEvent,
     SecondProcess, Series, THREADS, Tick, USER_NS, Usage,
 };
-use crate::summary::MEASURES;
+use crate::summary::{AppSecond, MEASURES, Measure};
 use crate::test_files::{FACTS_TWO_LEVELS, ReadsCounted, columns_of, minute_with_codes};
 
+mod fastest;
 mod groups;
 mod hour;
 mod network;
@@ -92,7 +93,8 @@ fn second_at(second: &mut Second, offset: u64, processes: u64) {
         coalition: 5,
         program: PROGRAM_UNREAD,
         usage: Usage::read(
-            [0, 0, offset * 7, 0, 0, 0, 0, 0, 0].map(|value| i64::try_from(value).unwrap()),
+            [0, 0, offset * 7, 0, 0, 0, 0, 0, 0, offset * 3]
+                .map(|value| i64::try_from(value).unwrap()),
         ),
     });
     if offset == 10 {
@@ -203,6 +205,13 @@ fn open_minute_bytes(
     bytes
 }
 
+/// A second of an App with one process that read `usage`, under `measure`.
+fn member_second(usage: &Usage<PROCESS_READINGS>, measure: Measure) -> AppSecond {
+    let mut second = AppSecond::default();
+    super::member_add(&mut second, usage, Attribution::App, measure).unwrap();
+    second
+}
+
 fn sealed(file: &DecodedFile) -> Vec<u8> {
     let mut bytes = Vec::new();
     MinuteEncoder::new()
@@ -220,8 +229,19 @@ fn open_minute_of_coalitions(seconds: u64, processes: u64, coalitions: u64) -> D
                 coalition: 100 + coalition,
                 program: PROGRAM_UNREAD,
                 usage: Usage::read(
-                    [offset, coalition, offset * coalition, 0, 1, 2, 3, 4, 5]
-                        .map(|value| i64::try_from(value).unwrap()),
+                    [
+                        offset,
+                        coalition,
+                        offset * coalition,
+                        0,
+                        1,
+                        2,
+                        3,
+                        4,
+                        5,
+                        coalition,
+                    ]
+                    .map(|value| i64::try_from(value).unwrap()),
                 ),
             });
         }
@@ -1000,12 +1020,12 @@ fn processes_and_events_out_of_order_read_back() {
 
 /// The length and CRC32C of each chunked seal. The adjacent test compares both seal paths.
 const SEALED: [(&str, usize, u32); 6] = [
-    ("sixty seconds of twelve processes", 5_748, 1_755_583_676),
-    ("withheld readings", 2_574, 2_030_135_190),
-    ("400 whole-Mac series a second", 6_087, 1_413_706_015),
-    ("sixty seconds of 2,000 processes", 329_054, 1_845_671_458),
-    ("1,200 Apps", 70_385, 2_533_471_249),
-    ("every line of a full second", 9_918, 837_461_642),
+    ("sixty seconds of twelve processes", 7_208, 3_130_331_406),
+    ("withheld readings", 2_782, 2_942_024_079),
+    ("400 whole-Mac series a second", 7_334, 1_847_233_153),
+    ("sixty seconds of 2,000 processes", 332_369, 2_952_161_919),
+    ("1,200 Apps", 101_088, 1_914_611_742),
+    ("every line of a full second", 10_460, 178_580_172),
 ];
 
 #[test]

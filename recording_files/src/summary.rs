@@ -10,10 +10,10 @@ use crate::convert::f64_from_u64;
 use crate::machine::Kind;
 use crate::second::{
     COALITION_CPU_NS, COALITION_DISK_READ_BYTES, COALITION_DISK_WRITTEN_BYTES, COALITION_ENERGY_NJ,
-    COALITION_IDLE_WAKEUPS, COALITION_INTERRUPT_WAKEUPS, CONTEXT_SWITCHES, CYCLES, DISK_READ_BYTES,
-    DISK_WRITTEN_BYTES, ENERGY_NJ, FAULTS, FOOTPRINT_BYTES, IDLE_WAKEUPS, INSTRUCTIONS,
-    INTERRUPT_WAKEUPS, MACH_SYSCALLS, PAGEINS, PROCESS_GAUGE_FIRST, PROCESS_READINGS,
-    RESIDENT_BYTES, SUPER_INSTRUCTIONS, SYSTEM_NS, THREADS, UNIX_SYSCALLS, USER_NS,
+    COALITION_FASTEST_NS, COALITION_IDLE_WAKEUPS, COALITION_INTERRUPT_WAKEUPS, CONTEXT_SWITCHES,
+    CYCLES, DISK_READ_BYTES, DISK_WRITTEN_BYTES, ENERGY_NJ, FASTEST_NS, FAULTS, FOOTPRINT_BYTES,
+    IDLE_WAKEUPS, INSTRUCTIONS, INTERRUPT_WAKEUPS, MACH_SYSCALLS, PAGEINS, PROCESS_GAUGE_FIRST,
+    PROCESS_READINGS, RESIDENT_BYTES, SYSTEM_NS, THREADS, UNIX_SYSCALLS, USER_NS,
 };
 use crate::varint::{Cursor, Writer};
 
@@ -197,80 +197,114 @@ pub struct Measure {
     pub kind: Kind,
     pub readings: &'static [usize],
     pub coalition_readings: &'static [usize],
+    /// The last of each of the two lists is a part of the others together, and the measure is what
+    /// they come to without it.
+    pub without_last: bool,
 }
 
 /// The measures the files keep sums of, the Overview's four first (CPU, memory, disk, power), so a
-/// page that draws them reads their columns in one read.
-pub const MEASURES: [Measure; 10] = [
+/// page that draws them reads their columns in one read. The last two part the first by the kind of
+/// core it was spent on.
+pub const MEASURES: [Measure; 12] = [
     Measure {
         name: "cpu_ns",
         kind: Kind::Counter,
         readings: &[USER_NS, SYSTEM_NS],
         coalition_readings: &[COALITION_CPU_NS],
+        without_last: false,
     },
     Measure {
         name: "resident_bytes",
         kind: Kind::Gauge,
         readings: &[RESIDENT_BYTES],
         coalition_readings: &[],
+        without_last: false,
     },
     Measure {
         name: "disk_bytes",
         kind: Kind::Counter,
         readings: &[DISK_READ_BYTES, DISK_WRITTEN_BYTES],
         coalition_readings: &[COALITION_DISK_READ_BYTES, COALITION_DISK_WRITTEN_BYTES],
+        without_last: false,
     },
     Measure {
         name: "energy_nj",
         kind: Kind::Counter,
         readings: &[ENERGY_NJ],
         coalition_readings: &[COALITION_ENERGY_NJ],
+        without_last: false,
     },
     Measure {
         name: "disk_read_bytes",
         kind: Kind::Counter,
         readings: &[DISK_READ_BYTES],
         coalition_readings: &[COALITION_DISK_READ_BYTES],
+        without_last: false,
     },
     Measure {
         name: "disk_written_bytes",
         kind: Kind::Counter,
         readings: &[DISK_WRITTEN_BYTES],
         coalition_readings: &[COALITION_DISK_WRITTEN_BYTES],
+        without_last: false,
     },
     Measure {
         name: "idle_wakeups",
         kind: Kind::Counter,
         readings: &[IDLE_WAKEUPS],
         coalition_readings: &[COALITION_IDLE_WAKEUPS],
+        without_last: false,
     },
     Measure {
         name: "pageins",
         kind: Kind::Counter,
         readings: &[PAGEINS],
         coalition_readings: &[],
+        without_last: false,
     },
     Measure {
         name: "footprint_bytes",
         kind: Kind::Gauge,
         readings: &[FOOTPRINT_BYTES],
         coalition_readings: &[],
+        without_last: false,
     },
     Measure {
         name: "threads",
         kind: Kind::Gauge,
         readings: &[THREADS],
         coalition_readings: &[],
+        without_last: false,
+    },
+    Measure {
+        name: "fastest_ns",
+        kind: Kind::Counter,
+        readings: &[FASTEST_NS],
+        coalition_readings: &[COALITION_FASTEST_NS],
+        without_last: false,
+    },
+    Measure {
+        name: "slower_ns",
+        kind: Kind::Counter,
+        readings: &[USER_NS, SYSTEM_NS, FASTEST_NS],
+        coalition_readings: &[COALITION_CPU_NS, COALITION_FASTEST_NS],
+        without_last: true,
     },
 ];
+/// The first of `MEASURES` that Flightdeck 0.8.19 and before kept no sums of. A file of theirs
+/// tells who ran and nothing of what those read.
+pub const MEASURES_LATER: usize = 10;
+/// The measure of every member that has those later ones: a process or coalition reads its CPU time
+/// and the parts of it at once.
+pub const LATER_MEMBERS: usize = 0;
+const _: () = assert!(MEASURES_LATER < MEASURES.len());
 
 /// The readings the files keep no sums of, so a read adds them up from the rows of each second.
 /// They number on from `MEASURES`.
-pub const ROW_MEASURES: [Measure; 10] = [
+pub const ROW_MEASURES: [Measure; 9] = [
     row_measure("user_ns", &[USER_NS], &[]),
     row_measure("system_ns", &[SYSTEM_NS], &[]),
     row_measure("instructions", &[INSTRUCTIONS], &[]),
-    row_measure("super_instructions", &[SUPER_INSTRUCTIONS], &[]),
     row_measure("cycles", &[CYCLES], &[]),
     row_measure(
         "interrupt_wakeups",
@@ -295,6 +329,7 @@ const fn row_measure(
         kind: Kind::Counter,
         readings,
         coalition_readings,
+        without_last: false,
     }
 }
 
@@ -442,6 +477,23 @@ impl AppSummary {
 }
 
 impl AppSummary {
+    /// The same span under a counter the file is too old to hold: its members are those of this one
+    /// and nobody read any of them, over all of its `elapsed` nanoseconds.
+    pub(crate) fn unread(&self, elapsed: u64) -> Self {
+        let evidence = crate::read::Evidence {
+            measured: 0,
+            missing: self.evidence.missing.saturating_add(self.evidence.measured),
+            ..self.evidence
+        };
+        Self {
+            sum: 0,
+            evidence,
+            withheld: elapsed,
+            partial: self.partial.saturating_add(self.evidence.measured),
+            high: None,
+        }
+    }
+
     /// The summary with its highest named as `name_of` names it, without one where it names none.
     pub(crate) fn high_named(self, name_of: impl FnOnce(Name) -> Option<Name>) -> Self {
         let high = self.high.and_then(|high| {
