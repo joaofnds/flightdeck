@@ -76,27 +76,30 @@ impl Archive {
         now: &ClockReading,
         period: RetentionPeriod,
     ) -> Result<Self, Error> {
-        let mut archive = Self {
-            storage,
-            access: None,
-            session: Arc::new(()),
-            next_cleanup: now.continuous_ns,
-        };
-        let saved = archive.storage.saved()?;
+        let saved = storage.saved()?;
         // A caller holding an obsolete ID has no authority over a new choice.
-        if archive.storage.layout == Layout::Minutes
+        if storage.layout == Layout::Minutes
             && let (Some(state), Some(request)) = (saved, grant)
             && state.grant != request
         {
             return Err(Error::Denied);
         }
-        if let Some(state) = saved
-            && Some(state.grant) == grant
-            && state.valid_at(now)
-        {
-            archive.access = Some(state);
+        let allowed = saved.filter(|state| Some(state.grant) == grant);
+        let mut archive = Self::load(storage, allowed, now)?;
+        if let Some(state) = archive.access {
             archive.change(now, period, state.stopped)?;
-        } else {
+        }
+        Ok(archive)
+    }
+
+    fn load(storage: Storage, allowed: Option<Access>, now: &ClockReading) -> Result<Self, Error> {
+        let mut archive = Self {
+            storage,
+            access: allowed.filter(|state| state.valid_at(now)),
+            session: Arc::new(()),
+            next_cleanup: now.continuous_ns,
+        };
+        if archive.access.is_none() {
             archive.revoke()?;
         }
         Ok(archive)
@@ -111,15 +114,24 @@ impl Archive {
         grant: u128,
         now: &ClockReading,
     ) -> Result<Self, Error> {
-        let period = RetentionPeriod::DEFAULT;
         if grant == 0 || now.boot == 0 {
             return Err(Error::Denied);
         }
         let storage = Storage::open(parent, source, layout)?;
-        if layout == Layout::Minutes && storage.saved()?.is_some() {
+        Self::grant(storage, grant, now, RetentionPeriod::DEFAULT)
+    }
+
+    fn grant(
+        storage: Storage,
+        grant: u128,
+        now: &ClockReading,
+        period: RetentionPeriod,
+    ) -> Result<Self, Error> {
+        let layout = storage.layout;
+        if storage.saved()?.is_some() && layout == Layout::Minutes {
             return Err(Error::Busy);
         }
-        let mut archive = Self::recover(storage, None, now, period)?;
+        let mut archive = Self::load(storage, None, now)?;
         archive.publish(Access {
             grant,
             boot: now.boot,
@@ -178,7 +190,7 @@ impl Archive {
             last_ns: now.continuous_ns,
             earliest_ns: floor,
             period,
-            stopped: stopped || state.stopped,
+            stopped,
             ..state
         })
     }

@@ -4,13 +4,323 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::Path;
 
 fn recording(root: &Path) -> History {
-    let path = root.join("files");
+    named_recording(root, "files")
+}
+
+fn named_recording(root: &Path, name: &str) -> History {
+    let path = root.join(name);
     std::fs::DirBuilder::new()
         .mode(0o700)
         .create(&path)
         .unwrap();
     let metadata = path.metadata().unwrap();
     History::open(&path, (metadata.dev(), metadata.ino())).unwrap()
+}
+
+#[test]
+fn history_belongs_to_one_recording_in_the_private_parent() {
+    // Read through the app name, then introduce the trial name and replace the original inode.
+    let (scratch, parent) = root();
+    let history = named_recording(&scratch.0, "recording");
+    let period = RetentionPeriod::DEFAULT;
+    Store::enable_in(&parent, Source::Files, &at(1), period).unwrap();
+    let mut store = Store::resume_in(&parent, Source::Files, &at(1), period)
+        .unwrap()
+        .unwrap();
+    save_pair(&mut store, &at(4)).unwrap();
+    let lookup = |history: &History| {
+        history.lookup(Source::Files, &at(5), PLACE, PROCESS, SECOND, |_, _| {})
+    };
+    let (reading, witness) = lookup(&history).unwrap().unwrap();
+    assert_eq!(reading.count, 1);
+    assert!(witness.valid());
+
+    let trial = recording(&scratch.0);
+    assert!(!witness.valid());
+    assert!(matches!(lookup(&history), Err(Error::Denied)));
+    assert!(matches!(lookup(&trial), Err(Error::Denied)));
+    std::fs::remove_dir(scratch.0.join("files")).unwrap();
+    std::fs::rename(scratch.0.join("recording"), scratch.0.join("old")).unwrap();
+    let replacement = named_recording(&scratch.0, "recording");
+    assert!(!witness.valid());
+    assert!(matches!(lookup(&replacement), Err(Error::Denied)));
+}
+
+#[test]
+fn a_trial_grant_cannot_become_permission_to_record_every_process() {
+    // Keep the inode and the one-shot permission, changing only the directory name.
+    let (scratch, parent) = root();
+    recording(&scratch.0);
+    let source = Source::Files;
+    Store::grant_trial(&parent, source, &at(1)).unwrap();
+    std::fs::rename(scratch.0.join("files"), scratch.0.join("recording")).unwrap();
+
+    assert_eq!(Store::enabled_in(&parent, source), Ok(false));
+    assert!(
+        Store::resume_in(&parent, source, &at(2), RetentionPeriod::DEFAULT)
+            .unwrap()
+            .is_none()
+    );
+    assert!(matches!(
+        Store::grant_trial(&parent, source, &at(2)),
+        Err(Error::Denied)
+    ));
+}
+
+#[test]
+fn settings_only_enables_the_recording_the_user_saw() {
+    // Replace the recording after the user chose it. Try again with the replacement active.
+    let (scratch, parent) = root();
+    let path = scratch.0.join("recording");
+    named_recording(&scratch.0, "recording");
+    let original = path.metadata().unwrap();
+    std::fs::rename(&path, scratch.0.join("old")).unwrap();
+    named_recording(&scratch.0, "recording");
+    let replacement = path.metadata().unwrap();
+    let period = RetentionPeriod::DEFAULT;
+    let source = Source::Files;
+    let enable = |recording: &std::fs::Metadata| {
+        Store::enable_at(
+            &parent,
+            source,
+            &at(1),
+            period,
+            (recording.dev(), recording.ino()),
+        )
+    };
+
+    assert_eq!(enable(&original), Err(Error::Denied));
+    assert_eq!(Store::enabled_in(&parent, source), Ok(false));
+    assert_eq!(enable(&replacement), Ok(()));
+    let _worker = Store::resume_in(&parent, source, &at(2), period)
+        .unwrap()
+        .unwrap();
+    assert_eq!(enable(&original), Err(Error::Denied));
+    assert_eq!(enable(&replacement), Ok(()));
+}
+
+#[test]
+fn a_confirmation_and_its_cleanup_retry_cannot_delete_a_later_choice() {
+    // Replace a grant at the very same instant, then replay both stale Settings actions.
+    let (scratch, parent) = root();
+    named_recording(&scratch.0, "recording");
+    let source = Source::Files;
+    let enable = || Store::enable_in(&parent, source, &at(1), RetentionPeriod::DEFAULT);
+    enable().unwrap();
+    let original = Store::choice_in(&parent, source).unwrap().unwrap();
+    Store::disable_if_in(&parent, source, Some(original)).unwrap();
+    enable().unwrap();
+    let current = Store::choice_in(&parent, source).unwrap().unwrap();
+    assert!(original != current);
+
+    for stale in [Some(original), None] {
+        assert_eq!(
+            Store::disable_if_in(&parent, source, stale),
+            Err(Error::Denied)
+        );
+        assert!(Store::choice_in(&parent, source).unwrap() == Some(current));
+    }
+}
+
+#[test]
+fn a_private_parent_can_withdraw_even_if_the_archive_is_no_longer_private() {
+    // Keep permission intact but make the archive inaccessible to the reader.
+    use std::os::unix::fs::PermissionsExt;
+    let (scratch, parent) = root();
+    named_recording(&scratch.0, "recording");
+    let source = Source::Files;
+    Store::enable_in(&parent, source, &at(1), RetentionPeriod::DEFAULT).unwrap();
+    let folder = scratch.0.join("trial-paths");
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let choice = Store::choice_in(&parent, source).unwrap().unwrap();
+
+    assert_eq!(
+        Store::disable_if_in(&parent, source, Some(choice)),
+        Err(Error::PendingDeletion)
+    );
+    assert!(!scratch.0.join("allow-files").exists());
+    assert_eq!(Store::deletion_pending_in(&parent, source), Ok(true));
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(Store::disable_if_in(&parent, source, None), Ok(()));
+}
+
+#[test]
+fn settings_and_startup_cannot_invent_a_permission_or_an_archive() {
+    // Visit settings and start a worker with an ordinary recording but no private choice.
+    let (scratch, parent) = root();
+    named_recording(&scratch.0, "recording");
+    let period = RetentionPeriod::DEFAULT;
+    for source in [Source::Files, Source::Network] {
+        assert_eq!(Store::enabled_in(&parent, source), Ok(false));
+        assert_eq!(Store::deletion_pending_in(&parent, source), Ok(false));
+        assert!(
+            Store::resume_in(&parent, source, &at(1), period)
+                .unwrap()
+                .is_none()
+        );
+    }
+    assert_eq!(std::fs::read_dir(&scratch.0).unwrap().count(), 1);
+}
+
+#[test]
+fn a_clock_read_before_settings_granted_access_cannot_revoke_the_grant() {
+    // Let settings publish after the worker reads its clock but before it takes the lock.
+    let (scratch, parent) = root();
+    named_recording(&scratch.0, "recording");
+    let period = RetentionPeriod::DEFAULT;
+    let source = Source::Files;
+    let early = at(1);
+    Store::enable_in(&parent, source, &at(2), period).unwrap();
+
+    let stale = Store::resume_in(&parent, source, &early, period);
+
+    assert!(matches!(stale, Err(Error::Busy)));
+    assert_eq!(Store::enabled_in(&parent, source), Ok(true));
+    let resumed = Store::resume_in(&parent, source, &at(3), period)
+        .unwrap()
+        .unwrap();
+    assert!(resumed.recording());
+}
+
+#[test]
+fn stopped_permission_preserves_history_and_the_shorter_retention_cut() {
+    // Reopen a stopped app, repeat the choice and let its older sample expire.
+    let (scratch, parent) = root();
+    let history = named_recording(&scratch.0, "recording");
+    let period = RetentionPeriod::from_seconds(60).unwrap();
+    let source = Source::Files;
+    Store::enable_in(&parent, source, &at(1), period).unwrap();
+    let mut store = Store::resume_in(&parent, source, &at(1), period)
+        .unwrap()
+        .unwrap();
+    assert_eq!(store.retention(), Ok(period));
+    save_pair(&mut store, &at(4)).unwrap();
+    let (_, held) = history
+        .lookup(source, &at(4), PLACE, PROCESS, SECOND, |_, _| {})
+        .unwrap()
+        .unwrap();
+    store.stop(&at(4)).unwrap();
+    assert_eq!(held.check(&at(4), FIRST), Ok(()));
+    drop(store);
+
+    assert_eq!(Store::enabled_in(&parent, source), Ok(true));
+    Store::enable_in(&parent, source, &at(5), period).unwrap();
+    let mut store = Store::resume_in(&parent, source, &at(5), period)
+        .unwrap()
+        .unwrap();
+    assert!(store.recording());
+    assert_eq!(held.check(&at(5), FIRST), Ok(()));
+    save_empty_list(&mut store, 6).unwrap();
+    let earlier = |second| history.lookup(source, &at(second), PLACE, PROCESS, SECOND, |_, _| {});
+    assert_eq!(earlier(6).unwrap().unwrap().0.count, 1);
+    drop(store);
+
+    let _worker = Store::resume_in(&parent, source, &at(62), RetentionPeriod::DEFAULT)
+        .unwrap()
+        .unwrap();
+    assert!(matches!(earlier(62), Err(Error::Expired)));
+    let retained = history.lookup(source, &at(62), LATER, PROCESS, 3 * SECOND, |_, _| {});
+    assert_eq!(retained.unwrap().unwrap().0.count, 1);
+}
+
+#[test]
+fn withdrawing_a_busy_source_blocks_reads_and_startup_retries_removal() {
+    // Keep both writers and a card alive while settings withdraws one source.
+    let (scratch, parent) = root();
+    let history = named_recording(&scratch.0, "recording");
+    let period = RetentionPeriod::DEFAULT;
+    let files = Source::Files;
+    let network = Source::Network;
+    let start = |source| {
+        Store::enable_in(&parent, source, &at(1), period).unwrap();
+        Store::resume_in(&parent, source, &at(1), period)
+            .unwrap()
+            .unwrap()
+    };
+    let mut store = start(files);
+    let mut other = start(network);
+    let scanner = store.withdrawal().unwrap();
+    let sockets = other.withdrawal().unwrap();
+    save_pair(&mut store, &at(4)).unwrap();
+    let lookup = || history.lookup(files, &at(5), PLACE, PROCESS, SECOND, |_, _| {});
+    let (_, witness) = lookup().unwrap().unwrap();
+    Store::enable_in(&parent, files, &at(5), period).unwrap();
+    assert!(scanner.authorized());
+    assert!(witness.valid());
+
+    assert_eq!(
+        Store::disable_in(&parent, files),
+        Err(Error::PendingDeletion)
+    );
+    assert!(!witness.valid());
+    assert!(matches!(lookup(), Err(Error::Denied)));
+    assert_eq!(Store::enabled_in(&parent, files), Ok(false));
+    assert_eq!(Store::deletion_pending_in(&parent, files), Ok(true));
+    assert_eq!(Store::deletion_pending_in(&parent, network), Ok(false));
+    assert!(!scanner.authorized());
+    assert!(sockets.authorized());
+    drop(store);
+
+    let entries = || {
+        std::fs::read_dir(scratch.0.join("trial-paths"))
+            .unwrap()
+            .count()
+    };
+    assert_eq!(entries(), 2);
+    assert!(
+        Store::resume_in(&parent, files, &at(6), period)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(entries(), 0);
+    assert_eq!(Store::deletion_pending_in(&parent, files), Ok(false));
+    assert_eq!(Store::disable_in(&parent, files), Ok(()));
+    assert!(sockets.authorized());
+}
+
+#[test]
+fn settings_cannot_reenable_until_withdrawal_finishes() {
+    // Leave an unrecognized entry behind and retry deletion when the obstacle is gone.
+    let (scratch, parent) = root();
+    named_recording(&scratch.0, "recording");
+    let source = Source::Network;
+    let enable = || Store::enable_in(&parent, source, &at(1), RetentionPeriod::DEFAULT);
+    enable().unwrap();
+    let foreign = scratch.0.join("trial-peers/foreign");
+    std::fs::write(&foreign, []).unwrap();
+
+    assert_eq!(
+        Store::disable_in(&parent, source),
+        Err(Error::PendingDeletion)
+    );
+    assert_eq!(Store::enabled_in(&parent, source), Ok(false));
+    assert_eq!(enable(), Err(Error::PendingDeletion));
+    assert_eq!(Store::enabled_in(&parent, source), Ok(false));
+    assert_eq!(Store::deletion_pending_in(&parent, source), Ok(true));
+    std::fs::remove_file(foreign).unwrap();
+    assert_eq!(Store::disable_in(&parent, source), Ok(()));
+    assert_eq!(Store::deletion_pending_in(&parent, source), Ok(false));
+    assert_eq!(enable(), Ok(()));
+}
+
+#[test]
+fn an_unremovable_permission_still_needs_cleanup_after_its_archive_empties() {
+    // Replace the permission with a directory so unlink cannot remove it.
+    let (scratch, parent) = root();
+    named_recording(&scratch.0, "recording");
+    let source = Source::Files;
+    Store::enable_in(&parent, source, &at(1), RetentionPeriod::DEFAULT).unwrap();
+    let permission = scratch.0.join("allow-files");
+    std::fs::remove_file(&permission).unwrap();
+    std::fs::create_dir(&permission).unwrap();
+
+    assert_eq!(
+        Store::disable_in(&parent, source),
+        Err(Error::PendingDeletion)
+    );
+    assert_eq!(Store::deletion_pending_in(&parent, source), Ok(true));
+    std::fs::remove_dir(&permission).unwrap();
+    assert_eq!(Store::deletion_pending_in(&parent, source), Ok(false));
 }
 
 #[test]
@@ -44,6 +354,43 @@ fn an_inaccessible_recording_cannot_prevent_withdrawal() {
         |_, _| panic!(),
     );
     assert!(matches!(result, Err(Error::Denied)));
+}
+
+#[test]
+fn clock_expiry_between_cleanups_hides_only_the_expired_observations() {
+    // Let first one tick, then its whole batch expire while the writer is idle.
+    let (scratch, parent) = root();
+    let history = named_recording(&scratch.0, "recording");
+    let period = RetentionPeriod::from_seconds(60).unwrap();
+    let source = Source::Files;
+    Store::enable_in(&parent, source, &at(1), period).unwrap();
+    let mut store = Store::resume_in(&parent, source, &at(1), period)
+        .unwrap()
+        .unwrap();
+    save_pair(&mut store, &at(4)).unwrap();
+    save_empty_list(&mut store, 6).unwrap();
+    let last = Place {
+        tick: 6,
+        wall_ns: at(6).wall_ns,
+        ..PLACE
+    };
+    let read = |now, place, second| {
+        history.lookup(source, &at(now), place, PROCESS, second * SECOND, |_, _| {})
+    };
+
+    assert!(matches!(read(62, PLACE, 1), Err(Error::Expired)));
+    let (reading, witness) = read(62, LATER, 3).unwrap().unwrap();
+    assert_eq!(reading.count, 1);
+    assert_eq!(witness.check(&at(64), LAST), Err(Error::Expired));
+    assert!(matches!(read(64, LATER, 3), Err(Error::Expired)));
+    assert_eq!(read(64, last, 6).unwrap().unwrap().0.count, 0);
+    assert!(
+        scratch
+            .0
+            .join("trial-paths")
+            .join(LAST.first_ns.to_string())
+            .exists()
+    );
 }
 
 #[test]
@@ -582,6 +929,33 @@ fn a_reopened_card_stops_on_withdrawal_between_rows() {
 
     assert_eq!(seen, [9]);
     assert!(matches!(result, Err(Error::Denied)));
+}
+
+#[test]
+fn settings_withdrawal_stops_the_writer_between_rows_without_a_scanner() {
+    // Withdraw through a separate handle before the scanner could poll its permission.
+    let (scratch, parent) = root();
+    named_recording(&scratch.0, "recording");
+    let period = RetentionPeriod::DEFAULT;
+    Store::enable_in(&parent, Source::Files, &at(1), period).unwrap();
+    let mut store = Store::resume_in(&parent, Source::Files, &at(1), period)
+        .unwrap()
+        .unwrap();
+    save_two_files(&mut store);
+    let mut seen = Vec::new();
+
+    let result = store.lookup_interval(&at(3), PLACE, PROCESS, SECOND, |number, _| {
+        seen.push(number);
+        assert_eq!(
+            Store::disable_in(&parent, Source::Files),
+            Err(Error::PendingDeletion)
+        );
+    });
+
+    assert_eq!(seen, [9]);
+    assert_eq!(result, Err(Error::Denied));
+    assert!(!store.recording());
+    assert!(matches!(store.enroll(), Err(Error::Denied)));
 }
 
 #[test]

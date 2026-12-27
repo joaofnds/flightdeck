@@ -10,20 +10,36 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 
 const PERMISSION_BYTES: usize = 57;
+// This bit is set only by a Settings opt-in. The same directory inode
+// moved from a trial must never authorize recording every process.
+const SETTINGS: u8 = 16;
 
-// A standalone archive has no ordinary recording. Creating a "files" directory
-// later must never confer the right to inspect an earlier grant.
-pub(super) fn recording(parent: &Directory) -> Result<Option<(u64, u64)>, Error> {
-    let files = match parent.open_real_directory(&Name::text("files")) {
-        Ok(files) => files,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error.into()),
-    };
-    if !owned_private(files.file())? {
-        return Err(Error::Denied);
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::lifecycle::sensitive) struct Recording {
+    pub identity: (u64, u64),
+    pub application: bool,
+}
+
+// The app uses "recording" and the controlled trials use "files". A standalone
+// archive cannot later acquire an ordinary recording, or choose between two.
+pub(super) fn recording(parent: &Directory) -> Result<Option<Recording>, Error> {
+    let mut found = None;
+    for name in ["recording", "files"] {
+        let files = match parent.open_real_directory(&Name::text(name)) {
+            Ok(files) => files,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error.into()),
+        };
+        if found.is_some() || !owned_private(files.file())? {
+            return Err(Error::Denied);
+        }
+        let metadata = files.file().metadata()?;
+        found = Some(Recording {
+            identity: (metadata.dev(), metadata.ino()),
+            application: name == "recording",
+        });
     }
-    let metadata = files.file().metadata()?;
-    Ok(Some((metadata.dev(), metadata.ino())))
+    Ok(found)
 }
 
 pub(super) struct Locked<Guard = RecordingLock> {
@@ -62,23 +78,51 @@ impl Withdrawal {
 }
 
 impl Source {
+    pub(in crate::lifecycle::sensitive) fn choice(
+        self,
+        parent: &Directory,
+    ) -> Result<Option<u128>, Error> {
+        if !owned_private(parent.file())? {
+            return Err(Error::Denied);
+        }
+        let recording = recording(parent)?;
+        if !recording.is_some_and(|recording| recording.application) {
+            return Ok(None);
+        }
+        let identity = Storage::<()>::identity(parent, self, Layout::Minutes)?;
+        Ok(permission(parent, self, &identity, recording)?.map(|(_, grant)| grant))
+    }
+
+    pub(super) fn permission_present(self, parent: &Directory) -> Result<bool, Error> {
+        match parent.open_regular(&self.permission_name()) {
+            Ok(_) => Ok(true),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(error) if error.kind() == io::ErrorKind::InvalidData => Ok(true),
+            Err(error) => Err(error.into()),
+        }
+    }
+
     fn permission_name(self) -> Name {
         Name::text(match self {
             Source::Files => "allow-files",
             Source::Network => "allow-network",
         })
     }
-}
 
-impl Locked {
-    fn withdraw(&self) -> Result<(), Error> {
-        match self.parent.remove(&self.source.permission_name()) {
+    pub(super) fn withdraw_in(self, parent: &Directory) -> Result<(), Error> {
+        match parent.remove(&self.permission_name()) {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(_) => return Err(Error::PendingDeletion),
         }
-        self.parent.sync().map_err(|_| Error::PendingDeletion)?;
+        parent.sync().map_err(|_| Error::PendingDeletion)?;
         Ok(())
+    }
+}
+
+impl Locked {
+    fn withdraw(&self) -> Result<(), Error> {
+        self.source.withdraw_in(&self.parent)
     }
 }
 
@@ -89,6 +133,16 @@ impl<Guard> Storage<Guard> {
 }
 
 impl Storage {
+    // Settings can withdraw independently of the scanner's in-memory flag.
+    // A held writer must check the same grant and recording as the card.
+    pub(in crate::lifecycle::sensitive) fn authorized(&self, grant: u128) -> bool {
+        self.layout != Layout::Minutes
+            || (self
+                .permission()
+                .is_ok_and(|permission| permission.is_some_and(|(_, current)| current == grant))
+                && recording(&self.lock.parent) == Ok(self.recording))
+    }
+
     pub(in crate::lifecycle::sensitive) fn withdrawal(
         &mut self,
         grant: u128,
@@ -115,21 +169,44 @@ impl Storage {
     }
 }
 
-impl<Guard> Storage<Guard> {
-    // The identity includes source, layout and the parent's device and inode.
-    fn permission_bytes(&self, grant: u128) -> Result<[u8; PERMISSION_BYTES], Error> {
-        let mut bytes = [0; PERMISSION_BYTES];
-        bytes[..17].copy_from_slice(&self.identity);
-        bytes[17..21].copy_from_slice(&self.lock.parent.file().metadata()?.uid().to_le_bytes());
-        bytes[21..37].copy_from_slice(&grant.to_le_bytes());
-        if let Some((device, inode)) = self.recording {
-            bytes[37..45].copy_from_slice(&device.to_le_bytes());
-            bytes[45..53].copy_from_slice(&inode.to_le_bytes());
+// The identity includes source, layout and the parent's device and inode.
+fn permission_bytes(
+    parent: &Directory,
+    identity: &[u8; 17],
+    recording: Option<Recording>,
+    grant: u128,
+) -> Result<[u8; PERMISSION_BYTES], Error> {
+    let mut bytes = [0; PERMISSION_BYTES];
+    bytes[..17].copy_from_slice(identity);
+    bytes[17..21].copy_from_slice(&parent.file().metadata()?.uid().to_le_bytes());
+    bytes[21..37].copy_from_slice(&grant.to_le_bytes());
+    if let Some(recording) = recording {
+        if recording.application {
+            bytes[0] |= SETTINGS;
         }
-        let check = crc32c(&bytes[..53]);
-        bytes[53..].copy_from_slice(&check.to_le_bytes());
-        Ok(bytes)
+        let (device, inode) = recording.identity;
+        bytes[37..45].copy_from_slice(&device.to_le_bytes());
+        bytes[45..53].copy_from_slice(&inode.to_le_bytes());
     }
+    let check = crc32c(&bytes[..53]);
+    bytes[53..].copy_from_slice(&check.to_le_bytes());
+    Ok(bytes)
+}
+
+fn permission(
+    parent: &Directory,
+    source: Source,
+    identity: &[u8; 17],
+    recording: Option<Recording>,
+) -> Result<Option<(File, u128)>, Error> {
+    let Some((file, bytes)) = read(parent, &source.permission_name())? else {
+        return Ok(None);
+    };
+    let grant = super::wide(&bytes[21..37]);
+    if grant == 0 || bytes != permission_bytes(parent, identity, recording, grant)? {
+        return Ok(None);
+    }
+    Ok(Some((file, grant)))
 }
 
 impl Storage {
@@ -141,7 +218,12 @@ impl Storage {
             .parent
             .create_file(&self.source.permission_name())?;
         self.private(&file)?;
-        file.write_all(&self.permission_bytes(grant)?)?;
+        file.write_all(&permission_bytes(
+            &self.lock.parent,
+            &self.identity,
+            self.recording,
+            grant,
+        )?)?;
         file_sync(&file)?;
         self.lock.parent.sync()?;
         Ok(())
@@ -156,14 +238,12 @@ impl<Guard> Storage<Guard> {
         if self.withdrawn() {
             return Ok(None);
         }
-        let Some((file, bytes)) = read(&self.lock.parent, &self.source.permission_name())? else {
-            return Ok(None);
-        };
-        let grant = super::wide(&bytes[21..37]);
-        if grant == 0 || bytes != self.permission_bytes(grant)? {
-            return Ok(None);
-        }
-        Ok(Some((file, grant)))
+        permission(
+            &self.lock.parent,
+            self.source,
+            &self.identity,
+            self.recording,
+        )
     }
 
     pub(in crate::lifecycle::sensitive) fn permission_witness(
@@ -176,7 +256,7 @@ impl<Guard> Storage<Guard> {
         Ok(Some(Permission {
             parent: self.lock.parent.duplicate()?,
             source: self.source,
-            expected: self.permission_bytes(grant)?,
+            expected: permission_bytes(&self.lock.parent, &self.identity, self.recording, grant)?,
             recording: self.recording,
         }))
     }
@@ -186,7 +266,7 @@ pub(in crate::lifecycle::sensitive) struct Permission {
     parent: Directory,
     source: Source,
     expected: [u8; PERMISSION_BYTES],
-    recording: Option<(u64, u64)>,
+    recording: Option<Recording>,
 }
 
 impl Permission {

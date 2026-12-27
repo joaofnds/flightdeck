@@ -4,8 +4,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use super::{
-    Coverage, Detail, Enrollment, Error, Layout, Place, ProcessIdentity, Report, Source, Store,
-    Witness,
+    Choice, Coverage, Detail, Enrollment, Error, Layout, Place, ProcessIdentity, Report, Source,
+    Store, Witness,
 };
 use crate::directory::Directory;
 use crate::lifecycle::sensitive::Archive;
@@ -96,7 +96,7 @@ pub struct History {
 
 impl History {
     pub(crate) fn open(path: &Path, recording: (u64, u64)) -> Option<Self> {
-        if path.file_name()? != "files" || recording == (0, 0) {
+        if !matches!(path.file_name()?.to_str()?, "recording" | "files") || recording == (0, 0) {
             return None;
         }
         let parent = Directory::open(&path.join("..")).ok()?;
@@ -125,7 +125,7 @@ impl History {
             Err(Error::Missing) => return Ok(None),
             Err(error) => return Err(error),
         };
-        if storage.recording != Some(self.recording) {
+        if storage.recording.map(|recording| recording.identity) != Some(self.recording) {
             return Err(Error::Denied);
         }
         let state = storage.saved()?.ok_or(Error::Denied)?;
@@ -146,7 +146,140 @@ impl History {
     }
 }
 
+fn fresh_grant() -> Result<u128, Error> {
+    use std::io::Read;
+    let mut bytes = [0; 16];
+    std::fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    let grant = u128::from_ne_bytes(bytes);
+    if grant == 0 {
+        return Err(Error::Denied);
+    }
+    Ok(grant)
+}
+
 impl Store {
+    /// Settings reads the durable choice even while the worker is stopped
+    /// or replacing its access marker. Never recover or create on inspection.
+    pub fn enabled_in(parent: &Directory, source: Source) -> Result<bool, Error> {
+        match Storage::inspect(parent, source) {
+            Ok(storage) => Ok(storage
+                .recording
+                .is_some_and(|recording| recording.application)
+                && storage.permission()?.is_some()),
+            Err(Error::Missing) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Read the permission separately so that losing access to an archive
+    /// never takes away the ability to withdraw its grant.
+    pub fn choice_in(parent: &Directory, source: Source) -> Result<Option<Choice>, Error> {
+        Ok(source.choice(parent)?.map(Choice))
+    }
+
+    /// Settings must distinguish an empty archive from a withdrawal
+    /// still awaiting erasure after the recorder or app restarted.
+    pub fn deletion_pending_in(parent: &Directory, source: Source) -> Result<bool, Error> {
+        Storage::deletion_pending(parent, source)
+    }
+
+    /// An explicit opt-in belongs to exactly one ordinary recording. Repeating
+    /// the choice must not replace its grant or destroy a running worker's rows.
+    pub fn enable_in(
+        parent: &Directory,
+        source: Source,
+        now: &ClockReading,
+        period: RetentionPeriod,
+    ) -> Result<(), Error> {
+        Self::enable(parent, source, now, period, None)
+    }
+
+    /// Require the ordinary recording held by Settings when the user opted in.
+    pub fn enable_at(
+        parent: &Directory,
+        source: Source,
+        now: &ClockReading,
+        period: RetentionPeriod,
+        expected: (u64, u64),
+    ) -> Result<(), Error> {
+        Self::enable(parent, source, now, period, Some(expected))
+    }
+
+    fn enable(
+        parent: &Directory,
+        source: Source,
+        now: &ClockReading,
+        period: RetentionPeriod,
+        expected: Option<(u64, u64)>,
+    ) -> Result<(), Error> {
+        if now.boot == 0 {
+            return Err(Error::Denied);
+        }
+        let _settings = Storage::settings_lock(parent)?;
+        let storage = match Storage::application(parent, source, true, expected) {
+            Err(Error::Busy) => {
+                let active = Storage::inspect(parent, source)?;
+                active.check_application(expected)?;
+                return active.permission()?.map(|_| ()).ok_or(Error::Busy);
+            }
+            result => result?,
+        };
+        if storage.permission()?.is_some() {
+            return Ok(());
+        }
+        Archive::grant(storage, fresh_grant()?, now, period)?;
+        Ok(())
+    }
+
+    /// Withdraw immediately. Retry after the writer releases its lock
+    /// if the private rows still need to be removed.
+    pub fn disable_in(parent: &Directory, source: Source) -> Result<(), Error> {
+        let _settings = Storage::settings_lock(parent)?;
+        Storage::disable(parent, source)
+    }
+
+    /// Compare and withdraw under the Settings lock. A cleanup retry
+    /// passes None and cannot cancel a later opt-in.
+    pub fn disable_if_in(
+        parent: &Directory,
+        source: Source,
+        expected: Option<Choice>,
+    ) -> Result<(), Error> {
+        let _settings = Storage::settings_lock(parent)?;
+        if Self::choice_in(parent, source)? != expected {
+            return Err(Error::Denied);
+        }
+        Storage::disable(parent, source)
+    }
+
+    /// Only the worker resumes a stopped grant. No permission is created
+    /// on startup, even when removal was interrupted after withdrawal.
+    pub fn resume_in(
+        parent: &Directory,
+        source: Source,
+        now: &ClockReading,
+        period: RetentionPeriod,
+    ) -> Result<Option<Self>, Error> {
+        let storage = match Storage::application(parent, source, false, None) {
+            Ok(storage) => storage,
+            Err(Error::Missing) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        // saved() checks the separate permission against this exact recording.
+        let saved = storage.saved()?;
+        // Settings or the previous worker could have published after the
+        // caller sampled its clock. Retry with a fresh clock, preserving the grant.
+        if saved.is_some_and(|state| state.boot == now.boot && state.last_ns > now.continuous_ns) {
+            return Err(Error::Busy);
+        }
+        let mut archive = Archive::load(storage, saved, now)?;
+        if archive.access.is_none() {
+            return Ok(None);
+        }
+        archive.change(now, period, false)?;
+        Ok(Some(Self { archive, source }))
+    }
+
     /// Explicit opt-in only. A replacement gets a fresh grant even at the same instant.
     pub fn allow_minutes(parent: &Path, source: Source, now: &ClockReading) -> Result<Self, Error> {
         Self::allow_minutes_in(&Directory::open(parent)?, source, now)
@@ -158,11 +291,7 @@ impl Store {
         source: Source,
         now: &ClockReading,
     ) -> Result<Self, Error> {
-        use std::io::Read;
-        let mut bytes = [0; 16];
-        std::fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
-        let grant = u128::from_ne_bytes(bytes);
-        let archive = Archive::start(directory, source, Layout::Minutes, grant, now)?;
+        let archive = Archive::start(directory, source, Layout::Minutes, fresh_grant()?, now)?;
         Ok(Self { archive, source })
     }
 
@@ -373,7 +502,7 @@ impl Store {
             sampled_ns,
             state.earliest_ns,
         )?;
-        report.show(self.source, &rows, take, || !storage.withdrawn())?;
+        report.show(self.source, &rows, take, || storage.authorized(state.grant))?;
         Ok(reading)
     }
 }
@@ -390,14 +519,13 @@ pub(super) fn progress(
     if state.grant != prior.grant
         || state.boot != prior.boot
         || state.granted_ns != prior.granted_ns
-        || (prior.stopped && !state.stopped)
         || state.last_ns < prior.last_ns
         || state.earliest_ns < prior.earliest_ns
     {
         return Err(Error::Denied);
     }
 
-    for key in published(&mut storage, &state, state.earliest_ns)? {
+    for key in published(&mut storage, &state)? {
         if at_cut(key, state.earliest_ns, state.granted_ns) {
             let bytes = read(&storage, &state, key)?;
             let ticks = codec::read_ticks(storage.source, &state, key, &bytes, codec::Keep::None)?;
@@ -413,13 +541,15 @@ pub(super) fn progress(
     Ok((marker, state))
 }
 
-fn published<Guard>(
-    storage: &mut Storage<Guard>,
-    state: &Access,
-    floor: u64,
-) -> Result<Vec<u64>, Error> {
+// A row below the writer's published cut means a deletion did not finish.
+// The clock can move beyond that cut between scheduled cleanup passes.
+fn published<Guard>(storage: &mut Storage<Guard>, state: &Access) -> Result<Vec<u64>, Error> {
     let (times, complete) = storage.times()?;
-    if !complete || times.iter().any(|&key| key < floor || key > state.last_ns) {
+    if !complete
+        || times
+            .iter()
+            .any(|&key| key < state.earliest_ns || key > state.last_ns)
+    {
         return Err(Error::PendingDeletion);
     }
 
@@ -439,10 +569,10 @@ fn find<Guard>(
     floor: u64,
 ) -> Result<(Reading, Report, Vec<u8>), Error> {
     let mut found = None;
-    for key in published(storage, &state, floor)? {
+    for key in published(storage, &state)? {
         // A batch straddling a cut may still contain an expired prefix.
         // Check the boundary as well as the requested second before serving either.
-        if !at_cut(key, floor, state.granted_ns)
+        if !at_cut(key, state.earliest_ns, state.granted_ns)
             && (key < sampled_ns || key.strict_sub(sampled_ns) >= MINUTE + NANOSECONDS_PER_SECOND)
         {
             continue;
@@ -451,14 +581,14 @@ fn find<Guard>(
         let bytes = read(storage, &state, key)?;
         let ticks = codec::decode(storage.source, &state, key, &bytes)?;
         for tick in ticks {
-            if tick.interval.first_ns < floor {
-                if tick.place == place && tick.sampled_ns == sampled_ns {
-                    return Err(Error::Expired);
-                }
+            if tick.interval.first_ns < state.earliest_ns {
                 return Err(Error::PendingDeletion);
             }
             if tick.place != place || tick.sampled_ns != sampled_ns {
                 continue;
+            }
+            if tick.interval.first_ns < floor {
+                return Err(Error::Expired);
             }
 
             for process in tick.processes {

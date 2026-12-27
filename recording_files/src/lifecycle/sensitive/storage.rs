@@ -58,7 +58,7 @@ pub(super) struct Storage<Guard = RecordingLock> {
     directory: Directory,
     lock: Arc<Locked<Guard>>,
     pub(super) identity: [u8; 17],
-    pub(super) recording: Option<(u64, u64)>,
+    pub(super) recording: Option<permission::Recording>,
     listing: Listing,
     pub(super) layout: Layout,
     pub(super) source: Source,
@@ -87,6 +87,40 @@ impl Source {
 impl Storage {
     pub fn open(parent: &Directory, source: Source, layout: Layout) -> Result<Self, Error> {
         Self::ensure_directory(parent, source)?;
+        let storage = Self::open_existing(parent, source, layout)?;
+        if storage
+            .recording
+            .is_some_and(|recording| recording.application)
+        {
+            return Err(Error::Denied);
+        }
+        Ok(storage)
+    }
+
+    // Serialize Settings changes independently of a long-lived writer.
+    // Opening "." gives each caller its own lock, even on a shared handle.
+    pub(super) fn settings_lock(parent: &Directory) -> Result<RecordingLock, Error> {
+        let directory = parent.open_real_directory(&Name::text("."))?;
+        let file = directory.file().try_clone()?;
+        file.try_lock().map_err(|_| Error::Busy)?;
+        Ok(RecordingLock::new(file))
+    }
+
+    pub(super) fn application(
+        parent: &Directory,
+        source: Source,
+        create: bool,
+        expected: Option<(u64, u64)>,
+    ) -> Result<Self, Error> {
+        if create {
+            Self::ensure_directory(parent, source)?;
+        }
+        let storage = Self::open_existing(parent, source, Layout::Minutes)?;
+        storage.check_application(expected)?;
+        Ok(storage)
+    }
+
+    fn open_existing(parent: &Directory, source: Source, layout: Layout) -> Result<Self, Error> {
         let mut storage = Self::locked(parent, source, layout)?;
         if layout == Layout::Minutes {
             storage.recording = permission::recording(parent)?;
@@ -116,6 +150,22 @@ impl Storage {
         Self::locked(parent, source, Layout::Minutes)?.erase()
     }
 
+    // Permission belongs to the parent. Withdraw even if the worker has
+    // the archive locked or the archive itself cannot be opened safely.
+    pub(super) fn disable(parent: &Directory, source: Source) -> Result<(), Error> {
+        if !owned_private(parent.file())? {
+            return Err(Error::Denied);
+        }
+        match Self::locked(parent, source, Layout::Minutes) {
+            Ok(mut storage) => storage.erase(),
+            Err(Error::Missing) => source.withdraw_in(parent),
+            Err(_) => {
+                source.withdraw_in(parent)?;
+                Err(Error::PendingDeletion)
+            }
+        }
+    }
+
     fn locked(parent: &Directory, source: Source, layout: Layout) -> Result<Self, Error> {
         Self::existing(parent, source, layout, |directory| {
             let lock = directory.file().try_clone()?;
@@ -132,9 +182,50 @@ impl Storage<()> {
         storage.recording = permission::recording(parent)?;
         Ok(storage)
     }
+
+    pub(super) fn deletion_pending(parent: &Directory, source: Source) -> Result<bool, Error> {
+        if source.choice(parent)?.is_some() {
+            return Ok(false);
+        }
+        let mut storage = match Self::inspect(parent, source) {
+            Ok(storage) => storage,
+            Err(Error::Missing) => return source.permission_present(parent),
+            Err(Error::Denied) => return Ok(true),
+            Err(error) => return Err(error),
+        };
+        // A single entry, even an unknown name that cleanup refused to
+        // remove, is enough to rule out a completed withdrawal.
+        let entries = storage
+            .listing
+            .list(&storage.directory, 0, |_| unreachable!())?;
+        Ok(entries.past_bound || source.permission_present(parent)?)
+    }
 }
 
 impl<Guard> Storage<Guard> {
+    pub(super) fn check_application(&self, expected: Option<(u64, u64)>) -> Result<(), Error> {
+        let recording = self.recording.ok_or(Error::Denied)?;
+        if !recording.application || expected.is_some_and(|identity| identity != recording.identity)
+        {
+            return Err(Error::Denied);
+        }
+        Ok(())
+    }
+
+    fn identity(parent: &Directory, source: Source, layout: Layout) -> Result<[u8; 17], Error> {
+        let metadata = parent.file().metadata()?;
+        let mut identity = [0; 17];
+        identity[0] = u8::from(source == Source::Network)
+            | match layout {
+                Layout::Single => 0,
+                Layout::Lists => LIST_TAG,
+                Layout::Minutes => MINUTE_TAG,
+            };
+        identity[1..9].copy_from_slice(&metadata.dev().to_le_bytes());
+        identity[9..].copy_from_slice(&metadata.ino().to_le_bytes());
+        Ok(identity)
+    }
+
     fn existing(
         parent: &Directory,
         source: Source,
@@ -149,16 +240,6 @@ impl<Guard> Storage<Guard> {
             return Err(Error::Denied);
         }
         let lock = guard(&directory)?;
-        let metadata = parent.file().metadata()?;
-        let mut identity = [0; 17];
-        identity[0] = u8::from(source == Source::Network)
-            | match layout {
-                Layout::Single => 0,
-                Layout::Lists => LIST_TAG,
-                Layout::Minutes => MINUTE_TAG,
-            };
-        identity[1..9].copy_from_slice(&metadata.dev().to_le_bytes());
-        identity[9..].copy_from_slice(&metadata.ino().to_le_bytes());
         Ok(Self {
             directory,
             lock: Arc::new(Locked {
@@ -167,7 +248,7 @@ impl<Guard> Storage<Guard> {
                 withdrawn: std::sync::atomic::AtomicBool::new(false),
                 source,
             }),
-            identity,
+            identity: Self::identity(parent, source, layout)?,
             recording: None,
             listing: Listing::new(),
             layout,

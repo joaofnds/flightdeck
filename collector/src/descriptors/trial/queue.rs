@@ -592,9 +592,6 @@ impl Destination {
     }
 
     fn run_stop(&mut self, queue: &Queue, now: &mut ClockReading) -> Result<(), Error> {
-        if !self.store.recording() {
-            return Ok(());
-        }
         let current = (queue.clock)().ok_or(Error::Storage)?;
         now.continuous_ns = now.continuous_ns.max(current);
         self.store.stop(now)

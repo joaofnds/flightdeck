@@ -23,6 +23,10 @@ pub struct Store {
     source: Source,
 }
 
+/// Opaque witness for one Settings confirmation. Never expose the grant in a report.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Choice(u128);
+
 /// Keep this with the acquisition session, including while its scans await a flush.
 pub struct Enrollment(Weak<()>);
 
@@ -221,8 +225,9 @@ impl Store {
 
     #[must_use]
     pub fn recording(&self) -> bool {
-        !self.archive.storage.withdrawn()
-            && self.archive.access.is_some_and(|access| !access.stopped)
+        self.archive
+            .access
+            .is_some_and(|access| !access.stopped && self.archive.storage.authorized(access.grant))
     }
 
     /// The caller handing an enrolled store to a worker must also expire
@@ -232,10 +237,11 @@ impl Store {
     }
 
     pub fn enroll(&self) -> Result<Enrollment, Error> {
-        if self.archive.storage.withdrawn() {
+        let access = self.archive.access.ok_or(Error::Denied)?;
+        if !self.archive.storage.authorized(access.grant) {
             return Err(Error::Denied);
         }
-        if self.archive.access.ok_or(Error::Denied)?.stopped {
+        if access.stopped {
             return Err(Error::Stopped);
         }
 
@@ -249,6 +255,11 @@ impl Store {
     }
 
     pub fn stop(&mut self, now: &ClockReading) -> Result<(), Error> {
+        // A missing grant also makes recording() false. Finish the active
+        // session anyway so a failed deletion reaches the writer for retry.
+        if self.archive.access.is_none_or(|access| access.stopped) {
+            return Ok(());
+        }
         self.archive.stop(now)
     }
 
