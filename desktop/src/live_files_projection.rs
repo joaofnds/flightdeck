@@ -17,6 +17,7 @@ use super::{
     PerformanceLevel, Reading,
 };
 use crate::data::NamedReading;
+use crate::live_graph_readings::line_units;
 use crate::live_graphs::Graphs;
 
 #[path = "live_files_apps.rs"]
@@ -156,7 +157,7 @@ impl Readout {
 }
 
 /// What the facts of This Mac read of a second. A key's channels come in order.
-const READOUTS: [Readout; 32] = [
+const READOUTS: [Readout; 33] = [
     Readout::channel("load_average", 0),
     Readout::channel("load_average", 1),
     Readout::channel("load_average", 2),
@@ -172,6 +173,7 @@ const READOUTS: [Readout; 32] = [
     Readout::machine("swap_total_bytes").kept_as(Form::Whole),
     Readout::machine("pressure").kept_as(Form::Whole),
     Readout::machine("soc_celsius"),
+    Readout::machine("thermal_state").kept_as(Form::Whole),
     Readout::channel("fan_rpm", 0),
     Readout::channel("fan_rpm", 1),
     Readout::channel("fan_rpm", 2),
@@ -201,11 +203,7 @@ pub fn readout_lines() -> Vec<Line> {
 /// summary of a second keys them, with the Mac's uptime there.
 #[must_use]
 pub fn readout_summary(points: &Points, index: usize) -> Value {
-    let beside = BesideLines {
-        facts: points.facts(),
-        states: points.states(index),
-    };
-    let mut summary = readout_summary_of(&beside, |line| points.value(index, line));
+    let mut summary = readout_summary_of(points.facts(), |line| point_value(points, index, line));
     // Whole seconds since boot, both clocks floored to the second, none where the boot is unknown
     // or later.
     let boot_second = points
@@ -216,18 +214,21 @@ pub fn readout_summary(points: &Points, index: usize) -> Value {
     summary
 }
 
-/// What the readouts read beside the files' lines: the facts of the Mac that recorded them and the
-/// states macOS gave at this tick.
-pub struct BesideLines<'a> {
-    pub facts: Option<&'a FileFacts>,
-    pub states: Option<recording_files::read::States>,
+/// What point `index` of `points` reads of `line`: the mean of its seconds, or the highest of a
+/// state macOS gives, since a second of a warning in ten is one, and a mean of states is none.
+#[must_use]
+pub fn point_value(points: &Points, index: usize, line: Line) -> Option<f64> {
+    if line_units(line).format.names_states() {
+        Some(points.high(index, line)?.value)
+    } else {
+        points.value(index, line)
+    }
 }
 
-/// The readings the readouts read, keyed as the summary of a second keys them: what they read
-/// `beside` the lines, and each line's `value`.
+/// The readings the readouts read, keyed as the summary of a second keys them: the `facts` of the
+/// Mac that recorded them, and each line's `value`.
 #[must_use]
-pub fn readout_summary_of(beside: &BesideLines<'_>, value: impl Fn(Line) -> Option<f64>) -> Value {
-    let facts = beside.facts;
+pub fn readout_summary_of(facts: Option<&FileFacts>, value: impl Fn(Line) -> Option<f64>) -> Value {
     let levels = facts.and_then(|facts| facts.levels.as_ref()).map(|levels| {
         levels
             .each_ref()
@@ -241,9 +242,6 @@ pub fn readout_summary_of(beside: &BesideLines<'_>, value: impl Fn(Line) -> Opti
         "machine_gpu_cores": facts.and_then(|facts| facts.gpu_cores),
         "machine_memory_bytes": facts.and_then(|facts| facts.memory_bytes),
     });
-    if let Some(states) = beside.states {
-        summary["thermal_state"] = Value::from(states.thermal_state);
-    }
     for readout in &READOUTS {
         let number = value(readout.line());
         let number = match readout.form {
@@ -560,7 +558,8 @@ pub fn files_point_seconds(
 /// show, each of which stands for as many seconds. None where none of them has a reading.
 #[must_use]
 pub(crate) fn files_points_mean(points: &Points, seconds: &Range<u64>, line: Line) -> Option<f64> {
-    let (sum, count) = files_points_values(points, seconds, line)
+    let (sum, count) = files_points(points, seconds)
+        .filter_map(|index| points.value(index, line))
         .fold((0.0, 0_u32), |(sum, count), value| (sum + value, count + 1));
     (count > 0).then(|| sum / f64::from(count))
 }
@@ -572,17 +571,14 @@ pub(crate) fn files_points_highest(
     seconds: &Range<u64>,
     line: Line,
 ) -> Option<f64> {
-    files_points_values(points, seconds, line).reduce(f64::max)
+    let highs = files_points(points, seconds).filter_map(|index| points.high(index, line));
+    highs.map(|high| high.value).reduce(f64::max)
 }
 
-fn files_points_values(
-    points: &Points,
-    seconds: &Range<u64>,
-    line: Line,
-) -> impl Iterator<Item = f64> {
+/// Those points.
+fn files_points(points: &Points, seconds: &Range<u64>) -> impl Iterator<Item = usize> + use<> {
     let drawn = files_drawn(points, seconds).map(|(drawn, _)| drawn.first..drawn.end);
-    let indices = drawn.into_iter().flatten();
-    indices.filter_map(move |index| points.value(index, line))
+    drawn.into_iter().flatten()
 }
 
 /// The points of `points` the charts over wall seconds `seconds` draw, those of the whole spans of
@@ -744,6 +740,7 @@ fn line_of_machine(key: &str) -> Option<Line> {
         "soc_celsius" => Line::SocCelsius,
         "fan_mean_rpm" => Line::FanMean,
         "thermal_pressure" => Line::ThermalPressure,
+        "thermal_state" => Line::ThermalState,
         "network_rx_bps" => Line::NetworkReceived,
         "network_tx_bps" => Line::NetworkSent,
         "network_rx_packets_per_second" => Line::NetworkReceivedPackets,

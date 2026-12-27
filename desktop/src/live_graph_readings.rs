@@ -160,6 +160,7 @@ pub(crate) fn line_units(line: Line) -> Units {
         Line::LogicalCpus | Line::OpenFiles | Line::BatteryCycles => Units::of(Format::Count, 1.0),
         Line::MemoryPressure => Units::of(Format::MemoryPressure, 1.0),
         Line::ThermalPressure => Units::of(Format::ThermalPressure, 1.0),
+        Line::ThermalState => Units::of(Format::ThermalState, 1.0),
         Line::BatteryCharging => Units::of(Format::Charging, 1.0),
         Line::GpuDriver(statistic) => driver_units(statistic),
     }

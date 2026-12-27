@@ -8,7 +8,6 @@ use crate::second::{Label, MachineValue, Tick};
 pub(crate) mod counts;
 mod cpu;
 mod disks;
-pub(crate) mod states;
 #[cfg(test)]
 pub(crate) mod tests;
 
@@ -90,6 +89,8 @@ pub enum Line {
     /// The mean speed of the fans read, in rpm.
     FanMean,
     ThermalPressure,
+    /// The heat macOS says the Mac is under, from 0 for nominal to 3 for critical.
+    ThermalState,
     /// Bytes every interface received per second.
     NetworkReceived,
     NetworkSent,
@@ -304,6 +305,7 @@ impl Line {
             Self::FanSpeed(_) => 53,
             Self::FanMean => 54,
             Self::ThermalPressure => 55,
+            Self::ThermalState => 56,
             Self::NetworkReceived => 60,
             Self::NetworkSent => 61,
             Self::NetworkReceivedPackets => 62,
@@ -372,6 +374,7 @@ impl Line {
             | Self::SocCelsius
             | Self::FanMean
             | Self::ThermalPressure
+            | Self::ThermalState
             | Self::NetworkReceived
             | Self::NetworkSent
             | Self::NetworkReceivedPackets
@@ -419,7 +422,7 @@ impl Line {
 }
 
 /// Every line of one series, in the order of its code.
-const ONE_SERIES: [Line; 64] = [
+const ONE_SERIES: [Line; 65] = [
     Line::CpuBusy,
     Line::LogicalCpus,
     Line::CpuBusySum,
@@ -452,6 +455,7 @@ const ONE_SERIES: [Line; 64] = [
     Line::SocCelsius,
     Line::FanMean,
     Line::ThermalPressure,
+    Line::ThermalState,
     Line::NetworkReceived,
     Line::NetworkSent,
     Line::NetworkReceivedPackets,
@@ -606,6 +610,7 @@ pub(crate) fn line_sample(line: Line, second: &SecondReadings<'_>) -> Option<Sam
         | Line::Power
         | Line::SocCelsius
         | Line::ThermalPressure
+        | Line::ThermalState
         | Line::BatteryCharging
         | Line::BatteryCycles
         | Line::BatteryAdapter
@@ -634,9 +639,7 @@ pub(crate) fn line_sample(line: Line, second: &SecondReadings<'_>) -> Option<Sam
         Line::GpuPower => line_value_gpu_power(second),
         Line::MemoryApp => line_value_memory_app(machine),
         Line::MemoryUsed => line_value_memory_used(machine),
-        Line::PowerRemainder => {
-            Some(as_read(machine, code("power_watts"))? - line_value_gpu_power(second)?)
-        }
+        Line::PowerRemainder => line_value_power_remainder(second),
         Line::BatteryCharge => line_value_battery_charge(machine),
         Line::BatteryPower => line_value_battery_power(machine),
         Line::BatteryHealth => line_value_battery_health(machine),
@@ -725,6 +728,11 @@ fn line_value_recording_cpu(second: &SecondReadings<'_>) -> Option<f64> {
         .iter()
         .find(|value| value.series.instance == 0)?;
     share_percent(change_of(cpu)?, second.tick.elapsed_ns?)
+}
+
+/// The system's power less the GPU's, in watts.
+fn line_value_power_remainder(second: &SecondReadings<'_>) -> Option<f64> {
+    Some(as_read(second.machine, code("power_watts"))? - line_value_gpu_power(second)?)
 }
 
 /// The GPU's energy change over the elapsed time: nanojoules over nanoseconds, in watts.
@@ -823,6 +831,7 @@ pub fn line_readings(line: Line) -> &'static [u16] {
         Line::Power => const { &[code("power_watts")] },
         Line::SocCelsius => const { &[code("soc_celsius")] },
         Line::ThermalPressure => const { &[code("thermal_pressure")] },
+        Line::ThermalState => const { &[code("thermal_state")] },
         Line::BatteryCharging => const { &[code("battery_charging")] },
         Line::BatteryCycles => const { &[code("battery_cycle_count")] },
         Line::BatteryAdapter => const { &[code("battery_adapter_watts")] },

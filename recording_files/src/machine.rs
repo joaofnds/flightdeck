@@ -7,8 +7,6 @@ use Kind::{Counter, Float, Gauge};
 /// Evidence for one second only. Keep these out of the summary catalog because
 /// identities, states and the age of a particular sample cannot be averaged.
 pub mod detail {
-    /// Foundation thermal state, independent of the notification pressure level.
-    pub const THERMAL_STATE: u16 = 111;
     pub const BATTERY_AGE_NS: u16 = 112;
     pub const BATTERY_REGISTRY_ID: u16 = 113;
     pub const GPU_REGISTRY_ID: u16 = 114;
@@ -120,7 +118,7 @@ const fn readings(code: u16, name: &'static str, kind: Kind, instances: u32) -> 
 /// A CPU's ticks take its CPU as their instance, an
 /// interface's counters its interface, a frequency state's time its state, a core's state time
 /// the core times 256 plus the state, a fan its fan and a disk's counters its disk.
-pub const MACHINE_READINGS: [MachineReading; 88] = [
+pub const MACHINE_READINGS: [MachineReading; 89] = [
     reading(1, "gpu_energy_nj", Counter),
     reading(2, "power_watts", Float),
     reading(3, "soc_celsius", Float),
@@ -206,6 +204,8 @@ pub const MACHINE_READINGS: [MachineReading; 88] = [
     reading(109, "coalition_rows_left_out", Gauge),
     // Interfaces present this tick with a slot in the run, including any without a change.
     reading(110, "interfaces_seen", Gauge),
+    // Foundation's thermal state, independent of the notification's pressure level.
+    reading(111, "thermal_state", Gauge),
     // Accelerator snapshots. Counts are driver totals as observed, including at startup.
     reading(128, "gpu_device_percent", Gauge),
     reading(129, "gpu_renderer_percent", Gauge),
@@ -222,7 +222,7 @@ const _: () = {
     let mut index = 1;
     while index < MACHINE_READINGS.len() {
         let code = MACHINE_READINGS[index].code;
-        assert!(code < detail::THERMAL_STATE || code > detail::SENSOR_LIST_COMPLETE);
+        assert!(code < detail::BATTERY_AGE_NS || code > detail::SENSOR_LIST_COMPLETE);
         assert!(code < detail::TEMPERATURE_CELSIUS || code > detail::TEMPERATURE_COUNT);
         assert!(MACHINE_READINGS[index - 1].code < MACHINE_READINGS[index].code);
         index += 1;

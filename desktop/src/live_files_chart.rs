@@ -26,12 +26,12 @@ use crate::data::Panel;
 use crate::live_graphs::{Graph, Graphs, shipped};
 use crate::live_hover::{Preview, Target};
 use crate::live_projection::files_projection::{
-    AppColors, files_points_highest, files_points_mean, files_whole_spans,
+    AppColors, files_points_highest, files_points_mean, files_whole_spans, point_value,
 };
 use crate::live_projection::{
-    AppKeyed, BesideLines, BoardLeaders, BoardTable, OwnersDrawn, PLOT_PIXELS, Shown, StackRoom,
-    TableList, TableListed, app_measures, board_ranked, files_point_index, files_point_seconds,
-    newest_end, page_lines, page_panels, readout_lines, readout_summary, readout_summary_of,
+    AppKeyed, BoardLeaders, BoardTable, OwnersDrawn, PLOT_PIXELS, Shown, StackRoom, TableList,
+    TableListed, app_measures, board_ranked, files_point_index, files_point_seconds, newest_end,
+    page_lines, page_panels, readout_lines, readout_summary, readout_summary_of,
 };
 use crate::live_request::Request;
 use crate::live_sensors::SensorsListed;
@@ -2047,7 +2047,6 @@ impl FilesChart {
         let app_measures = app_measures();
         points_of(PointsAsked {
             lines: &self.range_lines(level),
-            states: seconds,
             temperatures: seconds && self.temperatures_asked(),
             app_measures: &app_measures,
             programs: leader
@@ -2257,7 +2256,6 @@ impl FilesChart {
         let app_measures = app_measures();
         points_of(PointsAsked {
             lines: &lines,
-            states: true,
             temperatures: self.temperatures_asked(),
             app_measures: &app_measures,
             programs: None,
@@ -2524,17 +2522,14 @@ impl Page {
     fn readouts(&self) -> Value {
         let seconds = self.seconds_points();
         let Some(shown) = shown_of(seconds, self.read_second, self.read_name) else {
-            let beside = BesideLines {
-                facts: self.points.facts(),
-                states: None,
-            };
-            let mut summary = readout_summary_of(&beside, |line| self.readouts_named_high(line));
+            let mut summary =
+                readout_summary_of(self.points.facts(), |line| self.readouts_named_high(line));
             self.facts_put(&mut summary, |line| self.readouts_named_high(line));
             return summary;
         };
 
         let mut summary = readout_summary(seconds, shown);
-        self.facts_put(&mut summary, |line| seconds.value(shown, line));
+        self.facts_put(&mut summary, |line| point_value(seconds, shown, line));
         self.facts_put_span(&mut summary);
         summary
     }
@@ -2547,7 +2542,7 @@ impl Page {
         let index =
             pointed.and_then(|second| files_point_index(points, &self.reach_seconds, second, None));
         if let Some(index) = index {
-            self.facts_put(summary, |line| points.value(index, line));
+            self.facts_put(summary, |line| point_value(points, index, line));
         }
     }
 
@@ -2721,7 +2716,6 @@ fn lines_join(lines: &mut Vec<Line>, more: Vec<Line>) {
 /// the board's graphs ask for themselves.
 struct PointsAsked<'a> {
     lines: &'a [Line],
-    states: bool,
     temperatures: bool,
     app_measures: &'a [usize],
     programs: Option<(&'a AppKeyed, &'a [usize])>,
@@ -2739,11 +2733,6 @@ fn points_holding(points: &mut Points, wanted: Points) {
 /// Points that hold what `asked` asks for.
 fn points_of(asked: PointsAsked<'_>) -> Points {
     let points = Points::with_apps(asked.lines, asked.app_measures);
-    let points = if asked.states {
-        points.with_states()
-    } else {
-        points
-    };
     let points = if asked.temperatures {
         points.with_temperatures()
     } else {

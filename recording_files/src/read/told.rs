@@ -45,7 +45,6 @@ impl Points {
     ) -> Result<(), ReadError> {
         assert!(!told.is_empty());
         assert!(self.goes_on_from().is_some());
-        assert!(self.states.is_none());
         assert!(self.temperatures.is_none());
         let Some(newest) = self.places.last().copied() else {
             unreachable!("a second goes on from another");

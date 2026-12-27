@@ -378,7 +378,7 @@ impl<const PROCESS_ROWS: bool> SecondFill<PROCESS_ROWS> {
         let system = &collector.system.reading;
         fill_machine_system(machine, system);
         machine.level(
-            detail::THERMAL_STATE,
+            code("thermal_state"),
             detail::THERMAL_STATE_CHANGED,
             &mut self.thermal_state,
             system.thermal_state,

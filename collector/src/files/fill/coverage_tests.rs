@@ -350,13 +350,13 @@ fn a_change_needs_two_consecutive_observed_levels() {
         second.tick.elapsed_ns = adjacent.then_some(1_000_000_000);
         let mut machine = MachineValues::new(&mut second, 1);
         machine.level(
-            detail::THERMAL_STATE,
+            code("thermal_state"),
             detail::THERMAL_STATE_CHANGED,
             &mut previous,
             level,
         );
         assert_eq!(
-            detail_value(&second, detail::THERMAL_STATE, 0),
+            detail_value(&second, code("thermal_state"), 0),
             level.map(i64::from)
         );
         assert_eq!(

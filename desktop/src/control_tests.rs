@@ -3744,7 +3744,7 @@ impl ControlDriver {
             let level = i64::from(tick == 1 || tick == 2);
             second.machine.extend([
                 value(code("memory_pressure"), level),
-                value(detail::THERMAL_STATE, i64::from(tick != 0)),
+                value(code("thermal_state"), i64::from(tick != 0)),
                 value(code("thermal_pressure"), if tick == 0 { 0 } else { 4 }),
             ]);
             if tick == 1 || tick == 3 {

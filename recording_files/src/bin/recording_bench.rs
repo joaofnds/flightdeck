@@ -906,6 +906,7 @@ fn machine_fill(second: &mut Second, tick: u64) {
         ("open_files", 8_000 + signed(random % 1_000)),
         ("open_files_limit", 368_640),
         ("thermal_pressure", 0),
+        ("thermal_state", 0),
         ("gpu_memory_in_use_bytes", 500 << 20),
         ("gpu_memory_allocated_bytes", 3 << 30),
         ("gpu_device_percent", signed(random % 101)),

@@ -81,7 +81,7 @@ impl Watched {
             let machine = [
                 (code("memory_wired_bytes"), wired),
                 (code("processes_refused"), Some(u64::from(tick % 5 == 0))),
-                (detail::THERMAL_STATE, Some(tick % 4)),
+                (code("thermal_state"), Some(tick % 4)),
                 (detail::TEMPERATURE_COUNT, Some(0)),
                 (detail::TEMPERATURE_AGE_NS, Some(tick)),
             ];
@@ -373,9 +373,7 @@ fn a_file_that_failed_its_checks_is_read_again() {
 }
 
 fn points() -> Points {
-    Points::with_apps(&[Line::MemoryWired], &[CPU])
-        .with_states()
-        .with_temperatures()
+    Points::with_apps(&[Line::MemoryWired, Line::ThermalState], &[CPU]).with_temperatures()
 }
 
 fn afresh(path: &Path, range: Range<u64>) -> Points {
@@ -388,13 +386,13 @@ fn afresh(path: &Path, range: Range<u64>) -> Points {
 
 /// All a page draws of `points`.
 fn told(points: &Points) -> String {
-    let line = Line::MemoryWired;
     let seconds: Vec<_> = (0..points.count())
         .map(|index| {
             let name = points.place(index).name();
-            let reading = (points.value(index, line), points.evidence(index, line));
-            let states = (points.states(index), points.temperatures(index));
-            (name, reading, states, points.facts_apply_to(&name))
+            let readings = [Line::MemoryWired, Line::ThermalState]
+                .map(|line| (points.value(index, line), points.evidence(index, line)));
+            let temperatures = points.temperatures(index);
+            (name, readings, temperatures, points.facts_apply_to(&name))
         })
         .collect();
     let first = seconds.first().map_or(FIRST, |(name, ..)| name.wall_second);

@@ -61,10 +61,7 @@ pub(crate) fn facts(summary: &Value) -> [Fact; 25] {
         ("Chip temperature", degrees(&summary["soc_celsius"])),
         (
             "Thermal state",
-            match crate::live_thermal_pressure::thermal_state_text(summary) {
-                "Unavailable" => UNREAD.into(),
-                state => state.to_lowercase(),
-            },
+            Format::ThermalState.reading(single(&summary["thermal_state"])),
         ),
         ("Fans", fans(&summary["fan_rpm"])),
         ("Power adapter", adapter(battery)),

@@ -45,7 +45,8 @@ const NOW: u64 = NEXT_HOUR + DAY_SECONDS + 30;
 
 /// A recording under a period of three days that let go of the first of its two minutes. In every
 /// ten seconds each of its two CPUs, its processor's temperature above 50 degrees and the two
-/// tenths of a core of Steady's one process climb from nothing by a step a second.
+/// tenths of a core of Steady's one process climb from nothing by a step a second, and in one of
+/// the ten macOS warns of its memory and its heat.
 fn recording_let_go(label: &str) -> PathBuf {
     let path = recording_path(label);
     let recording = Recording::open(&path).unwrap();
@@ -60,6 +61,10 @@ fn recording_let_go(label: &str) -> PathBuf {
         second
             .machine
             .push(files_value("cpu_celsius", 0, 50.0 + climbs));
+        for state in ["memory_pressure", "thermal_state"] {
+            let warned = f64::from(u8::from(step == 3));
+            second.machine.push(files_value(state, 0, warned));
+        }
         for cpu in [0, 1] {
             let busy = 10.0 * climbs;
             second
@@ -178,6 +183,13 @@ fn chart_said(page: &LiveDashboard, id: &str) -> serde_json::Value {
     charts.find(|chart| chart["id"] == id).unwrap().clone()
 }
 
+/// What This Mac says of the fact `name`.
+fn fact_said(page: &LiveDashboard, name: &str) -> serde_json::Value {
+    let report = page.board_report();
+    let mut facts = report["this_mac"].as_array().unwrap().iter();
+    facts.find(|fact| fact["name"] == name).unwrap()["reading"].clone()
+}
+
 /// `value` to three digits after the point, which the sums of a mean do not all share.
 fn rounded(value: f64) -> f64 {
     (value * 1e3).round() / 1e3
@@ -186,7 +198,7 @@ fn rounded(value: f64) -> f64 {
 #[gpui::test]
 fn a_range_of_an_hour_let_go_draws_its_ten_seconds_and_no_other_does(cx: &mut TestAppContext) {
     // Goal: a chart past its first day draws the averages it has, and one that begins with the
-    // first hour still held keeps every second.
+    // first hour still held keeps every second. Either way a second of a memory warning shows.
     // Method: show the minute let go, the one after it, whose plots draw from seconds before it
     // too, and both.
     let cases = [
@@ -212,6 +224,9 @@ fn a_range_of_an_hour_let_go_draws_its_ten_seconds_and_no_other_does(cx: &mut Te
         assert_eq!((page.level(), shown), (level, drawn), "{seconds:?}");
         let said = page.of(|page| chart_said(page, "board-cpu")["points"].clone());
         assert_eq!(said, points, "{seconds:?}");
+        let memory = page.of(|page| chart_said(page, "board-memory"));
+        let pressure = serde_json::json!({"label": "Pressure", "reading": "warning"});
+        assert_eq!(memory["facts"].as_array().unwrap().last(), Some(&pressure));
         page.close();
     }
 }
@@ -219,7 +234,8 @@ fn a_range_of_an_hour_let_go_draws_its_ten_seconds_and_no_other_does(cx: &mut Te
 #[gpui::test]
 fn a_second_held_in_an_hour_let_go_shows_the_averages_of_its_ten(cx: &mut TestAppContext) {
     // Goal: the page never gives an average as what one second read, nor nothing for a second it
-    // has an average of, whatever the charts beside it draw.
+    // has an average of, whatever the charts beside it draw, and it names the worst state of the
+    // ten, since states have no average.
     // Method: hold a second and then a reading of the highest, over the minute let go and over
     // ten hours, whose charts draw longer spans, and read all the page says of it.
     let span = FIRST + 20..FIRST + 30;
@@ -256,6 +272,8 @@ fn a_second_held_in_an_hour_let_go_shows_the_averages_of_its_ten(cx: &mut TestAp
                 );
                 let cores = table.apps.iter().map(|app| app.cores.map(rounded));
                 assert_eq!(cores.collect::<Vec<_>>(), [Some(0.9)]);
+                assert_eq!(fact_said(page, "Memory pressure"), "warning");
+                assert_eq!(fact_said(page, "Thermal state"), "fair");
             });
         }
         page.close();

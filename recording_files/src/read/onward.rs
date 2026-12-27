@@ -96,9 +96,6 @@ impl Points {
             .partition_point(|place| place.name().wall_second < seconds.start);
         self.places.drain(..before);
         self.disk_scans.drain(..before);
-        if let Some(states) = &mut self.states {
-            states.drain(..before);
-        }
         if let Some(surveys) = &mut self.temperatures {
             surveys.drain(..before);
         }

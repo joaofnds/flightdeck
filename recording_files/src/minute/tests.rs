@@ -1005,7 +1005,7 @@ const SEALED: [(&str, usize, u32); 6] = [
     ("400 whole-Mac series a second", 6_087, 1_413_706_015),
     ("sixty seconds of 2,000 processes", 329_054, 1_845_671_458),
     ("1,200 Apps", 70_385, 2_533_471_249),
-    ("every line of a full second", 9_851, 3_680_198_434),
+    ("every line of a full second", 9_918, 837_461_642),
 ];
 
 #[test]

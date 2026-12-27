@@ -1,11 +1,10 @@
 //! Foundation thermal state and system thermal pressure use independent scales.
 
-use serde_json::Value;
-
-/// Foundation's assessment. A pressure reading cannot stand in for a missing state.
+/// Foundation's name for the thermal state `state`, or "Unavailable" where the collector read none.
+/// A pressure reading cannot stand in for a missing state.
 #[must_use]
-pub fn thermal_state_text(point: &Value) -> &'static str {
-    match point["thermal_state"].as_u64() {
+pub fn thermal_state_text(state: Option<u64>) -> &'static str {
+    match state {
         Some(0) => "Nominal",
         Some(1) => "Fair",
         Some(2) => "Serious",

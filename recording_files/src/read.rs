@@ -18,8 +18,6 @@ use crate::directory::{Directory, Listing};
 use crate::facts::{Level as PerformanceLevel, facts_decode};
 use crate::level::{Level, PLOT_PIXELS_MAX, level_for};
 use crate::lifecycle::{DAY_DIRECTORIES_MAX, DAY_ENTRIES_MAX, OPEN_ENTRIES_MAX};
-use crate::lines::states;
-pub use crate::lines::states::States;
 use crate::lines::{Line, Sample, SecondReadings, line_readings, line_reads_labels, line_sample};
 use crate::machine::DisksScan;
 use crate::names::{FileName, Name, WALL_DAY_END, date_name, day_of_date, name_parse};
@@ -109,7 +107,6 @@ pub struct Points {
     places: Vec<Place>,
     /// A scan describes one tick. Never carry its status across a summary span.
     disk_scans: Vec<Option<(DisksScan, bool)>>,
-    states: Option<Vec<States>>,
     /// Only readers inspecting individual sensors need these columns.
     temperatures: Option<Vec<Option<Arc<Temperatures>>>>,
     /// Each span's first wall second, at a level of summaries.
@@ -216,19 +213,6 @@ pub struct ReadingName {
 pub type High = crate::summary::High<ReadingName>;
 
 impl Points {
-    /// Read thermal state and state changes alongside exact seconds.
-    #[must_use]
-    pub fn with_states(mut self) -> Self {
-        self.states.get_or_insert_default();
-        self
-    }
-
-    /// Summaries have no tick at which to place a change.
-    #[must_use]
-    pub fn states(&self, index: usize) -> Option<States> {
-        self.states.as_ref()?.get(index).copied()
-    }
-
     #[must_use]
     pub fn new(lines: &[Line]) -> Self {
         Self {
@@ -239,7 +223,6 @@ impl Points {
             level: Level::Second,
             places: Vec::new(),
             disk_scans: Vec::new(),
-            states: None,
             temperatures: None,
             spans: Vec::new(),
             span_ticks: Vec::new(),
@@ -624,9 +607,7 @@ impl Points {
     /// other would read.
     #[must_use]
     pub fn reads_as(&self, other: &Self) -> bool {
-        other.states.is_some() == self.states.is_some()
-            && other.temperatures.is_some() == self.temperatures.is_some()
-            && other.asked() == self.asked()
+        other.temperatures.is_some() == self.temperatures.is_some() && other.asked() == self.asked()
     }
 
     /// What these points ask of each file.
@@ -816,9 +797,6 @@ impl Points {
     fn readings(&self) -> Vec<u16> {
         let mut readings = self.readings_of(|_| true);
         readings.extend(crate::lines::counts::LOSS_READINGS);
-        if self.states.is_some() {
-            readings.extend(states::READINGS);
-        }
         if self.temperatures.is_some() {
             readings.extend(temperatures::READINGS);
         }
@@ -852,9 +830,6 @@ impl Points {
         self.owners.clear();
         self.owners_let_go = false;
         self.places.clear();
-        if let Some(states) = &mut self.states {
-            states.clear();
-        }
         self.disk_scans.clear();
         if let Some(surveys) = &mut self.temperatures {
             surveys.clear();
@@ -921,9 +896,6 @@ impl Points {
                 tick: tick.tick,
             };
             self.places.push(place);
-            if let Some(states) = &mut self.states {
-                states.push(readings.states());
-            }
             self.disk_scans.push(readings.disk_scan());
             if let Some(surveys) = &mut self.temperatures {
                 surveys.push(Temperatures::read(machine).map(Arc::new));
@@ -938,12 +910,8 @@ impl Points {
         Ok(())
     }
 
-    /// A refused marker has no line of its own. Mark the file incomplete so
-    /// the reader can still recover it from an intact open part.
+    /// Notes each line the file refuses a reading of, and gives which of the lines those are.
     fn of_file_gaps(&mut self, wall_minute: u64, refused: &[u16]) -> Vec<bool> {
-        if self.states.is_some() && refused.iter().any(|code| states::READINGS.contains(code)) {
-            self.incomplete = true;
-        }
         let minute = minute_seconds(wall_minute);
         let mut gaps = Vec::with_capacity(self.lines.len());
         for &line in &self.lines {
@@ -1013,7 +981,6 @@ impl Points {
         Self {
             kept_from: self.kept_from,
             questions: self.questions.clone(),
-            states: self.states.as_ref().map(|_| Vec::new()),
             temperatures: self.temperatures.as_ref().map(|_| Vec::new()),
             ..Self::new(&self.lines)
         }
@@ -1038,9 +1005,6 @@ impl Points {
             if seconds.contains(&(place.wall_ns / SECOND_NS)) {
                 let start = index.strict_mul(lines);
                 self.places.push(*place);
-                if let (Some(states), Some(source)) = (&mut self.states, &other.states) {
-                    states.push(source[index]);
-                }
                 self.disk_scans.push(other.disk_scans[index]);
                 if let (Some(surveys), Some(source)) = (&mut self.temperatures, &other.temperatures)
                 {
@@ -1081,9 +1045,6 @@ impl Points {
                     break;
                 }
                 self.places.swap(row, source);
-                if let Some(states) = &mut self.states {
-                    states.swap(row, source);
-                }
                 self.disk_scans.swap(row, source);
                 if let Some(surveys) = &mut self.temperatures {
                     surveys.swap(row, source);

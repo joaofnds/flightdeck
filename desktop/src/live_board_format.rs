@@ -3,7 +3,7 @@
 use num_traits::ToPrimitive;
 
 use crate::charts::board::Limit;
-use crate::live_thermal_pressure::thermal_pressure_level_text;
+use crate::live_thermal_pressure::{thermal_pressure_level_text, thermal_state_text};
 
 /// How a chart's readings read, each given in the chart's own unit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,6 +28,7 @@ pub(crate) enum Format {
     Count,
     MemoryPressure,
     ThermalPressure,
+    ThermalState,
     Charging,
 }
 
@@ -50,6 +51,7 @@ impl Format {
             | Self::Count
             | Self::MemoryPressure
             | Self::ThermalPressure
+            | Self::ThermalState
             | Self::Charging => "",
         }
     }
@@ -101,7 +103,7 @@ impl Format {
     pub(crate) const fn names_states(self) -> bool {
         matches!(
             self,
-            Self::MemoryPressure | Self::ThermalPressure | Self::Charging
+            Self::MemoryPressure | Self::ThermalPressure | Self::ThermalState | Self::Charging
         )
     }
 
@@ -129,6 +131,7 @@ impl Format {
             Self::Count => count(value),
             Self::MemoryPressure => pressure_level_text(value.to_u64()).to_lowercase(),
             Self::ThermalPressure => thermal_pressure_level_text(value.to_u64()).to_lowercase(),
+            Self::ThermalState => thermal_state_text(value.to_u64()).to_lowercase(),
             Self::Charging if value == 0.0 => "no".into(),
             Self::Charging => "yes".into(),
         }
@@ -197,7 +200,7 @@ impl Format {
             Self::Events | Self::Instructions => format!("{}/s", count(value)),
             Self::Milliseconds => format!("{} ms", trimmed(value)),
             Self::Count => count(value),
-            Self::MemoryPressure | Self::ThermalPressure | Self::Charging => {
+            Self::MemoryPressure | Self::ThermalPressure | Self::ThermalState | Self::Charging => {
                 unreachable!("no axis measures a state")
             }
         }

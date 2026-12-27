@@ -310,13 +310,16 @@ when the floating-point summary would round them.
 
 ### Device and sensor evidence
 
+Whole-Mac code 111 is Foundation's thermal state, 0 nominal, 1 fair, 2 serious and 3 critical, apart
+from thermal pressure, which has five levels of its own. Line 56 keeps it in the hour and day files.
+A span of either, or of memory pressure, is read as its highest, since states have no mean.
+
 The following whole-Mac codes describe a single tick. They survive sealing and stay
 out of hour and day averages. An absent field means unknown.
 Interpret native 64-bit identifiers and unit codes as unsigned bit patterns.
 
 | Code | Meaning at the recorded second |
 | --- | --- |
-| 111 | Foundation thermal state, 0 nominal, 1 fair, 2 serious, 3 critical. Thermal pressure has its own five levels. |
 | 112 | Age of the battery observation in continuous nanoseconds including sleep. Zero marks a fresh sample. |
 | 113, 114 | Registry entry IDs of the battery and GPU memory provider, respectively. Compare within a boot. |
 | 115, 123 | IOReport channel ID. The label carries the driver ID and channel name. Code 115 uses the core slot. Code 123 uses 0 for GPU energy and 1 for GPU performance states. |
