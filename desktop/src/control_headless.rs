@@ -174,9 +174,7 @@ fn trial_reopened(
     // The first worker stays alive throughout. A good first and last
     // card alone cannot tell us whether either stream missed a sweep.
     for &time in middle {
-        let mut pages = trial_search(&children.first, time)?;
-        trial_command(&mut pages, &format!("process open {}", children.first.key))?;
-        let counts = trial_counts(&mut pages)?;
+        let counts = trial_counts(&mut trial_open(&children.first, time)?)?;
         for source in ["files", "network"] {
             if counts[source]["status"] != "Observed" {
                 return Err(format!("missing {source} during continuous recording"));
@@ -217,9 +215,14 @@ fn trial_search(trial: &Recorded, time: u64) -> Result<Pages, String> {
     Ok(pages)
 }
 
-fn trial_recorded(trial: &Recorded, time: u64, pairs: usize) -> Result<serde_json::Value, String> {
+fn trial_open(trial: &Recorded, time: u64) -> Result<Pages, String> {
     let mut pages = trial_search(trial, time)?;
     trial_command(&mut pages, &format!("process open {}", trial.key))?;
+    Ok(pages)
+}
+
+fn trial_recorded(trial: &Recorded, time: u64, pairs: usize) -> Result<serde_json::Value, String> {
+    let mut pages = trial_open(trial, time)?;
     if let Some(opened) = &trial.opened {
         descriptors::during(&mut pages, time, &trial.key, opened, pairs)
             .map_err(|error| error.to_string())?;
