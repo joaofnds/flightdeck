@@ -17,6 +17,8 @@ const DECODED_MAX: usize = 8 * 1024 * 1024;
 const OWNER: usize = 4 + 8 + 4 + 8;
 const OBSERVATION: usize = 4 + Report::BYTES;
 const TICK: usize = 4 + 5 * 8 + 4;
+const UNSEEN: u32 = u32::MAX;
+const _: () = assert!(DECODED_MAX < 1 << u32::BITS);
 
 pub(super) struct Tick<'a> {
     pub place: Place,
@@ -36,6 +38,14 @@ pub(super) fn pack(source: Source, samples: &[impl super::Input]) -> Result<Vec<
     let mut bytes = scratch(DECODED_MAX)?;
     bytes.extend_from_slice(&first.place.run);
     let mut lists = HashMap::new();
+    // Only a shared immutable table makes an index mean the same observation
+    // across ticks. Cache at most one full tick's worth of ordinals.
+    let mut ordinals = if samples.len() > 1 && samples[0].indexes().is_some() {
+        vec![UNSEEN; first.processes.len().min(PROCESSES_MAX)]
+    } else {
+        Vec::new()
+    };
+
     for input in samples {
         let sample = input.sample();
         let count = input.count();
@@ -54,40 +64,14 @@ pub(super) fn pack(source: Source, samples: &[impl super::Input]) -> Result<Vec<
             bytes.extend_from_slice(&value.to_le_bytes());
         }
         bytes.extend_from_slice(&u32_from_usize(count).to_le_bytes());
-
-        let mut owners = Owners::default();
-        for position in 0..count {
-            let index = input
-                .indexes()
-                .map_or(position, |indexes| usize_from_u32(indexes[position]));
-            let process = sample.processes.get(index).ok_or(Error::Damaged)?;
-            owners.insert(&process.identity)?;
-            if process.rows.len() > DECODED_MAX || bytes.len() > DECODED_MAX - OBSERVATION {
-                return Err(Error::Full);
-            }
-
-            let report = process.report(sample.interval);
-            report.validate(source, process.rows)?;
-            let owner = owner(&process.identity);
-            let next = u32_from_usize(lists.len());
-            let index = *lists.entry((owner, process.rows)).or_insert(next);
-
-            bytes.extend_from_slice(&index.to_le_bytes());
-            bytes.extend_from_slice(&report.encoded());
-            if index == next {
-                if bytes
-                    .len()
-                    .strict_add(OWNER + 4)
-                    .strict_add(process.rows.len())
-                    > DECODED_MAX
-                {
-                    return Err(Error::Full);
-                }
-                bytes.extend_from_slice(&owner);
-                bytes.extend_from_slice(&u32_from_usize(process.rows.len()).to_le_bytes());
-                bytes.extend_from_slice(process.rows);
-            }
-        }
+        pack_processes(
+            source,
+            input,
+            &mut bytes,
+            &mut lists,
+            first.processes,
+            &mut ordinals,
+        )?;
     }
 
     let mut packed = vec![0; MINUTE_MAX];
@@ -98,6 +82,60 @@ pub(super) fn pack(source: Source, samples: &[impl super::Input]) -> Result<Vec<
     packed.truncate(length.strict_add(4));
 
     Ok(packed)
+}
+
+fn pack_processes<'a>(
+    source: Source,
+    input: &'a impl super::Input,
+    bytes: &mut Rows<u8>,
+    lists: &mut HashMap<([u8; OWNER], &'a [u8]), u32>,
+    table: &[Observation<'_>],
+    ordinals: &mut [u32],
+) -> Result<(), Error> {
+    let sample = input.sample();
+    let ordinals = if std::ptr::eq(sample.processes, table) {
+        ordinals
+    } else {
+        &mut []
+    };
+    let mut owners = Owners::default();
+    for position in 0..input.count() {
+        let index = input
+            .indexes()
+            .map_or(position, |indexes| usize_from_u32(indexes[position]));
+        let process = sample.processes.get(index).ok_or(Error::Damaged)?;
+        owners.insert(&process.identity)?;
+        if process.rows.len() > DECODED_MAX || bytes.len() > DECODED_MAX - OBSERVATION {
+            return Err(Error::Full);
+        }
+
+        let report = process.report(sample.interval);
+        let next = u32_from_usize(lists.len());
+        let mut ordinal = ordinals.get(index).copied().unwrap_or(UNSEEN);
+        if ordinal == UNSEEN {
+            report.validate(source, process.rows)?;
+            let key = (owner(&process.identity), process.rows);
+            ordinal = *lists.entry(key).or_insert(next);
+            if let Some(slot) = ordinals.get_mut(index) {
+                *slot = ordinal;
+            }
+        }
+
+        bytes.extend_from_slice(&ordinal.to_le_bytes());
+        bytes.extend_from_slice(&report.encoded());
+        if ordinal == next {
+            let length = process.rows.len().strict_add(OWNER + 4);
+            if bytes.len().strict_add(length) > DECODED_MAX {
+                return Err(Error::Full);
+            }
+
+            bytes.extend_from_slice(&owner(&process.identity));
+            bytes.extend_from_slice(&u32_from_usize(process.rows.len()).to_le_bytes());
+            bytes.extend_from_slice(process.rows);
+        }
+    }
+
+    Ok(())
 }
 
 fn owner(identity: &ProcessIdentity) -> [u8; OWNER] {

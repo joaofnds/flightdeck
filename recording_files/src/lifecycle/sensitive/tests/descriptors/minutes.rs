@@ -178,6 +178,48 @@ fn shared_process_indexes_write_the_same_minute_as_separate_observations() {
     assert_eq!(saved_bytes(&indexed.0), saved_bytes(&plain.0));
 }
 
+#[test]
+fn the_same_index_in_different_tables_keeps_each_ticks_file() {
+    // Both ticks point at slot zero, but the process replaced its open file.
+    let (scratch, _) = root();
+    let mut store = Store::start_minutes(&scratch.0, Source::Files, GRANT, &at(1)).unwrap();
+    let mut before = Vec::with_capacity(128);
+    let mut after = Vec::with_capacity(128);
+    let early = [observation(PROCESS, MARKER, &mut before)];
+    let late = [observation(PROCESS, NEW, &mut after)];
+    let samples = [
+        IndexedSample {
+            sample: Sample {
+                place: PLACE,
+                sampled_ns: SECOND,
+                interval: FIRST,
+                processes: &early,
+            },
+            indexes: &[0],
+        },
+        IndexedSample {
+            sample: Sample {
+                place: LATER,
+                sampled_ns: 3 * SECOND,
+                interval: LAST,
+                processes: &late,
+            },
+            indexes: &[0],
+        },
+    ];
+
+    store
+        .save_indexed_minute_checked(&store.enroll_minutes().unwrap(), &at(4), &samples, || {
+            Ok(4 * SECOND)
+        })
+        .unwrap();
+    drop(store);
+
+    let bytes = saved_bytes(&scratch.0);
+    assert_eq!(copies(&bytes, MARKER), 1);
+    assert_eq!(copies(&bytes, NEW), 1);
+}
+
 fn save_indexed_pair(store: &mut Store, last: &[u32], publication_ns: u64) -> Result<(), Error> {
     let mut before = Vec::with_capacity(128);
     let mut after = Vec::with_capacity(128);
