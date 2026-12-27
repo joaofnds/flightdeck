@@ -3,7 +3,7 @@
 use std::ops::Range;
 use std::path::PathBuf;
 
-use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
+use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, px};
 use recording_files::directory::Directory;
 use recording_files::lifecycle::{
     InProcessBuild, Outcome, Recording, Run, Sealer, Shared, no_steps,
@@ -652,6 +652,29 @@ fn the_ends_of_a_range_past_its_first_day_count_toward_its_highest(cx: &mut Test
     let (_, written) = page.highest_of("board-disk", "Steady");
     let (_, graphics) = page.highest_of("board-temperature", "Graphics");
     assert_eq!([written, graphics], [Some(FIRST + 20); 2]);
+    page.close();
+}
+
+#[gpui::test]
+fn the_card_at_the_pointer_has_room_for_the_day_beside_the_unit(cx: &mut TestAppContext) {
+    // Goal: past the first day the card at the pointer says which ten seconds of which day it is
+    // of, on one line, and its unit neither runs into that nor out of the card.
+    // Method: point at a second let go, then find where the card, its time and its unit stand.
+    let mut page = Page::over(cx, "let-go-card", FIRST..NEXT_HOUR);
+
+    page.point_at("board-cpu", FIRST + 27);
+
+    let placed = ["", "-when", "-unit"].map(|part| {
+        let selector = format!("chart-tooltip{part}:board-cpu");
+        page.context.debug_bounds(selector.leak()).unwrap()
+    });
+    let [card, when, unit] = placed;
+    assert!(
+        when.size.height < unit.size.height * 1.5,
+        "{when:?} {unit:?}"
+    );
+    assert!(when.right() + px(10.0) <= unit.left(), "{when:?} {unit:?}");
+    assert!(unit.right() + px(10.0) <= card.right(), "{unit:?} {card:?}");
     page.close();
 }
 

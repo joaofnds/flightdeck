@@ -2,11 +2,12 @@ use std::time::{Duration, Instant};
 
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
 
-use recording_files::lifecycle::Recording;
-use recording_files::second::{FOOTPRINT_BYTES, USER_NS};
+use model::programs::Program;
+use recording_files::lifecycle::{Outcome, Recording};
+use recording_files::second::{FOOTPRINT_BYTES, Second, USER_NS};
 
 use super::hold_tests::newest_second;
-use super::recordings::recording_of_apps;
+use super::recordings::{app_process, cpu, recording_of_apps, two_apps};
 use super::tests::{
     MORNING, SECOND_NS, append_readouts, append_run_readouts, graph_reading, narrowed_to_spans,
     now_second, set_mode, temperature_shown, wall_second, window_from_files_on,
@@ -17,7 +18,7 @@ use crate::live_dashboards::EVERYTHING_ROUTE;
 use crate::live_hover::Target;
 use crate::live_hover::timings::tests::TimedHover;
 use crate::live_plot::Look;
-use crate::live_projection::files_projection::tests::recording_path;
+use crate::live_projection::files_projection::tests::{appender_start, recording_path, tick_at};
 use crate::time_range::Range;
 
 #[gpui::test]
@@ -778,6 +779,51 @@ span_mean_cases! {
     a_hovered_span_of_memory_by_app_reads_each_app_s_mean, "memory-dashboard",
         "board-memory-plot", FOOTPRINT_BYTES, [1 << 29, 1 << 31],
         "chart-tooltip-row:board-memory:Surge:0.4";
+}
+
+#[gpui::test]
+fn an_app_with_a_long_name_moves_no_edge_of_the_card_at_the_pointer(cx: &mut TestAppContext) {
+    // Goal: the card at the pointer keeps its width as Apps come and go under it, however long
+    // their names are.
+    // Method: record an App with a long name in the middle of twelve seconds, then point at a
+    // second before it ran and at one it ran in.
+    let app = "An App Whose Name Is Longer Than The Card At The Pointer Is Wide";
+    let path = recording_path("hover-long-name");
+    let app_path = format!("/Applications/{app}.app");
+    let program = |program| match program {
+        0 => two_apps(0),
+        _ => Program {
+            executable_name: b"long",
+            app_path: Some(app_path.as_bytes()),
+        },
+    };
+    let mut appender = appender_start(&Recording::open(&path).unwrap(), [1; 16]);
+    let mut second = Second::new();
+    for tick in 0..12 {
+        tick_at(&mut second, MORNING + tick, tick);
+        let running = if (4..8).contains(&tick) { 0..2 } else { 0..1 };
+        for program in running {
+            let half = cpu(i64::try_from(SECOND_NS / 2).unwrap());
+            second.processes.push(app_process(program, half));
+        }
+        assert_eq!(appender.append(&second, program), Outcome::Written);
+    }
+    appender.close();
+    let (page, mut context) = window_from_files_on(cx, EVERYTHING_ROUTE, path, MORNING + 12);
+    let mut width_at = |second| {
+        hover_on(&page, &mut context, "board-cpu-plot", second);
+        let row = format!("chart-tooltip-row:board-cpu:{app}:0.5");
+        let listed = context.debug_bounds(row.leak()).is_some();
+        let card = context.debug_bounds("chart-tooltip:board-cpu").unwrap();
+        (listed, card.size.width)
+    };
+
+    let before = width_at(MORNING + 2);
+    let running = width_at(MORNING + 5);
+
+    assert_eq!(running, (true, before.1));
+    assert!(!before.0);
+    close_dashboard_window(&mut context, &page);
 }
 
 /// Rests the pointer on `second` of the chart whose plot is `plot`, as a person hovers it.

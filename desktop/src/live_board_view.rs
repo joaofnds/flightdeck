@@ -973,17 +973,7 @@ impl LiveDashboard {
         let averages = tooltip_averages_title(&rows);
         let wider = averages.as_ref().map_or(0.0, |_| TOOLTIP_AVERAGE_WIDTH);
         let width = px(TOOLTIP_WIDTH + wider);
-        // A process's name ends in its PID, which is all that tells it from the others of its
-        // program. The names of many Apps come and go under the pointer, so theirs moves no edge.
-        let tooltip = tooltip_card(panel)
-            .map(|card| {
-                if panel.board.alone {
-                    card.min_w(width).max_w(px(TOOLTIP_WIDTH_ALONE_MAX))
-                } else {
-                    card.w(width)
-                }
-            })
-            .child(self.board_tooltip_title(panel, second, averages.as_deref()))
+        let listed = div()
             .children(
                 rows.into_iter()
                     .map(|row| tooltip_row(panel, row, averages.is_some())),
@@ -996,6 +986,19 @@ impl LiveDashboard {
                 self.board_let_go(&panel.id)
                     .then(|| tooltip_note((panel, "kept"), SPLIT_LET_GO.into())),
             );
+        // A process's name ends in its PID, which is all that tells it from the others of its
+        // program, so the card widens for it. The names of many Apps come and go under the
+        // pointer, so theirs moves no edge and only the row over them widens the card.
+        let tooltip = tooltip_card(panel)
+            .min_w(width)
+            .child(self.board_tooltip_title(panel, second, averages.as_deref()))
+            .map(|card| {
+                if panel.board.alone {
+                    card.max_w(px(TOOLTIP_WIDTH_ALONE_MAX)).child(listed)
+                } else {
+                    card.child(listed.w_0().min_w_full())
+                }
+            });
 
         self.tooltip_overlay(fraction?, tooltip).into()
     }
@@ -1033,11 +1036,19 @@ impl LiveDashboard {
             .items_baseline()
             .child(
                 div()
-                    .flex_1()
+                    .debug_selector(|| format!("chart-tooltip-when:{}", panel.id))
+                    .flex_grow(1.0)
+                    .flex_shrink_0()
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .child(when),
             )
-            .children(unit.map(|unit| small().flex_shrink_0().child(unit)))
+            .children(unit.map(|unit| {
+                small()
+                    .debug_selector(|| format!("chart-tooltip-unit:{}", panel.id))
+                    .ml(px(10.0))
+                    .flex_shrink_0()
+                    .child(unit)
+            }))
             .children(averages)
     }
 
