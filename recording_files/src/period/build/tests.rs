@@ -9,7 +9,7 @@ use crate::apps::KeyKind;
 use crate::bounds::OWNERS_MAX;
 use crate::level::Level;
 use crate::lines::{Line, LineCode, SecondReadings, line_each, line_value};
-use crate::machine::code;
+use crate::machine::{Kind, code};
 use crate::minute::MinuteEncoder;
 use crate::open_file::{DecodedFile, OpenFileReader, OpenFileWriter, OpenHeader};
 use crate::period::{
@@ -20,8 +20,8 @@ use crate::second::{
     Absence, Attribution, FOOTPRINT_BYTES, MachineValue, PROCESS_READINGS, ProcessIdentity,
     RESIDENT_BYTES, Second, SecondProcess, Series, Tick, USER_NS, Usage,
 };
-use crate::steps::MEMORY_STEP_BYTES;
-use crate::summary::{High, LineSummary, Name};
+use crate::steps::{MEMORY_STEP_BYTES, SOME};
+use crate::summary::{High, LineSummary, MEASURES, Name};
 use crate::test_files::{
     CountingSource, EVERY_ITEM_OLDER, EVERY_ITEM_OPEN, FACTS_NONE, FACTS_TWO_LEVELS, columns_of,
     columns_written, minute_with_codes, span_summary,
@@ -1304,7 +1304,7 @@ fn an_hour_s_reader_at_its_minutes_in_turn_gives_what_each_alone_does() {
     let mut hour = MinuteFile::for_hour();
     hour.hour_begin();
 
-    for measure in 0..crate::summary::MEASURES.len() {
+    for measure in 0..MEASURES.len() {
         for column in [(measure, false), (measure, true)] {
             for (index, bytes) in minutes.iter().enumerate() {
                 hour.input_read(index, bytes.as_slice()).unwrap();
@@ -1412,6 +1412,36 @@ fn an_hour_keeps_more_members_of_one_span_than_fit_in_a_short_count() {
 }
 
 #[test]
+fn a_tick_that_took_no_time_costs_its_own_minute_and_not_the_hour() {
+    // Goal: an hour gets its file whatever one damaged minute in it says.
+    // Method: have a run whose ticks took no time idle through half a minute and another read an
+    // App at work for the rest, since a rate over no time ties with every other.
+    let idle = minute_file_reading(
+        (1, 0, HOUR * 60, &FACTS_NONE),
+        0..30,
+        |_| vec![tool(0, 0, 1)],
+        |_, second| second.tick.elapsed_ns = Some(0),
+    );
+    let mut working = tool(0, 0, 1);
+    working.usage.values[USER_NS] = SOME;
+    let working = minute_file_of((2, HOUR * 60), 30..60, |_| vec![working]);
+
+    let (bytes, left_out) = hour_built(HOUR, &[idle, working]);
+
+    let counters = MEASURES
+        .iter()
+        .filter(|measure| measure.kind == Kind::Counter);
+    assert_eq!(left_out.columns, u64::try_from(counters.count()).unwrap());
+    let mut hour = PeriodFile::read(bytes.as_slice(), Period::Hour).unwrap();
+    let cpu = hour
+        .owner_summaries(bytes.as_slice(), Level::Minute, (0, false))
+        .unwrap()[0][0]
+        .unwrap();
+    assert_eq!(cpu.evidence.measured, 30);
+    assert_eq!(cpu.high.unwrap().reading.value, SOME);
+}
+
+#[test]
 fn a_bad_last_byte_keeps_the_whole_column_out_of_both_levels() {
     // Goal: no prefix of a failed column reaches either level or spoils another input.
     // Method: damage one group summary after its last valid row and repair its checksum.
@@ -1508,7 +1538,7 @@ fn merged_rows(bytes: &[u8]) -> Vec<(u64, u64)> {
             (start, start + u64::from(entry.stored_bytes))
         })
         .collect();
-    assert_eq!(counted.len(), crate::summary::MEASURES.len());
+    assert_eq!(counted.len(), MEASURES.len());
     counted
 }
 

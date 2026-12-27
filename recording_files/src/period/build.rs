@@ -1779,7 +1779,8 @@ struct Naming<'build> {
 
 impl Naming<'_> {
     /// Whether the period's rows can hold `summary`, an input's under a measure of `kind`. Only an
-    /// input a hand or a fault made sums below zero, or names a highest of no tick it read.
+    /// input a hand or a fault made sums below zero, names a highest of no tick it read, or has a
+    /// counter grow in no time.
     fn holds(self, period: Period, kind: Kind, summary: &AppSummary) -> bool {
         let named = summary.high.is_none_or(|high| {
             let name = renamed(period, high.name, self.place, self.runs);
@@ -1788,6 +1789,7 @@ impl Naming<'_> {
             match kind {
                 Kind::Counter => {
                     elapsed == Some(Some(elapsed_kept(high.reading.elapsed)))
+                        && high.reading.elapsed > 0
                         && value <= sum
                         && (value > 0) == (sum > 0)
                 }
