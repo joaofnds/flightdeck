@@ -11,9 +11,10 @@ use super::answer::{Answer, Key, asking, read};
 use super::recording::{CROWD, RECORDED, sealed, sealed_beside_a_speck, sealed_crowded};
 use super::{ACROSS_MIDNIGHT, By, CUT, LAST_HOUR, Question, faults, from_rows, saved_measures};
 use crate::apps::KeyKind;
-use crate::convert::usize_from_u32;
+use crate::convert::{f64_from_i64, usize_from_u32};
 use crate::directory::tests::Scratch;
 use crate::level::Level;
+use crate::steps::MEMORY_STEP_BYTES;
 use crate::summary::measure_named;
 
 level_cases! {
@@ -175,7 +176,7 @@ fn seconds_withheld_from_many_at_once_are_not_added_up() {
 fn a_crowd_counted_as_one_peaks_at_what_it_held_together() {
     // Goal: the most memory of the processes counted as one is what they all held in one second,
     // as it is in a minute still open, and not what one of them held.
-    // Method: rank the recording that starts a crowd every second, each holding one byte.
+    // Method: rank the recording that starts a crowd every second, each holding one page.
     let scratch = Scratch::new("rows-crowd-peak");
     let (path, _process) = sealed_crowded(&scratch);
     let footprint = measure_named("footprint_bytes").unwrap();
@@ -187,7 +188,8 @@ fn a_crowd_counted_as_one_peaks_at_what_it_held_together() {
     let mut owners = ranked.ranked().iter();
     let crowd = owners.find(|owner| owner.kind == KeyKind::Ungrouped);
     let most = ranked.reading(crowd.unwrap()).value.unwrap();
-    assert!((most - f64::from(CROWD)).abs() < 0.5, "{most}");
+    let held = f64_from_i64(MEMORY_STEP_BYTES) * f64::from(CROWD);
+    assert!((most - held).abs() < 0.5, "{most}");
 }
 
 /// The minute the recording was in when it ended, whose file is still open, but for the newest

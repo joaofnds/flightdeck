@@ -13,20 +13,18 @@ use crate::bounds::{RECORD_FIELDS_BYTES, RECORD_HEAD_BYTES};
 use crate::column::ColumnFile;
 use crate::compression::{Compressor, Decompressor};
 use crate::crc::crc32c;
-use crate::frames::FramesWriter;
 use crate::lines::{CpuLevel, Line, LineCode};
 use crate::minute::ids::{self as minute_ids, Column};
 use crate::minute::{MINUTE_MAGIC, MinuteEncoder, MinuteFile};
 use crate::names::{day_of_date, minute_temp_name, period_temp_name, temporary_parse};
 use crate::open_file::{DecodedFile, OpenFileReader, OpenFileWriter, OpenHeader, OpenTables};
-use crate::period::{
-    DayBuilder, HourBuilder, Period, PeriodFile, PeriodName, Rank, ids as period_ids,
-};
+use crate::period::{DayBuilder, HourBuilder, Period, PeriodFile, PeriodName};
 use crate::second::{
     Absence, Attribution, EventKind, MachineValue, PROCESS_READINGS, PROGRAM_UNREAD,
     ProcessIdentity, RESIDENT_BYTES, Second, SecondCoalition, SecondEvent, SecondProcess, Tick,
     USER_NS, Usage,
 };
+use crate::steps::TIME_STEP_NS;
 use crate::summary::MEASURES;
 use crate::test_files::{
     FACTS_TWO_LEVELS, columns_of, columns_written, minute_with_header, period_with_header,
@@ -137,7 +135,7 @@ fn open_file_of(processes: u64) -> Vec<u8> {
 /// withheld and the fifth across an exec.
 fn open_file_process(offset: u64, unique_id: u64) -> SecondProcess {
     let mut values = [7; PROCESS_READINGS];
-    values[USER_NS] = i64::try_from(offset * unique_id).unwrap();
+    values[USER_NS] = i64::try_from(offset * unique_id).unwrap() * TIME_STEP_NS;
     values[RESIDENT_BYTES] = i64::try_from(unique_id << 20).unwrap();
     let mut usage = Usage::read(values);
     if unique_id == 4 {
@@ -762,7 +760,7 @@ fn name_in_period(period: Period, name: crate::summary::Name, runs: usize) {
 }
 
 /// Reads an hour or a day file through every reader: each level's whole-Mac summaries, its
-/// tables, every measure's summaries whole, and the first rows of each measure's frames alone.
+/// tables, and every measure's summaries.
 fn period_readers(period: Period, bytes: &[u8]) {
     let Ok(mut file) = PeriodFile::read(bytes, period) else {
         return;
@@ -810,86 +808,9 @@ fn period_readers(period: Period, bytes: &[u8]) {
                         }
                     }
                 }
-                let ranks = file
-                    .ranks(bytes, level, (measure, groups))
-                    .ok()
-                    .and_then(|ranks| ranks.get(..spans).map(<[Rank]>::to_vec));
-                let frames = file.frames_index(bytes, level, (measure, groups));
-                if let (Some(ranks), Ok(frames)) = (ranks, frames)
-                    && file.frames_load(bytes, frames, [0, 1].into_iter()).is_ok()
-                {
-                    if let Ok(details) = file.details(bytes, frames, 0, &ranks) {
-                        assert_eq!(details.len(), spans);
-                        for high in details.iter().filter_map(|detail| detail.high) {
-                            name_in_period(period, high.name, runs);
-                        }
-                    }
-                }
             }
         }
     }
-}
-
-/// `valid`, an hour or day file, with one byte of one row of one frames column changed, every
-/// row framed again and the index and every CRC made to match, so the change reaches the row's
-/// decoder.
-fn frames_row_mutated(valid: &[u8], magic: [u8; 8], random: &mut Random) -> Vec<u8> {
-    let (mut columns, fields) = columns_of(valid, magic);
-    let frames_columns: Vec<usize> = (0..columns.len())
-        .filter(|&place| columns[place].frames.is_some())
-        .collect();
-    let chosen = frames_columns[random.below(frames_columns.len())];
-    let mut cursor = Cursor::new(&columns[chosen - 1].bytes);
-    let index: Vec<u64> = (0..columns[chosen - 1].count)
-        .map(|_| cursor.unsigned().unwrap())
-        .collect();
-    let mut rows: Vec<(Vec<u8>, usize)> = Vec::new();
-    let mut at = 0;
-    for row in index.chunks(5) {
-        let stored = &columns[chosen].bytes[at..at + usize::try_from(row[1]).unwrap()];
-        at += stored.len();
-        let mut raw = vec![0; usize::try_from(row[2]).unwrap()];
-        if row[0] == 0 {
-            raw.copy_from_slice(stored);
-        } else {
-            Decompressor::new().decompress(stored, &mut raw).unwrap();
-        }
-        rows.push((raw, usize::try_from(row[3]).unwrap()));
-    }
-    if rows.is_empty() {
-        return valid.to_vec();
-    }
-    let row = random.below(rows.len());
-    mutate(&mut rows[row].0, random);
-    let mut frames = FramesWriter::new();
-    for (raw, count) in &rows {
-        frames
-            .frame(|values| {
-                values.bytes(raw)?;
-                Ok(*count)
-            })
-            .unwrap();
-    }
-    let mut raw_index = vec![0_u8; 64 * frames.rows().len() + 16];
-    let mut writer = Writer::new(&mut raw_index);
-    for row in frames.rows() {
-        for value in [
-            u64::from(row.stored),
-            u64::from(row.stored_bytes),
-            u64::from(row.decompressed_bytes),
-            u64::from(row.value_count),
-            u64::from(row.crc),
-        ] {
-            writer.unsigned(value).unwrap();
-        }
-    }
-    let length = writer.length();
-    raw_index.truncate(length);
-    columns[chosen - 1].bytes = raw_index;
-    columns[chosen].bytes = frames.stored().to_vec();
-    columns[chosen].count = u32::try_from(frames.value_count()).unwrap();
-    columns[chosen].frames = Some(u32::try_from(frames.decompressed_bytes()).unwrap());
-    columns_written(&(columns, fields), magic).unwrap_or_else(|| valid.to_vec())
 }
 
 /// Reads a period's run, App and process group tables, and checks each against its header and
@@ -917,10 +838,10 @@ fn period_files_survive(period: Period, valid: &[u8], seed: u64) {
     let mut reader = PeriodFile::with_room(period);
 
     for case in 0..CASES {
-        let bytes = match random.below(3) {
-            0 => damaged(valid, &mut random),
-            1 => column_file_mutated(valid, magic, &mut random),
-            _ => frames_row_mutated(valid, magic, &mut random),
+        let bytes = if random.below(2) == 0 {
+            damaged(valid, &mut random)
+        } else {
+            column_file_mutated(valid, magic, &mut random)
         };
 
         survives(case, &bytes, |bytes| {
@@ -968,19 +889,6 @@ fn period_column_reader(period: Period, bytes: &[u8], id: u64) {
                     if let Some(high) = summary.high {
                         name_in_period(period, high.name, runs);
                     }
-                }
-            }
-            let spans = period.spans(level);
-            let ranks = file
-                .ranks(bytes, level, measure)
-                .ok()
-                .and_then(|ranks| ranks.get(..spans).map(<[Rank]>::to_vec));
-            let frames = file.frames_index(bytes, level, measure);
-            if let (Some(ranks), Ok(frames)) = (ranks, frames)
-                && file.frames_load(bytes, frames, [0].into_iter()).is_ok()
-            {
-                if let Ok(details) = file.details(bytes, frames, 0, &ranks) {
-                    assert_eq!(details.len(), spans);
                 }
             }
         }
@@ -1084,8 +992,8 @@ fn the_minute_file_readers_survive_every_column_s_edge_values() {
 #[test]
 fn the_hour_file_readers_survive_any_bytes() {
     // Goal: an hour file, however crafted, gives a gap or its summaries, never a panic.
-    // Method: read random, cut, flipped and rewritten mutated files, files with one frame's row
-    // mutated behind its CRC, and the sweep of every column's edge values through every reader.
+    // Method: read random, cut, flipped and rewritten mutated files and the sweep of every
+    // column's edge values through every reader.
     period_files_survive(Period::Hour, &hour_file(), 0x40C5);
 }
 
@@ -1100,9 +1008,9 @@ fn the_day_file_readers_survive_any_bytes() {
 fn the_readers_survive_every_edge_value_of_a_line_of_first_readings() {
     // Goal: the decoder of the lines Flightdeck 0.7.3 and before sealed, which kept a first
     // reading in place of a sum, refuses or reads values at a field's edge.
-    // Method: write a minute, an hour and a day in that form, sweep the first bytes of each of
-    // their line columns through edge values, and every value count one off, and read each file.
-    let minute = sealed_with_firsts(&minute_file(), None, 7.0);
+    // Method: write a minute in that form, sweep the first bytes of each of its line columns
+    // through edge values, and every value count one off, and read each file.
+    let minute = sealed_with_firsts(&minute_file(), 7.0);
     let minutes = column_files_swept_of(&minute, MINUTE_MAGIC, |id| {
         matches!(minute_ids::column_of(id), Some(Column::LineSummary { .. }))
     });
@@ -1114,29 +1022,16 @@ fn the_readers_survive_every_edge_value_of_a_line_of_first_readings() {
             minute_read_path(&mut reader, bytes);
         });
     }
-    for (period, valid) in [(Period::Hour, hour_file()), (Period::Day, day_file())] {
-        let older = sealed_with_firsts(&valid, Some(period), 7.0);
-        let files = column_files_swept_of(&older, period.magic(), |id| {
-            let mut levels = period.levels().iter();
-            levels.any(|&level| period_ids::line_of(level, id).is_some())
-        });
-        assert!(!files.is_empty());
-        for (case, (id, bytes)) in files.iter().enumerate() {
-            survives(u64::try_from(case).unwrap(), bytes, |bytes| {
-                period_column_reader(period, bytes, *id);
-            });
-        }
-    }
 }
 
 #[test]
 fn the_readers_survive_files_past_their_first_read() {
     // Goal: the loads that read the columns past a reader's first 64 KiB, at offsets a file
     // gives, refuse a crafted file as the first read does.
-    // Method: mutate a minute file of 800 processes, and its hour, both past 64 KiB, and read
-    // each through every reader, which loads every column first.
+    // Method: mutate a minute file of 800 processes and the hour of one of 6,000, both past
+    // 64 KiB, and read each through every reader, which loads every column first.
     let minute = minute_file_of(800);
-    let hour = hour_file_of(&minute);
+    let hour = hour_file_of(&minute_file_of(6_000));
     assert!(minute.len() > crate::bounds::FIRST_READ_BYTES);
     assert!(hour.len() > crate::bounds::FIRST_READ_BYTES);
     let mut random = Random(0xB16F);
@@ -1222,7 +1117,7 @@ fn the_hour_build_survives_any_minute_files_of_first_readings() {
     // Method: as for any minute files, with the damage done to a minute in that form.
     let valid = minute_file();
     let other = minute_with_header(&valid, |header| header.wall_minute += 1);
-    hour_build_survives(&valid, &sealed_with_firsts(&other, None, 7.0), 0x4F73);
+    hour_build_survives(&valid, &sealed_with_firsts(&other, 7.0), 0x4F73);
 }
 
 /// Builds an hour of `valid` and damaged copies of `other`, minute files of one hour, and reads
@@ -1249,9 +1144,8 @@ fn hour_build_survives(valid: &[u8], other: &[u8], seed: u64) {
                 },
                 &mut hour,
             );
-            if built.is_ok() {
-                assert!(PeriodFile::read(hour.as_slice(), Period::Hour).is_ok());
-            }
+            assert!(built.is_ok(), "{built:?}");
+            assert!(PeriodFile::read(hour.as_slice(), Period::Hour).is_ok());
         });
     }
 }
@@ -1259,22 +1153,11 @@ fn hour_build_survives(valid: &[u8], other: &[u8], seed: u64) {
 #[test]
 fn the_day_build_survives_any_hour_files() {
     // Goal: as for an hour, a day's build over any hour files.
-    // Method: build a day of a valid hour and a damaged, rewritten, frame-mutated or
-    // header-mutated copy of another hour, and read the day back.
+    // Method: build a day of a valid hour and a damaged, rewritten or header-mutated copy of
+    // another hour, and read the day back.
     let valid = hour_file();
     let other = period_with_header(&valid, Period::Hour, |header| header.start += 1);
     day_build_survives(&valid, &other, 0xDA75);
-}
-
-#[test]
-fn the_day_build_survives_any_hour_files_of_first_readings() {
-    // Goal: as for any hour files, a day's build over those Flightdeck 0.7.3 built, which kept a
-    // line's first reading in place of its sum.
-    // Method: as for any hour files, with the damage done to an hour in that form.
-    let valid = hour_file();
-    let other = period_with_header(&valid, Period::Hour, |header| header.start += 1);
-    let other = sealed_with_firsts(&other, Some(Period::Hour), 7.0);
-    day_build_survives(&valid, &other, 0xD073);
 }
 
 /// Builds a day of `valid` and damaged copies of `other`, hour files of one day, and reads each
@@ -1286,10 +1169,9 @@ fn day_build_survives(valid: &[u8], other: &[u8], seed: u64) {
     let mut day = Vec::new();
 
     for case in 0..CASES {
-        let bytes = match random.below(4) {
+        let bytes = match random.below(3) {
             0 => damaged(other, &mut random),
             1 => column_file_mutated(other, magic, &mut random),
-            2 => frames_row_mutated(other, magic, &mut random),
             _ => hour_header_mutated(other, &mut random),
         };
 
@@ -1303,9 +1185,8 @@ fn day_build_survives(valid: &[u8], other: &[u8], seed: u64) {
                 },
                 &mut day,
             );
-            if built.is_ok() {
-                assert!(PeriodFile::read(day.as_slice(), Period::Day).is_ok());
-            }
+            assert!(built.is_ok(), "{built:?}");
+            assert!(PeriodFile::read(day.as_slice(), Period::Day).is_ok());
         });
     }
 }

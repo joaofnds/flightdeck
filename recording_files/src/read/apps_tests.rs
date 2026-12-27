@@ -239,13 +239,14 @@ fn the_same_member_counts_explain_a_subtotal_at_every_level() {
     // Method: seal one measured member with one each missing, refused and dropped. Read the
     // App, its group and Other from the ended minute, hour and day.
     use crate::second::{Absence, ENERGY_NJ};
+    use crate::steps::ENERGY_STEP_NJ;
     let scratch = Scratch::new("evidence-levels");
     let path = recording_path(&scratch.0);
     let mut mac = Mac::booted_at(MIDNIGHT - 2 * MINUTE - 30);
     let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
     let mut second = Second::new();
     second_at(&mut second, &mac, 1, 4);
-    second.processes[0].usage.values[ENERGY_NJ] = 90;
+    second.processes[0].usage.values[ENERGY_NJ] = 9 * ENERGY_STEP_NJ;
     second.processes[1]
         .usage
         .withhold(ENERGY_NJ, Absence::WentBack);
@@ -282,7 +283,7 @@ fn the_same_member_counts_explain_a_subtotal_at_every_level() {
 
         assert_eq!(apps.evidence(), expected, "{level:?}");
         assert_eq!(groups.evidence(), expected, "{level:?}");
-        assert_eq!(readings(&apps)[0].1.sum, 90);
+        assert_eq!(readings(&apps)[0].1.sum, 9 * ENERGY_STEP_NJ);
         let other = points.app_points(ENERGY, &[]).unwrap();
         assert_eq!(other.evidence(0, OwnerLine::Other), expected);
         let drawn = points

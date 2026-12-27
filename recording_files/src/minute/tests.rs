@@ -714,7 +714,7 @@ fn a_minute_sealed_before_files_kept_a_sum_counts_its_first_reading_for_every_se
     // Method: read each line of a full minute as Flightdeck 0.7.3 sealed it, with 7 its first
     // reading of each span.
     let sealed = sealed(&open_minute_of_lines());
-    let older = crate::test_files::sealed_with_firsts(&sealed, None, 7.0);
+    let older = crate::test_files::sealed_with_firsts(&sealed, 7.0);
 
     let read = line_summaries_read(&older);
 
@@ -2562,43 +2562,4 @@ fn a_minute_refuses_an_unknown_event_kind() {
     let result = minute.decode_whole(bytes.as_slice(), &mut DecodedFile::new());
 
     assert!(matches!(result, Err(crate::ReadError::Refused)));
-}
-
-#[test]
-fn a_frames_column_read_whole_is_refused_before_any_read_or_allocation() {
-    // Goal: a minute file that names a frames column where a reader wants a whole column, such as
-    // its App table, is refused before the reader sizes a buffer to the column or reads it, since
-    // a frames column's bounds are far wider than one buffer's.
-    // Method: write a minute of one App table stored as a frames column that ends past the first
-    // read, and count the reads and allocations of reading that column whole.
-    let valid = sealed(&open_minute(1, 1));
-    let (_, fields) = columns_of(&valid, super::MINUTE_MAGIC);
-    let frames = crate::test_files::Column {
-        id: super::ids::APPS,
-        form: crate::column::FORM_SIGNED,
-        count: 1,
-        bytes: vec![0; FIRST_READ_BYTES],
-        frames: Some(1),
-    };
-    let crafted =
-        crate::test_files::columns_written(&(vec![frames], fields), super::MINUTE_MAGIC).unwrap();
-    let (mut minute, source) = read_counted(&crafted);
-    let entry = *minute.columns().entry(super::ids::APPS).unwrap();
-    assert_eq!(entry.stored, crate::column::STORED_FRAMES);
-    assert!(
-        u64::from(entry.offset) + u64::from(entry.stored_bytes)
-            > u64::try_from(FIRST_READ_BYTES).unwrap()
-    );
-
-    let mut refused = false;
-    let calls = allocator_calls_in(|| {
-        refused = matches!(
-            minute.column(&source, super::ids::APPS),
-            Err(crate::ReadError::Refused)
-        );
-    });
-
-    assert!(refused);
-    assert_eq!(calls, 0);
-    assert_eq!(source.reads.get(), 0);
 }

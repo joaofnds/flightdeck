@@ -1,4 +1,5 @@
 use super::*;
+use crate::summary::{Name, Named, Reading, measure_named};
 
 /// Goal: the changes kept of a counter add up to within a step of its own, whatever each second
 /// moved, and one that moved never reads as still. Method: walk totals by changes under, at and
@@ -78,5 +79,62 @@ fn a_temperature_keeps_its_tenth() {
     for (celsius, kept) in [(41.237_5_f32, 41.2_f32), (0.04, 0.0), (99.96, 100.0)] {
         assert_eq!(celsius_kept(celsius).to_bits(), kept.to_bits());
         assert_eq!(celsius_kept(kept).to_bits(), kept.to_bits());
+    }
+}
+
+/// Goal: an hour's means and highests lose no digit a page shows, and a zero stays one.
+/// Method: keep values of every size a line reads and compare each with what comes back.
+#[test]
+fn a_line_s_value_keeps_a_part_in_two_million() {
+    for value in [
+        0.0,
+        1.0,
+        0.1,
+        1.0 / 3.0,
+        71.237_5,
+        2_345.678_9,
+        1.4e10,
+        -3.3,
+        f64::MAX,
+    ] {
+        let kept = line_value_kept(line_kept(value));
+        assert!(
+            (kept - value).abs() <= value.abs() / 2e6,
+            "{value} as {kept}"
+        );
+        assert_eq!(line_kept(kept), line_kept(value));
+        assert!(kept.is_finite());
+    }
+    assert_eq!(line_value_kept(line_kept(0.0)).to_bits(), 0.0_f64.to_bits());
+}
+
+/// Goal: an hour built from minutes an older version wrote holds the digits a new one's does, and
+/// bytes and counts are left as they were read.
+/// Method: keep a summary of odd values under CPU, a memory footprint and bytes on disk.
+#[test]
+fn a_summary_takes_the_steps_of_its_measure() {
+    let summary = |sum: i64, value: i64| AppSummary {
+        sum,
+        high: Some(Named {
+            reading: Reading { value, elapsed: 1 },
+            name: Name {
+                offset: 3,
+                run: 0,
+                part: 0,
+                tick: 3,
+            },
+        }),
+        ..AppSummary::default()
+    };
+    let measure = |name| measure_named(name).unwrap();
+    for (name, read, kept) in [
+        ("cpu_ns", (250_001, 99_999), (200_000, SOME)),
+        ("cpu_ns", (7, 7), (SOME, SOME)),
+        ("footprint_bytes", (40_000, 20_000), (32_768, 16_384)),
+        ("disk_bytes", (4_097, 4_097), (4_097, 4_097)),
+        ("threads", (9, 9), (9, 9)),
+    ] {
+        let whole = summary_kept(&summary(read.0, read.1), measure(name));
+        assert_eq!(whole, summary(kept.0, kept.1), "{name}");
     }
 }

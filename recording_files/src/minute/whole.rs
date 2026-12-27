@@ -86,16 +86,6 @@ impl MinuteFile {
                     | ids::EVENTS
             ) || values.contains(&id)
         };
-        // Frames have wider bounds and must be read row by row. None of the
-        // columns this query uses can be a frames column.
-        if self
-            .columns
-            .entries()
-            .iter()
-            .any(|entry| entry.stored == crate::column::STORED_FRAMES && wanted(entry.id))
-        {
-            return Err(ReadError::Refused);
-        }
         // Large minutes go through the two reusable column buffers. Prefetching
         // their ranges together could retain the whole file alongside the decoder.
         if self.columns.length() <= super::DETAIL_PREFETCH_BYTES_MAX {

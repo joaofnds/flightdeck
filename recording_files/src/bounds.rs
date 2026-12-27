@@ -67,23 +67,8 @@ pub const COLUMN_VALUES_MAX: usize = 4_194_304;
 pub const FILE_BYTES_MAX: usize = 1024 * 1024 * 1024;
 /// The bytes of a column below which it is stored raw rather than compressed.
 pub const COLUMN_RAW_BELOW: usize = 64;
-/// The most Apps, and process groups, an hour or day file keeps, and so the most rows of a frames
-/// column, one an App or a group.
+/// The most Apps, and process groups, an hour or day file keeps.
 pub const OWNERS_MAX: usize = 4_096;
-pub const FRAME_ROWS_MAX: usize = OWNERS_MAX;
-/// The most decompressed bytes of one row of a frames column: an App's spans of one measure at
-/// one level, at most 360 spans of at most 9 varints each.
-pub const FRAME_RAW_BYTES_MAX: usize = 64 * 1024;
-/// The most values one frames row holds: each span's flag, partial count, flag of its highest and
-/// its highest's six values, over the most spans a level of a period has.
-pub const FRAME_ROW_VALUES_MAX: usize = 9 * 360;
-/// The most bytes a frames row takes stored, a zstd frame of the most raw bytes.
-pub const FRAME_STORED_BYTES_MAX: usize = compress_bound(FRAME_RAW_BYTES_MAX);
-/// A frames column's bounds, its rows' times the most rows. A reader decompresses one row at a
-/// time, so nothing holds a frames column decompressed whole.
-pub const FRAMES_VALUES_MAX: usize = FRAME_ROWS_MAX * FRAME_ROW_VALUES_MAX;
-pub const FRAMES_DECOMPRESSED_BYTES_MAX: usize = FRAME_ROWS_MAX * FRAME_RAW_BYTES_MAX;
-pub const FRAMES_STORED_BYTES_MAX: usize = FRAME_ROWS_MAX * FRAME_STORED_BYTES_MAX;
 /// The most minute files an hour build reads, and the most hour files a day build reads.
 pub const HOUR_INPUTS_MAX: u64 = 120;
 pub const DAY_INPUTS_MAX: u64 = 48;
@@ -115,19 +100,8 @@ pub const fn compress_bound(size: usize) -> usize {
 
 /// The bytes a varint takes at most.
 const VARINT_BYTES: usize = 10;
-/// The most spans a level of a period has, an hour's ten-second spans.
-const PERIOD_SPANS_MAX: usize = 360;
 
 const _: () = assert!(RECORD_LENGTH_MAX < 0xFFFF_FFFF);
-// An hour's ranking column, two varints a ten-second span for each App it keeps.
-const _: () = assert!(OWNERS_MAX * PERIOD_SPANS_MAX * 2 <= COLUMN_VALUES_MAX);
-const _: () = assert!(OWNERS_MAX * PERIOD_SPANS_MAX * 2 * VARINT_BYTES <= COLUMN_BYTES_MAX);
-// A frames row, and a frames column of the most rows, whose stored bytes fit a file and whose
-// lengths fit an entry's fields.
-const _: () = assert!(FRAME_ROW_VALUES_MAX * VARINT_BYTES <= FRAME_RAW_BYTES_MAX);
-const _: () = assert!(FRAMES_STORED_BYTES_MAX < FILE_BYTES_MAX);
-const _: () = assert!(FRAMES_DECOMPRESSED_BYTES_MAX < 0xFFFF_FFFF);
-const _: () = assert!(FRAMES_VALUES_MAX < 0xFFFF_FFFF);
 // The App and process group tables of a period, a key of at most a name's bytes and two
 // varints each.
 const _: () = assert!(OWNERS_MAX * (NAME_BYTES_MAX + 2 * VARINT_BYTES) <= COLUMN_BYTES_MAX);
@@ -150,6 +124,4 @@ const _: () = assert!(SECOND_PROCESSES_MAX <= PROCESS_ROWS_MAX);
 const _: () = assert!(SECOND_COALITIONS_MAX <= COALITION_ROWS_MAX);
 const _: () = assert!(SECOND_EVENTS_MAX <= EVENTS_MAX);
 const _: () = assert!(SECONDS_MAX <= 128);
-const _: () = assert!(FRAME_RAW_BYTES_MAX >= 360 * 9 * 10);
-const _: () = assert!(FRAME_RAW_BYTES_MAX < COLUMN_BYTES_MAX);
 const _: () = assert!(DAY_SUM_MAX <= i64::MAX.cast_unsigned());

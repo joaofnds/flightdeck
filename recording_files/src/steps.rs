@@ -5,11 +5,13 @@
 //! A counter's change is taken between its two totals, each rounded down to a step, and not from
 //! the change itself. What one second's rounding leaves out so counts in the next, and any run of
 //! changes adds up to within one step of the counter's own, with nothing kept from tick to tick.
-use crate::machine::code;
+use crate::convert::u32_from_u64;
+use crate::machine::{Kind, code};
 use crate::second::{
     COALITION_CPU_NS, COALITION_ENERGY_NJ, COALITION_GPU_NS, COALITION_READINGS, CYCLES, ENERGY_NJ,
     FOOTPRINT_BYTES, INSTRUCTIONS, PROCESS_READINGS, SUPER_INSTRUCTIONS, SYSTEM_NS, USER_NS,
 };
+use crate::summary::{AppSummary, MEASURES};
 
 #[cfg(test)]
 mod tests;
@@ -49,6 +51,30 @@ pub const COALITION_STEPS: [i64; COALITION_READINGS] = {
     steps[COALITION_CPU_NS] = TIME_STEP_NS;
     steps[COALITION_GPU_NS] = TIME_STEP_NS;
     steps[COALITION_ENERGY_NJ] = ENERGY_STEP_NJ;
+    steps
+};
+
+/// The step of each measure of an App, the one of every reading it adds up.
+pub const MEASURE_STEPS: [i64; MEASURES.len()] = {
+    const SAVED: &[crate::summary::Measure] = &MEASURES;
+    let mut steps = [1; MEASURES.len()];
+    let mut index = 0;
+    while index < steps.len() {
+        let readings = SAVED[index].readings;
+        steps[index] = PROCESS_STEPS[readings[0]];
+        let mut at = 0;
+        while at < readings.len() {
+            assert!(PROCESS_STEPS[readings[at]] == steps[index]);
+            at += 1;
+        }
+        let coalition_readings = SAVED[index].coalition_readings;
+        let mut at = 0;
+        while at < coalition_readings.len() {
+            assert!(COALITION_STEPS[coalition_readings[at]] == steps[index]);
+            at += 1;
+        }
+        index += 1;
+    }
     steps
 };
 
@@ -112,6 +138,50 @@ pub fn sum_kept(value: i64, step: i64) -> i64 {
     } else {
         kept
     }
+}
+
+/// `summary` of measure number `measure` with its sum and its highest in the measure's steps. The
+/// sums of a file an older version wrote come to within a step for each file they are merged from.
+#[must_use]
+pub fn summary_kept(summary: &AppSummary, measure: usize) -> AppSummary {
+    let step = MEASURE_STEPS[measure];
+    let mut kept = *summary;
+    if step == 1 {
+        return kept;
+    }
+    kept.sum = sum_kept(summary.sum, step);
+    if let Some(high) = &mut kept.high {
+        high.reading.value = match MEASURES[measure].kind {
+            Kind::Counter => sum_kept(high.reading.value, step),
+            Kind::Gauge | Kind::Float => gauge_kept(high.reading.value, step),
+        };
+    }
+    kept
+}
+
+/// The bits of a line's mean or highest that an hour or day file keeps, the top half of its
+/// float's, rounded to the nearest, which is a part in two million.
+const LINE_BITS_LEFT_OUT: u32 = 32;
+
+/// What an hour or day file keeps of `value`, a line's mean or highest over a span.
+#[must_use]
+pub fn line_kept(value: f64) -> u32 {
+    let bits = value.to_bits();
+    let half = 1_u64.strict_shl(LINE_BITS_LEFT_OUT.strict_sub(1));
+    // The nearest to the largest floats is past them, so those round down.
+    let rounded = f64::from_bits(bits.saturating_add(half));
+    let kept = if rounded.is_finite() {
+        rounded.to_bits()
+    } else {
+        bits
+    };
+    u32_from_u64(kept.strict_shr(LINE_BITS_LEFT_OUT))
+}
+
+/// The value of which an hour or day file kept `kept`.
+#[must_use]
+pub fn line_value_kept(kept: u32) -> f64 {
+    f64::from_bits(u64::from(kept).strict_shl(LINE_BITS_LEFT_OUT))
 }
 
 /// A temperature to a tenth of a degree, the last digit a page shows.

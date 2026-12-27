@@ -10,7 +10,6 @@ use crate::lifecycle::harness::{Mac, Process, SECOND_NS, files, names, recording
 use crate::lifecycle::{Outcome, no_steps};
 use crate::lines::{CpuLevel, Line, SecondReadings, line_value};
 use crate::names::{FileName, name_parse};
-use crate::period::Period;
 use crate::second::Second;
 use crate::test_files::sealed_with_firsts;
 
@@ -170,21 +169,24 @@ fn ten_minute_and_hour_spans_of_an_ended_day_come_from_its_day_file() {
 #[test]
 fn files_sealed_before_they_kept_a_sum_draw_their_first_reading_and_highest() {
     // Goal: an update keeps the charts of the days before it, from each file and without reading
-    // every second again. Method: seal through midnight, write each file as Flightdeck 0.7.3
-    // sealed it, with 7 its first reading, and read each level across the day's two hours.
+    // every second again. Method: seal through midnight, write each minute as Flightdeck 0.7.3
+    // sealed it, with 7 its first reading, remove the hours and the day, which that version wrote
+    // under another magic, and read each level across the day's two hours.
     let scratch = Scratch::new("firsts-kept");
     let path = recording_path(&scratch.0);
     let written = recorded_across_midnight(&path);
     for (directory, name) in files(&path) {
-        let period = match name_parse(&directory, &name) {
-            Ok(FileName::Minute { .. }) => None,
-            Ok(FileName::Hour { .. }) => Some(Period::Hour),
-            Ok(FileName::Day { .. }) => Some(Period::Day),
-            _ => continue,
-        };
-        let file = path.join(directory).join(name);
-        let sealed = std::fs::read(&file).unwrap();
-        std::fs::write(&file, sealed_with_firsts(&sealed, period, 7.0)).unwrap();
+        let file = path.join(&directory).join(&name);
+        match name_parse(&directory, &name) {
+            Ok(FileName::Minute { .. }) => {
+                let sealed = std::fs::read(&file).unwrap();
+                std::fs::write(&file, sealed_with_firsts(&sealed, 7.0)).unwrap();
+            }
+            Ok(FileName::Hour { .. } | FileName::Day { .. }) => {
+                std::fs::remove_file(&file).unwrap();
+            }
+            _ => {}
+        }
     }
     let range = MIDNIGHT - 2 * HOUR..MIDNIGHT;
 
@@ -603,10 +605,10 @@ fn spans_of(written: &[(ReadingName, f64)], level: Level, range: Range<u64>) -> 
     readings.into_iter().map(span_of).collect()
 }
 
-/// `mean` to a millionth, since a mean of floats rounds by the order they were added in, which
-/// differs between files of seconds, of minutes and of hours.
+/// `mean` to a thousandth, since an hour or day file keeps a mean to a part in two million, and a
+/// mean of floats rounds by the order they were added in.
 fn mean_rounded(mean: f64) -> f64 {
-    (mean * 1e6).round() / 1e6
+    (mean * 1e3).round() / 1e3
 }
 
 /// Each point's first wall second, what `line` reads there and the highest it reached.

@@ -13,39 +13,38 @@ use std::io;
 use std::ops::Range;
 
 use super::Source;
+use super::lines::{LineShape, line_write};
+use super::owners::{COLUMN_CELLS_MAX, OwnerSpan, ROW_SPANS_MAX, RowShape, row_write};
+use super::ticks::{PeriodTick, Ticks};
 use super::union::{KeyUnion, UnionRoom};
 use super::{
-    Detail, HeaderParts, LINE_CHUNK_INSTANCES, LeftOut, OWNER_GROUPS, OWNERS_TOP, Part, Period,
-    PeriodFile, PeriodName, RUNS_MAX, TABLE_IDS, UNION_KEYS_MAX, UNION_TEXT_BYTES_MAX,
-    details_encode, header_encode, ids, table_name_encode,
+    HeaderParts, LINE_CHUNK_INSTANCES, LeftOut, OWNER_GROUPS, OWNERS_TOP, Period, PeriodFile,
+    PeriodName, RUNS_MAX, TABLE_IDS, UNION_KEYS_MAX, UNION_TEXT_BYTES_MAX, column_owners,
+    header_encode, ids, table_name_encode,
 };
 use crate::apps::KeyKind;
 use crate::bounds::{OWNERS_MAX, PROGRAM_TEXT_BYTES_MAX, PROGRAMS_MAX};
-use crate::column::{ColumnFileWriter, FORM_NAMES, FORM_SIGNED, FramesIds, WriteAt};
+use crate::column::{ColumnFileWriter, FORM_NAMES, FORM_UNSIGNED, WriteAt};
 use crate::convert::{
-    u32_from_u64, u32_from_usize, u64_from_usize, usize_from_u32, usize_from_u64,
+    u16_from_usize, u32_from_u64, u32_from_usize, u64_from_usize, usize_from_u32, usize_from_u64,
 };
-use crate::frames::FramesWriter;
 use crate::level::Level;
 use crate::lines::counts::{self, Counts};
 use crate::lines::{LINE_CODES_COUNT, LINES_MAX, LineCode};
 use crate::machine::Kind;
-use crate::minute::{MinuteFile, SPANS, SpanTotals};
+use crate::minute::{MinuteFile, SPANS, SpanTotals, minute_offset};
 use crate::read_at::ReadAt;
-use crate::summary::{
-    AppSummary, LineForm, LineSummary, MEASURES, Name, Named, line_summary_encode,
-};
-use crate::varint::Writer;
+use crate::steps::summary_kept;
+use crate::summary::{AppSummary, LineSummary, MEASURES, Name, Named};
 use crate::{ReadError, Refusal};
 
 #[cfg(test)]
 mod tests;
 
-/// The Apps or process groups a build merges at once at the period's level of the most spans,
-/// which bound its room for a level's spans. At a level of fewer spans it merges as many more as
-/// fill the same room, since each chunk reads every input's ranking again. It merges the
-/// whole-Mac instances of one column at once.
+/// The most Apps, or process groups, of an input that a build merges with no check of the column
+/// before it: as many as one column of the period's level of the most spans holds.
 const CHUNK_OWNERS: usize = 512;
+const _: () = assert!(CHUNK_OWNERS * ROW_SPANS_MAX == COLUMN_CELLS_MAX);
 /// The owner columns of an input a build merges: each measure of its Apps and of its process
 /// groups.
 const OWNER_COLUMNS: usize = MEASURES.len() * 2;
@@ -90,6 +89,14 @@ pub trait Input {
         source: &S,
         each: impl FnMut(&[u8; 16]),
     ) -> Result<usize, ReadError>;
+    /// Hands `each` its ticks, named as its summaries name them.
+    fn ticks_each<S: ReadAt + ?Sized>(
+        &mut self,
+        source: &S,
+        each: impl FnMut(&PeriodTick),
+    ) -> Result<(), ReadError>;
+    /// Whether it holds every process group its Apps had.
+    fn groups_whole(&self) -> bool;
     /// The totals of its spans at the level the build reads.
     fn totals(&self) -> &[SpanTotals];
     fn apps_each<S: ReadAt + ?Sized>(
@@ -104,12 +111,13 @@ pub trait Input {
         each: impl FnMut(u32, &[u8]),
     ) -> Result<usize, ReadError>;
     /// Checks `measure` of its `owners` Apps, or process groups, the whole column a build
-    /// merges.
+    /// merges, and hands `each` the summaries it holds.
     fn owners_check<S: ReadAt + ?Sized>(
         &mut self,
         source: &S,
         measure: (usize, bool),
         owners: usize,
+        each: impl FnMut(&AppSummary),
     ) -> Result<(), ReadError>;
     /// Hands `each` the summaries of `measure` of the rows `rows` of its `owners` Apps, or
     /// process groups. Until the whole column passes, the caller must keep these rows
@@ -192,6 +200,29 @@ impl Input for MinuteFile {
         Ok(1)
     }
 
+    fn ticks_each<S: ReadAt + ?Sized>(
+        &mut self,
+        source: &S,
+        mut each: impl FnMut(&PeriodTick),
+    ) -> Result<(), ReadError> {
+        let part = self.header().part;
+        self.seconds_each(source, |tick| {
+            each(&PeriodTick {
+                name: Name {
+                    offset: minute_offset(tick.wall_ns),
+                    run: 0,
+                    part,
+                    tick: tick.tick,
+                },
+                elapsed_ns: tick.elapsed_ns,
+            });
+        })
+    }
+
+    fn groups_whole(&self) -> bool {
+        true
+    }
+
     fn totals(&self) -> &[SpanTotals] {
         &self.header().spans[..SPANS]
     }
@@ -218,8 +249,11 @@ impl Input for MinuteFile {
         source: &S,
         measure: (usize, bool),
         owners: usize,
+        mut each: impl FnMut(&AppSummary),
     ) -> Result<(), ReadError> {
-        self.owners_each(source, measure, (owners, 0..owners), |_, _, _| {})
+        self.owners_each(source, measure, (owners, 0..owners), |_, _, summary| {
+            each(summary);
+        })
     }
 
     fn owners_each<S: ReadAt + ?Sized>(
@@ -301,6 +335,18 @@ impl Input for PeriodFile {
         PeriodFile::runs_each(self, source, each)
     }
 
+    fn ticks_each<S: ReadAt + ?Sized>(
+        &mut self,
+        source: &S,
+        each: impl FnMut(&PeriodTick),
+    ) -> Result<(), ReadError> {
+        PeriodFile::ticks_each(self, source, each)
+    }
+
+    fn groups_whole(&self) -> bool {
+        self.header.left_out.groups == 0
+    }
+
     fn totals(&self) -> &[SpanTotals] {
         self.header.totals(Period::Hour, Period::Day.input_level())
     }
@@ -330,12 +376,11 @@ impl Input for PeriodFile {
         source: &S,
         measure: (usize, bool),
         owners: usize,
+        mut each: impl FnMut(&AppSummary),
     ) -> Result<(), ReadError> {
-        if owners != self.owners_kept(measure.1) {
-            return Err(ReadError::Refused);
-        }
-
-        self.owner_summaries_check(source, Period::Day.input_level(), measure)
+        self.owners_each(source, measure, (owners, 0..owners), |_, _, summary| {
+            each(summary);
+        })
     }
 
     fn owners_each<S: ReadAt + ?Sized>(
@@ -430,6 +475,46 @@ impl<I: Input> Inputs<I> {
         self.noted(read)
     }
 
+    /// Reads the kept input `kept` again, maps its runs onto the period's `runs` at the end of
+    /// `run_map`, giving their place there, and adds its ticks to `ticks`, renamed to the period.
+    /// A highest names its tick by its place in the period's table, so an input whose runs or
+    /// ticks do not read, or pass the period's bound, is refused and leaves neither behind.
+    fn runs_take<S: ReadAt + ?Sized>(
+        &mut self,
+        source: &S,
+        kept: &Kept,
+        (runs, run_map): (&[[u8; 16]], &mut Vec<u32>),
+        ticks: &mut Ticks,
+    ) -> Result<Range<usize>, Refusal> {
+        self.reread(kept.source, source)?;
+        let (start, ticks_start) = (run_map.len(), ticks.len());
+        let mut known = true;
+        let mapped = self.runs_each(source, |run| {
+            let row = runs.binary_search(run).ok();
+            known &= row.is_some();
+            run_map.push(row_of(row));
+        });
+        let place = kept.place;
+        let mut taken = if known { Ok(()) } else { Err(Refusal) };
+        if mapped.is_ok() && known {
+            let read = self.reader.ticks_each(source, |tick| {
+                if taken.is_ok() {
+                    taken = ticks.push(PeriodTick {
+                        name: renamed(I::OUTPUT, tick.name, place, &run_map[start..]),
+                        elapsed_ns: tick.elapsed_ns,
+                    });
+                }
+            });
+            taken = self.noted(read).and(taken);
+        }
+        if mapped.is_ok() && taken.is_ok() {
+            return Ok(start..run_map.len());
+        }
+        run_map.truncate(start);
+        ticks.truncate(ticks_start);
+        Err(Refusal)
+    }
+
     fn totals(&self) -> &[SpanTotals] {
         self.reader.totals()
     }
@@ -458,9 +543,17 @@ impl<I: Input> Inputs<I> {
         source: &S,
         measure: (usize, bool),
         owners: usize,
+        naming: Naming<'_>,
     ) -> Result<(), Refusal> {
-        let read = self.reader.owners_check(source, measure, owners);
-        self.noted(read)
+        let kind = MEASURES[measure.0].kind;
+        let mut held = true;
+        let read = self
+            .reader
+            .owners_check(source, measure, owners, |summary| {
+                held = held && naming.holds(I::OUTPUT, kind, summary);
+            });
+        self.noted(read)?;
+        if held { Ok(()) } else { Err(Refusal) }
     }
 
     fn owners_each<S: ReadAt + ?Sized>(
@@ -480,7 +573,7 @@ impl<I: Input> Inputs<I> {
         &mut self,
         source: &S,
         measure: (usize, bool),
-        owners: usize,
+        (owners, naming): (usize, Naming<'_>),
         mut each: impl FnMut(usize, usize, &AppSummary),
     ) -> Result<(), Refusal> {
         assert_eq!(I::OUTPUT, Period::Hour);
@@ -495,6 +588,12 @@ impl<I: Input> Inputs<I> {
             },
         );
         self.noted(read)?;
+        let kind = MEASURES[measure.0].kind;
+        let held =
+            |(_, _, summary): &(usize, usize, AppSummary)| naming.holds(I::OUTPUT, kind, summary);
+        if !self.pending.iter().all(held) {
+            return Err(Refusal);
+        }
         for (owner, span, summary) in &self.pending {
             each(*owner, *span, summary);
         }
@@ -530,13 +629,6 @@ struct Kept {
     groups: Range<usize>,
 }
 
-/// An App's or a process group's summary over one span, and whether any input gave one.
-#[derive(Clone, Copy, Default)]
-struct OwnerSpan {
-    summary: AppSummary,
-    present: bool,
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum OwnerColumn {
     CheckAtMerge,
@@ -552,7 +644,7 @@ pub struct PeriodBuilder<I: Input> {
     period: Period,
     input: Inputs<I>,
     writer: ColumnFileWriter,
-    frames: FramesWriter,
+    ticks: Ticks,
     runs: Vec<[u8; 16]>,
     kept: Vec<Kept>,
     run_map: Vec<u32>,
@@ -570,8 +662,8 @@ pub struct PeriodBuilder<I: Input> {
     /// its Apps and then of its process groups each, in the order `owner_column` gives.
     owners_read: Vec<OwnerColumn>,
     owners: Vec<OwnerSpan>,
-    member_counts: Vec<u8>,
-    details: Vec<Detail>,
+    /// A code of each span of the row being written.
+    codes: Vec<u64>,
     /// The columns of kept inputs that failed their checks while the build wrote the period's.
     columns_failed: u64,
 }
@@ -590,6 +682,10 @@ struct PeriodKeys {
     scores: Vec<[i64; 4]>,
     order: Vec<u32>,
     keep: Vec<bool>,
+    /// For each App, how many process groups the period keeps of it and the last one's row.
+    app_groups: Vec<(u32, u32)>,
+    /// How many Apps have rows of their own.
+    apps_own: usize,
 }
 
 /// Builds hour files from minute files.
@@ -608,19 +704,6 @@ impl DayBuilder {
     #[must_use]
     pub fn day() -> Self {
         Self::new()
-    }
-}
-
-/// Each detail writes at most nine varints. Reserving just their bound leaves room
-/// for the hour's checked inputs within its construction budget.
-fn period_frames(period: Period) -> FramesWriter {
-    match period {
-        Period::Day => FramesWriter::new(),
-        Period::Hour => FramesWriter::with_row_bytes(
-            spans_most(period)
-                .strict_mul(super::DETAIL_VALUES_MAX)
-                .strict_mul(crate::varint::VARINT_BYTES_MAX),
-        ),
     }
 }
 
@@ -653,7 +736,7 @@ impl<I: Input> PeriodBuilder<I> {
                 }),
             },
             writer: ColumnFileWriter::new(3),
-            frames: period_frames(period),
+            ticks: Ticks::with_room(period),
             runs: Vec::with_capacity(RUNS_MAX),
             kept: Vec::with_capacity(inputs),
             run_map: Vec::with_capacity(inputs.strict_mul(I::RUNS_MAX)),
@@ -673,6 +756,8 @@ impl<I: Input> PeriodBuilder<I> {
                 scores: Vec::with_capacity(UNION_KEYS_MAX),
                 order: Vec::with_capacity(UNION_KEYS_MAX),
                 keep: Vec::with_capacity(UNION_KEYS_MAX),
+                app_groups: Vec::with_capacity(OWNERS_MAX),
+                apps_own: 0,
             },
             totals: period
                 .levels()
@@ -685,13 +770,8 @@ impl<I: Input> PeriodBuilder<I> {
             instances_read: Vec::with_capacity(LINE_CODES_COUNT.strict_mul(inputs)),
             series: Vec::with_capacity(LINE_CHUNK_INSTANCES.strict_mul(spans)),
             owners_read: Vec::with_capacity(inputs.strict_mul(OWNER_COLUMNS)),
-            owners: Vec::with_capacity(CHUNK_OWNERS.strict_mul(spans)),
-            member_counts: Vec::with_capacity(
-                OWNERS_MAX
-                    .strict_mul(spans)
-                    .strict_mul(super::members::BYTES_MAX),
-            ),
-            details: Vec::with_capacity(spans),
+            owners: Vec::with_capacity(COLUMN_CELLS_MAX),
+            codes: Vec::with_capacity(ROW_SPANS_MAX),
             columns_failed: 0,
         }
     }
@@ -727,7 +807,7 @@ impl<I: Input> PeriodBuilder<I> {
         };
         self.inputs_choose(sources, start, &mut left_out);
         self.runs_merge(sources, &mut left_out);
-        let places = self.inputs_read(sources, &mut left_out);
+        let (places, groups_whole) = self.inputs_read(sources, &mut left_out);
         left_out.columns = self.keys.merge(&mut self.input, &self.kept, sources);
         self.keys.map(&mut self.input, &mut self.kept, sources);
         left_out.columns = left_out.columns.strict_add(self.owners_gather(sources));
@@ -739,6 +819,8 @@ impl<I: Input> PeriodBuilder<I> {
             owners_read: &self.owners_read,
         };
         self.keys.cut(inputs, sources, &mut left_out);
+        self.keys
+            .apps_own_find(groups_whole && left_out.groups == 0);
         self.columns_failed = self.lines_gather(sources);
         if let Some(kind) = self.input.unreadable {
             return Err(kind.into());
@@ -779,22 +861,16 @@ impl<I: Input> PeriodBuilder<I> {
         Ok(left_out)
     }
 
-    /// The columns of the file: the three tables, and at each level each whole-Mac column and
-    /// each measure's ranking, frames index and frames for the Apps and for the groups.
+    /// The columns of the file: the tables, and at each level each whole-Mac column and each
+    /// column of each measure's rows.
     fn column_count(&self) -> usize {
-        self.period
-            .levels()
-            .len()
-            .strict_mul(
-                self.lines_columns().strict_add(
-                    MEASURES
-                        .len()
-                        .strict_mul(OWNER_GROUPS.len())
-                        .strict_mul(Part::ALL.len()),
-                ),
-            )
-            .strict_add(TABLE_IDS.len())
-            .strict_add(1)
+        let levels = self.period.levels().iter().map(|&level| {
+            let rows = column_owners(self.period, level);
+            let owners = OWNER_GROUPS.map(|groups| self.keys.owners(groups).div_ceil(rows));
+            let columns = owners[0].strict_add(owners[1]).strict_mul(MEASURES.len());
+            self.lines_columns().strict_add(columns)
+        });
+        levels.sum::<usize>().strict_add(TABLE_IDS.len())
     }
 
     /// Writes the tables and then each level's whole-Mac and owner columns, in the order of
@@ -805,17 +881,16 @@ impl<I: Input> PeriodBuilder<I> {
         out: &mut impl WriteAt,
     ) -> io::Result<()> {
         self.tables_write(out)?;
-        self.writer
-            .column(out, counts::PERIOD_COUNTS, FORM_NAMES, |writer| {
-                self.counts.write(writer)
-            })?;
         for &level in self.period.levels() {
             for index in 0..self.line_codes.len() {
                 self.line_write(sources, (level, index), out)?;
             }
             for groups in OWNER_GROUPS {
                 for measure in 0..MEASURES.len() {
-                    self.owners_write(sources, (level, measure, groups), out)?;
+                    let rows = column_owners(self.period, level);
+                    for chunk in 0..self.keys.owners(groups).div_ceil(rows) {
+                        self.owners_write(sources, (level, measure, groups), chunk, out)?;
+                    }
                 }
             }
         }
@@ -897,9 +972,14 @@ impl<I: Input> PeriodBuilder<I> {
         }
     }
 
-    /// Maps each kept input's runs onto the period's, adds its spans' totals and gathers the
-    /// whole-Mac lines it summarizes, and returns the places the inputs fill.
-    fn inputs_read<S: ReadAt + ?Sized>(&mut self, sources: &[&S], left_out: &mut LeftOut) -> u64 {
+    /// Maps each kept input's runs onto the period's, takes its ticks, adds its spans' totals and
+    /// gathers the whole-Mac lines it summarizes, and returns the places the inputs fill and
+    /// whether each holds every process group its Apps had.
+    fn inputs_read<S: ReadAt + ?Sized>(
+        &mut self,
+        sources: &[&S],
+        left_out: &mut LeftOut,
+    ) -> (u64, bool) {
         let period = self.period;
         for (totals, &level) in self.totals.iter_mut().zip(period.levels()) {
             totals.clear();
@@ -907,7 +987,9 @@ impl<I: Input> PeriodBuilder<I> {
         }
         self.run_map.clear();
         self.line_codes.clear();
+        self.ticks.clear();
         let mut places = 0_u64;
+        let mut groups_whole = true;
         self.oldest_stamp = u64::MAX;
         self.minutes.clear();
         self.counts.clear();
@@ -917,37 +999,26 @@ impl<I: Input> PeriodBuilder<I> {
             if !kept.live {
                 continue;
             }
-            if self
-                .input
-                .reread(kept.source, sources[kept.source])
-                .is_err()
-            {
-                kept.live = false;
-                left_out.inputs = left_out.inputs.strict_add(1);
-                continue;
-            }
-            let start = self.run_map.len();
-            let (runs, run_map) = (&self.runs, &mut self.run_map);
-            let mut unknown = false;
-            let mapped = self.input.runs_each(sources[kept.source], |run| {
-                let row = runs.binary_search(run).ok();
-                unknown |= row.is_none();
-                run_map.push(row_of(row));
-            });
-            if mapped.is_err() || unknown {
-                self.run_map.truncate(start);
-                kept.live = false;
-                left_out.inputs = left_out.inputs.strict_add(1);
-                continue;
-            }
-            // A damaged time column makes the coverage unknown. Its summaries
-            // remain useful to a reader that has no retention cutoff.
-            let oldest = self.input.reader.oldest_stamp(sources[kept.source]);
-            self.oldest_stamp = self.oldest_stamp.min(self.input.noted(oldest).unwrap_or(0));
             let source = sources[kept.source];
+            let taken = self.input.runs_take(
+                source,
+                kept,
+                (&self.runs, &mut self.run_map),
+                &mut self.ticks,
+            );
+            let Ok(runs) = taken else {
+                kept.live = false;
+                left_out.inputs = left_out.inputs.strict_add(1);
+                continue;
+            };
+            kept.runs = runs;
+            groups_whole = groups_whole && self.input.reader.groups_whole();
+            // A damaged bound makes the coverage unknown. Its summaries
+            // remain useful to a reader that has no retention cutoff.
+            let oldest = self.input.reader.oldest_stamp(source);
+            self.oldest_stamp = self.oldest_stamp.min(self.input.noted(oldest).unwrap_or(0));
             all_sources = all_sources && self.input.sources(source, &mut self.minutes);
             all_counts = all_counts && self.input.counts(source, kept.place, &mut self.counts);
-            kept.runs = start..self.run_map.len();
             places |= 1_u64.strict_shl(u32_from_usize(kept.place));
             inputs_read_totals(period, kept.place, self.input.totals(), &mut self.totals);
             let all = &mut self.line_codes;
@@ -963,7 +1034,8 @@ impl<I: Input> PeriodBuilder<I> {
         if !all_sources {
             self.minutes.clear();
         }
-        places
+        self.ticks.order();
+        (places, groups_whole)
     }
 
     /// Writes the run table and the App and process group tables.
@@ -971,7 +1043,13 @@ impl<I: Input> PeriodBuilder<I> {
         let Self {
             writer,
             runs,
-            keys: PeriodKeys { apps, groups, .. },
+            keys:
+                PeriodKeys {
+                    apps,
+                    groups,
+                    app_groups,
+                    ..
+                },
             ..
         } = self;
         writer.column(out, ids::RUNS, FORM_NAMES, |values| {
@@ -996,24 +1074,38 @@ impl<I: Input> PeriodBuilder<I> {
             }
             Ok(groups.len())
         })?;
-        writer.column(
-            out,
-            ids::OLDEST_STAMP,
-            crate::column::FORM_UNSIGNED,
-            |values| {
-                values.unsigned(if self.oldest_stamp == u64::MAX {
-                    0
+        writer.column(out, ids::APP_ROWS, FORM_NAMES, |values| {
+            let mut last = 0_u32;
+            for &(count, group) in app_groups.iter() {
+                let row = group.strict_add(1);
+                values.unsigned(if count == 1 {
+                    u64::from(row.strict_sub(last))
                 } else {
-                    self.oldest_stamp
+                    0
                 })?;
-                Ok(1)
-            },
-        )?;
+                last = if count == 1 { row } else { last };
+            }
+            Ok(apps.len())
+        })?;
+        writer.column(out, ids::OLDEST_STAMP, FORM_UNSIGNED, |values| {
+            values.unsigned(if self.oldest_stamp == u64::MAX {
+                0
+            } else {
+                self.oldest_stamp
+            })?;
+            Ok(1)
+        })?;
         writer.column(out, ids::SOURCES, FORM_NAMES, |values| {
             for source in &self.minutes {
                 source.write(values)?;
             }
             Ok(self.minutes.len())
+        })?;
+        writer.column(out, ids::LINE_COUNTS, FORM_NAMES, |values| {
+            self.counts.write(values)
+        })?;
+        writer.column(out, ids::TICKS, FORM_NAMES, |values| {
+            self.ticks.write(values)
         })
     }
 
@@ -1029,6 +1121,8 @@ impl<I: Input> PeriodBuilder<I> {
             input,
             kept,
             owners_read,
+            run_map,
+            ticks,
             ..
         } = self;
         owners_read.clear();
@@ -1036,6 +1130,11 @@ impl<I: Input> PeriodBuilder<I> {
         for kept in kept.iter() {
             let source = sources[kept.source];
             let reread = kept.live && input.reread(kept.source, source).is_ok();
+            let naming = Naming {
+                place: kept.place,
+                runs: &run_map[kept.runs.clone()],
+                ticks,
+            };
             for column in 0..OWNER_COLUMNS {
                 let (measure, groups) = owner_column(column);
                 let owners = if groups {
@@ -1049,7 +1148,7 @@ impl<I: Input> PeriodBuilder<I> {
                 }
                 let passed = reread
                     && input
-                        .owners_check(source, (measure, groups), owners)
+                        .owners_check(source, (measure, groups), owners, naming)
                         .is_ok();
                 owners_read.push(if passed {
                     OwnerColumn::Checked
@@ -1073,6 +1172,8 @@ impl<I: Input> PeriodBuilder<I> {
             instances,
             line_instances,
             instances_read,
+            run_map,
+            ticks,
             ..
         } = self;
         instances.clear();
@@ -1083,10 +1184,17 @@ impl<I: Input> PeriodBuilder<I> {
             let start = instances.len();
             for kept in kept.iter() {
                 let source = sources[kept.source];
+                let runs = &run_map[kept.runs.clone()];
+                let mut named = true;
                 let gathered = kept.live
                     && input.reread(kept.source, source).is_ok()
                     && input
-                        .lines_each(source, line, |instance, _, _| {
+                        .lines_each(source, line, |instance, _, summary| {
+                            named = named
+                                && summary.high.is_none_or(|high| {
+                                    let name = renamed(I::OUTPUT, high.name, kept.place, runs);
+                                    ticks.find(name).is_some()
+                                });
                             let ours = &instances[start..];
                             if let Err(at) = ours.binary_search(&instance) {
                                 if instances.len() < LINES_MAX {
@@ -1094,7 +1202,8 @@ impl<I: Input> PeriodBuilder<I> {
                                 }
                             }
                         })
-                        .is_ok();
+                        .is_ok()
+                    && named;
                 instances_read.push(gathered);
                 failed = failed.strict_add(u64::from(kept.live && !gathered));
             }
@@ -1131,8 +1240,16 @@ impl<I: Input> PeriodBuilder<I> {
             line_instances,
             instances_read,
             series,
+            ticks,
+            totals,
+            codes,
             ..
         } = self;
+        let shape = LineShape {
+            level,
+            totals: &totals[level_index(self.period, level)],
+            ticks,
+        };
         let line_instances = &instances[line_instances[line_index].clone()];
         let read = &instances_read[line_index.strict_mul(kept.len())..][..kept.len()];
         let mut failed = 0_u64;
@@ -1151,108 +1268,114 @@ impl<I: Input> PeriodBuilder<I> {
                 );
                 failed = failed.strict_add(u64::from(merged.is_err()));
             }
-            let chunk_number = match u16::try_from(chunk_number) {
-                Ok(number) => number,
-                Err(error) => unreachable!("a line's chunks number at most four: {error}"),
-            };
-            let id = ids::line(level, (LineForm::Sum, line), chunk_number);
-            writer.column(out, id, FORM_SIGNED, |values| {
-                line_write_encode(chunk, (series, spans), values)
+            let id = ids::line(level, line, u16_from_usize(chunk_number));
+            writer.column(out, id, FORM_NAMES, |values| {
+                for (&instance, spans) in chunk.iter().zip(series.chunks(spans)) {
+                    line_write(instance, spans, shape, codes, values)?;
+                }
+                Ok(series.len())
             })?;
         }
         self.columns_failed = self.columns_failed.strict_add(failed);
         Ok(())
     }
 
-    /// Writes the ranking, frames index and frames of `measure` of the Apps, or process groups,
-    /// at `level`, merged from every kept input a chunk of owners at a time.
+    /// Writes column `chunk` of the rows of `measure` of the Apps with rows of their own, or of
+    /// the process groups, at `level`, merged from every kept input.
     fn owners_write<S: ReadAt + ?Sized>(
         &mut self,
         sources: &[&S],
         (level, measure, groups): (Level, usize, bool),
+        chunk: usize,
         out: &mut impl WriteAt,
     ) -> io::Result<()> {
+        let period = self.period;
+        let spans = period.spans(level);
+        let owners = column_owners(period, level);
+        let first = chunk.strict_mul(owners);
+        let rows = first..self.keys.owners(groups).min(first.strict_add(owners));
+        self.owners_merge(sources, (level, measure, groups), &rows);
+        let Self {
+            writer,
+            owners: merged,
+            codes,
+            ticks,
+            totals,
+            ..
+        } = self;
+        for owner in merged.iter_mut() {
+            owner.summary = summary_kept(&owner.summary, measure);
+        }
+        let shape = RowShape {
+            period,
+            level,
+            measure,
+            totals: &totals[level_index(period, level)],
+            ticks,
+        };
+        let id = ids::owner(level, groups, measure, u16_from_usize(chunk));
+        writer.column(out, id, FORM_NAMES, |values| {
+            for owner in merged.chunks(spans) {
+                row_write(owner, shape, codes, values)?;
+            }
+            Ok(merged.len())
+        })
+    }
+
+    /// Merges `measure` of the Apps with rows of their own, or of the process groups, of the rows
+    /// `chunk` at `level` from every kept input into `owners`.
+    fn owners_merge<S: ReadAt + ?Sized>(
+        &mut self,
+        sources: &[&S],
+        (level, measure, groups): (Level, usize, bool),
+        chunk: &Range<usize>,
+    ) {
         let spans = self.period.spans(level);
-        let owners = self.keys.owners(groups);
-        let chunk_owners = CHUNK_OWNERS
-            .strict_mul(spans_most(self.period))
-            .strict_div(spans);
         let Self {
             input,
-            writer,
-            frames,
             kept,
             run_map,
             keys,
             owners_read,
             owners: merged,
-            member_counts,
-            details,
+            ticks,
             ..
         } = self;
-        frames.clear();
-        member_counts.clear();
+        merged.clear();
+        merged.resize(chunk.len().strict_mul(spans), OwnerSpan::default());
         let mut failed = 0_u64;
-        let rank = ids::owner(level, groups, measure, Part::Rank);
-        writer.column(out, rank, FORM_SIGNED, |values| {
-            for chunk_start in (0..owners).step_by(chunk_owners) {
-                let chunk = chunk_start..owners.min(chunk_start.strict_add(chunk_owners));
-                merged.clear();
-                merged.resize(chunk.len().strict_mul(spans), OwnerSpan::default());
-                for (at, kept) in kept.iter().enumerate() {
-                    let map = keys.owner_map(kept, groups);
-                    let rows = input_rows(map, &chunk);
-                    let column = &mut owners_read[owner_column_at(at, (measure, groups))];
-                    if *column == OwnerColumn::Omitted || rows.is_empty() {
-                        continue;
-                    }
-                    let input_rows = InputRows {
-                        column: *column,
-                        kept,
-                        owner_map: map,
-                        run_map: &run_map[kept.runs.clone()],
-                        rows,
-                    };
-                    let read = owners_write_merge(
-                        input,
-                        sources[kept.source],
-                        input_rows,
-                        (level, measure, groups),
-                        (chunk.clone(), &mut **merged),
-                    );
-                    if *column == OwnerColumn::CheckAtMerge {
-                        *column = if read.is_ok() {
-                            OwnerColumn::Checked
-                        } else {
-                            OwnerColumn::Omitted
-                        };
-                    }
-                    failed = failed.strict_add(u64::from(read.is_err()));
-                }
-                owners_emit((merged, spans), values, (frames, details), member_counts)?;
+        for (at, kept) in kept.iter().enumerate() {
+            let map = keys.owner_map(kept, groups);
+            let rows = input_rows(map, chunk);
+            let column = &mut owners_read[owner_column_at(at, (measure, groups))];
+            if *column == OwnerColumn::Omitted || rows.is_empty() {
+                continue;
             }
-            Ok(owners.strict_mul(spans).strict_mul(2))
-        })?;
+            let input_rows = InputRows {
+                column: *column,
+                kept,
+                owner_map: map,
+                run_map: &run_map[kept.runs.clone()],
+                rows,
+                ticks,
+            };
+            let read = owners_write_merge(
+                input,
+                sources[kept.source],
+                input_rows,
+                (level, measure, groups),
+                (chunk.clone(), &mut **merged),
+            );
+            if *column == OwnerColumn::CheckAtMerge {
+                *column = if read.is_ok() {
+                    OwnerColumn::Checked
+                } else {
+                    OwnerColumn::Omitted
+                };
+            }
+            failed = failed.strict_add(u64::from(read.is_err()));
+        }
         self.columns_failed = self.columns_failed.strict_add(failed);
-        self.owners_write_details((level, measure, groups), owners.strict_mul(spans), out)
-    }
-
-    fn owners_write_details(
-        &mut self,
-        (level, measure, groups): (Level, usize, bool),
-        count: usize,
-        out: &mut impl WriteAt,
-    ) -> io::Result<()> {
-        let ids = FramesIds {
-            index: ids::owner(level, groups, measure, Part::Index),
-            frames: ids::owner(level, groups, measure, Part::Frames),
-        };
-        self.writer.frames(out, ids, &self.frames)?;
-        let evidence = ids::owner(level, groups, measure, Part::Evidence);
-        self.writer.column(out, evidence, FORM_NAMES, |values| {
-            values.bytes(&self.member_counts)?;
-            Ok(count)
-        })
     }
 }
 
@@ -1290,13 +1413,45 @@ impl PeriodKeys {
         }
     }
 
-    /// How many process groups the period keeps, or Apps.
+    /// How many process groups the period keeps rows of, or Apps, once `apps_own_find` has told
+    /// which of those need rows of their own.
     fn owners(&self, groups: bool) -> usize {
         if groups {
             self.groups.len()
         } else {
-            self.apps.len()
+            self.apps_own
         }
+    }
+
+    /// Finds the Apps that need rows of their own, and maps the inputs' Apps onto those rows. An
+    /// App of one process group reads what that group does, since a member of either is one of
+    /// the other. Where `groups_whole` does not hold, an App may have had a group the period left
+    /// out, so each App has its own.
+    fn apps_own_find(&mut self, groups_whole: bool) {
+        let Self {
+            apps,
+            groups,
+            app_map,
+            order,
+            keep,
+            app_groups,
+            apps_own,
+            ..
+        } = self;
+        app_groups.clear();
+        app_groups.resize(apps.len(), (0, 0));
+        for (row, key) in groups.keys().iter().enumerate() {
+            let Some(app) = apps.find((key.kind, groups.text(&key.app), b"")) else {
+                unreachable!("every process group the union holds names an App it holds");
+            };
+            // More than one group reads the same as two, and so does one that may lack another.
+            let count = if groups_whole { 1 } else { 2 };
+            app_groups[app] = (app_groups[app].0.strict_add(count), u32_from_usize(row));
+        }
+        keep.clear();
+        keep.extend(app_groups.iter().map(|&(count, _)| count != 1));
+        *apps_own = keep.iter().filter(|&&own| own).count();
+        map_translate(app_map, keep, order);
     }
 
     /// Merges every kept input's Apps and process groups into the unions, and returns how
@@ -1453,7 +1608,11 @@ impl PeriodKeys {
         sources: &[&S],
         groups: bool,
     ) -> u64 {
-        let keys = self.owners(groups);
+        let keys = if groups {
+            self.groups.len()
+        } else {
+            self.apps.len()
+        };
         self.scores.clear();
         self.scores.resize(keys, [0; 4]);
         let Self {
@@ -1540,23 +1699,34 @@ impl PeriodKeys {
     }
 }
 
-/// Writes a chunk of whole-Mac instances `chunk` and their summaries over `spans` spans, each
-/// instance and then its spans.
-fn line_write_encode(
-    chunk: &[u32],
-    (series, spans): (&[LineSummary], usize),
-    values: &mut Writer<'_>,
-) -> Result<usize, Refusal> {
-    let mut written = 0_usize;
-    for (row, &instance) in chunk.iter().enumerate() {
-        values.unsigned(u64::from(instance))?;
-        written = written.strict_add(1);
-        let row_spans = row.strict_mul(spans)..row.strict_add(1).strict_mul(spans);
-        for summary in &series[row_spans] {
-            written = written.strict_add(line_summary_encode(summary, values)?);
-        }
+/// What tells a build which names an input's highests may hold: the place of the period it fills,
+/// its runs in the period's and the period's ticks.
+#[derive(Clone, Copy)]
+struct Naming<'build> {
+    place: usize,
+    runs: &'build [u32],
+    ticks: &'build Ticks,
+}
+
+impl Naming<'_> {
+    /// Whether the period's rows can hold `summary`, an input's under a measure of `kind`. Only an
+    /// input a hand or a fault made sums below zero, or names a highest of no tick it read.
+    fn holds(self, period: Period, kind: Kind, summary: &AppSummary) -> bool {
+        let named = summary.high.is_none_or(|high| {
+            let name = renamed(period, high.name, self.place, self.runs);
+            let elapsed = self.ticks.find(name).map(|tick| tick.elapsed_ns);
+            let (sum, value) = (summary.sum, high.reading.value);
+            match kind {
+                Kind::Counter => {
+                    elapsed == Some(Some(high.reading.elapsed))
+                        && value <= sum
+                        && (value > 0) == (sum > 0)
+                }
+                Kind::Gauge | Kind::Float => elapsed.is_some() && value >= 0,
+            }
+        });
+        named && summary.sum >= 0 && summary.check_evidence().is_ok()
     }
-    Ok(written)
 }
 
 /// Merges whole-Mac line `line` of one kept input, for the instances `chunk`
@@ -1593,6 +1763,7 @@ struct InputRows<'build> {
     owner_map: &'build [u32],
     run_map: &'build [u32],
     rows: Range<usize>,
+    ticks: &'build Ticks,
 }
 
 /// Merges `measure` of one kept input's Apps, or process groups, of its rows `rows`, which
@@ -1611,6 +1782,7 @@ fn owners_write_merge<I: Input, S: ReadAt + ?Sized>(
         owner_map: map,
         run_map: runs,
         rows,
+        ticks,
     } = input_rows;
     let period = I::OUTPUT;
     let spans = period.spans(level);
@@ -1625,8 +1797,8 @@ fn owners_write_merge<I: Input, S: ReadAt + ?Sized>(
         if !chunk.contains(&row) {
             return;
         }
-        let mut renamed_summary = *summary;
-        renamed_summary.high = summary.high.map(|high| Named {
+        let mut renamed_summary = summary_kept(summary, measure);
+        renamed_summary.high = renamed_summary.high.map(|high| Named {
             reading: high.reading,
             name: renamed(period, high.name, kept.place, runs),
         });
@@ -1649,38 +1821,15 @@ fn owners_write_merge<I: Input, S: ReadAt + ?Sized>(
         }
     };
     if column == OwnerColumn::CheckAtMerge {
-        assert_eq!(rows, 0..map.len());
-        input.owners_whole(source, (measure, groups), map.len(), merge)
+        let naming = Naming {
+            place: kept.place,
+            runs,
+            ticks,
+        };
+        input.owners_whole(source, (measure, groups), (map.len(), naming), merge)
     } else {
         input.owners_each(source, (measure, groups), (map.len(), rows), merge)
     }
-}
-
-/// Writes a chunk of merged owners: each span's ranking values into the ranking column, and
-/// each owner's details as a row of the frames.
-fn owners_emit(
-    (merged, spans): (&[OwnerSpan], usize),
-    values: &mut Writer<'_>,
-    (frames, details): (&mut FramesWriter, &mut Vec<Detail>),
-    counts: &mut Vec<u8>,
-) -> Result<(), Refusal> {
-    for owner in merged.chunks(spans) {
-        for span in owner {
-            values.signed(span.summary.sum)?;
-            super::members::append(counts, &span.summary.evidence)?;
-        }
-        for span in owner {
-            values.unsigned(span.summary.withheld)?;
-        }
-        details.clear();
-        details.extend(owner.iter().map(|span| Detail {
-            present: span.present,
-            partial: span.summary.partial,
-            high: span.summary.high,
-        }));
-        frames.frame(|row| details_encode(details, row))?;
-    }
-    Ok(())
 }
 
 /// An input's name of a reading as the period names it: its offset in the period and its run's
@@ -1715,6 +1864,14 @@ fn key_kept(text: &mut Vec<u8>, key: &[u8]) -> Option<Range<u32>> {
     }
     text.extend_from_slice(key);
     Some(u32_from_usize(start)..u32_from_usize(text.len()))
+}
+
+/// The place of `level` among the period's levels.
+fn level_index(period: Period, level: Level) -> usize {
+    let Some(index) = period.levels().iter().position(|&kept| kept == level) else {
+        unreachable!("a period writes only the levels it keeps");
+    };
+    index
 }
 
 /// The spans of the period's level of the most spans.

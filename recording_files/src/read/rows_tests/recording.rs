@@ -14,10 +14,10 @@ use crate::lifecycle::{Outcome, no_steps};
 use crate::machine::code;
 use crate::names::FileName;
 use crate::second::{
-    Absence, Attribution, COALITION_READINGS, FAULTS, FOOTPRINT_BYTES, MachineValue,
-    PROCESS_READINGS, PROGRAM_UNREAD, ProcessIdentity, ProgramUnavailable, Second, SecondCoalition,
-    SecondProcess, Series, Usage,
+    Absence, Attribution, FAULTS, FOOTPRINT_BYTES, MachineValue, PROCESS_READINGS, PROGRAM_UNREAD,
+    ProcessIdentity, ProgramUnavailable, Second, SecondCoalition, SecondProcess, Series, Usage,
 };
+use crate::steps::{COALITION_STEPS, MEMORY_STEP_BYTES, PROCESS_STEPS};
 
 /// The seconds each of the recording's two runs reads.
 const RUN_SECONDS: u64 = 140;
@@ -80,13 +80,14 @@ impl Chance {
         self.below(count) == 0
     }
 
-    /// Readings of which about one row in six lacks some.
-    fn usage<const READINGS: usize>(&mut self) -> Usage<READINGS> {
-        let mut usage = Usage::read(std::array::from_fn(|_| {
+    /// Readings in the steps `steps` a collector keeps them to, of which about one row in six
+    /// lacks some.
+    fn usage<const READINGS: usize>(&mut self, steps: &[i64; READINGS]) -> Usage<READINGS> {
+        let mut usage = Usage::read(std::array::from_fn(|reading| {
             if self.one_in(3) {
                 0
             } else {
-                i64::try_from(self.below(1_000_000)).unwrap()
+                i64::try_from(self.below(1_000_000)).unwrap() * steps[reading]
             }
         }));
         if self.one_in(6) {
@@ -149,7 +150,7 @@ pub(super) fn sealed(scratch: &Scratch) -> (PathBuf, (Process, Mac)) {
 }
 
 /// The sealed recording of a Mac that also starts `CROWD` processes every second, each of which
-/// exits before the next and holds a byte. One of two faulted a page, and macOS gives no faults of
+/// exits before the next and holds a page. One of two faulted a page, and macOS gives no faults of
 /// the other.
 pub(super) fn sealed_crowded(scratch: &Scratch) -> (PathBuf, (Process, Mac)) {
     seal(recorded_beside(scratch, |second, (run, tick)| {
@@ -157,7 +158,7 @@ pub(super) fn sealed_crowded(scratch: &Scratch) -> (PathBuf, (Process, Mac)) {
         for number in before..before + u64::from(CROWD) {
             let mut readings = [0; PROCESS_READINGS];
             readings[FAULTS] = 1;
-            readings[FOOTPRINT_BYTES] = 1;
+            readings[FOOTPRINT_BYTES] = MEMORY_STEP_BYTES;
             let mut usage = Usage::read(readings);
             if number % 2 == 0 {
                 usage.withhold(FAULTS, Absence::Gone);
@@ -188,7 +189,7 @@ pub(super) fn sealed_beside_a_speck(scratch: &Scratch) -> (PathBuf, (Process, Ma
                 start_awake_ns: 0,
             },
             program: SPECK,
-            usage: Usage::read([1; PROCESS_READINGS]),
+            usage: Usage::read(PROCESS_STEPS),
             attribution: Attribution::App,
         });
     }))
@@ -258,7 +259,7 @@ fn processes_add(second: &mut Second, tick: u64, chance: &mut Chance) {
                 start_awake_ns: 0,
             },
             program: program.unwrap_or(PROGRAM_UNREAD),
-            usage: chance.usage::<PROCESS_READINGS>(),
+            usage: chance.usage(&PROCESS_STEPS),
             attribution: match program {
                 None => Attribution::ProgramUnread(ProgramUnavailable::Refused),
                 Some(_) if exec => Attribution::WithheldAcrossExec,
@@ -278,7 +279,7 @@ fn coalitions_add(second: &mut Second, chance: &mut Chance) {
             second.coalitions.push(SecondCoalition {
                 coalition,
                 program,
-                usage: chance.usage::<COALITION_READINGS>(),
+                usage: chance.usage(&COALITION_STEPS),
             });
         }
     }

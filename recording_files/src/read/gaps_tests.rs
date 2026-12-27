@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use super::tests::{FREQUENCIES, clocks_second_at, cpu_second_at, levels_facts};
-use super::{Gap, High, ListingBounds, Points, ReadStep, Reader};
+use super::{Gap, ListingBounds, Points, ReadStep, Reader, ReadingName};
 use crate::column::ColumnFile;
 use crate::directory::tests::Scratch;
 use crate::level::Level;
@@ -15,6 +15,7 @@ use crate::machine::code;
 use crate::minute::{MINUTE_MAGIC, SPANS, ids};
 use crate::names::{FileName, name_parse};
 use crate::second::{MachineValue, Second, Series};
+use crate::steps::line_kept;
 use crate::summary::{LineForm, LineSummary, line_summary_encode};
 use crate::test_files::{columns_of, columns_written};
 use crate::varint::{Cursor, Writer};
@@ -575,7 +576,7 @@ fn a_bad_suffix_of_an_hour_column_recovers_each_minute_once() {
     let magic = Period::Hour.magic();
     let (mut columns, fields) = columns_of(&std::fs::read(&file).unwrap(), magic);
     let busy = LineCode::of(Line::CpuBusy.code()).unwrap();
-    let id = period_ids::line(Level::Minute, (LineForm::Sum, busy), 0);
+    let id = period_ids::line(Level::Minute, busy, 0);
     columns
         .iter_mut()
         .find(|column| column.id == id)
@@ -1135,8 +1136,9 @@ fn values_drawn(points: &Points, lines: &[Line]) -> Vec<(u64, Vec<Option<f64>>)>
         .collect()
 }
 
-/// What a line reads at a point and the highest it reached there.
-type Drawn = (Option<f64>, Option<High>);
+/// What a line reads at a point and the highest it reached there, to the digits an hour or day
+/// file keeps, and that reading's name.
+type Drawn = (Option<u32>, Option<(u32, ReadingName)>);
 
 /// Each point's first wall second, and what each line of `lines` reads there and the highest it
 /// reached, with that reading's name.
@@ -1145,7 +1147,13 @@ fn spans_drawn(points: &Points, lines: &[Line]) -> Vec<(u64, Vec<Drawn>)> {
         .map(|index| {
             let drawn = lines
                 .iter()
-                .map(|&line| (points.value(index, line), points.high(index, line)))
+                .map(|&line| {
+                    let high = points.high(index, line);
+                    (
+                        points.value(index, line).map(line_kept),
+                        high.map(|high| (line_kept(high.value), high.name)),
+                    )
+                })
                 .collect();
             (points.wall_second(index), drawn)
         })

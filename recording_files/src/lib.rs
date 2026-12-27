@@ -17,7 +17,6 @@ mod crc;
 pub mod directory;
 pub mod exit;
 pub mod facts;
-pub mod frames;
 #[cfg(feature = "fixtures")]
 pub mod full_disk;
 #[cfg(test)]
@@ -41,6 +40,7 @@ pub mod read;
 mod read_at;
 pub mod retention;
 pub mod second;
+mod sparse;
 pub mod stated;
 pub mod steps;
 pub mod summary;

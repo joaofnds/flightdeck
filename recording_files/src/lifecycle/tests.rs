@@ -483,6 +483,66 @@ fn a_crash_after_an_hour_of_a_built_day_is_renamed_in_still_rebuilds_the_day() {
     assert_eq!(day_places(&path), Some((1 << 10) | (1 << 11) | (1 << 14)));
 }
 
+/// The hour and day files of the recording at `path`.
+fn period_files(path: &std::path::Path) -> Vec<(std::path::PathBuf, Period)> {
+    let period = |(date, name): (String, String)| match name_parse(&date, &name) {
+        Ok(FileName::Hour { .. }) => Some((path.join(date).join(name), Period::Hour)),
+        Ok(FileName::Day { .. }) => Some((path.join(date).join(name), Period::Day)),
+        _ => None,
+    };
+    files(path).into_iter().filter_map(period).collect()
+}
+
+#[test]
+fn a_start_builds_again_the_hours_and_days_another_version_wrote() {
+    // Goal: an update that changes what an hour or a day file holds costs no reading and no room
+    // for files nobody reads, and an hour two days back is built even where a day after it is
+    // whole.
+    // Method: build the hours of two ended days and their day files, give each file but the later
+    // day's the magic of the version before, start again, and pass once for each hour.
+    let scratch = Scratch::new("period-versions");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let mut process = Process::start(&path, &mac, run(1), &mut no_steps).unwrap();
+    period_set(&path, 7 * 86_400);
+    let mut tick = 0;
+    for wait in [3_600, 82_800, 3_600, 82_800] {
+        seconds(&mut process, &mut mac, tick, 2, 30);
+        tick += 2;
+        mac.wait(wait);
+    }
+    seconds(&mut process, &mut mac, tick, 2, 30);
+    for _pass in 0..6 {
+        process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    }
+    drop(process);
+    let built = period_files(&path);
+    assert_eq!(built.len(), 6);
+    for (file, period) in &built {
+        if file.starts_with(path.join("2026-12-01")) {
+            let mut bytes = std::fs::read(file).unwrap();
+            assert_eq!(bytes[..8], period.magic());
+            bytes[7] -= 1;
+            std::fs::write(file, bytes).unwrap();
+        }
+    }
+
+    let mut started = Process::start(&path, &mac, run(2), &mut no_steps).unwrap();
+    let left = period_files(&path);
+    for _pass in 0..3 {
+        started.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    }
+
+    assert_eq!(left.len(), 4, "{left:?}");
+    assert_eq!(day_places(&path), Some((1 << 10) | (1 << 11)));
+    let again = period_files(&path);
+    assert_eq!(again.len(), 6);
+    for (file, period) in again {
+        let file = std::fs::File::open(file).unwrap();
+        assert!(PeriodFile::read(&file, period).is_ok());
+    }
+}
+
 /// The hours the newest day file of 2026-12-01 holds, as its header's bits.
 fn day_places(path: &std::path::Path) -> Option<u64> {
     let newest = files(path)

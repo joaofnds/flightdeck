@@ -65,9 +65,7 @@ use recording_files::open_file::{
     Appended, DecodedCoalition, DecodedFile, DecodedProcess, OpenFileReader, OpenFileWriter,
     OpenHeader, OpenTables, Recovered,
 };
-use recording_files::period::{
-    DayBuilder, HourBuilder, Part, Period, PeriodFile, PeriodName, Rank, ids,
-};
+use recording_files::period::{DayBuilder, HourBuilder, Period, PeriodFile, PeriodName};
 use recording_files::read::{Points, Reader};
 use recording_files::retention::RetentionPeriod;
 use recording_files::second::{
@@ -155,8 +153,6 @@ const OVERVIEW_LINES: [Line; 18] = [
 ];
 /// The App measures the Overview draws: CPU, memory, disk and power.
 const OVERVIEW_MEASURES: [usize; 4] = [0, 1, 2, 3];
-/// The Apps each of the Overview's rankings draws (`RANKS_MAX` in the viewer).
-const RANKS_DRAWN: usize = 10;
 /// The Overview plot's width at the app's default window of 1320 by 900 points, 284 points, in
 /// the device pixels of a Retina display.
 const OVERVIEW_PIXELS: u32 = 568;
@@ -1297,14 +1293,14 @@ fn periods_read(
     )
 }
 
-/// One run of `periods_read`, whose phases are the lines, the listing, the day and hour
-/// rankings, the current hour's summaries and open file, and the drawn Apps' frames.
+/// One run of `periods_read`, whose phases are the lines, the listing, the Apps of the day and
+/// hour files, and the current hour's summaries and open file.
 fn periods_read_once(
     directory: &Path,
     (range_seconds, level): (u64, Level),
     (lines, pixels): &(Range<u64>, u32),
     run: Run,
-) -> io::Result<ReadRun<5>> {
+) -> io::Result<ReadRun<4>> {
     let started = Instant::now();
     let read = lines_read(&directory.join("recording"), lines.clone(), *pixels)?;
     let lines_elapsed = started.elapsed().as_secs_f64();
@@ -1312,21 +1308,10 @@ fn periods_read_once(
     let plan = plan(directory, range_seconds, level)?;
     let listed = started.elapsed().as_secs_f64();
     let mut gathered = Gathered::default();
-    let mut periods = periods_ranked(&plan, (level, run), &mut gathered)?;
+    periods_apps_read(&plan, (level, run), &mut gathered)?;
     let ranked = started.elapsed().as_secs_f64();
     let reads_ranked = reads_counted();
     current_hour_read(&plan, run, &mut gathered)?;
-    let summarized = started.elapsed().as_secs_f64();
-    let reads_summarized = reads_counted();
-    let drawn = drawn_apps(&gathered.sums);
-    gathered.values += shared(&mut periods, run.threads, |periods| {
-        periods
-            .iter_mut()
-            .filter_map(|(file, period)| Some(period_frames(file, period.as_mut()?, &drawn)))
-            .sum::<usize>()
-    })
-    .into_iter()
-    .sum::<usize>();
     let whole = started.elapsed().as_secs_f64();
     let reads_whole = reads_counted();
 
@@ -1342,16 +1327,14 @@ fn periods_read_once(
             (0.0, lines_elapsed),
             (lines_elapsed, listed),
             (listed, ranked),
-            (ranked, summarized),
-            (summarized, whole),
+            (ranked, whole),
         ]
         .map(|(from, to)| (to - from) * 1_000.0),
         phase_reads: [
             (reads_started, reads_started),
             (reads_started, reads_started),
             (reads_started, reads_ranked),
-            (reads_ranked, reads_summarized),
-            (reads_summarized, reads_whole),
+            (reads_ranked, reads_whole),
         ]
         .map(|(from, to)| [to[0] - from[0], to[1] - from[1]]),
         whole_ms: whole * 1_000.0,
@@ -2131,53 +2114,41 @@ fn current_hour_read(plan: &Plan, run: Run, gathered: &mut Gathered) -> io::Resu
     Ok(())
 }
 
-/// Reads the rankings of the day and hour files of `plan` at `level`, or for hour files of a
-/// range read by days, at their minute level, a share of them a thread.
-fn periods_ranked(
+/// Reads the Apps of the day and hour files of `plan` at `level`, or for hour files of a range
+/// read by days, at their minute level, a share of them a thread.
+fn periods_apps_read(
     plan: &Plan,
     (level, run): (Level, Run),
     gathered: &mut Gathered,
-) -> io::Result<Vec<(Counted, Option<Ranked>)>> {
+) -> io::Result<()> {
     let hour_level = if level >= Level::TenMinutes {
         Level::Minute
     } else {
         level
     };
-    let mut places: Vec<(&PathBuf, Period, Level)> = plan
-        .days
-        .iter()
-        .map(|path| (path, Period::Day, level))
-        .chain(
-            plan.hours
-                .iter()
-                .map(|path| (path, Period::Hour, hour_level)),
-        )
-        .collect();
+    let days = plan.days.iter().map(|path| (path, Period::Day, level));
+    let hours = (plan.hours.iter()).map(|path| (path, Period::Hour, hour_level));
+    let mut places: Vec<(&PathBuf, Period, Level)> = days.chain(hours).collect();
     let shares = shared(&mut places, run.threads, |places| {
         let mut gathered = Gathered::default();
-        let mut periods = Vec::new();
         for &mut (path, period, level) in places {
             let file = opened(path, run.cold)?;
-            let ranked = period_ranks(&file, (period, level, file_name(path)), &mut gathered);
-            gathered.decoded += usize::from(ranked.is_some());
-            periods.push((file, ranked));
+            let read = period_apps_read(&file, (period, level, file_name(path)), &mut gathered);
+            gathered.decoded += usize::from(read.is_some());
         }
-        Ok::<_, io::Error>((periods, gathered))
+        Ok::<_, io::Error>(gathered)
     });
-    let mut periods = Vec::new();
     for share in shares {
-        let (share_periods, share_gathered) = share?;
-        periods.extend(share_periods);
-        gathered.absorb(share_gathered);
+        gathered.absorb(share?);
     }
-    Ok(periods)
+    Ok(())
 }
 
 /// Prints a read's mean phases and its percentiles: the files the lines' read opened and those
 /// the Apps' reads took, then each phase's time and the reads of the Apps' phases.
 fn report(
     (level, files, range_seconds, run): (Level, [u64; 2], u64, Run),
-    (phases, phase_reads): (&[f64; 5], &[[u64; 2]; 5]),
+    (phases, phase_reads): (&[f64; 4], &[[u64; 2]; 4]),
     times: &mut [f64],
     (runs, values): (u64, usize),
 ) -> io::Result<()> {
@@ -2192,8 +2163,7 @@ fn report(
     writeln!(
         io::stdout(),
         "level {level:?}, lines {} files, Apps {} files; mean ms: lines {:.1}, listing {:.1}, \
-         day and hour rankings {:.1} ({}), current hour's summaries and open file {:.1} ({}), \
-         drawn Apps' frames {:.1} ({})",
+         day and hour Apps {:.1} ({}), current hour's summaries and open file {:.1} ({})",
         files[0],
         files[1],
         phases[0] / runs_count,
@@ -2201,9 +2171,7 @@ fn report(
         phases[2] / runs_count,
         reads(2),
         phases[3] / runs_count,
-        reads(3),
-        phases[4] / runs_count,
-        reads(4)
+        reads(3)
     )?;
     percentiles_write((range_seconds, run), times, (runs, values))
 }
@@ -2231,114 +2199,34 @@ fn percentiles_write(
     )
 }
 
-/// Reads what an Overview ranks from an hour or day file at `level`, once its header matches its
-/// name: its App table and the four measures' rankings, loaded together, and adds each App's
-/// sums.
-fn period_ranks(
+/// Reads what an Overview draws of the Apps from an hour or day file at `level`, once its header
+/// matches its name: its App table and every App's summaries under the four measures, and adds
+/// each App's sums.
+fn period_apps_read(
     file: &Counted,
     (period, level, name): (Period, Level, Option<FileName>),
     gathered: &mut Gathered,
-) -> Option<Ranked> {
+) -> Option<()> {
     let mut period_file = PeriodFile::read(file, period).ok()?;
     name?.period_check(period, period_file.header()).ok()?;
-    let mut wanted = vec![ids::APPS];
-    wanted.extend(OVERVIEW_MEASURES.map(|measure| ids::owner(level, false, measure, Part::Rank)));
-    period_file.load(file, &wanted).ok()?;
     let apps = period_file.apps(file).ok()?;
-    let spans = period.spans(level);
-    let mut ranks_by_measure = Vec::new();
+    let mut sums = vec![[0_i64; 4]; apps.len()];
     for (slot, measure) in OVERVIEW_MEASURES.into_iter().enumerate() {
-        let ranks = period_file
-            .ranks(file, level, (measure, false))
-            .ok()?
-            .to_vec();
-        for (app, key) in apps.iter().enumerate() {
-            if let Some(row) = ranks.get(app * spans..(app + 1) * spans) {
-                let sum: i64 = row.iter().map(|rank| rank.sum).sum();
-                gathered.sums.entry(key.clone()).or_insert([0; 4])[slot] += sum;
-            }
-        }
-        gathered.values += ranks.len();
-        ranks_by_measure.push(ranks);
+        let every = 0..apps.len();
+        period_file
+            .owner_summaries_rows(file, level, (measure, false), every, |app, _, summary| {
+                sums[app][slot] += summary.sum;
+                gathered.values += 1;
+            })
+            .ok()?;
     }
-    Some(Ranked {
-        file: period_file,
-        level,
-        ranks: ranks_by_measure,
-    })
-}
-
-/// An hour or day file whose rankings a read took: the file, the level it read and each
-/// measure's ranking.
-struct Ranked {
-    file: PeriodFile,
-    level: Level,
-    ranks: Vec<Vec<Rank>>,
-}
-
-/// The Apps the Overview draws: the top of each of its rankings.
-fn drawn_apps(sums: &BTreeMap<AppKey, [i64; 4]>) -> Vec<Vec<AppKey>> {
-    (0..OVERVIEW_MEASURES.len())
-        .map(|slot| {
-            let mut ranked: Vec<(&AppKey, i64)> =
-                sums.iter().map(|(key, sums)| (key, sums[slot])).collect();
-            ranked.sort_by(|left, right| right.1.cmp(&left.1).then_with(|| left.0.cmp(right.0)));
-            ranked
-                .into_iter()
-                .take(RANKS_DRAWN)
-                .map(|(key, _)| key.clone())
-                .collect()
-        })
-        .collect()
-}
-
-/// Reads the drawn Apps' frames of each measure from an hour or day file: the measures' frames
-/// indexes, loaded together, then the drawn rows of every measure, loaded together, and each
-/// row's details, checked against its ranking.
-fn period_frames(file: &Counted, ranked: &mut Ranked, drawn: &[Vec<AppKey>]) -> usize {
-    let level = ranked.level;
-    let period_file = &mut ranked.file;
-    let Ok(apps) = period_file.apps(file) else {
-        return 0;
-    };
-    let rows: Vec<Vec<usize>> = drawn
-        .iter()
-        .map(|keys| {
-            keys.iter()
-                .filter_map(|key| apps.binary_search(key).ok())
-                .collect()
-        })
-        .collect();
-    let indexes: Vec<u64> = OVERVIEW_MEASURES
-        .map(|measure| ids::owner(level, false, measure, Part::Index))
-        .to_vec();
-    if period_file.load(file, &indexes).is_err() {
-        return 0;
-    }
-    let mut ranges = Vec::new();
-    for (measure, rows) in OVERVIEW_MEASURES.into_iter().zip(&rows) {
-        if let Ok(frames) = period_file.frames_index(file, level, (measure, false)) {
-            ranges.extend(period_file.frame_ranges(frames, rows.iter().copied()));
+    for (key, sums) in apps.into_iter().zip(sums) {
+        let kept = gathered.sums.entry(key).or_insert([0; 4]);
+        for (kept, sum) in kept.iter_mut().zip(sums) {
+            *kept += sum;
         }
     }
-    if period_file.load_ranges(file, &ranges).is_err() {
-        return 0;
-    }
-    let spans = period_file.period().spans(level);
-    let mut values = 0;
-    for ((measure, rows), ranks) in OVERVIEW_MEASURES.into_iter().zip(&rows).zip(&ranked.ranks) {
-        let Ok(frames) = period_file.frames_index(file, level, (measure, false)) else {
-            continue;
-        };
-        for &row in rows {
-            if let Some(row_ranks) = ranks.get(row * spans..(row + 1) * spans) {
-                values += period_file
-                    .details(file, frames, row, row_ranks)
-                    .map_or(0, |details| details.len());
-            }
-        }
-    }
-    values
+    Some(())
 }
 
 /// Replays an open file of the current minute, once its header matches its name, as a reader

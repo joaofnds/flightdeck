@@ -10,13 +10,11 @@ use std::path::Path;
 
 use crate::bounds::{
     COLUMN_BYTES_MAX, COLUMN_RAW_BELOW, COLUMN_VALUES_MAX, COLUMNS_MAX, DIRECTORY_ENTRY_BYTES,
-    FILE_BYTES_MAX, FIRST_READ_BYTES, FRAMES_DECOMPRESSED_BYTES_MAX, FRAMES_STORED_BYTES_MAX,
-    FRAMES_VALUES_MAX, HEADER_BYTES_MAX, NAME_BYTES_MAX, PREFIX_BYTES,
+    FILE_BYTES_MAX, FIRST_READ_BYTES, HEADER_BYTES_MAX, NAME_BYTES_MAX, PREFIX_BYTES,
 };
 use crate::compression::{Compressor, Decompressor, StreamCompressor};
 use crate::convert::{u32_from_u64, u32_from_usize, u64_from_usize};
 use crate::crc::{crc32c, crc32c_append};
-use crate::frames::{FramesWriter, INDEX_VALUES_PER_ROW};
 use crate::read_at::ReadAt;
 use crate::varint::{VARINT_BYTES_MAX, Writer};
 use crate::{ReadError, Refusal};
@@ -31,11 +29,9 @@ pub const CONTAINER_VERSION: u32 = 1;
 const O_NONBLOCK: i32 = 0x0004;
 const O_NOFOLLOW: i32 = 0x0100;
 
-/// How a column's bytes are stored: raw, as one zstd frame, or as rows each stored raw or as a
-/// zstd frame of its own, which a frames index column places (`crate::frames`).
+/// How a column's bytes are stored: raw, or as one zstd frame.
 pub const STORED_RAW: u8 = 0;
 pub const STORED_ZSTD: u8 = 1;
-pub const STORED_FRAMES: u8 = 2;
 /// What a column's decompressed bytes hold: signed varints, unsigned varints, or items of
 /// names, whose layout the column's reader knows.
 pub const FORM_SIGNED: u8 = 0;
@@ -241,10 +237,9 @@ impl ColumnDirectory {
 
     /// Whether a column stored as `stored` fits its bounds, and `stored_bytes` more fit the file.
     fn fits(&self, stored: Stored, stored_bytes: usize) -> bool {
-        let bounds = Bounds::of(stored.kind);
-        stored.value_count <= bounds.values
-            && stored.decompressed_bytes <= bounds.decompressed_bytes
-            && stored_bytes <= bounds.stored_bytes
+        stored.value_count <= COLUMN_VALUES_MAX
+            && stored.decompressed_bytes <= COLUMN_BYTES_MAX
+            && stored_bytes <= COLUMN_BYTES_MAX
             && self.next_offset.strict_add(u64_from_usize(stored_bytes))
                 <= u64_from_usize(FILE_BYTES_MAX)
     }
@@ -315,20 +310,6 @@ pub struct ColumnFileWriter {
     directory: ColumnDirectory,
 }
 
-/// The ids of a frames index column and of the frames column it indexes.
-#[derive(Clone, Copy, Debug)]
-pub struct FramesIds {
-    pub index: u64,
-    pub frames: u64,
-}
-
-/// What a frames column holds: its values, and its rows' bytes decompressed.
-#[derive(Clone, Copy, Debug)]
-pub struct FramesCounts {
-    pub values: usize,
-    pub decompressed_bytes: usize,
-}
-
 impl ColumnFileWriter {
     /// A writer that compresses its columns at `level`.
     #[must_use]
@@ -396,56 +377,6 @@ impl ColumnFileWriter {
             let frame = &self.frame[..length];
             self.directory.column_stored(file, id, stored, frame)
         }
-    }
-
-    /// Writes the frames index column and the frames column `ids` names of the rows `frames`
-    /// holds, one after the other.
-    pub fn frames(
-        &mut self,
-        file: &mut impl WriteAt,
-        ids: FramesIds,
-        frames: &FramesWriter,
-    ) -> io::Result<()> {
-        let rows = frames.rows();
-        self.column(file, ids.index, FORM_UNSIGNED, |values| {
-            for row in rows {
-                values.unsigned(u64::from(row.stored))?;
-                values.unsigned(u64::from(row.stored_bytes))?;
-                values.unsigned(u64::from(row.decompressed_bytes))?;
-                values.unsigned(u64::from(row.value_count))?;
-                values.unsigned(u64::from(row.crc))?;
-            }
-            Ok(rows.len().strict_mul(INDEX_VALUES_PER_ROW))
-        })?;
-        let counts = FramesCounts {
-            values: frames.value_count(),
-            decompressed_bytes: frames.decompressed_bytes(),
-        };
-        self.frames_stored(file, ids.frames, counts, frames.stored())
-    }
-
-    /// Writes frames column `id` from its rows' stored bytes, as they are, with `value_count`
-    /// values and `decompressed_bytes` bytes decompressed: the rows a frames writer gathered, or
-    /// those of a frames column copied whole.
-    pub fn frames_stored(
-        &mut self,
-        file: &mut impl WriteAt,
-        id: u64,
-        counts: FramesCounts,
-        stored: &[u8],
-    ) -> io::Result<()> {
-        let FramesCounts {
-            values: value_count,
-            decompressed_bytes,
-        } = counts;
-        self.directory.next_check(id);
-        let stored_as = Stored {
-            kind: STORED_FRAMES,
-            form: FORM_SIGNED,
-            value_count,
-            decompressed_bytes,
-        };
-        self.directory.column_stored(file, id, stored_as, stored)
     }
 
     /// Writes the prefix and the header, now that every column is written, and returns the
@@ -1005,11 +936,6 @@ impl ColumnFile {
         scratch: &mut Vec<u8>,
         output: &mut Vec<u8>,
     ) -> Result<(), ReadError> {
-        // Frames have a larger limit because they are read one row at a time.
-        // Reject them before sizing either buffer for a whole column.
-        if entry.stored == STORED_FRAMES {
-            return Err(ReadError::Refused);
-        }
         match self.stored(entry) {
             Some(stored) => Ok(Self::column_from(stored, entry, decompressor, output)?),
             None => Self::column(source, entry, decompressor, scratch, output),
@@ -1066,32 +992,6 @@ impl Default for ColumnFile {
     }
 }
 
-/// The bounds of a column: a frames column's follow from its rows', since a reader decompresses
-/// one row at a time, and every other column's are the bounds of one buffer.
-struct Bounds {
-    values: usize,
-    stored_bytes: usize,
-    decompressed_bytes: usize,
-}
-
-impl Bounds {
-    fn of(stored: u8) -> Self {
-        if stored == STORED_FRAMES {
-            Self {
-                values: FRAMES_VALUES_MAX,
-                stored_bytes: FRAMES_STORED_BYTES_MAX,
-                decompressed_bytes: FRAMES_DECOMPRESSED_BYTES_MAX,
-            }
-        } else {
-            Self {
-                values: COLUMN_VALUES_MAX,
-                stored_bytes: COLUMN_BYTES_MAX,
-                decompressed_bytes: COLUMN_BYTES_MAX,
-            }
-        }
-    }
-}
-
 /// Checks one entry against the bounds, against the end of the column before it, and against
 /// the file's length.
 fn entry_check(entry: &Entry, previous_end: u64, length: u64) -> Result<(), Refusal> {
@@ -1101,14 +1001,12 @@ fn entry_check(entry: &Entry, previous_end: u64, length: u64) -> Result<(), Refu
     let fits = match entry.stored {
         STORED_RAW => stored == decompressed && stored < COLUMN_RAW_BELOW,
         STORED_ZSTD => stored >= 4,
-        STORED_FRAMES => true,
         _ => false,
     };
-    let bounds = Bounds::of(entry.stored);
     if !fits
-        || usize::try_from(entry.value_count).map_err(|_| Refusal)? > bounds.values
-        || stored > bounds.stored_bytes
-        || decompressed > bounds.decompressed_bytes
+        || usize::try_from(entry.value_count).map_err(|_| Refusal)? > COLUMN_VALUES_MAX
+        || stored > COLUMN_BYTES_MAX
+        || decompressed > COLUMN_BYTES_MAX
         || decompressed > widest
         || u64::from(entry.offset) < previous_end
         || u64::from(entry.offset).strict_add(u64::from(entry.stored_bytes)) > length

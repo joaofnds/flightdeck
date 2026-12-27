@@ -4,12 +4,10 @@
 use std::sync::LazyLock;
 
 use crate::bounds::FACTS_BYTES_MAX;
-use crate::column::{ColumnFile, ColumnFileWriter, FramesCounts, STORED_FRAMES};
+use crate::column::{ColumnFile, ColumnFileWriter};
 use crate::compression::Decompressor;
 use crate::facts::{Facts, Level, facts_encode};
-use crate::level;
-use crate::lines::LineCode;
-use crate::minute::MINUTE_MAGIC;
+use crate::minute::{MINUTE_MAGIC, SPANS, ids};
 use crate::period::Period;
 use crate::summary::{
     High, LineForm, LineSummary, NAMED_VALUES, Name, Named, Reading, named_encode,
@@ -58,15 +56,13 @@ pub(crate) fn span_summary(readings: &[(Name, f64)]) -> LineSummary {
     }
 }
 
-/// One column of a file: its id, form, value count and decompressed bytes, or for a frames
-/// column its stored rows, which `frames` marks with their decompressed length.
+/// One column of a file: its id, form, value count and decompressed bytes.
 #[derive(Clone)]
 pub(crate) struct Column {
     pub id: u64,
     pub form: u8,
     pub count: u32,
     pub bytes: Vec<u8>,
-    pub frames: Option<u32>,
 }
 
 /// The columns of a file and its header's fields.
@@ -79,20 +75,12 @@ pub(crate) fn columns_of(valid: &[u8], magic: [u8; 8]) -> Columns {
     let mut columns = Vec::new();
     for entry in file.entries() {
         let (mut stored, mut raw) = (Vec::new(), Vec::new());
-        let frames = (entry.stored == STORED_FRAMES).then_some(entry.decompressed_bytes);
-        if frames.is_some() {
-            let start = usize::try_from(entry.offset).unwrap();
-            let end = start + usize::try_from(entry.stored_bytes).unwrap();
-            raw.extend_from_slice(&valid[start..end]);
-        } else {
-            ColumnFile::column(valid, entry, &mut decompressor, &mut stored, &mut raw).unwrap();
-        }
+        ColumnFile::column(valid, entry, &mut decompressor, &mut stored, &mut raw).unwrap();
         columns.push(Column {
             id: entry.id,
             form: entry.form,
             count: entry.value_count,
             bytes: raw,
-            frames,
         });
     }
     (columns, file.fields().to_vec())
@@ -108,67 +96,32 @@ pub(crate) fn columns_written((columns, fields): &Columns, magic: [u8; 8]) -> Op
         .ok()?;
     for column in columns {
         let count = usize::try_from(column.count).unwrap();
-        if let Some(decompressed) = column.frames {
-            let decompressed = usize::try_from(decompressed).unwrap();
-            writer
-                .frames_stored(
-                    &mut bytes,
-                    column.id,
-                    FramesCounts {
-                        values: count,
-                        decompressed_bytes: decompressed,
-                    },
-                    &column.bytes,
-                )
-                .ok()?;
-        } else {
-            writer
-                .column(&mut bytes, column.id, column.form, |values| {
-                    values.bytes(&column.bytes)?;
-                    Ok(count)
-                })
-                .ok()?;
-        }
+        writer
+            .column(&mut bytes, column.id, column.form, |values| {
+                values.bytes(&column.bytes)?;
+                Ok(count)
+            })
+            .ok()?;
     }
     writer.finish(&mut bytes, magic).ok()?;
     Some(bytes)
 }
 
-/// `sealed`, an hour or a day file of `period` or a minute file where it is none, as Flightdeck
-/// 0.7.3 sealed it: each span of a line kept the first of its readings, here `first`, in place of
-/// their count and sum.
-pub(crate) fn sealed_with_firsts(sealed: &[u8], period: Option<Period>, first: f64) -> Vec<u8> {
-    let magic = period.map_or(MINUTE_MAGIC, Period::magic);
-    let (mut columns, fields) = columns_of(sealed, magic);
+/// `sealed`, a minute file, as Flightdeck 0.7.3 sealed it: each span of a line kept the first of
+/// its readings, here `first`, in place of their count and sum.
+pub(crate) fn sealed_with_firsts(sealed: &[u8], first: f64) -> Vec<u8> {
+    let (mut columns, fields) = columns_of(sealed, MINUTE_MAGIC);
     let mut lines = 0;
     for column in &mut columns {
-        let Some((id, spans)) = first_form_of(column.id, period) else {
+        let Some(ids::Column::LineSummary { code, .. }) = ids::column_of(column.id) else {
             continue;
         };
         lines += 1;
-        column.id = id;
-        (column.bytes, column.count) = firsts_written(&column.bytes, spans, first);
+        column.id = ids::line_summary(LineForm::First, code);
+        (column.bytes, column.count) = firsts_written(&column.bytes, SPANS, first);
     }
     assert!(lines > 0, "the file keeps a line");
-    columns_written(&(columns, fields), magic).unwrap()
-}
-
-/// The id that column `id` of a line had before files kept a sum, and the spans of each of its
-/// rows, none for another column.
-fn first_form_of(id: u64, period: Option<Period>) -> Option<(u64, usize)> {
-    use crate::minute::{SPANS, ids as minute_ids};
-    use crate::period::ids;
-    let Some(period) = period else {
-        let minute_ids::Column::LineSummary { code, .. } = minute_ids::column_of(id)? else {
-            return None;
-        };
-        return Some((minute_ids::line_summary(LineForm::First, code), SPANS));
-    };
-    level::Level::ALL.into_iter().find_map(|level| {
-        let (line, chunk): (LineCode, u16) = ids::line_of(level, id)?;
-        let first = ids::line(level, (LineForm::First, line), chunk);
-        Some((first, period.spans(level)))
-    })
+    columns_written(&(columns, fields), MINUTE_MAGIC).unwrap()
 }
 
 /// The rows of a line column `bytes` with `first` in place of each count and sum, and how many

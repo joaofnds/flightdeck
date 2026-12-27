@@ -5,6 +5,7 @@
 //! longer keeps, and saves the clock. A start first recovers what a crash or a quit left.
 use std::fs::File;
 use std::io;
+use std::os::unix::fs::FileExt;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -1670,8 +1671,8 @@ impl<Builder: Build> Sealer<Builder> {
 
     /// Finds, newest day first, the ended hours with minute files and no hour file and the
     /// ended days with hour files and no day file, within the retention period, and keeps the
-    /// newer of two files of one hour or day. It stops at the first day whose every hour with
-    /// minute files has its hour file and that, once ended, has its day file.
+    /// newer of two files of one hour or day. It looks at every day, since a start that rebuilt
+    /// the hours another version wrote may have stopped with older ones still to build.
     fn discover(&mut self, now: &ClockReading) {
         let now_hour = wall_hour(now);
         let now_day = now_hour / HOURS_PER_DAY;
@@ -1702,7 +1703,6 @@ impl<Builder: Build> Sealer<Builder> {
                     continue;
                 }
             };
-            let mut complete = true;
             for hour_of_day in 0..24_u64 {
                 let hour = day_number.strict_mul(24).strict_add(hour_of_day);
                 let minutes = found.minute_stamps[usize_from_u64(hour_of_day)];
@@ -1710,21 +1710,18 @@ impl<Builder: Build> Sealer<Builder> {
                 if minutes == 0 || has_file {
                     continue;
                 }
-                complete = false;
                 let ended = hour < now_hour;
                 if ended && kept(minutes) {
                     pending_push(&mut self.pending_hours, hour);
                 }
             }
             let day_ended = day_number < now_day;
-            if day_ended && !found.day_file && found.hour_stamp_max > 0 {
-                complete = false;
-                if kept(found.hour_stamp_max) {
-                    pending_push(&mut self.pending_days, day_number);
-                }
-            }
-            if complete {
-                break;
+            if day_ended
+                && !found.day_file
+                && found.hour_stamp_max > 0
+                && kept(found.hour_stamp_max)
+            {
+                pending_push(&mut self.pending_days, day_number);
             }
         }
         // The newest pending hours come first, so the oldest are dropped where the list is
@@ -1734,8 +1731,9 @@ impl<Builder: Build> Sealer<Builder> {
     }
 
     /// What `day`'s directory holds: each hour's newest minute stamp, zero where the hour has
-    /// no minute file, whether each hour and the day has its file, the older of two such files
-    /// deleted.
+    /// no minute file, and whether each hour and the day has its file. It deletes the older of two
+    /// such files, and one another version of Flightdeck wrote, which no reader of this one takes,
+    /// so the hour is built again from its minutes.
     fn day_found(&mut self, day_number: u64) -> io::Result<DayFound> {
         let date = date_name(day_number);
         let day = self.root.open_directory(&date)?;
@@ -1769,7 +1767,6 @@ impl<Builder: Build> Sealer<Builder> {
                     }
                     found.hour_files[hour] = true;
                     hour_stamps[hour] = hour_stamps[hour].max(stamp);
-                    found.hour_stamp_max = found.hour_stamp_max.max(stamp.max(1));
                 }
                 Ok(FileName::Day { stamp, .. }) => {
                     if let Some(other) = day_stamp
@@ -1792,7 +1789,53 @@ impl<Builder: Build> Sealer<Builder> {
             let name = self.deletions[index];
             remove_noted(&self.root, &self.shared, &day, &name, &mut self.notices);
         }
+        self.day_found_check(&day, (day_number, hour_stamps, day_stamp), &mut found);
         Ok(found)
+    }
+
+    /// Keeps of `found` the hours and the day of `day` whose files, stamped `hour_stamps` and
+    /// `day_stamp`, are of this version of the format, and deletes the rest.
+    fn day_found_check(
+        &mut self,
+        day: &Directory,
+        (day_number, hour_stamps, day_stamp): (u64, [u64; 24], Option<u64>),
+        found: &mut DayFound,
+    ) {
+        for (hour_of_day, stamp) in hour_stamps.into_iter().enumerate() {
+            if !found.hour_files[hour_of_day] {
+                continue;
+            }
+            let start = day_number
+                .strict_mul(HOURS_PER_DAY)
+                .strict_add(u64_from_usize(hour_of_day));
+            let kept = self.period_kept(day, Period::Hour, PeriodName { start, stamp });
+            found.hour_files[hour_of_day] = kept;
+            if kept {
+                found.hour_stamp_max = found.hour_stamp_max.max(stamp.max(1));
+            }
+        }
+        if let Some(stamp) = day_stamp {
+            let start = day_number;
+            found.day_file = self.period_kept(day, Period::Day, PeriodName { start, stamp });
+        }
+    }
+
+    /// Whether the file `name` of `period` in `day` is of this version of the format, deleting one
+    /// that is not. A file that does not open or read now is kept, since that says nothing of it.
+    fn period_kept(&mut self, day: &Directory, period: Period, name: PeriodName) -> bool {
+        let name = period_name(period, name);
+        let mut magic = [0_u8; 8];
+        let read = day
+            .open_regular(&name)
+            .and_then(|file| file.read_exact_at(&mut magic, 0));
+        let kept = match read {
+            Ok(()) => magic == period.magic(),
+            Err(error) => error.kind() != io::ErrorKind::UnexpectedEof,
+        };
+        if !kept {
+            remove_noted(&self.root, &self.shared, day, &name, &mut self.notices);
+        }
+        kept
     }
 
     /// The directory of `day`, made, and the recording's directory synced, where it is new.

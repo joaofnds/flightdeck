@@ -12,16 +12,19 @@ use crate::lines::{Line, LineCode, SecondReadings, line_each, line_value};
 use crate::machine::code;
 use crate::minute::MinuteEncoder;
 use crate::open_file::{DecodedFile, OpenFileReader, OpenFileWriter, OpenHeader};
-use crate::period::{LeftOut, OWNERS_TOP, Part, Period, PeriodFile, PeriodName, ids};
+use crate::period::{
+    LeftOut, OWNER_GROUPS, OWNERS_TOP, Period, PeriodFile, PeriodName, column_owners, ids,
+};
 use crate::property_tests::Random;
 use crate::second::{
     Absence, Attribution, MachineValue, PROCESS_READINGS, ProcessIdentity, RESIDENT_BYTES, Second,
     SecondProcess, Series, Tick, USER_NS, Usage,
 };
+use crate::steps::line_kept;
 use crate::summary::{High, LineSummary, Name};
 use crate::test_files::{
-    CountingSource, FACTS_NONE, FACTS_TWO_LEVELS, columns_of, columns_written, period_with_header,
-    sealed_with_firsts, span_summary,
+    CountingSource, FACTS_NONE, FACTS_TWO_LEVELS, columns_of, columns_written, sealed_with_firsts,
+    span_summary,
 };
 
 /// Wall hour 483,000, the first hour of wall day 20,125.
@@ -307,8 +310,9 @@ fn an_hour_keeps_counts_even_when_it_cannot_certify_the_source_inode() {
 #[test]
 fn a_build_never_reports_partial_member_counts_as_complete() {
     // Goal: losing one input's member counts must leave its parent's columns incomplete.
-    // Method: remove the availability column from one run of a split minute and from
-    // an hour. Each parent must report the affected columns as incomplete.
+    // Method: remove the availability column from one run of a split minute and the groups' CPU,
+    // which its Apps read too, from an hour. Each parent must report the affected columns as
+    // incomplete.
     use crate::minute::{MINUTE_MAGIC, members};
     let mut inputs = minutes(HOUR);
     let (mut columns, fields) = columns_of(&inputs[0], MINUTE_MAGIC);
@@ -320,45 +324,11 @@ fn a_build_never_reports_partial_member_counts_as_complete() {
     let (hour, _) = hour_built(HOUR, &minutes(HOUR));
     let magic = Period::Hour.magic();
     let (mut columns, fields) = columns_of(&hour, magic);
-    let missing = ids::owner(Period::Day.input_level(), false, 0, Part::Evidence);
+    let missing = ids::owner(Period::Day.input_level(), true, 0, 0);
     columns.retain(|column| column.id != missing);
     let input = columns_written(&(columns, fields), magic).unwrap();
     let (_, incomplete) = day_built(&[input]);
-    assert_eq!(incomplete.columns, 1);
-}
-
-#[test]
-fn the_hour_refuses_a_zero_without_a_measured_member() {
-    // Goal: a zero in a frame needs a measured member, just as a group second does.
-    // Method: turn the single measured CPU observation into a missing one, leaving its
-    // recorded zero intact. Rewrite the column with a matching checksum.
-    check_conflicting_members(0, &[4, 1]);
-}
-
-#[test]
-fn the_hour_refuses_members_in_an_absent_span() {
-    // Goal: a frame cannot silently discard members of a span marked absent.
-    // Method: give the empty span after the tool stopped one measured observation.
-    check_conflicting_members(1, &[8]);
-}
-
-fn check_conflicting_members(span: usize, replacement: &[u8]) {
-    let minute = minute_file_of((1, HOUR * 60), [0], |_| vec![tool(0, 0, 1)]);
-    let (hour, _) = hour_built(HOUR, &[minute]);
-    let magic = Period::Hour.magic();
-    let (mut columns, fields) = columns_of(&hour, magic);
-    let id = ids::owner(Level::Minute, true, 0, Part::Evidence);
-    let column = columns.iter_mut().find(|column| column.id == id).unwrap();
-    assert_eq!(column.bytes[..2], [8, 0]);
-    column
-        .bytes
-        .splice(span..=span, replacement.iter().copied());
-    let bytes = columns_written(&(columns, fields), magic).unwrap();
-    let mut hour = PeriodFile::read(bytes.as_slice(), Period::Hour).unwrap();
-
-    let read = hour.owner_summaries(bytes.as_slice(), Level::Minute, (0, true));
-
-    assert_eq!(read, Err(crate::ReadError::Refused));
+    assert_eq!(incomplete.columns, 2);
 }
 
 #[test]
@@ -669,71 +639,28 @@ fn a_day_keeps_a_line_s_mean_and_highest_of_each_hour() {
 }
 
 #[test]
-fn an_hour_and_a_day_average_files_sealed_before_and_after_they_kept_a_sum() {
-    // Goal: the hour and the day of an update build from what both versions sealed, each file
-    // counting for the seconds it holds.
+fn an_hour_averages_files_sealed_before_and_after_they_kept_a_sum() {
+    // Goal: the hour of an update builds from what both versions sealed, each file counting for
+    // the seconds it holds.
     // Method: seal run 1's 44 seconds of fan 0 as Flightdeck 0.7.3 did, with 100 its first
-    // reading, and run 2's 16 seconds as today, build their hour, and a day of that hour and one
-    // 0.7.3 built, with 400 its first reading.
+    // reading, and run 2's 16 seconds as today, and build their hour.
     let [older, newer] = minutes_splitting_a_span_of_a_fan();
-    let older = sealed_with_firsts(&older, None, 100.0);
-    let hour_before = hour_built(HOUR + 1, &[minute_of_a_fan(HOUR + 1)]).0;
-    let hour_before = sealed_with_firsts(&hour_before, Some(Period::Hour), 400.0);
+    let older = sealed_with_firsts(&older, 100.0);
 
-    let (hour, hour_left_out) = hour_built(HOUR, &[older, newer]);
-    let (day, day_left_out) = day_built(&[hour.clone(), hour_before]);
+    let (hour, left_out) = hour_built(HOUR, &[older, newer]);
 
-    let sums = |bytes: &[u8], period: Period, level: Level| {
-        let mut file = PeriodFile::read(bytes, period).unwrap();
-        let fan = LineCode::of(Line::FanSpeed(0).code()).unwrap();
-        let summaries = file.summaries(bytes, level, fan).unwrap();
-        let spans = summaries[0].1.iter();
-        spans
-            .filter(|span| span.count > 0)
-            .map(|span| (span.count, span.sum))
-            .collect::<Vec<_>>()
-    };
-    let both = (60, 44.0 * 100.0 + 15.0 * 1_000.0 + 2_500.0);
-    assert_eq!(hour_left_out, LeftOut::default());
-    assert_eq!(day_left_out, LeftOut::default());
-    assert_eq!(sums(&hour, Period::Hour, Level::Minute), [both]);
-    assert_eq!(
-        sums(&day, Period::Day, Level::Hour),
-        [both, (60, 60.0 * 400.0)]
-    );
-}
-
-#[test]
-fn a_day_leaves_out_a_first_reading_of_a_minute_without_seconds() {
-    // Goal: a damaged hour whose line keeps a reading no second took loses that line, and the
-    // recorder's build of the day goes on.
-    // Method: write an hour of one minute of fan 0 as Flightdeck 0.7.3 built it, move the
-    // minute's totals to the next minute, CRCs made to match, and build its day.
-    let hour = hour_built(HOUR, &[minute_of_a_fan(HOUR)]).0;
-    let hour = sealed_with_firsts(&hour, Some(Period::Hour), 400.0);
-    let hour = period_with_header(&hour, Period::Hour, |header| {
-        for totals in &mut header.totals {
-            let spans = totals.len() / 60;
-            totals[4 * spans..6 * spans].rotate_left(spans);
-        }
-    });
-
-    let (day, left_out) = day_built(&[hour]);
-
-    let day = PeriodFile::read(day.as_slice(), Period::Day).unwrap();
+    let mut file = PeriodFile::read(hour.as_slice(), Period::Hour).unwrap();
     let fan = LineCode::of(Line::FanSpeed(0).code()).unwrap();
-    assert_eq!(day.line_codes(Level::Hour).find(|&line| line == fan), None);
-    // The fan's own line and the mean of the fans.
-    assert_eq!((left_out.inputs, left_out.columns), (0, 2));
+    let summaries = file.summaries(hour.as_slice(), Level::Minute, fan).unwrap();
+    let mut held = summaries[0].1.iter().filter(|span| span.count > 0);
+    let both = held.next().unwrap();
+    let mean = (44.0 * 100.0 + 15.0 * 1_000.0 + 2_500.0) / 60.0;
+    assert_eq!(left_out, LeftOut::default());
+    assert_eq!(both.count, 60);
+    assert_eq!(line_kept(both.mean().unwrap()), line_kept(mean));
+    assert_eq!(held.next(), None);
 }
 
-/// Minute 4 of hour `hour`, read by run 1 with fan 0 at 1,000 rpm.
-fn minute_of_a_fan(hour: u64) -> Vec<u8> {
-    let fan = |_offset, second: &mut Second| second.machine.push(fan_speed(1_000.0));
-    minute_file_reading((1, 0, hour * 60 + 4, &FACTS_NONE), 0..60, |_| vec![], fan)
-}
-
-/// Fan 0 at `rpm`.
 fn fan_speed(rpm: f64) -> MachineValue {
     MachineValue {
         series: Series {
@@ -766,10 +693,11 @@ fn a_line_s_kept_spans_hold_the_mean_and_the_highest_of_every_run_that_read_them
 
         for (period, bytes) in [(Period::Hour, &hour), (Period::Day, &day)] {
             for &level in period.levels() {
-                assert_eq!(
-                    line_spans_read(period, level, bytes),
-                    line_spans_computed(period, level, &runs),
-                    "case {case}, {period:?} at {level:?}, of the runs {runs:?}"
+                let read = line_spans_read(period, level, bytes);
+                let computed = line_spans_computed(period, level, &runs);
+                assert!(
+                    line_spans_match(&read, &computed),
+                    "case {case}, {period:?} at {level:?}: {read:?} of the runs {runs:?}"
                 );
             }
         }
@@ -904,6 +832,26 @@ fn line_spans_read(
         }
     }
     spans
+}
+
+/// Whether `read` holds the spans of `computed`, each mean and highest to the digits a period
+/// keeps, a part in two million for each of the two files a day's went through.
+fn line_spans_match(
+    read: &BTreeMap<(u16, u32), Vec<LineSummary>>,
+    computed: &BTreeMap<(u16, u32), Vec<LineSummary>>,
+) -> bool {
+    let near = |left: f64, right: f64| (left - right).abs() <= right.abs() / 1e6;
+    let matches = |(read, computed): (&LineSummary, &LineSummary)| {
+        let highs = match (read.high, computed.high) {
+            (Some(read), Some(computed)) => {
+                read.name == computed.name && near(read.value, computed.value)
+            }
+            (read, computed) => read == computed,
+        };
+        read.count == computed.count && near(read.sum, computed.sum) && highs
+    };
+    read.keys().eq(computed.keys())
+        && (read.values().flatten().zip(computed.values().flatten())).all(matches)
 }
 
 /// What a line read in one span, each reading by its name.
@@ -1152,7 +1100,6 @@ fn an_hour_keeps_minutes_past_the_header_room_without_allocating() {
             form: crate::column::FORM_UNSIGNED,
             count: 1,
             bytes: vec![1],
-            frames: None,
         });
     }
     let large = columns_written(&inputs, crate::minute::MINUTE_MAGIC).unwrap();
@@ -1450,17 +1397,17 @@ fn a_bad_last_byte_keeps_the_whole_column_out_of_both_levels() {
 }
 
 #[test]
-fn a_day_reads_each_hour_s_frames_once_to_check_them_and_once_for_each_level_it_merges() {
-    // Goal: a day of more Apps than it merges at once reads the frames of each hour once to
-    // check them and once for each of its levels, rather than twice for each chunk of Apps at
-    // each level, which took a day of 4,100 Apps 64 s of CPU.
-    // Method: build a day from two hours of four chunks of tools each, through sources that
-    // count the bytes read within the frames of the hours' level a day merges.
-    let owners = u32::try_from(4 * super::CHUNK_OWNERS).unwrap();
+fn a_day_reads_each_hour_s_rows_once_to_check_them_and_once_for_each_column_it_writes() {
+    // Goal: a day reads the rows of an hour's Apps and groups as often as it has columns to write
+    // of them and once to check each, since reading them for each App took a day of 4,100 Apps 64 s
+    // of CPU.
+    // Method: build a day from two hours of tools of one group each, more than one column of the
+    // day's ten minutes holds, through sources that count the bytes read of the hours' rows.
+    let tools = u32::try_from(4 * super::CHUNK_OWNERS).unwrap();
     let hours: Vec<Vec<u8>> = (0..2)
         .map(|hour| {
             let minute = minute_file_of((1, (HOUR + hour) * 60), 0..1, |_| {
-                (0..owners).map(|program| tool(program, 1, 1)).collect()
+                (0..tools).map(|program| tool(program, 1, 1)).collect()
             });
             hour_built(HOUR + hour, &[minute]).0
         })
@@ -1469,7 +1416,7 @@ fn a_day_reads_each_hour_s_frames_once_to_check_them_and_once_for_each_level_it_
         .iter()
         .map(|bytes| CountingSource {
             bytes,
-            counted: merged_frames(bytes),
+            counted: merged_rows(bytes),
             read: std::cell::Cell::new(0),
         })
         .collect();
@@ -1487,40 +1434,38 @@ fn a_day_reads_each_hour_s_frames_once_to_check_them_and_once_for_each_level_it_
         )
         .unwrap();
 
-    let reads = 1 + u64::try_from(Period::Day.levels().len()).unwrap();
+    let checks = OWNER_GROUPS.len();
+    let columns: usize = (Period::Day.levels().iter())
+        .map(|&level| (4 * super::CHUNK_OWNERS).div_ceil(column_owners(Period::Day, level)))
+        .sum();
+    assert_eq!(columns, 3);
+    let reads = u64::try_from(checks + columns).unwrap();
     for source in sources {
-        let frames: u64 = source.counted.iter().map(|(start, end)| end - start).sum();
+        let rows: u64 = source.counted.iter().map(|(start, end)| end - start).sum();
         assert!(
-            source.read.get() <= reads * frames,
-            "{} bytes read of {frames}",
+            source.read.get() <= reads * rows,
+            "{} bytes read of {rows}",
             source.read.get()
         );
     }
 }
 
-/// The places in hour file `bytes` of the frames of the level a day merges, each a start and an
-/// end.
-fn merged_frames(bytes: &[u8]) -> Vec<(u64, u64)> {
+/// The places in hour file `bytes` of the groups' rows at the level a day merges, each a start and
+/// an end.
+fn merged_rows(bytes: &[u8]) -> Vec<(u64, u64)> {
     let mut file = crate::column::ColumnFile::new();
     file.read(bytes, Period::Hour.magic()).unwrap();
     let level = Period::Day.input_level();
-    let ids: Vec<u64> = [false, true]
-        .into_iter()
-        .flat_map(|groups| {
-            (0..crate::summary::MEASURES.len())
-                .map(move |measure| ids::owner(level, groups, measure, Part::Frames))
-        })
-        .collect();
     let counted: Vec<(u64, u64)> = file
         .entries()
         .iter()
-        .filter(|entry| ids.contains(&entry.id))
+        .filter(|entry| ids::owner_of(level, entry.id).is_some())
         .map(|entry| {
             let start = u64::from(entry.offset);
             (start, start + u64::from(entry.stored_bytes))
         })
         .collect();
-    assert_eq!(counted.len(), ids.len());
+    assert_eq!(counted.len(), crate::summary::MEASURES.len());
     counted
 }
 
@@ -1730,9 +1675,8 @@ fn an_hour_past_the_union_s_bound_is_the_same_whatever_order_its_minutes_come_in
 
 #[test]
 fn an_hour_keeps_as_many_apps_as_a_period_holds() {
-    // Goal: an hour of as many Apps as a period keeps builds and reads back whole, so its
-    // ranking, two values a ten-second span for each App, stays within a column's bound
-    // (review A1).
+    // Goal: an hour of as many Apps as a period keeps builds and reads back whole, so its rows
+    // stay within a column's bound (review A1).
     // Method: seal a minute of one second of OWNERS_MAX tools of their own, build the hour, and
     // read every App's CPU at ten seconds.
     let owners = u32::try_from(OWNERS_MAX).unwrap();
@@ -1743,14 +1687,17 @@ fn an_hour_keeps_as_many_apps_as_a_period_holds() {
     let (bytes, left_out) = hour_built(HOUR, &[minute]);
 
     let mut hour = PeriodFile::read(bytes.as_slice(), Period::Hour).unwrap();
-    let ranks = hour
-        .ranks(bytes.as_slice(), Level::TenSeconds, (0, false))
-        .unwrap();
+    let mut read = 0;
+    hour.owner_summaries_rows(
+        bytes.as_slice(),
+        Level::TenSeconds,
+        (0, false),
+        0..OWNERS_MAX,
+        |_, _, _| read += 1,
+    )
+    .unwrap();
     assert_eq!(left_out, LeftOut::default());
-    assert_eq!(
-        ranks.len(),
-        OWNERS_MAX * Period::Hour.spans(Level::TenSeconds)
-    );
+    assert_eq!(read, OWNERS_MAX);
 }
 
 /// Builds at the format's bounds, which run optimized in CI's capacity job.
@@ -1761,8 +1708,8 @@ mod capacity {
     #[test]
     fn an_hour_keeps_as_many_apps_as_a_period_holds_in_every_span() {
         // Goal: an hour of as many Apps as a period keeps, each with a member in every
-        // ten-second span, builds and reads back whole, so neither its ranking nor its frames,
-        // each row at its largest, passes a bound (review A1).
+        // ten-second span, builds and reads back whole, so no column of its rows passes a bound
+        // (review A1).
         // Method: seal 60 minutes of one second in each ten-second span, each second of
         // OWNERS_MAX tools of their own, build the hour, and read every App's CPU at ten
         // seconds.

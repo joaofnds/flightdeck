@@ -168,7 +168,7 @@ source into a second and checks it against that read:
   each second as it is, so a hold of any second finds the battery in that second's own file. The
   repeats are stored as read, as every whole-Mac reading is, and compression keeps them cheap:
   `recording_bench generate --days 1` on a Mac17,8 makes a minute file of 805,895 bytes with the
-  battery in every second and 804,902 with it once a minute, and an hour file 0.2% larger.
+  battery in every second and 804,902 with it once a minute.
 - **The disks** are a snapshot the tick took, whose state (complete, failed, exhausted or
   partial, 0 to 3) is a gauge, and whose disks each hold their counters, a failed flag and read
   and write errors. A disk's counter that the snapshot left unread is absent.
@@ -677,56 +677,82 @@ changes when the app's reader moves to these files.
 ## Hour and day files
 
 ```
-prefix      64 bytes: magic FDHOURF3 or FDDAYFL2, format version, header length, header CRC32C
+prefix      64 bytes: magic FDHOURF4 or FDDAYFL3, format version, header length, header CRC32C
 header      wall hour or wall day, retained stamp, the counts of inputs, columns, Apps and process
             groups left out, a bit for each minute of the hour or hour of the day an input
             filled, the counts of runs, Apps and process groups, the record count and interval
             elapsed sum of each span of each level, and the column directory
-columns     as in a minute file, and frames columns
+columns     as in a minute file
 ```
 
 An hour file holds an ended wall hour's summaries at two levels, its 60 minutes and its 360
 ten-second spans. A day file holds an ended wall day's at two levels too, its 24 hours and its 144
 ten-minute spans. Each covers the whole
-Mac, its Apps and its process groups, across every run that read the period. A kept reading's name
-gives its offset in the period, 0 to 3,599 or 0 to 86,399, and its run's row in the period's run
-table.
+Mac, its Apps and its process groups, across every run that read the period.
 
 **Column order** keeps the columns one chart reads together.
 
-1. The run, App and process group tables, followed by the oldest stamp and source
-   ranges, then the line counts shared by both levels.
+1. The run, App and process group tables and where each App's rows are, followed by the oldest
+   stamp and source ranges, the line counts shared by both levels, and the ticks.
 2. Each level, the coarsest first. A chart of a day reads an hour file's minute columns,
    which lie nearest its header.
    1. the columns of each line a page reads of the whole Mac, holding its instances' summaries
       over the level's spans, since a page draws a line's instances together, such as every CPU.
       Each column holds a chunk of 256 instances, so a line of more takes a column for each
       chunk, next to each other;
-   2. for each App measure, in the order CPU, memory, disk, power, then the other measures, its
-      ranking, its frames index, its frames and its member counts.
-   3. The same for process groups.
+   2. for each App measure, in the order CPU, memory, disk, power, then the other measures, the
+      rows of the Apps that have rows of their own. Each column holds as many owners as have
+      184,320 spans at the level, 512 at ten seconds, so it fits a column's bounds, and a
+      measure of more takes a column for each chunk;
+   3. the same for process groups.
 
-**A ranking** holds, for each App in table order, each span's sum of the App's changes or values,
-and then each span's elapsed time, or seconds, in which every member's value was withheld.
-The mean divides the sum by the span's denominator less what it withheld. The member
-counts distinguish an idle App from one with no measured contribution.
+**An App of one process group has no rows of its own**, since each member of either is a member of
+the other, and most Apps have one: *measured* on 2026-12-27, 813 of 831 in an hour of this Mac.
+Column `(2 << 56) | 2` gives, for each App in table order, 0 for an App with rows of its own, or how
+far its group's row is past that of the last App with none. Where the period, or an hour a day is
+built from, left a process group out, every App has rows of its own.
 
-**A frames column** holds a row for each App: whether the App had a member in each span, and, for
-each span it had one in, the count of members whose value was not known and its highest, value and
-name. A page reads the rows of the Apps it draws, which the frames index places, and decodes those
-alone. A row holds every span's flag, then each present span's count, then each present span's flag
-for its highest, then each highest's value, elapsed time, offset, run, part and tick, the elapsed
-time, offset and tick as their change from the highest before it, so like values lie together. A
-span whose flag says it had no member has a sum and a withheld time of zero in the ranking.
+<a id="ticks"></a>
+**Ticks.** Column `6 << 56` holds every tick of the period in the order of their names: each one's
+offset in the period, its run's row in the period's run table, its part, its tick number and its
+elapsed time, a field at a time. A highest is kept as its place among the ticks of its span, which
+gives its name and its elapsed time. The names and elapsed times each highest used to carry of its
+own took most of an hour file.
 
-### Frames columns
+<a id="sparse-rows"></a>
+**Sparse rows.** An owner's row and a line's row hold most of their fields as codes that are mostly
+zero (`recording_files/src/sparse.rs`): the count of the codes that are not, the zeros before each
+of those, and then each. A field of zeros takes one byte.
 
-A frames column's directory entry says it is stored as frames, the third way a column is stored
-after raw and zstd. Its rows lie back to back, each raw where it is under 64 bytes and otherwise
-one zstd frame, and the index column just before it gives, for each row, how it is stored, its
-stored and decompressed lengths, its value count and its CRC32C. The entry's CRC32C covers the
-whole column, for a reader of every row, and a reader of one row checks that row's own. A row holds
-at most 64 KiB decompressed, 360 spans of at most nine varints.
+**An owner's row** (`recording_files/src/period/owners.rs`) holds one App's, or process group's,
+summaries of one measure over every span of the level, a field at a time, each a sparse row:
+
+1. the observations measured, as their change from the span before;
+2. those missing, refused and dropped, a field each. A span with none of the four had no member;
+3. of the missing, refused and dropped, those that made no value partial, such as a counter's
+   first tick;
+4. the time withheld: 0 for none, 1 for the whole of the span, and otherwise the time and one.
+
+Then, for a measure without a [step](#steps) or of a gauge, the count of zero bits that every value
+of the row ends in, so bytes counted in pages or blocks take fewer digits and stay exact. Then, for
+the spans that measured a member alone:
+
+5. of a counter, the sums, then the highests of the spans whose sum does not say it, which are those
+   above one step. Of a gauge, the highests, as their change from the one before, then how far the
+   sum is below that highest read in every second of the span;
+6. the place of each highest among its span's ticks.
+
+A counter with a step writes 0 for nothing, 1 for less than a step and otherwise the steps and one.
+
+**A line's row** (`recording_files/src/period/lines.rs`) holds one instance's summaries over every
+span: the instance, the count of readings of each span as its change from the span before, then for
+the spans with one their means, their highests, four bytes each, and the highests' places. Four
+bytes are the top half of a float, rounded, a part in two million. A page shows at most four digits.
+
+*Measured* on 2026-12-27 on hours of this Mac of about 830 Apps and 870 process groups, built from
+the same minutes: an hour file takes 0.8 to 1.6 MB where FDHOURF3 took 28, and every App's summaries
+under the Overview's four measures decode in 2.8 ms at the minute level and 12.5 ms at ten seconds
+where they took 8.7 and 36 ms.
 
 ### Which hours get a file
 
@@ -734,10 +760,9 @@ An hour file exists only for an ended hour: one whose wall hour is before the cu
 holds no open file.
 - At start, and at every seal, the process finds ended hours, within the retention period, that
   have minute files and no hour file, and writes them, at most one a seal. The start finds them by
-  listing day directories newest first, and stops at the first directory where every hour that has
-  minute files has its hour file. It keeps them in a list of at most 1,024 hours, and each seal
-  adds the hour that has just ended. A start after a long stop with more pending hours than the
-  list holds takes the newest, and readers read the rest from their minute files.
+  listing every day directory, newest first. It keeps them in a list of at most 1,024 hours, and
+  each seal adds the hour that has just ended. A start after a long stop with more pending hours
+  than the list holds takes the newest, and readers read the rest from their minute files.
 - A minute file of an ended hour that is sealed after that hour's file exists, such as a minute
   recovered after a crash, deletes the hour file and writes it again from all of the hour's minute
   files, once, in that seal.
@@ -755,9 +780,10 @@ holds no open file.
   whenever a pass lists it.
 - After three failed attempts in this run, or one in startup recovery, a deferred part stops
   delaying its hour and day builds. Successful repair invalidates affected summaries.
-- A wall clock that went back can leave an ended hour in an older day directory that the start's
-  newest-first search does not reach. Readers then read that hour from its minute files until they
-  expire.
+- A start deletes an hour or a day file whose magic is not this version's, which no reader of this
+  version takes, so the hour is written again from its minutes. An update that changes what the
+  files hold writes them all again at one a seal, and a chart reads an hour not yet written from its
+  minute files.
 
 ### Which days get a file
 
@@ -827,15 +853,15 @@ through one reader:
    past a bound keeps the same keys whatever order its inputs come in;
 2. it merges each input's Apps and process groups into bounded unions sorted by key, maps each
    input's rows onto the unions', and cuts the unions to the file's bound where they pass it;
-3. it checks each App and process group column of every input whole, once;
-4. for each column, it reads that column of every input, a chunk of Apps or 256 whole-Mac
-   instances at a time, merges it into the period's spans, renaming each kept reading to the
-   period, and writes the period's column. A chunk is 512 Apps at the period's level of the most
-   spans, and as many more as fill the same room at a level of fewer, and the merge of a chunk
-   reads only the rows of each input that fall in it: their frames, and the ranking up to them.
+3. it checks each App and process group column of every input whole, once, and finds the Apps of one
+   process group, which need no rows of their own;
+4. for each column, it reads the rows of every input that fall in it, or 256 whole-Mac instances of
+   each, merges them into the period's spans, each value in its measure's steps and each kept
+   reading renamed to the period, and writes the period's column.
 
 Since the build checks a column whole before it merges any of it, a column of an input that fails
-its checks adds nothing to the period, while its spans' totals stay counted.
+its checks adds nothing to the period, while its spans' totals stay counted. An input whose ticks do
+not read adds nothing at all, since the period could not name its highests.
 
 *Measured* on generated files, 1,000 processes (recording-research.md, The recording's files
 measured): the builder process took about 1.5 s for an hour and 3.1 s for a day, which now also
@@ -887,7 +913,8 @@ in each counter's own unit, a change and an elapsed time in nanoseconds. Two rat
 by cross-multiplying in 128 bits. Sums of integers merge to the same value in any order, across
 runs and up into an hour. A line
 keeps the f64 its function computes, as its IEEE bits, and two of them compare by total order, so a
-summary's highest and a hold of the reading it kept give the same value. A line's sum is an f64
+minute's summary's highest and a hold of the reading it kept give the same value. An hour or day
+file keeps the top half of those bits, which gives it to a part in two million. A line's sum is an f64
 too, whose last bits depend on the order it was added in. A build merges its inputs in one order,
 so the same inputs give the same file, and a mean over a real two hours came within 1 part in 10^15
 of the one its seconds give (*measured* on 2026-12-23).
@@ -960,10 +987,7 @@ The following columns use the names form and unsigned varints.
   0 measured, 1 missing, 2 refused and 3 dropped. A combined measure counts
   the member once, with a drop taking precedence over refusal and then absence.
   Bit 23 marks a coalition, which holds 0 under the measures it is no member of.
-- **Hour and day members** use part 3 of each owner measure at each level.
-  In owner order, then span order, write the measured count shifted left three
-  bits. Bits 2, 1 and 0 indicate positive missing, refused and dropped counts.
-  Append the indicated counts in that order. The directory counts owner spans.
+  An hour or day file keeps the counts in each owner's row.
 - **Line counts** use `(4 << 56) | (2 << 32)` in a minute and `5 << 56` in an
   hour or day. The directory counts rows. Each row begins with line code and
   instance. The first pair, 0 and 0, carries losses affecting all process totals.
@@ -1130,8 +1154,8 @@ The writer, reader and sealer apply the same limits to each tick.
 | Minute files an hour build reads | 120 | The rest counted as left-out inputs. |
 | Hour files a day build reads | 48 | The rest counted as left-out inputs, and of two of one hour the older. |
 | Runs in an hour or day file | 1,024 | The files of further runs counted as left-out inputs. |
-| Rows of a frames column | 4,096 | Held by the Apps' bound. |
-| A frames row, decompressed | 64 KiB | Held by 360 spans of at most nine varints. |
+| Ticks in an hour file, and in a day file | 14,400 and 691,200 | Held by the inputs' and the seconds' bounds. |
+| Owners' spans in one column of an hour or day file | 184,320 | A further column for the rest. |
 | CPUs and cores | 1,024 | The system has fewer. |
 | Frequency states of a core or the GPU | 64 | `ACTIVE_STATES_MAX` of the IOReport reader. |
 | Network interfaces a run meets | 1,024 | The interfaces past it are left out and counted. |
@@ -1211,11 +1235,9 @@ It checks, before any value is used:
   page never shows a name no Mac gave;
 - every float in a summary against NaN and infinity. The seal leaves such a reading out of its
   span's summaries, so a valid file holds none;
-- a frames index's rows against their column: each row's lengths within their bounds, and the rows
-  filling the column exactly, their decompressed lengths and value counts adding to its entry's;
-  then each row read against its own CRC32C;
-- a ranking against its frames: a span whose row says it had no member has a sum and a withheld
-  time of zero.
+- an hour or day file's ticks: in the order of their names, within the period and its runs;
+- an owner's row: each highest's place against its span's ticks, a span that measured no member
+  without a value, and one with no member at all without a withheld time.
 
 A failed check refuses the column, or the whole file if its header fails. The reader tries
 finer sources before reporting a gap. A decoder never panics on a file's bytes, since
@@ -1224,8 +1246,7 @@ Assertions).
 
 A property test in the check feeds every decoder random bytes, every truncation of a valid file,
 single-bit flips, and mutated counts, offsets, lengths, indices and kept readings of valid files,
-from a fixed seed, and requires an error or a valid value, never a panic. It reaches the rows of
-hour and day files' frames behind their CRCs, by framing a mutated row again, and parses random
+from a fixed seed, and requires an error or a valid value, never a panic. It parses random
 names and valid names with one character changed.
 
 ## Checkpoints
@@ -1404,8 +1425,7 @@ A start, after it takes the lock:
    before its first pass still leaves them;
 4. keeps, where it finds two hour files of one hour, or two day files of one day, in the days its
    search visits, the one with the larger stamp. Two such files are left only by a crash between
-   a build's rename and its delete, readers take the one with the larger stamp, and retention
-   deletes the older, so the start lists no further day to find them.
+   a build's rename and its delete, and readers take the one with the larger stamp.
 
 If a replacement holds more seconds than the open prefix, startup decodes that pair within
 the format's row limits and drops the scratch rows before acquisition. When their tick, identity
@@ -1767,10 +1787,9 @@ more parts costs more: under 1 MB a day at 1,000 forks a second, where about one
 a second part, and about 39 MB a day at 18,500 processes a second, nine parts a minute, both
 *computed*.
 
-*Measured* on generated files of 1,000 processes (recording-research.md, The recording's files
-measured), a day's hour files came to 0.21 to 0.25 GB, with their ten-second and minute rankings
-and frames for every App and process group, and its day file, with its hour and ten-minute levels,
-to 1.08 to 1.09 MB.
+*Measured* on 2026-12-27 on twelve hours of this Mac in a row, of about 830 Apps an hour, an hour
+file takes 0.8 to 1.6 MB, 25 MB a day, against the 0.14 GB of the table and the 0.69 GB that
+FDHOURF3 took of the same hours. The day file of the twelve takes 1.4 MB.
 
 The heavy build scales the older version's process bytes by the share of processes changing, 0.6
 against 0.25. The upper bound compresses the uncompressed process rows only 1.5 times. The summaries
@@ -2005,12 +2024,13 @@ desktop both link it.
   may allocate within the bounds above.
 - Its modules: `second` for what one second holds, `machine` for the whole-Mac readings and their
   codes, `facts` for the machine's facts, `open_file`, `minute`, `period` for hour and day files
-  and their builder, `build_process` for the builder's own process, `frames`, `column` for the
+  and their builder, `build_process` for the builder's own process, `column` for the
   container and its loads, `compression`, `varint`, `level` for the rule a chart reads by, `names`
   for the files' names, `directory` for the descriptors and listings, `retention` for the clock and
   the period, `lifecycle`, `summary`, `lines` for the lines a page reads of the whole Mac and the
   function that computes each, `read` for a chart's read of the files, which the desktop and
-  `recording_bench` call, `apps` and `bounds`; within the crate, `crc`, `interner` for the tables'
+  `recording_bench` call, `steps` for what the recording rounds, `apps` and `bounds`; within the
+  crate, `crc`, `sparse`, `interner` for the tables'
   keys, `read_at` for reads at an offset and `convert` for integer conversions; and for tests,
   `parts` and `full_disk`.
 - It does no I/O beyond `open`, `mkdir`, `flock`, `getdirentries`, `pread`, `write`,

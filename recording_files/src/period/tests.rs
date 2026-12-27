@@ -1,6 +1,6 @@
 use model::programs::Program;
 
-use super::{HourBuilder, Part, Period, PeriodFile, PeriodName, Rank, ids};
+use super::{HourBuilder, Period, PeriodFile, PeriodName, ids};
 use crate::ReadError;
 use crate::level::Level;
 use crate::minute::MinuteEncoder;
@@ -12,7 +12,6 @@ use crate::summary::{Name, Named, Reading};
 use crate::test_files::{
     MinuteSecond, columns_of, columns_written, minute_sealed, period_with_header,
 };
-use crate::varint::{Cursor, Writer};
 
 const HOUR: u64 = 483_000;
 
@@ -92,59 +91,67 @@ fn minute_file(minute: u64) -> Vec<u8> {
 }
 
 #[test]
-fn a_page_draws_an_app_from_its_ranking_and_its_frame_alone() {
-    // Goal: a page that draws one App reads that App's line from the ranking and its highest
-    // from its own frame, and gets the summaries a whole read gives.
-    // Method: read tool 2's CPU over minute 8 both ways.
+fn a_page_draws_one_app_from_its_row_alone() {
+    // Goal: a page that draws one App gets what a read of every App gives of it.
+    // Method: read tool 2's CPU over the hour's minutes both ways.
     let bytes = hour_file();
     let mut hour = PeriodFile::read(bytes.as_slice(), Period::Hour).unwrap();
     let whole = hour
         .owner_summaries(bytes.as_slice(), Level::Minute, (0, false))
         .unwrap();
-    let spans = Period::Hour.spans(Level::Minute);
 
-    let rank = hour
-        .ranks(bytes.as_slice(), Level::Minute, (0, false))
-        .unwrap()[2 * spans + 8];
-    let ranks = hour
-        .ranks(bytes.as_slice(), Level::Minute, (0, false))
-        .unwrap()[2 * spans..3 * spans]
-        .to_vec();
-    let frames = hour
-        .frames_index(bytes.as_slice(), Level::Minute, (0, false))
-        .unwrap();
-    hour.frames_load(bytes.as_slice(), frames, [2].into_iter())
-        .unwrap();
-    let detail = hour.details(bytes.as_slice(), frames, 2, &ranks).unwrap()[8];
+    let mut alone = vec![None; Period::Hour.spans(Level::Minute)];
+    let source = bytes.as_slice();
+    hour.owner_summaries_rows(
+        source,
+        Level::Minute,
+        (0, false),
+        2..3,
+        |owner, span, read| {
+            assert_eq!(owner, 2);
+            alone[span] = Some(*read);
+        },
+    )
+    .unwrap();
 
-    let summary = whole[2][8].unwrap();
-    assert_eq!(
-        rank,
-        Rank {
-            sum: summary.sum,
-            withheld: summary.withheld
-        }
-    );
-    assert!(detail.present);
-    assert_eq!(detail.high, summary.high);
+    assert_eq!(alone, whole[2]);
+    let summary = alone[8].unwrap();
     assert_eq!(summary.sum, (3 * 60 + 40) * 1_000_000);
     assert_eq!(summary.high.unwrap().name.offset, 8 * 60 + 30);
 }
 
 #[test]
-fn refuses_hour_app_summaries_without_member_counts() {
-    // Remove the CPU counts from the hour to check that its ranking and frames
-    // cannot supply complete App summaries alone.
+fn an_app_of_one_process_group_has_no_rows_of_its_own() {
+    // Goal: an hour keeps what an App of one group read once, since the two are the same.
+    // Method: build three tools, each an App of one group, and look for a column of the Apps.
+    let bytes = hour_file();
+    let mut hour = PeriodFile::read(bytes.as_slice(), Period::Hour).unwrap();
+    let source = bytes.as_slice();
+    let mut read = |groups| hour.owner_summaries(source, Level::TenSeconds, (0, groups));
+
+    assert_eq!(read(false).unwrap(), read(true).unwrap());
+    for &level in Period::Hour.levels() {
+        let mut entries = hour.columns().entries().iter();
+        assert!(!entries.any(|entry| matches!(ids::owner_of(level, entry.id), Some((false, ..)))));
+    }
+}
+
+#[test]
+fn refuses_hour_app_summaries_without_their_rows() {
+    // Goal: an App whose rows a damaged hour lost reads as a refusal, never as an idle App.
+    // Method: remove the column of the groups' CPU, which holds the Apps' too, and read each.
     let magic = Period::Hour.magic();
     let mut parts = columns_of(&hour_file(), magic);
-    let counts = ids::owner(Level::Minute, false, 0, Part::Evidence);
-    parts.0.retain(|column| column.id != counts);
+    let rows = ids::owner(Level::Minute, true, 0, 0);
+    parts.0.retain(|column| column.id != rows);
     let bytes = columns_written(&parts, magic).unwrap();
     let mut hour = PeriodFile::read(bytes.as_slice(), Period::Hour).unwrap();
 
-    let read = hour.owner_summaries_check(bytes.as_slice(), Level::Minute, (0, false));
+    for groups in [false, true] {
+        let read = hour.owner_summaries(bytes.as_slice(), Level::Minute, (0, groups));
 
-    assert_eq!(read, Err(ReadError::Refused));
+        assert_eq!(read, Err(ReadError::Refused));
+    }
 }
 
 #[test]
@@ -207,109 +214,30 @@ fn a_refused_reread_keeps_the_header_of_the_file_read_before() {
     assert_eq!(*file.header(), before);
 }
 
-#[test]
-fn a_span_without_a_member_that_ranks_is_refused() {
-    // Goal: a ranking that gives a value to a span its frame says no member was in is refused,
-    // rather than drawn as an App with no member.
-    // Method: give tool 0's CPU over minute 12, which no minute file holds, a sum and read the
-    // hour's CPU.
-    let changed = with_absent_span_ranked();
-    let mut hour = PeriodFile::read(changed.as_slice(), Period::Hour).unwrap();
-
-    let read = hour.owner_summaries(changed.as_slice(), Level::Minute, (0, false));
-
-    assert_eq!(read.err(), Some(ReadError::Refused));
-}
-
-#[test]
-fn a_page_refuses_an_app_whose_ranking_gives_a_value_to_a_span_without_a_member() {
-    // Goal: a page that draws one App checks its ranking against its frame as a whole read
-    // does, so it never draws a value where no member was (review SP6).
-    // Method: give tool 0's CPU over minute 12, which no minute file holds, a sum, and read
-    // tool 0 as a page does, from its ranking and its frame.
-    let changed = with_absent_span_ranked();
-
-    let read = minute_cpu_details(&changed, 0);
-
-    assert_eq!(read.err(), Some(ReadError::Refused));
-}
-
-#[test]
-#[should_panic(expected = "the frames index read last")]
-fn details_through_the_index_of_another_measure_stop() {
-    // Goal: a page never reads one measure's details through another's index, which would
-    // pass every check and draw the wrong measure (review AR3).
-    // Method: read CPU's index, then memory's, and ask for a row through CPU's.
-    let bytes = hour_file();
-    let mut hour = PeriodFile::read(bytes.as_slice(), Period::Hour).unwrap();
-    let cpu = hour
-        .frames_index(bytes.as_slice(), Level::Minute, (0, false))
-        .unwrap();
-    hour.frames_index(bytes.as_slice(), Level::Minute, (1, false))
-        .unwrap();
-    let spans = Period::Hour.spans(Level::Minute);
-
-    hour.details(bytes.as_slice(), cpu, 0, &vec![Rank::default(); spans])
-        .unwrap();
-}
-
-/// The details of row `row`'s CPU over the minutes of `bytes`, an hour file, read as a page
-/// reads them, from its ranking and its frame.
-fn minute_cpu_details(bytes: &[u8], row: usize) -> Result<Vec<super::Detail>, ReadError> {
-    let mut hour = PeriodFile::read(bytes, Period::Hour).unwrap();
-    let spans = Period::Hour.spans(Level::Minute);
-    let ranks = hour.ranks(bytes, Level::Minute, (0, false)).unwrap()
-        [row * spans..(row + 1) * spans]
-        .to_vec();
-    let frames = hour.frames_index(bytes, Level::Minute, (0, false)).unwrap();
-    hour.details(bytes, frames, row, &ranks)
-}
-
-/// The hour file, with tool 0's CPU over minute 12, which no minute file holds, given a sum in
-/// its ranking, every CRC made to match.
-fn with_absent_span_ranked() -> Vec<u8> {
-    let bytes = hour_file();
-    let (mut columns, fields) = columns_of(&bytes, Period::Hour.magic());
-    let rank = ids::owner(Level::Minute, false, 0, Part::Rank);
-    let column = columns.iter_mut().find(|column| column.id == rank).unwrap();
-    let mut cursor = Cursor::new(&column.bytes);
-    let mut values: Vec<u64> = (0..column.count)
-        .map(|_| cursor.unsigned().unwrap())
-        .collect();
-    values[2 * 6] = 2;
-    let mut raw = vec![0_u8; column.bytes.len() + 16];
-    let mut writer = Writer::new(&mut raw);
-    for &value in &values {
-        writer.unsigned(value).unwrap();
+/// The process of a tool that spent `cpu_ms` ms of CPU.
+fn tool(cpu_ms: i64) -> SecondProcess {
+    let mut values = [0; PROCESS_READINGS];
+    values[USER_NS] = cpu_ms * 1_000_000;
+    SecondProcess {
+        identity: ProcessIdentity {
+            pid: 10,
+            unique_id: 1,
+            pid_version: 0,
+            start_awake_ns: 0,
+        },
+        program: 0,
+        usage: Usage::read(values),
+        attribution: Attribution::App,
     }
-    let length = writer.length();
-    raw.truncate(length);
-    column.bytes = raw;
-    columns_written(&(columns, fields), Period::Hour.magic()).unwrap()
 }
 
 #[test]
 fn highests_whose_ticks_parts_and_elapsed_times_fall_read_back_as_sealed() {
-    // Goal: a frames row keeps each highest exactly, though a later span's highest comes from
+    // Goal: an hour keeps each highest exactly, though a later span's highest comes from
     // another run whose tick, elapsed time and part are lower than the span's before it.
     // Method: seal minute 7 from run 9's part 9, near the largest tick, and minute 8 from run 4's
     // part 0, from tick 4 and with shorter seconds, each with the tool spiking at second 30,
-    // build the hour, and read the tool's highests over both minutes from its frame.
-    let tool = |cpu_ms: i64| {
-        let mut values = [0; PROCESS_READINGS];
-        values[USER_NS] = cpu_ms * 1_000_000;
-        SecondProcess {
-            identity: ProcessIdentity {
-                pid: 10,
-                unique_id: 1,
-                pid_version: 0,
-                start_awake_ns: 0,
-            },
-            program: 0,
-            usage: Usage::read(values),
-            attribution: Attribution::App,
-        }
-    };
+    // build the hour, and read the tool's highests over both minutes.
     let minute = |(run, part, minute): ([u8; 16], u32, u64), first_tick: u64, elapsed_ns: u64| {
         let seconds: Vec<MinuteSecond> = (0..60)
             .map(|offset| MinuteSecond {
@@ -331,7 +259,10 @@ fn highests_whose_ticks_parts_and_elapsed_times_fall_read_back_as_sealed() {
         .build(&sources, HOUR_NAME, &mut bytes)
         .unwrap();
 
-    let details = minute_cpu_details(&bytes, 0).unwrap();
+    let mut hour = PeriodFile::read(bytes.as_slice(), Period::Hour).unwrap();
+    let read = hour
+        .owner_summaries(bytes.as_slice(), Level::Minute, (0, false))
+        .unwrap();
 
     let named = |value: i64, elapsed: u64, (offset, run, part, tick): (u32, u32, u32, u64)| {
         Some(Named {
@@ -344,7 +275,7 @@ fn highests_whose_ticks_parts_and_elapsed_times_fall_read_back_as_sealed() {
             },
         })
     };
-    let highs = [details[7].high, details[8].high];
+    let highs = [7, 8].map(|minute| read[0][minute].unwrap().high);
     assert_eq!(
         highs,
         [
@@ -359,20 +290,20 @@ fn highests_whose_ticks_parts_and_elapsed_times_fall_read_back_as_sealed() {
 }
 
 #[test]
-fn each_owner_column_id_names_its_level_measure_and_part() {
+fn each_owner_column_id_names_its_level_measure_and_chunk() {
     // Goal: a tool that reads an hour or day file's directory names each App or group column by
     // the id the builder gave it, so a change to how ids are laid out cannot name one wrongly.
-    // Method: make the id of every level, owner, measure and part, read each back, and read a
-    // whole-Mac column's id, which names no owner.
+    // Method: make the id of every level, owner and measure and of two chunks, read each back, and
+    // read a whole-Mac column's id, which names no owner.
     let mut made = Vec::new();
     for level in Level::ALL {
         for groups in [false, true] {
             for measure in 0..crate::summary::MEASURES.len() {
-                for part in [Part::Rank, Part::Index, Part::Frames] {
+                for chunk in [0, 7] {
                     made.push((
                         level,
-                        ids::owner(level, groups, measure, part),
-                        (groups, measure, part),
+                        ids::owner(level, groups, measure, chunk),
+                        (groups, measure, chunk),
                     ));
                 }
             }
@@ -389,14 +320,7 @@ fn each_owner_column_id_names_its_level_measure_and_part() {
     assert_eq!(
         ids::owner_of(
             Level::Hour,
-            ids::line(
-                Level::Hour,
-                (
-                    crate::summary::LineForm::Sum,
-                    crate::lines::LineCode::of(1).unwrap(),
-                ),
-                0,
-            )
+            ids::line(Level::Hour, crate::lines::LineCode::of(1).unwrap(), 0)
         ),
         None
     );

@@ -13,9 +13,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use recording_files::ReadError;
-use recording_files::column::{ColumnFile, Entry, STORED_FRAMES, open_checked};
+use recording_files::column::{ColumnFile, open_checked};
 use recording_files::minute::{MINUTE_MAGIC, ids as minute_ids};
-use recording_files::period::{DAY_MAGIC, HOUR_MAGIC, Part, ids as period_ids};
+use recording_files::period::{DAY_MAGIC, HOUR_MAGIC, ids as period_ids};
 use recording_files::second::PROCESS_READING_NAMES;
 use recording_files::summary::MEASURES;
 
@@ -89,7 +89,7 @@ fn print_sizes(path: &Path, file: &ColumnFile, kind: Kind) {
     for entry in file.entries() {
         let name = match kind {
             Kind::Minute => minute_group(entry.id),
-            Kind::Period => period_group(entry),
+            Kind::Period => period_group(entry.id),
         };
         let totals = groups.entry(name).or_default();
         totals.columns += 1;
@@ -163,34 +163,29 @@ fn measure_name(measure: usize) -> &'static str {
     MEASURES.get(measure).map_or("?", |measure| measure.name)
 }
 
-/// The group an hour or day file's column belongs to: its table, or its level and part, by what
-/// its id names.
-fn period_group(entry: &Entry) -> String {
-    match entry.id {
+/// The group an hour or day file's column belongs to: its table, or its level and what it keeps
+/// there, by what its id names.
+fn period_group(id: u64) -> String {
+    match id {
         period_ids::RUNS => return "tables: runs".to_owned(),
         period_ids::APPS => return "tables: apps".to_owned(),
         period_ids::GROUPS => return "tables: groups".to_owned(),
+        period_ids::APP_ROWS => return "tables: where the apps' rows are".to_owned(),
+        period_ids::TICKS => return "tables: ticks".to_owned(),
         period_ids::OLDEST_STAMP => return "coverage: oldest stamp".to_owned(),
         period_ids::SOURCES => return "coverage: source ranges".to_owned(),
         period_ids::LINE_COUNTS => return "summaries: line counts".to_owned(),
         _ => {}
     }
-    let Some(level) = period_ids::level_of(entry.id) else {
-        return format!("unknown group {}", entry.id >> 56);
+    let Some(level) = period_ids::level_of(id) else {
+        return format!("unknown group {}", id >> 56);
     };
-    if period_ids::line_of(level, entry.id).is_some() {
+    if period_ids::line_of(level, id).is_some() {
         return format!("{level:?}: whole-Mac lines");
     }
-    let Some((groups, measure, part)) = period_ids::owner_of(level, entry.id) else {
+    let Some((groups, measure, _chunk)) = period_ids::owner_of(level, id) else {
         return format!("{level:?}: unknown column");
     };
     let owner = if groups { "groups" } else { "apps" };
-    let part = match part {
-        Part::Rank => "ranking",
-        Part::Evidence => "member counts",
-        Part::Index => "frames index",
-        Part::Frames if entry.stored == STORED_FRAMES => "frames",
-        Part::Frames => "frames (one stream)",
-    };
-    format!("{level:?}: {owner} {part} {}", measure_name(measure))
+    format!("{level:?}: {owner} {}", measure_name(measure))
 }
