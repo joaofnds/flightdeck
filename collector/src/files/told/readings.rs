@@ -7,8 +7,9 @@ use super::LINE_BYTES_MAX;
 use super::progress::{encode_line, parse_number};
 
 /// The readings of the whole Mac the process tells, in the order the line holds them.
-pub const LINES: [Line; 14] = [
+pub const LINES: [Line; 16] = [
     Line::CpuBusySum,
+    Line::CpuBusy,
     Line::LogicalCpus,
     Line::MemoryUsed,
     Line::MemoryTotal,
@@ -19,6 +20,7 @@ pub const LINES: [Line; 14] = [
     Line::Power,
     Line::DiskRead,
     Line::DiskWritten,
+    Line::DiskReadWritten,
     Line::NetworkReceived,
     Line::NetworkSent,
     Line::BatteryCharge,

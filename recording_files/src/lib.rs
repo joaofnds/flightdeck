@@ -46,6 +46,7 @@ pub mod summary;
 #[cfg(test)]
 mod test_files;
 pub mod varint;
+pub mod work;
 
 pub use crc::crc32c;
 pub use read_at::ReadAt;

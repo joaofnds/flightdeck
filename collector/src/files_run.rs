@@ -692,7 +692,7 @@ impl Acquisition {
                 checkpoints.observe(appender, &second.tick, outcome),
             )?;
             if outcome == Outcome::Written {
-                self.reporter.readings(second);
+                self.reporter.readings(second, collector.programs()?);
             }
             let position = appender.position(tick);
             assert_eq!(position.part.is_some(), outcome == Outcome::Written);

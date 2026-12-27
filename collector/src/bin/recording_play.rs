@@ -19,8 +19,9 @@ use std::process::ExitCode;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use collector::files::told::{self, Cores, LINE_BYTES_MAX, Progress, Readings, Reason};
+use collector::files::told::{self, Apps, Cores, LINE_BYTES_MAX, Progress, Readings, Reason};
 use recording_files::stated::{TEXT_BYTES_MAX, Writing};
+use recording_files::work::WorkSum;
 
 /// The arguments one run reads: three flags with a value and one without.
 const ARGUMENTS_MAX: usize = 7;
@@ -81,6 +82,7 @@ fn run() -> Result<(), Ended> {
         skip_through: if resumed { started.as_secs() } else { 0 },
         run_owed: false,
         progress: Progress::default(),
+        work: WorkSum::new(),
         wall_second_last: None,
     };
 
@@ -188,6 +190,7 @@ struct Playing {
     /// Whether the text began another run since the second written last.
     run_owed: bool,
     progress: Progress,
+    work: WorkSum,
     wall_second_last: Option<u64>,
 }
 
@@ -245,6 +248,10 @@ impl Playing {
             tell(self.progress.encode(&mut buffer))?;
             tell(Readings::of(self.writing.written()).encode(&mut buffer))?;
             tell(Cores::of(self.writing.written()).encode(&mut buffer))?;
+            let programs = self.writing.programs();
+            for apps in Apps::of(self.writing.written(), &programs, &mut self.work) {
+                tell(apps.encode(&mut buffer))?;
+            }
         }
         Ok(())
     }

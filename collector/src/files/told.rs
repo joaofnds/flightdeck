@@ -25,6 +25,9 @@ const _: () = assert!(PROTOCOL.len() < LINE_BYTES_MAX);
 #[cfg(test)]
 mod tests;
 
+mod apps;
+pub use apps::{Apps, LINE_APPS_MAX};
+
 mod cores;
 pub use cores::{CORES_MAX, Cores};
 

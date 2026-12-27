@@ -1575,6 +1575,24 @@ builds them in one profile and runs the window.
   ```
 
   A core the second lacks is `-`, and a second that read none has no percent at all.
+- **Apps.** After the cores the process sends
+  [what the Apps did](../collector/src/files/told/apps.rs) in the same second, so an app that draws
+  them need not read the files, which hold every reading of every process.
+
+  ```text
+  apps 1 tick elapsed_ns told_apart others_ns app:ns app:ns ...
+  ```
+
+  The numbers are nanoseconds of processor time, [added up](../recording_files/src/work.rs) by the
+  rule a read of the files goes by. `elapsed_ns` is the continuous time since the tick before. The
+  process tells apart the Apps that worked at least 10 ms, the busiest first and 66 at most.
+  `told_apart` counts them, and `others_ns` is what all the others did together. A line has room for
+  eleven, so a second takes as many lines as its Apps need, and one line where it tells none apart.
+  A reader who heard of fewer than `told_apart` lacks a line, and takes the second from the files,
+  since an App of that line would look at rest. A line names an App by the FNV-1a hash of its kind's
+  code and its key, in hexadecimal, since a path would not fit, and the reader learns the keys from
+  the files. A run's first second and one after a missed tick send no such line, as nobody knows what
+  an App did in them.
 - **Cleanup.** With progress enabled, the collector repeats the last completed retention
   pass after each append result and at shutdown. Until the first pass there is no report.
 

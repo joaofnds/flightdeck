@@ -67,7 +67,10 @@ fn a_reading_the_second_lacks_stays_missing() {
     let mut buffer = [0; LINE_BYTES_MAX];
     let line = readings.encode(&mut buffer);
 
-    assert_eq!(line, "readings 1 7 1800000000 - - - - - - - - - - - - - -");
+    assert_eq!(
+        line,
+        "readings 1 7 1800000000 - - - - - - - - - - - - - - - -"
+    );
     assert_eq!(Readings::parse(line).unwrap().values, [None; LINES.len()]);
 }
 
@@ -110,34 +113,34 @@ mod when_the_line_is_not_whole {
     fn refuses_a_value_too_few() {
         // Goal: a cut line never moves a value to another reading.
         // Method: leave the last value out.
-        refuses("readings 1 7 8 - - - - - - - - - - - - -");
+        refuses("readings 1 7 8 - - - - - - - - - - - - - - -");
     }
 
     #[test]
     fn refuses_a_value_too_many() {
         // Goal: a longer line never reads as this one's.
         // Method: add a value after the last.
-        refuses("readings 1 7 8 - - - - - - - - - - - - - - -");
+        refuses("readings 1 7 8 - - - - - - - - - - - - - - - - -");
     }
 
     #[test]
     fn refuses_a_word() {
         // Goal: only a number or the mark of a missing one is a value.
         // Method: put a word in the first value's place.
-        refuses("readings 1 7 8 busy - - - - - - - - - - - - -");
+        refuses("readings 1 7 8 busy - - - - - - - - - - - - - - -");
     }
 
     #[test]
     fn refuses_what_no_reading_can_be() {
         // Goal: no value without a size reaches a bar.
         // Method: put infinity, which parses as a float, in the first value's place.
-        refuses("readings 1 7 8 inf - - - - - - - - - - - - -");
+        refuses("readings 1 7 8 inf - - - - - - - - - - - - - - -");
     }
 
     #[test]
     fn refuses_a_signed_tick() {
         // Goal: a tick is a plain count.
         // Method: write the tick with a sign Rust's own parser takes.
-        refuses("readings 1 +7 8 - - - - - - - - - - - - - -");
+        refuses("readings 1 +7 8 - - - - - - - - - - - - - - - -");
     }
 }

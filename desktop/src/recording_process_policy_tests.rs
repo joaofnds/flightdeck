@@ -841,7 +841,7 @@ mod the_last_seconds {
     use super::*;
 
     /// Eighteen cores of which four and a half worked, and nothing else read.
-    const READ: &str = "readings 1 7 1796119200 4.5e2 1.8e1 - - - - - - - - - - - -";
+    const READ: &str = "readings 1 7 1796119200 4.5e2 2.5e1 1.8e1 - - - - - - - - - - - - -";
 
     #[test]
     fn stand_for_the_mac_while_the_process_tells_of_them() {

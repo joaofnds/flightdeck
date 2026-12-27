@@ -38,6 +38,7 @@ use crate::facts::{Facts, Level, facts_encode};
 use crate::lifecycle::{Appender, AppenderStart, Outcome, Recording, Run, Shared};
 use crate::machine::{Kind, MACHINE_READINGS, MachineReading};
 use crate::names::WALL_DAY_END;
+use crate::open_file::Programs;
 use crate::second::{
     Attribution, MachineValue, PROCESS_READING_NAMES, PROCESS_READINGS, ProcessIdentity, Second,
     SecondProcess, Series, Tick, Usage,
@@ -419,14 +420,8 @@ impl Writing {
         };
 
         self.second.machine.sort_by_key(|value| value.series);
-        let programs = &run.programs;
-        let outcome = run.appender.append(&self.second, |program| {
-            let (executable_name, app_path) = &programs[usize_from_u32(program)];
-            Program {
-                executable_name,
-                app_path: app_path.as_deref(),
-            }
-        });
+        let programs = |number| program_of(&run.programs, number);
+        let outcome = run.appender.append(&self.second, programs);
         if outcome != Outcome::Written {
             return Err(format!("a second was not written: {outcome:?}"));
         }
@@ -442,6 +437,19 @@ impl Writing {
     pub fn written(&self) -> &Second {
         assert!(!self.stated);
         &self.second
+    }
+
+    /// The programs that the second written last names.
+    ///
+    /// # Panics
+    ///
+    /// Before the first second.
+    #[must_use]
+    pub fn programs(&self) -> impl Programs + '_ {
+        let Some(run) = &self.run else {
+            unreachable!("a run wrote the second written last");
+        };
+        |number: u32| program_of(&run.programs, number)
     }
 
     /// A run of the chip the text states, numbered after the runs before it.
@@ -521,6 +529,15 @@ impl RunWriting {
 
         self.programs.push(named);
         Ok(u32_from_usize(self.programs.len().strict_sub(1)))
+    }
+}
+
+/// The program of number `number` in a run's dictionary.
+fn program_of(programs: &[(Vec<u8>, Option<Vec<u8>>)], number: u32) -> Program<'_> {
+    let (executable_name, app_path) = &programs[usize_from_u32(number)];
+    Program {
+        executable_name,
+        app_path: app_path.as_deref(),
     }
 }
 

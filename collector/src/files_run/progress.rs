@@ -5,9 +5,11 @@ use std::sync::{Arc, Mutex};
 
 use collector::clock::Timebase;
 use collector::diagnostics;
-use collector::files::told::{self, Cores, Progress, Readings, Reason};
+use collector::files::told::{self, Apps, Cores, Progress, Readings, Reason};
 use recording_files::lifecycle::{ChildBuild, Cleanup, Outcome, Sealer};
+use recording_files::open_file::Programs;
 use recording_files::second::Second;
+use recording_files::work::WorkSum;
 
 use super::{TICK_PERIOD_NS, checkpoint::Position, tell};
 
@@ -41,6 +43,7 @@ pub(super) struct Reporter {
     pub(super) checkpoint: Position,
     requested: bool,
     previous: Option<Reason>,
+    work: WorkSum,
 }
 
 impl Reporter {
@@ -51,6 +54,7 @@ impl Reporter {
             checkpoint: Position::default(),
             requested: std::env::var_os(told::PROGRESS_ENV).is_some_and(|value| value == "1"),
             previous: None,
+            work: WorkSum::new(),
         }
     }
 
@@ -112,17 +116,28 @@ impl Reporter {
     /// Tells what `second` read, once it is written, so what the app shows of it is recorded.
     /// Leaves its values sorted by series, as a line reads them, since a tick fills them in the
     /// order it reads the Mac.
-    pub(super) fn readings(&self, second: &mut Second) {
-        self.readings_to(second, tell);
+    pub(super) fn readings(&mut self, second: &mut Second, programs: &impl Programs) {
+        self.readings_to(second, programs, tell);
     }
 
-    fn readings_to(&self, second: &mut Second, mut send: impl FnMut(&[&str])) {
+    fn readings_to(
+        &mut self,
+        second: &mut Second,
+        programs: &impl Programs,
+        mut send: impl FnMut(&[&str]),
+    ) {
         assert_eq!(second.tick.tick, self.current.appended);
-        if self.requested {
-            second.machine.sort_unstable_by_key(|value| value.series);
-            let mut buffer = [0; told::LINE_BYTES_MAX];
-            send(&[Readings::of(second).encode(&mut buffer)]);
-            send(&[Cores::of(second).encode(&mut buffer)]);
+        if !self.requested {
+            return;
+        }
+
+        second.machine.sort_unstable_by_key(|value| value.series);
+        let mut buffer = [0; told::LINE_BYTES_MAX];
+        send(&[Readings::of(second).encode(&mut buffer)]);
+        send(&[Cores::of(second).encode(&mut buffer)]);
+        // The app reads the Apps of a second that tells of none from the files.
+        for apps in Apps::of(second, programs, &mut self.work) {
+            send(&[apps.encode(&mut buffer)]);
         }
     }
 
@@ -221,10 +236,17 @@ impl AppendTimes {
 
 #[cfg(test)]
 mod tests {
-    use super::{AppendTimes, Position, Reason, Reporter};
+    use super::{AppendTimes, Apps, Position, Reason, Reporter};
+    use collector::files::told::LINE_APPS_MAX;
+    use model::programs::Program;
+    use recording_files::apps::KeyKind;
     use recording_files::lifecycle::Outcome;
     use recording_files::machine::code;
-    use recording_files::second::{MachineValue, Series};
+    use recording_files::second::{
+        Attribution, MachineValue, PROCESS_READINGS, ProcessIdentity, SecondProcess, Series,
+        USER_NS, Usage,
+    };
+    use recording_files::work::AppHash;
 
     #[test]
     fn cleanup_repeats_even_if_the_first_sample_never_arrives() {
@@ -277,12 +299,85 @@ mod tests {
             .unwrap();
         let mut lines = Vec::new();
 
-        reporter.readings_to(&mut second, |parts| lines.push(parts.concat()));
+        reporter.readings_to(&mut second, &program, |parts| lines.push(parts.concat()));
 
         assert_eq!(
             lines,
-            ["readings 1 1 5 - - - 8e0 - - - - - - - - - -", "cores 1 1"]
+            [
+                "readings 1 1 5 - - - - 8e0 - - - - - - - - - - -",
+                "cores 1 1"
+            ]
         );
+    }
+
+    #[test]
+    fn a_written_second_tells_what_each_of_its_apps_did() {
+        // Goal: the app hears which Apps kept the Mac busy without reading the files.
+        // Method: write a second a second after the last, in which one App more worked than a line
+        // tells of, and read the lines the reporter sends of it after its readings and its cores.
+        let mut reporter = Reporter::new();
+        reporter.requested = true;
+        let mut second = super::Second::new();
+        second.tick.tick = 1;
+        second.tick.elapsed_ns = Some(1_000_000_000);
+        let workers = 0..WORKERS.len();
+        for number in workers.clone() {
+            let number = u32::try_from(number).unwrap();
+            second.processes.push(working(number));
+        }
+        reporter.current.appended = 1;
+        let mut lines = Vec::new();
+
+        reporter.readings_to(&mut second, &worker, |parts| lines.push(parts.concat()));
+
+        let told = lines[2..].iter().map(|line| Apps::parse(line).unwrap());
+        let told: Vec<_> = told.collect();
+        assert_eq!(told.len(), 2);
+        assert_eq!((told[0].tick, told[0].elapsed_ns), (1, 1_000_000_000));
+        let mut apps: Vec<_> = told.iter().flat_map(|line| line.apps().to_vec()).collect();
+        apps.sort();
+        let named = |name: &[u8]| (AppHash::of(KeyKind::Executable, name), 30_000_000);
+        let mut worked = workers
+            .map(|number| named(WORKERS[number]))
+            .collect::<Vec<_>>();
+        worked.sort();
+        assert_eq!(apps, worked);
+    }
+
+    /// The names of one App more than a line tells of.
+    const WORKERS: [&[u8]; LINE_APPS_MAX + 1] = [
+        b"a", b"b", b"c", b"d", b"e", b"f", b"g", b"h", b"i", b"j", b"k", b"l",
+    ];
+
+    fn worker(number: u32) -> Program<'static> {
+        Program {
+            executable_name: WORKERS[usize::try_from(number).unwrap()],
+            app_path: None,
+        }
+    }
+
+    /// A process of `program` that worked for 30 ms.
+    fn working(program: u32) -> SecondProcess {
+        let mut values = [0; PROCESS_READINGS];
+        values[USER_NS] = 30_000_000;
+        SecondProcess {
+            identity: ProcessIdentity {
+                pid: 100,
+                unique_id: 100,
+                pid_version: 0,
+                start_awake_ns: 0,
+            },
+            program,
+            usage: Usage::read(values),
+            attribution: Attribution::App,
+        }
+    }
+
+    fn program(_: u32) -> Program<'static> {
+        Program {
+            executable_name: b"worker",
+            app_path: None,
+        }
     }
 
     #[test]
@@ -296,7 +391,7 @@ mod tests {
         reporter.current.appended = 1;
         let mut lines = Vec::new();
 
-        reporter.readings_to(&mut second, |parts| lines.push(parts.concat()));
+        reporter.readings_to(&mut second, &program, |parts| lines.push(parts.concat()));
 
         assert_eq!(lines, Vec::<String>::new());
     }
