@@ -3,6 +3,7 @@
 //! span a chart draws and packed as it arrives, and a read never holds the file's rows unpacked. A
 //! busy Mac's hour of ten-second rows takes over a hundred megabytes that way.
 use std::fs::File;
+use std::ops::Range;
 use std::sync::Arc;
 
 use super::packed::{self, Key, Keys, Rows};
@@ -24,12 +25,12 @@ mod tests;
 
 /// The owners `asked`, which `ranking` ranks, of the hour or day file `file`, which `reader` last
 /// read, a point for each span of `drawn` that holds a second, from the file's spans of `level`,
-/// which are as long or shorter. Refuses a row whose peak `named` finds in no reading, and what
-/// `FileOwners::spans` refuses.
+/// which are as long or shorter. Keeps no owner's reading in a point outside `kept`. Refuses a row
+/// whose peak `named` finds in no reading, and what `FileOwners::spans` refuses.
 pub(in super::super) fn read_apps_spans_period(
     reader: &mut PeriodFile,
     file: &File,
-    (level, drawn): (Level, Level),
+    (level, drawn, kept): (Level, Level, &Range<u64>),
     (ranking, asked): (Ranking<'_>, Owners<'_>),
     named: impl Fn(Name) -> bool,
 ) -> Result<FileOwners, ReadError> {
@@ -42,7 +43,12 @@ pub(in super::super) fn read_apps_spans_period(
 
     let left_out = keys.iter().map(|key| ranking.question.leaves_out(key));
     let kind = ranking.kind();
-    let mut packing = Packing::new(kind, (start, level, &totals), drawn, left_out.collect())?;
+    let mut packing = Packing::new(
+        kind,
+        (start, level, &totals),
+        (drawn, kept),
+        left_out.collect(),
+    )?;
     let mut packed = Ok(());
     reader.owner_summaries_rows(
         file,
@@ -83,6 +89,9 @@ struct Packing<'totals> {
     kind: Kind,
     /// The totals of each span of the file.
     totals: &'totals [SpanTotals],
+    /// The wall seconds of the points whose rows it keeps. The others count in the points' totals
+    /// alone.
+    kept: &'totals Range<u64>,
     /// The point each span of the file counts for, none for a span the file holds no second of, as
     /// where a run stopped, which is no point.
     indexes: Vec<Option<u32>>,
@@ -102,7 +111,7 @@ impl<'totals> Packing<'totals> {
     fn new(
         kind: Kind,
         (start, level, totals): (u64, Level, &'totals [SpanTotals]),
-        drawn: Level,
+        (drawn, kept): (Level, &'totals Range<u64>),
         left_out: Vec<bool>,
     ) -> Result<Self, ReadError> {
         assert!(level <= drawn);
@@ -130,6 +139,7 @@ impl<'totals> Packing<'totals> {
         Ok(Self {
             kind,
             totals,
+            kept,
             indexes,
             points,
             left_out,
@@ -177,7 +187,7 @@ impl<'totals> Packing<'totals> {
         self.whole.merge(self.kind, &summary)?;
         let point = usize_from_u32(point);
         self.points[point].owners_total.add(&summary)?;
-        if self.left_out[owner] {
+        if self.left_out[owner] || !self.kept.contains(&self.points[point].second) {
             return Ok(());
         }
         packed::write(&mut self.bytes, point, &summary)

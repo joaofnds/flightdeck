@@ -63,6 +63,9 @@ pub(super) struct Spans {
     questions: Vec<Arc<Question>>,
     /// The owners each question asks of each file the read took, over the file's own points.
     owners: Vec<Arc<FileOwners>>,
+    /// The wall seconds `owners` hold the Apps of. Those of an hour or day file have a point for
+    /// each of its spans, and no App's reading in one outside these.
+    apps_kept: Range<u64>,
     /// The wall seconds of the file whose rows answered the questions its sums do not.
     rows: Range<u64>,
 }
@@ -79,8 +82,9 @@ impl Spans {
             kept_from: 0,
             first_stamp: 0,
             level,
-            seconds,
             lines: asked.lines.to_vec(),
+            apps_kept: seconds.clone(),
+            seconds,
             summaries: BTreeMap::new(),
             ticks: BTreeMap::new(),
             gaps: Vec::new(),
@@ -664,6 +668,12 @@ impl SummarizedFile {
             && self.coverage.matches(name, listing, cutoff)
     }
 
+    /// Whether the Apps kept of this file are all that `plan` asks of it.
+    fn apps_reach(&self, plan: &Plan) -> bool {
+        let (asked, kept) = (apps_kept(plan, &self.spans.seconds), &self.spans.apps_kept);
+        kept.start <= asked.start && asked.end <= kept.end
+    }
+
     /// Whether no open file of `parts` can still change what this holds.
     fn stable(&self, parts: &OpenParts) -> bool {
         let mut sources = self.coverage.sources.iter();
@@ -1040,10 +1050,24 @@ impl Reader {
             file.stands(listing, plan, name)
                 && file.spans.level <= plan.level()
                 && file.spans.asked() == asked
+                && file.apps_reach(plan)
                 && (file.spans.rows.is_empty() || file.rows_reach(plan))
         })?;
         Some(self.summarized.swap_remove(kept))
     }
+}
+
+/// The parts a read takes the Apps of an hour or a day in. Those of two whole hours take more
+/// memory than a read may on a Mac that runs hundreds of Apps, and a held second that steps on
+/// reads the file again once it leaves its part.
+const APPS_PART_SECONDS: u64 = Level::TenMinutes.span_seconds();
+
+/// The part of `held`, the wall seconds of an hour or day file, whose Apps a read of `plan` keeps.
+fn apps_kept(plan: &Plan, held: &Range<u64>) -> Range<u64> {
+    let Range { start, end } = plan.seconds();
+    let first = start.strict_sub(start.strict_rem(APPS_PART_SECONDS));
+    let end = end.next_multiple_of(APPS_PART_SECONDS);
+    first.max(held.start)..end.min(held.end)
 }
 
 /// What became of one sealed file of a read: the file or why it was not taken, and each minute file
@@ -1121,6 +1145,7 @@ impl FileDecoder {
                 let sources = coverage.read(reader, name, file)?;
                 coverage.gone(name, listing, plan, missing);
                 spans.first_stamp = reader.oldest_stamp(file)?;
+                spans.apps_kept = apps_kept(plan, &spans.seconds);
                 // An hour whose minutes are gone is kept whole until its newest reading has passed
                 // the period, since nothing else holds those still within it. A day has its hours.
                 let whole = spans.first_stamp >= cutoff
@@ -1258,12 +1283,12 @@ fn period_owners_take(
             Owners::Apps | Owners::App(_) | Owners::GroupsOf(_) => None,
         };
         for ranking in Question::rankings(question) {
-            let owners = match &programs {
-                Some(programs) => {
-                    let asked = (ranking, programs);
-                    read_programs_spans_period(reader, file, levels, asked, named)?
-                }
-                None => read_apps_spans_period(reader, file, levels, (ranking, asked), named)?,
+            let owners = if let Some(programs) = &programs {
+                let asked = (ranking, programs);
+                read_programs_spans_period(reader, file, levels, asked, named)?
+            } else {
+                let drawn = (level, spans.level, &spans.apps_kept);
+                read_apps_spans_period(reader, file, drawn, (ranking, asked), named)?
             };
             let mut owners = owners.named(origin);
             rows.charge(owners.rows_bytes())?;

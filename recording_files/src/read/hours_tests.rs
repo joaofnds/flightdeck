@@ -209,25 +209,7 @@ fn a_busy_day_of_minutes_takes_no_more_room_than_a_read_may() {
     // share of a day.
     let scratch = Scratch::new("hours-room");
     let path = recording_path(&scratch.0);
-    let mut mac = Mac::booted_at(MORNING - MINUTE);
-    let mut process = Process::start(&path, &mac, FIRST_RUN, &mut no_steps).unwrap();
-    record(
-        &mut process,
-        &mut mac,
-        (0..58 * MINUTE, many_apps),
-        |tick| {
-            std::array::from_fn::<_, MANY_APPS, _>(|program| {
-                let turn = u64::try_from(program).unwrap() % MINUTE;
-                if turn == tick % MINUTE {
-                    Ran::Using(SECOND_NS + tick)
-                } else {
-                    Ran::Not
-                }
-            })
-        },
-    );
-    process.appender.close();
-    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    busy_hour_recorded(&path);
     assert!(!holds(&path, |name| matches!(name, FileName::Hour { .. })));
     let root = Directory::open(&path).unwrap();
     let plan = Plan::new(&RANGE, Level::TenMinutes, 0);
@@ -492,6 +474,30 @@ fn a_read_past_its_memory_stops_at_the_hour_that_passed_it() {
     let past_memory = ReadError::Unreadable(std::io::ErrorKind::OutOfMemory);
     assert_eq!(read, Err(past_memory));
     assert_eq!(reader.files_read(), 21);
+}
+
+/// Records nearly an hour at `path` in which six hundred Apps each run in one second a minute, and
+/// seals its minutes.
+pub(super) fn busy_hour_recorded(path: &Path) {
+    let mut mac = Mac::booted_at(MORNING - MINUTE);
+    let mut process = Process::start(path, &mac, FIRST_RUN, &mut no_steps).unwrap();
+    record(
+        &mut process,
+        &mut mac,
+        (0..58 * MINUTE, many_apps),
+        |tick| {
+            std::array::from_fn::<_, MANY_APPS, _>(|program| {
+                let turn = u64::try_from(program).unwrap() % MINUTE;
+                if turn == tick % MINUTE {
+                    Ran::Using(SECOND_NS + tick)
+                } else {
+                    Ran::Not
+                }
+            })
+        },
+    );
+    process.appender.close();
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
 }
 
 /// The programs of `many_apps`.

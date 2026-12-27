@@ -100,7 +100,8 @@ fn a_peak_that_names_no_reading_is_refused_though_a_higher_one_would_replace_it(
 
 fn packing(totals: &[SpanTotals]) -> Packing<'_> {
     let file = (START, Level::Minute, totals);
-    Packing::new(Kind::Counter, file, Level::TenMinutes, vec![false]).unwrap()
+    let drawn = (Level::TenMinutes, &(0..u64::MAX));
+    Packing::new(Kind::Counter, file, drawn, vec![false]).unwrap()
 }
 
 fn measured(minute: u32, value: i64) -> AppSummary {

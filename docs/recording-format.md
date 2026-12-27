@@ -729,6 +729,12 @@ that read it, so an hour draws at most 362 points (`read_files` in
 range that reaches today reads today's ended hours from their hour files and the current hour from
 its minute files and open files, and merges them into its level's spans.
 
+**A part of an hour.** An hour file holds the Apps of its whole hour, about 5 MB for each measure on
+a Mac that runs 850 Apps in it, and one read may keep 32 MiB. A read of a part of the hour keeps the
+Apps of the ten minutes its range touches, so a short range near an hour's end does not take the
+memory of two hours, and a held second that steps on opens the file again only where it enters
+another ten minutes (`apps_kept` in `recording_files/src/read/summaries.rs`).
+
 **What changes on a chart.** Today's glossary, under Point, draws every reading of a chart's newest
 sixteen minutes and ten-second points before them. Under this rule a chart of a day draws minute
 points throughout, the newest included, since sixteen minutes are seven pixels of it. The glossary
