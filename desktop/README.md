@@ -535,7 +535,8 @@ until then, and on one no read has drawn, as one out of view. One that waits hal
 `Loading`.
 
 A graph whose description is wrong says why in its place. `page` gives the words that stand in a
-graph's plot as its `notice`.
+graph's plot as its `notice`, and under `kept` what stands beside its title where the recording
+keeps what it splits for part of the range alone.
 A description that cannot be laid out, such as one where two modules overlap, is refused whole and
 leaves the page as it was.
 

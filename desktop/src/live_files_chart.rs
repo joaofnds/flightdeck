@@ -25,6 +25,7 @@ use crate::charts::condense::Condense;
 use crate::data::Panel;
 use crate::live_graphs::{Graph, Graphs, shipped};
 use crate::live_hover::{Preview, Target};
+use crate::live_let_go::Kept;
 use crate::live_projection::files_projection::{
     AppColors, files_points_highest, files_points_mean, files_seconds_shown, files_spans_over,
     files_whole_spans, point_value,
@@ -980,11 +981,11 @@ impl LiveDashboard {
         self.files_shown_span().is_none().then_some(name)
     }
 
-    /// Whether the recording let go of some of the seconds of a range whose every second the charts
-    /// would read.
-    pub(crate) fn files_seconds_let_go(&self) -> bool {
+    /// Whether the open Data table lacks what only single seconds tell since the recording let go
+    /// of them, so no shorter range finds it.
+    pub(crate) fn files_highest_let_go(&self) -> bool {
         self.files_chart_shown()
-            .is_some_and(|chart| chart.seconds_kept_from.is_some())
+            .is_some_and(|chart| chart.highest_kept_from.is_some())
     }
 
     /// The window the charts show for `window`, which is wider where the recording keeps ten
@@ -1002,13 +1003,16 @@ impl LiveDashboard {
         }
     }
 
-    /// Whether the recording let go of rows of single seconds the charts asked for over some of the
-    /// range shown.
-    pub(crate) fn files_rows_let_go(&self) -> bool {
-        let chart = self.files_chart_shown();
-        chart.is_some_and(|chart| {
-            let let_go = chart.graphed().let_go_until(&chart.panels_seconds);
-            let_go.is_some()
+    /// What is left over the range shown of the rows of single seconds the charts asked for, none
+    /// where the recording let go of none of them.
+    pub(crate) fn files_rows_kept(&self) -> Option<Kept> {
+        let chart = self.files_chart_shown()?;
+        let seconds = &chart.panels_seconds;
+        let first = chart.graphed().let_go_until(seconds)?;
+        Some(if first < seconds.end {
+            Kept::Since(first)
+        } else {
+            Kept::Nothing
         })
     }
 
@@ -1379,6 +1383,9 @@ pub(super) struct Page {
     /// The second the recording keeps the seconds of the charts' range from, where it let go of
     /// some that the charts would read, so they read spans of ten seconds. None where it kept all.
     seconds_kept_from: Option<u64>,
+    /// The second the recording keeps single seconds from, where no shorter range finds what only
+    /// they tell of the chart whose table the last read drew. None where one does.
+    highest_kept_from: Option<u64>,
     latest_name: Option<ReadingName>,
     latest_values: Vec<(Line, Option<f32>)>,
     /// Read exact seconds for the readouts when a chart uses summaries
@@ -1578,6 +1585,7 @@ impl Page {
             last_read: LastRead::Pending,
             newest_wall_ns: None,
             seconds_kept_from: None,
+            highest_kept_from: None,
             latest_name: None,
             latest_values: Vec::new(),
             app_colors: AppColors::default(),
@@ -1856,6 +1864,7 @@ impl FilesChart {
         panels: &mut [Rc<Panel>],
         (edges, view, seconds): (&[Points], &std::ops::Range<u64>, &std::ops::Range<u64>),
     ) -> Result<(), ReadError> {
+        self.highest_kept_from = self.draw_panels_highest_kept_from(seconds)?;
         let inspected = self.page.inspected.as_deref();
         let chart = apps.iter().find(|chart| Some(chart.id()) == inspected);
         let panel = panels
@@ -1876,8 +1885,38 @@ impl FilesChart {
         if let Some(exact) = &mut lookup {
             let reader = page.seconds_reader.get();
             reader.read_at(&page.recording, seconds.clone(), Level::Second, exact)?;
+            // The charts draw ten seconds a point over the longer of these ranges, so no read
+            // before this one asked for their seconds.
+            let let_go = exact.let_go_until(seconds);
+            if let_go.is_some() {
+                self.highest_kept_from = let_go;
+                return chart.put_highs(panel, &self.points, (edges, view));
+            }
         }
         chart.put_peaks(panel, &page.points, lookup.as_ref(), seconds)
+    }
+
+    /// The second the recording keeps single seconds from, where no zoom into wall seconds
+    /// `seconds` finds what only they tell of the chart whose table is open: it let go of some of a
+    /// range it would read whole, or of all of a longer one.
+    fn draw_panels_highest_kept_from(
+        &mut self,
+        seconds: &std::ops::Range<u64>,
+    ) -> Result<Option<u64>, ReadError> {
+        let page = &mut self.page;
+        if page.seconds_kept_from.is_some() {
+            return Ok(page.seconds_kept_from);
+        }
+        if page.inspected.is_none() || page.points.level() == Level::Second {
+            return Ok(None);
+        }
+
+        // The oldest go first, so where the last second has gone they all have.
+        let last = seconds.end - 1..seconds.end;
+        let mut points = Points::new(&[]);
+        let reader = page.seconds_reader.get();
+        reader.read_seconds(&page.recording, last.clone(), &mut points)?;
+        Ok(points.let_go_until(&last))
     }
 
     /// The wall seconds of the charts over wall seconds `seconds` that the page shows, `laid` as it

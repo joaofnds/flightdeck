@@ -349,7 +349,7 @@ impl LiveDashboard {
     /// Why no read finds the highest reading of a row left without one, none where one is on its
     /// way.
     fn chart_inspector_left_out(&self) -> Option<HighestLeftOut> {
-        if self.files_seconds_let_go() {
+        if self.files_highest_let_go() {
             return Some(HighestLeftOut::LetGo);
         }
         let view = self.view_window()?;

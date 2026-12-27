@@ -25,7 +25,7 @@ use crate::live_dashboards::EVERYTHING_ROUTE;
 use crate::live_graphs::Dashboard;
 use crate::live_hover::Target;
 use crate::live_let_go::{
-    HIGHEST_LET_GO, PROCESSES_LET_GO, SENSORS_LET_GO, SPLIT_LET_GO, processes_kept_since,
+    HIGHEST_LET_GO, Kept, PROCESSES_LET_GO, SENSORS_LET_GO, SPLIT_LET_GO, processes_kept_since,
 };
 use crate::live_projection::files_projection::tests::{
     appender_start, files_value, recording_path, tick_at,
@@ -189,6 +189,38 @@ impl Page {
                 page.board_table_note(),
             )
         })
+    }
+
+    /// Points at wall second `second` of the graph `id`, and gives whether the card there says that
+    /// the recording let go of what it draws.
+    fn point_at(&mut self, id: &str, second: u64) -> bool {
+        let position = self.of(|page| {
+            let plot = page.plots.placed(id).unwrap();
+            let seconds = &page.files_chart_shown().unwrap().panels_seconds;
+            let along = |second: u64| f32::from(u16::try_from(second - seconds.start).unwrap());
+            let along = along(second) / along(seconds.end);
+            gpui::point(plot.left() + plot.size.width * along, plot.center().y)
+        });
+        self.context
+            .simulate_mouse_move(position, None, Modifiers::none());
+        self.context.run_until_parked();
+        let note = format!("chart-tooltip-kept:{id}:{SPLIT_LET_GO}");
+        self.context.debug_bounds(note.leak()).is_some()
+    }
+
+    /// Shows a page of one graph, `used`, of what each App used of the processor without the whole
+    /// Mac's line.
+    fn show_apps_alone(&mut self) {
+        let described = serde_json::json!({
+            "graphs": [
+                {"id": "used", "title": "Apps", "reading": "cpu_ns", "by": "app"},
+            ],
+            "modules": [{"show": "used", "column": 0, "row": 0, "columns": 12, "rows": 6}],
+        });
+        self.page.update(&mut self.context, |page, cx| {
+            page.board_show(Dashboard::described(&described.to_string()).unwrap(), cx);
+        });
+        self.context.run_until_parked();
     }
 
     /// Opens the Data table of the graph `id`.
@@ -464,6 +496,53 @@ fn what_ten_seconds_leave_out_says_that_it_is_kept_for_a_day(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn a_graph_of_one_process_says_from_when_it_is_kept(cx: &mut TestAppContext) {
+    // Goal: a graph with a hole where the recording let go of what it draws says so beside its
+    // title and at the pointer, rather than that nothing was read or ran there.
+    // Method: single out Steady's process over both minutes, read its graph, then point at a
+    // second let go and at one kept, and read the graph over the minute let go alone.
+    let mut page = Page::over(cx, "let-go-since", NEXT_HOUR..NEXT_HOUR + 60);
+    page.processes();
+    let process = page.of(|page| {
+        let table = page.files_board_table().unwrap();
+        table.owners(TableList::Processes).unwrap()[0].key.clone()
+    });
+    page.page.update(&mut page.context, |page, cx| {
+        page.board_single(process, cx);
+    });
+    page.show(FIRST..NEXT_HOUR + 60);
+    let said = |page: &Page| {
+        page.of(|page| {
+            let chart = chart_said(page, "board-cpu");
+            [chart["reading"].clone(), chart["kept"].clone()]
+        })
+    };
+    let kept = serde_json::json!(Kept::Since(NEXT_HOUR).beside_title());
+
+    let over_both = said(&page);
+    let gone_note = page.point_at("board-cpu", FIRST + 27);
+    let at_gone = said(&page);
+    let kept_note = page.point_at("board-cpu", NEXT_HOUR + 27);
+    let at_kept = said(&page);
+    page.show(FIRST..NEXT_HOUR);
+    let over_gone = said(&page);
+
+    let average = "0.90 of 2 cores on average".into();
+    assert_eq!(over_both, [average, kept.clone()]);
+    assert_eq!(at_gone, [SPLIT_LET_GO.into(), kept.clone()]);
+    assert!(gone_note);
+    let span = board_span_text(&(NEXT_HOUR + 20..NEXT_HOUR + 30));
+    let at = format!("0.90 of 2 cores on average, {span}");
+    assert_eq!(at_kept, [at.into(), kept]);
+    assert!(!kept_note);
+    assert_eq!(
+        over_gone,
+        [serde_json::Value::Null, serde_json::Value::Null]
+    );
+    page.close();
+}
+
+#[gpui::test]
 fn a_search_past_the_first_day_says_how_far_back_processes_go(cx: &mut TestAppContext) {
     // Goal: a user who looks for a process never reads that none ran where the recording no longer
     // says.
@@ -515,17 +594,8 @@ fn the_data_table_says_that_the_highest_of_apps_together_is_kept_for_a_day(
     // than send the user to zoom for it.
     // Method: open the Data table of a graph by App that does not draw the whole Mac over the
     // minute let go and over the one kept, and read the row of all Apps.
-    let described = serde_json::json!({
-        "graphs": [
-            {"id": "used", "title": "Apps", "reading": "cpu_ns", "by": "app"},
-        ],
-        "modules": [{"show": "used", "column": 0, "row": 0, "columns": 12, "rows": 6}],
-    });
     let mut page = Page::over(cx, "let-go-data-apps", FIRST..NEXT_HOUR);
-    page.page.update(&mut page.context, |page, cx| {
-        page.board_show(Dashboard::described(&described.to_string()).unwrap(), cx);
-    });
-    page.context.run_until_parked();
+    page.show_apps_alone();
 
     page.open_table("used");
     let let_go = (page.table_highest("All apps"), page.table_notes());
@@ -535,6 +605,35 @@ fn the_data_table_says_that_the_highest_of_apps_together_is_kept_for_a_day(
     let said = vec![HIGHEST_LET_GO.to_owned()];
     assert_eq!(let_go, (("Not kept".to_owned(), None), said));
     assert_eq!(kept, (("1.8".to_owned(), Some(NEXT_HOUR + 9)), vec![]));
+    page.close();
+}
+
+#[gpui::test]
+fn the_data_table_finds_the_highest_over_most_of_an_hour_past_its_first_day(
+    cx: &mut TestAppContext,
+) {
+    // Goal: a range whose graphs draw ten seconds a point whether or not its seconds have gone
+    // never names the highest of the seconds left as that of all of it.
+    // Method: over forty minutes that end with the minute let go, and over forty that end with the
+    // one kept, in which Steady reads as much, open the Data table of a graph by App. A run's
+    // first tick has no rate, so what its first ten seconds read at most is a least.
+    let mut page = Page::over(cx, "let-go-forty", NEXT_HOUR - 2_400..NEXT_HOUR);
+    page.show_apps_alone();
+    page.open_table("used");
+    let read = |page: &Page| {
+        let highest = ["Steady", "All apps"].map(|name| page.table_highest(name));
+        (highest, page.table_notes())
+    };
+
+    let gone = read(&page);
+    page.show(NEXT_HOUR + 60 - 2_400..NEXT_HOUR + 60);
+    let reaching_past = read(&page);
+
+    let steady = ("≥ 1.8".to_owned(), Some(FIRST + 9));
+    let together = ("Not kept".to_owned(), None);
+    let said = vec![HIGHEST_LET_GO.to_owned()];
+    assert_eq!(gone, ([steady, together], said));
+    assert_eq!(reaching_past, gone);
     page.close();
 }
 
@@ -553,6 +652,28 @@ fn the_ends_of_a_range_past_its_first_day_count_toward_its_highest(cx: &mut Test
     let (_, written) = page.highest_of("board-disk", "Steady");
     let (_, graphics) = page.highest_of("board-temperature", "Graphics");
     assert_eq!([written, graphics], [Some(FIRST + 20); 2]);
+    page.close();
+}
+
+#[gpui::test]
+fn the_data_table_never_sends_the_user_to_zoom_for_what_has_gone(cx: &mut TestAppContext) {
+    // Goal: a long range says that zooming finds the highest of what adds Apps up only where it
+    // does, which is not past the recording's first day.
+    // Method: open the Data table of a graph by App over two hours that end with the minute let
+    // go, and over those that end with the one kept.
+    let mut page = Page::over(cx, "let-go-long", NEXT_HOUR - 7_200..NEXT_HOUR);
+    page.show_apps_alone();
+    page.open_table("used");
+    let gone = (page.table_highest("All apps"), page.table_notes());
+
+    page.show(NEXT_HOUR + 60 - 7_200..NEXT_HOUR + 60);
+    let kept = (page.table_highest("All apps"), page.table_notes());
+
+    let said = vec![HIGHEST_LET_GO.to_owned()];
+    assert_eq!(gone, (("Not kept".to_owned(), None), said));
+    let zoom = "Zoom to an hour or less to find the highest of every row.";
+    let said = vec![zoom.to_owned()];
+    assert_eq!(kept, (("Not looked up".to_owned(), None), said));
     page.close();
 }
 

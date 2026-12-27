@@ -15,8 +15,33 @@ pub(crate) const HIGHEST_LET_GO: &str = "The highest of some rows is kept for on
 /// Said where the recording keeps the processes of the last part of a range alone, which begins at
 /// wall second `first`.
 pub(crate) fn processes_kept_since(first: u64) -> String {
+    format!("{PROCESSES_LET_GO}, here since {}", since(first))
+}
+
+/// What is left of a range, of what only single seconds tell, where the recording let go of some.
+#[derive(Clone, Copy)]
+pub(crate) enum Kept {
+    Nothing,
+    /// The part that begins at this wall second.
+    Since(u64),
+}
+
+impl Kept {
+    /// What stands beside the title of a graph that draws some of the range, or some of its lines
+    /// over all of it.
+    pub(crate) fn beside_title(self) -> String {
+        match self {
+            Self::Nothing => SPLIT_LET_GO.into(),
+            Self::Since(first) => format!("Kept since {}", since(first)),
+        }
+    }
+}
+
+/// Wall second `first` as a time, with its day where that is not today.
+fn since(first: u64) -> String {
     let time = clock(first, true);
-    let day = other_day(first, today_or(first));
-    let since = day.map_or_else(|| time.clone(), |day| format!("{day} {time}"));
-    format!("{PROCESSES_LET_GO}, here since {since}")
+    match other_day(first, today_or(first)) {
+        Some(day) => format!("{day} {time}"),
+        None => time,
+    }
 }

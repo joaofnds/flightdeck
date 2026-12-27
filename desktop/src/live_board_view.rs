@@ -31,7 +31,7 @@ use crate::live_controls::{Ground, Lit};
 use crate::live_dashboard::{LOADING, LiveDashboard, Wanted};
 use crate::live_dashboards::Shipped;
 use crate::live_graphs::{Drawing, Graph, NamedReading, Split};
-use crate::live_let_go::{PROCESSES_LET_GO, SPLIT_LET_GO};
+use crate::live_let_go::{Kept, PROCESSES_LET_GO, SPLIT_LET_GO};
 use crate::live_plot::{Look, Shown};
 use crate::live_projection::BOARD_PANELS_MAX;
 use crate::live_simple::Part;
@@ -80,6 +80,8 @@ const LEVELS: [&str; 2] = ["Super", "Performance"];
 struct ChartText {
     /// The whole chart's reading, none where each line has its own in the key.
     reading: Option<String>,
+    /// How much of the range the recording keeps what the chart splits for, where it is not all.
+    kept: Option<String>,
     keys: Vec<KeyText>,
     /// What macOS says of the same resource that the chart does not draw, as the row under the
     /// chart gives it.
@@ -360,7 +362,7 @@ impl LiveDashboard {
         if !self.board_unread(panel) {
             return None;
         }
-        if self.board_let_go(&panel.id) {
+        if self.board_kept(&panel.id).is_some() {
             let alone = self.board_singled().and_then(Wanted::of);
             let alone = alone.filter(|_| panel.board.alone);
             return Some(alone.map_or(SPLIT_LET_GO, |_| PROCESSES_LET_GO));
@@ -370,10 +372,28 @@ impl LiveDashboard {
         Some(if absent { NOT_RUNNING } else { "No readings" })
     }
 
-    /// Whether the recording let go of what the graph `id` splits over some of the range shown.
-    fn board_let_go(&self, id: &str) -> bool {
+    /// What is left over the range shown of what the graph `id` splits, none where the recording
+    /// let go of none of it.
+    fn board_kept(&self, id: &str) -> Option<Kept> {
         let question = self.board_graphs().split(id).and_then(Split::question);
-        question.is_some_and(|question| question.asks_rows()) && self.files_rows_let_go()
+        if !question?.asks_rows() {
+            return None;
+        }
+
+        self.files_rows_kept()
+    }
+
+    /// Whether the recording let go of what the graph `id` splits where its readings are taken: at
+    /// the second the user named, or over the range.
+    fn board_let_go(&self, id: &str) -> bool {
+        match self.board_kept(id) {
+            None => false,
+            Some(Kept::Nothing) => true,
+            Some(Kept::Since(first)) => {
+                let target = self.reading_target().filter(|_| self.board_second_named());
+                target.is_some_and(|target| target.second < first)
+            }
+        }
     }
 
     fn board_chart(
@@ -549,9 +569,12 @@ impl LiveDashboard {
         let Some(series) = panel.lines.get(line).filter(|_| panel.board.alone) else {
             return false;
         };
+        if self.board_let_go(&panel.id) {
+            return false;
+        }
         if self.board_averages() {
             let read = series.unread() || series.values.iter().any(Option::is_some);
-            return !series.absent.is_empty() && !read && !self.board_let_go(&panel.id);
+            return !series.absent.is_empty() && !read;
         }
         if let Some(now) = self.files_board_now(&panel.id, &series.name) {
             let newest = now.values.len().checked_sub(1);
@@ -571,20 +594,9 @@ impl LiveDashboard {
         let keyed = keyed(panel);
         let awaits = self.board_awaits(&panel.id);
         let value = |line| self.board_value(panel, line, index);
-        let reading = match keyed {
-            _ if panel.lines.is_empty() || awaits => None,
-            Keyed::Alone => Some(match value(0) {
-                None => self.board_unread_when(panel, format.reading(None)),
-                read => self.board_whole_when(panel, format.reading(read)),
-            }),
-            Keyed::Singled if self.board_absent(panel, 0, index) => {
-                Some(self.board_unread_when(panel, NOT_RUNNING.into()))
-            }
-            Keyed::Singled => Some(self.board_whole(panel, value(0))),
-            Keyed::Stacked(_) => Some(self.board_whole(panel, value(panel.lines.len() - 1))),
-            Keyed::Cores => Some(self.board_levels_reading(panel, index)),
-            Keyed::Layered | Keyed::Mirrored | Keyed::Crossing(_) | Keyed::States => None,
-        };
+        let kept = self
+            .board_kept(&panel.id)
+            .filter(|_| !awaits && !self.board_unread(panel));
         let named = match keyed {
             // Dashes beside the names would say that nothing was read of them.
             _ if awaits => Vec::new(),
@@ -616,7 +628,10 @@ impl LiveDashboard {
             keys.reverse();
         }
         ChartText {
-            reading,
+            reading: self
+                .board_chart_text_reading(panel, index)
+                .filter(|_| !awaits),
+            kept: kept.map(Kept::beside_title),
             keys,
             facts: self
                 .board_chart_facts(self.board_graph(&panel.id))
@@ -632,6 +647,35 @@ impl LiveDashboard {
                 && !self.board_singles(&panel.id)
                 && !panel.lines.is_empty()
                 && !awaits,
+        }
+    }
+
+    /// The one reading beside the title of `panel` at its point `index`, none where each of its
+    /// lines has its own.
+    fn board_chart_text_reading(&self, panel: &Panel, index: Option<usize>) -> Option<String> {
+        let format = self.board_chart_format(panel);
+        let value = |line| self.board_value(panel, line, index);
+        let let_go = self.board_let_go(&panel.id);
+        if panel.lines.is_empty() || (let_go && self.board_unread(panel)) {
+            return None; // The plot says why it is empty.
+        }
+
+        match keyed(panel) {
+            Keyed::Singled if let_go => Some(SPLIT_LET_GO.into()),
+            Keyed::Stacked(_) if let_go && value(panel.lines.len() - 1).is_none() => {
+                Some(SPLIT_LET_GO.into())
+            }
+            Keyed::Alone => Some(match value(0) {
+                None => self.board_unread_when(panel, format.reading(None)),
+                read => self.board_whole_when(panel, format.reading(read)),
+            }),
+            Keyed::Singled if self.board_absent(panel, 0, index) => {
+                Some(self.board_unread_when(panel, NOT_RUNNING.into()))
+            }
+            Keyed::Singled => Some(self.board_whole(panel, value(0))),
+            Keyed::Stacked(_) => Some(self.board_whole(panel, value(panel.lines.len() - 1))),
+            Keyed::Cores => Some(self.board_levels_reading(panel, index)),
+            Keyed::Layered | Keyed::Mirrored | Keyed::Crossing(_) | Keyed::States => None,
         }
     }
 
@@ -947,6 +991,10 @@ impl LiveDashboard {
             .children(
                 self.board_tooltip_highest(panel, second)
                     .map(|text| tooltip_note((panel, "highest"), text)),
+            )
+            .children(
+                self.board_let_go(&panel.id)
+                    .then(|| tooltip_note((panel, "kept"), SPLIT_LET_GO.into())),
             );
 
         self.tooltip_overlay(fraction?, tooltip).into()
@@ -1084,6 +1132,7 @@ impl LiveDashboard {
                     "points": width.and_then(|width| averages_text(panel, width)),
                     "whole_mac": text.whole_mac,
                     "notice": self.board_chart_notice(panel),
+                    "kept": text.kept,
                 })
             })
             .collect::<Vec<_>>();
@@ -1263,6 +1312,11 @@ fn board_heading(
         .text_size(px(KEY_TEXT_SIZE));
     let trailing = trailing.text_color(rgb(ink::LABEL));
     let fits = |note: &String| note_fits(panel, text, (note, room));
+    if let Some(kept) = &text.kept {
+        let note = Some(kept.clone()).filter(fits);
+        let selector = format!("board-kept:{}:{kept}", panel.id);
+        return heading.child(trailing.children(note).debug_selector(move || selector));
+    }
     if text.whole_mac {
         // Beside graphs of one App, this one's readings would be taken for that App's.
         let note = Some("Whole Mac".to_owned()).filter(fits);
