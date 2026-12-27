@@ -142,7 +142,6 @@ pub(crate) fn admit(tracker: &mut Tracker, input: EventObservation) {
         &mut tracker.events,
         room,
         &mut tracker.counts,
-        &mut tracker.event_scratch,
         kind,
         |event| {
             *event = input;

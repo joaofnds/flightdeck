@@ -318,7 +318,6 @@ pub struct Tracker {
     event_room: usize,
     sample_max: usize,
     stream: Option<Box<stream::Capture>>,
-    event_scratch: EventObservation,
     exit_diagnostics: ExitDiagnostics,
     counts: Counts,
     /// The newest pid the tracker knows macOS handed out, which a walk starts past.
@@ -672,7 +671,6 @@ impl Tracker {
             sample_max: limits.events_per_tick_max,
             stream: None,
             event_room: limits.events_per_tick_max,
-            event_scratch: EventObservation::EMPTY,
             exit_diagnostics: ExitDiagnostics::default(),
             counts: Counts::default(),
             newest: 0,
@@ -918,9 +916,10 @@ impl Tracker {
         self.event_room = room.min(self.sample_max);
 
         let kept = self.events.len().min(self.event_room);
-        for dropped in self.events.drain(kept..) {
+        for dropped in &self.events[kept..] {
             count_dropped(&mut self.counts, EventKind::of(&dropped.event));
         }
+        self.events.truncate(kept);
     }
 
     pub fn drain_observations(&mut self) -> std::vec::Drain<'_, EventObservation> {
@@ -1173,7 +1172,6 @@ impl Tracker {
                     &mut self.events,
                     room,
                     &mut self.counts,
-                    &mut self.event_scratch,
                     EventKind::Start,
                     |observation| {
                         observation.event = Event::Start {
@@ -1224,7 +1222,6 @@ impl Tracker {
                     &mut self.events,
                     room,
                     &mut self.counts,
-                    &mut self.event_scratch,
                     EventKind::Exit,
                     |observation| {
                         read_exits_acquire(
@@ -1336,7 +1333,6 @@ impl Tracker {
             (&self.eventlist[..count], first),
             &mut self.events,
             room,
-            &mut self.event_scratch,
             &mut self.counts,
             &mut self.exits,
             |pid, notice| {
@@ -1515,7 +1511,6 @@ fn follow_until_handle(
     (eventlist, first): (&[Kevent], usize),
     events: &mut Vec<EventObservation>,
     room: usize,
-    scratch: &mut EventObservation,
     counts: &mut Counts,
     exits: &mut Vec<usize>,
     mut note_exit: impl FnMut(i32, &Kevent) -> io::Result<()>,
@@ -1545,19 +1540,12 @@ fn follow_until_handle(
 
             let pid = pid_of(event.ident)?;
             if event.fflags & NOTE_EXEC != 0 {
-                record(
-                    events,
-                    room,
-                    counts,
-                    scratch,
-                    EventKind::Exec,
-                    |observation| {
-                        observation.event = Event::Exec { pid };
-                        observation.identity.pid = pid;
-                        observation.identity.creation = EventCreation::NotApplicable;
-                        Ok(())
-                    },
-                )?;
+                record(events, room, counts, EventKind::Exec, |observation| {
+                    observation.event = Event::Exec { pid };
+                    observation.identity.pid = pid;
+                    observation.identity.creation = EventCreation::NotApplicable;
+                    Ok(())
+                })?;
             }
             if event.fflags & NOTE_EXIT != 0 {
                 note_exit(pid, event)?;
@@ -1605,14 +1593,12 @@ fn submit_watches_receipts(
     Ok(())
 }
 
-/// Acquires only observations the tick can retain, at most `room` of them. Scratch never
-/// enters the retained list until acquisition succeeds, so an error cannot expose a partial
-/// observation.
+/// Fill the reserved slot in place and discard it if acquisition fails, so the caller
+/// never sees a partial observation.
 fn record(
     events: &mut Vec<EventObservation>,
     room: usize,
     counts: &mut Counts,
-    scratch: &mut EventObservation,
     kind: EventKind,
     acquire: impl FnOnce(&mut EventObservation) -> io::Result<()>,
 ) -> io::Result<()> {
@@ -1624,10 +1610,15 @@ fn record(
         return Ok(());
     }
 
-    acquire(scratch)?;
-    record_assert_alignment(scratch);
-    assert!(EventKind::of(&scratch.event) == kind);
-    events.push(std::mem::replace(scratch, EventObservation::EMPTY));
+    let retained = events.len();
+    let observation = events.push_mut(EventObservation::EMPTY);
+    if let Err(error) = acquire(observation) {
+        events.truncate(retained);
+        return Err(error);
+    }
+
+    record_assert_alignment(observation);
+    assert!(EventKind::of(&observation.event) == kind);
 
     Ok(())
 }
@@ -1969,9 +1960,8 @@ pub(crate) mod tests {
         let room = events.capacity();
         let observation = event.into();
         let kind = EventKind::of(&observation.event);
-        let mut scratch = EventObservation::EMPTY;
-        record(events, room, counts, &mut scratch, kind, |scratch| {
-            *scratch = observation;
+        record(events, room, counts, kind, |slot| {
+            *slot = observation;
             Ok(())
         })
         .unwrap();
@@ -2195,13 +2185,11 @@ pub(crate) mod tests {
         let mut events = Vec::with_capacity(EVENTS_PER_WAIT_MAX);
         let mut counts = Counts::default();
         let mut exits = Vec::with_capacity(EVENTS_PER_WAIT_MAX);
-        let mut scratch = EventObservation::EMPTY;
 
         let wake = follow_until_handle(
             (eventlist, 0),
             &mut events,
             EVENTS_PER_WAIT_MAX,
-            &mut scratch,
             &mut counts,
             &mut exits,
             |_, _| Ok(()),

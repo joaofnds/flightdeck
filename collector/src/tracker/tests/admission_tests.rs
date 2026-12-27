@@ -74,7 +74,6 @@ fn admit(tracker: &mut Tracker, event: Event) {
         &mut tracker.events,
         tracker.event_room,
         &mut tracker.counts,
-        &mut tracker.event_scratch,
         EventKind::of(&event),
         |observation| {
             *observation = event.into();
@@ -309,7 +308,6 @@ fn counts_a_rejected_acquisition_without_invoking_it() {
     // Goal: a full event store skips acquisition, including its possible error.
     // Method: offer a counted failing acquisition while the only slot is occupied.
     let mut events = tests::full_event_list();
-    let mut scratch = EventObservation::EMPTY;
     let mut counts = Counts::default();
     let mut acquisitions = 0;
     let room = events.capacity();
@@ -318,7 +316,6 @@ fn counts_a_rejected_acquisition_without_invoking_it() {
         &mut events,
         room,
         &mut counts,
-        &mut scratch,
         EventKind::Start,
         |_observation| {
             acquisitions += 1;
@@ -341,10 +338,9 @@ fn counts_a_rejected_acquisition_without_invoking_it() {
 #[test]
 fn keeps_a_partial_failed_acquisition_out_of_retained_observations() {
     // Goal: an acquisition error exposes no partial record and counts no overflow.
-    // Method: fill scratch partially, then return an error with one retained slot still free.
+    // Method: fill the last slot partially and return an error with an earlier event retained.
     let mut events = Vec::with_capacity(2);
     events.push(Event::Exec { pid: 1 }.into());
-    let mut scratch = EventObservation::EMPTY;
     let mut counts = Counts::default();
     let room = events.capacity();
 
@@ -352,7 +348,6 @@ fn keeps_a_partial_failed_acquisition_out_of_retained_observations() {
         &mut events,
         room,
         &mut counts,
-        &mut scratch,
         EventKind::Start,
         |observation| {
             observation.event = Event::Start {
