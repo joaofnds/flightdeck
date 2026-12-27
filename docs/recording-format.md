@@ -2088,17 +2088,13 @@ The name avoids `recording`, which names a module of the collector, `collector/s
 
 ## Open questions
 
-1. **Whether each second's record is compressed.** Uncompressed, the writes pass the 4 GiB budget
-   above about 1,090 processes under a heavy build. Recommendation: compress from the start, and
-   drop it only if an hour of a heavy build at this Mac's process count measures well under the
-   budget without it.
-2. **The sealed size under a heavy build.** Computed under Sizes, it comes to about 1.65 GB a day
-   against 1.5, and generated files of 1,000 processes, 60% of them changing, to 1.81 GB, 1.56 GB
-   of it minute files, whose random values compress worse than real counters. *Measured* on an
-   hour of heavy builds, a day keeps 1.34 GB before each App's seconds, and about 1.41 to 1.43 GB
-   with them, *estimated* from the 10.2% of a minute they took under a quarter hour of heavy builds
-   (Sizes). Neither heavy run reached 1,000 processes. Recommendation: leave the five-minute span
-   unbuilt, and bring it to the owner only if a heavy day measures past the budget.
+1. **Whether each second's record is compressed.** Settled: each piece of a record is one zstd frame
+   at level 1. Uncompressed, the seconds of a heavy build and the sealed files would pass the 4 GiB
+   budget of writes above about 1,300 processes, *computed* from Sizes, and this Mac ran 1,285 on
+   2026-12-23.
+2. **The sealed size under a heavy build.** Settled: with each reading kept in [steps](#steps), a
+   day of this Mac with builds running for about half of it takes 0.29 GB (Sizes), against a budget
+   of 1.5. The five-minute span stays unbuilt.
 3. **The program dictionary against the 64 MiB cap.** Settled: the dictionary gives back at each
    new open file what the run no longer names, within a 16 MiB arena.
 4. **Cold reads.** Threads settled, targets on a real day open. On generated files, under Reading

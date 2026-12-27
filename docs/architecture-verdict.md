@@ -35,7 +35,7 @@ I wrote my limits before opening the two earlier reviews. "Project" is the limit
 | Memory, window closed | 150 MiB | 512 MiB | 205 MiB | Fails mine, passes the project's |
 | CPU, window open | 10% in all | 3% for the desktop | Desktop 2.4%, or 6.7% on the one-minute view. The recorder adds 4.3% | The one-minute view fails both |
 | Memory, window open | 300 MiB in all | 416 MiB for the desktop | Desktop 300 to 400 MiB, 803 with App histories | Fails mine, fails the project's in heavy use |
-| Storage per day | 250 MiB | 1.5 GB | 1.95 GB over a real day at about 1,285 processes, on 23 December. Generated 1,000 processes 1.7 GB | Fails both |
+| Storage per day | 250 MiB | 1.5 GB | 0.29 GB over a real day with builds running for about half of it, on 27 December. It was 1.95 GB over one of about 1,285 processes on 23 December | Fails mine, passes the project's |
 | Reading to screen | 200 ms | none | 16 ms after it is saved | Pass |
 | Change range, page or second | 100 ms | 100 ms | 4 to 36 ms, timed before the new readings arrived. Other pages over a week 15 to 122 ms, App histories 132 to 241 ms, process search 245 ms | See below |
 | Reopen the window | 300 ms | 150 ms | 87 to 138 ms | Pass |
