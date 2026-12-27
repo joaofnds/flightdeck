@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use super::apps::FileOwners;
-use super::{Points, Question, Reader};
+use super::{Points, Question, Reader, ReadingName};
 use crate::ReadError;
 use crate::level::Level;
 
@@ -40,25 +40,32 @@ impl Reader {
 
 impl Points {
     /// The first of wall seconds `seconds` after those held, none where a read has to take them
-    /// all: where the range did not slide on from the one held, and where the last read lost
-    /// something, which the next may find.
+    /// all, as where the range did not slide on from the one held.
     fn onward_from(&self, seconds: &Range<u64>) -> Option<u64> {
+        let first = self.goes_on_from()?.wall_second.strict_add(1);
+        let slides =
+            self.seconds.start <= seconds.start && seconds.start < first && first < seconds.end;
+        slides.then_some(first)
+    }
+
+    /// The newest reading held, which what comes after it can join. None where these hold none,
+    /// and where the last read lost something, which the next may find.
+    #[must_use]
+    pub fn goes_on_from(&self) -> Option<ReadingName> {
         let newest = self.places.last()?.name();
-        let first = newest.wall_second.strict_add(1);
-        let slides = self.level == Level::Second
-            && self.seconds.start <= seconds.start
-            && seconds.start < first
-            && first < seconds.end;
-        let whole = self.holds_owners() && !self.incomplete() && !self.different_facts;
+        let whole = self.level == Level::Second
+            && self.holds_owners()
+            && !self.incomplete()
+            && !self.different_facts;
         let every_second = self
             .questions
             .iter()
             .all(|asked| asked.takes_every_second());
-        (slides && whole && every_second).then_some(first)
+        (whole && every_second).then_some(newest)
     }
 
     /// Points that ask what these do of wall seconds `seconds` alone.
-    fn onward(&self, seconds: Range<u64>) -> Self {
+    pub(super) fn onward(&self, seconds: Range<u64>) -> Self {
         let questions = self.questions.iter();
         let within = |asked: &Arc<Question>| {
             let asked = Question::clone(asked);
@@ -83,7 +90,7 @@ impl Points {
 
     /// Lets go of what comes before wall seconds `seconds` and takes in `later`, which `onward`
     /// asked of the seconds after those held.
-    fn slide(&mut self, mut later: Self, seconds: Range<u64>) {
+    pub(super) fn slide(&mut self, mut later: Self, seconds: Range<u64>) {
         let before = self
             .places
             .partition_point(|place| place.name().wall_second < seconds.start);

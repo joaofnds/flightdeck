@@ -147,6 +147,164 @@ mod each_core {
     }
 }
 
+mod the_seconds_a_graph_takes {
+    use super::*;
+
+    const NONE: [u64; 0] = [];
+
+    /// A recorder that told of `ticks`, and of what the Apps did in all of them but
+    /// `lost`, which the pipe had no room for.
+    fn told_of(ticks: impl IntoIterator<Item = u64>, lost: &[u64]) -> Recent {
+        let mut recent = Recent::default();
+        for tick in ticks {
+            recent.take(Duration::ZERO, &readings(tick, &[]));
+            if !lost.contains(&tick) {
+                recent.take_apps(&apps(tick));
+            }
+        }
+        recent
+    }
+
+    fn apps(tick: u64) -> Apps {
+        line(&format!("{tick} 1000000000 0 0"))
+    }
+
+    fn line(told: &str) -> Apps {
+        Apps::parse(&format!("apps 1 {told}")).unwrap()
+    }
+
+    /// A second that three lines tell of.
+    const LINES_OF_ONE: [&str; 3] = [
+        "1 1000000000 4 9 a:90 b:80",
+        "1 1000000000 4 9 c:20",
+        "1 1000000000 4 9 d:12",
+    ];
+
+    /// The Apps of a second and what the others did, by `lines` in the order they came.
+    fn worked(lines: &[&str]) -> Option<(Vec<u64>, i64)> {
+        let mut recent = Recent::default();
+        recent.take(Duration::ZERO, &readings(1, &[]));
+        for told in lines {
+            recent.take_apps(&line(told));
+        }
+        let told = recent.last(1, 1).pop()?.apps;
+        let apps = told.apps.iter().map(|(app, _)| app.0);
+        Some((apps.collect(), told.others_ns))
+    }
+
+    #[test]
+    fn have_the_apps_of_all_their_lines() {
+        assert_eq!(worked(&LINES_OF_ONE), Some((vec![10, 11, 12, 13], 9)));
+    }
+
+    #[test]
+    fn are_none_without_their_first_line() {
+        assert_eq!(worked(&LINES_OF_ONE[1..]), None);
+    }
+
+    #[test]
+    fn are_none_until_their_last_line_came() {
+        assert_eq!(worked(&LINES_OF_ONE[..2]), None);
+    }
+
+    #[test]
+    fn take_no_more_apps_than_they_have() {
+        let [first, ..] = LINES_OF_ONE;
+        let mut lines = LINES_OF_ONE.to_vec();
+        lines.push(first);
+
+        assert_eq!(worked(&lines), Some((vec![10, 11, 12, 13], 9)));
+    }
+
+    /// The ticks of the last three seconds of `recent` up to `tick`.
+    fn last(recent: &Recent, tick: u64) -> Vec<u64> {
+        let told = recent.last(tick, 3);
+        told.iter().map(|told| told.readings.tick).collect()
+    }
+
+    #[test]
+    fn are_the_last_ones() {
+        assert_eq!(last(&told_of(1..=9, &[]), 9), [7, 8, 9]);
+    }
+
+    #[test]
+    fn are_all_before_as_many_were_told() {
+        assert_eq!(last(&told_of(1..=2, &[]), 2), [1, 2]);
+    }
+
+    #[test]
+    fn are_those_after_one_that_was_not_told_whole() {
+        assert_eq!(last(&told_of(1..=9, &[7]), 9), [8, 9]);
+    }
+
+    #[test]
+    fn are_those_after_a_tick_the_recorder_missed() {
+        assert_eq!(last(&told_of([1, 2, 4, 5], &[]), 5), [4, 5]);
+    }
+
+    #[test]
+    fn are_those_after_a_missed_tick_that_a_clock_set_back_hides() {
+        let mut recent = told_of(1..=2, &[]);
+        let next = Readings {
+            tick: 4,
+            ..readings(3, &[])
+        };
+        recent.take(Duration::ZERO, &next);
+        recent.take_apps(&apps(4));
+
+        assert_eq!(last(&recent, 4), [4]);
+    }
+
+    #[test]
+    fn are_none_while_the_newest_is_not_told_whole() {
+        assert_eq!(last(&told_of(1..=9, &[9]), 9), NONE);
+    }
+
+    #[test]
+    fn are_none_while_the_newest_written_is_yet_to_be_told() {
+        // The recorder says that it wrote a tick before it tells what the tick read.
+        assert_eq!(last(&told_of(1..=9, &[]), 10), NONE);
+    }
+
+    #[test]
+    fn are_those_after_a_clock_that_was_set() {
+        let mut recent = told_of(1..=2, &[]);
+        let set = Readings {
+            wall_second: 1_796_119_900,
+            ..readings(3, &[])
+        };
+        recent.take(Duration::ZERO, &set);
+        recent.take_apps(&apps(3));
+
+        assert_eq!(last(&recent, 3), [3]);
+    }
+
+    #[test]
+    fn are_those_the_clock_named_once() {
+        // Set back by three seconds at tick 6, it names those of ticks 3 to 5 again.
+        let mut recent = told_of(1..=5, &[]);
+        for tick in 6..=10 {
+            let set = Readings {
+                tick,
+                ..readings(tick - 3, &[])
+            };
+            recent.take(Duration::ZERO, &set);
+            recent.take_apps(&apps(tick));
+        }
+
+        assert_eq!(last(&recent, 8), NONE);
+        assert_eq!(last(&recent, 10), [9, 10]);
+    }
+
+    #[test]
+    fn go_once_no_graph_reaches_back_to_them() {
+        let recent = told_of(1..=HELD_SECONDS + 5, &[]);
+
+        let held = usize::try_from(HELD_SECONDS).unwrap();
+        assert_eq!(recent.last(HELD_SECONDS + 5, held + 1).len(), held);
+    }
+}
+
 mod what_was_told {
     use super::*;
 

@@ -6,6 +6,7 @@ use std::io::{self, BufRead, BufReader, Read};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
+use std::rc::Rc;
 use std::sync::mpsc::{Receiver, SyncSender, TryRecvError};
 use std::time::{Duration, Instant};
 
@@ -179,7 +180,7 @@ impl RecordingProcess {
         self.policy.progress()
     }
 
-    pub fn recent(&self) -> Option<&crate::menu_bar_recent::Recent> {
+    pub fn recent(&self) -> Option<&Rc<crate::menu_bar_recent::Recent>> {
         self.policy.recent(self.observed)
     }
 

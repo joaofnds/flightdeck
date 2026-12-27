@@ -869,6 +869,20 @@ mod the_last_seconds {
     }
 
     #[test]
+    fn hold_what_the_apps_did() {
+        // Goal: the menu bar draws the Apps without reading the files.
+        // Method: tell of one second as the recorder does, its Apps after its readings.
+        let mut policy = running_since(Duration::ZERO);
+        policy.told(SECOND, READ);
+        policy.told(SECOND, "apps 1 7 1000000000 1 5 00000000000000ab:900");
+
+        let told = policy.recent(SECOND).unwrap().last(7, 1);
+
+        assert_eq!(told[0].apps.others_ns, 5);
+        assert_eq!(told[0].apps.apps.len(), 1);
+    }
+
+    #[test]
     fn stand_for_nothing_once_the_process_falls_silent() {
         // Goal: the menu bar never shows an old second as now.
         // Method: tell of one second and ask for it more than five seconds on.

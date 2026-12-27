@@ -161,12 +161,20 @@ Once nothing was told for five seconds they show that nobody reads the Mac. Each
 [layer](../desktop/src/menu_bar_strip.rs) that changes alone, since macOS draws a menu bar button
 whole wherever its picture or its text changes.
 
-Its graphs, and the parts of the Apps in a bar, come from the live recording's files. The item reads
-them when the recorder has written the last second of the graphs' next points, and macOS moves the
-graphs in between ([Decision 6](chart-research.md#decisions)). For a new user that is once every ten
-seconds. It is less often, down to once every 40, where the user has several graphs by App or a
-point stands for more seconds, and never where they have neither a graph nor a bar by App. Each read
-takes only the seconds after those it holds from the files
+Its graphs, and the parts of the Apps in a bar, take
+[the same lines](../desktop/src/live_minutes_told.rs) where the recorder tells all they draw, which
+is each reading of the whole Mac and the processor by App. They are drawn when it has told the last
+second of their next points, once every five seconds for a new user, and macOS moves them in between
+([Decision 6](chart-research.md#decisions)). Each draw keeps the seconds held that are still in
+reach and takes in those told since. The app reads the live recording's files for the first draw, and
+again only where the lines fall short: after a second it did not hear all of, over seconds that a
+clock set back names twice, and for a new App large enough to draw, since the recorder names an App
+by a hash and the files alone have its path.
+
+Memory, power and disk by App come from the files alone, and where the user has one of them, so does
+every graph. With one graph by App, the processor's counted, they are read once every ten seconds,
+and less often with more or where a point stands for more seconds, down to once every 40. Each read
+takes only the seconds after those it holds
 ([`onward.rs`](../recording_files/src/read/onward.rs)). The menu bar and the window read one set of
 App colors.
 

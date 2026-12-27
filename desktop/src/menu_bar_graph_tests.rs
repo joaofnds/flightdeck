@@ -21,7 +21,7 @@ fn read_choice(
     let path = recording_path(label);
     append(&Recording::open(&path).unwrap());
     let mut reader = GraphReader::new(path, AppColors::default(), Wanted::of(choice).unwrap());
-    reader.read(end).unwrap()
+    reader.read(end, &[]).unwrap()
 }
 
 /// Reads the graph a new user has, the processor's by App.
@@ -71,7 +71,7 @@ fn stated(label: &str, usage: &str, apps: &[(&str, u32)]) -> PathBuf {
 /// The graphs of `choice` from what `stated` wrote at `path`.
 fn read_stated(path: PathBuf, choice: &Choice) -> GraphRead {
     let mut reader = GraphReader::new(path, AppColors::default(), Wanted::of(choice).unwrap());
-    reader.read(FIRST + 12).unwrap().unwrap()
+    reader.read(FIRST + 12, &[]).unwrap().unwrap()
 }
 
 /// The Apps that have a layer of their own in the one graph of `read`.
@@ -95,7 +95,7 @@ fn it_stacks_the_apps_in_the_colors_they_have_in_the_window() {
     let wanted = Wanted::of(&Choice::default()).unwrap();
     let mut reader = GraphReader::new(path, window.elsewhere(), wanted);
 
-    let read = reader.read(FIRST + 12).unwrap().unwrap();
+    let read = reader.read(FIRST + 12, &[]).unwrap().unwrap();
 
     let lines = panel(&read).lines.iter();
     let apps = lines.filter(|line| line.legend_id.is_some());
@@ -340,43 +340,65 @@ mod a_choice {
             .is_multiple_of(wanted.point_seconds())
     }
 
-    /// How often the graphs of a choice that has `readings` by App are read.
+    /// How often the graphs of a choice that has `readings` by App are read, beside one that has
+    /// none.
     fn every_seconds(readings: &[Reading]) -> u64 {
+        Wanted::of(&by_app(readings)).unwrap().every_seconds()
+    }
+
+    /// A choice with a graph of each of `readings` by App beside one of the graphics.
+    fn by_app(readings: &[Reading]) -> Choice {
         let mut choice = graph(Reading::Graphics, Paint::Ink);
         for reading in readings {
             let one = choice.of_mut(*reading);
             one.toggle(Form::Graph);
             one.paint = Paint::Apps;
         }
-        Wanted::of(&choice).unwrap().every_seconds()
+        choice
     }
 
     #[test]
-    fn of_one_graph_by_app_is_read_as_often_as_one_without() {
-        assert_eq!(every_seconds(&[]), 10);
-        assert_eq!(every_seconds(&[Reading::Processor]), 10);
+    fn of_what_the_recorder_tells_is_drawn_as_each_point_ends() {
+        assert_eq!(every_seconds(&[]), 5);
+        assert_eq!(every_seconds(&[Reading::Processor]), 5);
     }
 
     #[test]
-    fn of_more_graphs_by_app_is_read_less_often() {
-        let all = [
-            Reading::Processor,
-            Reading::Memory,
-            Reading::Power,
-            Reading::Disk,
-        ];
+    fn of_what_the_files_alone_hold_is_read_less_often_the_more_there_is() {
+        let all = [Reading::Memory, Reading::Power, Reading::Disk];
 
+        assert_eq!(every_seconds(&all[..1]), 10);
         assert_eq!(every_seconds(&all[..2]), 20);
         assert_eq!(every_seconds(&all), 30);
     }
 
     #[test]
+    fn of_the_processor_is_read_as_often_as_one_beside_it_that_the_files_alone_hold() {
+        assert_eq!(every_seconds(&[Reading::Processor, Reading::Memory]), 20);
+    }
+
+    #[test]
     fn of_any_width_and_time_is_read_at_the_end_of_a_point() {
-        let all = GraphTime::ALL.iter().flat_map(|time| {
-            let widths = GraphWidth::ALL.iter();
-            widths.map(|width| reads_whole_points(*time, *width))
+        assert!(every_size().all(|(time, width)| reads_whole_points(time, width)));
+    }
+
+    #[test]
+    fn of_any_width_and_time_draws_from_no_more_than_the_seconds_held() {
+        // The most graphs by App, which are read least often, reach furthest back.
+        let reaches = every_size().map(|(time, width)| {
+            let mut choice = by_app(&[Reading::Memory, Reading::Power, Reading::Disk]);
+            choice.graph_time = time;
+            choice.graph_width = width;
+            let wanted = Wanted::of(&choice).unwrap();
+            let reader = GraphReader::new(PathBuf::new(), AppColors::default(), wanted);
+            reader.minutes.reach_seconds()
         });
 
-        assert!(all.into_iter().all(|whole| whole));
+        assert!(reaches.max().unwrap() <= HELD_SECONDS);
+    }
+
+    fn every_size() -> impl Iterator<Item = (GraphTime, GraphWidth)> {
+        let times = GraphTime::ALL.iter();
+        times.flat_map(|time| GraphWidth::ALL.iter().map(|width| (*time, *width)))
     }
 }

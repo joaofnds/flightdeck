@@ -413,6 +413,29 @@ impl FileOwners {
         Self::of(ranking, keys, (points, starts, readings), Some((run, part)))
     }
 
+    /// The owners `keys` under `ranking` in the ticks of `tables`, each of which read all of them.
+    /// `sums` say what an owner did in a tick, each by its index.
+    pub(super) fn told(
+        ranking: Ranking<'_>,
+        keys: Vec<(KeyKind, Vec<u8>)>,
+        tables: &OpenTables,
+        sums: impl Iterator<Item = (u32, u32, i64)>,
+    ) -> Result<Self, ReadError> {
+        let readings = sums.map(|(owner, tick, known_sum)| {
+            let second = AppSecond {
+                known_sum,
+                known: 1,
+                unknown: 0,
+            };
+            let observed = Observed {
+                second,
+                ..Observed::default()
+            };
+            (owner, tick, observed)
+        });
+        Self::seconds(ranking, keys, tables, readings.collect(), (0, 0))
+    }
+
     /// A minute read through exact rows can hold far more owner ticks than
     /// spans. Reduce before retaining it. Sparse owners may cost less as ticks.
     pub(super) fn reduce(&mut self, level: Level) -> Result<(), ReadError> {

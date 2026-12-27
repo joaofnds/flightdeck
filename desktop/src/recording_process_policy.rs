@@ -1,8 +1,9 @@
 //! When the app starts the recording process, and what it shows of it. Times are the moments
 //! since the app began supervising, so a test steps them as it likes.
+use std::rc::Rc;
 use std::time::Duration;
 
-use collector::files::told::{self, Cores, Progress, Readings, Reason};
+use collector::files::told::{self, Apps, Cores, Progress, Readings, Reason};
 use recording_files::lifecycle::Cleanup;
 
 use crate::menu_bar_recent::Recent;
@@ -69,7 +70,7 @@ enum State {
         /// A pass may finish before the first sample.
         cleanup: Option<Cleanup>,
         /// What the last seconds it wrote read.
-        recent: Box<Recent>,
+        recent: Rc<Recent>,
         /// Whether a minute still awaits a retry, independent of any pause.
         unsaved: bool,
         /// The reason it gave for the exit to come, where it wrote one.
@@ -137,7 +138,7 @@ impl Policy {
             greeted: false,
             told: Told::Starting(reason.take()),
             cleanup: None,
-            recent: Box::default(),
+            recent: Rc::default(),
             unsaved: false,
             stopping: None,
             refused: None,
@@ -177,9 +178,11 @@ impl Policy {
         } else if let Some(latest) = Progress::parse(line) {
             told.report(now, latest, unsaved);
         } else if let Some(readings) = Readings::parse(line) {
-            recent.take(now, &readings);
+            Rc::make_mut(recent).take(now, &readings);
         } else if let Some(cores) = Cores::parse(line) {
-            recent.take_cores(&cores);
+            Rc::make_mut(recent).take_cores(&cores);
+        } else if let Some(apps) = Apps::parse(line) {
+            Rc::make_mut(recent).take_apps(&apps);
         } else if let Some(pass) = told::cleanup_parse(line) {
             *cleanup = Some(pass);
         } else if line == told::UNSAVED {
@@ -225,9 +228,9 @@ impl Policy {
     }
 
     /// What the last seconds read, none where they lie too long before `now` to stand for it.
-    pub fn recent(&self, now: Duration) -> Option<&Recent> {
+    pub fn recent(&self, now: Duration) -> Option<&Rc<Recent>> {
         match &self.state {
-            State::Running { recent, .. } => Some(&**recent).filter(|recent| recent.stands(now)),
+            State::Running { recent, .. } => Some(recent).filter(|recent| recent.stands(now)),
             _ => None,
         }
     }

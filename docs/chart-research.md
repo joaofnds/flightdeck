@@ -936,8 +936,8 @@ things follow, the last two by inference:
    - The bars, rings and numbers give the mean of the last five seconds, since one second jumps
      about, and change every two unless the user wants another pace. A number keeps the room of its
      widest value, so that nothing beside it moves.
-   - A bar by App splits what the last five seconds read as the Apps shared the ten before the last
-     read of the files. An App with less than a sixteenth of it would be thinner than a point, so it
+   - A bar by App splits what the last five seconds read as the Apps shared the ten before the graph's
+     last draw. An App with less than a sixteenth of it would be thinner than a point, so it
      joins the gray at the top.
    - [The graph's layers](../desktop/src/menu_bar_graph.rs) are the Apps of the Processor chart in
      the colors the window gives them, since both read one set of colors. It is 60 points wide and 18
@@ -953,23 +953,33 @@ things follow, the last two by inference:
      changes, so that it never stands calm beside a red bar.
    - Its ground is the menu bar's own ink at 14%, so that both ends show on any wallpaper and a minute
      with no reading looks empty rather than like a Mac at rest.
-   - macOS glides it as it does the window's charts, so the app works on it only to read new
-     points. It reads two at a time, once in ten seconds, so its newest end trails the clock by 11.5
-     seconds rather than the 6.5 it would with a read for each point. The owner kept
-     [the limit](implementation-plan.md#hidden-desktop-cpu) on a closed window at 0.1% of a core on
-     2026-12-26. The popover has the newest seconds.
-   - A read takes only the new seconds from the files and keeps the minute it holds. On one recorded
-     trace a read of ten new seconds took 3.1 ms so, against 4.3 ms where it read the minute again.
-     Each more graph by App costs about as much again, so two are read every 20 seconds and more every
-     30, and trail the clock by as much more. A graph over more minutes than one is read as a point
-     of it ends, which over five minutes makes that up to 40.
-   - The app with its window closed took 0.071% of a core over five minutes with what a new user
-     has, on a MacBook Pro Mac17,8 (M5 Pro), and 0.084% while the Mac also built software. The
-     recorder tells the app what the bars and numbers show. Reading that from the files took 2.4 ms
-     each time, which every two seconds is the limit by itself.
-   - A look that also has six numbers which change every second took 0.127%, over the limit, since
-     macOS draws each changed number in about 0.04 ms. Side by side, the app took as long where it drew
-     each number once into a picture and showed that again, so a number is a text layer of macOS.
+   - macOS glides it as it does the window's charts, so the app works on it only to draw new points.
+     It draws one every five seconds, so its newest end trails the clock by 6.5 seconds. The popover
+     has the newest seconds.
+   - The app draws it from [what the recorder tells it](../collector/src/files/told/apps.rs) of each
+     second: the readings of the whole Mac, each App that used the processor for 10 ms or more, and
+     the others as one. The files hold the same, but reading ten new seconds from them took 3.1 ms on
+     one recorded trace. The owner kept [the limit](implementation-plan.md#hidden-desktop-cpu) on a
+     closed window at 0.1% of a core on 2026-12-26, which is 300 ms in five minutes, and an app that
+     read its graph from the files every ten seconds took 308 ms in its worst five on a Mac at rest.
+     The bars and numbers come from the same lines, since reading them from the files took 2.4 ms
+     each time.
+   - Telling only the eleven Apps that did most, as many as one line of the pipe holds, was tried
+     first. Over a day with many software builds, on 18 cores, those it left out could take 2.9 points
+     of the graph's 18 from the layers. What the rule now leaves out takes 0.03 at most.
+   - A graph of memory, power or disk by App comes from the files, and so then do all the others,
+     since the recorder tells only the processor's Apps. One graph by App is read every ten seconds,
+     two every 20 and more every 30, the processor's counted, and they trail the clock by as much
+     more. A graph over more minutes than one is read as a point of it ends, which over five minutes
+     makes that up to 40.
+   - With what a new user has, the app with its window closed took 180 ms in the worst five minutes
+     of fifteen on a MacBook Pro Mac17,8 (M5 Pro) at rest, which is 0.060% of a core, and 236 ms in
+     five in which the Mac built and tested software. With nothing in the menu bar it took 49 ms at
+     rest.
+   - A look that also has six numbers which change every second took 346 ms, or 0.115%, over the
+     limit, since macOS draws each changed number in about 0.04 ms. Side by side, the app took as long
+     where it drew each number once into a picture and showed that again, so a number is a text layer
+     of macOS.
 
    A click on it opens [its popover](../desktop/src/menu_bar_popover.rs), which the owner saw with the
    graph. It draws the last five minutes the same way in 300 by 76 points, with the time at both ends

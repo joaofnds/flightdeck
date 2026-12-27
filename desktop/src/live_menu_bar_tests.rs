@@ -107,7 +107,7 @@ fn it_shows_the_newest_minute_with_no_window_open(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn it_never_shows_a_second_it_is_yet_to_read(cx: &mut TestAppContext) {
-    // The next read comes once ten more seconds are written, and a busy Mac holds it up by one.
+    // The next read comes once five more seconds are written, and a busy Mac holds it up by one.
     let recording = recording_path("menu-bar-trails");
     append(&recording, [1; 16], 7, 2);
     let showing = install(cx, &recording);
@@ -116,7 +116,7 @@ fn it_never_shows_a_second_it_is_yet_to_read(cx: &mut TestAppContext) {
 
     let showing = showing.borrow();
     let way = &showing.values().next().unwrap().way;
-    let next_read = way.from + Duration::from_secs(11);
+    let next_read = way.from + Duration::from_secs(6);
     assert!(way.at(next_read) <= seconds_f64(FIRST + 10));
 }
 
@@ -126,7 +126,7 @@ fn it_reads_the_two_points_its_line_bends_in_from(cx: &mut TestAppContext) {
     let recording = recording_path("menu-bar-bends");
     append(&recording, [1; 16], 8, 2);
     let showing = install(cx, &recording);
-    let read = GraphReader::new(recording, AppColors::default(), wanted()).read(FIRST + 12);
+    let read = GraphReader::new(recording, AppColors::default(), wanted()).read(FIRST + 12, &[]);
 
     follow(cx, 11.1, 11);
 
@@ -225,7 +225,7 @@ fn it_saves_the_colors_of_new_apps_as_flightdeck_quits(cx: &mut TestAppContext) 
 }
 
 mod what_the_seconds_read {
-    use collector::files::told::Readings;
+    use collector::files::told::{Apps, Readings};
     use recording_files::lines::Line;
 
     use super::*;
@@ -260,6 +260,36 @@ mod what_the_seconds_read {
         install(cx, &recording_path("menu-bar-told"));
 
         assert_eq!(told(cx, 3, 50.0), Some(0.5));
+    }
+
+    #[gpui::test]
+    fn takes_the_graph_on_without_the_files(cx: &mut TestAppContext) {
+        let recording = recorded("menu-bar-heard");
+        let showing = install(cx, &recording);
+        follow(cx, 3.5, 2);
+        let newest = || {
+            let showing = showing.borrow();
+            let way = &showing.values().next().unwrap().way;
+            way.steps.last().unwrap().1
+        };
+        let read = newest();
+        std::fs::remove_dir_all(&recording).unwrap();
+        let mut recent = Recent::default();
+        for tick in 0..=9 {
+            let cores = [(Line::CpuBusySum, 20.0), (Line::LogicalCpus, 18.0)];
+            let read = Readings {
+                wall_second: FIRST + tick,
+                ..readings(tick, &cores)
+            };
+            recent.take(Duration::from_secs(tick), &read);
+            let apps = Apps::parse(&format!("apps 1 {tick} 1000000000 0 0"));
+            recent.take_apps(&apps.unwrap());
+        }
+
+        cx.update(|cx| super::super::follow(clock(10.5), Some(9), Some(&recent), cx));
+        cx.run_until_parked();
+
+        assert!(newest() > read);
     }
 
     #[gpui::test]

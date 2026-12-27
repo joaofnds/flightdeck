@@ -1,3 +1,4 @@
+use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{App, Context, Entity, Global, WeakEntity};
@@ -194,7 +195,12 @@ fn tick_unseen(cx: &mut App) {
 fn menu_bar_follow(cx: &mut App) {
     let appended = collector_progress(cx).map(|progress| progress.appended);
     let recent = collector_recent(cx).cloned();
-    super::menu_bar::follow(std::time::SystemTime::now(), appended, recent.as_ref(), cx);
+    super::menu_bar::follow(
+        std::time::SystemTime::now(),
+        appended,
+        recent.as_deref(),
+        cx,
+    );
     let item = cx.try_global::<crate::menu_bar::MenuBarItem>();
     let studios = item.and_then(|item| item.warn(collector_failing(cx).as_deref()));
     if let Some(studios) = studios {
@@ -236,7 +242,7 @@ pub fn collector_progress(cx: &App) -> Option<&collector::files::told::Progress>
 }
 
 /// What the last seconds read, none where the recorder told of none for long.
-pub(super) fn collector_recent(cx: &App) -> Option<&crate::menu_bar_recent::Recent> {
+pub(super) fn collector_recent(cx: &App) -> Option<&Rc<crate::menu_bar_recent::Recent>> {
     cx.try_global::<Collection>()
         .and_then(|collection| collection.session.recent())
 }

@@ -14,21 +14,26 @@ use crate::charts;
 use crate::charts::board::Limit;
 use crate::data::{Line, Panel};
 use crate::live_graphs::{self, Dashboard, Graphs};
-use crate::live_minutes::{Asked, MinutesError, MinutesReader};
+use crate::live_minutes::{self, Asked, MinutesError, MinutesReader};
 use crate::live_projection::StackRoom;
 use crate::live_projection::files_projection::AppColors;
 use crate::menu_bar_choice::{Choice, Form, GraphStyle, GraphTime, Paint, Reading, ReadingChoice};
 use crate::menu_bar_layout::HEIGHT;
 use crate::menu_bar_paint::{AppShare, Ink, app_shares};
 use crate::menu_bar_popover::add_lines_up;
+use crate::menu_bar_recent::{HELD_SECONDS, WholeSecond};
 use crate::menu_bar_showing::Level;
 
 /// The processor's graph by App, as the window has it.
 pub(crate) const PROCESSOR_BY_APP: &str = "board-cpu";
-/// The least time between two reads, which are what the app costs while its window is closed.
+/// The least time between two draws of graphs that the recorder tells all of.
+const TOLD_EVERY_SECONDS_MIN: u64 = 5;
+/// The least time between two reads of the files, which cost a closed app most of what it may take.
 const READ_EVERY_SECONDS_MIN: u64 = 10;
 /// How many times that long passes between two reads of the graphs that cost the most.
 const TIMES_MAX: u64 = 3;
+/// How far back a bar by App shares out what the Apps did.
+const SHARED_SECONDS: u64 = 10;
 /// How much of its color the area under a line of one color takes, and the area under a line
 /// alone.
 const FILL_AREA: f32 = 0.85;
@@ -50,12 +55,13 @@ static PLAIN: LazyLock<Graphs> = LazyLock::new(|| {
     plain.graphs.as_ref().clone()
 });
 
-/// What a choice needs read of the recording's files. Two choices with the same need no other
-/// reader.
+/// What a choice needs read of the recording. Two choices with the same need no other reader.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Wanted {
     /// The graph each reading is read from.
     graphs: Vec<(Reading, &'static str)>,
+    /// Whether the recorder tells all that they draw.
+    told: bool,
     time: GraphTime,
     width: f32,
 }
@@ -78,7 +84,7 @@ pub(crate) struct GraphRead {
 }
 
 impl Wanted {
-    /// What `choice` needs, none where it shows nothing the recorder does not tell.
+    /// What `choice` needs, none where its bars, rings and numbers are all it shows.
     pub(crate) fn of(choice: &Choice) -> Option<Self> {
         let draws = |one: &&ReadingChoice| {
             let by_app = one.paint == Paint::Apps;
@@ -86,7 +92,8 @@ impl Wanted {
         };
         let graphs = choice.shown().filter(draws);
         let graphs: Vec<_> = graphs.map(|one| (one.reading, graph_of(one))).collect();
-        (!graphs.is_empty()).then_some(Self {
+        (!graphs.is_empty()).then(|| Self {
+            told: live_minutes::tells(&described(&graphs)),
             graphs,
             time: choice.graph_time,
             width: choice.graph_width.points(),
@@ -103,11 +110,15 @@ impl Wanted {
         charts::plot_span_seconds(self.time.seconds(), self.plot().width, 1)
     }
 
-    /// How often they are read, at whole times of the clock. Each graph by App costs as much to
-    /// read as all the others together, so the more of them there are, the less often they are
-    /// read. A point that a read found short would change in view once the next has all of it, so
-    /// it is as many seconds as some points stand for.
+    /// How often they are drawn, at whole times of the clock. Where the files alone hold one of
+    /// them, all of them come from there. Each by App then costs as much to read as all the others
+    /// together, so the more of those there are, the less often they are read. A point that a draw
+    /// found short would change in view once the next has all of it, so it is as many seconds as
+    /// some points stand for.
     pub(crate) fn every_seconds(&self) -> u64 {
+        if self.told {
+            return TOLD_EVERY_SECONDS_MIN.next_multiple_of(self.point_seconds());
+        }
         let shipped = &live_graphs::shipped().graphs;
         let by_app = self
             .graphs
@@ -146,38 +157,63 @@ fn graph_of(choice: &ReadingChoice) -> &'static str {
     }
 }
 
+/// The graphs that `graphs` name.
+fn described(graphs: &[(Reading, &'static str)]) -> Graphs {
+    let shipped = &live_graphs::shipped().graphs;
+    let mut described = Graphs::default();
+    for (_, id) in graphs {
+        let mut graph = shipped.only(id);
+        if graph.is_empty() {
+            graph = PLAIN.only(id);
+        }
+        assert_eq!(graph.len(), 1);
+        described = described.with(&graph);
+    }
+    described
+}
+
 impl GraphReader {
     pub(crate) fn new(recording: PathBuf, colors: AppColors, wanted: Wanted) -> Self {
-        let shipped = &live_graphs::shipped().graphs;
-        let mut graphs = Graphs::default();
-        for (_, id) in &wanted.graphs {
-            let mut graph = shipped.only(id);
-            if graph.is_empty() {
-                graph = PLAIN.only(id);
-            }
-            assert_eq!(graph.len(), 1);
-            graphs = graphs.with(&graph);
-        }
         let asked = Asked {
-            graphs,
+            graphs: described(&wanted.graphs),
             span_seconds: wanted.time.seconds(),
             point_seconds: wanted.point_seconds(),
             room: ROOM,
             every_seconds: wanted.every_seconds(),
         };
-        Self {
-            minutes: MinutesReader::new(recording, colors, asked),
-            wanted,
+        let minutes = MinutesReader::new(recording, colors, asked);
+        assert!(minutes.reach_seconds() <= HELD_SECONDS);
+        Self { minutes, wanted }
+    }
+
+    /// How many of the last seconds told a draw takes, none where the recorder does not tell all of
+    /// the graphs.
+    pub(crate) fn told_seconds(&self) -> usize {
+        if !self.wanted.told {
+            return 0;
         }
+        let Ok(seconds) = usize::try_from(self.minutes.reach_seconds()) else {
+            unreachable!("a reach is at most HELD_SECONDS");
+        };
+        seconds
     }
 
     pub(crate) fn wanted(&self) -> &Wanted {
         &self.wanted
     }
 
-    /// Reads the graphs up to wall second `end`, none where the recording has no reading for them.
-    pub(crate) fn read(&mut self, end: u64) -> Result<Option<GraphRead>, MinutesError> {
-        let Some(read) = self.minutes.read(end)? else {
+    /// Reads the graphs on by `told`, the last `told_seconds`, where that is enough, and else from
+    /// the files up to wall second `end`. None where there is no reading for them.
+    pub(crate) fn read(
+        &mut self,
+        end: u64,
+        told: &[WholeSecond],
+    ) -> Result<Option<GraphRead>, MinutesError> {
+        let read = match self.minutes.read_told(told)? {
+            Some(read) => Some(read),
+            None => self.minutes.read(end)?,
+        };
+        let Some(read) = read else {
             return Ok(None);
         };
         assert_eq!(read.panels.len(), self.wanted.graphs.len());
@@ -202,10 +238,7 @@ impl GraphRead {
         let panels = self.panels.iter();
         let by_app = panels.filter(|(reading, _)| choice.of(*reading).paint == Paint::Apps);
         let shares = by_app.filter_map(|(reading, panel)| {
-            Some((
-                *reading,
-                app_shares(panel.as_ref()?, READ_EVERY_SECONDS_MIN),
-            ))
+            Some((*reading, app_shares(panel.as_ref()?, SHARED_SECONDS)))
         });
         shares.collect()
     }

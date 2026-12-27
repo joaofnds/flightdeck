@@ -11,7 +11,7 @@ use super::apps_tests::{
 use super::gaps_tests::minute_file_of;
 use super::retention_tests::retention_saved;
 use super::tests::levels_facts;
-use super::{OwnerLine, Points, Reader};
+use super::{By, OwnerLine, Points, Question, Reader};
 use crate::apps::KeyKind;
 use crate::directory::tests::Scratch;
 use crate::lifecycle::harness::{Mac, Process, SECOND_NS, recording_path, second_at};
@@ -204,6 +204,21 @@ fn a_second_the_clock_names_again_is_whole() {
     watched.read_on();
 
     watched.assert_as_afresh();
+}
+
+#[test]
+fn points_that_ask_about_some_of_their_seconds_are_read_afresh() {
+    let mut watched = Watched::new("onward-within");
+    watched.record(STEP);
+    let within = Question::new(By::App, &[CPU]).within(FIRST..FIRST + 1);
+    let mut points = Points::new(&[Line::MemoryWired]).asking(within);
+    let seconds = FIRST..FIRST + STEP;
+    let read = watched
+        .reader
+        .read_seconds(&watched.path, seconds, &mut points);
+    read.unwrap();
+
+    assert_eq!(points.goes_on_from(), None);
 }
 
 #[test]

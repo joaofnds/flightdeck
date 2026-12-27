@@ -1,7 +1,7 @@
 //! Keeps the menu bar with the recording for as long as the app runs, whether its window is open or
-//! closed. The app's timer calls `follow` at each tick. The bars, the rings and the numbers show
-//! what the recorder told of last, and the graphs read the recording only once their next points
-//! have been written, since the layers move them in between.
+//! closed. The app's timer calls `follow` at each tick. All of it shows what the recorder told of
+//! last, where it tells of it, and the graphs read the recording for the rest. They do so only once
+//! their next points have been written, since the layers move them in between.
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -110,7 +110,7 @@ pub(crate) fn choose(choice: Choice, cx: &mut App) {
 /// What the reading `one` is of reads now, in words.
 pub(crate) fn said(one: &ReadingChoice, cx: &App) -> String {
     let unread = Recent::default();
-    let recent = super::collection::collector_recent(cx).unwrap_or(&unread);
+    let recent = super::collection::collector_recent(cx).map_or(&unread, Rc::as_ref);
     Showing::of(one, true, recent).says
 }
 
@@ -214,7 +214,7 @@ pub(super) fn follow(
     let bar = cx.global_mut::<MenuBar>();
     bar.appended = appended.or(bar.appended);
     if let Some(appended) = bar.appended {
-        follow_graphs(now, appended, cx);
+        follow_graphs(now, appended, recent, cx);
     }
 }
 
@@ -283,7 +283,7 @@ fn show(cx: &App) {
 
 /// Reads the graphs at `now` where the recorder, whose last tick written is `appended`, wrote what
 /// their next points need.
-fn follow_graphs(now: SystemTime, appended: u64, cx: &mut App) {
+fn follow_graphs(now: SystemTime, appended: u64, recent: Option<&Recent>, cx: &mut App) {
     let bar = cx.global::<MenuBar>();
     let Some(wanted) = bar.wanted.clone() else {
         return;
@@ -301,8 +301,9 @@ fn follow_graphs(now: SystemTime, appended: u64, cx: &mut App) {
     bar.schedule.asks(appended);
     let end = since_epoch(now).as_secs() + 1;
     let clock = (Instant::now(), now);
+    let told = recent.map(|recent| recent.last(appended, reader.told_seconds()));
     let reading = cx.background_executor().spawn(async move {
-        let read = reader.read(end);
+        let read = reader.read(end, told.as_deref().unwrap_or_default());
         (reader, read)
     });
     let shows = cx.spawn(async move |cx| {

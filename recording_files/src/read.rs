@@ -42,6 +42,8 @@ mod room;
 mod summaries;
 mod temperatures;
 pub use temperatures::{Temperature, Temperatures};
+mod told;
+pub use told::ToldSecond;
 
 use apps::{FileOwners, row_owners_bytes};
 pub use apps::{OwnerLine, OwnerPoints, OwnerProcess, OwnerReading, RankedOwner, RankedOwners};
@@ -79,6 +81,8 @@ mod retention_tests;
 mod rows_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod told_tests;
 
 const SECOND_NS: u64 = 1_000_000_000;
 const MINUTE_SECONDS: u64 = 60;
