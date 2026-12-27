@@ -27,6 +27,9 @@ pub(crate) const NAME_PADDING: f32 = 8.0;
 /// The least the battery gives or takes, in watts, to count as in use or charging. A battery at
 /// rest still reads a few milliwatts either way.
 const BATTERY_WATTS_MIN: f32 = 0.5;
+/// The speed from which fans count as fast. Those that never stop rest at 1,000 to 2,317 rpm from
+/// Mac to Mac, and reviews begin to hear them at about this speed.
+pub(crate) const FANS_FAST_RPM: f32 = 2_500.0;
 
 /// What a row of a chart of states shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,7 +52,7 @@ impl StateRow {
                 ("Trapping", HIGHEST),
                 ("Sleeping", HIGHEST),
             ],
-            Self::Fans => &[("Off", CALM), ("Running", WORKING)],
+            Self::Fans => &[("Off", CALM), ("Slow", CALM), ("Fast", WORKING)],
             Self::Battery => &[
                 ("In use", DRAWN),
                 ("Not in use", CALM),
@@ -65,6 +68,7 @@ impl StateRow {
                 let level = reading.to_usize().filter(|_| reading.fract() == 0.0)?;
                 (level < self.states().len()).then_some(level)?
             }
+            Self::Fans if reading >= FANS_FAST_RPM => 2,
             Self::Fans => usize::from(reading > 0.0),
             Self::Battery if reading <= -BATTERY_WATTS_MIN => 0,
             Self::Battery if reading < BATTERY_WATTS_MIN => 1,

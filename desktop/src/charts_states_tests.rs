@@ -12,14 +12,14 @@ fn word(row: StateRow, reading: f32) -> Option<&'static str> {
 fn a_reading_shows_the_state_it_puts_its_row_in() {
     // Goal: each row says in a word what its reading means. Method: a reading of each state.
     let pressure = [0.0, 1.0, 2.0].map(|level| word(StateRow::MemoryPressure, level));
-    let fans = [0.0, 1200.0].map(|speed| word(StateRow::Fans, speed));
+    let fans = [0.0, 1350.0, 2317.0, 2500.0].map(|speed| word(StateRow::Fans, speed));
     let battery = [-14.0, 0.0, 32.0].map(|watts| word(StateRow::Battery, watts));
 
     assert_eq!(
         pressure,
         [Some("Normal"), Some("Warning"), Some("Critical")]
     );
-    assert_eq!(fans, [Some("Off"), Some("Running")]);
+    assert_eq!(fans, ["Off", "Slow", "Slow", "Fast"].map(Some));
     assert_eq!(
         battery,
         [Some("In use"), Some("Not in use"), Some("Charging")]

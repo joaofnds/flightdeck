@@ -569,7 +569,7 @@ graph_readings_case!(
     json!([
         {"name": "Memory pressure", "reading": "Critical"},
         {"name": "Heat pressure", "reading": "Trapping"},
-        {"name": "Fans", "reading": "Running"},
+        {"name": "Fans", "reading": "Slow"},
         {"name": "Battery", "reading": "Charging"},
     ])
 );
@@ -824,7 +824,7 @@ fn chart_answers_each_cell_of_a_chart_of_states(cx: &mut TestAppContext) {
     harness.driver.draw_every_reading_to(10_000);
 
     harness.driver.result("navigate power-dashboard");
-    let states = ["Critical", "Trapping", "Running", "Charging"];
+    let states = ["Critical", "Trapping", "Slow", "Charging"];
 
     let chart = harness.driver.result("chart board-states");
 

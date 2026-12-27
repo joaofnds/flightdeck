@@ -154,7 +154,7 @@
       "id": "board-states",
       "title": "States",
       "group": "Heat and power",
-      "help": "What macOS says of memory and heat, whether the fans turn, and what the battery does. A stretch without a reading stays empty.",
+      "help": "What macOS says of memory and heat, whether the fans are off, slow or fast, and what the battery does. A stretch without a reading stays empty.",
       "states": true,
       "lines": [
         {"reading": "pressure", "name": "Memory pressure"},
