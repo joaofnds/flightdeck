@@ -291,6 +291,7 @@ fn a_range_of_an_hour_let_go_draws_its_ten_seconds_and_no_other_does(cx: &mut Te
     // too, and both.
     let cases = [
         (FIRST..NEXT_HOUR, Level::TenSeconds, 6, "10 s averages"),
+        (FIRST..NEXT_HOUR - 3, Level::TenSeconds, 5, "10 s averages"),
         (NEXT_HOUR..NEXT_HOUR + 60, Level::Second, 60, "every second"),
         (
             FIRST..NEXT_HOUR + 60,

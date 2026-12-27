@@ -544,7 +544,10 @@ fn span_holds_readings(span: u64, stride_seconds: u64) -> bool {
 /// each reading, so none stands for less than its newest reading covers, the shortest of them.
 pub(crate) fn point_seconds(panel: &Panel, width: Pixels) -> Option<u64> {
     let clock = panel_clock(panel)?;
-    let newest = clock.window.first + clock.window.span - 1;
+    // A range of averages can end within one, which it then has no reading of.
+    let count = panel.positions.as_ref().map_or(0, Vec::len);
+    let newest = count.checked_sub(1).and_then(|last| panel.second_at(last));
+    let newest = newest.unwrap_or(clock.window.first + clock.window.span - 1);
     Some(clock.span_seconds(width).max(clock.stride(newest)))
 }
 
