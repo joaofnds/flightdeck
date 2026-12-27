@@ -70,6 +70,9 @@ fn acquire_exit_using(
     *output = ExitAcquisition::EMPTY;
     let before = creation(pid, true, &mut output.creation_before);
     output.exited = numeric();
+    if output.creation_before.is_err() {
+        return;
+    }
     let after = creation(pid, true, &mut output.creation_after);
     if let Ok(child) = output.bracket() {
         output.parent = super::Parent::stable(child, before, after);

@@ -162,8 +162,6 @@ attempts! {
     rejects_a_changed_pid_version, Ok(CREATION),
         Ok(ProcessCreation { pid_version: 10, ..CREATION }), 0, Ok(3),
         false, 12341, Some(Ok(3));
-    retains_numeric_when_creation_before_is_gone, Err(CreationError::Gone(3)),
-        Ok(CREATION), 0, Ok(3), false, 12341, Some(Ok(3));
     retains_creation_before_when_after_is_refused, Ok(CREATION),
         Err(CreationError::Refused(1)), 0, Ok(3), false, 12341, Some(Ok(3));
     retains_numeric_when_path_is_refused, Ok(CREATION), Ok(CREATION), 0,
@@ -172,6 +170,40 @@ attempts! {
         false, 1231, None;
     refuses_a_structurally_invalid_path, Ok(CREATION), Ok(CREATION), 0, Ok(1),
         false, 12341, Some(Err(PathError::EmptyBasename));
+}
+
+#[test]
+fn a_missing_first_identity_leaves_only_the_independent_read() {
+    // A replacement could supply a path and identity by the time the numeric read ends.
+    let log = Cell::new(0);
+    let mut calls = Calls {
+        creations: [Err(CreationError::Gone(3)), Ok(CREATION)],
+        parents: [None, Some(PARENT)],
+        creation_index: 0,
+        gate_status: 0,
+        path: Ok(3),
+        log: &log,
+    };
+    let mut output = Acquisition {
+        creation_after: Ok(CREATION),
+        parent: Some(PARENT),
+        readiness: Ok(()),
+        path: Some(Ok(3)),
+        candidate: true,
+        ..Acquisition::EMPTY
+    };
+
+    acquire_using(&mut calls, 42, true, &mut [0; 4096], &mut output, || {
+        log.set(log.get() * 10 + 3);
+    });
+
+    assert_eq!(13, log.get());
+    assert_eq!(Err(CreationError::Gone(3)), output.creation_before);
+    assert_eq!(Err(CreationError::NotRead), output.creation_after);
+    assert_eq!(Err(ReadinessError::NotRead), output.readiness);
+    assert_eq!(None, output.path);
+    assert_eq!(None, output.parent);
+    assert!(!output.candidate);
 }
 
 #[test]

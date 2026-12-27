@@ -41,15 +41,22 @@ macro_rules! bracket_cases {
             // Method: change source state at the numeric boundary and retain raw failures.
             let numeric = Cell::new(0);
             let mut output = ExitAcquisition::EMPTY;
+            let before: Result<ProcessCreation, CreationError> = $before;
 
             acquire_exit_using(42, &mut output, |pid, include_exited, creation| {
                 assert_eq!(42, pid);
                 assert!(include_exited);
-                *creation = if numeric.get() == 0 { $before } else { $after };
+                *creation = if numeric.get() == 0 {
+                    before
+                } else {
+                    assert!(before.is_ok());
+                    $after
+                };
                 None
-            }, || { numeric.set(99); Some(true) });
+            }, || { numeric.set(numeric.get() + 1); Some(true) });
 
-            assert_eq!(99, numeric.get());
+            assert_eq!(1, numeric.get());
+            assert_eq!(Some(true), output.exited);
             assert_eq!($before, output.creation_before);
             assert_eq!($after, output.creation_after);
             assert_eq!($expected, output.creation());
@@ -63,19 +70,19 @@ bracket_cases! {
     rejects_exec_during_final_read, Ok(CREATION),
         Ok(ProcessCreation { pid_version: 10, ..CREATION }), Err(IdentityUnavailable::Changed);
     retains_numeric_after_a_refused_first_identity, Err(CreationError::Refused(1)),
-        Ok(CREATION), Err(IdentityUnavailable::Refused);
+        Err(CreationError::NotRead), Err(IdentityUnavailable::Refused);
     retains_numeric_after_a_gone_first_identity, Err(CreationError::Gone(3)),
-        Ok(CREATION), Err(IdentityUnavailable::Gone);
+        Err(CreationError::NotRead), Err(IdentityUnavailable::Gone);
     rejects_a_gone_second_identity, Ok(CREATION), Err(CreationError::Gone(3)),
         Err(IdentityUnavailable::Gone);
     rejects_a_refused_second_identity, Ok(CREATION), Err(CreationError::Refused(13)),
         Err(IdentityUnavailable::Refused);
     retains_numeric_when_identity_is_unsupported, Err(CreationError::Unsupported(22)),
-        Err(CreationError::Unsupported(22)), Err(IdentityUnavailable::Unsupported);
+        Err(CreationError::NotRead), Err(IdentityUnavailable::Unsupported);
+    retains_invalid_native_width, Err(CreationError::Size(55)), Err(CreationError::NotRead),
+        Err(IdentityUnavailable::Invalid);
     retains_unexpected_syscall_statuses, Ok(CREATION), Err(CreationError::Syscall(14)),
         Err(IdentityUnavailable::Unsupported);
-    retains_invalid_native_width, Err(CreationError::Size(55)), Ok(CREATION),
-        Err(IdentityUnavailable::Invalid);
 }
 
 #[test]

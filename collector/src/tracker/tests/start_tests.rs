@@ -728,6 +728,42 @@ pub(in crate::tracker) fn captured_exec_after_watch_change(
 }
 
 #[test]
+fn an_unverified_watch_keeps_the_exit_without_claiming_its_identity() {
+    // Model an unreadable opening identity, then let a real registration succeed.
+    let mut tracker = tests::tracker_with_event_capacity(1);
+    let mut child = tests::ExitChild(tests::spawn_held("/bin/cat", &[]));
+    let pid = child.0.id().cast_signed();
+    let index = usize::try_from(pid).unwrap();
+    tracker.changes.clear();
+    tracker.changes.push(watch(index));
+    tracker.submit_watches_prepare().unwrap();
+    tracker.known[index].watch = watches::Watch::unverified(tracker.watch_generation);
+    let reads = tracker.watch_diagnostics().reads;
+    let receipts = tracker.submit_watches_register().unwrap();
+
+    tracker.submit_watches_verify(receipts).unwrap();
+    assert_eq!(reads, tracker.watch_diagnostics().reads);
+    tests::release(&mut child.0);
+    let exit = tests::follow_to_exit_observation(&mut tracker, pid);
+    child.0.wait().unwrap();
+
+    assert!(matches!(
+        exit.event,
+        Event::Exit {
+            last: Ok(_),
+            noticed: Noticed::OnExit,
+            ..
+        }
+    ));
+    let EventCreation::Exit(source) = exit.identity.creation else {
+        panic!("missing exit evidence");
+    };
+    assert_eq!(None, source.watched_unique_id);
+    assert_eq!(Err(FinalCPUUnavailable::UnverifiedWatch), source.verified());
+    assert!(!tracker.known[index].watch.active);
+}
+
+#[test]
 fn accepts_an_exec_between_watch_installation_and_identity_verification() {
     // Goal: installation verification binds the process even if its image changes meanwhile.
     // Method: install an owned Bash watch, let it exec cat, then verify and drain its notice.

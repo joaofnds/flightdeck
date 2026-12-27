@@ -1,6 +1,6 @@
 use crate::identity::ProcessCreation;
 
-use super::{CreationError, PathError, Readiness, ReadinessError, split_program};
+use super::{CreationError, PathError, Readiness, ReadinessError, path};
 
 /// Caller-owned diagnostics. A candidate is conditional evidence, not published identity.
 pub struct Acquisition {
@@ -67,6 +67,12 @@ pub(super) fn acquire_using(
 ) {
     *output = Acquisition::EMPTY;
     let before = calls.creation(pid, include_exited, &mut output.creation_before);
+    // A later lookup could name a replacement. Only the independent reading
+    // can still contribute when we cannot establish the opening identity.
+    if output.creation_before.is_err() {
+        numeric();
+        return;
+    }
 
     let mut readiness = None;
     output.readiness = calls.readiness(pid, &mut readiness);
@@ -91,8 +97,7 @@ fn acquire_path(
 ) -> Result<usize, PathError> {
     let length = calls.path(pid, scratch)?;
     let bytes = scratch.get(..length).ok_or(PathError::TooLong)?;
-    let mut program = None;
-    split_program(bytes, &mut program)?;
+    path::validate(bytes)?;
     Ok(length)
 }
 

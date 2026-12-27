@@ -39,11 +39,7 @@ impl Tracker {
                     active: true,
                     exited: false,
                 },
-                None => Watch {
-                    generation,
-                    active: true,
-                    ..Watch::default()
-                },
+                None => Watch::unverified(generation),
             };
         }
 
@@ -84,8 +80,10 @@ impl Tracker {
                 continue;
             }
 
-            let creation = read_watch_creation(pid_of(change.ident)?, &mut self.watch_diagnostics);
-            watch.verify(creation);
+            if watch.verified {
+                let pid = pid_of(change.ident)?;
+                watch.verify(read_watch_creation(pid, &mut self.watch_diagnostics));
+            }
         }
 
         Ok(())
@@ -144,6 +142,14 @@ impl Known {
 }
 
 impl Watch {
+    pub(super) fn unverified(generation: u64) -> Self {
+        Self {
+            generation,
+            active: true,
+            ..Self::default()
+        }
+    }
+
     #[cfg(test)]
     pub(super) fn token(&self) -> usize {
         usize::try_from(self.generation).unwrap()

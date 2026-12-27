@@ -16,12 +16,9 @@ pub enum PathError {
     EmptyBasename,
 }
 
-/// Splits borrowed raw bytes; a bundle component must precede the executable basename.
-pub fn split_program<'path>(
-    path: &'path [u8],
-    output: &mut Option<ProgramBytes<'path>>,
-) -> Result<(), PathError> {
-    *output = None;
+/// Check the candidate before the closing identity read. Only a verified
+/// candidate needs a search for the bundle and executable boundaries.
+pub(super) fn validate(path: &[u8]) -> Result<(), PathError> {
     if path.is_empty() {
         return Err(PathError::EmptyBasename);
     }
@@ -38,13 +35,26 @@ pub fn split_program<'path>(
         return Err(PathError::EmbeddedNul);
     }
 
+    if path.ends_with(b"/") {
+        return Err(PathError::EmptyBasename);
+    }
+
+    Ok(())
+}
+
+/// Splits borrowed raw bytes. A bundle component must precede the executable basename.
+pub fn split_program<'path>(
+    path: &'path [u8],
+    output: &mut Option<ProgramBytes<'path>>,
+) -> Result<(), PathError> {
+    *output = None;
+    validate(path)?;
     let basename_index = path
         .iter()
         .rposition(|byte| *byte == b'/')
         .map_or(0, |index| index + 1);
-    if basename_index == path.len() {
-        return Err(PathError::EmptyBasename);
-    }
+    assert!(basename_index > 0);
+    assert!(basename_index < path.len());
 
     let mut component_end = 0;
     let mut app_path = None;

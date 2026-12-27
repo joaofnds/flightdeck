@@ -31,6 +31,8 @@ pub struct Diagnostics {
     pub changed: u64,
     pub invalid: u64,
     pub exhausted: u64,
+    /// Attempts without a readiness witness, including skipped checks after
+    /// an unavailable opening identity. The raw failure distinguishes `NotRead`.
     pub readiness_unavailable: u64,
     /// Each unexpected creation or path syscall, rather than the number of affected PIDs.
     pub unexpected_syscalls: u64,
