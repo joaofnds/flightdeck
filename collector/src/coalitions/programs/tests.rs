@@ -227,8 +227,8 @@ fn the_kernel_s_coalition_runs_kernel_task() {
 #[test]
 fn a_coalition_keeps_the_path_its_leader_had_when_it_was_first_read() {
     // Goal: a leader's path is read once and not at every tick.
-    // Method: give the same process another path at the second tick, which no process gets
-    // without an exec.
+    // Method: change the path at the second tick without an exec. Renaming a running
+    // executable can change its path while its PID version stays the same.
     let mut mac = Mac::new();
     mac.tick(&[refused(8, WINDOW_SERVER)], Vec::new());
 
