@@ -118,9 +118,15 @@ impl Scale {
     }
 }
 
-/// Writes the row of one owner, whose spans are `spans`, each kept in its measure's steps, through
-/// `codes`, which has room for a code of each span. Refuses a value below zero, a highest of no tick of the period and a sum
-/// past a varint, which only an input a hand or a fault made holds.
+fn measured_spans(spans: &[OwnerSpan]) -> impl Iterator<Item = (usize, i64, Named)> {
+    spans.iter().enumerate().filter_map(|(span, owner)| {
+        let high = owner.summary.high?;
+        Some((span, owner.summary.sum, high))
+    })
+}
+
+/// Writes one owner's row using space for one code per span. Refuses negative values,
+/// a highest reading outside the period's ticks or a sum too large for a varint.
 pub(super) fn row_write(
     spans: &[OwnerSpan],
     shape: RowShape<'_>,
@@ -129,13 +135,7 @@ pub(super) fn row_write(
 ) -> Result<(), Refusal> {
     assert_eq!(spans.len(), shape.totals.len());
     row_write_counts(spans, shape, codes, values)?;
-    let measured = || {
-        let spans = spans.iter().enumerate();
-        spans.filter_map(|(span, owner)| {
-            let high = owner.summary.high?;
-            Some((span, owner.summary.sum, high))
-        })
-    };
+    let measured = || measured_spans(spans);
     let scale = if let Some(step) = shape.step() {
         Scale::Step(step)
     } else {
