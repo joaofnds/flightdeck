@@ -173,8 +173,10 @@ pub(super) fn arranged(studios: Studios, cx: &mut App) {
     let choice = choice(cx);
     let wanted = Wanted::of(&choice);
     let bar = cx.global_mut::<MenuBar>();
-    bar.apps
-        .retain(|reading, _| choice.of(*reading).paint == Paint::Apps);
+    bar.apps.retain(|reading, _| {
+        let mut shown = choice.shown();
+        shown.any(|one| one.reading == *reading && one.paint == Paint::Apps)
+    });
     bar.reader = bar
         .reader
         .take()

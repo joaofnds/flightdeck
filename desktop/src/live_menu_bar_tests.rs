@@ -423,6 +423,27 @@ mod a_choice {
     }
 
     #[gpui::test]
+    fn without_a_reading_forgets_what_each_app_had_of_it(cx: &mut TestAppContext) {
+        // The reading may come back hours later, when its Apps have others at work.
+        install(cx, &recorded("menu-bar-left-out"));
+        follow(cx, 5.5, 3);
+        let kept = |cx: &TestAppContext| {
+            let apps = cx.read(|cx| cx.global::<MenuBar>().apps.clone());
+            apps.contains_key(&Reading::Processor)
+        };
+        assert!(kept(cx));
+
+        let mut without = Choice::default();
+        without.of_mut(Reading::Processor).toggle(Form::Graph);
+        cx.update(|cx| {
+            choose(without, cx);
+            arranged(Vec::new(), cx);
+        });
+
+        assert!(!kept(cx));
+    }
+
+    #[gpui::test]
     fn without_a_graph_leaves_the_files_unread(cx: &mut TestAppContext) {
         let recording = recorded("menu-bar-numbers");
         let showing = install(cx, &recording);
