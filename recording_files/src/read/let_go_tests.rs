@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use super::gaps_tests::{appended_run, file_named, spans_drawn};
 use super::retention_tests::retention_saved;
 use super::tests::levels_facts;
-use super::{Points, Reader};
+use super::{By, Points, Question, Reader};
 use crate::directory::tests::Scratch;
 use crate::level::Level;
 use crate::lifecycle::harness::{Mac, Process, extension, files, period_set, recording_path};
@@ -84,7 +84,34 @@ fn an_hour_draws_the_same_spans_once_its_minutes_are_let_go() {
     }
     let seconds = read(&path, Level::Second, RANGE);
     assert_eq!(seconds.count(), 0);
-    assert!(seconds.summarized());
+    assert_eq!(seconds.let_go_until(&RANGE), Some(START + 2 * MINUTE));
+    assert_eq!(seconds.let_go_until(&(RANGE.start..START)), None);
+}
+
+#[test]
+fn a_question_about_single_processes_says_that_their_minutes_were_let_go() {
+    // Goal: a page can say that a day past keeps no single process, rather than that none ran.
+    // Method: ask for the processes and for the lines of an hour's spans before and after its
+    // minutes go.
+    let scratch = Scratch::new("let-go-processes");
+    let (path, mut mac, mut process) = recorded(&scratch.0);
+    let let_go = || {
+        let processes = Points::new(&[]).asking(Question::new(By::Process, &[0]));
+        [processes, Points::new(&LINES)].map(|mut points| {
+            let mut reader = Reader::new();
+            reader
+                .read_at(&path, RANGE, Level::TenSeconds, &mut points)
+                .unwrap();
+            points.let_go_until(&RANGE).is_some()
+        })
+    };
+
+    let before = let_go();
+    mac.wait(DAY);
+    passes(&mut process, &mac, 1);
+
+    assert_eq!(before, [false, false]);
+    assert_eq!(let_go(), [true, false]);
 }
 
 #[test]

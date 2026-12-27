@@ -93,6 +93,15 @@ impl SummarizedFile {
             .filter(|minute| seconds.contains(&minute_seconds(minute.wall_minute).start))
             .collect()
     }
+
+    /// The wall minutes of `plan` this file was made from whose rows `listing` no longer holds.
+    pub(super) fn rows_let_go(&self, plan: &Plan, listing: &DayListing<'_>) -> Vec<u64> {
+        let minutes = self.row_minutes(0, &self.rows_asked(plan)).into_iter();
+        minutes
+            .filter(|minute| !listing.inodes.contains_key(&minute.name))
+            .map(|minute| minute.wall_minute)
+            .collect()
+    }
 }
 
 impl Reader {

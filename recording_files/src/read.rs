@@ -134,7 +134,8 @@ pub struct Points {
     /// bytes failed their checks.
     gaps: Vec<Gap>,
     incomplete: bool,
-    /// The wall minutes whose seconds no file holds any more, while an hour file holds their spans.
+    /// The wall minutes the read needed the seconds or the rows of, which no file holds any more,
+    /// while an hour file holds their spans.
     let_go: BTreeSet<u64>,
     /// The owners the points rank, each question once.
     questions: Vec<Arc<Question>>,
@@ -726,11 +727,17 @@ impl Points {
         self.incomplete || !self.gaps.is_empty()
     }
 
-    /// Whether a read of seconds found some that the recording keeps only as the spans of their
-    /// hour, as those of a day past, so a read of ten-second spans answers where this one has gaps.
+    /// The second the last of the wall minutes ends at that hold some of `seconds` and that the
+    /// read needed what the recording kept for a day of: its seconds, where a read of ten-second
+    /// spans answers in their place, or the rows of its single processes, which nothing else
+    /// answers for. None where the recording has let go of none of them. The oldest go first, so
+    /// what is left of `seconds` begins there.
     #[must_use]
-    pub fn summarized(&self) -> bool {
-        !self.let_go.is_empty()
+    pub fn let_go_until(&self, seconds: &Range<u64>) -> Option<u64> {
+        let minutes = self.let_go.iter().rev();
+        let mut held = minutes.map(|&minute| minute_seconds(minute));
+        let last = held.find(|held| held.start < seconds.end)?;
+        (last.end > seconds.start).then_some(last.end)
     }
 
     /// The scan state and whether the scan reported any physical disks at this second.

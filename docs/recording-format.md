@@ -1113,8 +1113,9 @@ version before it could delete the files of another magic and build them again.
   A partial hour can identify lost inputs even though it cannot stand in for its minutes.
   A missing part with no surviving record of its existence cannot be distinguished from
   time when the recorder was off. Where the hour that names the missing minute is complete, the
-  spans of its seconds are still there, so the read draws its gap and says so
-  (`Points::summarized`), and the caller reads ten-second spans in place of the seconds.
+  spans of its seconds are still there, so the read draws its gap and says up to when it found
+  such minutes (`Points::let_go_until`), and the caller reads ten-second spans in place of the
+  seconds.
 - **Hours and days.** Try the newest eligible day at ten-minute and hour levels, then the
   newest hour for each uncovered hour, then individual minutes. A period can replace its
   children only when it reports no omissions, every listed minute of it is one of its sources

@@ -299,7 +299,8 @@ fn a_minute_gone_from_a_whole_hour_is_drawn_from_the_hour_and_missed_by_its_seco
     let gaps = gaps_of(&[Line::MemoryWired], start..start + MINUTE);
     let seconds = read_whole(&path, Level::Second, range.clone(), &[Line::MemoryWired]);
     assert_eq!((ticks(&seconds), seconds.gaps()), (60, gaps.as_slice()));
-    assert!(seconds.incomplete() && seconds.summarized());
+    assert!(seconds.incomplete());
+    assert_eq!(seconds.let_go_until(&range), Some(start + MINUTE));
 
     let hour = file_named(&path, |name| matches!(name, FileName::Hour { .. }));
     let wired = LineCode::of(Line::MemoryWired.code()).unwrap();

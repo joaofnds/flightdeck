@@ -807,6 +807,10 @@ impl Reader {
                 return Ok(false);
             };
             *left = attempt;
+            if spans.asked().unsaved().next().is_some() {
+                let files = day.files.iter();
+                (points.let_go).extend(files.flat_map(|file| file.rows_let_go(plan, listing)));
+            }
             day.gaps_take(&available, &mut spans, left)?;
             for file in day.files {
                 reader.owner.check()?;
