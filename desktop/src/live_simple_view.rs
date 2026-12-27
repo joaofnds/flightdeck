@@ -401,11 +401,19 @@ impl LiveDashboard {
     /// change under a reader's eyes.
     fn simple_when(&self) -> Option<When> {
         let newest = self.files_newest_second()?;
-        if let Some(second) = self.files_board_held().map(|held| held.second) {
+        if let Some(held) = self.files_board_held() {
+            let second = held.second;
             let day = crate::chart_axes::other_day(second, newest);
             let day = day.map_or_else(String::new, |day| format!(" on {day}"));
+            let words = match &held.span {
+                Some(span) => {
+                    let interval = crate::chart_axes::interval_text(span);
+                    format!("on average from {interval}")
+                }
+                None => format!("at {}", clock(second, true)),
+            };
             return Some(When {
-                words: format!("at {}{day}", clock(second, true)),
+                words: words + &day,
                 second: true,
                 seconds: 1,
                 last: second,

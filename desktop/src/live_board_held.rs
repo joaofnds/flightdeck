@@ -16,6 +16,9 @@ use crate::live_projection::files_projection::files_points_mean;
 #[derive(PartialEq)]
 pub(crate) struct BoardHeld {
     pub(crate) second: u64,
+    /// The wall seconds around it the readings are means over, where the recording has let go of
+    /// the second itself. None where they are its own.
+    pub(crate) span: Option<std::ops::Range<u64>>,
     /// The charts at it alone, none where each of their points is one second.
     alone: BoardAlone,
     /// Every App then, none where the page lists none.
@@ -84,6 +87,7 @@ impl Page {
             });
             Arc::new(BoardHeld {
                 second,
+                span: self.readouts_span(),
                 alone: self.board_apart.clone(),
                 apps: self.board.second.clone(),
                 wholes: wholes.collect(),

@@ -8,7 +8,7 @@ use recording_files::ReadError;
 use recording_files::level::Level;
 use recording_files::read::{Points, RankedOwners, ReadingName};
 
-use super::{Page, points_holding};
+use super::{Page, point_seconds, points_holding, read_second_or_span, shown_of};
 use crate::live_dashboard::LiveDashboard;
 use crate::live_graphs::shipped;
 use crate::live_projection::files_projection::files_whole_spans;
@@ -41,6 +41,43 @@ pub(crate) struct Programs {
 pub(super) struct BoardPrograms {
     pub(super) range: Option<Programs>,
     pub(super) second: Option<Programs>,
+}
+
+/// What stands for the second a page speaks of.
+enum Moment {
+    /// A reading of it.
+    Reading(ReadingName),
+    /// The wall seconds of the span around it, where the recording has let go of the second itself.
+    Span(Range<u64>),
+}
+
+impl Moment {
+    /// What stands in `points` for wall second `second`, its reading `name` names where that names
+    /// one. None where they hold nothing of it.
+    fn of(points: &Points, (second, name): (u64, Option<ReadingName>)) -> Option<Self> {
+        let shown = shown_of(points, Some(second), name)?;
+        Some(if points.level() == Level::Second {
+            Self::Reading(points.place(shown).name())
+        } else {
+            Self::Span(point_seconds(points, shown))
+        })
+    }
+
+    /// The Apps `points` hold of it, ranked under `measure`.
+    fn apps(&self, points: &Points, measure: usize) -> Result<RankedOwners, ReadError> {
+        match self {
+            Self::Reading(name) => points.ranked_apps_of(measure, *name),
+            Self::Span(span) => points.ranked_apps_in(measure, span.clone()),
+        }
+    }
+
+    /// The programs `points` hold of it, ranked under `measure`.
+    fn programs(&self, points: &Points, measure: usize) -> Result<RankedOwners, ReadError> {
+        match self {
+            Self::Reading(name) => points.ranked_groups_of(measure, *name),
+            Self::Span(span) => points.ranked_groups_in(measure, span.clone()),
+        }
+    }
 }
 
 impl ProgramsAsked {
@@ -288,7 +325,7 @@ impl Page {
         let measure = asked.measure();
         let mut points = Points::with_apps(&[], &[measure]);
         let led = match self.programs_led(&asked)? {
-            Some(led) => Some(led),
+            Some((name, app)) => Some((Some(name), app)),
             None => self.programs_led_read(&asked, (second, name), &mut points)?,
         };
         let Some((name, app)) = led else {
@@ -303,36 +340,48 @@ impl Page {
             &mut points,
             Points::new(&[]).with_groups(app.clone(), &[measure]),
         );
-        self.programs_second_read((second, Some(name)), &mut points)?;
-        let ranked = points.ranked_groups_of(measure, name)?;
+        self.programs_second_read((second, name), &mut points)?;
+        let Some(moment) = Moment::of(&points, (second, name)) else {
+            // The files that held it are gone since the read of its Apps.
+            return Ok(Some(Programs {
+                asked,
+                app: Some(app),
+                parts: Vec::new(),
+            }));
+        };
+        let ranked = moment.programs(&points, measure)?;
         Ok(Some(Programs::of(asked, app, &ranked)))
     }
 
     /// What `programs_led` answers, by the files, whose Apps at `second` it reads into `points`.
+    /// The App has no reading to name where those are of a span.
     fn programs_led_read(
         &mut self,
         asked: &ProgramsAsked,
-        (second, name): (u64, Option<ReadingName>),
+        named: (u64, Option<ReadingName>),
         points: &mut Points,
-    ) -> Result<Option<(ReadingName, AppKeyed)>, ReadError> {
-        self.programs_second_read((second, name), points)?;
-        let shown = super::shown_name(points, Some(second), name);
-        let apps = shown.map(|name| points.ranked_apps_of(asked.measure(), name));
-        let leader = apps.transpose()?.and_then(|apps| board_leader(&apps));
-        Ok(shown.zip(asked.app.clone().or(leader)))
+    ) -> Result<Option<(Option<ReadingName>, AppKeyed)>, ReadError> {
+        self.programs_second_read(named, points)?;
+        let Some(moment) = Moment::of(points, named) else {
+            return Ok(None);
+        };
+        let app = match &asked.app {
+            Some(app) => Some(app.clone()),
+            None => board_leader(&moment.apps(points, asked.measure())?),
+        };
+        let name = match moment {
+            Moment::Reading(name) => Some(name),
+            Moment::Span(_) => None,
+        };
+        Ok(app.map(|app| (name, app)))
     }
 
     fn programs_second_read(
         &mut self,
-        (second, name): (u64, Option<ReadingName>),
+        named: (u64, Option<ReadingName>),
         points: &mut Points,
     ) -> Result<(), ReadError> {
-        let reader = self.seconds_reader.get();
-        let seconds = second..second + 1;
-        match name {
-            Some(name) => reader.read_run_seconds(&self.recording, seconds, name.run, points),
-            None => reader.read_seconds(&self.recording, seconds, points),
-        }
+        read_second_or_span(self.seconds_reader.get(), &self.recording, named, points)
     }
 }
 

@@ -12,7 +12,7 @@ use recording_files::level::Level;
 use super::work::Selection;
 use super::{
     BoardAlone, Chosen, ChosenBy, FilesChart, FilesError, Laid, LastRead, NANOSECONDS_PER_SECOND,
-    NEWEST_TRAIL_SECONDS, Page, REACH_PLOT_POINTS_MIN, shown_name, since_epoch,
+    NEWEST_TRAIL_SECONDS, Page, REACH_PLOT_POINTS_MIN, point_seconds, shown_of, since_epoch,
 };
 use crate::live_projection::{files_point_index, page_panels};
 use crate::live_source_mode::SourceMode;
@@ -71,7 +71,8 @@ impl FilesChart {
     /// second none of them stands for, as none stands for a second of the span the newest is still
     /// filling, so a second that was read never looks like one that was missed.
     pub(super) fn read_board_apart(&self) -> Result<BoardAlone, FilesError> {
-        let Some(chosen) = self.read_second.filter(|_| self.read_name.is_none()) else {
+        let named = self.read_name.is_some() && self.readouts_span().is_none();
+        let Some(chosen) = self.read_second.filter(|_| !named) else {
             return Ok(None);
         };
         let point = files_point_index(self.graphed(), &self.reach_seconds, chosen, None);
@@ -88,7 +89,7 @@ impl FilesChart {
         if self.points_hold(chosen) {
             return Ok(None);
         }
-        let Some(newest) = shown_name(&self.seconds, chosen, None) else {
+        let Some(newest) = shown_of(&self.seconds, chosen, None) else {
             return Ok(chosen.map(|_| Arc::default()));
         };
 
@@ -100,7 +101,7 @@ impl FilesChart {
                 (self.read_charts(), &self.owners.asked),
             )
             .map_err(FilesError::Read)?;
-        let second = newest.wall_second..newest.wall_second + 1;
+        let second = point_seconds(&self.seconds, newest);
         let charts = self.read_charts();
         let panels = page_panels(
             &self.graphs,

@@ -156,10 +156,7 @@ impl LiveDashboard {
         let Some(series) = panel.lines.get(line) else {
             return drawn;
         };
-        let Some(name) = self
-            .reading_target()
-            .and_then(crate::live_hover::Target::name)
-        else {
+        let Some(name) = self.files_shown_name() else {
             let apart = self.files_board_apart(&panel.id, &series.name);
             return apart.map_or(drawn, |apart| (apart.value, apart.partial));
         };
@@ -187,7 +184,7 @@ impl LiveDashboard {
         };
         // A named peak describes an exact tick, which no point of a chart of spans stands for,
         // so its readings stay on that tick while the cursor follows the span.
-        if target.name().is_some()
+        if self.files_shown_name().is_some()
             && self.files_read_spans()
             && panel.board.form.states().is_empty()
             && !panel.lines.iter().any(|line| line.owner.is_some())

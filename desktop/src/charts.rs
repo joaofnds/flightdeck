@@ -540,9 +540,12 @@ fn span_holds_readings(span: u64, stride_seconds: u64) -> bool {
 }
 
 /// The seconds each point of `panel`'s lines stands for on a plot `width` wide, none where the
-/// chart draws no line against the clock.
+/// chart draws no line against the clock. A plot with room for shorter ones still draws a point for
+/// each reading, so none stands for less than its newest reading covers, the shortest of them.
 pub(crate) fn point_seconds(panel: &Panel, width: Pixels) -> Option<u64> {
-    panel_clock(panel).map(|clock| clock.span_seconds(width))
+    let clock = panel_clock(panel)?;
+    let newest = clock.window.first + clock.window.span - 1;
+    Some(clock.span_seconds(width).max(clock.stride(newest)))
 }
 
 /// The seconds each point of a chart over `window_span` seconds stands for on a plot `width` wide,

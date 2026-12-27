@@ -129,6 +129,10 @@ mod hover_tests;
 #[path = "live_process_inspection.rs"]
 mod inspection;
 #[cfg(test)]
+#[cfg(feature = "automation")]
+#[path = "live_files_let_go_tests.rs"]
+mod let_go_tests;
+#[cfg(test)]
 #[path = "live_files_open_tests.rs"]
 mod open_tests;
 #[path = "live_page_pending.rs"]
@@ -950,22 +954,35 @@ impl LiveDashboard {
             .is_some_and(|chart| chart.points.level() != Level::Second)
     }
 
-    /// The wall seconds the charts' readings under the pointer are means over, none where they are
-    /// one second's own, as those of the second the user holds are.
-    pub(crate) fn files_pointed_span(&self) -> Option<std::ops::Range<u64>> {
+    /// The wall seconds the readings of the second the page shows are means over: under the pointer
+    /// those of its point, and where the recording has let go of the second itself the ten around
+    /// it. None where they are one second's own.
+    pub(crate) fn files_shown_span(&self) -> Option<std::ops::Range<u64>> {
         // While a gap is being read the tooltip still shows the previous point.
         // Its time must follow the same target as its values and peak.
         let target = self.reading_target()?;
-        if self.preview.is_none() || !self.files_read_spans() || target.name().is_some() {
-            return None;
-        }
         let chart = self.files_chart_shown()?;
         if chart.board_apart.is_some() && chart.read_second == Some(target.second) {
+            return chart.readouts_span();
+        }
+        if self.preview.is_none() || !self.files_read_spans() || target.name().is_some() {
             return None;
         }
         let (points, shown) = (chart.graphed(), &chart.reach_seconds);
         let index = files_point_index(points, shown, target.second, None)?;
         files_point_seconds(points, shown, index)
+    }
+
+    /// The name of the reading the page shows, none where it shows a second's or a span's.
+    pub(crate) fn files_shown_name(&self) -> Option<ReadingName> {
+        let name = self.reading_target()?.name()?;
+        self.files_shown_span().is_none().then_some(name)
+    }
+
+    /// The wall seconds what This Mac and its sensors read is the mean over, none where it is one
+    /// second's own.
+    pub(crate) fn readouts_span(&self) -> Option<std::ops::Range<u64>> {
+        self.files_chart_shown()?.readouts_span()
     }
 
     /// The second an arrow step of `delta` points from wall second `shown` shows where the charts
@@ -2021,8 +2038,8 @@ impl FilesChart {
     /// Reads the files of the charts' range `seconds` up to `now_second` at the level the range
     /// and the plot give, and the seconds the readouts read: in the charts' read where it reads
     /// seconds, so the page opens each file once, and apart where it reads spans. Where the
-    /// seconds hold more readings than a chart paints, the charts read the spans of ten seconds.
-    /// The first second read of the charts' range.
+    /// seconds hold more readings than a chart paints, or the recording has let go of some, the
+    /// charts read the spans of ten seconds. The first second read of the charts' range.
     fn read_files(
         &mut self,
         seconds: &std::ops::Range<u64>,
@@ -2037,8 +2054,12 @@ impl FilesChart {
         // Each reading of a second is a point, and runs whose clocks overlap, as after the Mac's
         // clock was set back, read a second more than once, so an hour of seconds can hold more
         // points than a chart paints. A span merges every run that read it, so the spans of ten
-        // seconds fit whenever the requested seconds themselves would have fit.
-        if level == Level::Second && self.page.points.count() > crate::data::LIVE_SAMPLE_LIMIT {
+        // seconds fit whenever the requested seconds themselves would have fit. They are also what
+        // is left of the seconds a recording kept for its first day.
+        let points = &self.page.points;
+        let dense = points.count() > crate::data::LIVE_SAMPLE_LIMIT;
+        let let_go = points.let_go_until(seconds);
+        if level == Level::Second && (dense || let_go.is_some()) {
             level = Level::TenSeconds;
             first = self.read_files_at(level, (seconds, now_second), leader)?;
         }
@@ -2155,7 +2176,8 @@ impl FilesChart {
         self.read_newest_within(first..end.min(now_second + 1))
     }
 
-    /// Reads the newest minute of `seconds` that way, and all of them where it holds no reading.
+    /// Reads the newest minute of `seconds` that way, all of them where it holds no reading, and
+    /// their spans of ten seconds where the recording has let go of the seconds.
     fn read_newest_within(
         &mut self,
         seconds: std::ops::Range<u64>,
@@ -2175,28 +2197,31 @@ impl FilesChart {
             .map_err(FilesError::Read)?;
         if page.seconds.count() == 0 && newest_minute > seconds.start {
             reader
-                .read_at(&page.recording, seconds, Level::Second, &mut page.seconds)
+                .read_at(
+                    &page.recording,
+                    seconds.clone(),
+                    Level::Second,
+                    &mut page.seconds,
+                )
+                .map_err(FilesError::Read)?;
+        }
+        if page.seconds.count() == 0 && page.seconds.let_go_until(&seconds).is_some() {
+            read_spans_around(reader, &page.recording, &seconds, &mut page.seconds)
                 .map_err(FilesError::Read)?;
         }
         Ok(newest_reading_wall_ns(&page.seconds))
     }
 
-    /// Reads the chosen second `chosen` as the readouts read it, from the files of the run that
-    /// read the reading the page named, or of every run where it named none.
+    /// Reads the chosen second `chosen` as the readouts read it, as `read_second_or_span` does.
     fn read_chosen_second(&mut self, chosen: u64) -> Result<(), FilesError> {
         let wanted = self.seconds_wanted(!self.points_hold(Some(chosen)));
         let page = &mut self.page;
         points_holding(&mut page.seconds, wanted);
 
-        let seconds = chosen..chosen + 1;
+        let named = (chosen, page.read_name);
         let reader = page.seconds_reader.get();
-        let read = match page.read_name {
-            Some(name) => {
-                reader.read_run_seconds(&page.recording, seconds, name.run, &mut page.seconds)
-            }
-            None => reader.read_seconds(&page.recording, seconds, &mut page.seconds),
-        };
-        read.map_err(FilesError::Read)
+        read_second_or_span(reader, &page.recording, named, &mut page.seconds)
+            .map_err(FilesError::Read)
     }
 
     /// Points that hold what the readouts read of the seconds, and what the charts' lines read of
@@ -2328,6 +2353,17 @@ impl Page {
         files_point_seconds(&self.points, shown, index)
     }
 
+    /// The wall seconds the readings of the second last read are means over, where the recording
+    /// has let go of the second itself: none where they are its own.
+    fn readouts_span(&self) -> Option<std::ops::Range<u64>> {
+        let seconds = self.seconds_points();
+        if seconds.level() == Level::Second {
+            return None;
+        }
+        let index = shown_of(seconds, self.readouts_second, None)?;
+        Some(point_seconds(seconds, index))
+    }
+
     /// Shows what the user points at from the points the charts draw, so the page keeps up with
     /// the pointer over any range. A read once the pointer rests completes it. False where the
     /// points cannot answer.
@@ -2430,6 +2466,12 @@ impl Page {
             return self
                 .app_colors
                 .board_table_span(&self.points, (second, &span), &self.table_listed)
+                .map(Some);
+        }
+        if let Some(span) = self.readouts_span() {
+            return self
+                .app_colors
+                .board_table_span(self.seconds_points(), (second, &span), &self.table_listed)
                 .map(Some);
         }
         // A read of a second apart asks nothing the charts' read of seconds holds already.
@@ -2691,26 +2733,72 @@ fn points_of(asked: PointsAsked<'_>) -> Points {
     asked.questions.into_iter().fold(points, Points::asking)
 }
 
-/// When the tick took the newest of `seconds`, readings of the second level, none where they
-/// hold none.
-fn newest_reading_wall_ns(seconds: &Points) -> Option<u64> {
-    let newest = seconds.count().checked_sub(1)?;
-    Some(seconds.place(newest).wall_ns)
+/// Reads into `points` wall second `second`, of the run that read the reading `name` names or of
+/// every run where that is none, and the ten seconds around it where the recording has let go of
+/// the second itself.
+fn read_second_or_span(
+    reader: &mut Reader,
+    recording: &Path,
+    (second, name): (u64, Option<ReadingName>),
+    points: &mut Points,
+) -> Result<(), ReadError> {
+    let seconds = second..second + 1;
+    match name {
+        Some(name) => reader.read_run_seconds(recording, seconds.clone(), name.run, points),
+        None => reader.read_seconds(recording, seconds.clone(), points),
+    }?;
+    if points.count() == 0 && points.let_go_until(&seconds).is_some() {
+        read_spans_around(reader, recording, &seconds, points)?;
+    }
+    Ok(())
 }
 
-/// The name of the reading among `seconds` the page shows, as `shown_of` finds it.
+/// Reads into `points` the spans of ten seconds that hold some of `seconds`, the shortest a
+/// recording keeps past its first day.
+fn read_spans_around(
+    reader: &mut Reader,
+    recording: &Path,
+    seconds: &std::ops::Range<u64>,
+    points: &mut Points,
+) -> Result<(), ReadError> {
+    let level = Level::TenSeconds;
+    let span = level.span_seconds();
+    let first = seconds.start / span * span; // floors to the start of its span
+    let spans = first..seconds.end.next_multiple_of(span);
+    reader.read_at(recording, spans, level, points)
+}
+
+/// When the tick took the newest reading of `points`, or the last second of their newest span
+/// where they are spans, which name none within them. None where they hold none.
+fn newest_reading_wall_ns(points: &Points) -> Option<u64> {
+    let newest = points.count().checked_sub(1)?;
+    if points.level() == Level::Second {
+        return Some(points.place(newest).wall_ns);
+    }
+    Some((point_seconds(points, newest).end - 1) * NANOSECONDS_PER_SECOND)
+}
+
+/// The wall seconds point `index` of `points` stands for.
+fn point_seconds(points: &Points, index: usize) -> std::ops::Range<u64> {
+    let first = points.wall_second(index);
+    first..first + points.level().span_seconds()
+}
+
+/// The name of the reading among `seconds` the page shows, as `shown_of` finds it, none where it
+/// shows a span, which has none.
 fn shown_name(
     seconds: &Points,
     chosen: Option<u64>,
     name: Option<ReadingName>,
 ) -> Option<ReadingName> {
     let shown = shown_of(seconds, chosen, name)?;
-    Some(seconds.place(shown).name())
+    (seconds.level() == Level::Second).then(|| seconds.place(shown).name())
 }
 
-/// The index among `seconds` of the reading the page shows: where it chose second `chosen`, the
-/// reading of it `name` names, or the newest reading of it where `name` names none, and
-/// otherwise the newest reading. None where `seconds` hold no such reading.
+/// The index among `seconds` of the point the page shows: where it chose second `chosen`, the
+/// reading of it `name` names, the newest reading of it where `name` names none, or the span that
+/// holds it where `seconds` are spans, and otherwise the newest. None where `seconds` hold no such
+/// point.
 fn shown_of(seconds: &Points, chosen: Option<u64>, name: Option<ReadingName>) -> Option<usize> {
     let newest = seconds.count().checked_sub(1)?;
     let Some(chosen) = chosen else {
@@ -2720,8 +2808,8 @@ fn shown_of(seconds: &Points, chosen: Option<u64>, name: Option<ReadingName>) ->
     let mut of_chosen = (0..=newest)
         .rev()
         .skip_while(|&index| seconds.wall_second(index) > chosen)
-        .take_while(|&index| seconds.wall_second(index) == chosen);
-    match name {
+        .take_while(|&index| point_seconds(seconds, index).contains(&chosen));
+    match name.filter(|_| seconds.level() == Level::Second) {
         Some(name) => of_chosen.find(|&index| seconds.place(index).name() == name),
         None => of_chosen.next(),
     }

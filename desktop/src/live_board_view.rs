@@ -738,15 +738,15 @@ impl LiveDashboard {
     }
 
     /// When the readings beside the charts were taken.
-    pub(super) fn board_when(&self) -> String {
+    pub(crate) fn board_when(&self) -> String {
         if self.board_averages() {
             return "on average".into();
         }
         if !self.board_second_named() && self.following_live_charts() {
             return "now".into();
         }
-        if let Some(span) = self.files_pointed_span() {
-            return format!("on average, {}", board_span_text(&span));
+        if let Some(span) = self.files_shown_span() {
+            return average_when(&span);
         }
         self.shown_second()
             .map_or_else(String::new, |second| format!("at {}", clock(second, true)))
@@ -754,9 +754,12 @@ impl LiveDashboard {
 
     /// When This Mac's facts and its sensors were read. Over a long range they follow the pointer
     /// once it rests.
-    pub(super) fn board_readouts_when(&self) -> String {
+    pub(crate) fn board_readouts_when(&self) -> String {
         if !self.board_second_named() {
             return self.board_when();
+        }
+        if let Some(span) = self.readouts_span() {
+            return average_when(&span);
         }
         match self.readouts_second() {
             None if self.following_live_charts() => "now".into(),
@@ -941,7 +944,7 @@ impl LiveDashboard {
     /// they leave out, and that they are averages where they are of more than that second.
     fn board_tooltip_times(&self, panel: &Panel, second: u64) -> (String, Option<String>) {
         let unit = self.board_format(&panel.id).column_unit();
-        let Some(span) = self.files_pointed_span() else {
+        let Some(span) = self.files_shown_span() else {
             return (clock(second, true), unit.map(str::to_owned));
         };
         // The point of a graph of states is the highest of its seconds.
@@ -1304,6 +1307,11 @@ fn heading_title(title: &str) -> Div {
         .text_size(px(TITLE_SIZE))
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .child(title.to_owned())
+}
+
+/// When readings that are means over the wall seconds `span` were taken.
+fn average_when(span: &std::ops::Range<u64>) -> String {
+    format!("on average, {}", board_span_text(span))
 }
 
 /// How long each point of `panel` on a plot `width` wide stands for and what of it the point

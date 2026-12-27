@@ -167,7 +167,7 @@ fn a_move_across_a_gap_keeps_the_time_with_the_readings(cx: &mut TestAppContext)
             (
                 drawn.page_updating(),
                 table_of(drawn),
-                drawn.files_pointed_span(),
+                drawn.files_shown_span(),
                 tooltip,
             )
         };

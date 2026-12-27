@@ -168,7 +168,7 @@ pub(crate) struct Heard {
 pub(crate) struct When {
     /// The words for it, such as "in the last 30 minutes".
     pub(crate) words: String,
-    /// Whether it is one second.
+    /// Whether it is one second, or the few that stand for one, so it has one reading of each line.
     pub(crate) second: bool,
     /// The seconds the recording ran through.
     pub(crate) seconds: u64,
