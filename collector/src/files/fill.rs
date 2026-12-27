@@ -319,7 +319,7 @@ impl<const PROCESS_ROWS: bool> SecondFill<PROCESS_ROWS> {
         if let Some(reading) = collector.smc.as_ref().and_then(crate::smc::Smc::reading) {
             fill_machine_temperatures(&mut machine, reading.temperatures);
         }
-        self.lost_values = machine.finish();
+        self.lost_values = machine.finish(collector.event_interval());
         self.previous = Some(second.tick);
     }
 
@@ -2159,10 +2159,13 @@ const COUNTS_MAX: usize = 2 + 2 + 5 + 2;
 const _: () = assert!(COUNTS_MAX < MACHINE_VALUES_PER_SECOND_MAX);
 
 // A process that disappeared or refused a read supplied no value to drop.
-const LOSS_COUNTS: [u16; 7] = [
+const EVENT_LOSS_COUNTS: [u16; 3] = [
     code("dropped_starts"),
     code("dropped_execs"),
     code("dropped_exits"),
+];
+
+const LOSS_COUNTS: [u16; 4] = [
     code("process_rows_left_out"),
     code("coalition_rows_left_out"),
     code("interfaces_left_out"),
@@ -2205,17 +2208,26 @@ impl<'second> MachineValues<'second> {
     }
 
     /// Count displaced values as well as those refused earlier.
-    fn finish(mut self) -> u64 {
+    fn finish(mut self, stream: Option<&crate::tracker::stream::Interval>) -> u64 {
         let values = &mut self.second.machine;
         let room = MACHINE_VALUES_PER_SECOND_MAX.strict_sub(self.count.strict_add(1));
         if values.len() > room {
             self.left_out += u64::from(u32_of(values.len() - room));
             values.truncate(room);
         }
-        let mut dropped = 0_u64;
+        // Preserve the sample's omission counters on disk. For Settings,
+        // count losses at the source that actually supplies the event list.
+        let mut dropped = stream.map_or(0, |interval| {
+            interval
+                .dropped_starts
+                .saturating_add(interval.dropped_execs)
+                .saturating_add(interval.dropped_exits)
+        });
         for index in 0..self.count {
             let (reading, count) = self.counts[index];
-            if LOSS_COUNTS.contains(&reading) {
+            if LOSS_COUNTS.contains(&reading)
+                || (stream.is_none() && EVENT_LOSS_COUNTS.contains(&reading))
+            {
                 dropped = dropped.saturating_add(count);
             }
             self.gauge(reading, 0, Some(count));

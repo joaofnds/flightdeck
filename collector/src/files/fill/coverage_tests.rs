@@ -24,7 +24,7 @@ fn the_count_of_values_lost_survives_a_full_tick() {
         }
         machine.count(code("process_rows_left_out"), 2);
         machine.count(code("coalition_rows_left_out"), 3);
-        assert_eq!(machine.finish(), 9);
+        assert_eq!(machine.finish(None), 9);
     });
 
     assert_eq!(calls, 0);
@@ -52,7 +52,31 @@ fn loss_counts_only_dropped_events_rows_and_devices() {
     machine.count(code("interfaces_seen"), 1024);
     machine.count(code("disks_scan_state"), 1);
 
-    assert_eq!(machine.finish(), 254);
+    assert_eq!(machine.finish(None), 254);
+}
+
+#[test]
+fn journal_progress_counts_stream_losses_and_preserves_sample_omissions() {
+    // Omit 70 events from the sample. Lose seven from the stream and two
+    // process rows. Only the nine unavailable readings belong in progress.
+    let mut second = Second::new();
+    let mut machine = MachineValues::new(&mut second, 1);
+    machine.count(code("dropped_starts"), 10);
+    machine.count(code("dropped_execs"), 20);
+    machine.count(code("dropped_exits"), 40);
+    machine.count(code("process_rows_left_out"), 2);
+    let stream = crate::tracker::stream::Interval {
+        before: 0,
+        through: 100,
+        dropped_starts: 1,
+        dropped_execs: 2,
+        dropped_exits: 4,
+    };
+
+    assert_eq!(machine.finish(Some(&stream)), 9);
+    assert_eq!(value(&second, "dropped_starts"), Some(10));
+    assert_eq!(value(&second, "dropped_execs"), Some(20));
+    assert_eq!(value(&second, "dropped_exits"), Some(40));
 }
 
 #[test]
@@ -64,7 +88,7 @@ fn loss_never_wraps_to_a_small_count() {
     machine.count(code("dropped_starts"), u64::MAX);
     machine.count(code("process_rows_left_out"), 1);
 
-    assert_eq!(machine.finish(), u64::MAX);
+    assert_eq!(machine.finish(None), u64::MAX);
 }
 
 #[test]
@@ -128,7 +152,7 @@ fn the_257th_disk_is_counted_even_in_a_full_tick() {
         machine.push(code("core_state_active_ns"), instance, 1);
     }
     fill.fill_machine_disks(&mut machine, &disks);
-    machine.finish();
+    machine.finish(None);
 
     assert_eq!(value(&second, "disks_left_out"), Some(1));
     assert_eq!(value(&second, "disks_scan_state"), Some(0));
@@ -203,7 +227,7 @@ fn a_reset_interface_still_counts_towards_the_expected_changes() {
     interface.received_bytes = 0;
     let mut machine = MachineValues::new(&mut second, 1);
     fill.fill_machine_interfaces(&mut machine, &[interface]);
-    machine.finish();
+    machine.finish(None);
 
     assert_eq!(value(&second, "interface_received_bytes"), None);
     assert_eq!(value(&second, "interface_sent_bytes"), Some(0));
@@ -223,7 +247,7 @@ fn an_unrepresentable_change_is_counted_as_lost_but_a_reset_is_not() {
     machine.counter(received, 0, Some(0), u64::MAX);
     machine.counter(received, 1, None, 50);
     machine.counter(received, 2, Some(50), 0);
-    machine.finish();
+    machine.finish(None);
 
     assert_eq!(value(&second, "interface_received_bytes"), None);
     assert_eq!(value(&second, "machine_values_left_out"), Some(1));
@@ -498,7 +522,7 @@ fn each_second_keeps_its_temperatures_by_key_in_tenths_and_missing_values() {
 
     let calls = crate::allocator_count::allocator_calls_in(|| {
         fill_machine_temperatures(&mut machine, smc.reading().unwrap().temperatures);
-        assert_eq!(0, machine.finish());
+        assert_eq!(0, machine.finish(None));
     });
 
     assert_eq!(0, calls);
