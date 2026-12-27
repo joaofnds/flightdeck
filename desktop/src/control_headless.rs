@@ -165,16 +165,7 @@ fn trial_reopened(
     }
 
     for time in [before, last] {
-        let mut pages = trial_search(&children.second, time)?;
-        let page: serde_json::Value =
-            serde_json::from_str(&pages.answer("page")).map_err(|_| "invalid process page")?;
-        let key = &children.second.key;
-        trial_absent(&page["result"]["process"], key)?;
-        if pages.answer(&format!("process open {key}"))
-            != failure(&format!("the search lists no process {key}"))
-        {
-            return Err("the second child appeared outside its lifetime".into());
-        }
+        trial_absent_at(&children.second, time)?;
     }
 
     // The first worker stays alive throughout. A good first and last
@@ -197,15 +188,34 @@ fn trial_reopened(
     })))
 }
 
+fn trial_absent_at(child: &Recorded, time: u64) -> Result<(), String> {
+    let mut pages = trial_search(child, time)?;
+    let page: serde_json::Value =
+        serde_json::from_str(&pages.answer("page")).map_err(|_| "invalid process page")?;
+    if page["ok"] != true || page["result"]["shown_second"] != time {
+        return Err("process search missed the held second".into());
+    }
+
+    let key = &child.key;
+    trial_absent(&page["result"]["process"], key)?;
+    if pages.answer(&format!("process open {key}"))
+        != failure(&format!("the search lists no process {key}"))
+    {
+        return Err("the child appeared outside its lifetime".into());
+    }
+
+    Ok(())
+}
+
 // A failed or pending search also refuses to open a key. Require the
 // completed results first. Another lifetime can reuse the child's PID.
 fn trial_absent(search: &serde_json::Value, key: &str) -> Result<(), String> {
     let results = search["results"]
         .as_array()
         .filter(|_| search["caption"].is_string() && search["notice"].is_null())
-        .ok_or("incomplete search outside the second child's lifetime")?;
+        .ok_or("incomplete search outside the child's lifetime")?;
     if results.iter().any(|row| row["process"] == key) {
-        return Err("the second child appeared outside its lifetime".into());
+        return Err("the child appeared outside its lifetime".into());
     }
     Ok(())
 }

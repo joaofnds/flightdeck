@@ -49,6 +49,26 @@ pub(crate) fn settings<T, U>(
 }
 
 impl Session<'_> {
+    pub fn short_lived(
+        &self,
+        while_alive: impl FnOnce() -> Result<u64, String>,
+    ) -> Result<(Recorded, u64), String> {
+        create_recording_child(|worker| {
+            worker.add_pair()?;
+            worker.add_pair()?;
+            let mut child = recorded_identity(worker.process.id())?;
+            child.path.clone_from(&self.children[0].path);
+            if cfg!(debug_assertions) {
+                child.opened = Some(Opened::request(&mut worker.control)?);
+            }
+
+            let second = while_alive().map_err(std::io::Error::other)?;
+
+            Ok((child, second))
+        })
+        .map_err(|error| error.to_string())
+    }
+
     pub fn change_first(&mut self) -> Result<(), String> {
         self.workers[0]
             .add_pair()

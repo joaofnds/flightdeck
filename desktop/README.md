@@ -553,8 +553,14 @@ In `live` the children have one and five listeners. In `later`, from the same
 minute, the first child has added one file and one listener. Debug builds
 compare the revealed entries with each child's own handles.
 
+A third child starts and exits between those holds, before the minute saves.
+After the save, `short_lived` shows its seven file entries and five network
+sockets, including three listeners. The check looks up its exact identity
+at both surrounding seconds and requires both searches to finish without
+listing it. It opens the same historical card again after recorder restart.
+
 After restarting the recorder, `reopened` must match `live`. The check cancels
-one deletion, then confirms deletion of file history. After both children exit,
+one deletion, then confirms deletion of file history. After the other two children exit,
 `prior` and `continued` show only socket history, from before and after deletion.
 The reply contains states and counts only. The check removes its recording.
 

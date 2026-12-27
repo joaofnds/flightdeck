@@ -2,7 +2,7 @@
 //! test platform. Only the controlled children can supply private detail.
 use super::{
     Pages, Recorded, TestAppContext, WindowOptions, command_channel, install, success,
-    trial_counts, trial_open, trial_recorded,
+    trial_absent_at, trial_counts, trial_open, trial_recorded,
 };
 use crate::descriptor_trial::Session;
 use crate::live_launch;
@@ -15,6 +15,13 @@ struct Observed {
     report: Value,
 }
 
+struct Minute {
+    first: u64,
+    during: u64,
+    later: u64,
+    child: Recorded,
+}
+
 pub(super) fn run() -> Result<String, String> {
     crate::render_evidence::silence();
     log::set_max_level(log::LevelFilter::Error);
@@ -23,46 +30,63 @@ pub(super) fn run() -> Result<String, String> {
 
 fn inspect(session: &mut Session<'_>) -> Result<Observed, String> {
     let mut pages = open(session)?;
-    if pages
-        .ask("process-history files on")
-        .starts_with(r#"{"ok":true"#)
-    {
-        return Err("enabled a source outside Settings".into());
-    }
-    let initial = choose(&mut pages, "settings")?;
-    if session.published()? != [0, 0] {
-        return Err("published without consent".into());
-    }
-    choose(&mut pages, "process-history files on")?;
-    let enabled = choose(&mut pages, "process-history network on")?;
-    let (first, changed) = minute(&mut pages, session)?;
-    let live = cards(session, first, 0)?;
-    let later = cards(session, changed, 1)?;
+    let (initial, enabled) = inspect_enable(&mut pages, session)?;
+
+    let saved = minute(&mut pages, session)?;
+    let live = cards(session, saved.first, 0)?;
+    trial_absent_at(&saved.child, saved.first)?;
+    let short_lived = trial_recorded(&saved.child, saved.during, 2)?;
+    trial_absent_at(&saved.child, saved.later)?;
+    let later = cards(session, saved.later, 1)?;
     drop(pages);
 
     let mut pages = open(session)?;
     if choose(&mut pages, "settings")? != enabled {
         return Err("permissions changed on restart".into());
     }
-    let (reopened, remaining) = withdraw_files(&mut pages, session, first, &enabled)?;
+    if trial_recorded(&saved.child, saved.during, 2)? != short_lived {
+        return Err("short-lived child's history changed on restart".into());
+    }
+
+    let (reopened, remaining) = withdraw_files(&mut pages, session, saved.first, &enabled)?;
     // Let the new network-only session collect several ordinary samples.
     // Shutdown publishes the final partial minute.
     advance(&mut pages, 5)?;
     let last = session.completed()?;
-    if last <= changed {
+    if last <= saved.later {
         return Err("missing network-only second after restart".into());
     }
     drop(pages);
     let deleted = session.published()?[0] == 0;
     let report = json!({
         "initial":initial, "enabled":enabled, "live":live, "later":later, "reopened":reopened,
-        "remaining":remaining, "deleted":deleted
+        "short_lived":short_lived, "remaining":remaining, "deleted":deleted
     });
+
     Ok(Observed {
-        first,
+        first: saved.first,
         last,
         report,
     })
+}
+
+fn inspect_enable(pages: &mut Pages, session: &Session<'_>) -> Result<(Value, Value), String> {
+    if pages
+        .ask("process-history files on")
+        .starts_with(r#"{"ok":true"#)
+    {
+        return Err("enabled a source outside Settings".into());
+    }
+
+    let initial = choose(pages, "settings")?;
+    if session.published()? != [0, 0] {
+        return Err("published without consent".into());
+    }
+
+    choose(pages, "process-history files on")?;
+    let enabled = choose(pages, "process-history network on")?;
+
+    Ok((initial, enabled))
 }
 
 fn cards(session: &Session<'_>, time: u64, pairs: usize) -> Result<Value, String> {
@@ -72,13 +96,12 @@ fn cards(session: &Session<'_>, time: u64, pairs: usize) -> Result<Value, String
     ]))
 }
 
-// Keep both holds inside one minute, away from startup, permission
-// changes and the sweep that sees the first child's new handles.
-fn minute(pages: &mut Pages, session: &mut Session<'_>) -> Result<(u64, u64), String> {
+// Leave room for the entire third lifetime and a hold on each side.
+fn minute(pages: &mut Pages, session: &mut Session<'_>) -> Result<Minute, String> {
     advance(pages, 5)?;
     let mut first = session.completed()?;
-    for _ in 0..5 {
-        if (3..=47).contains(&(first % 60)) {
+    for _ in 0..6 {
+        if (3..=43).contains(&(first % 60)) {
             break;
         }
         advance(pages, 4)?;
@@ -86,11 +109,36 @@ fn minute(pages: &mut Pages, session: &mut Session<'_>) -> Result<(u64, u64), St
     }
     let before = session.published()?;
     session.change_first()?;
+    let (child, during) = session.short_lived(|| {
+        advance(pages, 4)?;
+        session.completed()
+    })?;
+
     advance(pages, 4)?;
     let later = session.completed()?;
-    if later <= first || later / 60 != first / 60 || session.published()? != before {
-        return Err("expected two unsaved seconds in the same minute".into());
+    if !(first < during && during < later)
+        || later / 60 != first / 60
+        || session.published()? != before
+    {
+        return Err("expected three unsaved seconds in the same minute".into());
     }
+
+    minute_wait(pages, session, first, before)?;
+
+    Ok(Minute {
+        first,
+        during,
+        later,
+        child,
+    })
+}
+
+fn minute_wait(
+    pages: &mut Pages,
+    session: &Session<'_>,
+    first: u64,
+    before: [usize; 2],
+) -> Result<(), String> {
     for _ in 0..280 {
         std::thread::sleep(Duration::from_millis(250));
         pages.context.update(live_launch::history_tick);
@@ -100,7 +148,7 @@ fn minute(pages: &mut Pages, session: &mut Session<'_>) -> Result<(u64, u64), St
                 return Err("process histories appeared before the minute ended".into());
             }
             if published == before.map(|count| count + 1) {
-                return Ok((first, later));
+                return Ok(());
             }
         }
     }
