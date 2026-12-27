@@ -120,11 +120,7 @@ pub fn run_trial(mode: &str) -> Result<(), String> {
         };
         return writeln!(io::stdout().lock(), "{answer}").map_err(|error| error.to_string());
     }
-    if matches!(
-        mode,
-        "settings" | "retention" | "withdraw-network" | "renew-network"
-    ) {
-        let answer = history::run(mode)?;
+    if let Some(answer) = history::run(mode)? {
         return writeln!(io::stdout().lock(), "{answer}").map_err(|error| error.to_string());
     }
     if mode == "recorder-children" {

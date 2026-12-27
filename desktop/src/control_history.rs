@@ -29,16 +29,19 @@ struct Minute {
     child: Recorded,
 }
 
-pub(super) fn run(mode: &str) -> Result<String, String> {
+pub(super) fn run(mode: &str) -> Result<Option<String>, String> {
+    let trial: fn() -> Result<String, String> = match mode {
+        "renew-network" => renewal::run,
+        "retention" => retention::run,
+        "withdraw-network" => withdrawal::run,
+        "settings" => || crate::descriptor_trial::settings(inspect, after_exit),
+        _ => return Ok(None),
+    };
+
     crate::render_evidence::silence();
     log::set_max_level(log::LevelFilter::Error);
-    match mode {
-        "renew-network" => renewal::run(),
-        "retention" => retention::run(),
-        "withdraw-network" => withdrawal::run(),
-        "settings" => crate::descriptor_trial::settings(inspect, after_exit),
-        _ => Err("unknown process history trial".into()),
-    }
+
+    trial().map(Some)
 }
 
 fn inspect(session: &mut Session<'_>) -> Result<Observed, String> {
