@@ -54,6 +54,7 @@ impl Page {
     pub(super) fn board_rest_begin(&self, next: &mut Self) {
         next.points = Arc::clone(&self.points);
         next.finer.points.clone_from(&self.finer.points);
+        next.seconds_kept_from = self.seconds_kept_from;
         next.read_shown.clone_from(&self.read_shown);
         next.board.range.clone_from(&self.board.range);
         next.rest.clone_from(&self.rest);

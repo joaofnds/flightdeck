@@ -552,6 +552,11 @@ impl LiveDashboard {
 
     /// The seconds the charts show, which is the whole history unless a range narrows it.
     pub(crate) fn view_window(&self) -> Option<crate::chart_axes::TimeWindow> {
+        self.view_window_asked()
+            .map(|window| self.files_window_kept(window))
+    }
+
+    fn view_window_asked(&self) -> Option<crate::chart_axes::TimeWindow> {
         if let Some(window) = self.pending_window().or_else(|| self.held_window()) {
             return Some(window);
         }

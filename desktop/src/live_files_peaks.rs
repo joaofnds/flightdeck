@@ -12,7 +12,7 @@ use recording_files::read::{
 use super::board::{NO_OWNER_KEY, StackPoint};
 use super::{
     OwnerLine, OwnerPoints, Owners, OwnersDrawn, Panel, Points, ReadError, Reading,
-    files_whole_spans, measure, owner_line,
+    files_spans_over, files_whole_spans, measure, owner_line,
 };
 use crate::data::{NamedReading, OwnerData};
 
@@ -143,9 +143,9 @@ impl OwnersDrawn {
     }
 
     /// Puts the highest second of each owner the chart draws over wall seconds `view`: that of the
-    /// spans of `points` that lie whole in it, which keep it, or that of the seconds beside them,
-    /// which `edges` read. What stands for several owners has none, since a span keeps only each
-    /// owner's own.
+    /// spans of `points` that lie whole in it, which keep it, or that of the seconds or the shorter
+    /// spans beside them, which `edges` read. What stands for several owners has none, since a span
+    /// keeps only each owner's own.
     pub(crate) fn put_highs(
         &self,
         panel: &mut Panel,
@@ -158,10 +158,21 @@ impl OwnersDrawn {
             let asked = |seconds| (self.keys.as_slice(), seconds);
             let mut highs = self.owners.highs_in(points, index, asked(whole.clone()))?;
             for edge in edges {
-                assert_eq!(edge.level(), Level::Second);
-                let beside = self.owners.highs_in(edge, index, asked(view.clone()))?;
-                for (high, beside) in highs.iter_mut().zip(beside) {
-                    *high = higher(*high, beside);
+                let over = files_spans_over(edge.level(), view);
+                let inside = files_whole_spans(edge, view);
+                // A span that reaches past the view may name a second outside it, which would
+                // hide the highest of the spans inside, so each is asked for alone.
+                for seconds in [
+                    over.start..inside.start,
+                    inside.clone(),
+                    inside.end..over.end,
+                ] {
+                    let beside = self.owners.highs_in(edge, index, asked(seconds))?;
+                    for (high, beside) in highs.iter_mut().zip(beside) {
+                        let beside =
+                            beside.filter(|found| view.contains(&found.high.name.wall_second));
+                        *high = higher(*high, beside);
+                    }
                 }
             }
 

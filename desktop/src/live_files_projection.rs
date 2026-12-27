@@ -284,7 +284,7 @@ pub fn page_panels(
     owners: &[OwnersDrawn],
     (seconds, reach): (&Range<u64>, Option<&Range<u64>>),
     shown: Shown<'_>,
-    inspected: Option<(&str, &[Points])>,
+    inspected: Option<(&str, &[Points], &Range<u64>)>,
 ) -> Result<Vec<Rc<Panel>>, String> {
     let levels = files_levels(points);
     let mac = board_charts::Mac {
@@ -310,7 +310,7 @@ pub fn page_panels(
             Rc::make_mut(panel).reach = Some(Arc::new(Rc::unwrap_or_clone(reached)));
         }
     }
-    if let Some((id, edges)) = inspected
+    if let Some((id, edges, view)) = inspected
         && !edges.is_empty()
         && let Some(panel) = panels.iter_mut().find(|panel| panel.id == id)
     {
@@ -323,7 +323,7 @@ pub fn page_panels(
         }
         for line in &mut panel.lines {
             if let Some((source, divisor)) = line.machine {
-                line.edge_peak = page_panels_edge_peak(edges, source, divisor);
+                line.edge_peak = page_panels_edge_peak((edges, view), source, divisor);
             }
         }
     }
@@ -331,16 +331,18 @@ pub fn page_panels(
     Ok(panels)
 }
 
+/// The highest reading of `source` in wall seconds `view` that `edges` hold. A span that reaches
+/// past the view may name a second outside it, which says nothing of the view.
 fn page_panels_edge_peak(
-    edges: &[Points],
+    (edges, view): (&[Points], &Range<u64>),
     source: Line,
     divisor: f32,
 ) -> Option<NamedReading<f64>> {
     let mut highest: Option<(High, bool)> = None;
     for edge in edges {
-        assert_eq!(edge.level(), Level::Second);
         for index in 0..edge.count() {
             if let Some(reading) = edge.high(index, source)
+                && view.contains(&reading.name.wall_second)
                 && highest.is_none_or(|(high, _)| reading.value > high.value)
             {
                 highest = Some((reading, edge.evidence(index, source).incomplete()));
@@ -607,6 +609,26 @@ pub(crate) fn files_whole_spans(points: &Points, seconds: &Range<u64>) -> Range<
     // Floors the end, so the last span lies whole inside the range.
     let end = seconds.end / stride * stride;
     start..end.max(start)
+}
+
+/// The wall seconds the charts show for a range of wall seconds `seconds` read at `level`: the
+/// range, or where no span lies whole inside it, as in a few seconds of an hour whose single
+/// seconds have gone, those of the spans that hold it.
+pub(crate) fn files_seconds_shown(level: Level, seconds: &Range<u64>) -> Range<u64> {
+    let stride = level.span_seconds();
+    // Rounds the start up and the end down, to the first whole span and past the last.
+    let whole = seconds.start.div_ceil(stride)..seconds.end / stride;
+    if whole.is_empty() {
+        return files_spans_over(level, seconds);
+    }
+    seconds.clone()
+}
+
+/// The wall seconds of the spans of `level` that hold any of wall seconds `seconds`.
+pub(crate) fn files_spans_over(level: Level, seconds: &Range<u64>) -> Range<u64> {
+    let stride = level.span_seconds();
+    let start = seconds.start / stride * stride; // floors to the span the first second is in
+    start..seconds.end.div_ceil(stride).strict_mul(stride)
 }
 
 /// A chart cannot extend past the longest retention period.

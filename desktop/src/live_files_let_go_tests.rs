@@ -10,7 +10,7 @@ use recording_files::lifecycle::{
 };
 use recording_files::read::ReadingName;
 use recording_files::retention::{ClockReading, RetentionPeriod};
-use recording_files::second::Second;
+use recording_files::second::{DISK_WRITTEN_BYTES, Second};
 
 use super::Level;
 use super::recordings::{app_process, cpu, two_apps};
@@ -45,8 +45,9 @@ const NOW: u64 = NEXT_HOUR + DAY_SECONDS + 30;
 
 /// A recording under a period of three days that let go of the first of its two minutes. In every
 /// ten seconds each of its two CPUs, its processor's temperature above 50 degrees and the two
-/// tenths of a core of Steady's one process climb from nothing by a step a second, and in one of
-/// the ten macOS warns of its memory and its heat.
+/// tenths of a core of Steady's one process climb from nothing by a step a second, its graphics'
+/// temperature and what that process writes fall from the first, and in one of the ten macOS warns
+/// of its memory and its heat.
 fn recording_let_go(label: &str) -> PathBuf {
     let path = recording_path(label);
     let recording = Recording::open(&path).unwrap();
@@ -61,6 +62,9 @@ fn recording_let_go(label: &str) -> PathBuf {
         second
             .machine
             .push(files_value("cpu_celsius", 0, 50.0 + climbs));
+        second
+            .machine
+            .push(files_value("gpu_celsius", 0, 50.0 - climbs));
         for state in ["memory_pressure", "thermal_state"] {
             let warned = f64::from(u8::from(step == 3));
             second.machine.push(files_value(state, 0, warned));
@@ -79,7 +83,9 @@ fn recording_let_go(label: &str) -> PathBuf {
                 .push(files_value("cpu_idle_ticks", cpu, 100.0 - busy));
         }
         let user_ns = i64::try_from(step * SECOND_NS / 5).unwrap();
-        second.processes.push(app_process(0, cpu(user_ns)));
+        let mut usage = cpu(user_ns);
+        usage[DISK_WRITTEN_BYTES] = i64::try_from((10 - step) * 1_000_000).unwrap();
+        second.processes.push(app_process(0, usage));
         assert_eq!(appender.append(&second, two_apps), Outcome::Written);
     }
     appender.close();
@@ -132,6 +138,20 @@ impl Page {
         self.context.run_until_parked();
     }
 
+    /// Records one more second and has the page read what may have changed, as it does each second.
+    fn recording_goes_on(&mut self) {
+        let path = self.of(|page| page.files_chart_shown().unwrap().recording.clone());
+        let mut appender = appender_start(&Recording::open(&path).unwrap(), [3; 16]);
+        let mut second = Second::new();
+        tick_at(&mut second, NOW - 1, 0);
+        assert_eq!(appender.append(&second, two_apps), Outcome::Written);
+        appender.close();
+        self.page.update(&mut self.context, |page, cx| {
+            page.files_chart_read(cx);
+        });
+        self.context.run_until_parked();
+    }
+
     /// Searches for every process, and gives what the search says.
     fn searched(&mut self) -> serde_json::Value {
         let page = self.page.clone();
@@ -178,6 +198,18 @@ impl Page {
         self.context
             .simulate_click(title.center(), Modifiers::none());
         self.context.run_until_parked();
+    }
+
+    /// The highest reading of the row `name` of the Data table of the graph `id`, and the second it
+    /// was read in.
+    fn highest_of(&mut self, id: &str, name: &str) -> (String, Option<u64>) {
+        self.open_table(id);
+        let highest = self.table_highest(name);
+        self.page.update_in(&mut self.context, |page, window, cx| {
+            page.close_chart_inspector(window, cx);
+        });
+        self.context.run_until_parked();
+        highest
     }
 
     /// The highest reading of the row `name` of the open Data table and the second it was read in.
@@ -503,5 +535,53 @@ fn the_data_table_says_that_the_highest_of_apps_together_is_kept_for_a_day(
     let said = vec![HIGHEST_LET_GO.to_owned()];
     assert_eq!(let_go, (("Not kept".to_owned(), None), said));
     assert_eq!(kept, (("1.8".to_owned(), Some(NEXT_HOUR + 9)), vec![]));
+    page.close();
+}
+
+#[gpui::test]
+fn the_ends_of_a_range_past_its_first_day_count_toward_its_highest(cx: &mut TestAppContext) {
+    // Goal: a range that starts or ends within ten seconds the recording keeps together names no
+    // lower or later second as its highest, and none outside it.
+    // Method: over the minute let go from its fourteenth second on, open the Data table of the
+    // processor, whose load peaks as each ten seconds end, then those of what peaks as they begin.
+    let mut page = Page::over(cx, "let-go-ends", FIRST + 13..FIRST + 53);
+
+    let first_peak = ("1.8".to_owned(), Some(FIRST + 19));
+    assert_eq!(page.highest_of("board-cpu", "Steady"), first_peak);
+    assert_eq!(page.highest_of("board-cpu", "Whole Mac"), first_peak);
+
+    let (_, written) = page.highest_of("board-disk", "Steady");
+    let (_, graphics) = page.highest_of("board-temperature", "Graphics");
+    assert_eq!([written, graphics], [Some(FIRST + 20); 2]);
+    page.close();
+}
+
+#[gpui::test]
+fn a_few_seconds_of_an_hour_let_go_show_the_ten_that_hold_them(cx: &mut TestAppContext) {
+    // Goal: a range that holds no whole ten seconds never says that nothing was read, since the
+    // recording keeps what the ten averaged.
+    // Method: show six seconds within ten of the minute let go, record another second meanwhile,
+    // and show twelve that reach into the next ten.
+    let mut page = Page::over(cx, "let-go-short", FIRST + 33..FIRST + 39);
+    let said = |page: &Page| {
+        page.of(|page| {
+            let window = page.view_window().unwrap();
+            let chart = chart_said(page, "board-cpu");
+            let shown = window.first - FIRST..window.first + window.span - FIRST;
+            (shown, chart["reading"].clone(), chart["notice"].clone())
+        })
+    };
+
+    let within = said(&page);
+    page.recording_goes_on();
+    let later = said(&page);
+    page.show(FIRST + 33..FIRST + 45);
+    let across = said(&page);
+
+    let average = serde_json::json!("0.9 of 2 cores on average");
+    let nothing = serde_json::Value::Null;
+    assert_eq!(within, (30..40, average.clone(), nothing.clone()));
+    assert_eq!(later, within);
+    assert_eq!(across, (30..50, average, nothing));
     page.close();
 }

@@ -26,7 +26,8 @@ use crate::data::Panel;
 use crate::live_graphs::{Graph, Graphs, shipped};
 use crate::live_hover::{Preview, Target};
 use crate::live_projection::files_projection::{
-    AppColors, files_points_highest, files_points_mean, files_whole_spans, point_value,
+    AppColors, files_points_highest, files_points_mean, files_seconds_shown, files_spans_over,
+    files_whole_spans, point_value,
 };
 use crate::live_projection::{
     AppKeyed, BoardLeaders, BoardTable, OwnersDrawn, PLOT_PIXELS, Shown, StackRoom, TableList,
@@ -986,6 +987,21 @@ impl LiveDashboard {
             .is_some_and(|chart| chart.seconds_kept_from.is_some())
     }
 
+    /// The window the charts show for `window`, which is wider where the recording keeps ten
+    /// seconds together of one that holds no whole ten.
+    pub(crate) fn files_window_kept(&self, window: TimeWindow) -> TimeWindow {
+        let chart = self.files_chart_shown();
+        if chart.is_none_or(|chart| chart.seconds_kept_from.is_none()) {
+            return window;
+        }
+        let seconds = window.first..window.first + window.span;
+        let shown = files_seconds_shown(Level::TenSeconds, &seconds);
+        TimeWindow {
+            first: shown.start,
+            span: shown.end - shown.start,
+        }
+    }
+
     /// Whether the recording let go of rows of single seconds the charts asked for over some of the
     /// range shown.
     pub(crate) fn files_rows_let_go(&self) -> bool {
@@ -1777,7 +1793,8 @@ impl FilesChart {
         laid: Laid,
         seconds: std::ops::Range<u64>,
     ) -> Result<bool, FilesError> {
-        let edges = self.draw_panels_edges(apps, laid, &seconds)?;
+        let view = self.draw_panels_view(laid, &seconds);
+        let edges = self.draw_panels_edges(apps, &view)?;
         let reach = self.reach_of(&seconds);
         let mut panels = page_panels(
             &self.graphs,
@@ -1785,11 +1802,11 @@ impl FilesChart {
             apps,
             (&seconds, Some(&reach)),
             self.read_charts(),
-            self.inspected.as_deref().map(|id| (id, edges.as_slice())),
+            (self.inspected.as_deref()).map(|id| (id, edges.as_slice(), &view)),
         )
         .map_err(FilesError::Chart)?;
         self.draw_panels_look(&mut panels);
-        self.draw_panels_highest(apps, &mut panels, (&edges, laid, &seconds))
+        self.draw_panels_highest(apps, &mut panels, (&edges, &view, &seconds))
             .map_err(FilesError::Read)?;
         if self.read_name.is_some()
             && let Some(name) = self.shown()
@@ -1837,9 +1854,8 @@ impl FilesChart {
         &mut self,
         apps: &[OwnersDrawn],
         panels: &mut [Rc<Panel>],
-        (edges, laid, seconds): (&[Points], Laid, &std::ops::Range<u64>),
+        (edges, view, seconds): (&[Points], &std::ops::Range<u64>, &std::ops::Range<u64>),
     ) -> Result<(), ReadError> {
-        let view = self.draw_panels_view(laid, seconds);
         let inspected = self.page.inspected.as_deref();
         let chart = apps.iter().find(|chart| Some(chart.id()) == inspected);
         let panel = panels
@@ -1852,7 +1868,7 @@ impl FilesChart {
         let long = seconds.end - seconds.start > crate::time_range::LOADED_SECONDS;
         let spans = self.points.level() > Level::Second;
         if spans && (long || self.seconds_kept_from.is_some()) {
-            return chart.put_highs(panel, &self.points, (edges, &view));
+            return chart.put_highs(panel, &self.points, (edges, view));
         }
 
         let page = &mut self.page;
@@ -1870,20 +1886,21 @@ impl FilesChart {
     fn draw_panels_view(&self, laid: Laid, seconds: &std::ops::Range<u64>) -> std::ops::Range<u64> {
         match (laid, self.newest_wall_ns) {
             (Laid::Newest(range), Some(wall)) => {
-                self.range_seconds(range, wall / NANOSECONDS_PER_SECOND)
+                let seconds = self.range_seconds(range, wall / NANOSECONDS_PER_SECOND);
+                files_seconds_shown(self.points.level(), &seconds)
             }
             _ => seconds.clone(),
         }
     }
 
-    /// The readings of the chart whose table is open in the seconds in view that no whole span of
-    /// the page's points covers, those of the Mac's lines and of the owners the chart among `apps`
-    /// draws. None where the points are seconds.
+    /// The readings of the chart whose table is open in the wall seconds of `view` that no whole
+    /// span of the page's points covers, those of the Mac's lines and of the owners the chart among
+    /// `apps` draws, or the ten-second spans that hold them where the recording let go of the
+    /// seconds. None where the points are seconds.
     fn draw_panels_edges(
         &mut self,
         apps: &[OwnersDrawn],
-        laid: Laid,
-        seconds: &std::ops::Range<u64>,
+        view: &std::ops::Range<u64>,
     ) -> Result<Vec<Points>, FilesError> {
         let Some(id) = self.inspected.as_ref() else {
             return Ok(Vec::new());
@@ -1894,8 +1911,7 @@ impl FilesChart {
 
         // The owners are ranked over the page's own spans, which can be longer than those the
         // charts draw.
-        let view = self.draw_panels_view(laid, seconds);
-        let whole = files_whole_spans(&self.points, &view);
+        let whole = files_whole_spans(&self.points, view);
         let leading = view.start..whole.start.min(view.end);
         let trailing = whole.end..view.end;
         let lines = page_lines(&self.graphs, Shown::Drawn(&BTreeSet::from([id.clone()])));
@@ -1908,10 +1924,16 @@ impl FilesChart {
             }
             let mut exact =
                 chart.map_or_else(|| Points::new(&lines), |chart| chart.request(&lines));
-            page.seconds_reader
-                .get()
-                .read_seconds(&page.recording, edge, &mut exact)
+            let reader = page.seconds_reader.get();
+            reader
+                .read_seconds(&page.recording, edge.clone(), &mut exact)
                 .map_err(FilesError::Read)?;
+            if exact.let_go_until(&edge).is_some() {
+                let spans = files_spans_over(Level::TenSeconds, &edge);
+                reader
+                    .read_at(&page.recording, spans, Level::TenSeconds, &mut exact)
+                    .map_err(FilesError::Read)?;
+            }
             edges.push(exact);
         }
 
@@ -1953,10 +1975,22 @@ impl FilesChart {
         }
     }
 
+    /// Reads the files of the charts' seconds as `read_range_files` does, and gives the wall
+    /// seconds the charts show for them.
+    fn read_range(
+        &mut self,
+        laid: Laid,
+        now_second: u64,
+        leader: Option<&AppKeyed>,
+    ) -> Result<std::ops::Range<u64>, FilesError> {
+        let seconds = self.read_range_files(laid, now_second, leader)?;
+        Ok(files_seconds_shown(self.points.level(), &seconds))
+    }
+
     /// Reads the files of the charts' seconds, `laid` as the page lays them, up to `now_second`,
     /// and the programs of the App `leader`, and gives the charts' wall seconds: those the hold
     /// keeps, or the range's, which end at the newest second the files hold.
-    fn read_range(
+    fn read_range_files(
         &mut self,
         laid: Laid,
         now_second: u64,
@@ -2111,7 +2145,8 @@ impl FilesChart {
         self.page.seconds_kept_from = let_go.filter(|_| level == Level::Second);
         if level == Level::Second && (dense || let_go.is_some()) {
             level = Level::TenSeconds;
-            first = self.read_files_at(level, (seconds, now_second), leader)?;
+            let seconds = files_seconds_shown(level, seconds);
+            first = self.read_files_at(level, (&seconds, now_second), leader)?;
         }
         // A point of a span names no reading within it, so where the charts read spans, the newest
         // reading is read from the seconds of their newest point, under a hover or a hold too.

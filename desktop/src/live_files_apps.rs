@@ -16,7 +16,7 @@ use recording_files::summary::{MEASURES, measure};
 use super::super::{
     Coordinates, Domain, Observations, Panel, Reading, Specification, empty_panel, panels_panel,
 };
-use super::{FilesPoints, Shown, files_whole_spans};
+use super::{FilesPoints, Shown, files_spans_over, files_whole_spans};
 use crate::live_graphs::Graphs;
 
 #[path = "live_files_board.rs"]
