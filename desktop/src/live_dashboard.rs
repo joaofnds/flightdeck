@@ -338,6 +338,7 @@ impl LiveDashboard {
         self.whole_fit(cx);
         self.files_chart_tick(cx);
         self.strip_refresh(cx);
+        self.repeats_refresh(cx);
         if self.presence.visible() {
             let status = self.status_at(SystemTime::now());
             if self.last_status != status {
@@ -446,6 +447,7 @@ impl LiveDashboard {
         self.pinning = Pinning::Unpinned;
         self.views = board_time::ViewHistory::default();
         self.board.strip = board_strip::StripState::default();
+        self.board.repeats.forget();
     }
 
     pub(crate) fn switch_route(&mut self, route: &str) {
@@ -766,6 +768,10 @@ mod board_strip;
 pub(crate) use board_strip::StripPull;
 pub(crate) use board_strip::{HEIGHT as STRIP_HEIGHT, StripState};
 
+#[path = "live_repeats_state.rs"]
+mod repeats_state;
+pub(crate) use repeats_state::{LaneOf, Pointed, RepeatsState, Span, Told, days_before};
+
 #[path = "live_hold.rs"]
 mod hold;
 
@@ -828,7 +834,7 @@ impl LiveDashboard {
         body: gpui::AnyElement,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let strip = self.board_shown().then(|| self.board_strip(cx));
+        let strip = self.board_follows_range().then(|| self.board_strip(cx));
         div()
             .id("flightdeck-live")
             .track_focus(root_focus)

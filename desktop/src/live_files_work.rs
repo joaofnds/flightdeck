@@ -28,7 +28,7 @@ const FAILED_REST_FACTOR: u32 = 50;
 const FAILED_REST_MAX: Duration = Duration::from_secs(60);
 /// How long a read goes on before the page says so. Most end sooner, and a word that shows for a
 /// moment flickers.
-pub(super) const LONG_READ: Duration = Duration::from_millis(500);
+pub(crate) const LONG_READ: Duration = Duration::from_millis(500);
 /// How long the page the user leaves stays while the one asked for is read. Every range up to an
 /// hour takes less, and a longer wait reads as a click that did nothing.
 const ASKED_WAIT_MAX: Duration = Duration::from_millis(200);

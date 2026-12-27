@@ -17,6 +17,8 @@ const TILE_GAP: f32 = 6.0;
 const TILE_WIDTH: f32 = (DRAWER_WIDTH - TILE_GAP) / 2.0;
 const TILE_HEIGHT: f32 = 70.0;
 const TILE_PADDING: f32 = 8.0;
+/// How wide the plot of a tile is.
+pub(super) const TILE_PLOT_WIDTH: f32 = TILE_WIDTH - 2.0 * TILE_PADDING;
 /// Two of these stand over a tile's chart, since a name such as "Processor by program" needs both.
 const NAME_LINE: f32 = 14.0;
 const TILE_CHART_HEIGHT: f32 = 30.0;
@@ -120,16 +122,14 @@ impl LiveDashboard {
                 tile_notice(notice).into_any_element()
             }
             Some(panel) => {
-                let plot = size(
-                    px(TILE_WIDTH - 2.0 * TILE_PADDING),
-                    px(TILE_CHART_HEIGHT - 4.0),
-                );
+                let plot = size(px(TILE_PLOT_WIDTH), px(TILE_CHART_HEIGHT - 4.0));
                 let corner = point(px(TILE_PADDING), px(TILE_HEIGHT - TILE_CHART_HEIGHT));
                 self.mini_chart(panel, Bounds::new(corner, plot), cx)
                     .into_any_element()
             }
             None if *module == Module::Flow => flow_sketch().into_any_element(),
             None if *module == Module::Happened => happened_sketch().into_any_element(),
+            None if *module == Module::Repeats => repeats_sketch().into_any_element(),
             None if [Module::ThisMac, Module::Sensors].contains(module) => {
                 facts_sketch().into_any_element()
             }
@@ -312,6 +312,37 @@ fn happened_sketch() -> Div {
         .flex_col()
         .gap(px(8.0))
         .children([0.7, 0.9, 0.5].map(row))
+}
+
+/// Two lanes with a bar for each time, as What keeps coming back draws them.
+fn repeats_sketch() -> Div {
+    let lane = |bars: [(f32, f32); 3]| {
+        let bars = bars.map(|(start, share)| {
+            div()
+                .absolute()
+                .left(relative(start))
+                .w(relative(share))
+                .h_full()
+                .rounded(px(1.0))
+                .bg(rgb(ink::VALUE))
+        });
+        div()
+            .relative()
+            .h(px(7.0))
+            .rounded(px(2.0))
+            .bg(rgb(ink::RAISED))
+            .children(bars)
+    };
+    div()
+        .absolute()
+        .left(px(TILE_PADDING))
+        .right(px(TILE_PADDING))
+        .bottom(px(TILE_PADDING + 2.0))
+        .flex()
+        .flex_col()
+        .gap(px(6.0))
+        .child(lane([(0.08, 0.05), (0.38, 0.12), (0.8, 0.04)]))
+        .child(lane([(0.2, 0.03), (0.42, 0.06), (0.66, 0.2)]))
 }
 
 /// Two columns of names and readings, as This Mac draws them. Its rows end below a name of two

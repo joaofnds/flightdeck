@@ -23,6 +23,8 @@ mod condense;
 mod edit;
 #[path = "live_happened_input_tests.rs"]
 mod happened;
+#[path = "live_repeats_input_tests.rs"]
+mod repeats;
 #[path = "live_simple_input_tests.rs"]
 mod simple;
 #[path = "live_board_single_tests.rs"]
@@ -627,6 +629,26 @@ fn a_narrow_window_shows_the_whole_tab_of_its_page(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_tab_of_the_page_shown_stays_in_sight_as_the_window_narrows(cx: &mut TestAppContext) {
+    // Goal: the bar always says which page is shown. Method: turn to a page among the last in a
+    // wide window, whose tabs all fit, and make the window as narrow as it goes.
+    let mut board = Board::open(cx, "board-tab-narrowed");
+    board.page.update(&mut board.context, |page, cx| {
+        page.navigate("power-dashboard", cx);
+    });
+    board.context.run_until_parked();
+
+    board.context.simulate_resize(WINDOW_SIZE_MIN);
+    board.context.update(gpui::Window::simulate_next_frame);
+    board.context.run_until_parked();
+
+    let tab = board.context.debug_bounds("board-tab-power-dashboard");
+    let earlier = board.context.debug_bounds("board-earlier").unwrap();
+    assert!(tab.unwrap().right() <= earlier.left());
+    board.close();
+}
+
+#[gpui::test]
 fn no_tab_stands_under_the_window_buttons(cx: &mut TestAppContext) {
     // Goal: the buttons that close and resize the window stay readable however narrow it is.
     // Method: compare where the first tab stands in the narrowest window and in a wide one.
@@ -660,7 +682,7 @@ fn a_tab_the_bar_cuts_fades_out(cx: &mut TestAppContext) {
     board.context.simulate_resize(WINDOW_SIZE_MIN);
     let first = fades(&mut board);
     board.page.update(&mut board.context, |page, cx| {
-        page.navigate("power-dashboard", cx);
+        page.navigate("repeats-dashboard", cx);
     });
     board.context.run_until_parked();
     let last = fades(&mut board);

@@ -79,11 +79,11 @@ fn tab_reaches_a_control_after_settings_take_away_the_one_that_had_the_keyboard(
     cx: &mut TestAppContext,
 ) {
     // Goal: the keyboard goes on working where Settings replace the control it was at.
-    // Method: tab past the six pages to a control only a graph page has, open Settings, and
+    // Method: tab past the seven pages to a control only a graph page has, open Settings, and
     // press Tab.
     let mut harness = InputHarness::setup(cx);
     harness.driver.activate_window();
-    for _ in 0..7 {
+    for _ in 0..8 {
         harness.driver.dispatch_tab();
     }
     assert!(harness.driver.a_control_has_focus());

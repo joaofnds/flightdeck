@@ -34,6 +34,7 @@ const CHARTS: [&str; 7] = [
     id::STATES,
     id::TEMPERATURE,
 ];
+const MINUTE: u64 = 60;
 const TOP: f32 = 34.0;
 const ROW_HEIGHT: f32 = 40.0;
 const ROW_LINE: f32 = 17.0;
@@ -56,11 +57,35 @@ impl LiveDashboard {
         if stands { &CHARTS } else { &[] }
     }
 
+    /// Whether the graphs of a page that lists What happened read spans longer than the minutes it
+    /// is looked for in, which are then read apart. One App or process alone has no minutes there,
+    /// nor has a range that reaches back past them.
+    pub(crate) fn happened_needs_week(&self) -> bool {
+        if self.happened_charts().is_empty() {
+            return false;
+        }
+        let Some(processor) = self.board_panel(id::CPU) else {
+            return false;
+        };
+        let reads = processor.thinning.map(|thinning| thinning.seconds);
+        let kept = self.files_newest_second().map_or(0, |newest| {
+            newest.saturating_sub(crate::live_week::KEPT_SECONDS)
+        });
+        let within = self
+            .view_window()
+            .is_some_and(|window| window.first >= kept);
+        !processor.board.alone && within && reads.is_some_and(|seconds| seconds > MINUTE)
+    }
+
     /// What stood out in the range, the newest first, none before all it looks through was read.
     pub(crate) fn happened_list(&self) -> Option<Vec<Happening>> {
         self.files_summary()?;
         if CHARTS.iter().any(|chart| self.board_awaits(chart)) {
             return None;
+        }
+        if self.happened_needs_week() {
+            let window = self.view_window()?;
+            return self.happened_in_week(&window.seconds());
         }
         let window = self.view_window()?;
         let end = self

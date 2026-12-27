@@ -839,7 +839,9 @@ async fn settle(
 /// search's, or an error that says why it has none.
 pub(crate) fn page_settled(dashboard: &LiveDashboard) -> bool {
     let read_ended = dashboard.processes_read_ended();
-    read_ended.unwrap_or_else(|| dashboard.files_read_ended()) || dashboard.error.is_some()
+    let ended =
+        read_ended.unwrap_or_else(|| dashboard.files_read_ended() && dashboard.repeats_counted());
+    ended || dashboard.error.is_some()
 }
 
 /// How long the screen has to refresh a shown window before the harness draws the frame itself, as
@@ -973,6 +975,7 @@ pub(crate) fn execute(
         "edit" => edit::execute(words, dashboard, window, cx),
         "part" => execute_part(word(words, 1)?, dashboard, cx),
         "happened" => execute_happened(word(words, 1)?, dashboard, cx),
+        "repeats" => repeats::execute(words, dashboard, cx),
         "accessibility" => tree::step(words, dashboard, window, cx),
         "motion" => motion::execute(word(words, 1)?, dashboard, cx),
         "capture" => capture::capture(word(words, 1)?, dashboard, window, cx),
@@ -1159,6 +1162,11 @@ const HELP: &[&str] = &[
     "condense average|busiest|highest",
     "part processor|memory|power|disk|network|graphics|temperature",
     "happened PLACE",
+    "repeats day|week|kinds|apps",
+    "repeats open KIND",
+    "repeats apart APP_NAME",
+    "repeats point KIND SECOND | repeats point none",
+    "repeats show KIND PLACE",
     "state",
     "page",
     "chart PANEL_ID",
@@ -1609,6 +1617,8 @@ mod motion;
 #[path = "control_page.rs"]
 pub(crate) mod page;
 
+#[path = "control_repeats.rs"]
+mod repeats;
 #[path = "control_tree.rs"]
 mod tree;
 

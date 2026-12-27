@@ -24,7 +24,7 @@ drawn from it. The owner did not object to them, and did not confirm them either
 5. Is this normal?
 
 Fans that spin up while the owner is across the room are one path through these. The owner has said
-three times that work focused on them too much, so test a design on every part of the Mac. No graph
+four times that work focused on them too much, so test a design on every part of the Mac. No graph
 answers the fifth question yet by comparing a reading with its own past.
 
 ## Two readers need two first pages

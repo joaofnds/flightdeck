@@ -169,6 +169,18 @@ impl AppColors {
         self.board.color((*kind, key))
     }
 
+    /// The color `app` has in every graph, also while they draw another alone, none where no graph
+    /// or list gave it one.
+    pub fn board_color_own(&self, (kind, key): &AppKeyed) -> Option<&'static str> {
+        self.board.color_own((*kind, key))
+    }
+
+    /// Gives each App of `stacks` that has no color one apart from those beside it, each with the
+    /// share of its stack it takes.
+    pub fn board_give(&self, stacks: &[Vec<(AppKeyed, f64)>]) {
+        self.board.give(stacks);
+    }
+
     /// The App of the layer `layer` of the board's stacked chart `chart`, counted from the lowest,
     /// none for a layer that is of no single one.
     pub fn board_app_at(&self, chart: &str, layer: usize) -> Option<&AppKeyed> {
@@ -432,6 +444,17 @@ pub fn app_name(kind: KeyKind, key: &[u8]) -> String {
     }
     let kept = program + 1 + BUILD_HASH_KEPT;
     own[..kept].to_owned()
+}
+
+/// What `app` is known by from one build to the next. Every build of a test program ends its name
+/// another way, and the reader takes them for one program.
+#[must_use]
+pub fn app_known((kind, key): (KeyKind, &[u8])) -> AppKeyed {
+    let name = match kind {
+        KeyKind::Executable => program_name(key),
+        KeyKind::Bundle | KeyKind::Ungrouped | KeyKind::Process => key,
+    };
+    (kind, name.to_vec())
 }
 
 /// `name`, an executable's, without the hash that `cargo` ends the name of a test or an example

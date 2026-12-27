@@ -47,8 +47,12 @@ and a program to list its processes. Here, Studio's Renderer was using **5.7 cor
 
 ![Apps at 18:09:40, with Studio split into Renderer at 5.7 cores and its main program at 0.7](docs/screenshots/processes.png)
 
-**Memory**, **Disk and network** and **Heat and power** work the same way. **Edit** on any
-page but Simple moves, resizes, adds and removes what it shows.
+**Memory**, **Disk and network** and **Heat and power** work the same way.
+
+**Keeps coming back** counts how often your Mac was busy, short of memory or hot over the last day
+or week, and which app was behind it each time. Click a time to see it in every graph.
+
+**Edit** on any page but Simple moves, resizes, adds and removes what it shows.
 
 ## What stays on your Mac
 

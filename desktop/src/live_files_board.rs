@@ -240,6 +240,23 @@ impl BoardColors {
         self.apps.color(app)
     }
 
+    pub(super) fn color_own(&self, app: (KeyKind, &[u8])) -> Option<&'static str> {
+        self.apps.color(app)
+    }
+
+    pub(super) fn give(&self, stacks: &[Vec<(AppKeyed, f64)>]) {
+        let layers = |stack: &Vec<(AppKeyed, f64)>| {
+            let layers = stack.iter().map(|(owner, share)| Layer {
+                owner: owner.clone(),
+                share: *share,
+                sum: *share,
+            });
+            layers.collect::<Vec<_>>()
+        };
+        let stacks: Vec<_> = stacks.iter().map(layers).collect();
+        self.apps.give(&stacks);
+    }
+
     pub(super) fn singled(&self) -> Option<&AppKeyed> {
         self.singled.as_ref()
     }

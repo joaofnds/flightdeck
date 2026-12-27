@@ -65,6 +65,7 @@ const COMMANDS: &[&str] = &[
     "part",
     "process",
     "range",
+    "repeats",
     "resize",
     "search-apps",
     "single-out",

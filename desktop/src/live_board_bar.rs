@@ -12,9 +12,10 @@ use gpui::{
 use crate::chart_axes::{TO_SECOND_MAX, TimeWindow, ends_to_second, interval_text, stretch_text};
 use crate::charts;
 use crate::live_board::ink;
+use crate::live_board_table::BoardState;
 use crate::live_controls::{Ground, Lit};
 use crate::live_dashboard::{Ending, LiveDashboard, Move, STATUS_LIVE};
-use crate::live_dashboards::DASHBOARDS;
+use crate::live_dashboards::{DASHBOARDS, tab_place};
 use crate::live_icons::{Icon, icon};
 use crate::live_simple::SIMPLE_ROUTE;
 use crate::time_range::Range;
@@ -61,6 +62,7 @@ impl LiveDashboard {
             .flex()
             .min_w_0()
             .child(self.board_tabs_listed(cx))
+            .child(tabs_kept_in_sight(&self.board, &self.request.route))
             .child(tabs_fades(self.board.tabs.clone()))
     }
 
@@ -134,12 +136,15 @@ impl LiveDashboard {
                 [Move::Back, Move::Forward]
                     .into_iter()
                     .filter(|step| self.edit().is_none() && self.time_move_leads(*step))
+                    .filter(|_| self.board_follows_range())
                     .map(|step| self.board_move(step, cx)),
             )
-            .child(self.board_move(Move::Earlier, cx))
-            .child(div().relative().child(picker).children(ranges))
-            .child(self.board_move(Move::Later, cx))
-            .child(self.board_move(Move::Wider, cx))
+            .when(self.board_follows_range(), |time| {
+                time.child(self.board_move(Move::Earlier, cx))
+                    .child(div().relative().child(picker).children(ranges))
+                    .child(self.board_move(Move::Later, cx))
+                    .child(self.board_move(Move::Wider, cx))
+            })
             .child(follow)
             .child(self.bar_rule())
     }
@@ -397,6 +402,26 @@ fn window_handle() -> Div {
 
 /// The fades over the ends that more of the `tabs` stand past, which only the frame that has placed
 /// the tabs in the window's width can tell.
+/// Keeps the tab of the page `route` in sight as the room of the tabs changes with the window and
+/// with the controls beside them.
+fn tabs_kept_in_sight(board: &BoardState, route: &str) -> impl IntoElement + use<> {
+    let tabs = board.tabs.clone();
+    let room = Rc::clone(&board.tabs_room);
+    let place = tab_place(route);
+    canvas(
+        move |bounds, window, _| {
+            if room.replace(bounds.size.width) != bounds.size.width {
+                // Tabs scroll within the room they had in the frame before.
+                tabs.scroll_to_item(place);
+                window.request_animation_frame();
+            }
+        },
+        |_, (), _, _| {},
+    )
+    .absolute()
+    .inset_0()
+}
+
 fn tabs_fades(tabs: ScrollHandle) -> impl IntoElement {
     canvas(
         move |bounds, window, cx| {

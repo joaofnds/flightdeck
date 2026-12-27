@@ -996,6 +996,29 @@ things follow, the last two by inference:
    window's do. The popover says what is wrong above its own graph, in as much more height as the
    words take, so that nothing in it is covered or squeezed.
 
+7. **What keeps coming back is counted by the minute, whatever range the graphs show.** The owner
+   picked the design on 2026-12-27 from two shown on their own recorded minutes ("I like your
+   proposal, and I want you to build it"). Each of eight things that can happen has one lane of time
+   with a bar for every time it did, in the color of the App that did most in it, and the other
+   design, a lane for each App, is a second view of the same page.
+   - A count has to say the same however far out the reader has zoomed. Counted from the points of a
+     graph it did not, since a point that averages ten minutes hides a build of three. The page reads
+     [a week of minutes](../desktop/src/live_week.rs), which the recording keeps for its whole
+     retention period, and finds the times once for both the day and the week.
+   - What happened reads the same minutes where the graphs average more than one, so the list and the
+     count agree. Over one day of the owner's recording both gave 38 times for the fans and 30 for
+     memory and the disk.
+   - [The rules](../desktop/src/live_stretches.rs) turn on at one reading and off at a lower one, and
+     bridge a few quiet minutes, so work that pauses for a moment counts once.
+   - A stretch nobody recorded has no lane under it, where a quiet one has an empty lane, since
+     nothing recorded is not the same as nothing happened. A week leaves out the days before the
+     recording began.
+   - A time has the App that did most over it, and none where the recording cannot say, as for the
+     network and the graphics.
+   - The first read of a day takes about a quarter of a second, and of a week under two, on a MacBook
+     Pro Mac17,8 (M5 Pro). It runs beside the page, the day first, and each minute after that reads
+     only the hour that changed.
+
 Ideas from the sources not yet tried: a rate cue beside the current value, and a normal range drawn
 behind the trend.
 

@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use recording_files::apps::KeyKind;
 
-use super::super::{AppKeyed, program_name};
+use super::super::{AppKeyed, app_known};
 
 /// How many owners a palette remembers the colors of, past those it draws.
 pub(super) const OWNERS_MAX: usize = 2_048;
@@ -100,7 +100,7 @@ struct View {
 impl View {
     fn of(stacks: &[Vec<Layer>]) -> Self {
         let keyed = |layer: &Layer| Layer {
-            owner: color_key((layer.owner.0, &layer.owner.1)),
+            owner: app_known((layer.owner.0, &layer.owner.1)),
             ..*layer
         };
         let stacks = stacks.iter().map(|stack| stack.iter().map(keyed).collect());
@@ -142,7 +142,7 @@ impl Palette {
 
     /// The color of `owner`, none for one that no graph ever drew.
     pub(super) fn color(&self, owner: (KeyKind, &[u8])) -> Option<&'static str> {
-        let colored = self.owners.get(&color_key(owner))?;
+        let colored = self.owners.get(&app_known(owner))?;
         Some(self.colors[colored.place])
     }
 
@@ -162,7 +162,7 @@ impl Palette {
                 size,
                 drawn: 0,
             };
-            let key = color_key((owner.0, &owner.1));
+            let key = app_known((owner.0, &owner.1));
             self.owners.entry(key).or_insert(colored);
         }
     }
@@ -297,16 +297,6 @@ impl Palette {
             self.owners.remove(&owner);
         }
     }
-}
-
-/// What the color of an owner is known by. Every build of a test program ends its name another way,
-/// and the reader takes them for one program.
-fn color_key((kind, key): (KeyKind, &[u8])) -> AppKeyed {
-    let name = match kind {
-        KeyKind::Executable => program_name(key),
-        KeyKind::Bundle | KeyKind::Ungrouped | KeyKind::Process => key,
-    };
-    (kind, name.to_vec())
 }
 
 #[cfg(test)]

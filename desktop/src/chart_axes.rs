@@ -314,6 +314,34 @@ pub(crate) fn interval_text(seconds: &Range<u64>) -> String {
     format!("{} to {}", label(&start), label(&end))
 }
 
+/// The wall second the local day of `second` began at.
+pub(crate) fn day_start(second: u64) -> u64 {
+    let start_by = |parts: &libc::tm| {
+        let clock = i64::from(parts.tm_hour) * 3_600
+            + i64::from(parts.tm_min) * 60
+            + i64::from(parts.tm_sec);
+        second.saturating_add_signed(-clock)
+    };
+    let Some(now) = local_parts(second) else {
+        return second / DAY * DAY;
+    };
+    let start = start_by(&now);
+    // The clock may have changed since the day began.
+    let then = local_parts(start).unwrap_or(now);
+    start.saturating_add_signed(now.tm_gmtoff - then.tm_gmtoff)
+}
+
+/// The day of the week and of the month of `second`, as in `Mon 21`.
+pub(crate) fn day_name(second: u64) -> String {
+    const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+    let parts = local_parts(second);
+    let named = parts.and_then(|parts| {
+        let day = DAYS.get(usize::try_from(parts.tm_wday).ok()?)?;
+        Some(format!("{day} {}", parts.tm_mday))
+    });
+    named.unwrap_or_else(|| "Unavailable".into())
+}
+
 /// The day of `second`, as in `21 Dec`, none where it is that of `last`.
 pub(crate) fn other_day(second: u64, last: u64) -> Option<String> {
     let (of, end) = (local_parts(second)?, local_parts(last)?);
@@ -407,6 +435,24 @@ pub(crate) fn local_parts(second: u64) -> Option<libc::tm> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_day_begins_at_midnight_by_the_local_clock() {
+        // Goal: each row of a week holds one day of the user's. Method: every hour of a year, over
+        // which the clock may be put forward and back.
+        const FIRST: u64 = 1_796_126_400;
+        for hour in 0..365 * 24 {
+            let second = FIRST + hour * 3_600 + 1_234;
+
+            let start = day_start(second);
+
+            let began = local_parts(start).unwrap();
+            let now = local_parts(second).unwrap();
+            assert_eq!((began.tm_hour, began.tm_min, began.tm_sec), (0, 0, 0));
+            assert_eq!(began.tm_yday, now.tm_yday);
+            assert!(start <= second);
+        }
+    }
 
     #[test]
     fn a_stretch_names_the_days_its_times_alone_would_hide() {

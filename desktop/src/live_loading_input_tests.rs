@@ -95,6 +95,7 @@ fn page_layout_name(module: &Module) -> String {
         Module::Happened => "board-happened",
         Module::ThisMac => "board-this-mac",
         Module::Sensors => "board-sensors",
+        Module::Repeats => "board-repeats",
     };
     name.to_owned()
 }

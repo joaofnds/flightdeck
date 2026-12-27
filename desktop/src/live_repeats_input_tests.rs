@@ -1,0 +1,230 @@
+//! What the page of what keeps coming back shows, and what a press on it does.
+use std::path::PathBuf;
+
+use gpui::TestAppContext;
+use recording_files::lifecycle::{Outcome, Recording};
+use recording_files::second::Second;
+
+use super::super::everything_tests::process;
+use super::super::recordings::two_apps;
+use super::super::tests::{SECOND_NS, window_from_files_on};
+use super::Board;
+use crate::live_board::{Module, place};
+use crate::live_dashboard::LiveDashboard;
+use crate::live_dashboards::{EVERYTHING_ROUTE, REPEATS_ROUTE};
+use crate::live_plot::Look;
+use crate::live_projection::files_projection::tests::{
+    appender_start, files_value, recording_path, tick_at,
+};
+use crate::live_repeats::Kind;
+
+/// A second that starts an hour.
+const FIRST: u64 = 1_796_126_400;
+const MINUTES: u64 = 20;
+
+/// Twenty minutes of a Mac of two CPUs, which Steady kept busy in the third and in the twelfth and
+/// Surge in the seventeenth, each while the disk moved 200 MB/s.
+fn recorded(label: &str) -> PathBuf {
+    let path = recording_path(label);
+    let recording = Recording::open(&path).unwrap();
+    let mut appender = appender_start(&recording, [1; 16]);
+    let mut second = Second::new();
+    for tick in 0..MINUTES * 60 {
+        tick_at(&mut second, FIRST + tick, tick);
+        let app = match tick / 60 {
+            2 | 11 => Some(0),
+            16 => Some(1),
+            _ => None,
+        };
+        let busy = if app.is_some() { 90.0 } else { 2.0 };
+        for cpu in [0, 1] {
+            second
+                .machine
+                .push(files_value("cpu_user_ticks", cpu, busy));
+            second
+                .machine
+                .push(files_value("cpu_system_ticks", cpu, 0.0));
+            second.machine.push(files_value("cpu_nice_ticks", cpu, 0.0));
+            second
+                .machine
+                .push(files_value("cpu_idle_ticks", cpu, 100.0 - busy));
+        }
+        let moved = if app.is_some() { 200_000_000.0 } else { 0.0 };
+        second.machine.extend([
+            files_value("disks_scan_state", 0, 0.0),
+            files_value("disk_failed", 0, 0.0),
+            files_value("disk_read_bytes", 0, moved),
+            files_value("disk_written_bytes", 0, 0.0),
+        ]);
+        let used = |program| {
+            if app == Some(program) {
+                SECOND_NS * 9 / 5
+            } else {
+                SECOND_NS / 100
+            }
+        };
+        second.processes.push(process(0, used(0), 1 << 30));
+        second.processes.push(process(1, used(1), 1 << 30));
+        assert_eq!(appender.append(&second, two_apps), Outcome::Written);
+    }
+    appender.close();
+    path
+}
+
+fn open(cx: &mut TestAppContext, label: &str) -> Board {
+    let path = recorded(label);
+    let now = FIRST + MINUTES * 60 + 5;
+    let (page, context) = window_from_files_on(cx, REPEATS_ROUTE, path, now);
+    let mut board = Board { page, context };
+    counted(&mut board);
+    board
+}
+
+/// Lets the page count the day and then the days before it, each at a tick of the window.
+fn counted(board: &mut Board) {
+    for _ in 0..3 {
+        board.page.update(&mut board.context, LiveDashboard::tick);
+        board.context.run_until_parked();
+    }
+}
+
+#[gpui::test]
+fn it_counts_each_time_and_names_the_app_that_did_most(cx: &mut TestAppContext) {
+    // Goal: the reader sees how often it happened and who was behind it. Method: open the page
+    // over a Mac that was busy three times.
+    let mut board = open(cx, "repeats-counts");
+
+    let leaders = board.page.read_with(&board.context, |page, _| {
+        let shown = page.board.repeats.shown().unwrap();
+        let mut kinds = shown.kinds.iter();
+        let own = kinds.find(|own| own.kind == Kind::Processor).unwrap();
+        let counts = own.leaders().into_iter().map(|(_, count)| count);
+        counts.collect::<Vec<_>>()
+    });
+
+    assert_eq!(leaders, [2, 1]);
+    assert!(board.shows("repeats-kind:processor"));
+    assert!(board.shows("repeats-app:processor:Steady"));
+    assert!(board.shows("repeats-app:processor:Surge"));
+    assert!(!board.shows("repeats-kind:network"));
+    board.close();
+}
+
+#[gpui::test]
+fn a_press_on_a_time_shows_it_in_every_graph(cx: &mut TestAppContext) {
+    // Goal: the count leads to what the graphs show of each time. Method: list the times, press
+    // the newest and read the page and the seconds shown.
+    let mut board = open(cx, "repeats-press");
+    board.press("repeats-kind:processor");
+
+    board.press("repeats-time:processor:0");
+
+    let (route, window) = board.page.read_with(&board.context, |page, _| {
+        (page.request.route.clone(), page.view_window().unwrap())
+    });
+    assert_eq!(route, EVERYTHING_ROUTE);
+    assert!(window.contains(FIRST + 16 * 60));
+    assert!(window.span < 5 * 60);
+    board.close();
+}
+
+#[gpui::test]
+fn a_press_on_an_app_lists_the_times_it_led(cx: &mut TestAppContext) {
+    // Goal: the reader follows one App through the day. Method: list the times and press an App
+    // that led two of three.
+    let mut board = open(cx, "repeats-apart");
+    board.press("repeats-kind:processor");
+    assert!(board.shows("repeats-time:processor:2"));
+
+    board.press("repeats-app:processor:Steady");
+
+    assert!(board.shows("repeats-time:processor:1"));
+    assert!(!board.shows("repeats-time:processor:2"));
+    board.press("repeats-app:processor:Steady");
+    assert!(board.shows("repeats-time:processor:2"));
+    board.close();
+}
+
+#[gpui::test]
+fn the_range_is_offered_only_where_something_follows_it(cx: &mut TestAppContext) {
+    // Goal: no control on the page does nothing. Method: look for the range's button and the strip
+    // with the count alone on the page, and with a graph beside it.
+    let mut board = open(cx, "repeats-range");
+    let offered = |board: &mut Board| (board.shows("board-earlier"), board.shows("board-strip"));
+    let alone = offered(&mut board);
+
+    board.page.update(&mut board.context, |page, cx| {
+        let graph = Module::Chart("board-cpu".into());
+        let mut modules = page.board.dashboard.modules.clone();
+        modules.push((graph, place(0, 20, 12, 8)));
+        page.board.dashboard.modules = modules;
+        page.submit();
+        cx.notify();
+    });
+    board.context.run_until_parked();
+
+    assert_eq!(alone, (false, false));
+    assert_eq!(offered(&mut board), (true, true));
+    board.close();
+}
+
+#[gpui::test]
+fn the_page_by_app_says_when_none_came_back(cx: &mut TestAppContext) {
+    // Goal: an empty list says so. Method: a Mac on which no App came back three times.
+    let mut board = open(cx, "repeats-by-app");
+
+    board.press("repeats-choice:By app");
+
+    assert!(board.shows("repeats-none"));
+    assert!(!board.shows("repeats-kind:processor"));
+    board.close();
+}
+
+#[gpui::test]
+fn over_a_day_what_happened_tells_of_a_minute_too(cx: &mut TestAppContext) {
+    // Goal: the list leaves out nothing for being looked at over a longer range. Method: read the
+    // list over a day, whose graphs average ten minutes, on a Mac whose disk was busy in three.
+    let path = recorded("repeats-happened");
+    let now = FIRST + MINUTES * 60 + 5;
+    let (page, context) = window_from_files_on(cx, EVERYTHING_ROUTE, path, now);
+    let mut board = Board { page, context };
+    board.page.update(&mut board.context, |page, cx| {
+        page.set_range(crate::time_range::Range::Last(86_400), cx);
+        cx.notify();
+    });
+    board.context.run_until_parked();
+
+    counted(&mut board);
+
+    let happened = board
+        .page
+        .read_with(&board.context, |page, _| page.happened_list().unwrap());
+    let busy = happened.iter().filter(|told| told.title.contains("disk"));
+    let busy: Vec<_> = busy.map(|told| (told.seconds.start - FIRST) / 60).collect();
+    assert_eq!(busy, [16, 11, 2]);
+    board.close();
+}
+
+#[gpui::test]
+fn the_drawer_beside_it_draws_every_graph(cx: &mut TestAppContext) {
+    // Goal: the user sees what a graph looks like before they add it to a page that has none.
+    // Method: edit the page and look for the time the plot of each graph the drawer offers shows.
+    let mut board = open(cx, "repeats-drawer");
+    let room = gpui::size(gpui::px(1600.0), gpui::px(900.0));
+    board.context.simulate_resize(room);
+
+    board
+        .page
+        .update(&mut board.context, LiveDashboard::edit_begin);
+    board.context.run_until_parked();
+
+    let now = board.context.executor().now();
+    let blank = board.page.read_with(&board.context, |page, _| {
+        let shows = |id: &String| page.plots.axis(&Look::Mini.key(id), now).is_some();
+        page.edit_charts()
+            .filter(|id| !shows(id))
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(blank, Vec::<String>::new());
+    board.close();
+}

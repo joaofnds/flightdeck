@@ -117,11 +117,14 @@ pub(crate) struct BoardState {
     pub(crate) table: TableState,
     /// Where What happened is scrolled to.
     pub(crate) happened: gpui::UniformListScrollHandle,
+    pub(crate) repeats: crate::live_dashboard::RepeatsState,
     /// Where the facts of the Mac are.
     pub(crate) this_mac: gpui::UniformListScrollHandle,
     pub(crate) sensors: gpui::UniformListScrollHandle,
     /// Where the tabs of the pages are scrolled to in a window too narrow for them all.
     pub(crate) tabs: gpui::ScrollHandle,
+    /// How wide the tabs stood in the last frame.
+    pub(crate) tabs_room: Rc<std::cell::Cell<Pixels>>,
     pub(crate) strip: crate::live_dashboard::StripState,
 }
 
@@ -142,9 +145,11 @@ impl Default for BoardState {
             view: Pixels::default(),
             table: TableState::default(),
             happened: gpui::UniformListScrollHandle::default(),
+            repeats: crate::live_dashboard::RepeatsState::default(),
             this_mac: gpui::UniformListScrollHandle::default(),
             sensors: gpui::UniformListScrollHandle::default(),
             tabs: gpui::ScrollHandle::new(),
+            tabs_room: Rc::default(),
             strip: crate::live_dashboard::StripState::default(),
         }
     }
@@ -901,7 +906,16 @@ pub(crate) fn rows_keep_wheel(
     window: &gpui::Window,
     cx: &mut gpui::App,
 ) {
-    let handle = rows_scroll(scroll);
+    scroll_keeps_wheel(&rows_scroll(scroll), event, window, cx);
+}
+
+/// As `rows_keep_wheel`, for what `handle` scrolls.
+pub(crate) fn scroll_keeps_wheel(
+    handle: &ScrollHandle,
+    event: &ScrollWheelEvent,
+    window: &gpui::Window,
+    cx: &mut gpui::App,
+) {
     let distance = event.delta.pixel_delta(window.line_height()).y;
     let after = handle.offset().y;
     let before = after - distance;

@@ -285,8 +285,9 @@ read again and where it stands in the window.
 
 `edit begin` edits the dashboard shown as its Edit button does, in a window at least 1000 points
 wide, and `edit done` or `edit cancel` ends it. `edit add ID` adds a graph, `apps`, the table,
-`flow`, where what they used went, `happened`, what stood out, `this-mac`, the Mac's facts, or
-`sensors`, every temperature sensor, and `edit remove ID` takes one off. `edit drag ID COLUMN ROW`
+`flow`, where what they used went, `happened`, what stood out, `repeats`, what keeps coming back,
+`this-mac`, the Mac's facts, or `sensors`, every temperature sensor, and `edit remove ID` takes one
+off. `edit drag ID COLUMN ROW`
 drags a module to a place and `edit size ID COLUMNS ROWS` drags its corner, each with the presses a
 pointer would make, and answers where the module came to stand, which the others can keep from where
 it was dragged. `edit hold ID COLUMN ROW` drags as far and lets go only at `key escape`, which puts
@@ -312,7 +313,22 @@ minutes, fans that spun up to 2,500 rpm or more, a memory or heat pressure macOS
 level, and forty minutes or more at rest. A minute that was mostly not read ends a stretch. `page`
 answers under `happened` when each began, how long it lasted and what it was, or null where the page
 has no such module. `happened N` shows the stretch in place N of that list, from 0, in every graph,
-as a press on it does.
+as a press on it does. Where the graphs average more than a minute it reads the minutes the page
+Keeps coming back reads, so a longer range leaves nothing out.
+
+Keeps coming back counts how often each of eight things happened over the last day or the last
+week: the processor or the graphics over half busy, memory that grew, a busy disk or network, fans
+that spun up, and the two pressures. It counts the minutes of the recording whatever range the
+graphs show, by the rules of What happened, and each time has the color of the App that did most in
+it. `repeats day` and `repeats week` pick how far back it counts, `repeats kinds` and `repeats apps`
+whether by what happened or by App. `repeats open KIND` lists the times of one kind, or closes the
+list, `repeats apart APP_NAME` makes the times an App led stand out, `repeats point KIND
+UNIX_SECOND` rests the pointer on a time and `repeats point none` takes it away, and `repeats show
+KIND N` shows the time in place N of the list, from 0, in every graph, as a press on it does. The
+kinds are `processor`, `graphics`, `memory`, `disk`, `network`, `fans`, `memory-pressure` and
+`heat-pressure`. `page` answers under `repeats` the stretch counted, the parts of it somebody
+recorded, and each kind and each App with its times, or null where the page has no such module.
+`wait` waits until it is counted.
 
 This Mac names what the Mac is and gives each reading that is one number, such as the time since it
 started, its swap or the battery's charge cycles, at the second the page shows. `page` answers them
@@ -470,12 +486,13 @@ day that took more memory than a read may, and the page said to try a shorter ra
 The Everything page draws what [src/live_board.json](src/live_board.json) describes.
 [src/live_board_more.json](src/live_board_more.json) describes the graphs Flightdeck ships that the
 page leaves out, which a description can place by their ids. One no module shows asks the recording
-for nothing. The pages Apps, Memory, Disk and network, and Heat and power, whose routes are
-`apps-dashboard`, `memory-dashboard`, `disk-dashboard` and `power-dashboard`, place those same
-graphs as [src/live_board_apps.json](src/live_board_apps.json),
+for nothing. The pages Apps, Memory, Disk and network, Heat and power, and Keeps coming back, whose
+routes are `apps-dashboard`, `memory-dashboard`, `disk-dashboard`, `power-dashboard` and
+`repeats-dashboard`, place those same graphs and lists as [src/live_board_apps.json](src/live_board_apps.json),
 [src/live_board_memory.json](src/live_board_memory.json),
-[src/live_board_disk.json](src/live_board_disk.json) and
-[src/live_board_power.json](src/live_board_power.json) describe.
+[src/live_board_disk.json](src/live_board_disk.json),
+[src/live_board_power.json](src/live_board_power.json) and
+[src/live_board_repeats.json](src/live_board_repeats.json) describe.
 `dashboard PATH` shows another description there until the window closes, so a graph can be tried
 without a build. It works in a running app and over a saved recording:
 
@@ -504,7 +521,8 @@ target/debug/flightctl --recording /tmp/stated-recording \
 ```
 
 A module names what it shows, a graph's id, `apps` for the table, `flow` for where what the Apps
-used went, `happened` for what stood out, `this-mac` for the Mac's facts or `sensors` for every
+used went, `happened` for what stood out, `repeats` for what keeps coming back, `this-mac` for the
+Mac's facts or `sensors` for every
 temperature sensor, and where it stands on a grid of 12 columns. A description may place the graphs Flightdeck ships by their ids, and gives its
 own ones other ids. A graph draws one of these:
 
@@ -864,8 +882,8 @@ toolchain or hooks are installed.
 
 Live mode opens on Simple, which shows one part of the Mac at a time and says first which App was
 behind most of it. Everything, beside it, is a board of charts and a table of Apps that all answer
-for one moment. Apps, Memory, Disk and network, and Heat and power are boards of their own, and each
-keeps its own arrangement. Point at any chart and every module reads that second. Drag across one
+for one moment. Apps, Memory, Disk and network, Heat and power, and Keeps coming back are boards of
+their own, and each keeps its own arrangement. Point at any chart and every module reads that second. Drag across one
 and all of them show that range, each reading beside a chart and each App in the table its average
 over it. While a recording is younger than 15 minutes, the default range is as long as it needs to
 hold all of it, and leaves room for what comes, so that it grows seldom. The strip under the bar

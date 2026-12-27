@@ -11,6 +11,7 @@ use gpui::{
 use num_traits::ToPrimitive;
 use serde_json::Value;
 
+use super::drawer_view::TILE_PLOT_WIDTH;
 use super::edit_view::REMOVE_ROOM;
 use super::simple_view::mini_width;
 use super::{ChartLook, chart_line_value, chart_marks};
@@ -201,6 +202,7 @@ impl LiveDashboard {
             Module::Happened => "board-happened".into(),
             Module::ThisMac => "board-this-mac".into(),
             Module::Sensors => "board-sensors".into(),
+            Module::Repeats => "board-repeats".into(),
         };
         let shell = div()
             .id(name.clone())
@@ -242,6 +244,7 @@ impl LiveDashboard {
             Module::Happened => shell.child(self.happened(bounds.size, cx)),
             Module::ThisMac => shell.child(self.this_mac(bounds.size.width, cx)),
             Module::Sensors => shell.child(self.sensors(bounds.size.width, cx)),
+            Module::Repeats => shell.child(self.repeats(bounds.size, cx)),
             Module::Chart(id) => match self.board_panel(&id) {
                 Some(panel) => shell.children(self.board_chart(panel, bounds.size, cx)),
                 None => shell,
@@ -280,7 +283,10 @@ impl LiveDashboard {
             let width = mini_width(grid.bounds(*place).size);
             Part::ALL.map(|part| (Look::Mini.key(part.chart()), width))
         });
-        large.chain(small).collect()
+        // A page may hold no graph whose time these could show.
+        let offered = self.edit_charts();
+        let offered = offered.map(|id| (Look::Mini.key(&id), px(TILE_PLOT_WIDTH)));
+        offered.chain(large).chain(small).collect()
     }
 
     /// How the graph `id` gives its readings.
@@ -1156,6 +1162,7 @@ impl LiveDashboard {
             "happened": self.happened_report(),
             "this_mac": self.this_mac_report(),
             "sensors": self.sensors_report(),
+            "repeats": self.repeats_report(),
             "simple": self.simple_report(),
         })
     }

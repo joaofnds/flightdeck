@@ -1,0 +1,247 @@
+//! The minutes of a week, as a recording gives them and as the tests of what counts in them make
+//! them.
+use std::collections::BTreeMap;
+use std::ops::Range;
+use std::sync::Arc;
+
+use model::programs::Program;
+use recording_files::apps::KeyKind;
+use recording_files::lifecycle::{Outcome, Recording};
+use recording_files::read::Reader;
+use recording_files::second::{
+    Attribution, DISK_WRITTEN_BYTES, FOOTPRINT_BYTES, PROCESS_READINGS, ProcessIdentity, Second,
+    SecondProcess, USER_NS, Usage,
+};
+
+use super::{AppMinutes, DAY, Did, HOUR, HOUR_MINUTES, Hour, MINUTE, Minutes, Week, hours_of};
+use crate::live_projection::AppKeyed;
+use crate::live_projection::files_projection::tests::{
+    appender_start, cpu_second_at, files_value, recording_path,
+};
+
+/// A second that starts an hour.
+pub(crate) const FIRST: u64 = 1_796_126_400;
+
+/// The App a bundle called `name` is.
+pub(crate) fn app(name: &str) -> AppKeyed {
+    (
+        KeyKind::Bundle,
+        format!("/Applications/{name}.app").into_bytes(),
+    )
+}
+
+/// A week made minute by minute, each counted from `FIRST`.
+pub(crate) struct Made {
+    hours: BTreeMap<u64, Hour>,
+    minutes: Range<u64>,
+}
+
+/// A recording of the minutes `minutes` of a Mac of ten cores and 32 GB that is at rest.
+pub(crate) fn rested(minutes: Range<u64>) -> Made {
+    let mut made = Made {
+        hours: BTreeMap::new(),
+        minutes: minutes.clone(),
+    };
+    made.whole(|hour| &mut hour.processor, minutes.clone(), 1.0);
+    made.whole(|hour| &mut hour.cores, minutes.clone(), 10.0);
+    made.whole(|hour| &mut hour.memory_all, minutes, 32.0);
+    made
+}
+
+impl Made {
+    pub(crate) fn whole(
+        &mut self,
+        read: impl Fn(&mut Hour) -> &mut Minutes,
+        minutes: Range<u64>,
+        value: f32,
+    ) {
+        for minute in minutes {
+            let (hour, place) = self.at(minute);
+            read(hour)[place] = Some(value);
+        }
+    }
+
+    pub(crate) fn app(&mut self, did: Did, name: &str, minutes: Range<u64>, value: f32) {
+        for minute in minutes {
+            let (hour, place) = self.at(minute);
+            let apps = match did {
+                Did::Processor => &mut hour.processor_apps,
+                Did::Disk => &mut hour.disk_apps,
+                Did::Memory => &mut hour.memory_apps,
+            };
+            let key = app(name);
+            let index = apps.iter().position(|other| other.app == key);
+            let index = index.unwrap_or_else(|| {
+                apps.push(AppMinutes {
+                    app: key,
+                    read: [0.0; HOUR_MINUTES],
+                });
+                apps.len() - 1
+            });
+            apps[index].read[place] = value;
+        }
+    }
+
+    /// Takes the minutes `minutes` out of the recording.
+    pub(crate) fn unrecorded(&mut self, minutes: Range<u64>) {
+        for minute in minutes {
+            let (hour, place) = self.at(minute);
+            for (_, _, read) in hour.whole() {
+                read[place] = None;
+            }
+        }
+    }
+
+    pub(crate) fn week(self) -> Week {
+        let hours = self.hours.into_iter();
+        Week {
+            hours: hours.map(|(at, hour)| (at, Arc::new(hour))).collect(),
+            seconds: minutes(self.minutes),
+        }
+    }
+
+    fn at(&mut self, minute: u64) -> (&mut Hour, usize) {
+        let hour = FIRST + minute / 60 * HOUR;
+        let hour = self.hours.entry(hour).or_insert_with(|| Hour::empty(true));
+        (hour, usize::try_from(minute % 60).unwrap())
+    }
+}
+
+/// The seconds of the minutes `of`, counted from `FIRST`.
+pub(crate) fn minutes(of: Range<u64>) -> Range<u64> {
+    FIRST + of.start * MINUTE..FIRST + of.end * MINUTE
+}
+
+fn steady(_: u32) -> Program<'static> {
+    Program {
+        executable_name: b"steady",
+        app_path: Some(b"/Applications/Steady.app"),
+    }
+}
+
+fn process(values: [i64; PROCESS_READINGS]) -> SecondProcess {
+    SecondProcess {
+        identity: ProcessIdentity {
+            pid: 100,
+            unique_id: 100,
+            pid_version: 0,
+            start_awake_ns: 0,
+        },
+        program: 0,
+        usage: Usage::read(values),
+        attribution: Attribution::App,
+    }
+}
+
+/// Four minutes from `FIRST`, whose second Steady spent on five cores and writing 200 MB/s, and
+/// whose third nobody recorded.
+fn recorded(label: &str) -> std::path::PathBuf {
+    let path = recording_path(label);
+    let recording = Recording::open(&path).unwrap();
+    let mut appender = appender_start(&recording, [1; 16]);
+    let mut second = Second::new();
+    for tick in (0..240).filter(|tick| !(120..180).contains(tick)) {
+        cpu_second_at(&mut second, FIRST + tick, 1);
+        second.tick.tick = tick;
+        second.tick.continuous_ns = (tick + 1) * 1_000_000_000;
+        second.tick.awake_ns = second.tick.continuous_ns;
+        second.machine.push(files_value("fan_rpm", 0, 1_200.0));
+        let busy = (60..120).contains(&tick);
+        let mut values = [0; PROCESS_READINGS];
+        values[USER_NS] = if busy { 5_000_000_000 } else { 1_000_000 };
+        values[DISK_WRITTEN_BYTES] = if busy { 200_000_000 } else { 0 };
+        values[FOOTPRINT_BYTES] = 2 << 30;
+        second.processes.push(process(values));
+        assert_eq!(appender.append(&second, steady), Outcome::Written);
+    }
+    appender.close();
+    path
+}
+
+fn read(week: &mut Week, path: &std::path::Path, newest: u64) {
+    let seconds = Week::seconds_of(0, newest);
+    let first = newest - DAY;
+    week.read((&mut Reader::new(), path), seconds, first)
+        .unwrap();
+}
+
+#[test]
+fn each_minute_says_what_the_mac_and_its_apps_read() {
+    // Goal: what is counted later starts from the readings the graphs draw, in their units.
+    // Method: record four minutes, one of them busy, and read them as a week.
+    let path = recorded("week-minutes");
+    let mut week = Week::default();
+
+    read(&mut week, &path, FIRST + 250);
+
+    let steady = app("Steady");
+    let did = |did| week.did(did, &minutes(1..2));
+    assert_eq!(did(Did::Processor), [(steady.clone(), 5.0)]);
+    assert_eq!(did(Did::Disk), [(steady.clone(), 200.0)]);
+    assert_eq!(did(Did::Memory), [(steady, 2.0)]);
+}
+
+#[test]
+fn a_minute_nobody_recorded_is_none_of_the_week() {
+    // Goal: time without readings never counts as time at rest. Method: leave one minute of four
+    // out of the recording.
+    let path = recorded("week-gap");
+    let mut week = Week::default();
+
+    read(&mut week, &path, FIRST + 250);
+
+    assert_eq!(week.recorded(), [minutes(0..2), minutes(3..4)]);
+}
+
+#[test]
+fn a_minute_counts_once_it_is_over() {
+    // Goal: no mean changes while its minute fills. Method: read while the last minute goes on.
+    let path = recorded("week-whole");
+    let mut week = Week::default();
+
+    read(&mut week, &path, FIRST + 230);
+
+    assert_eq!(week.recorded(), [minutes(0..2)]);
+}
+
+#[test]
+fn an_hour_that_is_over_is_not_read_again() {
+    // Goal: the page costs one hour's read a minute. Method: read the hour after it ended, take
+    // the recording away and read again.
+    let path = recorded("week-settled");
+    let mut week = Week::default();
+    read(&mut week, &path, FIRST + HOUR + 300);
+    let before = week.recorded();
+    std::fs::remove_dir_all(&path).unwrap();
+    Recording::open(&path).unwrap();
+
+    read(&mut week, &path, FIRST + HOUR + 360);
+
+    assert_eq!(week.recorded(), before);
+}
+
+#[test]
+fn hours_older_than_the_week_are_let_go() {
+    // Goal: memory stays flat however long the app runs. Method: read again eight days later.
+    let path = recorded("week-forgets");
+    let mut week = Week::default();
+    read(&mut week, &path, FIRST + HOUR + 300);
+
+    read(&mut week, &path, FIRST + 8 * DAY);
+
+    assert!(week.recorded().is_empty());
+    assert!(!week.holds(FIRST));
+}
+
+#[test]
+fn a_day_is_read_before_the_days_before_it() {
+    // Goal: the day shows without a wait for the week. Method: read the last day of a week.
+    let path = recorded("week-day-first");
+    let mut week = Week::default();
+
+    read(&mut week, &path, FIRST + 300);
+
+    assert!(week.reaches(FIRST + 300 - DAY));
+    assert!(!week.reaches(FIRST + 300 - 2 * DAY));
+    assert_eq!(hours_of(&(FIRST..FIRST)).count(), 0);
+}

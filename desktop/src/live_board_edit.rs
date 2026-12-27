@@ -123,7 +123,8 @@ impl LiveDashboard {
             | Module::Flow
             | Module::Happened
             | Module::ThisMac
-            | Module::Sensors => None,
+            | Module::Sensors
+            | Module::Repeats => None,
         })
     }
 
@@ -162,6 +163,7 @@ impl LiveDashboard {
             Module::Apps,
             Module::Flow,
             Module::Happened,
+            Module::Repeats,
             Module::ThisMac,
             Module::Sensors,
         ];

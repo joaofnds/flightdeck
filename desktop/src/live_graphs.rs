@@ -36,6 +36,7 @@ const TABLE: &str = "apps";
 const FLOW: &str = "flow";
 /// The module a description places as it does a graph: what stood out in the range.
 const HAPPENED: &str = "happened";
+const REPEATS: &str = "repeats";
 /// The module a description places as it does a graph: the facts of the Mac.
 const THIS_MAC: &str = "this-mac";
 const SENSORS: &str = "sensors";
@@ -186,7 +187,8 @@ impl Dashboard {
             | Module::Flow
             | Module::Happened
             | Module::ThisMac
-            | Module::Sensors => None,
+            | Module::Sensors
+            | Module::Repeats => None,
         });
         charts.collect()
     }
@@ -203,7 +205,7 @@ impl Dashboard {
         assert!(graphs.len() + described.graphs.len() <= DASHBOARD_GRAPHS_MAX);
         for graph in &described.graphs {
             let graph = Graph::described(graph)?;
-            if [TABLE, FLOW, HAPPENED, THIS_MAC, SENSORS].contains(&graph.id.as_str())
+            if [TABLE, FLOW, HAPPENED, THIS_MAC, SENSORS, REPEATS].contains(&graph.id.as_str())
                 || graphs.iter().any(|other| other.id == graph.id)
             {
                 return Err(format!("Two things to show are called {}.", graph.id));
@@ -240,6 +242,7 @@ pub(crate) fn module_id(module: &Module) -> &str {
         Module::Happened => HAPPENED,
         Module::ThisMac => THIS_MAC,
         Module::Sensors => SENSORS,
+        Module::Repeats => REPEATS,
         Module::Parts | Module::Answer => {
             unreachable!("no description places the Simple page's modules")
         }
@@ -278,6 +281,7 @@ impl Graphs {
             HAPPENED => return Some(Module::Happened),
             THIS_MAC => return Some(Module::ThisMac),
             SENSORS => return Some(Module::Sensors),
+            REPEATS => return Some(Module::Repeats),
             _ => {}
         }
         let graph = self.graph(id)?;

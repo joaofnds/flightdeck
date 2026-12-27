@@ -65,7 +65,12 @@ impl LiveDashboard {
 
     /// The room the window leaves for modules under its bars.
     fn board_room(&self) -> gpui::Size<Pixels> {
-        let bars = BAR_HEIGHT + STRIP_HEIGHT;
+        let strip = if self.board_follows_range() {
+            STRIP_HEIGHT
+        } else {
+            0.0
+        };
+        let bars = BAR_HEIGHT + strip;
         size(
             self.viewport_size.width,
             self.viewport_size.height - px(bars),

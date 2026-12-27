@@ -24,9 +24,11 @@ pub(crate) struct Shipped {
 pub(crate) const EVERYTHING_ROUTE: &str = "everything";
 /// The page of the dashboard about Apps.
 pub(crate) const APPS_ROUTE: &str = "apps-dashboard";
+/// The page of what keeps coming back.
+pub(crate) const REPEATS_ROUTE: &str = "repeats-dashboard";
 
 /// The dashboards in the order of their tabs.
-pub(crate) const DASHBOARDS: [Shipped; 5] = [
+pub(crate) const DASHBOARDS: [Shipped; 6] = [
     Shipped {
         route: EVERYTHING_ROUTE,
         title: "Everything",
@@ -56,6 +58,12 @@ pub(crate) const DASHBOARDS: [Shipped; 5] = [
         title: "Heat and power",
         sort: Column::Power,
         modules: Some(include_str!("live_board_power.json")),
+    },
+    Shipped {
+        route: REPEATS_ROUTE,
+        title: "Keeps coming back",
+        sort: Column::Processor,
+        modules: Some(include_str!("live_board_repeats.json")),
     },
 ];
 
@@ -125,6 +133,13 @@ impl Left {
     }
 }
 
+/// Where the tab of the page `route` stands among the tabs.
+pub(crate) fn tab_place(route: &str) -> usize {
+    // The tab of the Simple page stands before those of the dashboards.
+    let dashboard = DASHBOARDS.iter().position(|page| page.route == route);
+    dashboard.map_or(0, |index| index + 1)
+}
+
 impl BoardState {
     /// Shows the dashboard of the page `route` as it was left, and leaves the one shown. A page
     /// without a dashboard changes nothing.
@@ -132,9 +147,7 @@ impl BoardState {
         let Some(next) = Shipped::of(route) else {
             return;
         };
-        // The tab of the Simple page stands before those of the dashboards.
-        let tab = DASHBOARDS.iter().position(|page| page.route == route);
-        self.tabs.scroll_to_item(tab.map_or(0, |index| index + 1));
+        self.tabs.scroll_to_item(tab_place(route));
         if next.route == self.shipped.route {
             return;
         }

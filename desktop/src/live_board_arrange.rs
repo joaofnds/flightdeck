@@ -44,6 +44,8 @@ pub(crate) fn least(module: &Module, graphs: &Graphs) -> Size {
         // Its bands curve between names on both sides.
         Module::Flow => (6, 9),
         Module::Happened => (4, 5),
+        // Its two choices stand beside its title.
+        Module::Repeats => (6, 8),
         Module::ThisMac | Module::Sensors => (3, 5),
         Module::Parts | Module::Answer => {
             unreachable!("the Simple page is not arranged")

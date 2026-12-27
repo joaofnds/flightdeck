@@ -73,6 +73,8 @@ pub(crate) enum Module {
     ThisMac,
     /// What every temperature sensor reads.
     Sensors,
+    /// How many times each thing that stands out came back, over a day or a week.
+    Repeats,
 }
 
 /// A module's place in the board's grid, in columns and rows.
@@ -131,7 +133,8 @@ pub(crate) fn modules(wide: &[Placed], width: Pixels) -> Vec<Placed> {
             | Module::Flow
             | Module::Happened
             | Module::ThisMac
-            | Module::Sensors => wide.rows,
+            | Module::Sensors
+            | Module::Repeats => wide.rows,
         };
         if column + columns > COLUMNS {
             row += tallest;

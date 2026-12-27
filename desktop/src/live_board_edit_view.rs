@@ -9,6 +9,7 @@ use gpui::{
 use crate::live_board::{COLUMNS, Grid, MODULE_RADIUS, Module, Place, ink, place};
 use crate::live_board_arrange::Grip;
 use crate::live_chart_view::happened_view::HAPPENED_TITLE;
+use crate::live_chart_view::repeats_view::REPEATS_TITLE;
 use crate::live_chart_view::sensors_view::SENSORS_TITLE;
 use crate::live_chart_view::simple_view::flow_view::FLOW_TITLE;
 use crate::live_controls::{Ground, Lit};
@@ -117,6 +118,7 @@ impl LiveDashboard {
             (None, Module::Happened) => HAPPENED_TITLE.into(),
             (None, Module::ThisMac) => self.this_mac_title().into(),
             (None, Module::Sensors) => SENSORS_TITLE.into(),
+            (None, Module::Repeats) => REPEATS_TITLE.into(),
             (None, _) => "Table of Apps".into(),
         }
     }
