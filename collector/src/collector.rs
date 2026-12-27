@@ -524,7 +524,9 @@ impl Collector {
         self.read_times.tracker_wait = self.follower.wait;
         let smc_start = crate::clock::now();
         self.read_times.coalitions = smc_start - coalitions_start;
-        self.read_sensors(meter)?;
+        if let Some(smc) = &mut self.smc {
+            read_smc(smc, meter)?;
+        }
         self.read_times.smc = crate::clock::now() - smc_start;
 
         assert!(!self.listing.is_empty());
@@ -606,32 +608,8 @@ impl Collector {
         self.follower
             .poll_borrowed(meter, dictionary.as_deref_mut())?;
         if let Some(ioreport) = &mut self.ioreport {
-            meter.measure(Source::IOReport, || {
-                if let Err(error) = ioreport.read() {
-                    crate::diagnostics::error(format_args!(
-                        "collector: IOReport read failed: {error:?}"
-                    ));
-                }
-                Ok(())
-            })?;
+            read_ioreport(ioreport, meter)?;
             self.follower.poll_borrowed(meter, dictionary)?;
-        }
-        Ok(())
-    }
-
-    /// The SMC takes about 52 ms to answer for the 268 temperatures of an M5 Pro, and longer on
-    /// a busy Mac. It gives no counters, so a late reading of it is still right, while a counter
-    /// read after it would hold work of the next second.
-    fn read_sensors(&mut self, meter: &mut Meter) -> io::Result<()> {
-        if let Some(smc) = &mut self.smc {
-            meter.measure(Source::Smc, || {
-                if let Err(error) = smc.read() {
-                    crate::diagnostics::error(format_args!(
-                        "collector: SMC read failed: {error:?}"
-                    ));
-                }
-                Ok(())
-            })?;
         }
         Ok(())
     }
@@ -708,6 +686,27 @@ impl Collector {
         self.identities.end(&self.processes, &self.listing);
         Ok(())
     }
+}
+
+pub(crate) fn read_ioreport(ioreport: &mut IOReport, meter: &mut Meter) -> io::Result<()> {
+    meter.measure(Source::IOReport, || {
+        if let Err(error) = ioreport.read() {
+            crate::diagnostics::error(format_args!("collector: IOReport read failed: {error:?}"));
+        }
+        Ok(())
+    })
+}
+
+/// The SMC takes about 52 ms to answer for the 268 temperatures of an M5 Pro, and longer on
+/// a busy Mac. It gives no counters, so a late reading of it is still right, while a counter
+/// read after it would hold work of the next second.
+pub(crate) fn read_smc(smc: &mut Smc, meter: &mut Meter) -> io::Result<()> {
+    meter.measure(Source::Smc, || {
+        if let Err(error) = smc.read() {
+            crate::diagnostics::error(format_args!("collector: SMC read failed: {error:?}"));
+        }
+        Ok(())
+    })
 }
 
 fn new_battery() -> Option<Battery> {

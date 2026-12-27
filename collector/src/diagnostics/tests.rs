@@ -1,6 +1,6 @@
 use super::*;
 
-use crate::collector::Collector;
+use crate::collector::{read_ioreport, read_smc};
 use crate::test_process as process;
 
 pub(super) const COMPLETED: i32 = 71;
@@ -37,13 +37,13 @@ fn reports_optional_smc_failure_from_collection() {
     supervised(
         "diagnostics::tests::reports_optional_smc_failure_from_collection",
         || {
-            let mut collector =
-                Collector::new(crate::clock::Timebase::read().unwrap(), Duration::ZERO).unwrap();
-            collector.ioreport = None;
-            collector.smc = Some(crate::smc::tests::m5_pro());
-            crate::smc::tests::fail_read(collector.smc.as_mut().unwrap());
+            let mut smc = crate::smc::tests::m5_pro();
+            crate::smc::tests::fail_read(&mut smc);
 
-            reports_optional_failure(&mut collector, b"collector: SMC read failed: Native(-71)\n");
+            reports_optional_failure(
+                |meter| read_smc(&mut smc, meter),
+                b"collector: SMC read failed: Native(-71)\n",
+            );
         },
     );
 }
@@ -55,21 +55,21 @@ fn reports_optional_ioreport_failure_from_collection() {
     supervised(
         "diagnostics::tests::reports_optional_ioreport_failure_from_collection",
         || {
-            let mut collector =
-                Collector::new(crate::clock::Timebase::read().unwrap(), Duration::ZERO).unwrap();
-            collector.smc = None;
-            collector.ioreport = Some(crate::ioreport::tests::one_core());
-            crate::ioreport::tests::fail_read(collector.ioreport.as_mut().unwrap());
+            let mut ioreport = crate::ioreport::tests::one_core();
+            crate::ioreport::tests::fail_read(&mut ioreport);
 
             reports_optional_failure(
-                &mut collector,
+                |meter| read_ioreport(&mut ioreport, meter),
                 b"collector: IOReport read failed: NullSample\n",
             );
         },
     );
 }
 
-fn reports_optional_failure(collector: &mut Collector, expected: &[u8]) {
+fn reports_optional_failure(
+    read: impl FnOnce(&mut crate::cost::Meter) -> std::io::Result<()>,
+    expected: &[u8],
+) {
     let mut scratch = Box::new(Group::empty());
     let mut meter = crate::cost::Meter::default();
     // Leave the writer unstarted so queue admission can be observed without a delivery race.
@@ -77,7 +77,7 @@ fn reports_optional_failure(collector: &mut Collector, expected: &[u8]) {
     assert!(REPORTER.thread.get().is_none());
     assert!(!INSTALLED.swap(true, Ordering::AcqRel));
 
-    collector.read(&mut meter).unwrap();
+    read(&mut meter).unwrap();
 
     assert_eq!(Some(Stream::Stderr), take_into(&REPORTER, &mut scratch));
     assert_eq!(expected, scratch.bytes());
