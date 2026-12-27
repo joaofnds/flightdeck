@@ -9,6 +9,28 @@ use super::*;
 /// The tick a source sends, which the test holds and sends itself.
 type HeldTick = std::rc::Rc<std::cell::RefCell<Option<Box<dyn FnMut()>>>>;
 
+/// A source that keeps how long each tick was put off.
+#[derive(Clone, Default)]
+pub(in crate::live_launch) struct Paced(std::rc::Rc<std::cell::RefCell<Vec<Duration>>>);
+
+impl Ticks for Paced {
+    fn put_off(&self, wait: Duration) {
+        self.0.borrow_mut().push(wait);
+    }
+}
+
+/// Ticks `app` without a window, as the source this gives back does, whose tick `held` holds.
+fn start_paced(app: &mut App, held: &HeldTick) -> Paced {
+    let paced = Paced::default();
+    let (ticks, holding) = (paced.clone(), std::rc::Rc::clone(held));
+    start_recording_timer(app, move |tick| {
+        *holding.borrow_mut() = Some(tick);
+        Ok(Box::new(ticks))
+    })
+    .unwrap();
+    paced
+}
+
 #[gpui::test]
 fn the_recording_ticks_with_no_window_at_each_tick_of_its_source(cx: &mut TestAppContext) {
     // Goal: an agent with no window records, since each tick of its source ticks the session.
@@ -21,14 +43,7 @@ fn the_recording_ticks_with_no_window_at_each_tick_of_its_source(cx: &mut TestAp
     });
     cx.update(|app| install(Box::new(session), app));
     let held: HeldTick = std::rc::Rc::default();
-    let holding = std::rc::Rc::clone(&held);
-    cx.update(|app| {
-        start_recording_timer(app, move |tick| {
-            *holding.borrow_mut() = Some(tick);
-            Ok(Box::new(()))
-        })
-    })
-    .unwrap();
+    let paced = cx.update(|app| start_paced(app, &held));
     let before = cx.update(|app| collector_status(app));
 
     (held.borrow_mut().as_mut().unwrap())();
@@ -36,6 +51,24 @@ fn the_recording_ticks_with_no_window_at_each_tick_of_its_source(cx: &mut TestAp
     let after = cx.update(|app| collector_status(app)).unwrap();
     assert_eq!(before, Some(("Starting the recording".to_owned(), false)));
     assert!(after.0.starts_with("Recording restarts in"), "{after:?}");
+    // A start that waits for its time waits for no tick besides.
+    assert!(paced.0.borrow().is_empty());
+}
+
+#[gpui::test]
+fn a_recorder_that_runs_ticks_a_closed_app_once_a_second(cx: &mut TestAppContext) {
+    // Goal: the app hardly works while its window is closed, since it runs all day.
+    // Method: tick a real recorder with no window until its first second is told, and read how
+    // long the source was asked to wait.
+    install_recording(cx, &scratch::directory().join("recording-paced"));
+    let held: HeldTick = std::rc::Rc::default();
+    let paced = cx.update(|app| start_paced(app, &held));
+
+    let step = || (held.borrow_mut().as_mut().unwrap())();
+    wait_until(cx, step, |app| collector_progress(app).is_some());
+
+    assert_eq!(paced.0.borrow().last(), Some(&Duration::from_secs(1)));
+    cx.update(gpui::App::shutdown);
 }
 
 #[gpui::test]

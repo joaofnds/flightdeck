@@ -144,10 +144,11 @@ keep the seconds the files held before the hide. The frame that shows the window
 the files as read at the show, so the charts hold no second older than those the files held then.
 
 Closing the user's own window leaves the app in the menu bar and the recording going
-([`live_background.rs`](../desktop/src/live_background.rs)). The app keeps what the window
-showed: its page, range, held second and what the files drew the pages with.
-The window opened again, from the menu bar item or by opening the app, draws the pages with that
-before its first frame, then reads the files as any shown window does. A window that showed a
+([`live_background.rs`](../desktop/src/live_background.rs)). The app then looks at the recorder once
+a second in place of every 250 ms, unless the popover is open or the recorder is starting or ending.
+It keeps what the window showed: its page, range, held second and what the files drew the pages
+with. The window opened again, from the menu bar item or by opening the app, draws the pages with
+that before its first frame, then reads the files as any shown window does. A window that showed a
 recording the user opened shows the live recording when it opens again.
 
 The menu bar item shows what [the user chose](../desktop/src/menu_bar_choice.rs), whether a window
@@ -267,8 +268,8 @@ shows an alert naming the agent's log. Any process of the user can post these no
 which can only bring the window forward or end an open early.
 
 **The agent.** `--agent` runs the user's own window with no Dock icon and no window, the menu bar
-item standing, and records as the app always does, ticked every 250 ms until the first window's
-timer takes over. It opens its window on a reopen, from the menu bar item and on
+item standing, and records as the app always does, on a timer of its own until the first window's
+takes over. It opens its window on a reopen, from the menu bar item and on
 `<label>.show`. A Quit exits with status 0, which `KeepAlive` leaves stopped. SIGTERM, which
 launchd sends a job it stops at a bootout or a logout, quits the agent as a Quit does. Its handler
 only writes to a pipe that the main run loop reads, and a handler, unlike an ignored signal, is

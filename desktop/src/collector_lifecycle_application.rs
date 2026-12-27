@@ -9,20 +9,22 @@ use crate::live_wake::Wake;
 
 #[cfg(test)]
 #[path = "collector_lifecycle_application_tests.rs"]
-mod tests;
+pub(super) mod tests;
 
 /// How often the app ticks the page while it settles, so a window hidden or shown again, or a
 /// hover, settles within a frame.
 pub(super) const QUICK_POLL_INTERVAL: Duration = Duration::from_millis(8);
 
+/// How often the recording ticks while no window of the app is open. The recorder tells the menu
+/// bar of a second once a second, and each tick costs the closed app as much whatever it finds.
+const UNSEEN_TICK_INTERVAL: Duration = Duration::from_secs(1);
+
 struct Collection {
     session: Box<RecordingProcess>,
-    timer: Option<Timer>,
+    /// What ticks the recording, that of the agent until its first window brings its own.
+    ticks: Option<RecordingTicks>,
     /// Runs only while the page settles, and is suspended the rest of the time.
     quick_timer: Option<Timer>,
-    /// What ticks the recording while the agent shows no window, until the first window's timer
-    /// takes over.
-    recording_ticks: Option<RecordingTicks>,
     /// What wakes the page from another thread, let go of at quit, which takes every source off
     /// the run loop, so none is left behind to tick the page: the files', which reads the files
     /// the page draws its charts from as they change, so a second the recording appends reaches
@@ -35,23 +37,16 @@ impl Global for Collection {}
 pub(super) fn install(session: Box<RecordingProcess>, cx: &mut App) {
     cx.set_global(Collection {
         session,
-        timer: None,
+        ticks: None,
         quick_timer: None,
-        recording_ticks: None,
         wakes: Vec::new(),
     });
     cx.on_app_quit(|cx| {
         let collection = cx.global_mut::<Collection>();
-        if let Some(timer) = collection.timer.take() {
-            timer.set_running(false);
-        }
-
-        if let Some(timer) = collection.quick_timer.take() {
-            timer.set_running(false);
-        }
-        recording_ticks_end(collection);
-        // Dropping the wakes takes their sources off the run loop, so nothing they wake on ticks
-        // the page once the session is detached.
+        // Dropping the timers and the wakes takes them off the run loop, so nothing ticks the page
+        // once the session is detached.
+        collection.ticks = None;
+        collection.quick_timer = None;
         collection.wakes.clear();
         if let Err(error) = collection.session.quit() {
             eprintln!("Flightdeck's recording did not end cleanly at quit: {error}");
@@ -62,7 +57,18 @@ pub(super) fn install(session: Box<RecordingProcess>, cx: &mut App) {
 }
 
 /// What keeps the recording's ticks coming until it is dropped, such as a `Timer`.
-pub(super) type RecordingTicks = Box<dyn std::any::Any>;
+pub(super) trait Ticks {
+    /// Has the next tick come `wait` from now, and those after it as before.
+    fn put_off(&self, wait: Duration);
+}
+
+pub(super) type RecordingTicks = Box<dyn Ticks>;
+
+impl Ticks for Timer {
+    fn put_off(&self, wait: Duration) {
+        Self::put_off(self, wait);
+    }
+}
 
 /// Ticks the recording while the agent runs without a window, including after a crash restart.
 /// The first window's timer takes over when it starts ticking the recording with its page.
@@ -73,17 +79,11 @@ pub(super) fn start_recording_timer(
     let application = cx.to_async();
     let ticks = start(Box::new(move || {
         application.update(|cx| {
-            cx.global_mut::<Collection>().session.tick();
-            menu_bar_follow(cx);
+            tick_unseen(cx);
         });
     }))?;
-    cx.global_mut::<Collection>().recording_ticks = Some(ticks);
+    cx.global_mut::<Collection>().ticks = Some(ticks);
     Ok(())
-}
-
-/// Ends the hidden recording's ticks, whose work a window's timer or the quit takes over.
-fn recording_ticks_end(collection: &mut Collection) {
-    collection.recording_ticks = None;
 }
 
 /// The recording's ticks from a `Timer` every `TICK_INTERVAL`, 250 ms.
@@ -113,9 +113,8 @@ pub(super) fn start_timer(entity: &Entity<LiveDashboard>, cx: &mut App) -> Resul
         page.files_chart_wake_with(std::sync::Arc::new(move || files_signal.signal()));
     });
     let collection = cx.global_mut::<Collection>();
-    collection.timer = Some(timer);
+    collection.ticks = Some(Box::new(timer));
     collection.quick_timer = Some(quick_timer);
-    recording_ticks_end(collection);
     collection.wakes = vec![files_wake];
     // Every change that leaves the page to settle notifies it, so watching the page here settles
     // it within a frame, whichever change it was.
@@ -169,9 +168,25 @@ fn quick_tick(entity: &WeakEntity<LiveDashboard>, cx: &mut App) {
 
 fn tick(entity: &WeakEntity<LiveDashboard>, cx: &mut App) {
     if entity.update(cx, dashboard_tick).is_err() {
-        cx.global_mut::<Collection>().session.tick();
+        tick_unseen(cx);
+    } else {
+        menu_bar_follow(cx);
     }
+}
+
+/// Ticks the recording and the menu bar while the app has no window, and puts the next tick off
+/// where nothing waits on it.
+fn tick_unseen(cx: &mut App) {
+    cx.global_mut::<Collection>().session.tick();
     menu_bar_follow(cx);
+    let collection = cx.global::<Collection>();
+    if super::popover::is_open(cx) || !collection.session.follows() {
+        return;
+    }
+
+    if let Some(ticks) = &collection.ticks {
+        ticks.put_off(UNSEEN_TICK_INTERVAL);
+    }
 }
 
 /// Has the menu bar, and what a click there opened, show what the recorder has written since the

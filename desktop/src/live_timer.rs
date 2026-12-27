@@ -2,7 +2,8 @@ use core_foundation::base::CFRelease;
 use core_foundation::date::CFAbsoluteTimeGetCurrent;
 use core_foundation::runloop::{
     CFRunLoopAddTimer, CFRunLoopGetMain, CFRunLoopTimerContext, CFRunLoopTimerCreate,
-    CFRunLoopTimerInvalidate, CFRunLoopTimerRef, kCFRunLoopCommonModes,
+    CFRunLoopTimerInvalidate, CFRunLoopTimerRef, CFRunLoopTimerSetNextFireDate,
+    kCFRunLoopCommonModes,
 };
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
@@ -69,6 +70,14 @@ impl Timer {
         })
     }
 
+    /// Has the next tick come `wait` from now, and those after it an interval apart as before. A
+    /// timer that does not run stays so.
+    pub fn put_off(&self, wait: Duration) {
+        if self.running.get() {
+            self.fire_in(wait.as_secs_f64());
+        }
+    }
+
     pub fn set_running(&self, running: bool) {
         if self.running.replace(running) == running {
             return;
@@ -79,11 +88,13 @@ impl Timer {
             10_000_000_000.0
         };
         // A suspended clock retains its allocation while no animation work is scheduled.
+        self.fire_in(delay);
+    }
+
+    fn fire_in(&self, seconds: f64) {
+        // The timer is valid until it is dropped.
         unsafe {
-            core_foundation::runloop::CFRunLoopTimerSetNextFireDate(
-                self.reference,
-                CFAbsoluteTimeGetCurrent() + delay,
-            );
+            CFRunLoopTimerSetNextFireDate(self.reference, CFAbsoluteTimeGetCurrent() + seconds);
         }
     }
 }

@@ -89,6 +89,12 @@ pub(super) fn close(cx: &mut App) -> bool {
     })
 }
 
+/// Whether the popover is open, as far as the app was told.
+pub(super) fn is_open(cx: &App) -> bool {
+    let opened = cx.try_global::<Opened>();
+    opened.is_some_and(|opened| opened.window.is_some())
+}
+
 /// The popover's window, for a command to drive, none while it is closed.
 #[cfg(feature = "automation")]
 pub(crate) fn popover_window(cx: &App) -> Option<gpui::AnyWindowHandle> {

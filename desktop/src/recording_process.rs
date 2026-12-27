@@ -154,6 +154,13 @@ impl RecordingProcess {
         }
     }
 
+    /// Whether a process records and nothing waits on the next tick, as a start, a retry or the
+    /// end of one does.
+    pub fn follows(&self) -> bool {
+        let running = self.running.as_ref();
+        running.is_some_and(|running| matches!(running.ending, Ending::Following))
+    }
+
     /// The process that records, where one runs.
     #[cfg(feature = "automation")]
     pub fn pid(&self) -> Option<u32> {

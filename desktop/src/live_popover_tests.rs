@@ -319,6 +319,7 @@ fn the_window_opens_while_the_popover_stands(cx: &mut TestAppContext) {
 mod with_a_recording_in_trouble {
     use super::*;
     use crate::live_launch::collection::start_recording_timer;
+    use crate::live_launch::collection::tests::Paced;
     use crate::live_launch::recording_process::tests::session_stopped;
 
     /// A tick of the app's timer, which the test sends.
@@ -401,7 +402,7 @@ mod with_a_recording_in_trouble {
         let started = harness.cx.update(|cx| {
             start_recording_timer(cx, move |tick| {
                 *holding.borrow_mut() = Some(tick);
-                Ok(Box::new(()))
+                Ok(Box::new(Paced::default()))
             })
         });
         started.unwrap();
