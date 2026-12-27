@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use gpui::{Context, Div, IntoElement, div, prelude::*, px};
 use recording_files::lifecycle::sensitive::Error;
-use recording_files::lifecycle::sensitive::descriptors::minutes::{History, Reading};
+use recording_files::lifecycle::sensitive::descriptors::minutes::{History, Interval, Reading};
 use recording_files::lifecycle::sensitive::descriptors::{Detail, Source, Witness};
 use recording_files::read::Place;
 use recording_files::second::ProcessIdentity;
@@ -23,6 +23,7 @@ const PAGE: usize = 8;
 pub(super) struct Reveal {
     source: Source,
     first: usize,
+    interval: Interval,
     witness: Arc<Witness>,
 }
 
@@ -72,18 +73,14 @@ impl Snapshot {
         let Ok(now) = (snapshot.clock)() else {
             return snapshot;
         };
-        let selected = reveal.filter(|choice| choice.source == source && choice.witness.valid());
+        // A save can replace the access record while the click waits. Follow
+        // progress under the original grant only while the offered rows survive.
+        let selected = reveal.filter(|choice| {
+            choice.source == source && choice.witness.check(&now, choice.interval).is_ok()
+        });
         let mut index = 0;
         let result = history.lookup(source, &now, place, identity, time, |number, detail| {
-            match detail {
-                Detail::Internet {
-                    transport: 6,
-                    state: Some(1),
-                    ..
-                } => snapshot.listeners += 1,
-                Detail::Local { .. } => snapshot.local_sockets += 1,
-                _ => {}
-            }
+            snapshot.count_socket(detail);
             if let Some(choice) = selected
                 && index >= choice.first
                 && snapshot.lines.get_mut().len() < PAGE
@@ -96,7 +93,9 @@ impl Snapshot {
         match result {
             Ok(Some((report, witness))) => {
                 if let Some(choice) = selected
-                    && !choice.witness.same_access(&witness)
+                    && (choice.interval != report.interval
+                        || choice.witness.check(&now, choice.interval).is_err()
+                        || !choice.witness.same_access(&witness))
                 {
                     snapshot.lines.get_mut().clear();
                 }
@@ -108,6 +107,18 @@ impl Snapshot {
                 snapshot
             }
             Err(error) => snapshot.finish(Err(error)),
+        }
+    }
+
+    fn count_socket(&mut self, detail: Detail<'_>) {
+        match detail {
+            Detail::Internet {
+                transport: 6,
+                state: Some(1),
+                ..
+            } => self.listeners += 1,
+            Detail::Local { .. } => self.local_sockets += 1,
+            _ => {}
         }
     }
 
@@ -291,22 +302,14 @@ impl Page {
 
     pub(super) fn view(&self, cx: &mut Context<LiveDashboard>) -> Div {
         let mut section = div().flex().flex_col().gap(px(6.0));
-        for (source, snapshot, reveal, hide, hidden) in [
-            (
-                Source::Files,
-                &self.files,
-                "Reveal files",
-                "Hide files",
-                "File hidden",
-            ),
-            (
-                Source::Network,
-                &self.network,
-                "Reveal sockets",
-                "Hide sockets",
-                "Endpoint hidden",
-            ),
+        for (source, snapshot) in [
+            (Source::Files, &self.files),
+            (Source::Network, &self.network),
         ] {
+            let (reveal, hide, hidden) = match source {
+                Source::Files => ("Reveal files", "Hide files", "File hidden"),
+                Source::Network => ("Reveal sockets", "Hide sockets", "Endpoint hidden"),
+            };
             let reading = snapshot.current();
             let lines = snapshot.lines.borrow();
             let mut row = div()
@@ -323,6 +326,7 @@ impl Page {
                     Some(Reveal {
                         source,
                         first,
+                        interval: report.interval,
                         witness: Arc::clone(witness),
                     })
                 };

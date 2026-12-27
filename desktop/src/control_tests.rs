@@ -2355,6 +2355,50 @@ fn a_descriptor_reveal_rechecks_the_grant(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_reveal_survives_writer_progress_under_the_same_permission(cx: &mut TestAppContext) {
+    // Advance the access record between pressing and releasing the button.
+    use recording_files::lifecycle::sensitive::descriptors::{Source, Store};
+    use recording_files::retention::RetentionPeriod;
+    let mut harness = ControlHarness::setup(cx);
+    let driver = &mut harness.driver;
+    let trial = driver.open_descriptors("descriptor-progress");
+    driver.result("process open 00000000000000000000000000000001:1001");
+    let position = driver
+        .context
+        .debug_bounds("Reveal sockets")
+        .unwrap()
+        .center();
+    driver.context.simulate_event(gpui::MouseDownEvent {
+        position,
+        button: gpui::MouseButton::Left,
+        click_count: 1,
+        ..Default::default()
+    });
+    let now = (trial.clock)().unwrap();
+    drop(
+        Store::open_minutes(
+            &trial.root,
+            Source::Network,
+            2,
+            &now,
+            RetentionPeriod::DEFAULT,
+        )
+        .unwrap(),
+    );
+
+    driver.context.simulate_event(gpui::MouseUpEvent {
+        position,
+        button: gpui::MouseButton::Left,
+        click_count: 1,
+        ..Default::default()
+    });
+    driver.view.update(&mut driver.context, |page, _| {
+        assert!(page.descriptor_shown("FD 8 · TCP 192.0.2.1:443 · Listening"));
+    });
+    harness.teardown();
+}
+
+#[gpui::test]
 fn a_reveal_cannot_follow_a_replaced_recording(cx: &mut TestAppContext) {
     // Substitute another authorized recording at the same path after drawing the button.
     let mut harness = ControlHarness::setup(cx);
