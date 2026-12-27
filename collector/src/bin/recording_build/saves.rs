@@ -32,6 +32,7 @@ impl<const N: usize> Saves<N> {
         for stream in &mut self.streams {
             let source = stream.source;
             match stream.request(boundary, || scans.poll_save(source)) {
+                Ok(true) if !scans.confirmed().pending(source) => stream.saving = false,
                 Ok(true) => {
                     if let Err(error) = scans.start_save(now, source) {
                         self.incomplete |= stream.acknowledge(Err(error)).is_err();
@@ -54,7 +55,7 @@ impl<const N: usize> Saves<N> {
                     .acknowledge(trial.finish_save(stream.source))
                     .is_err();
             }
-            if stream.enabled && self.minute.ticks > 0 {
+            if stream.enabled && trial.pending(stream.source) {
                 incomplete |= stream.acknowledge(trial.save(now, stream.source)).is_err();
             }
         }
@@ -165,6 +166,35 @@ mod tests {
             elapsed_ns: None,
             sources: 0,
         }
+    }
+
+    #[test]
+    fn a_tick_before_the_first_eligible_process_never_submits_an_empty_save() {
+        // A permission change may start the scanner after the appender sampled
+        // its candidates. The next cut must not report a missing observation.
+        use collector::clock::Timebase;
+        use collector::recording::retention_reading;
+        use recording_files::lifecycle::{AppendPosition, sensitive::descriptors::Store};
+        use std::os::unix::fs::DirBuilderExt;
+        let parent = scratch::directory().join("no-offers");
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&parent)
+            .unwrap();
+        let now = retention_reading(Timebase::read().unwrap()).unwrap();
+        let store = Store::allow_minutes(&parent, Source::Files, &now).unwrap();
+        let position = AppendPosition {
+            run: [3; 16],
+            boot: now.boot,
+            tick: 0,
+            part: None,
+        };
+        let mut scans = PendingScans::eligible([store], position, 1).unwrap();
+        let mut saves = Saves::new([Source::Files], 1);
+        saves.before(&mut scans, &now, &tick(5, 5));
+        saves.before(&mut scans, &now, &tick(6, 6));
+        assert!(!saves.streams[0].saving);
+        saves.finish(scans, &now).unwrap();
     }
 
     #[test]

@@ -114,6 +114,24 @@ fn only_writers_in_the_same_trial_share_a_turn() {
 }
 
 #[test]
+fn losing_the_only_offer_is_an_overflow_even_with_no_rows_to_save() {
+    // Keep the first slot busy through the only offer in this batch.
+    let clock = Arc::new(AtomicU64::new(at(5).continuous_ns));
+    let (_, mut files, _) = waiting_writer("first-offer", clock);
+    let queue = Arc::clone(&files.queue);
+    let busy = queue.slots[0].lock().unwrap();
+    files.offer(&mut [tick(2, 0..0)], &mut Vec::new(), 0);
+    drop(busy);
+
+    #[cfg(feature = "incident-probe")]
+    assert!(files.pending());
+    files.start_save(&at(5)).unwrap();
+    assert_eq!(files.finish_save(), Err(SaveError::Gap(Gap::Full)));
+    #[cfg(feature = "incident-probe")]
+    assert!(!files.pending());
+}
+
+#[test]
 fn a_reply_timeout_preserves_the_pending_save_its_gap_and_the_next_byte_budget() {
     // Overflow the paused writer, then stall it behind a network save.
     // The later list fits only after the requested prefix is published.

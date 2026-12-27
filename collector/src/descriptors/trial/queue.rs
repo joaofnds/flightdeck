@@ -364,6 +364,12 @@ impl Writer {
         }
     }
 
+    #[cfg(feature = "incident-probe")]
+    pub(super) fn pending(&self) -> bool {
+        self.queue.enabled(self.source)
+            && (self.overflow || self.accepted > self.queue.released.load(Ordering::Acquire))
+    }
+
     pub(super) fn start_save(&mut self, now: &ClockReading) -> Reply {
         if self.saving {
             return Err(SaveError::Storage(Error::Busy));
@@ -641,6 +647,9 @@ impl Destination {
         let count = end.strict_sub(pending.consumed);
         if count > pending.data.offered() {
             return Err(SaveError::Gap(Gap::Expired));
+        }
+        if overflow && count == 0 {
+            return Err(SaveError::Gap(Gap::Full));
         }
         let saved = self.save(now, &pending.data, count, current);
         match saved {

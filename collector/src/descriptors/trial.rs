@@ -210,6 +210,16 @@ impl<const SOURCES: usize> Trial<SOURCES> {
         Ok(reading)
     }
 
+    /// Once the last save has replied, does this source have any observations
+    /// or overflow to report? A tick may contain no eligible processes.
+    #[cfg(feature = "incident-probe")]
+    #[must_use]
+    pub fn pending(&self, source: Source) -> bool {
+        self.stores
+            .iter()
+            .any(|writer| writer.source == source && writer.pending())
+    }
+
     /// Publish this source's pending ticks outside acquisition. Flush at minute
     /// boundaries or at the end of the trial, before stopping either grant.
     /// Report a gap even if other children were saved. Storage errors take
