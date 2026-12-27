@@ -54,6 +54,44 @@ const DAY_SECONDS: u64 = 86_400;
 pub(super) const PARTS_MAX: usize = 4_096;
 const _: () = assert!(size_of::<Part>() * PARTS_MAX <= 576 * 1_024);
 
+/// Visit the sample counters and the actual event sequence of a stopped trial.
+/// Use the incident reader's checks even after a restart sealed the sampled part.
+#[cfg(feature = "fixtures")]
+pub fn visit_trial(
+    path: &Path,
+    seconds: Range<u64>,
+    mut visit: impl FnMut(super::Place, &DecodedFile, &crate::open_file::DecodedSecond),
+) -> Result<(), ReadError> {
+    if !super::history_trial(path) {
+        return Err(ReadError::Refused);
+    }
+    let parts = Parts::read(path, &seconds, None)?;
+    let mut reader = OpenFileReader::new();
+    let mut decoded = DecodedFile::new();
+    for index in parts.recorded_order() {
+        parts.decode_with(
+            path,
+            index,
+            &mut reader,
+            &mut decoded,
+            MinuteFile::decode_whole,
+        )?;
+        for (tick, second) in decoded.tables.ticks.iter().zip(&decoded.seconds) {
+            let place = super::place_of(&decoded.tables, tick);
+            if seconds.contains(&place.name().wall_second)
+                && super::stamp_of(decoded.tables.retention_offset_ns, tick.continuous_ns)
+                    >= parts.kept_from()
+            {
+                visit(place, &decoded, second);
+            }
+        }
+    }
+    if !parts.held_by(&Parts::read(path, &seconds, None)?) {
+        return Err(ReadError::Refused);
+    }
+    Ok(())
+}
+
 impl Parts {
     pub(super) fn read(
         path: &Path,
@@ -119,7 +157,7 @@ impl Parts {
         }
 
         #[cfg(feature = "fixtures")]
-        if path.file_name().is_some_and(|name| name == "files") {
+        if path.ends_with("files") || super::history_trial(path) {
             parts.read_journal(&root, &mut listing, &plan)?;
         }
         Ok(parts)
@@ -218,6 +256,17 @@ impl Parts {
         reader: &mut OpenFileReader,
         decoded: &mut DecodedFile,
     ) -> Result<(), ReadError> {
+        self.decode_with(path, index, reader, decoded, MinuteFile::decode_processes)
+    }
+
+    fn decode_with(
+        &self,
+        path: &Path,
+        index: usize,
+        reader: &mut OpenFileReader,
+        decoded: &mut DecodedFile,
+        sealed: impl FnOnce(&mut MinuteFile, &File, &mut DecodedFile) -> Result<(), ReadError>,
+    ) -> Result<(), ReadError> {
         let file = self.checked_file(path, index)?;
         let part = &self.files[index];
         if matches!(part.name, FileName::Open { .. }) {
@@ -247,7 +296,7 @@ impl Parts {
         } else {
             let mut minute = MinuteFile::read(&file)?;
             part.name.minute_check(minute.header())?;
-            minute.decode_processes(&file, decoded)?;
+            sealed(&mut minute, &file, decoded)?;
             crate::read::sealed_clock(decoded, minute.header().stamp)?;
         }
 

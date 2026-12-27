@@ -129,6 +129,12 @@ impl Collector {
         Self::recording(timebase, Some(stream))
     }
 
+    /// Keep discovery outside the burst so its events occupy consecutive stream positions.
+    #[cfg(feature = "incident-probe")]
+    pub fn replay_history_burst(&mut self) -> io::Result<()> {
+        self.follower.acquire()?.tracker.replay_history_burst()
+    }
+
     /// The last sample's independent stream boundary, including quiet intervals.
     #[must_use]
     pub fn event_interval(&self) -> Option<&stream::Interval> {

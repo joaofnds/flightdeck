@@ -826,6 +826,28 @@ fn the_trial_event_writer_requires_the_probe_and_an_explicit_flag() {
     assert!(options_of(&["--files", "a/files", "--trial-events", "--trial-events"]).is_err());
 }
 
+#[cfg(feature = "incident-probe")]
+#[test]
+fn process_history_reserves_the_journal_for_controlled_trials() {
+    // A folder name alone must never divert a live session into the bounded journal.
+    let journal = |path, scope| {
+        options_of(&[
+            "--files",
+            path,
+            "--process-history",
+            scope,
+            "--until-input-ends",
+        ])
+        .unwrap()
+        .history_journal()
+    };
+    let trial = "a/history-trial/recording";
+    assert!(!journal(trial, "all"));
+    assert!(!journal("a/recording", "children:123"));
+    assert!(!journal("a/other-history-trial/recording", "children:123"));
+    assert!(journal(trial, "children:123"));
+}
+
 #[test]
 fn process_history_keeps_the_ordinary_recording_and_requires_an_explicit_scope() {
     // History must never create trial grants or widen an invalid selection.

@@ -301,6 +301,11 @@ pub(crate) fn process_history_enabled(cx: &App) -> bool {
         .is_some_and(|app| app.session.history.is_some())
 }
 
+#[cfg(feature = "automation")]
+pub(crate) fn replay_history_burst(cx: &mut App) -> Result<(), String> {
+    cx.global_mut::<Collection>().session.replay_history_burst()
+}
+
 /// The headless platform has no native timer to poll the recording process.
 #[cfg(feature = "automation")]
 pub(crate) fn history_tick(cx: &mut App) -> u64 {

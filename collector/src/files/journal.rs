@@ -37,7 +37,8 @@ impl Journal {
     pub(crate) fn new(recording: &Recording, start: &AppenderStart<'_>) -> io::Result<Self> {
         if start.facts.len() > FACTS_BYTES_MAX
             || recording_files::facts::facts_decode(start.facts).is_err()
-            || recording.path().file_name() != Some(std::ffi::OsStr::new("files"))
+            || !(recording.path().ends_with("files")
+                || recording_files::read::incident::history_trial(recording.path()))
         {
             return Err(io::ErrorKind::InvalidInput.into());
         }

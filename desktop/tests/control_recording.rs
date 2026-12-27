@@ -308,6 +308,34 @@ mod automation {
 
     #[test]
     #[ignore = "requires the incident-probe collector beside flightdeck"]
+    fn the_recorder_keeps_only_the_requested_histories_after_the_child_exits_in_a_burst() {
+        // Cross the sample limit while two children hold distinct lists.
+        // Reopen the event sequence and both cards after a recorder restart.
+        let reply = held_descriptors_history("overflow");
+
+        let result = &reply["result"];
+        assert_eq!(result["injected"], 21_282);
+        assert_eq!(result["recovered"], result["injected"]);
+        assert_eq!(result["missing"], 0);
+        assert_eq!(result["lost_readings"], 0);
+        assert_eq!(result["distinct_runs"], true);
+        assert_eq!(result["sample_omissions"], result["journal_suffix"]);
+        let suffix: u64 = result["journal_suffix"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|count| count.as_u64().unwrap())
+            .sum();
+        assert!(suffix >= 546);
+        assert_eq!(result["all_events"], 20_736 + suffix);
+        let expected =
+            serde_json::json!([held_descriptors_counts(5, 1), held_descriptors_counts(9, 5)]);
+        assert_eq!(result["burst"], expected);
+        assert_eq!(result["restarted"], expected);
+    }
+
+    #[test]
+    #[ignore = "requires the incident-probe collector beside flightdeck"]
     fn the_recorder_keeps_only_the_requested_histories_after_the_child_exits_with_network_off() {
         // Withdraw socket history during an unsaved minute. Revisit the saved,
         // pending and subsequent file lists after a restart and process exit.

@@ -879,6 +879,85 @@ impl Tracker {
         Ok(())
     }
 
+    #[cfg(feature = "incident-probe")]
+    pub(crate) fn replay_history_burst(&mut self) -> io::Result<()> {
+        for index in 0_u16..7_094 {
+            let pid = 70_000 + i32::from(index);
+            let unique_id = (1_u64 << 60) + u64::from(index);
+            let creation = |pid_version| ProcessCreation {
+                unique_id,
+                pid_version,
+            };
+            let program = |version| {
+                EventCreation::Program(
+                    ProcessIdentity::Unavailable {
+                        creation: Some(creation(version)),
+                        reason: IdentityUnavailable::Unsupported,
+                    },
+                    None,
+                )
+            };
+            let mut admit = |event, creation| {
+                self.replay_observation(EventObservation {
+                    event,
+                    identity: EventIdentity { pid, creation },
+                })
+            };
+
+            admit(
+                Event::Start {
+                    pid,
+                    coalition: None,
+                },
+                program(1),
+            )?;
+            admit(Event::Exec { pid }, program(2))?;
+            admit(
+                Event::Exit {
+                    pid,
+                    last: Ok(Usage {
+                        awake_ns_at_start: 0,
+                        user_ns: 1,
+                        system_ns: 0,
+                        energy_nj: 0,
+                        instructions: 0,
+                        super_instructions: 0,
+                        cycles: 0,
+                        idle_wakeups: 0,
+                        interrupt_wakeups: 0,
+                        pageins: 0,
+                        resident_bytes: 0,
+                        footprint_bytes: 0,
+                        disk_read_bytes: 0,
+                        disk_written_bytes: 0,
+                    }),
+                    noticed: Noticed::OnExit,
+                },
+                EventCreation::Exit(ExitSource {
+                    exit_awake_ns: Ok(1),
+                    watched_unique_id: Some(unique_id),
+                    ..ExitSource::unwatched(Ok(creation(2)))
+                }),
+            )?;
+        }
+
+        Ok(())
+    }
+
+    #[cfg(any(test, feature = "incident-probe"))]
+    fn replay_observation(&mut self, input: EventObservation) -> io::Result<()> {
+        let first = self.events.len();
+        let room = self.batch_room();
+        let kind = EventKind::of(&input.event);
+
+        record(&mut self.events, room, &mut self.counts, kind, |event| {
+            *event = input;
+            Ok(())
+        })?;
+
+        self.batch_complete(first)
+    }
+
     pub(crate) fn end_interval(&mut self) -> io::Result<Option<stream::Interval>> {
         self.stream
             .as_deref_mut()

@@ -135,19 +135,5 @@ pub(crate) fn isolated(capture: Option<stream::Capture>) -> Tracker {
 }
 
 pub(crate) fn admit(tracker: &mut Tracker, input: EventObservation) {
-    let first = tracker.events.len();
-    let room = tracker.batch_room();
-    let kind = super::EventKind::of(&input.event);
-    super::record(
-        &mut tracker.events,
-        room,
-        &mut tracker.counts,
-        kind,
-        |event| {
-            *event = input;
-            Ok(())
-        },
-    )
-    .unwrap();
-    tracker.batch_complete(first).unwrap();
+    tracker.replay_observation(input).unwrap();
 }

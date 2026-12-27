@@ -40,7 +40,9 @@ pub use collection::{
     collector_cleanup, collector_notice, collector_progress, collector_runs, retry_collector,
 };
 #[cfg(feature = "automation")]
-pub(crate) use collection::{collector_pid, history_tick, process_history_enabled};
+pub(crate) use collection::{
+    collector_pid, history_tick, process_history_enabled, replay_history_burst,
+};
 pub(crate) use menu_bar::{
     choice as menu_bar_choice, choose as menu_bar_choose, pick_color as menu_bar_pick_color,
     pick_color_end as menu_bar_pick_color_end, said as menu_bar_said,

@@ -62,9 +62,16 @@ const STOP_LOOK: Duration = Duration::from_millis(200);
 pub fn run(options: &FilesOptions) -> io::Result<()> {
     let _stop = stop::Stop::install()?;
     if options.until_input_ends {
+        #[cfg(feature = "incident-probe")]
+        let watch = {
+            let controlled = options.history_journal();
+            move || input_watch(controlled)
+        };
+        #[cfg(not(feature = "incident-probe"))]
+        let watch = input_watch;
         std::thread::Builder::new()
             .name("input".to_owned())
-            .spawn(input_watch)?;
+            .spawn(watch)?;
     }
     #[cfg(feature = "incident-probe")]
     if let Some(request) = options.descriptors.filter(|request| request.trial()) {
@@ -242,8 +249,10 @@ fn run_start(
     #[cfg(feature = "incident-probe")]
     let recording = Arc::new(recording);
     #[cfg(feature = "incident-probe")]
-    let (mut collector, first_listing, blocks) =
-        start_tracker(timebase, options.events == Events::Journal)?;
+    let (mut collector, first_listing, blocks) = start_tracker(
+        timebase,
+        options.events == Events::Journal || options.history_journal(),
+    )?;
     #[cfg(not(feature = "incident-probe"))]
     let (mut collector, first_listing) = Collector::new_with_identity(timebase)?;
     let live_at_first_scan = run_report::live_at_first_scan(first_listing);
@@ -391,11 +400,14 @@ fn run_builder(path: &Path) -> io::Result<ChildBuild> {
     )
 }
 
-/// Reads the standard input, which the app that started the process holds open and never
-/// writes, until it ends, and then stops the process as a quit does, with SIGTERM, so the process
+// Only the controlled child trial sends a byte, once both permissions are active.
+#[cfg(feature = "incident-probe")]
+static REPLAY: AtomicBool = AtomicBool::new(false);
+
+/// Read the supervisor pipe until it ends, then stop as a quit does, with SIGTERM, so the process
 /// ends with the app however the app ends: the kernel closes the app's end of the pipe whether
 /// the app quits, crashes or is killed. The thread is the process's for its life.
-fn input_watch() {
+fn input_watch(#[cfg(feature = "incident-probe")] mut controlled: bool) {
     // <signal.h> of the macOS 27.2 SDK.
     const SIGTERM: i32 = 15;
     unsafe extern "C" {
@@ -409,6 +421,11 @@ fn input_watch() {
     for _read in 0..u64::MAX {
         match io::Read::read(&mut *input, &mut ignored) {
             Ok(0) => break,
+            #[cfg(feature = "incident-probe")]
+            Ok(1) if controlled && ignored[0] == b'B' => {
+                controlled = false;
+                REPLAY.store(true, Ordering::Relaxed);
+            }
             Ok(_) => {}
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
             Err(error) => {
@@ -621,6 +638,10 @@ impl Acquisition {
         let started_at = timing.start;
         let late = Duration::from_nanos(timebase.nanoseconds(started_at.saturating_sub(deadline))?);
         let tick = schedule.tick_read(requested, started_at);
+        #[cfg(feature = "incident-probe")]
+        if REPLAY.swap(false, Ordering::Relaxed) {
+            collector.replay_history_burst()?;
+        }
         let mut times = self.record_read(collector, timebase, tick)?;
         timing.read_end = (timing.now)();
         times.wall_ns = wall_due(&times, timebase.nanoseconds(schedule.deadline(tick))?);
@@ -1133,6 +1154,15 @@ pub struct FilesOptions {
 }
 
 impl FilesOptions {
+    // Keep Settings grants and the ordinary appender on their resumable
+    // path. Only the event stream uses the trial writer and its page limit.
+    #[cfg(feature = "incident-probe")]
+    fn history_journal(&self) -> bool {
+        self.descriptors
+            .is_some_and(descriptors::Request::controlled_history)
+            && recording_files::read::incident::history_trial(&self.path)
+    }
+
     fn isolation(&self, probe: bool) -> Isolation {
         #[cfg(feature = "incident-probe")]
         if self.descriptors.is_some_and(descriptors::Request::trial) {

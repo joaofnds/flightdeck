@@ -594,6 +594,23 @@ runs only while files are off still has five internet sockets, three of them
 listeners. In both renewal trials, debug builds compare the steady child's
 other list with its open handles every second across both changes.
 
+Run `target/debug/flightctl --descriptor-trial overflow --command page`
+to send 7,094 synthetic start, exec and exit triples through the tracker
+in one second after granting both permissions in Settings. No processes
+are spawned for the triples. The two controlled children hold real files
+and sockets. After the recorder restarts and the children exit, the check
+reads the event sequence back and opens both process cards at the burst
+and again in a distinct run.
+
+The sample can hold 20,736 events. `sample_omissions` counts starts, execs
+and exits beyond that prefix, including concurrent native activity. The
+same counts must appear in `journal_suffix`. `missing` counts absent replay
+events and `lost_readings` measures the increase in Settings during replay.
+Both must be zero. Only this disposable Settings check selects the bounded
+journal under `history-trial/recording` with a controlled child scope. Its
+4,096-part search limit spans both runs. Other Settings checks and the
+all-process recorder still use inline events.
+
 To check retention separately, run `target/debug/flightctl --descriptor-trial retention --command page`
 with the same helpers. Allow about 90 seconds. The trial shortens retention
 from two minutes to one in Settings. It checks that both lists on the older

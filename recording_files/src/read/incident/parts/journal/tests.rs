@@ -57,6 +57,24 @@ fn even_a_quiet_run_must_have_every_tick() {
     assert_eq!(read(&root), Err(ReadError::Refused));
 }
 
+#[test]
+fn only_the_disposable_settings_recording_reads_trial_groups() {
+    // The same missing group must fail the controlled check without
+    // changing how incident searches treat an ordinary recording.
+    let scratch = Scratch::new("settings-journal");
+    let ordinary = scratch.0.join("recording");
+    let controlled = scratch.0.join("history-trial/recording");
+    for root in [&ordinary, &controlled] {
+        fs::create_dir_all(root.join("open")).unwrap();
+        fs::create_dir(root.join("trial-events")).unwrap();
+        quiet(root, 1);
+        quiet(root, 3);
+    }
+
+    assert!(read(&ordinary).is_ok());
+    assert_eq!(read(&controlled), Err(ReadError::Refused));
+}
+
 fn trial(scratch: &Scratch) -> PathBuf {
     let root = scratch.0.join("files");
     fs::create_dir_all(root.join("open")).unwrap();

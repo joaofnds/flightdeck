@@ -9,6 +9,8 @@ use crate::live_launch;
 use serde_json::{Value, json};
 use std::time::{Duration, SystemTime};
 
+#[path = "control_history_overflow.rs"]
+mod overflow;
 #[path = "control_history_renewal.rs"]
 mod renewal;
 #[path = "control_history_retention.rs"]
@@ -31,6 +33,7 @@ struct Minute {
 
 pub(super) fn run(mode: &str) -> Result<Option<String>, String> {
     let trial: fn() -> Result<String, String> = match mode {
+        "overflow" => overflow::run,
         "renew-files" => || renewal::run(Source::Files),
         "renew-network" => || renewal::run(Source::Network),
         "retention" => retention::run,

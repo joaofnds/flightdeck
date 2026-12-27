@@ -15,7 +15,22 @@ pub(crate) fn settings<T, U>(
     inspect: impl FnOnce(&mut Session<'_>) -> Result<T, String>,
     after_exit: impl FnOnce(&[Recorded; 2], T) -> Result<U, String>,
 ) -> Result<U, String> {
-    let root = scratch::directory().join("descriptors");
+    settings_in("descriptors", inspect, after_exit)
+}
+
+pub(crate) fn journal_settings<T, U>(
+    inspect: impl FnOnce(&mut Session<'_>) -> Result<T, String>,
+    after_exit: impl FnOnce(&[Recorded; 2], T) -> Result<U, String>,
+) -> Result<U, String> {
+    settings_in("history-trial", inspect, after_exit)
+}
+
+fn settings_in<T, U>(
+    directory: &str,
+    inspect: impl FnOnce(&mut Session<'_>) -> Result<T, String>,
+    after_exit: impl FnOnce(&[Recorded; 2], T) -> Result<U, String>,
+) -> Result<U, String> {
+    let root = scratch::directory().join(directory);
     DirBuilder::new()
         .mode(0o700)
         .create(&root)

@@ -75,6 +75,10 @@ impl Request {
         })
     }
 
+    pub(super) fn controlled_history(self) -> bool {
+        self.sources == Sources::Permissions && matches!(self.scope, Scope::Children(_))
+    }
+
     pub(super) fn trial(self) -> bool {
         matches!(self.sources, Sources::Trial(_))
     }

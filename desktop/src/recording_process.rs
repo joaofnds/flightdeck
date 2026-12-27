@@ -5,7 +5,7 @@
 use std::io::{self, BufRead, BufReader, Read};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::PathBuf;
-use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
+use std::process::{Child, ChildStdout, Command, ExitStatus, Stdio};
 use std::rc::Rc;
 use std::sync::mpsc::{Receiver, SyncSender, TryRecvError};
 use std::time::{Duration, Instant};
@@ -95,10 +95,8 @@ pub(super) struct RecordingProcess {
 /// pipe, and how far the app has come in ending it, which each tick takes a step further, so a
 /// tick never waits on the process either.
 struct Running {
+    /// Keep stdin on the child until reaping it. Closing it signals shutdown.
     child: Child,
-    /// Never written. Its end, at the app's quit or at the app's death, which the kernel brings
-    /// about, stops the process.
-    _input: ChildStdin,
     heard: Receiver<Heard>,
     ending: Ending,
 }
@@ -176,6 +174,20 @@ impl RecordingProcess {
     #[cfg(feature = "automation")]
     pub fn pid(&self) -> Option<u32> {
         self.running.as_ref().map(|running| running.child.id())
+    }
+
+    #[cfg(feature = "automation")]
+    pub(super) fn replay_history_burst(&mut self) -> Result<(), String> {
+        if !matches!(self.history, Some(HistoryScope::Children(_))) {
+            return Err("a burst requires controlled children".into());
+        }
+        let running = self.running.as_mut().ok_or("missing history recorder")?;
+        let input = running
+            .child
+            .stdin
+            .as_mut()
+            .ok_or("missing history input")?;
+        std::io::Write::write_all(input, b"B").map_err(|error| error.to_string())
     }
 
     pub fn status(&self) -> Option<(String, bool)> {
@@ -323,7 +335,7 @@ impl RecordingProcess {
                 return;
             }
         };
-        let (Some(input), Some(output)) = (child.stdin.take(), child.stdout.take()) else {
+        let (Some(_), Some(output)) = (child.stdin.as_ref(), child.stdout.take()) else {
             unreachable!("the standard input and output were piped");
         };
         let (sender, heard) = std::sync::mpsc::sync_channel(LINES_MAX);
@@ -333,7 +345,6 @@ impl RecordingProcess {
             .spawn(move || start_read(output, began, &sender));
         let mut running = Running {
             child,
-            _input: input,
             heard,
             ending: Ending::Following,
         };

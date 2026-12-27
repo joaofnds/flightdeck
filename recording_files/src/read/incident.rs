@@ -31,6 +31,8 @@ mod tests;
 mod watched_tests;
 
 use parts::Parts;
+#[cfg(feature = "fixtures")]
+pub use parts::visit_trial;
 
 /// One selection and its generation. The continuation owns the decoder, so a busy tick
 /// can span pages without decoding the part again or pinning any other part.
@@ -70,6 +72,14 @@ pub struct Page<'a> {
 }
 
 pub const PAGE_ROWS_MAX: usize = 256;
+
+/// Only disposable recordings may use the bounded event journal. Settings
+/// needs its normal recording name so the permission checks still apply.
+#[cfg(feature = "fixtures")]
+#[must_use]
+pub fn history_trial(path: &Path) -> bool {
+    path.ends_with("history-trial/recording")
+}
 
 /// Sample parts and event pages share one incident search budget.
 #[cfg(feature = "fixtures")]
