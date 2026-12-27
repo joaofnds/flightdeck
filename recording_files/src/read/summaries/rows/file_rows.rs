@@ -48,7 +48,7 @@ struct RankingSpans {
 
 impl FileRows {
     pub(super) fn new(place: usize, questions: &[Arc<Question>], minutes: usize) -> Self {
-        // A file the read takes holds a second the plan asks.
+        // The last of the minutes ends the answer.
         assert!(minutes > 0);
         Self {
             place,

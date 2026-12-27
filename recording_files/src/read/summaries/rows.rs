@@ -198,6 +198,10 @@ impl Reader {
                 continue;
             }
             let own = file.row_minutes(answers.len(), &file.spans.rows);
+            // The Mac can have slept through all that the plan asks of an hour it recorded.
+            if own.is_empty() {
+                continue;
+            }
             answers.push(FileRows::new(place, &questions, own.len()));
             minutes.extend(own);
         }

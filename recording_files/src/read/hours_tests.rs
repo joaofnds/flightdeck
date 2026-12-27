@@ -54,7 +54,7 @@ fn record<const PROGRAMS: usize>(
 /// Records twenty minutes of the hour that starts at `hour` at `path`, over three spans of ten
 /// minutes and two runs, whose Surge runs in a third of the seconds, and seals them. Both runs
 /// read Surge's highest.
-fn twenty_minutes_recorded(path: &Path, hour: u64) {
+pub(super) fn twenty_minutes_recorded(path: &Path, hour: u64) {
     let mut mac = Mac::booted_at(hour + 3 * MINUTE);
     for run in [FIRST_RUN, SECOND_RUN] {
         let mut process = Process::start(path, &mac, run, &mut no_steps).unwrap();
@@ -92,7 +92,7 @@ fn late_minute_recorded(path: &Path) {
 }
 
 /// Writes the file of the hour the recording at `path` holds the minutes of.
-fn hour_built(path: &Path) {
+pub(super) fn hour_built(path: &Path) {
     let mac = Mac::booted_at(MORNING + 2 * HOUR);
     let mut process = Process::start(path, &mac, [9; 16], &mut no_steps).unwrap();
     process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
