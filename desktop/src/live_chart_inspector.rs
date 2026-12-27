@@ -123,14 +123,40 @@ const CHART_DATA_PARTIAL_MARK: char = '≥';
 const CHART_DATA_PARTIAL_NOTE: &str =
     "≥ marks a total that some processes gave no reading for, so it was at least this much.";
 
-/// What stands for a highest reading a long range does not look for. The note above the table says
-/// how to find it.
+/// Why a row of the table has no highest reading. Only the seconds of a range tell the highest of
+/// what adds several owners up, since the spans keep each owner's own.
+#[derive(Clone, Copy)]
+enum HighestLeftOut {
+    /// The range is over an hour, whose seconds are too many to read.
+    Long,
+    /// The recording let go of seconds of the range.
+    LetGo,
+}
+
+impl HighestLeftOut {
+    /// What stands for the highest reading.
+    fn cell(self) -> &'static str {
+        match self {
+            Self::Long => CHART_DATA_NOT_LOOKED_UP,
+            Self::LetGo => CHART_DATA_NOT_KEPT,
+        }
+    }
+
+    /// What the table says over its rows.
+    fn note(self) -> &'static str {
+        match self {
+            Self::Long => HIGHEST_LONG,
+            Self::LetGo => HIGHEST_LET_GO,
+        }
+    }
+}
+
 const CHART_DATA_NOT_LOOKED_UP: &str = "Not looked up";
+const CHART_DATA_NOT_KEPT: &str = "Not kept";
+const HIGHEST_LONG: &str = "Zoom to an hour or less to find the highest of every row.";
 
 /// The column of a row that reads the second the page shows.
 const CHART_DATA_SELECTED_COLUMN: usize = 1;
-/// The column of a row that says the most it read.
-const CHART_DATA_HIGHEST_COLUMN: usize = 3;
 /// The last column of a row, which counts its readings.
 const CHART_DATA_READINGS_COLUMN: usize = 5;
 const _: () = assert!(CHART_DATA_READINGS_COLUMN + 1 == CHART_DATA_HEADINGS.len());
@@ -307,12 +333,10 @@ impl LiveDashboard {
             return Vec::new();
         };
         let mut notes = Vec::new();
-        let left_out = inspector
-            .summaries
-            .iter()
-            .any(|summary| summary.maximum_awaited);
-        if left_out {
-            notes.extend(self.chart_inspector_unsearched().map(str::to_owned));
+        let mut summaries = inspector.summaries.iter();
+        if summaries.any(|summary| summary.maximum_awaited) {
+            let left_out = self.chart_inspector_left_out();
+            notes.extend(left_out.map(|left_out| left_out.note().to_owned()));
         }
         let panel = chart_inspector_panel(&self.panels, &inspector.panel_id);
         if panel.is_some_and(|panel| owners_share_losses(panel)) {
@@ -322,16 +346,14 @@ impl LiveDashboard {
         notes
     }
 
-    /// Why nobody looks the highest readings of the range up, none where a read does. Finding an
-    /// owner's takes every second of the range, which a range of more than an hour has too many of,
-    /// and which the recording keeps for a day.
-    fn chart_inspector_unsearched(&self) -> Option<&'static str> {
+    /// Why no read finds the highest reading of a row left without one, none where one is on its
+    /// way.
+    fn chart_inspector_left_out(&self) -> Option<HighestLeftOut> {
         if self.files_seconds_let_go() {
-            return Some(HIGHEST_LET_GO);
+            return Some(HighestLeftOut::LetGo);
         }
         let view = self.view_window()?;
-        (view.span > crate::time_range::LOADED_SECONDS)
-            .then_some("Zoom to an hour or less to find the highest of each row.")
+        (view.span > crate::time_range::LOADED_SECONDS).then_some(HighestLeftOut::Long)
     }
 
     /// The columns of the open table that say something, by their place in `CHART_DATA_HEADINGS`.
@@ -597,7 +619,8 @@ impl LiveDashboard {
     fn chart_inspector_rows(&self, panel: &Panel, inspector: &ChartInspector) -> Vec<ChartDataRow> {
         let format = self.board_chart_format(panel);
         let index = self.chart_inspection_index(panel);
-        let unsearched = self.chart_inspector_unsearched().is_some();
+        // A reading on its way has nothing said of it.
+        let left_out = self.chart_inspector_left_out();
         inspector
             .lines
             .iter()
@@ -606,15 +629,11 @@ impl LiveDashboard {
                 let (value, partial) = self.chart_inspector_shown_second(panel, line, index);
                 let partial = partial && !owners_share_losses(panel);
                 let selected = chart_data_reading((panel, line, format), value, partial);
-                let mut cells = chart_data_cells((panel, line, format), selected, summary);
-                if summary.maximum_awaited && !unsearched {
-                    // It is on its way, so nothing has to be said of it.
-                    cells[CHART_DATA_HIGHEST_COLUMN].clear();
-                }
+                let of = (panel, line, format);
                 ChartDataRow {
                     line,
                     color: line_color(panel, line, value),
-                    cells,
+                    cells: chart_data_cells(of, selected, (summary, left_out)),
                     place: summary.maximum.and_then(|maximum| maximum.place),
                     #[cfg(feature = "automation")]
                     partial: summary.partial,
@@ -764,7 +783,7 @@ fn chart_data_key(line: &Line) -> &String {
 fn chart_data_cells(
     (panel, line, format): (&Panel, usize, ChartFormat),
     selected: String,
-    summary: &SampleSummary,
+    (summary, left_out): (&SampleSummary, Option<HighestLeftOut>),
 ) -> [String; 6] {
     let of = (panel, line, format);
     let marked = !owners_share_losses(panel);
@@ -776,7 +795,8 @@ fn chart_data_cells(
     let highest = summary.maximum;
     let value = highest.and_then(|highest| highest.value.to_f32());
     let highest_reading = if summary.maximum_awaited {
-        CHART_DATA_NOT_LOOKED_UP.into()
+        // One on its way has nothing said of it.
+        left_out.map_or("", HighestLeftOut::cell).into()
     } else {
         let partial = highest.is_some_and(|highest| highest.partial);
         chart_data_reading(of, value, marked && partial)
@@ -878,7 +898,8 @@ fn chart_data_cell(reading: &str) -> gpui::Div {
         None => (None, reading),
     };
     let number = number.trim_start().to_owned();
-    let quiet = number == CHART_DATA_NOT_LOOKED_UP || reads_little(&number);
+    let says_why = [CHART_DATA_NOT_LOOKED_UP, CHART_DATA_NOT_KEPT].contains(&&*number);
+    let quiet = says_why || reads_little(&number);
 
     div()
         .flex()
@@ -1061,13 +1082,13 @@ fn chart_data_higher(
 #[cfg(test)]
 mod tests {
     use crate::chart_axes::TimeWindow;
-    use crate::data::{LineReach, Peak};
+    use crate::data::{LineReach, Panel, Peak};
     use crate::live_board_format::{ChartFormat, Format};
     use crate::live_still::Still;
 
     use super::{
-        SampleMaximum, SampleSummary, chart_data_cells, chart_data_gap_note, chart_data_lines,
-        chart_data_loss_note, chart_data_reading, chart_summaries,
+        HighestLeftOut, SampleMaximum, SampleSummary, chart_data_cells, chart_data_gap_note,
+        chart_data_lines, chart_data_loss_note, chart_data_reading, chart_summaries,
     };
 
     /// A reading of no run, read at `second`.
@@ -1137,7 +1158,7 @@ mod tests {
         let cells = chart_data_cells(
             (&panel, 0, of_the_mac(Format::Percent)),
             String::new(),
-            &summaries[0],
+            (&summaries[0], None),
         );
 
         assert_eq!(cells[2], "≥ 0%");
@@ -1177,7 +1198,7 @@ mod tests {
 
         let summaries = chart_summaries(&panel, panel.window);
         let bun = (&panel, 0, of_the_mac(Format::Percent));
-        let cells = chart_data_cells(bun, String::new(), &summaries[0]);
+        let cells = chart_data_cells(bun, String::new(), (&summaries[0], None));
 
         assert_eq!(
             chart_data_lines(
@@ -1292,7 +1313,7 @@ mod tests {
         let cells = chart_data_cells(
             (&panel, 0, of_the_mac(Format::Percent)),
             String::new(),
-            &summaries[0],
+            (&summaries[0], None),
         );
 
         assert_eq!(cells[2], "≥ 10%");
@@ -1312,7 +1333,7 @@ mod tests {
         let cells = chart_data_cells(
             (&panel, 0, of_the_mac(Format::Percent)),
             String::new(),
-            &summaries[0],
+            (&summaries[0], None),
         );
 
         assert_eq!(cells[3], "95%");
@@ -1352,24 +1373,29 @@ mod tests {
 
     #[test]
     fn an_app_s_highest_that_nobody_looked_up_is_not_called_missing() {
-        // Goal: an App with readings never says it has none because its highest was not found.
-        // Method: a line of an App without a highest, once with readings and once with none.
+        // Goal: an App with readings never says it has none because its highest was not found, and
+        // says why nobody found it.
+        // Method: a line of an App without a highest, with readings over a range too long to read,
+        // over one let go of and while a read looks for it, and a line with none.
         let mut read = reaching_panel(false);
         read.lines[0].owner = Some(crate::data::OwnerData::default());
         let mut unread = read.clone();
         unread.lines[0].values.fill(None);
-
-        let [awaited, missing] = [&read, &unread].map(|panel| {
+        let highest_of = |panel: &Panel, left_out| {
             let summaries = chart_summaries(panel, REACHING_VIEW);
-            chart_data_cells(
-                (panel, 0, of_the_mac(Format::Percent)),
-                String::new(),
-                &summaries[0],
-            )
-        });
+            let of = (panel, 0, of_the_mac(Format::Percent));
+            chart_data_cells(of, String::new(), (&summaries[0], left_out))[3].clone()
+        };
 
-        assert_eq!(awaited[3], "Not looked up");
-        assert_eq!(missing[3], "No reading");
+        let long = highest_of(&read, Some(HighestLeftOut::Long));
+        let let_go = highest_of(&read, Some(HighestLeftOut::LetGo));
+        let on_its_way = highest_of(&read, None);
+        let missing = highest_of(&unread, Some(HighestLeftOut::Long));
+
+        assert_eq!(
+            [long, let_go, on_its_way, missing],
+            ["Not looked up", "Not kept", "", "No reading"]
+        );
     }
 
     #[test]

@@ -33,7 +33,7 @@ pub(super) const MINUTE: u64 = 60;
 const HOUR: u64 = 60 * MINUTE;
 /// The measures the tests rank under, as indexes into `MEASURES`.
 pub(super) const CPU: usize = 0;
-const MEMORY: usize = 1;
+pub(super) const MEMORY: usize = 1;
 const DISK: usize = 2;
 const ENERGY: usize = 3;
 const DISK_READ: usize = 4;
@@ -2249,7 +2249,7 @@ pub(super) enum Ran {
 
 /// Records ticks `ticks`, each second of Steady's process and Surge's as `ran` gives them for
 /// the tick, Steady's first, each reading only process reading `reading`.
-fn record_apps(
+pub(super) fn record_apps(
     process: &mut Process,
     mac: &mut Mac,
     (reading, ticks): (usize, Range<u64>),

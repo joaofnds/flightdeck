@@ -135,6 +135,7 @@ impl FileOwners {
             readings: FileReadings::Packed(Rows(rows.0.clone())),
             whole: Vec::new(),
             run_part: None,
+            origin: file.origin.clone(),
         });
     }
 
@@ -226,6 +227,7 @@ impl FileOwners {
             readings: FileReadings::Packed(Rows(bytes.into_boxed_slice())),
             whole: Vec::new(),
             run_part: None,
+            origin: self.origin.clone(),
         }))
     }
 

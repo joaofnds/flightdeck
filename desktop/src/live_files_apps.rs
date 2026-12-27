@@ -9,14 +9,14 @@ use recording_files::ReadError;
 use recording_files::apps::KeyKind;
 use recording_files::lines::Line;
 use recording_files::read::{
-    By, Evidence, OwnerLine, OwnerPoints, Points, Question, RankedOwners, ReadingName,
+    By, Evidence, OwnerHigh, OwnerLine, OwnerPoints, Points, Question, RankedOwners, ReadingName,
 };
 use recording_files::summary::{MEASURES, measure};
 
 use super::super::{
     Coordinates, Domain, Observations, Panel, Reading, Specification, empty_panel, panels_panel,
 };
-use super::{FilesPoints, Shown};
+use super::{FilesPoints, Shown, files_whole_spans};
 use crate::live_graphs::Graphs;
 
 #[path = "live_files_board.rs"]
@@ -77,6 +77,20 @@ impl Owners {
         match self {
             Self::Apps => points.ranked_apps_of(measure, name),
             Self::Asked(question) => points.ranked_of(question, measure, name),
+        }
+    }
+
+    /// What each of `drawn` read under `measure` in its highest second of wall seconds `seconds` of
+    /// `points`, none for one whose highest they do not keep.
+    fn highs_in(
+        &self,
+        points: &Points,
+        measure: usize,
+        (drawn, seconds): (&[AppKeyed], Range<u64>),
+    ) -> Result<Vec<Option<OwnerHigh>>, ReadError> {
+        match self {
+            Self::Apps => points.app_highs_in(measure, drawn, seconds),
+            Self::Asked(question) => points.highs_in(question, measure, drawn, seconds),
         }
     }
 }

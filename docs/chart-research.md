@@ -493,8 +493,9 @@ of a core drawing steps, and 3.7% and 3.9% drawing averages, in turns of 22 seco
 the late readings of Decision 5. Each App's own highest falls at a different second, so those do not
 add up. Under the busiest stretch, a stack averages every App over the Mac's busiest stretch, so its
 layers add up and say which App did it. Under the highest second the Mac's line stands at the second
-while each layer is the App's mean over the reading that holds it, since the recording keeps no
-App's highest over a long range. The line then floats above the layers.
+while each layer is the App's mean over the reading that holds it, since over a long range the
+recording keeps each App's own highest and not what it read in the Mac's. The line then floats above
+the layers.
 
 **What a busiest stretch is.** Where the recording has each second of a point, the point is cut into
 five, so a stretch is a fifth of it. A point shorter than ten seconds draws its mean, since a
@@ -832,8 +833,8 @@ things follow, the last two by inference:
      the files before, and with the pointer moving no read ended before the next move asked for
      another second, so 1 of 120 moves over a day got its readings. The table's heading names the
      stretch it averages, and holding the second gives its exact readings.
-   - The hover card names the highest reading of the point and its second over a long range too.
-     An App's highest is not kept in a span, so only the whole Mac's is named.
+   - The hover card names the whole Mac's highest reading of the point and its second over a long
+     range too. The Data table names each App's of the range and holds it.
    - A line through each point's highest reading instead of its mean, measured over a day of the
      owner's Mac on 2026-12-24, stands at 18 cores, all the Mac has, at 56% of its 143 points. Hours
      of builds then draw as one flat line, where the means run from 2 to 14 cores and tell them

@@ -9,8 +9,8 @@ pub(crate) const SENSORS_LET_GO: &str = "Single sensors are kept for one day";
 /// Said of a graph that splits a reading by more than the averages do.
 pub(crate) const SPLIT_LET_GO: &str = "Kept for one day";
 
-/// Said of a table of Apps or processes, whose highest readings are looked up among the seconds.
-pub(crate) const HIGHEST_LET_GO: &str = "The highest of each row is kept for one day.";
+/// Said of a table where a row adds several Apps up, whose highest together only the seconds tell.
+pub(crate) const HIGHEST_LET_GO: &str = "The highest of some rows is kept for one day.";
 
 /// Said where the recording keeps the processes of the last part of a range alone, which begins at
 /// wall second `first`.

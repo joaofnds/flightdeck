@@ -7,7 +7,9 @@ use std::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use super::apps::{FileOwners, Programs, read_apps_spans_period, read_programs_spans_period};
+use super::apps::{
+    FileOwners, Origin, Programs, read_apps_spans_period, read_programs_spans_period,
+};
 use super::open_cache::{POINT_BYTES_MAX, SharedBudget, allocated, charge, selection_bytes};
 use super::plan::Plan;
 use super::question::{Asked, Owners, Question};
@@ -24,7 +26,7 @@ use crate::lines::{Line, LineCode};
 
 use crate::names::FileName;
 use crate::period::{LeftOut, Period, PeriodFile, PeriodHeader, Source};
-use crate::summary::{LineSummary, Name};
+use crate::summary::LineSummary;
 use crate::{ReadAt, ReadError};
 
 mod rows;
@@ -413,7 +415,7 @@ impl Spans {
     }
 
     /// A hold must be able to find each named peak in an actual source tick.
-    fn verify(&self, sources: &[Source], runs: &[[u8; 16]]) -> Result<(), ReadError> {
+    fn verify(&self, sources: &[Source], origin: &Origin) -> Result<(), ReadError> {
         let valid = |name| sources_hold(sources, name);
         for line in self.summaries.values().flatten() {
             let summary = &line.values;
@@ -425,9 +427,7 @@ impl Spans {
             }
         }
         for owner in &self.owners {
-            if !owner.highs_match(|name| {
-                reading_name_of(name, self.seconds.start, runs).is_some_and(valid)
-            }) {
+            if !owner.highs_match(|name| origin.name_of(name).is_some_and(valid)) {
                 return Err(ReadError::Refused);
             }
         }
@@ -445,18 +445,6 @@ fn sources_hold(sources: &[Source], name: ReadingName) -> bool {
         (s.minute, s.run, s.part) == (minute, name.run, name.part)
             && elapsed < s.count
             && s.offset.strict_add(elapsed) == name.wall_second % 60
-    })
-}
-
-/// The reading `name` names in a file that starts at wall second `start` and whose runs are
-/// `runs`, none where it names a run the file does not hold.
-fn reading_name_of(name: Name, start: u64, runs: &[[u8; 16]]) -> Option<ReadingName> {
-    let &run = runs.get(usize_from_u32(name.run))?;
-    Some(ReadingName {
-        wall_second: start.strict_add(u64::from(name.offset)),
-        run,
-        part: name.part,
-        tick: name.tick,
     })
 }
 
@@ -1065,14 +1053,17 @@ impl FileDecoder {
                     return Err(ReadError::Refused);
                 }
                 spans.facts = period_facts(reader.header(), &name)?;
-                let runs = reader.runs(file)?;
-                period_lines_take(reader, (file, &runs), level, &mut spans)?;
+                let origin = Origin {
+                    start: spans.seconds.start,
+                    runs: reader.runs(file)?.into(),
+                };
+                period_lines_take(reader, (file, &origin.runs), level, &mut spans)?;
                 spans.verify_counts(&sources)?;
-                spans.verify(&sources, &runs)?;
+                spans.verify(&sources, &origin)?;
                 if level < plan.level() {
                     spans.reduce_hour(plan.level())?;
                 }
-                period_owners_take(reader, (file, &runs, &sources), level, (&mut spans, rows))?;
+                period_owners_take(reader, (file, &origin, &sources), level, (&mut spans, rows))?;
                 missing.clear();
             }
             FileName::Open { .. } => unreachable!("a day directory holds only sealed files"),
@@ -1172,18 +1163,16 @@ fn period_lines_take(
     spans.counts_take(reader.column(file, counts::PERIOD_COUNTS)?, step)
 }
 
-/// Takes the owners `spans` asks of the hour or day file `reader` last read, `file`, whose runs are
-/// `runs` and whose ticks are those of `sources`, from its spans of `level` into those of `spans`,
-/// and charges their rows to `rows`.
+/// Takes the owners `spans` asks of the hour or day file `reader` last read, `file`, whose readings
+/// `origin` names and whose ticks are those of `sources`, from its spans of `level` into those of
+/// `spans`, and charges their rows to `rows`.
 fn period_owners_take(
     reader: &mut PeriodFile,
-    (file, runs, sources): (&File, &[[u8; 16]], &[Source]),
+    (file, origin, sources): (&File, &Origin, &[Source]),
     level: Level,
     (spans, rows): (&mut Spans, &SharedBudget),
 ) -> Result<(), ReadError> {
-    let start = spans.seconds.start;
-    let named =
-        |name| reading_name_of(name, start, runs).is_some_and(|name| sources_hold(sources, name));
+    let named = |name| (origin.name_of(name)).is_some_and(|name| sources_hold(sources, name));
     let mut read = Vec::<Arc<FileOwners>>::new();
     let levels = (level, spans.level);
     for (question, asked) in spans.asked().saved() {
@@ -1192,13 +1181,14 @@ fn period_owners_take(
             Owners::Apps | Owners::App(_) | Owners::GroupsOf(_) => None,
         };
         for ranking in Question::rankings(question) {
-            let mut owners = match &programs {
+            let owners = match &programs {
                 Some(programs) => {
                     let asked = (ranking, programs);
                     read_programs_spans_period(reader, file, levels, asked, named)?
                 }
                 None => read_apps_spans_period(reader, file, levels, (ranking, asked), named)?,
             };
+            let mut owners = owners.named(origin);
             rows.charge(owners.rows_bytes())?;
             owners.share_keys(read.last().map(Arc::as_ref));
             read.push(Arc::new(owners));

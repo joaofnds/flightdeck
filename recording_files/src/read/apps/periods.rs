@@ -196,6 +196,7 @@ impl<'totals> Packing<'totals> {
             readings: FileReadings::Packed(Rows::new(self.bytes)),
             whole: Vec::new(),
             run_part: None,
+            origin: None,
         })
     }
 }

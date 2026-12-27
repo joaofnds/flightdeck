@@ -43,8 +43,10 @@ pub use temperatures::{Temperature, Temperatures};
 mod told;
 pub use told::ToldSecond;
 
-use apps::{FileOwners, row_owners_bytes};
-pub use apps::{OwnerLine, OwnerPoints, OwnerProcess, OwnerReading, RankedOwner, RankedOwners};
+use apps::{FileOwners, highs_of, row_owners_bytes};
+pub use apps::{
+    OwnerHigh, OwnerLine, OwnerPoints, OwnerProcess, OwnerReading, RankedOwner, RankedOwners,
+};
 use decoder::{FileDecoder, rows_owners};
 pub use open_cache::OpenFilesDecoded;
 use open_cache::{OpenDecoded, SharedBudget};
@@ -65,6 +67,8 @@ mod decoder_tests;
 mod gaps_tests;
 #[cfg(test)]
 mod groups_tests;
+#[cfg(test)]
+mod highs_tests;
 #[cfg(test)]
 mod let_go_tests;
 #[cfg(test)]
@@ -387,6 +391,28 @@ impl Points {
         )
     }
 
+    /// What each of `owners`, of those `question` groups processes into, read under `measure` in
+    /// the highest second of wall seconds `seconds`, of those the read took, none for one no second
+    /// read. None for any where the question adds up what several Apps read of one program from
+    /// their sums, since the highest of each may be of another second.
+    ///
+    /// # Panics
+    ///
+    /// Where the points were not made to ask `question` under `measure`.
+    pub fn highs_in(
+        &self,
+        question: &Question,
+        measure: usize,
+        owners: &[(KeyKind, Vec<u8>)],
+        seconds: Range<u64>,
+    ) -> Result<Vec<Option<OwnerHigh>>, ReadError> {
+        let ranking = self.ranking(question, measure);
+        if question.adds_programs_up() {
+            return Ok(vec![None; owners.len()]);
+        }
+        highs_of(ranking, owners, self.owners_held(), &self.read_in(seconds))
+    }
+
     /// The ranking of `question` under `measure`.
     fn ranking(&self, question: &Question, measure: usize) -> Ranking<'_> {
         let ranking = self
@@ -510,6 +536,22 @@ impl Points {
         name: ReadingName,
     ) -> Result<RankedOwners, ReadError> {
         self.ranked_at(self.apps_ranking(measure), name)
+    }
+
+    /// What each of the Apps `owners` read under `measure` in the highest second of wall seconds
+    /// `seconds`, of those the read took, none for one no second read.
+    ///
+    /// # Panics
+    ///
+    /// Where the points were not made to rank the Apps under `measure`.
+    pub fn app_highs_in(
+        &self,
+        measure: usize,
+        owners: &[(KeyKind, Vec<u8>)],
+        seconds: Range<u64>,
+    ) -> Result<Vec<Option<OwnerHigh>>, ReadError> {
+        let ranking = self.apps_ranking(measure);
+        highs_of(ranking, owners, self.owners_held(), &self.read_in(seconds))
     }
 
     /// The points under `measure` of the Apps `drawn`, in the order of the chart's lines, and of

@@ -22,6 +22,7 @@ use crate::second::Tick;
 use crate::summary::{AppSecond, AppSummary, Name, Reading};
 use crate::{ReadAt, ReadError, Refusal};
 
+mod highs;
 mod packed;
 mod periods;
 mod points;
@@ -32,6 +33,8 @@ mod seconds;
 #[cfg(test)]
 mod tests;
 
+pub use highs::OwnerHigh;
+pub(super) use highs::{Origin, highs_of};
 pub(super) use periods::{read_apps_spans_period, read_programs_spans_period};
 pub use points::{OwnerLine, OwnerPoints};
 pub use processes::OwnerProcess;
@@ -103,6 +106,8 @@ pub(super) struct FileOwners {
     /// The run and part whose ticks the points are, each a second, none where they are spans,
     /// which no ranking of one reading takes.
     run_part: Option<([u8; 16], u32)>,
+    /// What names their readings across files, none where the read that made them kept no names.
+    origin: Option<Origin>,
 }
 
 /// One point of a file's owners.
@@ -290,6 +295,7 @@ impl FileOwners {
             allocated(&self.points),
             allocated(&self.starts),
             allocated(&self.whole),
+            self.origin.as_ref().map_or(0, Origin::kept_bytes),
         ]
         .into_iter()
         .fold(0, usize::strict_add)
@@ -353,7 +359,12 @@ impl FileOwners {
             seconds: seconds::Seconds::new(&readings),
             ticks: file_ticks,
         };
-        Self::of(ranking, keys, (points, starts, readings), Some((run, part)))
+        let mut owners = Self::of(ranking, keys, (points, starts, readings), Some((run, part)))?;
+        owners.origin = Some(Origin {
+            start,
+            runs: Arc::new([run]),
+        });
+        Ok(owners)
     }
 
     /// The owners `keys` under `ranking` in the ticks of `tables`, each of which read all of them.
@@ -429,6 +440,7 @@ impl FileOwners {
         for point in &mut reduced.points {
             point.owners_total = owners_totals[&point.second];
         }
+        reduced.origin.clone_from(&self.origin);
         Ok(reduced)
     }
 
@@ -509,6 +521,7 @@ impl FileOwners {
             readings,
             whole: Vec::new(),
             run_part,
+            origin: None,
         };
         let kind = ranking.kind();
         let all = 0..file.points.len();
@@ -553,6 +566,7 @@ impl FileOwners {
             },
             whole: Vec::new(),
             run_part: name.map(|held| (held.run, held.part)),
+            origin: None,
         }
     }
 
@@ -565,6 +579,14 @@ impl FileOwners {
         Ranking {
             question: &self.question,
             measure: self.measure,
+        }
+    }
+
+    /// Names the readings of these, which are of the file `origin` is of.
+    pub(super) fn named(self, origin: &Origin) -> Self {
+        Self {
+            origin: Some(origin.clone()),
+            ..self
         }
     }
 
@@ -635,6 +657,7 @@ impl FileOwners {
             readings: readings?,
             whole: self.whole.clone(),
             run_part: self.run_part,
+            origin: self.origin.clone(),
         })
     }
 
@@ -985,10 +1008,8 @@ impl RankedOwners {
     #[must_use]
     pub fn reading(&self, owner: &RankedOwner) -> OwnerReading {
         let kind = self.kind;
-        let value = rank_reading(kind, self.totals, &owner.summary).map(|reading| match kind {
-            Kind::Counter => f64_from_i64(reading.value) * 1e9 / f64_from_u64(reading.elapsed),
-            Kind::Gauge | Kind::Float => f64_from_i64(reading.value),
-        });
+        let value = rank_reading(kind, self.totals, &owner.summary)
+            .map(|reading| reading_value(kind, reading));
         OwnerReading {
             value,
             sum: owner.summary.sum,
@@ -1003,10 +1024,7 @@ impl RankedOwners {
     #[must_use]
     pub fn highest(&self, owner: &RankedOwner) -> Option<f64> {
         let high = owner.summary.high?.reading;
-        Some(match self.kind {
-            Kind::Counter => f64_from_i64(high.value) * 1e9 / f64_from_u64(high.elapsed),
-            Kind::Gauge | Kind::Float => f64_from_i64(high.value),
-        })
+        Some(reading_value(self.kind, high))
     }
 
     /// The observations behind all owners together, including any without a usable value.
@@ -1097,6 +1115,14 @@ fn of_sort(kind: Kind, totals: SpanTotals, ranked: &mut [RankedOwner]) {
         };
         order.then_with(|| (left.kind, &left.key).cmp(&(right.kind, &right.key)))
     });
+}
+
+/// A reading of a measure of kind `kind` in the measure's unit, a counter's per second.
+fn reading_value(kind: Kind, reading: Reading) -> f64 {
+    match kind {
+        Kind::Counter => f64_from_i64(reading.value) * 1e9 / f64_from_u64(reading.elapsed),
+        Kind::Gauge | Kind::Float => f64_from_i64(reading.value),
+    }
 }
 
 /// What ranks an owner whose summary over a range whose totals are `totals` is `summary`, under a
@@ -1194,7 +1220,11 @@ impl FileDecoder {
                 one.summary_add(summary, kind, tick.elapsed_ns, name)?;
             }
         }
-        FileOwners::spans(ranking, keys, totals, readings)
+        let origin = Origin {
+            start,
+            runs: Arc::new([tables.run]),
+        };
+        Ok(FileOwners::spans(ranking, keys, totals, readings)?.named(&origin))
     }
 
     /// The owners `asked` and what each read in each second of the minute file `file`, an owner's

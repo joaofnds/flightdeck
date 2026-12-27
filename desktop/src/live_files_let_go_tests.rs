@@ -171,6 +171,30 @@ impl Page {
         })
     }
 
+    /// Opens the Data table of the graph `id`.
+    fn open_table(&mut self, id: &str) {
+        let title = format!("board-title:{id}");
+        let title = self.context.debug_bounds(title.leak()).unwrap();
+        self.context
+            .simulate_click(title.center(), Modifiers::none());
+        self.context.run_until_parked();
+    }
+
+    /// The highest reading of the row `name` of the open Data table and the second it was read in.
+    fn table_highest(&self, name: &str) -> (String, Option<u64>) {
+        self.of(|page| {
+            let (_, table) = page.chart_inspector_shown().unwrap();
+            let row = table.iter().find(|row| row.cells[0] == name).unwrap();
+            let second = row.place.map(|place| place.wall_second);
+            (row.cells[3].clone(), second)
+        })
+    }
+
+    /// What the open Data table says over its rows.
+    fn table_notes(&self) -> Vec<String> {
+        self.of(LiveDashboard::chart_inspector_notes)
+    }
+
     fn close(mut self) {
         close_dashboard_window(&mut self.context, &self.page);
     }
@@ -433,33 +457,51 @@ fn a_search_past_the_first_day_says_how_far_back_processes_go(cx: &mut TestAppCo
 }
 
 #[gpui::test]
-fn the_data_table_says_that_an_app_s_highest_second_is_kept_for_a_day(cx: &mut TestAppContext) {
-    // Goal: a row without its highest reading says why, rather than send the user to zoom for it,
-    // while a line of the whole Mac still names its own.
-    // Method: open the Data table of the processor by App over the minute let go and over the one
-    // kept, and read the row of Steady and of the whole Mac, whose highest second is each tenth.
-    let cases = [
-        (FIRST..NEXT_HOUR, None, vec![HIGHEST_LET_GO]),
-        (NEXT_HOUR..NEXT_HOUR + 60, Some(NEXT_HOUR + 9), vec![]),
-    ];
+fn the_data_table_names_an_app_s_highest_second_past_its_first_day(cx: &mut TestAppContext) {
+    // Goal: an App's highest second stays findable once the seconds are let go, as the whole Mac's
+    // does.
+    // Method: open the Data table of the processor by App over fifty seconds let go and over fifty
+    // kept, whose highest is each tenth, and read the row of Steady and of the whole Mac.
+    for (index, first) in [FIRST + 10, NEXT_HOUR].into_iter().enumerate() {
+        let mut page = Page::over(cx, &format!("let-go-data-{index}"), first..first + 50);
 
-    for (index, (seconds, highest, notes)) in cases.into_iter().enumerate() {
-        let mut page = Page::over(cx, &format!("let-go-data-{index}"), seconds.clone());
-        let title = page.context.debug_bounds("board-title:board-cpu").unwrap();
-        page.context
-            .simulate_click(title.center(), Modifiers::none());
-        page.context.run_until_parked();
+        page.open_table("board-cpu");
 
-        page.of(|page| {
-            let (_, table) = page.chart_inspector_shown().unwrap();
-            let highest_of = |name: &str| {
-                let row = table.iter().find(|row| row.cells[0] == name).unwrap();
-                row.place.map(|place| place.wall_second)
-            };
-            assert_eq!(highest_of("Steady"), highest);
-            assert_eq!(highest_of("Whole Mac"), Some(seconds.start + 9));
-            assert_eq!(page.chart_inspector_notes(), notes);
-        });
+        let tenth = ("1.8".to_owned(), Some(first + 9));
+        assert_eq!(page.table_highest("Steady"), tenth);
+        assert_eq!(page.table_highest("Whole Mac"), tenth);
+        assert_eq!(page.table_notes(), Vec::<String>::new());
         page.close();
     }
+}
+
+#[gpui::test]
+fn the_data_table_says_that_the_highest_of_apps_together_is_kept_for_a_day(
+    cx: &mut TestAppContext,
+) {
+    // Goal: a row that adds several Apps up has no highest among their averages, and says so rather
+    // than send the user to zoom for it.
+    // Method: open the Data table of a graph by App that does not draw the whole Mac over the
+    // minute let go and over the one kept, and read the row of all Apps.
+    let described = serde_json::json!({
+        "graphs": [
+            {"id": "used", "title": "Apps", "reading": "cpu_ns", "by": "app"},
+        ],
+        "modules": [{"show": "used", "column": 0, "row": 0, "columns": 12, "rows": 6}],
+    });
+    let mut page = Page::over(cx, "let-go-data-apps", FIRST..NEXT_HOUR);
+    page.page.update(&mut page.context, |page, cx| {
+        page.board_show(Dashboard::described(&described.to_string()).unwrap(), cx);
+    });
+    page.context.run_until_parked();
+
+    page.open_table("used");
+    let let_go = (page.table_highest("All apps"), page.table_notes());
+    page.show(NEXT_HOUR..NEXT_HOUR + 60);
+    let kept = (page.table_highest("All apps"), page.table_notes());
+
+    let said = vec![HIGHEST_LET_GO.to_owned()];
+    assert_eq!(let_go, (("Not kept".to_owned(), None), said));
+    assert_eq!(kept, (("1.8".to_owned(), Some(NEXT_HOUR + 9)), vec![]));
+    page.close();
 }

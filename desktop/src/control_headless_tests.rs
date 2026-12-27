@@ -363,27 +363,46 @@ fn the_data_table_gives_a_state_no_mean() {
 }
 
 #[test]
-fn the_data_table_of_a_long_range_says_how_to_find_an_app_s_highest() {
-    // Goal: an App's highest reading a long range does not look up is said to be left out, with
-    // the way to it, and never reads as a missing reading.
-    // Method: open the table of the processor over two hours and then over one.
-    let mut pages = pages_of_three_minutes("headless-highest");
+fn the_data_table_of_a_long_range_names_and_holds_an_app_s_highest_second() {
+    // Goal: an App's highest second is found over any range, since the spans keep it, and the page
+    // can hold it.
+    // Method: let Alpha take a whole core for one second in the middle of twenty minutes, and read
+    // its row over four hours and what holding it shows.
+    let (row, held) = highest_over_four_hours("headless-highest", 6_605);
+
+    assert_eq!(row["cells"][0], "Alpha Two");
+    assert_eq!(row["cells"][3], "1.0");
+    assert_eq!(row["highest_second"], 6_605);
+    assert_eq!(held, 6_605);
+}
+
+#[test]
+fn an_app_s_highest_second_is_found_in_the_newest_minute() {
+    // Goal: a table that follows the live Mac never gives an App a highest below what it reads now.
+    // Method: let Alpha take a whole core for one second of the last half minute, which no whole
+    // span covers yet, and read its row over four hours and what holding it shows.
+    let (row, held) = highest_over_four_hours("headless-highest-newest", 7_205);
+
+    assert_eq!(row["cells"][3], "1.0");
+    assert_eq!(row["highest_second"], 7_205);
+    assert_eq!(held, 7_205);
+}
+
+/// The row of Alpha in the processor's Data table over the four hours up to a recording's end, in
+/// which it took a whole core in second `second` alone, and the second the page shows once the
+/// row's highest is held.
+fn highest_over_four_hours(label: &str, second: u32) -> (Value, Value) {
+    let stated = recording_path(label);
+    let text = burst_stated_until(7_210, (second..second + 1, 0..0));
+    recording_files::stated::write(&text, &stated).unwrap();
+    let mut pages = Pages::open(&stated).unwrap();
     result(&mut pages, "navigate everything");
-    result(&mut pages, "range 120");
+    result(&mut pages, "range 240");
     result(&mut pages, "table board-cpu");
-    let long = result(&mut pages, "page")["table"].clone();
+    let row = result(&mut pages, "page")["table"]["rows"][0].clone();
 
-    result(&mut pages, "table none");
-    result(&mut pages, "range 60");
-    result(&mut pages, "table board-cpu");
-
-    let hour = result(&mut pages, "page")["table"].clone();
-    let note = "Zoom to an hour or less to find the highest of each row.";
-    assert_eq!(long["notes"], json!([note]));
-    assert_eq!(long["rows"][0]["cells"][0], "Alpha");
-    assert_eq!(long["rows"][0]["cells"][3], "Not looked up");
-    assert_eq!(hour["notes"], json!([]));
-    assert_eq!(hour["rows"][0]["cells"][3], "0.5");
+    result(&mut pages, "hold-highest Alpha Two");
+    (row, result(&mut pages, "page")["held_second"].clone())
 }
 
 #[test]

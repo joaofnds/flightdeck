@@ -5,12 +5,14 @@ use std::ops::Range;
 use num_traits::ToPrimitive;
 use recording_files::level::Level;
 use recording_files::lines::Line;
-use recording_files::read::{High, OwnerReading, RankedOwner, RankedOwners, ReadingName};
+use recording_files::read::{
+    High, OwnerHigh, OwnerReading, RankedOwner, RankedOwners, ReadingName,
+};
 
 use super::board::{NO_OWNER_KEY, StackPoint};
 use super::{
-    OwnerLine, OwnerPoints, Owners, OwnersDrawn, Panel, Points, ReadError, Reading, measure,
-    owner_line,
+    OwnerLine, OwnerPoints, Owners, OwnersDrawn, Panel, Points, ReadError, Reading,
+    files_whole_spans, measure, owner_line,
 };
 use crate::data::{NamedReading, OwnerData};
 
@@ -35,19 +37,22 @@ impl Readings {
     }
 
     fn on_chart(&self, divisor: f32) -> OwnerData {
-        let convert = |(reading, partial): (High, bool)| {
-            Some(NamedReading {
-                value: reading.value.to_f32()? / divisor,
-                place: reading.name,
-                partial,
-            })
-        };
         OwnerData {
-            peak: self.highest.and_then(convert),
-            latest: self.latest.and_then(convert),
+            peak: named_reading(self.highest, divisor),
+            latest: named_reading(self.latest, divisor),
             selected: None,
         }
     }
+}
+
+/// `reading` in the unit of a line that divides by `divisor`, and whether it is partial.
+fn named_reading(reading: Option<(High, bool)>, divisor: f32) -> Option<NamedReading> {
+    let (reading, partial) = reading?;
+    Some(NamedReading {
+        value: reading.value.to_f32()? / divisor,
+        place: reading.name,
+        partial,
+    })
 }
 
 /// What several owners read in one tick, none where none of them had a value.
@@ -64,6 +69,16 @@ impl Together {
             *self.value.get_or_insert(0.0) += value;
         }
     }
+}
+
+/// The higher of `one` and `other`, and the earlier where they are as high.
+fn higher(one: Option<OwnerHigh>, other: Option<OwnerHigh>) -> Option<OwnerHigh> {
+    let (Some(first), Some(second)) = (one, other) else {
+        return one.or(other);
+    };
+    let ordered = (first.high.value.total_cmp(&second.high.value))
+        .then_with(|| second.high.name.cmp(&first.high.name));
+    Some(if ordered.is_lt() { second } else { first })
 }
 
 impl OwnersDrawn {
@@ -110,12 +125,59 @@ impl OwnersDrawn {
             return None;
         }
 
-        let measures: Vec<_> = self.points.iter().map(|(measure, _)| *measure).collect();
         let mac: Vec<_> = self.mac().map(|(_, line)| line).into_iter().collect();
-        Some(match &self.owners {
-            Owners::Apps => Points::with_apps(&mac, &measures),
-            Owners::Asked(question) => Points::new(&mac).asking(question.clone()),
-        })
+        Some(self.request(&mac))
+    }
+
+    /// Points that ask for `lines` of the whole Mac and for the owners this chart draws.
+    pub(crate) fn request(&self, lines: &[Line]) -> Points {
+        if self.points.is_empty() {
+            return Points::new(lines);
+        }
+
+        let measures: Vec<_> = self.points.iter().map(|(measure, _)| *measure).collect();
+        match &self.owners {
+            Owners::Apps => Points::with_apps(lines, &measures),
+            Owners::Asked(question) => Points::new(lines).asking(question.clone()),
+        }
+    }
+
+    /// Puts the highest second of each owner the chart draws over wall seconds `view`: that of the
+    /// spans of `points` that lie whole in it, which keep it, or that of the seconds beside them,
+    /// which `edges` read. What stands for several owners has none, since a span keeps only each
+    /// owner's own.
+    pub(crate) fn put_highs(
+        &self,
+        panel: &mut Panel,
+        points: &Points,
+        (edges, view): (&[Points], &Range<u64>),
+    ) -> Result<(), ReadError> {
+        assert!(points.level() > Level::Second);
+        let whole = files_whole_spans(points, view);
+        for &(index, _) in &self.points {
+            let asked = |seconds| (self.keys.as_slice(), seconds);
+            let mut highs = self.owners.highs_in(points, index, asked(whole.clone()))?;
+            for edge in edges {
+                assert_eq!(edge.level(), Level::Second);
+                let beside = self.owners.highs_in(edge, index, asked(view.clone()))?;
+                for (high, beside) in highs.iter_mut().zip(beside) {
+                    *high = higher(*high, beside);
+                }
+            }
+
+            let key = measure(index).name;
+            for (line, reading) in panel.lines.iter_mut().zip(&self.specification.lines) {
+                if reading.key == key
+                    && let OwnerLine::Drawn(place) = owner_line(reading)
+                    && let Some(owner) = &mut line.owner
+                {
+                    let high = highs[place].map(|found| (found.high, found.evidence.incomplete()));
+                    owner.peak = named_reading(high, reading.divisor);
+                }
+            }
+        }
+
+        Ok(())
     }
 
     pub(crate) fn put_peaks(

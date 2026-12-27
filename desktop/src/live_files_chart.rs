@@ -1777,7 +1777,7 @@ impl FilesChart {
         laid: Laid,
         seconds: std::ops::Range<u64>,
     ) -> Result<bool, FilesError> {
-        let edges = self.draw_panels_edges(laid, &seconds)?;
+        let edges = self.draw_panels_edges(apps, laid, &seconds)?;
         let reach = self.reach_of(&seconds);
         let mut panels = page_panels(
             &self.graphs,
@@ -1789,27 +1789,8 @@ impl FilesChart {
         )
         .map_err(FilesError::Chart)?;
         self.draw_panels_look(&mut panels);
-        // Owner peaks need individual readings. A long overview stays
-        // summarized until the reader narrows it to the inspection window.
-        if self.seconds_kept_from.is_none()
-            && seconds.end - seconds.start <= crate::time_range::LOADED_SECONDS
-            && let Some(id) = self.page.inspected.as_deref()
-            && let Some(chart) = apps.iter().find(|chart| chart.id() == id)
-            && let Some(panel) = panels.iter_mut().find(|panel| panel.id == id)
-        {
-            let page = &mut self.page;
-            let mut lookup = chart.peak_request(&page.points);
-            if let Some(exact) = &mut lookup {
-                page.seconds_reader
-                    .get()
-                    .read_at(&page.recording, seconds.clone(), Level::Second, exact)
-                    .map_err(FilesError::Read)?;
-            }
-
-            chart
-                .put_peaks(Rc::make_mut(panel), &page.points, lookup.as_ref(), &seconds)
-                .map_err(FilesError::Read)?;
-        }
+        self.draw_panels_highest(apps, &mut panels, (&edges, laid, &seconds))
+            .map_err(FilesError::Read)?;
         if self.read_name.is_some()
             && let Some(name) = self.shown()
         {
@@ -1849,8 +1830,58 @@ impl FilesChart {
         seconds.start.saturating_sub(margin)..end.max(seconds.end)
     }
 
+    /// Puts the highest reading of each owner of the chart whose table is open. Over a range of an
+    /// hour or less every second is read for them, and the spans of a longer one, or of one whose
+    /// seconds the recording let go of, keep each owner's.
+    fn draw_panels_highest(
+        &mut self,
+        apps: &[OwnersDrawn],
+        panels: &mut [Rc<Panel>],
+        (edges, laid, seconds): (&[Points], Laid, &std::ops::Range<u64>),
+    ) -> Result<(), ReadError> {
+        let view = self.draw_panels_view(laid, seconds);
+        let inspected = self.page.inspected.as_deref();
+        let chart = apps.iter().find(|chart| Some(chart.id()) == inspected);
+        let panel = panels
+            .iter_mut()
+            .find(|panel| Some(&*panel.id) == inspected);
+        let (Some(chart), Some(panel)) = (chart, panel) else {
+            return Ok(());
+        };
+        let panel = Rc::make_mut(panel);
+        let long = seconds.end - seconds.start > crate::time_range::LOADED_SECONDS;
+        let spans = self.points.level() > Level::Second;
+        if spans && (long || self.seconds_kept_from.is_some()) {
+            return chart.put_highs(panel, &self.points, (edges, &view));
+        }
+
+        let page = &mut self.page;
+        let mut lookup = chart.peak_request(&page.points);
+        if let Some(exact) = &mut lookup {
+            let reader = page.seconds_reader.get();
+            reader.read_at(&page.recording, seconds.clone(), Level::Second, exact)?;
+        }
+        chart.put_peaks(panel, &page.points, lookup.as_ref(), seconds)
+    }
+
+    /// The wall seconds of the charts over wall seconds `seconds` that the page shows, `laid` as it
+    /// lays them. A short chart can draw through the end of the newest tick's span, and its table
+    /// can hold only the seconds in view.
+    fn draw_panels_view(&self, laid: Laid, seconds: &std::ops::Range<u64>) -> std::ops::Range<u64> {
+        match (laid, self.newest_wall_ns) {
+            (Laid::Newest(range), Some(wall)) => {
+                self.range_seconds(range, wall / NANOSECONDS_PER_SECOND)
+            }
+            _ => seconds.clone(),
+        }
+    }
+
+    /// The readings of the chart whose table is open in the seconds in view that no whole span of
+    /// the page's points covers, those of the Mac's lines and of the owners the chart among `apps`
+    /// draws. None where the points are seconds.
     fn draw_panels_edges(
         &mut self,
+        apps: &[OwnersDrawn],
         laid: Laid,
         seconds: &std::ops::Range<u64>,
     ) -> Result<Vec<Points>, FilesError> {
@@ -1861,25 +1892,22 @@ impl FilesChart {
             return Ok(Vec::new());
         }
 
-        // A short chart can draw through the end of the newest tick's span.
-        // The table can hold only the seconds in the actual view.
-        let view = match (laid, self.newest_wall_ns) {
-            (Laid::Newest(range), Some(wall)) => {
-                self.range_seconds(range, wall / NANOSECONDS_PER_SECOND)
-            }
-            _ => seconds.clone(),
-        };
-        let whole = files_whole_spans(self.graphed(), &view);
+        // The owners are ranked over the page's own spans, which can be longer than those the
+        // charts draw.
+        let view = self.draw_panels_view(laid, seconds);
+        let whole = files_whole_spans(&self.points, &view);
         let leading = view.start..whole.start.min(view.end);
         let trailing = whole.end..view.end;
         let lines = page_lines(&self.graphs, Shown::Drawn(&BTreeSet::from([id.clone()])));
+        let chart = apps.iter().find(|chart| chart.id() == id);
         let mut edges = Vec::new();
         let page = &mut self.page;
         for edge in [leading, trailing] {
-            if edge.is_empty() || lines.is_empty() {
+            if edge.is_empty() || (lines.is_empty() && chart.is_none()) {
                 continue;
             }
-            let mut exact = Points::new(&lines);
+            let mut exact =
+                chart.map_or_else(|| Points::new(&lines), |chart| chart.request(&lines));
             page.seconds_reader
                 .get()
                 .read_seconds(&page.recording, edge, &mut exact)

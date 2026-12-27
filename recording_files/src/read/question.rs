@@ -289,6 +289,11 @@ impl Question {
         self.saved().is_none()
     }
 
+    /// Whether an owner it ranks adds up the sums of several Apps' process groups.
+    pub(super) fn adds_programs_up(&self) -> bool {
+        self.saved() == Some(Owners::Programs)
+    }
+
     /// Whose saved sums answer it, none where a file keeps no sums of one of its measures, its
     /// owners or its seconds. Its measures then all come from the rows, since they take one pass
     /// together.
