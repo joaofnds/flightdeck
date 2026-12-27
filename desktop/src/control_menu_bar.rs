@@ -3,8 +3,8 @@ use gpui::{AnyWindowHandle, AsyncApp};
 use serde_json::{Value, json};
 
 use super::{
-    READING_POLL, READING_POLLS_MAX, SETTLE, WORDS_MAX, aside, capture, execute_key, failure,
-    install_shown, pointer, window_park, word,
+    READING_POLL, READING_POLLS_MAX, SETTLE, aside, capture, execute_key, failure, install_shown,
+    pointer, window_park, word,
 };
 use crate::live_launch::{
     menu_bar_choice, menu_bar_choose, menu_bar_controls, menu_bar_graphs_inked, menu_bar_report,
@@ -38,7 +38,7 @@ enum Request {
 /// app left it out. macOS calls the item's actions outside any GPUI update, and they update the
 /// app, so they run here, between updates.
 pub(super) async fn answer(line: &str, cx: &mut AsyncApp) -> String {
-    let words: Vec<&str> = line.split_whitespace().take(WORDS_MAX).collect();
+    let words: Vec<&str> = line.split_whitespace().collect();
     let request = match request(line, &words) {
         Ok(request) => request,
         Err(error) => return failure(&error),

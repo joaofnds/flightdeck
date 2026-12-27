@@ -21,10 +21,8 @@ use crate::live_dashboard::{LiveDashboard, Move, StripPull};
 use crate::live_routes::ROUTES;
 use crate::live_simple::Part;
 
-/// The longest command line the socket reads, which bounds each read.
+/// The longest command line the socket reads, which bounds each read and the words of a command.
 const LINE_LIMIT: u64 = 4096;
-/// The words a command may have, which bounds its parsing.
-const WORDS_MAX: usize = 8;
 /// How long a connection waits for the window to answer one command.
 const REPLY_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long a screenshot waits for the window to draw the commands before it.
@@ -423,7 +421,7 @@ async fn respond(
     dashboard: &Entity<LiveDashboard>,
     cx: &mut gpui::AsyncWindowContext,
 ) -> Option<String> {
-    let words: Vec<&str> = line.split_whitespace().take(WORDS_MAX).collect();
+    let words: Vec<&str> = line.split_whitespace().collect();
     if words.first() == Some(&"profile-cycle") {
         let hidden = cx
             .update(|window, cx| profile_cycle(dashboard, window, cx))

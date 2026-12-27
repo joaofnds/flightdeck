@@ -3540,6 +3540,25 @@ fn words_typed_by_command_show_their_range(cx: &mut TestAppContext) {
     harness.teardown();
 }
 
+#[gpui::test]
+fn a_command_of_many_words_keeps_them_all(cx: &mut TestAppContext) {
+    // Goal: a long command never does less than it says. Method: type a length of three parts,
+    // whose last word is the ninth of the command, and press Return.
+    let mut harness = ControlHarness::setup(cx);
+    let driver = &mut harness.driver;
+    driver.draw_every_reading_to(172_799);
+    driver.result("navigate everything");
+
+    driver.result("range menu");
+    driver.result("range input past 1 h 1 min 1 sec");
+    driver.result("key enter");
+
+    let page = driver.page();
+    assert_eq!(page["last_second"], 172_799);
+    assert_eq!(page["first_second"], 172_799 - 3_660);
+    harness.teardown();
+}
+
 struct ControlHarness {
     driver: ControlDriver,
 }
