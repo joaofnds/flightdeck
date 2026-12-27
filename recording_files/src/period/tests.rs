@@ -233,8 +233,9 @@ fn tool(cpu_ms: i64) -> SecondProcess {
 
 #[test]
 fn highests_whose_ticks_parts_and_elapsed_times_fall_read_back_as_sealed() {
-    // Goal: an hour keeps each highest exactly, though a later span's highest comes from
-    // another run whose tick, elapsed time and part are lower than the span's before it.
+    // Goal: an hour keeps each highest and its name, and its second's length to a quarter of a
+    // millisecond, though a later span's highest comes from another run whose tick, elapsed time
+    // and part are lower than the span's before it.
     // Method: seal minute 7 from run 9's part 9, near the largest tick, and minute 8 from run 4's
     // part 0, from tick 4 and with shorter seconds, each with the tool spiking at second 30,
     // build the hour, and read the tool's highests over both minutes.
@@ -250,7 +251,7 @@ fn highests_whose_ticks_parts_and_elapsed_times_fall_read_back_as_sealed() {
         minute_sealed((run, part, HOUR * 60 + minute), &seconds)
     };
     let minutes = [
-        minute(([9; 16], 9, 7), u64::MAX - 1_000, 1_000_000_001),
+        minute(([9; 16], 9, 7), u64::MAX - 1_000, 1_000_300_000),
         minute(([4; 16], 0, 8), 4, 900_000_000),
     ];
     let sources: Vec<&[u8]> = minutes.iter().map(Vec::as_slice).collect();
@@ -281,7 +282,7 @@ fn highests_whose_ticks_parts_and_elapsed_times_fall_read_back_as_sealed() {
         [
             named(
                 50_000_000,
-                1_000_000_001,
+                1_000_250_000,
                 (7 * 60 + 30, 1, 9, u64::MAX - 1_000 + 30)
             ),
             named(50_000_000, 900_000_000, (8 * 60 + 30, 0, 0, 34)),

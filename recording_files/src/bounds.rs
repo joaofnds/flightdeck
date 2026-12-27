@@ -60,8 +60,8 @@ pub const COLUMNS_MAX: usize = 30_000;
 pub const DIRECTORY_ENTRY_BYTES: usize = 32;
 /// The most bytes a column takes, stored or decompressed.
 pub const COLUMN_BYTES_MAX: usize = 32 * 1024 * 1024;
-/// The most values a column holds: an hour's ranking of its ten-second spans, two values a span
-/// for each of the most Apps a period keeps, fits, as does a chunk of whole-Mac summaries.
+/// The most values a column says it holds. Each column asserts that it stays within them where its
+/// own bounds are.
 pub const COLUMN_VALUES_MAX: usize = 4_194_304;
 /// The most bytes a minute or hour file takes, so every offset fits a `u32`.
 pub const FILE_BYTES_MAX: usize = 1024 * 1024 * 1024;

@@ -862,6 +862,14 @@ fn period_column_reader(period: Period, bytes: &[u8], id: u64) {
     let runs = file.header().runs;
     match id {
         ids::RUNS | ids::APPS | ids::GROUPS => tables_read(&mut file, bytes),
+        ids::TICKS | ids::TICKS_ELAPSED => {
+            let mut names = Vec::new();
+            if file.ticks_each(bytes, |tick| names.push(tick.name)).is_ok() {
+                for name in names {
+                    name_in_period(period, name, runs);
+                }
+            }
+        }
         _ => {
             let Some(level) = ids::level_of(id) else {
                 return;

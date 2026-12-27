@@ -770,11 +770,23 @@ far its group's row is past that of the last App with none. Where the period, or
 built from, left a process group out, every App has rows of its own.
 
 <a id="ticks"></a>
-**Ticks.** Column `6 << 56` holds every tick of the period in the order of their names: each one's
-offset in the period, its run's row in the period's run table, its part, its tick number and its
-elapsed time, a field at a time. A highest is kept as its place among the ticks of its span, which
-gives its name and its elapsed time. The names and elapsed times each highest used to carry of its
-own took most of an hour file.
+**Ticks** (`recording_files/src/period/ticks.rs`). A highest is kept as its place among the ticks of
+its span, in the order of their names, since a name and an elapsed time beside every highest would
+take most of an hour file.
+
+Column `6 << 56` names the ticks. Those of one run and part that follow one another, each a second
+and a number after the one before, are one stretch, and the column holds, a field at a time, each
+stretch's gap in seconds from the last tick before it, its count of ticks, its run's row in the
+period's run table, and its part and its first number, each as its change from what the stretch
+before it leads to. *Measured* on 2026-12-27, half a day of this Mac holds 45,712 ticks in about 780
+stretches, so a chart of a month reads under fifty thousand stretches and not 2.6 million ticks.
+
+Column `(6 << 56) | 1` holds how long each tick took, which only the rate of a counter's highest
+needs: a byte a tick, 0 for one with no elapsed time and otherwise 128 and one more for each quarter
+of a millisecond past a second, to the nearest. 255 stands for a time no byte says, which follows
+the bytes in full. The rate of a highest so comes to within a part in 8,000. *Measured* over the
+same half day, a tick lies 2.6 ms from a second at the median and 29.7 at the most, where a byte
+says up to 31.5.
 
 <a id="sparse-rows"></a>
 **Sparse rows.** An owner's row and a line's row hold most of their fields as codes that are mostly
@@ -1280,7 +1292,8 @@ It checks, before any value is used:
   page never shows a name no Mac gave;
 - every float in a summary against NaN and infinity. A build leaves such a reading out of its
   span's summaries, so a valid file holds none;
-- an hour or day file's ticks: in the order of their names, within the period and its runs;
+- an hour or day file's ticks: in the order of their names, within the period and its runs, and an
+  elapsed time for each, given or withheld;
 - an owner's row: each highest's place against its span's ticks, a span that measured no member
   without a value, and one with no member at all without a withheld time.
 

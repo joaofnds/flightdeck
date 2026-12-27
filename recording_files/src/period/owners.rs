@@ -3,7 +3,7 @@
 //! and its highest. A row holds each of these over every span together, so like values lie side by
 //! side, and most of a row is zeros that take no room.
 use super::Period;
-use super::ticks::Ticks;
+use super::ticks::{Ticks, elapsed_kept};
 use crate::Refusal;
 use crate::bounds::{
     COLUMN_BYTES_MAX, DAY_INPUTS_MAX, HOUR_INPUTS_MAX, MEMBER_ROWS_MAX, OWNERS_MAX,
@@ -191,7 +191,8 @@ pub(super) fn row_write(
         let place = shape.ticks.place(shape.level, span, high.name);
         let place = place.ok_or(Refusal)?;
         let tick = shape.ticks.at(shape.level, span, place).ok_or(Refusal)?;
-        if shape.kind() == Kind::Counter && tick.elapsed_ns != Some(high.reading.elapsed) {
+        let elapsed_ns = elapsed_kept(high.reading.elapsed);
+        if shape.kind() == Kind::Counter && tick.elapsed_ns != Some(elapsed_ns) {
             return Err(Refusal);
         }
         codes.push(u64_from_usize(place));

@@ -173,6 +173,7 @@ fn period_group(id: u64) -> String {
         period_ids::GROUPS => return "tables: groups".to_owned(),
         period_ids::APP_ROWS => return "tables: where the apps' rows are".to_owned(),
         period_ids::TICKS => return "tables: ticks".to_owned(),
+        period_ids::TICKS_ELAPSED => return "tables: how long the ticks took".to_owned(),
         period_ids::OLDEST_STAMP => return "coverage: oldest stamp".to_owned(),
         period_ids::SOURCES => return "coverage: source ranges".to_owned(),
         period_ids::LINE_COUNTS => return "summaries: line counts".to_owned(),

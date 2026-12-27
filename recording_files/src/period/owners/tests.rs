@@ -32,11 +32,11 @@ fn name(offset: u32) -> Name {
 }
 
 fn elapsed(offset: u32) -> u64 {
-    1_000_000_000 + u64::from(offset)
+    1_000_000_000 + u64::from(offset) * 250_000
 }
 
 fn hour() -> Hour {
-    let mut ticks = Ticks::new(Period::Hour);
+    let mut ticks = Ticks::for_build(Period::Hour);
     let mut totals = vec![SpanTotals::default(); 60];
     for offset in (0..120).filter(|&offset| offset != 5) {
         let elapsed_ns = elapsed(offset);
@@ -235,14 +235,15 @@ fn an_app_that_ran_for_a_minute_and_did_nothing_takes_few_bytes() {
 #[test]
 fn a_row_no_reading_gave_is_not_written() {
     // Goal: a build stops on an input's value that no process reads rather than keep another.
-    // Method: write a sum below zero, and a highest of a second no tick read.
+    // Method: write a sum below zero, a highest of a second no tick read, and one whose second took
+    // longer than its tick.
     let hour = hour();
     let mut below = hour.summary(CPU, &[(0, &[Some(MS)])]);
     below.sum = -MS;
     let mut unnamed = hour.summary(CPU, &[(0, &[Some(MS)])]);
     unnamed.high.as_mut().unwrap().name = name(5);
     let mut other_elapsed = hour.summary(CPU, &[(0, &[Some(MS)])]);
-    other_elapsed.high.as_mut().unwrap().reading.elapsed += 1;
+    other_elapsed.high.as_mut().unwrap().reading.elapsed += 250_000;
 
     for summary in [below, unnamed, other_elapsed] {
         assert_eq!(hour.written(CPU, &[summary]), Err(Refusal));

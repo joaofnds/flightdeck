@@ -15,7 +15,7 @@ use std::ops::Range;
 use super::Source;
 use super::lines::{LineShape, line_write};
 use super::owners::{COLUMN_CELLS_MAX, OwnerSpan, ROW_SPANS_MAX, RowShape, row_write};
-use super::ticks::{PeriodTick, Ticks};
+use super::ticks::{PeriodTick, Ticks, elapsed_kept};
 use super::union::{KeyUnion, UnionRoom};
 use super::{
     HeaderParts, LINE_CHUNK_INSTANCES, LeftOut, OWNER_GROUPS, OWNERS_TOP, Period, PeriodFile,
@@ -801,7 +801,7 @@ impl<I: Input> PeriodBuilder<I> {
                 }),
             },
             writer: ColumnFileWriter::new(3),
-            ticks: Ticks::with_room(period),
+            ticks: Ticks::for_build(period),
             runs: Vec::with_capacity(RUNS_MAX),
             kept: Vec::with_capacity(inputs),
             run_map: Vec::with_capacity(inputs.strict_mul(I::RUNS_MAX)),
@@ -940,6 +940,7 @@ impl<I: Input> PeriodBuilder<I> {
         out: &mut impl WriteAt,
     ) -> io::Result<()> {
         self.tables_write(out)?;
+        self.ticks_write(out)?;
         for &level in self.period.levels() {
             for index in 0..self.line_codes.len() {
                 self.line_write(sources, (level, index), out)?;
@@ -1099,7 +1100,7 @@ impl<I: Input> PeriodBuilder<I> {
         (places, groups_whole)
     }
 
-    /// Writes the run table and the App and process group tables.
+    /// Writes the tables of the runs, the Apps and the process groups, and what the file covers.
     fn tables_write(&mut self, out: &mut impl WriteAt) -> io::Result<()> {
         let Self {
             writer,
@@ -1161,12 +1162,18 @@ impl<I: Input> PeriodBuilder<I> {
                 source.write(values)?;
             }
             Ok(self.minutes.len())
-        })?;
+        })
+    }
+
+    /// Writes how much of each line the ticks measured, and the ticks.
+    fn ticks_write(&mut self, out: &mut impl WriteAt) -> io::Result<()> {
+        let (writer, counts, ticks) = (&mut self.writer, &self.counts, &self.ticks);
         writer.column(out, ids::LINE_COUNTS, FORM_NAMES, |values| {
-            self.counts.write(values)
+            counts.write(values)
         })?;
-        writer.column(out, ids::TICKS, FORM_NAMES, |values| {
-            self.ticks.write(values)
+        writer.column(out, ids::TICKS, FORM_NAMES, |values| ticks.write(values))?;
+        writer.column(out, ids::TICKS_ELAPSED, FORM_NAMES, |values| {
+            ticks.elapsed_write(values)
         })
     }
 
@@ -1780,7 +1787,7 @@ impl Naming<'_> {
             let (sum, value) = (summary.sum, high.reading.value);
             match kind {
                 Kind::Counter => {
-                    elapsed == Some(Some(high.reading.elapsed))
+                    elapsed == Some(Some(elapsed_kept(high.reading.elapsed)))
                         && value <= sum
                         && (value > 0) == (sum > 0)
                 }

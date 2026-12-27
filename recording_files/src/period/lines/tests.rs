@@ -19,7 +19,7 @@ fn name(offset: u32) -> Name {
 
 /// The ticks of the first two minutes of an hour.
 fn ticks() -> Ticks {
-    let mut ticks = Ticks::new(Period::Hour);
+    let mut ticks = Ticks::for_build(Period::Hour);
     for offset in 0..120 {
         ticks
             .push(PeriodTick {

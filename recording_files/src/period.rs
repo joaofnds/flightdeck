@@ -18,9 +18,10 @@ use crate::compression::Decompressor;
 use crate::convert::{u64_from_usize, usize_from_u32, usize_from_u64};
 use crate::level::Level;
 use crate::lines::{LINE_INSTANCES_MAX, LineCode};
+use crate::machine::Kind;
 use crate::minute::SpanTotals;
 use crate::read_at::ReadAt;
-use crate::summary::{AppSummary, LineSummary};
+use crate::summary::{AppSummary, LineSummary, MEASURES};
 use crate::varint::{Cursor, Writer};
 use crate::{ReadError, Refusal};
 use lines::{LineCodes, LineShape};
@@ -205,7 +206,7 @@ const _: () = {
 };
 
 /// The tables every hour or day file holds whatever its levels, in the order of their columns.
-pub(crate) const TABLE_IDS: [u64; 8] = [
+pub(crate) const TABLE_IDS: [u64; 9] = [
     ids::RUNS,
     ids::APPS,
     ids::GROUPS,
@@ -214,6 +215,7 @@ pub(crate) const TABLE_IDS: [u64; 8] = [
     ids::SOURCES,
     ids::LINE_COUNTS,
     ids::TICKS,
+    ids::TICKS_ELAPSED,
 ];
 /// The owners a file keeps each measure of: its Apps, then its process groups.
 pub(crate) const OWNER_GROUPS: [bool; 2] = [false, true];
@@ -240,6 +242,7 @@ pub mod ids {
     pub const SOURCES: u64 = 4 << 56;
     pub const LINE_COUNTS: u64 = crate::lines::counts::PERIOD_COUNTS;
     pub const TICKS: u64 = 6 << 56;
+    pub const TICKS_ELAPSED: u64 = (6 << 56) | 1;
 
     const LINES: u64 = 1;
     const APP_OWNERS: u64 = 2;
@@ -840,12 +843,13 @@ impl PeriodFile {
         mut each: impl FnMut(&PeriodTick),
     ) -> Result<(), ReadError> {
         self.rows_prepare(source)?;
-        self.ticks.iter().for_each(&mut each);
+        self.elapsed_prepare(source)?;
+        self.ticks.iter().for_each(|tick| each(&tick));
         Ok(())
     }
 
-    /// Reads the ticks and where the Apps' rows are, which every row needs, where the file read
-    /// last has not given them yet.
+    /// Reads the names of the ticks and where the Apps' rows are, which every row needs, where the
+    /// file read last has not given them yet.
     fn rows_prepare(&mut self, source: &(impl ReadAt + ?Sized)) -> Result<(), ReadError> {
         if self.rows_ready {
             return Ok(());
@@ -877,6 +881,28 @@ impl PeriodFile {
         app_rows_decode(output, header, app_rows)?;
         self.rows_ready = true;
         Ok(())
+    }
+
+    /// Reads how long each tick took, which only the rate of a counter's highest needs, where the
+    /// file read last has not given it yet. `rows_prepare` has read the ticks.
+    fn elapsed_prepare(&mut self, source: &(impl ReadAt + ?Sized)) -> Result<(), ReadError> {
+        assert!(self.rows_ready);
+        if self.ticks.timed() {
+            return Ok(());
+        }
+        let entry = *self.columns.entry(ids::TICKS_ELAPSED).ok_or(Refusal)?;
+        self.columns.column_read(
+            source,
+            &entry,
+            &mut self.decompressor,
+            &mut self.stored,
+            &mut self.output,
+        )?;
+        if entry.form != FORM_NAMES {
+            return Err(ReadError::Refused);
+        }
+        let count = usize_from_u32(entry.value_count);
+        Ok(self.ticks.elapsed_read(&self.output, count)?)
     }
 
     /// The whole-Mac lines the file summarizes at `level` that this build knows, in the order of
@@ -1002,6 +1028,9 @@ impl PeriodFile {
             return Err(ReadError::Refused);
         }
         self.rows_prepare(source)?;
+        if MEASURES[measure].kind == Kind::Counter {
+            self.elapsed_prepare(source)?;
+        }
         let shape = RowShape {
             period: self.period,
             level,
