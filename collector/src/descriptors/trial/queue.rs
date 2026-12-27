@@ -28,6 +28,8 @@ type Reply = Result<(), SaveError>;
 
 pub(super) struct Writer {
     pub(super) source: Source,
+    #[cfg(feature = "incident-probe")]
+    pub(super) granted_ns: u64,
     withdrawal: Withdrawal,
     queue: Arc<Queue>,
     commands: SyncSender<Command>,
@@ -284,6 +286,11 @@ impl Writer {
         clock: impl Fn() -> Option<u64> + Send + Sync + 'static,
     ) -> io::Result<Self> {
         let source = destination.store.source();
+        #[cfg(feature = "incident-probe")]
+        let granted_ns = destination
+            .store
+            .granted_ns()
+            .map_err(|_| io::ErrorKind::PermissionDenied)?;
         let withdrawal = destination
             .store
             .withdrawal()
@@ -323,6 +330,8 @@ impl Writer {
             })?;
         Ok(Self {
             source,
+            #[cfg(feature = "incident-probe")]
+            granted_ns,
             withdrawal,
             queue,
             commands,

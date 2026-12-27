@@ -346,7 +346,16 @@ impl<const N: usize> PendingScans<N> {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         let history = &mut self.trial.history;
-        if history.began.is_none_or(|began| tick.continuous_ns < began) {
+        // A withdrawal can restart the scanner with a sample still in transit.
+        // Check the grants at the tick. Keep the per-process deadline in
+        // History::scan so a late tick replaces the last scan with an empty one.
+        if history.began.is_none()
+            || self
+                .trial
+                .stores
+                .iter()
+                .any(|writer| tick.continuous_ns < writer.granted_ns)
+        {
             return Ok(());
         }
         let mut slot = self.free.pop().ok_or(io::ErrorKind::WouldBlock)?;

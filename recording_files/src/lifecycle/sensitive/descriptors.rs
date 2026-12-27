@@ -236,6 +236,12 @@ impl Store {
         Ok(self.archive.access.ok_or(Error::Denied)?.period)
     }
 
+    /// Continuous time on this boot when the current permission began.
+    /// Resuming a writer keeps the original permission boundary.
+    pub fn granted_ns(&self) -> Result<u64, Error> {
+        Ok(self.archive.access.ok_or(Error::Denied)?.granted_ns)
+    }
+
     pub fn enroll(&self) -> Result<Enrollment, Error> {
         let access = self.archive.access.ok_or(Error::Denied)?;
         if !self.archive.storage.authorized(access.grant) {
