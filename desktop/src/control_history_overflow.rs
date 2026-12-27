@@ -161,9 +161,15 @@ fn after_exit(children: &[Recorded; 2], replay: &Replay) -> Result<String, Strin
         ])
     };
     Ok(success(&json!({
-        "injected": EVENTS, "recovered": burst.recovered, "missing": EVENTS - burst.recovered,
-        "all_events": burst.total, "sample_omissions": burst.omitted, "journal_suffix": burst.suffix,
-        "lost_readings": replay.lost_readings, "distinct_runs": name.run != new.run,
-        "burst": cards(name.wall_second)?, "restarted": cards(new.wall_second)?
+        "injected": EVENTS,
+        "recovered": burst.recovered,
+        "missing": EVENTS - burst.recovered,
+        "all_events": burst.total,
+        "sample_omissions": burst.omitted,
+        "journal_suffix": burst.suffix,
+        "lost_readings": replay.lost_readings,
+        "distinct_runs": name.run != new.run,
+        "burst": cards(name.wall_second)?,
+        "restarted": cards(new.wall_second)?
     })))
 }
