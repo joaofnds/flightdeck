@@ -15,6 +15,7 @@ use crate::charts::board::Limit;
 use crate::data::{Line, Panel};
 use crate::live_graphs::{self, Dashboard, Graphs};
 use crate::live_minutes::{Asked, MinutesError, MinutesReader};
+use crate::live_projection::StackRoom;
 use crate::live_projection::files_projection::AppColors;
 use crate::menu_bar_choice::{Choice, Form, GraphStyle, GraphTime, Paint, Reading, ReadingChoice};
 use crate::menu_bar_layout::HEIGHT;
@@ -32,6 +33,13 @@ const TIMES_MAX: u64 = 3;
 /// alone.
 const FILL_AREA: f32 = 0.85;
 const FILL_LINE: f32 = 0.0;
+/// Room for no layer under a quarter of a point. A Mac at rest runs some eighty Apps, of which all
+/// but a few take less, and a layer costs as much however thin it is.
+const ROOM: StackRoom = StackRoom {
+    layer_share_min: 0.25 / HEIGHT,
+    ends_at_all: true,
+    keyed: false,
+};
 /// All of what is read in percent.
 const EVERY_PERCENT: Limit = Limit::of(100.0, 50.0);
 
@@ -154,6 +162,7 @@ impl GraphReader {
             graphs,
             span_seconds: wanted.time.seconds(),
             point_seconds: wanted.point_seconds(),
+            room: ROOM,
             every_seconds: wanted.every_seconds(),
         };
         Self {

@@ -941,7 +941,9 @@ things follow, the last two by inference:
      joins the gray at the top.
    - [The graph's layers](../desktop/src/menu_bar_graph.rs) are the Apps of the Processor chart in
      the colors the window gives them, since both read one set of colors. It is 60 points wide and 18
-     tall, and a point stands for five seconds.
+     tall, and a point stands for five seconds. An App that would take less than a quarter of a
+     point joins the other Apps in gray, as nearly all of some eighty do on a Mac at rest, since each
+     layer costs as much however thin it is.
    - It ends at all the Mac's cores. Nothing beside it says where it ends, so on a scale that fits
      its readings one busy core would look like all of them. Every graph of a reading that has an end
      ends there.

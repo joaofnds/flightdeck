@@ -21,6 +21,7 @@ fn sizes(apps: &[(&str, f64, f64)]) -> Sizes {
     Sizes {
         owners: apps.collect(),
         height: 250.0,
+        share_min: 1.0 / 250.0,
     }
 }
 

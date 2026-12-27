@@ -10,7 +10,7 @@ use recording_files::apps::KeyKind;
 use recording_files::read::{By, OwnerProcess, Points, Question};
 
 use super::super::{AppKeyed, Shown};
-use super::{Followed, FollowedRanks, LAYERS_MAX, Order};
+use super::{Followed, FollowedRanks, LAYERS_MAX, Order, StackRoom, fitted_height_min};
 use crate::live_graphs::{Graph, Graphs, Split};
 
 /// Whom each graph that asks for itself draws apart, by the graph's id.
@@ -120,6 +120,8 @@ impl BoardAsked {
                 range: &ranked(seconds.clone())?,
                 before: Some(&ranked(0..seconds.start)?),
                 point_seconds,
+                room: StackRoom::WINDOW,
+                height_min: fitted_height_min(split),
             };
             followed.follow(&ranks, (split, seconds), LAYERS_MAX);
             // A new order leaves the question as it was, so the files are not read again.

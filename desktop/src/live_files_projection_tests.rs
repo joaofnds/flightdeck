@@ -559,6 +559,16 @@ pub(crate) fn append_every_reading_of_apps(
     first: u64,
     apps: usize,
 ) {
+    append_every_reading_of_apps_by(recording, run, (first, 1_000_000), apps);
+}
+
+/// As `append_every_reading_of_apps`, where the first App reads `unit` in the first second.
+pub(crate) fn append_every_reading_of_apps_by(
+    recording: &Recording,
+    run: [u8; 16],
+    (first, unit): (u64, i64),
+    apps: usize,
+) {
     assert!(apps <= EVERY_READING_APPS.len());
     let mut appender = macbook_appender(recording, run);
     let (_, machine, labels) = files_second();
@@ -577,7 +587,7 @@ pub(crate) fn append_every_reading_of_apps(
         second.machine.extend_from_slice(&machine);
         second.labels.extend_from_slice(&labels);
         for program in (0..).take(apps) {
-            let reading = i64::try_from(tick + 1).unwrap() * 1_000_000 * i64::from(program + 1);
+            let reading = i64::try_from(tick + 1).unwrap() * unit * i64::from(program + 1);
             second.processes.push(SecondProcess {
                 identity: ProcessIdentity {
                     pid: 100 + i32::try_from(program).unwrap(),

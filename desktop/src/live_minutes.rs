@@ -12,7 +12,7 @@ use crate::data::Panel;
 use crate::live_graphs::Graphs;
 use crate::live_projection::files_projection::AppColors;
 use crate::live_projection::{
-    BoardAsked, BoardLeaders, Shown, board_ranked, page_lines, page_panels,
+    BoardAsked, BoardLeaders, Shown, StackRoom, board_ranked, page_lines, page_panels,
 };
 
 /// What reads the graphs, one read at a time.
@@ -30,6 +30,7 @@ pub(crate) struct Asked {
     pub span_seconds: u64,
     /// The seconds a point stands for on the plot whose points stand for the most.
     pub point_seconds: u64,
+    pub room: StackRoom,
     /// How often they are read.
     pub every_seconds: u64,
 }
@@ -124,6 +125,7 @@ impl MinutesReader {
             ranks: ranks.as_ref(),
             seconds: &shown,
             point_seconds: self.asked.point_seconds,
+            room: self.asked.room,
             asked: &BoardAsked::default(),
         };
         let drawn = self

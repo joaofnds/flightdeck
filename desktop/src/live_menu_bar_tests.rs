@@ -15,9 +15,11 @@ use crate::live_plot::time::seconds_f64;
 use crate::live_plot::told::{Showing, Told};
 use crate::live_projection::files_projection::AppColors;
 use crate::live_projection::files_projection::tests::{
-    append_every_reading_of_apps, recording_path,
+    append_every_reading_of_apps_by, recording_path,
 };
 
+/// What a core works for in a second.
+const CORE_NS: i64 = 1_000_000_000;
 /// A second a point of the graph begins at.
 const FIRST: u64 = 1_796_119_200;
 
@@ -424,10 +426,11 @@ fn recorded(label: &str) -> PathBuf {
     path
 }
 
-/// Has `run` read `apps` Apps in three seconds from `seconds` after `FIRST`.
+/// Has `run` read `apps` Apps in three seconds from `seconds` after `FIRST`, each of which kept at
+/// least a core busy, since the menu bar shows nothing of one that did next to nothing.
 fn append(recording: &Path, run: [u8; 16], seconds: u64, apps: usize) {
     let recording = Recording::open(recording).unwrap();
-    append_every_reading_of_apps(&recording, run, FIRST + seconds, apps);
+    append_every_reading_of_apps_by(&recording, run, (FIRST + seconds, CORE_NS), apps);
 }
 
 /// What a new user's graphs need of the files.

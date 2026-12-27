@@ -46,6 +46,41 @@ fn graph(reading: Reading, paint: Paint) -> Choice {
     choice
 }
 
+/// A recording of twelve seconds in which both cores of a Mac worked half of the time, and each of
+/// `apps` read so much of `usage` a second.
+fn stated(label: &str, usage: &str, apps: &[(&str, u32)]) -> PathBuf {
+    let cores = (0..2).map(|core| {
+        format!(
+            "reading cpu_user_ticks.{core} 50\nreading cpu_system_ticks.{core} 0\n\
+             reading cpu_nice_ticks.{core} 0\nreading cpu_idle_ticks.{core} 50\n"
+        )
+    });
+    let apps = (1..).zip(apps).map(|(process, (name, value))| {
+        format!("process {process} {name} /Applications/{name}.app\nusage {usage} {value}\n")
+    });
+    let read: String = cores.chain(apps).collect();
+    let seconds = (0..12).map(|second| format!("second {}\n{read}", FIRST + second));
+    let text: String = std::iter::once("cpus 1 1\n".to_owned())
+        .chain(seconds)
+        .collect();
+    let path = recording_path(label);
+    recording_files::stated::write(&text, &path).unwrap();
+    path
+}
+
+/// The graphs of `choice` from what `stated` wrote at `path`.
+fn read_stated(path: PathBuf, choice: &Choice) -> GraphRead {
+    let mut reader = GraphReader::new(path, AppColors::default(), Wanted::of(choice).unwrap());
+    reader.read(FIRST + 12).unwrap().unwrap()
+}
+
+/// The Apps that have a layer of their own in the one graph of `read`.
+fn layered(read: &GraphRead) -> Vec<&str> {
+    let lines = panel(read).lines.iter();
+    let apps = lines.filter(|line| line.legend_id.is_some());
+    apps.map(|line| &*line.name).collect()
+}
+
 /// What the graph of `choice` draws of a Mac with one App, which did a little of everything.
 fn drawn(label: &str, choice: &Choice) -> GraphRead {
     let append = |recording: &Recording| append_every_reading_of_apps(recording, [1; 16], FIRST, 1);
@@ -54,14 +89,13 @@ fn drawn(label: &str, choice: &Choice) -> GraphRead {
 
 #[test]
 fn it_stacks_the_apps_in_the_colors_they_have_in_the_window() {
-    // Two Apps ran, and Alpha did twice the work of Every.
-    let path = recording_path("menu-bar-colors");
-    append_every_reading_of_apps(&Recording::open(&path).unwrap(), [1; 16], FIRST, 2);
+    let apps = [("Alpha", 800_000_000), ("Every", 400_000_000)];
+    let path = stated("menu-bar-colors", "user_ns", &apps);
     let window = AppColors::default();
     let wanted = Wanted::of(&Choice::default()).unwrap();
     let mut reader = GraphReader::new(path, window.elsewhere(), wanted);
 
-    let read = reader.read(FIRST + 3).unwrap().unwrap();
+    let read = reader.read(FIRST + 12).unwrap().unwrap();
 
     let lines = panel(&read).lines.iter();
     let apps = lines.filter(|line| line.legend_id.is_some());
@@ -134,6 +168,29 @@ fn a_stack_has_a_foot_only_where_a_second_was_read() {
     assert_eq!(foot, read(&panel.lines[0]));
     assert!(foot.contains(&true));
     assert!(foot.contains(&false));
+}
+
+#[test]
+fn an_app_too_thin_to_see_has_no_layer() {
+    // The thin one would take a tenth of a point here, and more than a point in the window.
+    let apps = [("Large", 100_000_000), ("Thin", 500_000)];
+    let path = stated("menu-bar-thin", "disk_read_bytes", &apps);
+
+    let read = read_stated(path, &graph(Reading::Disk, Paint::Apps));
+
+    assert_eq!(layered(&read), ["Large"]);
+}
+
+#[test]
+fn an_app_too_thin_beside_all_the_cores_has_no_layer() {
+    // The graph ends at both cores, of which the thin one took a hundredth, though it did half as
+    // much as the other.
+    let apps = [("Large", 40_000_000), ("Thin", 20_000_000)];
+    let path = stated("menu-bar-thin-cores", "user_ns", &apps);
+
+    let read = read_stated(path, &graph(Reading::Processor, Paint::Apps));
+
+    assert_eq!(layered(&read), ["Large"]);
 }
 
 #[test]
@@ -227,13 +284,13 @@ fn a_color_of_the_users_own_draws_every_line() {
 
 #[test]
 fn a_bar_by_app_gives_each_app_what_it_had() {
-    // Alpha did twice the work of Every.
+    let apps = [("Alpha", 800_000_000), ("Every", 400_000_000)];
+    let path = stated("menu-bar-shares", "user_ns", &apps);
     let mut choice = graph(Reading::Processor, Paint::Apps);
     choice.of_mut(Reading::Processor).toggle(Form::Graph);
     choice.of_mut(Reading::Processor).toggle(Form::Bar);
-    let append = |recording: &Recording| append_every_reading_of_apps(recording, [1; 16], FIRST, 2);
 
-    let read = read_choice("menu-bar-shares", &choice, append, FIRST + 3).unwrap();
+    let read = read_stated(path, &choice);
 
     let shares = &read.app_shares(&choice)[&Reading::Processor];
     let [alpha, every] = &shares[..] else {

@@ -7,15 +7,11 @@ use std::ops::Range;
 
 use num_traits::ToPrimitive;
 use recording_files::apps::KeyKind;
-use recording_files::read::RankedOwners;
 
 use super::super::AppKeyed;
+use super::FollowedRanks;
 use super::leaders::{ratio, slides};
 use super::palette::Layer;
-
-/// How many times a graph's height the least layer it draws goes into it. On a plot 250 points tall
-/// that one is a point.
-const HEIGHTS_MAX: f64 = 250.0;
 
 #[derive(Clone, Default)]
 pub(super) struct Layers {
@@ -76,15 +72,16 @@ pub(super) struct Sizes {
     owners: BTreeMap<AppKeyed, Size>,
     /// About how high the graph reaches.
     height: f64,
+    /// The least share of the height that can be seen.
+    share_min: f64,
 }
 
 impl Sizes {
-    /// Those of a graph whose axis never ends under `height_min`, whose points stand for
-    /// `point_seconds` each, and whose owners `ranked` ranks over one stretch after another.
-    pub(super) fn of(ranked: &[&RankedOwners], point_seconds: u64, height_min: f64) -> Self {
+    /// Those of a graph whose owners `ranks` ranks.
+    pub(super) fn of(ranks: &FollowedRanks<'_>) -> Self {
         let mut owners: BTreeMap<AppKeyed, Size> = BTreeMap::new();
         let (mut all, mut seconds) = (0.0, 0);
-        for ranked in ranked {
+        for ranked in [Some(ranks.range), ranks.before].into_iter().flatten() {
             seconds += ranked.seconds();
             for owner in ranked.ranked() {
                 let sum = sum_float(ranked.reading(owner).sum);
@@ -98,7 +95,7 @@ impl Sizes {
             }
         }
 
-        let point_seconds = ratio(point_seconds.max(1), 1);
+        let point_seconds = ratio(ranks.point_seconds.max(1), 1);
         for size in owners.values_mut() {
             // A second's reading shows at its height only where a point stands for no more.
             size.height = size.height.min(size.sum / point_seconds);
@@ -106,7 +103,8 @@ impl Sizes {
         let highest = owners.values().map(|size| size.height);
         let mean = all / ratio(seconds.max(1), 1);
         Self {
-            height: highest.fold(height_min.max(mean), f64::max),
+            height: highest.fold(ranks.height_min.max(mean), f64::max),
+            share_min: ranks.room.layer_share_min,
             owners,
         }
     }
@@ -131,7 +129,7 @@ impl Sizes {
 
     /// The least height that can be seen.
     fn least(&self) -> f64 {
-        self.height / HEIGHTS_MAX
+        self.height * self.share_min
     }
 
     /// The `named` that read most and the others whose layers stand above `least`, the owner of

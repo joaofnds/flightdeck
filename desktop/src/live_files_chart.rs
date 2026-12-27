@@ -29,9 +29,9 @@ use crate::live_projection::files_projection::{
     AppColors, files_points_highest, files_points_mean, files_whole_spans,
 };
 use crate::live_projection::{
-    AppKeyed, BesideLines, BoardLeaders, BoardTable, OwnersDrawn, PLOT_PIXELS, Shown, TableList,
-    TableListed, app_measures, board_ranked, files_point_index, files_point_seconds, newest_end,
-    page_lines, page_panels, readout_lines, readout_summary, readout_summary_of,
+    AppKeyed, BesideLines, BoardLeaders, BoardTable, OwnersDrawn, PLOT_PIXELS, Shown, StackRoom,
+    TableList, TableListed, app_measures, board_ranked, files_point_index, files_point_seconds,
+    newest_end, page_lines, page_panels, readout_lines, readout_summary, readout_summary_of,
 };
 use crate::live_request::Request;
 use crate::live_sensors::SensorsListed;
@@ -1971,6 +1971,7 @@ impl FilesChart {
             ranks: ranks.as_ref(),
             seconds: shown,
             point_seconds,
+            room: StackRoom::WINDOW,
             asked: &page.owners.asked,
         };
         let drawn = page

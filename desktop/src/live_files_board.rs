@@ -85,6 +85,27 @@ const LAYERS_MAX: usize = 512;
 /// Mac and the whole.
 pub const CHART_LINES_MAX: usize = LAYERS_MAX + 3;
 
+/// Whom a stack has room for where it is drawn.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StackRoom {
+    /// The least share of the stack's height that can be seen, for which an owner has a layer.
+    pub layer_share_min: f64,
+    /// Whether it ends at all the Mac has of the reading, where that has an end, and not at a scale
+    /// that fits what was read.
+    pub ends_at_all: bool,
+    /// Whether a key names those that read most, who then have a layer however thin.
+    pub keyed: bool,
+}
+
+impl StackRoom {
+    /// That of the window's graphs. On a plot 250 points tall the least layer is a point.
+    pub const WINDOW: Self = Self {
+        layer_share_min: 1.0 / 250.0,
+        ends_at_all: false,
+        keyed: true,
+    };
+}
+
 /// Whom a graph draws on layers of their own, and whom of those its key names.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Order {
@@ -125,6 +146,20 @@ struct FollowedRanks<'a> {
     before: Option<&'a RankedOwners>,
     /// How long each point of the graph stands for.
     point_seconds: u64,
+    room: StackRoom,
+    /// The least height the graph ends at, in the unit of its measure.
+    height_min: f64,
+}
+
+/// The least height that a graph which splits `split` ends at, in the unit of its measure, where
+/// its scale fits what was read.
+fn fitted_height_min(split: &Split) -> f64 {
+    measured(split, split.units.top_min)
+}
+
+/// `value`, which is in the unit of the axis, in the unit of the measure of `split`.
+fn measured(split: &Split, value: f32) -> f64 {
+    f64::from(value) * f64::from(split.units.divisor)
 }
 
 impl Followed {
@@ -135,13 +170,13 @@ impl Followed {
         (split, seconds): (&Split, &Range<u64>),
         count: usize,
     ) {
-        let ranked = [Some(ranks.range), ranks.before].into_iter().flatten();
-        let ranked: Vec<&RankedOwners> = ranked.collect();
-        let height_min = f64::from(split.units.top_min) * f64::from(split.units.divisor);
-        let sizes = Sizes::of(&ranked, ranks.point_seconds, height_min);
+        let named = if ranks.room.keyed { split.apart } else { 0 };
+        let sizes = Sizes::of(ranks);
         self.layers
-            .follow(&sizes, seconds, (count, split.apart.min(count)));
-        self.leaders.follow(ranks.range, seconds, split.apart);
+            .follow(&sizes, seconds, (count, named.min(count)));
+        if named > 0 {
+            self.leaders.follow(ranks.range, seconds, named);
+        }
 
         let owners = self.layers.owners();
         let layers = owners.iter().map(|owner| sizes.layer(owner));
@@ -288,6 +323,7 @@ pub struct BoardLeaders<'a> {
     pub seconds: &'a Range<u64>,
     /// How long each point stands for on the widest graph.
     pub point_seconds: u64,
+    pub room: StackRoom,
     pub asked: &'a BoardAsked,
 }
 
@@ -311,10 +347,16 @@ pub(super) fn board_apps(
             let last = followed.remove(&graph.id);
             let last = last.filter(|(before, _)| before == split);
             let mut drawn = last.map_or_else(Followed::default, |(_, drawn)| drawn);
+            let ends = by.room.ends_at_all;
+            let whole = ends.then(|| stack::stack_plot(split, points).installed);
+            let whole = whole.flatten();
             let ranks = FollowedRanks {
                 range: &ranks.range.by_measure[&split.measure],
                 before: ranks.before.by_measure.get(&split.measure),
                 point_seconds: by.point_seconds,
+                room: by.room,
+                height_min: whole
+                    .map_or_else(|| fitted_height_min(split), |whole| measured(split, whole)),
             };
             drawn.follow(&ranks, (split, by.seconds), LAYERS_MAX);
             let drawn = (split.clone(), drawn);

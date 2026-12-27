@@ -202,7 +202,7 @@ fn stack_lines(
 /// The Mac that recorded `points` sets where a graph of all its processor work or its memory
 /// ends. No App can use more than every core, but macOS may charge the Apps for more memory than
 /// the Mac has, so only the processor's graph never ends past that.
-fn stack_plot(split: &Split, points: &Points) -> BoardPlot {
+pub(super) fn stack_plot(split: &Split, points: &Points) -> BoardPlot {
     let plot = plot(split.units);
     match split.whole.as_ref().map(|whole| whole.line) {
         Some(Line::CpuBusySum) => {
