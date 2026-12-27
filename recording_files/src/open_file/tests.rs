@@ -1551,6 +1551,37 @@ fn journal_bytes(run: &[u8]) -> Vec<u8> {
 }
 
 #[test]
+fn a_journal_run_keeps_the_same_format_across_the_one_byte_limit() {
+    // Compare the page with literal varints for PID versions encoded as 127 and 128.
+    let mut page = Second::new();
+    page.tick.wall_ns = MINUTE_NS;
+    page.tick.tick = 1;
+    let event = |number, pid_version| SecondEvent {
+        number,
+        identity: ProcessIdentity {
+            pid: 1,
+            unique_id: 2,
+            pid_version,
+            start_awake_ns: 3,
+        },
+        program: PROGRAM_UNREAD,
+        kind: EventKind::Exec,
+        exit: None,
+    };
+    page.events.extend([event(1, -64), event(2, 64)]);
+    let mut bytes = Vec::new();
+
+    super::JournalPageWriter::new()
+        .write(&header(), &page, &programs, &mut bytes)
+        .unwrap();
+
+    assert_eq!(
+        bytes,
+        journal_bytes(&[13, 2, 1, 2, 4, 127, 6, 0, 2, 0, 0, 128, 1, 0, 0, 2])
+    );
+}
+
+#[test]
 fn only_a_journal_read_takes_a_run_of_events() {
     // Decode literal rows for a reused PID across the unsigned wrap, then
     // use the same reader on those bytes as an ordinary recording.

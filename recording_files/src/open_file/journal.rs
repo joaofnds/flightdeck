@@ -10,7 +10,7 @@ use crate::bounds::{
 use crate::convert::{u64_from_usize, usize_from_u32};
 use crate::read::incident::TRIAL_PAGE_EVENTS;
 use crate::second::{EventKind, ExitNoticed, PROGRAM_UNREAD, ProcessIdentity, Second, SecondEvent};
-use crate::varint::{VARINT_BYTES_MAX, Writer};
+use crate::varint::{VARINT_BYTES_MAX, Writer, zigzag};
 
 pub(super) const ITEM_RUN: u8 = 13;
 pub(super) const RUN_MAX: usize = 512;
@@ -132,32 +132,56 @@ fn write_run(
             return Err(Refusal);
         }
 
-        let identity = event.identity;
-        writer.signed(i64::from(identity.pid.wrapping_sub(previous.pid)))?;
-        writer.signed(
-            identity
-                .unique_id
-                .wrapping_sub(previous.unique_id)
-                .cast_signed(),
-        )?;
-        writer.signed(i64::from(identity.pid_version))?;
-        writer.signed(
-            identity
-                .start_awake_ns
-                .wrapping_sub(previous.start_awake_ns)
-                .cast_signed(),
-        )?;
-        previous = identity;
-
         let slot = if event.program == PROGRAM_UNREAD {
             0
         } else {
             programs[usize_from_u32(event.program)]
         };
-        let named = slot != 0 && slot != super::PROGRAM_LEFT_OUT;
-        writer.unsigned(if named { u64::from(slot) } else { 0 })?;
+        write_run_identity(event, &previous, slot, writer)?;
+        previous = event.identity;
         write_kind(event, tick, writer)?;
     }
+    Ok(())
+}
+
+fn write_run_identity(
+    event: &SecondEvent,
+    previous: &ProcessIdentity,
+    slot: u32,
+    writer: &mut Writer<'_>,
+) -> Result<(), Refusal> {
+    let identity = &event.identity;
+    let fields = [
+        zigzag(i64::from(identity.pid.wrapping_sub(previous.pid))),
+        zigzag(
+            identity
+                .unique_id
+                .wrapping_sub(previous.unique_id)
+                .cast_signed(),
+        ),
+        zigzag(i64::from(identity.pid_version)),
+        zigzag(
+            identity
+                .start_awake_ns
+                .wrapping_sub(previous.start_awake_ns)
+                .cast_signed(),
+        ),
+        if slot == super::PROGRAM_LEFT_OUT {
+            0
+        } else {
+            u64::from(slot)
+        },
+    ];
+
+    // Adjacent events often need just one byte per field. Check room once for all five.
+    if fields.iter().fold(0, |bits, field| bits | field) < 128 {
+        return writer.bytes(&fields.map(|field| field.to_le_bytes()[0]));
+    }
+
+    for field in fields {
+        writer.unsigned(field)?;
+    }
+
     Ok(())
 }
 
