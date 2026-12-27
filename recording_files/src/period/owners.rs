@@ -18,6 +18,9 @@ use crate::steps::{MEASURE_STEPS, SOME};
 use crate::summary::{AppSummary, MEASURES, Named, Reading};
 use crate::varint::{Cursor, VARINT_BYTES_MAX, Writer, zigzag, zigzag_decode};
 
+#[cfg(test)]
+mod tests;
+
 const _: () = assert!(MEMBER_ROWS_MAX == 262_144);
 const MEMBERS_MAX: u64 = 262_144 * HOUR_INPUTS_MAX * DAY_INPUTS_MAX;
 const _: () = assert!(MEMBERS_MAX < 1 << 32);

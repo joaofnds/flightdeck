@@ -135,7 +135,10 @@ fn a_row_reads_back_in_the_steps_of_its_measure() {
                     (31, &[None]),
                 ],
             ),
-            hour.summary(measure, &[(60, &[Some(5 * step + step / 2)]), (61, &[Some(0)])]),
+            hour.summary(
+                measure,
+                &[(60, &[Some(5 * step + step / 2)]), (61, &[Some(0)])],
+            ),
         ];
 
         let read = hour
@@ -143,7 +146,12 @@ fn a_row_reads_back_in_the_steps_of_its_measure() {
             .unwrap();
 
         let kept = minutes.map(|summary| summary_kept(&summary, measure));
-        assert_eq!(read, [(0, kept[0]), (1, kept[1])], "{}", MEASURES[measure].name);
+        assert_eq!(
+            read,
+            [(0, kept[0]), (1, kept[1])],
+            "{}",
+            MEASURES[measure].name
+        );
         assert_eq!(kept[0], minutes[0]);
     }
 }
@@ -158,7 +166,9 @@ fn a_row_of_a_process_that_barely_ran_says_so() {
         hour.summary(CPU, &[(63, &[Some(0)])]),
     ];
 
-    let read = hour.read(CPU, &hour.written(CPU, &minutes).unwrap()).unwrap();
+    let read = hour
+        .read(CPU, &hour.written(CPU, &minutes).unwrap())
+        .unwrap();
 
     assert_eq!([read[0].1.sum, read[1].1.sum], [SOME, 0]);
     let highs = [0, 1].map(|minute: usize| read[minute].1.high.unwrap());
@@ -182,7 +192,9 @@ fn a_time_withheld_is_told_from_the_whole_of_its_minute() {
         hour.summary(CPU, &[(60, &[Some(MS)]), (61, &[None])]),
     ];
 
-    let read = hour.read(CPU, &hour.written(CPU, &minutes).unwrap()).unwrap();
+    let read = hour
+        .read(CPU, &hour.written(CPU, &minutes).unwrap())
+        .unwrap();
 
     assert_eq!(read, [(0, minutes[0]), (1, minutes[1])]);
     assert_eq!(read[0].1.withheld, hour.totals[0].elapsed_ns);
@@ -213,7 +225,9 @@ fn an_app_that_ran_for_a_minute_and_did_nothing_takes_few_bytes() {
         .map(|offset| (offset, [Some(0)].as_slice()))
         .collect();
 
-    let bytes = hour.written(WAKEUPS, &[hour.summary(WAKEUPS, &idle)]).unwrap();
+    let bytes = hour
+        .written(WAKEUPS, &[hour.summary(WAKEUPS, &idle)])
+        .unwrap();
 
     assert!(bytes.len() <= 18, "{bytes:?}");
 }
@@ -278,5 +292,5 @@ fn a_row_a_fault_made_is_refused() {
     assert_eq!(with(8, &[1, 0, 59]), Err(Refusal));
     // More members than an hour's minutes hold.
     assert_eq!(with(1, &[1, 0, 255, 255, 255, 255, 127]), Err(Refusal));
-    assert!(MEASURES[CPU].kind == Kind::Counter);
+    assert_eq!(MEASURES[CPU].kind, Kind::Counter);
 }
