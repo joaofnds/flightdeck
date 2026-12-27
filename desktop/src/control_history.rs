@@ -9,6 +9,8 @@ use crate::live_launch;
 use serde_json::{Value, json};
 use std::time::{Duration, SystemTime};
 
+#[path = "control_history_renewal.rs"]
+mod renewal;
 #[path = "control_history_retention.rs"]
 mod retention;
 #[path = "control_history_withdrawal.rs"]
@@ -31,6 +33,7 @@ pub(super) fn run(mode: &str) -> Result<String, String> {
     crate::render_evidence::silence();
     log::set_max_level(log::LevelFilter::Error);
     match mode {
+        "renew-network" => renewal::run(),
         "retention" => retention::run(),
         "withdraw-network" => withdrawal::run(),
         "settings" => crate::descriptor_trial::settings(inspect, after_exit),
@@ -242,6 +245,16 @@ fn open(session: &Session<'_>) -> Result<Pages, String> {
     let mut pages = Pages { context, commands };
     advance(&mut pages, 1)?;
     Ok(pages)
+}
+
+fn restart(session: &Session<'_>, expected: &Value) -> Result<u64, String> {
+    let mut pages = open(session)?;
+    if choose(&mut pages, "settings")? != *expected {
+        return Err("process history permissions changed on restart".into());
+    }
+
+    advance(&mut pages, 4)?;
+    session.completed()
 }
 
 fn advance(pages: &mut Pages, ticks: u64) -> Result<(), String> {

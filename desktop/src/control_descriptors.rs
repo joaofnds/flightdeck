@@ -39,12 +39,26 @@ pub(super) fn after_deletion(
     pairs: usize,
     remaining: Source,
 ) -> io::Result<()> {
-    let mut view = window(pages)?;
-    let concealed = pages.answer("page");
-    let (hidden, list, count) = match remaining {
-        Source::Files => (["Reveal sockets", "Hide sockets"], &opened.files, 5 + pairs),
-        Source::Network => (["Reveal files", "Hide files"], &opened.network, 3 + pairs),
+    let (removed, list, count) = match remaining {
+        Source::Files => (Source::Network, &opened.files, 5 + pairs),
+        Source::Network => (Source::Files, &opened.network, 3 + pairs),
     };
+    let mut view = without_rows(pages, removed)?;
+    let concealed = pages.answer("page");
+    let rows = list
+        .get(..count)
+        .ok_or_else(|| Error::other("missing child handles"))?;
+
+    verify_rows(pages, &mut view, remaining, rows, &concealed)
+}
+
+pub(super) fn without_rows(pages: &mut Pages, removed: Source) -> io::Result<VisualTestContext> {
+    let mut view = window(pages)?;
+    let hidden = match removed {
+        Source::Files => ["Reveal files", "Hide files"],
+        Source::Network => ["Reveal sockets", "Hide sockets"],
+    };
+
     if hidden
         .iter()
         .any(|label| view.debug_bounds(label).is_some())
@@ -55,10 +69,8 @@ pub(super) fn after_deletion(
             "deleted history still has controls or visible rows",
         ));
     }
-    let rows = list
-        .get(..count)
-        .ok_or_else(|| Error::other("missing child handles"))?;
-    verify_rows(pages, &mut view, remaining, rows, &concealed)
+
+    Ok(view)
 }
 
 pub(super) fn verify(pages: &mut Pages, trial: &Trial) -> io::Result<String> {

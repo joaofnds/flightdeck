@@ -577,6 +577,15 @@ confirmation for uninterrupted file history. The file lists grow from five
 entries to six before withdrawal and seven afterward. They still include
 the local Unix socket path. Internet endpoints and listeners stay unavailable.
 
+Run `target/debug/flightctl --descriptor-trial renew-network --command page`
+to turn socket history back on during recording. The card left open across
+deletion must still say `Denied`. Reopening an old second under the new
+permission must give `No observation` for sockets. This includes the last
+tick before renewal and a child that ran only while socket history was off.
+File history still identifies that child. A listener that stays open can
+appear in a fresh observation. The trial checks the new lists again after
+recorder restart and process exit.
+
 To check retention separately, run `target/debug/flightctl --descriptor-trial retention --command page`
 with the same helpers. Allow about 90 seconds. The trial shortens retention
 from two minutes to one in Settings. It checks that both lists on the older
