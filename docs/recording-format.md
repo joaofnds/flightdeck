@@ -737,8 +737,9 @@ changes when the app's reader moves to these files.
 prefix      64 bytes: magic FDHOURF4 or FDDAYFL3, format version, header length, header CRC32C
 header      wall hour or wall day, retained stamp, the counts of inputs, columns, Apps and process
             groups left out, a bit for each minute of the hour or hour of the day an input
-            filled, the counts of runs, Apps and process groups, the record count and interval
-            elapsed sum of each span of each level, and the column directory
+            filled, the counts of runs, Apps and process groups, the Mac's facts as the newest
+            input that holds any gives them, encoded as an open file's header does, the record
+            count and interval elapsed sum of each span of each level, and the column directory
 columns     each a zstd frame, or raw bytes where it is under 64 bytes
 ```
 

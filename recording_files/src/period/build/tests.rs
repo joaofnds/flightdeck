@@ -6,7 +6,8 @@ use model::programs::Program;
 use super::{DayBuilder, HourBuilder};
 use crate::allocator_count::allocator_calls_in;
 use crate::apps::KeyKind;
-use crate::bounds::OWNERS_MAX;
+use crate::bounds::{FACTS_BYTES_MAX, OWNERS_MAX};
+use crate::facts::{Facts, facts_encode};
 use crate::level::Level;
 use crate::lines::{Line, LineCode, SecondReadings, line_each, line_value};
 use crate::machine::{Kind, code};
@@ -1844,6 +1845,40 @@ fn a_minute_the_disk_cannot_read_fails_the_build_rather_than_leaving_it_out() {
         built.map_err(|error| error.kind()),
         Err(std::io::ErrorKind::Other)
     );
+}
+
+#[test]
+fn an_hour_says_what_the_mac_was_at_its_newest_minute_a_page_can_show() {
+    // Goal: once an hour's minutes have gone, a page names the Mac as it last was, such as after
+    // an update of macOS within the hour, and no fact a page cannot show costs the hour.
+    // Method: build an hour of three minutes whose newest names a model that is no text.
+    let facts_of = |model: &'static [u8]| {
+        let facts = Facts {
+            model: Some(model),
+            ..Facts::default()
+        };
+        let mut bytes = vec![0; FACTS_BYTES_MAX];
+        let length = facts_encode(&facts, &mut bytes).unwrap();
+        bytes.truncate(length);
+        bytes
+    };
+    let models: [&'static [u8]; 3] = [b"Mac16,1", b"Mac17,8", b"\xFF"];
+    let minutes: Vec<Vec<u8>> = (0..)
+        .zip(models)
+        .map(|(minute, model)| {
+            minute_file_reading(
+                (1, 0, HOUR * 60 + minute, &facts_of(model)),
+                0..2,
+                |_| vec![tool(0, 1, 1)],
+                |_, _| {},
+            )
+        })
+        .collect();
+
+    let (bytes, _) = hour_built(HOUR, &minutes);
+
+    let hour = PeriodFile::read(bytes.as_slice(), Period::Hour).unwrap();
+    assert_eq!(hour.header().facts, facts_of(b"Mac17,8"));
 }
 
 #[test]

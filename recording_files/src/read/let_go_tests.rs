@@ -5,10 +5,11 @@ use std::path::{Path, PathBuf};
 
 use super::gaps_tests::{appended_run, file_named, spans_drawn};
 use super::retention_tests::retention_saved;
+use super::tests::levels_facts;
 use super::{Points, Reader};
 use crate::directory::tests::Scratch;
 use crate::level::Level;
-use crate::lifecycle::harness::{Mac, Process, extension, files, period_set};
+use crate::lifecycle::harness::{Mac, Process, extension, files, period_set, recording_path};
 use crate::lifecycle::no_steps;
 use crate::lines::Line;
 use crate::names::{FileName, name_parse};
@@ -84,6 +85,40 @@ fn an_hour_draws_the_same_spans_once_its_minutes_are_let_go() {
     let seconds = read(&path, Level::Second, RANGE);
     assert_eq!(seconds.count(), 0);
     assert!(seconds.summarized());
+}
+
+#[test]
+fn a_day_and_its_hours_tell_what_the_mac_is_once_its_minutes_are_let_go() {
+    // Goal: a chart of a day past names its cores and its Mac as one of today does.
+    // Method: record a run whose facts name the chip's levels, let its hours and its day get their
+    // files and their minutes go, and ask an hour's spans and a day's for the levels.
+    let scratch = Scratch::new("let-go-facts");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(START);
+    let facts = levels_facts(b"Super", b"Performance");
+    let mut process =
+        Process::start_with_facts(&path, &mac, [1; 16], &facts, &mut no_steps).unwrap();
+    period_set(&path, 7 * DAY);
+    let mut second = crate::second::Second::new();
+    for tick in 0..150 {
+        super::tests::cpu_second_at(&mut second, &mac, tick);
+        second.machine.push(super::gaps_tests::wired(tick));
+        process.append(&second);
+        mac.wait(1);
+    }
+    process.appender.close();
+    mac.wait(2 * DAY);
+    passes(&mut process, &mac, 4);
+    let names = |level| {
+        let points = read(&path, level, RANGE);
+        let levels = points.levels().into_iter().flatten();
+        levels.map(|level| level.name.clone()).collect::<Vec<_>>()
+    };
+
+    let told = ["Super", "Performance"];
+    assert_eq!(minutes(&path), 0);
+    assert_eq!(names(Level::TenSeconds), told, "an hour file");
+    assert_eq!(names(Level::Hour), told, "a day file");
 }
 
 #[test]

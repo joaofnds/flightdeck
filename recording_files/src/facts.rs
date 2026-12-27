@@ -24,6 +24,15 @@ pub struct Facts<'text> {
     pub boot_wall_ns: Option<u64>,
 }
 
+impl Facts<'_> {
+    /// Whether a page can show every text they hold, which macOS gives in UTF-8.
+    pub(crate) fn readable(&self) -> bool {
+        let levels = self.levels.iter().flatten().map(|level| level.name);
+        let texts = [self.model, self.chip, self.architecture];
+        (texts.into_iter().flatten().chain(levels)).all(|text| std::str::from_utf8(text).is_ok())
+    }
+}
+
 /// One performance level of the chip's CPUs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Level<'text> {

@@ -250,6 +250,7 @@ pub(crate) fn period_with_header(
         runs: header.runs,
         apps: header.apps,
         groups: header.groups,
+        facts: &header.facts,
         totals: &header.totals,
     };
     header_encode(&parts, &mut fields).unwrap();

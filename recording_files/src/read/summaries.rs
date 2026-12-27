@@ -12,8 +12,8 @@ use super::open_cache::{POINT_BYTES_MAX, SharedBudget, allocated, charge, select
 use super::plan::Plan;
 use super::question::{Asked, Owners, Question};
 use super::{
-    DayListing, FileDecoder, FileFacts, Gap, Losses, Minute, Points, Reader, ReadingName, Untaken,
-    facts_newer, minute_seconds,
+    DayListing, FileDecoder, FileFacts, Gap, Losses, MINUTE_SECONDS, Minute, Points, Reader,
+    ReadingName, Untaken, facts_newer, minute_seconds, of_file_facts,
 };
 use crate::Refusal;
 use crate::convert::{u64_from_usize, usize_from_u32};
@@ -23,7 +23,7 @@ use crate::lines::counts::{self, Count};
 use crate::lines::{Line, LineCode};
 
 use crate::names::FileName;
-use crate::period::{LeftOut, Period, PeriodFile, Source};
+use crate::period::{LeftOut, Period, PeriodFile, PeriodHeader, Source};
 use crate::summary::{LineSummary, Name};
 use crate::{ReadAt, ReadError};
 
@@ -49,8 +49,7 @@ pub(super) struct Spans {
     gaps: Vec<Gap>,
     unread: Vec<Range<u64>>,
     incomplete: bool,
-    /// The facts of the newest open or minute file the read took, and that file's minute, run
-    /// and part. Hour and day files keep no facts.
+    /// The facts of the newest file the read took, and that file's minute, run and part.
     facts: Option<(Minute, FileFacts)>,
     questions: Vec<Arc<Question>>,
     /// The owners each question asks of each file the read took, over the file's own points.
@@ -1061,6 +1060,7 @@ impl FileDecoder {
                 if !coverage.complete || !whole || !coverage.matches(name, listing, cutoff) {
                     return Err(ReadError::Refused);
                 }
+                spans.facts = period_facts(reader.header(), &name)?;
                 let runs = reader.runs(file)?;
                 period_lines_take(reader, (file, &runs), level, &mut spans)?;
                 spans.verify_counts(&sources)?;
@@ -1130,6 +1130,20 @@ impl FileDecoder {
         spans.add_seconds(&seconds)?;
         Ok(())
     }
+}
+
+/// The facts of the Mac the hour or day file `name` holds, as of its newest minute, none where it
+/// holds none. A minute file of that minute is as new and has its own, so it goes first.
+fn period_facts(
+    header: &PeriodHeader,
+    name: &FileName,
+) -> Result<Option<(Minute, FileFacts)>, ReadError> {
+    if header.facts.is_empty() {
+        return Ok(None);
+    }
+    let newest = read_summaries_listed_seconds(name).end.strict_sub(1);
+    let minute = newest.strict_div(MINUTE_SECONDS); // floors to the period's last minute
+    Ok(Some(((minute, [0; 16], 0), of_file_facts(&header.facts)?)))
 }
 
 /// Takes the lines of the spans of `level` of the hour or day file `reader` last read, `file`,

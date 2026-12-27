@@ -161,6 +161,7 @@ mod when_a_header_is_checked_against_its_name {
             runs: 0,
             apps: 0,
             groups: 0,
+            facts: Vec::new(),
             totals: Vec::new(),
         }
     }

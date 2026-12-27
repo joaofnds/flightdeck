@@ -10,12 +10,13 @@ use std::ops::Range;
 
 use crate::apps::KeyKind;
 use crate::bounds::{
-    COLUMN_BYTES_MAX, DAY_INPUTS_MAX, DAY_SUM_MAX, HOUR_INPUTS_MAX, HOUR_SUM_MAX, NAME_BYTES_MAX,
-    OWNERS_MAX,
+    COLUMN_BYTES_MAX, DAY_INPUTS_MAX, DAY_SUM_MAX, FACTS_BYTES_MAX, HOUR_INPUTS_MAX, HOUR_SUM_MAX,
+    NAME_BYTES_MAX, OWNERS_MAX,
 };
 use crate::column::{ColumnFile, Entry, FORM_NAMES};
 use crate::compression::Decompressor;
 use crate::convert::{u64_from_usize, usize_from_u32, usize_from_u64};
+use crate::facts::facts_decode;
 use crate::level::Level;
 use crate::lines::{LINE_INSTANCES_MAX, LineCode};
 use crate::machine::Kind;
@@ -349,6 +350,8 @@ pub struct PeriodHeader {
     pub runs: usize,
     pub apps: usize,
     pub groups: usize,
+    /// The facts of the Mac as the newest input held them, empty where none did.
+    pub facts: Vec<u8>,
     /// Each level's spans' totals, the levels in the period's order.
     pub totals: Vec<Vec<SpanTotals>>,
 }
@@ -363,7 +366,20 @@ impl PeriodHeader {
             runs: 0,
             apps: 0,
             groups: 0,
+            facts: Vec::new(),
             totals: Vec::new(),
+        }
+    }
+
+    /// A header with room for any of a file of `period`.
+    fn with_room(period: Period) -> Self {
+        let levels = period.levels().iter();
+        Self {
+            facts: Vec::with_capacity(FACTS_BYTES_MAX),
+            totals: levels
+                .map(|&level| Vec::with_capacity(period.spans(level)))
+                .collect(),
+            ..Self::empty()
         }
     }
 
@@ -388,6 +404,7 @@ pub(crate) struct HeaderParts<'totals> {
     pub runs: usize,
     pub apps: usize,
     pub groups: usize,
+    pub facts: &'totals [u8],
     pub totals: &'totals [Vec<SpanTotals>],
 }
 
@@ -408,6 +425,8 @@ pub(crate) fn header_encode(
     fields.unsigned(count(header.runs)?)?;
     fields.unsigned(count(header.apps)?)?;
     fields.unsigned(count(header.groups)?)?;
+    fields.unsigned(count(header.facts.len())?)?;
+    fields.bytes(header.facts)?;
     for level in header.totals {
         for totals in level {
             fields.unsigned(totals.seconds)?;
@@ -417,9 +436,9 @@ pub(crate) fn header_encode(
     Ok(())
 }
 
-/// Decodes and checks a header's fields into `header`, reusing its totals' room: the counts
-/// within their bounds, the places within the period, and each coarser span's totals the sum of
-/// the finer spans within it.
+/// Decodes and checks a header's fields into `header`, reusing its room: the counts within their
+/// bounds, the places within the period, the facts whole, and each coarser span's totals the sum
+/// of the finer spans within it.
 fn header_decode(period: Period, fields: &[u8], header: &mut PeriodHeader) -> Result<(), Refusal> {
     let mut cursor = Cursor::new(fields);
     header.start = cursor.unsigned()?;
@@ -434,6 +453,13 @@ fn header_decode(period: Period, fields: &[u8], header: &mut PeriodHeader) -> Re
     header.runs = cursor.index(RUNS_MAX + 1)?;
     header.apps = cursor.index(OWNERS_MAX + 1)?;
     header.groups = cursor.index(OWNERS_MAX + 1)?;
+    let facts_length = cursor.index(FACTS_BYTES_MAX + 1)?;
+    let facts = cursor.take(facts_length)?;
+    if !facts.is_empty() {
+        facts_decode(facts)?;
+    }
+    header.facts.clear();
+    header.facts.extend_from_slice(facts);
     header.totals.resize_with(period.levels().len(), Vec::new);
     for (totals, &level) in header.totals.iter_mut().zip(period.levels()) {
         totals.clear();
@@ -640,20 +666,11 @@ impl PeriodFile {
     /// bounds, so a build that reads file after file through it allocates nothing.
     #[must_use]
     pub fn with_room(period: Period) -> Self {
-        let header_with_room = || {
-            let mut header = PeriodHeader::empty();
-            header.totals = period
-                .levels()
-                .iter()
-                .map(|&level| Vec::with_capacity(period.spans(level)))
-                .collect();
-            header
-        };
         Self {
             period,
             columns: ColumnFile::new(),
-            header: header_with_room(),
-            decoded: header_with_room(),
+            header: PeriodHeader::with_room(period),
+            decoded: PeriodHeader::with_room(period),
             decompressor: Decompressor::new(),
             stored: Vec::with_capacity(COLUMN_BYTES_MAX),
             output: Vec::with_capacity(COLUMN_BYTES_MAX),

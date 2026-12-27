@@ -30,15 +30,9 @@ pub(crate) struct HourSources {
 impl HourSources {
     pub(crate) fn new() -> Self {
         assert!(Period::Hour.ranges_max() <= 480);
-        let mut header = PeriodHeader::empty();
-        header.totals = Period::Hour
-            .levels()
-            .iter()
-            .map(|&level| Vec::with_capacity(Period::Hour.spans(level)))
-            .collect();
         Self {
             columns: ColumnFile::new(),
-            header,
+            header: PeriodHeader::with_room(Period::Hour),
             decompressor: Decompressor::new(),
             stored: Vec::with_capacity(SOURCES_BYTES_MAX),
             output: Vec::with_capacity(SOURCES_BYTES_MAX),

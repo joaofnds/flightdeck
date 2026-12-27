@@ -23,11 +23,12 @@ use super::{
     header_encode, ids, table_name_encode,
 };
 use crate::apps::KeyKind;
-use crate::bounds::{OWNERS_MAX, PROGRAM_TEXT_BYTES_MAX, PROGRAMS_MAX};
+use crate::bounds::{FACTS_BYTES_MAX, OWNERS_MAX, PROGRAM_TEXT_BYTES_MAX, PROGRAMS_MAX};
 use crate::column::{ColumnFileWriter, FORM_NAMES, FORM_UNSIGNED, WriteAt};
 use crate::convert::{
     u16_from_usize, u32_from_u64, u32_from_usize, u64_from_usize, usize_from_u32, usize_from_u64,
 };
+use crate::facts::facts_decode;
 use crate::level::Level;
 use crate::lines::counts::{self, Counts};
 use crate::lines::{LINE_CODES_COUNT, LINES_MAX, LineCode};
@@ -80,6 +81,8 @@ pub trait Input {
     /// What tells it from another input of its place: a minute file's run and part, none for
     /// an hour file, of which a day takes one an hour.
     fn identity(&self) -> ([u8; 16], u32);
+    /// The Mac's facts, as the collector encoded them, empty where it holds none.
+    fn facts(&self) -> &[u8];
     /// Adds the counts behind its lines to `counts`, those of the build, at `place`.
     fn counts_take(
         &mut self,
@@ -199,6 +202,10 @@ impl Input for MinuteFile {
 
     fn identity(&self) -> ([u8; 16], u32) {
         (self.header().run, self.header().part)
+    }
+
+    fn facts(&self) -> &[u8] {
+        &self.header().facts
     }
 
     fn runs_each<S: ReadAt + ?Sized>(
@@ -349,6 +356,10 @@ impl Input for PeriodFile {
 
     fn identity(&self) -> ([u8; 16], u32) {
         ([0; 16], 0)
+    }
+
+    fn facts(&self) -> &[u8] {
+        &self.header.facts
     }
 
     fn runs_each<S: ReadAt + ?Sized>(
@@ -690,6 +701,8 @@ pub struct PeriodBuilder<I: Input> {
     writer: ColumnFileWriter,
     ticks: Ticks,
     runs: Vec<[u8; 16]>,
+    /// The Mac's facts, as the newest input that has them gives them.
+    facts: Vec<u8>,
     kept: Vec<Kept>,
     run_map: Vec<u32>,
     keys: PeriodKeys,
@@ -712,12 +725,12 @@ pub struct PeriodBuilder<I: Input> {
     columns_failed: u64,
 }
 
-/// The header of a build's file named `name`, of the period's `runs`, Apps and process groups
-/// `keys` and each level's totals.
+/// The header of a build's file named `name`, of the Mac's `facts`, the period's `runs`, Apps and
+/// process groups `keys` and each level's totals.
 fn header_parts<'build>(
     name: PeriodName,
     (left_out, places): (LeftOut, u64),
-    runs: &[[u8; 16]],
+    (facts, runs): (&'build [u8], &[[u8; 16]]),
     keys: &PeriodKeys,
     totals: &'build [Vec<SpanTotals>],
 ) -> HeaderParts<'build> {
@@ -729,6 +742,7 @@ fn header_parts<'build>(
         runs: runs.len(),
         apps: keys.apps.len(),
         groups: keys.groups.len(),
+        facts,
         totals,
     }
 }
@@ -803,6 +817,7 @@ impl<I: Input> PeriodBuilder<I> {
             writer: ColumnFileWriter::new(3),
             ticks: Ticks::for_build(period),
             runs: Vec::with_capacity(RUNS_MAX),
+            facts: Vec::with_capacity(FACTS_BYTES_MAX),
             kept: Vec::with_capacity(inputs),
             run_map: Vec::with_capacity(inputs.strict_mul(I::RUNS_MAX)),
             keys: PeriodKeys {
@@ -894,7 +909,7 @@ impl<I: Input> PeriodBuilder<I> {
         let fields = header_parts(
             name,
             (left_out, places),
-            &self.runs,
+            (&self.facts, &self.runs),
             &self.keys,
             &self.totals,
         );
@@ -909,7 +924,7 @@ impl<I: Input> PeriodBuilder<I> {
         let fields = header_parts(
             name,
             (left_out, places),
-            &self.runs,
+            (&self.facts, &self.runs),
             &self.keys,
             &self.totals,
         );
@@ -1051,6 +1066,7 @@ impl<I: Input> PeriodBuilder<I> {
         let mut places = 0_u64;
         let mut groups_whole = true;
         self.oldest_stamp = u64::MAX;
+        self.facts.clear();
         self.minutes.clear();
         self.counts.clear();
         let mut all_sources = true;
@@ -1072,6 +1088,9 @@ impl<I: Input> PeriodBuilder<I> {
                 continue;
             };
             kept.runs = runs;
+            // The kept inputs come in the order of their places, so the last to give any is the
+            // newest.
+            facts_take(self.input.reader.facts(), &mut self.facts);
             groups_whole = groups_whole && self.input.reader.groups_whole();
             // A damaged bound makes the coverage unknown. Its summaries
             // remain useful to a reader that has no retention cutoff.
@@ -1444,6 +1463,16 @@ impl<I: Input> PeriodBuilder<I> {
             failed = failed.strict_add(u64::from(read.is_err()));
         }
         self.columns_failed = self.columns_failed.strict_add(failed);
+    }
+}
+
+/// Takes an input's `facts` of the Mac into `kept`, which holds those of the input before, where it
+/// has some and a page can show them. Facts no page can show would cost the period every reading
+/// it holds.
+fn facts_take(facts: &[u8], kept: &mut Vec<u8>) {
+    if facts_decode(facts).is_ok_and(|facts| facts.readable()) {
+        kept.clear();
+        kept.extend_from_slice(facts);
     }
 }
 
