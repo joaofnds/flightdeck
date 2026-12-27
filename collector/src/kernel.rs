@@ -27,7 +27,7 @@ pub(crate) const ESRCH: c_int = 3;
 pub(crate) const EINTR: c_int = 4;
 
 /// Says a call was given an argument it does not take.
-#[cfg(test)]
+#[cfg(any(test, feature = "incident-probe"))]
 pub(crate) const EINVAL: c_int = 22;
 
 /// A time in seconds and nanoseconds, as `struct timespec` declares it.

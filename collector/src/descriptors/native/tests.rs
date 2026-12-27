@@ -105,7 +105,7 @@ fn a_child_lists_its_file_and_listener_under_separate_choices() {
         let mut listener_seen = false;
         let control = Control::new(Choices { files, network });
         let calls = allocator_calls_in(|| {
-            assert!(owned(pid).unwrap());
+            assert!(owned(pid, &Verifier::new()).unwrap());
             let coverage = scanner
                 .scan(pid, &control, |number, detail| {
                     match (number, detail) {
@@ -444,4 +444,104 @@ fn scratch_clears_the_kernel_records_when_a_scan_ends() {
 
     assert!(file.iter().all(|byte| *byte == 0));
     assert!(socket.iter().all(|byte| *byte == 0));
+}
+
+#[test]
+fn the_scan_rejects_another_lifetime_or_program_at_the_same_pid() {
+    // Match a live child against its independent enrollment, then change one field at a time.
+    let mut child = stopped_child(&mut Command::new("/bin/sh"));
+    let timebase = crate::clock::Timebase::read().unwrap();
+    let mut identity = super::super::target(timebase, &mut child.child).unwrap();
+    let verifier = Verifier::new();
+
+    let calls = allocator_calls_in(|| {
+        assert_eq!(verifier.verify(&identity), Ok(()));
+        identity.pid_version ^= 1;
+        assert_eq!(verifier.verify(&identity), Err(Failure::Changed));
+        identity.pid_version ^= 1;
+        identity.unique_id ^= 1;
+        assert_eq!(verifier.verify(&identity), Err(Failure::Changed));
+    });
+
+    assert_eq!(calls, 0);
+    verifier.finish().unwrap();
+    resume_and_wait(child);
+}
+
+#[test]
+fn neither_target_owner_can_differ_from_the_recording_user() {
+    // Change the real and effective IDs separately without changing this process's credentials.
+    let mut child = stopped_child(&mut Command::new("/bin/sh"));
+    let timebase = crate::clock::Timebase::read().unwrap();
+    let identity = super::super::target(timebase, &mut child.child).unwrap();
+    let mut verifier = Verifier::new();
+
+    verifier.real ^= 1;
+    assert_eq!(verifier.verify(&identity), Err(Failure::Denied));
+    assert_eq!(verifier.verify_separately(&identity), Err(Failure::Denied));
+    assert!(verifier.finish().is_err());
+
+    let mut verifier = Verifier::new();
+    verifier.effective ^= 1;
+    assert_eq!(verifier.verify(&identity), Err(Failure::Denied));
+    assert_eq!(verifier.verify_separately(&identity), Err(Failure::Denied));
+    assert!(verifier.finish().is_err());
+    resume_and_wait(child);
+}
+
+#[test]
+fn the_combined_record_keeps_the_two_owner_fields_distinct() {
+    // A real child normally has the same real and effective UID.
+    let mut info = [0; size_of::<ProcBsdinfowithuniqid>()];
+    info[12..16].copy_from_slice(&1234_u32.to_ne_bytes());
+    info[20..24].copy_from_slice(&502_u32.to_ne_bytes());
+    info[28..32].copy_from_slice(&501_u32.to_ne_bytes());
+    info[152..160].copy_from_slice(&789_u64.to_ne_bytes());
+    let mut identity = ProcessIdentity {
+        pid: 1234,
+        unique_id: 789,
+        pid_version: 0,
+        start_awake_ns: 0,
+    };
+    let verifier = Verifier {
+        real: 501,
+        effective: 502,
+    };
+
+    assert_eq!(verifier.check(&identity, &info, 192, 0), Ok(()));
+    identity.pid += 1;
+    assert_eq!(
+        verifier.check(&identity, &info, 192, 0),
+        Err(Failure::Changed)
+    );
+}
+
+#[test]
+fn only_an_unsupported_lookup_retries_the_two_separate_checks() {
+    // The child would pass separate checks. A short reply or a refusal must still fail.
+    let mut child = stopped_child(&mut Command::new("/bin/sh"));
+    let timebase = crate::clock::Timebase::read().unwrap();
+    let mut identity = super::super::target(timebase, &mut child.child).unwrap();
+    let verifier = Verifier::new();
+    let info = [0; size_of::<ProcBsdinfowithuniqid>()];
+
+    assert_eq!(verifier.check(&identity, &info, 0, EINVAL), Ok(()));
+    assert_eq!(
+        verifier.check(&identity, &info, 191, EINVAL),
+        Err(Failure::Unreadable)
+    );
+    assert_eq!(
+        verifier.check(&identity, &info, 0, EPERM),
+        Err(Failure::Denied)
+    );
+    assert_eq!(
+        verifier.check(&identity, &info, 0, ESRCH),
+        Err(Failure::Gone)
+    );
+    identity.unique_id ^= 1;
+    assert_eq!(
+        verifier.check(&identity, &info, 0, EINVAL),
+        Err(Failure::Changed)
+    );
+    resume_and_wait(child);
 }

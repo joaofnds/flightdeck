@@ -2,7 +2,7 @@
 //! The acquisition thread owns these slots in the order of the ordinary sample queue.
 
 use super::{AppendPosition, Choices, History, Scope, Second, Snapshot, Source, Trial};
-use crate::descriptors::{BYTES, Gap, Pending, TARGETS, erase, place_of, verify};
+use crate::descriptors::{BYTES, Gap, Pending, TARGETS, erase, native::Verifier, place_of};
 use recording_files::lifecycle::sensitive::descriptors::Store;
 use recording_files::lifecycle::sensitive::descriptors::minutes::PROCESSES_MAX;
 use recording_files::second::{ProcessIdentity, Tick};
@@ -39,6 +39,7 @@ impl Slot {
 
     fn observe(&mut self, history: &mut History, sampled: u64, scope: &Scope) -> io::Result<()> {
         let timebase = history.timebase;
+        let verifier = Verifier::new();
         let mut previous = 0;
         for index in 0..history.selection.processes.len() {
             let identity = history.selection.processes[index];
@@ -55,7 +56,7 @@ impl Slot {
                 Pending::at(history.network.len(), 0..0),
             ];
             let row = history.scan(identity, sampled, lists, |process| {
-                verify(process)?;
+                verifier.verify(&process)?;
                 if check_start {
                     check_start = false;
                     if crate::descriptors::start_time(timebase, process.pid)?
@@ -73,7 +74,7 @@ impl Slot {
                 self.rows.push(row);
             }
         }
-        Ok(())
+        verifier.finish()
     }
 
     fn exchange(&mut self, history: &mut History) {

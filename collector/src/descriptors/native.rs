@@ -1,7 +1,8 @@
 //! Bounded descriptor snapshots from libproc. Layouts follow `sys/proc_info.h`.
 
 use super::{Choices, Control, Coverage, Detail, Failure};
-use crate::kernel::{EPERM, ESRCH};
+use crate::kernel::{EINVAL, EPERM, ESRCH};
+use recording_files::second::ProcessIdentity;
 use std::ffi::c_void;
 
 mod socket;
@@ -11,6 +12,7 @@ mod tests;
 const LIMIT: usize = 8192;
 const PROC_PIDLISTFDS: i32 = 1;
 const PROC_PIDT_SHORTBSDINFO: i32 = 13;
+const PROC_PIDT_BSDINFOWITHUNIQID: i32 = 18;
 const PROX_FDTYPE_VNODE: u32 = 1;
 const PROX_FDTYPE_SOCKET: u32 = 2;
 const PROC_PIDFDVNODEPATHINFO: i32 = 2;
@@ -20,6 +22,8 @@ const EACCES: i32 = 13;
 // Only fixed, documented fields are read from these SDK records. Using bytes also
 // keeps opaque handles and C union fields out of Rust's type assumptions.
 type ProcBsdshortinfo = [u8; 64];
+// XNU sys/proc_info_private.h combines proc_bsdinfo and proc_uniqidentifierinfo.
+type ProcBsdinfowithuniqid = [u8; 136 + 56];
 type VnodeFdinfowithpath = [u8; 1200];
 type SocketFdinfo = [u8; 792];
 
@@ -150,13 +154,91 @@ fn complete(bytes: i32, size: i32) -> Result<(), Failure> {
     }
 }
 
-pub(super) fn ordinary_user() -> bool {
-    // SAFETY: getuid and geteuid have no preconditions.
-    let (real, effective) = unsafe { (getuid(), geteuid()) };
-    real != 0 && real == effective
+// The recorder does not change credentials. Read its own IDs once per batch
+// and discard the batch if they changed. Always re-read both target IDs and
+// the creation identity on each side of the descriptor scan.
+#[derive(PartialEq, Eq)]
+pub(super) struct Verifier {
+    real: u32,
+    effective: u32,
 }
 
-pub(super) fn owned(pid: i32) -> Result<bool, Failure> {
+impl Verifier {
+    pub(super) fn new() -> Self {
+        // SAFETY: getuid and geteuid have no preconditions.
+        let (real, effective) = unsafe { (getuid(), geteuid()) };
+        Self { real, effective }
+    }
+
+    pub(super) fn verify(&self, identity: &ProcessIdentity) -> Result<(), Failure> {
+        let mut info = [0u8; size_of::<ProcBsdinfowithuniqid>()];
+        let size = i32::try_from(info.len()).map_err(|_| Failure::Unreadable)?;
+        // SAFETY: info is writable for size bytes. __error is thread-local.
+        let (bytes, errno) = unsafe {
+            *__error() = 0;
+            let bytes = proc_pidinfo(
+                identity.pid,
+                PROC_PIDT_BSDINFOWITHUNIQID,
+                0,
+                info.as_mut_ptr().cast(),
+                size,
+            );
+            (bytes, *__error())
+        };
+        self.check(identity, &info, bytes, errno)
+    }
+
+    fn check(
+        &self,
+        identity: &ProcessIdentity,
+        info: &ProcBsdinfowithuniqid,
+        bytes: i32,
+        errno: i32,
+    ) -> Result<(), Failure> {
+        if bytes <= 0 {
+            // Kernels without the combined flavor still require both checks.
+            if errno == EINVAL {
+                return self.verify_separately(identity);
+            }
+            return Err(failure(errno));
+        }
+        if usize::try_from(bytes) != Ok(info.len()) {
+            return Err(Failure::Unreadable);
+        }
+        if word(info, 12) != identity.pid.cast_unsigned() {
+            return Err(Failure::Changed);
+        }
+        if word(info, 28) != self.real || word(info, 20) != self.effective {
+            return Err(Failure::Denied);
+        }
+        let live = crate::identity::ProcessCreation {
+            unique_id: u64::from_ne_bytes(field(info, 136 + 16)),
+            pid_version: word(info, 136 + 32).cast_signed(),
+        };
+        super::check_creation(identity, live)
+    }
+
+    pub(super) fn verify_separately(&self, identity: &ProcessIdentity) -> Result<(), Failure> {
+        if !owned(identity.pid, self)? {
+            return Err(Failure::Denied);
+        }
+        super::check_creation(identity, super::creation(identity.pid)?)
+    }
+
+    pub(super) fn finish(self) -> std::io::Result<()> {
+        if self != Self::new() {
+            return Err(std::io::ErrorKind::PermissionDenied.into());
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn ordinary_user() -> bool {
+    let user = Verifier::new();
+    user.real != 0 && user.real == user.effective
+}
+
+fn owned(pid: i32, user: &Verifier) -> Result<bool, Failure> {
     let mut info = [0; size_of::<ProcBsdshortinfo>()];
     let size = i32::try_from(info.len()).map_err(|_| Failure::Unreadable)?;
     // SAFETY: info is writable for size bytes. __error points at this thread's errno.
@@ -171,9 +253,7 @@ pub(super) fn owned(pid: i32) -> Result<bool, Failure> {
         )
     };
     complete(bytes, size)?;
-    // SAFETY: getuid and geteuid have no preconditions.
-    let (real, effective) = unsafe { (getuid(), geteuid()) };
-    owned_matches(&info, pid, real, effective)
+    owned_matches(&info, pid, user.real, user.effective)
 }
 
 fn owned_matches(
@@ -234,16 +314,14 @@ impl ProcFdinfo {
         match self.proc_fdtype {
             PROX_FDTYPE_VNODE => {
                 self.info(pid, PROC_PIDFDVNODEPATHINFO, file)?;
-                let path = &file[176..]; // pvip.vip_path
-                let end = path
-                    .iter()
-                    .position(|&byte| byte == 0)
-                    .ok_or(Failure::Unreadable)?;
-                if end == 0 {
+                let path = std::ffi::CStr::from_bytes_until_nul(&file[176..]) // pvip.vip_path
+                    .map_err(|_| Failure::Unreadable)?
+                    .to_bytes();
+                if path.is_empty() {
                     return Err(Failure::Unreadable);
                 }
                 Ok(Reading::Selected(Detail::File {
-                    path: &path[..end],
+                    path,
                     device: word(file, 24),
                     inode: u64::from_ne_bytes(field(file, 32)),
                 }))

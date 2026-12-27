@@ -665,10 +665,13 @@ fn creation(pid: i32) -> Result<crate::identity::ProcessCreation, Failure> {
 }
 
 fn verify(identity: ProcessIdentity) -> Result<(), Failure> {
-    if !native::owned(identity.pid)? {
-        return Err(Failure::Denied);
-    }
-    let live = creation(identity.pid)?;
+    native::Verifier::new().verify_separately(&identity)
+}
+
+fn check_creation(
+    identity: &ProcessIdentity,
+    live: crate::identity::ProcessCreation,
+) -> Result<(), Failure> {
     if live.unique_id == 0
         || live.unique_id != identity.unique_id
         || live.pid_version != identity.pid_version
