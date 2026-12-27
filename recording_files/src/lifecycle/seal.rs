@@ -30,11 +30,15 @@ use crate::retention::{
 mod damage;
 mod expiry;
 mod join;
+mod pending;
+#[cfg(test)]
+mod pending_tests;
 mod retry;
 mod space;
 mod verify;
 
 use crate::open_file::DecodedFile;
+use pending::Pending;
 use verify::{Expected, MinuteCopy, Output, Verification};
 
 #[derive(Clone, Copy)]
@@ -195,13 +199,6 @@ fn retention_stamp(name: &FileName, opens: &[OpenListed]) -> Option<u64> {
 /// order the directory lists them in.
 type InputKey = (u64, [u8; 16], u32, u64);
 
-/// An ended hour or day waiting for its file, and the builds it has failed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Pending {
-    start: u64,
-    tries: u8,
-}
-
 /// How a seal of an open file ended where nothing failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SealEnd {
@@ -319,8 +316,8 @@ pub struct Sealer<Builder: Build> {
     /// The inputs a listing keeps, in their order, before they go into `inputs`.
     inputs_kept: Vec<(InputKey, Name)>,
     deletions: Vec<Name>,
-    pending_hours: Vec<Pending>,
-    pending_days: Vec<Pending>,
+    pending_hours: Pending,
+    pending_days: Pending,
     seal_tries: Vec<retry::Retry>,
     /// Newest checked tick from this attempt, even if publication then fails.
     attempt_stamp: Option<u64>,
@@ -430,8 +427,8 @@ impl<Builder: Build> Sealer<Builder> {
             inputs: Vec::with_capacity(Period::Hour.inputs_max()),
             inputs_kept: Vec::with_capacity(Period::Hour.inputs_max()),
             deletions: Vec::with_capacity(DELETIONS_PER_PASS_MAX),
-            pending_hours: Vec::with_capacity(PENDING_HOURS_MAX),
-            pending_days: Vec::with_capacity(PENDING_DAYS_MAX),
+            pending_hours: Pending::new(PENDING_HOURS_MAX),
+            pending_days: Pending::new(PENDING_DAYS_MAX),
             pass_number: 0,
             last_attempt: None,
             seal_tries: Vec::with_capacity(OPEN_ENTRIES_MAX),
@@ -600,8 +597,8 @@ impl<Builder: Build> Sealer<Builder> {
         let now_hour = wall_hour(now);
         if self.hour_last < now_hour {
             // The hour of the last pass has ended, though no minute of it may be sealed after.
-            pending_push(&mut self.pending_hours, self.hour_last);
-            pending_push(&mut self.pending_days, self.hour_last / HOURS_PER_DAY);
+            self.pending_hours.push(self.hour_last);
+            self.pending_days.push(self.hour_last / HOURS_PER_DAY);
         }
         self.hour_last = now_hour;
         self.opens_list();
@@ -613,6 +610,7 @@ impl<Builder: Build> Sealer<Builder> {
         self.opens_list();
         self.build_pending_hour(now, steps)?;
         self.build_pending_day(now, steps)?;
+        self.discover_dropped(now);
         let mut cleanup = Cleanup::default();
         if self.publish_cutoff() {
             self.retention(&mut cleanup, steps)?;
@@ -687,7 +685,7 @@ impl<Builder: Build> Sealer<Builder> {
         }
         self.opens_list();
         self.backlog_report();
-        self.discover(now);
+        self.discover();
         // Settings can shorten the period before the first pass. Publish the
         // recovered time, unless a pending part could still correct it on restart.
         if self.opens.complete && self.opens.entries.is_empty() {
@@ -1169,9 +1167,9 @@ impl<Builder: Build> Sealer<Builder> {
         }
         if count > 0 {
             // The hour had its file, so it is written again in this pass.
-            pending_first(&mut self.pending_hours, hour);
+            self.pending_hours.first(hour);
         } else {
-            pending_push(&mut self.pending_hours, hour);
+            self.pending_hours.push(hour);
         }
         Ok(())
     }
@@ -1209,16 +1207,17 @@ impl<Builder: Build> Sealer<Builder> {
             return Ok(());
         }
         let now_hour = wall_hour(now);
-        let Some(index) = (0..self.pending_hours.len())
-            .find(|&index| self.hour_ended(self.pending_hours[index].start, now_hour))
-        else {
+        let next = self
+            .pending_hours
+            .starts()
+            .find(|&hour| self.hour_ended(hour, now_hour));
+        let Some(hour) = next else {
             return Ok(());
         };
-        let hour = self.pending_hours[index].start;
         match self.build(Period::Hour, hour, steps) {
             Ok(left_out) => {
-                self.pending_hours.remove(index);
-                pending_push(&mut self.pending_days, hour / HOURS_PER_DAY);
+                self.pending_hours.remove(hour);
+                self.pending_days.push(hour / HOURS_PER_DAY);
                 self.left_out_noted(Period::Hour, hour, left_out);
             }
             Err(Failure::Crash) => return Err(Crash),
@@ -1226,7 +1225,7 @@ impl<Builder: Build> Sealer<Builder> {
                 self.builder_of_another_build = true;
             }
             Err(Failure::Io(error)) => {
-                let dropped = pending_failed(&mut self.pending_hours, index);
+                let dropped = self.pending_hours.failed(hour);
                 self.notice(Notice::BuildFailed {
                     period: Period::Hour,
                     start: hour,
@@ -1237,7 +1236,7 @@ impl<Builder: Build> Sealer<Builder> {
                         period: Period::Hour,
                         start: hour,
                     });
-                    pending_push(&mut self.pending_days, hour / HOURS_PER_DAY);
+                    self.pending_days.push(hour / HOURS_PER_DAY);
                 }
             }
         }
@@ -1250,15 +1249,16 @@ impl<Builder: Build> Sealer<Builder> {
             return Ok(());
         }
         let now_day = wall_hour(now) / HOURS_PER_DAY;
-        let Some(index) = (0..self.pending_days.len())
-            .find(|&index| self.day_ended(self.pending_days[index].start, now_day))
-        else {
+        let next = self
+            .pending_days
+            .starts()
+            .find(|&day| self.day_ended(day, now_day));
+        let Some(day) = next else {
             return Ok(());
         };
-        let day = self.pending_days[index].start;
         match self.build(Period::Day, day, steps) {
             Ok(left_out) => {
-                self.pending_days.remove(index);
+                self.pending_days.remove(day);
                 self.left_out_noted(Period::Day, day, left_out);
             }
             Err(Failure::Crash) => return Err(Crash),
@@ -1266,7 +1266,7 @@ impl<Builder: Build> Sealer<Builder> {
                 self.builder_of_another_build = true;
             }
             Err(Failure::Io(error)) => {
-                let dropped = pending_failed(&mut self.pending_days, index);
+                let dropped = self.pending_days.failed(day);
                 self.notice(Notice::BuildFailed {
                     period: Period::Day,
                     start: day,
@@ -1320,8 +1320,8 @@ impl<Builder: Build> Sealer<Builder> {
             .is_some_and(|minute| minute / MINUTES_PER_DAY == day);
         let hour_pending = self
             .pending_hours
-            .iter()
-            .any(|pending| pending.start / HOURS_PER_DAY == day);
+            .starts()
+            .any(|hour| hour / HOURS_PER_DAY == day);
         let held = self.opens.entries.iter().any(|open| self.seal_coming(open));
         day < now_day
             && !current
@@ -1670,13 +1670,15 @@ impl<Builder: Build> Sealer<Builder> {
         Ok(newest)
     }
 
-    /// Finds, newest day first, the ended hours with minute files and no hour file and the
-    /// ended days with hour files and no day file, within the retention period, and keeps the
-    /// newer of two files of one hour or day. It looks at every day, since a start that rebuilt
-    /// the hours another version wrote may have stopped with older ones still to build.
-    fn discover(&mut self, now: &ClockReading) {
-        let now_hour = wall_hour(now);
-        let now_day = now_hour / HOURS_PER_DAY;
+    /// Finds, newest day first, the hours with minute files and no hour file and the days with
+    /// hour files and no day file, within the retention period, and keeps the newer of two files
+    /// of one hour or day. It looks at every day, since a start that rebuilt the hours another
+    /// version wrote may have stopped with older ones still to build. It takes an hour that has
+    /// not ended too, which waits until it has, since one ahead of a clock set back is neither the
+    /// hour a pass runs in nor one a minute is sealed in, so nothing else would find it.
+    fn discover(&mut self) {
+        self.pending_hours.search_begins();
+        self.pending_days.search_begins();
         // A period that does not read is reported, and no hour or day is then taken as expired,
         // so the start builds every ended one it finds and retention deletes nothing.
         let period = match RetentionPeriod::read(&self.root) {
@@ -1711,24 +1713,38 @@ impl<Builder: Build> Sealer<Builder> {
                 if minutes == 0 || has_file {
                     continue;
                 }
-                let ended = hour < now_hour;
-                if ended && kept(minutes) {
-                    pending_push(&mut self.pending_hours, hour);
+                if kept(minutes) {
+                    self.pending_hours.push(hour);
                 }
             }
-            let day_ended = day_number < now_day;
-            if day_ended
-                && !found.day_file
-                && found.hour_stamp_max > 0
-                && kept(found.hour_stamp_max)
-            {
-                pending_push(&mut self.pending_days, day_number);
+            if !found.day_file && found.hour_stamp_max > 0 && kept(found.hour_stamp_max) {
+                self.pending_days.push(day_number);
             }
         }
         // The newest pending hours come first, so the oldest are dropped where the list is
         // full, and builds start with the newest.
-        self.pending_hours
-            .sort_unstable_by_key(|pending| std::cmp::Reverse(pending.start));
+        self.pending_hours.newest_first();
+    }
+
+    /// Searches the recording again once every hour and day waiting has its file, where the lists
+    /// had no room for all a search found, as after an update that writes every hour again.
+    fn discover_dropped(&mut self, now: &ClockReading) {
+        if !self.pending_hours.dropped() && !self.pending_days.dropped() {
+            return;
+        }
+        let now_hour = wall_hour(now);
+        let now_day = now_hour / HOURS_PER_DAY;
+        let hour_next = self
+            .pending_hours
+            .starts()
+            .any(|hour| self.hour_ended(hour, now_hour));
+        let day_next = self
+            .pending_days
+            .starts()
+            .any(|day| self.day_ended(day, now_day));
+        if !hour_next && !day_next {
+            self.discover();
+        }
     }
 
     /// What `day`'s directory holds: each hour's newest minute stamp, zero where the hour has
@@ -1981,43 +1997,6 @@ fn inputs_keep(kept: &mut Vec<(InputKey, Name)>, room: usize, input: (InputKey, 
     true
 }
 
-/// Adds `start` to the end of `pending` where it is not there, dropping the oldest where the
-/// list is full.
-fn pending_push(pending: &mut Vec<Pending>, start: u64) {
-    if pending.iter().any(|entry| entry.start == start) {
-        return;
-    }
-    pending_room_make(pending);
-    pending.push(Pending { start, tries: 0 });
-}
-
-/// Puts `start` first in `pending`, moving it where it is there and otherwise adding it,
-/// dropping the oldest where the list is full, so it is built in this pass.
-fn pending_first(pending: &mut Vec<Pending>, start: u64) {
-    let entry = if let Some(index) = pending.iter().position(|entry| entry.start == start) {
-        pending.remove(index)
-    } else {
-        pending_room_make(pending);
-        Pending { start, tries: 0 }
-    };
-    pending.insert(0, entry);
-}
-
-/// Drops the oldest entry of `pending` where it is full, so one more fits.
-fn pending_room_make(pending: &mut Vec<Pending>) {
-    if pending.len() < pending.capacity() {
-        return;
-    }
-    let oldest = pending
-        .iter()
-        .enumerate()
-        .min_by_key(|(_, entry)| entry.start)
-        .map(|(index, _)| index);
-    if let Some(oldest) = oldest {
-        pending.remove(oldest);
-    }
-}
-
 /// The wall hour of `now`, in hours since the epoch, UTC.
 fn wall_hour(now: &ClockReading) -> u64 {
     now.wall_ns / NANOSECONDS_PER_SECOND / SECONDS_PER_HOUR
@@ -2028,17 +2007,5 @@ fn period_day(period: Period, start: u64) -> u64 {
     match period {
         Period::Hour => start / HOURS_PER_DAY,
         Period::Day => start,
-    }
-}
-
-/// Counts a failed build of `pending[index]`, and drops it after its third, giving whether it
-/// was dropped.
-fn pending_failed(pending: &mut Vec<Pending>, index: usize) -> bool {
-    pending[index].tries = pending[index].tries.saturating_add(1);
-    if pending[index].tries >= TRIES_MAX {
-        pending.remove(index);
-        true
-    } else {
-        false
     }
 }

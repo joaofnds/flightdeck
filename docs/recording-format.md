@@ -831,8 +831,12 @@ holds no open file.
 - At start, and at every seal, the process finds ended hours, within the retention period, that
   have minute files and no hour file, and writes them, at most one a seal. The start finds them by
   listing every day directory, newest first. It keeps them in a list of at most 1,024 hours, and
-  each seal adds the hour that has just ended. A start after a long stop with more pending hours
-  than the list holds takes the newest, and readers read the rest from their minute files.
+  each seal adds the hour that has just ended. A start that finds more takes the newest, and once
+  each of those has had its turn a seal lists every day directory again for the rest. An update
+  that writes every hour of a month again needs about twelve hours of seals, and readers read an
+  hour still waiting from its minute files.
+- The start takes hours that have not ended too, and each waits until it has. After a wall clock
+  set back, an hour already recorded can lie ahead, and no seal of this run may fall in it.
 - A minute file of an ended hour that is sealed after that hour's file exists, such as a minute
   recovered after a crash, deletes the hour file and writes it again from all of the hour's minute
   files, once, in that seal.
