@@ -80,12 +80,7 @@ pub(crate) fn create(mode: &str) -> Result<(Trial, Replay), String> {
         "history-revoke-network" => Replay::History {
             withdraw: Source::Network,
         },
-        _ => {
-            return Err(
-                "choose files, network, both, during, history, history-revoke-network or details"
-                    .into(),
-            );
-        }
+        _ => return Err("unknown descriptor trial, see desktop/README.md for the modes".into()),
     };
     let trial = controlled(|first| match replay {
         Replay::Only(source) => capture(first, [source], replay),
