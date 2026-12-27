@@ -6,7 +6,7 @@ use std::ops::Range;
 use num_traits::ToPrimitive;
 
 use crate::charts::facts::{LineStretch, seconds_f32, share};
-use crate::charts::states::StateRow;
+use crate::charts::states::{FANS_FAST_RPM, StateRow};
 use crate::live_board_format::Format;
 
 /// A stretch that stood out.
@@ -88,9 +88,10 @@ const MEMORY_GREW: Rule = Rule {
     off: 2.0,
     gap: 2,
 };
-const FANS_RAN: Rule = Rule {
-    on: 300.0,
-    off: 1.0,
+/// Ends over the fastest speed any Mac's fans rest at, so a rest parts two of them.
+const FANS_SPUN_UP: Rule = Rule {
+    on: FANS_FAST_RPM,
+    off: 2_400.0,
     gap: 4,
 };
 /// Of a verdict of macOS, which stands out from the first second it is not the calm one, so a bin
@@ -153,8 +154,8 @@ pub(crate) fn happened(lines: &Lines, range: &Range<u64>) -> Vec<Happening> {
         told = seconds.end - 1;
         happenings.extend(memory_grew(lines, &(from..seconds.end)));
     }
-    for seconds in stretches(&lines.fans.reads, range, FANS_RAN) {
-        happenings.push(fans_ran(lines, seconds));
+    for seconds in stretches(&lines.fans.reads, range, FANS_SPUN_UP) {
+        happenings.push(fans_spun_up(lines, seconds));
     }
     for seconds in stretches(&lines.memory_pressure.reads, range, PRESSED) {
         happenings.extend(memory_pressed(lines, seconds));
@@ -169,28 +170,37 @@ pub(crate) fn happened(lines: &Lines, range: &Range<u64>) -> Vec<Happening> {
 
 fn disk_busy(lines: &Lines, seconds: Range<u64>) -> Happening {
     let whole = mean(&lines.disk.reads, &seconds).unwrap_or(0.0);
-    let moved = |app: &Line| mean(&app.reads, &seconds).unwrap_or(0.0);
-    let apps = lines.disk_apps.iter();
-    let leader = apps.max_by(|left, right| moved(left).total_cmp(&moved(right)));
-    let leader = leader.filter(|app| moved(app) > 0.0);
-    let most = leader.map(|app| {
-        let rate = Format::Rate.reading(Some(moved(app)));
-        format!("with {} ahead at {rate}", app.name)
-    });
-    let leader = leader.filter(|app| share(moved(app), whole) >= LED_SHARE_MIN);
+    let ahead = ahead(&lines.disk_apps, &seconds);
     let rates = usual_and_most(&lines.disk.reads, &seconds, Format::Rate);
-    match leader {
-        Some(app) => Happening {
+    match ahead {
+        Some((app, moved)) if share(moved, whole) >= LED_SHARE_MIN => Happening {
             seconds,
             title: format!("{} kept the disk busy", app.name),
             details: rates,
         },
-        None => Happening {
-            seconds,
-            title: "The disk was busy".into(),
-            details: rates.into_iter().chain(most).collect(),
-        },
+        _ => {
+            let ahead = ahead.map(|ahead| ahead_said(ahead, Format::Rate));
+            Happening {
+                seconds,
+                title: "The disk was busy".into(),
+                details: rates.into_iter().chain(ahead).collect(),
+            }
+        }
     }
+}
+
+/// The App of `apps` that did the most over `seconds`, and how much on average, none where none
+/// did anything.
+fn ahead<'a>(apps: &'a [Line], seconds: &Range<u64>) -> Option<(&'a Line, f32)> {
+    let did = apps
+        .iter()
+        .filter_map(|app| Some((app, mean(&app.reads, seconds)?)));
+    let most = did.max_by(|(_, left), (_, right)| left.total_cmp(right));
+    most.filter(|(_, most)| *most > 0.0)
+}
+
+fn ahead_said((app, did): (&Line, f32), format: Format) -> String {
+    format!("with {} ahead at {}", app.name, format.reading(Some(did)))
 }
 
 fn network_busy(lines: &Lines, moved: &[LineStretch], seconds: Range<u64>) -> Happening {
@@ -253,14 +263,19 @@ fn memory_grew(lines: &Lines, seconds: &Range<u64>) -> Option<Happening> {
     })
 }
 
-fn fans_ran(lines: &Lines, seconds: Range<u64>) -> Happening {
-    // They stop and start while they cool, so a stretch is seldom theirs whole.
-    let ran = part_of(&lines.fans.reads, &seconds).map(|ran| format!("on for {ran} of it"));
-    let said = [ran, hottest(lines, &seconds)];
+/// Names the App that was ahead and does not blame it, since fans follow the heat of everything.
+fn fans_spun_up(lines: &Lines, seconds: Range<u64>) -> Happening {
+    let speed = most_or_usual(&lines.fans.reads, &seconds, |speed| {
+        Format::Fans.reading(Some(speed))
+    });
+    let ahead = ahead(&lines.processor_apps, &seconds);
+    // One App looked at alone is ahead of no other.
+    let ahead = ahead.filter(|_| lines.memory_of.is_none());
+    let ahead = ahead.map(|ahead| ahead_said(ahead, Format::Cores));
     Happening {
+        title: "The fans spun up".into(),
+        details: sentence([speed, ahead, hottest(lines, &seconds)]),
         seconds,
-        title: "The fans ran".into(),
-        details: sentence(said),
     }
 }
 
@@ -353,7 +368,7 @@ fn part_of(reads: &[LineStretch], seconds: &Range<u64>) -> Option<String> {
     (share(seconds_f32(over), seconds_f32(all)) < 0.95).then(|| length_text(over))
 }
 
-fn sentence(said: [Option<String>; 2]) -> Vec<String> {
+fn sentence<const PARTS: usize>(said: [Option<String>; PARTS]) -> Vec<String> {
     let mut said: Vec<_> = said.into_iter().flatten().collect();
     if let Some(first) = said.first_mut() {
         *first = crate::live_simple::capitalized(first);

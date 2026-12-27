@@ -323,37 +323,106 @@ fn the_memory_of_one_app_is_never_told_as_the_mac_s() {
 }
 
 #[test]
-fn the_fans_say_how_long_they_ran_and_how_hot_the_processor_got() {
-    // Goal: fans that stop and start while they cool are told once, with the minutes they ran.
-    // Method: run them for eight of ten minutes, and in another hour for all of ten.
-    let ran = |rest: Range<u64>| {
-        let speed = move |minute| {
-            let on = (20..30).contains(&minute) && !rest.contains(&minute);
-            Some(if on { 2000.0 } else { 0.0 })
-        };
-        let lines = Lines {
-            fans: line("Fans", speed),
-            heat: line("Processor", during(24..25, 101.0, 60.0)),
-            ..Lines::default()
-        };
-        happened(&lines, &HOUR)
+fn fans_that_spun_up_say_how_fast_and_what_the_mac_was_doing() {
+    // Goal: the list answers what the fans went up for. Method: spin them up for ten minutes in
+    // which two Apps work, too little to be told on their own, and the processor heats up.
+    let lines = Lines {
+        fans: line("Fans", during(20..30, 5200.0, 1350.0)),
+        processor_apps: vec![
+            line("Reader", during(20..30, 1.0, 0.1)),
+            line("Builder", during(20..30, 3.0, 0.1)),
+        ],
+        heat: line("Processor", during(24..25, 101.0, 60.0)),
+        ..Lines::default()
     };
 
     assert_eq!(
-        ran(22..24),
-        [said(
-            minutes(20..30),
-            "The fans ran",
-            "On for 8 min of it, processor up to 101 °C"
-        )]
+        happened(&lines, &HOUR),
+        [Happening {
+            seconds: minutes(20..30),
+            title: "The fans spun up".into(),
+            details: vec![
+                "Up to 5,200 rpm".into(),
+                "with Builder ahead at 3.0 cores".into(),
+                "processor up to 101 °C".into(),
+            ],
+        }]
     );
+}
+
+#[test]
+fn fans_at_rest_are_not_told() {
+    // Goal: a Mac whose fans never stop does not read as one whose fans ran all day.
+    // Method: an hour at the resting speed of the owner's Mac, and at the fastest found of any.
+    let rested = |rest| Lines {
+        fans: line("Fans", |_| Some(rest)),
+        ..Lines::default()
+    };
+
+    assert_eq!(happened(&rested(1350.0), &HOUR), []);
+    assert_eq!(happened(&rested(2317.0), &HOUR), []);
+}
+
+#[test]
+fn each_time_the_fans_spin_up_is_told_on_its_own() {
+    // Goal: the list shows how often they go up. Method: three times in an hour, the last two with
+    // a rest between them too short to tell apart, on Macs whose fans rest slow and fast.
+    let told = |rest| {
+        let speed = |minute| match minute {
+            5..10 | 30..35 | 38..45 => 5200.0,
+            _ => rest,
+        };
+        let lines = Lines {
+            fans: line("Fans", |minute| Some(speed(minute))),
+            ..Lines::default()
+        };
+        let found = happened(&lines, &HOUR).into_iter();
+        found.map(|found| found.seconds).collect::<Vec<_>>()
+    };
+
+    assert_eq!(told(1350.0), [minutes(30..45), minutes(5..10)]);
+    assert_eq!(told(2317.0), [minutes(30..45), minutes(5..10)]);
+}
+
+#[test]
+fn fans_name_no_app_that_did_nothing() {
+    // Goal: an App at rest is not said to be ahead. Method: spin the fans up while the one App
+    // there is reads zero.
+    let lines = Lines {
+        fans: line("Fans", during(20..30, 5200.0, 1350.0)),
+        processor_apps: vec![line("Builder", |_| Some(0.0))],
+        ..Lines::default()
+    };
+
     assert_eq!(
-        ran(0..0),
-        [said(
-            minutes(20..30),
-            "The fans ran",
-            "Processor up to 101 °C"
-        )]
+        happened(&lines, &HOUR),
+        [Happening {
+            seconds: minutes(20..30),
+            title: "The fans spun up".into(),
+            details: vec!["Up to 5,200 rpm".into()],
+        }]
+    );
+}
+
+#[test]
+fn fans_blame_no_app_while_only_one_is_looked_at() {
+    // Goal: an App singled out is not said to be ahead of others the graphs leave out.
+    // Method: spin the fans up while the page draws one App alone.
+    let builder = line("Builder", |_| Some(0.2));
+    let lines = Lines {
+        fans: line("Fans", during(20..30, 5200.0, 1350.0)),
+        processor_apps: vec![builder],
+        memory_of: Some("Builder".into()),
+        ..Lines::default()
+    };
+
+    assert_eq!(
+        happened(&lines, &HOUR),
+        [Happening {
+            seconds: minutes(20..30),
+            title: "The fans spun up".into(),
+            details: vec!["Up to 5,200 rpm".into()],
+        }]
     );
 }
 
