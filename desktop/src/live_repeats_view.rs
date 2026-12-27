@@ -823,6 +823,7 @@ impl LiveDashboard {
         let apps = repeats.apps.iter().map(|own| {
             serde_json::json!({
                 "app": app_name(own.app.0, &own.app.1),
+                "did": repeats_apps_title(own.did),
                 "color": color(&own.app),
                 "count": own.times.len(),
                 "lasted": lasted(&own.times),
@@ -993,12 +994,16 @@ fn repeats_when(repeats: &Repeats) -> String {
     }
 }
 
-fn repeats_apps_heading(did: Did) -> Div {
-    let title = match did {
+/// What the Apps listed together did.
+fn repeats_apps_title(did: Did) -> &'static str {
+    match did {
         Did::Processor => "Used over 5% of the processor",
         Did::Disk => "Moved over 50 MB/s to or from the disk",
         Did::Memory => unreachable!("no App is listed by its memory"),
-    };
+    }
+}
+
+fn repeats_apps_heading(did: Did) -> Div {
     let number = |width: f32, title: &'static str| {
         fixed(width)
             .text_right()
@@ -1016,7 +1021,7 @@ fn repeats_apps_heading(did: Did) -> Div {
                 .truncate()
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .text_color(rgb(ink::TEXT))
-                .child(title),
+                .child(repeats_apps_title(did)),
         )
         .child(number(COUNT_WIDTH, "Times"))
         .child(number(LENGTH_WIDTH, "In all"))
