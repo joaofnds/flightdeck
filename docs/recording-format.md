@@ -248,7 +248,8 @@ instructions carries digits no page shows and no two seconds share, which compre
 
 | Reading | Step |
 |---|---|
-| CPU time, GPU time, the time of a core's and the GPU's states, a disk's time | 0.1 ms |
+| CPU time, GPU time, the time of a core's and the GPU's states | 0.1 ms |
+| a disk's time | 1 µs |
 | Energy | 0.1 mJ |
 | Instructions and cycles | 1,000,000 |
 | Memory footprint | 16 KiB, a page of memory |

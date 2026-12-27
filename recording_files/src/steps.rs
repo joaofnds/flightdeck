@@ -16,8 +16,11 @@ use crate::summary::{AppSummary, MEASURES};
 #[cfg(test)]
 mod tests;
 
-/// A tenth of a millisecond of CPU, GPU or disk time, a hundredth of a percent of a second.
+/// A tenth of a millisecond of CPU or GPU time, a hundredth of a percent of a second.
 pub const TIME_STEP_NS: i64 = 100_000;
+/// A microsecond of a disk's time, since a page divides it by the reads or writes of the second,
+/// which can be one that took a few tens of them.
+pub const DISK_TIME_STEP_NS: i64 = 1_000;
 /// A tenth of a millijoule, a tenth of a milliwatt over a second.
 pub const ENERGY_STEP_NJ: i64 = 100_000;
 /// A million instructions or cycles, under a thousandth of what a core runs in a second.
@@ -89,7 +92,8 @@ pub fn machine_step(reading: u16) -> i64 {
     const RECORDING_CPU: u16 = code("recording_cpu_ns");
     match reading {
         GPU_ENERGY => ENERGY_STEP_NJ,
-        GPU_STATE | CORE_STATE | DISK_READ | DISK_WRITE | RECORDING_CPU => TIME_STEP_NS,
+        GPU_STATE | CORE_STATE | RECORDING_CPU => TIME_STEP_NS,
+        DISK_READ | DISK_WRITE => DISK_TIME_STEP_NS,
         _ => 1,
     }
 }
