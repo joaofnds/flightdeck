@@ -115,12 +115,12 @@ newest reading. `menu-bar choice` answers what the user chose for it to show, an
 JSON` has it show what such an answer says. What the JSON leaves out is as Flightdeck ships it, but
 a reading left out of the `readings` it gives shows nothing.
 `menu-bar color #RRGGBB` picks a color in macOS's color panel once a click on Other… in Settings
-opened it, which stays off the screen in a controlled app. `menu-bar capture PATH` saves a picture of the item, drawn
-from the layers the app hands macOS, since macOS draws the menu bar in a process of its own.
-`menu-bar capture dark PATH` and `light` picture it as it looks over a dark wallpaper or a light
-one. `menu-bar click` clicks the item as a left click does, and `menu-bar pick TITLE` picks an item
-of its menu, such as `menu-bar pick Quit Flightdeck`. Each reaches the app through the item's own
-button and menu, and one that shows the window answers once macOS reports it shown.
+opened it, which stays off the screen in a controlled app. `menu-bar capture PATH` saves a picture
+of the item, drawn from the layers the app hands macOS, since macOS draws the menu bar in a process
+of its own. `menu-bar capture dark PATH` and `light` picture it as it looks over a dark wallpaper or
+a light one. `menu-bar click` clicks the item as a left click does, and `menu-bar pick TITLE` picks
+an item of its menu, such as `menu-bar pick Quit Flightdeck`. Each reaches the app through the
+item's own button and menu, and one that shows the window answers once macOS reports it shown.
 
 A click on the item opens the popover, or closes the open one. `menu-bar click` answers what the
 popover then shows, null once it is closed: where it stands on its screen, `notice`, what it says is
@@ -720,15 +720,15 @@ control socket each need `--files`, so neither records into the user's own recor
 The app reads the retention setting from its recording and defaults to one day.
 It leaves other directories in Application Support untouched.
 
-A default launch keeps running once its window closes, with no Dock icon, so collection goes on
-and no reading is missed. Its item in the menu bar shows what the user chose under Menu bar in
-Settings, and until they do what the processor did over the last minute, each App in the color the
-window gives it, beside a bar for memory and one for graphics. A click on it opens the popover, which brings the
-window back, as does opening the app again, and a right click or Control-click opens a menu that
-brings it back too and has Quit. Quit asks the
-recording process to stop, so it seals what it holds, and kills it and the programs it started if
-it has not exited within five seconds. A launch with `--files` quits with its last window, unless
-a control socket drives it, since `show` then opens the window again.
+A default launch keeps running once its window closes, with no Dock icon, so collection goes on and
+no reading is missed. Its item in the menu bar shows what the user chose under Menu bar in Settings,
+and until they do what the processor did over the last minute, each App in the color the window
+gives it, beside a bar for memory and one for graphics. A click on it opens the popover, which
+brings the window back, as does opening the app again, and a right click or Control-click opens a
+menu that brings it back too and has Quit. Quit asks the recording process to stop, so it seals what
+it holds, and kills it and the programs it started if it has not exited within five seconds. A
+launch with `--files` quits with its last window, unless a control socket drives it, since `show`
+then opens the window again.
 
 The app runs as a launch agent, which a release registers at any open and which never starts at
 login. A test build's
