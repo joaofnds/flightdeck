@@ -1,7 +1,7 @@
 //! Exercise the real Settings controls and recording supervisor on GPUI's
 //! test platform. Only the controlled children can supply private detail.
 use super::{
-    Pages, Recorded, TestAppContext, WindowOptions, command_channel, install, success,
+    Pages, Recorded, Source, TestAppContext, WindowOptions, command_channel, install, success,
     trial_absent_at, trial_counts, trial_open, trial_recorded,
 };
 use crate::descriptor_trial::Session;
@@ -31,7 +31,8 @@ struct Minute {
 
 pub(super) fn run(mode: &str) -> Result<Option<String>, String> {
     let trial: fn() -> Result<String, String> = match mode {
-        "renew-network" => renewal::run,
+        "renew-files" => || renewal::run(Source::Files),
+        "renew-network" => || renewal::run(Source::Network),
         "retention" => retention::run,
         "withdraw-network" => withdrawal::run,
         "settings" => || crate::descriptor_trial::settings(inspect, after_exit),
@@ -205,25 +206,41 @@ fn after_exit(children: &[Recorded; 2], observed: Observed) -> Result<String, St
     ] {
         let mut sockets = Vec::with_capacity(children.len());
         for (child, count) in children.iter().zip([pairs, 4]) {
-            let mut pages = trial_open(child, time)?;
-            let mut detail = trial_counts(&mut pages)?;
+            let mut detail = remaining_history(child, time, count, Source::Network)?;
             if detail["files"] != json!({"status":"Denied"}) {
                 return Err("revoked file history still available".into());
-            }
-            if let Some(opened) = &child.opened {
-                super::descriptors::after_deletion(
-                    &mut pages,
-                    opened,
-                    count,
-                    super::Source::Network,
-                )
-                .map_err(|error| error.to_string())?;
             }
             sockets.push(detail["network"].take());
         }
         report[key] = Value::Array(sockets);
     }
     Ok(success(&report))
+}
+
+fn source_name(source: Source) -> &'static str {
+    match source {
+        Source::Files => "files",
+        Source::Network => "network",
+    }
+}
+
+fn remaining_history(
+    child: &Recorded,
+    time: u64,
+    pairs: usize,
+    remaining: Source,
+) -> Result<Value, String> {
+    let source = source_name(remaining);
+    let mut pages = trial_open(child, time)?;
+    let detail = trial_counts(&mut pages)?;
+    if detail[source]["status"] != "Observed" {
+        return Err(format!("{source} history is {}", detail[source]["status"]));
+    }
+    if let Some(opened) = &child.opened {
+        super::descriptors::after_deletion(&mut pages, opened, pairs, remaining)
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(detail)
 }
 
 fn open(session: &Session<'_>) -> Result<Pages, String> {

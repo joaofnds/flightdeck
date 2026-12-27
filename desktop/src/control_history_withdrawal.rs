@@ -2,8 +2,8 @@
 //! recording another minute. Local socket paths belong to file history.
 use super::super::{Source, descriptors, trial_checked};
 use super::{
-    Pages, Recorded, Session, advance, choose, inspect_enable, minute_wait, open, restart, success,
-    trial_counts, trial_open,
+    Pages, Recorded, Session, advance, choose, inspect_enable, minute_wait, open,
+    remaining_history, restart, success, trial_counts,
 };
 use serde_json::{Value, json};
 
@@ -104,10 +104,11 @@ fn after_exit(children: &[Recorded; 2], observed: Withdrawal) -> Result<String, 
         (observed.continued, "continued", 2),
         (observed.restarted, "restarted", 2),
     ] {
-        report[key] = files_only(child, time, pairs).map_err(|error| format!("{key}: {error}"))?;
+        report[key] = remaining_history(child, time, pairs, Source::Files)
+            .map_err(|error| format!("{key}: {error}"))?;
     }
     for time in observed.pending + 1..=observed.through {
-        let detail = files_only(child, time, 1).map_err(|error| {
+        let detail = remaining_history(child, time, 1, Source::Files).map_err(|error| {
             format!("{} seconds after pending: {error}", time - observed.pending)
         })?;
         if detail != report["pending"] {
@@ -115,17 +116,4 @@ fn after_exit(children: &[Recorded; 2], observed: Withdrawal) -> Result<String, 
         }
     }
     Ok(success(&report))
-}
-
-pub(super) fn files_only(child: &Recorded, time: u64, pairs: usize) -> Result<Value, String> {
-    let mut pages = trial_open(child, time)?;
-    let detail = trial_counts(&mut pages)?;
-    if detail["files"]["status"] != "Observed" {
-        return Err(format!("file history is {}", detail["files"]["status"]));
-    }
-    if let Some(opened) = &child.opened {
-        descriptors::after_deletion(&mut pages, opened, pairs, Source::Files)
-            .map_err(|error| error.to_string())?;
-    }
-    Ok(detail)
 }

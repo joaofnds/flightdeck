@@ -586,6 +586,14 @@ File history still identifies that child. A listener that stays open can
 appear in a fresh observation. The trial checks the new lists again after
 recorder restart and process exit.
 
+Run `target/debug/flightctl --descriptor-trial renew-files --command page`
+to repeat the check with file history off and then back on. The open card
+must hide file paths, including the local Unix socket path. Earlier seconds
+must stay empty for files even after the recorder restarts. The child that
+runs only while files are off still has five internet sockets, three of them
+listeners. In both renewal trials, debug builds compare the steady child's
+other list with its open handles every second across both changes.
+
 To check retention separately, run `target/debug/flightctl --descriptor-trial retention --command page`
 with the same helpers. Allow about 90 seconds. The trial shortens retention
 from two minutes to one in Settings. It checks that both lists on the older

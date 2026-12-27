@@ -33,6 +33,17 @@ pub(super) fn during(
     verify_lists(pages, &mut view, opened, pairs, &concealed)
 }
 
+// The steady child keeps its complete list for the entire trial.
+pub(super) fn reveal_steady(pages: &mut Pages, opened: &Opened, source: Source) -> io::Result<()> {
+    let rows = match source {
+        Source::Files => &opened.files,
+        Source::Network => &opened.network,
+    };
+    let mut view = window(pages)?;
+    let concealed = pages.answer("page");
+    verify_rows(pages, &mut view, source, rows, &concealed)
+}
+
 pub(super) fn after_deletion(
     pages: &mut Pages,
     opened: &Opened,

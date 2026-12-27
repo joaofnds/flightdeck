@@ -299,9 +299,9 @@ mod automation {
         counts
     }
 
-    fn held_files_only(files: u32, listeners: u32, status: &str) -> Value {
+    fn held_without(source: &str, files: u32, listeners: u32, status: &str) -> Value {
         let mut detail = held_descriptors_counts(files, listeners);
-        detail["network"] = serde_json::json!({"status":status});
+        detail[source] = serde_json::json!({"status":status});
 
         detail
     }
@@ -312,7 +312,7 @@ mod automation {
         // Withdraw socket history during an unsaved minute. Revisit the saved,
         // pending and subsequent file lists after a restart and process exit.
         let before = held_descriptors_counts(9, 5);
-        let files_only = |files, listeners| held_files_only(files, listeners, "Denied");
+        let files_only = |files, listeners| held_without("network", files, listeners, "Denied");
         let saved = files_only(5, 1);
         let continued = files_only(7, 3);
 
@@ -334,25 +334,43 @@ mod automation {
     fn the_recorder_keeps_only_the_requested_histories_after_the_child_exits_and_sockets_resume() {
         // Keep a revealed card across deletion and renewal. Reopen the old,
         // disabled and newly recorded seconds after all three children exit.
-        let unobserved = |files, listeners| held_files_only(files, listeners, "No observation");
-        let old = unobserved(5, 1);
-        let disabled = unobserved(6, 2);
-        let new = held_descriptors_counts(7, 3);
-
         let reply = held_descriptors_history("renew-network");
 
-        assert_eq!(
-            reply,
-            serde_json::json!({"ok":true, "result":{
-                "before":held_descriptors_counts(9, 5),
-                "held":held_files_only(9, 5, "Denied"),
-                "saved":old, "before_deletion":old, "disabled":disabled,
-                "short_lived":unobserved(7, 3),
-                "last_disabled":disabled, "renewed":new, "restarted":new,
-                "steady_old":unobserved(9, 5),
-                "steady_new":held_descriptors_counts(9, 5)
-            }})
-        );
+        assert_eq!(reply, held_renewal_expected("network"));
+    }
+
+    #[test]
+    #[ignore = "requires the incident-probe collector beside flightdeck"]
+    fn the_recorder_keeps_only_the_requested_histories_after_the_child_exits_and_files_resume() {
+        // Check the held file list stays hidden and only new seconds have
+        // file paths. Revisit the same children's sockets across both changes.
+        let reply = held_descriptors_history("renew-files");
+
+        assert_eq!(reply, held_renewal_expected("files"));
+    }
+
+    fn held_renewal_expected(source: &str) -> Value {
+        let unobserved =
+            |files, listeners| held_without(source, files, listeners, "No observation");
+        let old = unobserved(5, 1);
+        let mut disabled = unobserved(6, 2);
+        let mut short_lived = unobserved(7, 3);
+        if source == "files" {
+            // With paths off the scanner skips the two unnamed Unix sockets.
+            disabled["network"]["unsupported"] = 0.into();
+            short_lived["network"]["unsupported"] = 0.into();
+        }
+        let new = held_descriptors_counts(7, 3);
+
+        serde_json::json!({"ok":true, "result":{
+            "before":held_descriptors_counts(9, 5),
+            "held":held_without(source, 9, 5, "Denied"),
+            "saved":old, "before_deletion":old, "disabled":disabled,
+            "short_lived":short_lived,
+            "last_disabled":disabled, "renewed":new, "restarted":new,
+            "steady_old":unobserved(9, 5),
+            "steady_new":held_descriptors_counts(9, 5)
+        }})
     }
 
     #[test]
