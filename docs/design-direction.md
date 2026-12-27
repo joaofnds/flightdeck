@@ -80,6 +80,9 @@ Add to this list when the owner rejects a look.
   loses and regains a piece at either edge.
 - Colors that change as a graph moves.
 - Flat steps in place of a line.
+- Browns, olives and pale beiges among the graphs' colors, which made a busy stretch muddy. The
+  owner holds up the colors of Datadog and Grafana.
+- Cores told apart by brightness alone. They go from green to red.
 
 Linear, Resend and Raycast are the level of quality to reach. The owner asked not to copy their
 look.

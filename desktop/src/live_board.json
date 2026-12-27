@@ -91,7 +91,7 @@
       "id": "board-cores",
       "title": "Cores",
       "group": "Processor",
-      "help": "How busy each core was, brighter as it worked more. A stretch without a reading stays empty.",
+      "help": "How busy each core was, from green at rest to red when it worked all the time. A stretch without a reading stays empty.",
       "reading": "logical_cpu_percent",
       "by": "core"
     },

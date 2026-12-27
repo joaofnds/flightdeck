@@ -38,17 +38,18 @@ pub use table::{BoardApp, BoardTable, Opened, TABLE_MEASURES, TableList, TableLi
 pub(super) use table::{TableRead, table_ranks_at, table_ranks_in};
 
 /// The colors the Apps of a board share, the first for the App that led its first chart the first
-/// time the user saw one. The second ten are deeper, the dullest last. No two are closer to each
-/// other than the closest two of the first ten.
+/// time the user saw one. They follow the sets Grafana and Datadog draw with: a clear color of each
+/// hue first, then its lighter and deeper ones, and no brown, olive or full red, which the busiest
+/// core and an alarm keep.
 const COLORS: [&str; 20] = [
-    "#5b9bff", "#ffb552", "#4fd0e0", "#e79be8", "#a9cc62", "#ff8b61", "#b58cff", "#e6d56a",
-    "#79dcae", "#c9a27a", "#9656ba", "#2e8f83", "#b03968", "#3a65c7", "#b47579", "#16a356",
-    "#048aad", "#8f5f3c", "#66733b", "#9b7802",
+    "#409efc", "#f5c02a", "#6dc067", "#fd9039", "#cf88e4", "#5ec9df", "#fb94a5", "#12a18c",
+    "#ea7058", "#756fe6", "#b1bdfa", "#f2caf2", "#b1e3c7", "#f3df9a", "#c3e070", "#fdc4a6",
+    "#dc5493", "#1273b8", "#38893a", "#9f44aa",
 ];
 /// The colors of a graph's programs or processes, paler than the Apps' own, since a full color on
 /// a board names an App.
 const PART_COLORS: [&str; 8] = [
-    "#adcdff", "#ffdaa8", "#a7e8f0", "#f3cdf4", "#d4e6b0", "#ffc5b0", "#dac6ff", "#f2eab4",
+    "#a3d0fe", "#fae199", "#b2e5f0", "#e8c6f2", "#b9e1b6", "#fecaa0", "#bdbaf3", "#fdccd4",
 ];
 
 /// The whole-Mac lines those of `graphs` that split what the Mac read end at.

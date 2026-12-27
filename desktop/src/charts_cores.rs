@@ -1,5 +1,5 @@
-//! The Mac's CPU cores on a board: a row for each core, whose every stretch of time is as bright as
-//! the core was busy in it. A stretch without a reading stays empty.
+//! The Mac's CPU cores on a board: a row for each core, whose every stretch of time goes from green
+//! to red as the core was busier in it. A stretch without a reading stays empty.
 use gpui::{Bounds, Pixels, point, px, size};
 use num_traits::ToPrimitive;
 
@@ -8,15 +8,16 @@ use super::facts::{LineStretch, line_stretches};
 use super::{number, widened_start};
 use crate::data::Panel;
 
-/// The brightness of a core at rest, a third busy, two thirds and all of it. The first still
-/// stands out from the module, since a core at rest was read and a missing reading was not. The
-/// last stays well below the white of the Mac's lines and its text, since a busy Mac fills the
-/// whole plot with it and would outshine every graph beside it.
-const BUSY: [[f32; 3]; 4] = [
-    [44.0, 48.0, 57.0],
-    [76.0, 82.0, 95.0],
-    [119.0, 126.0, 141.0],
-    [174.0, 181.0, 195.0],
+/// The color of a core at rest, a quarter busy, half, three quarters and all of it, from green
+/// over yellow to red. The green of a core at rest is dark, since a resting Mac fills the whole
+/// plot with it, and still stands out from the module, since a core at rest was read and a missing
+/// reading was not.
+const BUSY: [[f32; 3]; 5] = [
+    [55.0, 120.0, 76.0],
+    [79.0, 154.0, 82.0],
+    [240.0, 197.0, 46.0],
+    [245.0, 146.0, 74.0],
+    [226.0, 72.0, 63.0],
 ];
 /// The room between the cores of two performance levels.
 const LEVEL_GAP: f32 = 6.0;
@@ -109,8 +110,8 @@ pub(crate) fn core_color(percent: f32) -> u32 {
         unreachable!("a share of a core lies between 0 and 1");
     };
     let channel = |index: usize| {
-        let (dark, bright) = (BUSY[from][index], BUSY[from + 1][index]);
-        let mixed = (dark + (bright - dark) * (at - step)).round();
+        let (calmer, busier) = (BUSY[from][index], BUSY[from + 1][index]);
+        let mixed = (calmer + (busier - calmer) * (at - step)).round();
         let Some(mixed) = mixed.to_u32() else {
             unreachable!("a mix of two channels lies between them");
         };

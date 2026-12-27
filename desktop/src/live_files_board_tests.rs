@@ -1,4 +1,7 @@
 use super::{AppKeyed, BoardColors, COLORS, KeyKind, Layer, SizesKept};
+use crate::charts;
+use crate::contrast_tests::{GRAPHIC_RATIO, contrast};
+use crate::live_board::ink;
 
 fn app(name: &str) -> AppKeyed {
     (KeyKind::Bundle, name.as_bytes().to_vec())
@@ -23,6 +26,48 @@ fn stack(apps: &[AppKeyed]) -> Vec<Layer> {
 fn colors_of(colors: &BoardColors, apps: &[AppKeyed]) -> Vec<Option<&'static str>> {
     let apps = apps.iter();
     apps.map(|(kind, key)| colors.color((*kind, key))).collect()
+}
+
+/// How far apart two colors look, as the distance between them in Oklab, where the darkest and the
+/// lightest are 1 apart.
+fn distance(first: u32, second: u32) -> f64 {
+    let place = |color: u32| {
+        let [_, red, green, blue] = color.to_be_bytes().map(|channel| {
+            let level = f64::from(channel) / 255.0;
+            if level <= 0.040_45 {
+                level / 12.92
+            } else {
+                ((level + 0.055) / 1.055).powf(2.4)
+            }
+        });
+        let long = (0.4122 * red + 0.5363 * green + 0.0514 * blue).cbrt();
+        let middle = (0.2119 * red + 0.6807 * green + 0.1074 * blue).cbrt();
+        let short = (0.0883 * red + 0.2817 * green + 0.6300 * blue).cbrt();
+        [
+            0.2105 * long + 0.7936 * middle - 0.0041 * short,
+            1.9780 * long - 2.4286 * middle + 0.4506 * short,
+            0.0259 * long + 0.7828 * middle - 0.8087 * short,
+        ]
+    };
+    let squares = place(first).into_iter().zip(place(second));
+    let squares = squares.map(|(first, second)| (first - second).powi(2));
+    squares.sum::<f64>().sqrt()
+}
+
+#[test]
+fn every_app_s_color_is_found_on_a_board_and_told_from_the_others() {
+    // Goal: a reader finds an App in a graph and in its key, whichever color it was given.
+    // Method: compare each color with the module it is drawn on, and with each of the others. Two
+    // of the set before this one were 0.072 apart.
+    let colors = COLORS.map(charts::color);
+
+    for (index, color) in colors.into_iter().enumerate() {
+        assert!(contrast(color, ink::MODULE) >= GRAPHIC_RATIO, "{color:06x}");
+        for other in &colors[..index] {
+            let apart = distance(color, *other);
+            assert!(apart >= 0.075, "{color:06x} and {other:06x}: {apart}");
+        }
+    }
 }
 
 #[test]

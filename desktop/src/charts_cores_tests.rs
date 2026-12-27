@@ -1,6 +1,8 @@
 use gpui::{Bounds, point, px, size};
 
 use super::{CoreLevel, core_at, core_bounds, core_color};
+use crate::contrast_tests::{GRAPHIC_RATIO, contrast};
+use crate::live_board::ink;
 
 fn levels() -> Vec<CoreLevel> {
     [("Super", 2), ("Performance", 4)]
@@ -46,15 +48,35 @@ fn a_height_names_the_core_whose_row_it_is_in() {
 }
 
 #[test]
-fn a_busier_core_is_brighter() {
-    // Goal: brightness alone orders two stretches, and a core at rest still shows.
-    // Method: the color at each tenth, whose channels rise together.
-    let colors: Vec<_> = (0..=10_u8)
-        .map(|tenth| core_color(f32::from(tenth) * 10.0))
+fn a_busier_core_goes_from_green_over_yellow_to_red() {
+    // Goal: the color alone says how busy a core was. Method: the hue of each tenth, which falls
+    // from that of green to that of red.
+    let hues: Vec<_> = (0..=10_u8)
+        .map(|tenth| hue(core_color(f32::from(tenth) * 10.0)))
         .collect();
 
-    assert!(colors.is_sorted());
-    assert_eq!(colors[0], 0x002c_3039);
-    assert_eq!(colors[10], 0x00ae_b5c3);
-    assert_eq!(core_color(140.0), colors[10]);
+    assert!(hues.is_sorted_by(|calmer, busier| calmer > busier));
+    assert!(hues[0] > 120.0);
+    assert!((40.0..60.0).contains(&hues[5]));
+    assert!(hues[10] < 10.0);
+    assert_eq!(core_color(140.0), core_color(100.0));
+}
+
+#[test]
+fn a_core_at_rest_stands_out_from_one_nobody_read() {
+    // Goal: a missing reading never looks like a core at rest. Method: compare the color of a core
+    // at rest with the module, which shows where no reading was taken.
+    assert!(contrast(core_color(0.0), ink::MODULE) >= GRAPHIC_RATIO);
+}
+
+/// The hue of a color that is no gray and in which blue never leads, in degrees from red.
+fn hue(color: u32) -> f32 {
+    let [_, red, green, blue] = color.to_be_bytes().map(f32::from);
+    let spread = red.max(green) - red.min(green).min(blue);
+    assert!(blue < red.max(green));
+    if red > green {
+        60.0 * (green - blue) / spread
+    } else {
+        120.0 + 60.0 * (blue - red) / spread
+    }
 }

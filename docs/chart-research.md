@@ -751,12 +751,13 @@ things follow, the last two by inference:
    ("approved"), after asking for "something that feels like a well-built Datadog dashboard".
    [The board](../desktop/src/live_board_view.rs) keeps Decisions 1 to 4 and changes what a chart
    needs when fourteen others stand beside it.
-   - Color names an App or a direction and nothing else. A chart of the Mac's parts is white and
-     gray. The owner could not follow charts without names beside their colors, so every stack
-     names its largest layers under it and every one under the pointer.
+   - A full color names an App. A line of the whole Mac is white or gray, and what comes in, goes
+     out or makes up a whole of the Mac is a steel blue, which no App has. The owner could not
+     follow charts without names beside their colors, so every stack names its largest layers under
+     it and every one under the pointer.
    - The parts of one whole of the Mac, such as what memory holds, stack as the approved prototype
      drew them. As lines, locked and compressed memory lay almost on each other, a look the owner
-     had rejected. The third layer alone is amber, so that it shows between two grays.
+     had rejected. The third layer alone is yellow, so that it shows between two blues.
    - A chart by App is a stack of opaque layers with the whole Mac's reading as its top line. What
      no App accounts for is a layer of its own, so the stack never leaves part of the Mac out
      unsaid. The top line, the heading, the Data table's highest reading and a held second always
@@ -791,11 +792,15 @@ things follow, the last two by inference:
      The state each row spends most of its time in is dark, so the others stand out. A missed second
      stays empty. Of a span of seconds a row shows the highest state reached, as in the glossary's
      Point, but the battery's states don't rank, so its row shows the span's own reading.
-   - Every core has a row of cells, one for each span the chart's plot has room for, as bright as the
-     core was busy in it. Eighteen crossing lines could not be told apart, and their mean hides the
-     one core a program keeps full, which is why Gregg draws such readings as a heat map. A core at
-     rest is still lighter than the module, so that it never looks like a missing reading, whose
-     cell stays empty. A core's exact reading is under the pointer.
+   - Every core has a row of cells, one for each span the chart's plot has room for, which go from
+     green over yellow to red as the core was busier in it. Cells told apart by brightness alone
+     said less to the owner, who asked for these back on 2026-12-27 ("those convey the information
+     way better than just brightness"). The green of a core at rest is darker than every color of a
+     busy one, so that a reader who confuses the hues still tells them apart. Eighteen crossing
+     lines could not be told apart, and their mean hides the one core a program keeps full, which is
+     why Gregg draws such readings as a heat map. A core at rest is a dark green three times as
+     light as the module, so that it never looks like a missing reading, whose cell stays empty. A
+     core's exact reading is under the pointer.
    - A graph a description adds may split programs or single processes. They take pale tints of
      the Apps' colors, since a full color on a board names an App. Grays were tried first and
      could not be told apart in the legend. The owner has not judged the tints yet.
@@ -874,10 +879,23 @@ things follow, the last two by inference:
      App takes the color that shows least on the page and never one its layer would touch, and
      nobody's changes once given. It keeps clear of the ten that read most in its graph, which the
      key and the table name. Keeping clear of the ten that stood highest left an App that works all
-     day, such as `WindowServer`, to share its color with the tools of a build. Before, two Apps that shared a color and met in a chart made one
-     of them move, and on 2026-12-25 five pages over ten ranges changed an App's color 13 times,
-     Brave Browser's among three. Ten colors were too few. The second ten are deeper shades, at
-     least 17 apart by CIEDE2000 from each other and from the first, whose closest two are 13 apart.
+     day, such as `WindowServer`, to share its color with the tools of a build. Before, two Apps
+     that shared a color and met in a chart made one of them move, and on 2026-12-25 five pages over
+     ten ranges changed an App's color 13 times, Brave Browser's among three. Ten colors were too
+     few.
+   - The twenty colors follow the sets of Grafana and Datadog, whose graphs the owner finds "more
+     pleasant" than the first set here (2026-12-27).
+     [Grafana's](https://github.com/grafana/grafana/blob/main/packages/grafana-data/src/themes/createVisualizationColors.ts)
+     is six hues in three shades each, and [Datadog's Consistent
+     set](https://docs.datadoghq.com/dashboards/guide/widget_colors/) is twenty colors that each
+     stay with one name for good, as an App's does here. The first set had browns and olives among
+     its second ten, which made every busy stretch muddy. Now a clear color of each hue comes first
+     and then its lighter and deeper ones, with no brown, no olive and no full red. Read by
+     CIEDE2000, no two are closer than 13.6, where Grafana's come within 6.2 of each other and
+     Datadog's within 7.1. Others were tried on the same recorded minutes on 2026-12-28. Datadog's
+     own set gave a large App a crimson that read as an alarm, Grafana's holds two full reds, and a
+     set as strong as the screen allows read as neon. Areas a third darker than their lines, as
+     Grafana often draws them, turned the yellow to mustard and thin layers to mush.
    - An App too low for a layer is gray, summed with what no App accounts for. A higher bar than one
      point was tried and let an App turn from gray to color where it had drawn a band one could see.
    - A chart keeps its pictures until a point it does not hold is about to come into view, so over

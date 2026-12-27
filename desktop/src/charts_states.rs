@@ -16,7 +16,7 @@ const HIGHEST: u32 = 0x00ff_5a4d;
 /// A state that is worth telling apart and is no warning. A bar of it may fill the whole row for
 /// hours, so it stands only a step over the calm one.
 const WORKING: u32 = 0x0048_5063;
-const DRAWN: u32 = 0x00b8_975a;
+const DRAWN: u32 = 0x00c9_a13c;
 const NAME_ON_DARK: u32 = 0x00c3_c7d0;
 const NAME_ON_BRIGHT: u32 = 0x0014_1518;
 /// The room between two rows.
