@@ -367,15 +367,19 @@ impl LiveDashboard {
             )
     }
 
-    fn settings_retention_description(&self) -> &'static str {
+    /// What the page says under the name of the setting.
+    pub(crate) fn settings_retention_description(&self) -> &'static str {
         if self.settings.retention.reading.is_some() {
             "Reading how long the recording keeps its readings…"
         } else if self.native.busy() {
             "This cannot change while a recording opens."
-        } else if self.settings_retention_changeable() {
-            "Older readings are deleted, and cannot be brought back."
-        } else {
+        } else if !self.settings_retention_changeable() {
             "Set for the recording you opened, which Flightdeck never changes."
+        } else if self.settings.retention.stated().seconds() > RetentionUnit::Days.seconds() {
+            "Every second for a day, then ten-second averages and peaks. Older readings are \
+            deleted for good."
+        } else {
+            "Older readings are deleted, and cannot be brought back."
         }
     }
 

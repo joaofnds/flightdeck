@@ -31,6 +31,7 @@ use crate::live_dashboard::{LOADING, LiveDashboard};
 use crate::live_dashboards::{DASHBOARDS, Left, Shipped};
 use crate::live_graphs::{Dashboard, shipped};
 use crate::live_icons::{Icon, icon};
+use crate::live_let_go::{PROCESSES_LET_GO, processes_kept_since};
 use crate::live_projection::{
     AppKeyed, BoardApp, BoardTable, Opened, TableList, TableListed, owner_name,
 };
@@ -525,7 +526,9 @@ impl LiveDashboard {
             return format!("{AVERAGES}, {}", board_span_text(span));
         }
 
-        match table.and_then(|table| table.second) {
+        // A second held stands there even where the recording keeps no row of it.
+        let named = || self.shown_second().filter(|_| self.board_second_named());
+        match table.map_or_else(named, |table| table.second) {
             Some(second) => format!("at {}", clock(second, true)),
             // The bar over it gives the range.
             None => format!("range {AVERAGES}"),
@@ -534,8 +537,8 @@ impl LiveDashboard {
 
     /// Why the table has no row, none where it has some.
     pub(crate) fn board_table_notice(&self) -> Option<String> {
-        if self.files_board_processes_too_many() {
-            return Some("Too many processes ran here to list. Try a shorter range.".into());
+        if let Some(unlisted) = self.files_board_processes_unlisted() {
+            return Some(unlisted.words().into());
         }
         let state = &self.board.table;
         let listed = self.files_board_table().and_then(|table| {
@@ -650,7 +653,11 @@ impl LiveDashboard {
             .filter_map(|row| {
                 match row.shows {
                     Shows::Awaited => {
-                        return Some(board_table_awaited(row.depth).into_any_element());
+                        return Some(board_table_words(row.depth, LOADING).into_any_element());
+                    }
+                    Shows::LetGo(first) => {
+                        let words = let_go_words(first);
+                        return Some(board_table_words(row.depth, words).into_any_element());
                     }
                     Shows::Search => return Some(self.board_table_search(widths, cx)),
                     Shows::App | Shows::Every(..) | Shows::Under(..) | Shows::Rest(_) => {}
@@ -812,8 +819,9 @@ impl LiveDashboard {
         let listed = self.board_table_listed();
         let names = listed.iter().map(|row| {
             let name = match row.shows {
-                Shows::Search => "Search",
-                _ => row.owner(table).map_or(LOADING, |owner| &owner.name),
+                Shows::Search => "Search".into(),
+                Shows::LetGo(first) => let_go_words(first),
+                _ => row.owner(table).map_or(LOADING, |owner| &owner.name).into(),
             };
             format!("{}{name}", "- ".repeat(row.depth))
         });
@@ -1011,6 +1019,10 @@ fn table_row_report(row: &TableRow, table: &BoardTable, asked: &TableListed) -> 
         "process": row.process(table).as_ref().map(Wanted::word),
         "awaited": row.shows == Shows::Awaited,
         "searches": row.shows == Shows::Search,
+        "let_go": match row.shows {
+            Shows::LetGo(first) => Some(let_go_words(first)),
+            _ => None,
+        },
     });
     let Some(owner) = row.owner(table) else {
         return said;
@@ -1086,8 +1098,8 @@ fn row_color(list: TableList, owner: &BoardApp) -> u32 {
     color.map_or(ink::OTHER_APPS, charts::color)
 }
 
-/// The row under one opened while what ran in it is still being read.
-fn board_table_awaited(depth: usize) -> Div {
+/// The row under one opened that says `words` in place of what ran in it.
+fn board_table_words(depth: usize, words: impl Into<gpui::SharedString>) -> Div {
     div()
         .w_full()
         .h(px(ROW_HEIGHT))
@@ -1095,7 +1107,13 @@ fn board_table_awaited(depth: usize) -> Div {
         .flex()
         .items_center()
         .text_color(rgb(ink::LABEL))
-        .child(LOADING)
+        .child(words.into())
+}
+
+/// What the row says under one opened whose processes the recording keeps from `first` on, or none
+/// of.
+fn let_go_words(first: Option<u64>) -> String {
+    first.map_or_else(|| PROCESSES_LET_GO.into(), processes_kept_since)
 }
 
 /// The room before the name of a row, which grows with the rows opened over it.

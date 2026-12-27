@@ -19,6 +19,7 @@ use crate::charts::paint_time_grid;
 use crate::live_board::ink;
 use crate::live_board_table::rows_fade;
 use crate::live_controls::{Ground, Lit, surface, whole_parts};
+use crate::live_let_go::{PROCESSES_LET_GO, processes_kept_since};
 use crate::live_projection::app_name;
 use crate::live_projection::files_projection::AppColors;
 use num_traits::ToPrimitive;
@@ -105,7 +106,15 @@ impl Inspection {
         if self.long && !self.found() {
             return SEARCHING.into();
         }
-        results_caption(&listed.matches, &listed.text)
+        let caption = results_caption(&listed.matches, &listed.text);
+        let Some(first) = listed.kept_from else {
+            return caption;
+        };
+        if first >= self.seconds.end {
+            return PROCESSES_LET_GO.into();
+        }
+        let sentence = if caption.ends_with('.') { " " } else { ". " };
+        format!("{caption}{sentence}{}.", processes_kept_since(first))
     }
 
     /// Whether the results ran at different times, which those of one held second cannot have.

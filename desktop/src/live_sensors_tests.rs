@@ -1,6 +1,7 @@
 use recording_files::read::{Temperature, Temperatures};
 
 use super::{sensors, sensors_detail};
+use crate::live_let_go::SENSORS_LET_GO;
 
 fn sensor(key: [u8; 4], celsius: Option<f32>) -> Temperature {
     Temperature {
@@ -51,7 +52,7 @@ fn the_heading_says_what_is_missing_from_the_list() {
         sensor(*b"Tp01", Some(60.0)),
     ]);
     assert_eq!(
-        sensors_detail(Some(&whole), "now"),
+        sensors_detail(Some(&whole), ("now", false)),
         "2 now, the hottest first"
     );
 
@@ -59,8 +60,9 @@ fn the_heading_says_what_is_missing_from_the_list() {
     faulty.complete = false;
     faulty.age_ns = 8_400_000_000;
     assert_eq!(
-        sensors_detail(Some(&faulty), "at the end"),
+        sensors_detail(Some(&faulty), ("at the end", false)),
         "2 at the end, the hottest first, 1 without a reading, some left out, read 8 s before"
     );
-    assert_eq!(sensors_detail(None, "now"), "No reading");
+    assert_eq!(sensors_detail(None, ("now", false)), "No reading");
+    assert_eq!(sensors_detail(None, ("now", true)), SENSORS_LET_GO);
 }

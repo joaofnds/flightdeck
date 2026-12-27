@@ -30,7 +30,7 @@ impl LiveDashboard {
         let survey = self.files_board_temperatures();
         // Before the first reading the module says nothing, as the graphs do.
         let detail = if self.files_summary().is_some() {
-            sensors_detail(survey, &self.board_readouts_when())
+            self.sensors_said()
         } else {
             String::new()
         };
@@ -48,6 +48,13 @@ impl LiveDashboard {
         self.board_cells(cells, width, cx)
     }
 
+    /// What the module says of the sensors together.
+    fn sensors_said(&self) -> String {
+        let when = self.board_readouts_when();
+        let let_go = self.readouts_span().is_some();
+        sensors_detail(self.files_board_temperatures(), (&when, let_go))
+    }
+
     /// What the module says, for a command that reads it, null where the page has none.
     #[cfg(feature = "automation")]
     pub(super) fn sensors_report(&self) -> serde_json::Value {
@@ -60,7 +67,7 @@ impl LiveDashboard {
             .map(|(name, reading)| serde_json::json!({"name": name, "reading": reading}))
             .collect::<Vec<_>>();
         serde_json::json!({
-            "detail": sensors_detail(survey, &self.board_readouts_when()),
+            "detail": self.sensors_said(),
             "sensors": listed,
         })
     }

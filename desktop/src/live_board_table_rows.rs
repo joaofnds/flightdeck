@@ -1,7 +1,7 @@
 //! Which rows the board's table lists: the Apps, every program or every process, and under each row
 //! opened the programs or the processes that ran in it. It draws nothing.
 use recording_files::apps::KeyKind;
-use recording_files::read::OwnerProcess;
+use recording_files::read::{By, OwnerProcess};
 
 use crate::live_board::Sort;
 use crate::live_dashboard::Wanted;
@@ -36,6 +36,9 @@ pub(crate) enum Shows {
     Rest(Box<BoardApp>),
     /// What ran under a row opened, which no read has brought yet.
     Awaited,
+    /// That the recording let go of processes under the row opened: of them all, or of those before
+    /// the wall second given.
+    LetGo(Option<u64>),
     /// The way to the processes too small for the list of them, and those it finds none of.
     Search,
 }
@@ -190,6 +193,12 @@ impl Listed<'_> {
             let together = BoardApp::together(sum_name(&rest), &rest);
             rows.push(stands(Shows::Rest(Box::new(together))));
         }
+        if opened.by() == By::Process
+            && let Some(from) = self.table.processes_from
+            && (every || !rows.is_empty())
+        {
+            rows.push(stands(Shows::LetGo((!owners.is_empty()).then_some(from))));
+        }
         rows
     }
 }
@@ -212,7 +221,7 @@ impl TableRow {
             Shows::Every(list, index) => table.owners(*list)?.get(*index),
             Shows::Under(opened, index) => table.opened.get(opened)?.get(*index),
             Shows::Rest(sum) => Some(sum),
-            Shows::Awaited | Shows::Search => None,
+            Shows::Awaited | Shows::LetGo(_) | Shows::Search => None,
         }
     }
 
@@ -232,6 +241,7 @@ impl TableRow {
             | Shows::Under(Opened::Program { .. }, _)
             | Shows::Rest(_)
             | Shows::Awaited
+            | Shows::LetGo(_)
             | Shows::Search => return None,
         };
         // The rows under an App of one program are its processes, and those macOS refuses are

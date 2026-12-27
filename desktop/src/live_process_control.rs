@@ -5,11 +5,11 @@ use recording_files::read::incident::search::{Matches, Member};
 use serde_json::{Value, json};
 
 use super::{
-    Body, Card, Detail, Inspection, LifetimeAmount, LiveDashboard, MINIMUM_REASON, NO_READING,
-    SEARCHING, counter_values_texts, duration, group_name, owner_name, placement_labels,
-    placement_split, process_memory, process_summary_disk, process_summary_minimum,
-    process_summary_power, process_summary_ran, process_summary_rate, process_summary_status,
-    process_summary_time, process_summary_total,
+    Body, Card, Detail, Inspection, LifetimeAmount, LiveDashboard, MINIMUM_REASON, SEARCHING,
+    counter_values_texts, duration, group_name, owner_name, placement_labels, placement_split,
+    process_memory, process_summary_disk, process_summary_minimum, process_summary_power,
+    process_summary_ran, process_summary_rate, process_summary_status, process_summary_time,
+    process_summary_total,
     results::{result_color, result_row_context, result_row_use},
     time_exact,
 };
@@ -27,7 +27,7 @@ impl LiveDashboard {
 
         let mut report = json!({
             "interval": panel.interval(),
-            "newest_hour_alone": panel.newest_alone,
+            "newest_hour_alone": panel.newest_alone(),
             "search": panel.text,
             "controls": panel.report_controls(),
             "notice": null,
@@ -36,7 +36,7 @@ impl LiveDashboard {
             "detail": null,
         });
         match panel.body() {
-            Body::NoReading => report["notice"] = json!(NO_READING),
+            Body::NoReading(notice) => report["notice"] = json!(notice),
             Body::Failed(reason) => report["notice"] = json!(reason),
             Body::Results(listed) => {
                 report["caption"] = json!(panel.results_caption(listed));

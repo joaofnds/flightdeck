@@ -282,6 +282,13 @@ impl Question {
         self.name.is_none() && self.executable.is_none() && self.pid.is_none()
     }
 
+    /// Whether only the rows of single seconds answer it, which a recording keeps for a day under a
+    /// longer retention period, since its hour and day files keep no sums of what it asks.
+    #[must_use]
+    pub fn asks_rows(&self) -> bool {
+        self.saved().is_none()
+    }
+
     /// Whose saved sums answer it, none where a file keeps no sums of one of its measures, its
     /// owners or its seconds. Its measures then all come from the rows, since they take one pass
     /// together.

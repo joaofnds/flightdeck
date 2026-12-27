@@ -3,7 +3,7 @@
 use std::ops::Range;
 use std::path::PathBuf;
 
-use gpui::{Entity, TestAppContext, VisualTestContext};
+use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
 use recording_files::directory::Directory;
 use recording_files::lifecycle::{
     InProcessBuild, Outcome, Recording, Run, Sealer, Shared, no_steps,
@@ -17,15 +17,20 @@ use super::recordings::{app_process, cpu, two_apps};
 use super::tests::{
     HOUR_SECONDS, MORNING, SECOND_NS, graph_reading, temperature_shown, window_from_files_on,
 };
-use crate::chart_axes::interval_text;
+use crate::chart_axes::{clock, interval_text};
 use crate::live_board_bar::board_span_text;
 use crate::live_dashboard::LiveDashboard;
 use crate::live_dashboard::input_tests::close_dashboard_window;
 use crate::live_dashboards::EVERYTHING_ROUTE;
+use crate::live_graphs::Dashboard;
 use crate::live_hover::Target;
+use crate::live_let_go::{
+    HIGHEST_LET_GO, PROCESSES_LET_GO, SENSORS_LET_GO, SPLIT_LET_GO, processes_kept_since,
+};
 use crate::live_projection::files_projection::tests::{
     appender_start, files_value, recording_path, tick_at,
 };
+use crate::live_projection::{Opened, TableList};
 use crate::live_simple::SIMPLE_ROUTE;
 use crate::time_range;
 
@@ -85,14 +90,14 @@ fn let_go(recording: &Recording) {
         boot: 1,
         shared: Shared::new(),
     };
-    let clock = |second: u64| ClockReading {
+    let reading = |second: u64| ClockReading {
         boot: 1,
         continuous_ns: (second - FIRST) * SECOND_NS,
         wall_ns: second * SECOND_NS,
     };
-    let first = clock(NOW - DAY_SECONDS + HOUR_SECONDS);
+    let first = reading(NOW - DAY_SECONDS + HOUR_SECONDS);
     let mut sealer = Sealer::start(recording, run, InProcessBuild, &first, &mut no_steps).unwrap();
-    sealer.pass(&clock(NOW), &mut no_steps).unwrap();
+    sealer.pass(&reading(NOW), &mut no_steps).unwrap();
 }
 
 /// The dashboard over wall seconds `first` to before `end` of that recording.
@@ -122,6 +127,16 @@ impl Page {
         self.context.run_until_parked();
     }
 
+    /// Searches for every process, and gives what the search says.
+    fn searched(&mut self) -> serde_json::Value {
+        let page = self.page.clone();
+        self.context.update(|window, cx| {
+            page.update(cx, |page, cx| page.find_every_process(None, window, cx));
+        });
+        self.context.run_until_parked();
+        self.of(LiveDashboard::process_report)
+    }
+
     fn of<R>(&self, read: impl FnOnce(&LiveDashboard) -> R) -> R {
         self.page.read_with(&self.context, |page, _| read(page))
     }
@@ -134,6 +149,21 @@ impl Page {
         self.page
             .update(&mut self.context, |page, cx| page.pin_target(target, cx));
         self.context.run_until_parked();
+    }
+
+    /// Lists every process in the table, and gives what it says and which second or span it is of.
+    fn processes(&mut self) -> (Vec<String>, Option<String>, String) {
+        self.page.update(&mut self.context, |page, cx| {
+            page.board_list(TableList::Processes, cx);
+        });
+        self.context.run_until_parked();
+        self.of(|page| {
+            (
+                page.board_table_names(),
+                page.board_table_notice(),
+                page.board_table_note(),
+            )
+        })
     }
 
     fn close(mut self) {
@@ -233,6 +263,31 @@ fn a_second_held_in_an_hour_let_go_shows_the_averages_of_its_ten(cx: &mut TestAp
 }
 
 #[gpui::test]
+fn the_processes_of_an_hour_let_go_say_that_they_are_kept_for_a_day(cx: &mut TestAppContext) {
+    // Goal: a list with no process says why, and one of part of a range says of which part.
+    // Method: list the processes of the minute let go, of a second of it, and of both minutes.
+    let kept = NEXT_HOUR..NEXT_HOUR + 60;
+    let mut page = Page::over(cx, "let-go-processes", FIRST..NEXT_HOUR);
+
+    let (names, notice, _) = page.processes();
+    assert_eq!((names, notice.as_deref()), (vec![], Some(PROCESSES_LET_GO)));
+    page.hold(Target::of_second(FIRST + 27));
+    let (names, notice, note) = page.processes();
+    assert_eq!((names, notice.as_deref()), (vec![], Some(PROCESSES_LET_GO)));
+    assert_eq!(note, format!("at {}", clock(FIRST + 27, true)));
+    page.close();
+
+    let mut page = Page::over(cx, "let-go-processes-part", FIRST..NEXT_HOUR + 60);
+    let (names, notice, note) = page.processes();
+    assert_eq!(
+        (names, notice),
+        (vec!["steady".into(), "Search".into()], None)
+    );
+    assert_eq!(note, format!("averages, {}", board_span_text(&kept)));
+    page.close();
+}
+
+#[gpui::test]
 fn the_simple_page_says_what_ten_seconds_let_go_averaged(cx: &mut TestAppContext) {
     // Goal: the page in words tells of a second past its first day as it does of one of today, and
     // never as if it had read that second alone.
@@ -254,4 +309,139 @@ fn the_simple_page_says_what_ten_seconds_let_go_averaged(cx: &mut TestAppContext
     );
     assert_eq!(split, (Some("Steady".into()), vec![("steady".into(), 1.0)]));
     page.close();
+}
+
+#[gpui::test]
+fn an_app_opened_in_an_hour_let_go_says_why_it_lists_no_process(cx: &mut TestAppContext) {
+    // Goal: an opened program never stands over nothing, and one whose processes are kept for part
+    // of the range says from when, since its own reading is of all of it.
+    // Method: open Steady and its one program over the minute let go and over both minutes.
+    let since = processes_kept_since(NEXT_HOUR);
+    let cases = [
+        (FIRST..NEXT_HOUR, vec![PROCESSES_LET_GO]),
+        (FIRST..NEXT_HOUR + 60, vec!["PID 100", &since]),
+    ];
+
+    for (index, (seconds, under)) in cases.into_iter().enumerate() {
+        let mut page = Page::over(cx, &format!("let-go-opened-{index}"), seconds);
+        let app = page.of(|page| page.files_board_table().unwrap().apps[0].key.clone());
+        page.page.update(&mut page.context, |page, cx| {
+            let program = Opened::Program {
+                app: Some(app.clone()),
+                executable: b"steady".to_vec(),
+            };
+            page.board_open(&Opened::App(app), cx);
+            page.board_open(&program, cx);
+        });
+        page.context.run_until_parked();
+
+        let names = page.of(LiveDashboard::board_table_names);
+        let under = under.into_iter().map(|name| format!("- - {name}"));
+        let expected = ["Steady".into(), "- steady".into()];
+        assert_eq!(names, expected.into_iter().chain(under).collect::<Vec<_>>());
+        page.close();
+    }
+}
+
+#[gpui::test]
+fn what_ten_seconds_leave_out_says_that_it_is_kept_for_a_day(cx: &mut TestAppContext) {
+    // Goal: a graph of what the averages keep nothing of never says that the Mac did none of it,
+    // and one they do keep draws on.
+    // Method: list the processes of the minute kept for Steady's, show page faults by App, wakeups
+    // by App and the sensors over the minute let go, then follow that process there and over both.
+    let described = serde_json::json!({
+        "graphs": [
+            {"id": "faults", "title": "Page faults", "reading": "faults", "by": "app"},
+            {"id": "wakeups", "title": "Idle wakeups", "reading": "idle_wakeups", "by": "app"},
+        ],
+        "modules": [
+            {"show": "faults", "column": 0, "row": 0, "columns": 6, "rows": 4},
+            {"show": "wakeups", "column": 6, "row": 0, "columns": 6, "rows": 4},
+            {"show": "sensors", "column": 0, "row": 4, "columns": 12, "rows": 4},
+        ],
+    });
+    let nothing = serde_json::Value::Null;
+    let mut page = Page::over(cx, "let-go-notices", NEXT_HOUR..NEXT_HOUR + 60);
+    page.processes();
+    let process = page.of(|page| {
+        let table = page.files_board_table().unwrap();
+        table.owners(TableList::Processes).unwrap()[0].key.clone()
+    });
+
+    page.page.update(&mut page.context, |page, cx| {
+        page.board_show(Dashboard::described(&described.to_string()).unwrap(), cx);
+    });
+    page.show(FIRST..NEXT_HOUR);
+    page.of(|page| {
+        assert_eq!(chart_said(page, "faults")["notice"], SPLIT_LET_GO);
+        assert_eq!(chart_said(page, "wakeups")["notice"], nothing);
+        assert_eq!(page.board_report()["sensors"]["detail"], SENSORS_LET_GO);
+    });
+
+    page.page.update(&mut page.context, |page, cx| {
+        page.board_single(process, cx);
+    });
+    page.context.run_until_parked();
+    page.of(|page| assert_eq!(chart_said(page, "wakeups")["notice"], PROCESSES_LET_GO));
+
+    page.show(FIRST..NEXT_HOUR + 60);
+    page.of(|page| assert_eq!(chart_said(page, "wakeups")["notice"], nothing));
+    page.close();
+}
+
+#[gpui::test]
+fn a_search_past_the_first_day_says_how_far_back_processes_go(cx: &mut TestAppContext) {
+    // Goal: a user who looks for a process never reads that none ran where the recording no longer
+    // says.
+    // Method: open the search over the minute let go, over both minutes, over the one kept and at a
+    // second let go.
+    let since = processes_kept_since(NEXT_HOUR);
+    let cases = [
+        (FIRST..NEXT_HOUR, PROCESSES_LET_GO.into()),
+        (FIRST..NEXT_HOUR + 60, format!("1 process. {since}.")),
+        (NEXT_HOUR..NEXT_HOUR + 60, "1 process".into()),
+    ];
+    for (index, (seconds, caption)) in cases.into_iter().enumerate() {
+        let mut page = Page::over(cx, &format!("let-go-search-{index}"), seconds);
+        assert_eq!(page.searched()["caption"], caption);
+        page.close();
+    }
+
+    let mut page = Page::over(cx, "let-go-search-held", FIRST..NEXT_HOUR);
+    page.hold(Target::of_second(FIRST + 27));
+    let notice = "Single processes are kept for one day. Go back to pick a later second.";
+    assert_eq!(page.searched()["notice"], notice);
+    page.close();
+}
+
+#[gpui::test]
+fn the_data_table_says_that_an_app_s_highest_second_is_kept_for_a_day(cx: &mut TestAppContext) {
+    // Goal: a row without its highest reading says why, rather than send the user to zoom for it,
+    // while a line of the whole Mac still names its own.
+    // Method: open the Data table of the processor by App over the minute let go and over the one
+    // kept, and read the row of Steady and of the whole Mac, whose highest second is each tenth.
+    let cases = [
+        (FIRST..NEXT_HOUR, None, vec![HIGHEST_LET_GO]),
+        (NEXT_HOUR..NEXT_HOUR + 60, Some(NEXT_HOUR + 9), vec![]),
+    ];
+
+    for (index, (seconds, highest, notes)) in cases.into_iter().enumerate() {
+        let mut page = Page::over(cx, &format!("let-go-data-{index}"), seconds.clone());
+        let title = page.context.debug_bounds("board-title:board-cpu").unwrap();
+        page.context
+            .simulate_click(title.center(), Modifiers::none());
+        page.context.run_until_parked();
+
+        page.of(|page| {
+            let (_, table) = page.chart_inspector_shown().unwrap();
+            let highest_of = |name: &str| {
+                let row = table.iter().find(|row| row.cells[0] == name).unwrap();
+                row.place.map(|place| place.wall_second)
+            };
+            assert_eq!(highest_of("Steady"), highest);
+            assert_eq!(highest_of("Whole Mac"), Some(seconds.start + 9));
+            assert_eq!(page.chart_inspector_notes(), notes);
+        });
+        page.close();
+    }
 }

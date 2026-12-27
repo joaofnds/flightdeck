@@ -7,6 +7,7 @@ use recording_files::read::{Points, ReadingName};
 
 use super::board_owners::{Ranked, TOO_LARGE};
 use super::{ChosenBy, FilesChart, FilesError, shown_name};
+use crate::live_let_go::PROCESSES_LET_GO;
 use crate::live_projection::{BoardTable, TableList};
 
 /// Every process over the range and at the second the user holds, none where the table lists
@@ -18,19 +19,38 @@ pub(super) struct BoardProcesses {
     second: Option<(Held, Listed)>,
 }
 
-/// What a read of every process brought. One that would keep more than it may brings none, and the
-/// charts beside the list stay as they are.
+/// What a read of every process brought.
 #[derive(Clone, PartialEq)]
 enum Listed {
     Table(BoardTable),
+    Unlisted(ProcessesUnlisted),
+}
+
+/// Why the page lists no process, while the charts beside the list stay as they are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ProcessesUnlisted {
+    /// More ran than one read may keep.
     TooMany,
+    /// The recording let go of the processes there, which it keeps for a day.
+    LetGo,
+}
+
+impl ProcessesUnlisted {
+    pub(crate) fn words(self) -> &'static str {
+        match self {
+            Self::TooMany => "Too many processes ran here to list. Try a shorter range.",
+            Self::LetGo => PROCESSES_LET_GO,
+        }
+    }
 }
 
 impl Listed {
     fn of(read: Result<BoardTable, FilesError>) -> Result<Self, FilesError> {
         match read {
             Ok(table) => Ok(Self::Table(table)),
-            Err(FilesError::Read(refused)) if refused == TOO_LARGE => Ok(Self::TooMany),
+            Err(FilesError::Read(refused)) if refused == TOO_LARGE => {
+                Ok(Self::Unlisted(ProcessesUnlisted::TooMany))
+            }
             Err(error) => Err(error),
         }
     }
@@ -48,13 +68,16 @@ impl BoardProcesses {
     pub(super) fn table(&self, held: bool) -> Option<&BoardTable> {
         match self.listed(held)? {
             Listed::Table(table) => Some(table),
-            Listed::TooMany => None,
+            Listed::Unlisted(_) => None,
         }
     }
 
-    /// Whether more ran there than one read may keep.
-    pub(super) fn too_many(&self, held: bool) -> bool {
-        self.listed(held) == Some(&Listed::TooMany)
+    /// Why no process is listed there, none where some are or no read has brought them.
+    pub(super) fn unlisted(&self, held: bool) -> Option<ProcessesUnlisted> {
+        match self.listed(held)? {
+            Listed::Table(_) => None,
+            Listed::Unlisted(why) => Some(*why),
+        }
     }
 
     fn listed(&self, held: bool) -> Option<&Listed> {
@@ -80,7 +103,7 @@ impl FilesChart {
         let last = self.board.processes.range.take();
         let range = match last.filter(|(ranked, _)| *ranked == next) {
             Some(last) => last,
-            None => (next, Listed::of(self.read_processes_range((shown, end)))?),
+            None => (next, self.read_processes_range((shown, end))?),
         };
         Ok(BoardProcesses {
             range: Some(range),
@@ -91,16 +114,23 @@ impl FilesChart {
     fn read_processes_range(
         &mut self,
         (shown, end): (&Range<u64>, u64),
-    ) -> Result<BoardTable, FilesError> {
+    ) -> Result<Listed, FilesError> {
         let questions: Vec<_> = TableList::Processes.question().into_iter().collect();
-        let (points, seconds) = self.read_ranked(shown, 0, &questions)?;
-        // The span that is still filling ends past the newest second.
-        let seconds = seconds.start..seconds.end.min(end).max(seconds.start);
+        let (points, seconds) = match self.read_ranked(shown, 0, &questions) {
+            Ok(read) => read,
+            Err(error) => return Listed::of(Err(error)),
+        };
+        // The span that is still filling ends past the newest second, and the first hours may have
+        // let their processes go.
+        let end = seconds.end.min(end).max(seconds.start);
+        let first = points.let_go_until(&seconds).unwrap_or(seconds.start);
+        if first >= end && end > seconds.start {
+            return Ok(Listed::Unlisted(ProcessesUnlisted::LetGo));
+        }
+        let seconds = first..end;
         let span = (seconds != *shown).then_some(&seconds);
-        let colors = &self.app_colors;
-        colors
-            .process_table(&points, span)
-            .map_err(FilesError::Read)
+        let table = self.app_colors.process_table(&points, span);
+        Listed::of(table.map_err(FilesError::Read))
     }
 
     /// Every process at the second held, none where none is.
@@ -122,11 +152,11 @@ impl FilesChart {
             return Ok(Some(last));
         }
 
-        let listed = Listed::of(self.read_processes_held(&held))?;
+        let listed = self.read_processes_held(&held)?;
         Ok(Some((held, listed)))
     }
 
-    fn read_processes_held(&mut self, held: &Held) -> Result<BoardTable, FilesError> {
+    fn read_processes_held(&mut self, held: &Held) -> Result<Listed, FilesError> {
         let second = held.second;
         let questions = TableList::Processes.question_at(second).into_iter();
         let mut points = questions.fold(Points::new(&[]), Points::asking);
@@ -134,15 +164,20 @@ impl FilesChart {
         let reader = page.owners_reader.get();
         let seconds = second..second + 1;
         let read = match held.name {
-            Some(name) => reader.read_run_seconds(&page.recording, seconds, name.run, &mut points),
-            None => reader.read_seconds(&page.recording, seconds, &mut points),
+            Some(name) => {
+                reader.read_run_seconds(&page.recording, seconds.clone(), name.run, &mut points)
+            }
+            None => reader.read_seconds(&page.recording, seconds.clone(), &mut points),
         };
-        read.map_err(FilesError::Read)?;
+        if let Err(error) = read {
+            return Listed::of(Err(FilesError::Read(error)));
+        }
+        if points.count() == 0 && points.let_go_until(&seconds).is_some() {
+            return Ok(Listed::Unlisted(ProcessesUnlisted::LetGo));
+        }
         let name = shown_name(&points, Some(second), held.name);
-        let colors = &self.app_colors;
-        colors
-            .process_table_at(&points, (second, name))
-            .map_err(FilesError::Read)
+        let table = self.app_colors.process_table_at(&points, (second, name));
+        Listed::of(table.map_err(FilesError::Read))
     }
 }
 

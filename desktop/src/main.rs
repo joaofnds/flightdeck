@@ -30,6 +30,7 @@ mod live_hover;
 mod live_icons;
 mod live_inventory;
 mod live_launch;
+mod live_let_go;
 mod live_minutes;
 mod live_notices;
 mod live_plot;

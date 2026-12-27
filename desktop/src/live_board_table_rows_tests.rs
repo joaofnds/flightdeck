@@ -36,6 +36,7 @@ fn table(programs: Option<Vec<BoardApp>>) -> BoardTable {
         span: None,
         apps: vec![mail, owner(KeyKind::Bundle, "Notes", Some(1.0))],
         opened: BTreeMap::from_iter(opened),
+        processes_from: None,
         every: None,
     }
 }

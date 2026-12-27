@@ -28,9 +28,10 @@ use crate::live_board::{
 use crate::live_board_bar::board_span_text;
 use crate::live_board_format::{ChartFormat, Format};
 use crate::live_controls::{Ground, Lit};
-use crate::live_dashboard::{LOADING, LiveDashboard};
+use crate::live_dashboard::{LOADING, LiveDashboard, Wanted};
 use crate::live_dashboards::Shipped;
-use crate::live_graphs::{Drawing, Graph, NamedReading};
+use crate::live_graphs::{Drawing, Graph, NamedReading, Split};
+use crate::live_let_go::{PROCESSES_LET_GO, SPLIT_LET_GO};
 use crate::live_plot::{Look, Shown};
 use crate::live_projection::BOARD_PANELS_MAX;
 use crate::live_simple::Part;
@@ -359,9 +360,20 @@ impl LiveDashboard {
         if !self.board_unread(panel) {
             return None;
         }
+        if self.board_let_go(&panel.id) {
+            let alone = self.board_singled().and_then(Wanted::of);
+            let alone = alone.filter(|_| panel.board.alone);
+            return Some(alone.map_or(SPLIT_LET_GO, |_| PROCESSES_LET_GO));
+        }
         let absent = |line: &crate::data::Line| !line.absent.is_empty() && !line.unread();
         let absent = panel.lines.iter().any(absent);
         Some(if absent { NOT_RUNNING } else { "No readings" })
+    }
+
+    /// Whether the recording let go of what the graph `id` splits over some of the range shown.
+    fn board_let_go(&self, id: &str) -> bool {
+        let question = self.board_graphs().split(id).and_then(Split::question);
+        question.is_some_and(|question| question.asks_rows()) && self.files_rows_let_go()
     }
 
     fn board_chart(
@@ -539,7 +551,7 @@ impl LiveDashboard {
         };
         if self.board_averages() {
             let read = series.unread() || series.values.iter().any(Option::is_some);
-            return !series.absent.is_empty() && !read;
+            return !series.absent.is_empty() && !read && !self.board_let_go(&panel.id);
         }
         if let Some(now) = self.files_board_now(&panel.id, &series.name) {
             let newest = now.values.len().checked_sub(1);

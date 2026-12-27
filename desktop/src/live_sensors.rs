@@ -1,6 +1,8 @@
 //! What every temperature sensor of the Mac read at one second, in words. It draws nothing.
 use recording_files::read::{Temperature, Temperatures};
 
+use crate::live_let_go::SENSORS_LET_GO;
+
 /// How long before the second it stands for a list of temperatures may have been read and still
 /// count as read at it.
 const AGE_NS_MAX: u64 = 1_000_000_000;
@@ -24,10 +26,14 @@ pub(crate) fn sensors(survey: &Temperatures) -> impl Iterator<Item = (String, St
     })
 }
 
-/// How many sensors there are and what of them is missing, at the second `when` names.
-pub(crate) fn sensors_detail(survey: Option<&Temperatures>, when: &str) -> String {
+/// How many sensors there are and what of them is missing, at the second `when` names, which the
+/// recording has let go of where that is `let_go`.
+pub(crate) fn sensors_detail(
+    survey: Option<&Temperatures>,
+    (when, let_go): (&str, bool),
+) -> String {
     let Some(survey) = survey else {
-        return "No reading".into();
+        return if let_go { SENSORS_LET_GO } else { "No reading" }.into();
     };
     let count = survey.readings.len();
     let unread = survey.readings.iter();

@@ -1154,6 +1154,7 @@ fn settings_opens_settings_and_page_answers_what_it_shows(cx: &mut TestAppContex
             "amount": 1,
             "unit": "Days",
             "changeable": true,
+            "says": "Older readings are deleted, and cannot be brought back.",
             "question": null,
             "notice": null,
             "cleanup": null,
@@ -1218,7 +1219,7 @@ fn reduced_motion_leaves_the_readings_available(cx: &mut TestAppContext) {
 #[gpui::test]
 fn retention_keeps_readings_for_longer(cx: &mut TestAppContext) {
     // Goal: retention more adds one to the period's amount and saves it to the recording, as a
-    // press on the control after the amount does.
+    // press on the control after the amount does, and the page says what a day more keeps.
     // Method: open Settings over a recording that keeps the default period of a day, send
     // retention more, leave Settings and open it again, which reads the period the recording
     // holds, and read the period from page.
@@ -1232,6 +1233,11 @@ fn retention_keeps_readings_for_longer(cx: &mut TestAppContext) {
     let retention = harness.driver.page()["settings"]["retention"].clone();
     assert_eq!(retention["period"], "2 days");
     assert_eq!(retention["amount"], 2);
+    let says = retention["says"].as_str().unwrap();
+    assert!(
+        says.starts_with("Every second for a day, then ten-second averages and peaks."),
+        "{says}"
+    );
     harness.teardown();
 }
 
@@ -1294,6 +1300,7 @@ fn retention_states_the_period_in_a_unit(cx: &mut TestAppContext) {
             "amount": 24,
             "unit": "Hours",
             "changeable": true,
+            "says": "Older readings are deleted, and cannot be brought back.",
             "question": null,
             "notice": null,
             "cleanup": null,
@@ -1366,6 +1373,7 @@ fn retention_refuses_the_period_of_an_opened_recording(cx: &mut TestAppContext) 
             "amount": 1,
             "unit": "Days",
             "changeable": false,
+            "says": "Set for the recording you opened, which Flightdeck never changes.",
             "question": null,
             "notice": null,
             "cleanup": null,

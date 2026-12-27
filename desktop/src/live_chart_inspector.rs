@@ -15,6 +15,7 @@ use crate::live_board_format::{ChartFormat, reads_little};
 use crate::live_board_table::rows_fade;
 use crate::live_controls::{Ground, Lit, action};
 use crate::live_dashboard::LiveDashboard;
+use crate::live_let_go::HIGHEST_LET_GO;
 use crate::live_projection::{BOARD_PANELS_MAX, CHART_LINES_MAX};
 use crate::live_still::Still;
 use crate::time_range::Range;
@@ -310,8 +311,8 @@ impl LiveDashboard {
             .summaries
             .iter()
             .any(|summary| summary.maximum_awaited);
-        if left_out && self.chart_inspector_long() {
-            notes.push("Zoom to an hour or less to find the highest of each row.".into());
+        if left_out {
+            notes.extend(self.chart_inspector_unsearched().map(str::to_owned));
         }
         let panel = chart_inspector_panel(&self.panels, &inspector.panel_id);
         if panel.is_some_and(|panel| owners_share_losses(panel)) {
@@ -321,11 +322,16 @@ impl LiveDashboard {
         notes
     }
 
-    /// Whether the range is one whose highest readings nobody looks up. Finding an owner's takes
-    /// every second of the range, which a range of more than an hour has too many of.
-    fn chart_inspector_long(&self) -> bool {
-        self.view_window()
-            .is_some_and(|view| view.span > crate::time_range::LOADED_SECONDS)
+    /// Why nobody looks the highest readings of the range up, none where a read does. Finding an
+    /// owner's takes every second of the range, which a range of more than an hour has too many of,
+    /// and which the recording keeps for a day.
+    fn chart_inspector_unsearched(&self) -> Option<&'static str> {
+        if self.files_seconds_let_go() {
+            return Some(HIGHEST_LET_GO);
+        }
+        let view = self.view_window()?;
+        (view.span > crate::time_range::LOADED_SECONDS)
+            .then_some("Zoom to an hour or less to find the highest of each row.")
     }
 
     /// The columns of the open table that say something, by their place in `CHART_DATA_HEADINGS`.
@@ -591,7 +597,7 @@ impl LiveDashboard {
     fn chart_inspector_rows(&self, panel: &Panel, inspector: &ChartInspector) -> Vec<ChartDataRow> {
         let format = self.board_chart_format(panel);
         let index = self.chart_inspection_index(panel);
-        let long = self.chart_inspector_long();
+        let unsearched = self.chart_inspector_unsearched().is_some();
         inspector
             .lines
             .iter()
@@ -601,7 +607,7 @@ impl LiveDashboard {
                 let partial = partial && !owners_share_losses(panel);
                 let selected = chart_data_reading((panel, line, format), value, partial);
                 let mut cells = chart_data_cells((panel, line, format), selected, summary);
-                if summary.maximum_awaited && !long {
+                if summary.maximum_awaited && !unsearched {
                     // It is on its way, so nothing has to be said of it.
                     cells[CHART_DATA_HIGHEST_COLUMN].clear();
                 }

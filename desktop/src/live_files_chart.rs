@@ -40,7 +40,7 @@ use crate::time_range::{Anchor, Range};
 use board_finer::Finer;
 use board_held::BoardHeld;
 use board_owners::BoardOwners;
-use board_processes::BoardProcesses;
+use board_processes::{BoardProcesses, ProcessesUnlisted};
 use board_programs::{BoardPrograms, ProgramsAsked};
 use board_rest::BoardRest;
 pub(super) use inspection::ProcessReads;
@@ -866,11 +866,11 @@ impl LiveDashboard {
         Some(self.files_chart_shown()?.table_listed.list)
     }
 
-    /// Whether the board lists every process where more ran than one read may keep.
-    pub(crate) fn files_board_processes_too_many(&self) -> bool {
+    /// Why the board lists no process, none where it lists some, others or none yet.
+    pub(crate) fn files_board_processes_unlisted(&self) -> Option<ProcessesUnlisted> {
         let listed = self.board_table_shows() == TableList::Processes;
-        let chart = self.files_chart_shown().filter(|_| listed);
-        chart.is_some_and(|chart| chart.board.processes.too_many(self.board_second_named()))
+        let chart = self.files_chart_shown().filter(|_| listed)?;
+        chart.board.processes.unlisted(self.board_second_named())
     }
 
     /// Whom the charts last read draw in which color, none before the files were read.
@@ -977,6 +977,23 @@ impl LiveDashboard {
     pub(crate) fn files_shown_name(&self) -> Option<ReadingName> {
         let name = self.reading_target()?.name()?;
         self.files_shown_span().is_none().then_some(name)
+    }
+
+    /// Whether the recording let go of some of the seconds of a range whose every second the charts
+    /// would read.
+    pub(crate) fn files_seconds_let_go(&self) -> bool {
+        self.files_chart_shown()
+            .is_some_and(|chart| chart.seconds_kept_from.is_some())
+    }
+
+    /// Whether the recording let go of rows of single seconds the charts asked for over some of the
+    /// range shown.
+    pub(crate) fn files_rows_let_go(&self) -> bool {
+        let chart = self.files_chart_shown();
+        chart.is_some_and(|chart| {
+            let let_go = chart.graphed().let_go_until(&chart.panels_seconds);
+            let_go.is_some()
+        })
     }
 
     /// The wall seconds what This Mac and its sensors read is the mean over, none where it is one
@@ -1343,6 +1360,9 @@ pub(super) struct Page {
     last_read: LastRead,
     /// When the tick took the newest reading the last read found, none where it found none.
     newest_wall_ns: Option<u64>,
+    /// The second the recording keeps the seconds of the charts' range from, where it let go of
+    /// some that the charts would read, so they read spans of ten seconds. None where it kept all.
+    seconds_kept_from: Option<u64>,
     latest_name: Option<ReadingName>,
     latest_values: Vec<(Line, Option<f32>)>,
     /// Read exact seconds for the readouts when a chart uses summaries
@@ -1541,6 +1561,7 @@ impl Page {
             opening_wake: false,
             last_read: LastRead::Pending,
             newest_wall_ns: None,
+            seconds_kept_from: None,
             latest_name: None,
             latest_values: Vec::new(),
             app_colors: AppColors::default(),
@@ -1770,7 +1791,8 @@ impl FilesChart {
         self.draw_panels_look(&mut panels);
         // Owner peaks need individual readings. A long overview stays
         // summarized until the reader narrows it to the inspection window.
-        if seconds.end - seconds.start <= crate::time_range::LOADED_SECONDS
+        if self.seconds_kept_from.is_none()
+            && seconds.end - seconds.start <= crate::time_range::LOADED_SECONDS
             && let Some(id) = self.page.inspected.as_deref()
             && let Some(chart) = apps.iter().find(|chart| chart.id() == id)
             && let Some(panel) = panels.iter_mut().find(|panel| panel.id == id)
@@ -2059,6 +2081,7 @@ impl FilesChart {
         let points = &self.page.points;
         let dense = points.count() > crate::data::LIVE_SAMPLE_LIMIT;
         let let_go = points.let_go_until(seconds);
+        self.page.seconds_kept_from = let_go.filter(|_| level == Level::Second);
         if level == Level::Second && (dense || let_go.is_some()) {
             level = Level::TenSeconds;
             first = self.read_files_at(level, (seconds, now_second), leader)?;

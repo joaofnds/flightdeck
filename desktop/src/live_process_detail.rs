@@ -13,7 +13,9 @@ use recording_files::read::incident::flow::{FLOWS_MAX, Report};
 use recording_files::read::incident::flow::{Flow, Interface, Transport};
 use recording_files::read::incident::search::{Group, Matches, Member};
 
-use super::{ConnectionPage, Detail, HeldSample, Inspection, Listed, LiveDashboard, Transfer};
+use super::{
+    ConnectionPage, Detail, HeldSample, Inspection, Listed, LiveDashboard, Transfer, Unsearched,
+};
 use crate::chart_axes::{clock, interval_text, other_day};
 use crate::charts::{BLUE, FOCUS_RING, ORANGE};
 use crate::live_board::{GAP, PAGE_PADDING, ink};
@@ -37,6 +39,7 @@ const UNKNOWN_APP: &str = "Unknown App";
 const FACT_LABEL_WIDTH: f32 = 112.0;
 const CARD_WIDTH: f32 = 380.0;
 const NO_READING: &str = "No reading at this second. Go back to pick another.";
+const HELD_LET_GO: &str = "Single processes are kept for one day. Go back to pick a later second.";
 /// What a search of a longer range than it reads says of the hour it covers.
 const NEWEST_HOUR: &str = "Only the newest hour of the range is searched. To search another \
                            hour, go back and drag across it on a graph, or hold a second.";
@@ -46,8 +49,8 @@ const READING_COUNTERS: &str = "Reading process counters…";
 
 /// What the page shows under the search's controls.
 enum Body<'panel> {
-    /// The held second has no reading to search.
-    NoReading,
+    /// The held second has no reading to search, as the notice says.
+    NoReading(&'static str),
     /// The read failed, for the reason given.
     Failed(String),
     Results(&'panel Listed),
@@ -97,9 +100,9 @@ impl LiveDashboard {
             .p(px(PAGE_PADDING))
             .gap(px(12.0))
             .child(header)
-            .children(panel.newest_alone.then(|| note(NEWEST_HOUR)));
+            .children(panel.newest_alone().then(|| note(NEWEST_HOUR)));
         body = match panel.body() {
-            Body::NoReading => body.child(note(NO_READING)),
+            Body::NoReading(notice) => body.child(note(notice)),
             Body::Failed(reason) => body.child(
                 div()
                     .flex()
@@ -328,10 +331,20 @@ impl Inspection {
         filters.child(self.field.clone())
     }
 
+    /// Whether the range shown is longer than a search reads, so it covers the newest hour alone.
+    fn newest_alone(&self) -> bool {
+        self.unsearched == Some(Unsearched::Older)
+    }
+
     /// What the page shows under the search's controls.
     fn body(&self) -> Body<'_> {
         if self.window.is_some() && self.held.is_none() {
-            return Body::NoReading;
+            let notice = if self.unsearched == Some(Unsearched::Held) {
+                HELD_LET_GO
+            } else {
+                NO_READING
+            };
+            return Body::NoReading(notice);
         }
         match (&self.listed, &self.error) {
             // The card says why its own read failed.

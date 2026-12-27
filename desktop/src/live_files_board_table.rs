@@ -35,6 +35,9 @@ pub struct BoardTable {
     pub apps: Vec<BoardApp>,
     /// What ran under each row opened in the table.
     pub opened: BTreeMap<Opened, Vec<BoardApp>>,
+    /// The wall second the recording keeps the processes under those rows from, where it let go of
+    /// some the readings are of: none where it keeps them all.
+    pub processes_from: Option<u64>,
     /// Every program or every process, whichever the read asked for, none where it asked for the
     /// Apps alone.
     pub every: Option<(TableList, Vec<BoardApp>)>,
@@ -71,7 +74,7 @@ pub enum Opened {
 
 impl Opened {
     /// What the rows under it are.
-    fn by(&self) -> By {
+    pub(crate) fn by(&self) -> By {
         match self {
             Self::App((KeyKind::Bundle, _)) => By::Executable,
             Self::App(_) | Self::Program { .. } => By::Process,
@@ -355,6 +358,13 @@ impl BoardTable {
                 table_owners(ranks, colors, &|owner| TableList::Apps.name(owner))
             }),
             opened,
+            processes_from: match read {
+                TableRead::Second(..) => None,
+                TableRead::Range(span) | TableRead::Span(_, span) | TableRead::Read(Some(span)) => {
+                    points.let_go_until(span)
+                }
+                TableRead::Read(None) => points.let_go_until(&(0..u64::MAX)),
+            },
             every: every.map(|every| (listed.list, listed.list.kept(every))),
         })
     }

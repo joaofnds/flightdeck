@@ -10,13 +10,13 @@ use std::time::Instant;
 use gpui::{AppContext, Context, Entity, Focusable, Window};
 use num_traits::ToPrimitive;
 use recording_files::ReadError;
-use recording_files::read::OwnerProcess;
 use recording_files::read::incident::flow::{self, Flow};
 use recording_files::read::incident::search::{MATCHES_BYTES_MAX, Matches, Member, search};
 use recording_files::read::incident::{
     INCIDENT_BYTES_MAX, Incident, LifetimeCPU, OPEN_CACHE_BYTES_MAX, Observation, Record,
     SampledCPU, Selection,
 };
+use recording_files::read::{OwnerProcess, Points, Reader};
 use recording_files::second::{
     DISK_READ_BYTES, DISK_WRITTEN_BYTES, ENERGY_NJ, FOOTPRINT_BYTES, NetworkBytes, RESIDENT_BYTES,
 };
@@ -90,8 +90,7 @@ struct Inspection {
     #[cfg(all(test, feature = "automation"))]
     test_flows: Option<Arc<Vec<Flow>>>,
     window: Option<Range<u64>>,
-    /// Whether the range shown is longer than a search reads, so it covers the newest hour alone.
-    newest_alone: bool,
+    unsearched: Option<Unsearched>,
     field: Entity<TextInput>,
     _subscription: gpui::Subscription,
     text: String,
@@ -114,6 +113,8 @@ struct Inspection {
 /// What the search for `text` found.
 struct Listed {
     matches: Rc<Matches>,
+    /// The second the recording keeps the processes searched from, none where it keeps them all.
+    kept_from: Option<u64>,
     text: String,
     /// How far the list is scrolled, from its top for each search.
     scroll: gpui::ScrollHandle,
@@ -277,7 +278,9 @@ enum Request {
 }
 
 enum Answer {
-    Found(Matches),
+    /// What a search found, and the second the recording keeps the processes searched from, none
+    /// where it let go of none of them.
+    Found(Matches, Option<u64>),
     Inspected(Box<Detail>),
     Retained,
     Changed(Result<Option<u64>, ReadError>),
@@ -343,7 +346,16 @@ struct Stretch {
     held: Option<ReadingName>,
     /// The range around a second held.
     window: Option<Range<u64>>,
-    newest_alone: bool,
+    unsearched: Option<Unsearched>,
+}
+
+/// What of the seconds the page shows a search leaves out.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Unsearched {
+    /// Those before the newest hour, since the range is longer than a search reads.
+    Older,
+    /// The second held, which the recording let go of.
+    Held,
 }
 
 fn searchable(seconds: &Range<u64>) -> bool {
@@ -399,22 +411,22 @@ impl LiveDashboard {
                 seconds: second..second.strict_add(1),
                 held: chart.displayed_reading(),
                 window: Some(range),
-                newest_alone: false,
+                unsearched: chart.readouts_span().map(|_| Unsearched::Held),
             });
         }
 
-        let newest_alone = !searchable(&range);
-        let first = if newest_alone {
-            range.end - crate::time_range::LOADED_SECONDS
+        let (first, unsearched) = if searchable(&range) {
+            (range.start, None)
         } else {
-            range.start
+            let first = range.end - crate::time_range::LOADED_SECONDS;
+            (first, Some(Unsearched::Older))
         };
         Some(Stretch {
             kept_from: chart.kept_from,
             seconds: first..range.end,
             held: None,
             window: None,
-            newest_alone,
+            unsearched,
         })
     }
 
@@ -473,7 +485,7 @@ impl LiveDashboard {
             seconds: stretch.seconds,
             held: stretch.held,
             window: stretch.window,
-            newest_alone: stretch.newest_alone,
+            unsearched: stretch.unsearched,
             field,
             _subscription: subscription,
             text,
@@ -656,7 +668,7 @@ impl ProcessReads {
             && let Some(panel) = &mut self.inspection
         {
             match result {
-                Ok(Some(Answer::Found(matches))) => panel.list(matches),
+                Ok(Some(Answer::Found(matches, kept_from))) => panel.list(matches, kept_from),
                 Ok(Some(Answer::Inspected(detail))) => panel.detail = Some(detail),
                 Ok(Some(Answer::Retained)) => return None,
                 Ok(Some(Answer::Changed(cutoff))) => {
@@ -692,8 +704,9 @@ impl Inspection {
         listed.is_some_and(|listed| listed.text == self.text)
     }
 
-    /// Lists `matches`, or shows the process the search was opened for.
-    fn list(&mut self, matches: Matches) {
+    /// Lists `matches`, of the processes the recording keeps from `kept_from`, or shows the process
+    /// the search was opened for.
+    fn list(&mut self, matches: Matches, kept_from: Option<u64>) {
         let wanted = self.wanted.take();
         let place = wanted.and_then(|wanted| {
             let mut members = matches.members.iter();
@@ -701,6 +714,7 @@ impl Inspection {
         });
         self.listed = Some(Listed {
             matches: Rc::new(matches),
+            kept_from,
             text: self.text.clone(),
             scroll: gpui::ScrollHandle::new(),
         });
@@ -777,7 +791,7 @@ impl Work {
         // Never publish the answer of a read that crossed that change.
         let cutoff = recording_files::read::kept_from(&self.path);
         let first_stamp = match &answer {
-            Ok(Some(Answer::Found(matches))) => matches.first_stamp,
+            Ok(Some(Answer::Found(matches, _))) => matches.first_stamp,
             // The list the card was picked from stays beside it.
             Ok(Some(Answer::Inspected(detail))) => detail
                 .first_stamp
@@ -821,7 +835,11 @@ impl Work {
                     text,
                     cancelled,
                 )?;
-                return Ok(found.map(Answer::Found));
+                let Some(found) = found else {
+                    return Ok(None);
+                };
+                let kept_from = self.seconds_kept_from()?;
+                return Ok(Some(Answer::Found(found, kept_from)));
             }
             Request::Inspect(member) => member,
         };
@@ -841,6 +859,14 @@ impl Work {
             }
         }
         self.inspect(member, flows)
+    }
+
+    /// The second the recording keeps the seconds searched from, where it let go of the first of
+    /// them: none where it let go of none.
+    fn seconds_kept_from(&self) -> Result<Option<u64>, ReadError> {
+        let mut points = Points::new(&[]);
+        Reader::new().read_seconds(&self.path, self.seconds.clone(), &mut points)?;
+        Ok(points.let_go_until(&self.seconds))
     }
 
     fn inspect(&self, member: &Member, flows: &[Flow]) -> Result<Option<Answer>, ReadError> {
