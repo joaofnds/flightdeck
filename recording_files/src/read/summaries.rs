@@ -14,8 +14,8 @@ use super::open_cache::{POINT_BYTES_MAX, SharedBudget, allocated, charge, select
 use super::plan::Plan;
 use super::question::{Asked, Owners, Question};
 use super::{
-    DayListing, FileDecoder, FileFacts, Gap, Losses, MINUTE_SECONDS, Minute, Points, Reader,
-    ReadingName, Untaken, facts_newer, minute_seconds, of_file_facts,
+    DayListing, FileDecoder, FileFacts, Gap, Losses, MINUTE_SECONDS, Minute, OpenParts, Points,
+    Reader, ReadingName, Untaken, facts_newer, minute_seconds, of_file_facts,
 };
 use crate::Refusal;
 use crate::convert::{u64_from_usize, usize_from_u32};
@@ -29,7 +29,14 @@ use crate::period::{LeftOut, Period, PeriodFile, PeriodHeader, Source};
 use crate::summary::LineSummary;
 use crate::{ReadAt, ReadError};
 
+mod hours;
 mod rows;
+
+use hours::hours_together;
+
+/// What a read decodes a listed file for: the listing that names it, the plan it is read under and
+/// what the read asks of it.
+type Listed<'a> = (&'a DayListing<'a>, &'a Plan, Asked<'a>);
 
 #[derive(Clone, Copy, Default)]
 struct LineSpan {
@@ -480,9 +487,12 @@ impl DayRead {
 
 /// Reuse only the same file generation and, for a period, the same minute generations.
 pub(super) struct Coverage {
-    inode: u64,
+    /// None for the minutes of an hour without a file, which the read added up.
+    inode: Option<u64>,
     /// The minute files a period was made from and the inode of each, in the order of their names.
     sources: Vec<(FileName, u64)>,
+    /// The minutes of an hour without a file that were not added to the others.
+    apart: Vec<FileName>,
     places: u64,
     /// Whether a period left nothing its minutes held out.
     complete: bool,
@@ -544,7 +554,11 @@ impl Coverage {
     /// it. While every one of them is there, a minute changed or added since the build says more
     /// than the file, so the read takes the minutes.
     fn matches(&self, name: FileName, listing: &DayListing<'_>, cutoff: u64) -> bool {
-        if self.inode != listing.inodes[&name] {
+        let Some(inode) = self.inode else {
+            let listed = |(name, inode): &(FileName, u64)| listing.inodes.get(name) == Some(inode);
+            return self.sources.iter().all(listed);
+        };
+        if listing.inodes.get(&name) != Some(&inode) {
             return false;
         }
         if matches!(name, FileName::Minute { .. }) {
@@ -582,7 +596,7 @@ impl Coverage {
     /// The minutes of the period `plan` reads that the file, standing alone, was not made from,
     /// such as those of a run whose clock went back into it, which are read beside the file.
     fn beside(&self, name: FileName, listing: &DayListing<'_>, plan: &Plan) -> Vec<FileName> {
-        if matches!(name, FileName::Minute { .. }) {
+        if matches!(name, FileName::Minute { .. }) || self.inode.is_none() {
             return Vec::new();
         }
         let added = |minute: &FileName| {
@@ -650,6 +664,13 @@ impl SummarizedFile {
             && self.coverage.matches(name, listing, cutoff)
     }
 
+    /// Whether no open file of `parts` can still change what this holds.
+    fn stable(&self, parts: &OpenParts) -> bool {
+        let mut sources = self.coverage.sources.iter();
+        parts.stable(self.name)
+            && (self.coverage.inode.is_some() || sources.all(|&(name, _)| parts.stable(name)))
+    }
+
     /// Folds these into the spans a read at `level` draws, and packs their owners.
     fn fold(&mut self, level: Level) -> Result<(), ReadError> {
         let minute = matches!(self.name, FileName::Minute { .. });
@@ -674,6 +695,7 @@ impl SummarizedFile {
     /// against the same preceding keys, even when losses intervene.
     fn retain(&mut self, left: &mut usize, previous: Option<&Self>) -> Result<(), ReadError> {
         charge(left, allocated(&self.coverage.sources))?;
+        charge(left, allocated(&self.coverage.apart))?;
         self.spans.charge_spans(left)?;
         let mut preceding = previous
             .and_then(|file| {
@@ -731,13 +753,14 @@ impl Reader {
             let cached = self
                 .evidence
                 .remove(&name)
-                .filter(|proof| proof.inode == inode);
+                .filter(|proof| proof.inode == Some(inode));
             let coverage = if let Some(cached) = cached {
                 cached
             } else {
                 let mut proof = Coverage {
-                    inode,
+                    inode: Some(inode),
                     sources: Vec::new(),
+                    apart: Vec::new(),
                     places: 0,
                     complete: true,
                 };
@@ -813,7 +836,7 @@ impl Reader {
             }
             Ok(true)
         })?;
-        kept.retain(|file| parts.stable(file.name));
+        kept.retain(|file| file.stable(&parts));
         self.summarized = kept;
         for seconds in &refused {
             spans.gap(seconds, left)?;
@@ -856,7 +879,12 @@ impl Reader {
         for _pass in 0..2 {
             let mut minutes = Vec::new();
             let read = self.summary_files(listing, plan, asked, &files, *left)?;
-            for (&name, SummaryRead { file, missing }) in files.iter().zip(read) {
+            for SummaryRead {
+                name,
+                file,
+                missing,
+            } in read
+            {
                 day.missing.extend(missing);
                 match file {
                     Ok(mut file) => {
@@ -909,7 +937,12 @@ impl Reader {
         let mut days = Vec::new();
         let day_files = plan.day_files(listing.listed);
         let read = self.summary_files(listing, plan, asked, &day_files, usize::MAX)?;
-        for (&name, SummaryRead { file, missing }) in day_files.iter().zip(read) {
+        for SummaryRead {
+            name,
+            file,
+            missing,
+        } in read
+        {
             day.missing.extend(missing);
             match file {
                 Ok(file) => {
@@ -934,10 +967,11 @@ impl Reader {
         Ok(Some(days))
     }
 
-    /// Each of the sealed files `names` of `listing`, folded into the spans of `plan`: the one the
-    /// last read kept where it still stands, and otherwise decoded, on several threads. The rows
-    /// they add are refused past `left` bytes, which `retain` charges with all else a file keeps,
-    /// so a read too large for its memory ends before it decodes every file.
+    /// Each of the sealed files `names` of `listing`, folded into the spans of `plan`, the minutes
+    /// of an hour without a file together where the plan's spans are longer: what the last read
+    /// kept of it where it still stands, and otherwise decoded, on several threads. The rows they
+    /// add are refused past `left` bytes, which `retain` charges with all else a file keeps, so a
+    /// read too large for its memory ends before it decodes every file.
     fn summary_files(
         &mut self,
         listing: &DayListing<'_>,
@@ -946,46 +980,49 @@ impl Reader {
         names: &[FileName],
         left: usize,
     ) -> Result<Vec<SummaryRead>, ReadError> {
-        let mut kept: Vec<Option<SummarizedFile>> = Vec::new();
-        for &name in names {
+        let listed = (listing, plan, asked);
+        // Each part is what the last read kept, or the names to read, in the order of `names`.
+        let mut parts: Vec<Result<SummarizedFile, Vec<FileName>>> = Vec::new();
+        for mut together in hours_together(plan, names) {
             self.owner.check()?;
-            kept.push(self.summary_file_kept(listing, plan, asked, name));
+            if together.len() > 1 {
+                let Some(hour) = self.hour_kept(listed, &together) else {
+                    parts.push(Err(together));
+                    continue;
+                };
+                together.clone_from(&hour.coverage.apart);
+                parts.push(Ok(hour));
+            }
+            for name in together {
+                let kept = self.summary_file_kept(listing, plan, asked, name);
+                parts.push(kept.ok_or_else(|| vec![name]));
+            }
         }
-        let unread: Vec<FileName> = (names.iter().zip(&kept))
-            .filter(|(_, kept)| kept.is_none())
-            .map(|(&name, _)| name)
+        let unread: Vec<&[FileName]> = (parts.iter())
+            .filter_map(|part| part.as_ref().err().map(Vec::as_slice))
             .collect();
 
         let rows = SharedBudget::new(left);
         let opened = AtomicU64::new(0);
         let files = (unread.len(), self.decode_threads);
-        let decoded = self.files_decoded(files, |decoder, index| {
-            let name = unread[index];
-            let mut missing = BTreeSet::new();
-            let file = rows.check().and_then(|()| listing.opened(&name));
-            let file = file.and_then(|file| {
-                opened.fetch_add(1, Ordering::Relaxed);
-                decoder.summary_file(&file, (listing, plan, asked), name, (&mut missing, &rows))
-            });
-            SummaryRead { file, missing }
+        let decoded = self.files_decoded(files, |decoder, index| match unread[index] {
+            &[name] => vec![decoder.summary_opened(name, listed, (&rows, &opened))],
+            minutes => decoder.summary_hour(minutes, listed, (&rows, &opened)),
         });
         self.files_read = self.files_read.strict_add(opened.into_inner());
 
         let mut decoded = decoded?.into_iter();
         let mut read = Vec::with_capacity(names.len());
-        for kept in kept {
-            read.push(if let Some(mut file) = kept {
+        for part in parts {
+            if let Ok(mut file) = part {
                 file.fold(plan.level())?;
-                SummaryRead {
-                    file: Ok(file),
-                    missing: BTreeSet::new(),
-                }
+                read.push(SummaryRead::taken(file));
             } else {
                 match decoded.next() {
-                    Some(decoded) => decoded,
-                    None => unreachable!("each file unread is decoded once"),
+                    Some(decoded) => read.extend(decoded),
+                    None => unreachable!("each part unread is decoded once"),
                 }
-            });
+            }
         }
         Ok(read)
     }
@@ -1012,11 +1049,50 @@ impl Reader {
 /// What became of one sealed file of a read: the file or why it was not taken, and each minute file
 /// it was made from that is gone, which even a file refused tells.
 struct SummaryRead {
+    name: FileName,
     file: Result<SummarizedFile, ReadError>,
     missing: BTreeSet<Minute>,
 }
 
+impl SummaryRead {
+    fn taken(file: SummarizedFile) -> Self {
+        Self {
+            name: file.name,
+            file: Ok(file),
+            missing: BTreeSet::new(),
+        }
+    }
+
+    fn failed(name: FileName, error: ReadError) -> Self {
+        Self {
+            name,
+            file: Err(error),
+            missing: BTreeSet::new(),
+        }
+    }
+}
+
 impl FileDecoder {
+    /// Opens the sealed file `name` and reads it as `summary_file` does, once `rows` has room.
+    fn summary_opened(
+        &mut self,
+        name: FileName,
+        (listing, plan, asked): Listed<'_>,
+        (rows, opened): (&SharedBudget, &AtomicU64),
+    ) -> SummaryRead {
+        let mut missing = BTreeSet::new();
+        let file = rows.check().and_then(|()| listing.opened(&name));
+        let file = file.and_then(|file| {
+            opened.fetch_add(1, Ordering::Relaxed);
+            self.summary_file(&file, (listing, plan, asked), name, (&mut missing, rows))
+        });
+        SummaryRead {
+            name,
+            file,
+            missing,
+        }
+    }
+
     /// The sealed file `file`, named `name`, folded into the spans of the plan. Its owners' rows
     /// are charged to `rows` as each measure's are packed, so a read too large for its memory
     /// ends within an hour's first measures.
@@ -1032,8 +1108,9 @@ impl FileDecoder {
         let mut spans = Spans::of(level, read_summaries_listed_seconds(&name), asked);
         spans.kept_from = cutoff;
         let mut coverage = Coverage {
-            inode: listing.inodes[&name],
+            inode: Some(listing.inodes[&name]),
             sources: Vec::new(),
+            apart: Vec::new(),
             places: 0,
             complete: true,
         };

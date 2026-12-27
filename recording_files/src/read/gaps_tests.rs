@@ -330,7 +330,7 @@ fn an_open_prefix_stopped_by_a_corrupt_record_is_incomplete() {
     }
 }
 
-fn seal_retaining_opens(path: &Path, mac: &Mac, process: &mut Process) {
+pub(super) fn seal_retaining_opens(path: &Path, mac: &Mac, process: &mut Process) {
     let open = path.join("open");
     let originals: Vec<_> = names(&open)
         .into_iter()

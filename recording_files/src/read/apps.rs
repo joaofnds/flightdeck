@@ -32,6 +32,7 @@ mod rows;
 mod seconds;
 #[cfg(test)]
 mod tests;
+mod together;
 
 pub use highs::OwnerHigh;
 pub(super) use highs::{Origin, highs_of};
@@ -393,55 +394,9 @@ impl FileOwners {
     /// Folds the seconds of a minute into the spans of `level`, which a read packs and keeps.
     pub(super) fn reduce(&mut self, level: Level) -> Result<(), ReadError> {
         if self.has_ticks() {
-            *self = self.reduced(level)?;
+            *self = Self::over(&[self], level)?;
         }
         Ok(())
-    }
-
-    /// These owners of an hour file over the spans of `level`, none for a loss, which names no
-    /// owner and keeps its place in the hour.
-    pub(super) fn reduced_hour(&self, level: Level) -> Result<Option<Self>, ReadError> {
-        match self.readings {
-            FileReadings::Loss { .. } => Ok(None),
-            FileReadings::Seconds { .. } => unreachable!("an hour file keeps no ticks"),
-            FileReadings::Packed(_) | FileReadings::Spans { .. } => self.reduced(level).map(Some),
-        }
-    }
-
-    /// These owners over the spans of `level`, each holding whole points of these.
-    fn reduced(&self, level: Level) -> Result<Self, ReadError> {
-        let width = level.span_seconds();
-        let start = |second: u64| second.strict_sub(second.strict_rem(width));
-        let mut totals = BTreeMap::<u64, SpanTotals>::new();
-        // These may have let go of the rows of the owners the question leaves out.
-        let mut owners_totals = BTreeMap::<u64, OwnersTotal>::new();
-        for point in &self.points {
-            let second = start(point.second);
-            totals.entry(second).or_default().add(point.totals)?;
-            let owners_total = owners_totals.entry(second).or_default();
-            owners_total.merge(&point.owners_total)?;
-        }
-        let kind = self.ranking().kind();
-        let mut readings = Vec::<(u32, u64, AppSummary)>::new();
-        for owner in 0..self.keys.len() {
-            self.owner_readings(owner, 0..self.points.len(), None, |index, summary| {
-                let key = (u32_from_usize(owner), start(self.points[index].second));
-                if let Some(last) = readings.last_mut()
-                    && (last.0, last.1) == key
-                {
-                    return last.2.merge(kind, summary);
-                }
-                readings.push((key.0, key.1, *summary));
-                Ok(())
-            })?;
-        }
-        let keys = self.keys.iter().cloned().collect();
-        let mut reduced = Self::spans(self.ranking(), keys, totals, readings)?;
-        for point in &mut reduced.points {
-            point.owners_total = owners_totals[&point.second];
-        }
-        reduced.origin.clone_from(&self.origin);
-        Ok(reduced)
     }
 
     /// Build one point per span for the owners in `ranking`. The first wall second

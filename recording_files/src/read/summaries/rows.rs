@@ -219,6 +219,7 @@ impl Reader {
             kept.spans.level == file.spans.level
                 && kept.spans.incomplete == file.spans.incomplete
                 && kept.stands(listing, plan, file.name)
+                && kept.coverage.sources == file.coverage.sources
                 && kept.rows_reach(plan)
         });
         let mut questions = Vec::new();

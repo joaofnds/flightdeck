@@ -442,6 +442,15 @@ impl AppSummary {
 }
 
 impl AppSummary {
+    /// The summary with its highest named as `name_of` names it, without one where it names none.
+    pub(crate) fn high_named(self, name_of: impl FnOnce(Name) -> Option<Name>) -> Self {
+        let high = self.high.and_then(|high| {
+            let name = name_of(high.name)?;
+            Some(Named { name, ..high })
+        });
+        Self { high, ..self }
+    }
+
     /// Takes in what other processes read in the same seconds, as another App's of one program.
     /// Theirs overlaps, so the time each was withheld can't be added up. Where either has a value,
     /// that counts as none, and where neither has one, as the longer.

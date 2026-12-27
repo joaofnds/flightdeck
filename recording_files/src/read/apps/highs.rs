@@ -1,13 +1,14 @@
 //! The highest second each owner read over a range, by the name of the tick that read it. An hour
 //! or a day file keeps it of every span, so it is found long after the seconds are gone.
 use std::cmp::Ordering;
+use std::collections::BTreeSet;
 use std::ops::Range;
 use std::sync::Arc;
 
 use super::{FileOwners, Ranking, reading_value};
 use crate::ReadError;
 use crate::apps::KeyKind;
-use crate::convert::usize_from_u32;
+use crate::convert::{u32_from_usize, usize_from_u32};
 use crate::read::{Evidence, High, ReadingName};
 use crate::summary::{Name, Reading};
 
@@ -29,6 +30,19 @@ pub(in super::super) struct Origin {
 }
 
 impl Origin {
+    /// What names the readings of all the files `origins` are of, none where there are none.
+    pub(super) fn over<'a>(origins: impl Iterator<Item = &'a Self> + Clone) -> Option<Self> {
+        let start = origins.clone().map(|origin| origin.start).min()?;
+        // In order, since of two readings of one second the lower run's is the earlier.
+        let runs: BTreeSet<[u8; 16]> = origins
+            .flat_map(|origin| origin.runs.iter().copied())
+            .collect();
+        Some(Self {
+            start,
+            runs: runs.into_iter().collect(),
+        })
+    }
+
     /// The bytes it holds outside itself, the two counts an `Arc` keeps beside what it shares
     /// included.
     pub(super) fn kept_bytes(&self) -> usize {
@@ -41,6 +55,18 @@ impl Origin {
         Some(ReadingName {
             wall_second: self.start.strict_add(u64::from(name.offset)),
             run,
+            part: name.part,
+            tick: name.tick,
+        })
+    }
+
+    /// The name within the file of the reading `name` names across files, none where the file does
+    /// not hold its run.
+    pub(super) fn name_in(&self, name: &ReadingName) -> Option<Name> {
+        let run = self.runs.binary_search(&name.run).ok()?;
+        Some(Name {
+            offset: u32::try_from(name.wall_second.checked_sub(self.start)?).ok()?,
+            run: u32_from_usize(run),
             part: name.part,
             tick: name.tick,
         })

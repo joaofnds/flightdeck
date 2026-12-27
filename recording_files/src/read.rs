@@ -70,6 +70,8 @@ mod groups_tests;
 #[cfg(test)]
 mod highs_tests;
 #[cfg(test)]
+mod hours_tests;
+#[cfg(test)]
 mod let_go_tests;
 #[cfg(test)]
 mod levels_tests;

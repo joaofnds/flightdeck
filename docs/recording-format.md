@@ -1127,6 +1127,14 @@ version before it could delete the files of another magic and build them again.
   not made from, and the read takes that minute too. Verify the tick counts and
   the identity of each peak before accepting the result. A failed
   attempt contributes no values or App totals. Its children can still supply them.
+- **Hours without a file.** At spans longer than a minute, the reader adds up the minutes of an hour
+  that has no file as it decodes them, ten at a time, and keeps what its file would give in place of
+  sixty lists of Apps (`recording_files/src/read/summaries/hours.rs`). An update that changes what
+  the files hold writes them again at one a minute, so a day has none at first. On 2026-12-27, a day
+  of this Mac's 1,607 Apps without an hour file took 0.8 s so under four readings, once, since the
+  next read takes what this one kept, and 440 of its minutes kept apart had passed the allowance. A
+  minute that fails a check, or that the retention period cuts, stays apart, and so do those of the
+  range's last hour, which a minute joins every minute.
 - **Range edges.** Include a span exactly when its start is in the requested half-open
   interval. Use that whole span for machine readings, App totals and elapsed time, even
   when a source still holds individual ticks. A tick with no measured line still counts.
