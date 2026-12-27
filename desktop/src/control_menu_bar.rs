@@ -7,8 +7,8 @@ use super::{
     install_shown, pointer, window_park, word,
 };
 use crate::live_launch::{
-    menu_bar_choice, menu_bar_choose, menu_bar_controls, menu_bar_report, popover_report,
-    popover_window,
+    menu_bar_choice, menu_bar_choose, menu_bar_controls, menu_bar_graphs_inked, menu_bar_report,
+    popover_report, popover_window,
 };
 use crate::menu_bar::{Bar, Command, Controls};
 use crate::menu_bar_choice::{Choice, Paint};
@@ -145,12 +145,24 @@ async fn capture_item(
     cx: &AsyncApp,
 ) -> Result<Value, String> {
     controls.stand_in(bar);
+    let inked = graphs_inked(cx).await;
     // macOS shows what the layers were given once this turn of the run loop ends.
     cx.background_executor().timer(SETTLE).await;
-    let picture = capture::save_view(controls.view(), path);
+    let picture = inked.and_then(|()| capture::save_view(controls.view(), path));
     controls.stand_in(Bar::Own);
     let picture = picture?;
     Ok(json!({"path": path, "width": picture.width(), "height": picture.height()}))
+}
+
+/// Waits until the graphs stand in the ink of the menu bar the item stands in.
+async fn graphs_inked(cx: &AsyncApp) -> Result<(), String> {
+    for _ in 0..READING_POLLS_MAX {
+        if cx.update(|cx| menu_bar_graphs_inked(cx)) {
+            return Ok(());
+        }
+        cx.background_executor().timer(READING_POLL).await;
+    }
+    Err("the item's graphs were not drawn in that menu bar's ink".into())
 }
 
 /// What the popover a click opened shows, null where the click closed it. The popover of a

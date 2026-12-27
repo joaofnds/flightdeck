@@ -479,6 +479,17 @@ pub(crate) fn menu_bar_report(cx: &App) -> Option<serde_json::Value> {
     }))
 }
 
+/// Whether the graphs were drawn since the menu bar last turned light or dark, which the app sees
+/// at its next look at the recorder.
+#[cfg(feature = "automation")]
+pub(crate) fn menu_bar_graphs_inked(cx: &App) -> bool {
+    let ink = cx.try_global::<MenuBarItem>().map(MenuBarItem::ink);
+    let (Some(bar), Some(ink)) = (cx.try_global::<MenuBar>(), ink) else {
+        return true;
+    };
+    bar.graphs.is_empty() || bar.ink == ink && bar.schedule.newest.is_some()
+}
+
 /// When a read of the graphs finds their next points whole. It counts by the recorder's ticks, a
 /// second apart, so it never reads while a second of a point is yet to be written.
 pub(super) struct Schedule {
