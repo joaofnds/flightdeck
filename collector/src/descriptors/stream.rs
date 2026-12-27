@@ -84,6 +84,16 @@ impl Encoder {
         second: &Second,
         bytes: &mut Vec<u8>,
     ) -> io::Result<()> {
+        self.encode_selected(position, second, bytes, |_| true)
+    }
+
+    pub fn encode_selected(
+        &mut self,
+        position: AppendPosition,
+        second: &Second,
+        bytes: &mut Vec<u8>,
+        keep: impl FnMut(&ProcessIdentity) -> bool,
+    ) -> io::Result<()> {
         let place = self
             .selection
             .select(position, second)
@@ -92,6 +102,7 @@ impl Encoder {
         if let Some(only) = self.only {
             rows.retain(|row| row.unique_id == only.get());
         }
+        rows.retain(keep);
         let count = u32::try_from(rows.len()).map_err(|_| io::ErrorKind::InvalidData)?;
         bytes.clear();
         bytes.extend_from_slice(&place.tick.to_le_bytes());

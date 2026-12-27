@@ -3,11 +3,13 @@
 use collector::descriptors::Source;
 use collector::descriptors::stream::{Encoder, Start};
 use collector::diagnostics;
+use collector::identity::IdentityObservation;
+use collector::programs::{Parent, sweep::Sweep};
 use recording_files::directory::{Directory, Listing};
 use recording_files::lifecycle::AppendPosition;
 use recording_files::lifecycle::sensitive::descriptors::Store;
 use recording_files::retention::ClockReading;
-use recording_files::second::Second;
+use recording_files::second::{ProcessIdentity, Second};
 use std::io;
 use std::io::{Read, Write};
 use std::num::NonZeroU64;
@@ -24,8 +26,15 @@ use std::time::{Duration, Instant};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Request {
     single: Option<Source>,
-    only: Option<NonZeroU64>,
+    scope: Scope,
     pub(super) flush_ticks: u8,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Scope {
+    All,
+    One(NonZeroU64),
+    Children(NonZeroU64),
 }
 
 impl Request {
@@ -36,13 +45,16 @@ impl Request {
             "both" => None,
             _ => return None,
         };
-        let only = match scope {
-            "all" => None,
-            id => Some(id.parse().ok()?),
+        let scope = if scope == "all" {
+            Scope::All
+        } else if let Some(parent) = scope.strip_prefix("children:") {
+            Scope::Children(parent.parse().ok()?)
+        } else {
+            Scope::One(scope.parse().ok()?)
         };
         Some(Self {
             single,
-            only,
+            scope,
             flush_ticks: 60,
         })
     }
@@ -109,11 +121,21 @@ impl Request {
             run: run.run,
             files: grant(Source::Files)?,
             network: grant(Source::Network)?,
-            only: self.only,
+            only: match self.scope {
+                Scope::One(id) => Some(id),
+                Scope::All | Scope::Children(_) => None,
+            },
             flush_ticks: self.flush_ticks,
         };
         let (worker, socket) = Worker::start(path, &start)?;
-        Capture::new(worker, socket, Encoder::new(run.boot, self.only))
+        let family = match self.scope {
+            Scope::Children(id) => Some((
+                id,
+                i32::try_from(std::process::id()).map_err(io::Error::other)?,
+            )),
+            Scope::All | Scope::One(_) => None,
+        };
+        Capture::new(worker, socket, Encoder::new(run.boot, start.only), family)
     }
 }
 
@@ -186,6 +208,7 @@ impl Drop for Worker {
 pub(super) struct Capture {
     worker: Worker,
     encoder: Encoder,
+    family: Option<(NonZeroU64, i32)>,
     free: Receiver<Vec<u8>>,
     queue: Option<SyncSender<Vec<u8>>>,
     sender: Option<JoinHandle<io::Result<()>>>,
@@ -194,7 +217,12 @@ pub(super) struct Capture {
 }
 
 impl Capture {
-    fn new(worker: Worker, socket: UnixStream, encoder: Encoder) -> io::Result<Box<Self>> {
+    fn new(
+        worker: Worker,
+        socket: UnixStream,
+        encoder: Encoder,
+        family: Option<(NonZeroU64, i32)>,
+    ) -> io::Result<Box<Self>> {
         let (release, free) = mpsc::sync_channel(BUFFERS);
         for _ in 0..BUFFERS {
             release
@@ -208,6 +236,7 @@ impl Capture {
         Ok(Box::new(Self {
             worker,
             encoder,
+            family,
             free,
             queue: Some(queue),
             sender: Some(sender),
@@ -218,10 +247,10 @@ impl Capture {
 
     // A private worker failure must never interrupt the ordinary event journal.
     // Report the trial failure only after both writers have drained.
-    pub(super) fn confirm(&mut self, position: AppendPosition, second: &Second) {
+    pub(super) fn confirm(&mut self, position: AppendPosition, second: &Second, sweep: &Sweep) {
         if !self.failed
             && position.part.is_some()
-            && let Err(error) = self.offer(position, second)
+            && let Err(error) = self.offer(position, second, sweep)
         {
             self.failed = true;
             diagnostics::error(format_args!(
@@ -230,7 +259,12 @@ impl Capture {
         }
     }
 
-    fn offer(&mut self, position: AppendPosition, second: &Second) -> io::Result<()> {
+    fn offer(
+        &mut self,
+        position: AppendPosition,
+        second: &Second,
+        sweep: &Sweep,
+    ) -> io::Result<()> {
         let mut bytes = match self.free.try_recv() {
             Ok(bytes) => bytes,
             Err(TryRecvError::Empty) => {
@@ -243,7 +277,16 @@ impl Capture {
             }
             Err(TryRecvError::Disconnected) => return Err(io::ErrorKind::BrokenPipe.into()),
         };
-        self.encoder.encode(position, second, &mut bytes)?;
+        if let Some((parent, recorder)) = self.family {
+            self.encoder.encode_selected(
+                position,
+                second,
+                &mut bytes,
+                children(parent, recorder, sweep.observations(), sweep.parents()),
+            )?;
+        } else {
+            self.encoder.encode(position, second, &mut bytes)?;
+        }
         self.queue
             .as_ref()
             .ok_or(io::ErrorKind::BrokenPipe)?
@@ -294,6 +337,30 @@ impl Capture {
                 .map_err(|_| io::Error::other("descriptor sender panicked"))??;
         }
         Ok(())
+    }
+}
+
+// Both lists are sorted by PID. Match the creation too, since an exit row
+// can name a different process than the one the sweep found at that PID.
+fn children<'a>(
+    parent: NonZeroU64,
+    recorder: i32,
+    observations: &'a [IdentityObservation],
+    parents: &'a [Option<Parent>],
+) -> impl FnMut(&ProcessIdentity) -> bool + 'a {
+    let mut sweep = observations.iter().zip(parents).peekable();
+    move |row| {
+        while sweep.next_if(|(seen, _)| seen.pid < row.pid).is_some() {}
+
+        let Some((seen, Some(origin))) = sweep.next_if(|(seen, _)| seen.pid == row.pid) else {
+            return false;
+        };
+
+        row.pid != recorder
+            && origin.unique_id == parent
+            && seen.creation().is_some_and(|creation| {
+                creation.unique_id == row.unique_id && creation.pid_version == row.pid_version
+            })
     }
 }
 
@@ -362,4 +429,47 @@ fn descriptor_trials_transfer_and_recycle_buffers_without_allocating() {
         let returned = free.try_recv().unwrap();
         assert_eq!(returned.as_ptr(), pointer);
     }
+}
+
+#[test]
+fn descriptor_trials_keep_only_other_children_with_matching_creations() {
+    // Check an excluded recorder, a missing parent, another parent, PID reuse and an exec.
+    use collector::identity::{IdentityObservation, ProcessCreation, ProcessIdentity as Observed};
+    use collector::programs::Parent;
+    use recording_files::second::ProcessIdentity;
+    let parent = NonZeroU64::new(77).unwrap();
+    let related = Some(Parent {
+        unique_id: parent,
+        original_pid_version: 1,
+    });
+    let other = Some(Parent {
+        unique_id: NonZeroU64::new(78).unwrap(),
+        original_pid_version: 1,
+    });
+    let parents = [related, related, None, other, related, related, related];
+    let observations = [1, 2, 3, 4, 5, 6, 8].map(|pid| IdentityObservation {
+        pid,
+        identity: Observed::Unavailable {
+            creation: Some(ProcessCreation {
+                unique_id: u64::try_from(pid).unwrap(),
+                pid_version: 1,
+            }),
+            reason: collector::identity::IdentityUnavailable::Refused,
+        },
+        ..IdentityObservation::EMPTY
+    });
+    let mut rows = (1..=8)
+        .map(|pid| ProcessIdentity {
+            pid,
+            unique_id: u64::try_from(pid).unwrap(),
+            pid_version: 1,
+            start_awake_ns: 0,
+        })
+        .collect::<Vec<_>>();
+    rows[4].unique_id = 99;
+    rows[5].pid_version = 2;
+
+    rows.retain(children(parent, 2, &observations, &parents));
+
+    assert_eq!(rows.iter().map(|row| row.pid).collect::<Vec<_>>(), [1, 8]);
 }

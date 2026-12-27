@@ -16,7 +16,7 @@ use serde_json::json;
 use super::{
     CommandSender, HELP, LINE_LIMIT, READING_POLL, command_channel, failure, install, success,
 };
-use crate::descriptor_trial::{Recorded, Recorder, Replay, Trial};
+use crate::descriptor_trial::{Children, Recorded, Recorder, Replay, Trial};
 
 #[path = "control_descriptors.rs"]
 mod descriptors;
@@ -106,7 +106,7 @@ pub fn run_trial(mode: &str) -> Result<(), String> {
     }
     if let Some(recorder) = match mode {
         "recorder" => Some(Recorder::Both),
-        "recorder-live" => Some(Recorder::Live),
+        "recorder-live" => Some(Recorder::Live { flush_ticks: 2 }),
         "recorder-files" => Some(Recorder::Only(Source::Files)),
         "recorder-network" => Some(Recorder::Only(Source::Network)),
         _ => None,
@@ -116,6 +116,10 @@ pub fn run_trial(mode: &str) -> Result<(), String> {
             Some(counts) => success(&json!({"live":counts, "stopped":stopped})),
             None => success(&stopped),
         };
+        return writeln!(io::stdout().lock(), "{answer}").map_err(|error| error.to_string());
+    }
+    if mode == "recorder-children" {
+        let answer = crate::descriptor_trial::recorded_children(trial_overlap, trial_reopened)?;
         return writeln!(io::stdout().lock(), "{answer}").map_err(|error| error.to_string());
     }
     if mode == "during" {
@@ -131,7 +135,78 @@ pub fn run_trial(mode: &str) -> Result<(), String> {
     writeln!(io::stdout().lock(), "{}", answer?).map_err(|error| error.to_string())
 }
 
-fn trial_recorded(trial: &Recorded, time: u64, pairs: usize) -> Result<serde_json::Value, String> {
+fn trial_overlap(children: &Children) -> Result<serde_json::Value, String> {
+    Ok(json!({
+        "first":trial_recorded(&children.first, children.overlap, 1)?,
+        "second":trial_recorded(&children.second, children.overlap, 4)?
+    }))
+}
+
+fn trial_reopened(
+    children: &Children,
+    times: &[u64],
+    live: &serde_json::Value,
+) -> Result<String, String> {
+    let &[before, ref middle @ .., last] = times else {
+        return Err("missing trial boundaries".into());
+    };
+    for excluded in [&children.recorder, &children.controller] {
+        let counts = trial_recorded(excluded, children.overlap, 0)?;
+        let missing = json!({"status":"No observation"});
+        if counts != json!({"files":missing, "network":missing}) {
+            return Err("unexpected observation outside the controlled children".into());
+        }
+    }
+
+    for time in [before, last] {
+        let mut pages = trial_search(&children.second, time)?;
+        let page: serde_json::Value =
+            serde_json::from_str(&pages.answer("page")).map_err(|_| "invalid process page")?;
+        let key = &children.second.key;
+        trial_absent(&page["result"]["process"], key)?;
+        if pages.answer(&format!("process open {key}"))
+            != failure(&format!("the search lists no process {key}"))
+        {
+            return Err("the second child appeared outside its lifetime".into());
+        }
+    }
+
+    // The first worker stays alive throughout. A good first and last
+    // card alone cannot tell us whether either stream missed a sweep.
+    for &time in middle {
+        let mut pages = trial_search(&children.first, time)?;
+        trial_command(&mut pages, &format!("process open {}", children.first.key))?;
+        let counts = trial_counts(&mut pages)?;
+        for source in ["files", "network"] {
+            if counts[source]["status"] != "Observed" {
+                return Err(format!("missing {source} during continuous recording"));
+            }
+        }
+    }
+
+    Ok(success(&json!({
+        "verified_ticks":times.len(),
+        "before":trial_recorded(&children.first, before, 0)?,
+        "live":live,
+        "continued":trial_recorded(&children.first, last, 1)?,
+        "reopened":trial_overlap(children)?
+    })))
+}
+
+// A failed or pending search also refuses to open a key. Require the
+// completed results first. Another lifetime can reuse the child's PID.
+fn trial_absent(search: &serde_json::Value, key: &str) -> Result<(), String> {
+    let results = search["results"]
+        .as_array()
+        .filter(|_| search["caption"].is_string() && search["notice"].is_null())
+        .ok_or("incomplete search outside the second child's lifetime")?;
+    if results.iter().any(|row| row["process"] == key) {
+        return Err("the second child appeared outside its lifetime".into());
+    }
+    Ok(())
+}
+
+fn trial_search(trial: &Recorded, time: u64) -> Result<Pages, String> {
     let mut pages = open_pages(&trial.path).map_err(|_| "cannot open trial recording")?;
     trial_command(&mut pages, "navigate apps-dashboard")?;
     trial_command(&mut pages, &format!("inspect {time}"))?;
@@ -139,6 +214,11 @@ fn trial_recorded(trial: &Recorded, time: u64, pairs: usize) -> Result<serde_jso
     // The unfiltered list contains only the busiest processes. Narrow by
     // PID, then require the exact boot and kernel identity from the child.
     trial_command(&mut pages, &format!("process search {}", trial.pid))?;
+    Ok(pages)
+}
+
+fn trial_recorded(trial: &Recorded, time: u64, pairs: usize) -> Result<serde_json::Value, String> {
+    let mut pages = trial_search(trial, time)?;
     trial_command(&mut pages, &format!("process open {}", trial.key))?;
     if let Some(opened) = &trial.opened {
         descriptors::during(&mut pages, time, &trial.key, opened, pairs)

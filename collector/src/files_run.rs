@@ -699,7 +699,7 @@ impl Acquisition {
             fill.locate(position);
             #[cfg(feature = "incident-probe")]
             if let Some(scans) = &mut self.descriptors {
-                scans.confirm(position, second);
+                scans.confirm(position, second, &collector.identities);
             }
             let reclaim = position.part.is_some() && *part_last != position.part;
             #[cfg(feature = "incident-probe")]
@@ -1209,7 +1209,8 @@ pub fn options(arguments: &[String]) -> Result<FilesOptions, String> {
 
 fn files_usage() -> String {
     let events = if cfg!(feature = "incident-probe") {
-        " [--trial-events] [--trial-descriptors files|network|both all|KERNEL_ID \
+        " [--trial-events] [--trial-descriptors files|network|both \
+            all|KERNEL_ID|children:KERNEL_ID \
             [--trial-flush-ticks 1..60]]"
     } else {
         ""

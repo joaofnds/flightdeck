@@ -582,10 +582,29 @@ and four Internet sockets including two listeners. Debug builds verify
 the individual entries. Only counts appear in `result.live` and
 `result.stopped`.
 
+To follow two lifetimes in one continuous recording, run
+
+```sh
+target/debug/flightctl --descriptor-trial recorder-children --command page
+```
+
+The trial records ten ticks and requests publication after each tick. It checks both
+sources on the first child's card at every tick (`result.verified_ticks`). The second
+child starts after both sources publish and exits while recording continues. In `result`,
+`before` shows the first child alone with five files and one listener. During the overlap,
+`live.first` shows six files and two listeners and `live.second` shows nine files and five
+listeners. The trial reopens the recording after shutdown. It checks that the second child
+is absent before its start and at the final tick, and that the recorder and controller
+have no private observations at the shared second. Check that `continued` matches
+`live.first` and that `reopened` matches `live`. Debug builds also compare the individual
+rows with each child's handles.
+
 Build both `collector` and `recording_build` with `incident-probe`. The collector accepts
-`--trial-descriptors files|network|both all|KERNEL_ID` only with
+`--trial-descriptors files|network|both all|KERNEL_ID|children:KERNEL_ID` only with
 `--seconds 1` through `--seconds 599`. The last argument is a nonzero kernel
-lifetime ID on this boot. The explicit alternative `all` requests every
+lifetime ID on this boot. With `children:`, only direct children of that lifetime
+are eligible, excluding the collector. Each sweep must confirm the parent and the
+child's identity and PID version. The explicit alternative `all` requests every
 eligible process of the recording user. `--files` must name `files` under a
 parent the collector can create exclusively.
 

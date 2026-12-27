@@ -830,7 +830,7 @@ fn the_trial_event_writer_requires_the_probe_and_an_explicit_flag() {
 fn descriptor_trials_require_a_source_scope_and_bounded_duration() {
     // Invalid requests must never fall back to scanning every eligible process.
     for source in ["files", "network", "both"] {
-        for scope in ["all", "1234"] {
+        for scope in ["all", "1234", "children:1234"] {
             let result = options_of(&[
                 "--files",
                 "a/files",
@@ -855,6 +855,9 @@ fn descriptor_trials_require_a_source_scope_and_bounded_duration() {
     for tail in [
         &["both"][..],
         &["both", "0", "--seconds", "1"],
+        &["both", "children:0", "--seconds", "1"],
+        &["both", "children:", "--seconds", "1"],
+        &["both", "children:all", "--seconds", "1"],
         &["both", "all"],
         &["both", "all", "--seconds", "600"],
         &["both", "all", "--seconds", "2", "--trial-flush-ticks", "0"],

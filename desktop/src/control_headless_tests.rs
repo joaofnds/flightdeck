@@ -760,3 +760,17 @@ fn condense_names_no_busiest_stretch_that_was_barely_read() {
         "{highest}"
     );
 }
+
+#[test]
+fn only_a_completed_search_can_show_that_the_held_process_is_absent() {
+    // The failed and pending searches both carry empty results. A matching
+    // PID from another lifetime still leaves the requested key absent.
+    let mut search = json!({"results":[], "notice":"read failed", "caption":null});
+    assert!(super::trial_absent(&search, "a:1").is_err());
+    search["notice"] = Value::Null;
+    assert!(super::trial_absent(&search, "a:1").is_err());
+    search["caption"] = json!("1 process");
+    search["results"] = json!([{"process":"a:2"}]);
+    assert!(super::trial_absent(&search, "a:1").is_ok());
+    assert!(super::trial_absent(&search, "a:2").is_err());
+}

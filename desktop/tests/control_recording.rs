@@ -301,6 +301,29 @@ mod automation {
 
     #[test]
     #[ignore = "requires the incident-probe collector beside flightdeck"]
+    fn the_recorder_keeps_only_the_requested_histories_after_the_child_exits_mid_run() {
+        // Start another child after publication. Revisit their shared tick after both exit.
+        let overlap = serde_json::json!({
+            "first": held_descriptors_counts(6, 2),
+            "second": held_descriptors_counts(9, 5)
+        });
+
+        let reply = held_descriptors_history("recorder-children");
+
+        assert_eq!(
+            reply,
+            serde_json::json!({"ok":true, "result":{
+                "verified_ticks":10,
+                "before":held_descriptors_counts(5, 1),
+                "live":overlap,
+                "continued":held_descriptors_counts(6, 2),
+                "reopened":overlap
+            }})
+        );
+    }
+
+    #[test]
+    #[ignore = "requires the incident-probe collector beside flightdeck"]
     fn the_recorder_keeps_only_the_requested_histories_after_the_child_exits_and_while_live() {
         // Change the child's handles after publication. The first card must still show
         // its original lists while the recorder runs, and the final one the extra pair.
