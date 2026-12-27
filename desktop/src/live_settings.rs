@@ -17,6 +17,8 @@ const SECTION_PADDING: f32 = 16.0;
 #[derive(Default)]
 pub struct Settings {
     pub open: bool,
+    #[cfg(feature = "automation")]
+    pub(crate) history: crate::live_settings_history::Permissions,
     pub(crate) retention: crate::live_settings_retention::RetentionChoice,
     pub(crate) space: crate::live_settings_space::SpaceUsed,
     /// The reading of the menu bar whose look the page shows, none while all are closed.
@@ -31,6 +33,8 @@ impl LiveDashboard {
         self.settings.open = true;
         self.open_settings_retention(cx);
         self.open_settings_space(cx);
+        #[cfg(feature = "automation")]
+        self.open_settings_history(cx);
         self.native.close_time_menu();
         self.chart_inspector = None;
         self.drag = None;
@@ -80,7 +84,10 @@ impl LiveDashboard {
             .stated()
             .unwrap_or_else(|| "Reading…".into());
 
-        settings_section("Recording")
+        let section = settings_section("Recording");
+        #[cfg(feature = "automation")]
+        let section = section.children(self.settings_view_history(cx));
+        section
             .child(self.settings_view_retention(cx))
             .child(settings_row("space", "Space used", deleted).child(settings_value(space)))
             .children(self.settings_progress(cx).map(|report| {

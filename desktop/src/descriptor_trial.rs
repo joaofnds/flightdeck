@@ -27,6 +27,8 @@ use std::time::Duration;
 
 mod children;
 pub(crate) use children::{Children, recorded_children};
+mod settings;
+pub(crate) use settings::{Session, settings};
 mod ongoing;
 pub(crate) use ongoing::during;
 mod opened;

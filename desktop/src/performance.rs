@@ -4,6 +4,8 @@ pub const DEFAULT_PAGE: &str = "simple";
 pub struct Options {
     /// The recording `--files` names, which the launch records into in place of the user's own.
     pub files: Option<std::path::PathBuf>,
+    #[cfg(feature = "automation")]
+    pub process_history: bool,
     /// The folder `--preferences` names, which the launch keeps what the user sets in. None keeps
     /// it nowhere where the launch names files.
     pub preferences: Option<std::path::PathBuf>,
@@ -39,6 +41,8 @@ impl Options {
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let mut options = Self {
             files: None,
+            #[cfg(feature = "automation")]
+            process_history: false,
             preferences: None,
             named_page: None,
             named_minutes: None,
@@ -62,6 +66,16 @@ impl Options {
         options.validate_seconds()?;
         options.validate_observed()?;
         options.validate_files()?;
+        #[cfg(feature = "automation")]
+        if options.process_history
+            && (options.play.is_some()
+                || !options
+                    .files
+                    .as_ref()
+                    .is_some_and(|path| path.ends_with("recording")))
+        {
+            return Err("--process-history needs a live --files PATH/recording".into());
+        }
         Ok(options)
     }
 
@@ -160,6 +174,8 @@ impl Options {
             "--control" => {
                 self.control = Some(value("--control needs a socket path")?.into());
             }
+            #[cfg(feature = "automation")]
+            "--process-history" if !self.process_history => self.process_history = true,
             "--play" => {
                 self.play = Some(value("--play needs a text's path")?.into());
             }
@@ -245,6 +261,8 @@ fn path_resolved(path: &std::path::Path) -> Result<std::path::PathBuf, String> {
 
 /// Prints the flags and ends the process, as `--help` asks.
 fn parse_argument_help() -> ! {
+    #[cfg(feature = "automation")]
+    println!("--process-history (with live --files PATH/recording, permissions in Settings)");
     println!(
         "flightdeck [--files PATH] [--page ROUTE] [--minutes 15|60]\n\
          [--preferences FOLDER] (with --files)\n\
@@ -413,6 +431,37 @@ mod tests {
             parsed.err().map(|error| error.to_string()),
             Some("unknown flag --recording".to_owned())
         );
+    }
+
+    #[test]
+    fn process_history_never_uses_the_installed_recording() {
+        // Even a development build needs a separate recording for private detail.
+        for flags in [
+            &[][..],
+            &["--files", "/tmp/files"],
+            &["--files", "/tmp/recording", "--play", "readings"],
+            &["--files", "/tmp/recording", "--process-history"],
+            &["--files", "/tmp/recording", "--agent"],
+        ] {
+            let mut arguments = vec!["--process-history".to_owned()];
+            arguments.extend(flags.iter().map(ToString::to_string));
+            assert!(Options::parse_arguments(&arguments).is_err());
+        }
+    }
+
+    #[test]
+    fn process_history_is_available_only_in_an_isolated_development_build() {
+        // Parse the same explicit recording in the development and bundle builds.
+        let arguments = [
+            "--files",
+            "/tmp/flightdeck-private/recording",
+            "--process-history",
+        ]
+        .map(str::to_owned);
+
+        let parsed = Options::parse_arguments(&arguments);
+
+        assert_eq!(parsed.is_ok(), cfg!(feature = "automation"));
     }
 
     macro_rules! observed_window_without_files_refused {

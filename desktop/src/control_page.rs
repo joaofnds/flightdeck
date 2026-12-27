@@ -94,6 +94,7 @@ impl LiveDashboard {
                 "notice": self.settings_retention_notice(),
                 "cleanup": self.settings_cleanup(cx),
             },
+            "process_history": self.history_report(cx),
             "space": self.settings.space.stated(),
             "progress": self.settings_progress(cx).map(page_report_progress),
             "version": crate::live_settings::version(),

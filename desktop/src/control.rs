@@ -1182,6 +1182,7 @@ const HELP: &[&str] = &[
     "process details",
     "process follow|open PROCESS_KEY",
     "process search [TEXT]",
+    "process-history files|network on|off|keep|delete|retry",
     "retention less|more|minutes|hours|days",
     "retry-recording",
     "search-apps [TEXT]",

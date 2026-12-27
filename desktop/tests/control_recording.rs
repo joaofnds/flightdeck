@@ -301,6 +301,32 @@ mod automation {
 
     #[test]
     #[ignore = "requires the incident-probe collector beside flightdeck"]
+    fn the_recorder_keeps_only_the_requested_histories_after_the_child_exits_and_restarts() {
+        // Change each permission in Settings and reopen the same second after a restart.
+        // A later save must not restore any revoked detail.
+        let both = held_descriptors_counts(5, 1);
+        let mut continued = held_descriptors_counts(6, 2);
+        // With paths off the scanner skips the two unnamed Unix sockets.
+        continued["network"]["unsupported"] = 0.into();
+        let reply = held_descriptors_history("settings");
+
+        assert_eq!(
+            reply,
+            serde_json::json!({"ok":true, "result":{
+                "initial":{"files":"off","network":"off"},
+                "enabled":{"files":"on","network":"on"},
+                "live":both,
+                "reopened":both,
+                "remaining":{"files":"off","network":"on"},
+                "prior":both["network"],
+                "continued":continued["network"],
+                "deleted":true
+            }})
+        );
+    }
+
+    #[test]
+    #[ignore = "requires the incident-probe collector beside flightdeck"]
     fn the_recorder_keeps_only_the_requested_histories_after_the_child_exits_mid_run() {
         // Start another child after publication. Revisit their shared tick after both exit.
         let overlap = serde_json::json!({

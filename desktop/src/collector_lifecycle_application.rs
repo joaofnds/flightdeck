@@ -294,3 +294,16 @@ pub fn retry_collector(cx: &mut App) {
         cx.refresh_windows();
     }
 }
+
+#[cfg(feature = "automation")]
+pub(crate) fn process_history_enabled(cx: &App) -> bool {
+    cx.try_global::<Collection>()
+        .is_some_and(|app| app.session.history.is_some())
+}
+
+/// The headless platform has no native timer to poll the recording process.
+#[cfg(feature = "automation")]
+pub(crate) fn history_tick(cx: &mut App) -> bool {
+    cx.global_mut::<Collection>().session.tick();
+    collector_progress(cx).is_some_and(|progress| progress.appended > 0)
+}

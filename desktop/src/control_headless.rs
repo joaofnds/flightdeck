@@ -20,6 +20,8 @@ use crate::descriptor_trial::{Children, Recorded, Recorder, Replay, Trial};
 
 #[path = "control_descriptors.rs"]
 mod descriptors;
+#[path = "control_history.rs"]
+mod history;
 pub(crate) use descriptors::descriptor_row;
 
 #[cfg(test)]
@@ -116,6 +118,10 @@ pub fn run_trial(mode: &str) -> Result<(), String> {
             Some(counts) => success(&json!({"live":counts, "stopped":stopped})),
             None => success(&stopped),
         };
+        return writeln!(io::stdout().lock(), "{answer}").map_err(|error| error.to_string());
+    }
+    if mode == "settings" {
+        let answer = history::run()?;
         return writeln!(io::stdout().lock(), "{answer}").map_err(|error| error.to_string());
     }
     if mode == "recorder-children" {
@@ -510,6 +516,10 @@ impl Pages {
             return failure(&answer_refusal(command));
         }
 
+        self.ask(line)
+    }
+
+    fn ask(&mut self, line: &str) -> String {
         let Some(replies) = self.commands.ask(line) else {
             return failure("the pages have closed");
         };

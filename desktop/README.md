@@ -536,6 +536,38 @@ graph's plot as its `notice`.
 A description that cannot be laid out, such as one where two modules overlap, is refused whole and
 leaves the page as it was.
 
+### Process history in Settings
+
+The installed app leaves file and network history off. To check the development
+controls without collecting private data from other apps, run from the repository root
+
+```sh
+just descriptor-check
+target/debug/flightctl --descriptor-trial settings --command page
+```
+
+The check opens a live dashboard on the test platform. It enables both sources
+in Settings, restarts the recorder on the same folder and opens the earlier
+second again. It cancels one deletion, then confirms deletion of file history.
+The child opens another listener. After exit, the two seconds must still show
+their different listener counts. The reply contains permission states and counts
+only. The check removes its recording.
+
+An automation build with matching `incident-probe` helpers accepts
+`--process-history` only with a live `--files PATH/recording` outside the
+installed recording. Use a dedicated private folder. In that mode, turning a
+source on authorizes recording for **all accessible processes**. Files includes
+local socket paths. Internet sockets includes endpoints and listening ports.
+Each permission starts off and persists separately across recorder restarts.
+History lasts at most 12 hours on the same boot, subject to the recording's
+shorter retention period. Turning a source off asks before deleting its history.
+
+With Settings open on that live recording, `page` reports
+`result.settings.process_history`. The control command is
+`process-history files|network on|off|keep|delete|retry`. Use `keep` to cancel
+or `delete` to confirm. A pending deletion offers another `delete` attempt.
+Saved recordings never offer these controls.
+
 ### Controlled descriptor replay
 
 With `just desktop-automation`, check a single held process after it exits.

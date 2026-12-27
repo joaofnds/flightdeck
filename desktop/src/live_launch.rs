@@ -34,13 +34,13 @@ mod recording_process;
 pub(crate) use background::{live_window, menu_bar_controls, shown};
 #[cfg(feature = "automation")]
 pub(crate) use buffers::screen_buffers;
-#[cfg(feature = "automation")]
-pub(crate) use collection::collector_pid;
 #[cfg(any(test, feature = "automation"))]
 pub(crate) use collection::collector_status;
 pub use collection::{
     collector_cleanup, collector_notice, collector_progress, collector_runs, retry_collector,
 };
+#[cfg(feature = "automation")]
+pub(crate) use collection::{collector_pid, history_tick, process_history_enabled};
 pub(crate) use menu_bar::{
     choice as menu_bar_choice, choose as menu_bar_choose, pick_color as menu_bar_pick_color,
     pick_color_end as menu_bar_pick_color_end, said as menu_bar_said,
@@ -394,6 +394,14 @@ fn prepare(
         },
     ));
 
+    #[cfg(feature = "automation")]
+    let collector = {
+        let mut collector = collector;
+        if options.process_history {
+            collector.history = Some(recording_process::HistoryScope::All);
+        }
+        collector
+    };
     let installed = Installed {
         collector,
         preferences_path,
@@ -401,4 +409,22 @@ fn prepare(
     };
 
     Ok((installed, files))
+}
+
+/// Run the same recording supervisor as the live window, narrowed to the
+/// controlled children for the Settings check.
+#[cfg(feature = "automation")]
+pub(crate) fn install_history_trial(
+    recording: &std::path::Path,
+    parent: u64,
+    cx: &mut App,
+) -> Result<(), String> {
+    let path = recording.to_str().ok_or("invalid trial path")?;
+    let arguments = ["--files", path, "--process-history"].map(str::to_owned);
+    let options = Options::parse_arguments(&arguments).map_err(|error| error.to_string())?;
+    let (mut installed, _) = prepare(&options, std::env::var_os("HOME").as_deref())
+        .map_err(|error| error.to_string())?;
+    installed.collector.history = Some(recording_process::HistoryScope::Children(parent));
+    collection::install(installed.collector, cx);
+    Ok(())
 }

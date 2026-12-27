@@ -37,6 +37,10 @@ pub(super) fn execute(
             super::pointer(&["exit", &x.to_string(), &y.to_string()], window, cx)
         }
         "process" => execute_process(words, dashboard, window, cx),
+        "process-history" => dashboard.update(cx, |page, cx| {
+            page.history_command(words, cx)?;
+            Ok(Value::Null)
+        }),
         "retention" => execute_retention(word(words, 1)?, dashboard, cx),
         "retry-recording" => execute_retry_recording(cx),
         "settings" => {

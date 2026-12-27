@@ -72,7 +72,15 @@ impl Configuration {
     }
 }
 
+#[cfg(feature = "automation")]
+pub(super) enum HistoryScope {
+    All,
+    Children(u64),
+}
+
 pub(super) struct RecordingProcess {
+    #[cfg(feature = "automation")]
+    pub(super) history: Option<HistoryScope>,
     configuration: Configuration,
     policy: Policy,
     running: Option<Running>,
@@ -120,6 +128,8 @@ impl RecordingProcess {
     pub fn new(configuration: Configuration) -> Self {
         Self {
             configuration,
+            #[cfg(feature = "automation")]
+            history: None,
             policy: Policy::new(),
             running: None,
             began: Instant::now(),
@@ -284,9 +294,24 @@ impl RecordingProcess {
         assert!(self.running.is_none());
         self.policy.started(now);
         let binary = self.configuration.binary.display().to_string();
-        let spawned = self
-            .configuration
-            .command()
+        let mut command = self.configuration.command();
+        #[cfg(feature = "automation")]
+        match self.history {
+            None => {}
+            Some(HistoryScope::All) => {
+                command.args(["--process-history", "all"]);
+            }
+            Some(HistoryScope::Children(parent)) => {
+                command
+                    .arg("--process-history")
+                    .arg(format!("children:{parent}"));
+                command.args(["--trial-flush-ticks", "1"]);
+                // Like the other headless trials, return only the controlled
+                // observations. The supervisor still receives progress on stdout.
+                command.stderr(Stdio::null());
+            }
+        }
+        let spawned = command
             .process_group(0)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
