@@ -8,8 +8,9 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
+use crate::ReadError;
 use crate::column::open_checked;
-use crate::period::{DayBuilder, HourBuilder, LeftOut, Period, PeriodName};
+use crate::period::{DayBuilder, HourBuilder, LeftOut, Period, PeriodFile, PeriodName};
 
 /// `F_FULLFSYNC` of macOS's `sys/fcntl.h`: the drive writes its cache out before the call
 /// returns, which `fsync` alone does not ask of it.
@@ -44,6 +45,7 @@ pub fn build_file(
     // Mode 600, refusing a link, as every file of the recording (docs/recording-format.md,
     // Modes).
     let mut out = OpenOptions::new()
+        .read(true)
         .write(true)
         .create_new(true)
         .mode(0o600)
@@ -53,7 +55,7 @@ pub fn build_file(
     build_file_written(period, &sources, name, inputs_past_bound, &mut out)
 }
 
-/// Builds the file into `out` and syncs it to the disk.
+/// Builds the file into `out`, syncs it to the disk and reads back all it holds.
 fn build_file_written(
     period: Period,
     sources: &[&File],
@@ -69,5 +71,11 @@ fn build_file_written(
     if unsafe { fcntl(out.as_raw_fd(), F_FULLFSYNC) } == -1 {
         return Err(io::Error::last_os_error());
     }
+    PeriodFile::read(out, period)
+        .and_then(|mut written| written.read_back(out))
+        .map_err(|error| match error {
+            ReadError::Refused => io::ErrorKind::InvalidData.into(),
+            ReadError::Unreadable(kind) => io::Error::from(kind),
+        })?;
     Ok(left_out)
 }

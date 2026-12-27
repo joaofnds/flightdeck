@@ -9,8 +9,9 @@ use super::{
 use crate::ReadError;
 use crate::lifecycle::harness::second_at;
 use crate::machine::code;
-use crate::period::{LeftOut, Period, PeriodFile};
+use crate::period::{LeftOut, Period, PeriodFile, ids};
 use crate::read::apps_tests::CPU;
+use crate::read::gaps_tests::{column_damaged, file_named};
 use crate::second::USER_NS;
 
 const LINE: Line = Line::MemoryWired;
@@ -471,8 +472,8 @@ fn zooming_into_a_sealed_minute_restores_each_ten_second_peak() {
 #[test]
 fn a_lost_part_marks_the_surviving_zero_in_its_span() {
     // Goal: a zero from an intact part is a subtotal when its sibling was lost.
-    // Method: seal three parts, lose the middle one and compare the affected
-    // span of machine and App values with the same span before the loss.
+    // Method: seal three parts, lose the middle one and the counts of the hour that still held
+    // it, and compare the affected span of machine and App values with the same span before.
     let scratch = Scratch::new("partial-span");
     let path = recording_path(&scratch.0);
     let mut mac = mac_at(START);
@@ -488,6 +489,11 @@ fn a_lost_part_marks_the_surviving_zero_in_its_span() {
         .find(|(date, file)| matches!(name_parse(date, file), Ok(FileName::Minute { part: 1, .. })))
         .unwrap();
     std::fs::remove_file(path.join(date).join(minute)).unwrap();
+    let hour = file_named(&path, |name| matches!(name, FileName::Hour { .. }));
+    column_damaged(&hour, Period::Hour.magic(), ids::LINE_COUNTS);
+    // A file changed in place keeps its inode, by which a reader knows what it read before.
+    std::fs::copy(&hour, scratch.0.join("damaged")).unwrap();
+    std::fs::rename(scratch.0.join("damaged"), &hour).unwrap();
     for mut reader in [reader, Reader::new()] {
         reader
             .read_at(&path, RANGE, Level::TenSeconds, &mut points)

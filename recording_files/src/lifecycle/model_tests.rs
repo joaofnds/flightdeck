@@ -7,15 +7,17 @@
 //! itself:
 //! - the process's retention clock is the model's;
 //! - a reader takes no second twice, and none that was never written;
-//! - a reader takes every second written whose place the period still keeps;
+//! - a reader takes every second written in the newest day the period still keeps, and each older
+//!   one it keeps as itself or in its hour's file, which leaves nothing out;
 //! - after a pass, the oldest day directory keeps no file the period no longer keeps, and no
 //!   closed open file of the run is left past the pass's bound;
 //! - once the hours and days have ended, each with files has its hour or day file, which holds
-//!   every minute or hour of its period that has a file.
+//!   every minute or hour of its period that has a file, but for an hour file that is all that is
+//!   left of a minute, which stays as it is.
 //!
 //! A crash comes at a chosen step, the steps no crash has come at yet first, and the test
 //! asserts that a crash came at every step.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use super::harness::{
@@ -25,9 +27,11 @@ use super::harness::{
 use super::{Crash, Failure, SEALS_PER_PASS_MAX, Step, no_steps};
 use crate::directory::tests::Scratch;
 use crate::names::{FileName, name_parse};
-use crate::period::{Period, PeriodFile};
+use crate::period::{LeftOut, Period, PeriodFile};
 use crate::second::Second;
 
+/// How long every second is kept, under any longer period.
+const DAY: u64 = 86_400;
 /// The longest retention period, which the settle sets so nothing expires while it waits.
 const PERIOD_LONGEST: u64 = 10 * 366 * 86_400;
 
@@ -324,7 +328,7 @@ impl Driven {
                 let expired = |stamp: u64| stamp + model.period < clock;
                 if let Some(read) = read_after(&path, &opens, &expired) {
                     let context = format!("a read across {step:?}\n{}", log.join("\n"));
-                    check_read(&read, model, clock, &context);
+                    check_read((&read, &summarized(&path)), model, clock, &context);
                 }
             }
             crash_hook(step, target, &mut crashed_at)
@@ -379,7 +383,8 @@ impl Driven {
         let clock = self.model.clock().stamp();
         let period = self.model.period;
         let read = read_seconds(&self.path, &|stamp| stamp + period < clock);
-        check_read(&read, &self.model, clock, &self.log.join("\n"));
+        let read = (&read, &summarized(&self.path));
+        check_read(read, &self.model, clock, &self.log.join("\n"));
     }
 
     /// Sets the longest period, so nothing expires on the way, and starts the process again,
@@ -474,9 +479,36 @@ fn part_of(process: &Process) -> Option<u32> {
         .max()
 }
 
+/// The seconds the hour files of the recording at `path` that left nothing out were made from.
+fn summarized(path: &Path) -> BTreeSet<Named> {
+    let mut seconds = BTreeSet::new();
+    for (date, name) in files(path) {
+        if !matches!(name_parse(&date, &name), Ok(FileName::Hour { .. })) {
+            continue;
+        }
+        let file = std::fs::File::open(path.join(date).join(name)).unwrap();
+        let mut hour = PeriodFile::read(&file, Period::Hour).unwrap();
+        if hour.header().left_out != LeftOut::default() {
+            continue;
+        }
+        let mut sources = Vec::new();
+        hour.sources(&file, &mut sources).unwrap();
+        for source in sources {
+            let ticks = (0..source.count).map(|place| source.tick + place);
+            seconds.extend(ticks.map(|tick| (source.run, source.part, tick)));
+        }
+    }
+    seconds
+}
+
 /// Checks that `read` holds no second twice, none never written, and every second written whose
-/// place the period keeps at clock `clock`.
-fn check_read(read: &BTreeMap<Named, u32>, model: &Model, clock: u64, context: &str) {
+/// place the period keeps at clock `clock`, but for those over a day old that `summarized` holds.
+fn check_read(
+    (read, summarized): (&BTreeMap<Named, u32>, &BTreeSet<Named>),
+    model: &Model,
+    clock: u64,
+    context: &str,
+) {
     for (named, &count) in read {
         assert_eq!(count, 1, "{named:?} read {count} times\n{context}");
         assert!(
@@ -487,8 +519,9 @@ fn check_read(read: &BTreeMap<Named, u32>, model: &Model, clock: u64, context: &
     for (named, tick) in &model.written {
         let place = tick.stamp();
         if place + model.period >= clock && place >= model.deleted_below {
+            let let_go = place + DAY < clock && summarized.contains(named);
             assert!(
-                read.contains_key(named),
+                read.contains_key(named) || let_go,
                 "{named:?} written at {place}, kept at {clock}, but not read\n{context}"
             );
         }
@@ -496,8 +529,9 @@ fn check_read(read: &BTreeMap<Named, u32>, model: &Model, clock: u64, context: &
 }
 
 /// Checks, once every hour and day with files has ended, that each has its hour or day file,
-/// that each hour file holds every minute of its hour that has a minute file, and that each day
-/// file holds every hour of its day that has an hour file, taking the newer of two.
+/// that each hour file holds every minute of its hour that has a minute file, unless it is all that
+/// is left of another, and that each day file holds every hour of its day that has an hour file,
+/// taking the newer of two.
 fn check_periods(path: &Path, context: &str) {
     let mut minutes: BTreeMap<u64, u64> = BTreeMap::new();
     let mut hours: BTreeMap<u64, (u64, String, String)> = BTreeMap::new();
@@ -541,9 +575,9 @@ fn check_periods(path: &Path, context: &str) {
     for (hour, (_, date, name)) in &hours {
         let places = places_of(path, date, name, Period::Hour);
         let present = minutes.get(hour).copied().unwrap_or(0);
-        assert_eq!(
-            present & !places,
-            0,
+        let alone = places & !present != 0;
+        assert!(
+            alone || present & !places == 0,
             "hour {hour} file {name} holds {places:#x}, minutes {present:#x}\n{context}"
         );
     }
@@ -610,7 +644,8 @@ fn drive(seed: u64, operations: u64, crashed: [bool; STEPS.len()]) -> [bool; STE
                 driven.log.push(format!("wall step {seconds} s"));
             }
             12 => {
-                let seconds = 60 + driven.choices.below(5_400);
+                let day = DAY * u64::from(driven.choices.below(4) == 0);
+                let seconds = day + 60 + driven.choices.below(5_400);
                 driven.mac.wait(seconds);
                 driven.log.push(format!("sleep {seconds} s"));
             }
@@ -629,7 +664,7 @@ fn drive(seed: u64, operations: u64, crashed: [bool; STEPS.len()]) -> [bool; STE
             }
             15 => {
                 let period =
-                    [600, 3_600, 86_400][usize::try_from(driven.choices.below(3)).unwrap()];
+                    [600, 3_600, DAY, 3 * DAY][usize::try_from(driven.choices.below(4)).unwrap()];
                 driven.model.period = period;
                 period_set(&driven.path, period);
                 driven.log.push(format!("period {period} s"));

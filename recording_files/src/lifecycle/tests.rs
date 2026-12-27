@@ -483,6 +483,15 @@ fn a_crash_after_an_hour_of_a_built_day_is_renamed_in_still_rebuilds_the_day() {
     assert_eq!(day_places(&path), Some((1 << 10) | (1 << 11) | (1 << 14)));
 }
 
+/// The minute files of the recording at `path`.
+fn minute_files(path: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let minute = |(_, name): &(String, String)| extension(name) == "minute";
+    let sealed = files(path).into_iter().filter(minute);
+    sealed
+        .map(|(date, name)| path.join(date).join(name))
+        .collect()
+}
+
 /// The hour and day files of the recording at `path`.
 fn period_files(path: &std::path::Path) -> Vec<(std::path::PathBuf, Period)> {
     let period = |(date, name): (String, String)| match name_parse(&date, &name) {
@@ -499,7 +508,8 @@ fn a_start_builds_again_the_hours_and_days_another_version_wrote() {
     // for files nobody reads, and an hour two days back is built even where a day after it is
     // whole.
     // Method: build the hours of two ended days and their day files, give each file but the later
-    // day's the magic of the version before, start again, and pass once for each hour.
+    // day's the magic of the version before, which kept every minute, start again, and pass once
+    // for each hour.
     let scratch = Scratch::new("period-versions");
     let path = recording_path(&scratch.0);
     let mut mac = Mac::booted_at(MORNING);
@@ -512,10 +522,21 @@ fn a_start_builds_again_the_hours_and_days_another_version_wrote() {
         mac.wait(wait);
     }
     seconds(&mut process, &mut mac, tick, 2, 30);
+    let mut minutes = Vec::new();
+    let mut sealed = |step: Step| {
+        if step == Step::PeriodWritten(Period::Hour) && minutes.is_empty() {
+            let files = minute_files(&path).into_iter();
+            minutes.extend(files.map(|file| (std::fs::read(&file).unwrap(), file)));
+        }
+        Ok(())
+    };
     for _pass in 0..6 {
-        process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+        process.sealer.pass(&mac.reading(), &mut sealed).unwrap();
     }
     drop(process);
+    for (bytes, file) in minutes {
+        std::fs::write(file, bytes).unwrap();
+    }
     let built = period_files(&path);
     assert_eq!(built.len(), 6);
     for (file, period) in &built {

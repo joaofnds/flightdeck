@@ -29,9 +29,12 @@ use owners::{COLUMN_CELLS_MAX, RowCodes, RowShape};
 use ticks::Ticks;
 
 mod build;
+mod hour_sources;
 mod lines;
 mod owners;
+mod read_back;
 mod sources;
+pub(crate) use hour_sources::HourSources;
 pub(crate) use sources::Source;
 #[cfg(test)]
 mod tests;

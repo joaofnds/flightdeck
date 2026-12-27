@@ -288,6 +288,21 @@ impl FileName {
         }
     }
 
+    /// Whether both name a minute file of one minute, run and part, whatever their stamps, so the
+    /// one took the other's place.
+    pub(crate) fn same_minute(&self, other: &Self) -> bool {
+        let of = |name: &Self| match *name {
+            Self::Minute {
+                wall_minute,
+                run,
+                part,
+                ..
+            } => Some((wall_minute, run, part)),
+            _ => None,
+        };
+        of(self).is_some() && of(self) == of(other)
+    }
+
     /// Checks an hour or day file's header against its name: its wall hour or day and stamp.
     pub fn period_check(&self, period: Period, header: &PeriodHeader) -> Result<(), Refusal> {
         let (start, stamp) = match (*self, period) {

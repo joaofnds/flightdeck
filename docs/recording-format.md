@@ -840,9 +840,14 @@ holds no open file.
 - A minute file of an ended hour that is sealed after that hour's file exists, such as a minute
   recovered after a crash, deletes the hour file and writes it again from all of the hour's minute
   files, once, in that seal.
+- An hour file that is all that is left of a minute it was made from, since the recording
+  [let go](#letting-go) of that minute or the minute expired first, is never deleted before the
+  period ends and never written again. A minute sealed in that hour later, as after the clock went
+  back into it, stays beside the file, and a reader takes both. Once such a file expires, the
+  minutes left of its hour get a file of their own.
 - No hour file is written for the current hour. When the wall clock goes back into an hour that
-  has a file, the first minute sealed there deletes it, and it is written again once that hour has
-  ended.
+  has a file, the first minute sealed there deletes it, unless a minute of it has gone, and it is
+  written again once that hour has ended.
 - Each pass also keeps waiting the hour the pass before it ran in, once it has ended, and its day,
   since a run may seal no minute of an hour after its start, as when the Mac sleeps from the
   hour's start to past its end.
@@ -854,10 +859,12 @@ holds no open file.
   whenever a pass lists it.
 - After three failed attempts in this run, or one in startup recovery, a deferred part stops
   delaying its hour and day builds. Successful repair invalidates affected summaries.
-- A start deletes an hour or a day file whose magic is not this version's, which no reader of this
-  version takes, so the hour is written again from its minutes. An update that changes what the
-  files hold writes them all again at one a seal, and a chart reads an hour not yet written from its
-  minute files.
+- A start deletes an hour file whose magic is not this version's, which no reader of this version
+  takes, where the hour's newest minute is still there. That minute goes first, and its stamp is the
+  hour file's, so then they all are, and the hour is written again from them. An update that changes
+  what the files hold writes them all again at one a seal, and a chart reads an hour not yet written
+  from its minute files. Where a minute has gone, the file stays for the version that reads it. So
+  does its day's, and a day with such an hour and no file gets none.
 
 ### Which days get a file
 
@@ -901,22 +908,27 @@ An hour build reads at most 120 minute files of the hour, and a day build at mos
 the day. An input that fails its checks, belongs to another period, comes past the bound, or names
 runs past the run table's room, is left out and counted, so a page can say so. So is a column of a
 kept input that fails its checks. A whole-Mac line an input holds no column of is not left out,
-since an input holds a line's column only where it drew the line: a minute holds none where
-no second of it read what the line is made of, such as a minute in which the battery held no fresh
-reading, and the period merges the inputs that hold it. The recording
-process lists every input of the period, keeps the first up to the bound in the order of their
-places, then their runs and parts, the newer of two hour files of one hour first, and passes the
-builder the count it left out, which the file's header adds to its own (`--inputs-past-bound`).
-So the inputs a file holds are the same whatever order the directory lists them in, and the file's
-stamp is the largest of every input listed. The builder prints what it left out on one line, which
-the recording process reads through a pipe it made at its start and reports; a report that does
-not parse fails the build. A build never stalls the list: a failed build is retried at the next two
-seals, then reported, dropped from the list, and left to the files it would have read. The
-recording process waits for a builder at most 120 s, more than twelve times the slowest build
-measured, an hour of 28,384 processes a second in 9.4 s, then kills it, and the build counts as a failed try,
-so a builder that hangs holds no seal or retention for longer than that. A stop of the process
-kills a build under way at once and starts none, so a stop waits for no build and the next start
-builds it again.
+since an input holds a line's column only where it drew the line: a minute holds none where no
+second of it read what the line is made of, such as a minute in which the battery held no fresh
+reading, and the period merges the inputs that hold it. The recording process lists every input of
+the period, keeps the first up to the bound in the order of their places, then their runs and
+parts, the newer of two hour files of one hour first, and passes the builder the count it left out,
+which the file's header adds to its own (`--inputs-past-bound`). So the inputs a file holds are the
+same whatever order the directory lists them in, and the file's stamp is the largest of every input
+listed. The builder reads back all it wrote before it succeeds
+(`recording_files/src/period/read_back.rs`), since that file can come to be all that is left of its
+minutes, and a file of which a table or a column does not decode fails its build while they are still
+there. It leaves to the tests what a reader checks between columns, such as that the ticks a line
+counts are those of its sources. That took
+about 50 ms of the 1.2 s an hour of this Mac takes (*measured* on 2026-12-27). The builder prints
+what it left out on one line, which the recording process reads through a pipe it made at its start
+and reports; a report that does not parse fails the build. A build never stalls the list: a failed
+build is retried at the next two seals, then reported, dropped from the list, and left to the files
+it would have read. The recording process waits for a builder at most 120 s, more than twelve times
+the slowest build measured, an hour of 28,384 processes a second in 9.4 s, then kills it, and the
+build counts as a failed try, so a builder that hangs holds no seal or retention for longer than
+that. A stop of the process kills a build under way at once and starts none, so a stop waits for no
+build and the next start builds it again.
 
 Both builds are one builder (`recording_files::period::PeriodBuilder`), which takes all its room
 when it is made and allocates nothing after (coding-style.md, Memory), run in the builder process
@@ -1077,6 +1089,10 @@ Readers check the current magic and version before decoding a file. Unknown vers
 are unreadable. A new measurement gets a distinct column ID. Absent sensor readings
 remain gaps, and an existing ID never names a different measurement.
 
+An hour past a day old cannot be written again, since its minutes are [gone](#letting-go). So a
+version that changes the hour or day file must go on reading FDHOURF4 and FDDAYFL3, where every
+version before it could delete the files of another magic and build them again.
+
 ## Which file a reader takes
 
 - **Order of listing.** A reader lists `open/` first and the day directories after. A seal renames
@@ -1095,11 +1111,15 @@ remain gaps, and an existing ID never names a different measurement.
   hour in range, or the day when an hour is absent. The values still come from exact rows.
   A partial hour can identify lost inputs even though it cannot stand in for its minutes.
   A missing part with no surviving record of its existence cannot be distinguished from
-  time when the recorder was off.
+  time when the recorder was off. Where the hour that names the missing minute is complete, the
+  spans of its seconds are still there, so the read draws its gap and says so
+  (`Points::summarized`), and the caller reads ten-second spans in place of the seconds.
 - **Hours and days.** Try the newest eligible day at ten-minute and hour levels, then the
   newest hour for each uncovered hour, then individual minutes. A period can replace its
-  children only when it reports no omissions, its listed minute generations match its
-  source ranges, and the requested columns pass their checks. Verify the tick counts and
+  children only when it reports no omissions, every listed minute of it is one of its sources
+  in name and inode, and the requested columns pass their checks. Where a source has no file
+  any more, the period is all there is of that minute, so it stands even beside a minute it was
+  not made from, and the read takes that minute too. Verify the tick counts and
   the identity of each peak before accepting the result. A failed
   attempt contributes no values or App totals. Its children can still supply them.
 - **Range edges.** Include a span exactly when its start is in the requested half-open
@@ -1560,6 +1580,23 @@ time (`recording_files/src/retention.rs`).
   even after a day with a fresh stamp. A failed unlink consumes no slot. A full batch of
   refusals can require another scan, bounded by the 65,536 entries allowed per day. Incomplete
   open listings and unreadable retention policies defer cleanup and produce diagnostics.
+<a id="letting-go"></a>
+- **A day of seconds, then ten-second spans.** The recording keeps every second for a day
+  (`RetentionPeriod::EVERY_SECOND`). Where the period is longer, each pass deletes the minute files
+  of an hour once the newest of them is a day old, and keeps the hour and day files for the whole
+  period (`recording_files/src/lifecycle/seal/letting_go.rs`). A week then takes 0.46 GB and not
+  2.0 (Sizes). What goes with the minutes is each single second, each single process, and every
+  reading an hour file keeps no sums of, such as page faults. Each App's and the whole Mac's mean
+  and highest over ten seconds stay, and so does the second each highest was read in.
+  - Only a minute the hour file names by its name and inode goes, only where the build left nothing
+    out, and only once every column of the file has passed its CRC32C in that pass and the file's
+    name is on the disk. An hour whose file cannot stand for its minutes keeps them until the
+    period ends.
+  - The newest minute goes first, or none does. Its stamp is the hour file's, so the names in the
+    day's directory tell whether any of them has gone, whatever became of the file.
+  - A file that fails those checks is deleted and written again while all its minutes are there.
+    Where one has gone the file stays, and its day's, which may be whole, and the process reports it
+    once a run.
 - **How long a shortened period takes.** Cutting ten years to one day leaves about 5.36 million
   files, about 21.8 hours of seals at 4,096 each. Readers stop reading expired files at once, by
   their stamp, so the user sees the shorter period immediately. Only the disk space comes back
@@ -1567,6 +1604,7 @@ time (`recording_files/src/retention.rs`).
   allows this delay for large cuts. It leaves the cutoff and the one-day default unchanged.
   An unreadable policy, failed unlink or ambiguous source can extend the delay further.
 - **Mixed files.** Expired ticks can remain on disk until the last contributing tick expires.
+  An hour that is all that is left of its minutes is read whole until its newest tick expires.
   A query that crosses the cutoff cannot use an expired peak, including on a hold. A separate
   deadline for sensitive detail must account for the physical lifetime of each file.
 - **An opened recording**, through File > Open Recording, is a directory that holds `open/`, which
@@ -1778,6 +1816,10 @@ with their readings in the collector's [steps](#steps), and the hour files are t
 | Hour files | 25 MB | 690 MB |
 | The day file | 1.4 MB for twelve hours | 28 MB for eleven |
 | Together | 0.29 GB | 1.7 GB |
+
+A period longer than a day adds only the hour and day files of each further day, 28 MB, so a week
+takes 0.46 GB and 30 days 1.1 GB, *computed* from these, where keeping every second would take 2.0
+and 8.7.
 
 A quiet hour's minutes come to 138 MB a day and a busy one's to 268. A minute takes 140 KB at the
 median, 345 KB at the 90th percentile and 479 KB at the most. What the parts of a minute take is

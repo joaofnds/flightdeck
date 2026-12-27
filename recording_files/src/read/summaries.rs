@@ -23,7 +23,7 @@ use crate::lines::counts::{self, Count};
 use crate::lines::{Line, LineCode};
 
 use crate::names::FileName;
-use crate::period::{Period, PeriodFile, Source};
+use crate::period::{LeftOut, Period, PeriodFile, Source};
 use crate::summary::{LineSummary, Name};
 use crate::{ReadAt, ReadError};
 
@@ -494,8 +494,11 @@ impl DayRead {
 /// Reuse only the same file generation and, for a period, the same minute generations.
 pub(super) struct Coverage {
     inode: u64,
+    /// The minute files a period was made from and the inode of each, in the order of their names.
     sources: Vec<(FileName, u64)>,
     places: u64,
+    /// Whether a period left nothing its minutes held out.
+    complete: bool,
 }
 
 impl Coverage {
@@ -508,6 +511,7 @@ impl Coverage {
         reader.reread(file)?;
         name.period_check(reader.period(), reader.header())?;
         self.places = reader.header().places;
+        self.complete = reader.header().left_out == LeftOut::default();
         let mut sources = Vec::new();
         reader.sources(file, &mut sources)?;
         sources.sort_unstable();
@@ -527,32 +531,31 @@ impl Coverage {
         }
     }
 
-    fn missing(
+    /// The minutes `plan` reads that the period was made from and `listing` no longer holds.
+    fn gone(
         &self,
         name: FileName,
         listing: &DayListing<'_>,
         plan: &Plan,
-        missing: &mut BTreeSet<Minute>,
+        gone: &mut BTreeSet<Minute>,
     ) {
-        for &(source, _) in &self.sources {
-            if let FileName::Minute {
-                wall_minute,
-                stamp,
-                run,
-                part,
-            } = source
-                && stamp >= plan.stamp_kept_min
+        for (minute, _) in &self.sources {
+            if let Some(identity @ (wall_minute, run, _)) = read_summaries_minute(minute)
                 && self.includes(name, wall_minute)
                 && plan.takes_run(run)
                 && minute_seconds(wall_minute).start < plan.seconds().end
                 && minute_seconds(wall_minute).end > plan.seconds().start
-                && !listing.inodes.contains_key(&source)
+                && source_gone(minute, listing, plan.stamp_kept_min)
             {
-                missing.insert((wall_minute, run, part));
+                gone.insert(identity);
             }
         }
     }
 
+    /// Whether the file, as `listing` holds it, stands for the minutes it was made from. A minute
+    /// that is gone, let go of once its hour had its file or lost, leaves the file all there is of
+    /// it. While every one of them is there, a minute changed or added since the build says more
+    /// than the file, so the read takes the minutes.
     fn matches(&self, name: FileName, listing: &DayListing<'_>, cutoff: u64) -> bool {
         if self.inode != listing.inodes[&name] {
             return false;
@@ -560,17 +563,71 @@ impl Coverage {
         if matches!(name, FileName::Minute { .. }) {
             return true;
         }
-        let current = listing
-            .inodes
-            .iter()
-            .filter_map(|(&file, &inode)| match file {
-                FileName::Minute {
-                    wall_minute, stamp, ..
-                } if stamp >= cutoff && self.includes(name, wall_minute) => Some((file, inode)),
-                _ => None,
-            });
-        current.eq(self.sources.iter().copied())
+        let mut current = self.current(name, listing, cutoff);
+        current.all(|minute| self.sources.binary_search(&minute).is_ok())
+            || self.alone(name, listing, cutoff)
     }
+
+    /// Whether a minute of the period the retention period keeps is gone, so the file is all that
+    /// is left of it.
+    fn alone(&self, name: FileName, listing: &DayListing<'_>, cutoff: u64) -> bool {
+        self.sources.iter().any(|(minute, _)| {
+            read_summaries_minute(minute).is_some_and(|minute| self.includes(name, minute.0))
+                && source_gone(minute, listing, cutoff)
+        })
+    }
+
+    /// The minute files of the period that `listing` holds and `cutoff` keeps.
+    fn current(
+        &self,
+        name: FileName,
+        listing: &DayListing<'_>,
+        cutoff: u64,
+    ) -> impl Iterator<Item = (FileName, u64)> {
+        (listing.inodes.iter()).filter_map(move |(&file, &inode)| match file {
+            FileName::Minute {
+                wall_minute, stamp, ..
+            } if stamp >= cutoff && self.includes(name, wall_minute) => Some((file, inode)),
+            _ => None,
+        })
+    }
+
+    /// The minutes of the period `plan` reads that the file, standing alone, was not made from,
+    /// such as those of a run whose clock went back into it, which are read beside the file.
+    fn beside(&self, name: FileName, listing: &DayListing<'_>, plan: &Plan) -> Vec<FileName> {
+        if matches!(name, FileName::Minute { .. }) {
+            return Vec::new();
+        }
+        let added = |minute: &FileName| {
+            let known = |(source, _): &(FileName, u64)| source.same_minute(minute);
+            read_summaries_minute(minute).is_some_and(|minute| self.includes(name, minute.0))
+                && !self.sources.iter().any(known)
+        };
+        plan.minutes(listing.listed, |_| true)
+            .filter(added)
+            .collect()
+    }
+}
+
+/// Whether `listing` holds no file of the minute, run and part of `source`, which `cutoff` keeps.
+fn source_gone(source: &FileName, listing: &DayListing<'_>, cutoff: u64) -> bool {
+    let FileName::Minute {
+        wall_minute,
+        run,
+        part,
+        stamp,
+    } = *source
+    else {
+        return false;
+    };
+    let stamped = |stamp| FileName::Minute {
+        wall_minute,
+        run,
+        part,
+        stamp,
+    };
+    let mut files = listing.inodes.range(stamped(0)..=stamped(u64::MAX));
+    stamp >= cutoff && files.next().is_none()
 }
 
 pub(super) struct SummarizedFile {
@@ -672,13 +729,14 @@ impl SummarizedFile {
 
 impl Reader {
     /// Keep identities for at most the last exact window. A summary is
-    /// optional here, but any surviving manifest can expose a vanished minute.
+    /// optional here, but any surviving manifest can expose a vanished minute, and one that left
+    /// nothing out still answers for it in spans.
     pub(super) fn known_inputs(
         &mut self,
         listing: &DayListing<'_>,
         plan: &Plan,
         kept: &mut BTreeMap<FileName, Coverage>,
-        missing: &mut BTreeSet<Minute>,
+        (summarized, missing): (&mut BTreeSet<Minute>, &mut BTreeSet<Minute>),
     ) -> Result<(), ReadError> {
         for name in plan.evidence(listing.listed) {
             self.owner.check()?;
@@ -694,6 +752,7 @@ impl Reader {
                     inode,
                     sources: Vec::new(),
                     places: 0,
+                    complete: true,
                 };
                 let read = self.file_opened(listing.day, &name).and_then(|file| {
                     listing.verify(&file, &name)?;
@@ -707,7 +766,12 @@ impl Reader {
                     Err(error) => return Err(error),
                 }
             };
-            coverage.missing(name, listing, plan, missing);
+            let gone = if coverage.complete {
+                &mut *summarized
+            } else {
+                &mut *missing
+            };
+            coverage.gone(name, listing, plan, gone);
             kept.insert(name, coverage);
         }
         Ok(())
@@ -793,8 +857,11 @@ impl Reader {
         };
         let mut files = plan.files(listing.listed, &days);
         files.retain(|name| !matches!(name, FileName::Day { .. }));
-        // The minutes of the hours refused follow the files the plan names, and no file follows
-        // a minute's.
+        for file in &day.files {
+            files.extend(file.coverage.beside(file.name, listing, plan));
+        }
+        // The minutes of the hours refused, and those beside an hour that stands alone, follow the
+        // files the plan names, and no file follows a minute's.
         for _pass in 0..2 {
             let mut minutes = Vec::new();
             let read = self.summary_files(listing, plan, asked, &files, *left)?;
@@ -802,6 +869,7 @@ impl Reader {
                 day.missing.extend(missing);
                 match file {
                     Ok(mut file) => {
+                        minutes.extend(file.coverage.beside(name, listing, plan));
                         file.retain(left, day.files.last())?;
                         day.files.push(file);
                     }
@@ -976,18 +1044,21 @@ impl FileDecoder {
             inode: listing.inodes[&name],
             sources: Vec::new(),
             places: 0,
+            complete: true,
         };
         match name {
             FileName::Minute { .. } => self.read_summaries_minute(file, &name, &mut spans)?,
             FileName::Hour { .. } | FileName::Day { .. } => {
                 let reader = self.period(&name);
                 let sources = coverage.read(reader, name, file)?;
-                coverage.missing(name, listing, plan, missing);
+                coverage.gone(name, listing, plan, missing);
                 spans.first_stamp = reader.oldest_stamp(file)?;
-                if reader.header().left_out != crate::period::LeftOut::default()
-                    || spans.first_stamp < cutoff
-                    || !coverage.matches(name, listing, cutoff)
-                {
+                // An hour whose minutes are gone is kept whole until its newest reading has passed
+                // the period, since nothing else holds those still within it. A day has its hours.
+                let whole = spans.first_stamp >= cutoff
+                    || matches!(name, FileName::Hour { .. })
+                        && coverage.alone(name, listing, cutoff);
+                if !coverage.complete || !whole || !coverage.matches(name, listing, cutoff) {
                     return Err(ReadError::Refused);
                 }
                 let runs = reader.runs(file)?;
@@ -998,6 +1069,7 @@ impl FileDecoder {
                     spans.reduce_hour(plan.level())?;
                 }
                 period_owners_take(reader, (file, &runs, &sources), level, (&mut spans, rows))?;
+                missing.clear();
             }
             FileName::Open { .. } => unreachable!("a day directory holds only sealed files"),
         }

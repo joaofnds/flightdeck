@@ -3,8 +3,11 @@
 **Recording**: the readings kept so the user can return to an earlier second. A recording
 continues across collector restarts.
 
-**Retention period**: how long the recording keeps each reading, which the user sets in
-minutes, hours or days. A reading older than the retention period is deleted.
+**Retention period**: how long the recording keeps its readings, which the user sets in
+minutes, hours or days. A reading older than the retention period is deleted. The recording keeps
+every second for a day at most. Where the period is longer, an hour older than a day keeps the mean
+and the highest reading of every ten seconds, of the whole Mac and of each App, and nothing of a
+single process.
 
 **Range**: the stretch of the recording the charts show, from its oldest second to its newest,
 which the user picks from the range choices or by zooming into a chart selection.
@@ -13,7 +16,8 @@ which the user picks from the range choices or by zooming into a chart selection
 on a chart, by picking a line's highest reading in its Data table or by pausing, so that every
 page shows that second's readings rather than the live Mac's until the user lets go. The charts
 keep the range they showed when the hold began, and the recording goes on collecting. The held
-second is the second a hold names.
+second is the second a hold names. Where the recording keeps ten seconds together, a hold shows
+what it keeps of the ten the held second is in.
 
 **Tick**: one scheduled collection of the Mac's readings. A missed tick has no readings.
 
@@ -146,6 +150,6 @@ chart. A chart breaks its line where a reading is missing, such as at a missed t
 mean reaches across the break, so each side of it draws the mean of its own readings in the
 span. The older readings of a chart that reaches back more than sixteen minutes stand ten
 seconds apart, and each covers its ten seconds. Each is the mean over the seconds of its ten
-that the recording holds, and a chart of the whole Mac also keeps the highest reading of the
-ten, so a peak stays findable as it ages. A chart of states fills each second a reading covers,
-and the cell of an older reading shows the highest state of its ten seconds.
+that the recording holds, and the highest reading of the ten is kept beside it, for the whole Mac
+and for each App, so a peak stays findable as it ages. A chart of states fills each second a
+reading covers, and the cell of an older reading shows the highest state of its ten seconds.

@@ -22,7 +22,7 @@ use crate::names::{
     period_temp_name, temporary_parse,
 };
 use crate::open_file::{OpenFileReader, OpenTables};
-use crate::period::{LeftOut, Period, PeriodName};
+use crate::period::{HourSources, LeftOut, Period, PeriodName};
 use crate::retention::{
     Clock, ClockReading, NANOSECONDS_PER_SECOND, RetentionPeriod, STAMP_MAX, stamp_of,
 };
@@ -30,6 +30,9 @@ use crate::retention::{
 mod damage;
 mod expiry;
 mod join;
+mod letting_go;
+#[cfg(test)]
+mod letting_go_tests;
 mod pending;
 #[cfg(test)]
 mod pending_tests;
@@ -133,6 +136,8 @@ pub enum Notice {
 pub enum PassStep {
     /// macOS refused spare pages. The next pass offers them again.
     ReturnMemory,
+    /// An hour file did not read back whole, so the hour is written again from its minutes.
+    HourRead,
     /// A read to date the oldest waiting part failed. The pass tries once more.
     BacklogRead,
     /// The retention clock did not read. Recovery must establish the age from the recording.
@@ -308,6 +313,12 @@ pub struct Sealer<Builder: Build> {
     tables: OpenTables,
     encoder: MinuteEncoder,
     verification: Verification,
+    /// What the hour file read last was made from.
+    sources: HourSources,
+    /// The hours of the day retention listed last.
+    hours_listed: [letting_go::HourListed; 24],
+    /// The hours whose file cannot stand for their minutes.
+    hours_kept: Vec<u64>,
     opens: ListedEntries<OpenListed>,
     /// A part closed since this listing may belong to a period about to be built.
     closed_at_listing: u32,
@@ -421,6 +432,9 @@ impl<Builder: Build> Sealer<Builder> {
             tables: OpenTables::for_sealing()?,
             encoder: MinuteEncoder::for_sealing()?,
             verification: Verification::new(),
+            sources: HourSources::new(),
+            hours_listed: [letting_go::HourListed::default(); 24],
+            hours_kept: Vec::with_capacity(PENDING_HOURS_MAX),
             opens: ListedEntries::new(OPEN_ENTRIES_MAX),
             closed_at_listing: 0,
             days: ListedEntries::new(DAY_DIRECTORIES_MAX),
@@ -1144,8 +1158,23 @@ impl<Builder: Build> Sealer<Builder> {
 
     /// After a minute of `hour` is sealed: deletes the hour's file and its day's, since they no
     /// longer hold every minute, and keeps the hour waiting for its file, so an ended hour is
-    /// written again in this pass and the current one once it ends.
+    /// written again in this pass and the current one once it ends. An hour whose file is all that
+    /// is left of a minute keeps it, and the minute sealed stays beside it.
     fn minute_sealed(&mut self, day: &Directory, hour: u64) -> io::Result<()> {
+        if self.hour_alone(day, hour)? {
+            return Ok(());
+        }
+        if self.hour_file_delete(day, hour)? {
+            // The hour had its file, so it is written again in this pass.
+            self.pending_hours.first(hour);
+        } else {
+            self.pending_hours.push(hour);
+        }
+        Ok(())
+    }
+
+    /// Deletes the file of `hour` in `day` and its day's, and gives whether the hour had one.
+    fn hour_file_delete(&mut self, day: &Directory, hour: u64) -> io::Result<bool> {
         let mut stamps = [0_u64; 8];
         let count = self.period_stamps(day, Period::Hour, hour, &mut stamps)?;
         if count > 0 {
@@ -1165,13 +1194,7 @@ impl<Builder: Build> Sealer<Builder> {
             }
             sync_noted(day, &mut self.notices)?;
         }
-        if count > 0 {
-            // The hour had its file, so it is written again in this pass.
-            self.pending_hours.first(hour);
-        } else {
-            self.pending_hours.push(hour);
-        }
-        Ok(())
+        Ok(count > 0)
     }
 
     /// The stamps of the files of `period` starting at `start` in `day`, at most `stamps.len()`.
@@ -1217,6 +1240,7 @@ impl<Builder: Build> Sealer<Builder> {
         match self.build(Period::Hour, hour, steps) {
             Ok(left_out) => {
                 self.pending_hours.remove(hour);
+                self.hours_kept.retain(|&kept| kept != hour);
                 self.pending_days.push(hour / HOURS_PER_DAY);
                 self.left_out_noted(Period::Hour, hour, left_out);
             }
@@ -1343,6 +1367,11 @@ impl<Builder: Build> Sealer<Builder> {
         };
         let (stamp, inputs_past_bound) = self.inputs_list(&day, period, start)?;
         if self.inputs.is_empty() {
+            return Ok(LeftOut::default());
+        }
+        // The minutes left of such an hour, read after the clock went back into it, stay beside
+        // its file.
+        if period == Period::Hour && self.hour_alone(&day, start)? {
             return Ok(LeftOut::default());
         }
         let mut replaced = [0_u64; 8];
@@ -1495,6 +1524,9 @@ impl<Builder: Build> Sealer<Builder> {
                 }
             };
             let kept = self.expire_day(&day, &date, period, cleanup, steps)?;
+            if kept && period.seconds() > RetentionPeriod::EVERY_SECOND.seconds() {
+                self.minutes_let_go(&day, day_number, cleanup, steps)?;
+            }
             if cleanup.full() {
                 cleanup.incomplete |= index.strict_add(1) < self.days.entries.len();
                 self.notice(Notice::DeletionLimit);
@@ -1537,7 +1569,15 @@ impl<Builder: Build> Sealer<Builder> {
                 self.retention_listed(day, date, period, failed, cleanup);
             for name in &self.deletions {
                 match cleanup.unlink(&self.root, &self.shared, day, name, &mut self.notices) {
-                    Removal::Removed => steps(Step::RetentionDeleted)?,
+                    Removal::Removed => {
+                        if let Ok(expired) = name_parse(date.as_str(), name.as_str())
+                            && let Some(hour) =
+                                letting_go::hour_outlived(&self.hours_listed, &expired)
+                        {
+                            self.pending_hours.push(hour);
+                        }
+                        steps(Step::RetentionDeleted)?;
+                    }
                     Removal::Absent => {}
                     Removal::Kept => failed = failed.strict_add(1),
                 }
@@ -1569,7 +1609,8 @@ impl<Builder: Build> Sealer<Builder> {
         cleanup: &mut Cleanup,
     ) -> (bool, u64, bool) {
         self.deletions.clear();
-        let deletions = &mut self.deletions;
+        self.hours_listed = [letting_go::HourListed::default(); 24];
+        let (deletions, hours_listed) = (&mut self.deletions, &mut self.hours_listed);
         let clock = self.clock;
         let mut kept = false;
         let mut overflow = 0_u64;
@@ -1583,6 +1624,7 @@ impl<Builder: Build> Sealer<Builder> {
             };
             if !clock.expired(stamp, period) {
                 kept = true;
+                letting_go::hour_listed(hours_listed, &parsed);
             } else if skip > 0 {
                 skip = skip.strict_sub(1);
             } else if deletions.len() < DELETIONS_PER_PASS_MAX {
@@ -1749,8 +1791,8 @@ impl<Builder: Build> Sealer<Builder> {
 
     /// What `day`'s directory holds: each hour's newest minute stamp, zero where the hour has
     /// no minute file, and whether each hour and the day has its file. It deletes the older of two
-    /// such files, and one another version of Flightdeck wrote, which no reader of this one takes,
-    /// so the hour is built again from its minutes.
+    /// such files, and one another version of Flightdeck wrote whose minutes are all there, since
+    /// no reader of this one takes it and the hour is built again from them.
     fn day_found(&mut self, day_number: u64) -> io::Result<DayFound> {
         let date = date_name(day_number);
         let day = self.root.open_directory(&date)?;
@@ -1806,53 +1848,67 @@ impl<Builder: Build> Sealer<Builder> {
             let name = self.deletions[index];
             remove_noted(&self.root, &self.shared, &day, &name, &mut self.notices);
         }
-        self.day_found_check(&day, (day_number, hour_stamps, day_stamp), &mut found);
+        self.day_found_check(&day, (day_number, hour_stamps, day_stamp), &mut found)?;
         Ok(found)
     }
 
-    /// Keeps of `found` the hours and the day of `day` whose files, stamped `hour_stamps` and
-    /// `day_stamp`, are of this version of the format, and deletes the rest.
+    /// Notes in `found` which hours of `day`, and whether the day, need a file, where their files
+    /// are stamped `hour_stamps` and `day_stamp`. A file another version wrote is deleted where
+    /// what it was made from is all there. One that is all that is left stays, for the version that
+    /// reads it, and so does its day's.
     fn day_found_check(
         &mut self,
         day: &Directory,
         (day_number, hour_stamps, day_stamp): (u64, [u64; 24], Option<u64>),
         found: &mut DayFound,
-    ) {
-        for (hour_of_day, stamp) in hour_stamps.into_iter().enumerate() {
-            if !found.hour_files[hour_of_day] {
+    ) -> io::Result<()> {
+        let mut others = [None; 24];
+        for (place, stamp) in hour_stamps.into_iter().enumerate() {
+            if !found.hour_files[place] {
                 continue;
             }
-            let start = day_number
-                .strict_mul(HOURS_PER_DAY)
-                .strict_add(u64_from_usize(hour_of_day));
-            let kept = self.period_kept(day, Period::Hour, PeriodName { start, stamp });
-            found.hour_files[hour_of_day] = kept;
-            if kept {
+            let name = day_hour_name(day_number, place, stamp);
+            if period_ours(day, Period::Hour, name) {
                 found.hour_stamp_max = found.hour_stamp_max.max(stamp.max(1));
+            } else {
+                others[place] = Some(stamp);
+            }
+        }
+        let mut others_left = false;
+        if others.iter().any(Option::is_some) {
+            let whole = self.hours_whole(day, day_number, &others)?;
+            for (place, stamp) in others.into_iter().enumerate() {
+                let Some(stamp) = stamp else {
+                    continue;
+                };
+                if whole[place] {
+                    let name = day_hour_name(day_number, place, stamp);
+                    self.period_remove(day, Period::Hour, name);
+                    found.hour_files[place] = false;
+                } else {
+                    others_left = true;
+                }
             }
         }
         if let Some(stamp) = day_stamp {
-            let start = day_number;
-            found.day_file = self.period_kept(day, Period::Day, PeriodName { start, stamp });
+            let name = PeriodName {
+                start: day_number,
+                stamp,
+            };
+            if !others_left && !period_ours(day, Period::Day, name) {
+                self.period_remove(day, Period::Day, name);
+                found.day_file = false;
+            }
         }
+        // A day built without the hours this version cannot read would hide them from the next.
+        found.day_file |= others_left;
+        Ok(())
     }
 
-    /// Whether the file `name` of `period` in `day` is of this version of the format, deleting one
-    /// that is not. A file that does not open or read now is kept, since that says nothing of it.
-    fn period_kept(&mut self, day: &Directory, period: Period, name: PeriodName) -> bool {
+    /// Deletes the file `name` of `period` in `day`, and reports a deletion that fails.
+    fn period_remove(&mut self, day: &Directory, period: Period, name: PeriodName) {
         let name = period_name(period, name);
-        let mut magic = [0_u8; 8];
-        let read = day
-            .open_regular(&name)
-            .and_then(|file| file.read_exact_at(&mut magic, 0));
-        let kept = match read {
-            Ok(()) => magic == period.magic(),
-            Err(error) => error.kind() != io::ErrorKind::UnexpectedEof,
-        };
-        if !kept {
-            remove_noted(&self.root, &self.shared, day, &name, &mut self.notices);
-        }
-        kept
+        remove_noted(&self.root, &self.shared, day, &name, &mut self.notices);
     }
 
     /// The directory of `day`, made, and the recording's directory synced, where it is new.
@@ -2000,6 +2056,29 @@ fn inputs_keep(kept: &mut Vec<(InputKey, Name)>, room: usize, input: (InputKey, 
 /// The wall hour of `now`, in hours since the epoch, UTC.
 fn wall_hour(now: &ClockReading) -> u64 {
     now.wall_ns / NANOSECONDS_PER_SECOND / SECONDS_PER_HOUR
+}
+
+/// What names the hour file stamped `stamp` of the hour `place` of day `day_number`.
+fn day_hour_name(day_number: u64, place: usize, stamp: u64) -> PeriodName {
+    PeriodName {
+        start: day_number
+            .strict_mul(HOURS_PER_DAY)
+            .strict_add(u64_from_usize(place)),
+        stamp,
+    }
+}
+
+/// Whether the file `name` of `period` in `day` is of this version of the format. So is one that
+/// does not open or read now, since that says nothing of it.
+fn period_ours(day: &Directory, period: Period, name: PeriodName) -> bool {
+    let mut magic = [0_u8; 8];
+    let read = day
+        .open_regular(&period_name(period, name))
+        .and_then(|file| file.read_exact_at(&mut magic, 0));
+    match read {
+        Ok(()) => magic == period.magic(),
+        Err(error) => error.kind() != io::ErrorKind::UnexpectedEof,
+    }
 }
 
 /// The wall day of the hour or day file of `period` starting at `start`.

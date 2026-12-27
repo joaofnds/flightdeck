@@ -270,9 +270,13 @@ fn a_replacement_between_listing_and_open_never_uses_the_old_cache_key() {
 }
 
 #[test]
-fn a_missing_source_of_a_complete_hour_marks_only_its_minute() {
-    // Goal: intact siblings cannot conceal the loss of a known source.
-    // Method: warm an hour, remove one minute and read the hour again with both readers.
+fn a_minute_gone_from_a_whole_hour_is_drawn_from_the_hour_and_missed_by_its_seconds() {
+    // Goal: a chart draws every reading some file still holds, and one of seconds says which are
+    // gone and that spans of them are left.
+    // Method: warm an hour, remove one minute and read the hour again with both readers, then its
+    // seconds, then its spans with the hour's column of them damaged.
+    use crate::lines::LineCode;
+    use crate::period::{Period, ids as period_ids};
     let scratch = Scratch::new("missing-source");
     let start = MORNING + 58 * MINUTE;
     let path = recorded_from(&scratch.0, start, 150);
@@ -282,25 +286,28 @@ fn a_missing_source_of_a_complete_hour_marks_only_its_minute() {
     warm.read_at(&path, range.clone(), Level::Minute, &mut points)
         .unwrap();
     assert_eq!(points.count(), 2);
+    let ticks = |points: &Points| (0..points.count()).map(|i| points.ticks(i)).sum::<u64>();
     std::fs::remove_file(minute_file_of(&path, start / MINUTE)).unwrap();
-    for (mut reader, level) in [
-        (Box::new(warm), Level::Minute),
-        (Box::new(Reader::new()), Level::Minute),
-        (Box::new(Reader::new()), Level::Second),
-    ] {
+
+    for mut reader in [warm, Reader::new()] {
         reader
-            .read_at(&path, range.clone(), level, &mut points)
+            .read_at(&path, range.clone(), Level::Minute, &mut points)
             .unwrap();
-        assert_eq!(
-            (0..points.count()).map(|i| points.ticks(i)).sum::<u64>(),
-            60
-        );
-        assert!(points.incomplete());
-        assert_eq!(
-            points.gaps(),
-            gaps_of(&[Line::MemoryWired], start..start + MINUTE)
-        );
+        assert_eq!(ticks(&points), 120);
+        assert!(!points.incomplete());
     }
+    let gaps = gaps_of(&[Line::MemoryWired], start..start + MINUTE);
+    let seconds = read_whole(&path, Level::Second, range.clone(), &[Line::MemoryWired]);
+    assert_eq!((ticks(&seconds), seconds.gaps()), (60, gaps.as_slice()));
+    assert!(seconds.incomplete() && seconds.summarized());
+
+    let hour = file_named(&path, |name| matches!(name, FileName::Hour { .. }));
+    let wired = LineCode::of(Line::MemoryWired.code()).unwrap();
+    let id = period_ids::line(Level::Minute, wired, 0);
+    column_damaged(&hour, Period::Hour.magic(), id);
+    let left = read_whole(&path, Level::Minute, range, &[Line::MemoryWired]);
+    assert_eq!((ticks(&left), left.gaps()), (60, gaps.as_slice()));
+    assert!(left.incomplete());
 }
 
 #[test]
@@ -902,7 +909,7 @@ fn appended(directory: &Path, start: u64, ticks: u64) -> PathBuf {
 
 /// A recording in `directory` of a run that read as `recorded` does for `ticks` seconds from
 /// wall second `start`, with no minute sealed yet, and the Mac and the run.
-fn appended_run(directory: &Path, start: u64, ticks: u64) -> (PathBuf, Mac, Process) {
+pub(super) fn appended_run(directory: &Path, start: u64, ticks: u64) -> (PathBuf, Mac, Process) {
     let path = recording_path(directory);
     // A booted Mac's wall clock reads a minute past the second it is given.
     let mut mac = Mac::booted_at(start - MINUTE);
@@ -910,13 +917,7 @@ fn appended_run(directory: &Path, start: u64, ticks: u64) -> (PathBuf, Mac, Proc
     let mut second = Second::new();
     for tick in 0..ticks {
         cpu_second_at(&mut second, &mac, tick);
-        second.machine.push(MachineValue {
-            series: Series {
-                reading: code("memory_wired_bytes"),
-                instance: 0,
-            },
-            value: 1_000_000_000 + i64::try_from(tick).unwrap(),
-        });
+        second.machine.push(wired(tick));
         for interface in 0..2 {
             second.machine.push(MachineValue {
                 series: received_bytes(interface),
@@ -927,6 +928,17 @@ fn appended_run(directory: &Path, start: u64, ticks: u64) -> (PathBuf, Mac, Proc
         mac.wait(1);
     }
     (path, mac, process)
+}
+
+/// The wired memory of tick `tick`.
+pub(super) fn wired(tick: u64) -> MachineValue {
+    MachineValue {
+        series: Series {
+            reading: code("memory_wired_bytes"),
+            instance: 0,
+        },
+        value: 1_000_000_000 + i64::try_from(tick).unwrap(),
+    }
 }
 
 /// The series of the bytes interface `instance` received.
@@ -1018,11 +1030,11 @@ fn values_drawn(points: &Points, lines: &[Line]) -> Vec<(u64, Vec<Option<f64>>)>
 
 /// What a line reads at a point and the highest it reached there, to the digits an hour or day
 /// file keeps, and that reading's name.
-type Drawn = (Option<u32>, Option<(u32, ReadingName)>);
+pub(super) type Drawn = (Option<u32>, Option<(u32, ReadingName)>);
 
 /// Each point's first wall second, and what each line of `lines` reads there and the highest it
 /// reached, with that reading's name.
-fn spans_drawn(points: &Points, lines: &[Line]) -> Vec<(u64, Vec<Drawn>)> {
+pub(super) fn spans_drawn(points: &Points, lines: &[Line]) -> Vec<(u64, Vec<Drawn>)> {
     (0..points.count())
         .map(|index| {
             let drawn = lines

@@ -243,6 +243,9 @@ pub struct RetentionPeriod {
 
 impl RetentionPeriod {
     pub const DEFAULT: Self = Self { seconds: 86_400 };
+    /// How long the recording keeps every second. Past it a longer period keeps the summaries of
+    /// each hour and day alone.
+    pub const EVERY_SECOND: Self = Self { seconds: 86_400 };
     const SECONDS_MIN: u64 = 60;
     /// The longest period, which bounds the range a read covers.
     pub const SECONDS_MAX: u64 = 10 * 366 * 86_400;

@@ -68,6 +68,8 @@ mod gaps_tests;
 #[cfg(test)]
 mod groups_tests;
 #[cfg(test)]
+mod let_go_tests;
+#[cfg(test)]
 mod levels_tests;
 #[cfg(test)]
 mod newest_tests;
@@ -132,6 +134,8 @@ pub struct Points {
     /// bytes failed their checks.
     gaps: Vec<Gap>,
     incomplete: bool,
+    /// The wall minutes whose seconds no file holds any more, while an hour file holds their spans.
+    let_go: BTreeSet<u64>,
     /// The owners the points rank, each question once.
     questions: Vec<Arc<Question>>,
     /// The owners each question asks of each file the read took, over the file's own points.
@@ -246,6 +250,7 @@ impl Points {
             newest_reading: None,
             gaps: Vec::new(),
             incomplete: false,
+            let_go: BTreeSet::new(),
             questions: Vec::new(),
             owners: Vec::new(),
             owners_let_go: false,
@@ -721,6 +726,13 @@ impl Points {
         self.incomplete || !self.gaps.is_empty()
     }
 
+    /// Whether a read of seconds found some that the recording keeps only as the spans of their
+    /// hour, as those of a day past, so a read of ten-second spans answers where this one has gaps.
+    #[must_use]
+    pub fn summarized(&self) -> bool {
+        !self.let_go.is_empty()
+    }
+
     /// The scan state and whether the scan reported any physical disks at this second.
     /// Requires a disk line. Summary spans have no single scan.
     #[must_use]
@@ -850,6 +862,7 @@ impl Points {
         self.newest_reading = None;
         self.gaps.clear();
         self.incomplete = false;
+        self.let_go.clear();
     }
 
     /// The points of each second of `file`, of the lines of these points, a line that reads one
@@ -1936,15 +1949,19 @@ impl Reader {
         let readings = points.readings();
         let mut sealed = Vec::new();
         let mut evidence = BTreeMap::new();
-        let mut missing = BTreeSet::new();
+        let (mut summarized, mut missing) = (BTreeSet::new(), BTreeSet::new());
         let refused = self.days_listed(root, plan, |reader, listing| {
             if !reader.read_sealed_listed(listing, (plan, &readings), points, &mut sealed)? {
                 return Ok(false);
             }
-            reader.known_inputs(listing, plan, &mut evidence, &mut missing)?;
+            let gone = (&mut summarized, &mut missing);
+            reader.known_inputs(listing, plan, &mut evidence, gone)?;
             Ok(true)
         })?;
         self.evidence = evidence;
+        let let_go = summarized.difference(available);
+        points.let_go.extend(let_go.map(|minute| minute.0));
+        missing.append(&mut summarized);
         for minute in missing.difference(available) {
             let gap = points.refused(&minute_seconds(minute.0));
             points.extend(&gap, plan.seconds());

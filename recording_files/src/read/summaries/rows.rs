@@ -270,11 +270,14 @@ impl RowPass<'_> {
             lines: &[],
             questions: &questions,
         };
-        let read = self.listing.opened(&minute.name).and_then(|opened| {
+        // An hour outlives the minutes it was made from, and no listing brings those back.
+        let listed = self.listing.inodes.contains_key(&minute.name);
+        let read = listed.then(|| {
+            let opened = self.listing.opened(&minute.name)?;
             self.opened.fetch_add(1, Ordering::Relaxed);
             decoder.read_rows_spans(&opened, &minute.name, asked, file.spans.level)
         });
-        let rows = match read {
+        let rows = match read.unwrap_or(Err(ReadError::Refused)) {
             Ok(rows) => Some(rows),
             Err(ReadError::Refused) => None,
             Err(ReadError::Unreadable(io::ErrorKind::NotFound)) if self.listing.last => None,

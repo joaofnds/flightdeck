@@ -256,19 +256,20 @@ fn a_minute_gone_at_every_listing_is_a_loss() {
     let question = from_rows(By::App);
     let file = minute_file_of(&path, RECORDED.start / MINUTE_SECONDS);
     let (seconds, level) = (LAST_HOUR, Level::Minute);
+    let whole = read(&path, seconds.clone(), level, asking(&question));
 
     let (points, _) = read_with_file_gone(
         &path,
         &file,
         DAY_LISTINGS,
         level,
-        seconds.clone(),
+        seconds,
         asking(&question),
     );
 
-    let whole = read(&path, seconds, level, asking(&question));
     let losses = |points: &Points| Answer::to(points, &question, faults()).losses.refused;
-    assert_eq!(losses(&points), losses(&whole) + 1);
+    assert_eq!((losses(&whole), losses(&points)), (0, 1));
+    assert!(!whole.incomplete());
     assert!(points.incomplete());
 }
 

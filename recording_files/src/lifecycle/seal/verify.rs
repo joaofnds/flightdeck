@@ -6,7 +6,7 @@ use std::io;
 use super::join::join;
 use crate::ReadError;
 use crate::bounds::PREFIX_BYTES;
-use crate::column::WriteAt;
+use crate::column::{ColumnFile, WriteAt};
 use crate::convert::{u64_from_usize, usize_from_u32};
 use crate::crc::crc32c_append;
 use crate::directory::Directory;
@@ -170,7 +170,7 @@ impl Verification {
         } else {
             return Ok(MinuteCopy::Different);
         };
-        if !self.columns_intact(file)? {
+        if !columns_intact(columns, file, &mut self.scratch)? {
             return Ok(MinuteCopy::Different);
         }
         Ok(copy)
@@ -191,28 +191,41 @@ impl Verification {
         }
     }
 
-    fn columns_intact(&mut self, file: &File) -> Result<bool, ReadError> {
-        let columns = self.minute.columns();
-        let mut end = 0;
-        for entry in columns.entries() {
-            let mut crc = 0;
-            end = u64::from(entry.offset);
-            let mut left = usize_from_u32(entry.stored_bytes);
-            for _ in 0..left.div_ceil(self.scratch.len()) {
-                let take = left.min(self.scratch.len());
-                let bytes = &mut self.scratch[..take];
-                file.read_exact_at(bytes, end)
-                    .map_err(|error| ReadError::of(&error))?;
-                crc = crc32c_append(crc, bytes);
-                end = end.strict_add(u64_from_usize(take));
-                left = left.strict_sub(take);
-            }
-            if crc != entry.crc {
-                return Ok(false);
-            }
-        }
-        Ok(end == columns.length())
+    /// Whether each column of `file`, whose directory `columns` read, holds what it was written
+    /// with, and nothing follows the last.
+    pub(super) fn columns_intact(
+        &mut self,
+        columns: &ColumnFile,
+        file: &File,
+    ) -> Result<bool, ReadError> {
+        columns_intact(columns, file, &mut self.scratch)
     }
+}
+
+fn columns_intact(
+    columns: &ColumnFile,
+    file: &File,
+    scratch: &mut [u8],
+) -> Result<bool, ReadError> {
+    let mut end = 0;
+    for entry in columns.entries() {
+        let mut crc = 0;
+        end = u64::from(entry.offset);
+        let mut left = usize_from_u32(entry.stored_bytes);
+        for _ in 0..left.div_ceil(scratch.len()) {
+            let take = left.min(scratch.len());
+            let bytes = &mut scratch[..take];
+            file.read_exact_at(bytes, end)
+                .map_err(|error| ReadError::of(&error))?;
+            crc = crc32c_append(crc, bytes);
+            end = end.strict_add(u64_from_usize(take));
+            left = left.strict_sub(take);
+        }
+        if crc != entry.crc {
+            return Ok(false);
+        }
+    }
+    Ok(end == columns.length())
 }
 
 /// A crash can leave a corrected name on a minute whose stamp still needs rewriting.

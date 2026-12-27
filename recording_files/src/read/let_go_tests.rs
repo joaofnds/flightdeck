@@ -1,0 +1,151 @@
+//! What a chart draws of hours whose minutes the recording let go of, under a period longer than
+//! the day it keeps every second for (docs/recording-format.md, Retention).
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+
+use super::gaps_tests::{appended_run, file_named, spans_drawn};
+use super::retention_tests::retention_saved;
+use super::{Points, Reader};
+use crate::directory::tests::Scratch;
+use crate::level::Level;
+use crate::lifecycle::harness::{Mac, Process, extension, files, period_set};
+use crate::lifecycle::no_steps;
+use crate::lines::Line;
+use crate::names::{FileName, name_parse};
+
+const MINUTE: u64 = 60;
+const HOUR: u64 = 3_600;
+const DAY: u64 = 86_400;
+/// 2026-12-01 at 10:58 UTC, from which a run reads two minutes and a half.
+const START: u64 = 1_796_119_200 + 58 * MINUTE;
+/// The hour the run started in.
+const RANGE: Range<u64> = START - 58 * MINUTE..START + 2 * MINUTE;
+const LINES: [Line; 2] = [Line::CpuBusy, Line::MemoryWired];
+
+/// A recording under a period of a week, in `directory`, whose hours have their files, and its
+/// Mac and its run.
+fn recorded(directory: &Path) -> (PathBuf, Mac, Process) {
+    let (path, mut mac, mut process) = appended_run(directory, START, 150);
+    period_set(&path, 7 * DAY);
+    process.appender.close();
+    mac.wait(HOUR);
+    passes(&mut process, &mac, 3);
+    (path, mac, process)
+}
+
+fn passes(process: &mut Process, mac: &Mac, count: u32) {
+    for _pass in 0..count {
+        process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    }
+}
+
+/// How many minute files the recording at `path` has.
+fn minutes(path: &Path) -> usize {
+    let names = files(path);
+    let minute = |(_, name): &&(String, String)| extension(name) == "minute";
+    names.iter().filter(minute).count()
+}
+
+fn read(path: &Path, level: Level, range: Range<u64>) -> Points {
+    let mut points = Points::new(&LINES);
+    let mut reader = Reader::new();
+    reader.read_at(path, range, level, &mut points).unwrap();
+    points
+}
+
+/// The first wall second of each point that reads wired memory.
+fn seconds_drawn(points: &Points) -> Vec<u64> {
+    (0..points.count())
+        .filter(|&index| points.value(index, Line::MemoryWired).is_some())
+        .map(|index| points.wall_second(index))
+        .collect()
+}
+
+#[test]
+fn an_hour_draws_the_same_spans_once_its_minutes_are_let_go() {
+    // Goal: past its first day a chart loses the single seconds alone.
+    // Method: read an hour at each level of its spans, let a day pass and read it again, then ask
+    // for its seconds.
+    let scratch = Scratch::new("let-go");
+    let (path, mut mac, mut process) = recorded(&scratch.0);
+    let kept = minutes(&path);
+    let levels = [Level::TenSeconds, Level::Minute, Level::Hour];
+    let before = levels.map(|level| spans_drawn(&read(&path, level, RANGE), &LINES));
+
+    mac.wait(DAY);
+    passes(&mut process, &mac, 1);
+
+    assert_eq!((kept, minutes(&path)), (3, 0));
+    for (level, before) in levels.into_iter().zip(before) {
+        let points = read(&path, level, RANGE);
+        assert_eq!(spans_drawn(&points, &LINES), before);
+        assert!(!points.incomplete(), "{level:?}");
+    }
+    let seconds = read(&path, Level::Second, RANGE);
+    assert_eq!(seconds.count(), 0);
+    assert!(seconds.summarized());
+}
+
+#[test]
+fn an_hour_the_period_cuts_is_drawn_until_its_newest_reading_has_passed() {
+    // Goal: a chart of the whole period has no hole at its far end.
+    // Method: let an hour's minutes go, then read it with the period's end inside it and past it.
+    let scratch = Scratch::new("let-go-cut");
+    let (path, mut mac, mut process) = recorded(&scratch.0);
+    mac.wait(DAY);
+    passes(&mut process, &mac, 1);
+    let file = file_named(&path, |name| match name {
+        FileName::Hour { wall_hour, .. } => *wall_hour == START / HOUR,
+        _ => false,
+    });
+    let date = file.parent().unwrap().file_name().unwrap();
+    let name = name_parse(
+        date.to_str().unwrap(),
+        file.file_name().unwrap().to_str().unwrap(),
+    );
+    let Ok(FileName::Hour { stamp, .. }) = name else {
+        unreachable!("the file named is an hour's");
+    };
+
+    retention_saved(&path, b"172800", stamp + 2 * DAY - 30);
+    let cut = read(&path, Level::Minute, RANGE);
+    retention_saved(&path, b"172800", stamp + 2 * DAY + 1);
+    let past = read(&path, Level::Minute, RANGE);
+
+    assert_eq!(seconds_drawn(&cut), [START, START + MINUTE]);
+    assert_eq!(seconds_drawn(&past), []);
+}
+
+#[test]
+fn a_clock_set_back_into_an_hour_let_go_adds_to_it() {
+    // Goal: nothing the recording still holds is lost to a wall clock that goes back.
+    // Method: let an hour's minutes go, set the clock back into it for a minute, let that hour
+    // end again, and read it.
+    let scratch = Scratch::new("let-go-back");
+    let (path, mut mac, mut process) = recorded(&scratch.0);
+    mac.wait(DAY);
+    passes(&mut process, &mac, 1);
+    drop(process);
+    mac.wall_ns = (START - 8 * MINUTE) * 1_000_000_000;
+    let mut again = Process::start(&path, &mac, [2; 16], &mut no_steps).unwrap();
+    let mut second = crate::second::Second::new();
+    for tick in 0..60 {
+        super::tests::cpu_second_at(&mut second, &mac, tick);
+        second.machine.push(super::gaps_tests::wired(tick));
+        again.append(&second);
+        mac.wait(1);
+    }
+    again.appender.close();
+    mac.wait(3 * HOUR);
+
+    passes(&mut again, &mac, 4);
+
+    let drawn = [START - 8 * MINUTE, START, START + MINUTE];
+    for level in [Level::Minute, Level::TenSeconds] {
+        let points = read(&path, level, RANGE);
+        let mut minutes = seconds_drawn(&points);
+        minutes.retain(|second| second.is_multiple_of(MINUTE));
+        assert_eq!(minutes, drawn);
+        assert!(!points.incomplete());
+    }
+}
