@@ -1321,6 +1321,21 @@ mod tests {
     }
 
     #[test]
+    fn a_tick_with_a_failed_ioreport_read_leaves_no_previous_reading() {
+        // A missing sample must clear the previous reading while the tick continues.
+        let mut collector = collector_now();
+        collector.ioreport = Some(crate::ioreport::tests::one_core());
+        collector.read(&mut Meter::default()).unwrap();
+        let report = collector.ioreport.as_mut().unwrap();
+        assert!(report.reading().is_some());
+        crate::ioreport::tests::fail_read(report);
+
+        collector.read(&mut Meter::default()).unwrap();
+
+        assert!(collector.ioreport.unwrap().reading().is_none());
+    }
+
+    #[test]
     fn reads_a_tick_without_an_smc_or_ioreport() {
         // Goal: a Mac without an SMC or IOReport channels, as CI's virtual machine is, still
         // records every other source.
