@@ -192,9 +192,8 @@ pub(crate) fn measure_units(index: usize) -> Units {
         "energy_nj" => Units::of(Format::Watts, 1e9),
         "threads" => Units::of(Format::Count, 1.0),
         "idle_wakeups" | "interrupt_wakeups" | "pageins" | "faults" | "context_switches"
-        | "mach_syscalls" | "unix_syscalls" | "instructions" | "super_instructions" | "cycles" => {
-            Units::of(Format::Events, 1.0)
-        }
+        | "mach_syscalls" | "unix_syscalls" => Units::of(Format::Events, 1.0),
+        "instructions" | "super_instructions" | "cycles" => Units::of(Format::Instructions, 1.0),
         name => unreachable!("no graph has a unit for {name}"),
     }
 }

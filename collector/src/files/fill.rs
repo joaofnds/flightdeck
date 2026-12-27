@@ -17,6 +17,10 @@ use recording_files::second::{
     SOURCE_BATTERY, SOURCE_DISKS, SOURCE_IOREPORT, SOURCE_SMC, SOURCE_SYSTEM, SYSTEM_NS, Second,
     SecondCoalition, SecondEvent, SecondProcess, Series, Tick, USER_NS, Usage,
 };
+use recording_files::steps::{
+    COALITION_STEPS, PROCESS_STEPS, TIME_STEP_NS, celsius_kept, change_kept, gauge_kept,
+    machine_step, sum_kept,
+};
 
 use super::ExitCPU;
 use recording_files::lifecycle::AppendPosition;
@@ -720,7 +724,9 @@ impl<const PROCESS_ROWS: bool> SecondFill<PROCESS_ROWS> {
         };
         if usage.has(USER_NS) && usage.has(SYSTEM_NS) {
             match usage.values[USER_NS].checked_add(usage.values[SYSTEM_NS]) {
-                Some(cpu_ns) => machine.push(code("recording_cpu_ns"), 0, cpu_ns),
+                Some(cpu_ns) => {
+                    machine.push(code("recording_cpu_ns"), 0, sum_kept(cpu_ns, TIME_STEP_NS));
+                }
                 None => machine.left_out += 1,
             }
         }
@@ -1163,8 +1169,9 @@ impl<const PROCESS_ROWS: bool> SecondFill<PROCESS_ROWS> {
         (identity, number)
     }
 
-    /// Each coalition's totals, as changes since the tick before for a coalition read then, with
-    /// the program `program_of` gives it.
+    /// The totals of each coalition that count for an App, the one of the program `program_of`
+    /// gives it, as changes since the tick before for a coalition read then. The rest hold what a
+    /// process read this tick has already counted, so no page has a use for them.
     pub(crate) fn fill_coalitions(
         &mut self,
         second: &mut Second,
@@ -1194,6 +1201,9 @@ impl<const PROCESS_ROWS: bool> SecondFill<PROCESS_ROWS> {
         self.coalitions_next.sort_unstable_by_key(|slot| slot.id);
         let baseline = self.coalitions_at != 0 && self.coalitions_at == tick;
         for now in &self.coalitions_next {
+            let Some(program) = program_of(now.id) else {
+                continue;
+            };
             if second.coalitions.len() == second.coalitions.capacity() {
                 self.coalition_rows_left_out += 1;
                 continue;
@@ -1206,7 +1216,8 @@ impl<const PROCESS_ROWS: bool> SecondFill<PROCESS_ROWS> {
                 .map(|index| self.coalitions[index].counters);
             let mut usage = Usage::read([0; COALITION_READINGS]);
             for (reading, &value) in now.counters.iter().enumerate() {
-                match before.map(|before| change(before[reading], value)) {
+                let step = COALITION_STEPS[reading];
+                match before.map(|before| change(before[reading], value, step)) {
                     None => usage.withhold(reading, Absence::NoBaseline),
                     Some(Ok(change)) => usage.values[reading] = change,
                     Some(Err(absence)) => usage.withhold(reading, absence),
@@ -1216,7 +1227,7 @@ impl<const PROCESS_ROWS: bool> SecondFill<PROCESS_ROWS> {
                 &mut second.coalitions,
                 SecondCoalition {
                     coalition: now.id,
-                    program: program_of(now.id).unwrap_or(PROGRAM_UNREAD),
+                    program,
                     usage,
                 },
             );
@@ -2018,8 +2029,8 @@ impl ProcessesRead<'_> {
     }
 }
 
-/// A process's readings, counters as changes since `before`, withheld where that gives a reason
-/// instead, gauges as read, and a reading `read` lacks withheld for `missing`.
+/// A process's readings in their steps, counters as changes since `before`, withheld where that
+/// gives a reason instead, gauges as read, and a reading `read` lacks withheld for `missing`.
 fn usage_since(
     before: Result<[i64; COUNTERS], Absence>,
     read: &[Option<i64>; PROCESS_READINGS],
@@ -2027,6 +2038,9 @@ fn usage_since(
 ) -> Usage<PROCESS_READINGS> {
     let now = read.map(|value| value.unwrap_or(0));
     let mut values = Usage::read(now);
+    for gauge in COUNTERS..PROCESS_READINGS {
+        values.values[gauge] = gauge_kept(now[gauge], PROCESS_STEPS[gauge]);
+    }
     for (reading, value) in read.iter().enumerate() {
         if value.is_none() {
             values.withhold(reading, missing);
@@ -2042,7 +2056,11 @@ fn usage_since(
                 values.withhold(counter, Absence::NoBaseline);
             }
             Ok(before) => match now[counter].checked_sub(before[counter]) {
-                Some(change) if change >= 0 => values.values[counter] = change,
+                Some(change) if change >= 0 => {
+                    let step = PROCESS_STEPS[counter];
+                    let left_before = before[counter].rem_euclid(step);
+                    values.values[counter] = change_kept(change, left_before, step);
+                }
                 Some(_) | None => values.withhold(counter, Absence::WentBack),
             },
         }
@@ -2208,7 +2226,7 @@ impl<'second> MachineValues<'second> {
 
     /// A counter's change from `before`, none where there is no value before or it went back.
     fn counter(&mut self, reading: u16, instance: u32, before: Option<u64>, now: u64) {
-        match before.map(|before| change(before, now)) {
+        match before.map(|before| change(before, now, machine_step(reading))) {
             Some(Ok(change)) => self.push(reading, instance, change),
             Some(Err(Absence::Overflow)) => self.left_out += 1,
             Some(Err(Absence::WentBack)) | None => {}
@@ -2310,7 +2328,7 @@ fn fill_machine_temperatures(machine: &mut MachineValues<'_>, readings: &[(u32, 
         i64::from(u32_of(readings.len())),
     );
     for &(key, celsius) in readings {
-        let value = celsius.map_or(-1, |value| i64::from(value.to_bits()));
+        let value = celsius.map_or(-1, |value| i64::from(celsius_kept(value).to_bits()));
         machine.push(detail::TEMPERATURE_CELSIUS, key, value);
     }
 }
@@ -2457,10 +2475,12 @@ fn fact_bytes(fact: Option<&crate::system::FactText>) -> Option<&[u8]> {
     fact.map(|fact| fact.as_str().as_bytes())
 }
 
-/// A counter's change from `before` to `now`, or why it has none.
-fn change(before: u64, now: u64) -> Result<i64, Absence> {
+/// A counter's change from `before` to `now` in steps of `step`, or why it has none.
+fn change(before: u64, now: u64, step: i64) -> Result<i64, Absence> {
     let change = now.checked_sub(before).ok_or(Absence::WentBack)?;
-    i64::try_from(change).map_err(|_| Absence::Overflow)
+    let change = i64::try_from(change).map_err(|_| Absence::Overflow)?;
+    let left_before = before.strict_rem(step.cast_unsigned()).cast_signed();
+    Ok(change_kept(change, left_before, step))
 }
 
 pub(super) fn identity_of(

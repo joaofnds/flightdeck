@@ -15,6 +15,20 @@ fn a_count_in_the_millions_or_billions_stays_short() {
 }
 
 #[test]
+fn instructions_under_the_million_the_recording_keeps_say_so() {
+    // Goal: a process that ran some instructions, but under the million the recording counts them
+    // in, reads as neither none nor one.
+    // Method: read what the recording keeps for such a second, a mean over a few of them, none
+    // and one million.
+    let instructions = |value| Format::Instructions.reading(Some(value));
+
+    assert_eq!(instructions(1.0), "<1M/s");
+    assert_eq!(instructions(250_000.0), "<1M/s");
+    assert_eq!(instructions(0.0), "0/s");
+    assert_eq!(instructions(1e6), "1M/s");
+}
+
+#[test]
 fn a_reading_that_rounds_to_a_thousand_moves_to_the_next_unit() {
     // Goal: no size reads as 1,000 of a unit, which nobody says.
     // Method: read a size a hair under the next unit, counted in either way.

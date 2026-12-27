@@ -66,6 +66,7 @@ pub const COALITION_INTERRUPT_WAKEUPS: usize = 3;
 pub const COALITION_IDLE_WAKEUPS: usize = 4;
 pub const COALITION_DISK_READ_BYTES: usize = 5;
 pub const COALITION_DISK_WRITTEN_BYTES: usize = 6;
+pub const COALITION_GPU_NS: usize = 7;
 pub const COALITION_ENERGY_NJ: usize = 8;
 
 const _: () = assert!(THREADS == PROCESS_READINGS - 1);

@@ -209,7 +209,10 @@ fn the_block_boundary_preserves_programs_usage_and_exit_evidence() {
         assert_eq!(later.processes, last.processes, "cut {cut}");
         assert_eq!(split.exit_cpu(), reference.exit_cpu(), "cut {cut}");
     }
-    assert_eq!(machine_value(&whole, "recording_cpu_ns"), Some(60));
+    assert_eq!(
+        machine_value(&whole, "recording_cpu_ns"),
+        Some(60 * TIME_STEP_NS)
+    );
     assert_eq!(whole.events[2].program, 2);
     assert_eq!(last.events[0].program, 5);
     assert_eq!(last.events[1].program, 3);

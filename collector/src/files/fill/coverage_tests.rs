@@ -1,5 +1,6 @@
 use super::*;
 use recording_files::bounds::MACHINE_VALUES_PER_SECOND_MAX;
+use recording_files::steps::ENERGY_STEP_NJ;
 
 fn value(second: &Second, name: &str) -> Option<i64> {
     second
@@ -332,11 +333,12 @@ fn losing_energy_does_not_break_residency_or_bridge_the_gap() {
     // Goal: an energy channel needs its own baseline even if GPU state times never stopped.
     // Method: miss the second energy sample and check every delta through recovery.
     let mut fill = fill();
+    let (energy_step, time_step) = (ENERGY_STEP_NJ.cast_unsigned(), TIME_STEP_NS.cast_unsigned());
     for (tick, energy, expected) in [
         (0, Some(3), None),
         (1, None, None),
         (2, Some(20), None),
-        (3, Some(25), Some(5)),
+        (3, Some(25), Some(5 * ENERGY_STEP_NJ)),
     ] {
         let mut second = Second::new();
         let mut machine = MachineValues::new(&mut second, tick);
@@ -351,8 +353,8 @@ fn losing_energy_does_not_break_residency_or_bridge_the_gap() {
                 channel_id: 12,
                 unit: 13,
             },
-            gpu_energy_nj: energy,
-            gpu_active_ns: &[tick * 15],
+            gpu_energy_nj: energy.map(|steps| steps * energy_step),
+            gpu_active_ns: &[tick * 15 * time_step],
             cores: &[],
         };
         fill.fill_machine_ioreport(&mut machine, &reading, None);
@@ -371,7 +373,7 @@ fn losing_energy_does_not_break_residency_or_bridge_the_gap() {
         assert_eq!(value(&second, "gpu_energy_nj"), expected);
         assert_eq!(
             value(&second, "gpu_state_active_ns"),
-            (tick > 0).then_some(15)
+            (tick > 0).then_some(15 * TIME_STEP_NS)
         );
     }
 }
@@ -426,8 +428,8 @@ fn a_failed_fan_and_missing_temperature_do_not_renumber_the_remaining_channels()
 }
 
 #[test]
-fn each_second_keeps_its_temperatures_by_key_with_exact_bits_and_missing_values() {
-    // Goal: a sensor's exact reading stays apart from a measured zero and from a key the
+fn each_second_keeps_its_temperatures_by_key_in_tenths_and_missing_values() {
+    // Goal: a sensor's reading stays apart from a measured zero and from a key the
     // controller does not list, and a reader sees the list belongs to its own second.
     // Method: fill a second from one read of the M5 Pro. TfCB reports zero in the fixture, and
     // Tp0C reports 54.203125 degrees.
@@ -457,10 +459,7 @@ fn each_second_keeps_its_temperatures_by_key_with_exact_bits_and_missing_values(
             u32::from_be_bytes(key),
         )
     };
-    assert_eq!(
-        temperature(*b"Tp0C"),
-        Some(i64::from(54.203_125_f32.to_bits()))
-    );
+    assert_eq!(temperature(*b"Tp0C"), Some(i64::from(54.2_f32.to_bits())));
     assert_eq!(temperature(*b"TfCB"), Some(-1));
     assert_eq!(temperature(*b"TR0Z"), None);
 }

@@ -15,13 +15,11 @@ fn only_the_exit_holds_the_lifetime_evidence_when_a_live_row_already_exists() {
     let mut run = fill();
     run.enable_exit_evidence();
     let id = creation(7, 1);
-    let live = |user_ns| TickRead::default().live(process(42, user_ns), measured(id, 2));
-    second_of(&mut run, &live(40_000_000), 1);
-    let mut last = usage(270_000_000, 0);
+    let live = |user_steps| TickRead::default().live(process(42, user_steps), measured(id, 2));
+    second_of(&mut run, &live(400), 1);
+    let mut last = usage(2_700, 0);
     last.system_ns = 30_000_000;
-    let mut read = live(220_000_000)
-        .exec(42, measured(id, 2))
-        .exit(42, id, last);
+    let mut read = live(2_200).exec(42, measured(id, 2)).exit(42, id, last);
     let EventCreation::Exit(source) = &mut read.event_identities[1].creation else {
         unreachable!();
     };
@@ -34,7 +32,7 @@ fn only_the_exit_holds_the_lifetime_evidence_when_a_live_row_already_exists() {
     let second = second_of(&mut run, &read, 2);
 
     assert_eq!(second.processes.len(), 1);
-    assert_eq!(user_time(&second.processes[0]), Ok(180_000_000));
+    assert_eq!(user_time(&second.processes[0]), Ok(1_800));
     assert_eq!(second.events[0].exit, None);
     assert_eq!(
         second.events[1].exit,
@@ -66,9 +64,9 @@ fn a_different_watch_cannot_supply_a_sampled_change() {
     let mut fill = fill();
     fill.enable_exit_evidence();
     let id = creation(7, 1);
-    let before = TickRead::default().live(process(42, 40_000_000), measured(id, 2));
+    let before = TickRead::default().live(process(42, 400), measured(id, 2));
     second_of(&mut fill, &before, 1);
-    let mut read = TickRead::default().exit(42, id, usage(300_000_000, 0));
+    let mut read = TickRead::default().exit(42, id, usage(3_000, 0));
     let EventCreation::Exit(source) = &mut read.event_identities[0].creation else {
         unreachable!();
     };
@@ -172,15 +170,15 @@ fn a_live_row_and_an_exit_keep_one_change_and_one_lifetime() {
     // Method: a child with 40 ms at the previous tick has 220 ms live and 300 ms at exit.
     let mut fill = fill();
     let id = creation(7, 1);
-    let live = |user_ns| TickRead::default().live(process(42, user_ns), measured(id, 2));
-    second_of(&mut fill, &live(40_000_000), 1);
-    let mut final_usage = usage(270_000_000, 0);
+    let live = |user_steps| TickRead::default().live(process(42, user_steps), measured(id, 2));
+    second_of(&mut fill, &live(400), 1);
+    let mut final_usage = usage(2_700, 0);
     final_usage.system_ns = 30_000_000;
 
-    let second = second_of(&mut fill, &live(220_000_000).exit(42, id, final_usage), 2);
+    let second = second_of(&mut fill, &live(2_200).exit(42, id, final_usage), 2);
 
     assert_eq!(second.processes.len(), 1);
-    assert_eq!(user_time(&second.processes[0]), Ok(180_000_000));
+    assert_eq!(user_time(&second.processes[0]), Ok(1_800));
     let [exit] = fill.exit_cpu() else {
         panic!("expected exactly one exit");
     };
@@ -286,7 +284,7 @@ unavailable! {
 #[test]
 fn a_counter_overflow_keeps_the_other_counter_and_marks_the_change() {
     // Goal: a saturated native conversion cannot be mistaken for a full-width counter.
-    // Method: overflow system time while user time rises 70 ns from a verified baseline.
+    // Method: overflow system time while user time rises 70 steps from a verified baseline.
     let mut fill = fill();
     fill.enable_exit_evidence();
     let id = creation(7, 1);
@@ -307,12 +305,12 @@ fn a_counter_overflow_keeps_the_other_counter_and_marks_the_change() {
     assert_eq!(
         second.events[0].exit.unwrap().cpu,
         recorded::ExitCPU::Verified(recorded::FinalCPU {
-            user_ns: Some(100),
+            user_ns: Some(time_ns(100)),
             system_ns: None,
             start_awake_ns: Some(0),
         })
     );
-    assert_eq!(cpu.user_ns, Ok(100));
+    assert_eq!(cpu.user_ns, Ok(time_ns(100)));
     assert_eq!(user_time(&second.processes[0]), Ok(70));
     assert_eq!(
         second.processes[0].usage.absences[1],
@@ -347,7 +345,7 @@ fn a_missing_start_clock_keeps_the_live_row_and_both_final_counters() {
         None
     );
     let cpu = fill.exit_cpu()[0].cpu().unwrap();
-    assert_eq!(cpu.user_ns, Ok(100));
+    assert_eq!(cpu.user_ns, Ok(time_ns(100)));
     assert_eq!(cpu.system_ns, Ok(0));
     assert_eq!(cpu.start_awake_ns, Err(crate::files::TimeOverflow));
 }
@@ -458,7 +456,7 @@ fn the_open_recording_keeps_a_watched_image_without_claiming_final_cpu() {
     assert_eq!(
         evidence.cpu,
         recorded::ExitCPU::Minimum {
-            user_ns: 40,
+            user_ns: time_ns(40),
             system_ns: 0,
             reason: recorded::FinalCPUUnavailable::NoExitWitness,
         }
@@ -557,12 +555,12 @@ fn a_full_exit_batch_fits_without_allocating_and_clears_on_the_next_tick() {
     for (index, exit) in fill.exit_cpu().iter().enumerate() {
         assert_eq!(
             exit.cpu().unwrap().user_ns,
-            Ok(crate::u64_from_usize(index + 1))
+            Ok(time_ns(crate::u64_from_usize(index + 1)))
         );
         assert_eq!(exit.event_number, second.events[index].number);
         assert_eq!(
             verified(second.events[index].exit.unwrap().cpu).user_ns,
-            Some(crate::u64_from_usize(index + 1))
+            Some(time_ns(crate::u64_from_usize(index + 1)))
         );
     }
     eprintln!("bytes per exit = {}", size_of::<ExitCPU>());

@@ -22,6 +22,8 @@ pub(crate) enum Format {
     Load,
     /// Events a second.
     Events,
+    /// Instructions or cycles a second, which the recording keeps to a million.
+    Instructions,
     Milliseconds,
     Count,
     MemoryPressure,
@@ -42,7 +44,7 @@ impl Format {
             Self::Degrees => "°",
             Self::Clock => "GHz",
             Self::Fans => "rpm",
-            Self::Events => "/s",
+            Self::Events | Self::Instructions => "/s",
             Self::Milliseconds => "ms",
             Self::Load
             | Self::Count
@@ -82,7 +84,7 @@ impl Format {
         match self {
             Self::Cores | Self::Gigabytes | Self::Swap | Self::Milliseconds => 1.0,
             Self::Rate | Self::Watts | Self::Load | Self::Count => 10.0,
-            Self::Megabytes | Self::Events => 100.0,
+            Self::Megabytes | Self::Events | Self::Instructions => 100.0,
             _ => 0.0,
         }
     }
@@ -121,7 +123,8 @@ impl Format {
             Self::Fans if value == 0.0 => "Off".into(),
             Self::Fans => format!("{} rpm", whole(value)),
             Self::Load => format!("{value:.1}"),
-            Self::Events => format!("{}/s", count(value)),
+            Self::Instructions if value > 0.0 && value < 1e6 => "<1M/s".into(),
+            Self::Events | Self::Instructions => format!("{}/s", count(value)),
             Self::Milliseconds => format!("{} ms", number(value)),
             Self::Count => count(value),
             Self::MemoryPressure => pressure_level_text(value.to_u64()).to_lowercase(),
@@ -191,7 +194,7 @@ impl Format {
             Self::Degrees => format!("{}°", trimmed(value)),
             Self::Clock => format!("{} GHz", trimmed(value)),
             Self::Fans | Self::Load => trimmed(value),
-            Self::Events => format!("{}/s", count(value)),
+            Self::Events | Self::Instructions => format!("{}/s", count(value)),
             Self::Milliseconds => format!("{} ms", trimmed(value)),
             Self::Count => count(value),
             Self::MemoryPressure | Self::ThermalPressure | Self::Charging => {
@@ -206,7 +209,7 @@ impl Format {
         let value = value.abs();
         match self {
             Self::Rate => trimmed(value / decimal_unit(maximum).0),
-            Self::Events | Self::Count if value > 0.0 => {
+            Self::Events | Self::Instructions | Self::Count if value > 0.0 => {
                 let (unit, suffix) = count_unit(maximum);
                 format!("{}{suffix}", trimmed(value / unit))
             }

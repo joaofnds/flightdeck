@@ -6,7 +6,7 @@ use std::process::{Command, Stdio};
 use recording_files::open_file::{
     Appended, DecodedFile, OpenFileReader, OpenFileWriter, OpenHeader, Programs,
 };
-use recording_files::second::{EventKind, PROGRAM_UNREAD};
+use recording_files::second::EventKind;
 
 use super::*;
 use crate::identity::{ProcessCreation, ProgramReference};
@@ -268,7 +268,7 @@ fn check_stream(collector: &Collector, blocks: &mut Blocks, before: u64) -> u64 
 #[test]
 fn a_recording_names_the_coalition_of_the_kernel_and_leaves_its_own_to_its_processes() {
     // Goal: a second names the program of a coalition whose processes macOS refuses to read,
-    // before and after the dictionary reclaims, and none where it read one of its processes.
+    // before and after the dictionary reclaims, and holds none of one it read a process of.
     // Method: record two ticks with a reclaim between them. launchd's coalition holds only
     // launchd and the kernel, and this test process reads its own.
     let timebase = Timebase::read().unwrap();
@@ -290,11 +290,9 @@ fn a_recording_names_the_coalition_of_the_kernel_and_leaves_its_own_to_its_proce
         collector.reclaim_programs(&second, &readings).unwrap();
         coalitions.map(|coalition| {
             let mut rows = second.coalitions.iter();
-            let row = rows.find(|row| row.coalition == coalition).unwrap();
+            let row = rows.find(|row| row.coalition == coalition)?;
             let programs = collector.programs().unwrap();
-            (row.program != PROGRAM_UNREAD).then(|| {
-                programs.with_program(row.program, |program| program.executable_name.to_vec())
-            })
+            Some(programs.with_program(row.program, |program| program.executable_name.to_vec()))
         })
     };
 

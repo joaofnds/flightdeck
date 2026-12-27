@@ -138,9 +138,11 @@ Each tick reads what the collector reads (docs/collector.md, One tick). One seco
     the collector keeps a process's identity reason. Across an exec the rule keeps the process's own
     changes known and withholds only its App's share, so the attribution is stored apart from the
     readings. A process whose program was not read names no program, so it belongs to no App.
-- **Each resource coalition the tick read:** its index in the file's coalition table and its
-  totals, with presence and reasons as for processes. Its table entry names the program whose App
-  the totals count for, or none.
+- **Each resource coalition whose totals count for an App:** its index in the file's coalition
+  table and its totals, with presence and reasons as for processes. Its table entry names the
+  program whose App the totals count for. A coalition that counts for none takes no row, since no
+  page shows one and their rows took 61 MB a day. A file an older version wrote holds a row for
+  each coalition the tick read, whose entry names no program where it counted for no App.
 - **The tick's events:** each fork, exec and exit, with its number in the run, kind, process,
   coalition and how it was noticed, and the events the tracker dropped, by kind. A trial can
   also carry [evidence at exit](#optional-exit-evidence).
@@ -191,7 +193,8 @@ source into a second and checks it against that read:
   tick that read the usage of none of its processes, neither alive nor at exit. macOS refuses the
   usage of another user's process and gives its coalition's totals, so those totals are then the
   only reading of what the coalition's processes spent. A tick that read one of them names no
-  program, since the totals hold that process's usage too and would count it twice. The rest of the
+  program and keeps no row for the coalition, since the totals hold that process's usage too and
+  would count it twice. The rest of the
   coalition then counts for no App. What a process used between its start and the tick's read of
   the coalitions counts twice where the tick did not read the process and the next one counts it
   from its start. Leaving the coalition out of the tick would lose a second of its daemon to save
@@ -235,6 +238,37 @@ again to the saved clocks and starts before it gives a rate. A withheld change i
 reason, never as a zero. The first tick of a run has no elapsed time, every counter is "no
 baseline", and its gauges are stored as read. A run's first tick and one after a missed tick
 count no new process either, since they follow no tick.
+
+<a id="steps"></a>
+**Steps.** The collector keeps some readings to a step
+([steps.rs](../recording_files/src/steps.rs)), since a counter of nanoseconds, nanojoules or
+instructions carries digits no page shows and no two seconds share, which compress to nothing.
+*Measured* on 2026-12-27 over a day of this Mac's minute files, keeping these steps takes them from
+1,058 to 808 MB with nothing else changed.
+
+| Reading | Step |
+|---|---|
+| CPU time, GPU time, the time of a core's and the GPU's states, a disk's time | 0.1 ms |
+| Energy | 0.1 mJ |
+| Instructions and cycles | 1,000,000 |
+| Memory footprint | 16 KiB, a page of memory |
+| Temperature | 0.1 °C |
+| Every other reading | as macOS gives it |
+
+- A counter's change is the change between its two totals, each rounded down to a step. What one
+  second leaves out so counts in the next, and any run of changes adds up to within one step of the
+  counter's own, while one second alone may hold up to a step more or less than it spent. Rounding
+  each change instead would lose half a step a second for as long as a process does little, and
+  carrying what was left out from tick to tick would keep a second set of counters to the same end.
+- A change that rounds to nothing is kept as 1, which is under every step and so names no amount. A
+  counter that moved never reads as one that stood still, and a page says less than its last digit,
+  such as less than 0.01 cores.
+- A gauge goes to its nearest step, and to one step where it is less than half of one.
+- Bytes on disk and resident memory have no step, since macOS counts them in blocks of 4 KiB and
+  pages of 16 KiB.
+
+A file an older version wrote holds the digits as they were read. Nothing marks which a file holds,
+since a reader takes either as it is.
 
 **Per-process GPU time is not recorded.** The GPU driver names each client only by a process ID,
 which cannot say which process created it after the ID is reused, so the collector keeps it

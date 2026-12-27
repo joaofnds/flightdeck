@@ -7,7 +7,8 @@ use std::num::NonZeroU64;
 
 /// A read of `pid` with `user_ns` and `system_ns` of CPU time since it started at `start`.
 fn cpu_process(pid: i32, user_ns: u64, system_ns: u64, start: u64) -> Process {
-    let mut read = process(pid, user_ns);
+    let mut read = process(pid, 0);
+    read.usage.user_ns = user_ns;
     read.usage.system_ns = system_ns;
     read.usage.awake_ns_at_start = start;
     read

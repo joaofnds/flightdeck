@@ -98,7 +98,8 @@ fn the_collector_s_own_ticks_count_a_process_started_between_them() {
     let read = processes.find(|process| process.pid == pid).unwrap();
     let mut rows = second.processes.iter();
     let row = rows.find(|row| row.identity.pid == pid).unwrap();
-    assert_eq!(user_time(row), Ok(read.usage.user_ns.cast_signed()));
+    let steps = read.usage.user_ns.cast_signed() / TIME_STEP_NS;
+    assert_eq!(user_time(row), Ok(steps));
 }
 
 mod when_its_start_does_not_say_what_the_tick_added {

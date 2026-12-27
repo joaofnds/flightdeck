@@ -3,6 +3,7 @@ use recording_files::machine::{code, detail};
 use recording_files::second::{
     Absence, Attribution, PROGRAM_UNREAD, ProgramUnavailable, SOURCE_BATTERY, Second, SecondProcess,
 };
+use recording_files::steps::TIME_STEP_NS;
 
 use super::fill::ProcessesRead;
 use super::{FilesDictionary, Room, SecondFill};
@@ -95,10 +96,16 @@ fn the_same_program_takes_one_entry_and_another_its_own() {
     assert_eq!(dictionary.program(tool).app_path, None);
 }
 
-fn usage(user_ns: u64, start: u64) -> Usage {
+/// What `steps` steps of CPU time come to, the step a second keeps it in, and `u64::MAX` for a
+/// time that overflowed.
+const fn time_ns(steps: u64) -> u64 {
+    steps.saturating_mul(TIME_STEP_NS.cast_unsigned())
+}
+
+fn usage(user_steps: u64, start: u64) -> Usage {
     Usage {
         awake_ns_at_start: start,
-        user_ns,
+        user_ns: time_ns(user_steps),
         system_ns: 0,
         energy_nj: 0,
         instructions: 0,
@@ -114,10 +121,10 @@ fn usage(user_ns: u64, start: u64) -> Usage {
     }
 }
 
-pub(super) fn process(pid: i32, user_ns: u64) -> Process {
+pub(super) fn process(pid: i32, user_steps: u64) -> Process {
     Process {
         pid,
-        usage: usage(user_ns, 0),
+        usage: usage(user_steps, 0),
         task: Task {
             threads: 2,
             faults: 0,
@@ -272,16 +279,17 @@ fn second_of(fill: &mut SecondFill, read: &TickRead, tick: u64) -> Second {
     second
 }
 
-/// The user time `row` holds, or why it holds none.
+/// The steps of user time `row` holds, or why it holds none.
 fn user_time(row: &SecondProcess) -> Result<i64, Option<Absence>> {
     if row.usage.has(0) {
-        Ok(row.usage.values[0])
+        assert_eq!(row.usage.values[0] % TIME_STEP_NS, 0);
+        Ok(row.usage.values[0] / TIME_STEP_NS)
     } else {
         Err(row.usage.absences[0])
     }
 }
 
-/// The user time of the one row `fill` pushes for `read` under `identity` at tick `tick`.
+/// The steps of user time of the one row `fill` pushes for `read` under `identity` at tick `tick`.
 fn live_user_time(
     fill: &mut SecondFill,
     read: Process,
@@ -317,25 +325,26 @@ fn a_counter_is_its_change_since_the_tick_before_of_the_same_creation() {
 
 #[test]
 fn an_overflow_breaks_only_that_counter_s_baseline_for_the_next_tick() {
-    // Keep system time increasing while user time overflows between 40 and 220 ns.
-    // Only the following change from 220 to 250 ns has two usable user readings.
+    // Keep system time increasing while user time overflows between 40 and 220 steps.
+    // Only the following change from 220 to 250 steps has two usable user readings.
     let mut fill = fill();
     let identity = measured(creation(7, 0), 1);
     let mut large = process(42, u64::MAX);
-    large.usage.system_ns = 30;
+    large.usage.system_ns = time_ns(30);
     let mut next = process(42, 220);
-    next.usage.system_ns = 70;
+    next.usage.system_ns = time_ns(70);
     live_user_time(&mut fill, process(42, 40), identity, 1).unwrap_err();
 
     let overflow = live_user_time(&mut fill, large, identity, 2);
     let recovered = second_of(&mut fill, &TickRead::default().live(next, identity), 3);
-    next.usage.user_ns = 250;
+    next.usage.user_ns = time_ns(250);
     let following = live_user_time(&mut fill, next, identity, 4);
 
     let row = &recovered.processes[0];
     assert_eq!(overflow, Err(Some(Absence::Overflow)));
     assert_eq!(user_time(row), Err(Some(Absence::NoBaseline)));
-    assert_eq!(row.usage.values[recording_files::second::SYSTEM_NS], 40);
+    let system_ns = row.usage.values[recording_files::second::SYSTEM_NS];
+    assert_eq!(system_ns, 40 * TIME_STEP_NS);
     assert_eq!(following, Ok(30));
 }
 
@@ -526,11 +535,11 @@ fn a_verified_exit_between_sweeps_has_no_sampled_rate() {
     let id = creation(7, 1);
     let ended = TickRead::default()
         .exec(42, measured(id, 2))
-        .exit(42, id, usage(300_000_000, 0));
+        .exit(42, id, usage(3_000, 0));
     let mut unsampled = fill();
     let alone = second_of(&mut unsampled, &ended, 2);
     let mut sampled = fill();
-    let before = TickRead::default().live(process(42, 40_000_000), measured(id, 2));
+    let before = TickRead::default().live(process(42, 400), measured(id, 2));
     second_of(&mut sampled, &before, 1);
     let after = second_of(&mut sampled, &ended, 2);
 
@@ -541,12 +550,12 @@ fn a_verified_exit_between_sweeps_has_no_sampled_rate() {
         user_time(&alone.processes[0]),
         Err(Some(Absence::NoBaseline))
     );
-    assert_eq!(user_time(&after.processes[0]), Ok(260_000_000));
+    assert_eq!(user_time(&after.processes[0]), Ok(2_600));
     let [single] = unsampled.exit_cpu() else {
         panic!("expected exactly one lifetime reading");
     };
     assert_eq!(single.event_number, alone.events[1].number);
-    assert_eq!(single.cpu().unwrap().user_ns, Ok(300_000_000));
+    assert_eq!(single.cpu().unwrap().user_ns, Ok(time_ns(3_000)));
     let [with_baseline] = sampled.exit_cpu() else {
         panic!("expected exactly one lifetime reading");
     };
@@ -746,10 +755,47 @@ fn coalition_rows_past_the_second_s_room_are_counted() {
         .collect();
     let mut second = Second::new();
 
-    fill.fill_coalitions(&mut second, &readings, 1, |_coalition| None);
+    fill.fill_coalitions(&mut second, &readings, 1, |_coalition| Some(0));
 
     assert_eq!(second.coalitions.len(), SECOND_COALITIONS_MAX);
     assert_eq!(fill.coalition_rows_left_out(), 1);
+}
+
+#[test]
+fn a_coalition_that_counts_for_no_app_takes_no_row_and_keeps_its_baseline() {
+    // Goal: a second holds the totals that count for an App and no others, and a coalition that
+    // comes to count for one has its change since the tick before, not since it last counted.
+    // Method: read two coalitions at three ticks, one of them counting for an App from the third.
+    let mut fill = SecondFill::with_room(
+        Room {
+            cpus: 1,
+            coalitions: 2,
+            processes: 1,
+        },
+        RECORDING_PID,
+    );
+    let named = |tick: u64| move |id: u64| (id == 7 || tick == 3).then_some(5);
+    let held = |fill: &mut SecondFill, tick: u64| {
+        let readings = [7, 8].map(|id| Coalition {
+            cpu_ns: time_ns(10 * tick * id),
+            ..coalition(id)
+        });
+        let mut second = Second::new();
+        fill.fill_coalitions(&mut second, &readings, tick, named(tick));
+        let cpu_ns = recording_files::second::COALITION_CPU_NS;
+        second
+            .coalitions
+            .iter()
+            .map(|row| (row.coalition, row.usage.values[cpu_ns] / TIME_STEP_NS))
+            .collect::<Vec<_>>()
+    };
+
+    let seconds = [1, 2, 3].map(|tick| held(&mut fill, tick));
+
+    assert_eq!(
+        seconds,
+        [vec![(7, 0)], vec![(7, 70)], vec![(7, 70), (8, 80)]]
+    );
 }
 
 /// A coalition `id` that has done nothing.
@@ -905,8 +951,8 @@ fn a_run_reusing_pids_keeps_the_state_of_those_alive() {
     let mut last = Err(None);
 
     for tick in 0..ticks {
-        let user_ns = 100 * tick;
-        let mut read = TickRead::default().live(process(1, user_ns), alive);
+        let user_steps = 100 * tick;
+        let mut read = TickRead::default().live(process(1, user_steps), alive);
         read.listing.push(1);
         for new in 0..4 {
             let pid = i32::try_from(2 + (tick * 4 + new) % 90_000).unwrap();
@@ -954,9 +1000,9 @@ const OWN_PID: i32 = 42;
 
 /// The read of process `pid` that has spent `user_ns` and `system_ns` on the CPU and holds a
 /// footprint of `footprint_bytes`.
-fn spending(pid: i32, user_ns: u64, system_ns: u64, footprint_bytes: u64) -> Process {
-    let mut read = process(pid, user_ns);
-    read.usage.system_ns = system_ns;
+fn spending(pid: i32, user_steps: u64, system_steps: u64, footprint_bytes: u64) -> Process {
+    let mut read = process(pid, user_steps);
+    read.usage.system_ns = time_ns(system_steps);
     read.usage.footprint_bytes = footprint_bytes;
     read
 }
@@ -982,7 +1028,7 @@ fn a_second_holds_the_cpu_time_the_recording_process_spent_since_the_tick_before
     // Goal: each second holds what the recording process itself spent on the CPU, its user
     // and system time together, so the Self page draws its cost from the files
     // (docs/recording-format.md, What one second holds).
-    // Method: read the recording process at two ticks, 200 ns more user time and 50 ns more
+    // Method: read the recording process at two ticks, 200 steps more user time and 50 more
     // system time at the second.
     let mut fill = fill_from(OWN_PID);
     let identity = measured(creation(7, 0), 1);
@@ -992,18 +1038,21 @@ fn a_second_holds_the_cpu_time_the_recording_process_spent_since_the_tick_before
 
     let second = recording_second_of(&mut fill, &now, 1);
 
-    assert_eq!(machine_value(&second, "recording_cpu_ns"), Some(250));
+    assert_eq!(
+        machine_value(&second, "recording_cpu_ns"),
+        Some(250 * TIME_STEP_NS)
+    );
 }
 
 #[test]
 fn a_second_holds_the_footprint_of_the_recording_process() {
-    // Goal: each second holds the recording process's own memory footprint as read, so the
+    // Goal: each second holds the recording process's own memory footprint in pages, so the
     // Self page draws its cost from the files (docs/recording-format.md, What one second
     // holds).
     // Method: read the recording process at one tick.
     let mut fill = fill_from(OWN_PID);
     let read = TickRead::default().live(
-        spending(OWN_PID, 100, 20, 12_288),
+        spending(OWN_PID, 100, 20, 49_152),
         measured(creation(7, 0), 1),
     );
 
@@ -1011,7 +1060,7 @@ fn a_second_holds_the_footprint_of_the_recording_process() {
 
     assert_eq!(
         machine_value(&second, "recording_footprint_bytes"),
-        Some(12_288)
+        Some(49_152)
     );
 }
 
@@ -1094,14 +1143,14 @@ fn a_row_withholding_the_recording_process_s_footprint_gives_no_footprint() {
 fn a_recording_cpu_time_past_an_i64_is_left_out_and_counted() {
     // Goal: user and system time that add up past an `i64` give no recording CPU and count as
     // a value left out, so the second shows the loss rather than a wrapped reading.
-    // Method: read the recording process at two ticks, the most user time a row holds and one
-    // more nanosecond of system time at the second.
+    // Method: read the recording process at two ticks, the most user time a row holds and two
+    // more steps of system time at the second.
     let mut fill = fill_from(OWN_PID);
     let identity = measured(creation(7, 0), 1);
     let before = TickRead::default().live(spending(OWN_PID, 0, 0, 8_192), identity);
     recording_second_of(&mut fill, &before, 0);
-    let most = u64::try_from(i64::MAX).unwrap();
-    let now = TickRead::default().live(spending(OWN_PID, most, 1, 8_192), identity);
+    let most = u64::try_from(i64::MAX / TIME_STEP_NS).unwrap();
+    let now = TickRead::default().live(spending(OWN_PID, most, 2, 8_192), identity);
     let mut second = second_of(&mut fill, &now, 1);
 
     let left_out = fill.fill_recording(&mut second, 1);
