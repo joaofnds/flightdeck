@@ -2,10 +2,11 @@
 //! and warm (docs/recording-research.md, The recording's files measured). A generated recording
 //! holds one hour of distinct minute files, the hour file built from them, written under each
 //! hour's own name, and the day file built from 24 of those, written under each day's own name,
-//! so its sizes and read times are those of real files while its readings repeat. Each hour and
-//! day file names the minute files beside it, as a reader requires before it takes one, and a
-//! minute no read opens is an empty file under its name, so listing a day costs what listing a
-//! real one does. The window `read --ago-days` reads holds its real minute files and hour files.
+//! so its sizes and read times are those of real files while its readings repeat. Yesterday's hour
+//! and day files name the minute files beside them, and a minute no read opens is an empty file
+//! under its name, so listing a day costs what listing a real one does. The days before have none,
+//! as the recording lets go of seconds a day old. The window `read --ago-days` reads holds its real
+//! minute files and hour files.
 //!
 //! `recording_bench ranked --directory NEW --end-second SECOND`
 //! `recording_bench generate --directory PATH [--processes N] [--changing PERCENT] [--days N]`
@@ -392,6 +393,7 @@ fn generate(directory: &Path, processes: u64, changing: u64, days: u64) -> io::R
     let window_hours = window_hours(&windows).filter(|&hour| hour < (today - 1) * 24);
     hours_write(&recording, &hour_template, window_hours)?;
     days_write(&recording, &day_template, today - days..today, &windows)?;
+    minutes_let_go(&recording, today - days..today - 1)?;
     let minute_bytes_mean = minutes.iter().flatten().map(Vec::len).sum::<usize>() / minutes.len();
     let day_bytes = minute_bytes_mean * 1_440 + hour_template.len() * 24 + day_template.len();
     writeln!(
@@ -540,6 +542,21 @@ fn hour_names_fill(directory: &Path, day: u64, windows: &[Range<u64>]) -> io::Re
     for hour in 0..24 {
         if !window_hours(windows).any(|window_hour| window_hour == day * 24 + hour) {
             File::create(directory.join(format!("{hour:02}Z-1.hour")))?;
+        }
+    }
+    Ok(())
+}
+
+/// Deletes the empty minute files of the wall days `days`, which stood for the ones their hour and
+/// day files name, as the recording lets go of an hour's seconds once they are a day old.
+fn minutes_let_go(recording: &Path, days: Range<u64>) -> io::Result<()> {
+    for day in days {
+        for entry in fs::read_dir(day_directory(recording, day)?)? {
+            let path = entry?.path();
+            let minute = path.extension().is_some_and(|kind| kind == "minute");
+            if minute && path.metadata()?.len() == 0 {
+                fs::remove_file(path)?;
+            }
         }
     }
     Ok(())

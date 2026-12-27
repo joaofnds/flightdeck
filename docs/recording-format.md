@@ -1873,23 +1873,23 @@ The hour of the last three has no hour file yet, as the current hour has none:
 
 The last three pay for a minute file that keeps no summaries, up to 2 ms for a whole hour of minutes.
 
-*Measured* on generated files of 1,000 processes on this Mac, cold through `F_NOCACHE` and with a
-true cold run still owed (recording-research.md, The recording's files measured), at the Overview's
-568 pixels, with the current minute's open file:
+*Measured* on 2026-12-27 on generated files of 1,000 processes on this Mac, cold through
+`F_NOCACHE` and with a true cold run still owed (recording-research.md, The recording's files
+measured), at the Overview's 568 pixels, with the current minute's open file, on twelve threads as
+the app reads and on one. The files hold what a retention period longer than a day leaves, each
+second for the last day and hour and day files for the rest. Each figure is of thirty reads, over
+5%, 25% and 60% of processes changing each second, but for those of 0.8.17, which are over 25% of
+them and of every minute it kept:
 
-| Range | Level | Files | Cold, p50 | Cold, p95 | Target |
-|---|---|---|---|---|---|
-| A day | Minute | 84 | 93 to 97 ms | 97 to 102 ms | 100 ms |
-| A week | Ten minutes | 80 | 59 to 60 ms | 60 to 67 ms | none set |
-| 30 days | Hour | 103 | 84 to 89 ms | 89 to 94 ms | 500 ms |
-| A year | Hour | 438 | 675 ms | 924 ms | none set |
+| Range | Level | Files | Twelve threads, p50 | p95 | 0.8.17, p50 | One thread, p50 | 0.8.17, p50 | Target |
+|---|---|---|---|---|---|---|---|---|
+| A day | Minute | 84 | 20 to 25 ms | 21 to 27 ms | 26 ms | 97 to 131 ms | 155 to 162 ms | 100 ms |
+| A week | Ten minutes | 80 | 27 to 32 ms | 28 to 33 ms | 36 ms | 104 to 137 ms | 159 to 161 ms | none set |
+| 30 days | Hour | 103 | 35 to 40 ms | 36 to 40 ms | 74 ms | 104 to 132 ms | 205 to 207 ms | 500 ms |
 
-The ranges are over 5%, 25% and 60% of processes changing each second, which barely move a read,
-and a year over 25% alone. A day's cold read spends about 45 ms on the current hour's 59 minute
-files and its open file, 32 ms on the hour files' rankings and whole-Mac readings, and 17 ms on the
-drawn Apps' frames. Its p95 passed 100 ms at 60% changing, by 1.5 ms. A year's spends 271 ms
-listing 366 day directories of 1,465 names each, to find one day file in each. The levers left: a
-first read of 128 KiB, which would take a minute file's tables and summaries with its header, a
+A day's cold read on one thread spends about 58 ms on the current hour's 59 minute files and its
+open file and 62 on the hour files' Apps. Thirty days gain most from the minutes that have gone,
+since a read lists every day it covers and 0.8.17 kept 1,440 names in each. The levers left: a
 summary of the current hour so far, which would make the current hour one file, and day files kept
 in a directory of their own, which would make a long range one listing.
 
@@ -2102,10 +2102,9 @@ The name avoids `recording`, which names a module of the collector, `collector/s
 3. **The program dictionary against the 64 MiB cap.** Settled: the dictionary gives back at each
    new open file what the run no longer names, within a 16 MiB arena.
 4. **Cold reads.** Threads settled, targets on a real day open. On generated files, under Reading
-   costs, with reads at the level the plot's width needs, day files, frames behind rankings, merged
-   reads and the current minute's open file, 30 days read in 84 to 89 ms cold through `F_NOCACHE`,
-   well under 500 ms. A day read on one thread takes 91 to 96 ms at p50 and its p95 comes within 1
-   ms of 100 ms at 60% of processes changing, and passed it by 1.5 ms in an earlier run. With
+   costs, with reads at the level the plot's width needs, day files, merged reads and the current
+   minute's open file, 30 days read in 35 to 40 ms cold through `F_NOCACHE` and a day in 20 to 25,
+   well under 500 and 100 ms. On one thread a day takes 97 to 131 ms. In the format before, with
    `purge` before each read, one thread misses: a day took 99.1 ms at p50 and 118.4 ms at p95, and
    30 days 123 ms at p95. A reader that takes a range's files on eight threads reads the same day in
    21 ms at p95 through `F_NOCACHE`, since about half of a cold read on one thread waits for the
