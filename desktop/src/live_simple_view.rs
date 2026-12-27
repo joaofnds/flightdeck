@@ -9,7 +9,8 @@ use num_traits::ToPrimitive;
 use super::{chart_line_value, chart_marks};
 use crate::chart_axes::clock;
 use crate::charts;
-use crate::charts::facts::{LineFacts, line_facts};
+use crate::charts::facts::{LineFacts, line_facts, line_reads};
+use crate::charts::states::FANS_FAST_RPM;
 use crate::data::Panel;
 use crate::live_board::{Grid, Module, Placed, frame, ink, modules};
 use crate::live_board_bar::HEIGHT as BAR_HEIGHT;
@@ -18,7 +19,9 @@ use crate::live_chart_view::board_view::keyed;
 use crate::live_controls::whole_parts;
 use crate::live_dashboard::{LiveDashboard, STRIP_HEIGHT};
 use crate::live_plot::{Look, Shown};
-use crate::live_simple::{self, Heard, Part, Readings, SIMPLE_ROUTE, Spoken, When, format_of};
+use crate::live_simple::{
+    self, Fans, Heard, Part, Readings, SIMPLE_ROUTE, Spoken, When, format_of,
+};
 
 #[path = "live_simple_flow_view.rs"]
 pub(crate) mod flow_view;
@@ -319,9 +322,7 @@ impl LiveDashboard {
             .filter(|_| when.second || self.following_live_charts())
             .and_then(|key| self.shown_summary()[key].as_u64());
         let (fans, busy) = if part == Part::Temperature {
-            let fans = self
-                .board_panel(id::FANS)
-                .and_then(|panel| self.simple_heard(panel, &when).pop());
+            let fans = self.simple_fans(&when);
             let work = self.board_panel(id::CPU);
             (
                 fans,
@@ -344,6 +345,17 @@ impl LiveDashboard {
             fans,
             busy,
         })
+    }
+
+    fn simple_fans(&self, when: &When) -> Option<Fans> {
+        let panel = self.board_panel(id::FANS)?;
+        let line = self.simple_heard(panel, when).pop()?;
+
+        let reads = line_reads(panel, 0).into_iter();
+        let fast = reads.filter(|read| read.value >= FANS_FAST_RPM);
+        let seconds_fast = fast.map(|read| read.seconds.end - read.seconds.start).sum();
+
+        Some(Fans { line, seconds_fast })
     }
 
     /// Each line of `panel` at the second or over the range of `when`, with a line of its own for

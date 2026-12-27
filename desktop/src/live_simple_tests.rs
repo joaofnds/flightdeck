@@ -1,7 +1,8 @@
 use gpui::{px, size};
 
 use super::{
-    Heard, Part, Readings, Spoken, When, busiest, lasted, modules, others_named, percent, spoken,
+    Fans, Heard, Part, Readings, Spoken, When, busiest, lasted, modules, others_named, percent,
+    spoken,
 };
 use crate::chart_axes::clock;
 use crate::charts::facts::{Highest, LineFacts};
@@ -40,7 +41,6 @@ fn heard(name: &str, value: f32) -> Heard {
             mean: Some(value),
             highest: None,
             seconds_read: HALF_HOUR,
-            seconds_active: if value > 0.0 { HALF_HOUR } else { 0 },
         },
     }
 }
@@ -517,7 +517,7 @@ mod by_app {
 
 mod for_the_whole_mac {
     use super::{
-        HALF_HOUR, Heard, LAST, Part, clock, heard, highest, one_second, readings, said, spoken,
+        Fans, HALF_HOUR, LAST, Part, clock, heard, highest, one_second, readings, said, spoken,
     };
 
     const NO_APP: &[&str] = &[
@@ -607,7 +607,7 @@ mod for_the_whole_mac {
         );
     }
 
-    /// The temperature's words where the fans ran for `seconds` of the half hour.
+    /// The temperature's words where the fans were fast for `seconds` of the half hour.
     fn heat(seconds: u64) -> super::Spoken {
         spoken(Part::Temperature, &hot(seconds))
     }
@@ -615,10 +615,11 @@ mod for_the_whole_mac {
     fn hot(seconds: u64) -> super::Readings {
         let mut processor = heard("Processor", 60.0);
         processor.facts.highest = Some(highest(92.0, 60));
-        let mut fans = heard("Fans", 900.0);
-        fans.facts.seconds_active = seconds;
         let mut readings = readings(vec![heard("Graphics", 50.0), processor]);
-        readings.fans = Some(fans);
+        readings.fans = Some(Fans {
+            line: heard("Fans", 1350.0),
+            seconds_fast: seconds,
+        });
         readings.busy = Some(("node".into(), 0.61));
         readings.verdict = Some(0);
         readings
@@ -627,7 +628,7 @@ mod for_the_whole_mac {
     #[test]
     fn the_temperature_says_how_hot_it_got_and_who_was_at_work() {
         // Goal: heat, fans and the App behind them stand together. Method: a hot half hour whose
-        // fans ran for ten minutes.
+        // fans were fast for ten minutes.
         let time = clock(LAST - 300, false);
 
         assert_eq!(
@@ -637,7 +638,7 @@ mod for_the_whole_mac {
                 &[
                     &[
                         "It averaged 60 °C in the last 30 minutes.",
-                        "The fans ran for 10 minutes of that time.",
+                        "The fans were fast for 10 minutes of that time.",
                         "node did 61% of the processor's work.",
                     ],
                     &["macOS reports no heat pressure."],
@@ -647,24 +648,36 @@ mod for_the_whole_mac {
     }
 
     #[test]
-    fn fans_that_never_or_always_ran_say_so() {
-        // Goal: "for 0 seconds" and "for 30 minutes of it" are not how a person says it.
-        // Method: fans still the whole time, and turning the whole time.
-        assert_eq!(heat(0).lines[0][1], "The fans stayed off.");
-        assert_eq!(heat(HALF_HOUR).lines[0][1], "The fans ran the whole time.");
+    fn fans_that_never_or_always_were_fast_say_so() {
+        // Goal: "for 0 seconds" and "for 30 minutes of it" are not how a person says it, and fans
+        // that only rest are not said to have been at work.
+        // Method: fans still the whole time, at rest the whole time, and fast the whole time.
+        let mut still = hot(0);
+        still.fans.as_mut().unwrap().line = heard("Fans", 0.0);
+        let still = spoken(Part::Temperature, &still);
+
+        assert_eq!(still.lines[0][1], "The fans stayed off.");
+        assert_eq!(heat(0).lines[0][1], "The fans stayed slow.");
+        assert_eq!(
+            heat(HALF_HOUR).lines[0][1],
+            "The fans were fast the whole time."
+        );
     }
 
     #[test]
-    fn fans_not_always_read_are_not_said_to_have_run_the_whole_time() {
+    fn fans_not_always_read_are_not_said_to_have_been_so_the_whole_time() {
         // Goal: words claim no more than was read. Method: a third of the time has no fan speed.
-        let words = |active| {
-            let mut readings = hot(active);
-            readings.fans.as_mut().unwrap().facts.seconds_read = 1200;
+        let words = |speed, seconds_fast| {
+            let mut readings = hot(seconds_fast);
+            let fans = readings.fans.as_mut().unwrap();
+            fans.line = heard("Fans", speed);
+            fans.line.facts.seconds_read = 1200;
             spoken(Part::Temperature, &readings).lines[0][1].clone()
         };
 
-        assert_eq!(words(1200), "The fans ran in every reading.");
-        assert_eq!(words(0), "The fans were off in every reading.");
+        assert_eq!(words(5200.0, 1200), "The fans were fast in every reading.");
+        assert_eq!(words(1350.0, 0), "The fans were slow in every reading.");
+        assert_eq!(words(0.0, 0), "The fans were off in every reading.");
     }
 
     #[test]
@@ -673,9 +686,9 @@ mod for_the_whole_mac {
         let words = |fan_speed| {
             let mut readings = readings(vec![heard("Graphics", 50.0), heard("Processor", 60.0)]);
             readings.when = one_second();
-            readings.fans = Some(Heard {
-                value: Some(fan_speed),
-                ..heard("Fans", fan_speed)
+            readings.fans = Some(Fans {
+                line: heard("Fans", fan_speed),
+                seconds_fast: 0,
             });
             readings.verdict = Some(1);
             spoken(Part::Temperature, &readings)

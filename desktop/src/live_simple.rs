@@ -163,6 +163,14 @@ pub(crate) struct Heard {
     pub(crate) facts: LineFacts,
 }
 
+/// The fans, at the second or over the range the page speaks of.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Fans {
+    pub(crate) line: Heard,
+    /// The seconds of the range in which they were fast.
+    pub(crate) seconds_fast: u64,
+}
+
 /// When the page speaks of.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct When {
@@ -189,7 +197,7 @@ pub(crate) struct Readings {
     /// macOS's own verdict on the part now, none while the page speaks of an earlier time.
     pub(crate) verdict: Option<u64>,
     /// For the temperature, the fans.
-    pub(crate) fans: Option<Heard>,
+    pub(crate) fans: Option<Fans>,
     /// For the temperature, the App that kept the processor busy and its share of the work.
     pub(crate) busy: Option<(String, f32)>,
     /// The program that did most of what the leading App did, and its part of that, none where the
@@ -609,8 +617,8 @@ fn temperature(readings: &Readings) -> Spoken {
     Spoken { headline, lines }
 }
 
-fn fans_said(fans: &Heard, readings: &Readings) -> Option<String> {
-    let value = fans.value?;
+fn fans_said(fans: &Fans, readings: &Readings) -> Option<String> {
+    let value = fans.line.value?;
     if readings.when.second {
         return Some(if value == 0.0 {
             "The fans were off.".into()
@@ -618,25 +626,24 @@ fn fans_said(fans: &Heard, readings: &Readings) -> Option<String> {
             format!("The fans were at {}.", Format::Fans.reading(Some(value)))
         });
     }
-    let (active, read) = (fans.facts.seconds_active, fans.facts.seconds_read);
-    let whole = missed(readings, fans).is_none();
-    Some(if active == 0 {
-        if whole {
-            "The fans stayed off."
-        } else {
-            "The fans were off in every reading."
-        }
-        .into()
-    } else if active >= read {
-        if whole {
-            "The fans ran the whole time."
-        } else {
-            "The fans ran in every reading."
-        }
-        .into()
-    } else {
-        format!("The fans ran for {} of that time.", lasted(active))
-    })
+
+    let (fast, read) = (fans.seconds_fast, fans.line.facts.seconds_read);
+    if fast > 0 && fast < read {
+        return Some(format!(
+            "The fans were fast for {} of that time.",
+            lasted(fast)
+        ));
+    }
+    let whole = missed(readings, &fans.line).is_none();
+    let said = match (fast > 0, value > 0.0) {
+        (true, _) if whole => "The fans were fast the whole time.",
+        (true, _) => "The fans were fast in every reading.",
+        (false, true) if whole => "The fans stayed slow.",
+        (false, true) => "The fans were slow in every reading.",
+        (false, false) if whole => "The fans stayed off.",
+        (false, false) => "The fans were off in every reading.",
+    };
+    Some(said.into())
 }
 
 /// What the whole Mac used of `part`, the highest it went, and how much went unread.

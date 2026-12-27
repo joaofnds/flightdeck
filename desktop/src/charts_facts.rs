@@ -16,8 +16,6 @@ pub(crate) struct LineFacts {
     pub(crate) highest: Option<Highest>,
     /// The seconds the recording holds a reading of.
     pub(crate) seconds_read: u64,
-    /// The seconds of those that read more than zero.
-    pub(crate) seconds_active: u64,
 }
 
 /// A line's highest point.
@@ -58,7 +56,7 @@ pub(crate) fn line_facts(panel: &Panel, line: usize, width: Pixels) -> LineFacts
     let window = clock.window.first..clock.window.first + clock.window.span;
     let mut mean = Mean::default();
     let mut points = Drawn::new(clock.span_seconds(width), window);
-    let (mut seconds_read, mut seconds_active) = (0, 0);
+    let mut seconds_read = 0;
     for reading in line_readings(panel, line) {
         seconds_read += reading.seconds;
         if let Some(used) = reading.used() {
@@ -69,9 +67,6 @@ pub(crate) fn line_facts(panel: &Panel, line: usize, width: Pixels) -> LineFacts
         };
         let span = clock.span_index(reading.second, points.seconds);
         points.add(span, value, reading.seconds);
-        if value > 0.0 {
-            seconds_active += reading.seconds;
-        }
     }
 
     let highest = match condensed(panel, line, width) {
@@ -82,7 +77,6 @@ pub(crate) fn line_facts(panel: &Panel, line: usize, width: Pixels) -> LineFacts
         mean: mean.value(),
         highest,
         seconds_read,
-        seconds_active,
     }
 }
 

@@ -75,6 +75,24 @@ fn programs_recording(label: &str) -> PathBuf {
     path
 }
 
+/// The six seconds from `MORNING` of a Mac at 60 °C whose one fan turns at each of `speeds`.
+fn fans_recording(label: &str, speeds: [f64; 6]) -> PathBuf {
+    let path = recording_path(label);
+    let recording = Recording::open(&path).unwrap();
+    let mut appender = appender_start(&recording, [1; 16]);
+    for (tick, speed) in (0..).zip(speeds) {
+        let mut second = Second::new();
+        tick_at(&mut second, MORNING + tick, tick);
+        second.machine.extend([
+            files_value("cpu_celsius", 0, 60.0),
+            files_value("fan_rpm", 0, speed),
+        ]);
+        assert_eq!(appender.append(&second, two_apps), Outcome::Written);
+    }
+    appender.close();
+    path
+}
+
 impl Board {
     /// The Simple page over the six seconds of Steady's two programs.
     pub(super) fn open_programs(cx: &mut TestAppContext, label: &str) -> Self {
@@ -522,5 +540,27 @@ fn picking_another_part_splits_what_leads_it(cx: &mut TestAppContext) {
     });
     board.context.run_until_parked();
     assert_eq!(board.programs(), None);
+    board.close();
+}
+
+#[gpui::test]
+fn the_temperature_counts_the_seconds_the_fans_were_fast(cx: &mut TestAppContext) {
+    // Goal: fans at rest are not told as fans at work. Method: six seconds of fans that never stop,
+    // two of which reach the speed that counts as fast.
+    let path = fans_recording(
+        "simple-fans",
+        [1350.0, 1350.0, 2500.0, 2600.0, 2499.0, 1350.0],
+    );
+    let mut board = Board::open_simple_on(cx, path);
+
+    board.page.update(&mut board.context, |page, cx| {
+        page.simple_pick(Part::Temperature, cx);
+    });
+    board.context.run_until_parked();
+
+    assert_eq!(
+        board.spoken().lines[0][1],
+        "The fans were fast for 2 seconds of that time."
+    );
     board.close();
 }

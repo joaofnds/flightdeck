@@ -48,7 +48,6 @@ fn a_line_comes_to_the_mean_of_what_was_read_and_not_of_what_was_missed() {
                 second: FIRST + 2,
             }),
             seconds_read: 3,
-            seconds_active: 2,
         }
     );
 }
@@ -62,7 +61,7 @@ fn a_process_counts_as_nothing_used_in_the_seconds_it_was_not_running() {
 
     assert_eq!(line_mean(&panel, 0), Some(1.5));
     let facts = line_facts(&panel, 0, px(WIDE));
-    assert_eq!((facts.mean, facts.seconds_active), (Some(1.5), 1));
+    assert_eq!(facts.mean, Some(1.5));
 }
 
 #[test]
@@ -181,7 +180,6 @@ fn a_line_drawn_below_zero_reads_as_what_it_stands_for() {
 
     assert_eq!(facts.mean, Some(4.0));
     assert_eq!(facts.highest.map(|highest| highest.value), Some(6.0));
-    assert_eq!(facts.seconds_active, 2);
 }
 
 #[test]
