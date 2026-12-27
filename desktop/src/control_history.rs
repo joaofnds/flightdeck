@@ -1,5 +1,5 @@
 //! Exercise the real Settings controls and recording supervisor on GPUI's
-//! test platform. Only the controlled child can supply private detail.
+//! test platform. Only the controlled children can supply private detail.
 use super::{
     Pages, Recorded, TestAppContext, WindowOptions, command_channel, install, success,
     trial_counts, trial_open, trial_recorded,
@@ -35,11 +35,9 @@ fn inspect(session: &mut Session<'_>) -> Result<Observed, String> {
     }
     choose(&mut pages, "process-history files on")?;
     let enabled = choose(&mut pages, "process-history network on")?;
-    wait(&mut pages, || {
-        Ok(session.published()?.iter().all(|count| *count >= 3))
-    })?;
-    let first = session.completed()?;
-    let live = trial_recorded(&session.child, first, 0)?;
+    let (first, changed) = minute(&mut pages, session)?;
+    let live = cards(session, first, 0)?;
+    let later = cards(session, changed, 1)?;
     drop(pages);
 
     let mut pages = open(session)?;
@@ -47,14 +45,17 @@ fn inspect(session: &mut Session<'_>) -> Result<Observed, String> {
         return Err("permissions changed on restart".into());
     }
     let (reopened, remaining) = withdraw_files(&mut pages, session, first, &enabled)?;
-    session.add_pair()?;
-    let before = session.published()?[1];
-    wait(&mut pages, || Ok(session.published()?[1] >= before + 3))?;
+    // Let the new network-only session collect several ordinary samples.
+    // Shutdown publishes the final partial minute.
+    advance(&mut pages, 5)?;
     let last = session.completed()?;
+    if last <= changed {
+        return Err("missing network-only second after restart".into());
+    }
     drop(pages);
     let deleted = session.published()?[0] == 0;
     let report = json!({
-        "initial":initial, "enabled":enabled, "live":live, "reopened":reopened,
+        "initial":initial, "enabled":enabled, "live":live, "later":later, "reopened":reopened,
         "remaining":remaining, "deleted":deleted
     });
     Ok(Observed {
@@ -64,14 +65,56 @@ fn inspect(session: &mut Session<'_>) -> Result<Observed, String> {
     })
 }
 
+fn cards(session: &Session<'_>, time: u64, pairs: usize) -> Result<Value, String> {
+    Ok(json!([
+        trial_recorded(&session.children[0], time, pairs)?,
+        trial_recorded(&session.children[1], time, 4)?
+    ]))
+}
+
+// Keep both holds inside one minute, away from startup, permission
+// changes and the sweep that sees the first child's new handles.
+fn minute(pages: &mut Pages, session: &mut Session<'_>) -> Result<(u64, u64), String> {
+    advance(pages, 5)?;
+    let mut first = session.completed()?;
+    for _ in 0..5 {
+        if (3..=47).contains(&(first % 60)) {
+            break;
+        }
+        advance(pages, 4)?;
+        first = session.completed()?;
+    }
+    let before = session.published()?;
+    session.change_first()?;
+    advance(pages, 4)?;
+    let later = session.completed()?;
+    if later <= first || later / 60 != first / 60 || session.published()? != before {
+        return Err("expected two unsaved seconds in the same minute".into());
+    }
+    for _ in 0..280 {
+        std::thread::sleep(Duration::from_millis(250));
+        pages.context.update(live_launch::history_tick);
+        let published = session.published()?;
+        if published != before {
+            if session.latest()? / 60 <= first / 60 {
+                return Err("process histories appeared before the minute ended".into());
+            }
+            if published == before.map(|count| count + 1) {
+                return Ok((first, later));
+            }
+        }
+    }
+    Err("both sources did not publish the same minute".into())
+}
+
 fn withdraw_files(
     pages: &mut Pages,
     session: &Session<'_>,
     first: u64,
     enabled: &Value,
 ) -> Result<(Value, Value), String> {
-    let mut held = trial_open(&session.child, first)?;
-    let reopened = trial_counts(&mut held)?;
+    let reopened = cards(session, first, 0)?;
+    let mut held = trial_open(&session.children[0], first)?;
     if pages
         .ask("process-history files delete")
         .starts_with(r#"{"ok":true"#)
@@ -90,14 +133,26 @@ fn withdraw_files(
     Ok((reopened, remaining))
 }
 
-fn after_exit(child: &Recorded, observed: Observed) -> Result<String, String> {
+fn after_exit(children: &[Recorded; 2], observed: Observed) -> Result<String, String> {
     let mut report = observed.report;
-    for (time, key) in [(observed.first, "prior"), (observed.last, "continued")] {
-        let mut detail = trial_recorded(child, time, 0)?;
-        if detail["files"] != json!({"status":"Denied"}) {
-            return Err("revoked file history still available".into());
+    for (time, key, pairs) in [
+        (observed.first, "prior", 0),
+        (observed.last, "continued", 1),
+    ] {
+        let mut sockets = Vec::with_capacity(children.len());
+        for (child, count) in children.iter().zip([pairs, 4]) {
+            let mut pages = trial_open(child, time)?;
+            let mut detail = trial_counts(&mut pages)?;
+            if detail["files"] != json!({"status":"Denied"}) {
+                return Err("revoked file history still available".into());
+            }
+            if let Some(opened) = &child.opened {
+                super::descriptors::sockets_after_deletion(&mut pages, opened, count)
+                    .map_err(|error| error.to_string())?;
+            }
+            sockets.push(detail["network"].take());
         }
-        report[key] = detail["network"].take();
+        report[key] = Value::Array(sockets);
     }
     Ok(success(&report))
 }
@@ -105,7 +160,7 @@ fn after_exit(child: &Recorded, observed: Observed) -> Result<String, String> {
 fn open(session: &Session<'_>) -> Result<Pages, String> {
     let context = TestAppContext::single();
     let (commands, receiver) = command_channel();
-    let recording = session.child.path.clone();
+    let recording = session.children[0].path.clone();
     context.update(|cx| live_launch::install_history_trial(&recording, session.parent, cx))?;
     context
         .update(|cx| {
@@ -122,13 +177,14 @@ fn open(session: &Session<'_>) -> Result<Pages, String> {
         .map_err(|error| format!("could not open live settings: {error}"))?;
     context.update(|cx| install(receiver, cx));
     let mut pages = Pages { context, commands };
-    wait(&mut pages, || Ok(true))?;
+    advance(&mut pages, 1)?;
     Ok(pages)
 }
 
-fn wait(pages: &mut Pages, ready: impl Fn() -> Result<bool, String>) -> Result<(), String> {
+fn advance(pages: &mut Pages, ticks: u64) -> Result<(), String> {
+    let through = pages.context.update(live_launch::history_tick) + ticks;
     for _ in 0..200 {
-        if pages.context.update(live_launch::history_tick) && ready()? {
+        if pages.context.update(live_launch::history_tick) >= through {
             return Ok(());
         }
         std::thread::sleep(Duration::from_millis(50));

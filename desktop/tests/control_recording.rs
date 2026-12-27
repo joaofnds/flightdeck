@@ -302,12 +302,17 @@ mod automation {
     #[test]
     #[ignore = "requires the incident-probe collector beside flightdeck"]
     fn the_recorder_keeps_only_the_requested_histories_after_the_child_exits_and_restarts() {
-        // Change each permission in Settings and reopen the same second after a restart.
-        // A later save must not restore any revoked detail.
-        let both = held_descriptors_counts(5, 1);
-        let mut continued = held_descriptors_counts(6, 2);
+        // Change only one child's handles before the minute saves. Reopen
+        // both cards after restart and check each source after deletion.
+        let initial = held_descriptors_counts(5, 1);
+        let changed = held_descriptors_counts(6, 2);
+        let steady = held_descriptors_counts(9, 5);
+        let mut continued = changed.clone();
+        let mut other = steady.clone();
         // With paths off the scanner skips the two unnamed Unix sockets.
         continued["network"]["unsupported"] = 0.into();
+        other["network"]["unsupported"] = 0.into();
+
         let reply = held_descriptors_history("settings");
 
         assert_eq!(
@@ -315,11 +320,12 @@ mod automation {
             serde_json::json!({"ok":true, "result":{
                 "initial":{"files":"off","network":"off"},
                 "enabled":{"files":"on","network":"on"},
-                "live":both,
-                "reopened":both,
+                "live":[initial,steady],
+                "later":[changed,steady],
+                "reopened":[initial,steady],
                 "remaining":{"files":"off","network":"on"},
-                "prior":both["network"],
-                "continued":continued["network"],
+                "prior":[initial["network"],steady["network"]],
+                "continued":[continued["network"],other["network"]],
                 "deleted":true
             }})
         );

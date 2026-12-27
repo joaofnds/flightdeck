@@ -33,6 +33,25 @@ pub(super) fn during(
     verify_lists(pages, &mut view, opened, pairs, &concealed)
 }
 
+pub(super) fn sockets_after_deletion(
+    pages: &mut Pages,
+    opened: &Opened,
+    pairs: usize,
+) -> io::Result<()> {
+    let mut view = window(pages)?;
+    let concealed = pages.answer("page");
+    if view.debug_bounds("Reveal files").is_some() {
+        return Err(Error::other(
+            "deleted file history still has a reveal control",
+        ));
+    }
+    let rows = opened
+        .network
+        .get(..3 + pairs)
+        .ok_or_else(|| Error::other("missing child sockets"))?;
+    verify_rows(pages, &mut view, Source::Network, rows, &concealed)
+}
+
 pub(super) fn verify(pages: &mut Pages, trial: &Trial) -> io::Result<String> {
     let mut view = window(pages)?;
     let opened = trial

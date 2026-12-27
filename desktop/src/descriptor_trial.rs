@@ -248,7 +248,7 @@ fn recorded_wait(process: &mut Child, batches: usize) -> io::Result<()> {
 }
 
 // A completed batch has a decimal name. The grant and staging file do not.
-// This fresh archive holds at most ten ticks and its control files.
+// The short trials save up to ten batches. Settings saves by the minute.
 fn recorded_live_published(path: &std::path::Path) -> io::Result<usize> {
     let entries = match std::fs::read_dir(path) {
         Ok(entries) => entries,
@@ -777,8 +777,9 @@ fn child_hold() -> io::Result<()> {
     if std::env::var_os(scratch::RETAIN).is_some() || !control.peer_addr()?.is_unnamed() {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
-    // The first child can also wait through the second child's startup.
-    control.set_read_timeout(Some(WITHIN * 2))?;
+    // The Settings check holds both children through a real minute cut
+    // and a recorder restart. Closing the parent socket still ends the wait.
+    control.set_read_timeout(Some(Duration::from_secs(120)))?;
     control.set_write_timeout(Some(WITHIN))?;
     let root = scratch::directory();
     let file = File::create_new(root.join("trial-file"))?;

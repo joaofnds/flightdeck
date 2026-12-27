@@ -305,7 +305,6 @@ impl RecordingProcess {
                 command
                     .arg("--process-history")
                     .arg(format!("children:{parent}"));
-                command.args(["--trial-flush-ticks", "1"]);
                 // Like the other headless trials, return only the controlled
                 // observations. The supervisor still receives progress on stdout.
                 command.stderr(Stdio::null());

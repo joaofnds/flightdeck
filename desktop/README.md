@@ -546,12 +546,17 @@ just descriptor-check
 target/debug/flightctl --descriptor-trial settings --command page
 ```
 
-The check opens a live dashboard on the test platform. It enables both sources
-in Settings, restarts the recorder on the same folder and opens the earlier
-second again. It cancels one deletion, then confirms deletion of file history.
-The child opens another listener. After exit, the two seconds must still show
-their different listener counts. The reply contains permission states and counts
-only. The check removes its recording.
+The check opens a live dashboard on the test platform and enables both sources
+in Settings. It waits for the ordinary minute save, so allow up to two minutes.
+Each pair in the reply lists the changing child first and the steady child second.
+In `live` the children have one and five listeners. In `later`, from the same
+minute, the first child has added one file and one listener. Debug builds
+compare the revealed entries with each child's own handles.
+
+After restarting the recorder, `reopened` must match `live`. The check cancels
+one deletion, then confirms deletion of file history. After both children exit,
+`prior` and `continued` show only socket history, from before and after deletion.
+The reply contains states and counts only. The check removes its recording.
 
 An automation build with matching `incident-probe` helpers accepts
 `--process-history` only with a live `--files PATH/recording` outside the

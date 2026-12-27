@@ -303,7 +303,7 @@ pub(crate) fn process_history_enabled(cx: &App) -> bool {
 
 /// The headless platform has no native timer to poll the recording process.
 #[cfg(feature = "automation")]
-pub(crate) fn history_tick(cx: &mut App) -> bool {
+pub(crate) fn history_tick(cx: &mut App) -> u64 {
     cx.global_mut::<Collection>().session.tick();
-    collector_progress(cx).is_some_and(|progress| progress.appended > 0)
+    collector_progress(cx).map_or(0, |progress| progress.appended)
 }
