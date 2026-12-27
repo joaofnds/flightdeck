@@ -5,12 +5,16 @@ use super::harness::{Mac, Process, SECOND_NS, files, open_listing, recording_pat
 use super::{Crash, Outcome, Step, no_steps};
 use crate::convert::usize_from_u32;
 use crate::directory::tests::Scratch;
+use crate::exit::{ExitCPU, ExitEvidence, ExitTimeUnavailable, FinalCPUUnavailable};
 use crate::lines::Line;
 use crate::machine::code;
 use crate::minute::{MinuteFile, ids};
 use crate::open_file::{DecodedFile, OpenFileReader};
 use crate::read::{Place, Points, Reader};
-use crate::second::Second;
+use crate::second::{
+    Attribution, COALITION_READINGS, EventKind, ExitNoticed, Label, PROGRAM_UNREAD,
+    ProcessIdentity, ProgramUnavailable, Second, SecondCoalition, SecondEvent, Usage,
+};
 
 #[test]
 fn an_existing_reader_sees_the_same_name_repaired() {
@@ -326,6 +330,86 @@ fn recovery_replaces_sparse_network_readings_only_through_the_last_whole_tick() 
             ..NetworkRow::default()
         })
     );
+}
+
+/// Gives `second` what a minute keeps in an order of its own: two more processes of falling IDs,
+/// one of them known by its pid alone, each exiting with evidence, and in the last second of the
+/// first part a process, its coalition and a label no second before it named.
+fn in_no_order(second: &mut Second) {
+    let tick = second.tick.tick;
+    let first = second.processes[0];
+    for (pid, unique_id) in [(90, 9), (91, 0)] {
+        let mut process = first;
+        process.identity = ProcessIdentity {
+            pid,
+            unique_id,
+            pid_version: i32::try_from(unique_id).unwrap(),
+            start_awake_ns: 0,
+        };
+        if unique_id == 0 {
+            process.program = PROGRAM_UNREAD;
+            process.attribution = Attribution::ProgramUnread(ProgramUnavailable::Gone);
+        }
+        second.processes.push(process);
+    }
+    if tick == 59 {
+        let mut late = first;
+        late.identity.unique_id = 5;
+        second.processes.push(late);
+        second.coalitions.push(SecondCoalition {
+            coalition: 77,
+            program: first.program,
+            usage: Usage::read([2; COALITION_READINGS]),
+        });
+        second.label_text.extend_from_slice(b"wired");
+        second.labels.push(Label {
+            series: second.machine[0].series,
+            number: 4,
+            text: 0..5,
+        });
+    }
+    for (place, process) in (0_u64..).zip(&second.processes[1..]) {
+        let known = process.identity.unique_id;
+        second.events.push(SecondEvent {
+            exit: (known == 0).then(evidence_of_nobody),
+            number: tick * 10 + place,
+            kind: EventKind::Exit(ExitNoticed::OnExit),
+            identity: process.identity,
+            program: process.program,
+        });
+    }
+}
+
+/// The evidence of an exit whose process nobody read.
+fn evidence_of_nobody() -> ExitEvidence {
+    ExitEvidence {
+        watched_unique_id: None,
+        pid_version: None,
+        parent: None,
+        exit_awake_ns: Err(ExitTimeUnavailable::Unread),
+        cpu: ExitCPU::Unavailable(FinalCPUUnavailable::UnverifiedWatch),
+        image: Err(ProgramUnavailable::Gone),
+    }
+}
+
+#[test]
+fn a_torn_source_leaves_the_intact_minute_as_it_is() {
+    // Goal: a minute that holds all its open file did stays the same file, whatever order its
+    // seconds named things in, so a crash after the seal sets no copy of it aside.
+    // Method: tear the last record off the open file and compare the minute before and after.
+    use std::os::unix::fs::MetadataExt;
+    let seal = InterruptedSeal::record(in_no_order);
+    let state = |path: &Path| {
+        let inode = path.metadata().unwrap().ino();
+        (inode, std::fs::read(path).unwrap())
+    };
+    let before = state(&seal.minute);
+    truncate(&seal.source, length(&seal.source) - 1);
+
+    drop(Process::start(&seal.path, &seal.mac, [2; 16], &mut no_steps).unwrap());
+
+    assert!(!seal.source.exists());
+    assert_eq!(state(&seal.minute), before);
 }
 
 fn restamp(seal: &InterruptedSeal, stamp: u64) {
@@ -771,12 +855,7 @@ fn only_a_summary_is_damaged_and_the_last_tick_survives() {
         .columns()
         .entries()
         .iter()
-        .find(|entry| {
-            matches!(
-                ids::column_of(entry.id),
-                Some(ids::Column::AppSummary { .. })
-            )
-        })
+        .find(|entry| matches!(ids::column_of(entry.id), Some(ids::Column::GroupSums(_))))
         .unwrap();
 
     flip_byte(&seal.minute, u64::from(summary.offset));
@@ -795,12 +874,7 @@ fn a_bad_open_header_and_damaged_summary_leave_the_original_rows() {
         .columns()
         .entries()
         .iter()
-        .find(|entry| {
-            matches!(
-                ids::column_of(entry.id),
-                Some(ids::Column::AppSummary { .. })
-            )
-        })
+        .find(|entry| matches!(ids::column_of(entry.id), Some(ids::Column::GroupSums(_))))
         .unwrap();
 
     flip_byte(&seal.minute, u64::from(summary.offset));
@@ -849,7 +923,7 @@ fn interior_damage_to_the_renamed_minute_is_repaired() {
         .columns()
         .entries()
         .iter()
-        .find(|entry| entry.id == ids::process_values(0))
+        .find(|entry| entry.id == ids::row_values(crate::minute::RowKind::Process, 0))
         .unwrap();
 
     flip_byte(&seal.minute, u64::from(cpu.offset + cpu.stored_bytes / 2));

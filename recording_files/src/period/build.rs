@@ -80,10 +80,13 @@ pub trait Input {
     /// What tells it from another input of its place: a minute file's run and part, none for
     /// an hour file, of which a day takes one an hour.
     fn identity(&self) -> ([u8; 16], u32);
-    fn counts(
+    /// Adds the counts behind its lines to `counts`, those of the build, at `place`.
+    fn counts_take(
         &mut self,
         source: &(impl ReadAt + ?Sized),
-    ) -> Result<(crate::column::Entry, &[u8]), ReadError>;
+        place: usize,
+        counts: &mut Counts,
+    ) -> Result<(), ReadError>;
     fn runs_each<S: ReadAt + ?Sized>(
         &mut self,
         source: &S,
@@ -120,17 +123,22 @@ pub trait Input {
         each: impl FnMut(&AppSummary),
     ) -> Result<(), ReadError>;
     /// Hands `each` the summaries of `measure` of the rows `rows` of its `owners` Apps, or
-    /// process groups. Until the whole column passes, the caller must keep these rows
-    /// separate from the period's sums.
+    /// process groups, or of those that `wanted` takes. Until the whole column passes, the caller
+    /// must keep these rows separate from the period's sums.
     fn owners_each<S: ReadAt + ?Sized>(
         &mut self,
         source: &S,
         measure: (usize, bool),
         owners_and_rows: (usize, Range<usize>),
+        wanted: impl Fn(usize) -> bool,
         each: impl FnMut(usize, usize, &AppSummary),
     ) -> Result<(), ReadError>;
-    /// Hands `each` each whole-Mac line it summarizes, in the order of their columns.
-    fn line_codes(&self, each: impl FnMut(LineCode));
+    /// Hands `each` each whole-Mac line it summarizes, in rising order.
+    fn line_codes(
+        &mut self,
+        source: &(impl ReadAt + ?Sized),
+        each: impl FnMut(LineCode),
+    ) -> Result<(), ReadError>;
     fn lines_each<S: ReadAt + ?Sized>(
         &mut self,
         source: &S,
@@ -149,11 +157,11 @@ impl Input for MinuteFile {
     }
 
     fn reset(&mut self) {
-        self.reset_hour();
+        self.hour_begin();
     }
 
     fn reread<S: ReadAt + ?Sized>(&mut self, index: usize, source: &S) -> Result<(), ReadError> {
-        self.read_input(index, source)
+        self.input_read(index, source)
     }
 
     fn start(&self) -> u64 {
@@ -168,11 +176,13 @@ impl Input for MinuteFile {
         MinuteFile::oldest_stamp(self, source)
     }
 
-    fn counts(
+    fn counts_take(
         &mut self,
         source: &(impl ReadAt + ?Sized),
-    ) -> Result<(crate::column::Entry, &[u8]), ReadError> {
-        self.column(source, counts::MINUTE_COUNTS)
+        place: usize,
+        counts: &mut Counts,
+    ) -> Result<(), ReadError> {
+        Ok(counts.take_minute(place, self.hour_counts(source)?)?)
     }
 
     fn sources(
@@ -251,9 +261,15 @@ impl Input for MinuteFile {
         owners: usize,
         mut each: impl FnMut(&AppSummary),
     ) -> Result<(), ReadError> {
-        self.owners_each(source, measure, (owners, 0..owners), |_, _, summary| {
-            each(summary);
-        })
+        self.owners_each(
+            source,
+            measure,
+            (owners, 0..owners),
+            |_| true,
+            |_, _, summary| {
+                each(summary);
+            },
+        )
     }
 
     fn owners_each<S: ReadAt + ?Sized>(
@@ -261,13 +277,18 @@ impl Input for MinuteFile {
         source: &S,
         measure: (usize, bool),
         (owners, rows): (usize, Range<usize>),
+        wanted: impl Fn(usize) -> bool,
         each: impl FnMut(usize, usize, &AppSummary),
     ) -> Result<(), ReadError> {
-        self.app_summaries_rows(source, measure, owners, rows, each)
+        self.hour_owners_each(source, measure, (owners, rows), wanted, each)
     }
 
-    fn line_codes(&self, each: impl FnMut(LineCode)) {
-        MinuteFile::line_codes(self).for_each(each);
+    fn line_codes(
+        &mut self,
+        source: &(impl ReadAt + ?Sized),
+        each: impl FnMut(LineCode),
+    ) -> Result<(), ReadError> {
+        self.hour_line_codes(source, each)
     }
 
     fn lines_each<S: ReadAt + ?Sized>(
@@ -276,7 +297,7 @@ impl Input for MinuteFile {
         line: LineCode,
         each: impl FnMut(u32, usize, &LineSummary),
     ) -> Result<(), ReadError> {
-        self.summaries_each(source, line, each)
+        self.hour_lines_each(source, line, each)
     }
 }
 
@@ -305,11 +326,14 @@ impl Input for PeriodFile {
         PeriodFile::oldest_stamp(self, source)
     }
 
-    fn counts(
+    fn counts_take(
         &mut self,
         source: &(impl ReadAt + ?Sized),
-    ) -> Result<(crate::column::Entry, &[u8]), ReadError> {
-        self.column(source, counts::PERIOD_COUNTS)
+        place: usize,
+        counts: &mut Counts,
+    ) -> Result<(), ReadError> {
+        let column = self.column(source, counts::PERIOD_COUNTS)?;
+        Ok(counts.take_hour(place, column)?)
     }
 
     fn sources(
@@ -378,9 +402,15 @@ impl Input for PeriodFile {
         owners: usize,
         mut each: impl FnMut(&AppSummary),
     ) -> Result<(), ReadError> {
-        self.owners_each(source, measure, (owners, 0..owners), |_, _, summary| {
-            each(summary);
-        })
+        self.owners_each(
+            source,
+            measure,
+            (owners, 0..owners),
+            |_| true,
+            |_, _, summary| {
+                each(summary);
+            },
+        )
     }
 
     fn owners_each<S: ReadAt + ?Sized>(
@@ -388,16 +418,27 @@ impl Input for PeriodFile {
         source: &S,
         measure: (usize, bool),
         (owners, rows): (usize, Range<usize>),
-        each: impl FnMut(usize, usize, &AppSummary),
+        wanted: impl Fn(usize) -> bool,
+        mut each: impl FnMut(usize, usize, &AppSummary),
     ) -> Result<(), ReadError> {
         if owners != self.owners_kept(measure.1) {
             return Err(ReadError::Refused);
         }
-        self.owner_summaries_rows(source, Period::Day.input_level(), measure, rows, each)
+        let level = Period::Day.input_level();
+        self.owner_summaries_rows(source, level, measure, rows, |owner, span, summary| {
+            if wanted(owner) {
+                each(owner, span, summary);
+            }
+        })
     }
 
-    fn line_codes(&self, each: impl FnMut(LineCode)) {
+    fn line_codes(
+        &mut self,
+        _source: &(impl ReadAt + ?Sized),
+        each: impl FnMut(LineCode),
+    ) -> Result<(), ReadError> {
         PeriodFile::line_codes(self, Period::Day.input_level()).for_each(each);
+        Ok(())
     }
 
     fn lines_each<S: ReadAt + ?Sized>(
@@ -441,11 +482,7 @@ impl<I: Input> Inputs<I> {
         place: usize,
         counts: &mut Counts,
     ) -> bool {
-        let result = self.reader.counts(source).and_then(|column| {
-            counts
-                .take_input(I::OUTPUT, place, column)
-                .map_err(ReadError::from)
-        });
+        let result = self.reader.counts_take(source, place, counts);
         self.noted(result).is_ok()
     }
 
@@ -561,11 +598,12 @@ impl<I: Input> Inputs<I> {
         source: &S,
         measure: (usize, bool),
         owners_and_rows: (usize, Range<usize>),
+        wanted: impl Fn(usize) -> bool,
         each: impl FnMut(usize, usize, &AppSummary),
     ) -> Result<(), Refusal> {
         let read = self
             .reader
-            .owners_each(source, measure, owners_and_rows, each);
+            .owners_each(source, measure, owners_and_rows, wanted, each);
         self.noted(read)
     }
 
@@ -583,6 +621,7 @@ impl<I: Input> Inputs<I> {
             source,
             measure,
             (owners, 0..owners),
+            |_| true,
             |owner, span, summary| {
                 self.pending.push((owner, span, *summary));
             },
@@ -600,8 +639,13 @@ impl<I: Input> Inputs<I> {
         Ok(())
     }
 
-    fn line_codes(&self, each: impl FnMut(LineCode)) {
-        self.reader.line_codes(each);
+    fn line_codes<S: ReadAt + ?Sized>(
+        &mut self,
+        source: &S,
+        each: impl FnMut(LineCode),
+    ) -> Result<(), Refusal> {
+        let read = self.reader.line_codes(source, each);
+        self.noted(read)
     }
 
     fn lines_each<S: ReadAt + ?Sized>(
@@ -666,6 +710,27 @@ pub struct PeriodBuilder<I: Input> {
     codes: Vec<u64>,
     /// The columns of kept inputs that failed their checks while the build wrote the period's.
     columns_failed: u64,
+}
+
+/// The header of a build's file named `name`, of the period's `runs`, Apps and process groups
+/// `keys` and each level's totals.
+fn header_parts<'build>(
+    name: PeriodName,
+    (left_out, places): (LeftOut, u64),
+    runs: &[[u8; 16]],
+    keys: &PeriodKeys,
+    totals: &'build [Vec<SpanTotals>],
+) -> HeaderParts<'build> {
+    HeaderParts {
+        start: name.start,
+        stamp: name.stamp,
+        left_out,
+        places,
+        runs: runs.len(),
+        apps: keys.apps.len(),
+        groups: keys.groups.len(),
+        totals,
+    }
 }
 
 /// The Apps and process groups of a period: the unions of every kept input's, each kept input's
@@ -797,7 +862,6 @@ impl<I: Input> PeriodBuilder<I> {
         inputs_past_bound: u64,
         out: &mut impl WriteAt,
     ) -> io::Result<LeftOut> {
-        let PeriodName { start, stamp } = name;
         let refused = |_: Refusal| io::Error::from(io::ErrorKind::InvalidData);
         self.input.unreadable = None;
         self.input.reader.reset();
@@ -805,10 +869,11 @@ impl<I: Input> PeriodBuilder<I> {
             inputs: inputs_past_bound,
             ..LeftOut::default()
         };
-        self.inputs_choose(sources, start, &mut left_out);
+        self.inputs_choose(sources, name.start, &mut left_out);
         self.runs_merge(sources, &mut left_out);
         let (places, groups_whole) = self.inputs_read(sources, &mut left_out);
-        left_out.columns = self.keys.merge(&mut self.input, &self.kept, sources);
+        let failed = self.keys.merge(&mut self.input, &self.kept, sources);
+        left_out.columns = left_out.columns.strict_add(failed);
         self.keys.map(&mut self.input, &mut self.kept, sources);
         left_out.columns = left_out.columns.strict_add(self.owners_gather(sources));
         left_out.apps = self.keys.apps.left_out;
@@ -826,16 +891,13 @@ impl<I: Input> PeriodBuilder<I> {
             return Err(kind.into());
         }
         let column_count = self.column_count();
-        let fields = HeaderParts {
-            start,
-            stamp,
-            left_out,
-            places,
-            runs: self.runs.len(),
-            apps: self.keys.apps.len(),
-            groups: self.keys.groups.len(),
-            totals: &self.totals,
-        };
+        let fields = header_parts(
+            name,
+            (left_out, places),
+            &self.runs,
+            &self.keys,
+            &self.totals,
+        );
         self.writer
             .begin(column_count, |writer| header_encode(&fields, writer))
             .map_err(refused)?;
@@ -844,16 +906,13 @@ impl<I: Input> PeriodBuilder<I> {
             return Err(kind.into());
         }
         left_out.columns = left_out.columns.strict_add(self.columns_failed);
-        let fields = HeaderParts {
-            start,
-            stamp,
-            left_out,
-            places,
-            runs: self.runs.len(),
-            apps: self.keys.apps.len(),
-            groups: self.keys.groups.len(),
-            totals: &self.totals,
-        };
+        let fields = header_parts(
+            name,
+            (left_out, places),
+            &self.runs,
+            &self.keys,
+            &self.totals,
+        );
         self.writer
             .fields_rewrite(|writer| header_encode(&fields, writer))
             .map_err(refused)?;
@@ -1022,11 +1081,13 @@ impl<I: Input> PeriodBuilder<I> {
             places |= 1_u64.strict_shl(u32_from_usize(kept.place));
             inputs_read_totals(period, kept.place, self.input.totals(), &mut self.totals);
             let all = &mut self.line_codes;
-            self.input.line_codes(|line| {
+            let read = self.input.line_codes(source, |line| {
                 if let Err(at) = all.binary_search(&line) {
                     all.insert(at, line);
                 }
             });
+            // A minute whose lines do not read lacks every one of them, whichever they are.
+            left_out.columns = left_out.columns.strict_add(u64::from(read.is_err()));
         }
         if !all_counts {
             self.counts.clear();
@@ -1648,6 +1709,7 @@ impl PeriodKeys {
                     source,
                     (measure, groups),
                     owners.clone(),
+                    |_| true,
                     |owner, _, summary| {
                         let row = map[owner];
                         if row == NONE {
@@ -1788,15 +1850,16 @@ fn owners_write_merge<I: Input, S: ReadAt + ?Sized>(
     let spans = period.spans(level);
     let kind = MEASURES[measure].kind;
     input.reread(kept.source, source)?;
-    let merge = |owner: usize, span: usize, summary: &AppSummary| {
+    let row_of = |owner: usize| {
         let row = map[owner];
-        if row == NONE {
+        (row != NONE)
+            .then(|| usize_from_u32(row))
+            .filter(|row| chunk.contains(row))
+    };
+    let merge = |owner: usize, span: usize, summary: &AppSummary| {
+        let Some(row) = row_of(owner) else {
             return;
-        }
-        let row = usize_from_u32(row);
-        if !chunk.contains(&row) {
-            return;
-        }
+        };
         let mut renamed_summary = summary_kept(summary, measure);
         renamed_summary.high = renamed_summary.high.map(|high| Named {
             reading: high.reading,
@@ -1828,7 +1891,8 @@ fn owners_write_merge<I: Input, S: ReadAt + ?Sized>(
         };
         input.owners_whole(source, (measure, groups), (map.len(), naming), merge)
     } else {
-        input.owners_each(source, (measure, groups), (map.len(), rows), merge)
+        let wanted = |owner| row_of(owner).is_some();
+        input.owners_each(source, (measure, groups), (map.len(), rows), wanted, merge)
     }
 }
 

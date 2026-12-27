@@ -3,7 +3,7 @@ use recording_files::machine::{code, detail};
 use recording_files::second::{
     Absence, Attribution, PROGRAM_UNREAD, ProgramUnavailable, SOURCE_BATTERY, Second, SecondProcess,
 };
-use recording_files::steps::TIME_STEP_NS;
+use recording_files::steps::{MEMORY_STEP_BYTES, SOME, TIME_STEP_NS};
 
 use super::fill::ProcessesRead;
 use super::{FilesDictionary, Room, SecondFill};
@@ -321,6 +321,54 @@ fn a_counter_is_its_change_since_the_tick_before_of_the_same_creation() {
     assert_eq!(after_gap, Err(Some(Absence::NoBaseline)));
     assert_eq!(new_creation, Err(Some(Absence::NoBaseline)));
     assert_eq!(went_back, Err(Some(Absence::WentBack)));
+}
+
+/// A counter's total at each of four ticks, in tenths of a step: 1.6 steps, 2.3, 2.9 and 3.
+const TOTALS_WITHIN_STEPS: [u64; 4] = [16, 23, 29, 30];
+
+/// The changes a second keeps of `TOTALS_WITHIN_STEPS`, for a counter kept to `step`. Each is
+/// between two totals rounded down, so the second one reaches no step and the last one makes up
+/// what it left out.
+const fn changes_within_steps(step: i64) -> [i64; 3] {
+    [step, SOME, step]
+}
+
+#[test]
+fn a_process_s_change_counts_what_the_second_before_left_out() {
+    // Goal: the changes kept of a process's counter add up to its own, so a process that does
+    // under a step a second is not lost (docs/recording-format.md, Steps).
+    // Method: read one process at four ticks, its user time moving by parts of a step.
+    let mut fill = fill();
+    let identity = measured(creation(7, 0), 1);
+
+    let changes = [0, 1, 2, 3].map(|tick| {
+        let mut read = process(42, 0);
+        read.usage.user_ns = TOTALS_WITHIN_STEPS[tick] * time_ns(1) / 10; // exact
+        let tick = u64::try_from(tick).unwrap();
+        let second = second_of(&mut fill, &TickRead::default().live(read, identity), tick);
+        second.processes[0].usage.values[recording_files::second::USER_NS]
+    });
+
+    assert_eq!(changes[1..], changes_within_steps(TIME_STEP_NS));
+}
+
+#[test]
+fn a_process_s_footprint_is_kept_in_whole_pages() {
+    // Goal: a footprint keeps no digit under the page macOS hands memory out in
+    // (docs/recording-format.md, Steps).
+    // Method: read a process whose footprint is a page and part of another.
+    let read = spending(42, 0, 0, 20_000);
+
+    let second = second_of(
+        &mut fill(),
+        &TickRead::default().live(read, measured(creation(7, 0), 1)),
+        0,
+    );
+
+    assert_eq!(
+        second.processes[0].usage.values[recording_files::second::FOOTPRINT_BYTES],
+        MEMORY_STEP_BYTES
+    );
 }
 
 #[test]
@@ -796,6 +844,27 @@ fn a_coalition_that_counts_for_no_app_takes_no_row_and_keeps_its_baseline() {
         seconds,
         [vec![(7, 0)], vec![(7, 70)], vec![(7, 70), (8, 80)]]
     );
+}
+
+#[test]
+fn a_coalition_s_change_counts_what_the_second_before_left_out() {
+    // Goal: the changes kept of a coalition's total add up to its own, as a process's do
+    // (docs/recording-format.md, Steps).
+    // Method: read one coalition at four ticks, its CPU time moving by parts of a step.
+    let mut fill = fill();
+
+    let changes = [0, 1, 2, 3].map(|tick| {
+        let read = Coalition {
+            cpu_ns: TOTALS_WITHIN_STEPS[tick] * time_ns(1) / 10, // exact
+            ..coalition(7)
+        };
+        let mut second = Second::new();
+        let tick = u64::try_from(tick).unwrap();
+        fill.fill_coalitions(&mut second, &[read], tick, |_| Some(5));
+        second.coalitions[0].usage.values[recording_files::second::COALITION_CPU_NS]
+    });
+
+    assert_eq!(changes[1..], changes_within_steps(TIME_STEP_NS));
 }
 
 /// A coalition `id` that has done nothing.

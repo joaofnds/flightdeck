@@ -139,7 +139,7 @@ fn an_app_whose_recording_lost_its_memory_reads_none_and_keeps_its_cpu(cx: &mut 
         .position(|measure| measure.name == "footprint_bytes")
         .unwrap();
     let minute = minute_file(&recording, [1; 16], MORNING);
-    column_damaged(&minute, ids::group_seconds(measure));
+    column_damaged(&minute, ids::group_sums(measure));
 
     let listed = apps_listed(cx, recording);
 

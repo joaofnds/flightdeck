@@ -20,6 +20,9 @@ use crate::lines::Line;
 use crate::machine::{code, detail};
 use crate::second::{MachineValue, Second, Series, USER_NS};
 
+/// The step the recorder keeps an App's CPU time to.
+const TIME_STEP: u64 = crate::steps::TIME_STEP_NS.cast_unsigned();
+
 const SPAN: u64 = 60;
 const STEP: u64 = 5;
 /// The first second a Mac booted at `MORNING` records.
@@ -66,10 +69,10 @@ impl Watched {
             let steady = if tick % 4 == 0 {
                 Ran::Not
             } else {
-                Ran::Using(tick)
+                Ran::Using(tick * TIME_STEP)
             };
             let surge = if tick % 7 == 0 {
-                Ran::Using(900)
+                Ran::Using(9 * TIME_STEP)
             } else {
                 Ran::Not
             };

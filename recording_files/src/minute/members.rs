@@ -1,22 +1,31 @@
-//! One observation per process row, and per row of a coalition that counts for an App. The seal
-//! already keeps these absences and attributions, so it need not read counters again to explain
-//! a subtotal.
+//! The members of each process group in each second, and what they read together
+//! (docs/recording-format.md, The members of a group, The sums of a group). A group's members are
+//! its processes and the coalitions whose totals count for its App. Most groups keep the same
+//! members through a minute and each reads everything, so a file says how many there are where
+//! that changes, and which could not be read.
+use std::io;
 use std::ops::Range;
 
-use super::{MinuteFile, SPANS};
-use crate::bounds::{MEMBER_ROWS_MAX, PROGRAMS_MAX, SECONDS_MAX};
-use crate::column::FORM_NAMES;
-use crate::convert::{u16_from_usize, usize_from_u32, usize_from_u64};
+use super::change::{Before, Push};
+use super::status::RowStatus;
+use super::values::{Layout, ValuesReader, ValuesWriter};
+use crate::Refusal;
+use crate::apps::AppGrouping;
+use crate::bounds::{
+    MEMBER_ROWS_MAX, MINUTE_SUM_MAX, PROGRAMS_MAX, SECOND_MEMBERS_MAX, SECONDS_MAX,
+};
+use crate::convert::{u16_from_usize, u32_from_usize, u64_from_usize, usize_from_u32};
 use crate::machine::Kind;
 use crate::read::Evidence;
 use crate::second::{
     Absence, Attribution, COALITION_READINGS, PROCESS_READINGS, ProgramUnavailable,
 };
-use crate::summary::{MEASURES, Measure};
-use crate::varint::Cursor;
-use crate::{ReadAt, ReadError, Refusal};
+use crate::sparse::Codes;
+use crate::steps::{MEASURE_STEPS, gauge_kept, sum_kept};
+use crate::summary::{AppSecond, AppSummary, MEASURES, Measure, Name};
 
-pub(crate) const MEMBERS: u64 = (3 << 56) | (2 << 32);
+#[cfg(test)]
+mod tests;
 
 /// What an App's second makes of one member under one measure, the graver verdict later.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -28,7 +37,16 @@ pub(crate) enum Member {
 }
 
 impl Member {
-    fn code(self) -> u64 {
+    fn of_code(code: u32) -> Self {
+        match code {
+            0 => Self::Measured,
+            1 => Self::Missing,
+            2 => Self::Refused,
+            _ => Self::Dropped,
+        }
+    }
+
+    fn code(self) -> u32 {
         match self {
             Self::Measured => 0,
             Self::Missing => 1,
@@ -42,13 +60,10 @@ impl Member {
         measure: &Measure,
         absences: &[Option<Absence>; PROCESS_READINGS],
         attribution: Attribution,
-        baseline: bool,
     ) -> Self {
         let readings = Self::of_readings(measure.readings, absences);
         if measure.kind == Kind::Counter {
-            readings
-                .max(Self::of_attribution(attribution))
-                .max(Self::of_baseline(baseline))
+            readings.max(Self::of_attribution(attribution))
         } else {
             readings
         }
@@ -58,13 +73,11 @@ impl Member {
     pub(crate) fn of_coalition(
         measure: &Measure,
         absences: &[Option<Absence>; COALITION_READINGS],
-        baseline: bool,
     ) -> Option<Self> {
         if measure.coalition_readings.is_empty() {
             return None;
         }
-        let readings = Self::of_readings(measure.coalition_readings, absences);
-        Some(readings.max(Self::of_baseline(baseline)))
+        Some(Self::of_readings(measure.coalition_readings, absences))
     }
 
     fn of_readings(readings: &[usize], absences: &[Option<Absence>]) -> Self {
@@ -100,225 +113,556 @@ impl Member {
             ) => Self::Missing,
         }
     }
+}
 
-    fn of_baseline(baseline: bool) -> Self {
-        if baseline {
-            Self::Missing
+/// What one second says of an App or a process group under one measure: what its members read
+/// together, and how many of those it could not read were refused or dropped.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Observed {
+    pub second: AppSecond,
+    pub refused: u32,
+    pub dropped: u32,
+}
+
+impl Observed {
+    pub(crate) fn has_member(&self) -> bool {
+        self.second.known > 0 || self.second.unknown > 0
+    }
+
+    pub(crate) fn observe(&mut self, member: Member) {
+        match member {
+            Member::Refused => self.refused = self.refused.strict_add(1),
+            Member::Dropped => self.dropped = self.dropped.strict_add(1),
+            Member::Measured | Member::Missing => {}
+        }
+    }
+
+    /// Takes in the same second of another process group of the App. Refuses a sum past an `i64`,
+    /// which only a file a hand or a fault made reaches.
+    pub(crate) fn add(&mut self, other: &Self) -> Result<(), Refusal> {
+        let (second, more) = (&mut self.second, &other.second);
+        second.known_sum = (second.known_sum)
+            .checked_add(more.known_sum)
+            .ok_or(Refusal)?;
+        second.known = second.known.checked_add(more.known).ok_or(Refusal)?;
+        second.unknown = second.unknown.checked_add(more.unknown).ok_or(Refusal)?;
+        self.refused = self.refused.checked_add(other.refused).ok_or(Refusal)?;
+        self.dropped = self.dropped.checked_add(other.dropped).ok_or(Refusal)?;
+        Ok(())
+    }
+
+    /// Adds this second, `elapsed_ns` after the tick before it, to the summary of its span.
+    pub(crate) fn summary_add(
+        &self,
+        summary: &mut AppSummary,
+        kind: Kind,
+        elapsed_ns: Option<u64>,
+        name: Name,
+    ) -> Result<(), Refusal> {
+        let AppSecond {
+            known_sum,
+            known,
+            unknown,
+        } = self.second;
+        // Most Apps are at rest in most seconds, and such a second takes no comparing: it adds
+        // nothing to a sum and is no higher than a highest that is not below zero.
+        if kind == Kind::Counter
+            && (known_sum, unknown) == (0, 0)
+            && elapsed_ns.is_some()
+            && summary.high.is_some_and(|high| high.reading.value >= 0)
+        {
+            let measured = &mut summary.evidence.measured;
+            *measured = measured.checked_add(u64::from(known)).ok_or(Refusal)?;
+            return Ok(());
+        }
+        summary.add(kind, self.second, elapsed_ns, name)?;
+        let evidence = self.evidence(kind == Kind::Counter && elapsed_ns.is_none())?;
+        summary.evidence.merge(&evidence)
+    }
+
+    /// How many members were measured and how many were not, by why. A counter with no tick
+    /// before it gives no rate, so on such a `baseline` a member it read is missing.
+    pub(crate) fn evidence(&self, baseline: bool) -> Result<Evidence, Refusal> {
+        let measured = u64::from(self.second.known);
+        let unknown = u64::from(self.second.unknown);
+        let refused = u64::from(self.refused);
+        let dropped = u64::from(self.dropped);
+        let missing = unknown
+            .checked_sub(refused.strict_add(dropped))
+            .ok_or(Refusal)?;
+        Ok(Evidence {
+            measured: if baseline { 0 } else { measured },
+            missing: if baseline {
+                missing.strict_add(measured)
+            } else {
+                missing
+            },
+            refused,
+            dropped,
+        })
+    }
+}
+
+/// The bits each measure takes of what a member withholds.
+const VERDICT_BITS: u32 = 2;
+const _: () = assert!(MEASURES.len() * 2 < 32);
+
+/// What a row of status `status` withholds from its group under each measure, zero where it
+/// withholds nothing from any.
+fn withheld(status: RowStatus, coalition: bool) -> u32 {
+    let mut withheld = 0;
+    let absences = std::array::from_fn(|reading| status.absence(reading));
+    let of_coalition = std::array::from_fn(|reading| status.absence(reading));
+    for measure in MEASURES.iter().rev() {
+        let member = if coalition {
+            Member::of_coalition(measure, &of_coalition).unwrap_or(Member::Measured)
         } else {
-            Self::Measured
-        }
-    }
-
-    pub(crate) fn add(self, evidence: &mut Evidence) {
-        let count = match self {
-            Self::Measured => &mut evidence.measured,
-            Self::Missing => &mut evidence.missing,
-            Self::Refused => &mut evidence.refused,
-            Self::Dropped => &mut evidence.dropped,
+            Member::of(measure, &absences, status.attribution())
         };
+        withheld = (withheld << VERDICT_BITS) | member.code();
+    }
+    withheld
+}
+
+/// What a member that withheld `withheld` is under measure `measure`.
+fn verdict(withheld: u32, measure: usize) -> Member {
+    let shift = VERDICT_BITS.strict_mul(u32_from_usize(measure));
+    Member::of_code(withheld.strict_shr(shift) & 3)
+}
+
+/// The rows of one kind of member: each owner's seconds by its bitmap, the places its rows take
+/// among all of them, and what each row withholds.
+#[derive(Clone, Copy)]
+pub(super) struct MemberRows<'seal> {
+    pub(super) presence: &'seal [u128],
+    pub(super) statuses: &'seal [RowStatus],
+    pub(super) coalition: bool,
+}
+
+/// Room to list each group's members, taken once.
+pub(super) struct MembersRoom {
+    /// Each process and coalition with a row, by its group: where its bitmap lies, and where its
+    /// rows start.
+    processes: Vec<(u32, u32, u32)>,
+    coalitions: Vec<(u32, u32, u32)>,
+    /// The odd members of one group: the second of each and what it withheld.
+    odd: Vec<(u32, u32)>,
+}
+
+impl MembersRoom {
+    pub(super) fn new(owners_max: usize) -> Self {
+        Self {
+            processes: Vec::with_capacity(owners_max),
+            coalitions: Vec::with_capacity(owners_max),
+            odd: Vec::with_capacity(MEMBER_ROWS_MAX),
+        }
+    }
+
+    /// Lists the members of each process group of `grouping`: the rows of the processes, whose
+    /// bitmaps lie in the order `order` gives the tables' processes, and those of the coalitions.
+    pub(super) fn list(
+        &mut self,
+        grouping: &AppGrouping,
+        order: &[u32],
+        [processes, coalitions]: [&[u128]; 2],
+    ) {
+        let of_process = |&process: &u32| Some(grouping.process_group[usize_from_u32(process)]);
+        members_list(&mut self.processes, order.iter().map(of_process), processes);
+        let of_coalition = grouping.coalition_group.iter().copied();
+        members_list(&mut self.coalitions, of_coalition, coalitions);
+    }
+}
+
+/// Lists each owner of a row by its group, `groups` giving each one's.
+fn members_list(
+    members: &mut Vec<(u32, u32, u32)>,
+    groups: impl Iterator<Item = Option<u32>>,
+    presence: &[u128],
+) {
+    members.clear();
+    let mut rows = 0_u32;
+    for (owner, (group, &bitmap)) in groups.zip(presence).enumerate() {
+        if let Some(group) = group
+            && bitmap != 0
+        {
+            members.push((group, u32_from_usize(owner), rows));
+        }
+        rows = rows.strict_add(bitmap.count_ones());
+    }
+    members.sort_unstable();
+}
+
+/// For each of `groups` groups, how many processes it had in each of a file's `seconds` seconds and
+/// then how many coalitions, each as its change from the second before, then its odd members: how
+/// many ways they are odd in, and for each its second's change from the one before, what it
+/// withholds from each measure and how many more members do the same.
+pub(super) fn members_codes(
+    groups: usize,
+    rows: [MemberRows<'_>; 2],
+    seconds: usize,
+    room: &mut MembersRoom,
+    push: &mut Push<'_>,
+) -> io::Result<()> {
+    let MembersRoom {
+        processes,
+        coalitions,
+        odd,
+    } = room;
+    let mut left = [processes.as_slice(), coalitions.as_slice()];
+    for group in 0..groups {
+        odd.clear();
+        for (members, rows) in left.iter_mut().zip(rows) {
+            let own = members.partition_point(|&(of, ..)| usize_from_u32(of) <= group);
+            let (own, rest) = members.split_at(own);
+            *members = rest;
+            let mut counts = [0_u64; SECONDS_MAX];
+            for &(_, owner, start) in own {
+                members_count(rows, (owner, start), &mut counts, odd);
+            }
+            let mut before = Before::default();
+            for &count in &counts[..seconds] {
+                push(before.code(count, 0))?;
+            }
+        }
+        odd.sort_unstable();
+        push(u64_from_usize(odd.chunk_by(|a, b| a == b).count()))?;
+        let mut before = Before::default();
+        for alike in odd.chunk_by(|left, right| left == right) {
+            let (second, withheld) = alike[0];
+            push(before.code(u64::from(second), 0))?;
+            push(u64::from(withheld))?;
+            push(u64_from_usize(alike.len().strict_sub(1)))?;
+        }
+    }
+    Ok(())
+}
+
+/// Counts the rows of `owner`, which start at `start`, in the second of each, and adds each that
+/// withholds a measure to `odd`.
+fn members_count(
+    rows: MemberRows<'_>,
+    (owner, start): (u32, u32),
+    counts: &mut [u64; SECONDS_MAX],
+    odd: &mut Vec<(u32, u32)>,
+) {
+    let mut left = rows.presence[usize_from_u32(owner)];
+    let mut place = usize_from_u32(start);
+    while left != 0 {
+        let second = left.trailing_zeros();
+        left &= left.strict_sub(1);
+        let count = &mut counts[usize_from_u32(second)];
         *count = count.strict_add(1);
-    }
-}
-
-const STATUS_BITS: usize = MEASURES.len() * 2 + 3;
-/// The bit past the measures' bits, set for a coalition.
-const COALITION: u32 = 1 << STATUS_BITS;
-const _: () = assert!(STATUS_BITS < 32);
-
-fn shift(measure: usize) -> usize {
-    measure.strict_mul(2).strict_add(3)
-}
-const _: () = assert!(SPANS <= 8);
-
-/// The low three bits give the span. Each measure uses two more bits.
-pub(super) fn process_status(
-    span: u32,
-    absences: &[Option<Absence>; PROCESS_READINGS],
-    attribution: Attribution,
-    baseline: bool,
-) -> u64 {
-    let mut value = u64::from(span);
-    for (index, measure) in MEASURES.iter().enumerate() {
-        let member = Member::of(measure, absences, attribution, baseline);
-        value |= member.code() << shift(index);
-    }
-    value
-}
-
-/// A coalition's status, laid out as a process's, with `COALITION` set and nothing under the
-/// measures it is no member of.
-pub(super) fn coalition_status(
-    span: u32,
-    absences: &[Option<Absence>; COALITION_READINGS],
-    baseline: bool,
-) -> u64 {
-    let mut value = u64::from(span | COALITION);
-    for (index, measure) in MEASURES.iter().enumerate() {
-        if let Some(member) = Member::of_coalition(measure, absences, baseline) {
-            value |= member.code() << shift(index);
-        }
-    }
-    value
-}
-
-/// One member's status as the members column holds it, checked: a span below `SPANS`, no bit past
-/// `COALITION`, and for a coalition nothing under the measures it is no member of.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) struct MemberStatus(u32);
-
-impl MemberStatus {
-    fn checked(status: u32) -> Result<Self, ReadError> {
-        if usize_from_u32(status & 7) >= SPANS || status >= COALITION << 1 {
-            return Err(ReadError::Refused);
-        }
-        let status = Self(status);
-        for measure in 0..MEASURES.len() {
-            if status.member(measure).is_none() && status.code(measure) != 0 {
-                return Err(ReadError::Refused);
+        let status = rows.statuses[place];
+        place = place.strict_add(1);
+        if !status.whole() {
+            let withheld = withheld(status, rows.coalition);
+            if withheld != 0 {
+                odd.push((second, withheld));
             }
         }
-        Ok(status)
-    }
-
-    pub(crate) fn span(self) -> usize {
-        usize_from_u32(self.0 & 7)
-    }
-
-    /// What the App's second makes of the member under measure `measure`, none for a coalition
-    /// under a measure it has no reading of.
-    pub(crate) fn member(self, measure: usize) -> Option<Member> {
-        assert!(measure < MEASURES.len());
-        if self.0 & COALITION != 0 && MEASURES[measure].coalition_readings.is_empty() {
-            return None;
-        }
-        Some(match self.code(measure) {
-            0 => Member::Measured,
-            1 => Member::Missing,
-            2 => Member::Refused,
-            _ => Member::Dropped,
-        })
-    }
-
-    fn code(self, measure: usize) -> u32 {
-        (self.0 >> shift(measure)) & 3
     }
 }
 
-impl MinuteFile {
-    /// Hands the requested owner, tick, span and status to the reader once for
-    /// each member.
-    pub(crate) fn members(
+/// How a column of the sums of measure `measure` keeps them, in the measure's step.
+pub(super) fn sums_layout(measure: usize) -> Layout {
+    let step = MEASURE_STEPS[measure];
+    match MEASURES[measure].kind {
+        Kind::Counter => Layout::Steps(step),
+        Kind::Gauge | Kind::Float => Layout::Changes(step),
+    }
+}
+
+/// The sums of measure `measure` of one process group, `sums`, one a second. Refuses a sum past
+/// what a minute's summary holds, which only an open file a hand or a fault made holds.
+pub(super) fn sums_codes(
+    measure: usize,
+    sums: &[i64],
+    writer: &mut ValuesWriter,
+    push: &mut Push<'_>,
+) -> io::Result<()> {
+    writer.owner();
+    let step = MEASURE_STEPS[measure];
+    for &sum in sums {
+        if sum.unsigned_abs() > MINUTE_SUM_MAX {
+            return Err(Refusal.into());
+        }
+        let kept = match MEASURES[measure].kind {
+            Kind::Counter => sum_kept(sum, step),
+            Kind::Gauge | Kind::Float => gauge_kept(sum, step),
+        };
+        push(writer.code(kept)?)?;
+    }
+    Ok(())
+}
+
+/// Members of one group in one second that withheld the same.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Odd {
+    /// The group's second among every group's, group by group.
+    at: u32,
+    withheld: u32,
+    count: u32,
+}
+
+const _: () = assert!((PROGRAMS_MAX + 1) * SECONDS_MAX < 1 << 32);
+const _: () = assert!(SECOND_MEMBERS_MAX < 1 << 16);
+
+/// The members of every process group of one minute, read once for all the measures.
+#[derive(Default)]
+pub(crate) struct GroupMembers {
+    groups: usize,
+    seconds: usize,
+    /// How many processes and how many coalitions each group had in each second, group by group.
+    counts: Vec<[u16; 2]>,
+    odd: Vec<Odd>,
+}
+
+impl GroupMembers {
+    /// Room for the members of any minute.
+    pub(super) fn with_room() -> Self {
+        Self {
+            counts: Vec::with_capacity((PROGRAMS_MAX + 1) * SECONDS_MAX),
+            odd: Vec::with_capacity(MEMBER_ROWS_MAX),
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn clear(&mut self, groups: usize, seconds: usize) {
+        assert!(groups <= PROGRAMS_MAX + 1);
+        assert!(seconds <= SECONDS_MAX);
+        self.groups = groups;
+        self.seconds = seconds;
+        self.counts.clear();
+        self.counts.resize(groups.strict_mul(seconds), [0; 2]);
+        self.odd.clear();
+    }
+
+    pub(super) fn groups(&self) -> usize {
+        self.groups
+    }
+
+    pub(super) fn seconds(&self) -> usize {
+        self.seconds
+    }
+
+    /// Reads the members of `groups` groups in `seconds` seconds.
+    pub(super) fn read(
         &mut self,
-        file: &(impl ReadAt + ?Sized),
-        (measure, groups): (usize, bool),
-        owners: usize,
-        mut each: impl FnMut(usize, usize, usize, Member),
-    ) -> Result<(), ReadError> {
-        assert!(measure < MEASURES.len());
-        self.member_statuses(file, groups, owners, |owner, tick, status| {
-            if let Some(member) = status.member(measure) {
-                each(owner, tick, status.span(), member);
-            }
-        })
-    }
-
-    /// Hands the requested owner, tick and checked status of every measure to the reader once
-    /// for each member, so a reader of several measures parses and checks the column once.
-    pub(crate) fn member_statuses(
-        &mut self,
-        file: &(impl ReadAt + ?Sized),
-        groups: bool,
-        owners: usize,
-        mut each: impl FnMut(usize, usize, MemberStatus),
-    ) -> Result<(), ReadError> {
-        let seconds = self.header.seconds;
-        // Tick indices follow wall time within a part. The checked header
-        // partitions those indices even when spans are empty or ticks repeat
-        // a wall second. A member must name the span of its own tick.
-        let mut spans = [0; SECONDS_MAX];
-        let mut start = 0_usize;
-        for (span, total) in self.header.spans[..SPANS].iter().enumerate() {
-            let end = start.strict_add(usize_from_u64(total.seconds));
-            spans[start..end].fill(span);
-            start = end;
-        }
-        assert_eq!(start, seconds);
-        let (entry, bytes) = self.column(file, MEMBERS)?;
-        let rows = usize_from_u32(entry.value_count);
-        if entry.form != FORM_NAMES || rows > MEMBER_ROWS_MAX || owners > PROGRAMS_MAX + 1 {
-            return Err(ReadError::Refused);
-        }
-        let mut cursor = Cursor::new(bytes);
-        let mut read = 0_usize;
-        while read < rows {
-            let app = cursor.index(PROGRAMS_MAX + 1)?;
-            let group = cursor.index(PROGRAMS_MAX + 1)?;
-            let owner = if groups { group } else { app };
-            let count = cursor.index(seconds.strict_add(1))?;
-            if owner >= owners || count == 0 || count > rows.strict_sub(read) {
-                return Err(ReadError::Refused);
-            }
-            read = read.strict_add(count);
-            for _ in 0..count {
-                let tick = cursor.index(seconds)?;
-                let status = MemberStatus::checked(cursor.unsigned_u32()?)?;
-                if status.span() != spans[tick] {
-                    return Err(ReadError::Refused);
+        mut codes: Codes<'_>,
+        groups: usize,
+        seconds: usize,
+    ) -> Result<(), Refusal> {
+        self.clear(groups, seconds);
+        let mut members = 0_usize;
+        for group in 0..groups {
+            let start = group.strict_mul(seconds);
+            for kind in 0..2 {
+                let counts = &mut self.counts[start..start.strict_add(seconds)];
+                members = members.strict_add(counts_read(&mut codes, counts, kind)?);
+                if members > MEMBER_ROWS_MAX {
+                    return Err(Refusal);
                 }
-                each(owner, tick, status);
             }
+            self.read_odd(&mut codes, start)?;
         }
-        if !cursor.is_empty() {
-            return Err(ReadError::Refused);
+        codes.end()
+    }
+
+    /// Reads the odd members of the group whose seconds start at `start`.
+    fn read_odd(&mut self, codes: &mut Codes<'_>, start: usize) -> Result<(), Refusal> {
+        let ways = usize::try_from(codes.next()?).map_err(|_| Refusal)?;
+        if self.odd.len().saturating_add(ways) > MEMBER_ROWS_MAX {
+            return Err(Refusal);
+        }
+        let mut before = Before::default();
+        for _ in 0..ways {
+            let second = before.index(codes.next()?, self.seconds)?;
+            let odd = Odd {
+                at: u32_from_usize(start.strict_add(second)),
+                withheld: u32::try_from(codes.next()?).map_err(|_| Refusal)?,
+                count: u32::try_from(codes.next()?)
+                    .ok()
+                    .and_then(|more| more.checked_add(1))
+                    .ok_or(Refusal)?,
+            };
+            let measures = VERDICT_BITS.strict_mul(u32_from_usize(MEASURES.len()));
+            let last = self.odd.last();
+            let later = last.is_none_or(|last| (last.at, last.withheld) < (odd.at, odd.withheld));
+            if odd.withheld == 0 || odd.withheld.strict_shr(measures) != 0 || !later {
+                return Err(Refusal);
+            }
+            self.odd.push(odd);
         }
         Ok(())
     }
-}
 
-/// One minute's checked statuses for one selection of App or group rows. Each
-/// measure counts its own evidence from the same rows. At most one eight-byte
-/// entry per member row survives until the last measure of this table.
-#[derive(Default)]
-pub(crate) struct SelectedStatuses {
-    /// Whether the statuses were gathered or the column refused, none before the first read.
-    gathered: Option<Result<(), Refusal>>,
-    statuses: Vec<(u16, u16, MemberStatus)>,
-}
-
-const _: () = assert!(PROGRAMS_MAX < 1 << 16);
-const _: () = assert!(SECONDS_MAX < 1 << 16);
-const _: () = assert!(size_of::<(u16, u16, MemberStatus)>() == 8);
-
-impl SelectedStatuses {
-    /// Gather the statuses of `rows` on the first call. A refused column
-    /// stays refused for every measure.
-    pub(crate) fn gather(
+    /// Adds one member of group `group` in second `second`, for a file that holds each by itself.
+    pub(super) fn member_add(
         &mut self,
-        minute: &mut MinuteFile,
-        file: &(impl ReadAt + ?Sized),
-        groups: bool,
-        rows: &Range<usize>,
-        kept: usize,
-    ) -> Result<&[(u16, u16, MemberStatus)], ReadError> {
-        if self.gathered.is_none() {
-            let statuses = &mut self.statuses;
-            let read = minute.member_statuses(file, groups, kept, |owner, tick, status| {
-                if rows.contains(&owner) {
-                    let row = u16_from_usize(owner.strict_sub(rows.start));
-                    statuses.push((row, u16_from_usize(tick), status));
-                }
-            });
-            assert!(self.statuses.len() <= MEMBER_ROWS_MAX);
-            self.gathered = Some(match read {
-                Ok(()) => Ok(()),
-                Err(ReadError::Refused) => Err(Refusal),
-                Err(error) => return Err(error),
+        (group, second): (usize, usize),
+        coalition: bool,
+        withheld: u32,
+    ) -> Result<(), Refusal> {
+        let at = group.strict_mul(self.seconds).strict_add(second);
+        let count = &mut self.counts[at][usize::from(coalition)];
+        *count = count.checked_add(1).ok_or(Refusal)?;
+        if withheld != 0 {
+            self.odd.push(Odd {
+                at: u32_from_usize(at),
+                withheld,
+                count: 1,
             });
         }
-        match self.gathered {
-            Some(Ok(())) => Ok(&self.statuses),
-            Some(Err(refusal)) => Err(refusal.into()),
-            None => unreachable!("the statuses are gathered above"),
+        Ok(())
+    }
+
+    /// Puts the odd members `member_add` added in the order `each` reads them in.
+    pub(super) fn members_added(&mut self) {
+        self.odd.sort_unstable();
+    }
+
+    /// Reads the members of measure `measure` of each group from group `first` on, second by
+    /// second.
+    pub(super) fn under(&self, measure: usize, first: usize) -> MembersUnder<'_> {
+        let at = first.strict_mul(self.seconds);
+        let odd = self.odd.partition_point(|odd| usize_from_u32(odd.at) < at);
+        MembersUnder {
+            measure,
+            coalitions: !MEASURES[measure].coalition_readings.is_empty(),
+            counts: self.counts[at..].iter(),
+            at,
+            odd: self.odd[odd..].iter().peekable(),
         }
     }
+}
+
+/// Reads how many members of kind `kind` one group had in each second into `counts`, and returns
+/// how many that is over all of them. A count most often stays what it was.
+fn counts_read(
+    codes: &mut Codes<'_>,
+    counts: &mut [[u16; 2]],
+    kind: usize,
+) -> Result<usize, Refusal> {
+    let mut before = Before::default();
+    let (mut count, mut members, mut second) = (0_usize, 0_usize, 0_usize);
+    while second < counts.len() {
+        let still = codes.zeros(counts.len().strict_sub(second))?;
+        let end = second.strict_add(still);
+        for held in &mut counts[second..end] {
+            held[kind] = u16_from_usize(count);
+        }
+        members = members.strict_add(count.strict_mul(still));
+        second = end;
+        if let Some(held) = counts.get_mut(second) {
+            count = before.index(codes.next()?, SECOND_MEMBERS_MAX.strict_add(1))?;
+            held[kind] = u16_from_usize(count);
+            members = members.strict_add(count);
+            second = second.strict_add(1);
+        }
+    }
+    Ok(members)
+}
+
+/// The members of each group in each second under one measure, in their order.
+pub(super) struct MembersUnder<'members> {
+    measure: usize,
+    /// Whether a coalition is a member, since macOS totals only some of what a process reads.
+    coalitions: bool,
+    counts: std::slice::Iter<'members, [u16; 2]>,
+    at: usize,
+    odd: std::iter::Peekable<std::slice::Iter<'members, Odd>>,
+}
+
+impl MembersUnder<'_> {
+    /// Steps past the members of the next `seconds` seconds.
+    fn skip(&mut self, seconds: usize) {
+        let at = self.at.strict_add(seconds);
+        self.at = at;
+        self.counts = self.counts.as_slice()[seconds..].iter();
+        while self
+            .odd
+            .next_if(|odd| usize_from_u32(odd.at) < at)
+            .is_some()
+        {}
+    }
+
+    /// The next second's members, with nothing they read. Refuses more odd members than there are.
+    pub(super) fn next(&mut self) -> Result<Observed, Refusal> {
+        let Some(counts) = self.counts.next() else {
+            unreachable!("a read takes only the groups the members were read of");
+        };
+        let at = self.at;
+        self.at = at.strict_add(1);
+        let [processes, coalitions] = counts.map(u32::from);
+        let coalitions = if self.coalitions { coalitions } else { 0 };
+        let mut one = Observed::default();
+        let mut missing = 0_u32;
+        while let Some(odd) = self.odd.next_if(|odd| usize_from_u32(odd.at) == at) {
+            let count = match verdict(odd.withheld, self.measure) {
+                Member::Measured => continue,
+                Member::Missing => &mut missing,
+                Member::Refused => &mut one.refused,
+                Member::Dropped => &mut one.dropped,
+            };
+            *count = count.checked_add(odd.count).ok_or(Refusal)?;
+        }
+        one.second.unknown = missing
+            .checked_add(one.refused)
+            .and_then(|unknown| unknown.checked_add(one.dropped))
+            .ok_or(Refusal)?;
+        let members = processes.strict_add(coalitions);
+        one.second.known = members.checked_sub(one.second.unknown).ok_or(Refusal)?;
+        Ok(one)
+    }
+}
+
+/// Hands `each` what each group of the rows `rows` that `wanted` takes read under measure `measure`
+/// in each second it had a member in, by the group and the second's place in the file, from the
+/// column `codes` of the measure's sums, whose groups are those of `members`. It checks nothing of
+/// the other groups but that their codes are there.
+pub(super) fn sums_read(
+    mut codes: Codes<'_>,
+    members: &GroupMembers,
+    (measure, rows): (usize, Range<usize>),
+    wanted: impl Fn(usize) -> bool,
+    mut each: impl FnMut(usize, usize, &Observed) -> Result<(), Refusal>,
+) -> Result<(), Refusal> {
+    let mut reader = ValuesReader::read(&mut codes)?;
+    codes.skip(rows.start.strict_mul(members.seconds))?;
+    let mut under = members.under(measure, rows.start);
+    for group in rows.clone() {
+        if !wanted(group) {
+            codes.skip(members.seconds)?;
+            under.skip(members.seconds);
+            continue;
+        }
+        reader.owner();
+        // The seconds from here that read what the last one did.
+        let mut still = 0_usize;
+        for second in 0..members.seconds {
+            if still == 0 {
+                still = codes.zeros(members.seconds.strict_sub(second))?;
+            }
+            let code = if still > 0 {
+                still = still.strict_sub(1);
+                0
+            } else {
+                codes.next()?
+            };
+            let sum = reader.value(code)?;
+            let mut one = under.next()?;
+            // Nobody read a sum where no member was read.
+            if sum.unsigned_abs() > MINUTE_SUM_MAX || (one.second.known == 0 && sum != 0) {
+                return Err(Refusal);
+            }
+            one.second.known_sum = sum;
+            if one.has_member() {
+                each(group, second, &one)?;
+            }
+        }
+    }
+    if rows.end == members.groups {
+        codes.end()?;
+    }
+    Ok(())
 }

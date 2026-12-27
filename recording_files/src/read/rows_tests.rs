@@ -17,7 +17,7 @@ use crate::directory::Directory;
 use crate::directory::tests::Scratch;
 use crate::level::Level;
 use crate::lines::Line;
-use crate::minute::{MINUTE_MAGIC, ids};
+use crate::minute::{MINUTE_MAGIC, RowKind, ids};
 use crate::second::FAULTS;
 use crate::summary::{MEASURES, measure_named};
 
@@ -183,7 +183,11 @@ fn a_damaged_reading_of_one_minute_is_lost_only_from_that_reading() {
     let whole = read(&path, ACROSS_MIDNIGHT, Level::TenSeconds, asking(&question));
 
     let minute = minute_file_of(&path, RECORDED.start / MINUTE_SECONDS);
-    column_damaged(&minute, MINUTE_MAGIC, ids::process_values(FAULTS));
+    column_damaged(
+        &minute,
+        MINUTE_MAGIC,
+        ids::row_values(RowKind::Process, FAULTS),
+    );
     let damaged = read(&path, ACROSS_MIDNIGHT, Level::TenSeconds, asking(&question));
 
     let losses = |points: &Points, measure| Answer::to(points, &question, measure).losses.refused;

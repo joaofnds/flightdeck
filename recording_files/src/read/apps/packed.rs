@@ -138,35 +138,44 @@ impl FileOwners {
         });
     }
 
-    /// Coalesce unidentified losses per measure only when the minute is
-    /// taken whole. A loss tied to a specific tick keeps its own identity.
+    /// Makes one loss of those each measure has in one span. `span_of` gives the start of the span
+    /// a loss of a second and its tick folds into, or none for a loss that keeps its own place.
     pub(in super::super) fn fold_losses(
         owners: &mut Vec<Arc<Self>>,
-        start: u64,
+        span_of: impl Fn(u64, Option<u64>) -> Option<u64>,
     ) -> Result<(), Refusal> {
-        let mut losses: Vec<Self> = Vec::new();
+        let folds = |owner: &Self| match &owner.readings {
+            FileReadings::Loss {
+                second,
+                tick,
+                losses,
+            } => span_of(*second, *tick).map(|start| (start, *losses)),
+            _ => None,
+        };
+        let mut folded: Vec<Self> = Vec::new();
         for owner in &*owners {
-            let FileReadings::Loss {
-                tick: None,
-                losses: lost,
-                ..
-            } = &owner.readings
-            else {
+            let Some((start, lost)) = folds(owner) else {
                 continue;
             };
             let ranking = owner.ranking();
-            if let Some(loss) = losses.iter_mut().find(|loss| loss.holds(ranking)) {
-                let FileReadings::Loss { losses: counts, .. } = &mut loss.readings else {
-                    unreachable!("only losses were gathered");
-                };
-                counts.merge(lost)?;
-            } else {
-                losses.push(Self::loss(ranking, start, None, lost));
+            let of_span = folded.iter_mut().find_map(|loss| match &mut loss.readings {
+                FileReadings::Loss { second, losses, .. }
+                    if *second == start
+                        && loss.measure == ranking.measure
+                        && loss.question == *ranking.question =>
+                {
+                    Some(losses)
+                }
+                _ => None,
+            });
+            match of_span {
+                Some(losses) => losses.merge(&lost)?,
+                None => folded.push(Self::loss(ranking, start, None, &lost)),
             }
         }
-        if !losses.is_empty() {
-            owners.retain(|owner| !matches!(owner.readings, FileReadings::Loss { tick: None, .. }));
-            owners.extend(losses.into_iter().map(Arc::new));
+        if !folded.is_empty() {
+            owners.retain(|owner| folds(owner).is_none());
+            owners.extend(folded.into_iter().map(Arc::new));
             owners.shrink_to_fit();
         }
         Ok(())

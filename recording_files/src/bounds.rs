@@ -111,8 +111,8 @@ const _: () =
 // A minute's per-row columns.
 const _: () = assert!(PROCESS_ROWS_MAX <= COLUMN_VALUES_MAX);
 const _: () = assert!(PROCESS_ROWS_MAX * VARINT_BYTES <= COLUMN_BYTES_MAX);
-// The members column, whose every row can have an owner of its own: an App, a group and a count,
-// then a second and a status.
+// The members column of an older minute, whose every row can have an owner of its own: an App, a
+// group and a count, then a second and a status.
 const _: () = assert!(MEMBER_ROWS_MAX <= COLUMN_VALUES_MAX);
 const _: () = assert!(MEMBER_ROWS_MAX * 5 * VARINT_BYTES <= COLUMN_BYTES_MAX);
 const _: () = assert!(EVENTS_MAX * 6 <= COLUMN_VALUES_MAX);

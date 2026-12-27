@@ -3,38 +3,40 @@
 //! columns a chart draws, for a chart's read.
 use std::ops::Range;
 
-use super::{EVENT_FIELDS, NETWORK_FIELDS, PROCESS_FIELDS, SPANS, ids, minute_offset};
+use super::change::Before;
+use super::decode::PlacementBuffers;
+use super::events::{ProcessEvent, events_read, numbers_read};
+use super::ids::{self, Column};
+use super::machine::machine_read;
+use super::processes::table_read;
+use super::rows::{RowKind, seconds_of};
+use super::status::RowStatus;
+use super::{Format, NETWORK_FIELDS, SPANS, minute_offset, older};
 use crate::bounds::{
     COALITION_ROWS_MAX, EVENTS_MAX, LABEL_TEXT_BYTES_MAX, LABELS_MAX,
-    MACHINE_VALUES_PER_SECOND_MAX, NAME_BYTES_MAX, PROCESS_ROWS_MAX, PROGRAM_TEXT_BYTES_MAX,
-    PROGRAMS_MAX, SECONDS_MAX,
+    MACHINE_VALUES_PER_SECOND_MAX, NAME_BYTES_MAX, PROCESS_ROWS_MAX, SECOND_EVENTS_MAX,
+    SECONDS_MAX,
 };
-use crate::convert::{u32_from_usize, usize_from_u32};
+use crate::column::FORM_NAMES;
+use crate::convert::{u32_from_usize, u64_from_usize, usize_from_u32};
+use crate::exit::ExitEvidence;
 use crate::minute::MinuteFile;
 use crate::open_file::{
     DecodedCoalition, DecodedEvent, DecodedFile, DecodedProcess, DecodedSecond, FileCoalition,
-    FileProcess, FileProgram, Rows,
+    OpenTables, Rows,
 };
 use crate::read_at::ReadAt;
 use crate::second::{
-    Attribution, COALITION_READINGS, Label, MachineValue, NetworkBytes, NetworkRow,
-    PROCESS_GAUGE_FIRST, PROCESS_READINGS, ProcessIdentity, Series, Tick, Usage,
+    COALITION_READINGS, Label, MachineValue, NetworkBytes, NetworkRow, PROCESS_READINGS, Series,
+    Tick, Usage,
 };
 use crate::varint::Cursor;
 use crate::{ReadError, Refusal};
 
 mod owner_rows;
-mod row_columns;
 pub(crate) use owner_rows::{OwnerRows, RowReadings};
-use row_columns::{ReadingValues, absences_each, attributions_each};
 
 const MINUTE_NS: u64 = 60_000_000_000;
-/// Every coalition reading, a bit for each.
-const COALITION_READINGS_ALL: u32 = (1 << COALITION_READINGS) - 1;
-const _: () = assert!(COALITION_READINGS < 32);
-/// Every process reading, a bit for each.
-const PROCESS_READINGS_ALL: u32 = (1 << PROCESS_READINGS) - 1;
-const _: () = assert!(PROCESS_READINGS < 32);
 
 impl MinuteFile {
     /// Reads every column of the file into `file`, which it clears first.
@@ -54,9 +56,9 @@ impl MinuteFile {
         file: &mut DecodedFile,
     ) -> Result<(), ReadError> {
         self.header_and_seconds_read(source, file)?;
-        self.programs_read(source, file)?;
-        self.processes_read(source, file)?;
-        self.coalitions_read(source, file)?;
+        self.programs_read(source, &mut file.tables)?;
+        self.processes_read(source, &mut file.tables)?;
+        self.coalitions_read(source, &mut file.tables)?;
         self.labels_read(source, file)?;
         if !self.machine_read(source, file, |_| true)?.is_empty() {
             return Err(ReadError::Refused);
@@ -72,28 +74,27 @@ impl MinuteFile {
         source: &(impl ReadAt + ?Sized),
         file: &mut DecodedFile,
     ) -> Result<(), ReadError> {
-        let values = std::array::from_fn::<_, PROCESS_READINGS, _>(ids::process_values);
-        let wanted = |id| {
-            matches!(
-                id,
-                ids::SECONDS
-                    | ids::PROGRAMS
-                    | ids::PROCESSES
-                    | ids::PROCESS_PRESENCE
-                    | ids::PROCESS_ABSENCES
-                    | ids::PROCESS_ATTRIBUTION
-                    | ids::PROCESS_NETWORK
-                    | ids::EVENTS
-            ) || values.contains(&id)
-        };
         // Large minutes go through the two reusable column buffers. Prefetching
         // their ranges together could retain the whole file alongside the decoder.
         if self.columns.length() <= super::DETAIL_PREFETCH_BYTES_MAX {
-            self.columns.load_where(source, wanted)?;
+            self.load_columns(source, |column| {
+                matches!(
+                    column,
+                    Column::Seconds
+                        | Column::GroupNames
+                        | Column::Processes
+                        | Column::RowSeconds(RowKind::Process)
+                        | Column::RowStatuses(RowKind::Process)
+                        | Column::RowValues(RowKind::Process, _)
+                        | Column::ProcessNetwork
+                        | Column::Events
+                        | Column::Exits
+                )
+            })?;
         }
         self.header_and_seconds_read(source, file)?;
-        self.programs_read(source, file)?;
-        self.processes_read(source, file)?;
+        self.programs_read(source, &mut file.tables)?;
+        self.processes_read(source, &mut file.tables)?;
         self.process_rows_read(source, file)?;
         self.events_read(source, file)
     }
@@ -108,11 +109,22 @@ impl MinuteFile {
         file: &mut DecodedFile,
         readings: &[u16],
     ) -> Result<Vec<u16>, ReadError> {
-        self.columns
-            .load_where(source, |id| match ids::column_of(id) {
-                Some(ids::Column::Machine(series)) => readings.contains(&series.reading),
-                _ => id == ids::SECONDS,
-            })?;
+        self.decode_machine_beside(source, file, readings, |_| false)
+    }
+
+    /// As `decode_machine`, loading the columns `beside` takes in the same reads, for a chart that
+    /// decodes them next.
+    pub(crate) fn decode_machine_beside(
+        &mut self,
+        source: &(impl ReadAt + ?Sized),
+        file: &mut DecodedFile,
+        readings: &[u16],
+        beside: impl Fn(Column) -> bool,
+    ) -> Result<Vec<u16>, ReadError> {
+        self.load_columns(source, |column| match column {
+            Column::Machine(reading) => readings.contains(&reading),
+            _ => column == Column::Seconds || beside(column),
+        })?;
         self.header_and_seconds_read(source, file)?;
         self.machine_read(source, file, |reading| readings.contains(&reading))
     }
@@ -147,10 +159,11 @@ impl MinuteFile {
         file.tables.boot = self.header.boot;
         file.tables.retention_offset_ns = self.header.retention_offset_ns;
         file.tables.facts.extend_from_slice(&self.header.facts);
-        self.seconds_read(source, file)
+        self.file_seconds_read(source, file)
     }
 
-    fn seconds_read(
+    /// Adds the file's seconds to `file`.
+    fn file_seconds_read(
         &mut self,
         source: &(impl ReadAt + ?Sized),
         file: &mut DecodedFile,
@@ -186,7 +199,19 @@ impl MinuteFile {
         Ok(crate::retention::stamp_of(offset, first))
     }
 
+    /// Hands `each` the file's ticks, once they have all passed their checks.
     pub(crate) fn seconds_each(
+        &mut self,
+        source: &(impl ReadAt + ?Sized),
+        each: impl FnMut(Tick),
+    ) -> Result<(), ReadError> {
+        self.ticks_hold(source)?;
+        self.ticks.iter().copied().for_each(each);
+        Ok(())
+    }
+
+    /// Hands `each` the file's ticks as it decodes each.
+    pub(super) fn seconds_read(
         &mut self,
         source: &(impl ReadAt + ?Sized),
         mut each: impl FnMut(Tick),
@@ -231,141 +256,71 @@ impl MinuteFile {
         Ok(())
     }
 
-    fn programs_read(
-        &mut self,
-        source: &(impl ReadAt + ?Sized),
-        file: &mut DecodedFile,
-    ) -> Result<(), ReadError> {
-        let (entry, bytes) = self.column(source, ids::PROGRAMS)?;
-        let count = usize::try_from(entry.value_count).map_err(|_| Refusal)?;
-        if count > PROGRAMS_MAX {
-            return Err(ReadError::Refused);
-        }
-        let mut cursor = Cursor::new(bytes);
-        for _program in 0..count {
-            let text = &mut file.tables.program_text;
-            let executable_name =
-                name_read(&mut cursor, text.len(), PROGRAM_TEXT_BYTES_MAX, |name| {
-                    text.extend_from_slice(name);
-                })?;
-            let app_path = match cursor.unsigned()? {
-                0 => None,
-                1 => Some(name_read(
-                    &mut cursor,
-                    text.len(),
-                    PROGRAM_TEXT_BYTES_MAX,
-                    |name| text.extend_from_slice(name),
-                )?),
-                _ => return Err(ReadError::Refused),
-            };
-            file.tables.programs.push(FileProgram {
-                executable_name,
-                app_path,
-            });
-        }
-        if cursor.is_empty() {
-            Ok(())
-        } else {
-            Err(ReadError::Refused)
-        }
-    }
-
     fn processes_read(
         &mut self,
         source: &(impl ReadAt + ?Sized),
-        file: &mut DecodedFile,
+        tables: &mut OpenTables,
     ) -> Result<(), ReadError> {
-        let programs = file.tables.programs.len();
-        let (entry, bytes) = self.column(source, ids::PROCESSES)?;
-        let values = usize::try_from(entry.value_count).map_err(|_| Refusal)?;
-        if values % PROCESS_FIELDS != 0 || values / PROCESS_FIELDS > PROCESS_ROWS_MAX {
-            return Err(ReadError::Refused);
+        let programs = tables.programs.len();
+        if self.format == Format::Older {
+            let column = self.column(source, older::ids::PROCESSES)?;
+            return Ok(older::processes_decode(
+                column,
+                programs,
+                &mut tables.processes,
+            )?);
         }
-        let mut cursor = Cursor::new(bytes);
-        let mut before = ProcessIdentity {
-            pid: 0,
-            unique_id: 0,
-            pid_version: 0,
-            start_awake_ns: 0,
-        };
-        for _process in 0..values / PROCESS_FIELDS {
-            let identity = ProcessIdentity {
-                pid: changed_i32(before.pid, cursor.signed()?)?,
-                unique_id: before
-                    .unique_id
-                    .wrapping_add(cursor.signed()?.cast_unsigned()),
-                pid_version: changed_i32(before.pid_version, cursor.signed()?)?,
-                start_awake_ns: before
-                    .start_awake_ns
-                    .wrapping_add(cursor.signed()?.cast_unsigned()),
-            };
-            before = identity;
-            let reference = usize::try_from(cursor.signed()?).map_err(|_| Refusal)?;
-            if reference > programs {
-                return Err(ReadError::Refused);
-            }
-            let program = reference.checked_sub(1).map(u32_from_usize);
-            file.tables
-                .processes
-                .push(FileProcess { identity, program });
-        }
-        if cursor.is_empty() {
-            Ok(())
+        let count = self.table_rows(ids::PROCESSES, 5, PROCESS_ROWS_MAX)?;
+        let mut codes = self.codes(source, ids::PROCESSES)?;
+        table_read(&mut codes, count, programs, &mut tables.processes)?;
+        Ok(codes.end()?)
+    }
+
+    /// How many rows of `fields` fields the table column `id` holds, refused past `rows_max`.
+    fn table_rows(&self, id: u64, fields: usize, rows_max: usize) -> Result<usize, Refusal> {
+        let entry = self.columns.entry(id).ok_or(Refusal)?;
+        let values = usize_from_u32(entry.value_count);
+        let rows = values.strict_div(fields);
+        if values.is_multiple_of(fields) && rows <= rows_max {
+            Ok(rows)
         } else {
-            Err(ReadError::Refused)
+            Err(Refusal)
         }
     }
 
     fn coalitions_read(
         &mut self,
         source: &(impl ReadAt + ?Sized),
-        file: &mut DecodedFile,
+        tables: &mut OpenTables,
     ) -> Result<(), ReadError> {
-        let (entry, bytes) = self.column(source, ids::COALITIONS)?;
-        let count = usize::try_from(entry.value_count).map_err(|_| Refusal)?;
-        if count > COALITION_ROWS_MAX {
-            return Err(ReadError::Refused);
+        let (programs, coalitions) = (tables.programs.len(), &mut tables.coalitions);
+        if self.format == Format::Older {
+            use older::ids;
+            older::coalitions_decode(self.column(source, ids::COALITIONS)?, coalitions)?;
+            // A minute without the column counts no coalition for an App.
+            if self.columns.entry(ids::COALITION_PROGRAMS).is_some() {
+                let column = self.column(source, ids::COALITION_PROGRAMS)?;
+                older::coalition_programs_decode(column, programs, coalitions)?;
+            }
+            return Ok(());
         }
-        let mut cursor = Cursor::new(bytes);
-        for _coalition in 0..count {
-            file.tables.coalitions.push(FileCoalition {
-                id: cursor.unsigned()?,
+        let count = self.table_rows(ids::COALITIONS, 2, COALITION_ROWS_MAX)?;
+        let mut codes = self.codes(source, ids::COALITIONS)?;
+        let mut before = Before::default();
+        for _ in 0..count {
+            coalitions.push(FileCoalition {
+                id: before.value(codes.next()?, 0),
                 program: None,
             });
         }
-        if !cursor.is_empty() {
-            return Err(ReadError::Refused);
-        }
-
-        self.coalition_programs_read(source, file)
-    }
-
-    /// Gives each coalition its program. A minute without the column counts no coalition for an
-    /// App.
-    fn coalition_programs_read(
-        &mut self,
-        source: &(impl ReadAt + ?Sized),
-        file: &mut DecodedFile,
-    ) -> Result<(), ReadError> {
-        if self.columns.entry(ids::COALITION_PROGRAMS).is_none() {
-            return Ok(());
-        }
-
-        let programs = file.tables.programs.len();
-        let (entry, bytes) = self.column(source, ids::COALITION_PROGRAMS)?;
-        if usize_from_u32(entry.value_count) != file.tables.coalitions.len() {
-            return Err(ReadError::Refused);
-        }
-        let mut cursor = Cursor::new(bytes);
-        for coalition in &mut file.tables.coalitions {
-            let reference = cursor.index(programs.strict_add(1))?;
+        for coalition in coalitions {
+            let reference = usize::try_from(codes.next()?).map_err(|_| Refusal)?;
+            if reference > programs {
+                return Err(ReadError::Refused);
+            }
             coalition.program = reference.checked_sub(1).map(u32_from_usize);
         }
-        if cursor.is_empty() {
-            Ok(())
-        } else {
-            Err(ReadError::Refused)
-        }
+        Ok(codes.end()?)
     }
 
     fn labels_read(
@@ -373,8 +328,32 @@ impl MinuteFile {
         source: &(impl ReadAt + ?Sized),
         file: &mut DecodedFile,
     ) -> Result<(), ReadError> {
+        let (labels, texts) = (&mut file.tables.labels, &mut file.tables.label_text);
+        self.labels_each(source, |series, number, text| {
+            let start = texts.len();
+            let end = start.strict_add(text.len());
+            if end > LABEL_TEXT_BYTES_MAX {
+                return Err(Refusal);
+            }
+            texts.extend_from_slice(text);
+            labels.push(Label {
+                series,
+                number,
+                text: u32_from_usize(start)..u32_from_usize(end),
+            });
+            Ok(())
+        })
+    }
+
+    /// Hands `each` the file's labels: the whole-Mac series each names, its number and its text.
+    /// A column that fails its checks part way has handed out some of them.
+    pub(super) fn labels_each(
+        &mut self,
+        source: &(impl ReadAt + ?Sized),
+        mut each: impl FnMut(Series, u64, &[u8]) -> Result<(), Refusal>,
+    ) -> Result<(), ReadError> {
         let (entry, bytes) = self.column(source, ids::LABELS)?;
-        let count = usize::try_from(entry.value_count).map_err(|_| Refusal)?;
+        let count = usize_from_u32(entry.value_count);
         if count > LABELS_MAX {
             return Err(ReadError::Refused);
         }
@@ -385,17 +364,8 @@ impl MinuteFile {
                 instance: cursor.unsigned_u32()?,
             };
             let number = cursor.unsigned()?;
-            let text = name_read(
-                &mut cursor,
-                file.tables.label_text.len(),
-                LABEL_TEXT_BYTES_MAX,
-                |name| file.tables.label_text.extend_from_slice(name),
-            )?;
-            file.tables.labels.push(Label {
-                series,
-                number,
-                text,
-            });
+            let length = cursor.index(NAME_BYTES_MAX + 1)?;
+            each(series, number, cursor.take(length)?)?;
         }
         if cursor.is_empty() {
             Ok(())
@@ -405,51 +375,13 @@ impl MinuteFile {
     }
 }
 
-/// The value a change of `change` takes `before` to, refused where it leaves an `i32`.
-fn changed_i32(before: i32, change: i64) -> Result<i32, Refusal> {
-    let value = i64::from(before).checked_add(change).ok_or(Refusal)?;
-    i32::try_from(value).map_err(|_| Refusal)
-}
-
-fn name_read(
-    cursor: &mut Cursor<'_>,
-    start: usize,
-    text_max: usize,
-    append: impl FnOnce(&[u8]),
-) -> Result<Range<u32>, Refusal> {
-    let length = cursor.index(NAME_BYTES_MAX + 1)?;
-    let end = start.strict_add(length);
-    if end > text_max {
-        return Err(Refusal);
-    }
-    append(cursor.take(length)?);
-    Ok(u32_from_usize(start)..u32_from_usize(end))
-}
-
 /// A decoded file's row of one kind of owner, so one reader of the owner columns fills the rows
 /// of either kind.
 trait OwnerRow<const READINGS: usize>: Copy {
-    /// The column of each owner's presence bitmap.
-    const PRESENCE: u64;
-    /// The column of the rows' absent readings.
-    const ABSENCES: u64;
-    /// The most rows of this kind a file holds.
-    const ROWS_MAX: usize;
-    /// The most rows of this kind the reader accepts in a single tick.
-    const SECOND_ROWS_MAX: usize;
+    const KIND: RowKind;
 
-    /// The column of `reading`'s values.
-    fn values(reading: usize) -> u64;
-
-    /// Whether `reading` is a gauge, stored as its change from the owner's row before.
-    fn gauge(reading: usize) -> bool;
-
-    /// A row of `owner` with every reading present, before the columns give it its readings.
-    fn placed(owner: u32) -> Self;
-
-    fn owner(&self) -> u32;
-
-    fn usage(&self) -> &Usage<READINGS>;
+    /// A row of `owner` that withholds what `status` says, before the columns give it its values.
+    fn placed(owner: u32, status: RowStatus) -> Self;
 
     fn usage_mut(&mut self) -> &mut Usage<READINGS>;
 
@@ -460,34 +392,28 @@ trait OwnerRow<const READINGS: usize>: Copy {
     fn range(second: &mut DecodedSecond) -> &mut Range<u32>;
 }
 
-impl OwnerRow<PROCESS_READINGS> for DecodedProcess {
-    const PRESENCE: u64 = ids::PROCESS_PRESENCE;
-    const ABSENCES: u64 = ids::PROCESS_ABSENCES;
-    const ROWS_MAX: usize = PROCESS_ROWS_MAX;
-    const SECOND_ROWS_MAX: usize = crate::bounds::SECOND_PROCESSES_MAX;
-
-    fn values(reading: usize) -> u64 {
-        ids::process_values(reading)
-    }
-
-    fn gauge(reading: usize) -> bool {
-        reading >= PROCESS_GAUGE_FIRST
-    }
-
-    fn placed(owner: u32) -> Self {
-        Self {
-            process: owner,
-            usage: Usage::read([0; PROCESS_READINGS]),
-            attribution: Attribution::App,
+/// A row's readings, every one it holds zero.
+fn usage_of<const READINGS: usize>(status: RowStatus) -> Usage<READINGS> {
+    let mut usage = Usage::read([0; READINGS]);
+    if !status.whole() {
+        for reading in 0..READINGS {
+            if let Some(absence) = status.absence(reading) {
+                usage.withhold(reading, absence);
+            }
         }
     }
+    usage
+}
 
-    fn owner(&self) -> u32 {
-        self.process
-    }
+impl OwnerRow<PROCESS_READINGS> for DecodedProcess {
+    const KIND: RowKind = RowKind::Process;
 
-    fn usage(&self) -> &Usage<PROCESS_READINGS> {
-        &self.usage
+    fn placed(owner: u32, status: RowStatus) -> Self {
+        Self {
+            process: owner,
+            usage: usage_of(status),
+            attribution: status.attribution(),
+        }
     }
 
     fn usage_mut(&mut self) -> &mut Usage<PROCESS_READINGS> {
@@ -505,32 +431,13 @@ impl OwnerRow<PROCESS_READINGS> for DecodedProcess {
 }
 
 impl OwnerRow<COALITION_READINGS> for DecodedCoalition {
-    const PRESENCE: u64 = ids::COALITION_PRESENCE;
-    const ABSENCES: u64 = ids::COALITION_ABSENCES;
-    const ROWS_MAX: usize = COALITION_ROWS_MAX;
-    const SECOND_ROWS_MAX: usize = crate::bounds::SECOND_COALITIONS_MAX;
+    const KIND: RowKind = RowKind::Coalition;
 
-    fn values(reading: usize) -> u64 {
-        ids::coalition_values(reading)
-    }
-
-    fn gauge(_reading: usize) -> bool {
-        false
-    }
-
-    fn placed(owner: u32) -> Self {
+    fn placed(owner: u32, status: RowStatus) -> Self {
         Self {
             coalition: owner,
-            usage: Usage::read([0; COALITION_READINGS]),
+            usage: usage_of(status),
         }
-    }
-
-    fn owner(&self) -> u32 {
-        self.coalition
-    }
-
-    fn usage(&self) -> &Usage<COALITION_READINGS> {
-        &self.usage
     }
 
     fn usage_mut(&mut self) -> &mut Usage<COALITION_READINGS> {
@@ -582,97 +489,77 @@ impl MinuteFile {
         file: &mut DecodedFile,
         wanted: impl Fn(u16) -> bool,
     ) -> Result<Vec<u16>, ReadError> {
-        let mut series = std::mem::take(&mut self.placement.series);
         let mut values = std::mem::take(&mut self.placement.machine);
-        let read = self.machine_read_values(source, file, &wanted, &mut series, &mut values);
-        self.placement.series = series;
+        values.clear();
+        let mut taken = Ok(());
+        let mut refused = Vec::new();
+        let read =
+            self.machine_values_each(source, wanted, &mut refused, |series, second, value| {
+                // A file holds at most as many values as its seconds may, so a column that hands
+                // out more was made to fill the memory.
+                if values.len() < SECONDS_MAX * MACHINE_VALUES_PER_SECOND_MAX {
+                    values.push((u32_from_usize(second), MachineValue { series, value }));
+                } else {
+                    taken = Err(Refusal);
+                }
+            });
+        let placed = read.and_then(|()| {
+            taken?;
+            values.retain(|(_, value)| !refused.contains(&value.series.reading));
+            machine_place(file, &values);
+            Ok(refused)
+        });
         self.placement.machine = values;
-        read
+        placed
     }
 
-    /// Reads the values of `machine_read` through the reader's buffers `series` and `values`, and
-    /// places them in `file` in second order, then series order.
-    fn machine_read_values(
+    /// Hands `each` the values of each whole-Mac reading `wanted` keeps, by series in rising order
+    /// and then by second, each with its second's place in the file, and adds to `refused` the
+    /// readings a column of which failed its checks, some of whose values it has handed out.
+    pub(super) fn machine_values_each(
         &mut self,
         source: &(impl ReadAt + ?Sized),
-        file: &mut DecodedFile,
         wanted: impl Fn(u16) -> bool,
-        series: &mut Vec<Series>,
-        values: &mut Vec<(u32, MachineValue)>,
-    ) -> Result<Vec<u16>, ReadError> {
-        let seconds = file.seconds.len();
-        // Only the ids this build makes name a series, so two ids never name the same one.
-        series.clear();
-        series.extend(self.columns.entries().iter().filter_map(|entry| {
-            match ids::column_of(entry.id)? {
-                ids::Column::Machine(series) => Some(series),
+        refused: &mut Vec<u16>,
+        mut each: impl FnMut(Series, usize, i64),
+    ) -> Result<(), ReadError> {
+        let (format, seconds) = (self.format, self.header.seconds);
+        let mut readings = std::mem::take(&mut self.placement.readings);
+        readings.clear();
+        // The directory is in the order of the ids, and theirs is that of the series.
+        readings.extend(self.columns.entries().iter().filter_map(|entry| {
+            match format.column_of(entry.id)? {
+                Column::Machine(reading) if wanted(reading) => Some((entry.id, reading)),
                 _ => None,
             }
         }));
-        // The directory is in order of id, and a series' id orders as the series does, so the
-        // values below come series by series in series order.
-        assert!(series.is_sorted());
-        values.clear();
-        let mut refused = Vec::new();
-        for &series in series.iter() {
-            if !wanted(series.reading) || refused.contains(&series.reading) {
+        let mut unread = None;
+        for &(id, reading) in &readings {
+            if refused.contains(&reading) {
                 continue;
             }
-            match self.machine_read_series(source, series, seconds, values) {
+            let read = match older::ids::machine_of(id) {
+                Some(series) => self.column(source, id).and_then(|column| {
+                    Ok(older::machine_decode(column, seconds, |second, value| {
+                        each(series, second, value);
+                    })?)
+                }),
+                None => (self.codes(source, id))
+                    .and_then(|codes| Ok(machine_read(codes, reading, seconds, &mut each)?)),
+            };
+            match read {
                 Ok(()) => {}
-                Err(ReadError::Refused) => refused.push(series.reading),
-                Err(error) => return Err(error),
-            }
-            if values.len() > SECONDS_MAX * MACHINE_VALUES_PER_SECOND_MAX {
-                return Err(ReadError::Refused);
-            }
-        }
-        values.retain(|(_, value)| !refused.contains(&value.series.reading));
-        let mut places = [0_usize; SECONDS_MAX];
-        for &(second, _) in values.iter() {
-            let count = &mut places[usize_from_u32(second)];
-            *count = count.strict_add(1);
-        }
-        let first = file.machine.len();
-        by_second_ranges(&mut file.seconds, &mut places, first, |second| {
-            &mut second.machine
-        });
-        let Some(&(_, any)) = values.first() else {
-            return Ok(refused);
-        };
-        file.machine.resize(first.strict_add(values.len()), any);
-        for &(second, value) in values.iter() {
-            file.machine[by_second_next(&mut places, usize_from_u32(second))] = value;
-        }
-        Ok(refused)
-    }
-
-    /// Adds to `values` each value of `series` in the file's `seconds` seconds, with its
-    /// second's index, some of them where the column fails its checks part way.
-    fn machine_read_series(
-        &mut self,
-        source: &(impl ReadAt + ?Sized),
-        series: Series,
-        seconds: usize,
-        values: &mut Vec<(u32, MachineValue)>,
-    ) -> Result<(), ReadError> {
-        let (entry, bytes) = self.column(source, ids::machine(series))?;
-        let mut cursor = Cursor::new(bytes);
-        let bitmap = bitmap_read(&mut cursor, seconds)?;
-        if usize::try_from(entry.value_count) != Ok(bits(bitmap).strict_add(2)) {
-            return Err(ReadError::Refused);
-        }
-        for second in 0..seconds {
-            if bitmap & (1 << second) != 0 {
-                let value = cursor.signed()?;
-                let second = u32::try_from(second).map_err(|_| Refusal)?;
-                values.push((second, MachineValue { series, value }));
+                Err(ReadError::Refused) => refused.push(reading),
+                Err(error) => {
+                    unread = Some(error);
+                    break;
+                }
             }
         }
-        if cursor.is_empty() {
-            Ok(())
-        } else {
-            Err(ReadError::Refused)
+        self.placement.readings = readings;
+        match unread {
+            Some(error) => Err(error),
+            None => Ok(()),
         }
     }
 
@@ -684,17 +571,11 @@ impl MinuteFile {
         source: &(impl ReadAt + ?Sized),
         file: &mut DecodedFile,
     ) -> Result<(), ReadError> {
-        let mut in_file_order = std::mem::take(&mut self.placement.rows);
+        let mut placement = std::mem::take(&mut self.placement);
         let read = self
-            .owner_rows::<PROCESS_READINGS, DecodedProcess>(source, file, &mut in_file_order)
-            .and_then(|held| {
-                if held != PROCESS_READINGS_ALL {
-                    return Err(ReadError::Refused);
-                }
-                self.attribution_read(source, &mut file.process_rows, &in_file_order)?;
-                self.network_read(source, file, &in_file_order)
-            });
-        self.placement.rows = in_file_order;
+            .rows_read::<PROCESS_READINGS, DecodedProcess>(source, file, &mut placement)
+            .and_then(|()| self.network_read(source, file, &placement.rows));
+        self.placement = placement;
         read
     }
 
@@ -704,129 +585,60 @@ impl MinuteFile {
         source: &(impl ReadAt + ?Sized),
         file: &mut DecodedFile,
     ) -> Result<(), ReadError> {
-        let mut in_file_order = std::mem::take(&mut self.placement.rows);
-        let read = self.owner_rows::<COALITION_READINGS, DecodedCoalition>(
-            source,
-            file,
-            &mut in_file_order,
-        );
-        self.placement.rows = in_file_order;
-        if read? == COALITION_READINGS_ALL {
-            Ok(())
-        } else {
-            Err(ReadError::Refused)
-        }
+        let mut placement = std::mem::take(&mut self.placement);
+        let read =
+            self.rows_read::<COALITION_READINGS, DecodedCoalition>(source, file, &mut placement);
+        self.placement = placement;
+        read
     }
 
-    /// Reads one kind of owner's rows into `file`, in second order, then owner order: the bitmaps
-    /// that place them, and their absences and the values of each reading, with every count
-    /// checked against the others. Returns the readings whose columns passed their checks, a bit
-    /// for each, since a reading's column that fails costs only that reading, and leaves in
-    /// `in_file_order`, the reader's buffer, each row's place in `file` in the order the file
-    /// stores the rows, owner by owner.
-    fn owner_rows<const READINGS: usize, Row: OwnerRow<READINGS>>(
+    /// Reads one kind of owner's rows into `file`, in second order, then owner order, with what
+    /// each withholds and the values of each reading. Leaves in `placement.rows` each row's place
+    /// in `file` in the order the minute stores the rows, owner by owner.
+    fn rows_read<const READINGS: usize, Row: OwnerRow<READINGS>>(
         &mut self,
         source: &(impl ReadAt + ?Sized),
         file: &mut DecodedFile,
-        in_file_order: &mut Vec<u32>,
-    ) -> Result<u32, ReadError> {
+        placement: &mut PlacementBuffers,
+    ) -> Result<(), ReadError> {
         let (rows, seconds, owners) = Row::of(file);
-        let (entry, bytes) = self.column(source, Row::PRESENCE)?;
-        if usize::try_from(entry.value_count) != Ok(owners.strict_mul(2)) {
-            return Err(ReadError::Refused);
-        }
+        let PlacementBuffers {
+            placed,
+            rows: in_file_order,
+            ..
+        } = placement;
+        self.rows_place(source, Row::KIND, owners, placed)?;
         let mut places = [0_usize; SECONDS_MAX];
-        let mut cursor = Cursor::new(bytes);
-        let mut count = 0_usize;
-        for _owner in 0..owners {
-            let bitmap = bitmap_read(&mut cursor, seconds.len())?;
-            for second in seconds_of(bitmap) {
-                places[second] = places[second].strict_add(1);
-            }
-            count = count.strict_add(bits(bitmap));
-            if count > Row::ROWS_MAX {
-                return Err(ReadError::Refused);
-            }
-        }
-        if places[..seconds.len()]
-            .iter()
-            .any(|&count| count > Row::SECOND_ROWS_MAX)
-        {
-            return Err(ReadError::Refused);
+        for second in placed.presence.iter().copied().flat_map(seconds_of) {
+            places[second] = places[second].strict_add(1);
         }
         let first = rows.len();
         by_second_ranges(seconds, &mut places, first, Row::range);
-        rows.resize(first.strict_add(count), Row::placed(0));
+        let count = placed.statuses.len();
+        rows.resize(
+            first.strict_add(count),
+            Row::placed(0, RowStatus::default()),
+        );
         in_file_order.clear();
-        let mut cursor = Cursor::new(bytes);
-        for owner in 0..owners {
-            let bitmap = bitmap_read(&mut cursor, seconds.len())?;
-            for second in seconds_of(bitmap) {
+        let mut statuses = placed.statuses.iter();
+        for (owner, &bitmap) in (0_u32..).zip(&placed.presence) {
+            for (second, &status) in seconds_of(bitmap).zip(statuses.by_ref()) {
                 let place = by_second_next(&mut places, second);
-                rows[place] = Row::placed(u32_from_usize(owner));
+                rows[place] = Row::placed(owner, status);
                 in_file_order.push(u32_from_usize(place));
             }
         }
-        self.absences_read::<READINGS, Row>(source, rows, in_file_order)?;
-        let mut held = 0_u32;
+        assert_eq!(in_file_order.len(), count);
         for reading in 0..READINGS {
-            match self.reading_read::<READINGS, Row>(source, rows, in_file_order, reading) {
-                Ok(()) => held |= 1 << reading,
-                Err(ReadError::Refused) => {}
-                Err(error) => return Err(error),
-            }
+            let read = (Row::KIND, reading);
+            self.rows_values(source, read, placed, |row, value| {
+                if let Some(value) = value {
+                    let place = usize_from_u32(in_file_order[row]);
+                    rows[place].usage_mut().values[reading] = value;
+                }
+            })?;
         }
-        Ok(held)
-    }
-
-    /// Reads the absences of one kind of owner's rows into `rows`.
-    fn absences_read<const READINGS: usize, Row: OwnerRow<READINGS>>(
-        &mut self,
-        source: &(impl ReadAt + ?Sized),
-        rows: &mut [Row],
-        in_file_order: &[u32],
-    ) -> Result<(), ReadError> {
-        let column = self.column(source, Row::ABSENCES)?;
-        absences_each::<READINGS>(column, in_file_order.len(), |place, reading, absence| {
-            let row = &mut rows[usize_from_u32(in_file_order[place])];
-            row.usage_mut().withhold(reading, absence);
-        })
-    }
-
-    fn reading_read<const READINGS: usize, Row: OwnerRow<READINGS>>(
-        &mut self,
-        source: &(impl ReadAt + ?Sized),
-        rows: &mut [Row],
-        in_file_order: &[u32],
-        reading: usize,
-    ) -> Result<(), ReadError> {
-        let (entry, bytes) = self.column(source, Row::values(reading))?;
-        let present = rows.iter().filter(|row| row.usage().has(reading)).count();
-        if usize::try_from(entry.value_count) != Ok(present) {
-            return Err(ReadError::Refused);
-        }
-        let mut values = ReadingValues::new(bytes, Row::gauge(reading));
-        for &place in in_file_order {
-            let row = &mut rows[usize_from_u32(place)];
-            if row.usage().has(reading) {
-                row.usage_mut().values[reading] = values.next(row.owner())?;
-            }
-        }
-        values.end()
-    }
-
-    /// Reads the attributions of the process rows `owner_rows` read into `rows`, with
-    /// `in_file_order` each row's place in `rows` in the order the file stores the rows.
-    fn attribution_read(
-        &mut self,
-        source: &(impl ReadAt + ?Sized),
-        rows: &mut [DecodedProcess],
-        in_file_order: &[u32],
-    ) -> Result<(), ReadError> {
-        let column = self.column(source, ids::PROCESS_ATTRIBUTION)?;
-        attributions_each(column, in_file_order.len(), |place, attribution| {
-            rows[usize_from_u32(in_file_order[place])].attribution = attribution;
-        })
+        Ok(())
     }
 
     fn network_read(
@@ -878,109 +690,145 @@ impl MinuteFile {
         Ok(())
     }
 
-    /// Reads the events into `file`, which the file stores in second order.
+    /// Reads the events into `file`, in second order.
     fn events_read(
         &mut self,
         source: &(impl ReadAt + ?Sized),
         file: &mut DecodedFile,
     ) -> Result<(), ReadError> {
         let (seconds, processes) = (file.seconds.len(), file.tables.processes.len());
-        let (entry, bytes) = self.column(source, ids::EVENTS)?;
-        let extended = match entry.form {
-            crate::column::FORM_SIGNED => false,
-            crate::column::FORM_EVENTS => true,
-            _ => return Err(ReadError::Refused),
-        };
-        let values = usize::try_from(entry.value_count).map_err(|_| Refusal)?;
-        if values % EVENT_FIELDS != 0 || values / EVENT_FIELDS > EVENTS_MAX {
-            return Err(ReadError::Refused);
-        }
-        let mut cursor = Cursor::new(bytes);
-        let mut counts = [0_usize; SECONDS_MAX];
         let first = file.events.len();
-        let (mut second, mut number, mut process) = (0_i64, 0_u64, 0_i64);
-        for _event in 0..values / EVENT_FIELDS {
-            // A second never goes back, and stays among the file's seconds.
-            let second_change = cursor.signed()?;
-            if second_change < 0 {
-                return Err(ReadError::Refused);
-            }
-            second = second.checked_add(second_change).ok_or(Refusal)?;
-            number = number.wrapping_add(cursor.signed()?.cast_unsigned());
-            process = process.checked_add(cursor.signed()?).ok_or(Refusal)?;
-            let mut event = DecodedEvent {
-                exit: None,
-                number,
-                process: index_in(process, processes)?,
-                kind: u8::try_from(cursor.signed()?).map_err(|_| Refusal)?,
-                coalition: cursor.signed()?.cast_unsigned(),
-                noticed: u8::try_from(cursor.signed()?).map_err(|_| Refusal)?,
-            };
-            let index = usize_from_u32(index_in(second, seconds)?);
-            if event.kind == super::EXIT_WITH_EVIDENCE {
-                if !extended {
-                    return Err(ReadError::Refused);
+        let mut counts = [0_usize; SECONDS_MAX];
+        if self.format == Format::Older {
+            let column = self.column(source, older::ids::EVENTS)?;
+            older::events_decode(column, processes, seconds, |second, event| {
+                event.check_exit(&file.tables, file.tables.ticks[second].tick)?;
+                counts[second] = counts[second].strict_add(1);
+                if counts[second] > SECOND_EVENTS_MAX {
+                    return Err(Refusal);
                 }
+                file.events.push(event);
+                Ok(())
+            })?;
+            by_second_ranges(&mut file.seconds, &mut counts, first, |second| {
+                &mut second.events
+            });
+            return Ok(());
+        }
+        let mut events = std::mem::take(&mut self.placement.events);
+        let read = self.events_place(source, file, &mut events);
+        self.placement.events = events;
+        read?;
+        self.exits_read(source, file)
+    }
 
-                event.kind = 3;
-                event.exit = Some(crate::exit::ExitEvidence::read(&mut cursor)?);
-                event.check_exit(&file.tables, file.tables.ticks[index].tick)?;
-            } else if !matches!(event.kind, 1..=3) {
-                return Err(ReadError::Refused);
-            }
-
-            let count = &mut counts[index];
-            if *count == crate::bounds::SECOND_EVENTS_MAX {
-                return Err(ReadError::Refused);
-            }
-
+    /// Reads the events of a file of this version into `file` through `events`, a buffer.
+    fn events_place(
+        &mut self,
+        source: &(impl ReadAt + ?Sized),
+        file: &mut DecodedFile,
+        events: &mut Vec<ProcessEvent>,
+    ) -> Result<(), ReadError> {
+        let (seconds, processes) = (file.seconds.len(), file.tables.processes.len());
+        let first = file.events.len();
+        let mut counts = [0_usize; SECONDS_MAX];
+        let mut codes = self.codes(source, ids::EVENTS)?;
+        events_read(&mut codes, processes, seconds, events)?;
+        for event in &*events {
+            let count = &mut counts[usize::from(event.second)];
             *count = count.strict_add(1);
-            file.events.push(event);
         }
-        if !cursor.is_empty() {
-            return Err(ReadError::Refused);
-        }
+        let mut numbers = [0; SECONDS_MAX];
+        numbers_read(&mut codes, &counts[..seconds], &mut numbers)?;
+        codes.end()?;
         by_second_ranges(&mut file.seconds, &mut counts, first, |second| {
             &mut second.events
         });
+        // Events of one second are numbered in the order of their processes, since the file does
+        // not keep which of two came first.
+        let blank = DecodedEvent {
+            exit: None,
+            number: 0,
+            kind: 0,
+            process: 0,
+            coalition: 0,
+            noticed: 0,
+        };
+        file.events.resize(first.strict_add(events.len()), blank);
+        for event in events {
+            let second = usize::from(event.second);
+            let place = by_second_next(&mut counts, second);
+            let start = usize_from_u32(file.seconds[second].events.start);
+            let after = u64_from_usize(place.strict_sub(start));
+            file.events[place] = DecodedEvent {
+                exit: None,
+                number: numbers[second].wrapping_add(after),
+                kind: event.kind,
+                process: event.process,
+                coalition: event.coalition,
+                noticed: event.noticed,
+            };
+        }
         Ok(())
     }
-}
 
-/// `value` as an index below `count`, refused where it is not one.
-fn index_in(value: i64, count: usize) -> Result<u32, Refusal> {
-    let index = usize::try_from(value).map_err(|_| Refusal)?;
-    if index < count {
-        u32::try_from(index).map_err(|_| Refusal)
-    } else {
-        Err(Refusal)
-    }
-}
-
-/// Reads a bitmap of the file's seconds, refusing a bit past them.
-fn bitmap_read(cursor: &mut Cursor<'_>, seconds: usize) -> Result<u128, Refusal> {
-    let low = u128::from(cursor.unsigned()?);
-    let high = u128::from(cursor.unsigned()?);
-    let bitmap = low | (high << 64);
-    if seconds < 128 && bitmap >> seconds != 0 {
-        return Err(Refusal);
-    }
-    Ok(bitmap)
-}
-
-fn bits(bitmap: u128) -> usize {
-    usize_from_u32(bitmap.count_ones())
-}
-
-/// The seconds a bitmap of seconds holds, from the first.
-fn seconds_of(bitmap: u128) -> impl Iterator<Item = usize> {
-    let mut left = bitmap;
-    std::iter::from_fn(move || {
-        if left == 0 {
-            return None;
+    /// Gives the exits of `file` that have evidence theirs.
+    fn exits_read(
+        &mut self,
+        source: &(impl ReadAt + ?Sized),
+        file: &mut DecodedFile,
+    ) -> Result<(), ReadError> {
+        if self.columns.entry(ids::EXITS).is_none() {
+            return Ok(());
         }
-        let second = usize_from_u32(left.trailing_zeros());
-        left &= left.strict_sub(1);
-        Some(second)
-    })
+        let (entry, bytes) = self.column(source, ids::EXITS)?;
+        let count = usize_from_u32(entry.value_count);
+        if entry.form != FORM_NAMES || count > EVENTS_MAX {
+            return Err(ReadError::Refused);
+        }
+        let mut cursor = Cursor::new(bytes);
+        let mut before = Before::default();
+        for _ in 0..count {
+            let process = before.index(cursor.unsigned()?, file.tables.processes.len())?;
+            let second = cursor.index(file.seconds.len())?;
+            let evidence = ExitEvidence::read(&mut cursor)?;
+            let range = &file.seconds[second].events;
+            let events = &mut file.events[usize_from_u32(range.start)..usize_from_u32(range.end)];
+            let process = u32_from_usize(process);
+            let own = events.partition_point(|event| event.process < process);
+            let exit = events[own..]
+                .iter_mut()
+                .take_while(|event| event.process == process)
+                .find(|event| event.kind == 3 && event.exit.is_none())
+                .ok_or(Refusal)?;
+            exit.exit = Some(evidence);
+            exit.check_exit(&file.tables, file.tables.ticks[second].tick)?;
+        }
+        if cursor.is_empty() {
+            Ok(())
+        } else {
+            Err(ReadError::Refused)
+        }
+    }
+}
+
+/// Places `values`, each with its second's place in the file, in `file` in second order, and in
+/// their own order within one second.
+fn machine_place(file: &mut DecodedFile, values: &[(u32, MachineValue)]) {
+    let mut places = [0_usize; SECONDS_MAX];
+    for &(second, _) in values {
+        let count = &mut places[usize_from_u32(second)];
+        *count = count.strict_add(1);
+    }
+    let first = file.machine.len();
+    by_second_ranges(&mut file.seconds, &mut places, first, |second| {
+        &mut second.machine
+    });
+    let Some(&(_, any)) = values.first() else {
+        return;
+    };
+    file.machine.resize(first.strict_add(values.len()), any);
+    for &(second, value) in values {
+        file.machine[by_second_next(&mut places, usize_from_u32(second))] = value;
+    }
 }

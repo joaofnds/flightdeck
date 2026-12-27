@@ -304,11 +304,6 @@ impl Question {
         }
     }
 
-    /// Whether its measures take one App's member statuses together.
-    pub(super) fn shares_statuses(&self) -> bool {
-        self.app.is_some() && self.measures.len() > 1
-    }
-
     /// The ranking of each measure of `question`, in their order.
     pub(super) fn rankings(question: &Arc<Self>) -> impl Iterator<Item = Ranking<'_>> {
         question

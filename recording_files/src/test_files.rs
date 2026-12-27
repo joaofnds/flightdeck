@@ -3,16 +3,16 @@
 //! column's decompressed bytes and reach that column's decoder.
 use std::sync::LazyLock;
 
+use crate::Refusal;
 use crate::bounds::FACTS_BYTES_MAX;
-use crate::column::{ColumnFile, ColumnFileWriter};
+use crate::column::{ColumnFile, ColumnFileWriter, FORM_CODES, Segments};
 use crate::compression::Decompressor;
 use crate::facts::{Facts, Level, facts_encode};
-use crate::minute::{MINUTE_MAGIC, SPANS, ids};
+use crate::minute::MINUTE_MAGIC;
 use crate::period::Period;
-use crate::summary::{
-    High, LineForm, LineSummary, NAMED_VALUES, Name, Named, Reading, named_encode,
-};
-use crate::varint::{Cursor, Writer};
+use crate::sparse::{BLOCK_CODES, Codes, CodesWriter};
+use crate::summary::{High, LineSummary, Name};
+use crate::varint::Writer;
 
 /// Facts that pass their checks and name no fact, for a test that needs a file's facts but none
 /// of what they hold.
@@ -40,6 +40,13 @@ pub(crate) static FACTS_TWO_LEVELS: LazyLock<Vec<u8>> = LazyLock::new(|| {
     bytes.truncate(length);
     bytes
 });
+
+/// A minute with every kind of item, as the recorder's open file and as Flightdeck 0.8.17 sealed
+/// it: 60 seconds with a missed tick, processes that start, exec and exit, one nobody read before
+/// it exited, a coalition that counts for an App in some seconds, traffic, and CPUs and a fan that
+/// go unread for a while.
+pub(crate) const EVERY_ITEM_OPEN: &[u8] = include_bytes!("../fixtures/minute4/every_item.open");
+pub(crate) const EVERY_ITEM_OLDER: &[u8] = include_bytes!("../fixtures/minute4/every_item.minute");
 
 /// The summary of a span of a line that read `readings`, computed apart from `LineSummary`'s own
 /// merge: their count and sum, and the highest value, of the earliest name among equals.
@@ -107,54 +114,88 @@ pub(crate) fn columns_written((columns, fields): &Columns, magic: [u8; 8]) -> Op
     Some(bytes)
 }
 
-/// `sealed`, a minute file, as Flightdeck 0.7.3 sealed it: each span of a line kept the first of
-/// its readings, here `first`, in place of their count and sum.
-pub(crate) fn sealed_with_firsts(sealed: &[u8], first: f64) -> Vec<u8> {
-    let (mut columns, fields) = columns_of(sealed, MINUTE_MAGIC);
-    let mut lines = 0;
-    for column in &mut columns {
-        let Some(ids::Column::LineSummary { code, .. }) = ids::column_of(column.id) else {
-            continue;
-        };
-        lines += 1;
-        column.id = ids::line_summary(LineForm::First, code);
-        (column.bytes, column.count) = firsts_written(&column.bytes, SPANS, first);
+/// A column held in memory, and how many values its segments say it holds.
+#[derive(Default)]
+pub(crate) struct ColumnHeld {
+    pub bytes: Vec<u8>,
+    pub values: usize,
+}
+
+impl Segments for ColumnHeld {
+    fn segment(
+        &mut self,
+        bytes_max: usize,
+        encode: impl FnOnce(&mut Writer<'_>) -> Result<usize, Refusal>,
+    ) -> std::io::Result<()> {
+        let mut bytes = vec![0; bytes_max];
+        let mut writer = Writer::new(&mut bytes);
+        self.values += encode(&mut writer)?;
+        let length = writer.length();
+        self.bytes.extend_from_slice(&bytes[..length]);
+        Ok(())
     }
-    assert!(lines > 0, "the file keeps a line");
+}
+
+/// A column of the codes `codes`.
+pub(crate) fn codes_written(codes: &[u64]) -> ColumnHeld {
+    let mut column = ColumnHeld::default();
+    let mut block = Vec::with_capacity(BLOCK_CODES);
+    let mut writer = CodesWriter::new(&mut column, &mut block);
+    for &code in codes {
+        writer.push(code).unwrap();
+    }
+    writer.end().unwrap();
+    column
+}
+
+/// The codes `fill` pushes.
+pub(crate) fn codes_pushed(
+    fill: impl FnOnce(&mut dyn FnMut(u64) -> std::io::Result<()>) -> std::io::Result<()>,
+) -> std::io::Result<Vec<u64>> {
+    let mut codes = Vec::new();
+    fill(&mut |code| {
+        codes.push(code);
+        Ok(())
+    })?;
+    Ok(codes)
+}
+
+/// What `read` makes of a column of the codes `codes`.
+pub(crate) fn codes_read<Read>(codes: &[u64], read: impl FnOnce(Codes<'_>) -> Read) -> Read {
+    let column = codes_written(codes);
+    read(Codes::new(&column.bytes, codes.len()))
+}
+
+/// The codes of a column of them.
+pub(crate) fn codes_of(column: &Column) -> Vec<u64> {
+    assert_eq!(column.form, FORM_CODES);
+    let count = usize::try_from(column.count).unwrap();
+    let mut codes = Codes::new(&column.bytes, count);
+    let held = (0..count).map(|_| codes.next().unwrap()).collect();
+    codes.end().unwrap();
+    held
+}
+
+/// `valid`, a minute file, with the codes of its column `id` changed by `edit`, every CRC made to
+/// match.
+pub(crate) fn minute_with_codes(
+    valid: &[u8],
+    id: u64,
+    edit: impl FnOnce(&mut Vec<u64>),
+) -> Vec<u8> {
+    let (mut columns, fields) = columns_of(valid, MINUTE_MAGIC);
+    let column = columns.iter_mut().find(|column| column.id == id).unwrap();
+    let mut codes = codes_of(column);
+    edit(&mut codes);
+    let written = codes_written(&codes);
+    column.count = u32::try_from(written.values).unwrap();
+    column.bytes = written.bytes;
     columns_written(&(columns, fields), MINUTE_MAGIC).unwrap()
 }
 
-/// The rows of a line column `bytes` with `first` in place of each count and sum, and how many
-/// values they hold.
-fn firsts_written(bytes: &[u8], spans: usize, first: f64) -> (Vec<u8>, u32) {
-    let mut raw = vec![0; 1 << 20];
-    let mut writer = Writer::new(&mut raw);
-    let mut cursor = Cursor::new(bytes);
-    let mut count = 0;
-    while !cursor.is_empty() {
-        writer.unsigned(cursor.unsigned().unwrap()).unwrap();
-        count += 1;
-        for _ in 0..spans {
-            let (summary, _) = LineForm::Sum.decode(&mut cursor, u64::MAX).unwrap();
-            writer.unsigned(u64::from(summary.high.is_some())).unwrap();
-            count += 1;
-            let Some(high) = summary.high else {
-                continue;
-            };
-            for value in [first, high.value] {
-                let reading = Reading {
-                    value: value.to_bits().cast_signed(),
-                    elapsed: 1,
-                };
-                let name = high.name;
-                named_encode(Named { reading, name }, &mut writer).unwrap();
-                count += u32::try_from(NAMED_VALUES).unwrap();
-            }
-        }
-    }
-    let length = writer.length();
-    raw.truncate(length);
-    (raw, count)
+/// What `file` starts with, which says what kind of file it is.
+pub(crate) fn magic_of(file: &[u8]) -> [u8; 8] {
+    file[..8].try_into().unwrap()
 }
 
 /// `valid`, a minute file, with its header changed by `change`, every CRC made to match.
@@ -162,7 +203,7 @@ pub(crate) fn minute_with_header(
     valid: &[u8],
     change: impl FnOnce(&mut crate::minute::MinuteHeader),
 ) -> Vec<u8> {
-    use crate::minute::{MINUTE_MAGIC, MinuteFile};
+    use crate::minute::MinuteFile;
     let mut header = MinuteFile::read(valid).unwrap().header().clone();
     change(&mut header);
     let mut buffer = vec![0; 64 * 1024];
@@ -186,8 +227,8 @@ pub(crate) fn minute_with_header(
     }
     let length = fields.length();
     buffer.truncate(length);
-    let (columns, _) = columns_of(valid, MINUTE_MAGIC);
-    columns_written(&(columns, buffer), MINUTE_MAGIC).unwrap()
+    let (columns, _) = columns_of(valid, magic_of(valid));
+    columns_written(&(columns, buffer), magic_of(valid)).unwrap()
 }
 
 /// `valid`, a file of `period`, with its header changed by `change`, every CRC made to match.
@@ -297,6 +338,28 @@ impl crate::read_at::ReadAt for FailingSource<'_> {
     fn read_at(&self, buffer: &mut [u8], offset: u64) -> std::io::Result<usize> {
         let end = offset + u64::try_from(buffer.len()).unwrap();
         if end > self.fails_from {
+            return Err(std::io::Error::other("a read the disk failed"));
+        }
+        self.bytes.read_at(buffer, offset)
+    }
+}
+
+/// Bytes whose read number `fails_at` fails, and no other, as a disk that recovers.
+pub(crate) struct FailingOnceSource<'bytes> {
+    pub bytes: &'bytes [u8],
+    pub fails_at: usize,
+    pub reads: std::cell::Cell<usize>,
+}
+
+impl crate::read_at::ReadAt for FailingOnceSource<'_> {
+    fn length(&self) -> std::io::Result<u64> {
+        self.bytes.length()
+    }
+
+    fn read_at(&self, buffer: &mut [u8], offset: u64) -> std::io::Result<usize> {
+        let read = self.reads.get();
+        self.reads.set(read + 1);
+        if read == self.fails_at {
             return Err(std::io::Error::other("a read the disk failed"));
         }
         self.bytes.read_at(buffer, offset)

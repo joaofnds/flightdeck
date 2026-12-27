@@ -72,11 +72,12 @@ fn a_sum_leaves_out_what_its_members_moved_within_a_step() {
     }
 }
 
-/// Goal: a temperature keeps the tenth a page shows, and rounding it again changes nothing.
-/// Method: round readings the sensors gave.
+/// Goal: a temperature keeps the tenth a page shows, rounding it again changes nothing, and none
+/// becomes the zero of a sensor that gave nothing. Method: round readings the sensors gave and one
+/// under half a tenth.
 #[test]
 fn a_temperature_keeps_its_tenth() {
-    for (celsius, kept) in [(41.237_5_f32, 41.2_f32), (0.04, 0.0), (99.96, 100.0)] {
+    for (celsius, kept) in [(41.237_5_f32, 41.2_f32), (0.04, 0.1), (99.96, 100.0)] {
         assert_eq!(celsius_kept(celsius).to_bits(), kept.to_bits());
         assert_eq!(celsius_kept(kept).to_bits(), kept.to_bits());
     }

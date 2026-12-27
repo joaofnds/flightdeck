@@ -1,7 +1,7 @@
 //! Evidence behind a whole-Mac line and losses that affect an entire tick.
 use super::{LINES_MAX, Line, SecondReadings, line_readings, reading_value, readings_of};
 use crate::Refusal;
-use crate::column::{Entry, FORM_NAMES, Segments};
+use crate::column::{Entry, FORM_NAMES};
 use crate::convert::{u64_from_usize, usize_from_u32, usize_from_u64};
 use crate::machine::code;
 use crate::read::{Evidence, Losses};
@@ -97,7 +97,6 @@ impl SecondReadings<'_> {
     }
 }
 
-pub(crate) const MINUTE_COUNTS: u64 = (4 << 56) | (2 << 32);
 pub(crate) const PERIOD_COUNTS: u64 = 5 << 56;
 const ROWS: usize = LINES_MAX + 1;
 const SPANS: usize = 360;
@@ -120,7 +119,7 @@ impl Count {
 
 /// One row per line at the finest saved level. The first, unnamed row records
 /// process losses even when every process row was dropped.
-pub(crate) struct Counts {
+pub struct Counts {
     spans: usize,
     rows: Vec<(Option<Line>, usize)>,
     cells: Vec<Count>,
@@ -164,14 +163,6 @@ impl Counts {
         self.cells[start.strict_add(span)].merge(count)
     }
 
-    pub(crate) fn segments(&self, segments: &mut impl Segments) -> std::io::Result<()> {
-        for &row in &self.rows {
-            let bytes = (2 + 5 * crate::minute::SPANS) * VARINT_BYTES_MAX;
-            segments.segment(bytes, |writer| self.write_row(row, writer))?;
-        }
-        Ok(())
-    }
-
     pub(crate) fn write(&self, writer: &mut Writer<'_>) -> Result<usize, Refusal> {
         for &row in &self.rows {
             self.write_row(row, writer)?;
@@ -198,20 +189,32 @@ impl Counts {
         Ok(1)
     }
 
-    pub(crate) fn take_input(
+    /// Takes in the counts of an hour's minute `place`, one of each ten seconds.
+    pub(crate) fn take_minute(&mut self, place: usize, minute: &Self) -> Result<(), Refusal> {
+        assert_eq!(self.spans, crate::minute::SPANS.strict_mul(60));
+        assert_eq!(minute.spans, crate::minute::SPANS);
+        let start = place.strict_mul(minute.spans);
+        for &(line, cells) in &minute.rows {
+            for (span, count) in minute.cells[cells..][..minute.spans].iter().enumerate() {
+                self.add(line, start.strict_add(span), count)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Takes in the counts of a day's hour `place`, whose column is `column`, into the coarser
+    /// spans of the day.
+    pub(crate) fn take_hour(
         &mut self,
-        period: crate::period::Period,
         place: usize,
         column: (Entry, &[u8]),
     ) -> Result<(), Refusal> {
-        let spans = match period {
-            crate::period::Period::Hour => crate::minute::SPANS,
-            crate::period::Period::Day => 360,
-        };
-        let within = self.spans.strict_div(usize_from_u64(period.places()));
+        let within = self
+            .spans
+            .strict_div(usize_from_u64(crate::period::Period::Day.places()));
         let start = place.strict_mul(within);
-        each(column, spans, |line, index, count| {
-            let span = index.strict_mul(within).strict_div(spans); // floors
+        each(column, SPANS, |line, index, count| {
+            let span = index.strict_mul(within).strict_div(SPANS); // floors
             self.add(line, start.strict_add(span), count)
         })
     }

@@ -455,14 +455,8 @@ fn an_app_s_groups_read_under_many_measures_read_as_under_each_measure_alone() {
 #[test]
 fn a_day_counts_the_app_and_each_group_under_their_own_measures() {
     // Read two sealed minutes in a day with different absences across the minute boundary.
-    // Compare each span with independent reads. Remove the exact CPU column so
-    // falling back to individual seconds cannot pass for a successful summary.
+    // Compare each span with independent reads.
     let (_scratch, path, first) = statuses_sealed("read-selected-day");
-    for minute in [first, first + MINUTE] {
-        columns_edited(&path, minute, |columns| {
-            columns.retain(|column| column.id != ids::group_seconds(CPU));
-        });
-    }
     let read = |measures: &[usize]| {
         let app = (KeyKind::Bundle, STEADY.as_bytes().to_vec());
         let mut points =
@@ -524,8 +518,8 @@ fn an_app_s_groups_read_under_many_measures_keep_each_measure_s_own_evidence() {
 fn a_conflicting_later_measure_refuses_only_its_own_groups_in_a_read_of_many_measures() {
     // Goal: where a minute's seconds of one measure disagree with its members, one read of an
     // App's groups under many measures refuses that measure alone and reads the others.
-    // Method: seal one second of Steady's process with its energy gone back, rewrite its group's
-    // energy seconds as a measured zero, and read every measure at once and each alone.
+    // Method: seal one second of Steady's process with its energy gone back, give its group's
+    // energy a sum nobody read, and read every measure at once and each alone.
     use crate::second::{Absence, ENERGY_NJ};
     let scratch = Scratch::new("read-groups-many-conflicting");
     let path = recording_path(&scratch.0);
@@ -543,10 +537,11 @@ fn a_conflicting_later_measure_refuses_only_its_own_groups_in_a_read_of_many_mea
     assert_eq!(process.appender.append(&second, one_app), Outcome::Written);
     process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
     columns_edited(&path, first, |columns| {
-        let energy = column_of(columns, ids::group_seconds(ENERGY));
-        assert_eq!(energy.bytes, [1, 0, 0, 1]);
-        energy.bytes = vec![1, 0, 1, 0, 0];
-        energy.count = 5;
+        let energy = column_of(columns, ids::group_sums(ENERGY));
+        let mut codes = crate::test_files::codes_of(energy);
+        assert_eq!(codes[2..], [0]);
+        codes[2] = 4;
+        energy.bytes = crate::test_files::codes_written(&codes).bytes;
     });
 
     let together = groups_read(&path, first..first + 1, &DESKTOP_MEASURES);
@@ -566,7 +561,7 @@ fn a_members_column_with_a_byte_past_its_members_refuses_every_measure() {
     // `record_statuses` and read Steady's groups over that minute under every measure at once.
     let (_scratch, path, first) = statuses_sealed("read-groups-members-malformed");
     columns_edited(&path, first, |columns| {
-        column_of(columns, ids::MEMBERS).bytes.push(0);
+        column_of(columns, ids::GROUP_MEMBERS).bytes.push(0);
     });
 
     let points = groups_read(&path, first..first + MINUTE, &DESKTOP_MEASURES);
@@ -594,7 +589,7 @@ fn refuses_group_readings_without_members_under_each_measure() {
     // and read Steady's groups over that minute under every measure at once and each alone.
     let (_scratch, path, first) = statuses_sealed("read-groups-members-absent");
     columns_edited(&path, first, |columns| {
-        columns.retain(|column| column.id != ids::MEMBERS);
+        columns.retain(|column| column.id != ids::GROUP_MEMBERS);
     });
 
     let together = groups_read(&path, first..first + MINUTE, &DESKTOP_MEASURES);

@@ -7,7 +7,7 @@ use super::super::{Points, Reader};
 use super::answer::{Answer, read};
 use super::recording::{RECORDED, STEADY_PID, sealed};
 use super::{ACROSS_MIDNIGHT, By, CUT, Question, column_damaged, faults, from_rows};
-use super::{LAST_HOUR, MINUTE_MAGIC, MINUTE_SECONDS, ids, minute_file_of};
+use super::{LAST_HOUR, MINUTE_MAGIC, MINUTE_SECONDS, RowKind, ids, minute_file_of};
 use crate::directory::tests::Scratch;
 use crate::level::Level;
 use crate::second::FAULTS;
@@ -73,7 +73,11 @@ fn a_loss_of_rows_stays_as_questions_come_and_go() {
     let scratch = Scratch::new("rows-kept-damaged");
     let (path, _process) = sealed(&scratch);
     let file = minute_file_of(&path, RECORDED.start / MINUTE_SECONDS);
-    column_damaged(&file, MINUTE_MAGIC, ids::process_values(FAULTS));
+    column_damaged(
+        &file,
+        MINUTE_MAGIC,
+        ids::row_values(RowKind::Process, FAULTS),
+    );
     let mut reader = Reader::new();
 
     for questions in reads() {

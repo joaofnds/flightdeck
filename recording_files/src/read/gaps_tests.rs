@@ -12,13 +12,11 @@ use crate::lifecycle::harness::{Mac, Process, files, names, recording_path};
 use crate::lifecycle::{DAY_ENTRIES_MAX, OPEN_ENTRIES_MAX, Outcome, no_steps};
 use crate::lines::Line;
 use crate::machine::code;
-use crate::minute::{MINUTE_MAGIC, SPANS, ids};
+use crate::minute::{MINUTE_MAGIC, ids};
 use crate::names::{FileName, name_parse};
 use crate::second::{MachineValue, Second, Series};
 use crate::steps::line_kept;
-use crate::summary::{LineForm, LineSummary, line_summary_encode};
 use crate::test_files::{columns_of, columns_written};
-use crate::varint::{Cursor, Writer};
 
 const MINUTE: u64 = 60;
 const HOUR: u64 = 3_600;
@@ -104,11 +102,11 @@ fn a_damaged_column_draws_the_lines_that_read_it_as_a_gap_of_its_minute() {
     // docs/recording-format.md, Every read checks its bytes and bounds). A line that adds up a
     // reading's series draws no value there, since the sum of the series left would be wrong.
     // Method: record three minutes of CPU ticks and two interfaces' received bytes, seal them,
-    // flip a byte of the middle minute's column of the second interface, so its CRC fails, and
+    // flip a byte of the middle minute's column of the interfaces' bytes, so its CRC fails, and
     // read the three minutes.
     let scratch = Scratch::new("read-damaged-column");
     let path = recorded(&scratch.0);
-    minute_column_damaged(&path, ids::machine(received_bytes(1)));
+    minute_column_damaged(&path, ids::machine(received_bytes(1).reading));
     let lines = [Line::CpuBusy, Line::NetworkReceived];
     let mut points = Points::new(&lines);
 
@@ -157,7 +155,7 @@ fn corrupt_loss_columns_leave_the_measured_values_and_refuse_the_counts() {
     drop(process);
     let _next = Process::start(&path, &mac, [2; 16], &mut no_steps).unwrap();
     for &column in &series[1..] {
-        minute_column_damaged(&path, ids::machine(column));
+        minute_column_damaged(&path, ids::machine(column.reading));
     }
     let measure = super::apps_tests::CPU;
     let line = Line::NetworkReceived;
@@ -286,9 +284,9 @@ fn a_missing_source_of_a_complete_hour_marks_only_its_minute() {
     assert_eq!(points.count(), 2);
     std::fs::remove_file(minute_file_of(&path, start / MINUTE)).unwrap();
     for (mut reader, level) in [
-        (warm, Level::Minute),
-        (Reader::new(), Level::Minute),
-        (Reader::new(), Level::Second),
+        (Box::new(warm), Level::Minute),
+        (Box::new(Reader::new()), Level::Minute),
+        (Box::new(Reader::new()), Level::Second),
     ] {
         reader
             .read_at(&path, range.clone(), level, &mut points)
@@ -393,7 +391,10 @@ fn a_refused_state_change_recovers_from_the_open_part() {
         mac.wait(1);
     }
     seal_retaining_opens(&path, &mac, &mut process);
-    minute_column_damaged(&path, ids::machine(value(THERMAL_STATE_CHANGED, 1).series));
+    minute_column_damaged(
+        &path,
+        ids::machine(value(THERMAL_STATE_CHANGED, 1).series.reading),
+    );
     let mut points = Points::new(&[]).with_states();
 
     Reader::new()
@@ -423,11 +424,7 @@ fn a_refused_minute_with_its_open_source_reads_each_tick_once() {
     let scratch = Scratch::new("refused-with-open");
     let (path, mac, mut process) = appended_run(&scratch.0, MORNING, 190);
     seal_retaining_opens(&path, &mac, &mut process);
-    minute_column_damaged(&path, ids::machine(received_bytes(1)));
-    minute_column_damaged(
-        &path,
-        ids::line_summary(LineForm::Sum, Line::NetworkReceived.code()),
-    );
+    minute_column_damaged(&path, ids::machine(received_bytes(1).reading));
     for level in [Level::Second, Level::TenSeconds] {
         let points = read_whole(&path, level, RANGE, &[Line::NetworkReceived]);
         assert!(!points.incomplete());
@@ -442,84 +439,6 @@ fn a_refused_minute_with_its_open_source_reads_each_tick_once() {
             180
         );
     }
-}
-
-#[test]
-fn a_damaged_minute_summary_recovers_both_lines_from_seconds() {
-    // Goal: recover all spans without counting the undamaged line twice.
-    // Method: compare both lines before and after corrupting one summary column.
-    let scratch = Scratch::new("read-damaged-summary");
-    let path = recorded(&scratch.0);
-    let lines = [Line::CpuBusy, Line::MemoryWired];
-    let expected = read_whole(&path, Level::TenSeconds, RANGE, &lines);
-    minute_column_damaged(&path, cpu_busy_summaries());
-    let mut points = Points::new(&lines);
-
-    Reader::new()
-        .read_at(&path, RANGE, Level::TenSeconds, &mut points)
-        .unwrap();
-
-    assert!(points.gaps().is_empty());
-    assert_eq!(spans_drawn(&points, &lines), spans_drawn(&expected, &lines));
-    assert_eq!(points.ticks(6), 10);
-}
-
-#[test]
-fn a_summary_naming_another_run_recovers_the_original_peaks() {
-    // Goal: refuse every span of a column with a foreign run.
-    // Method: change the fourth span and check all peak names against the original.
-    let scratch = Scratch::new("read-summary-run");
-    let path = recorded(&scratch.0);
-    let lines = [Line::CpuBusy];
-    let expected = read_whole(&path, Level::TenSeconds, RANGE, &lines);
-    minute_summary_changed(&path, |busy| busy.high.as_mut().unwrap().name.run = 1);
-    let mut points = Points::new(&[Line::CpuBusy]);
-
-    Reader::new()
-        .read_at(&path, RANGE, Level::TenSeconds, &mut points)
-        .unwrap();
-
-    assert!(points.gaps().is_empty());
-    assert_eq!(spans_drawn(&points, &lines), spans_drawn(&expected, &lines));
-}
-
-#[test]
-fn an_unknown_part_or_tick_cannot_win_a_peak() {
-    // Goal: a summary can only name a peak present in the exact rows.
-    // Method: change a part or tick while keeping the checksum and run valid.
-    for part in [true, false] {
-        let scratch = Scratch::new("unknown-peak");
-        let path = recorded(&scratch.0);
-        let lines = [Line::CpuBusy];
-        let expected = read_whole(&path, Level::TenSeconds, RANGE, &lines);
-        minute_summary_changed(&path, |busy| {
-            let name = &mut busy.high.as_mut().unwrap().name;
-            if part {
-                name.part = u32::MAX;
-            } else {
-                name.tick = u64::MAX;
-            }
-        });
-        let points = read_whole(&path, Level::TenSeconds, RANGE, &lines);
-        assert_eq!(spans_drawn(&points, &lines), spans_drawn(&expected, &lines));
-    }
-}
-
-#[test]
-fn a_summary_without_the_readings_its_file_counted_is_read_from_its_seconds() {
-    // Goal: a summary that lost a span's readings never draws them as missing.
-    // Method: empty the fourth span of a line the file still counts as measured, and compare the
-    // points with those of the whole summary.
-    let scratch = Scratch::new("read-summary-emptied");
-    let path = recorded(&scratch.0);
-    let lines = [Line::CpuBusy];
-    let expected = read_whole(&path, Level::TenSeconds, RANGE, &lines);
-    minute_summary_changed(&path, |busy| *busy = LineSummary::default());
-
-    let points = read_whole(&path, Level::TenSeconds, RANGE, &lines);
-
-    assert!(points.gaps().is_empty());
-    assert_eq!(spans_drawn(&points, &lines), spans_drawn(&expected, &lines));
 }
 
 #[test]
@@ -1052,45 +971,6 @@ pub(super) fn file_named(path: &Path, wanted: impl Fn(&FileName) -> bool) -> Pat
 pub(super) fn truncated(path: &Path) {
     let bytes = std::fs::read(path).unwrap();
     std::fs::write(path, &bytes[..bytes.len() / 2]).unwrap();
-}
-
-/// The id of a minute file's column of the ten-second summaries of the CPU busy share.
-fn cpu_busy_summaries() -> u64 {
-    ids::line_summary(LineForm::Sum, Line::CpuBusy.code())
-}
-
-/// Writes the minute file of 10:01 in the recording at `path` again with the CPU busy summary of
-/// its fourth ten-second span changed by `change`, every CRC made to match.
-fn minute_summary_changed(path: &Path, change: impl FnOnce(&mut LineSummary)) {
-    let file = minute_file(path);
-    let (mut columns, fields) = columns_of(&std::fs::read(&file).unwrap(), MINUTE_MAGIC);
-    let column = columns
-        .iter_mut()
-        .find(|column| column.id == cpu_busy_summaries())
-        .unwrap();
-    let mut cursor = Cursor::new(&column.bytes);
-    let instance = cursor.unsigned().unwrap();
-    let mut spans: Vec<_> = (0..SPANS)
-        .map(|_| LineForm::Sum.decode(&mut cursor, 10).unwrap().0)
-        .collect();
-    assert!(cursor.is_empty());
-    change(&mut spans[3]);
-    let mut raw = vec![0; 4_096];
-    let mut writer = Writer::new(&mut raw);
-    writer.unsigned(instance).unwrap();
-    let mut count = 1;
-    for span in &spans {
-        count += line_summary_encode(span, &mut writer).unwrap();
-    }
-    column.count = u32::try_from(count).unwrap();
-    let length = writer.length();
-    raw.truncate(length);
-    column.bytes = raw;
-    std::fs::write(
-        &file,
-        columns_written(&(columns, fields), MINUTE_MAGIC).unwrap(),
-    )
-    .unwrap();
 }
 
 /// Flips a byte of column `id` of the minute file of 10:01 in the recording at `path`, so the

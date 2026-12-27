@@ -135,10 +135,26 @@ fn the_widest_exits_fit_a_whole_part_without_allocating_during_append_or_seal() 
     minute.decode_whole(sealed.as_slice(), &mut file).unwrap();
     assert_eq!(file.events.len(), EVENTS_MAX);
     assert_eq!(sealed, super::sealed(&file));
-    for (index, event) in file.events.iter().enumerate() {
-        let expected = exit_at(index);
-        assert_eq!(event.exit, expected.exit, "event {index}");
-        assert_eq!(event.number, expected.number);
+    assert_exits_kept(&file);
+}
+
+/// Checks that `file` holds every exit `exit_at` gives.
+fn assert_exits_kept(file: &DecodedFile) {
+    // Each exit is of a process of a lower ID than the one before, so the minute keeps those of a
+    // tick the other way round, numbered in the order it keeps them in.
+    for (start, second) in (0..EVENTS_MAX)
+        .step_by(SECOND_EVENTS_MAX)
+        .zip(&file.seconds)
+    {
+        let range = second.events.clone();
+        let count = usize::try_from(range.end - range.start).unwrap();
+        assert_eq!(count, SECOND_EVENTS_MAX.min(EVENTS_MAX - start));
+        for place in 0..count {
+            let event = &file.events[start + place];
+            let expected = exit_at(start + count - 1 - place);
+            assert_eq!(event.exit, expected.exit, "event {place} from {start}");
+            assert_eq!(event.number, u64::try_from(start + place).unwrap() + 1);
+        }
     }
 }
 

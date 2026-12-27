@@ -3,11 +3,12 @@ use std::sync::LazyLock;
 
 use model::programs::Program;
 
-use super::{MinuteEncoder, MinuteFile, SPANS, minute_offset};
+use super::{MinuteEncoder, MinuteFile};
+use crate::ReadError;
 use crate::allocator_count::allocator_calls_in;
 use crate::bounds::FIRST_READ_BYTES;
-use crate::facts::facts_decode;
-use crate::lines::{Line, LineCode, SecondReadings, line_each, line_value};
+use crate::column::FORM_CODES;
+use crate::held_minute::HeldMinute;
 use crate::machine::{Kind, code};
 use crate::open_file::{DecodedFile, OpenFileReader, OpenFileWriter, OpenHeader, OpenTables};
 use crate::second::{
@@ -15,13 +16,14 @@ use crate::second::{
     ProcessIdentity, ProgramUnavailable, RESIDENT_BYTES, Second, SecondCoalition, SecondEvent,
     SecondProcess, Series, THREADS, Tick, USER_NS, Usage,
 };
-use crate::summary::{AppSecond, LineForm, LineSummary, MEASURES, Name};
-use crate::test_files::{FACTS_TWO_LEVELS, ReadsCounted, columns_of, span_summary};
+use crate::summary::MEASURES;
+use crate::test_files::{FACTS_TWO_LEVELS, ReadsCounted, columns_of, minute_with_codes};
 
+mod groups;
+mod hour;
 mod network;
+mod older;
 
-/// The thread count, as an index into `MEASURES`.
-const THREADS_MEASURE: usize = 9;
 const MINUTE: u64 = 29_000_000;
 const MINUTE_NS: u64 = MINUTE * 60_000_000_000;
 const CPU_USER: Series = Series {
@@ -233,7 +235,7 @@ macro_rules! reads_back_cases {
             fn $name() {
                 // Goal: a seal loses nothing: every second, reading, absence, attribution,
                 // identity and event of the open file reads back from the minute file, however
-                // many passes its staging takes.
+                // many passes its staging takes, though in the order the minute file keeps.
                 // Method: seal the minute and compare the whole minute read back with the open
                 // file read back.
                 let open: DecodedFile = $open;
@@ -243,28 +245,11 @@ macro_rules! reads_back_cases {
 
                 minute.decode_whole(bytes.as_slice(), &mut read).unwrap();
 
-                assert_eq!(read.tables.ticks, open.tables.ticks);
-                assert_eq!(read.seconds, open.seconds);
-                assert_eq!(read.process_rows, open.process_rows);
-                assert_eq!(read.coalition_rows, open.coalition_rows);
-                assert_eq!(read.machine, open.machine);
-                assert_eq!(read.events, open.events);
-                assert_eq!(read.tables.processes, open.tables.processes);
-                assert_eq!(read.tables.programs, open.tables.programs);
-                assert_eq!(read.tables.program_text, open.tables.program_text);
-                assert_eq!(read.tables.labels, open.tables.labels);
-                assert_eq!(read.tables.label_text, open.tables.label_text);
-                assert_eq!(read.tables.coalitions, open.tables.coalitions);
+                let held = HeldMinute::of(&read);
+                assert_eq!(held, HeldMinute::of(&open));
                 assert_eq!(
-                    (
-                        read.tables.run,
-                        read.tables.part,
-                        read.tables.wall_minute,
-                        read.tables.boot,
-                        read.tables.retention_offset_ns,
-                        read.tables.facts.as_slice()
-                    ),
-                    ([9; 16], 4, MINUTE, 77, 12, FACTS_TWO_LEVELS.as_slice())
+                    held.header,
+                    ([9; 16], 4, MINUTE, 77, 12, FACTS_TWO_LEVELS.clone())
                 );
                 assert_eq!(minute.header.stamp, 1_234);
             }
@@ -300,58 +285,40 @@ reads_back_cases! {
         open_minute_of_lines();
 }
 
-#[test]
-fn a_minute_whose_coalitions_name_no_program_holds_no_column_of_them() {
-    // Goal: the recorder writes a minute without a named coalition as earlier builds did, so
-    // the reader that takes their files, which lack the column, is the one its own files use.
-    // Method: seal a minute whose coalition names no program and one whose coalition does with
-    // one encoder, then the first again, and look for the column in each.
-    let unnamed = open_minute(2, 3);
-    let named = open_minute_with(2, 3, |_offset, second| second.coalitions[0].program = 1);
-    let mut encoder = MinuteEncoder::new();
-    let mut holds = |open: &DecodedFile| {
-        let mut bytes = Vec::new();
-        encoder.encode(open, 1_234, &mut bytes).unwrap();
-        let (columns, _) = columns_of(&bytes, super::MINUTE_MAGIC);
-        columns
-            .iter()
-            .any(|column| column.id == super::ids::COALITION_PROGRAMS)
-    };
-
-    let held = [holds(&unnamed), holds(&named), holds(&unnamed)];
-
-    assert_eq!(held, [false, true, false]);
-}
-
-fn refuses_coalition_programs(edit: impl FnOnce(&mut Vec<u64>), count: impl FnOnce(u32) -> u32) {
+/// Checks that a minute of one coalition, of the first of three programs, is refused with the
+/// codes of its coalition table changed by `edit`.
+fn refuses_coalitions(edit: impl FnOnce(&mut Vec<u64>)) {
     let open = open_minute_with(1, 3, |_offset, second| second.coalitions[0].program = 1);
-    let bytes = with_column_values(&sealed(&open), super::ids::COALITION_PROGRAMS, edit, count);
+    let bytes = minute_with_codes(&sealed(&open), super::ids::COALITIONS, |codes| {
+        assert_eq!(codes[..], [crate::varint::zigzag(5), 2]);
+        edit(codes);
+    });
     let mut minute = MinuteFile::read(bytes.as_slice()).unwrap();
 
     let read = minute.decode_whole(bytes.as_slice(), &mut DecodedFile::new());
 
-    assert_eq!(read, Err(crate::ReadError::Refused));
+    assert_eq!(read, Err(ReadError::Refused));
 }
 
 #[test]
 fn a_coalition_program_outside_the_program_table_is_refused() {
     // Goal: no index of a damaged minute reaches past its program table.
-    // Method: give the first coalition a program one past the last.
-    refuses_coalition_programs(|values| values[0] = 4, |count| count);
+    // Method: give the coalition a program one past the last.
+    refuses_coalitions(|codes| codes[1] = 4);
 }
 
 #[test]
-fn coalition_programs_of_fewer_coalitions_than_the_table_are_refused() {
-    // Goal: every coalition of a minute that has the column says whether it names a program.
-    // Method: write the column empty.
-    refuses_coalition_programs(Vec::clear, |_count| 0);
+fn a_coalition_table_of_fewer_coalitions_than_the_rows_is_refused() {
+    // Goal: every coalition with a row says whether it names a program.
+    // Method: write the table empty.
+    refuses_coalitions(Vec::clear);
 }
 
 #[test]
-fn coalition_programs_followed_by_another_value_are_refused() {
-    // Goal: a reader takes no column longer than the coalition table.
-    // Method: write one value too many.
-    refuses_coalition_programs(|values| values.push(0), |count| count);
+fn a_coalition_table_followed_by_another_code_is_refused() {
+    // Goal: a reader takes no table that does not end with a whole coalition.
+    // Method: write one code too many.
+    refuses_coalitions(|codes| codes.push(0));
 }
 
 #[test]
@@ -394,13 +361,13 @@ fn a_changed_temperature_key_survives_sealing_without_becoming_a_summary() {
 fn a_whole_mac_column_whose_id_this_build_does_not_make_names_no_series() {
     // Goal: two column ids that differ only in bits no series sets would read as one series held
     // twice, which a line would count twice, so a read takes only the ids this build makes.
-    // Method: seal a minute, write it again with a copy of CPU 3's column under its id with bit
+    // Method: seal a minute, write it again with a copy of the CPU's column under its id with bit
     // 48 set, and compare the whole-Mac values of both files' seconds.
     use super::{MINUTE_MAGIC, ids};
     use crate::test_files::{columns_of, columns_written};
     let bytes = sealed(&open_minute(4, 3));
     let (mut columns, fields) = columns_of(&bytes, MINUTE_MAGIC);
-    let cpu = ids::machine(CPU_USER);
+    let cpu = ids::machine(CPU_USER.reading);
     let mut copy = columns
         .iter()
         .find(|column| column.id == cpu)
@@ -429,11 +396,11 @@ fn a_whole_mac_column_whose_id_this_build_does_not_make_names_no_series() {
 #[test]
 fn a_whole_mac_reading_a_column_of_which_fails_its_checks_holds_no_value() {
     // Goal: a line that adds up a reading's series reads wrong without one of them, so the
-    // read keeps no value of a reading one of whose columns fails its checks, keeps the values
+    // read keeps no value of a reading whose column fails its checks, keeps the values
     // of the readings beside it, and names the reading it left out (TASK-224 AC #9). Method:
     // seal a minute of CPU 3's and CPU 4's user ticks and the power reading, write it again
-    // with a byte past the values of CPU 4's column, whose CRC still matches, and decode the
-    // whole-Mac values of both readings.
+    // with a byte past the values of the user ticks' column, whose CRC still matches, and decode
+    // the whole-Mac values of both readings.
     use super::{MINUTE_MAGIC, ids};
     use crate::test_files::columns_written;
     let cpu_4 = Series {
@@ -453,7 +420,7 @@ fn a_whole_mac_reading_a_column_of_which_fails_its_checks_holds_no_value() {
     let (mut columns, fields) = columns_of(&bytes, MINUTE_MAGIC);
     let column = columns
         .iter_mut()
-        .find(|column| column.id == ids::machine(cpu_4))
+        .find(|column| column.id == ids::machine(CPU_USER.reading))
         .unwrap();
     column.bytes.push(0);
     let altered = columns_written(&(columns, fields), MINUTE_MAGIC).unwrap();
@@ -481,7 +448,7 @@ fn a_whole_mac_read_takes_only_the_readings_it_is_asked_for() {
     // the CPU's, and a CPU column that fails its checks leaves the power line whole rather than
     // name a reading the chart never asked for (TASK-224.1 review, testing.md finding 5).
     // Method: seal a minute of CPU 3's user ticks and the power reading, write it again with a
-    // byte past the values of CPU 3's column, whose CRC still matches, and decode the power
+    // byte past the values of the user ticks' column, whose CRC still matches, and decode the power
     // reading alone.
     use super::{MINUTE_MAGIC, ids};
     use crate::test_files::columns_written;
@@ -499,7 +466,7 @@ fn a_whole_mac_read_takes_only_the_readings_it_is_asked_for() {
     let (mut columns, fields) = columns_of(&bytes, MINUTE_MAGIC);
     let column = columns
         .iter_mut()
-        .find(|column| column.id == ids::machine(CPU_USER))
+        .find(|column| column.id == ids::machine(CPU_USER.reading))
         .unwrap();
     column.bytes.push(0);
     let altered = columns_written(&(columns, fields), MINUTE_MAGIC).unwrap();
@@ -540,20 +507,21 @@ fn a_whole_decode_reads_the_columns_past_the_first_read_at_once() {
 #[test]
 fn a_whole_mac_read_takes_the_columns_of_its_readings_at_once() {
     // Goal: a chart of whole-Mac readings reads a minute file the disk no longer caches in one
-    // read past the file's first, however many series its readings hold.
-    // Method: seal a minute of 60 seconds and 1,000 more series of CPU 3's reading, each
-    // reading values that change every second, so many of its columns lie past the file's
-    // first read, and count the reads a read of that reading makes after that first read.
+    // read past the file's first, however many readings it draws.
+    // Method: seal a minute of 60 seconds and 250 more series of each of four readings of the
+    // CPUs, values that change every second, so several of its columns lie past the file's first
+    // read, and count the reads a read of those readings makes after that first read.
     use super::ids;
+    let readings = [30, 31, 32, 33];
     let bytes = sealed(&open_minute_with(60, 3, |offset, second| {
-        for instance in 4..1_004 {
+        for (reading, instance) in readings
+            .into_iter()
+            .flat_map(|reading| (4..254).map(move |instance| (reading, instance)))
+        {
+            let place = u64::from(reading) * 1_000 + u64::from(instance);
             second.machine.push(MachineValue {
-                series: Series {
-                    reading: CPU_USER.reading,
-                    instance,
-                },
-                value: i64::try_from((offset * 2_654_435_761 + u64::from(instance)) % 1_000_003)
-                    .unwrap(),
+                series: Series { reading, instance },
+                value: i64::try_from((offset * 2_654_435_761 + place) % 1_000_003).unwrap(),
             });
         }
     }));
@@ -562,7 +530,7 @@ fn a_whole_mac_read_takes_the_columns_of_its_readings_at_once() {
     assert!(past_first_read(&minute, machine) > 1);
 
     minute
-        .decode_machine(&source, &mut DecodedFile::new(), &[CPU_USER.reading])
+        .decode_machine(&source, &mut DecodedFile::new(), &readings)
         .unwrap();
 
     assert_eq!(source.reads.get(), 1);
@@ -623,217 +591,6 @@ fn open_minute_of_lines_then(edit: impl Fn(u64, &mut Second)) -> DecodedFile {
     })
 }
 
-/// The summaries of each line the seconds of `open` draw, by line: the count, the sum and the
-/// highest of what `line_value` reads in each span, each named by its second, computed apart from
-/// the seal's own summaries.
-fn line_summaries_of(open: &DecodedFile) -> Vec<(Line, [LineSummary; SPANS])> {
-    let facts = facts_decode(&open.tables.facts).unwrap();
-    let levels = facts
-        .levels
-        .map(|levels| levels.map(|level| level.logical_cpus));
-    let mut labels = open.tables.labels.clone();
-    labels.sort_by_key(|label| label.series);
-    let mut read = std::collections::BTreeMap::new();
-    for (tick, second) in open.tables.ticks.iter().zip(&open.seconds) {
-        let range = crate::convert::usize_from_u32(second.machine.start)
-            ..crate::convert::usize_from_u32(second.machine.end);
-        let mut machine = open.machine[range].to_vec();
-        machine.sort_by_key(|value| value.series);
-        let readings = SecondReadings::new(tick, &machine, levels, &labels);
-        let name = Name {
-            offset: minute_offset(tick.wall_ns),
-            run: 0,
-            part: open.tables.part,
-            tick: tick.tick,
-        };
-        line_each(&readings, |line| {
-            let Some(value) = line_value(line, &readings) else {
-                return;
-            };
-            let spans = read
-                .entry((line.code(), line.instance()))
-                .or_insert((line, [const { Vec::new() }; SPANS]));
-            let span = usize::try_from(name.offset / 10).unwrap();
-            spans.1[span].push((name, value));
-        });
-    }
-    read.into_values()
-        .map(|(line, spans)| (line, spans.map(|readings| span_summary(&readings))))
-        .collect()
-}
-
-/// The summaries of each line whose column the minute file `bytes` holds, by line.
-fn line_summaries_read(bytes: &[u8]) -> Vec<(Line, [LineSummary; SPANS])> {
-    let mut minute = MinuteFile::read(bytes).unwrap();
-    let codes: Vec<u16> = columns_of(bytes, super::MINUTE_MAGIC)
-        .0
-        .iter()
-        .filter_map(|column| match super::ids::column_of(column.id) {
-            Some(super::ids::Column::LineSummary { code, .. }) => Some(code),
-            _ => None,
-        })
-        .collect();
-    let mut summaries = Vec::new();
-    for code in codes {
-        for (instance, spans) in minute
-            .summaries(bytes, LineCode::of(code).unwrap())
-            .unwrap()
-        {
-            summaries.push((Line::of(code, instance).unwrap(), spans));
-        }
-    }
-    summaries
-}
-
-#[test]
-fn each_line_the_seconds_draw_keeps_the_mean_and_the_highest_of_each_span() {
-    // Goal: a page draws a whole-Mac line's older readings from the line's summary, which the
-    // seal computes with the one function that computes the line's seconds (TASK-224 AC #1).
-    // Method: seal a minute whose seconds read every reading a line is made of, and compare each
-    // line column with the count, the sum and the highest of what `line_value` reads in each span
-    // of the open file's seconds.
-    let open = open_minute_of_lines();
-    let expected = line_summaries_of(&open);
-
-    let read = line_summaries_read(&sealed(&open));
-
-    assert_eq!(read, expected);
-    let mut drawn = crate::lines::tests::full_second_lines();
-    drawn.sort_by_key(|line| (line.code(), line.instance()));
-    let summarized: Vec<Line> = expected.iter().map(|&(line, _)| line).collect();
-    assert_eq!(
-        summarized, drawn,
-        "the minute draws every line of the full second"
-    );
-}
-
-#[test]
-fn a_minute_sealed_before_files_kept_a_sum_counts_its_first_reading_for_every_second() {
-    // Goal: an update keeps the recording it finds, so a line of an older file draws the reading
-    // the file kept, weighed by the seconds it stands for, and keeps its highest.
-    // Method: read each line of a full minute as Flightdeck 0.7.3 sealed it, with 7 its first
-    // reading of each span.
-    let sealed = sealed(&open_minute_of_lines());
-    let older = crate::test_files::sealed_with_firsts(&sealed, 7.0);
-
-    let read = line_summaries_read(&older);
-
-    let mut expected = line_summaries_read(&sealed);
-    for span in expected.iter_mut().flat_map(|(_, spans)| spans) {
-        (span.count, span.sum) = (10, 70.0);
-    }
-    assert_eq!(read, expected);
-}
-
-#[test]
-fn a_line_s_highest_names_its_second_and_tick() {
-    // Goal: a line's ten-second summary keeps its exact highest and names it, so a hold reaches
-    // it (glossary, Peak).
-    // Method: seal the minute of lines, whose CPU 0 is busier at second 13 alone, and read the
-    // CPU busy line's second span.
-    let bytes = sealed(&open_minute_of_lines());
-    let mut minute = MinuteFile::read(bytes.as_slice()).unwrap();
-
-    let summaries = minute.summaries(
-        bytes.as_slice(),
-        LineCode::of(Line::CpuBusy.code()).unwrap(),
-    );
-
-    let high = summaries.unwrap()[0].1[1].high.unwrap();
-    assert_eq!(
-        high.name,
-        Name {
-            offset: 13,
-            run: 0,
-            part: 4,
-            tick: 53
-        }
-    );
-}
-
-#[test]
-fn a_line_reads_the_first_value_of_a_series_a_second_holds_twice() {
-    // Goal: a line reads the first value of a series a second holds twice, as the series' own
-    // column keeps it, so a line never disagrees with the readings it is made of.
-    // Method: seal the minute of lines with a second copy of CPU 0's user ticks at second 20, a
-    // million ticks higher, and compare its lines with those of the minute without it.
-    let once = line_summaries_read(&sealed(&open_minute_of_lines()));
-    let open = open_minute_of_lines_then(|offset, second| {
-        let user = second
-            .machine
-            .iter()
-            .find(|one| one.series.reading == code("cpu_user_ticks") && one.series.instance == 0);
-        if let (20, Some(&first)) = (offset, user) {
-            second.machine.push(MachineValue {
-                value: first.value + 1_000_000,
-                ..first
-            });
-        }
-    });
-
-    let read = line_summaries_read(&sealed(&open));
-
-    assert_eq!(read, once);
-}
-
-#[test]
-fn a_line_reads_the_clocks_of_a_label_table_out_of_series_order() {
-    // Goal: an open file lists its labels in the order its seconds first named them, so a line
-    // finds a core's clock whatever that order is.
-    // Method: seal the minute of lines with each second naming its clocks from the last core to
-    // the first, and compare its lines with those of the minute naming them in order.
-    let in_order = line_summaries_read(&sealed(&open_minute_of_lines()));
-    let open = open_minute_of_lines_then(|_, second| second.labels.reverse());
-
-    let read = line_summaries_read(&sealed(&open));
-
-    assert_eq!(read, in_order);
-}
-
-#[test]
-fn a_line_no_second_of_the_minute_drew_has_no_summaries() {
-    // Goal: a line whose readings no second of the minute read is a gap to a page, not damage
-    // (commit c7281434).
-    // Method: seal a minute whose only whole-Mac reading is CPU 3's user ticks, which draw no
-    // line, and read the power line's summaries.
-    let open = open_minute(60, 3);
-    let bytes = sealed(&open);
-    let mut minute = MinuteFile::read(bytes.as_slice()).unwrap();
-
-    let summaries = minute.summaries(bytes.as_slice(), LineCode::of(Line::Power.code()).unwrap());
-
-    assert_eq!(summaries, Ok(Vec::new()));
-}
-
-#[test]
-fn a_line_this_build_does_not_know_reads_as_missing() {
-    // Goal: a minute file a later build sealed may summarize a line this build does not know, and
-    // this build reads the file and every line it knows, with the unknown line read as missing.
-    // Method: rename the ten-second column of the minute's last line to a code no line has, CRCs
-    // made to match, and read what the file summarizes and the renamed line's summaries.
-    use super::ids;
-    use crate::test_files::{columns_of, columns_written};
-    let valid = sealed(&open_minute_of_lines());
-    let held: Vec<LineCode> = MinuteFile::read(valid.as_slice())
-        .unwrap()
-        .line_codes()
-        .collect();
-    let renamed = *held.last().unwrap();
-    assert_eq!(LineCode::of(u16::MAX), None);
-    let (mut columns, fields) = columns_of(&valid, super::MINUTE_MAGIC);
-    let id = ids::line_summary(LineForm::Sum, renamed.code());
-    let column = columns.iter_mut().find(|column| column.id == id).unwrap();
-    column.id = ids::line_summary(LineForm::Sum, u16::MAX);
-    let bytes = columns_written(&(columns, fields), super::MINUTE_MAGIC).unwrap();
-
-    let mut minute = MinuteFile::read(bytes.as_slice()).unwrap();
-    let summarized: Vec<LineCode> = minute.line_codes().collect();
-    let summaries = minute.summaries(bytes.as_slice(), renamed);
-
-    assert_eq!(summarized, held[..held.len() - 1]);
-    assert_eq!(summaries, Ok(Vec::new()));
-}
-
 #[test]
 fn a_seal_of_a_minute_whose_facts_fail_their_checks_fails() {
     // Goal: the levels a line reads come from the facts, and a reader refuses a file whose facts
@@ -850,7 +607,7 @@ fn a_seal_of_a_minute_whose_facts_fail_their_checks_fails() {
 
 #[test]
 fn a_seal_of_a_minute_of_every_line_allocates_nothing() {
-    // Goal: summarizing the lines may not allocate (coding-style.md, Memory).
+    // Goal: sealing every whole-Mac reading may not allocate (coding-style.md, Memory).
     // Method: count the allocator's calls over a seal of the minute of lines.
     let open = open_minute_of_lines();
     let mut encoder = MinuteEncoder::new();
@@ -863,312 +620,6 @@ fn a_seal_of_a_minute_of_every_line_allocates_nothing() {
     assert_eq!(calls, 0);
 }
 
-#[test]
-fn refuses_minute_app_summaries_without_members() {
-    // Remove the members column from one tool's minute to check that its CPU
-    // summary cannot claim a reading with no evidence.
-    use super::{MINUTE_MAGIC, ids};
-    use crate::test_files::columns_written;
-    let mut columns = columns_of(&sealed(&open_minute(2, 1)), MINUTE_MAGIC);
-    columns.0.retain(|column| column.id != ids::MEMBERS);
-    let bytes = columns_written(&columns, MINUTE_MAGIC).unwrap();
-    let mut minute = MinuteFile::read(bytes.as_slice()).unwrap();
-
-    let read = minute.app_summaries(bytes.as_slice(), (0, false), 1);
-
-    assert_eq!(read, Err(crate::ReadError::Refused));
-}
-
-#[test]
-fn a_member_cannot_move_to_another_populated_span() {
-    // Keep both spans populated and the checksum valid. Move only tick nine's
-    // evidence into the next span, leaving its process and CPU summary intact.
-    let bytes = with_column_values(
-        &sealed(&open_minute(20, 3)),
-        super::ids::MEMBERS,
-        |values| {
-            assert_eq!(values[2], 20);
-            assert_eq!(values[21], 9);
-            assert_eq!(values[22] & 7, 0);
-            values[22] |= 1;
-        },
-        |_| 60,
-    );
-    let source = bytes.as_slice();
-    let mut minute = MinuteFile::read(source).unwrap();
-    let mut selected = super::members::SelectedStatuses::default();
-    for selection in [Some(&mut selected), None] {
-        let read =
-            minute.selected_summaries_rows(source, (0, false), 3, 0..1, selection, |_, _, _| {});
-        assert_eq!(read, Err(crate::ReadError::Refused));
-    }
-}
-
-/// Checks that a minute gives its members with its members column rewritten as it was, and is
-/// refused with `edit` made to its one coalition's status.
-fn refuses_a_coalition_member(edit: fn(&mut u64)) {
-    let open = open_minute_with(1, 3, |_offset, second| second.coalitions[0].program = 1);
-    let valid = sealed(&open);
-    let apps = open.tables.programs.len();
-    // Each of the three processes and then the coalition gives its App, its group, its one
-    // second, the second and the status, and is one row.
-    let read_with = |edit: fn(&mut u64)| {
-        let members = super::ids::MEMBERS;
-        let bytes = with_column_values(&valid, members, |values| edit(&mut values[19]), |_| 4);
-        let mut minute = MinuteFile::read(bytes.as_slice()).unwrap();
-        minute
-            .app_summaries(bytes.as_slice(), (0, false), apps)
-            .map(|_summaries| ())
-    };
-
-    let unchanged = read_with(|_status| {});
-    let changed = read_with(edit);
-
-    assert_eq!(unchanged, Ok(()));
-    assert_eq!(changed, Err(crate::ReadError::Refused));
-}
-
-#[test]
-fn a_coalition_with_a_status_of_memory_is_refused() {
-    // Goal: macOS gives a coalition no memory total, so a file that claims one is damaged.
-    // Method: mark resident memory in a coalition's status.
-    // Resident memory is measure 1, whose two bits follow the span's three and the CPU's two.
-    refuses_a_coalition_member(|status| *status |= 1 << 5);
-}
-
-#[test]
-fn a_member_with_a_status_past_the_coalition_s_mark_is_refused() {
-    // Goal: a status holds no bit this build gives no meaning to.
-    // Method: set the bit after the coalition's mark.
-    refuses_a_coalition_member(|status| *status |= 1 << 24);
-}
-
-#[test]
-fn an_empty_app_summary_cannot_hide_a_recorded_member() {
-    // Goal: a damaged summary cannot silently discard the measurements or losses of a member.
-    // Method: keep the one tool's member rows, write its spans as absent with matching CRCs,
-    // and try to read its CPU summaries.
-    use super::{MINUTE_MAGIC, ids};
-    use crate::test_files::columns_written;
-    let valid = sealed(&open_minute(2, 1));
-    let (mut columns, fields) = columns_of(&valid, MINUTE_MAGIC);
-    let id = ids::app_summary(0);
-    let column = columns.iter_mut().find(|column| column.id == id).unwrap();
-    column.bytes = vec![0; SPANS];
-    column.count = u32::try_from(SPANS).unwrap();
-    let bytes = columns_written(&(columns, fields), MINUTE_MAGIC).unwrap();
-    let mut minute = MinuteFile::read(bytes.as_slice()).unwrap();
-    let read = minute.app_summaries(bytes.as_slice(), (0, false), 1);
-    assert_eq!(read, Err(crate::ReadError::Refused));
-}
-
-#[test]
-fn an_app_s_summary_sums_its_members_and_leaves_out_withheld_changes() {
-    // Goal: an App's CPU over a span sums every member whose change is known, leaves out a
-    // withheld change and one across an exec, and counts them as partial.
-    // Method: seal a minute of three tools, the third with its CPU withheld at second 5 and
-    // across an exec at second 6, and read the third tool's App over span 0, whose first
-    // second has no elapsed time.
-    let open = open_minute(60, 3);
-    let bytes = sealed(&open);
-    let mut minute = MinuteFile::read(bytes.as_slice()).unwrap();
-
-    let apps = minute.apps(bytes.as_slice()).unwrap();
-    let summaries = minute
-        .app_summaries(bytes.as_slice(), (0, false), apps.len())
-        .unwrap();
-
-    let tool = apps.iter().position(|(_, key)| key == b"tool-2").unwrap();
-    let span = summaries[tool][0].unwrap();
-    assert_eq!(
-        span.sum,
-        [1, 2, 3, 4, 7, 8, 9].iter().sum::<i64>() * 3_000_000
-    );
-    assert_eq!(span.withheld, 2_000_000_000);
-    assert_eq!(span.partial, 2);
-    assert_eq!(summaries[tool].len(), SPANS);
-}
-
-/// The seconds the process group `executable` of the App whose key ends with `app` holds under
-/// measure `measure` in the minute file `bytes`, each its offset in the file's seconds and its
-/// sum, read with the rows of that App's groups alone.
-fn group_seconds_of(
-    bytes: &[u8],
-    (app, executable): (&[u8], &[u8]),
-    measure: usize,
-) -> Vec<(usize, AppSecond)> {
-    let mut minute = MinuteFile::read(bytes).unwrap();
-    let apps = minute.apps(bytes).unwrap();
-    let app = u32::try_from(apps.iter().position(|(_, key)| key.ends_with(app)).unwrap()).unwrap();
-    let groups = minute.groups(bytes, apps.len()).unwrap();
-    let rows = groups.partition_point(|&(owner, _)| owner < app)
-        ..groups.partition_point(|&(owner, _)| owner <= app);
-    let wanted = rows.start
-        + groups[rows.clone()]
-            .iter()
-            .position(|(_, name)| name == executable)
-            .unwrap();
-    let mut seconds = Vec::new();
-    minute
-        .group_seconds_rows(bytes, measure, groups.len(), rows, |group, second, sum| {
-            if group == wanted {
-                seconds.push((second, sum));
-            }
-        })
-        .unwrap();
-
-    seconds
-}
-
-#[test]
-fn a_process_group_s_second_sums_its_members_under_a_measure_the_overview_does_not_draw() {
-    // Goal: a page charts a process group's seconds under any measure from the group's
-    // own seconds, so it reads one App's groups rather than every process row of the minute.
-    // Method: seal a minute of 25 processes, of which processes 10 and 24 run Brave's tool-10,
-    // each with 3 threads, and read that group's thread count over its App's groups alone.
-    let bytes = sealed(&open_minute(60, 25));
-
-    let seconds = group_seconds_of(&bytes, (b"Brave Browser.app", b"tool-10"), THREADS_MEASURE);
-
-    let both = AppSecond {
-        known_sum: 6,
-        known: 2,
-        unknown: 0,
-    };
-    assert_eq!(
-        seconds,
-        (0..60).map(|second| (second, both)).collect::<Vec<_>>()
-    );
-}
-
-#[test]
-fn a_group_s_second_sums_its_known_members_and_counts_withheld_ones_as_unknown() {
-    // Goal: a chart of a group's, or its App's, newest sixteen minutes draws each second's sum of
-    // the members whose change is known, and says a second is partial where a member's change is
-    // withheld or across an exec.
-    // Method: seal a minute of three tools, the third with its CPU withheld at second 5 and
-    // across an exec at second 6, and read the third tool's group's seconds 4 to 7.
-    let bytes = sealed(&open_minute(60, 3));
-
-    let seconds = group_seconds_of(&bytes, (b"tool-2", b"tool-2"), 0);
-
-    let known = |known_sum| AppSecond {
-        known_sum,
-        known: 1,
-        unknown: 0,
-    };
-    let unknown = AppSecond {
-        known_sum: 0,
-        known: 0,
-        unknown: 1,
-    };
-    assert_eq!(
-        seconds[4..8],
-        [
-            (4, known(4 * 3_000_000)),
-            (5, unknown),
-            (6, unknown),
-            (7, known(7 * 3_000_000)),
-        ]
-    );
-    assert_eq!(seconds.len(), 60);
-}
-
-#[test]
-fn a_group_s_second_sums_each_of_its_members() {
-    // Goal: a group of several processes, such as Brave's helpers of one executable, draws one
-    // line of their sum, and a member's withheld change leaves the others' sum, partial.
-    // Method: seal a minute of 25 processes, of which 10 and 24 run Brave's tool-10, the last
-    // with its CPU withheld at second 20, and read that group's CPU seconds 19 and 20.
-    let open = open_minute_with(60, 25, |offset, second| {
-        if offset == 20 {
-            second.processes[24]
-                .usage
-                .withhold(USER_NS, Absence::Refused);
-        }
-    });
-    let bytes = sealed(&open);
-
-    let seconds = group_seconds_of(&bytes, (b"Brave Browser.app", b"tool-10"), 0);
-
-    assert_eq!(
-        seconds[19..21],
-        [
-            (
-                19,
-                AppSecond {
-                    known_sum: 19 * (11 + 25) * 1_000_000,
-                    known: 2,
-                    unknown: 0,
-                }
-            ),
-            (
-                20,
-                AppSecond {
-                    known_sum: 20 * 11 * 1_000_000,
-                    known: 1,
-                    unknown: 1,
-                }
-            ),
-        ]
-    );
-}
-
-#[test]
-fn a_group_without_a_member_in_a_second_has_no_value_there() {
-    // Goal: a chart breaks a group's line at a second the group had no process in, rather than
-    // draw a zero there.
-    // Method: seal four seconds of three tools, the third absent from second 1, and read the
-    // seconds its group holds.
-    let bytes = sealed(&open_minute_without_a_row());
-
-    let seconds = group_seconds_of(&bytes, (b"tool-2", b"tool-2"), 1);
-
-    let held: Vec<usize> = seconds.iter().map(|&(second, _)| second).collect();
-    assert_eq!(held, [0, 2, 3]);
-}
-
-#[test]
-fn refuses_a_minute_without_group_seconds() {
-    // Remove the groups' resident memory column to check a missing column
-    // refuses the read before the reader hands back any group seconds.
-    use super::{MINUTE_MAGIC, ids};
-    use crate::test_files::{columns_of, columns_written};
-    let mut columns = columns_of(&sealed(&open_minute(4, 3)), MINUTE_MAGIC);
-    columns
-        .0
-        .retain(|column| column.id != ids::group_seconds(1));
-    let bytes = columns_written(&columns, MINUTE_MAGIC).unwrap();
-
-    let read = group_seconds_read(&bytes);
-
-    assert_eq!(read.held, Err(()));
-    assert_eq!(read.seconds, []);
-}
-
-#[test]
-fn the_groups_seconds_lie_right_after_the_seconds() {
-    // Goal: a chart by App or by process reads each minute's seconds and its groups' seconds in
-    // one read.
-    // Method: seal a minute and check that each column of the groups' seconds starts where the
-    // column before it ends, from the seconds column on.
-    use super::ids;
-    let bytes = sealed(&open_minute(60, 3));
-    let minute = MinuteFile::read(bytes.as_slice()).unwrap();
-    let entry = |id: u64| *minute.columns.entry(id).unwrap();
-
-    let mut end = {
-        let seconds = entry(ids::SECONDS);
-        seconds.offset + seconds.stored_bytes
-    };
-
-    for measure in 0..MEASURES.len() {
-        let column = entry(ids::group_seconds(measure));
-        assert_eq!(column.offset, end, "measure {measure}");
-        end = column.offset + column.stored_bytes;
-    }
-}
-
 /// A minute whose groups' seconds take the seal several passes: 120 seconds, two ticks in each
 /// wall second, of 1,000 processes, each its own App and group, 120,000 rows against the 131,072
 /// a minute holds, so 10,000 groups' measures of 240 staged values against the staging's 524,288.
@@ -1179,100 +630,6 @@ fn open_minute_of_many_apps() -> DecodedFile {
             process.program = entry;
         }
     })
-}
-
-#[test]
-fn a_seal_of_a_group_second_summing_past_what_a_minute_holds_fails() {
-    // Goal: a minute file holds no group second past its sum bound (bounds.rs, `MINUTE_SUM_MAX`),
-    // even where the second's ten-second span sums within it, which only an open file a hand or
-    // a fault made holds.
-    // Method: give tool-0 a resident memory past the bound at second 1 and its negation at
-    // second 2, so span 0 sums within the bound, and seal the minute.
-    let past = i64::try_from(crate::bounds::MINUTE_SUM_MAX + 1).unwrap();
-    let open = open_minute_with(4, 3, |offset, second| {
-        let resident = match offset {
-            1 => past,
-            2 => -past,
-            _ => return,
-        };
-        let mut values = [0; PROCESS_READINGS];
-        values[RESIDENT_BYTES] = resident;
-        second.processes[0].usage = Usage::read(values);
-    });
-    let mut bytes = vec![0_u8; 64 << 20];
-
-    let sealed = MinuteEncoder::new().encode(&open, 9, &mut bytes);
-
-    assert!(sealed.is_err());
-}
-
-#[test]
-fn each_column_of_the_owners_seconds_keeps_the_measure_it_was_sealed_under() {
-    // Goal: a column id names its measure by its place in `MEASURES`, so files already sealed
-    // keep their meaning only while every measure keeps its place.
-    // Method: name the measure of each place.
-    let names = MEASURES.map(|measure| measure.name);
-
-    assert_eq!(
-        names,
-        [
-            "cpu_ns",
-            "resident_bytes",
-            "disk_bytes",
-            "energy_nj",
-            "disk_read_bytes",
-            "disk_written_bytes",
-            "idle_wakeups",
-            "pageins",
-            "footprint_bytes",
-            "threads",
-        ]
-    );
-}
-
-/// Each second's resident memory, as its process's number, its second and its sum, that the
-/// process groups' seconds of the minute of `open_minute_of_many_apps` hold, every group of which
-/// runs one process of its own.
-fn many_groups_resident() -> Vec<(i64, usize, i64)> {
-    let bytes = sealed(&open_minute_of_many_apps());
-    let mut minute = MinuteFile::read(bytes.as_slice()).unwrap();
-    let apps = minute.apps(bytes.as_slice()).unwrap();
-    let groups = minute.groups(bytes.as_slice(), apps.len()).unwrap();
-    let process_of =
-        |name: &[u8]| -> i64 { std::str::from_utf8(&name[4..]).unwrap().parse().unwrap() };
-    let mut read = Vec::new();
-    minute
-        .group_seconds_rows(
-            bytes.as_slice(),
-            1,
-            groups.len(),
-            0..groups.len(),
-            |group, second, sum| {
-                read.push((process_of(&groups[group].1), second, sum.known_sum));
-            },
-        )
-        .unwrap();
-    read.sort_unstable();
-    read
-}
-
-#[test]
-fn groups_whose_seconds_take_several_passes_read_back_each_sum() {
-    // Goal: a minute whose groups' seconds do not fit the seal's staging in one pass, which a
-    // minute of a few hundred groups reaches, still keeps every group's every second.
-    // Method: seal the minute of `open_minute_of_many_apps` and read every group's resident
-    // memory back against each process's own.
-    let read = many_groups_resident();
-
-    let written: Vec<(i64, usize, i64)> = (0..1_000)
-        .flat_map(|process| {
-            (0..120).map(move |second| {
-                let resident = ((process + 1) << 20) + i64::try_from(second).unwrap();
-                (process, second, resident)
-            })
-        })
-        .collect();
-    assert_eq!(read, written);
 }
 
 macro_rules! allocates_nothing_cases {
@@ -1397,111 +754,6 @@ fn a_minute_naming_more_whole_mac_series_than_a_file_holds_is_refused() {
     assert_eq!(sealed.unwrap_err().kind(), std::io::ErrorKind::InvalidData);
 }
 
-/// `bytes`, a sealed minute of lines, with the summary of the power line's span 1 changed by
-/// `change`, every CRC made to match.
-fn with_power_summary(bytes: &[u8], change: impl Fn(&mut LineSummary)) -> Vec<u8> {
-    use super::ids;
-    use crate::summary::line_summary_encode;
-    use crate::test_files::{columns_of, columns_written};
-    use crate::varint::{Cursor, Writer};
-
-    let (mut columns, fields) = columns_of(bytes, super::MINUTE_MAGIC);
-    let power = ids::line_summary(LineForm::Sum, Line::Power.code());
-    let column = columns.iter_mut().find(|column| column.id == power);
-    let column = column.unwrap();
-    let mut cursor = Cursor::new(&column.bytes);
-    let instance = cursor.unsigned().unwrap();
-    let mut spans: Vec<_> = (0..SPANS)
-        .map(|_| LineForm::Sum.decode(&mut cursor, 10).unwrap().0)
-        .collect();
-    change(&mut spans[1]);
-    let mut raw = vec![0; 4_096];
-    let mut writer = Writer::new(&mut raw);
-    writer.unsigned(instance).unwrap();
-    for span in &spans {
-        line_summary_encode(span, &mut writer).unwrap();
-    }
-    let length = writer.length();
-    raw.truncate(length);
-    column.bytes = raw;
-    columns_written(&(columns, fields), super::MINUTE_MAGIC).unwrap()
-}
-
-macro_rules! float_summary_cases {
-    ($($name:ident: ($sum:expr, $highest:expr) => $read:expr;)*) => {
-        $(
-            #[test]
-            fn $name() {
-                // Goal: a reader refuses a summary with a float that is not a number or infinite,
-                // and reads one whose floats are finite.
-                // Method: write a minute whose power summary keeps the floats as its sum and its
-                // highest, and read the power summaries.
-                let bytes = with_power_summary(&sealed(&open_minute_of_lines()), |power| {
-                    power.sum = $sum;
-                    power.high.as_mut().unwrap().value = $highest;
-                });
-                let mut minute = MinuteFile::read(bytes.as_slice()).unwrap();
-
-                let power = LineCode::of(Line::Power.code()).unwrap();
-                let summaries = minute.summaries(bytes.as_slice(), power);
-
-                assert_eq!(summaries.is_ok(), $read);
-            }
-        )*
-    };
-}
-
-float_summary_cases! {
-    a_power_summary_of_finite_floats_reads: (15.0, 1.5) => true;
-    a_power_highest_that_is_not_a_number_is_refused: (15.0, f64::NAN) => false;
-    an_infinite_power_highest_is_refused: (15.0, f64::INFINITY) => false;
-    a_negative_infinite_power_highest_is_refused: (15.0, f64::NEG_INFINITY) => false;
-    a_power_sum_that_is_not_a_number_is_refused: (f64::NAN, 1.5) => false;
-    an_infinite_power_sum_is_refused: (f64::INFINITY, 1.5) => false;
-    a_negative_infinite_power_sum_is_refused: (f64::NEG_INFINITY, 1.5) => false;
-}
-
-#[test]
-fn a_minute_s_summaries_and_app_tables_lie_before_its_seconds() {
-    // Goal: a page of an hour or more reads a minute's App tables and summaries in one read
-    // after its header, without reading past the seconds it does not draw.
-    // Method: seal a minute and compare where each column lies with where its seconds start.
-    use super::ids;
-    let bytes = sealed(&open_minute_of_lines());
-    let minute = MinuteFile::read(bytes.as_slice()).unwrap();
-    let start = |id: u64| minute.columns.entry(id).unwrap().offset;
-
-    let seconds = start(ids::SECONDS);
-    let summaries = [
-        ids::APPS,
-        ids::GROUPS,
-        ids::app_summary(0),
-        ids::group_summary(0),
-        ids::line_summary(LineForm::Sum, Line::CpuBusy.code()),
-    ];
-
-    for id in summaries {
-        assert!(start(id) < seconds, "{id:#x}");
-    }
-}
-
-#[test]
-fn a_kept_reading_named_in_another_span_is_refused() {
-    // Goal: a summary whose highest names a second outside its own ten-second span is refused,
-    // so a hold of the peak never lands outside the span the chart drew it in (review SP2).
-    // Method: move the highest of the power line's span 1 to second 5, in span 0, CRCs made to
-    // match.
-    let bytes = with_power_summary(&sealed(&open_minute_of_lines()), |power| {
-        power.high.as_mut().unwrap().name.offset = 5;
-    });
-    let mut minute = MinuteFile::read(bytes.as_slice()).unwrap();
-
-    let power = LineCode::of(Line::Power.code()).unwrap();
-    let summaries = minute.summaries(bytes.as_slice(), power);
-
-    assert!(summaries.is_err());
-}
-
 /// `open_minute` of four processes, where process 1 has every reading withheld in each second,
 /// as no baseline at second 0 and as gone after, process 3 has its counters withheld as exit
 /// unknown and its gauges as gone at second 7, and the coalition's CPU time went back at
@@ -1533,41 +785,22 @@ fn open_minute_withholding() -> DecodedFile {
 }
 
 #[test]
-fn a_row_withheld_in_every_reading_takes_its_place_once() {
-    // Goal: a process row whose readings are absent together stores its place once, with a
-    // bitmap of its absent readings and their reasons, not once for each reading, and every
-    // reason reads back.
-    // Method: seal a minute whose process 1 is withheld in every reading of its twelve seconds
-    // and process 3 in every reading of one second, with two reasons, and count the values of
-    // the one absences column against two and a reason for each absent reading of each row.
-    use super::ids;
+fn rows_that_withhold_alike_take_one_code_each_after_the_first() {
+    // Goal: a process that never reads, as one macOS refuses, costs next to nothing, since its
+    // rows say in one small code that they withhold what a row before them did.
+    // Method: seal a minute whose rows withhold in five ways, four of them once and one in eleven
+    // rows, and count the codes of the column of what the rows withhold: one a row and one more
+    // for each way.
+    use super::{RowKind, ids};
     let open = open_minute_withholding();
+
     let bytes = sealed(&open);
-    let mut minute = MinuteFile::read(bytes.as_slice()).unwrap();
-    let mut read = DecodedFile::new();
 
-    minute.decode_whole(bytes.as_slice(), &mut read).unwrap();
-
-    // Process 1's twelve rows, process 3's one and process 2's CPU at second 5.
-    let rows = 12 + 1;
-    let values = rows * (2 + PROCESS_READINGS) + (2 + 1);
-    let absences = minute.columns.entry(ids::PROCESS_ABSENCES).unwrap();
-    assert_eq!(absences.value_count, u32::try_from(values).unwrap());
-    let coalition_absences = minute.columns.entry(ids::COALITION_ABSENCES).unwrap();
-    assert_eq!(coalition_absences.value_count, 3);
-    assert_eq!(read.process_rows, open.process_rows);
-    assert_eq!(read.coalition_rows, open.coalition_rows);
-}
-
-/// The minute of `open_minute_withholding` with its process absences column's values changed by
-/// `edit` and the count of values its entry gives changed from theirs by `count`, CRCs made to
-/// match.
-fn with_process_absences(
-    edit: impl FnOnce(&mut Vec<u64>),
-    count: impl FnOnce(u32) -> u32,
-) -> Vec<u8> {
-    let valid = sealed(&open_minute_withholding());
-    with_column_values(&valid, super::ids::PROCESS_ABSENCES, edit, count)
+    let minute = MinuteFile::read(bytes.as_slice()).unwrap();
+    let statuses = ids::row_statuses(RowKind::Process);
+    let codes = minute.columns.entry(statuses).unwrap().value_count;
+    assert_eq!(open.process_rows.len(), 48);
+    assert_eq!(codes, 48 + 5);
 }
 
 /// The minute file `valid` with its column of id `id`, read as unsigned varints, changed by
@@ -1600,18 +833,30 @@ fn with_column_values(
     columns_written(&(columns, fields), super::MINUTE_MAGIC).unwrap()
 }
 
-#[test]
-fn an_absences_column_rewritten_unchanged_reads() {
-    // Goal: the damage cases below fail on their damage alone, since rewriting the column as it
-    // was keeps a minute that reads.
-    // Method: rewrite the process absences column of `open_minute_withholding` unchanged and
-    // read the minute whole.
-    let bytes = with_process_absences(|_| {}, |count| count);
+/// What a read of `open_minute(4, 3)` sealed makes of it where its column of CPU time says it
+/// keeps its values as `layout` does and holds `code` first.
+fn cpu_time_read_with(layout: [u64; 2], code: u64) -> Result<(), ReadError> {
+    let valid = sealed(&open_minute(4, 3));
+    let id = super::ids::row_values(super::RowKind::Process, USER_NS);
+    let bytes = minute_with_codes(&valid, id, |codes| {
+        codes[..3].copy_from_slice(&[layout[0], layout[1], code]);
+    });
     let mut minute = MinuteFile::read(bytes.as_slice()).unwrap();
+    minute.decode_whole(bytes.as_slice(), &mut DecodedFile::new())
+}
 
-    let decoded = minute.decode_whole(bytes.as_slice(), &mut DecodedFile::new());
+#[test]
+fn a_counter_below_zero_is_refused() {
+    // Goal: no file makes a chart draw a rate below zero, since no count of a process ever falls.
+    // Method: read a minute whose first CPU time is one nanosecond, and then minus one, as a
+    // value of its own and as a change from the one before.
+    let plain = cpu_time_read_with([0, 1], 1);
+    let below_zero = cpu_time_read_with([0, 1], u64::MAX);
+    let fallen = cpu_time_read_with([1, 1], crate::varint::zigzag(-1));
 
-    assert!(decoded.is_ok());
+    assert_eq!(plain, Ok(()));
+    assert_eq!(below_zero, Err(ReadError::Refused));
+    assert_eq!(fallen, Err(ReadError::Refused));
 }
 
 /// The labels `decode_labels` reads from `open_minute(4, 3)` sealed, whose one label is cpu3's,
@@ -1652,193 +897,62 @@ fn a_labels_column_failing_its_checks_after_a_label_leaves_no_label() {
     assert_eq!(file.tables.label_text, b"");
 }
 
-/// A test for each damage to the process absences column of `open_minute_withholding`, whose
-/// first row is process 1 at second 0 withheld in every reading and which has 48 process rows:
-/// the edit to its values and the change to the count of values its entry gives.
-macro_rules! refused_absences_cases {
-    ($($name:ident: $edit:expr, $count:expr;)*) => {$(
-        #[test]
-        fn $name() {
-            // Goal: the reader refuses an absences column so damaged, so a damaged column never
-            // withholds a reading of another row.
-            // Method: rewrite the column with the damage, CRCs made to match, and read the
-            // minute whole.
-            let bytes = with_process_absences($edit, $count);
-            let mut minute = MinuteFile::read(bytes.as_slice()).unwrap();
-
-            let decoded = minute.decode_whole(bytes.as_slice(), &mut DecodedFile::new());
-
-            assert!(decoded.is_err());
-        }
-    )*};
+/// The ids of the columns of codes `bytes`, a minute file, holds.
+fn columns_of_codes(bytes: &[u8]) -> Vec<u64> {
+    (columns_of(bytes, super::MINUTE_MAGIC).0.iter())
+        .filter(|column| column.form == FORM_CODES)
+        .map(|column| column.id)
+        .collect()
 }
 
-refused_absences_cases! {
-    refuses_absences_placing_a_row_past_the_rows: |values| values[0] = 48, |count| count;
-    refuses_absences_naming_no_absent_reading:
-        |values| {
-            values[1] = 0;
-            values.drain(2..2 + PROCESS_READINGS);
-        },
-        |count| count;
-    refuses_absences_naming_a_reading_past_the_readings:
-        |values| {
-            values[1] = (1 << (PROCESS_READINGS + 1)) - 1;
-            values.insert(2, 2);
-        },
-        |count| count;
-    refuses_absences_holding_a_value_past_the_last_row: |values| values.push(0), |count| count;
-    refuses_absences_whose_count_names_a_value_more_than_they_hold: |_| {}, |count| count + 1;
-    refuses_absences_whose_count_names_a_value_fewer_than_they_hold: |_| {}, |count| count - 1;
-}
-
-/// `open_minute(4, 3)` sealed, with its column of the groups' resident memory seconds changed by
-/// `edit` and its count of values set by `count`. Each group has one member, known in each of the
-/// four seconds, so each group's values are its bitmap's two words, then a known count of 1, an
-/// unknown count of 0 and the change of its sum, a second at a time, and tool-0, the first group,
-/// starts at 1 MiB.
-fn with_group_seconds(edit: impl FnOnce(&mut Vec<u64>), count: impl FnOnce(u32) -> u32) -> Vec<u8> {
-    use crate::varint::zigzag;
-    let valid = sealed(&open_minute(4, 3));
-    with_column_values(
-        &valid,
-        super::ids::group_seconds(1),
-        |values| {
-            assert_eq!(values[..5], [0b1111, 0, 1, 0, zigzag(1 << 20)]);
-            assert_eq!(values.len(), 3 * (2 + 4 * 3));
-            edit(values);
-        },
-        count,
-    )
-}
-
-/// What `group_seconds_rows` hands back from the resident memory column of a minute file: each
-/// group second it handed `each`, as its group, its second and its sum, and its result.
-#[derive(Debug, PartialEq)]
-struct GroupSecondsRead {
-    seconds: Vec<(usize, usize, AppSecond)>,
-    held: Result<(), ()>,
-}
-
-/// The `GroupSecondsRead` of the minute file `bytes`.
-fn group_seconds_read(bytes: &[u8]) -> GroupSecondsRead {
-    let mut minute = MinuteFile::read(bytes).unwrap();
-    let apps = minute.apps(bytes).unwrap().len();
-    let groups = minute.groups(bytes, apps).unwrap().len();
-    let mut seconds = Vec::new();
-    let held = minute.group_seconds_rows(bytes, 1, groups, 0..groups, |group, second, sum| {
-        seconds.push((group, second, sum));
-    });
-    GroupSecondsRead {
-        seconds,
-        held: held.map_err(|_| ()),
+/// Reads all of the minute file `bytes`: the minute as its open file held it, and what each
+/// process group read under each measure.
+fn all_read(bytes: &[u8]) -> Result<(), ReadError> {
+    let mut minute = MinuteFile::read(bytes)?;
+    minute.decode_whole(bytes, &mut DecodedFile::new())?;
+    let apps = minute.apps(bytes)?.len();
+    let groups = minute.groups(bytes, apps)?.len();
+    for measure in 0..MEASURES.len() {
+        minute.group_seconds_each(bytes, (measure, groups), 0..groups, |_, _, _| Ok(()))?;
     }
+    Ok(())
+}
+
+/// The columns of `open_minute_withholding` sealed that `edit` leaves readable.
+fn columns_read_after(edit: fn(&mut Vec<u64>)) -> Vec<u64> {
+    let valid = sealed(&open_minute_withholding());
+    let ids = columns_of_codes(&valid);
+    assert!(ids.len() > 40);
+    ids.into_iter()
+        .filter(|&id| all_read(&minute_with_codes(&valid, id, edit)).is_ok())
+        .collect()
 }
 
 #[test]
-fn a_groups_seconds_column_rewritten_unchanged_reads_as_sealed() {
-    // Goal: the damage cases below fail on their damage alone, since rewriting the column as it
-    // was keeps every group's seconds.
-    // Method: rewrite the resident memory column of the groups' seconds unchanged and compare
-    // what it reads with the sealed minute's.
-    let bytes = with_group_seconds(|_| {}, |count| count);
+fn a_minute_rewritten_unchanged_reads() {
+    // Goal: the damage below fails a read on its damage alone, since rewriting a column as it was
+    // keeps a minute that reads.
+    // Method: rewrite each column of codes of a minute as it was and read the minute each time.
+    let valid = sealed(&open_minute_withholding());
 
-    let read = group_seconds_read(&bytes);
-
-    assert_eq!(read, group_seconds_read(&sealed(&open_minute(4, 3))));
-    assert_eq!(read.seconds.len(), 3 * 4);
+    assert_eq!(columns_read_after(|_| {}), columns_of_codes(&valid));
 }
 
-/// A test for each damage to the column of `with_group_seconds`: the edit to its values and the
-/// change to the count of values its entry gives.
-macro_rules! refused_group_seconds_cases {
-    ($($name:ident: $edit:expr, $count:expr;)*) => {$(
-        #[test]
-        fn $name() {
-            // Goal: the reader refuses a group seconds column so damaged, before it hands a
-            // page any second of it, so a chart never draws a reading the seal did not write.
-            // Method: rewrite the column with the damage, CRCs made to match, and read it.
-            let bytes = with_group_seconds($edit, $count);
-
-            let read = group_seconds_read(&bytes);
-
-            assert_eq!(read.held, Err(()));
-            assert_eq!(read.seconds, []);
-        }
-    )*};
+#[test]
+fn a_column_of_one_code_too_many_is_refused() {
+    // Goal: a reader takes no column that says more than its minute holds, so a damaged count
+    // never moves a reading to another row.
+    // Method: add a code of nothing to each column of codes of a minute and read it each time.
+    assert_eq!(columns_read_after(|codes| codes.push(0)), []);
 }
 
-refused_group_seconds_cases! {
-    refuses_group_seconds_naming_a_second_past_the_files:
-        |values| {
-            values[0] = 0b1_1111;
-            values.splice(2 + 4 * 3..2 + 4 * 3, [1, 0, crate::varint::zigzag(1)]);
-        },
-        |count| count;
-    refuses_a_group_second_of_no_members:
-        |values| {
-            values[2] = 0;
-            values.remove(4);
-        },
-        |count| count;
-    refuses_a_group_second_of_more_members_than_a_second_holds:
-        |values| values[3] = u64::try_from(crate::bounds::SECOND_MEMBERS_MAX).unwrap(),
-        |count| count;
-    refuses_a_group_second_summing_past_what_a_minute_holds:
-        |values| {
-            let past = i64::try_from(crate::bounds::MINUTE_SUM_MAX + 1).unwrap();
-            values[4] = crate::varint::zigzag(past);
-        },
-        |count| count;
-    refuses_group_seconds_holding_a_value_past_the_last_group:
-        |values| values.push(0),
-        |count| count;
-    refuses_group_seconds_whose_count_names_a_value_more_than_they_hold:
-        |_| {},
-        |count| count + 1;
-    refuses_group_seconds_whose_count_names_a_value_fewer_than_they_hold:
-        |_| {},
-        |count| count - 1;
-}
+#[test]
+fn a_column_of_one_code_too_few_is_refused() {
+    // Goal: a reader takes no column that says less than its minute holds.
+    // Method: take the last code of each column of codes of a minute and read it each time.
+    let taken = |codes: &mut Vec<u64>| assert!(codes.pop().is_some());
 
-/// A test for each group seconds column at a bound a second may reach: the edit to the column of
-/// `with_group_seconds` and tool-0's first second it then reads.
-macro_rules! group_seconds_at_a_bound_cases {
-    ($($name:ident: $edit:expr, $first:expr;)*) => {$(
-        #[test]
-        fn $name() {
-            // Goal: the reader's bounds refuse only past what a seal writes, so a busy second
-            // still reads.
-            // Method: rewrite the column with tool-0's first second at the bound and read it.
-            let bytes = with_group_seconds($edit, |count| count);
-
-            let read = group_seconds_read(&bytes);
-
-            assert_eq!(read.held, Ok(()));
-            assert_eq!(read.seconds[0], (0, 0, $first));
-        }
-    )*};
-}
-
-group_seconds_at_a_bound_cases! {
-    reads_a_group_second_of_as_many_members_as_a_second_holds:
-        |values| values[3] = u64::try_from(crate::bounds::SECOND_MEMBERS_MAX - 1).unwrap(),
-        AppSecond {
-            known_sum: 1 << 20,
-            known: 1,
-            unknown: u32::try_from(crate::bounds::SECOND_MEMBERS_MAX - 1).unwrap(),
-        };
-    reads_a_group_second_summing_what_a_minute_holds:
-        |values| {
-            let most = i64::try_from(crate::bounds::MINUTE_SUM_MAX).unwrap();
-            values[4] = crate::varint::zigzag(most);
-            values[7] = crate::varint::zigzag(-most);
-        },
-        AppSecond {
-            known_sum: i64::try_from(crate::bounds::MINUTE_SUM_MAX).unwrap(),
-            known: 1,
-            unknown: 0,
-        };
+    assert_eq!(columns_read_after(taken), []);
 }
 
 #[test]
@@ -1881,20 +995,17 @@ fn processes_and_events_out_of_order_read_back() {
 
     minute.decode_whole(bytes.as_slice(), &mut read).unwrap();
 
-    assert_eq!(read.tables.processes, open.tables.processes);
-    assert_eq!(read.events, open.events);
-    assert_eq!(read.seconds, open.seconds);
+    assert_eq!(HeldMinute::of(&read), HeldMinute::of(&open));
 }
 
-/// The length and CRC32C of each chunked seal, including the member
-/// and machine coverage columns. The adjacent test compares both seal paths.
+/// The length and CRC32C of each chunked seal. The adjacent test compares both seal paths.
 const SEALED: [(&str, usize, u32); 6] = [
-    ("sixty seconds of twelve processes", 10_770, 97_177_121),
-    ("withheld readings", 5_855, 4_103_414_347),
-    ("400 whole-Mac series a second", 32_511, 802_780_349),
-    ("sixty seconds of 2,000 processes", 475_905, 2_827_971_485),
-    ("1,200 Apps", 131_934, 1_541_617_274),
-    ("every line of a full second", 23_768, 3_147_762_933),
+    ("sixty seconds of twelve processes", 5_748, 1_755_583_676),
+    ("withheld readings", 2_574, 2_030_135_190),
+    ("400 whole-Mac series a second", 6_087, 1_413_706_015),
+    ("sixty seconds of 2,000 processes", 329_054, 1_845_671_458),
+    ("1,200 Apps", 70_385, 2_533_471_249),
+    ("every line of a full second", 9_851, 3_680_198_434),
 ];
 
 #[test]
@@ -2017,55 +1128,40 @@ fn digest(bytes: &[u8]) -> (usize, u32) {
 }
 
 #[test]
-fn recognizes_only_ten_second_app_summaries_in_a_minute() {
-    // Clear the ten-second field of the CPU summary id and check that
-    // the directory reader no longer identifies the column.
-    use super::ids;
-    let id = ids::app_summary(0) & !(1 << 32);
-    assert_eq!(ids::column_of(id), None);
-}
-
-#[test]
 fn each_column_id_names_the_column_it_was_made_for() {
     // Goal: a tool that reads a minute file's directory names each column by the id the encoder
     // gave it, so a change to how ids are laid out cannot name a column wrongly.
     // Method: read back the id of every kind of column and an id no column has.
     use super::ids::{self, Column};
+    use super::{RowKind, RowKind::Coalition, RowKind::Process};
     let mut made = vec![
-        (ids::APPS, Column::Apps),
-        (ids::GROUPS, Column::Groups),
-        (ids::MEMBERS, Column::Members),
-        (ids::LINE_COUNTS, Column::LineCounts),
         (ids::SECONDS, Column::Seconds),
-        (ids::PROGRAMS, Column::Programs),
-        (ids::PROCESSES, Column::Processes),
-        (ids::COALITIONS, Column::Coalitions),
-        (ids::COALITION_PROGRAMS, Column::CoalitionPrograms),
         (ids::LABELS, Column::Labels),
-        (ids::PROCESS_PRESENCE, Column::ProcessPresence),
-        (ids::PROCESS_ABSENCES, Column::ProcessAbsences),
-        (ids::PROCESS_ATTRIBUTION, Column::ProcessAttribution),
         (ids::PROCESS_NETWORK, Column::ProcessNetwork),
-        (ids::COALITION_PRESENCE, Column::CoalitionPresence),
-        (ids::COALITION_ABSENCES, Column::CoalitionAbsences),
+        (ids::GROUP_NAMES, Column::GroupNames),
+        (ids::GROUP_MEMBERS, Column::GroupMembers),
+        (ids::PROCESSES, Column::Processes),
         (ids::EVENTS, Column::Events),
-        (ids::machine(CPU_USER), Column::Machine(CPU_USER)),
+        (ids::EXITS, Column::Exits),
+        (ids::COALITIONS, Column::Coalitions),
+        (ids::machine(30), Column::Machine(30)),
+        (ids::machine(u16::MAX), Column::Machine(u16::MAX)),
     ];
+    for kind in [Process, Coalition] {
+        made.push((ids::row_seconds(kind), Column::RowSeconds(kind)));
+        made.push((ids::row_statuses(kind), Column::RowStatuses(kind)));
+    }
+    let values = |kind: RowKind, readings: usize| {
+        (0..readings).map(move |reading| {
+            let id = ids::row_values(kind, reading);
+            (id, Column::RowValues(kind, reading))
+        })
+    };
+    made.extend(values(Process, PROCESS_READINGS));
+    made.extend(values(Coalition, crate::second::COALITION_READINGS));
     made.extend(
-        (0..PROCESS_READINGS)
-            .map(|reading| (ids::process_values(reading), Column::ProcessValues(reading))),
+        (0..MEASURES.len()).map(|measure| (ids::group_sums(measure), Column::GroupSums(measure))),
     );
-    made.extend(
-        (0..MEASURES.len())
-            .map(|measure| (ids::group_seconds(measure), Column::GroupSeconds(measure))),
-    );
-    made.extend((0..crate::second::COALITION_READINGS).map(|reading| {
-        (
-            ids::coalition_values(reading),
-            Column::CoalitionValues(reading),
-        )
-    }));
-    made.extend(each_column_id_names_the_column_it_was_made_for_summaries());
 
     let read: Vec<_> = made
         .iter()
@@ -2076,32 +1172,10 @@ fn each_column_id_names_the_column_it_was_made_for() {
         .iter()
         .map(|&(id, column)| (id, Some(column)))
         .collect();
+    let distinct: std::collections::BTreeSet<u64> = made.iter().map(|&(id, _)| id).collect();
     assert_eq!(read, expected);
+    assert_eq!(distinct.len(), made.len());
     assert_eq!(ids::column_of(42 << 56), None);
-}
-
-/// The id and column of every summary: of each App and each group under each measure, and of a
-/// whole-Mac line.
-fn each_column_id_names_the_column_it_was_made_for_summaries() -> Vec<(u64, super::ids::Column)> {
-    use super::ids::{self, Column};
-    let mut made = Vec::new();
-    for measure in 0..MEASURES.len() {
-        made.push((ids::app_summary(measure), Column::AppSummary { measure }));
-        made.push((
-            ids::group_summary(measure),
-            Column::GroupSummary { measure },
-        ));
-    }
-
-    let code = Line::Power.code();
-    for form in LineForm::ALL {
-        made.push((
-            ids::line_summary(form, code),
-            Column::LineSummary { form, code },
-        ));
-    }
-
-    made
 }
 
 /// Rows whose first `passes_first` passes hand out `first`'s seconds and whose later passes
@@ -2189,18 +1263,19 @@ macro_rules! changed_between_passes_cases {
     };
 }
 
-/// Both exits take twelve bytes. The column length cannot distinguish them.
-fn equal_length_exit(extended: bool) -> DecodedFile {
-    let mut file = open_minute(1, 1);
-    file.tables.processes[0].identity.unique_id = 0;
-    file.tables.processes[0].program = None;
-    file.seconds[0].events = 0..1;
+/// `open_minute(4, 3)` whose third process, which nobody named, exits in its last second, with
+/// the evidence of its exit where `extended`, which the seal reads the minute once more for.
+fn open_minute_of_an_exit(extended: bool) -> DecodedFile {
+    let mut file = open_minute(4, 3);
+    file.tables.processes[2].identity.unique_id = 0;
+    file.tables.processes[2].program = None;
+    file.seconds[3].events = 0..1;
     let bytes = [5, 0, 0, 1, 11, 2];
     let mut cursor = crate::varint::Cursor::new(&bytes);
     file.events.push(crate::open_file::DecodedEvent {
         exit: extended.then(|| crate::exit::ExitEvidence::read(&mut cursor).unwrap()),
-        number: if extended { 1 } else { 1 << 42 },
-        process: 0,
+        number: 1,
+        process: 2,
         kind: 3,
         coalition: 0,
         noticed: 1,
@@ -2208,8 +1283,9 @@ fn equal_length_exit(extended: bool) -> DecodedFile {
     file
 }
 
+/// A minute of an exit whose row `row` has traffic.
 fn with_network_row(row: u32) -> DecodedFile {
-    let mut file = open_minute(4, 3);
+    let mut file = open_minute_of_an_exit(true);
     file.network.push(crate::second::NetworkRow {
         row,
         ..crate::second::NetworkRow::default()
@@ -2219,9 +1295,9 @@ fn with_network_row(row: u32) -> DecodedFile {
 
 changed_between_passes_cases! {
     a_staging_pass_cannot_add_network_rows_after_the_census:
-        open_minute(4, 3), with_network_row(3), 1;
+        open_minute_of_an_exit(true), with_network_row(3), 1;
     a_staging_pass_cannot_drop_network_rows_after_the_census:
-        with_network_row(3), open_minute(4, 3), 1;
+        with_network_row(3), open_minute_of_an_exit(true), 1;
     a_staging_pass_cannot_move_a_network_reading_to_another_process:
         with_network_row(3), with_network_row(4), 1;
     a_pass_after_staging_cannot_move_a_network_reading_to_another_tick:
@@ -2238,16 +1314,21 @@ changed_between_passes_cases! {
             file.network[0].bytes.other_rx = 1;
             file
         }, 2;
-    the_last_pass_cannot_add_exit_evidence_to_a_six_field_event:
-        equal_length_exit(false), equal_length_exit(true), 1;
+    the_last_pass_cannot_lose_the_evidence_of_an_exit_the_census_counted:
+        open_minute_of_an_exit(true), open_minute_of_an_exit(false), 1;
     a_pass_naming_a_whole_mac_series_the_census_did_not_list_fails:
         open_minute(4, 3),
         open_minute_changed(|file| file.machine[0].series = Series { reading: 77, instance: 1 }),
         1;
     a_pass_holding_a_row_where_the_census_found_none_fails:
         open_minute_without_a_row(), open_minute(4, 3), 1;
-    a_pass_of_the_apps_seconds_holding_a_row_where_the_census_found_none_fails:
-        open_minute_without_a_row(), open_minute(4, 3), 2;
+    a_later_staging_pass_holding_a_row_where_the_census_found_none_fails:
+        open_minute_with(60, 2_000, |offset, second| {
+            if offset == 1 {
+                second.processes.pop();
+            }
+        }),
+        open_minute(60, 2_000), 2;
     a_pass_holding_a_row_of_a_process_past_the_tables_fails:
         open_minute(4, 3), open_minute_changed(|file| file.process_rows[0].process = 3), 1;
     a_pass_holding_a_row_of_a_coalition_past_the_tables_fails:
@@ -2290,21 +1371,42 @@ impl crate::column::WriteAt for FullAt {
     }
 }
 
+/// The evidence of an exit whose measured CPU time no compression shortens.
+fn evidence_at_random(number: u64) -> crate::exit::ExitEvidence {
+    use crate::exit::{ExitCPU, ExitEvidence, ExitTimeUnavailable, FinalCPU, Image};
+    let measured = number.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    ExitEvidence {
+        watched_unique_id: std::num::NonZeroU64::new(1),
+        pid_version: Some(2),
+        parent: None,
+        exit_awake_ns: Err(ExitTimeUnavailable::Overflow),
+        cpu: ExitCPU::Verified(FinalCPU {
+            user_ns: Some(measured),
+            system_ns: Some(measured.rotate_left(32)),
+            start_awake_ns: Some(7_000_000_000),
+        }),
+        image: Ok(Image {
+            first_tick: 1,
+            last_tick: 1,
+        }),
+    }
+}
+
 #[test]
-fn a_seal_whose_events_meet_a_full_disk_fails_with_the_full_disk() {
-    // Goal: a seal that fails as it writes the events, which the last pass writes as it reads
-    // them, says the disk was full, as a seal that fails at any other column does, so the seal
-    // is reported with its cause (coding-style.md, Errors and state).
-    // Method: seal a minute of 60,000 events numbered at random, which compress to more than a
-    // chunk, once to find where its events column starts, then to a file that refuses every
-    // write past that offset.
+fn a_seal_whose_exits_meet_a_full_disk_fails_with_the_full_disk() {
+    // Goal: a seal that fails as it writes the evidence of the exits, which a pass writes as it
+    // reads them, says the disk was full, as a seal that fails at any other column does, so the
+    // seal is reported with its cause (coding-style.md, Errors and state).
+    // Method: seal a minute of 60,000 exits whose evidence compresses to more than a chunk, once
+    // to find where that column starts, then to a file that refuses every write past that offset.
     let open = open_minute_with(60, 3, |offset, second| {
         let identity = second.processes[0].identity;
         for event in 0..1_000 {
+            let number = offset * 1_000 + event;
             second.events.push(SecondEvent {
-                exit: None,
-                number: (offset * 1_000 + event).wrapping_mul(0x9E37_79B9_7F4A_7C15),
-                kind: EventKind::Exec,
+                exit: Some(evidence_at_random(number)),
+                number,
+                kind: EventKind::Exit(crate::second::ExitNoticed::OnExit),
                 identity,
                 program: 0,
             });
@@ -2315,10 +1417,11 @@ fn a_seal_whose_events_meet_a_full_disk_fails_with_the_full_disk() {
     directory
         .read(whole.as_slice(), super::MINUTE_MAGIC)
         .unwrap();
-    let events_at = directory.entry(super::ids::EVENTS).unwrap().offset;
+    let exits = directory.entry(super::ids::EXITS).unwrap();
+    assert!(exits.stored_bytes > 512 * 1_024);
     let mut full = FullAt {
         bytes: Vec::new(),
-        limit: u64::from(events_at),
+        limit: u64::from(exits.offset),
     };
 
     let written = MinuteEncoder::new().encode(&open, 1_234, &mut full);
@@ -2382,7 +1485,7 @@ fn a_sealed_tick_past_the_reader_process_limit_is_refused() {
         }
     });
 
-    assert_crowded_tick_refused(&open, super::ids::PROCESS_PRESENCE);
+    assert_crowded_tick_refused(&open, super::RowKind::Process);
 }
 
 #[test]
@@ -2390,7 +1493,7 @@ fn a_sealed_tick_past_the_reader_coalition_limit_is_refused() {
     // Exceed the tick limit by one row. Move every coalition to tick one.
     let open = two_ticks_of_coalitions();
 
-    assert_crowded_tick_refused(&open, super::ids::COALITION_PRESENCE);
+    assert_crowded_tick_refused(&open, super::RowKind::Coalition);
 }
 
 fn two_ticks_of_coalitions() -> DecodedFile {
@@ -2411,72 +1514,87 @@ fn two_ticks_of_coalitions() -> DecodedFile {
     })
 }
 
-fn assert_crowded_tick_refused(open: &DecodedFile, presence: u64) {
-    let mut columns = columns_of(&sealed(open), super::MINUTE_MAGIC);
-    let column = columns
-        .0
-        .iter_mut()
-        .find(|column| column.id == presence)
-        .unwrap();
-    // Each owner has one row. Change only which tick it belongs to.
-    assert_eq!(column.count, 2 * 32_737);
-    column.bytes = [1, 0].repeat(32_737);
-    let bytes = crate::test_files::columns_written(&columns, super::MINUTE_MAGIC).unwrap();
+fn assert_crowded_tick_refused(open: &DecodedFile, kind: super::RowKind) {
+    let bytes = minute_with_codes(&sealed(open), super::ids::row_seconds(kind), |codes| {
+        // Each owner has one row, so its codes are its first second and how many come after.
+        // Change only which second each owner's row is in.
+        let owners = codes.len() / 4;
+        assert_eq!(owners, 32_737);
+        codes[..owners * 2].fill(1);
+    });
     let mut minute = MinuteFile::read(bytes.as_slice()).unwrap();
 
     let result = minute.decode_whole(bytes.as_slice(), &mut DecodedFile::new());
 
-    assert!(matches!(result, Err(crate::ReadError::Refused)));
+    assert!(matches!(result, Err(ReadError::Refused)));
 }
 
 #[test]
 fn a_sealed_tick_past_the_reader_event_limit_is_refused() {
-    // Keep the per-tick bound even within the file limit. Give one tick an extra
-    // exec with valid framing, increasing event numbers and fresh checksums.
-    let open = open_minute_with(1, 1, |_, _| {});
-    let mut columns = columns_of(&sealed(&open), super::MINUTE_MAGIC);
-    let events = columns
-        .0
-        .iter_mut()
-        .find(|column| column.id == super::ids::EVENTS)
-        .unwrap();
-    // Signed varints for tick change, number change, process change, exec, coalition, notice.
-    events.bytes = [0, 2, 0, 4, 0, 0].repeat(20_737);
-    events.count = 6 * 20_737;
-    let bytes = crate::test_files::columns_written(&columns, super::MINUTE_MAGIC).unwrap();
+    // Goal: the reader keeps the bound of one second even where the file keeps its own.
+    // Method: give the only second of a minute a list of one exec more than a second holds, all of
+    // one process.
+    let execs: usize = 20_737;
+    let bytes = minute_with_codes(&sealed(&open_minute(1, 1)), super::ids::EVENTS, |codes| {
+        assert_eq!(codes[..], [0]);
+        let count = u64::try_from(execs).unwrap();
+        // A list no bits say, its first second, each later event's second, each event's kind,
+        // notice and coalition, and the number of the second's first.
+        codes[0] = 16 + count;
+        codes.push(0);
+        codes.extend(std::iter::repeat_n(0, execs - 1));
+        codes.extend([2, 0, 0].repeat(execs));
+        codes.push(2);
+    });
     let mut minute = MinuteFile::read(bytes.as_slice()).unwrap();
 
     let result = minute.decode_whole(bytes.as_slice(), &mut DecodedFile::new());
 
-    assert!(matches!(result, Err(crate::ReadError::Refused)));
+    assert!(matches!(result, Err(ReadError::Refused)));
 }
 
-/// A single event column in the extended form, with fresh directory and column CRCs.
-fn minute_with_exit(length: u8) -> Vec<u8> {
+/// The code of the list of events of a process that only exits, as it happened, and of one found
+/// already gone.
+const EXIT_LIST: u64 = 4;
+const LATE_EXIT_LIST: u64 = 12;
+
+/// A minute of one process that exits, in a list of code `list`, whose evidence says it is
+/// `length` bytes long.
+fn minute_with_exit(list: u64, length: u8) -> Vec<u8> {
     let open = open_minute_with(1, 1, |_, second| {
         second.processes[0].identity.unique_id = 9;
         second.processes[0].identity.start_awake_ns = 7;
     });
-    let mut columns = columns_of(&sealed(&open), super::MINUTE_MAGIC);
-    let events = columns
-        .0
-        .iter_mut()
-        .find(|column| column.id == super::ids::EVENTS)
+    let bytes = minute_with_codes(&sealed(&open), super::ids::EVENTS, |codes| {
+        assert_eq!(codes[..], [0]);
+        // The list, its exit's second and that second's first number.
+        codes.clear();
+        codes.extend([list, 0, 2]);
+    });
+    let (mut columns, fields) = columns_of(&bytes, super::MINUTE_MAGIC);
+    let place = columns
+        .iter()
+        .position(|column| column.id > super::ids::EXITS)
         .unwrap();
-    events.form = 3;
-    events.count = 6;
-    events.bytes = vec![
-        0, 2, 0, 8, 0, 2, length, 3, 9, 4, 8, 1, 0, 12, 0, 200, 1, 100, 7, 0, 1, 1,
-    ];
+    let exits = crate::test_files::Column {
+        id: super::ids::EXITS,
+        form: crate::column::FORM_NAMES,
+        count: 1,
+        // Its process, its second and its evidence.
+        bytes: vec![
+            0, 0, length, 3, 9, 4, 8, 1, 0, 12, 0, 200, 1, 100, 7, 0, 1, 1,
+        ],
+    };
+    columns.insert(place, exits);
 
-    crate::test_files::columns_written(&columns, super::MINUTE_MAGIC).unwrap()
+    crate::test_files::columns_written(&(columns, fields), super::MINUTE_MAGIC).unwrap()
 }
 
 #[test]
 fn an_extended_minute_keeps_lifetime_cpu_separate_from_changes() {
     // Goal: a final measurement cannot become a change on the same tick.
     // Method: decode a literal extended exit beside a row with zero CPU.
-    let bytes = minute_with_exit(15);
+    let bytes = minute_with_exit(EXIT_LIST, 15);
     let mut minute = MinuteFile::read(bytes.as_slice()).unwrap();
     let mut file = DecodedFile::new();
 
@@ -2498,14 +1616,13 @@ fn an_extended_minute_keeps_lifetime_cpu_separate_from_changes() {
 fn a_minute_refuses_an_exit_past_the_end_of_its_column() {
     // Goal: a checksum alone does not validate the exit's length.
     // Method: ask for one byte more than the column holds.
-    let bytes = minute_with_exit(16);
+    let bytes = minute_with_exit(EXIT_LIST, 16);
     let mut minute = MinuteFile::read(bytes.as_slice()).unwrap();
     let mut file = DecodedFile::new();
 
     let result = minute.decode_whole(bytes.as_slice(), &mut file);
 
-    assert!(matches!(result, Err(crate::ReadError::Refused)));
-    assert!(file.events.is_empty());
+    assert!(matches!(result, Err(ReadError::Refused)));
 }
 
 #[cfg(feature = "capacity")]
@@ -2515,7 +1632,7 @@ mod capacity;
 fn the_seal_rechecks_the_process_table_against_the_exit() {
     // Goal: a replay with unchanged ticks cannot move the exit to another process.
     // Method: retain the measured exit but supply a table with a different creation.
-    let bytes = minute_with_exit(15);
+    let bytes = minute_with_exit(EXIT_LIST, 15);
     let mut minute = MinuteFile::read(bytes.as_slice()).unwrap();
     let mut file = DecodedFile::new();
     minute.decode_whole(bytes.as_slice(), &mut file).unwrap();
@@ -2529,37 +1646,11 @@ fn the_seal_rechecks_the_process_table_against_the_exit() {
 #[test]
 fn a_process_found_already_exited_cannot_have_a_verified_watch() {
     // Goal: a watch never installed cannot witness the exit.
-    // Method: change the notice of a measured exit while keeping its payload.
-    let bytes = minute_with_exit(15);
-    let mut columns = columns_of(&bytes, super::MINUTE_MAGIC);
-    let events = columns
-        .0
-        .iter_mut()
-        .find(|column| column.id == super::ids::EVENTS)
-        .unwrap();
-    events.bytes[5] = 4;
-    let bytes = crate::test_files::columns_written(&columns, super::MINUTE_MAGIC).unwrap();
+    // Method: change the notice of a measured exit while keeping its evidence.
+    let bytes = minute_with_exit(LATE_EXIT_LIST, 15);
     let mut minute = MinuteFile::read(bytes.as_slice()).unwrap();
 
     let result = minute.decode_whole(bytes.as_slice(), &mut DecodedFile::new());
 
-    assert!(matches!(result, Err(crate::ReadError::Refused)));
-}
-
-#[test]
-fn a_minute_refuses_an_unknown_event_kind() {
-    // Goal: the sealed reader accepts only the kinds an open file can carry.
-    // Method: write an otherwise intact event with a kind outside the format.
-    let open = open_minute(12, 3);
-    let bytes = with_column_values(
-        &sealed(&open),
-        super::ids::EVENTS,
-        |fields| fields[3] = crate::varint::zigzag(5),
-        |count| count,
-    );
-    let mut minute = MinuteFile::read(bytes.as_slice()).unwrap();
-
-    let result = minute.decode_whole(bytes.as_slice(), &mut DecodedFile::new());
-
-    assert!(matches!(result, Err(crate::ReadError::Refused)));
+    assert!(matches!(result, Err(ReadError::Refused)));
 }

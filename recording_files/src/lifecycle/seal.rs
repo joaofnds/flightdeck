@@ -29,6 +29,7 @@ use crate::retention::{
 
 mod damage;
 mod expiry;
+mod join;
 mod retry;
 mod space;
 mod verify;

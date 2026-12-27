@@ -59,7 +59,8 @@ use recording_files::facts::{self, Facts, facts_encode};
 use recording_files::level::{Level, PLOT_PIXELS_MAX, level_for};
 use recording_files::lines::{CpuLevel, Line};
 use recording_files::machine::{CORE_STATE_STRIDE, DisksScan, code};
-use recording_files::minute::{MinuteEncoder, MinuteFile, ids as minute_ids};
+use recording_files::minute::ids::{self as minute_ids, Column};
+use recording_files::minute::{MinuteEncoder, MinuteFile, Observed};
 use recording_files::names::{FileName, WALL_DAY_END, name_parse};
 use recording_files::open_file::{
     Appended, DecodedCoalition, DecodedFile, DecodedProcess, OpenFileReader, OpenFileWriter,
@@ -73,7 +74,8 @@ use recording_files::second::{
     PROCESS_READINGS, ProcessIdentity, RESIDENT_BYTES, SYSTEM_NS, Second, SecondProcess, Series,
     THREADS, Tick, USER_NS, Usage,
 };
-use recording_files::summary::{AppSecond, MEASURES};
+use recording_files::steps::{PROCESS_STEPS, machine_step};
+use recording_files::summary::MEASURES;
 use recording_files::varint::Cursor;
 
 #[path = "recording_bench/placed.rs"]
@@ -835,7 +837,7 @@ fn seal(directory: &Path, processes: u64, changing: u64, minutes: u64) -> io::Re
 }
 
 /// A process's readings in second `tick`: idle, or, for the share that changes, CPU, energy,
-/// wakeups, disk bytes and a moving footprint.
+/// wakeups, disk bytes and a moving footprint, each in the step the collector keeps it to.
 fn process_at(process: u64, tick: u64, changing: u64, programs: u64) -> SecondProcess {
     let random = mixed(process << 32 | tick);
     let mut values = [0; PROCESS_READINGS];
@@ -852,6 +854,9 @@ fn process_at(process: u64, tick: u64, changing: u64, programs: u64) -> SecondPr
         values[DISK_READ_BYTES] = signed((random >> 8) % 3 * 4_096);
         values[DISK_WRITTEN_BYTES] = signed((random >> 12) % 2 * 16_384);
         values[RESIDENT_BYTES] += signed((random >> 16) % 64 * 4_096);
+    }
+    for (value, step) in values.iter_mut().zip(PROCESS_STEPS) {
+        *value -= *value % step;
     }
     SecondProcess {
         identity: ProcessIdentity {
@@ -1045,10 +1050,11 @@ fn machine_fill_disk(second: &mut Second, random: u64) {
     machine_push(second, (code("disks_left_out"), 0), 0);
 }
 
+/// Adds a whole-Mac value, in the step the collector keeps its reading to.
 fn machine_push(second: &mut Second, (reading, instance): (u16, u32), value: i64) {
     second.machine.push(MachineValue {
         series: Series { reading, instance },
-        value,
+        value: value - value % machine_step(reading),
     });
 }
 
@@ -1566,7 +1572,7 @@ fn window_files_read(
                 let read = minute_seconds_read(&file, name, &mut seconds, &mut gathered);
                 gathered.decoded += usize::from(read);
             } else {
-                let read = minute_summaries_read(&file, name, &mut gathered);
+                let read = minute_app_seconds_read(&file, name, &mut gathered);
                 gathered.decoded += usize::from(read);
             }
         }
@@ -1739,9 +1745,12 @@ fn minute_app_seconds_read(
     if name.is_none_or(|name| name.minute_check(minute.header()).is_err()) {
         return false;
     }
-    let mut wanted = vec![minute_ids::APPS, minute_ids::GROUPS, minute_ids::SECONDS];
-    wanted.extend(OVERVIEW_MEASURES.map(minute_ids::group_seconds));
-    if minute.load(file, &wanted).is_err() {
+    let drawn = |column| match column {
+        Column::Seconds | Column::GroupNames | Column::GroupMembers => true,
+        Column::GroupSums(measure) => OVERVIEW_MEASURES.contains(&measure),
+        _ => false,
+    };
+    if minute.load_columns(file, drawn).is_err() {
         return false;
     }
     let Ok(apps) = minute.apps(file) else {
@@ -1769,12 +1778,13 @@ fn minute_app_seconds_read(
     };
     let mut sums = vec![[0_i64; 4]; apps.len()];
     for (slot, measure) in OVERVIEW_MEASURES.into_iter().enumerate() {
-        let each = |group: usize, _second: usize, one: AppSecond| {
-            sums[group_app[group]][slot] += one.known_sum;
+        let each = |group: usize, _second: usize, one: &Observed| {
+            sums[group_app[group]][slot] += one.second.known_sum;
             gathered.values += 1;
+            Ok(())
         };
         if minute
-            .group_seconds_rows(file, measure, groups.len(), 0..groups.len(), each)
+            .group_seconds_each(file, (measure, groups.len()), 0..groups.len(), each)
             .is_err()
         {
             return false;
@@ -2102,7 +2112,7 @@ fn current_hour_read(plan: &Plan, run: Run, gathered: &mut Gathered) -> io::Resu
                 gathered.values += read;
                 gathered.decoded += usize::from(read > 0);
             } else {
-                let read = minute_summaries_read(&file, file_name(path), &mut gathered);
+                let read = minute_app_seconds_read(&file, file_name(path), &mut gathered);
                 gathered.decoded += usize::from(read);
             }
         }
@@ -2241,39 +2251,6 @@ fn open_replayed(
         return 0;
     }
     decoded.process_rows.len()
-}
-
-/// Reads the Apps an Overview takes from a minute file of the current hour, once its header
-/// matches its name: its App table and the four measures' ten-second summaries, loaded together,
-/// and returns whether every part passed its checks.
-fn minute_summaries_read(file: &Counted, name: Option<FileName>, gathered: &mut Gathered) -> bool {
-    let Ok(mut minute) = MinuteFile::read(file) else {
-        return false;
-    };
-    if name.is_none_or(|name| name.minute_check(minute.header()).is_err()) {
-        return false;
-    }
-    let mut wanted = vec![minute_ids::APPS];
-    wanted.extend(OVERVIEW_MEASURES.map(minute_ids::app_summary));
-    if minute.load(file, &wanted).is_err() {
-        return false;
-    }
-    let Ok(apps) = minute.apps(file) else {
-        return false;
-    };
-    let mut whole = true;
-    for (slot, measure) in OVERVIEW_MEASURES.into_iter().enumerate() {
-        if let Ok(owners) = minute.app_summaries(file, (measure, false), apps.len()) {
-            for (key, spans) in apps.iter().zip(&owners) {
-                let sum: i64 = spans.iter().flatten().map(|summary| summary.sum).sum();
-                gathered.sums.entry(key.clone()).or_insert([0; 4])[slot] += sum;
-            }
-            gathered.values += owners.len();
-        } else {
-            whole = false;
-        }
-    }
-    whole
 }
 
 /// `value` as a `Target`, which holds every value the bench converts, so the program stops where it

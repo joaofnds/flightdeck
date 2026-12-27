@@ -12,9 +12,7 @@ use crate::second::{
     Attribution, MachineValue, PROCESS_READINGS, ProcessIdentity, SYSTEM_NS, Second, SecondProcess,
     Series, Tick, USER_NS, Usage,
 };
-use crate::summary::LineForm;
-use crate::test_files::{columns_of, columns_written, minute_with_header, period_with_header};
-use crate::varint::Writer;
+use crate::test_files::{minute_with_codes, minute_with_header, period_with_header};
 
 /// Wall hour 483,000, the first hour of wall day 20,125.
 const DAY: u64 = 20_125;
@@ -295,33 +293,29 @@ fn a_day_leaves_out_an_hour_whose_totals_would_overflow_it() {
 
 #[test]
 fn a_line_with_more_instances_than_a_file_holds_is_refused() {
-    // Goal: a summary column naming more instances of one whole-Mac line than a file may
-    // hold is refused, rather than filling memory far past any valid file's (review SE4).
-    // Method: repeat a valid minute's summary of fan 0 for 20,000 instances, past
-    // LINE_INSTANCES_MAX, CRCs made to match, and read the line's summaries.
+    // Goal: a column naming more instances of one whole-Mac reading than a file may hold is
+    // refused, rather than filling memory far past any valid file's (review SE4).
+    // Method: give a valid minute's fan column 20,000 fans, past the 16,384 series of a file,
+    // CRCs made to match, and read the fans' lines as an hour does.
     let valid = minute_file(1, 4);
-    let (mut columns, fields) = columns_of(&valid, crate::minute::MINUTE_MAGIC);
-    let id = ids::line_summary(LineForm::Sum, Line::FanSpeed(0).code());
-    let column = columns.iter_mut().find(|column| column.id == id).unwrap();
-    assert_eq!(column.bytes[0], 0, "instance 0 is one byte");
-    let spans = column.bytes[1..].to_vec();
-    let mut buffer = vec![0; 4];
-    column.bytes.clear();
-    for instance in 0..20_000_u64 {
-        let mut writer = Writer::new(&mut buffer);
-        writer.unsigned(instance).unwrap();
-        let length = writer.length();
-        column.bytes.extend_from_slice(&buffer[..length]);
-        column.bytes.extend_from_slice(&spans);
-    }
-    column.count *= 20_000;
-    let crafted = columns_written(&(columns, fields), crate::minute::MINUTE_MAGIC).unwrap();
-    let mut file = MinuteFile::read(crafted.as_slice()).unwrap();
+    let crafted = minute_with_codes(&valid, ids::machine(FAN_RPM), |codes| {
+        assert_eq!(
+            codes[2..6],
+            [1, 0, 0, 0],
+            "one instance, 0, of every second"
+        );
+        codes[2] = 20_000;
+        codes.resize(3 + 20_000 * (3 + 60), 0);
+    });
+    let mut file = MinuteFile::for_hour();
+    file.hour_begin();
+    file.input_read(0, crafted.as_slice()).unwrap();
 
-    let summaries = file.summaries(
+    let lines = file.hour_lines_each(
         crafted.as_slice(),
         LineCode::of(Line::FanSpeed(0).code()).unwrap(),
+        |_, _, _| unreachable!("a line of a column past the bounds"),
     );
 
-    assert!(summaries.is_err());
+    assert!(lines.is_err());
 }

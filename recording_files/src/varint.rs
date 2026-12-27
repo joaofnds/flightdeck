@@ -136,6 +136,21 @@ impl<'bytes> Cursor<'bytes> {
         Err(Refusal)
     }
 
+    /// Moves past `count` varints without reading them.
+    pub(crate) fn skip(&mut self, count: usize) -> Result<(), Refusal> {
+        if count == 0 {
+            return Ok(());
+        }
+        let mut ends = self.bytes.iter().enumerate();
+        let last = ends
+            .by_ref()
+            .filter(|&(_, &byte)| byte & 0x80 == 0)
+            .nth(count.strict_sub(1));
+        let (last, _) = last.ok_or(Refusal)?;
+        self.bytes = &self.bytes[last.strict_add(1)..];
+        Ok(())
+    }
+
     pub fn unsigned_u32(&mut self) -> Result<u32, Refusal> {
         u32::try_from(self.unsigned()?).map_err(|_| Refusal)
     }

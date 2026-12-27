@@ -1335,10 +1335,7 @@ fn a_held_second_whose_column_is_damaged_shows_no_reading_of_it(cx: &mut TestApp
     // of that minute, and read the second the page shows, its temperature and its CPU share,
     // which another column holds.
     let recording = recording_of_three_sealed_minutes("files-hold-column-damaged");
-    let temperature = ids::machine(Series {
-        reading: code("cpu_celsius"),
-        instance: 0,
-    });
+    let temperature = ids::machine(code("cpu_celsius"));
     column_damaged(&minute_file(&recording, [2; 16], MORNING + 60), temperature);
     let (page, mut context) =
         window_from_files_on(cx, "power-dashboard", recording, MORNING + 4 * 60);

@@ -14,7 +14,8 @@ use std::path::{Path, PathBuf};
 
 use recording_files::ReadError;
 use recording_files::column::{ColumnFile, open_checked};
-use recording_files::minute::{MINUTE_MAGIC, ids as minute_ids};
+use recording_files::minute::ids::Column;
+use recording_files::minute::{MINUTE_MAGIC, OLDER_MAGIC, RowKind, ids as minute_ids, older_ids};
 use recording_files::period::{DAY_MAGIC, HOUR_MAGIC, ids as period_ids};
 use recording_files::second::PROCESS_READING_NAMES;
 use recording_files::summary::MEASURES;
@@ -47,6 +48,7 @@ fn main_read(path: &Path, column_file: &mut ColumnFile) -> io::Result<Kind> {
     let file = open_checked(path).map_err(named)?;
     for (magic, kind) in [
         (MINUTE_MAGIC, Kind::Minute),
+        (OLDER_MAGIC, Kind::OlderMinute),
         (HOUR_MAGIC, Kind::Period),
         (DAY_MAGIC, Kind::Period),
     ] {
@@ -72,6 +74,7 @@ fn usage() -> io::Error {
 #[derive(Clone, Copy)]
 enum Kind {
     Minute,
+    OlderMinute,
     Period,
 }
 
@@ -88,7 +91,8 @@ fn print_sizes(path: &Path, file: &ColumnFile, kind: Kind) {
     let mut groups: BTreeMap<String, Totals> = BTreeMap::new();
     for entry in file.entries() {
         let name = match kind {
-            Kind::Minute => minute_group(entry.id),
+            Kind::Minute => minute_group(minute_ids::column_of(entry.id)),
+            Kind::OlderMinute => minute_group(older_ids::column_of(entry.id)),
             Kind::Period => period_group(entry.id),
         };
         let totals = groups.entry(name).or_default();
@@ -121,41 +125,38 @@ fn print_sizes(path: &Path, file: &ColumnFile, kind: Kind) {
     }
 }
 
-/// The group a minute file's column belongs to, by what its id names and, for process
-/// columns, its reading.
-fn minute_group(id: u64) -> String {
-    use minute_ids::Column;
-    let Some(column) = minute_ids::column_of(id) else {
-        return format!("unknown group {}", id >> 56);
+/// The group a minute file's column belongs to, by what it holds and, for process columns, its
+/// reading.
+fn minute_group(column: Option<Column>) -> String {
+    let Some(column) = column else {
+        return "columns nothing reads".to_owned();
     };
     match column {
-        Column::Apps | Column::Groups => "tables: apps and groups".to_owned(),
-        Column::AppSummary { measure } => format!("summaries: app {}", measure_name(measure)),
-        Column::GroupSummary { measure } => {
-            format!("summaries: group {}", measure_name(measure))
-        }
-        Column::LineSummary { .. } => "summaries: whole-Mac lines".to_owned(),
-        Column::Members => "summaries: member statuses".to_owned(),
-        Column::LineCounts => "summaries: line counts".to_owned(),
         Column::Seconds => "seconds".to_owned(),
-        Column::GroupSeconds(measure) => format!("seconds: group {}", measure_name(measure)),
-        Column::Programs => "identity: programs".to_owned(),
-        Column::Processes => "identity: processes".to_owned(),
-        Column::Coalitions | Column::CoalitionPrograms => "identity: coalitions".to_owned(),
-        Column::Labels => "identity: labels".to_owned(),
-        Column::Machine(series) => format!("whole Mac: reading {}", series.reading),
-        Column::ProcessPresence => "processes: presence".to_owned(),
-        Column::ProcessValues(reading) => {
+        Column::GroupNames => "groups: names".to_owned(),
+        Column::GroupMembers => "groups: members".to_owned(),
+        Column::GroupSums(measure) => format!("groups: sums {}", measure_name(measure)),
+        Column::Labels => "whole Mac: labels".to_owned(),
+        Column::Machine(reading) => format!("whole Mac: reading {reading}"),
+        Column::Processes => "processes: identities".to_owned(),
+        Column::Coalitions => "coalitions: identities".to_owned(),
+        Column::RowSeconds(kind) => format!("{}: seconds", kind_name(kind)),
+        Column::RowStatuses(kind) => format!("{}: what is withheld", kind_name(kind)),
+        Column::RowValues(RowKind::Process, reading) => {
             let name = PROCESS_READING_NAMES.get(reading).copied().unwrap_or("?");
             format!("processes: values {name}")
         }
-        Column::ProcessAbsences => "processes: absences".to_owned(),
-        Column::ProcessAttribution => "processes: attribution".to_owned(),
+        Column::RowValues(RowKind::Coalition, _) => "coalitions: values".to_owned(),
         Column::ProcessNetwork => "processes: network".to_owned(),
-        Column::CoalitionPresence => "coalitions: presence".to_owned(),
-        Column::CoalitionValues(_) => "coalitions: values".to_owned(),
-        Column::CoalitionAbsences => "coalitions: absences".to_owned(),
         Column::Events => "events".to_owned(),
+        Column::Exits => "events: evidence of exits".to_owned(),
+    }
+}
+
+fn kind_name(kind: RowKind) -> &'static str {
+    match kind {
+        RowKind::Process => "processes",
+        RowKind::Coalition => "coalitions",
     }
 }
 

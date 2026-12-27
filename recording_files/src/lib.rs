@@ -20,6 +20,8 @@ pub mod facts;
 #[cfg(feature = "fixtures")]
 pub mod full_disk;
 #[cfg(test)]
+mod held_minute;
+#[cfg(test)]
 mod hostile_tests;
 mod interner;
 pub mod level;

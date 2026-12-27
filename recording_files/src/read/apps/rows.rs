@@ -177,7 +177,7 @@ impl RowNumbers {
             (_, attribution) => attribution,
         };
         member_add(&mut one.second, usage, attribution, *measure)?;
-        one.observe(Member::of(measure, &usage.absences, attribution, false));
+        one.observe(Member::of(measure, &usage.absences, attribution));
         Ok(())
     }
 }
@@ -246,7 +246,7 @@ fn coalition_row_add(
     usage: &Usage<COALITION_READINGS>,
     measure: &Measure,
 ) -> Result<(), Refusal> {
-    if let Some(member) = Member::of_coalition(measure, &usage.absences, false) {
+    if let Some(member) = Member::of_coalition(measure, &usage.absences) {
         coalition_add(&mut one.second, usage, measure)?;
         one.observe(member);
     }

@@ -27,14 +27,14 @@ use crate::test_files::ReadsCounted;
 #[test]
 fn a_read_of_the_apps_seconds_takes_their_columns_in_one_read() {
     // Goal: a page of charts by App reads a minute file the disk no longer caches in a fixed
-    // count of reads, however many of the Apps' columns it reads: the file's first, one for its
-    // seconds, which a minute of many Apps holds past the first, and one for the Apps' columns.
+    // count of reads, however many of the Apps' columns it reads: the file's first and one for the
+    // Apps' columns.
     // Method: record many Apps whose CPU time and memory change every second for a minute and
     // a half, seal the ended minute, and count the reads a read of the Apps' seconds under the
     // Overview's four measures, summed from their groups' seconds, makes of its file.
     let scratch = Scratch::new("read-decoder-apps");
     let (bytes, name) = minute_of_many_apps(&scratch);
-    let group_seconds = |id| OVERVIEW_MEASURES.map(ids::group_seconds).contains(&id);
+    let group_seconds = |id| OVERVIEW_MEASURES.map(ids::group_sums).contains(&id);
     assert!(past_first_read(&bytes, group_seconds) > 1);
     let source = ReadsCounted {
         bytes: &bytes,
@@ -46,7 +46,7 @@ fn a_read_of_the_apps_seconds_takes_their_columns_in_one_read() {
         .read_sealed_minute(&source, &name, &points, &points.readings())
         .unwrap();
 
-    assert_eq!(source.reads.get(), 3);
+    assert_eq!(source.reads.get(), 2);
 }
 
 #[test]
@@ -72,14 +72,14 @@ fn a_read_of_an_app_s_process_groups_takes_their_seconds_in_one_read() {
         .read_sealed_minute(&source, &name, &points, &points.readings())
         .unwrap();
 
-    assert_eq!(source.reads.get(), 3);
+    assert_eq!(source.reads.get(), 2);
 }
 
 #[test]
-fn a_ten_second_read_takes_the_summaries_in_one_read() {
+fn a_ten_second_read_takes_what_it_draws_in_one_read() {
     // Goal: a chart reaching back past sixteen minutes reads a minute file the disk no longer
     // caches in a fixed count of reads, however many lines, Apps and process groups it draws:
-    // the file's first, and one for the summaries of the ten-second spans it draws.
+    // the file's first, and one for what its groups and the whole Mac read in its seconds.
     // Method: record many Apps whose CPU time and memory change every second for a minute and
     // a half, seal the ended minute, and count the reads a ten-second read of the Mac's CPU, the
     // Apps under the Overview's four measures and one App's process groups under every measure
@@ -92,7 +92,7 @@ fn a_ten_second_read_takes_the_summaries_in_one_read() {
     let summaries = |id| {
         matches!(
             ids::column_of(id),
-            Some(ids::Column::GroupSummary { .. } | ids::Column::LineSummary { .. })
+            Some(ids::Column::GroupSums(_) | ids::Column::Machine(_))
         )
     };
     assert!(past_first_read(&bytes, summaries) > 1);
@@ -118,7 +118,7 @@ fn a_ten_second_read_takes_the_summaries_in_one_read() {
 const OVERVIEW_MEASURES: [usize; 4] = [0, 1, 2, 3];
 
 /// The programs of a recording of many Apps.
-const PROGRAMS: usize = 600;
+const PROGRAMS: usize = 2_000;
 
 /// The bytes and name of the first minute file of a recording in `scratch` of `PROGRAMS`
 /// programs, each an App of its own, whose CPU time and resident memory read a value of their
@@ -135,7 +135,9 @@ fn minute_of_many_apps(scratch: &Scratch) -> (Vec<u8>, FileName) {
         |tick| {
             std::array::from_fn::<_, PROGRAMS, _>(|program| {
                 let program = u64::try_from(program).unwrap();
-                Ran::Using((tick * 2_654_435_761 + program * 40_503) % 1_000_000_007)
+                // One value tells nothing of the next, so no compression shortens them.
+                let value = (tick * 2_000 + program).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+                Ran::Using((value >> 32) % 1_000_000_007)
             })
         },
     );

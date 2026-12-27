@@ -11,8 +11,8 @@ use crate::ReadAt;
 use crate::ReadError;
 use crate::apps::{AppGrouping, KeyKind};
 use crate::level::Level;
-use crate::minute::members::SelectedStatuses;
-use crate::minute::{MinuteFile, OwnerRows, RowReadings, SpanTotals, ids};
+use crate::minute::ids::Column;
+use crate::minute::{MinuteFile, OwnerRows, RowReadings, SpanTotals};
 use crate::names::FileName;
 use crate::open_file::DecodedFile;
 use crate::period::{Period, PeriodFile};
@@ -62,11 +62,34 @@ impl FileDecoder {
         points: &Points,
         readings: &[u16],
     ) -> Result<Points, ReadError> {
+        let mut minute = self.read_sealed_minute_at(file, (name, points, readings), None)?;
+        self.read_rows_minute(file, points, &mut minute)?;
+        Ok(minute)
+    }
+
+    /// The same, without what only the rows of the file answer. The owners are those of its
+    /// seconds, or over the spans of `level`, for a read of spans whose retention period keeps
+    /// every tick of the file.
+    pub(super) fn read_sealed_minute_at(
+        &mut self,
+        file: &(impl ReadAt + ?Sized),
+        (name, points, readings): (&FileName, &Points, &[u16]),
+        level: Option<Level>,
+    ) -> Result<Points, ReadError> {
         self.minute.reread(file)?;
         name.minute_check(self.minute.header())?;
-        let mut refused = self
-            .minute
-            .decode_machine(file, &mut self.decoded, readings)?;
+        let asked = points.asked();
+        let measures: Vec<usize> = (asked.saved())
+            .flat_map(|(question, _)| question.measures().iter().copied())
+            .collect();
+        let of_owners = |column| match column {
+            Column::GroupNames | Column::GroupMembers => !measures.is_empty(),
+            Column::GroupSums(measure) => measures.contains(&measure),
+            _ => false,
+        };
+        let decoded = &mut self.decoded;
+        let mut refused =
+            (self.minute).decode_machine_beside(file, decoded, readings, of_owners)?;
         super::sealed_clock(&mut self.decoded, self.minute.header().stamp)?;
         let labelled = points.labelled();
         if !labelled.is_empty() {
@@ -83,23 +106,19 @@ impl FileDecoder {
             &refused,
             self.decoded.tables.retention_offset_ns,
         )?;
-        let asked = points.asked();
-        self.minute.load(file, &saved_columns(asked))?;
         for (question, owners) in asked.saved() {
-            // The measures of one App's owners take the members column once together. A read of
-            // every App streams it, since those statuses are the whole minute's.
-            let mut shared = question.shares_statuses().then(SelectedStatuses::default);
             for ranking in Question::rankings(question) {
-                let kept_from = points.kept_from;
                 let ranked = (ranking, owners);
-                let mut read = self.read_owners_minute(file, ranked, kept_from, shared.as_mut());
+                let mut read = match level {
+                    None => self.read_owners_minute(file, ranked, points.kept_from),
+                    Some(level) => self.read_owners_minute_spans(file, ranked, level),
+                };
                 if let Ok(owners) = &mut read {
                     owners.share_keys(minute.owners.last().map(Arc::as_ref));
                 }
                 minute.owners_take(ranking, read)?;
             }
         }
-        self.read_rows_minute(file, points, &mut minute)?;
         Ok(minute)
     }
 
@@ -234,20 +253,6 @@ pub(super) struct QuestionRows {
     /// Under each of the question's measures, the summary of each owner, by its index in `keys`,
     /// over each span it had a member in, none under a measure whose readings failed their checks.
     pub(super) rankings: Vec<Option<Vec<(u32, u64, AppSummary)>>>,
-}
-
-/// The ids of the columns of a minute file that hold the seconds of the owners the files keep sums
-/// of, under each measure `asked` ranks them under.
-fn saved_columns(asked: Asked<'_>) -> Vec<u64> {
-    let measures: Vec<usize> = (asked.saved())
-        .flat_map(|(question, _)| question.measures().iter().copied())
-        .collect();
-    if measures.is_empty() {
-        return Vec::new();
-    }
-    let mut columns = vec![ids::APPS, ids::GROUPS, crate::minute::members::MEMBERS];
-    columns.extend(measures.into_iter().map(ids::group_seconds));
-    columns
 }
 
 /// The owners each ranking of `asked` asks of the rows `decoded` holds of an open file, grouped

@@ -1,18 +1,28 @@
 //! The minute file (docs/recording-format.md, The minute file): one run's part of one wall
-//! minute, sealed from its open file, one column per series and reading, with the six ten-second
-//! summaries a page draws older readings from.
+//! minute, sealed from its open file, one column for each reading and each table. Nearly every
+//! column is a list of codes most of which are zero, since most of what a Mac reads in a second
+//! is what it read the second before.
 use crate::Refusal;
 use crate::convert::u32_from_u64;
 use crate::machine::Kind;
 use crate::second::{Attribution, COALITION_READINGS, PROCESS_READINGS, Usage};
 use crate::summary::{AppSecond, MEASURES};
 
+mod change;
 mod decode;
 mod encode;
-mod hour_members;
+mod events;
+mod hour;
+mod machine;
 pub(crate) mod members;
+mod names;
+mod older;
+mod processes;
+mod rows;
+mod status;
 #[cfg(test)]
 mod tests;
+mod values;
 mod whole;
 
 /// Larger process detail reads use the reusable column buffers instead.
@@ -20,14 +30,36 @@ pub(crate) const DETAIL_PREFETCH_BYTES_MAX: u64 = 8 * 1_024 * 1_024;
 
 pub use decode::{MinuteFile, MinuteHeader};
 pub use encode::MinuteEncoder;
+pub use members::Observed;
+pub use older::{OLDER_MAGIC, ids as older_ids};
+pub use rows::RowKind;
 pub(crate) use whole::{OwnerRows, RowReadings};
 
-pub const MINUTE_MAGIC: [u8; 8] = *b"FDMINUT4";
-/// The values of a process in a minute's process table: pid, unique id, pid version, start and
-/// program.
-pub const PROCESS_FIELDS: usize = 5;
-/// The values of an event in a minute's event column: second, number, process, kind, coalition
-/// and how it was noticed.
+pub const MINUTE_MAGIC: [u8; 8] = *b"FDMINUT5";
+
+/// The columns a minute file holds: those this version seals, or those Flightdeck 0.8.17 and
+/// before sealed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Format {
+    #[default]
+    Current,
+    Older,
+}
+
+impl Format {
+    /// What the column `id` of a file of this format holds, none for an id the format has not. An
+    /// older file's tables of names, of which it has three, count as the one that took their
+    /// place, and each of its whole-Mac series as a column of its reading.
+    fn column_of(self, id: u64) -> Option<ids::Column> {
+        match self {
+            Self::Current => ids::column_of(id),
+            Self::Older => older_ids::column_of(id),
+        }
+    }
+}
+
+/// The values of an event in an older minute's event column: second, number, process, kind,
+/// coalition and how it was noticed.
 pub const EVENT_FIELDS: usize = 6;
 /// The gap to a process row, six byte counts and a partial flag.
 const NETWORK_FIELDS: usize = 8;
@@ -44,117 +76,91 @@ const _: () =
     assert!(crate::bounds::EVENTS_MAX * EVENT_BYTES_MAX <= crate::bounds::COLUMN_BYTES_MAX);
 /// The ten-second spans of a minute.
 pub const SPANS: usize = 6;
-/// The 64-bit words of the bitmap of a file's seconds that each process group's seconds start
-/// with, each a varint, the low bits first.
-pub(crate) const SECONDS_BITMAP_WORDS: usize = 2;
-const _: () = assert!(crate::bounds::SECONDS_MAX <= SECONDS_BITMAP_WORDS * 64);
 const SECOND_NS: u64 = 1_000_000_000;
 
 /// The ids of a file's columns. The top byte is the column's group and the rest its place in
-/// it, so the columns one page reads lie next to each other. The App tables and the summaries
-/// come first, right after the header, so a page of an hour or more reads them in one read and
-/// never reads past them into seconds it does not draw.
+/// it, so the columns one page reads lie next to each other. The seconds and what the process
+/// groups read in them come first, right after the header, so a chart by App reads them in one
+/// read.
 pub mod ids {
+    use super::RowKind;
     use crate::convert::u64_from_usize;
-    use crate::second::{COALITION_READINGS, PROCESS_READINGS, Series};
-    use crate::summary::{LineForm, MEASURES};
+    use crate::second::{COALITION_READINGS, PROCESS_READINGS};
+    use crate::summary::MEASURES;
 
-    pub const APPS: u64 = 1 << 56;
-    pub const GROUPS: u64 = (1 << 56) | 1;
-    pub const MEMBERS: u64 = super::members::MEMBERS;
-    pub const LINE_COUNTS: u64 = crate::lines::counts::MINUTE_COUNTS;
     pub const SECONDS: u64 = 5 << 56;
-    pub const PROGRAMS: u64 = 6 << 56;
-    pub const PROCESSES: u64 = (6 << 56) | 1;
-    pub const COALITIONS: u64 = (6 << 56) | 2;
     pub const LABELS: u64 = (6 << 56) | 3;
-    /// Each coalition's program, in a minute that counts one's totals for an App.
-    pub const COALITION_PROGRAMS: u64 = (6 << 56) | 4;
-    /// The group of the whole-Mac series' columns.
-    pub const MACHINE: u64 = 7 << 56;
-    pub const PROCESS_PRESENCE: u64 = 8 << 56;
-    pub const PROCESS_ABSENCES: u64 = PROCESS_PRESENCE | (2 << 16);
-    pub const PROCESS_ATTRIBUTION: u64 = (8 << 56) | (3 << 16);
-    pub const PROCESS_NETWORK: u64 = PROCESS_PRESENCE | (4 << 16);
-    pub const COALITION_PRESENCE: u64 = 9 << 56;
-    pub const COALITION_ABSENCES: u64 = COALITION_PRESENCE | (2 << 16);
-    pub const EVENTS: u64 = 10 << 56;
-    const TEN_SECONDS: u64 = 1 << 32;
+    pub const PROCESS_NETWORK: u64 = (8 << 56) | (4 << 16);
+    pub const GROUP_NAMES: u64 = 11 << 56;
+    pub const GROUP_MEMBERS: u64 = (11 << 56) | 1;
+    pub const PROCESSES: u64 = 13 << 56;
+    pub const EVENTS: u64 = (13 << 56) | 3;
+    /// The evidence of the exits that have some, in a minute with one.
+    pub const EXITS: u64 = (13 << 56) | 4;
+    pub const COALITIONS: u64 = 14 << 56;
+    const VALUES: u64 = 1 << 32;
 
+    /// What each process group read under measure `measure` in each second.
     #[must_use]
-    pub fn app_summary(measure: usize) -> u64 {
+    pub fn group_sums(measure: usize) -> u64 {
         assert!(measure < MEASURES.len());
-        (2 << 56) | TEN_SECONDS | u64_from_usize(measure)
+        (11 << 56) | VALUES | u64_from_usize(measure)
     }
 
-    /// The column of each process group's seconds under measure `measure`, which lies right
-    /// after the seconds column, so a chart by App or by process reads both in one read.
+    /// Every instance of whole-Mac reading `reading`.
     #[must_use]
-    pub fn group_seconds(measure: usize) -> u64 {
-        assert!(measure < MEASURES.len());
-        SECONDS | (2 << 16) | u64_from_usize(measure)
+    pub fn machine(reading: u16) -> u64 {
+        (12 << 56) | u64::from(reading)
     }
 
-    #[must_use]
-    pub fn group_summary(measure: usize) -> u64 {
-        assert!(measure < MEASURES.len());
-        (3 << 56) | TEN_SECONDS | u64_from_usize(measure)
+    /// The table of the owners of `kind`, whose other columns follow it.
+    fn table(kind: RowKind) -> u64 {
+        match kind {
+            RowKind::Process => PROCESSES,
+            RowKind::Coalition => COALITIONS,
+        }
     }
 
-    /// The column of the summaries of line `code` of `crate::lines` in the form `form`.
+    /// The seconds each owner of `kind` has a row in.
     #[must_use]
-    pub fn line_summary(form: LineForm, code: u16) -> u64 {
-        let section = match form {
-            LineForm::First => 1,
-            LineForm::Sum => 2,
+    pub fn row_seconds(kind: RowKind) -> u64 {
+        table(kind) | 1
+    }
+
+    /// What each row of `kind` withholds.
+    #[must_use]
+    pub fn row_statuses(kind: RowKind) -> u64 {
+        table(kind) | 2
+    }
+
+    /// The values of reading `reading` of each row of `kind`.
+    #[must_use]
+    pub fn row_values(kind: RowKind, reading: usize) -> u64 {
+        let readings = match kind {
+            RowKind::Process => PROCESS_READINGS,
+            RowKind::Coalition => COALITION_READINGS,
         };
-        (4 << 56) | TEN_SECONDS | (section << 16) | u64::from(code)
-    }
-
-    #[must_use]
-    pub fn machine(series: Series) -> u64 {
-        MACHINE | (u64::from(series.reading) << 32) | u64::from(series.instance)
-    }
-
-    #[must_use]
-    pub fn process_values(reading: usize) -> u64 {
-        assert!(reading < PROCESS_READINGS);
-        PROCESS_PRESENCE | (1 << 16) | u64_from_usize(reading)
-    }
-
-    #[must_use]
-    pub fn coalition_values(reading: usize) -> u64 {
-        assert!(reading < COALITION_READINGS);
-        COALITION_PRESENCE | (1 << 16) | u64_from_usize(reading)
+        assert!(reading < readings);
+        table(kind) | VALUES | u64_from_usize(reading)
     }
 
     /// What a minute file's column holds, as its id names it.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum Column {
-        Apps,
-        Groups,
-        Members,
-        LineCounts,
-        AppSummary { measure: usize },
-        GroupSummary { measure: usize },
-        LineSummary { form: LineForm, code: u16 },
         Seconds,
-        GroupSeconds(usize),
-        Programs,
-        Processes,
-        Coalitions,
-        CoalitionPrograms,
         Labels,
-        Machine(Series),
-        ProcessPresence,
-        ProcessValues(usize),
-        ProcessAbsences,
-        ProcessAttribution,
         ProcessNetwork,
-        CoalitionPresence,
-        CoalitionValues(usize),
-        CoalitionAbsences,
+        GroupNames,
+        GroupMembers,
+        GroupSums(usize),
+        Machine(u16),
+        Processes,
         Events,
+        Exits,
+        Coalitions,
+        RowSeconds(RowKind),
+        RowStatuses(RowKind),
+        RowValues(RowKind, usize),
     }
 
     /// The column `id` names, found among the ids the functions above make, so a change to how
@@ -162,64 +168,41 @@ pub mod ids {
     #[must_use]
     pub fn column_of(id: u64) -> Option<Column> {
         let fixed = [
-            (APPS, Column::Apps),
-            (GROUPS, Column::Groups),
-            (MEMBERS, Column::Members),
-            (LINE_COUNTS, Column::LineCounts),
             (SECONDS, Column::Seconds),
-            (PROGRAMS, Column::Programs),
-            (PROCESSES, Column::Processes),
-            (COALITIONS, Column::Coalitions),
-            (COALITION_PROGRAMS, Column::CoalitionPrograms),
             (LABELS, Column::Labels),
-            (PROCESS_PRESENCE, Column::ProcessPresence),
-            (PROCESS_ABSENCES, Column::ProcessAbsences),
-            (PROCESS_ATTRIBUTION, Column::ProcessAttribution),
             (PROCESS_NETWORK, Column::ProcessNetwork),
-            (COALITION_PRESENCE, Column::CoalitionPresence),
-            (COALITION_ABSENCES, Column::CoalitionAbsences),
+            (GROUP_NAMES, Column::GroupNames),
+            (GROUP_MEMBERS, Column::GroupMembers),
+            (PROCESSES, Column::Processes),
             (EVENTS, Column::Events),
+            (EXITS, Column::Exits),
+            (COALITIONS, Column::Coalitions),
         ];
         if let Some(&(_, column)) = fixed.iter().find(|&&(fixed_id, _)| fixed_id == id) {
             return Some(column);
         }
-        let process = (0..PROCESS_READINGS).find(|&reading| process_values(reading) == id);
-        let coalition = (0..COALITION_READINGS).find(|&reading| coalition_values(reading) == id);
-        let group = (0..MEASURES.len()).find(|&measure| group_seconds(measure) == id);
-        process
-            .map(Column::ProcessValues)
-            .or_else(|| coalition.map(Column::CoalitionValues))
-            .or_else(|| group.map(Column::GroupSeconds))
-            .or_else(|| summary_of(id))
-            .or_else(|| machine_of(id))
-    }
-
-    /// The ten-second summary column `id` names.
-    fn summary_of(id: u64) -> Option<Column> {
-        for measure in 0..MEASURES.len() {
-            if app_summary(measure) == id {
-                return Some(Column::AppSummary { measure });
-            }
-
-            if group_summary(measure) == id {
-                return Some(Column::GroupSummary { measure });
-            }
+        let reading = u16::try_from(id & 0xFFFF).ok()?;
+        if machine(reading) == id {
+            return Some(Column::Machine(reading));
         }
-
-        let code = u16::try_from(id & 0xFFFF).ok()?;
-        LineForm::ALL
-            .into_iter()
-            .find(|&form| line_summary(form, code) == id)
-            .map(|form| Column::LineSummary { form, code })
-    }
-
-    /// The whole-Mac series column `id` names.
-    fn machine_of(id: u64) -> Option<Column> {
-        let series = Series {
-            reading: u16::try_from((id >> 32) & 0xFFFF).ok()?,
-            instance: u32::try_from(id & 0xFFFF_FFFF).ok()?,
-        };
-        (machine(series) == id).then_some(Column::Machine(series))
+        if let Some(measure) = (0..MEASURES.len()).find(|&measure| group_sums(measure) == id) {
+            return Some(Column::GroupSums(measure));
+        }
+        [
+            (RowKind::Process, PROCESS_READINGS),
+            (RowKind::Coalition, COALITION_READINGS),
+        ]
+        .into_iter()
+        .find_map(|(kind, readings)| {
+            if row_seconds(kind) == id {
+                return Some(Column::RowSeconds(kind));
+            }
+            if row_statuses(kind) == id {
+                return Some(Column::RowStatuses(kind));
+            }
+            let reading = (0..readings).find(|&reading| row_values(kind, reading) == id)?;
+            Some(Column::RowValues(kind, reading))
+        })
     }
 }
 
@@ -250,28 +233,11 @@ pub fn minute_offset(wall_ns: u64) -> u32 {
     u32_from_u64(wall_ns / SECOND_NS % 60)
 }
 
-/// The columns besides the whole-Mac series and summaries, which the encoder writes whatever
-/// the minute holds: the seconds; the programs, processes, coalitions, labels, Apps and process
-/// groups; each process reading's values and absences, the presence bitmaps and the
-/// attributions; each coalition reading's values and absences and their bitmaps; the events; a
-/// column of each measure over the Apps and over the groups; and a column of each process
-/// group's seconds of every measure.
-const SECONDS_COLUMNS: usize = 1;
-const TABLE_COLUMNS: usize = 6;
-const PROCESS_COLUMNS: usize = PROCESS_READINGS + 3;
-const COALITION_COLUMNS: usize = COALITION_READINGS + 2;
-const EVENT_COLUMNS: usize = 1;
-/// The App and process group summary columns, Apps' measures then groups'.
-const APP_SUMMARY_COLUMNS: usize = 2 * MEASURES.len();
-const GROUP_SECONDS_COLUMNS: usize = MEASURES.len();
-const FIXED_COLUMNS: usize = SECONDS_COLUMNS
-    + TABLE_COLUMNS
-    + PROCESS_COLUMNS
-    + COALITION_COLUMNS
-    + EVENT_COLUMNS
-    + APP_SUMMARY_COLUMNS
-    + GROUP_SECONDS_COLUMNS
-    + 2; // The member statuses and line counts shared by all measures.
+/// The columns the encoder writes whatever the minute holds: the seconds, the labels, the names
+/// and the members of the process groups and what those read under each measure; the tables of the
+/// processes and the coalitions, the seconds and the statuses of the rows of each and each
+/// reading's values; and the events.
+const FIXED_COLUMNS: usize = 4 + MEASURES.len() + 2 * 3 + PROCESS_READINGS + COALITION_READINGS + 1;
 
 /// Adds one member's value under `measure` to its App's second: known where every reading the
 /// measure sums is present and, for a rate, where the App takes the member's changes. Refuses a

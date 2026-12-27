@@ -155,106 +155,13 @@ impl<N> LineSummary<N> {
     }
 }
 
-/// What a column keeps of each span of a line.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LineForm {
-    /// The count and the sum of its readings and the highest.
-    Sum,
-    /// The first and the highest, as every file sealed by Flightdeck 0.7.3 or before it keeps.
-    First,
-}
-
-impl LineForm {
-    /// The form a seal writes, then the one only older files hold.
-    pub const ALL: [Self; 2] = [Self::Sum, Self::First];
-
-    /// Decodes a line's summary over a span of `seconds` seconds, and how many values it takes.
-    pub fn decode(
-        self,
-        cursor: &mut Cursor<'_>,
-        seconds: u64,
-    ) -> Result<(LineSummary, usize), Refusal> {
-        let (summary, values) = match self {
-            Self::Sum => line_summary_decode(cursor)?,
-            Self::First => line_summary_decode_first(cursor, seconds)?,
-        };
-        if summary.count > seconds || (summary.count > 0) != summary.high.is_some() {
-            return Err(Refusal);
-        }
-        let finite = summary.sum.is_finite() && summary.high.is_none_or(|h| h.value.is_finite());
-        if finite {
-            Ok((summary, values))
-        } else {
-            Err(Refusal)
-        }
-    }
-}
-
-/// The most values a line's summary over one span takes in a column: the count and, where it is
-/// not zero, the sum, the highest and its name.
-pub const LINE_SUMMARY_VALUES_MAX: usize = 7;
-/// The most an older file's takes: a flag, then the first and the highest.
-const LINE_SUMMARY_FIRST_VALUES_MAX: usize = 1 + 2 * NAMED_VALUES;
-
-pub fn line_summary_encode(
-    summary: &LineSummary,
-    writer: &mut Writer<'_>,
-) -> Result<usize, Refusal> {
-    writer.unsigned(summary.count)?;
-    let Some(high) = summary.high else {
-        assert_eq!(summary.count, 0);
-        return Ok(1);
-    };
-    assert!(summary.count > 0);
-    writer.fixed_u64(summary.sum.to_bits())?;
-    writer.fixed_u64(high.value.to_bits())?;
-    name_encode(high.name, writer)?;
-    Ok(LINE_SUMMARY_VALUES_MAX)
-}
-
-fn line_summary_decode(cursor: &mut Cursor<'_>) -> Result<(LineSummary, usize), Refusal> {
-    let count = cursor.unsigned()?;
-    if count == 0 {
-        return Ok((LineSummary::default(), 1));
-    }
-    let sum = f64::from_bits(cursor.fixed_u64()?);
-    let value = f64::from_bits(cursor.fixed_u64()?);
-    let name = name_decode(cursor)?;
-    let high = Some(High { value, name });
-    Ok((LineSummary { count, sum, high }, LINE_SUMMARY_VALUES_MAX))
-}
-
-/// Decodes the first and the highest of a line over a span of `seconds` seconds. The file kept no
-/// sum, so each of the span's seconds counts as its first reading.
-fn line_summary_decode_first(
-    cursor: &mut Cursor<'_>,
-    seconds: u64,
-) -> Result<(LineSummary, usize), Refusal> {
-    match cursor.unsigned()? {
-        0 => return Ok((LineSummary::default(), 1)),
-        1 => {}
-        _ => return Err(Refusal),
-    }
-    let first = named_decode(cursor)?;
-    let high = named_decode(cursor)?;
-    let summary = LineSummary {
-        count: seconds,
-        sum: float(first.reading.value) * f64_from_u64(seconds),
-        high: Some(High {
-            value: float(high.reading.value),
-            name: high.name,
-        }),
-    };
-    Ok((summary, LINE_SUMMARY_FIRST_VALUES_MAX))
-}
-
-pub(crate) fn named_encode(named: Named, writer: &mut Writer<'_>) -> Result<(), Refusal> {
+fn named_encode(named: Named, writer: &mut Writer<'_>) -> Result<(), Refusal> {
     writer.signed(named.reading.value)?;
     writer.unsigned(named.reading.elapsed)?;
     name_encode(named.name, writer)
 }
 
-pub(crate) fn named_decode(cursor: &mut Cursor<'_>) -> Result<Named, Refusal> {
+fn named_decode(cursor: &mut Cursor<'_>) -> Result<Named, Refusal> {
     Ok(Named {
         reading: Reading {
             value: cursor.signed()?,

@@ -6,7 +6,7 @@ use super::super::question::Asked;
 use super::super::{By, Question};
 use crate::level::Level;
 use crate::minute::ids::{self, Column};
-use crate::minute::{MINUTE_MAGIC, MinuteFile};
+use crate::minute::{MINUTE_MAGIC, MinuteFile, RowKind};
 use crate::names::FileName;
 use crate::property_tests::{
     Random, column_file_mutated, column_files_swept, damaged, minute_file, survives,
@@ -67,7 +67,8 @@ fn a_minute_that_never_ran_a_process_answers_for_it_without_its_rows() {
     // processes are damaged and while the list of its processes is.
     let minute = minute_file();
     let (ran, never_ran) = (1, 2);
-    let values = |column: Option<Column>| matches!(column, Some(Column::ProcessValues(_)));
+    let values =
+        |column: Option<Column>| matches!(column, Some(Column::RowValues(RowKind::Process, _)));
     let processes = |column: Option<Column>| column == Some(Column::Processes);
 
     assert_eq!(owners_read(&damaged_where(&minute, values), ran), None);

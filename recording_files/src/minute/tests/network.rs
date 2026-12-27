@@ -125,8 +125,9 @@ fn network_data_requires_positive_elapsed_time() {
 
 #[test]
 fn network_data_cannot_point_to_an_unidentified_process() {
-    // Redirect the first row to the process with no unique ID, preserving the CRCs.
-    refuses_network(|values| values[0] = 1, |count| count);
+    // Redirect the row to the process with no unique ID, which the file stores first, preserving
+    // the CRCs.
+    refuses_network(|values| values[0] = 0, |count| count);
 }
 
 #[test]

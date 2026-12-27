@@ -145,7 +145,8 @@ pub fn sum_kept(value: i64, step: i64) -> i64 {
 }
 
 /// `summary` of measure number `measure` with its sum and its highest in the measure's steps. The
-/// sums of a file an older version wrote come to within a step for each file they are merged from.
+/// sums of a file an older version wrote come to within a step for each ten seconds they are merged
+/// from.
 #[must_use]
 pub fn summary_kept(summary: &AppSummary, measure: usize) -> AppSummary {
     let step = MEASURE_STEPS[measure];
@@ -188,8 +189,11 @@ pub fn line_value_kept(kept: u32) -> f64 {
     f64::from_bits(u64::from(kept).strict_shl(LINE_BITS_LEFT_OUT))
 }
 
-/// A temperature to a tenth of a degree, the last digit a page shows.
+/// A temperature to a tenth of a degree, the last digit a page shows, and to one tenth where it is
+/// less than half of one, since a zero is what a sensor that gave nothing reads. The recorder
+/// takes no reading at or below zero from a sensor.
 #[must_use]
 pub fn celsius_kept(celsius: f32) -> f32 {
-    (celsius * CELSIUS_STEPS).round() / CELSIUS_STEPS
+    assert!(celsius > 0.0);
+    (celsius * CELSIUS_STEPS).round().max(1.0) / CELSIUS_STEPS
 }

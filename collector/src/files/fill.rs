@@ -2365,9 +2365,14 @@ fn fill_machine_smc(machine: &mut MachineValues<'_>, reading: &crate::smc::SmcRe
         machine.gauge(detail::SENSOR_KEY, instance, key.map(u64::from));
     }
     machine.float(code("power_watts"), 0, reading.power_watts.map(f64::from));
-    machine.float(code("soc_celsius"), 0, reading.soc_celsius.map(f64::from));
-    machine.float(code("cpu_celsius"), 0, reading.cpu_celsius.map(f64::from));
-    machine.float(code("gpu_celsius"), 0, reading.gpu_celsius.map(f64::from));
+    for (name, hottest) in [
+        ("soc_celsius", reading.soc_celsius),
+        ("cpu_celsius", reading.cpu_celsius),
+        ("gpu_celsius", reading.gpu_celsius),
+    ] {
+        let kept = hottest.map(|celsius| f64::from(celsius_kept(celsius)));
+        machine.float(code(name), 0, kept);
+    }
     machine.gauge(detail::FANS_EXPECTED, 0, reading.fan_count.map(u64::from));
     for (fan, &rpm) in reading.fan_rpm.iter().enumerate() {
         machine.float(code("fan_rpm"), u32_of(fan), rpm.map(f64::from));

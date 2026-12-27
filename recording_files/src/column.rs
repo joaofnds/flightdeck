@@ -16,6 +16,7 @@ use crate::compression::{Compressor, Decompressor, StreamCompressor};
 use crate::convert::{u32_from_u64, u32_from_usize, u64_from_usize};
 use crate::crc::{crc32c, crc32c_append};
 use crate::read_at::ReadAt;
+use crate::sparse::codes_bytes_max;
 use crate::varint::{VARINT_BYTES_MAX, Writer};
 use crate::{ReadError, Refusal};
 
@@ -38,6 +39,8 @@ pub const FORM_SIGNED: u8 = 0;
 pub const FORM_UNSIGNED: u8 = 1;
 pub const FORM_NAMES: u8 = 2;
 pub(crate) const FORM_EVENTS: u8 = 3;
+/// Codes, most of them zero, a block after another as `crate::sparse` writes them.
+pub const FORM_CODES: u8 = 4;
 
 /// One entry of a column directory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -93,7 +96,7 @@ impl Entry {
     fn widest(&self) -> Option<usize> {
         let per_value = match self.form {
             FORM_SIGNED | FORM_UNSIGNED => VARINT_BYTES_MAX,
-            FORM_EVENTS if self.id == crate::minute::ids::EVENTS => {
+            FORM_EVENTS if self.id == crate::minute::older_ids::EVENTS => {
                 let fields = usize::try_from(self.value_count).ok()?;
                 if !fields.is_multiple_of(crate::minute::EVENT_FIELDS) {
                     return None;
@@ -103,6 +106,7 @@ impl Entry {
                     .checked_mul(crate::minute::EVENT_BYTES_MAX);
             }
             FORM_NAMES => 1 + 2 * (2 + NAME_BYTES_MAX) + 4 * VARINT_BYTES_MAX,
+            FORM_CODES => return codes_bytes_max(usize::try_from(self.value_count).ok()?),
             _ => return None,
         };
         usize::try_from(self.value_count)
@@ -715,6 +719,15 @@ impl ColumnFile {
         source: &(impl ReadAt + ?Sized),
         magic: [u8; 8],
     ) -> Result<(), ReadError> {
+        self.read_one_of(source, &[magic]).map(|_| ())
+    }
+
+    /// Reads as `read` does a file that starts with one of `magics`, and returns which.
+    pub(crate) fn read_one_of(
+        &mut self,
+        source: &(impl ReadAt + ?Sized),
+        magics: &[[u8; 8]],
+    ) -> Result<[u8; 8], ReadError> {
         self.fields.clear();
         self.entries.clear();
         self.first_length = 0;
@@ -735,7 +748,9 @@ impl ColumnFile {
             bytes.copy_from_slice(&prefix[start..start.strict_add(4)]);
             u32::from_le_bytes(bytes)
         };
-        if prefix[0..8] != magic || word(8) != CONTAINER_VERSION {
+        let magic = magics.iter().find(|magic| prefix[0..8] == magic[..]);
+        let magic = *magic.ok_or(Refusal)?;
+        if word(8) != CONTAINER_VERSION {
             return Err(ReadError::Refused);
         }
         let header_length = usize::try_from(word(12)).map_err(|_| Refusal)?;
@@ -757,7 +772,8 @@ impl ColumnFile {
         }
         self.first_length = first_length;
         self.length = length;
-        self.parse(header_end).map_err(ReadError::from)
+        self.parse(header_end)?;
+        Ok(magic)
     }
 
     fn parse(&mut self, header_end: usize) -> Result<(), Refusal> {

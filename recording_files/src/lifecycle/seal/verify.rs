@@ -3,6 +3,7 @@
 use std::fs::File;
 use std::io;
 
+use super::join::join;
 use crate::ReadError;
 use crate::bounds::PREFIX_BYTES;
 use crate::column::WriteAt;
@@ -112,22 +113,22 @@ impl Verification {
 
     /// Only startup takes this path. Materialize one exceptional pair within the format's
     /// row limits, then drop both before acquisition starts. A complete prefix wins a
-    /// disagreement. Never join rows from different identities or different tick boundaries.
+    /// disagreement.
     pub(super) fn joined(
         source: &File,
         existing: &File,
         reader: &mut OpenFileReader,
         tables: &OpenTables,
     ) -> io::Result<Option<Box<DecodedFile>>> {
-        let mut prefix = DecodedFile::for_recovery()?;
-        let recovered = reader.read(source, &mut prefix);
+        let mut held = Box::new(DecodedFile::for_recovery()?);
+        let recovered = reader.read(source, &mut held);
         if let Some(kind) = recovered.unreadable {
             return Err(kind.into());
         }
         if recovered.whole_length != tables.whole_length {
             return Err(io::ErrorKind::InvalidData.into());
         }
-        let mut full = Box::new(DecodedFile::for_recovery()?);
+        let mut full = DecodedFile::for_recovery()?;
         let decoded = MinuteFile::read(existing)
             .and_then(|mut minute| minute.decode_rows(existing, &mut full));
         match decoded {
@@ -135,34 +136,7 @@ impl Verification {
             Err(ReadError::Refused) => return Ok(None),
             Ok(()) => {}
         }
-        let a = &prefix.tables;
-        let b = &full.tables;
-        if a.run != b.run
-            || a.part != b.part
-            || a.wall_minute != b.wall_minute
-            || a.boot != b.boot
-            || a.facts != b.facts
-            || a.retention_offset_ns != b.retention_offset_ns
-            || !b.ticks.starts_with(&a.ticks)
-            || !b.programs.starts_with(&a.programs)
-            || !b.program_text.starts_with(&a.program_text)
-            || !b.processes.starts_with(&a.processes)
-            || !b.coalitions.starts_with(&a.coalitions)
-            || !b.labels.starts_with(&a.labels)
-            || !b.label_text.starts_with(&a.label_text)
-            || !full.seconds.starts_with(&prefix.seconds)
-        {
-            return Ok(None);
-        }
-        full.machine[..prefix.machine.len()].copy_from_slice(&prefix.machine);
-        full.process_rows[..prefix.process_rows.len()].copy_from_slice(&prefix.process_rows);
-        let suffix = full
-            .network
-            .partition_point(|row| usize_from_u32(row.row) < prefix.process_rows.len());
-        full.network.splice(..suffix, prefix.network);
-        full.coalition_rows[..prefix.coalition_rows.len()].copy_from_slice(&prefix.coalition_rows);
-        full.events[..prefix.events.len()].copy_from_slice(&prefix.events);
-        Ok(Some(full))
+        Ok(join(&mut held, &full).is_ok().then_some(held))
     }
 
     fn checked(

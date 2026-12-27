@@ -13,7 +13,7 @@ use super::plan::Plan;
 use super::question::{Asked, Owners, Question};
 use super::{
     DayListing, FileDecoder, FileFacts, Gap, Losses, Minute, Points, Reader, ReadingName, Untaken,
-    facts_newer, minute_seconds, of_file_facts,
+    facts_newer, minute_seconds,
 };
 use crate::Refusal;
 use crate::convert::{u64_from_usize, usize_from_u32};
@@ -22,11 +22,9 @@ use crate::level::Level;
 use crate::lines::counts::{self, Count};
 use crate::lines::{Line, LineCode};
 
-use crate::minute::ids;
-use crate::minute::members::SelectedStatuses;
 use crate::names::FileName;
 use crate::period::{Period, PeriodFile, Source};
-use crate::summary::{LineForm, LineSummary, Name};
+use crate::summary::{LineSummary, Name};
 use crate::{ReadAt, ReadError};
 
 mod rows;
@@ -140,7 +138,9 @@ impl Spans {
         let ticks = std::mem::take(&mut self.ticks);
         let summaries = std::mem::take(&mut self.summaries);
 
-        FileOwners::fold_losses(&mut self.owners, self.seconds.start)?;
+        // A loss tied to a specific tick keeps its own identity.
+        let start = self.seconds.start;
+        FileOwners::fold_losses(&mut self.owners, |_, tick| tick.is_none().then_some(start))?;
         self.level = Level::Minute;
         self.take_machine(&ticks, &summaries)
     }
@@ -1018,105 +1018,46 @@ impl FileDecoder {
 }
 
 impl FileDecoder {
-    /// Takes the ten-second spans of the minute file `file`, named `name`, into `spans`.
+    /// Takes the ten-second spans of the minute file `file`, named `name`, into `spans`, made from
+    /// its seconds.
     pub(super) fn read_summaries_minute(
         &mut self,
         file: &(impl ReadAt + ?Sized),
         name: &FileName,
         spans: &mut Spans,
     ) -> Result<(), ReadError> {
-        match self.minute_spans(file, name, spans) {
-            Ok(()) => return Ok(()),
-            Err(ReadError::Refused) => {}
-            Err(error) => return Err(error),
-        }
         let request = Points {
             questions: spans.questions.clone(),
             kept_from: spans.kept_from,
             ..Points::new(&spans.lines)
         };
-        let mut seconds = self.read_sealed_minute(file, name, &request, &request.readings())?;
-        for owner in &mut seconds.owners {
-            // The decoder just created this minute and has not cached any of its rows.
-            Arc::get_mut(owner).ok_or(Refusal)?.reduce(spans.level)?;
-        }
-        *spans = Spans::of(spans.level, spans.seconds.clone(), request.asked());
-        spans.kept_from = request.kept_from;
+        let readings = request.readings();
+        let whole = spans.kept_from == 0 || {
+            self.minute.reread(file)?;
+            self.minute.oldest_stamp(file)? >= spans.kept_from
+        };
+        let mut seconds = if whole {
+            self.read_sealed_minute_at(file, (name, &request, &readings), Some(spans.level))?
+        } else {
+            // The rows of a minute the retention period cuts are read with its seconds, which say
+            // which ticks it keeps.
+            let mut seconds = self.read_sealed_minute(file, name, &request, &readings)?;
+            for owner in &mut seconds.owners {
+                // The decoder just created this minute and has not cached any of its rows.
+                Arc::get_mut(owner).ok_or(Refusal)?.reduce(spans.level)?;
+            }
+            spans.rows = spans.seconds.clone();
+            seconds
+        };
+        // A process macOS refuses is a loss in every second, and a span says how many it had.
+        let width = spans.level.span_seconds();
+        FileOwners::fold_losses(&mut seconds.owners, |second, _| {
+            Some(second.strict_sub(second.strict_rem(width)))
+        })?;
         spans.first_stamp = seconds.first_stamp;
         spans.add_seconds(&seconds)?;
-        spans.rows = spans.seconds.clone();
         Ok(())
     }
-
-    fn minute_spans(
-        &mut self,
-        file: &(impl ReadAt + ?Sized),
-        name: &FileName,
-        spans: &mut Spans,
-    ) -> Result<(), ReadError> {
-        self.minute.reread(file)?;
-        name.minute_check(self.minute.header())?;
-        if spans.kept_from > 0 {
-            spans.first_stamp = self.minute.oldest_stamp(file)?;
-            if spans.first_stamp < spans.kept_from {
-                return Err(ReadError::Refused);
-            }
-        }
-        let header = self.minute.header();
-        let minute = (header.wall_minute, header.run, header.part);
-        facts_newer(&mut spans.facts, &(minute, of_file_facts(&header.facts)?));
-        let (seconds, run) = (minute_seconds(header.wall_minute), header.run);
-        spans.add_totals(seconds.start, &header.spans[..crate::minute::SPANS]);
-        let minute = &mut self.minute;
-        minute.load(file, &summaries_minute_columns(spans.asked()))?;
-        let mut sources = Vec::new();
-        Source::collect(minute, file, 0, &mut sources, crate::bounds::SECONDS_MAX)?;
-        summaries_take(
-            spans,
-            (seconds, Level::TenSeconds.span_seconds()),
-            |_| run,
-            |line, each| minute.summaries_each(file, line, each),
-        )?;
-        spans.counts_take(minute.column(file, counts::MINUTE_COUNTS)?, 10)?;
-        let mut read = Vec::new();
-        for (question, asked) in spans.asked().saved() {
-            let mut shared = question.shares_statuses().then(SelectedStatuses::default);
-            for ranking in Question::rankings(question) {
-                let owners =
-                    self.read_apps_spans_minute(file, (ranking, asked), shared.as_mut())?;
-                read.push(Arc::new(owners));
-            }
-        }
-        spans.owners.extend(read);
-        spans.verify(&sources, &[run])
-    }
-}
-
-/// The ids of the columns of a minute file that a ten-second read of `asked` decodes: the
-/// summaries of its lines, and the owners and their summaries under each measure it ranks owners
-/// under. Include the tick column so a peak must name one of the recorded seconds.
-fn summaries_minute_columns(asked: Asked<'_>) -> Vec<u64> {
-    let mut columns: Vec<u64> = LineForm::ALL
-        .into_iter()
-        .flat_map(|form| {
-            let lines = asked.lines.iter();
-            lines.map(move |line| ids::line_summary(form, line.code()))
-        })
-        .collect();
-    columns.extend([ids::SECONDS, counts::MINUTE_COUNTS]);
-    for (question, owners) in asked.saved() {
-        // A read of an App's process groups finds the App among the Apps first.
-        columns.extend([crate::minute::members::MEMBERS, ids::APPS]);
-        for &measure in question.measures() {
-            match owners {
-                Owners::Apps | Owners::App(_) => columns.push(ids::app_summary(measure)),
-                Owners::GroupsOf(_) | Owners::Programs => {
-                    columns.extend([ids::GROUPS, ids::group_summary(measure)]);
-                }
-            }
-        }
-    }
-    columns
 }
 
 /// Takes the lines of the spans of `level` of the hour or day file `reader` last read, `file`,

@@ -34,7 +34,7 @@ pub(in super::super) fn read_apps_spans_period(
     named: impl Fn(Name) -> bool,
 ) -> Result<FileOwners, ReadError> {
     let apps = reader.apps(file)?;
-    let AskedRows { keys, rows, .. } = owners_asked(apps, asked, |_| reader.groups(file))?;
+    let AskedRows { keys, rows } = owners_asked(apps, asked, |_| reader.groups(file))?;
     let period = reader.period();
     let start = reader.header().start.strict_mul(period.seconds());
     let totals = reader.header().totals(period, level).to_vec();

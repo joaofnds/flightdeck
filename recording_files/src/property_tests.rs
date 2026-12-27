@@ -14,11 +14,11 @@ use crate::column::ColumnFile;
 use crate::compression::{Compressor, Decompressor};
 use crate::crc::crc32c;
 use crate::lines::{CpuLevel, Line, LineCode};
-use crate::minute::ids::{self as minute_ids, Column};
-use crate::minute::{MINUTE_MAGIC, MinuteEncoder, MinuteFile};
+use crate::minute::ids::Column;
+use crate::minute::{MINUTE_MAGIC, MinuteEncoder, MinuteFile, OLDER_MAGIC};
 use crate::names::{day_of_date, minute_temp_name, period_temp_name, temporary_parse};
 use crate::open_file::{DecodedFile, OpenFileReader, OpenFileWriter, OpenHeader, OpenTables};
-use crate::period::{DayBuilder, HourBuilder, Period, PeriodFile, PeriodName};
+use crate::period::{DayBuilder, HourBuilder, LeftOut, Period, PeriodFile, PeriodName};
 use crate::second::{
     Absence, Attribution, EventKind, MachineValue, PROCESS_READINGS, PROGRAM_UNREAD,
     ProcessIdentity, RESIDENT_BYTES, Second, SecondCoalition, SecondEvent, SecondProcess, Tick,
@@ -27,8 +27,8 @@ use crate::second::{
 use crate::steps::TIME_STEP_NS;
 use crate::summary::MEASURES;
 use crate::test_files::{
-    FACTS_TWO_LEVELS, columns_of, columns_written, minute_with_header, period_with_header,
-    sealed_with_firsts,
+    EVERY_ITEM_OLDER, FACTS_TWO_LEVELS, columns_of, columns_written, magic_of, minute_with_header,
+    period_with_header,
 };
 use crate::varint::{Cursor, Writer};
 
@@ -75,16 +75,17 @@ const MINUTE: u64 = 29_000_000;
 
 /// A valid open file of twenty seconds of six processes, with every kind of item.
 fn open_file() -> Vec<u8> {
-    open_file_of(6)
+    open_file_of(MINUTE, 6)
 }
 
-/// A valid open file of twenty seconds of `processes` processes, with every kind of item and the
-/// readings of lines of one instance and of many, each counter growing from second to second.
-fn open_file_of(processes: u64) -> Vec<u8> {
+/// A valid open file of twenty seconds of wall minute `wall_minute` and `processes` processes, with
+/// every kind of item and the readings of lines of one instance and of many, each counter growing
+/// from second to second.
+fn open_file_of(wall_minute: u64, processes: u64) -> Vec<u8> {
     let header = OpenHeader {
         run: [3; 16],
         part: 1,
-        wall_minute: MINUTE,
+        wall_minute,
         boot: 2,
         retention_offset_ns: 0,
         facts: &FACTS_TWO_LEVELS,
@@ -97,7 +98,7 @@ fn open_file_of(processes: u64) -> Vec<u8> {
         second.clear();
         second.tick = Tick {
             tick: offset,
-            wall_ns: (MINUTE * 60 + offset * 2) * 1_000_000_000,
+            wall_ns: (wall_minute * 60 + offset * 2) * 1_000_000_000,
             continuous_ns: offset,
             awake_ns: offset,
             elapsed_ns: (offset > 0).then_some(2_000_000_000),
@@ -188,8 +189,13 @@ pub(crate) fn minute_file() -> Vec<u8> {
 /// A valid minute file of `processes` processes, which past a few hundred takes more than the
 /// 64 KiB of a reader's first read, so its columns come from loads.
 fn minute_file_of(processes: u64) -> Vec<u8> {
+    minute_file_at(MINUTE, processes)
+}
+
+/// `minute_file_of`, of wall minute `wall_minute`.
+fn minute_file_at(wall_minute: u64, processes: u64) -> Vec<u8> {
     let mut file = DecodedFile::new();
-    OpenFileReader::new().read(open_file_of(processes).as_slice(), &mut file);
+    OpenFileReader::new().read(open_file_of(wall_minute, processes).as_slice(), &mut file);
     let mut bytes = Vec::new();
     MinuteEncoder::new().encode(&file, 5, &mut bytes).unwrap();
     bytes
@@ -405,23 +411,10 @@ pub(crate) fn column_file_mutated(valid: &[u8], magic: [u8; 8], random: &mut Ran
 /// field's edge, or its value count one off, for a sweep that reaches every column's decoder,
 /// each with the id of the column it changed.
 pub(crate) fn column_files_swept(valid: &[u8], magic: [u8; 8]) -> Vec<(u64, Vec<u8>)> {
-    column_files_swept_of(valid, magic, |_| true)
-}
-
-/// The files `column_files_swept` makes from `valid` by changing a column whose id `wanted` takes.
-fn column_files_swept_of(
-    valid: &[u8],
-    magic: [u8; 8],
-    wanted: impl Fn(u64) -> bool,
-) -> Vec<(u64, Vec<u8>)> {
     let columns = columns_of(valid, magic);
     let mut files = Vec::new();
     for column in 0..columns.0.len() {
         let id = columns.0[column].id;
-        if !wanted(id) {
-            continue;
-        }
-
         for place in 0..columns.0[column].bytes.len().min(12) {
             for value in [0x00, 0x01, 0x7F, 0x80, 0xFF] {
                 let mut changed = columns.clone();
@@ -558,24 +551,8 @@ fn minute_readers(bytes: &[u8]) {
     if minute.decode_whole(bytes, &mut whole).is_ok() {
         decoded_valid(&whole);
     }
-    let lines: Vec<LineCode> = minute.line_codes().collect();
-    for line in [LineCode::of(1).unwrap()].into_iter().chain(lines) {
-        if let Ok(summaries) = minute.summaries(bytes, line) {
-            assert!(summaries.len() <= crate::lines::LINES_MAX);
-            for (instance, summaries) in &summaries {
-                summaries_valid(line, *instance, summaries);
-            }
-        }
-    }
     let apps = minute.apps(bytes).map_or(0, |apps| apps.len());
     let groups = minute.groups(bytes, apps).map_or(0, |groups| groups.len());
-    for measure in 0..MEASURES.len() {
-        for (owners, by_group) in [(apps, false), (groups, true)] {
-            if let Ok(summaries) = minute.app_summaries(bytes, (measure, by_group), owners) {
-                assert_eq!(summaries.len(), owners);
-            }
-        }
-    }
     for measure in 0..MEASURES.len() {
         group_seconds_valid(&mut minute, bytes, (measure, groups), &ids);
     }
@@ -607,7 +584,7 @@ fn group_seconds_valid(
 /// The seconds a read of the process groups' seconds under measure `measure` hands back for the
 /// rows `rows` of `groups` groups, each checked against what a seal writes, and none where the
 /// read refused the column. A refused column is an outcome the property allows, and a panic is
-/// not, but a refused column hands back no second.
+/// not.
 fn group_seconds_handed(
     minute: &mut MinuteFile,
     bytes: &[u8],
@@ -617,45 +594,41 @@ fn group_seconds_handed(
 ) -> Option<Vec<(usize, usize, crate::summary::AppSecond)>> {
     let seconds = minute.header().seconds;
     let mut handed = Vec::new();
-    let each = |group: usize, second: usize, one: crate::summary::AppSecond| {
+    let each = |group: usize, second: usize, one: &crate::minute::Observed| {
+        let one = one.second;
         let members = u64::from(one.known) + u64::from(one.unknown);
         assert!(rows.contains(&group));
         assert!(second < seconds);
         assert!(members >= 1);
-        assert!(members <= u64::try_from(crate::bounds::SECOND_PROCESSES_MAX).unwrap());
+        assert!(members <= u64::try_from(crate::bounds::SECOND_MEMBERS_MAX).unwrap());
         assert!(one.known_sum.unsigned_abs() <= crate::bounds::MINUTE_SUM_MAX);
         if one.known == 0 {
             assert_eq!(one.known_sum, 0);
         }
         handed.push((group, second, one));
+        Ok(())
     };
-    if minute
-        .group_seconds_rows(bytes, measure, groups, rows.clone(), each)
-        .is_err()
-    {
-        assert!(handed.is_empty());
-        return None;
-    }
+    minute
+        .group_seconds_each(bytes, (measure, groups), rows.clone(), each)
+        .ok()?;
 
-    assert!(ids.contains(&crate::minute::ids::group_seconds(measure)));
+    let sums = |&id: &u64| minute.column_of(id) == Some(Column::GroupSums(measure));
+    assert!(ids.iter().any(sums));
     Some(handed)
 }
 
-/// Checks that summaries a reader hands back of `line` are of an instance it has, and that each
-/// one's mean and highest are finite and none lacks one of the two.
-fn summaries_valid(line: LineCode, instance: u32, summaries: &[crate::summary::LineSummary]) {
+/// Checks that a summary a reader hands back of `line` is of an instance it has, and that its mean
+/// and highest are finite and neither lacks the other.
+fn summary_valid(line: LineCode, instance: u32, summary: &crate::summary::LineSummary) {
     assert!(line.has(instance));
-    for summary in summaries {
-        assert_eq!(summary.mean().is_some(), summary.high.is_some());
-        assert!(summary.mean().is_none_or(f64::is_finite));
-        assert!(summary.high.is_none_or(|high| high.value.is_finite()));
-    }
+    assert_eq!(summary.mean().is_some(), summary.high.is_some());
+    assert!(summary.mean().is_none_or(f64::is_finite));
+    assert!(summary.high.is_none_or(|high| high.value.is_finite()));
 }
 
 /// Reads a minute file as a chart's read does, through `minute`, the reader the files before it
 /// went through: the whole-Mac values of two of the file's readings and its labels, of which a
-/// refusal leaves none, and each whole-Mac summary handed one at a time, which must be what the
-/// decoder of a whole column gives.
+/// refusal leaves none.
 fn minute_read_path(minute: &mut MinuteFile, bytes: &[u8]) {
     if minute.reread(bytes).is_err() {
         return;
@@ -676,24 +649,45 @@ fn minute_read_path(minute: &mut MinuteFile, bytes: &[u8]) {
             assert!(file.tables.label_text.is_empty());
         }
     }
-    let lines: Vec<LineCode> = minute.line_codes().collect();
+}
+
+/// Reads a minute file as the build of an hour does, through `minute`, the reader the builds before
+/// went through: the counts and the summaries of its lines, and the summaries of its Apps and its
+/// process groups under each measure.
+fn minute_hour_path(minute: &mut MinuteFile, bytes: &[u8]) {
+    minute.hour_begin();
+    if minute.input_read(0, bytes).is_err() {
+        return;
+    }
+    let mut lines = Vec::new();
+    let named = minute.hour_line_codes(bytes, |line| lines.push(line));
+    assert_eq!(minute.hour_counts(bytes).is_ok(), named.is_ok());
     for line in [LineCode::of(1).unwrap()].into_iter().chain(lines) {
-        let mut handed = Vec::new();
-        let each = minute.summaries_each(bytes, line, |instance, span, summary| {
-            handed.push((instance, span, *summary));
+        let read = minute.hour_lines_each(bytes, line, |instance, span, summary| {
+            assert!(span < crate::minute::SPANS);
+            summary_valid(line, instance, summary);
         });
-        let whole = minute.summaries(bytes, line).map(|summaries| {
-            summaries
-                .into_iter()
-                .flat_map(|(instance, spans)| {
-                    spans
-                        .into_iter()
-                        .enumerate()
-                        .map(move |(span, summary)| (instance, span, summary))
-                })
-                .collect::<Vec<_>>()
-        });
-        assert_eq!(each.map(|()| handed), whole);
+        assert_eq!(read.is_ok(), named.is_ok());
+    }
+    let apps = minute.apps(bytes).map_or(0, |apps| apps.len());
+    let groups = minute.groups(bytes, apps).map_or(0, |groups| groups.len());
+    for measure in 0..MEASURES.len() {
+        for (owners, by_group) in [(apps, false), (groups, true)] {
+            let rows = owners / 3..owners;
+            let each = |owner: usize, span: usize, summary: &crate::summary::AppSummary| {
+                assert!(rows.contains(&owner));
+                assert!(span < crate::minute::SPANS);
+                assert!(summary.sum.unsigned_abs() <= crate::bounds::MINUTE_SUM_MAX);
+            };
+            // A refusal is an outcome the property allows, and a panic is not.
+            let _read: Result<(), _> = minute.hour_owners_each(
+                bytes,
+                (measure, by_group),
+                (owners, rows.clone()),
+                |_| true,
+                each,
+            );
+        }
     }
 }
 
@@ -784,7 +778,9 @@ fn period_readers(period: Period, bytes: &[u8]) {
             if let Ok(summaries) = file.summaries(bytes, level, line) {
                 for (instance, summaries) in &summaries {
                     assert_eq!(summaries.len(), spans);
-                    summaries_valid(line, *instance, summaries);
+                    for summary in summaries {
+                        summary_valid(line, *instance, summary);
+                    }
                     for summary in summaries {
                         if let Some(high) = summary.high {
                             name_in_period(period, high.name, runs);
@@ -956,7 +952,7 @@ fn the_minute_file_readers_survive_any_bytes() {
     // Method: read random, cut, flipped and rewritten mutated files through every reader.
     let valid = minute_file();
     let mut random = Random(0x31A7);
-    let mut minute = MinuteFile::with_room();
+    let mut minute = MinuteFile::for_hour();
 
     for case in 0..CASES {
         let bytes = if random.below(2) == 0 {
@@ -968,6 +964,7 @@ fn the_minute_file_readers_survive_any_bytes() {
         survives(case, &bytes, |bytes| {
             minute_readers(bytes);
             minute_read_path(&mut minute, bytes);
+            minute_hour_path(&mut minute, bytes);
         });
     }
 }
@@ -979,12 +976,13 @@ fn the_minute_file_readers_survive_every_column_s_edge_values() {
     // Method: sweep the first bytes of every column through edge values, and every value count
     // one off, and read each file through every reader.
     let files = column_files_swept(&minute_file(), MINUTE_MAGIC);
-    let mut minute = MinuteFile::with_room();
+    let mut minute = MinuteFile::for_hour();
 
     for (case, (_, bytes)) in files.iter().enumerate() {
         survives(u64::try_from(case).unwrap(), bytes, |bytes| {
             minute_readers(bytes);
             minute_read_path(&mut minute, bytes);
+            minute_hour_path(&mut minute, bytes);
         });
     }
 }
@@ -1005,21 +1003,28 @@ fn the_day_file_readers_survive_any_bytes() {
 }
 
 #[test]
-fn the_readers_survive_every_edge_value_of_a_line_of_first_readings() {
-    // Goal: the decoder of the lines Flightdeck 0.7.3 and before sealed, which kept a first
-    // reading in place of a sum, refuses or reads values at a field's edge.
-    // Method: write a minute in that form, sweep the first bytes of each of its line columns
-    // through edge values, and every value count one off, and read each file.
-    let minute = sealed_with_firsts(&minute_file(), 7.0);
-    let minutes = column_files_swept_of(&minute, MINUTE_MAGIC, |id| {
-        matches!(minute_ids::column_of(id), Some(Column::LineSummary { .. }))
+fn the_readers_survive_any_bytes_of_an_older_minute_file() {
+    // Goal: the decoders of the files Flightdeck 0.8.17 and before sealed, which a recording keeps
+    // for as long as its retention period, refuse or read a crafted one, never panic.
+    // Method: sweep the first bytes of every column of such a file through edge values, and every
+    // value count one off, then cut, flip and rewrite it, and read each through every reader.
+    let files = column_files_swept(EVERY_ITEM_OLDER, OLDER_MAGIC);
+    let mut random = Random(0x01DE);
+    let damaged_files = (0..CASES / 4).map(|_| {
+        if random.below(2) == 0 {
+            damaged(EVERY_ITEM_OLDER, &mut random)
+        } else {
+            column_file_mutated(EVERY_ITEM_OLDER, OLDER_MAGIC, &mut random)
+        }
     });
-    let mut reader = MinuteFile::with_room();
+    let mut minute = MinuteFile::for_hour();
 
-    assert!(!minutes.is_empty());
-    for (case, (_, bytes)) in minutes.iter().enumerate() {
-        survives(u64::try_from(case).unwrap(), bytes, |bytes| {
-            minute_read_path(&mut reader, bytes);
+    let swept = files.into_iter().map(|(_, bytes)| bytes);
+    for (case, bytes) in swept.chain(damaged_files).enumerate() {
+        survives(u64::try_from(case).unwrap(), &bytes, |bytes| {
+            minute_readers(bytes);
+            minute_read_path(&mut minute, bytes);
+            minute_hour_path(&mut minute, bytes);
         });
     }
 }
@@ -1035,7 +1040,7 @@ fn the_readers_survive_files_past_their_first_read() {
     assert!(minute.len() > crate::bounds::FIRST_READ_BYTES);
     assert!(hour.len() > crate::bounds::FIRST_READ_BYTES);
     let mut random = Random(0xB16F);
-    let mut minute_reader = MinuteFile::with_room();
+    let mut minute_reader = MinuteFile::for_hour();
     let mut hour_reader = PeriodFile::with_room(Period::Hour);
 
     for case in 0..CASES / 40 {
@@ -1047,6 +1052,7 @@ fn the_readers_survive_files_past_their_first_read() {
         survives(case, &bytes, |bytes| {
             minute_readers(bytes);
             minute_read_path(&mut minute_reader, bytes);
+            minute_hour_path(&mut minute_reader, bytes);
         });
         let bytes = column_file_mutated(&hour, Period::Hour.magic(), &mut random);
         survives(case, &bytes, |bytes| {
@@ -1105,45 +1111,46 @@ fn the_hour_build_survives_any_minute_files() {
     // takes or fails, never a panic, and leaves out what fails its checks.
     // Method: build an hour of a valid minute and a damaged, rewritten or header-mutated copy of
     // another minute, and read the hour back.
-    let valid = minute_file();
-    let other = minute_with_header(&valid, |header| header.wall_minute += 1);
-    hour_build_survives(&valid, &other, 0x4B1D);
+    hour_build_survives(&minute_file(), &minute_file_at(MINUTE + 1, 6), 0x4B1D);
 }
 
 #[test]
-fn the_hour_build_survives_any_minute_files_of_first_readings() {
-    // Goal: as for any minute files, an hour's build over those Flightdeck 0.7.3 sealed, which
-    // kept a line's first reading in place of its sum.
+fn the_hour_build_survives_any_older_minute_files() {
+    // Goal: as for any minute files, an hour's build over those Flightdeck 0.8.17 sealed, which it
+    // rebuilds an hour of after an update.
     // Method: as for any minute files, with the damage done to a minute in that form.
-    let valid = minute_file();
-    let other = minute_with_header(&valid, |header| header.wall_minute += 1);
-    hour_build_survives(&valid, &sealed_with_firsts(&other, 7.0), 0x4F73);
+    let older = MinuteFile::read(EVERY_ITEM_OLDER).unwrap();
+    let wall_minute = older.header().wall_minute;
+    let beside = wall_minute ^ 1;
+    assert_eq!(beside / 60, wall_minute / 60);
+    hour_build_survives(&minute_file_at(beside, 6), EVERY_ITEM_OLDER, 0x4F73);
 }
 
 /// Builds an hour of `valid` and damaged copies of `other`, minute files of one hour, and reads
 /// each hour back.
 fn hour_build_survives(valid: &[u8], other: &[u8], seed: u64) {
+    let start = MinuteFile::read(valid).unwrap().header().wall_minute / 60;
     let mut random = Random(seed);
     let mut builder = HourBuilder::hour();
     let mut hour = Vec::new();
+    let name = PeriodName { start, stamp: 5 };
+    let left_out = builder.build(&[valid, other], name, &mut hour).unwrap();
+    assert_eq!(
+        left_out,
+        LeftOut::default(),
+        "the hour takes both as they were"
+    );
 
     for case in 0..CASES {
         let bytes = match random.below(3) {
             0 => damaged(other, &mut random),
-            1 => column_file_mutated(other, MINUTE_MAGIC, &mut random),
+            1 => column_file_mutated(other, magic_of(other), &mut random),
             _ => minute_header_mutated(other, &mut random),
         };
 
         survives(case, &bytes, |bytes| {
             hour.clear();
-            let built = builder.build(
-                &[valid, bytes],
-                PeriodName {
-                    start: MINUTE / 60,
-                    stamp: 5,
-                },
-                &mut hour,
-            );
+            let built = builder.build(&[valid, bytes], PeriodName { start, stamp: 5 }, &mut hour);
             assert!(built.is_ok(), "{built:?}");
             assert!(PeriodFile::read(hour.as_slice(), Period::Hour).is_ok());
         });
@@ -1217,11 +1224,10 @@ fn the_mutations_reach_past_the_crcs() {
 
 #[test]
 fn the_files_the_damage_starts_from_hold_lines_of_one_instance_and_of_many() {
-    // Goal: the damaged minute, hour and day files reach the decoder of the lines' summaries,
+    // Goal: the damaged hour and day files reach the decoder of the lines' summaries,
     // which only a file that holds them can, for a line of one instance and for lines of many.
     // Method: the line codes each valid file's summaries name, at every level, against the
     // codes of the CPU and fan lines its readings make.
-    let minute = minute_file();
     let hour = hour_file();
     let day = day_file();
     let expected: std::collections::BTreeSet<u16> = [
@@ -1241,10 +1247,7 @@ fn the_files_the_damage_starts_from_hold_lines_of_one_instance_and_of_many() {
             .map(LineCode::code)
             .collect::<std::collections::BTreeSet<u16>>()
     };
-    let mut held = vec![(
-        "minute".to_owned(),
-        line_codes(&mut MinuteFile::read(minute.as_slice()).unwrap().line_codes()),
-    )];
+    let mut held = Vec::new();
     for (period, bytes) in [(Period::Hour, &hour), (Period::Day, &day)] {
         let file = PeriodFile::read(bytes.as_slice(), period).unwrap();
         for &level in period.levels() {

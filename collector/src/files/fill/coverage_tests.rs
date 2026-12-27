@@ -1,6 +1,6 @@
 use super::*;
 use recording_files::bounds::MACHINE_VALUES_PER_SECOND_MAX;
-use recording_files::steps::ENERGY_STEP_NJ;
+use recording_files::steps::{DISK_TIME_STEP_NS, ENERGY_STEP_NJ, SOME};
 
 fn value(second: &Second, name: &str) -> Option<i64> {
     second
@@ -133,6 +133,44 @@ fn the_257th_disk_is_counted_even_in_a_full_tick() {
     assert_eq!(value(&second, "disks_left_out"), Some(1));
     assert_eq!(value(&second, "disks_scan_state"), Some(0));
     assert_eq!(value(&second, "machine_values_left_out"), Some(4));
+}
+
+#[test]
+fn a_disk_s_time_counts_what_the_second_before_left_out() {
+    // Goal: a disk's time is kept to a microsecond, a tick's change making up what the one before
+    // left out (docs/recording-format.md, Steps).
+    // Method: read one disk at four ticks, its read time moving by parts of a microsecond.
+    use crate::disks::{DiskReading, DiskSnapshot, ScanState};
+
+    let mut fill = fill();
+    let mut disks = DiskSnapshot {
+        state: ScanState::Complete,
+        count: 1,
+        ..DiskSnapshot::default()
+    };
+
+    let changes = [(0, 1_600), (1, 2_300), (2, 2_900), (3, 3_000)].map(|(tick, read_time_ns)| {
+        disks.records[0] = DiskReading {
+            driver_id: 1,
+            media_id: 2,
+            read_time_ns: Some(read_time_ns),
+            ..DiskReading::default()
+        };
+        let mut second = Second::new();
+        let mut machine = MachineValues::new(&mut second, tick);
+        fill.fill_machine_disks(&mut machine, &disks);
+        value(&second, "disk_read_ns")
+    });
+
+    assert_eq!(
+        changes,
+        [
+            None,
+            Some(DISK_TIME_STEP_NS),
+            Some(SOME),
+            Some(DISK_TIME_STEP_NS)
+        ]
+    );
 }
 
 #[test]
@@ -425,6 +463,26 @@ fn a_failed_fan_and_missing_temperature_do_not_renumber_the_remaining_channels()
         assert_eq!(detail_value(&second, detail::SENSOR_KEY, detail::GPU), None);
         assert_eq!(value(&second, "gpu_celsius"), None);
     }
+}
+
+#[test]
+fn the_hottest_temperatures_are_kept_in_tenths() {
+    // Goal: the chip's, the CPU's and the GPU's hottest temperature keep the digits a page shows
+    // and no more, as each sensor's does (docs/recording-format.md, Steps).
+    // Method: fill a second from one read of the M5 Pro, whose hottest sensors read past a tenth.
+    let mut smc = crate::smc::tests::m5_pro();
+    smc.read().unwrap();
+    let mut second = Second::new();
+    let mut machine = MachineValues::new(&mut second, 10);
+
+    fill_machine_smc(&mut machine, &smc.reading().unwrap());
+
+    let celsius = ["soc_celsius", "cpu_celsius", "gpu_celsius"]
+        .map(|name| value(&second, name).map(|bits| f64::from_bits(bits.cast_unsigned())));
+    assert_eq!(
+        celsius,
+        [60.3_f32, 54.2, 50.3].map(|celsius| Some(f64::from(celsius)))
+    );
 }
 
 #[test]

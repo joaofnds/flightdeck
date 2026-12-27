@@ -40,7 +40,7 @@ fn the_same_incident_reads_from_open_and_sealed_files() {
     assert_detail_matches_raw(&report);
     for owner in ["app", "group"] {
         assert!(report.contains(&format!(
-            "rank\trange\t-\t{owner}\tfd_probe_pair\tcpu_ns\t7\t1\t1\t7\n"
+            "rank\trange\t-\t{owner}\tfd_probe_pair\tcpu_ns\t700000\t1\t1\t700000\n"
         )));
         let tick = format!("rank\ttick\t1796119200000000000\t{owner}");
         assert!(report.contains(&format!(
@@ -114,7 +114,7 @@ fn two_ticks_in_one_wall_second_have_separate_incident_rankings() {
     fs::write(&open, recording(&[probes(), next])).unwrap();
     let report = read(&path);
     for kind in ["app", "group"] {
-        for (offset, mean) in [(0, 7), (1, 0)] {
+        for (offset, mean) in [(0, 700_000), (1, 0)] {
             let time = START * 1_000_000_000 + offset;
             assert!(report.contains(&format!(
                 "rank\ttick\t{time}\t{kind}\tfd_probe_pair\tcpu_ns\t{mean}\t1\t1\t{mean}\n"
@@ -156,7 +156,7 @@ fn only_requested_evidence_leaves_the_recording() {
     let report = String::from_utf8(output).unwrap();
     assert_eq!(report.lines().count(), 2);
     assert!(report.starts_with("tick\t"));
-    assert!(report.contains("\t43\t103\t1\t0\t-\t7\t0\t3\tApp\n"));
+    assert!(report.contains("\t43\t103\t1\t0\t-\t700000\t0\t3\tApp\n"));
     assert!(!report.contains("bystander"));
     let mut before = Vec::new();
     inspect(&path, &[41], START - 1..START, &mut before).unwrap();
@@ -259,7 +259,7 @@ fn probes() -> Second {
     second.tick.elapsed_ns = Some(1_000_000_000);
     for pid in 41..=43 {
         let mut usage = Usage::read([0; PROCESS_READINGS]);
-        usage.values[USER_NS] = 7;
+        usage.values[USER_NS] = 700_000;
         usage.values[SYSTEM_NS] = 0;
         usage.values[DISK_WRITTEN_BYTES] = 3;
         if pid == 41 {
@@ -293,7 +293,7 @@ fn probes() -> Second {
 #[test]
 fn the_incident_report_distinguishes_final_counters_from_a_rate() {
     // Goal: a final measurement, including a zero, can be compared with the source by ID.
-    // Method: read a selected process with a 7 ns change and 300 ns of lifetime CPU.
+    // Method: read a selected process with a 0.7 ms change and 300 ns of lifetime CPU.
     use recording_files::exit::{ExitCPU, ExitEvidence, FinalCPU, Image};
     let path = scratch::directory().join("lifetime");
     let directory = path.join("open");
@@ -327,7 +327,7 @@ fn the_incident_report_distinguishes_final_counters_from_a_rate() {
          \t1\t300\t0\t0\t1\t-\t-\t1\t1\t102\n",
         "ab".repeat(16)
     )));
-    assert!(report.contains("fd_probe_pair\t7\t0\t3\tApp\n"));
+    assert!(report.contains("fd_probe_pair\t700000\t0\t3\tApp\n"));
     assert_detail_matches_raw(&report);
 }
 

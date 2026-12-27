@@ -1,11 +1,12 @@
-//! The rows a question reads beside those of the whole file.
+//! The rows a question reads beside those of the whole file, of a minute sealed now and of one
+//! Flightdeck 0.8.17 sealed.
 use super::{OwnerRows, ReadingRows, RowReadings};
-use crate::minute::whole::{COALITION_READINGS_ALL, PROCESS_READINGS_ALL};
-use crate::minute::{MINUTE_MAGIC, MinuteFile, ids};
+use crate::minute::ids::Column;
+use crate::minute::{MinuteFile, RowKind};
 use crate::open_file::DecodedFile;
 use crate::property_tests::{column_files_swept, minute_file};
 use crate::second::{Attribution, COALITION_READINGS, PROCESS_READINGS, Usage};
-use crate::test_files::{columns_of, columns_written};
+use crate::test_files::{EVERY_ITEM_OLDER, columns_of, columns_written, magic_of};
 
 /// Rows of one kind of owner, each with its second, its owner, its readings and what it counts
 /// for, in the order of their seconds, then of their owners.
@@ -20,73 +21,53 @@ fn a_question_s_rows_are_those_of_the_whole_file() {
     // gives, and are refused where the whole file is, however the file was damaged.
     // Method: sweep each column of the rows through edge values, value counts one off and a byte
     // past its end, and read every file both ways, over all the readings.
-    let valid = minute_file();
-    let (processes, coalitions) = whole_file_rows(&valid).unwrap();
-    assert!(processes.iter().any(|row| row.3 != Attribution::App));
-    assert!(processes.iter().any(|row| !row.2.has(0)));
-    assert!(!coalitions.is_empty());
+    for valid in [minute_file(), EVERY_ITEM_OLDER.to_vec()] {
+        let (processes, coalitions) = whole_file_rows(&valid).unwrap();
+        assert!(processes.iter().any(|row| row.3 != Attribution::App));
+        assert!(processes.iter().any(|row| !row.2.has(0)));
+        assert!(!coalitions.is_empty());
+        let of_rows = columns_of_rows(&valid);
 
-    let files = column_files_swept(&valid, MINUTE_MAGIC)
-        .into_iter()
-        .chain(with_a_byte_past_each_column(&valid))
-        .filter(|&(id, _)| of_rows(id));
+        let files = column_files_swept(&valid, magic_of(&valid))
+            .into_iter()
+            .chain(with_a_byte_past_each_column(&valid))
+            .filter(|(id, _)| of_rows.contains(id));
 
-    for (case, (id, bytes)) in files.enumerate() {
-        let column = ids::column_of(id);
-        assert_eq!(
-            question_rows(&bytes),
-            whole_file_rows(&bytes),
-            "case {case}, {column:?}"
-        );
+        for (case, (id, bytes)) in files.enumerate() {
+            assert_eq!(
+                question_rows(&bytes),
+                whole_file_rows(&bytes),
+                "case {case}, column {id:#x}"
+            );
+        }
     }
 }
 
 #[test]
 fn a_byte_past_the_end_of_a_column_of_readings_refuses_the_rows() {
     // Goal: a column that holds more than its rows take is damaged, so no row is read from it.
-    // Method: append a byte to each column of the rows' readings, absences and attributions.
-    let presence = |id| {
-        matches!(
-            ids::column_of(id),
-            Some(ids::Column::ProcessPresence | ids::Column::CoalitionPresence)
-        )
-    };
-    let files = with_a_byte_past_each_column(&minute_file());
+    // Method: append a byte to each column of the rows.
+    for valid in [minute_file(), EVERY_ITEM_OLDER.to_vec()] {
+        let of_rows = columns_of_rows(&valid);
 
-    let read: Vec<_> = files
-        .into_iter()
-        .filter(|&(id, _)| of_rows(id) && !presence(id))
-        .filter(|(_, bytes)| question_rows(bytes).is_some())
-        .map(|(id, _)| ids::column_of(id))
-        .collect();
+        let read: Vec<u64> = with_a_byte_past_each_column(&valid)
+            .into_iter()
+            .filter(|(id, _)| of_rows.contains(id))
+            .filter(|(_, bytes)| question_rows(bytes).is_some())
+            .map(|(id, _)| id)
+            .collect();
 
-    assert_eq!(read, []);
+        assert_eq!(read, []);
+    }
 }
 
 #[test]
-fn an_attribution_that_leaves_out_nothing_refuses_the_rows() {
-    // Goal: the attributions name only rows that do not count for their App, so one that names
-    // another is damaged and no row is read beside it.
-    // Method: rewrite the first attribution, a row's place and what it counts for, as its App's.
-    let mut columns = columns_of(&minute_file(), MINUTE_MAGIC);
-    let attributions = (columns.0.iter_mut())
-        .find(|column| column.id == ids::PROCESS_ATTRIBUTION)
-        .unwrap();
-    attributions.bytes[1] = Attribution::App.code();
-
-    let rows = question_rows(&columns_written(&columns, MINUTE_MAGIC).unwrap());
-
-    assert_eq!(rows, None);
-}
-
-#[test]
-fn a_question_s_rows_list_only_the_absences_it_asks_about() {
-    // Goal: a minute of builds, whose thousands of new processes lack most readings, takes a
-    // question of one reading no more room than that reading needs, and no absence of it is lost.
+fn a_question_of_one_reading_loses_no_absence_of_it() {
+    // Goal: a question of one reading tells a reading a row lacks from a zero.
     // Method: read each reading of the processes alone and compare its rows with the whole file's.
     let bytes = minute_file();
     let (processes, _) = whole_file_rows(&bytes).unwrap();
-    let mut listed = 0;
+    let mut absent = 0;
 
     for reading in 0..PROCESS_READINGS {
         let wanted = RowReadings {
@@ -95,9 +76,7 @@ fn a_question_s_rows_list_only_the_absences_it_asks_about() {
         };
         let (rows, owners) = asked_rows(&bytes, wanted).unwrap();
 
-        let absent = processes.iter().filter(|row| !row.2.has(reading)).count();
-        assert_eq!(rows.processes.absences.len(), absent);
-        listed += absent;
+        absent += processes.iter().filter(|row| !row.2.has(reading)).count();
         let read = rows_of_readings(&rows.processes, owners.0, &[reading]);
         let of_file =
             (processes.iter()).map(|row| row.2.has(reading).then(|| row.2.values[reading]));
@@ -106,34 +85,42 @@ fn a_question_s_rows_list_only_the_absences_it_asks_about() {
         assert!(of_question.eq(of_file), "reading {reading}");
     }
 
-    assert!(listed > 0);
+    assert!(absent > 0);
 }
 
-fn of_rows(id: u64) -> bool {
-    matches!(
-        ids::column_of(id),
-        Some(
-            ids::Column::ProcessPresence
-                | ids::Column::ProcessAbsences
-                | ids::Column::ProcessAttribution
-                | ids::Column::ProcessValues(_)
-                | ids::Column::CoalitionPresence
-                | ids::Column::CoalitionAbsences
-                | ids::Column::CoalitionValues(_)
-        )
-    )
+/// The ids of the columns of the rows `valid` holds.
+fn columns_of_rows(valid: &[u8]) -> Vec<u64> {
+    let minute = MinuteFile::read(valid).unwrap();
+    let ids = minute.columns().entries().iter().map(|entry| entry.id);
+    let held: Vec<u64> = ids
+        .filter(|&id| {
+            matches!(
+                minute.column_of(id),
+                Some(Column::RowSeconds(_) | Column::RowStatuses(_) | Column::RowValues(..))
+            )
+        })
+        .collect();
+    let values = |kind: RowKind| {
+        let columns = held.iter().map(|&id| minute.column_of(id));
+        columns
+            .filter(|&column| matches!(column, Some(Column::RowValues(of, _)) if of == kind))
+            .count()
+    };
+    assert_eq!(values(RowKind::Process), PROCESS_READINGS);
+    assert_eq!(values(RowKind::Coalition), COALITION_READINGS);
+    held
 }
 
 /// `valid` with a byte past the end of each of its columns in turn, by the column's id.
 fn with_a_byte_past_each_column(valid: &[u8]) -> Vec<(u64, Vec<u8>)> {
-    let columns = columns_of(valid, MINUTE_MAGIC);
+    let columns = columns_of(valid, magic_of(valid));
     (0..columns.0.len())
         .filter_map(|column| {
             let mut changed = columns.clone();
             changed.0[column].bytes.push(0);
             Some((
                 changed.0[column].id,
-                columns_written(&changed, MINUTE_MAGIC)?,
+                columns_written(&changed, magic_of(valid))?,
             ))
         })
         .collect()
@@ -142,8 +129,8 @@ fn with_a_byte_past_each_column(valid: &[u8]) -> Vec<(u64, Vec<u8>)> {
 /// The rows a question of every reading reads, none where a reading was refused.
 fn question_rows(bytes: &[u8]) -> Option<FileRows> {
     let wanted = RowReadings {
-        processes: PROCESS_READINGS_ALL,
-        coalitions: COALITION_READINGS_ALL,
+        processes: (1 << PROCESS_READINGS) - 1,
+        coalitions: (1 << COALITION_READINGS) - 1,
     };
     let (rows, owners) = asked_rows(bytes, wanted)?;
     let held = (rows.processes.held, rows.coalitions.held);

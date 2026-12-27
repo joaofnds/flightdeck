@@ -15,7 +15,7 @@ use crate::level::Level;
 use crate::lifecycle::harness::{Mac, Process, SECOND_NS, files, names, recording_path, second_at};
 use crate::lifecycle::{Outcome, no_steps};
 use crate::lines::Line;
-use crate::minute::{MINUTE_MAGIC, ids};
+use crate::minute::{MINUTE_MAGIC, RowKind, ids};
 use crate::names::{FileName, name_parse};
 use crate::open_file::{Appended, DecodedFile, OpenFileReader, OpenFileWriter};
 use crate::second::{
@@ -551,12 +551,11 @@ fn a_page_s_read_ranks_its_apps_under_each_measure_it_asks() {
 #[test]
 fn a_refused_app_only_read_reports_the_missing_evidence() {
     // Goal: a partial ranking needs an explicit signal even without any machine lines.
-    // Method: damage both the App summary and the exact group rows it falls back to.
+    // Method: damage the sums of the process groups, which both levels read.
     let scratch = Scratch::new("missing-app");
     let (path, first) = recording_of_a_surge(&scratch, 60..70);
     let damaged = minute_file_of(&path, (first + MINUTE) / MINUTE);
-    column_damaged(&damaged, MINUTE_MAGIC, ids::app_summary(CPU));
-    column_damaged(&damaged, MINUTE_MAGIC, ids::group_seconds(CPU));
+    column_damaged(&damaged, MINUTE_MAGIC, ids::group_sums(CPU));
     let mut points = Points::with_apps(&[], &[CPU]);
     for level in [Level::Second, Level::TenSeconds] {
         Reader::new()
@@ -568,24 +567,17 @@ fn a_refused_app_only_read_reports_the_missing_evidence() {
 }
 
 #[test]
-fn an_empty_group_bitmap_cannot_hide_a_recorded_member() {
-    // Goal: a missing group row cannot make a process disappear without a refusal.
-    // Method: clear both presence words but retain the availability of the withheld member.
-    check_conflicting_group_seconds(&[0, 0]);
+fn a_group_cannot_claim_a_reading_for_a_missing_member() {
+    // Goal: a sum nobody read never draws as one somebody did.
+    // Method: give the only member's energy, which was not read, a sum of three steps.
+    check_conflicting_group_sum(4);
 }
 
-#[test]
-fn a_group_cannot_claim_measured_inactivity_for_a_missing_member() {
-    // Goal: a known zero must agree with the recorded availability of that member.
-    // Method: report the tick as present with one known, zero unknown and a zero sum.
-    check_conflicting_group_seconds(&[1, 0, 1, 0, 0]);
-}
-
-/// Seal one missing energy reading, then replace only its group's seconds,
-/// including their value count and checksum. Both views must refuse that tick.
-fn check_conflicting_group_seconds(replacement: &[u8]) {
+/// Seal one missing energy reading, then give its group's sum the code `code`, with a checksum to
+/// match. Both views must refuse that tick.
+fn check_conflicting_group_sum(code: u64) {
     use crate::second::{Absence, ENERGY_NJ};
-    use crate::test_files::{columns_of, columns_written};
+    use crate::test_files::minute_with_codes;
     let scratch = Scratch::new("conflicting-group");
     let path = recording_path(&scratch.0);
     let mut mac = Mac::booted_at(MORNING);
@@ -603,15 +595,12 @@ fn check_conflicting_group_seconds(replacement: &[u8]) {
     });
     process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
     let minute = minute_file_of(&path, first / MINUTE);
-    let (mut columns, fields) = columns_of(&std::fs::read(&minute).unwrap(), MINUTE_MAGIC);
-    let column = columns
-        .iter_mut()
-        .find(|column| column.id == ids::group_seconds(ENERGY))
-        .unwrap();
-    assert_eq!(column.bytes, [1, 0, 0, 1]);
-    column.bytes = replacement.to_vec();
-    column.count = u32::try_from(replacement.len()).unwrap();
-    let bytes = columns_written(&(columns, fields), MINUTE_MAGIC).unwrap();
+    let sums = ids::group_sums(ENERGY);
+    let bytes = minute_with_codes(&std::fs::read(&minute).unwrap(), sums, |codes| {
+        // The layout's two codes, then the one group's sum in the one second.
+        assert_eq!(codes[2..], [0]);
+        codes[2] = code;
+    });
     std::fs::write(&minute, bytes).unwrap();
 
     let mut points =
@@ -643,7 +632,7 @@ fn a_minute_whose_groups_seconds_fail_their_checks_adds_no_app_and_keeps_its_lin
     let scratch = Scratch::new("read-apps-damaged-seconds");
     let (path, first) = recording_of_a_surge(&scratch, 60..70);
     let damaged = minute_file_of(&path, (first + MINUTE) / MINUTE);
-    column_damaged(&damaged, MINUTE_MAGIC, ids::group_seconds(CPU));
+    column_damaged(&damaged, MINUTE_MAGIC, ids::group_sums(CPU));
     let mut points = Points::with_apps(&[Line::CpuBusy], &[CPU]);
 
     Reader::new()
@@ -716,7 +705,7 @@ fn a_refused_second_keeps_its_place_and_has_no_app_value() {
     let scratch = Scratch::new("read-apps-index-damaged");
     let (path, first) = recording_of_a_surge(&scratch, 60..70);
     let damaged = minute_file_of(&path, (first + MINUTE) / MINUTE);
-    column_damaged(&damaged, MINUTE_MAGIC, ids::group_seconds(CPU));
+    column_damaged(&damaged, MINUTE_MAGIC, ids::group_sums(CPU));
     let mut points = Points::with_apps(&[Line::CpuBusy], &[CPU]);
     Reader::new()
         .read_at(&path, first + 50..first + 70, Level::Second, &mut points)
@@ -743,7 +732,11 @@ fn the_newest_sixteen_minutes_rank_their_apps_from_the_groups_seconds() {
     let scratch = Scratch::new("read-apps-from-seconds");
     let (path, first) = recording_of_a_surge(&scratch, 75..80);
     let damaged = minute_file_of(&path, (first + MINUTE) / MINUTE);
-    column_damaged(&damaged, MINUTE_MAGIC, ids::process_values(USER_NS));
+    column_damaged(
+        &damaged,
+        MINUTE_MAGIC,
+        ids::row_values(RowKind::Process, USER_NS),
+    );
 
     let apps = ranked_apps(
         &mut Reader::new(),
@@ -1522,15 +1515,15 @@ macro_rules! owner_columns_damaged_cases {
 
 owner_columns_damaged_cases! {
     a_read_of_the_apps_seconds_ranks_every_measure_where_the_column_of_another_fails:
-        ids::group_seconds(CPU) => &[SURGE, STEADY], &[SURGE, STEADY];
+        ids::group_sums(CPU) => &[SURGE, STEADY], &[SURGE, STEADY];
     a_read_of_the_apps_seconds_ranks_the_bytes_read_where_the_column_of_the_bytes_written_fails:
-        ids::group_seconds(DISK_WRITTEN) => &[SURGE, STEADY], &[];
+        ids::group_sums(DISK_WRITTEN) => &[SURGE, STEADY], &[];
     a_read_of_the_apps_seconds_ranks_the_bytes_written_where_the_column_of_the_bytes_read_fails:
-        ids::group_seconds(DISK_READ) => &[], &[SURGE, STEADY];
+        ids::group_sums(DISK_READ) => &[], &[SURGE, STEADY];
     a_read_of_the_apps_seconds_ranks_every_measure_where_a_column_of_the_process_readings_fails:
-        ids::process_values(DISK_READ_BYTES) => &[SURGE, STEADY], &[SURGE, STEADY];
+        ids::row_values(RowKind::Process, DISK_READ_BYTES) => &[SURGE, STEADY], &[SURGE, STEADY];
     a_read_of_the_apps_seconds_ranks_every_measure_where_the_column_placing_the_rows_fails:
-        ids::PROCESS_PRESENCE => &[SURGE, STEADY], &[SURGE, STEADY];
+        ids::row_seconds(RowKind::Process) => &[SURGE, STEADY], &[SURGE, STEADY];
     a_read_of_the_apps_seconds_ranks_every_measure_where_the_column_of_the_processes_fails:
         ids::PROCESSES => &[SURGE, STEADY], &[SURGE, STEADY];
 }
@@ -2158,14 +2151,13 @@ fn a_measure_more_of_the_same_apps_keeps_their_names_once() {
 }
 
 #[test]
-fn a_minute_with_damaged_line_counts_and_four_hundred_apps_fits_its_share_of_the_hour() {
-    // Goal: recovery from damaged line counts stays within the chart's memory budget.
-    // Method: remove the line counts from a minute with 400 active owners on
-    // every tick. Limit the retained data to a sixtieth of the query allowance.
+fn a_minute_of_four_hundred_apps_fits_its_share_of_the_hour() {
+    // Goal: a chart of an hour stays within its memory budget however many Apps ran.
+    // Method: seal a minute with 400 active owners on every tick. Limit the retained data to a
+    // sixtieth of the query allowance.
     use super::{open_cache::POINT_BYTES_MAX, plan::Plan};
     use crate::directory::Directory;
-    use crate::test_files::{columns_of, columns_written};
-    let scratch = Scratch::new("missing-line-counts");
+    let scratch = Scratch::new("four-hundred-apps");
     let path = recording_path(&scratch.0);
     let mut mac = Mac::booted_at(MORNING - MINUTE);
     let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
@@ -2183,14 +2175,6 @@ fn a_minute_with_damaged_line_counts_and_four_hundred_apps_fits_its_share_of_the
     }
     process.appender.close();
     process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
-    let file = minute_file_of(&path, MORNING / MINUTE);
-    let (mut columns, fields) = columns_of(&std::fs::read(&file).unwrap(), MINUTE_MAGIC);
-    columns.retain(|column| column.id != crate::lines::counts::MINUTE_COUNTS);
-    std::fs::write(
-        file,
-        columns_written(&(columns, fields), MINUTE_MAGIC).unwrap(),
-    )
-    .unwrap();
 
     let root = Directory::open(&path).unwrap();
     let range = MORNING..MORNING + HOUR;

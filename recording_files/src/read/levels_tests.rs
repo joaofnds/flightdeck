@@ -9,9 +9,9 @@ use crate::level::{Level, PLOT_PIXELS_MAX};
 use crate::lifecycle::harness::{Mac, Process, SECOND_NS, files, names, recording_path};
 use crate::lifecycle::{Outcome, no_steps};
 use crate::lines::{CpuLevel, Line, SecondReadings, line_value};
-use crate::names::{FileName, name_parse};
+use crate::names::{FileName, date_name, minute_name, name_parse};
 use crate::second::Second;
-use crate::test_files::sealed_with_firsts;
+use crate::summary::MEASURES;
 
 mod coverage;
 
@@ -167,45 +167,54 @@ fn ten_minute_and_hour_spans_of_an_ended_day_come_from_its_day_file() {
 }
 
 #[test]
-fn files_sealed_before_they_kept_a_sum_draw_their_first_reading_and_highest() {
-    // Goal: an update keeps the charts of the days before it, from each file and without reading
-    // every second again. Method: seal through midnight, write each minute as Flightdeck 0.7.3
-    // sealed it, with 7 its first reading, remove the hours and the day, which that version wrote
-    // under another magic, and read each level across the day's two hours.
-    let scratch = Scratch::new("firsts-kept");
-    let path = recording_path(&scratch.0);
-    let written = recorded_across_midnight(&path);
-    for (directory, name) in files(&path) {
-        let file = path.join(&directory).join(&name);
-        match name_parse(&directory, &name) {
-            Ok(FileName::Minute { .. }) => {
-                let sealed = std::fs::read(&file).unwrap();
-                std::fs::write(&file, sealed_with_firsts(&sealed, 7.0)).unwrap();
-            }
-            Ok(FileName::Hour { .. } | FileName::Day { .. }) => {
-                std::fs::remove_file(&file).unwrap();
-            }
-            _ => {}
-        }
-    }
-    let range = MIDNIGHT - 2 * HOUR..MIDNIGHT;
-
-    for level in [
-        Level::TenSeconds,
-        Level::Minute,
-        Level::TenMinutes,
-        Level::Hour,
-    ] {
-        let mut points = Points::new(&[Line::CpuBusy]);
+fn an_older_minute_draws_what_the_same_minute_sealed_now_does() {
+    // Goal: an update keeps the charts of the days before it.
+    // Method: keep a minute as Flightdeck 0.8.17 sealed it in one recording and its open file
+    // sealed now in another, and compare the lines both draw at each level, and the Apps they name
+    // and how many readings each measure had of them.
+    use crate::minute::{MinuteEncoder, MinuteFile};
+    use crate::open_file::{DecodedFile, OpenFileReader};
+    use crate::test_files::{EVERY_ITEM_OLDER, EVERY_ITEM_OPEN};
+    let header = MinuteFile::read(EVERY_ITEM_OLDER).unwrap().header().clone();
+    let mut open = DecodedFile::new();
+    OpenFileReader::new().read(EVERY_ITEM_OPEN, &mut open);
+    let mut now = Vec::new();
+    MinuteEncoder::new()
+        .encode(&open, header.stamp, &mut now)
+        .unwrap();
+    let range = header.wall_minute * 60..(header.wall_minute + 1) * 60;
+    let lines = [Line::CpuBusy, Line::LogicalCpuBusy(1), Line::FanSpeed(1)];
+    let measures: Vec<usize> = (0..MEASURES.len()).collect();
+    let drawn = |name: &str, minute: &[u8], level: Level| {
+        let scratch = Scratch::new(name);
+        let path = recording_path(&scratch.0);
+        let day = path.join(date_name(header.wall_minute / 1_440).as_str());
+        std::fs::create_dir_all(&day).unwrap();
+        std::fs::create_dir(path.join("open")).unwrap();
+        super::retention_tests::retention_saved(&path, b"86400", header.stamp + 1);
+        let name = minute_name(header.wall_minute, header.run, header.part, header.stamp);
+        std::fs::write(day.join(name.as_str()), minute).unwrap();
+        let mut points = Points::with_apps(&lines, &measures);
         Reader::new()
             .read_at(&path, range.clone(), level, &mut points)
             .unwrap();
+        assert!(!points.incomplete());
+        let apps: Vec<_> = (measures.iter())
+            .map(|&measure| {
+                let ranked = points.ranked_apps(measure).unwrap();
+                let mut keys: Vec<_> = ranked.ranked().iter().map(|app| &app.key).collect();
+                keys.sort();
+                format!("{keys:?} {:?}", ranked.evidence())
+            })
+            .collect();
+        (lines.map(|line| spans_drawn(&points, line)), apps)
+    };
 
-        let mut expected = spans_of(&written, level, range.clone());
-        for (_, mean, _) in &mut expected {
-            *mean = Some(7.0);
-        }
-        assert_eq!(spans_drawn(&points, Line::CpuBusy), expected, "{level:?}");
+    for level in [Level::Second, Level::TenSeconds, Level::Minute] {
+        let older = drawn("older-minute", EVERY_ITEM_OLDER, level);
+
+        assert!(older.0.iter().all(|spans| !spans.is_empty()));
+        assert_eq!(older, drawn("older-minute-now", &now, level), "{level:?}");
     }
 }
 

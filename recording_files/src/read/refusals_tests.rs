@@ -119,7 +119,7 @@ fn a_damaged_count_of_refused_processes_marks_all_apps_together_and_no_app() {
         instance: 0,
     };
     let minute = minute_file_of(&path, MIDNIGHT / 60 - 1);
-    column_damaged(&minute, MINUTE_MAGIC, ids::machine(refused));
+    column_damaged(&minute, MINUTE_MAGIC, ids::machine(refused.reading));
 
     let mut points = Points::with_apps(&[], &[CPU]);
     Reader::new()

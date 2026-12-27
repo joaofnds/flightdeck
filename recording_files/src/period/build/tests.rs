@@ -17,14 +17,14 @@ use crate::period::{
 };
 use crate::property_tests::Random;
 use crate::second::{
-    Absence, Attribution, MachineValue, PROCESS_READINGS, ProcessIdentity, RESIDENT_BYTES, Second,
-    SecondProcess, Series, Tick, USER_NS, Usage,
+    Absence, Attribution, FOOTPRINT_BYTES, MachineValue, PROCESS_READINGS, ProcessIdentity,
+    RESIDENT_BYTES, Second, SecondProcess, Series, Tick, USER_NS, Usage,
 };
-use crate::steps::line_kept;
+use crate::steps::MEMORY_STEP_BYTES;
 use crate::summary::{High, LineSummary, Name};
 use crate::test_files::{
-    CountingSource, FACTS_NONE, FACTS_TWO_LEVELS, columns_of, columns_written, sealed_with_firsts,
-    span_summary,
+    CountingSource, EVERY_ITEM_OLDER, EVERY_ITEM_OPEN, FACTS_NONE, FACTS_TWO_LEVELS, columns_of,
+    columns_written, minute_with_codes, span_summary,
 };
 
 /// Wall hour 483,000, the first hour of wall day 20,125.
@@ -47,10 +47,16 @@ const BUNDLED: u32 = 50_000;
 /// The first program entry of the bundles of long paths: entry `LONG_BUNDLED + n` is executable
 /// `a` of long bundle `n`.
 const LONG_BUNDLED: u32 = 60_000;
-/// Bundles whose paths take about 4 KB, so 1,200 of them pass the union's 4 MiB of names.
+/// Bundles whose paths take about 4 KB each and compress to no less than half of it, so 1,200 of
+/// them pass the union's 4 MiB of names and 40 the 64 KiB a file's first read takes.
 static LONG_BUNDLES: LazyLock<Vec<String>> = LazyLock::new(|| {
-    (0..1_200)
-        .map(|bundle| format!("/Applications/{}-{bundle:04}.app", "x".repeat(4_000)))
+    (0..1_200_u64)
+        .map(|bundle| {
+            let digits: Vec<String> = (bundle * 250..(bundle + 1) * 250)
+                .map(|word| format!("{:016x}", (word + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15)))
+                .collect();
+            format!("/Applications/{}-{bundle:04}.app", digits.concat())
+        })
         .collect()
 });
 
@@ -257,17 +263,15 @@ fn app_row(file: &mut PeriodFile, bytes: &[u8], name: &[u8]) -> usize {
 }
 
 #[test]
-fn the_hour_keeps_the_source_of_a_minute_without_counts() {
+fn the_hour_keeps_the_source_of_a_minute_whose_lines_do_not_read() {
     // Goal: a reader can still account for the original minute when its line counts are lost.
-    // Method: remove the count column from a sealed minute. Build the hour from a real file,
+    // Method: end the column of a sealed minute's CPU early. Build the hour from a real file,
     // whose inode the manifest can certify, and read the single source and its tick back.
     use crate::directory::tests::Scratch;
     use crate::lines::counts;
-    use crate::minute::MINUTE_MAGIC;
-    let minute = minute_file_of((1, HOUR * 60), [0], |_| vec![tool(0, 5, 1)]);
-    let (mut columns, fields) = columns_of(&minute, MINUTE_MAGIC);
-    columns.retain(|column| column.id != counts::MINUTE_COUNTS);
-    let bytes = columns_written(&(columns, fields), MINUTE_MAGIC).unwrap();
+    let minute = minutes_of_every_line(HOUR).swap_remove(0);
+    let machine = crate::minute::ids::machine(code("cpu_user_ticks"));
+    let bytes = minute_with_codes(&minute, machine, |codes| codes.truncate(codes.len() - 1));
     let scratch = Scratch::new("source-without-counts");
     let path = scratch.0.join("minute");
     std::fs::write(&path, bytes).unwrap();
@@ -287,7 +291,7 @@ fn the_hour_keeps_the_source_of_a_minute_without_counts() {
     let mut sources = Vec::new();
     file.sources(hour.as_slice(), &mut sources).unwrap();
     assert_eq!(sources.len(), 1);
-    assert_eq!((sources[0].minute, sources[0].tick), (HOUR * 60, 1_000));
+    assert_eq!((sources[0].minute, sources[0].tick), (HOUR * 60 + 4, 1_000));
     let (entry, _) = file.column(hour.as_slice(), counts::PERIOD_COUNTS).unwrap();
     assert_eq!(entry.value_count, 0);
 }
@@ -313,10 +317,10 @@ fn a_build_never_reports_partial_member_counts_as_complete() {
     // Method: remove the availability column from one run of a split minute and the groups' CPU,
     // which its Apps read too, from an hour. Each parent must report the affected columns as
     // incomplete.
-    use crate::minute::{MINUTE_MAGIC, members};
+    use crate::minute::{MINUTE_MAGIC, ids as minute_ids};
     let mut inputs = minutes(HOUR);
     let (mut columns, fields) = columns_of(&inputs[0], MINUTE_MAGIC);
-    columns.retain(|column| column.id != members::MEMBERS);
+    columns.retain(|column| column.id != minute_ids::GROUP_MEMBERS);
     inputs[0] = columns_written(&(columns, fields), MINUTE_MAGIC).unwrap();
     let (_, incomplete) = hour_built(HOUR, &inputs);
     assert!(incomplete.columns > 0);
@@ -639,26 +643,43 @@ fn a_day_keeps_a_line_s_mean_and_highest_of_each_hour() {
 }
 
 #[test]
-fn an_hour_averages_files_sealed_before_and_after_they_kept_a_sum() {
-    // Goal: the hour of an update builds from what both versions sealed, each file counting for
-    // the seconds it holds.
-    // Method: seal run 1's 44 seconds of fan 0 as Flightdeck 0.7.3 did, with 100 its first
-    // reading, and run 2's 16 seconds as today, and build their hour.
-    let [older, newer] = minutes_splitting_a_span_of_a_fan();
-    let older = sealed_with_firsts(&older, 100.0);
+fn an_hour_draws_of_an_older_minute_what_it_draws_of_the_same_minute_sealed_now() {
+    // Goal: the hour of an update builds from what both versions sealed and says the same of it,
+    // since an update builds every hour of the recording again.
+    // Method: build an hour of a minute as Flightdeck 0.8.17 sealed it, and of its open file
+    // sealed now, and compare the names and the lines of the two.
+    use crate::minute::{MinuteEncoder, MinuteFile};
+    use crate::open_file::{DecodedFile, OpenFileReader};
+    let mut open = DecodedFile::new();
+    OpenFileReader::new().read(EVERY_ITEM_OPEN, &mut open);
+    let older = MinuteFile::read(EVERY_ITEM_OLDER).unwrap();
+    let stamp = older.header().stamp;
+    let mut now = Vec::new();
+    MinuteEncoder::new().encode(&open, stamp, &mut now).unwrap();
+    let hour = older.header().wall_minute / 60;
 
-    let (hour, left_out) = hour_built(HOUR, &[older, newer]);
+    let [older, now] = [EVERY_ITEM_OLDER.to_vec(), now].map(|minute| {
+        let (built, left_out) = hour_built(hour, &[minute]);
+        assert_eq!(left_out, LeftOut::default());
+        let mut file = PeriodFile::read(built.as_slice(), Period::Hour).unwrap();
+        let names = (
+            file.apps(built.as_slice()).unwrap(),
+            file.groups(built.as_slice()).unwrap(),
+        );
+        let lines: Vec<_> = (Period::Hour.levels().iter())
+            .flat_map(|&level| {
+                let codes: Vec<LineCode> = file.line_codes(level).collect();
+                codes.into_iter().map(move |code| (level, code))
+            })
+            .collect();
+        let read: Vec<_> = (lines.into_iter())
+            .map(|(level, code)| file.summaries(built.as_slice(), level, code).unwrap())
+            .collect();
+        (names, read)
+    });
 
-    let mut file = PeriodFile::read(hour.as_slice(), Period::Hour).unwrap();
-    let fan = LineCode::of(Line::FanSpeed(0).code()).unwrap();
-    let summaries = file.summaries(hour.as_slice(), Level::Minute, fan).unwrap();
-    let mut held = summaries[0].1.iter().filter(|span| span.count > 0);
-    let both = held.next().unwrap();
-    let mean = (44.0 * 100.0 + 15.0 * 1_000.0 + 2_500.0) / 60.0;
-    assert_eq!(left_out, LeftOut::default());
-    assert_eq!(both.count, 60);
-    assert_eq!(line_kept(both.mean().unwrap()), line_kept(mean));
-    assert_eq!(held.next(), None);
+    assert!(!older.1.is_empty());
+    assert_eq!(older, now);
 }
 
 fn fan_speed(rpm: f64) -> MachineValue {
@@ -1141,35 +1162,51 @@ fn each_builder_reserves_at_most_512_mib() {
     assert!(day_bytes <= 512 << 20);
 }
 
-#[test]
-fn building_an_hour_allocates_nothing() {
-    // Goal: the collector's seal thread builds every ended hour, so a build may not allocate
-    // (coding-style.md, Memory).
-    // Method: make the builder and an output with room for the file, then count the allocator's
-    // calls over two builds of an hour of three minute files that hold every line.
-    let minutes = minutes_of_every_line(HOUR);
+/// The allocator's calls over two builds of an hour of `minutes`, by a builder and into an output
+/// with room for the file.
+fn allocator_calls_of_an_hour(minutes: &[Vec<u8>]) -> u64 {
     let sources: Vec<&[u8]> = minutes.iter().map(Vec::as_slice).collect();
     let mut builder = HourBuilder::hour();
     let mut bytes = Vec::with_capacity(8 << 20);
+    let name = PeriodName {
+        start: HOUR,
+        stamp: 99,
+    };
 
     let calls = allocator_calls_in(|| {
         for _build in 0..2 {
             bytes.clear();
-            builder
-                .build(
-                    &sources,
-                    PeriodName {
-                        start: HOUR,
-                        stamp: 99,
-                    },
-                    &mut bytes,
-                )
-                .unwrap();
+            builder.build(&sources, name, &mut bytes).unwrap();
         }
     });
 
-    assert_eq!(calls, 0);
     assert!(PeriodFile::read(bytes.as_slice(), Period::Hour).is_ok());
+    calls
+}
+
+#[test]
+fn building_an_hour_allocates_nothing() {
+    // Goal: the collector's seal thread builds every ended hour, so a build may not allocate
+    // (coding-style.md, Memory).
+    // Method: count the allocator's calls over builds of an hour of three minute files that hold
+    // every line.
+    assert_eq!(allocator_calls_of_an_hour(&minutes_of_every_line(HOUR)), 0);
+}
+
+#[test]
+fn building_an_hour_of_a_damaged_minute_allocates_nothing() {
+    // Goal: a build goes on past a minute whose lines do not read, so leaving it out may not
+    // allocate either.
+    // Method: as above, with the columns of two readings of the first minute ending early.
+    let mut minutes = minutes_of_every_line(HOUR);
+    for reading in ["cpu_user_ticks", "fan_rpm"].map(code) {
+        let machine = crate::minute::ids::machine(reading);
+        minutes[0] = minute_with_codes(&minutes[0], machine, |codes| {
+            codes.truncate(codes.len() - 1);
+        });
+    }
+
+    assert_eq!(allocator_calls_of_an_hour(&minutes), 0);
 }
 
 #[test]
@@ -1236,58 +1273,59 @@ fn an_hour_and_a_day_hold_every_line_a_chart_draws_at_every_level() {
 }
 
 #[test]
-fn an_hour_reads_members_once_per_table_even_across_chunks() {
-    // Goal: neither a new measure nor another level calls for another pass over the members.
-    // Method: count reads of the members column of a minute that spans several chunks.
-    assert_eq!(hour_column_reads(1_600, crate::minute::ids::MEMBERS), 2);
-}
-
-#[test]
-fn an_hour_shares_equal_member_counts_without_losing_different_measures() {
-    // Goal: a busy hour keeps each measure's evidence without rereading the members.
-    // Method: use the same minute in twelve input positions. The last tool lacks one
-    // reading in the last span. Compare every measure with an independent count.
-    use crate::minute::{MinuteFile, ids};
-    let bytes = hour_column_minute(1_600);
-    let (source, length) = counted_column(&bytes, ids::MEMBERS);
-    let mut plain = MinuteFile::read(bytes.as_slice()).unwrap();
-    let apps = plain.apps(bytes.as_slice()).unwrap().len();
-    let groups = plain.groups(bytes.as_slice(), apps).unwrap().len();
-    let tables = [(false, apps), (true, groups)];
+fn an_hour_s_reader_at_its_minutes_in_turn_gives_what_each_alone_does() {
+    // Goal: a build that comes back to each minute for each column never takes one minute's
+    // members, ticks or names for another's.
+    // Method: read the summaries of two minutes of different tools in turn, measure by measure,
+    // and compare them with those of a reader of each minute alone.
+    use crate::minute::MinuteFile;
+    let minutes = [
+        hour_column_minute(40),
+        minute_file((2, HOUR, 1), 5..50, 7, 0),
+    ];
+    let read = |minute: &mut MinuteFile, bytes: &[u8], column: (usize, bool)| {
+        let apps = minute.apps(bytes).unwrap().len();
+        let groups = minute.groups(bytes, apps).unwrap().len();
+        let owners = if column.1 { groups } else { apps };
+        let mut summaries = Vec::new();
+        minute
+            .hour_owners_each(
+                bytes,
+                column,
+                (owners, 0..owners),
+                |_| true,
+                |owner, span, summary| {
+                    summaries.push((owner, span, *summary));
+                },
+            )
+            .unwrap();
+        summaries
+    };
     let mut hour = MinuteFile::for_hour();
+    hour.hour_begin();
 
-    for index in 0..12 {
-        hour.read_input(index, &source).unwrap();
-        for (group, owners) in tables {
-            hour.app_summaries_check(&source, (0, group), owners)
-                .unwrap();
-        }
-    }
+    for measure in 0..crate::summary::MEASURES.len() {
+        for column in [(measure, false), (measure, true)] {
+            for (index, bytes) in minutes.iter().enumerate() {
+                hour.input_read(index, bytes.as_slice()).unwrap();
+                let mut alone = MinuteFile::for_hour();
+                alone.hour_begin();
+                alone.input_read(0, bytes.as_slice()).unwrap();
 
-    for index in [11, 0] {
-        hour.read_input(index, &source).unwrap();
-        for (group, owners) in tables {
-            for measure in 0..crate::summary::MEASURES.len() {
-                let column = (measure, group);
-                assert_eq!(
-                    hour.app_summaries(&source, column, owners).unwrap(),
-                    plain
-                        .app_summaries(bytes.as_slice(), column, owners)
-                        .unwrap()
-                );
+                let in_turn = read(&mut hour, bytes, column);
+
+                assert_eq!(in_turn, read(&mut alone, bytes, column));
             }
         }
     }
-    assert_eq!(source.read.get(), 12 * 2 * length);
 }
 
 #[test]
-fn a_small_hour_reads_each_owner_summary_only_once_per_level() {
+fn a_small_hour_reads_a_measure_once_for_its_apps_and_once_for_their_groups() {
     // Goal: a whole column that fits in one merge needs no separate validation pass.
-    // Method: count the last group's summary bytes, beyond the first read.
-    use crate::minute::ids;
-    let summary = ids::group_summary(9);
-    assert_eq!(hour_column_reads(400, summary), 2);
+    // Method: count the bytes read of the last measure's sums, beyond the first read.
+    let sums = crate::minute::ids::group_sums(9);
+    assert_eq!(hour_column_reads(400, sums), 2);
 }
 
 fn hour_column_minute(programs: u32) -> Vec<u8> {
@@ -1296,6 +1334,11 @@ fn hour_column_minute(programs: u32) -> Vec<u8> {
             .map(|program| {
                 let value = i64::from(program) * i64::try_from(second).unwrap();
                 let mut process = tool(program, value, value);
+                // One value tells nothing of the next, so no compression shortens the memory.
+                let place = u64::from(program) * 60 + second;
+                let value = place.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32;
+                process.usage.values[FOOTPRINT_BYTES] =
+                    i64::try_from(value).unwrap() * MEMORY_STEP_BYTES;
                 if program == programs - 1 && second == 59 {
                     process
                         .usage
@@ -1377,7 +1420,7 @@ fn a_bad_last_byte_keeps_the_whole_column_out_of_both_levels() {
     let good = minute_file((1, HOUR, 1), 0..30, 2, 0);
     let other = minute_file((2, HOUR, 1), 30..60, 2, 0);
     let mut input = columns_of(&other, MINUTE_MAGIC);
-    let id = ids::group_summary(0);
+    let id = ids::group_sums(0);
     input
         .0
         .iter_mut()
@@ -1771,6 +1814,39 @@ fn a_minute_the_disk_cannot_read_fails_the_build_rather_than_leaving_it_out() {
         built.map_err(|error| error.kind()),
         Err(std::io::ErrorKind::Other)
     );
+}
+
+#[test]
+fn a_read_that_fails_once_fails_the_build_wherever_it_falls() {
+    // Goal: a disk that fails one read and answers the next fails the build, which a later pass
+    // tries again, rather than ends the process or leaves the minute out of its hour.
+    // Method: build an hour of one minute whose names take more than its first read, failing each
+    // of the reads the build makes in turn.
+    use crate::test_files::FailingOnceSource;
+    let minute = minute_file_of((1, HOUR * 60), 0..2, |_| {
+        (0..200)
+            .map(|bundle| tool(LONG_BUNDLED + bundle, 1, 1))
+            .collect()
+    });
+    let built = |fails_at| {
+        let source = FailingOnceSource {
+            bytes: &minute,
+            fails_at,
+            reads: std::cell::Cell::new(0),
+        };
+        let name = PeriodName {
+            start: HOUR,
+            stamp: 99,
+        };
+        let built = HourBuilder::hour().build(&[&source], name, &mut Vec::new());
+        (built.map_err(|error| error.kind()), source.reads.get())
+    };
+    let (whole, reads) = built(usize::MAX);
+    assert!(whole.is_ok());
+
+    let kinds: Vec<_> = (0..reads).map(|read| built(read).0.err()).collect();
+
+    assert_eq!(kinds, vec![Some(std::io::ErrorKind::Other); reads]);
 }
 
 #[test]

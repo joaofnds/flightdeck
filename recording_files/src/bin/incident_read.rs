@@ -7,6 +7,8 @@
 //! nanoseconds because the rank format identifies each tick by wall ns alone.
 //! Events and rows add pid, unique id, pid version, start awake ns and
 //! the probe name or "-". Events end with kind, number and notice codes from the file.
+//! A sealed minute keeps no order between the events of one second but one process's own, so there
+//! the number is the reader's.
 //! An extended exit adds a lifetime line with the same place and process, event number,
 //! user, system, start and exit ns, parent ID and original version, first and last image
 //! ticks and watched ID. A reason replaces a missing reading. Only exits with evidence

@@ -1,7 +1,5 @@
-use super::{AppSecond, AppSummary, High, LineForm, LineSummary, Name, Named, Reading};
-use crate::Refusal;
+use super::{AppSecond, AppSummary, High, LineSummary, Name, Named, Reading};
 use crate::machine::Kind;
-use crate::varint::{Cursor, Writer};
 
 fn name(offset: u32, run: u32) -> Name {
     Name {
@@ -96,42 +94,13 @@ fn a_line_s_equal_highs_keep_the_earliest() {
 
 #[test]
 fn a_line_s_sum_past_the_largest_float_stays_a_number() {
-    // Goal: a minute whose readings only a fault could make still seals into a summary every
-    // reader takes.
-    // Method: add the largest float twice, write the summary and read it back.
+    // Goal: a line whose readings only a fault could make still has a mean.
+    // Method: add the largest float twice and read the mean.
     let mut line = LineSummary::default();
     line.add(f64::MAX, name(0, 0));
     line.add(f64::MAX, name(1, 0));
 
     assert_eq!(line.mean(), Some(f64::MAX / 2.0));
-    assert_eq!(line_read_back(&line, 2), Ok(line));
-}
-
-#[test]
-fn a_line_of_more_readings_than_the_span_s_seconds_is_refused() {
-    // Goal: a mean counts at most one reading a second, so a count past them is damage.
-    // Method: write a summary of two readings and read it as a span of one second and of two.
-    let mut line = LineSummary::default();
-    line.add(1.0, name(0, 0));
-    line.add(3.0, name(1, 0));
-
-    assert_eq!(line_read_back(&line, 2), Ok(line));
-    assert_eq!(line_read_back(&line, 1), Err(Refusal));
-}
-
-/// `line` written into a column and read back as the summary of a span of `seconds` seconds.
-fn line_read_back(line: &LineSummary, seconds: u64) -> Result<LineSummary, Refusal> {
-    let mut bytes = [0; 128];
-    let mut writer = Writer::new(&mut bytes);
-    let written = super::line_summary_encode(line, &mut writer).unwrap();
-    let length = writer.length();
-    let mut cursor = Cursor::new(&bytes[..length]);
-
-    let (read, values) = LineForm::Sum.decode(&mut cursor, seconds)?;
-
-    assert_eq!(values, written);
-    assert!(cursor.is_empty());
-    Ok(read)
 }
 
 #[test]
