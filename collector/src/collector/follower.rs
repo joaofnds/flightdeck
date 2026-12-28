@@ -1,6 +1,6 @@
 //! A fork notice names the parent. Waiting for the next sensor read or write to finish
-//! before looking for the child can lose its whole lifetime. Wait for readiness without
-//! taking the notice, then take and handle one batch under the same lock as the sweep.
+//! before looking for the child can lose its whole lifetime. Wait directly on the
+//! process queue and finish the batch before handing the queue to the sampler.
 use std::io::{self, PipeWriter};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
@@ -12,13 +12,19 @@ use crate::files::FilesDictionary;
 use crate::identity::{IdentityAvailability, ProgramBytes, ProgramReference};
 use crate::programs::ProgramDictionary;
 use crate::programs::sweep::Sweep;
-use crate::tracker::{DiscoveryWait, Tracker};
+use crate::tracker::{DiscoveryBatch, DiscoveryNext, DiscoveryWait, Tracker};
 
 pub(super) struct Follower {
     /// Time acquisition spent taking the tracker during the sweep, drain and coalition reads.
     pub(super) wait: u64,
     shared: Arc<Mutex<Tracking>>,
-    worker: Option<(PipeWriter, JoinHandle<()>)>,
+    worker: Option<Worker>,
+}
+
+struct Worker {
+    running: PipeWriter,
+    wait: Arc<DiscoveryWait>,
+    thread: JoinHandle<()>,
 }
 
 pub(super) struct Tracking {
@@ -46,11 +52,17 @@ impl Follower {
         }));
         let worker = if let Some((wait, running)) = registration {
             let following = Arc::clone(&shared);
+            let wait = Arc::new(wait);
+            let registration = Arc::clone(&wait);
             let thread = thread::Builder::new()
                 .name("process discovery".to_owned())
                 .stack_size(256 * 1024)
-                .spawn(move || follow(&following, &wait))?;
-            Some((running, thread))
+                .spawn(move || follow(&following, &registration))?;
+            Some(Worker {
+                running,
+                wait,
+                thread,
+            })
         } else {
             None
         };
@@ -71,6 +83,22 @@ impl Follower {
         self.wait += crate::clock::now() - start;
 
         Ok(tracking)
+    }
+
+    /// Keep the queue through the whole sweep. Dictionary access and the
+    /// journal need only the tracker and can proceed during a blocking wait.
+    pub(super) fn acquire_for_poll(
+        &mut self,
+    ) -> io::Result<(Option<MutexGuard<'_, ()>>, MutexGuard<'_, Tracking>)> {
+        let start = crate::clock::now();
+        let consumer = self
+            .worker
+            .as_ref()
+            .map(|worker| worker.wait.sample(&worker.running))
+            .transpose()?;
+        let tracking = Self::acquire_from(&self.shared)?;
+        self.wait += crate::clock::now() - start;
+        Ok((consumer, tracking))
     }
 
     fn acquire_from(shared: &Mutex<Tracking>) -> io::Result<MutexGuard<'_, Tracking>> {
@@ -111,8 +139,14 @@ impl Follower {
     /// Closing the writer wakes a quiet follower too. Join without holding the
     /// lock, including on an error before the collector has read its first tick.
     pub(super) fn stop(&mut self) -> io::Result<()> {
-        if let Some((running, thread)) = self.worker.take() {
+        if let Some(Worker {
+            running,
+            wait,
+            thread,
+        }) = self.worker.take()
+        {
             drop(running);
+            drop(wait);
             thread
                 .join()
                 .map_err(|_| io::Error::other("process discovery panicked"))?;
@@ -204,30 +238,50 @@ impl Tracking {
         self.tracker
             .poll_with_identity(&mut self.meter, &mut self.capture, dictionary)
     }
+
+    fn accept(&mut self, wait: &Meter, batch: &DiscoveryBatch) -> io::Result<()> {
+        self.meter.absorb(wait)?;
+        if batch.is_empty() {
+            return Ok(());
+        }
+        let Some(dictionary) = &mut self.dictionary else {
+            unreachable!("only a recording starts a follower");
+        };
+        self.tracker
+            .accept_batch(&mut self.meter, &mut self.capture, dictionary, batch)
+    }
 }
 
 fn follow(shared: &Mutex<Tracking>, registration: &DiscoveryWait) {
-    // The sampler can take a batch between readiness and the lock. Only use
-    // a nonblocking kevent under the lock, even after a successful wake.
+    let mut batch = DiscoveryBatch::new();
+    let mut consumer = registration.consume();
     for _batch in 0..u64::MAX {
+        let guard = match consumer {
+            Ok(guard) => guard,
+            Err(error) => {
+                if let Ok(mut tracking) = shared.lock() {
+                    tracking.failure = Some(error);
+                }
+                return;
+            }
+        };
         let mut wait = Meter::default();
-        let ready = wait.measure(Source::Events, || registration.ready(None));
+        let ready = wait.measure(Source::Events, || registration.take(&mut batch, None));
         let Ok(mut tracking) = shared.lock() else {
             return;
         };
         if tracking.tracker.failed() {
             return;
         }
-        let result = ready.and_then(|pending| {
-            tracking.meter.absorb(&wait)?;
-            if pending {
-                tracking.poll()?;
+        // Keep ownership even on failure. The sampler must see the error
+        // before it can consume anything after this batch.
+        match ready.and_then(|next| tracking.accept(&wait, &batch).map(|()| next)) {
+            Ok(DiscoveryNext::Follow) => consumer = Ok(guard),
+            Ok(DiscoveryNext::Sample) => {
+                drop(tracking);
+                consumer = registration.yield_to_sampler(guard);
             }
-            Ok(pending)
-        });
-        match result {
-            Ok(true) => {}
-            Ok(false) => return,
+            Ok(DiscoveryNext::Stop) => return,
             Err(error) => {
                 tracking.failure = Some(error);
                 return;
@@ -283,10 +337,41 @@ mod tests {
     use crate::clock::Timebase;
     use crate::collector::Collector;
     use crate::collector::tests::held_child;
+    use crate::tracker::Event;
+
+    #[test]
+    fn stopping_keeps_a_child_already_waiting_in_the_same_batch() {
+        // Queue the fork and the stop before starting the consumer. No later
+        // sweep or poll can supply the start if shutdown discards the batch.
+        let (mut collector, _) = Collector::new_with_identity(Timebase::read().unwrap()).unwrap();
+        collector.stop_following().unwrap();
+        let follower = &collector.follower;
+        let (stop, running) = io::pipe().unwrap();
+        let wait = DiscoveryWait::new(follower.acquire().unwrap().tracker.queue(), stop).unwrap();
+        let mut child = held_child();
+        let pid = child.child.id().cast_signed();
+        drop(running);
+
+        follow(&follower.shared, &wait);
+
+        let starts = follower
+            .acquire()
+            .unwrap()
+            .tracker
+            .observations()
+            .iter()
+            .filter(
+                |item| matches!(item.event, Event::Start { pid: started, .. } if started == pid),
+            )
+            .count();
+        drop(child.child.stdin.take());
+        assert!(child.wait(Duration::from_secs(10)).success());
+        assert_eq!(starts, 1);
+    }
 
     #[test]
     fn following_a_child_uses_only_the_storage_reserved_at_startup() {
-        // Goal: neither waiting for readiness nor looking up a child allocates.
+        // Goal: neither waiting for notices nor looking up a child allocates.
         // Method: run the same loop with the recorder's buffers and a thread-local
         // allocator count. Leave thread creation and the child outside the count.
         let (mut collector, _) = Collector::new_with_identity(Timebase::read().unwrap()).unwrap();

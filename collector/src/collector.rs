@@ -347,12 +347,14 @@ impl Collector {
             }
             let woke = crate::clock::now();
             self.read_times.timer_late = Some(woke.saturating_sub(deadline));
-            let mut tracking = self.follower.acquire()?;
+            let (_consumer, mut tracking) = self.follower.acquire_for_poll()?;
             self.read_times.poll_wait = crate::clock::now() - woke;
 
             return tracking.poll();
         }
-        let mut tracking = self.follower.acquire()?;
+        // Without a separate sample timer the deadline shares the process
+        // queue. The follower must not take its one-shot wake.
+        let (_consumer, mut tracking) = self.follower.acquire_for_poll()?;
         let Tracking {
             tracker,
             capture,
@@ -700,7 +702,7 @@ impl Collector {
     ) -> io::Result<()> {
         // Keep listing, reconciliation and the interleaved polls in one order. No
         // background poll can slip between reading a chunk and dating its observations.
-        let mut tracking = self.follower.acquire_timed()?;
+        let (_consumer, mut tracking) = self.follower.acquire_for_poll()?;
         let Tracking {
             tracker,
             capture,

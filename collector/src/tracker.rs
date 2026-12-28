@@ -16,7 +16,7 @@ use crate::programs::{ExitAcquisition, Parent, acquire_exit};
 use crate::push_without_growing;
 
 mod discovery_wait;
-pub(crate) use discovery_wait::DiscoveryWait;
+pub(crate) use discovery_wait::{Batch as DiscoveryBatch, DiscoveryWait, Next as DiscoveryNext};
 pub mod staging;
 pub mod stream;
 mod walk;
@@ -601,8 +601,8 @@ impl SampleTimer {
 }
 
 impl Tracker {
-    /// The follower waits for readiness without consuming events. Only the owner
-    /// of the tracker can take a batch or change the watches.
+    /// The follower borrows the queue until join. Watch changes and handling
+    /// each returned batch still require the tracker lock.
     pub(crate) fn queue(&self) -> &OwnedFd {
         &self.queue
     }
@@ -765,6 +765,23 @@ impl Tracker {
         )
     }
 
+    pub(crate) fn accept_batch(
+        &mut self,
+        meter: &mut Meter,
+        identities: &mut crate::programs::sweep::Sweep,
+        dictionary: &mut dyn ProgramDictionary,
+        batch: &DiscoveryBatch,
+    ) -> io::Result<()> {
+        self.poll_inner(
+            meter,
+            Some(&mut ProgramCapture {
+                identities,
+                dictionary,
+            }),
+            |tracker| Ok(batch.put(&mut tracker.eventlist)),
+        )
+    }
+
     /// Handles the one batch `wait` takes as `follow_until_inner` handles a wake, but arms no
     /// deadline and leaves the timers still to arm for the next wait. A deadline's wake ends
     /// nothing here, since only a wait that an earlier signal ended left a deadline armed.
@@ -800,12 +817,17 @@ impl Tracker {
             tv_sec: 0,
             tv_nsec: 0,
         };
-        take_events(
-            self.queue.as_raw_fd(),
-            &[],
-            &mut self.eventlist[first..EVENTS_PER_WAIT_MAX],
-            Some(&none_pending),
-        )
+        let notices = &mut self.eventlist[first..EVENTS_PER_WAIT_MAX];
+        let count = take_events(self.queue.as_raw_fd(), &[], notices, Some(&none_pending))?;
+        // A sampler request can race the extra poll before a fallback listing.
+        // The only read filter is level triggered and stays ready for the follower.
+        if let Some(index) = notices[..count].iter().position(|event| {
+            event.filter == discovery_wait::EVFILT_READ && event.flags & EV_ERROR == 0
+        }) {
+            notices.copy_within(index + 1..count, index);
+            return Ok(count - 1);
+        }
+        Ok(count)
     }
 
     pub fn observe(&mut self, listing: &[i32], meter: &mut Meter) -> io::Result<()> {

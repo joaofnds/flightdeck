@@ -53,10 +53,10 @@ fn keeps_the_start_and_identity_of_a_child_reaped_while_opening() {
 fn gives_what_the_opening_gave_and_leaves_the_tracker_usable() {
     // Goal: the acquisition thread can use the same tracker after opening.
     // Method: open a value and give the tracker a deadline on this thread.
-    let (follower, opened) =
+    let (mut follower, opened) =
         follow_while(tracker(), Some(FilesDictionary::new()), |_| Ok(7_u32)).unwrap();
     let deadline = clock::now() + Timebase::read().unwrap().ticks(1_000_000).unwrap();
-    let mut tracking = follower.acquire().unwrap();
+    let (_consumer, mut tracking) = follower.acquire_for_poll().unwrap();
     let super::super::Tracking {
         tracker,
         capture,
