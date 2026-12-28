@@ -144,7 +144,7 @@ pub(crate) fn recorded<T>(
     answer
 }
 
-fn recorded_identity(process: u32) -> io::Result<Recorded> {
+pub(crate) fn recorded_identity(process: u32) -> io::Result<Recorded> {
     let pid = i32::try_from(process).map_err(io::Error::other)?;
     let mut creation = Err(collector::programs::CreationError::NotRead);
     collector::programs::read_creation(pid, false, &mut creation);

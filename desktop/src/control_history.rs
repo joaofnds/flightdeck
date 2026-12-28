@@ -13,6 +13,8 @@ use std::time::{Duration, SystemTime};
 mod benchmark;
 #[path = "control_history_budget.rs"]
 mod budget;
+#[path = "control_history_eligibility.rs"]
+mod eligibility;
 #[path = "control_history_overflow.rs"]
 mod overflow;
 #[path = "control_history_renewal.rs"]
@@ -50,6 +52,7 @@ pub(super) fn run(mode: &str) -> Result<Option<String>, String> {
     let trial: fn() -> Result<String, String> = match mode {
         "cpu" => || benchmark::run(collector::benchmark::Workload::Full),
         "cpu-smoke" => || benchmark::run(collector::benchmark::Workload::Smoke),
+        "eligibility" => eligibility::run,
         "overflow" => overflow::run,
         "renew-files" => || renewal::run(Source::Files),
         "renew-network" => || renewal::run(Source::Network),

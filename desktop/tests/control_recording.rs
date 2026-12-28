@@ -308,6 +308,20 @@ mod automation {
 
     #[test]
     #[ignore = "requires the incident-probe collector beside flightdeck"]
+    fn the_recorder_keeps_only_the_requested_histories_after_the_child_exits_by_eligibility() {
+        let reply = held_descriptors_history("eligibility");
+        let result = &reply["result"];
+
+        assert_eq!(result["eligible"], serde_json::json!([2, 2, 3, 3, 2, 2]));
+        assert_eq!(result["file_histories"], 14);
+        assert_eq!(result["socket_histories"], 14);
+        assert_eq!(result["observed_cards"], 14);
+        assert_eq!(result["excluded_cards"], 12);
+        assert_eq!(result["outside_lifetime"], 4);
+    }
+
+    #[test]
+    #[ignore = "requires the incident-probe collector beside flightdeck"]
     fn the_recorder_keeps_only_the_requested_histories_after_the_child_exits_at_scale() {
         // A short run must verify both archives, the journal and the real
         // process cards. It cannot certify five minutes of CPU consumption.

@@ -625,6 +625,22 @@ runs only while files are off still has five internet sockets, three of them
 listeners. In both renewal trials, debug builds compare the steady child's
 other list with its open handles every second across both changes.
 
+Run `target/debug/flightctl --descriptor-trial eligibility --command page`
+to check which sampled processes reach the historical card. Two children
+hold distinct sets of handles. A third joins and exits while recording
+continues. The trial picks two consecutive ticks before, during and after
+that lifetime. It matches each child to the ordinary sample by PID and
+kernel identity, then checks the exact set of identities, sample times and
+handle counts in each archive. The controller and recorder must appear
+in ordinary history and have no private observations.
+
+After restart and child exit, the trial opens 14 observed cards and 12
+excluded cards. It also checks four searches outside the third child's
+lifetime. Debug builds compare each observed list with the handles the
+child reported. Only controlled children can supply private details.
+This check covers stable holds at the ordinary cadence. A process that
+lives entirely between samples can still escape observation.
+
 Run `target/debug/flightctl --descriptor-trial overflow --command page`
 to send 7,094 synthetic start, exec and exit triples through the tracker
 in one second after granting both permissions in Settings. No processes
