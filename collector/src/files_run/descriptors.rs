@@ -1,7 +1,7 @@
 //! Only confirmed ordinary appends reach the private writers. A finite trial
 //! creates grants in a fresh directory. Process history may only resume them.
 use collector::descriptors::Source;
-use collector::descriptors::stream::{Encoder, Start};
+use collector::descriptors::stream::{EXIT_SOCKET, Encoder, Start};
 use collector::diagnostics;
 use collector::identity::IdentityObservation;
 use collector::programs::{Parent, sweep::Sweep};
@@ -14,8 +14,8 @@ use std::io;
 use std::io::{Read, Write};
 use std::num::NonZeroU64;
 use std::os::fd::OwnedFd;
-use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -165,7 +165,15 @@ impl Request {
             flush_ticks: self.flush_ticks,
             model_holder: self.model_holder,
         };
-        let (worker, socket) = Worker::start(path, &start, self.sources)?;
+        let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+        let mode = match self.sources {
+            Sources::Trial(_) => "--descriptor-worker",
+            Sources::Permissions if self.controlled_history() && exit_trial(parent)? => {
+                "--history-exit-trial"
+            }
+            Sources::Permissions => "--process-history-worker",
+        };
+        let (worker, socket) = Worker::start(parent, &start, mode)?;
         let family = match self.scope {
             Scope::Children(id) => Some((
                 id,
@@ -183,6 +191,17 @@ impl Request {
     }
 }
 
+fn exit_trial(parent: &Path) -> io::Result<bool> {
+    if !parent.ends_with("history-trial") {
+        return Ok(false);
+    }
+    match parent.join(EXIT_SOCKET).symlink_metadata() {
+        Ok(metadata) => Ok(metadata.file_type().is_socket()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
 const DEADLINE: Duration = Duration::from_secs(10);
 // The desktop gives the process group five seconds. Reserve a second each
 // for stopping a stuck sender, reaping the worker and ordinary shutdown.
@@ -192,7 +211,7 @@ const BUFFERS: usize = 4;
 struct Worker(Child);
 
 impl Worker {
-    fn start(path: &Path, start: &Start, sources: Sources) -> io::Result<(Self, UnixStream)> {
+    fn start(parent: &Path, start: &Start, mode: &str) -> io::Result<(Self, UnixStream)> {
         let (mut socket, peer) = UnixStream::pair()?;
         peer.set_read_timeout(Some(Duration::from_secs(1)))?;
         socket.set_read_timeout(Some(DEADLINE))?;
@@ -201,12 +220,9 @@ impl Worker {
             .args([
                 "--build",
                 &format!("{:016x}", collector::recording::BUILD),
-                match sources {
-                    Sources::Trial(_) => "--descriptor-worker",
-                    Sources::Permissions => "--process-history-worker",
-                },
+                mode,
             ])
-            .current_dir(path.parent().ok_or(io::ErrorKind::InvalidInput)?)
+            .current_dir(parent)
             .stdin(Stdio::from(OwnedFd::from(peer.try_clone()?)))
             .stdout(Stdio::from(OwnedFd::from(peer)))
             .spawn()?;

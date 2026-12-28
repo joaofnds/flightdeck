@@ -46,11 +46,10 @@ fn main() -> ExitCode {
         && flag == "--build"
         && matches!(
             mode.as_str(),
-            "--descriptor-worker" | "--process-history-worker"
+            "--descriptor-worker" | "--process-history-worker" | "--history-exit-trial"
         )
     {
-        return descriptors::run(mode == "--process-history-worker")
-            .map_or_else(|error| failed(&error), |()| ExitCode::SUCCESS);
+        return descriptors::run(mode).map_or_else(|error| failed(&error), |()| ExitCode::SUCCESS);
     }
     let build = match parsed(&arguments) {
         Ok(build) => build,

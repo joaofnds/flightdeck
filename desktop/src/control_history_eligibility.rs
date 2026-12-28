@@ -5,13 +5,17 @@ use super::{
     now_ns, open, restart, success, trial_absent_at, trial_counts, trial_open,
 };
 use crate::descriptor_trial::{journal_settings, recorded_identity};
+use collector::descriptors::stream::EXIT_SOCKET;
 use recording_files::directory::Directory;
 use recording_files::lifecycle::sensitive::descriptors::minutes::check_counts;
 use recording_files::open_file::{DecodedFile, DecodedSecond};
 use recording_files::read::Place;
 use recording_files::read::incident::visit_trial;
 use recording_files::second::ProcessIdentity;
-use serde_json::json;
+use serde_json::{Value, json};
+use std::io::{Read, Write};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::time::Duration;
 
 pub(super) fn run() -> Result<String, String> {
     journal_settings(record, |children, trial| after_exit(children, &trial))
@@ -20,15 +24,22 @@ pub(super) fn run() -> Result<String, String> {
 struct Trial {
     before: [Hold; 2],
     during: [Hold; 2],
+    exit: Exit,
     after: [Hold; 2],
     short: Recorded,
     excluded: [Recorded; 2],
 }
 
+struct Exit {
+    wall_ns: u64,
+    reaped_ns: u64,
+    hold: Hold,
+}
+
 fn record(session: &mut Session<'_>) -> Result<Trial, String> {
     session.finish_changes(0)?;
     session.finish_changes(1)?;
-    let mut pages = open(session)?;
+    let (mut pages, mut scanner) = record_open(session)?;
     let (_, enabled) = inspect_enable(&mut pages, session)?;
     advance(&mut pages, 3)?;
 
@@ -43,8 +54,36 @@ fn record(session: &mut Session<'_>) -> Result<Trial, String> {
     };
     let excluded = [excluded(std::process::id())?, excluded(recorder)?];
     let before = record_pair(&mut pages, session)?;
-    let (short, during) = session.short_lived(|| record_pair(&mut pages, session))?;
+    let (short, (during, wall_ns)) = session.short_lived(|| {
+        let during = record_pair(&mut pages, session)?;
+        scanner.write_all(b"?").map_err(|error| error.to_string())?;
+        let mut wall = [0; 8];
+        scanner
+            .read_exact(&mut wall)
+            .map_err(|error| format!("waiting for sample: {error}"))?;
+        Ok((during, u64::from_le_bytes(wall)))
+    })?;
+    let reaped_ns = now_ns()?;
+    scanner
+        .write_all(&short.id.to_le_bytes())
+        .map_err(|error| error.to_string())?;
+    let mut reply = [0];
+    scanner
+        .read_exact(&mut reply)
+        .map_err(|error| format!("confirming selected child: {error}"))?;
+    if reply != *b"R" {
+        return Err("unconfirmed scan request".into());
+    }
     let after = record_pair(&mut pages, session)?;
+    let exit = Exit {
+        wall_ns,
+        reaped_ns,
+        hold: Hold {
+            second: wall_ns / 1_000_000_000, // Floor to the containing second.
+            ready_ns: during[0].ready_ns,
+            until_ns: after[0].until_ns,
+        },
+    };
     pages.context.update(live_launch::history_quit)?;
     drop(pages);
     if restart(session, &enabled)? <= after[1].second {
@@ -53,10 +92,43 @@ fn record(session: &mut Session<'_>) -> Result<Trial, String> {
     Ok(Trial {
         before,
         during,
+        exit,
         after,
         short,
         excluded,
     })
+}
+
+fn record_open(session: &Session<'_>) -> Result<(Pages, UnixStream), String> {
+    let root = session.children[0]
+        .path
+        .parent()
+        .ok_or("missing trial directory")?;
+    let path = root.join(EXIT_SOCKET);
+    let listener = UnixListener::bind(&path).map_err(|error| error.to_string())?;
+    listener
+        .set_nonblocking(true)
+        .map_err(|error| error.to_string())?;
+    let pages = open(session)?;
+    // The helper connects before acknowledging startup. A restart must
+    // take the ordinary path, even if the first session fails later.
+    let (scanner, _) = listener
+        .accept()
+        .map_err(|error| format!("waiting for scanner: {error}"))?;
+    std::fs::remove_file(path).map_err(|error| error.to_string())?;
+    drop(listener);
+    // The accepted stream can inherit nonblocking mode on macOS.
+    scanner
+        .set_nonblocking(false)
+        .map_err(|error| error.to_string())?;
+    let timeout = Some(Duration::from_secs(5));
+    scanner
+        .set_read_timeout(timeout)
+        .map_err(|error| error.to_string())?;
+    scanner
+        .set_write_timeout(timeout)
+        .map_err(|error| error.to_string())?;
+    Ok((pages, scanner))
 }
 
 // Wait past transitions and leave a tick for the asynchronous scan.
@@ -99,6 +171,7 @@ fn after_exit(children: &[Recorded; 2], trial: &Trial) -> Result<String, String>
         .map_err(|error| error.to_string())?;
     let files = after_exit_archive(&parent, &samples, Source::Files, 5)?;
     let sockets = after_exit_archive(&parent, &samples, Source::Network, 3)?;
+    let exit = after_exit_gap(children, trial, &parent)?;
     let mut observed = 0;
     let mut excluded = 0;
     let mut outside = 0;
@@ -124,8 +197,37 @@ fn after_exit(children: &[Recorded; 2], trial: &Trial) -> Result<String, String>
     Ok(success(&json!({
         "eligible": samples.iter().map(|sample| sample.eligible.len()).collect::<Vec<_>>(),
         "file_histories": files, "socket_histories": sockets,
-        "observed_cards": observed, "excluded_cards": excluded, "outside_lifetime": outside
+        "observed_cards": observed, "excluded_cards": excluded, "outside_lifetime": outside,
+        "exit_before_scan": exit
     })))
+}
+
+fn after_exit_gap(
+    children: &[Recorded; 2],
+    trial: &Trial,
+    parent: &Directory,
+) -> Result<Value, String> {
+    let exit = &trial.exit;
+    let mut sample = after_exit_sample(children, trial, &exit.hold, true)?;
+    if sample.place.wall_ns != exit.wall_ns || sample.sampled_ns >= exit.reaped_ns {
+        return Err("ordinary sample did not precede the controlled exit".into());
+    }
+    // All three were sampled. Only the two survivors can have saved lists.
+    sample
+        .eligible
+        .retain(|(child, _, _)| child.id != trial.short.id);
+    let saved = std::slice::from_ref(&sample);
+    after_exit_archive(parent, saved, Source::Files, 5)?;
+    after_exit_archive(parent, saved, Source::Network, 3)?;
+    let mut pages = trial_open(&trial.short, exit.hold.second)?;
+    super::super::descriptors::gap(&mut pages, exit.hold.second, &trial.short.key)
+        .map_err(|error| error.to_string())?;
+    let departed = trial_counts(&mut pages)?;
+    Ok(json!({
+        "departed":departed,
+        "neighbors":[exit.hold.card_after(&children[0], 0, exit.reaped_ns)?,
+                     exit.hold.card_after(&children[1], 4, exit.reaped_ns)?]
+    }))
 }
 
 fn after_exit_sample<'a>(

@@ -2,7 +2,7 @@
 //! and their transient compression buffers live outside acquisition.
 use super::saves::Saves;
 use collector::clock::Timebase;
-use collector::descriptors::stream::{Samples, Start};
+use collector::descriptors::stream::{EXIT_SOCKET, Samples, Start};
 use collector::descriptors::{PendingScans, Source};
 use collector::recording::retention_reading;
 use recording_files::directory::Directory;
@@ -13,9 +13,10 @@ use recording_files::retention::{ClockReading, RetentionPeriod};
 use recording_files::second::Tick;
 use std::io::{self, Read, Write};
 use std::os::unix::fs::MetadataExt;
+use std::os::unix::net::UnixStream;
 use std::path::Path;
 
-pub(super) fn run(history: bool) -> io::Result<()> {
+pub(super) fn run(mode: &str) -> io::Result<()> {
     let mut input = io::stdin().lock();
     let start = Start::read(&mut input)?;
     let parent = Directory::open(Path::new("."))?;
@@ -24,14 +25,21 @@ pub(super) fn run(history: bool) -> io::Result<()> {
     if now.boot != start.boot {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
-    let mut worker = if history {
+    let mut worker = if mode == "--descriptor-worker" {
+        Worker::Trial(trial(&parent, &start, &now)?)
+    } else {
         let mut history = History::new(&parent, &start)?;
         history.refresh(timebase)?;
         Worker::History(history)
-    } else {
-        Worker::Trial(trial(&parent, &start, &now)?)
     };
-    let result = worker.record(&mut input, timebase);
+    let exit = if mode == "--history-exit-trial" {
+        let stream = UnixStream::connect(EXIT_SOCKET)?;
+        stream.set_nonblocking(true)?;
+        Some(stream)
+    } else {
+        None
+    };
+    let result = worker.record(&mut input, timebase, exit);
     worker.streams().finish(&retention_reading(timebase)?)?;
     result
 }
@@ -87,7 +95,12 @@ impl Worker<'_> {
         }
     }
 
-    fn record(&mut self, input: &mut impl Read, timebase: Timebase) -> io::Result<()> {
+    fn record(
+        &mut self,
+        input: &mut impl Read,
+        timebase: Timebase,
+        mut exit: Option<UnixStream>,
+    ) -> io::Result<()> {
         let limit = match self {
             Self::Trial(_) => 600,
             Self::History(_) => u64::MAX,
@@ -110,6 +123,11 @@ impl Worker<'_> {
                     samples.model(holder)?;
                 }
             }
+            if let Some(stream) = &mut exit
+                && record_exit(stream, &tick, &samples)?
+            {
+                exit = None;
+            }
             self.streams()
                 .scan(&retention_reading(timebase)?, &tick, part, &samples)?;
             // Each scan checks its original grants before touching any descriptors.
@@ -120,6 +138,36 @@ impl Worker<'_> {
         }
         Err(io::ErrorKind::InvalidData.into())
     }
+}
+
+// One controlled tick only. The desktop returns the child's kernel ID
+// after reaping it. Never add a process the ordinary selector omitted.
+fn record_exit(stream: &mut UnixStream, tick: &Tick, samples: &Samples) -> io::Result<bool> {
+    let mut command = [0];
+    match stream.read(&mut command) {
+        Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(false),
+        Ok(1) if command == *b"?" => {}
+        Err(error) => return Err(error),
+        Ok(_) => return Err(io::ErrorKind::InvalidData.into()),
+    }
+    let timeout = Some(std::time::Duration::from_secs(1));
+    stream.set_nonblocking(false)?;
+    stream.set_read_timeout(timeout)?;
+    stream.set_write_timeout(timeout)?;
+    stream.write_all(&tick.wall_ns.to_le_bytes())?;
+    let mut reaped = [0; 8];
+    stream.read_exact(&mut reaped)?;
+    if !samples
+        .rows()
+        .iter()
+        .any(|row| row.unique_id == u64::from_le_bytes(reaped))
+    {
+        return Err(io::Error::other(
+            "departed child missing from the scan request",
+        ));
+    }
+    stream.write_all(b"R")?;
+    Ok(true)
 }
 
 // One scanner serves both writers, including when a second grant is added.

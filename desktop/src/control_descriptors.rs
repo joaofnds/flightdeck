@@ -20,6 +20,11 @@ fn window(pages: &mut Pages) -> io::Result<VisualTestContext> {
     Ok(view)
 }
 
+pub(super) fn gap(pages: &mut Pages, second: u64, process: &str) -> io::Result<()> {
+    let mut view = window(pages)?;
+    verify_hold(&mut view, &pages.answer("page"), second, process, None)
+}
+
 pub(super) fn during(
     pages: &mut Pages,
     second: u64,

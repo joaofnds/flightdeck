@@ -309,6 +309,8 @@ mod automation {
     #[test]
     #[ignore = "requires the incident-probe collector beside flightdeck"]
     fn the_recorder_keeps_only_the_requested_histories_after_the_child_exits_by_eligibility() {
+        // The helper receives a live identity, then waits for its exit.
+        // The two other children must still have both lists at that tick.
         let reply = held_descriptors_history("eligibility");
         let result = &reply["result"];
 
@@ -318,6 +320,14 @@ mod automation {
         assert_eq!(result["observed_cards"], 14);
         assert_eq!(result["excluded_cards"], 12);
         assert_eq!(result["outside_lifetime"], 4);
+        let gap = serde_json::json!({"status":"No observation"});
+        assert_eq!(
+            result["exit_before_scan"],
+            serde_json::json!({
+                "departed":{"files":gap, "network":gap},
+                "neighbors":[held_descriptors_counts(5, 1), held_descriptors_counts(9, 5)]
+            })
+        );
     }
 
     #[test]

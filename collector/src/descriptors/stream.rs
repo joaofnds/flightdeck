@@ -9,6 +9,9 @@ use std::num::NonZeroU64;
 mod model;
 pub use model::{MODEL_COUNT, MODEL_ROTATION, check_models};
 
+/// One-shot rendezvous inside the controlled history trial directory.
+pub const EXIT_SOCKET: &str = "scan";
+
 pub struct Start {
     pub device: u64,
     pub inode: u64,

@@ -634,12 +634,20 @@ kernel identity, then checks the exact set of identities, sample times and
 handle counts in each archive. The controller and recorder must appear
 in ordinary history and have no private observations.
 
-After restart and child exit, the trial opens 14 observed cards and 12
+After restart and child exit, the six ticks give 14 observed cards and 12
 excluded cards. It also checks four searches outside the third child's
 lifetime. Debug builds compare each observed list with the handles the
 child reported. Only controlled children can supply private details.
-This check covers stable holds at the ordinary cadence. A process that
-lives entirely between samples can still escape observation.
+
+The trial reports a seventh tick separately under `exit_before_scan`.
+The helper pauses after receiving the selected identities. The desktop
+waits for the third child to exit and reaps it before releasing the scan.
+The ordinary sample must still contain that child. Both archives must
+contain only its two neighbors. On the historical card, `departed` must
+say `No observation` for both sources with no reveal controls. The two
+`neighbors` must retain their exact lists. This tests an exit during
+handoff. A process that lives entirely between samples can still escape
+observation.
 
 Run `target/debug/flightctl --descriptor-trial overflow --command page`
 to send 7,094 synthetic start, exec and exit triples through the tracker
