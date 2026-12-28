@@ -177,10 +177,8 @@ impl Capture {
 }
 
 /// Recycling a block and releasing its program names have separate owners.
-#[cfg(any(test, feature = "incident-probe"))]
 pub(crate) struct Publication(Arc<Progress>);
 
-#[cfg(any(test, feature = "incident-probe"))]
 impl Publication {
     pub(crate) fn acknowledge(&self, last: u64) {
         self.0.through.store(last, Ordering::Release);
@@ -206,12 +204,10 @@ impl Blocks {
         Ok(None)
     }
 
-    #[cfg(any(test, feature = "incident-probe"))]
     pub(crate) fn wake_on_publish(&self) {
         assert!(self.progress.worker.set(std::thread::current()).is_ok());
     }
 
-    #[cfg(any(test, feature = "incident-probe"))]
     pub(crate) fn publication(&self) -> Publication {
         Publication(Arc::clone(&self.progress))
     }

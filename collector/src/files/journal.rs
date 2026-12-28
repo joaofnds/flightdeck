@@ -1,21 +1,20 @@
 //! One private directory per sweep. Only its final rename exposes the pages,
 //! even when the last write succeeds and the process dies before publication.
-use recording_files::bounds::FACTS_BYTES_MAX;
+use recording_files::bounds::{EVENT_PAGE_EVENTS, EVENT_PAGES_MAX, FACTS_BYTES_MAX};
 use recording_files::directory::{Directory, Listing, Synced};
 use recording_files::lifecycle::{AppendPosition, AppenderStart, Recording};
 use recording_files::names::{Name, WRITTEN_NAME_BYTES_MAX, open_name};
 use recording_files::open_file::{JournalPageWriter, OpenHeader, Programs};
-use recording_files::read::incident::TRIAL_PAGE_EVENTS;
 use recording_files::second::{Second, Tick};
 use std::io::{self, Write};
 
 #[cfg(test)]
 mod tests;
 
-// The trial incident reader will inspect at most this many parts.
-pub(super) const PAGES_MAX: usize = recording_files::read::incident::TRIAL_PARTS_MAX;
-const _: () = assert!(TRIAL_PAGE_EVENTS == crate::tracker::stream::BLOCK_EVENTS);
-const _: () = assert!(PAGES_MAX * TRIAL_PAGE_EVENTS <= 1 << 24);
+// Bound each publication independently of how long the recorder runs.
+pub(super) const PAGES_MAX: usize = EVENT_PAGES_MAX;
+const _: () = assert!(EVENT_PAGE_EVENTS == crate::tracker::stream::BLOCK_EVENTS);
+const _: () = assert!(PAGES_MAX * EVENT_PAGE_EVENTS <= 1 << 24);
 
 pub(crate) struct Journal {
     root: Directory,
@@ -35,26 +34,38 @@ struct Pending {
 
 impl Journal {
     pub(crate) fn new(recording: &Recording, start: &AppenderStart<'_>) -> io::Result<Self> {
+        if !recording.path().ends_with("files") {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        Self::open(recording, start, "trial-events")
+    }
+
+    pub(super) fn overflow(recording: &Recording, start: &AppenderStart<'_>) -> io::Result<Self> {
+        Self::open(recording, start, "events")
+    }
+
+    pub(super) fn directory(&self) -> &Directory {
+        &self.root
+    }
+
+    fn open(recording: &Recording, start: &AppenderStart<'_>, folder: &str) -> io::Result<Self> {
         if start.facts.len() > FACTS_BYTES_MAX
             || recording_files::facts::facts_decode(start.facts).is_err()
-            || !(recording.path().ends_with("files")
-                || recording_files::read::incident::history_trial(recording.path()))
         {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        let directory = recording.trial_directory();
+        let directory = recording.event_directory();
         if recording.removed()? {
             return Err(io::ErrorKind::NotFound.into());
         }
-        let name = Name::text("trial-events");
+        let name = Name::text(folder);
         match directory.make_directory(&name) {
-            Ok(()) => {
-                require_full(directory)?;
-            }
+            Ok(()) => require_full(directory)?,
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
             Err(error) => return Err(error),
         }
         let root = directory.open_real_directory(&name)?;
+        require_private(&root)?;
         // A second handle on this same recording must not mistake an
         // active writer's pages for the remains of a crash.
         root.file().try_lock()?;
@@ -77,7 +88,7 @@ impl Journal {
         let part = position.part.ok_or(io::ErrorKind::InvalidData)?;
         let pending = Pending::begin(&mut self.pending, &self.root, position, &page.tick)?;
         let last = pending.check_page(page)?;
-        let index = crate::u64_from_usize(pending.events / TRIAL_PAGE_EVENTS);
+        let index = crate::u64_from_usize(pending.events / EVENT_PAGE_EVENTS);
         let mut file = pending.pages.create_file(&Name::decimal(index))?;
         let header = OpenHeader {
             run: position.run,
@@ -102,6 +113,43 @@ impl Journal {
         pending.events += page.events.len();
         pending.last = Some(last);
         Ok(())
+    }
+
+    /// One rename exposes all pages. The ordinary sample already holds
+    /// the prefix, so a crash before this point still leaves usable data.
+    pub(super) fn publish_overflow(
+        &mut self,
+        before: u64,
+        total: u32,
+        sample: &std::fs::File,
+        open: &Directory,
+    ) -> io::Result<()> {
+        let pending = self.pending.as_ref().ok_or(io::ErrorKind::InvalidData)?;
+        if pending.events != crate::usize_from_u32(total)
+            || pending.last != before.checked_add(u64::from(total))
+        {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let part = pending.position.part.ok_or(io::ErrorKind::InvalidData)?;
+        let name = open_name(
+            pending.tick.wall_ns / 60_000_000_000,
+            pending.position.run,
+            part,
+        );
+        let group = recording_files::names::event_group(pending.tick.tick, before, total);
+        if recording_files::directory::file_sync(sample)? != Synced::Full {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        require_full(open)?;
+        self.root.make_directory(&name)?;
+        require_full(&self.root)?;
+        let target = self.root.open_real_directory(&name)?;
+        require_full(&pending.pages)?;
+        self.root
+            .rename_exclusive_into(&Name::text("pending"), &target, &group)?;
+        self.pending = None;
+        require_full(&target)?;
+        require_full(&self.root)
     }
 
     pub(crate) fn publish(
@@ -141,6 +189,13 @@ impl Journal {
     }
 }
 
+fn require_private(directory: &Directory) -> io::Result<()> {
+    if !recording_files::lifecycle::owned_private(directory.file())? {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    Ok(())
+}
+
 fn require_full(directory: &Directory) -> io::Result<()> {
     match directory.sync()? {
         Synced::Full => Ok(()),
@@ -176,9 +231,9 @@ impl Pending {
     }
 
     fn check_page(&self, page: &Second) -> io::Result<u64> {
-        if !self.events.is_multiple_of(TRIAL_PAGE_EVENTS)
-            || self.events >= PAGES_MAX * TRIAL_PAGE_EVENTS
-            || !(1..=TRIAL_PAGE_EVENTS).contains(&page.events.len())
+        if !self.events.is_multiple_of(EVENT_PAGE_EVENTS)
+            || self.events >= PAGES_MAX * EVENT_PAGE_EVENTS
+            || !(1..=EVENT_PAGE_EVENTS).contains(&page.events.len())
         {
             return Err(io::ErrorKind::InvalidData.into());
         }
@@ -203,6 +258,7 @@ fn discard_unpublished(root: &Directory) -> io::Result<()> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error),
     };
+    require_private(&pages)?;
     let mut present = [false; PAGES_MAX];
     let mut invalid = false;
     let listed = Listing::new().list(&pages, PAGES_MAX, |entry| {

@@ -97,6 +97,9 @@ impl<Builder: Build> Sealer<Builder> {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
         }
+        if !self.expire_events(listed.run, listed.part, &listed.name, cleanup) {
+            return Ok(false);
+        }
         match self.open.remove(&listed.name) {
             Ok(()) => Ok(true),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),

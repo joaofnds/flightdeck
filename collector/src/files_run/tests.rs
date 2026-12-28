@@ -834,9 +834,9 @@ fn the_trial_event_writer_requires_the_probe_and_an_explicit_flag() {
 
 #[cfg(feature = "incident-probe")]
 #[test]
-fn process_history_reserves_the_journal_for_controlled_trials() {
-    // A folder name alone must never divert a live session into the bounded journal.
-    let journal = |path, scope| {
+fn process_history_reserves_synthetic_replay_for_controlled_trials() {
+    // A folder name alone must never allow a replay in a live session.
+    let can_replay = |path, scope| {
         options_of(&[
             "--files",
             path,
@@ -845,13 +845,16 @@ fn process_history_reserves_the_journal_for_controlled_trials() {
             "--until-input-ends",
         ])
         .unwrap()
-        .history_journal()
+        .controlled_replay()
     };
     let trial = "a/history-trial/recording";
-    assert!(!journal(trial, "all"));
-    assert!(!journal("a/recording", "children:123"));
-    assert!(!journal("a/other-history-trial/recording", "children:123"));
-    assert!(journal(trial, "children:123"));
+    assert!(!can_replay(trial, "all"));
+    assert!(!can_replay("a/recording", "children:123"));
+    assert!(!can_replay(
+        "a/other-history-trial/recording",
+        "children:123"
+    ));
+    assert!(can_replay(trial, "children:123"));
 }
 
 #[cfg(feature = "incident-probe")]

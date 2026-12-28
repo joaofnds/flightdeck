@@ -229,6 +229,13 @@ const _: () = {
     }
 };
 
+/// Starts, execs and exits beyond the sample's inline prefix, in that order.
+pub const EVENT_OMISSIONS: [u16; 3] = [
+    code("dropped_starts"),
+    code("dropped_execs"),
+    code("dropped_exits"),
+];
+
 /// The code of the reading named `name`, which fails the build where no reading has that name,
 /// so a writer names each reading it fills rather than repeat its number.
 #[must_use]

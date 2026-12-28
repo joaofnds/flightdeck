@@ -4,8 +4,8 @@ use std::path::Path;
 use std::rc::Rc;
 
 use super::{
-    AppKey, DecodedFile, KeyKind, NAME_BYTES_MAX, OpenFileReader, Parts, ProcessIdentity,
-    ReadError, Refusal, program_of, stamp_of, usize_from_u32,
+    AppKey, DecodedFile, Decoder, KeyKind, NAME_BYTES_MAX, Parts, ProcessIdentity, ReadError,
+    Refusal, program_of, stamp_of, usize_from_u32,
 };
 use crate::open_file::{DecodedSecond, OpenTables};
 use crate::read::ReadingName;
@@ -147,7 +147,7 @@ fn search_parts(
     text: &str,
     cancelled: &mut impl FnMut() -> bool,
 ) -> Result<Option<Matches>, ReadError> {
-    let mut reader = OpenFileReader::new();
+    let mut reader = Decoder::new();
     let mut file = DecodedFile::for_detail();
     let text = text.trim();
     let name = text.to_lowercase();
@@ -171,11 +171,17 @@ fn search_parts(
                 return Ok(None);
             }
             if let Some(stamp) = included(tables, tick, seconds, held, parts.kept_from()) {
+                super::check_events(&file, second)?;
                 first_stamp = Some(first_stamp.unwrap_or(stamp).min(stamp));
                 observe_second(&file, (tick, second), &mut observed)?;
             }
         }
-        ranking.file_add(tables, &search_programs(tables, group, &name), &observed)?;
+        ranking.file_add(
+            tables,
+            &search_programs(tables, group, &name),
+            &observed,
+            parts.is_sample_part(index),
+        )?;
     }
 
     if cancelled() {

@@ -113,12 +113,16 @@ fn start_with(
     programs: impl Programs + Send + 'static,
 ) -> Writer {
     let mut facts = [0; 64];
-    let length = facts_encode(&Facts::default(), &mut facts).unwrap();
-    let start = AppenderStart {
+    let start = appender_start(&mut facts);
+    Writer::spawn(recording, &start, 12_000, programs, blocks, None).unwrap()
+}
+
+fn appender_start(facts: &mut [u8]) -> AppenderStart<'_> {
+    let length = facts_encode(&Facts::default(), facts).unwrap();
+    AppenderStart {
         facts: &facts[..length],
         retention_offset_ns: 0,
-    };
-    Writer::spawn(recording, &start, 12_000, programs, blocks).unwrap()
+    }
 }
 
 fn position(tick: u64, part: u32) -> AppendPosition {
@@ -153,6 +157,7 @@ fn queue_listing(
         .capture(&[], identities, listing, &[], &interval)?;
     let now = tick * 1_000_000_000;
     sweep.boundary = Some(Boundary {
+        sample: None,
         position: position(tick, part),
         tick: Tick {
             tick,
@@ -250,7 +255,7 @@ fn the_last_sweep_leaves_room_for_the_sample_part_before_appending() {
     let recording = trial("limit");
     let (_capture, blocks) = stream::channel(1).unwrap();
     let mut writer = start(&recording, blocks);
-    writer.pages = 4060;
+    writer.trial_pages = Some(4060);
     let interval = Interval {
         through: 1,
         ..Interval::default()
@@ -258,7 +263,7 @@ fn the_last_sweep_leaves_room_for_the_sample_part_before_appending() {
     writer.reserve(&interval, Some(33)).unwrap();
     let error = writer.reserve(&interval, Some(34)).unwrap_err();
     assert!(error.to_string().contains("part limit"));
-    assert_eq!(writer.pages, 4061);
+    assert_eq!(writer.trial_pages, Some(4061));
     writer.finish().unwrap();
 }
 
@@ -326,12 +331,8 @@ fn an_exec_pins_its_name_after_the_block_goes_back_to_capture() {
         .unwrap()
         .with_program(number, |p| p.executable_name.to_vec());
     let mut facts = [0; 64];
-    let length = facts_encode(&Facts::default(), &mut facts).unwrap();
-    let start = AppenderStart {
-        facts: &facts[..length],
-        retention_offset_ns: 0,
-    };
-    let mut writer = Writer::start(&recording, &start, &collector, blocks).unwrap();
+    let start = appender_start(&mut facts);
+    let mut writer = Writer::start(&recording, &start, &collector, blocks, None).unwrap();
     let mut exec = EventObservation::from(Event::Exec { pid });
     exec.identity.creation = EventCreation::Program(identity, None);
     capture.observe(&exec).unwrap();
@@ -345,6 +346,7 @@ fn an_exec_pins_its_name_after_the_block_goes_back_to_capture() {
         let position = position(tick, part);
         let interval = capture.cut().unwrap();
         let prepared = Prepared {
+            sample: None,
             sweep: writer.pool.capture(&[], &[], &[], &[], &interval).unwrap(),
             interval,
         };
@@ -451,6 +453,7 @@ fn a_missing_cut_block_refuses_publication_and_releases_the_recording() {
     let mut sample = Second::new();
     sample.tick.tick = 1;
     sweep.boundary = Some(Boundary {
+        sample: None,
         position: position(1, 0),
         interval,
         tick: sample.tick,

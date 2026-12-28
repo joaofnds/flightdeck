@@ -5,10 +5,10 @@ use std::io::{self, Write};
 use super::{Counts, OpenHeader, PIECE_LAST, ProgramIndex, Programs, RecordWriter, tick_encode};
 use crate::Refusal;
 use crate::bounds::{
-    FACTS_BYTES_MAX, PIECE_RAW_BYTES_MAX, PIECES_MAX, PROGRAM_TEXT_BYTES_MAX, RUN_PROGRAMS_MAX,
+    EVENT_PAGE_EVENTS, FACTS_BYTES_MAX, PIECE_RAW_BYTES_MAX, PIECES_MAX, PROGRAM_TEXT_BYTES_MAX,
+    RUN_PROGRAMS_MAX,
 };
 use crate::convert::{u64_from_usize, usize_from_u32};
-use crate::read::incident::TRIAL_PAGE_EVENTS;
 use crate::second::{EventKind, ExitNoticed, PROGRAM_UNREAD, ProcessIdentity, Second, SecondEvent};
 use crate::varint::{VARINT_BYTES_MAX, Writer, zigzag};
 
@@ -20,14 +20,14 @@ pub(super) const EVIDENCE: u8 = 8;
 const RUN_BYTES_MAX: usize =
     1 + 2 * VARINT_BYTES_MAX + RUN_MAX * (1 + 6 * VARINT_BYTES_MAX + crate::exit::EXIT_BYTES_MAX);
 const _: () = assert!(RUN_BYTES_MAX <= PIECE_RAW_BYTES_MAX);
-const _: () = assert!(TRIAL_PAGE_EVENTS <= crate::bounds::SECOND_EVENTS_MAX);
+const _: () = assert!(EVENT_PAGE_EVENTS <= crate::bounds::SECOND_EVENTS_MAX);
 // One tick, shared program text, and a tag, a flag and two lengths per name.
 // Each subsequent run can force at most one more piece.
 const PREFIX_MAX: usize =
-    super::ITEM_BYTES_MAX + PROGRAM_TEXT_BYTES_MAX + TRIAL_PAGE_EVENTS * (2 + 2 * VARINT_BYTES_MAX);
+    super::ITEM_BYTES_MAX + PROGRAM_TEXT_BYTES_MAX + EVENT_PAGE_EVENTS * (2 + 2 * VARINT_BYTES_MAX);
 const _: () = assert!(
     1 + PREFIX_MAX / (PIECE_RAW_BYTES_MAX - super::ITEM_BYTES_MAX)
-        + TRIAL_PAGE_EVENTS.div_ceil(RUN_MAX)
+        + EVENT_PAGE_EVENTS.div_ceil(RUN_MAX)
         <= PIECES_MAX
 );
 
@@ -50,7 +50,7 @@ impl JournalPageWriter {
     pub fn new() -> Self {
         Self {
             records: RecordWriter::new(),
-            programs: ProgramIndex::new(TRIAL_PAGE_EVENTS),
+            programs: ProgramIndex::new(EVENT_PAGE_EVENTS),
         }
     }
 
@@ -62,7 +62,7 @@ impl JournalPageWriter {
         programs: &impl Programs,
         sink: &mut impl Write,
     ) -> io::Result<()> {
-        if !(1..=TRIAL_PAGE_EVENTS).contains(&page.events.len())
+        if !(1..=EVENT_PAGE_EVENTS).contains(&page.events.len())
             || !page.machine.is_empty()
             || !page.labels.is_empty()
             || !page.label_text.is_empty()

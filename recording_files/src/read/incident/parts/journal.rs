@@ -1,15 +1,21 @@
-//! A trial publishes the pages of one sweep together, independently of the
+//! The journal publishes the pages of one sweep together, independently of the
 //! ordinary sample. Each page uses the open codec with its own dictionary.
 //! Headers keep the original part. A directory names its tick and event count.
 //! Event numbers continue across ticks and parts until the run changes.
-use super::super::TRIAL_PAGE_EVENTS;
 use super::{
-    DecodedFile, Directory, File, FileName, Listing, Name, PARTS_MAX, Part, Parts, Plan, ReadError,
-    Refusal, Version, identity, name_parse,
+    DecodedFile, Directory, File, FileName, Listing, Name, Part, Parts, ReadError, Refusal,
+    Version, identity,
 };
-use crate::convert::{u32_from_usize, usize_from_u32};
+#[cfg(feature = "fixtures")]
+use super::{PARTS_MAX, Plan, name_parse};
+use crate::bounds::{EVENT_PAGE_EVENTS, PIECES_MAX, RECORD_HEAD_BYTES, RECORD_LENGTH_MAX};
+use crate::convert::{u32_from_usize, u64_from_usize, usize_from_u32};
+#[cfg(feature = "fixtures")]
 use crate::open_file::{OpenFileReader, OpenTables};
+#[cfg(feature = "fixtures")]
 use std::io;
+mod overflow;
+pub(in super::super) use overflow::Decoder;
 
 #[cfg(test)]
 mod tests;
@@ -17,12 +23,14 @@ mod tests;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Page {
     tick: u64,
-    skipped: u32,
+    // Only the full trial journal links ticks across skipped schedule slots.
+    skipped: Option<u32>,
     index: u32,
-    prior: u32,
+    prior: u64,
     total: u32,
 }
 
+#[cfg(feature = "fixtures")]
 impl Parts {
     pub(super) fn read_journal(
         &mut self,
@@ -43,7 +51,7 @@ impl Parts {
         let mut required = None;
         for (name, group) in groups.into_iter().rev() {
             let total = group.total;
-            let count = usize_from_u32(total).div_ceil(TRIAL_PAGE_EVENTS);
+            let count = usize_from_u32(total).div_ceil(EVENT_PAGE_EVENTS);
             let FileName::Open {
                 minute_of_day,
                 run,
@@ -55,7 +63,7 @@ impl Parts {
             // A renamed directory must not hide an exit from a held search.
             // Check the first header before trusting the name to skip this group.
             let pages = journal
-                .open_real_directory(&group.directory(name))
+                .open_real_directory(&group.trial_directory(name))
                 .map_err(|error| ReadError::of(&error))?;
             // A quiet tick proves continuity but has no page or first header.
             if count == 0 {
@@ -76,7 +84,7 @@ impl Parts {
             if required != Some(run) {
                 continue;
             }
-            if count > PARTS_MAX.strict_sub(self.files.len()) {
+            if count > PARTS_MAX.saturating_sub(self.files.len()) {
                 return Err(ReadError::Refused);
             }
             check_count(&pages, listing, count)?;
@@ -107,6 +115,7 @@ fn check_count(pages: &Directory, listing: &mut Listing, count: usize) -> Result
     Ok(())
 }
 
+#[cfg(feature = "fixtures")]
 fn listed_groups(
     journal: &Directory,
     listing: &mut Listing,
@@ -141,12 +150,13 @@ fn listed_groups(
             return Err(ReadError::Refused);
         }
         tick = page.tick;
-        page.prior = prior;
+        page.prior = u64::from(prior);
         prior = prior.checked_add(page.total).ok_or(ReadError::Refused)?;
     }
     Ok(groups)
 }
 
+#[cfg(feature = "fixtures")]
 fn group(entry: &str) -> Result<(FileName, Page), Refusal> {
     if entry.len() > crate::names::WRITTEN_NAME_BYTES_MAX {
         return Err(Refusal);
@@ -180,8 +190,9 @@ fn group(entry: &str) -> Result<(FileName, Page), Refusal> {
         name,
         Page {
             tick,
-            skipped: u32::try_from(prior.strict_sub(previous.unwrap_or(prior)))
-                .map_err(|_| Refusal)?,
+            skipped: Some(
+                u32::try_from(prior.strict_sub(previous.unwrap_or(prior))).map_err(|_| Refusal)?,
+            ),
             index: 0,
             prior: 0,
             total,
@@ -190,16 +201,25 @@ fn group(entry: &str) -> Result<(FileName, Page), Refusal> {
 }
 
 impl Page {
+    #[cfg(feature = "fixtures")]
     fn previous(self) -> u64 {
-        self.tick.strict_sub(1).strict_sub(u64::from(self.skipped))
+        let Some(skipped) = self.skipped else {
+            unreachable!("only a trial links consecutive ticks")
+        };
+        self.tick.strict_sub(1).strict_sub(u64::from(skipped))
     }
 
-    fn directory(self, name: FileName) -> Name {
+    fn directory(self) -> Name {
+        crate::names::event_group(self.tick, self.prior, self.total)
+    }
+
+    #[cfg(feature = "fixtures")]
+    fn trial_directory(self, name: FileName) -> Name {
         let file = name.name();
         let file = file.as_str();
         let Self { tick, total, .. } = self;
         let previous = self.previous();
-        if self.skipped == 0 {
+        if self.skipped == Some(0) {
             Name::text(&format!("{file}.{tick}.{total}"))
         } else {
             Name::text(&format!("{file}.{previous}+{tick}.{total}"))
@@ -208,10 +228,17 @@ impl Page {
 
     /// The part this page of `pages` is, of the file `name` of the wall minute `wall_minute`.
     fn part(self, pages: &Directory, name: FileName, wall_minute: u64) -> Result<Part, ReadError> {
+        // A journal page has a header and just one tick, even if a damaged
+        // file looks like the much larger multi-tick input of the open reader.
+        const PAGE_BYTES_MAX: usize = (1 + PIECES_MAX) * (RECORD_HEAD_BYTES + RECORD_LENGTH_MAX);
+        let version = Version::read(&self.file(pages)?)?;
+        if version.bytes > u64_from_usize(PAGE_BYTES_MAX) {
+            return Err(ReadError::Refused);
+        }
         Ok(Part {
             name,
             wall_minute,
-            version: Version::read(&self.file(pages)?)?,
+            version,
             page: Some(self),
         })
     }
@@ -223,9 +250,18 @@ impl Page {
     }
 
     pub(super) fn open(self, root: &Directory, name: FileName) -> Result<File, ReadError> {
+        #[cfg(feature = "fixtures")]
+        if self.skipped.is_some() {
+            let pages = root
+                .open_real_directory(&Name::text("trial-events"))
+                .and_then(|journal| journal.open_real_directory(&self.trial_directory(name)))
+                .map_err(|error| ReadError::of(&error))?;
+            return self.file(&pages);
+        }
         let pages = root
-            .open_real_directory(&Name::text("trial-events"))
-            .and_then(|journal| journal.open_real_directory(&self.directory(name)))
+            .open_real_directory(&Name::text("events"))
+            .and_then(|journal| journal.open_real_directory(&name.name()))
+            .and_then(|journal| journal.open_real_directory(&self.directory()))
             .map_err(|error| ReadError::of(&error))?;
         self.file(&pages)
     }
@@ -233,13 +269,13 @@ impl Page {
     pub(super) fn check(self, decoded: &DecodedFile) -> Result<(), Refusal> {
         let prior = self
             .index
-            .checked_mul(u32_from_usize(TRIAL_PAGE_EVENTS))
+            .checked_mul(u32_from_usize(EVENT_PAGE_EVENTS))
             .ok_or(Refusal)?;
         let count = self
             .total
             .checked_sub(prior)
             .ok_or(Refusal)?
-            .min(u32_from_usize(TRIAL_PAGE_EVENTS));
+            .min(u32_from_usize(EVENT_PAGE_EVENTS));
         if decoded.seconds.len() != 1
             || decoded.tables.ticks[0].tick != self.tick
             || decoded.events.len() != usize_from_u32(count)
@@ -249,9 +285,8 @@ impl Page {
         {
             return Err(Refusal);
         }
-        let numbers = u64::from(self.prior)
-            .strict_add(u64::from(prior))
-            .strict_add(1)..;
+        let numbers = self.prior.strict_add(u64::from(prior)).strict_add(1)
+            ..=self.prior.strict_add(u64::from(self.total));
         if !decoded
             .events
             .iter()

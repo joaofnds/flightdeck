@@ -116,7 +116,7 @@ impl Pipeline {
             let (capture, blocks) = stream::journal();
             (
                 Some(capture),
-                Some(Writer::spawn(recording, &start, 12_000, program, blocks).unwrap()),
+                Some(Writer::spawn(recording, &start, 12_000, program, blocks, None).unwrap()),
             )
         } else {
             (None, None)
@@ -189,6 +189,7 @@ impl Pipeline {
         }
         if let Some(mut prepared) = prepared {
             prepared.sweep.boundary = Some(Boundary {
+                sample: None,
                 position,
                 interval: prepared.interval,
                 tick: sample.tick,
@@ -231,7 +232,11 @@ fn prepare(
             &interval,
         )
         .unwrap();
-    Prepared { sweep, interval }
+    Prepared {
+        sweep,
+        interval,
+        sample: None,
+    }
 }
 
 fn program(number: u32) -> Program<'static> {

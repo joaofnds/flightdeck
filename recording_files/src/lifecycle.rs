@@ -287,6 +287,12 @@ impl Recording {
         self.root()
     }
 
+    /// Keep the writer on the locked directory even if its path moves.
+    #[must_use]
+    pub fn event_directory(&self) -> &Directory {
+        self.root()
+    }
+
     pub(crate) fn root(&self) -> &Directory {
         &self.root
     }
@@ -298,7 +304,7 @@ impl Recording {
 
 /// Whether `directory` belongs to this user and no one else may enter it, by its mode or by an
 /// ACL entry.
-fn owned_private(directory: &File) -> io::Result<bool> {
+pub fn owned_private(directory: &File) -> io::Result<bool> {
     unsafe extern "C" {
         fn getuid() -> u32;
     }
@@ -365,6 +371,8 @@ pub struct Run {
 #[derive(Debug)]
 pub struct Shared {
     closed_below: AtomicU32,
+    events_queued: AtomicU32,
+    events_finished: AtomicU32,
     current_minute: AtomicU64,
     /// Once the sealer spends the reserve, appends wait until it has been restored.
     reserve: reserve::Reserve,
@@ -378,6 +386,8 @@ impl Shared {
     pub fn new() -> Arc<Self> {
         Arc::new(Self {
             closed_below: AtomicU32::new(0),
+            events_queued: AtomicU32::new(0),
+            events_finished: AtomicU32::new(0),
             current_minute: AtomicU64::new(u64::MAX),
             reserve: reserve::Reserve::default(),
             ended: AtomicBool::new(false),
@@ -386,6 +396,26 @@ impl Shared {
 
     fn ended(&self) -> bool {
         self.ended.load(Ordering::Acquire)
+    }
+
+    /// Pin only queued publications. An idle writer must never prevent a
+    /// full disk from recovering through expiry of its last closed sample.
+    fn queue_events(&self, part: u32) {
+        self.events_queued
+            .store(part.strict_add(1), Ordering::Release);
+    }
+
+    /// The single publisher finishes in part order. None ends the writer.
+    pub fn events_finished(&self, part: Option<u32>) {
+        self.events_finished.store(
+            part.map_or(u32::MAX, |p| p.strict_add(1)),
+            Ordering::Release,
+        );
+    }
+
+    fn events_pending(&self, part: u32) -> bool {
+        part < self.events_queued.load(Ordering::Acquire)
+            && part >= self.events_finished.load(Ordering::Acquire)
     }
 
     fn closed_below(&self) -> u32 {

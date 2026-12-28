@@ -661,10 +661,12 @@ The sample can hold 20,736 events. `sample_omissions` counts starts, execs
 and exits beyond that prefix, including concurrent native activity. The
 same counts must appear in `journal_suffix`. `missing` counts absent replay
 events and `lost_readings` measures the increase in Settings during replay.
-Both must be zero. This check and the CPU benchmark use the bounded journal
-under `history-trial/recording` with a controlled child scope. Its 4,096-part
-search limit spans both runs. Other Settings checks and the all-process
-recorder still use inline events.
+Both must be zero. `inline` counts the events physically present in the
+sample. The check and the CPU benchmark use ordinary event capture and
+publication under `history-trial/recording`. Only the controlled children
+can contribute private lists. The ordinary recorder keeps short sequences
+inline and publishes complete [event journals](../docs/recording-format.md#event-journal)
+for overflowing ticks, independently of either permission.
 
 #### Combined recorder CPU
 

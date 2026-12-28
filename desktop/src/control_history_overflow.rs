@@ -66,6 +66,7 @@ fn record(session: &mut Session<'_>) -> Result<Replay, String> {
 struct Burst {
     sample: Option<(Place, u64)>,
     total: usize,
+    inline: usize,
     suffix: [i64; 3],
     next: Option<u64>,
     recovered: u64,
@@ -76,6 +77,18 @@ struct Burst {
 impl Burst {
     fn visit(&mut self, place: Place, file: &DecodedFile, second: &DecodedSecond, tick: u64) {
         if !second.machine.is_empty() {
+            // The incident reader uses the journal's original order for a
+            // published overflow. Its sample still owns the physical prefix.
+            self.inline = if file
+                .tables
+                .ticks
+                .last()
+                .is_some_and(|last| last.tick == place.tick)
+            {
+                file.events.len().strict_sub(position(second.events.start))
+            } else {
+                second.events.len()
+            };
             let at = file.tables.ticks.iter().find(|row| row.tick == place.tick);
             self.invalid |= self.sample.is_some() || at.is_none();
             self.sample = at.map(|row| (place, row.continuous_ns));
@@ -167,6 +180,7 @@ fn after_exit(children: &[Recorded; 2], replay: &Replay) -> Result<String, Strin
     };
     Ok(success(&json!({
         "injected": EVENTS,
+        "inline": burst.inline,
         "recovered": burst.recovered,
         "missing": EVENTS - burst.recovered,
         "all_events": burst.total,
@@ -220,6 +234,7 @@ pub(super) fn audit(
             || tick.sample.is_none()
             || tick.invalid
             || u64::try_from(tick.total) != Ok(total)
+            || tick.inline != tick.total.min(SECOND_EVENTS_MAX)
             || tick.recovered != injected
             || tick.omitted != tick.suffix
         {

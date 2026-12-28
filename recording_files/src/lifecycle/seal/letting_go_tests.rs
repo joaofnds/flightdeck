@@ -138,6 +138,30 @@ fn the_newest_minute_of_an_hour_goes_first() {
 }
 
 #[test]
+fn a_queued_overflow_delays_retiring_its_minute_even_after_an_hour_is_built() {
+    // Hold the writer back past detail retention, then publish its last page and release it.
+    let scratch = Scratch::new("queued-overflow");
+    let (path, mut mac, mut process) = recorded(&scratch.0, 1);
+    process.sealer.shared.queue_events(0);
+    pass(&mut process, &mac);
+    mac.wait(DAY);
+    pass(&mut process, &mac);
+    assert_eq!(files_of(&path, "minute").len(), 1);
+
+    let open = crate::names::open_name(MORNING / 60 + 1, [1; 16], 0);
+    let part = path.join("events").join(open.as_str());
+    let pages = part.join("1.0.24000");
+    std::fs::create_dir_all(&pages).unwrap();
+    std::fs::write(pages.join("5"), []).unwrap();
+    process.sealer.shared.events_finished(Some(0));
+    pass(&mut process, &mac);
+
+    assert!(!part.exists());
+    assert!(files_of(&path, "minute").is_empty());
+    assert_eq!(files_of(&path, "hour").len(), 1);
+}
+
+#[test]
 fn an_hour_file_that_cannot_say_what_it_held_stays_once_a_minute_has_gone() {
     // Goal: an hour whose minutes have begun to go is never written again from the rest, and its
     // day's file, which may be the last whole copy, stays.

@@ -45,6 +45,14 @@ impl<Builder: Build> Sealer<Builder> {
                 None => self.isolated_minute(&target, None)?,
             };
             if let Some(full) = rows {
+                self.check_event_owner(
+                    name,
+                    full.tables
+                        .ticks
+                        .last()
+                        .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))?
+                        .tick,
+                )?;
                 self.tables.clear();
                 self.tables.run = run;
                 self.tables.part = part;
@@ -68,9 +76,12 @@ impl<Builder: Build> Sealer<Builder> {
             } else {
                 self.keep(&day, &target.name(), run, part)?;
                 day.remove(&target.name())?;
+                self.isolate_events(name)?;
             }
             sync_noted(&day, &mut self.notices)?;
             self.minute_sealed(&day, wall_minute / 60)?;
+        } else {
+            self.isolate_events(name)?;
         }
         Ok(())
     }
@@ -404,6 +415,15 @@ impl<Builder: Build> Sealer<Builder> {
                 cleanup.remaining = cleanup.remaining.strict_add(1);
                 return true;
             };
+            if !cleanup.events(
+                &self.root,
+                &self.shared,
+                &mut self.listing,
+                &Name::damaged(entry.run, entry.part, entry.inode, 0),
+                &mut self.notices,
+            ) {
+                return true;
+            }
             match cleanup.unlink(
                 &self.root,
                 &self.shared,

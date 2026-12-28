@@ -11,6 +11,7 @@ use crate::second::{RESIDENT_BYTES, Second};
 
 mod backlog;
 mod capacity;
+mod event_expiry;
 mod exits;
 mod recovery;
 
@@ -29,6 +30,29 @@ fn seconds(process: &mut Process, mac: &mut Mac, first: u64, count: u64, spacing
         process.append(&second);
         mac.wait(spacing);
     }
+}
+
+#[test]
+fn each_overflow_ends_its_part_even_within_one_minute() {
+    // Goal: a reader encounters the overflow before any later sample.
+    // Method: pin two successive seconds for publication and append a third
+    // while both handles are still open.
+    let scratch = Scratch::new("event-parts");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let mut process = Process::start(&path, &mac, run(1), &mut no_steps).unwrap();
+    seconds(&mut process, &mut mac, 1, 1, 1);
+    let first = process.appender.event_sample(1).unwrap();
+    assert_eq!(process.appender.position(1).part, Some(0));
+    seconds(&mut process, &mut mac, 2, 1, 1);
+    let second = process.appender.event_sample(2).unwrap();
+    assert_eq!(process.appender.position(2).part, Some(1));
+    seconds(&mut process, &mut mac, 3, 1, 1);
+    assert_eq!(process.appender.position(3).part, Some(2));
+    assert_ne!(
+        first.metadata().unwrap().ino(),
+        second.metadata().unwrap().ino()
+    );
 }
 
 #[test]

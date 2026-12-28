@@ -9,7 +9,8 @@ use recording_files::bounds::{
 };
 use recording_files::facts::{Facts, Level, facts_encode};
 use recording_files::machine::{
-    CORE_STATE_STRIDE, DISKS_MAX, DisksScan, INTERFACES_MAX, STATES_MAX, code, detail,
+    CORE_STATE_STRIDE, DISKS_MAX, DisksScan, EVENT_OMISSIONS, INTERFACES_MAX, STATES_MAX, code,
+    detail,
 };
 use recording_files::second::{
     Absence, Attribution, COALITION_READINGS, EventKind, FASTEST_NS, FOOTPRINT_BYTES, Label,
@@ -210,20 +211,22 @@ impl SecondFill {
     }
 }
 
-#[cfg(any(test, feature = "incident-probe"))]
 pub(super) type JournalFill = SecondFill<false>;
 
-#[cfg(any(test, feature = "incident-probe"))]
 impl JournalFill {
     pub(super) fn for_journal(processes: usize) -> Self {
+        let mut fill = Self::for_overflow(processes);
+        fill.enable_exit_evidence();
+        fill
+    }
+
+    pub(super) fn for_overflow(processes: usize) -> Self {
         let room = Room {
             cpus: 0,
             coalitions: 0,
             processes,
         };
-        let mut fill = Self::with_event_room(room, 0, crate::tracker::stream::BLOCK_EVENTS);
-        fill.enable_exit_evidence();
-        fill
+        Self::with_event_room(room, 0, crate::tracker::stream::BLOCK_EVENTS)
     }
 }
 
@@ -304,6 +307,12 @@ impl<const PROCESS_ROWS: bool> SecondFill<PROCESS_ROWS> {
             swept: collector.swept_chunks(),
             before_awake_ns: follows.map(|before| before.awake_ns),
         };
+        // The inline prefix shares the run sequence with the continuous stream.
+        // Skip any suffix from the last sweep, including across part boundaries.
+        if let Some(interval) = collector.event_interval() {
+            assert!(self.event_number <= interval.before);
+            self.event_number = interval.before;
+        }
         self.fill_processes(machine.second, &read, tick, &program_number);
         let readings = &collector.coalitions.readings;
         self.fill_coalitions(machine.second, readings, tick, |coalition| {
@@ -820,7 +829,6 @@ impl<const PROCESS_ROWS: bool> SecondFill<PROCESS_ROWS> {
     }
 
     /// A refusal ends the sweep. Discard its unpublished page and identity state together.
-    #[cfg(any(test, feature = "incident-probe"))]
     pub(crate) fn receive_staged(
         &mut self,
         second: &mut Second,
@@ -2163,12 +2171,6 @@ const COUNTS_MAX: usize = 2 + 2 + 5 + 2;
 const _: () = assert!(COUNTS_MAX < MACHINE_VALUES_PER_SECOND_MAX);
 
 // A process that disappeared or refused a read supplied no value to drop.
-const EVENT_LOSS_COUNTS: [u16; 3] = [
-    code("dropped_starts"),
-    code("dropped_execs"),
-    code("dropped_exits"),
-];
-
 const LOSS_COUNTS: [u16; 4] = [
     code("process_rows_left_out"),
     code("coalition_rows_left_out"),
@@ -2230,7 +2232,7 @@ impl<'second> MachineValues<'second> {
         for index in 0..self.count {
             let (reading, count) = self.counts[index];
             if LOSS_COUNTS.contains(&reading)
-                || (stream.is_none() && EVENT_LOSS_COUNTS.contains(&reading))
+                || (stream.is_none() && EVENT_OMISSIONS.contains(&reading))
             {
                 dropped = dropped.saturating_add(count);
             }

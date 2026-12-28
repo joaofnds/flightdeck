@@ -21,9 +21,7 @@ use crate::second::{
 };
 use crate::varint::Writer;
 
-#[cfg(feature = "fixtures")]
 mod journal;
-#[cfg(feature = "fixtures")]
 pub use journal::JournalPageWriter;
 mod reader;
 mod rows;

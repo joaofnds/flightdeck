@@ -812,7 +812,6 @@ impl ReadPlace {
 
 /// What a read has counted, checked against the format's bounds as each item comes.
 struct Counts {
-    #[cfg(feature = "fixtures")]
     journal: bool,
     lengths: Lengths,
     /// The lengths where the second under way started.
@@ -829,7 +828,6 @@ struct Counts {
 impl Counts {
     fn new() -> Self {
         Self {
-            #[cfg(feature = "fixtures")]
             journal: false,
             lengths: Lengths::default(),
             second_start: Lengths::default(),
@@ -899,8 +897,7 @@ impl OpenFileReader {
         self.read_first(source, u64::MAX, file)
     }
 
-    /// Trial pages can use packed event runs. Ordinary files never accept them.
-    #[cfg(feature = "fixtures")]
+    /// Only journal pages can use packed event runs.
     pub fn read_journal(
         &mut self,
         source: &(impl ReadAt + ?Sized),
@@ -1324,7 +1321,6 @@ impl<V: Visit> Items<'_, V> {
         let older = self.counts.older;
         let lengths = &mut self.counts.lengths;
         match tag {
-            #[cfg(feature = "fixtures")]
             super::journal::ITEM_RUN if self.counts.journal => return self.read_run(cursor),
             ITEM_PROGRAM => return self.program_read(cursor),
             ITEM_PROCESS => return self.process_read(cursor),
@@ -1440,15 +1436,14 @@ impl<V: Visit> Items<'_, V> {
         })
     }
 
-    #[cfg(feature = "fixtures")]
     fn read_run(&mut self, cursor: &mut Cursor<'_>) -> Result<(), ReadError> {
         use super::journal::{BASE, EVIDENCE, RUN_MAX};
-        use crate::read::incident::TRIAL_PAGE_EVENTS;
+        use crate::bounds::EVENT_PAGE_EVENTS;
 
         let count = cursor.index(RUN_MAX + 1)?;
         let first = cursor.unsigned()?;
         let lengths = &self.counts.lengths;
-        if count == 0 || first == 0 || lengths.events.strict_add(count) > TRIAL_PAGE_EVENTS {
+        if count == 0 || first == 0 || lengths.events.strict_add(count) > EVENT_PAGE_EVENTS {
             return Err(ReadError::Refused);
         }
 

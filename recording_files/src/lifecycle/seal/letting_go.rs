@@ -108,8 +108,10 @@ impl<Builder: Build> Sealer<Builder> {
                 });
                 continue;
             }
-            for (index, name) in self.deletions.iter().enumerate() {
-                match cleanup.unlink(&self.root, &self.shared, day, name, &mut self.notices) {
+            let date = date_name(day_number);
+            for index in 0..self.deletions.len() {
+                let name = self.deletions[index];
+                match self.unlink_day_entry(day, &date, &name, cleanup) {
                     Removal::Removed => steps(Step::RetentionDeleted)?,
                     Removal::Kept if index == 0 => break,
                     Removal::Absent | Removal::Kept => {}

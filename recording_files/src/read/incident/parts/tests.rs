@@ -8,9 +8,11 @@ use crate::directory::tests::Scratch;
 use crate::lifecycle::harness::{Mac, Process, SECOND_NS, recording_path, second_at};
 use crate::lifecycle::{Outcome, no_steps};
 use crate::names::open_name;
-use crate::open_file::{DecodedFile, OpenFileReader};
+use crate::open_file::DecodedFile;
 use crate::read::apps_tests::MORNING;
 use crate::second::Second;
+
+mod overflow;
 
 #[test]
 fn an_append_leaves_the_parts_listed_before_it_whole() {
@@ -173,7 +175,7 @@ impl Trial {
     /// Decodes the first of `parts` and counts its seconds.
     fn decode(&self, parts: &Parts) -> Result<usize, ReadError> {
         let mut file = DecodedFile::new();
-        parts.decode(&self.path, 0, &mut OpenFileReader::new(), &mut file)?;
+        parts.decode(&self.path, 0, &mut super::Decoder::new(), &mut file)?;
         Ok(file.seconds.len())
     }
 }

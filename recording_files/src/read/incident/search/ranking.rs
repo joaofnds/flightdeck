@@ -16,7 +16,10 @@ mod tests;
 pub(super) struct Ranking {
     /// The PID searched for, whose processes come before every other.
     pid: Option<i32>,
+    /// Keep every match in the last sample until another sample replaces it.
     processes: BTreeMap<Key, Ranked>,
+    /// The best remaining matches, including jobs named only by events.
+    others: BTreeMap<Key, Ranked>,
     truncated: bool,
     unidentified: bool,
 }
@@ -60,18 +63,20 @@ impl Ranking {
         Self {
             pid,
             processes: BTreeMap::new(),
+            others: BTreeMap::new(),
             truncated: false,
             unidentified: false,
         }
     }
 
-    /// Adds what the next file recorded says of each of its processes, `observed`. A process it
-    /// names nowhere has ended, so its CPU time stands and only the busiest of those stay.
+    /// A journal page can extend what we know of a process. Only a later
+    /// sample can establish that a previously sampled process has ended.
     pub(super) fn file_add(
         &mut self,
         tables: &OpenTables,
         candidates: &Candidates,
         observed: &[Option<Observed>],
+        sample: bool,
     ) -> Result<(), Refusal> {
         assert_eq!(tables.processes.len(), observed.len());
         let searched = self.pid;
@@ -86,12 +91,21 @@ impl Ranking {
                 && let Some(group) = self.file_add_group(process, candidates)
             {
                 let key = (tables.boot, process.identity.unique_id, group);
-                self.file_add_process(&mut named, key, process.identity, observed)?;
+                if !sample && let Some(live) = self.processes.get_mut(&key) {
+                    live.add(process.identity, observed)?;
+                } else {
+                    self.file_add_process(&mut named, key, process.identity, observed)?;
+                }
             }
         }
-        let ended = std::mem::take(&mut self.processes);
-        named.extend(self.busiest(ended));
-        self.processes = named;
+        if sample {
+            std::mem::swap(&mut self.processes, &mut named);
+        }
+        self.others.append(&mut named);
+        if self.others.len() > MEMBERS_MAX {
+            let others = std::mem::take(&mut self.others);
+            self.others = self.busiest(others).into_iter().collect();
+        }
         Ok(())
     }
 
@@ -120,13 +134,13 @@ impl Ranking {
         observed: &Observed,
     ) -> Result<(), Refusal> {
         // A file has two entries for a process that ran the same program again.
-        let before = named.remove(&key).or_else(|| self.processes.remove(&key));
+        let before = named
+            .remove(&key)
+            .or_else(|| self.processes.remove(&key))
+            .or_else(|| self.others.remove(&key));
         let ranked = match before {
             Some(mut ranked) => {
-                if ranked.observed.image_started && !observed.image_started {
-                    ranked.identity = identity;
-                }
-                ranked.observed.add(observed)?;
+                ranked.add(identity, observed)?;
                 ranked
             }
             None => Ranked {
@@ -156,6 +170,7 @@ impl Ranking {
     }
 
     pub(super) fn finish(mut self, first_stamp: Option<u64>) -> Matches {
+        self.processes.append(&mut self.others);
         let processes = std::mem::take(&mut self.processes);
         let members = self.busiest(processes).into_iter();
         let members = members.map(|((boot, _, group), Ranked { identity, observed })| Member {
@@ -172,6 +187,15 @@ impl Ranking {
             unidentified: self.unidentified,
             first_stamp,
         }
+    }
+}
+
+impl Ranked {
+    fn add(&mut self, identity: ProcessIdentity, observed: &Observed) -> Result<(), Refusal> {
+        if self.observed.image_started && !observed.image_started {
+            self.identity = identity;
+        }
+        self.observed.add(observed)
     }
 }
 

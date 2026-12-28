@@ -406,7 +406,6 @@ impl Collector {
         self.follower.programs()
     }
 
-    #[cfg(any(test, feature = "incident-probe"))]
     pub(crate) fn shared_programs(
         &self,
     ) -> impl recording_files::open_file::Programs + Send + 'static + use<> {

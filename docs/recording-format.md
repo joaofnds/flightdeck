@@ -33,6 +33,11 @@ process replace all of them.
     reserve                                                   mode 600, 1 MiB for seals and cleanup
     damaged/                                                  mode 700, only after damage
         <run>-<part>-<inode>-<stamp>.bad                      isolated original
+    events/                                                   mode 700
+        pending/                                              unpublished event pages
+        13-05Z-<run>-7.open/                                  stable across sealing
+            <tick>.<before>.<total>/                          one complete overflow
+                0                                             first page, mode 600
     open/                                                     mode 700
         13-05Z-<run>-7.open                                   an open file
         .13-04Z-<run>-6-<stamp>.minute.tmp                    a seal under way
@@ -51,8 +56,8 @@ process replace all of them.
   the settings allow, one directory would hold 5.3 million files.
 - **`<run>`** is 32 lowercase hexadecimal digits, **`<part>`** and **`<stamp>`** are decimal. The
   stamp is in whole seconds. An open file's name has no stamp, since it is not final.
-- **Open and temporary files live in `open/`.** A start then finds a crash's leftovers by listing
-  one directory. A rename from `open/` into a day directory stays on one volume, so it is atomic.
+- **Open samples and temporary seals live in `open/`.** A rename from `open/` into a day
+  directory stays on one volume, so it is atomic. Event pages publish separately in `events/`.
 - **Modes.** Directories are made with mode 700 and files with mode 600, with
   `O_CREAT | O_EXCL | O_NOFOLLOW`. At start the process checks that the recording directory,
   `open/` and each day directory are directories the user owns, with mode 700 and no ACL entry,
@@ -144,7 +149,7 @@ Each tick reads what the collector reads (docs/collector.md, One tick). One seco
   page shows one and their rows took 61 MB a day. A file an older version wrote holds a row for
   each coalition the tick read, whose entry names no program where it counted for no App.
 - **The tick's events:** each fork, exec and exit, with its number in the run, kind, process,
-  coalition and how it was noticed, and the events the tracker dropped, by kind. A trial can
+  coalition and how it was noticed, and counts by kind beyond the inline prefix. A trial can
   also carry [evidence at exit](#optional-exit-evidence).
 - **The counts** of processes refused and gone, and of the whole-Mac values, interfaces, disks
   and process rows left out at their bounds. The collector stages up to eleven counts
@@ -213,7 +218,8 @@ source into a second and checks it against that read:
   current tick takes precedence over a retained name. A missing match leaves the program
   unknown. If macOS reuses a PID within a tick, the new process's live reading cannot replace
   the old process's reading when computing the change at exit.
-- **The tracker's dropped events** are the tick's counts, which are their own changes.
+- **Event omissions** count starts, execs and exits left out of the sample. The
+  [event journal](#event-journal) can supply those observations.
 - **Per-process GPU time** stays out, as above.
 
 **What the recording process spent** is a whole-Mac reading the collector copies from the recording
@@ -504,6 +510,33 @@ changes from a minimum cannot establish the remaining lifetime CPU. When the ima
 at exit is unknown, the watch can connect the exit to a selected process on the same
 boot by PID and kernel ID. It cannot identify the program running at exit.
 A missing parent makes no claim about the parent process.
+
+### Event journal
+
+The tracker fills reusable blocks continuously. Each sample cuts the sequence at its last
+event number. The writer follows process identities across every cut, including quiet seconds.
+The first 20,736 events fit in the sample. If more arrive, the sample ends the part and the
+writer saves the **whole sequence** for that tick, including the prefix. This preserves the
+order across processes that the minute encoder otherwise discards. A tick without a saved
+sample cannot publish event pages.
+
+The writer syncs consecutive pages of up to 4,096 events under `events/pending/`. Each page
+has the open header, a single tick and its own program and process identities. Page numbers
+start at zero. After checking the count and syncing the sample, its directory and the staged
+pages, the writer renames the entire directory under the part's original open name. The group
+name gives the tick, the preceding event number and the count in decimal. The last event is
+`before + total`. A restart discards unpublished pages. A reader never takes a pending group.
+
+Process inspection checks the page set, run, boot, part, clock and event numbers. It uses the
+published sequence once in place of the sample's event range. A full inline range with positive
+omission counts and no publication cannot give a complete process search or process card.
+The sample itself remains available for charts. One query can list 4,096 sample parts and
+4,096 ordinary event pages. A larger query is refused. These are bounds on a single read,
+independent of how long the collector has been running.
+
+Detail retention removes the pages before retiring their sample. A pending publication delays
+retirement. If recovery loses the final tick, it isolates that tick's pages with the damaged
+input, leaving surviving ticks readable.
 
 ### When a write fails
 
@@ -1267,7 +1300,8 @@ The writer, reader and sealer apply the same limits to each tick.
 | Coalition rows in a minute file, the same | 131,072 | The same. |
 | Processes or coalitions in a file's tables | 131,072 | Held by the rows' bound. |
 | Process or coalition rows in a second | 32,736 each | Count the rows left out. |
-| Process events in a second | 20,736 | Count dropped starts, execs and exits separately. |
+| Process events inline in a second | 20,736 | Count omissions by kind and publish the tick in the event journal on overflow. |
+| Pages in one event publication | 4,096 | Refuse an incomplete sequence. The capture pool and staging queue can fill sooner. |
 | Process events in a minute file | 131,072 | A new part before passing it. |
 | Programs in a minute file | 16,384, and 4 MiB of names | A new part before passing it.* |
 | Apps and process groups in a minute file | 16,384 each | Held by the programs' bound. |

@@ -1,4 +1,4 @@
-//! Private recordings only. An event page needs the actual sample part and
+//! An event page needs the actual sample part and
 //! the sweep that brackets its exits. Discovery can fill and recycle blocks
 //! while the appender determines both.
 use self::sweeps::{Pool, Rows, Sweep};
@@ -8,9 +8,14 @@ use crate::collector::Collector;
 use crate::identity::ProgramReference;
 use crate::tracker::staging::Records;
 use crate::tracker::stream::{BLOCK_EVENTS, Blocks, Interval, Publication};
+use recording_files::bounds::SECOND_EVENTS_MAX;
+use recording_files::directory::Directory;
+use recording_files::lifecycle::Shared;
 use recording_files::lifecycle::{AppendPosition, Appender, AppenderStart, Outcome, Recording};
+use recording_files::names::Name;
 use recording_files::open_file::Programs;
 use recording_files::second::{Second, Tick};
+use std::fs::File;
 use std::io;
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
 use std::sync::{Arc, Mutex, TryLockError};
@@ -27,7 +32,7 @@ pub struct Writer {
     handle: Option<JoinHandle<io::Result<()>>>,
     names: Arc<Mutex<Names>>,
     submitted: u64,
-    pages: usize,
+    trial_pages: Option<usize>,
 }
 
 // At a part boundary only reclaim if every older sweep has finished. The
@@ -39,17 +44,31 @@ struct Names {
 }
 
 pub struct Prepared {
+    sample: Option<File>,
     sweep: Sweep,
     interval: Interval,
 }
 
 struct Boundary {
+    sample: Option<File>,
     position: AppendPosition,
     interval: Interval,
     tick: Tick,
 }
 
+struct Ordinary {
+    shared: Arc<Shared>,
+    open: Directory,
+}
+
+impl Drop for Ordinary {
+    fn drop(&mut self) {
+        self.shared.events_finished(None);
+    }
+}
+
 struct Worker {
+    ordinary: Option<Ordinary>,
     pending: pending::Pending,
     publication: Publication,
     journal: Journal,
@@ -68,6 +87,7 @@ impl Writer {
         start: &AppenderStart<'_>,
         collector: &Collector,
         blocks: Blocks,
+        ordinary: Option<Arc<Shared>>,
     ) -> io::Result<Self> {
         Self::spawn(
             recording,
@@ -75,6 +95,7 @@ impl Writer {
             collector.capacities().processes,
             collector.shared_programs(),
             blocks,
+            ordinary,
         )
     }
 
@@ -84,19 +105,37 @@ impl Writer {
         processes: usize,
         programs: impl Programs + Send + 'static,
         blocks: Blocks,
+        shared: Option<Arc<Shared>>,
     ) -> io::Result<Self> {
-        let journal = Journal::new(recording, start)?;
+        let trial_pages = shared.is_none().then_some(0);
+        let (journal, fill, ordinary) = if let Some(shared) = shared {
+            let open = recording
+                .event_directory()
+                .open_real_directory(&Name::text("open"))?;
+            let journal = Journal::overflow(recording, start)?;
+            (
+                journal,
+                JournalFill::for_overflow(processes),
+                Some(Ordinary { shared, open }),
+            )
+        } else {
+            (
+                Journal::new(recording, start)?,
+                JournalFill::for_journal(processes),
+                None,
+            )
+        };
         let (pool, release) = Pool::new(processes);
         let (sender, incoming) = mpsc::sync_channel(pool.capacity());
         let names = Arc::new(Mutex::new(Names {
             tick: 0,
             held: vec![false; recording_files::bounds::RUN_PROGRAMS_MAX],
         }));
-        let fill = JournalFill::for_journal(processes);
         let rows = Rows::new(processes);
         let worker = Worker {
+            ordinary,
             publication: blocks.publication(),
-            pending: pending::Pending::start(recording.trial_directory(), blocks)?,
+            pending: pending::Pending::start(journal.directory(), blocks)?,
             journal,
             page: event_page(),
             fill,
@@ -121,7 +160,7 @@ impl Writer {
             handle: Some(handle),
             submitted: 0,
             names,
-            pages: 0,
+            trial_pages,
         })
     }
 
@@ -145,29 +184,52 @@ impl Writer {
             collector.stream_sweep(),
             &interval,
         )?;
-        // The journal owns the persisted events. Keep the exit evidence for
-        // descriptor confirmation even when a live process reused the PID.
         let programs = collector.programs()?;
-        let inline = std::mem::take(&mut sample.events);
-        let outcome = appender.append_from(sample, programs);
-        sample.events = inline;
-        Ok((outcome, Prepared { sweep, interval }))
+        let (outcome, saved) = if self.trial_pages.is_some() {
+            // The dedicated event trial writes even quiet ticks separately.
+            let inline = std::mem::take(&mut sample.events);
+            let outcome = appender.append_from(sample, programs);
+            sample.events = inline;
+            (outcome, None)
+        } else {
+            let count = interval.through.strict_sub(interval.before);
+            let limit = crate::u64_from_usize(SECOND_EVENTS_MAX);
+            if crate::u64_from_usize(sample.events.len()) != count.min(limit) {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            let outcome = appender.append_from(sample, programs);
+            let saved = (count > limit && outcome == Outcome::Written)
+                .then(|| appender.event_sample(sample.tick.tick))
+                .transpose()?;
+            (outcome, saved)
+        };
+        Ok((
+            outcome,
+            Prepared {
+                sweep,
+                interval,
+                sample: saved,
+            },
+        ))
     }
 
     fn reserve(&mut self, interval: &Interval, last_part: Option<u32>) -> io::Result<()> {
+        let Some(reserved) = &mut self.trial_pages else {
+            return Ok(());
+        };
         let events = interval
             .through
             .checked_sub(interval.before)
             .and_then(|n| usize::try_from(n).ok())
             .ok_or(io::ErrorKind::InvalidData)?;
         let parts = last_part.map_or(0, |n| crate::usize_from_u32(n) + 1);
-        let pages = self.pages + events.div_ceil(BLOCK_EVENTS).max(1);
+        let pages = *reserved + events.div_ceil(BLOCK_EVENTS).max(1);
         if pages + parts + 1 > PAGES_MAX {
             return Err(io::Error::other(
                 "the trial incident reader's part limit was reached",
             ));
         }
-        self.pages = pages;
+        *reserved = pages;
         Ok(())
     }
 
@@ -181,16 +243,18 @@ impl Writer {
         reclaim: bool,
     ) -> io::Result<()> {
         let Prepared {
+            sample: saved,
             mut sweep,
             interval,
         } = prepared;
-        if position.part.is_none() {
+        if position.part.is_none() && self.trial_pages.is_some() {
             return Err(io::Error::other("the event sweep has no recorded sample"));
         }
         if reclaim {
             self.reclaim(collector, sample, fill)?;
         }
         sweep.boundary = Some(Boundary {
+            sample: saved,
             position,
             interval,
             tick: sample.tick,
@@ -328,7 +392,7 @@ impl Worker {
         let interval = boundary.interval;
         let tick = boundary.tick;
         if tick.tick <= self.previous.map_or(0, |prior| prior.tick)
-            || boundary.position.part.is_none()
+            || (self.ordinary.is_none() && boundary.position.part.is_none())
             || interval.before != self.through
             || interval.dropped_starts != 0
             || interval.dropped_execs != 0
@@ -356,12 +420,22 @@ impl Worker {
         self.write_pages(&read, boundary, programs)?;
         self.fill
             .finish_sweep(&read, tick.tick, &ProgramReference::number);
-        self.journal.publish(
-            boundary.position,
-            &tick,
-            total,
-            self.previous.map_or(0, |tick| tick.tick),
-        )?;
+        if let Some(ordinary) = &self.ordinary {
+            // Even a refused append advances identity tracking, but it has
+            // no owning sample and cannot publish any detached pages.
+            if let Some(sample) = &boundary.sample {
+                self.journal
+                    .publish_overflow(interval.before, total, sample, &ordinary.open)?;
+                ordinary.shared.events_finished(boundary.position.part);
+            }
+        } else {
+            self.journal.publish(
+                boundary.position,
+                &tick,
+                total,
+                self.previous.map_or(0, |tick| tick.tick),
+            )?;
+        }
         self.previous = Some(tick);
         let mut names = self.names.lock().map_err(|_| io::ErrorKind::Other)?;
         names.held.fill(false);
@@ -401,7 +475,9 @@ impl Worker {
             if page.events.first().map(|event| event.number) != Some(first) {
                 return Err(io::ErrorKind::InvalidData.into());
             }
-            self.journal.append(boundary.position, page, programs)?;
+            if self.ordinary.is_none() || boundary.sample.is_some() {
+                self.journal.append(boundary.position, page, programs)?;
+            }
             self.through += count;
             page.events.clear();
         }

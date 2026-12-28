@@ -38,10 +38,15 @@ mod tests {
         // Goal: the app learns from the process itself that the recording is under way.
         // Method: record two seconds and read what the process wrote on its standard output.
         let scratch = Scratch::new("files-state-records");
+        let recording = scratch.path.join("recording");
 
-        let output = timed(&scratch.path.join("recording"), 2).output().unwrap();
+        let output = timed(&recording, 2).output().unwrap();
 
         assert!(output.status.success());
+        assert!(recording.join("events").is_dir());
+        assert!(!recording.join("events/pending").exists());
+        assert!(!recording.join("events/event-buffer").exists());
+        assert!(!recording.join("trial-events").exists());
         assert_eq!(
             String::from_utf8(output.stdout).unwrap(),
             format!("{PROTOCOL}\nrecording\n")

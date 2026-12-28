@@ -148,7 +148,7 @@ fn consecutive_creations_fit_in_one_disk_block_without_losing_identities() {
     let mut page = page();
     let first = page.events[0];
     page.events.clear();
-    for index in 0..TRIAL_PAGE_EVENTS {
+    for index in 0..EVENT_PAGE_EVENTS {
         let mut event = first;
         event.kind = EventKind::Start { coalition: 17 };
         event.number = (1 << 21) - 100 + crate::u64_from_usize(index);

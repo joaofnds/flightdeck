@@ -11,12 +11,12 @@ use crate::level::Level;
 use crate::lifecycle::{DAY_ENTRIES_MAX, OPEN_ENTRIES_MAX};
 use crate::minute::MinuteFile;
 use crate::names::{FileName, Name, WALL_DAY_END, date_name, name_parse};
-use crate::open_file::{DecodedFile, OpenFileReader};
+use crate::open_file::DecodedFile;
 use crate::read::{MINUTE_SECONDS, Plan, ReadWindow, day_opened, regular_file_opened};
 use crate::{ReadError, Refusal};
 
-#[cfg(feature = "fixtures")]
 mod journal;
+pub(super) use journal::Decoder;
 #[cfg(test)]
 mod tests;
 
@@ -34,7 +34,6 @@ struct Part {
     /// The wall minute the name gives, an open file's the newest it can be.
     wall_minute: u64,
     version: Version,
-    #[cfg(feature = "fixtures")]
     page: Option<journal::Page>,
 }
 
@@ -52,7 +51,8 @@ const DAY_SECONDS: u64 = 86_400;
 // Even a new part each second of the hour fits. Beyond this bound refuse the read
 // rather than returning a prefix that looks like the whole incident.
 pub(super) const PARTS_MAX: usize = 4_096;
-const _: () = assert!(size_of::<Part>() * PARTS_MAX <= 576 * 1_024);
+const _: () =
+    assert!(size_of::<Part>() * (PARTS_MAX + crate::bounds::EVENT_PAGES_MAX) <= 1_152 * 1_024);
 
 /// Visit the sample counters and the actual event sequence of a stopped trial.
 /// Use the incident reader's checks even after a restart sealed the sampled part.
@@ -66,7 +66,7 @@ pub fn visit_trial(
         return Err(ReadError::Refused);
     }
     let parts = Parts::read(path, &seconds, None)?;
-    let mut reader = OpenFileReader::new();
+    let mut reader = Decoder::new();
     let mut decoded = DecodedFile::new();
     for index in parts.recorded_order() {
         parts.decode_with(
@@ -156,6 +156,7 @@ impl Parts {
             return Err(ReadError::Refused);
         }
 
+        parts.read_overflow(&root, &mut listing)?;
         #[cfg(feature = "fixtures")]
         if path.ends_with("files") || super::history_trial(path) {
             parts.read_journal(&root, &mut listing, &plan)?;
@@ -186,7 +187,6 @@ impl Parts {
         indexes
     }
 
-    #[cfg(feature = "fixtures")]
     pub(super) fn is_sample_part(&self, index: usize) -> bool {
         self.files[index].page.is_none()
     }
@@ -208,7 +208,6 @@ impl Parts {
     pub(super) fn is_predecessor(&self, index: usize) -> bool {
         // Earlier journal pages establish event continuity. Unlike the
         // optional preceding sample, they must decode even for a hold.
-        #[cfg(feature = "fixtures")]
         if !self.is_sample_part(index) {
             return false;
         }
@@ -227,7 +226,6 @@ impl Parts {
             return Err(ReadError::Refused);
         }
 
-        #[cfg(feature = "fixtures")]
         if let Some(page) = part.page {
             let file = page.open(&root, part.name)?;
             part.version.check(&file)?;
@@ -253,7 +251,7 @@ impl Parts {
         &self,
         path: &Path,
         index: usize,
-        reader: &mut OpenFileReader,
+        reader: &mut Decoder,
         decoded: &mut DecodedFile,
     ) -> Result<(), ReadError> {
         self.decode_with(path, index, reader, decoded, MinuteFile::decode_processes)
@@ -263,7 +261,7 @@ impl Parts {
         &self,
         path: &Path,
         index: usize,
-        reader: &mut OpenFileReader,
+        reader: &mut Decoder,
         decoded: &mut DecodedFile,
         sealed: impl FnOnce(&mut MinuteFile, &File, &mut DecodedFile) -> Result<(), ReadError>,
     ) -> Result<(), ReadError> {
@@ -272,9 +270,8 @@ impl Parts {
         if matches!(part.name, FileName::Open { .. }) {
             // The seconds the collector appends from here on are not of the generation listed.
             let recovered = match part {
-                #[cfg(feature = "fixtures")]
-                Part { page: Some(_), .. } => reader.read_journal(&file, decoded),
-                _ => reader.read_first(&file, part.version.bytes, decoded),
+                Part { page: Some(_), .. } => reader.open.read_journal(&file, decoded),
+                _ => reader.open.read_first(&file, part.version.bytes, decoded),
             };
             if let Some(kind) = recovered.unreadable {
                 return Err(ReadError::Unreadable(kind));
@@ -287,7 +284,6 @@ impl Parts {
                 return Err(ReadError::Refused);
             }
 
-            #[cfg(feature = "fixtures")]
             if let Some(page) = part.page {
                 page.check(decoded)?;
             }
@@ -300,6 +296,7 @@ impl Parts {
             crate::read::sealed_clock(decoded, minute.header().stamp)?;
         }
 
+        reader.check(part, self.files.get(index.strict_add(1)), decoded)?;
         part.check(&file)
     }
 
@@ -354,7 +351,6 @@ impl Parts {
                 name,
                 wall_minute,
                 version: Version::read(&file)?,
-                #[cfg(feature = "fixtures")]
                 page: None,
             });
         }
@@ -388,7 +384,6 @@ impl Part {
     }
 
     fn held_by(&self, now: &Self) -> bool {
-        #[cfg(feature = "fixtures")]
         if self.page != now.page {
             return false;
         }
@@ -401,7 +396,6 @@ impl Part {
         if self.version == *now {
             return true;
         }
-        #[cfg(feature = "fixtures")]
         if self.page.is_some() {
             return false;
         }
@@ -413,7 +407,6 @@ impl Part {
 }
 
 impl Version {
-    #[cfg(feature = "fixtures")]
     fn check(&self, file: &File) -> Result<(), ReadError> {
         if Self::read(file)? == *self {
             Ok(())

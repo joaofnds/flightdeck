@@ -531,6 +531,37 @@ pub fn open_name(wall_minute: u64, run: [u8; 16], part: u32) -> Name {
     ])
 }
 
+/// An independently verifiable sweep under the sample part's open name.
+#[must_use]
+pub fn event_group(tick: u64, before: u64, total: u32) -> Name {
+    Name::written(&[
+        Part::Decimal(tick),
+        Part::Text("."),
+        Part::Decimal(before),
+        Part::Text("."),
+        Part::Decimal(u64::from(total)),
+    ])
+}
+
+/// Accept only canonical overflow groups whose final event number fits.
+pub fn parse_event_group(text: &str) -> Result<(u64, u64, u32), Refusal> {
+    use crate::bounds::{EVENT_PAGE_EVENTS, EVENT_PAGES_MAX, SECOND_EVENTS_MAX};
+    let (tick, rest) = text.split_once('.').ok_or(Refusal)?;
+    let (before, total) = rest.split_once('.').ok_or(Refusal)?;
+    let tick = decimal(tick)?;
+    let before = decimal(before)?;
+    let total = u32::try_from(decimal(total)?).map_err(|_| Refusal)?;
+    let count = crate::convert::usize_from_u32(total);
+    if tick == 0
+        || count <= SECOND_EVENTS_MAX
+        || count.div_ceil(EVENT_PAGE_EVENTS) > EVENT_PAGES_MAX
+    {
+        return Err(Refusal);
+    }
+    before.checked_add(u64::from(total)).ok_or(Refusal)?;
+    Ok((tick, before, total))
+}
+
 /// The name of a minute file in its date's directory.
 #[must_use]
 pub fn minute_name(wall_minute: u64, run: [u8; 16], part: u32, stamp: u64) -> Name {

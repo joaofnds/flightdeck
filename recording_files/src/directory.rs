@@ -180,7 +180,6 @@ impl Directory {
     }
 
     /// Only the creating process should have a handle to temporary event bytes.
-    #[cfg(feature = "fixtures")]
     pub fn temporary(&self, name: &Name) -> io::Result<File> {
         let file = self.open_at(
             name,
@@ -237,13 +236,18 @@ impl Directory {
 
     /// Rename within this directory only if the destination does not already exist.
     pub fn rename_exclusive(&self, from: &Name, to: &Name) -> io::Result<()> {
+        self.rename_exclusive_into(from, self, to)
+    }
+
+    /// Publish a complete directory without replacing a previous publication.
+    pub fn rename_exclusive_into(&self, from: &Name, target: &Self, to: &Name) -> io::Result<()> {
         const RENAME_EXCL: u32 = 4;
         // SAFETY: both names are NUL-ended and the descriptor stays open through the call.
         let status = unsafe {
             renameatx_np(
                 self.raw(),
                 from.c_str().as_ptr(),
-                self.raw(),
+                target.raw(),
                 to.c_str().as_ptr(),
                 RENAME_EXCL,
             )

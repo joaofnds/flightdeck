@@ -9,7 +9,7 @@ use crate::apps::{KeyKind, program_of};
 use crate::bounds::{EVENTS_MAX, NAME_BYTES_MAX, PROCESS_ROWS_MAX};
 use crate::convert::{f64_from_u64, u32_from_usize, usize_from_u32};
 use crate::exit::ExitEvidence;
-use crate::open_file::{DecodedFile, OpenFileReader};
+use crate::open_file::DecodedFile;
 use crate::retention::stamp_of;
 use crate::second::{
     Absence, Attribution, NetworkBytes, PROCESS_READINGS, ProcessIdentity, SYSTEM_NS, Tick,
@@ -30,9 +30,9 @@ mod tests;
 #[cfg(test)]
 mod watched_tests;
 
-use parts::Parts;
 #[cfg(feature = "fixtures")]
 pub use parts::visit_trial;
+use parts::{Decoder, Parts};
 
 /// One selection and its generation. The continuation owns the decoder, so a busy tick
 /// can span pages without decoding the part again or pinning any other part.
@@ -40,7 +40,7 @@ pub struct Incident<'a> {
     path: &'a Path,
     selection: Selection<'a>,
     parts: Parts,
-    reader: OpenFileReader,
+    reader: Decoder,
     file: DecodedFile,
     position: Position,
     sampled: SampledCPU,
@@ -73,7 +73,7 @@ pub struct Page<'a> {
 
 pub const PAGE_ROWS_MAX: usize = 256;
 
-/// Only disposable recordings may use the bounded event journal. Settings
+/// Only disposable recordings may use the full trial journal. Settings
 /// needs its normal recording name so the permission checks still apply.
 #[cfg(feature = "fixtures")]
 #[must_use]
@@ -87,7 +87,7 @@ pub const TRIAL_PARTS_MAX: usize = parts::PARTS_MAX;
 
 /// The isolated replay drains this many events at a time, independently of ticks.
 #[cfg(feature = "fixtures")]
-pub const TRIAL_PAGE_EVENTS: usize = 4_096;
+pub const TRIAL_PAGE_EVENTS: usize = crate::bounds::EVENT_PAGE_EVENTS;
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Observation {
@@ -213,7 +213,7 @@ impl<'a> Incident<'a> {
             path,
             selection,
             parts,
-            reader: OpenFileReader::new(),
+            reader: Decoder::new(),
             file: DecodedFile::for_detail(),
             position: Position::default(),
             sampled: SampledCPU::default(),
@@ -325,10 +325,8 @@ impl<'a> Incident<'a> {
         let position = &mut self.position;
         // Event pages extend an existing tick. They cannot establish a CPU
         // baseline or replace the last sample before a part change.
-        #[cfg(feature = "fixtures")]
         let sampling = self.parts.is_sample_part(position.part);
-        #[cfg(not(feature = "fixtures"))]
-        let sampling = true;
+
         for index in position.tick..file.seconds.len() {
             if rows.len() == PAGE_ROWS_MAX {
                 return Ok(());
@@ -346,6 +344,7 @@ impl<'a> Incident<'a> {
                     focus.tick(&place, tick);
                 }
                 let second = &file.seconds[index];
+                check_events(file, second)?;
                 let count = second.processes.len().strict_add(second.events.len());
                 for offset in position.row..count {
                     if rows.len() == PAGE_ROWS_MAX {
@@ -381,6 +380,36 @@ impl<'a> Incident<'a> {
 
         Ok(())
     }
+}
+
+// A published overflow replaces the inline range. If a positive omission
+// count still accompanies a full prefix, its suffix is pending or lost.
+// Only refuse a query that actually selected this tick.
+fn check_events(
+    file: &DecodedFile,
+    second: &crate::open_file::DecodedSecond,
+) -> Result<(), Refusal> {
+    if second.events.len() == crate::bounds::SECOND_EVENTS_MAX
+        && event_omissions(file, second)? != 0
+    {
+        return Err(Refusal);
+    }
+    Ok(())
+}
+
+fn event_omissions(
+    file: &DecodedFile,
+    second: &crate::open_file::DecodedSecond,
+) -> Result<u32, Refusal> {
+    let mut total = 0_u32;
+    for index in second.machine.clone() {
+        let value = file.machine[usize_from_u32(index)];
+        if crate::machine::EVENT_OMISSIONS.contains(&value.series.reading) {
+            let count = u32::try_from(value.value).map_err(|_| Refusal)?;
+            total = total.checked_add(count).ok_or(Refusal)?;
+        }
+    }
+    Ok(total)
 }
 
 fn place_of(tables: &crate::open_file::OpenTables, tick: &Tick) -> Place {

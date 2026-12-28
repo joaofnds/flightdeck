@@ -66,7 +66,7 @@ pub fn run(options: &FilesOptions) -> io::Result<()> {
     if options.until_input_ends {
         #[cfg(feature = "incident-probe")]
         let watch = {
-            let controlled = options.history_journal();
+            let controlled = options.controlled_replay();
             move || input_watch(controlled)
         };
         #[cfg(not(feature = "incident-probe"))]
@@ -179,10 +179,7 @@ fn record_started(
             .inspect_err(|_| acquisition.reporter.checkpoint_failed())?;
         run.and(stopped).map(|()| (meter, last))
     });
-    #[cfg(feature = "incident-probe")]
     let recorded = acquisition.finish_writers(&mut appender).and(recorded);
-    #[cfg(not(feature = "incident-probe"))]
-    appender.end();
     acquisition.append_times.report(timebase);
     let (passes, sealing_meter) = seal_thread
         .join()
@@ -207,7 +204,7 @@ fn record_started(
 /// What a run holds from its start to its end. Its buffers are all allocated as it starts, so
 /// what they reserve bounds the process's memory (docs/coding-style.md, Memory).
 struct Started {
-    recording: RunRecording,
+    recording: Arc<Recording>,
     first_marker: io::Result<i32>,
     collector: Collector,
     live_at_first_scan: Vec<i32>,
@@ -217,12 +214,6 @@ struct Started {
     acquisition: Acquisition,
 }
 
-#[cfg(feature = "incident-probe")]
-type RunRecording = Arc<Recording>;
-#[cfg(not(feature = "incident-probe"))]
-type RunRecording = Recording;
-
-#[cfg(feature = "incident-probe")]
 fn start_tracker(
     timebase: Timebase,
     events: bool,
@@ -260,15 +251,11 @@ fn run_start(
     let recording = options.open_recording(isolation).map_err(recording_error)?;
     let first_marker = run_report::marker_child().map(|marker| marker.pid);
     let mut meter = Meter::default();
-    #[cfg(feature = "incident-probe")]
     let recording = Arc::new(recording);
-    #[cfg(feature = "incident-probe")]
     let (mut collector, first_listing, blocks) = start_tracker(
         timebase,
-        options.events == Events::Journal || options.history_journal(),
+        matches!(isolation, Isolation::Ordinary) || options.events == Events::Journal,
     )?;
-    #[cfg(not(feature = "incident-probe"))]
-    let (mut collector, first_listing) = Collector::new_with_identity(timebase)?;
     let live_at_first_scan = run_report::live_at_first_scan(first_listing);
     collector.read_system(&mut meter)?;
     let mut facts = vec![0; FACTS_BYTES_MAX];
@@ -288,11 +275,11 @@ fn run_start(
         retention_offset_ns: sealer.clock().offset_ns(),
         facts: &facts[..facts_length],
     };
-    let appender = Appender::new(&recording, run, &start)?;
+    let appender = Appender::new(&recording, run.clone(), &start)?;
     let pid = processes::own_pid()?;
     let acquisition = Acquisition::new(&collector, meter, pid, isolation, options.seconds);
-    #[cfg(feature = "incident-probe")]
-    let acquisition = acquisition.with_events(blocks, &recording, &start, &collector)?;
+    let ordinary = matches!(isolation, Isolation::Ordinary).then_some(run.shared);
+    let acquisition = acquisition.with_events(blocks, &recording, &start, &collector, ordinary)?;
     acquisition
         .reporter
         .seals
@@ -470,7 +457,6 @@ struct Acquisition {
     benchmark: Option<benchmark::Trial>,
     #[cfg(any(test, feature = "incident-probe"))]
     probe: Option<incident::Probe>,
-    #[cfg(feature = "incident-probe")]
     events: Option<collector::files::events::Writer>,
     #[cfg(feature = "incident-probe")]
     descriptors: Option<Box<descriptors::Capture>>,
@@ -543,7 +529,6 @@ impl Acquisition {
             network: matches!(isolation, Isolation::Trial { network: true, .. }).then(Network::new),
             #[cfg(any(test, feature = "incident-probe"))]
             probe: None,
-            #[cfg(feature = "incident-probe")]
             events: None,
             #[cfg(feature = "incident-probe")]
             descriptors: None,
@@ -566,7 +551,6 @@ impl Acquisition {
         self
     }
 
-    #[cfg(feature = "incident-probe")]
     fn finish_writers(&mut self, appender: &mut Appender) -> io::Result<()> {
         let events = self
             .events
@@ -574,6 +558,9 @@ impl Acquisition {
             .map_or(Ok(()), collector::files::events::Writer::finish);
         // Let the sealer finish the ordinary files even if private storage stalls.
         appender.end();
+        #[cfg(not(feature = "incident-probe"))]
+        let descriptors = Ok(());
+        #[cfg(feature = "incident-probe")]
         let descriptors = self
             .descriptors
             .take()
@@ -581,17 +568,17 @@ impl Acquisition {
         events.and(descriptors)
     }
 
-    #[cfg(feature = "incident-probe")]
     fn with_events(
         mut self,
         blocks: Option<collector::tracker::stream::Blocks>,
         recording: &Arc<Recording>,
         start: &AppenderStart<'_>,
         collector: &Collector,
+        ordinary: Option<Arc<Shared>>,
     ) -> io::Result<Self> {
         if let Some(blocks) = blocks {
             self.events = Some(collector::files::events::Writer::start(
-                recording, start, collector, blocks,
+                recording, start, collector, blocks, ordinary,
             )?);
         }
         Ok(self)
@@ -752,7 +739,6 @@ impl Acquisition {
                 checkpoint,
             )?;
             timing.append_start = (timing.now)();
-            #[cfg(feature = "incident-probe")]
             let (outcome, prepared) = match &mut self.events {
                 Some(writer) => {
                     let (outcome, sweep) =
@@ -761,8 +747,6 @@ impl Acquisition {
                 }
                 None => (appender.append_from(second, collector.programs()?), None),
             };
-            #[cfg(not(feature = "incident-probe"))]
-            let outcome = appender.append_from(second, collector.programs()?);
             timing.append_end = (timing.now)();
             self.append_times
                 .observe(timing.append_start, timing.append_end, due.next_deadline);
@@ -781,7 +765,6 @@ impl Acquisition {
                 scans.confirm(position, second, &collector.identities);
             }
             let reclaim = position.part.is_some() && *part_last != position.part;
-            #[cfg(feature = "incident-probe")]
             if let (Some(writer), Some(prepared)) = (&mut self.events, prepared) {
                 let start = (timing.now)();
                 writer.submit(prepared, collector, position, second, fill, reclaim)?;
@@ -1209,10 +1192,9 @@ impl FilesOptions {
         recording_open(&self.path, isolation)
     }
 
-    // Keep Settings grants and the ordinary appender on their resumable
-    // path. Only the event stream uses the trial writer and its page limit.
+    // Only an isolated child trial can request synthetic activity.
     #[cfg(feature = "incident-probe")]
-    fn history_journal(&self) -> bool {
+    fn controlled_replay(&self) -> bool {
         self.descriptors
             .is_some_and(descriptors::Request::controlled_history)
             && recording_files::read::incident::history_trial(&self.path)
@@ -1236,7 +1218,7 @@ impl FilesOptions {
     #[cfg(feature = "incident-probe")]
     fn with_descriptors(mut self, flush: Option<u8>, cpu: Option<&str>) -> Result<Self, String> {
         if let Some(spec) = cpu {
-            if !self.history_journal() || self.seconds.is_some() || flush.is_some() {
+            if !self.controlled_replay() || self.seconds.is_some() || flush.is_some() {
                 return Err(files_usage());
             }
             let (mode, holder) = spec.split_once(':').ok_or_else(files_usage)?;

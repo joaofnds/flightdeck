@@ -68,7 +68,7 @@ impl MinuteFile {
         self.events_read(source, file)
     }
 
-    /// Exact process detail uses no machine, coalition or summary columns.
+    /// Only a full event prefix needs the machine counters for omitted events.
     pub(crate) fn decode_processes(
         &mut self,
         source: &(impl ReadAt + ?Sized),
@@ -96,7 +96,20 @@ impl MinuteFile {
         self.programs_read(source, &mut file.tables)?;
         self.processes_read(source, &mut file.tables)?;
         self.process_rows_read(source, file)?;
-        self.events_read(source, file)
+        self.events_read(source, file)?;
+        if file
+            .seconds
+            .iter()
+            .any(|second| second.events.len() == SECOND_EVENTS_MAX)
+            && !self
+                .machine_read(source, file, |code| {
+                    crate::machine::EVENT_OMISSIONS.contains(&code)
+                })?
+                .is_empty()
+        {
+            return Err(ReadError::Refused);
+        }
+        Ok(())
     }
 
     /// Reads the file's header and seconds, and the whole-Mac values of `readings` in each

@@ -38,6 +38,7 @@ struct Current {
     wall_minute: u64,
     part: u32,
     wall_second_last: u64,
+    overflow: bool,
 }
 
 /// What an append did with its second.
@@ -136,6 +137,20 @@ impl Appender {
         }
     }
 
+    /// Pin exactly the part that received this overflow. The event worker
+    /// syncs the handles off the sampling thread before it publishes pages.
+    /// End this part here so its overflow precedes every later sample.
+    pub fn event_sample(&mut self, tick: u64) -> io::Result<File> {
+        if self.tick_last != Some(tick) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let current = self.current.as_mut().ok_or(io::ErrorKind::InvalidInput)?;
+        let file = current.file.try_clone()?;
+        self.shared.queue_events(current.part);
+        current.overflow = true;
+        Ok(file)
+    }
+
     /// Whether the recording is waiting for storage or for a backlog to clear.
     #[must_use]
     pub fn paused(&self) -> bool {
@@ -174,7 +189,9 @@ impl Appender {
         let new_file = match &self.current {
             None => true,
             Some(current) => {
-                current.wall_minute != wall_minute || wall_second < current.wall_second_last
+                current.overflow
+                    || current.wall_minute != wall_minute
+                    || wall_second < current.wall_second_last
             }
         };
         if new_file && let Err(outcome) = self.open_next(wall_minute) {
@@ -315,6 +332,7 @@ impl Appender {
             wall_minute,
             part,
             wall_second_last: 0,
+            overflow: false,
         });
         Ok(())
     }

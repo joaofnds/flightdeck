@@ -122,14 +122,12 @@ impl Follower {
     }
 }
 
-#[cfg(any(test, feature = "incident-probe"))]
 impl Follower {
     pub(super) fn shared_programs(&self) -> impl Programs + Send + 'static + use<> {
         SharedPrograms(Arc::clone(&self.shared))
     }
 }
 
-#[cfg(any(test, feature = "incident-probe"))]
 struct SharedPrograms(Arc<Mutex<Tracking>>);
 
 // A child can live and die during a coalition leader's path lookup. Only the
@@ -158,7 +156,6 @@ impl Programs for Follower {
     }
 }
 
-#[cfg(any(test, feature = "incident-probe"))]
 impl Programs for SharedPrograms {
     fn with_program<T>(
         &self,

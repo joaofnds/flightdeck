@@ -28,6 +28,7 @@ use crate::retention::{
 };
 
 mod damage;
+mod event_expiry;
 mod expiry;
 mod join;
 mod letting_go;
@@ -51,9 +52,16 @@ enum Input<'file> {
 }
 
 enum Recovery {
-    Ready,
+    Ready(u64),
     Replace,
     Join(Box<DecodedFile>),
+}
+
+impl Recovery {
+    fn ready(tables: &OpenTables) -> io::Result<Self> {
+        let last = tables.ticks.last().ok_or(io::ErrorKind::InvalidData)?;
+        Ok(Self::Ready(last.tick))
+    }
 }
 
 const MINUTES_PER_DAY: u64 = 1_440;
@@ -849,18 +857,8 @@ impl<Builder: Build> Sealer<Builder> {
         let (wall_minute, run, part) = (self.tables.wall_minute, self.tables.run, self.tables.part);
         let day = self.day_directory(wall_minute / MINUTES_PER_DAY)?;
         let previous = self.minute_stamp(&day, wall_minute, run, part)?;
-        let recovery = if let Some(stamp) = previous {
-            let target = FileName::Minute {
-                wall_minute,
-                run,
-                part,
-                stamp,
-            };
-            self.resume(&day, &target, name, &file, damaged, stamp)?
-        } else {
-            Recovery::Replace
-        };
-        if !matches!(recovery, Recovery::Ready) {
+        let recovery = self.recover_part(&day, name, &file, previous, damaged)?;
+        if !matches!(recovery, Recovery::Ready(_)) {
             let input = match &recovery {
                 Recovery::Join(full) => Input::Joined(full),
                 _ if self.tables.ticks.is_empty() => {
@@ -869,6 +867,7 @@ impl<Builder: Build> Sealer<Builder> {
                         sync_noted(&day, &mut self.notices)?;
                         self.minute_sealed(&day, wall_minute / 60)?;
                     }
+                    self.isolate_events(name)?;
                     self.retire(name)?;
                     return Ok(SealEnd::Done);
                 }
@@ -885,6 +884,39 @@ impl<Builder: Build> Sealer<Builder> {
         self.retire(name)?;
         steps(Step::OpenDeleted)?;
         Ok(SealEnd::Done)
+    }
+
+    fn recover_part(
+        &mut self,
+        day: &Directory,
+        name: &Name,
+        file: &File,
+        previous: Option<u64>,
+        damaged: bool,
+    ) -> io::Result<Recovery> {
+        let (wall_minute, run, part) = (self.tables.wall_minute, self.tables.run, self.tables.part);
+        let recovery = if let Some(stamp) = previous {
+            let target = FileName::Minute {
+                wall_minute,
+                run,
+                part,
+                stamp,
+            };
+            self.resume(day, &target, name, file, damaged, stamp)?
+        } else {
+            Recovery::Replace
+        };
+        if damaged || self.recovered_at.is_none() {
+            let last = match &recovery {
+                Recovery::Join(full) => full.tables.ticks.last().map(|tick| tick.tick),
+                Recovery::Ready(tick) => Some(*tick),
+                Recovery::Replace => self.tables.ticks.last().map(|tick| tick.tick),
+            };
+            if let Some(tick) = last {
+                self.check_event_owner(name, tick)?;
+            }
+        }
+        Ok(recovery)
     }
 
     /// Once the directory entry is durable, a later cleanup failure cannot
@@ -972,7 +1004,7 @@ impl<Builder: Build> Sealer<Builder> {
             .check(&existing, target, &self.tables, expected.as_ref())?;
         if copy == MinuteCopy::Matches && self.plausible(stamp, self.newest_place(&self.tables)?)? {
             self.sync_file(&existing)?;
-            return Ok(Recovery::Ready);
+            return Recovery::ready(&self.tables);
         }
         if !damaged && copy == MinuteCopy::Longer {
             self.damage(name)?;
@@ -994,7 +1026,7 @@ impl<Builder: Build> Sealer<Builder> {
                     && self.plausible(stamp, self.newest_place(&full.tables)?)?
                 {
                     self.sync_file(&existing)?;
-                    return Ok(Recovery::Ready);
+                    return Recovery::ready(&full.tables);
                 }
                 recovery = Recovery::Join(full);
             }
@@ -1567,8 +1599,9 @@ impl<Builder: Build> Sealer<Builder> {
         for _ in 0..DAY_ENTRIES_MAX.div_ceil(DELETIONS_PER_PASS_MAX) {
             let (kept, overflow, readable) =
                 self.retention_listed(day, date, period, failed, cleanup);
-            for name in &self.deletions {
-                match cleanup.unlink(&self.root, &self.shared, day, name, &mut self.notices) {
+            for index in 0..self.deletions.len() {
+                let name = self.deletions[index];
+                match self.unlink_day_entry(day, date, &name, cleanup) {
                     Removal::Removed => {
                         if let Ok(expired) = name_parse(date.as_str(), name.as_str())
                             && let Some(hour) =

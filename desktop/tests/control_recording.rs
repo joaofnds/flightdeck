@@ -368,6 +368,7 @@ mod automation {
 
         let result = &reply["result"];
         assert_eq!(result["injected"], 21_282);
+        assert_eq!(result["inline"], 20_736);
         assert_eq!(result["recovered"], result["injected"]);
         assert_eq!(result["missing"], 0);
         assert_eq!(result["lost_readings"], 0);

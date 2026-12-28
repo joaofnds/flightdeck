@@ -486,3 +486,26 @@ mod written {
         a_short_dot_name_is_not_a_temporary: ".day.tmp";
     }
 }
+
+#[test]
+fn an_overflow_group_keeps_the_full_run_sequence_number() {
+    // A long run can pass the 32-bit boundary before its first overflow.
+    let before = u64::from(u32::MAX) + 1;
+    let group = super::event_group(8, before, 300_000);
+
+    assert_eq!(group.as_str(), "8.4294967296.300000");
+    assert_eq!(
+        super::parse_event_group(group.as_str()),
+        Ok((8, before, 300_000))
+    );
+}
+
+#[test]
+fn an_inline_tick_cannot_name_an_overflow_group() {
+    assert!(super::parse_event_group("7.0.20736").is_err());
+}
+
+#[test]
+fn an_overflow_group_cannot_wrap_the_last_event_number() {
+    assert!(super::parse_event_group("7.18446744073709551615.300000").is_err());
+}
