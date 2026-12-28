@@ -335,8 +335,8 @@ usage user_ns 200000000
         // never zero.
         let expected = [
             (0, "No reading"),
-            (1, "0.1 cores"),
-            (2, "1.9 cores"),
+            (1, "5.0%"),
+            (2, "95%"),
             (5, "No reading"),
         ];
         assert_eq!(read, expected);

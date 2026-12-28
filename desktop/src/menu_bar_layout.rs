@@ -122,7 +122,7 @@ impl Layout {
                     Form::Ring => HEIGHT,
                     Form::Cores => cores_width(mac.cores),
                     Form::Number => {
-                        let texts = widest(one, named.is_some(), mac);
+                        let texts = widest(one, mac);
                         let size = number_size(one.figure.lines(), choice.text_size);
                         number_width(&texts, size, choice.text, ruler)
                     }

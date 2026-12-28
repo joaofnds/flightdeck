@@ -322,8 +322,8 @@ fn a_picked_range_reads_its_averages(cx: &mut TestAppContext) {
 
     board.select(NEWEST - 3, NEWEST);
 
-    assert!(board.shows("board-key-reading:board-cpu:Surge:0.2"));
-    assert!(board.shows("board-key-reading:board-cpu:Steady:0.2"));
+    assert!(board.shows("board-key-reading:board-cpu:Surge:8.3%"));
+    assert!(board.shows("board-key-reading:board-cpu:Steady:13%"));
     assert!(board.shows("board-fact:Load:–"));
     board.close();
 }
@@ -336,7 +336,7 @@ fn a_pause_keeps_the_second_it_stopped_at(cx: &mut TestAppContext) {
 
     board.press("board-follow");
 
-    assert!(board.shows("board-key-reading:board-cpu:Surge:0.5"));
+    assert!(board.shows("board-key-reading:board-cpu:Surge:25%"));
     board.close();
 }
 

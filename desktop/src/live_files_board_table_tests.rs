@@ -4,13 +4,13 @@ use recording_files::read::{Evidence, OwnerReading};
 
 use super::{BoardApp, PROCESSES_APART_MAX, TableList, memory, processes};
 
-/// A process of PID `pid` that kept a tenth of a core busy and holds `memory_bytes`.
+/// A process of PID `pid` that used a tenth of a percent of the processor and holds `memory_bytes`.
 fn process(pid: i32, memory_bytes: f64) -> BoardApp {
     BoardApp {
         key: (KeyKind::Process, pid.to_be_bytes().to_vec()),
         name: "worker".into(),
         color: None,
-        cores: Some(0.1),
+        processor_percent: Some(0.1),
         memory_bytes: Some(memory_bytes),
         disk_bytes: None,
         watts: None,
@@ -35,8 +35,11 @@ fn the_list_of_processes_keeps_the_biggest_of_each_reading_and_the_work_of_the_o
     assert_eq!(together.key.0, KeyKind::Ungrouped);
     assert!(apart.iter().any(|owner| owner.pid == Some(count)));
     assert!(apart.len() < usize::try_from(count).unwrap());
-    let cores = kept.iter().filter_map(|owner| owner.cores).sum::<f64>();
-    assert!((cores - 0.1 * f64::from(count)).abs() < 1e-9);
+    let used = kept
+        .iter()
+        .filter_map(|owner| owner.processor_percent)
+        .sum::<f64>();
+    assert!((used - 0.1 * f64::from(count)).abs() < 1e-9);
 }
 
 #[test]
@@ -46,7 +49,7 @@ fn the_process_the_graphs_follow_stands_apart_however_little_it_did() {
     let count = i32::try_from(3 * PROCESSES_APART_MAX).unwrap();
     let mut every: Vec<_> = (1..=count)
         .map(|pid| BoardApp {
-            cores: Some(f64::from(pid)),
+            processor_percent: Some(f64::from(pid)),
             ..process(pid, f64::from(pid))
         })
         .collect();

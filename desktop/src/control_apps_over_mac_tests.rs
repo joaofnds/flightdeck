@@ -191,7 +191,7 @@ fn the_mac_s_highest_is_its_own_reading_where_the_apps_read_more() {
         highest(&result(&mut pages, "page"), "Whole Mac")
     });
 
-    let expected = (json!("1.2"), json!(MAC_BUSIEST));
+    let expected = (json!("60%"), json!(MAC_BUSIEST));
     assert_eq!(read, [expected.clone(), expected.clone(), expected]);
 }
 
@@ -209,7 +209,7 @@ fn the_highest_of_what_no_app_used_is_the_same_over_minutes() {
         highest(&result(&mut pages, "page"), "Rest of the Mac")
     });
 
-    let expected = (json!("0.7"), json!(MAC_BUSIEST));
+    let expected = (json!("35%"), json!(MAC_BUSIEST));
     assert_eq!(read, [expected.clone(), expected]);
 }
 
@@ -225,9 +225,9 @@ fn a_held_second_reads_the_mac_s_own_total_where_the_apps_read_more() {
 
     for graph in graphs {
         let whole = graph["reading"].as_str().unwrap();
-        assert!(whole.starts_with("0.9 of 2 cores"), "{whole}");
-        assert_eq!(line_reading(&graph, "Alpha"), "1.5");
-        assert_eq!(line_reading(&graph, "Rest of the Mac"), "0");
+        assert!(whole.starts_with("45% "), "{whole}");
+        assert_eq!(line_reading(&graph, "Alpha"), "75%");
+        assert_eq!(line_reading(&graph, "Rest of the Mac"), "0%");
     }
 }
 
@@ -242,8 +242,8 @@ fn a_layer_nobody_used_in_a_held_second_reads_zero_over_minutes() {
     let seconds = graph_at_alphas_highest(&mut pages, "range 15");
     let minutes = graph_at_alphas_highest(&mut pages, "range 60");
 
-    assert_eq!(line_reading(&seconds, "Other apps"), "0");
-    assert_eq!(line_reading(&minutes, "Other apps"), "0");
+    assert_eq!(line_reading(&seconds, "Other apps"), "0%");
+    assert_eq!(line_reading(&minutes, "Other apps"), "0%");
 }
 
 #[test]

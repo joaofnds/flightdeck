@@ -83,6 +83,8 @@ Add to this list when the owner rejects a look.
 - Browns, olives and pale beiges among the graphs' colors, which made a busy stretch muddy. The
   owner holds up the colors of Datadog and Grafana.
 - Cores told apart by brightness alone. They go from green to red.
+- A processor reading told as a number of cores, as in "5.8 cores". It says neither how much of the
+  processor that is nor which kind of core did it.
 
 Linear, Resend and Raycast are the level of quality to reach. The owner asked not to copy their
 look.

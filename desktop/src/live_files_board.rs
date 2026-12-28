@@ -8,8 +8,9 @@ use recording_files::apps::KeyKind;
 use recording_files::lines::Line;
 use recording_files::read::{By, OwnerProcess, Points, RankedOwners};
 
-use super::super::files_whole_spans;
+use super::super::{cpu_count, files_whole_spans};
 use super::{AppKeyed, Owners, OwnersDrawn, Shown, measure_index};
+use crate::live_graph_readings::Units;
 use crate::live_graphs::{Graph, Graphs, Split};
 
 #[path = "live_files_board_asked.rs"]
@@ -152,15 +153,17 @@ struct FollowedRanks<'a> {
     height_min: f64,
 }
 
-/// The least height that a graph which splits `split` ends at, in the unit of its measure, where
+/// The least height that a graph of readings in `units` ends at, in the reading's own unit, where
 /// its scale fits what was read.
-fn fitted_height_min(split: &Split) -> f64 {
-    measured(split, split.units.top_min)
+fn fitted_height_min(units: Units) -> f64 {
+    let limits = units.format.limits();
+    let least = limits.first().map_or(units.top_min, |limit| limit.top);
+    measured(units, least)
 }
 
-/// `value`, which is in the unit of the axis, in the unit of the measure of `split`.
-fn measured(split: &Split, value: f32) -> f64 {
-    f64::from(value) * f64::from(split.units.divisor)
+/// `value`, which is in the unit of the axis, in the reading's own.
+fn measured(units: Units, value: f32) -> f64 {
+    f64::from(value) * f64::from(units.divisor)
 }
 
 impl Followed {
@@ -360,21 +363,23 @@ pub(super) fn board_apps(
     let mut followed = std::mem::take(&mut colors.followed);
     let mut orders = BTreeMap::new();
     let mut parts = BTreeMap::new();
+    let cores = cpu_count(points);
     for (graph, split) in graphs.splits() {
-        if let Some(ranks) = by.ranks.filter(|_| split.question().is_none()) {
+        let ranks = by.ranks.filter(|_| split.question().is_none());
+        if let Some((ranks, units)) = ranks.zip(split.units.on(cores)) {
             let last = followed.remove(&graph.id);
             let last = last.filter(|(before, _)| before == split);
             let mut drawn = last.map_or_else(Followed::default, |(_, drawn)| drawn);
-            let ends = by.room.ends_at_all;
-            let whole = ends.then(|| stack::stack_plot(split, points).installed);
-            let whole = whole.flatten();
+            let plot = stack::stack_plot((split, Some(units)), points);
+            let all = plot.all.map(|all| all.top).or(plot.installed);
+            let all = all.filter(|_| by.room.ends_at_all);
             let ranks = FollowedRanks {
                 range: &ranks.range.by_measure[&split.measure],
                 before: ranks.before.by_measure.get(&split.measure),
                 point_seconds: by.point_seconds,
                 room: by.room,
-                height_min: whole
-                    .map_or_else(|| fitted_height_min(split), |whole| measured(split, whole)),
+                height_min: all
+                    .map_or_else(|| fitted_height_min(units), |all| measured(units, all)),
             };
             drawn.follow(&ranks, (split, by.seconds), LAYERS_MAX);
             let drawn = (split.clone(), drawn);

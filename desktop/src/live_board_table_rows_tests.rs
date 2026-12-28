@@ -6,12 +6,12 @@ use super::{Shows, Still, TableRow, table_rows};
 use crate::live_board::Sort;
 use crate::live_projection::{BoardApp, BoardTable, Opened, TableList, TableListed};
 
-fn owner(kind: KeyKind, name: &str, cores: Option<f64>) -> BoardApp {
+fn owner(kind: KeyKind, name: &str, processor_percent: Option<f64>) -> BoardApp {
     BoardApp {
         key: (kind, name.as_bytes().to_vec()),
         name: name.into(),
         color: None,
-        cores,
+        processor_percent,
         memory_bytes: None,
         disk_bytes: None,
         watts: None,
@@ -50,8 +50,8 @@ const PROCESSES: TableListed = TableListed {
     opened: Vec::new(),
 };
 
-fn program(name: &str, cores: Option<f64>) -> BoardApp {
-    owner(KeyKind::Executable, name, cores)
+fn program(name: &str, processor_percent: Option<f64>) -> BoardApp {
+    owner(KeyKind::Executable, name, processor_percent)
 }
 
 /// The names of the rows of `table` with Mail opened, under `find`.
@@ -112,7 +112,7 @@ fn programs_past_the_ninth_add_up_in_one_row() {
         panic!("{:?}", rows[10]);
     };
     assert_eq!(sum.name, "3 more");
-    assert_eq!(sum.cores, Some(0.5));
+    assert_eq!(sum.processor_percent, Some(0.5));
     assert_eq!(sum.memory_bytes, None);
 }
 

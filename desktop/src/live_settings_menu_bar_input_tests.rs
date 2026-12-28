@@ -57,16 +57,16 @@ fn a_figure_of_an_open_reading_is_its_own(cx: &mut TestAppContext) {
     let choice = chosen(
         cx,
         &[
-            "menu-bar-Processor-Number",
-            "menu-bar-Processor-look",
-            "menu-bar-Processor-number Percent",
+            "menu-bar-Memory-Number",
+            "menu-bar-Memory-look",
+            "menu-bar-Memory-number Free",
         ],
     );
 
     let expected = usual(|choice| {
-        let processor = choice.of_mut(Reading::Processor);
-        processor.toggle(Form::Number);
-        processor.figure = Figure::Percent;
+        let memory = choice.of_mut(Reading::Memory);
+        memory.toggle(Form::Number);
+        memory.figure = Figure::Free;
     });
     assert_eq!(choice, expected);
 }

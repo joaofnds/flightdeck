@@ -291,10 +291,10 @@ fn an_app_peak_names_the_tick_behind_a_span_mean(cx: &mut TestAppContext) {
             .iter()
             .find(|line| line.name == "Surge")
             .unwrap();
-        assert_eq!(surge.values.last(), Some(&Some(0.4)));
+        assert_eq!(surge.values.last(), Some(&Some(20.0)));
         let row = table.iter().find(|row| row.cells[0] == "Surge").unwrap();
         assert_eq!(row.place, Some(peak));
-        assert_eq!(row.cells[3], "2.0");
+        assert_eq!(row.cells[3], "100%");
     });
 
     // The first keyboard stops are the whole Mac and Steady. Other has no contributing processes.
@@ -307,7 +307,7 @@ fn an_app_peak_names_the_tick_behind_a_span_mean(cx: &mut TestAppContext) {
     });
     assert!(
         context
-            .debug_bounds("board-key-reading:board-cpu:Surge:2.0")
+            .debug_bounds("board-key-reading:board-cpu:Surge:100%")
             .is_some()
     );
     close_dashboard_window(&mut context, &page);
@@ -923,7 +923,7 @@ fn an_app_peak_names_the_busier_run_of_a_repeated_second(cx: &mut TestAppContext
         let (_, table) = page.chart_inspector_shown().unwrap();
         let mut rows = table.iter();
         let steady = rows.find(|row| row.cells[0] == "Steady").unwrap();
-        assert_eq!([&steady.cells[1], &steady.cells[3]], ["0.2", "1.0"]);
+        assert_eq!([&steady.cells[1], &steady.cells[3]], ["10%", "50%"]);
         assert_eq!(steady.place.unwrap().run, [2; 16]);
     });
     close_dashboard_window(&mut context, &page);
@@ -947,7 +947,7 @@ fn two_ticks_in_one_second_show_their_own_app_readings(cx: &mut TestAppContext) 
     appender.close();
 
     let check_both = |cx: &mut TestAppContext| {
-        check_held_app(cx, &path, (1, 1.0));
+        check_held_app(cx, &path, (1, 50.0));
         check_held_app(cx, &path, (2, 0.0));
     };
     check_both(cx);
@@ -956,10 +956,10 @@ fn two_ticks_in_one_second_show_their_own_app_readings(cx: &mut TestAppContext) 
     check_both(cx);
 }
 
-/// Holds tick `tick` of the recording at `path` and checks that the table gives Steady `cores` and
-/// so does the chart by App, over seconds, and that the table still does over spans, of which the
-/// recording completes none.
-fn check_held_app(cx: &mut TestAppContext, path: &Path, (tick, cores): (u64, f64)) {
+/// Holds tick `tick` of the recording at `path` and checks that the table gives Steady `percent`
+/// and so does the chart by App, over seconds, and that the table still does over spans, of which
+/// the recording completes none.
+fn check_held_app(cx: &mut TestAppContext, path: &Path, (tick, percent): (u64, f64)) {
     let (page, mut context) =
         window_from_files_on(cx, EVERYTHING_ROUTE, path.to_owned(), MORNING + 3);
     let name = ReadingName {
@@ -978,15 +978,15 @@ fn check_held_app(cx: &mut TestAppContext, path: &Path, (tick, cores): (u64, f64
         assert_eq!(page.files_chart.as_ref().unwrap().shown(), Some(name));
         let steady = &page.files_board_table().unwrap().apps[0];
         assert_eq!(
-            (steady.name.as_str(), steady.cores),
-            ("Steady", Some(cores))
+            (steady.name.as_str(), steady.processor_percent),
+            ("Steady", Some(percent))
         );
     };
     page.read_with(&context, check);
     let drawn = page.read_with(&context, |page, _| {
         graph_reading(page, "board-cpu", "Steady")
     });
-    assert_eq!(drawn, Some(cores));
+    assert_eq!(drawn, Some(percent));
 
     page.update(&mut context, |page, cx| {
         page.set_range(Range::minutes(60), cx);
@@ -1349,10 +1349,7 @@ fn a_held_second_whose_column_is_damaged_shows_no_reading_of_it(cx: &mut TestApp
         ];
         (page.shown_second(), readings)
     });
-    assert_eq!(
-        shown,
-        (Some(MORNING + 61), [None, Some(f64::from(0.3_f32))])
-    );
+    assert_eq!(shown, (Some(MORNING + 61), [None, Some(15.0)]));
     close_dashboard_window(&mut context, &page);
 }
 

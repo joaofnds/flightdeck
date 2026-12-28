@@ -19,19 +19,19 @@ const ORDERED: Ordered = Ordered {
     second: None,
 };
 
-fn owners(cores: &[(&str, f64)]) -> Vec<BoardApp> {
-    let owner = |(name, cores): &(&str, f64)| BoardApp {
+fn owners(used: &[(&str, f64)]) -> Vec<BoardApp> {
+    let owner = |(name, percent): &(&str, f64)| BoardApp {
         key: (KeyKind::Bundle, name.as_bytes().to_vec()),
         name: (*name).into(),
         color: None,
-        cores: Some(*cores),
+        processor_percent: Some(*percent),
         memory_bytes: None,
         disk_bytes: None,
         watts: None,
         processes: None,
         pid: None,
     };
-    cores.iter().map(owner).collect()
+    used.iter().map(owner).collect()
 }
 
 /// The names of `owners` as the table then lists them.

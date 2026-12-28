@@ -4,17 +4,17 @@
       "id": "board-programs",
       "title": "Processor by program",
       "group": "Processor",
-      "help": "How many cores' worth of CPU time the processes of each program used.",
+      "help": "How much of the whole processor the processes of each program used. All cores busy at once is 100%.",
       "reading": "cpu_ns",
       "by": "program",
       "apart": 6,
-      "whole": "cpu_percent_one_core"
+      "whole": "cpu_percent"
     },
     {
       "id": "board-kernel",
       "title": "Kernel time",
       "group": "Processor",
-      "help": "The CPU time macOS spent on work each App's processes asked it for, in cores.",
+      "help": "How much of the whole processor macOS spent on work each App's processes asked it for.",
       "reading": "system_ns",
       "by": "app",
       "apart": 5
@@ -174,7 +174,7 @@
       "id": "board-flightdeck-cpu",
       "title": "Flightdeck recorder",
       "group": "Processor",
-      "help": "How much of one core Flightdeck's own recording used.",
+      "help": "How much of the whole processor Flightdeck's own recording used.",
       "reading": "recording_cpu_percent"
     },
     {

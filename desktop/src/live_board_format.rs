@@ -8,7 +8,6 @@ use crate::live_thermal_pressure::{thermal_pressure_level_text, thermal_state_te
 /// How a chart's readings read, each given in the chart's own unit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Format {
-    Cores,
     Gigabytes,
     Megabytes,
     Swap,
@@ -36,7 +35,6 @@ impl Format {
     /// The unit the chart's data table gives each reading in.
     pub(crate) const fn unit(self) -> &'static str {
         match self {
-            Self::Cores => "cores",
             Self::Gigabytes | Self::Swap => "GB",
             Self::Megabytes => "MB",
             Self::Rate => "MB/s",
@@ -84,7 +82,7 @@ impl Format {
     /// it.
     pub(crate) const fn top_min(self) -> f32 {
         match self {
-            Self::Cores | Self::Gigabytes | Self::Swap | Self::Milliseconds => 1.0,
+            Self::Percent | Self::Gigabytes | Self::Swap | Self::Milliseconds => 1.0,
             Self::Rate | Self::Watts | Self::Load | Self::Count => 10.0,
             Self::Megabytes | Self::Events | Self::Instructions => 100.0,
             _ => 0.0,
@@ -94,7 +92,8 @@ impl Format {
     /// `top_min` for a chart of one App or process alone.
     pub(crate) const fn top_min_alone(self) -> f32 {
         match self {
-            Self::Cores | Self::Gigabytes | Self::Watts | Self::Rate => 0.1,
+            Self::Gigabytes | Self::Watts | Self::Rate => 0.1,
+            Self::Percent => 1.0,
             _ => 10.0,
         }
     }
@@ -113,13 +112,12 @@ impl Format {
             return "No reading".into();
         };
         match self {
-            Self::Cores => with_cores(&cores(value)),
             Self::Swap if value == 0.0 => "None used".into(),
             Self::Gigabytes | Self::Swap => format!("{} GB", number(value)),
             Self::Megabytes => format!("{} MB", number(value)),
             Self::Rate => rate(value),
             Self::Watts => format!("{} W", number(value)),
-            Self::Percent => format!("{}%", number(value)),
+            Self::Percent => format!("{}%", percent(value)),
             Self::Degrees => format!("{} °C", whole(value)),
             Self::Clock => format!("{value:.1} GHz"),
             Self::Fans if value == 0.0 => "Off".into(),
@@ -141,7 +139,7 @@ impl Format {
     /// it goes with the size of the reading or takes no more room than its absence.
     pub(crate) const fn column_unit(self) -> Option<&'static str> {
         match self {
-            Self::Cores | Self::Gigabytes | Self::Watts | Self::Clock => Some(self.unit()),
+            Self::Gigabytes | Self::Watts | Self::Clock => Some(self.unit()),
             _ => None,
         }
     }
@@ -170,7 +168,6 @@ impl Format {
             return "–".into();
         };
         match self {
-            Self::Cores => cores(value),
             Self::Gigabytes | Self::Watts => number(value),
             Self::Degrees => format!("{}°", whole(value)),
             Self::Clock => format!("{value:.1}"),
@@ -185,7 +182,6 @@ impl Format {
             return trimmed(value);
         }
         match self {
-            Self::Cores => with_cores(&trimmed(value)),
             Self::Gigabytes | Self::Swap => format!("{} GB", trimmed(value)),
             Self::Megabytes => format!("{} MB", trimmed(value)),
             Self::Rate => {
@@ -232,19 +228,15 @@ pub(crate) struct ChartFormat {
 impl ChartFormat {
     /// The number of a reading that keeps its hundredths, without its unit.
     fn hundredths(self, value: Option<f32>) -> Option<String> {
-        let kept = matches!(
-            self.format,
-            Format::Cores | Format::Gigabytes | Format::Watts
-        );
+        let kept = matches!(self.format, Format::Gigabytes | Format::Watts);
         value.filter(|_| self.alone && kept).map(hundredths)
     }
 
     /// As `Format::reading`.
     pub(crate) fn reading(self, value: Option<f32>) -> String {
-        match (self.hundredths(value), self.format) {
-            (Some(number), Format::Cores) => with_cores(&number),
-            (Some(number), format) => format!("{number} {}", format.unit()),
-            (None, format) => format.reading(value),
+        match self.hundredths(value) {
+            Some(number) => format!("{number} {}", self.format.unit()),
+            None => self.format.reading(value),
         }
     }
 
@@ -296,6 +288,18 @@ pub(crate) fn number(value: f32) -> String {
     whole(value)
 }
 
+/// `value` in two digits, since most of a Mac's processes use less than a hundredth of its
+/// processor and a list tells them apart by what they read.
+fn percent(value: f32) -> String {
+    if value == 0.0 || value.abs() >= 0.995 {
+        return number(value);
+    }
+    if value.abs() < 0.005 {
+        return "<0.01".into();
+    }
+    format!("{value:.2}")
+}
+
 /// `value` to one decimal at any size.
 fn tenths(value: f32) -> String {
     if value.abs() < 9.95 {
@@ -308,11 +312,11 @@ fn tenths(value: f32) -> String {
 /// column of readings may quiet it beside those that say more.
 pub(crate) fn reads_little(reading: &str) -> bool {
     let number = reading.split(' ').next();
-    matches!(number, Some("0" | "–")) || reading.starts_with('<')
+    matches!(number, Some("0" | "0%" | "–")) || reading.starts_with('<')
 }
 
 /// `value` to two decimals under ten and one above it, for the columns of a table, whose rows are
-/// told apart by their hundredths: most of a Mac's processes use less than a tenth of a core.
+/// told apart by their hundredths: most of a Mac's processes draw less than a tenth of a watt.
 pub(crate) fn hundredths(value: f32) -> String {
     if value == 0.0 {
         return "0".into();
@@ -325,20 +329,6 @@ pub(crate) fn hundredths(value: f32) -> String {
         return "<0.01".into();
     }
     text
-}
-
-/// Cores keep their decimal past ten, since a tenth of a core is a program's work.
-fn cores(value: f32) -> String {
-    if value < 9.95 {
-        return number(value);
-    }
-    let text = format!("{value:.1}");
-    text.strip_suffix(".0").map_or(text.clone(), str::to_owned)
-}
-
-fn with_cores(count: &str) -> String {
-    let unit = if count == "1" { "core" } else { "cores" };
-    format!("{count} {unit}")
 }
 
 /// An axis's limit, which is round, so it shows the decimal it has and no other.

@@ -333,7 +333,7 @@ mod what_the_seconds_read {
         follow(cx, 5.5, 3);
         let usual = graph_color(cx);
 
-        let busy = readings(9, &[(Line::CpuBusySum, 1000.0), (Line::LogicalCpus, 10.0)]);
+        let busy = readings(9, &[(Line::CpuBusy, 100.0)]);
         let mut recent = Recent::default();
         recent.take(Duration::from_secs(9), &busy);
         cx.update(|cx| super::super::follow(clock(5.5), Some(3), Some(&recent), cx));

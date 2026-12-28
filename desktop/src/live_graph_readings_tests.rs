@@ -1,7 +1,7 @@
 use recording_files::lines::{CpuLevel, LINE_CODES_COUNT, Line, LoadWindow};
 use recording_files::summary::{MEASURES_ALL, measure};
 
-use super::{MacReading, measure_units};
+use super::{MacReading, ProcessUnits, measure_units};
 use crate::live_board_format::Format;
 
 /// What a reading of each number would be called where only the files name it.
@@ -68,10 +68,26 @@ fn every_reading_has_a_unit_a_graph_can_give() {
         assert!(super::line_units(line).divisor > 0.0, "{line:?}");
     }
     for index in 0..MEASURES_ALL {
-        let units = measure_units(index);
+        let units = measure_units(index).on(Some(18)).unwrap();
         assert!(units.divisor > 0.0, "{}", measure(index).name);
         assert!(!units.format.names_states(), "{}", measure(index).name);
     }
+}
+
+#[test]
+fn a_part_of_the_processor_is_known_only_beside_its_cores() {
+    // Goal: an App that keeps nine of eighteen cores busy reads half of the processor, and none
+    // where the recording doesn't say how many there are.
+    // Method: read the nanoseconds of nine cores on Macs of which one counted its cores.
+    let nine_cores = 9e9;
+    let read = |cores| {
+        let units = ProcessUnits::CoreTime.on(cores)?;
+        Some((nine_cores / units.divisor).round())
+    };
+
+    assert_eq!(read(Some(18)), Some(50.0));
+    assert_eq!(read(Some(0)), None);
+    assert_eq!(read(None), None);
 }
 
 #[test]

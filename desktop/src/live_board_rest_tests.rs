@@ -135,14 +135,14 @@ fn a_long_range_keeps_its_charts_until_the_next_point_and_its_readouts_follow(
     assert_eq!(before.level(), Level::TenSeconds);
     let until = board.rests_until();
     assert!(until > MORNING + 62);
-    assert!(board.shows("board-key-reading:board-cpu:Other apps:0"));
+    assert!(board.shows("board-key-reading:board-cpu:Other apps:0%"));
 
     board.tick(61);
 
     assert!(Arc::ptr_eq(&before, &board.points()));
     assert_eq!(board.newest(), Some(MORNING + 61));
     assert_eq!(board.names(), ["Steady"]);
-    assert!(board.shows("board-key-reading:board-cpu:Other apps:0.5"));
+    assert!(board.shows("board-key-reading:board-cpu:Other apps:25%"));
 
     for tick in 62..until - MORNING {
         board.tick(tick);
@@ -193,9 +193,9 @@ fn a_quarter_hour_draws_its_charts_with_the_second_that_ends_a_point(cx: &mut Te
         }
         // The charts name Surge once they draw it.
         let reading = if ends.is_empty() {
-            "board-key-reading:board-cpu:Other apps:0.5"
+            "board-key-reading:board-cpu:Other apps:25%"
         } else {
-            "board-key-reading:board-cpu:Surge:0.5"
+            "board-key-reading:board-cpu:Surge:25%"
         };
         assert!(board.shows(reading));
     }
@@ -270,7 +270,7 @@ fn an_opened_recording_gives_its_newest_second_beside_a_long_range(cx: &mut Test
         .read_with(&board.context, |page, _| page.source());
     assert_eq!(source, SourceMode::Recorded);
     assert_eq!(board.points().level(), Level::TenSeconds);
-    assert!(board.shows("board-key-reading:board-cpu:Surge:0.5"));
+    assert!(board.shows("board-key-reading:board-cpu:Surge:25%"));
     appender.close();
     board.close();
 }

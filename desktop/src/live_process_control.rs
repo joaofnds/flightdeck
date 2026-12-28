@@ -48,7 +48,7 @@ impl LiveDashboard {
             None => Value::Null,
             Some(Card::Failed(_, reason)) => json!({"notice": reason}),
             Some(Card::Reading(_, notice)) => json!({"notice": notice}),
-            Some(Card::Read(member, detail)) => report_detail(member, detail),
+            Some(Card::Read(member, detail)) => report_detail(member, detail, self.files_cores()),
         };
         report
     }
@@ -183,7 +183,7 @@ fn report_key(member: &Member) -> String {
 }
 
 /// The card of the process picked from the results, line by line.
-fn report_detail(member: &Member, detail: &Detail) -> Value {
+fn report_detail(member: &Member, detail: &Detail, cores: Option<u64>) -> Value {
     let name = group_name(&member.group);
     let owner = owner_name(&member.group);
     let total = process_summary_total(detail);
@@ -203,7 +203,7 @@ fn report_detail(member: &Member, detail: &Detail) -> Value {
         "total_exact": (total != LifetimeAmount::Unavailable).then(|| total.label(time_exact)),
         "minimum_reason": process_summary_minimum(detail).then_some(MINIMUM_REASON),
         "placement": placement_split(detail).map(placement_labels),
-        "rate": process_summary_rate(detail),
+        "rate": process_summary_rate(detail, cores),
         "ran": process_summary_ran(detail),
         "cpu_time": process_summary_time(detail),
         "memory_highest": detail.observed.memory_highest.map(|bytes| process_memory(Some(bytes))),

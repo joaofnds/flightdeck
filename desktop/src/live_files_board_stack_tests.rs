@@ -1,19 +1,20 @@
-use super::{StackPoint, absent_points, core_limits, memory_limits};
-use crate::charts::board::Limit;
+use recording_files::read::Points;
 
-fn tops(limits: &[Limit]) -> Vec<f32> {
-    limits.iter().map(|limit| limit.top).collect()
-}
+use super::{StackPoint, absent_points, memory_limits, stack_plot};
+use crate::charts::board::Limit;
+use crate::live_board_ids::CPU;
+use crate::live_graphs::shipped;
 
 #[test]
-fn a_processor_chart_may_end_at_a_few_cores_or_at_every_core() {
-    // Goal: the chart of a busy Mac ends exactly at its cores, whatever their number.
-    // Method: ask for a Mac of 18, one of 8, and one of 2 cores.
-    assert_eq!(tops(&core_limits(18)), [3.0, 6.0, 12.0, 18.0]);
-    assert_eq!(core_limits(18)[3], Limit::of(18.0, 6.0));
-    assert_eq!(core_limits(8).last(), Some(&Limit::of(8.0, 2.0)));
-    assert_eq!(tops(&core_limits(2)), [2.0]);
-    assert_eq!(core_limits(0), []);
+fn a_processor_chart_never_ends_past_all_of_the_processor() {
+    // Goal: the chart of a busy Mac ends at 100% however far its Apps pass it, and one whose cores
+    // nobody counted ends at no such place, since nothing it draws is a part of a known whole.
+    // Method: ask for the processor's chart on a Mac of 18 cores and on one that doesn't say.
+    let split = shipped().graphs.split(CPU).unwrap();
+    let ends = |cores| stack_plot((split, split.units.on(cores)), &Points::new(&[])).all;
+
+    assert_eq!(ends(Some(18)), Some(Limit::of(100.0, 50.0)));
+    assert_eq!(ends(None), None);
 }
 
 #[test]

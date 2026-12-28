@@ -247,17 +247,16 @@ impl Found {
 
 /// Adds to `found` each App that did enough of `did` to be told of.
 fn apps_found(week: &Week, did: Did, found: &mut Vec<AppFound>) {
-    let (rule, format, unit) = match did {
-        Did::Processor => (APP_WORKED, Format::Percent, percent_unit(week)),
-        Did::Disk => (APP_MOVED, Format::Rate, 1.0),
+    let (rule, format) = match did {
+        Did::Processor => (APP_WORKED, Format::Percent),
+        Did::Disk => (APP_MOVED, Format::Rate),
         Did::Memory => unreachable!("memory an App holds does not come and go"),
     };
-    week.each_app(did, rule.on / unit, |app, reads| {
-        let reads = scaled(reads, unit);
-        let times = stretches(&reads, week.seconds(), rule).into_iter();
+    week.each_app(did, rule.on, |app, reads| {
+        let times = stretches(reads, week.seconds(), rule).into_iter();
         let times = times.map(|seconds| {
-            let work = mean(&reads, &seconds).unwrap_or(0.0) * length(&seconds);
-            let said = usual_and_most(&reads, &seconds, format);
+            let work = mean(reads, &seconds).unwrap_or(0.0) * length(&seconds);
+            let said = usual_and_most(reads, &seconds, format);
             let ahead = Vec::new();
             let time = Time {
                 seconds,
@@ -360,33 +359,17 @@ fn memory_times(week: &Week) -> Vec<Time> {
 
 /// The Apps that did most of `did` over `seconds`.
 fn ahead(week: &Week, did: Did, seconds: &Range<u64>) -> Vec<Ahead> {
-    let (format, unit) = match did {
-        Did::Processor => (Format::Percent, percent_unit(week)),
-        Did::Disk => (Format::Rate, 1.0),
-        Did::Memory => (Format::Gigabytes, 1.0),
+    let format = match did {
+        Did::Processor => Format::Percent,
+        Did::Disk => Format::Rate,
+        Did::Memory => Format::Gigabytes,
     };
     let did = week.did(did, seconds).into_iter().take(AHEAD_MAX);
     let ahead = did.map(|(app, did)| Ahead {
         app,
-        did: format.reading(Some(did * unit)),
+        did: format.reading(Some(did)),
     });
     ahead.collect()
-}
-
-/// What part of the whole processor, in percent, one core of it is.
-fn percent_unit(week: &Week) -> f32 {
-    let cores = week.newest(|hour| &hour.cores);
-    cores
-        .filter(|cores| *cores >= 1.0)
-        .map_or(0.0, |cores| 100.0 / cores)
-}
-
-fn scaled(reads: &[LineStretch], unit: f32) -> Vec<LineStretch> {
-    let reads = reads.iter().map(|read| LineStretch {
-        seconds: read.seconds.clone(),
-        value: read.value * unit,
-    });
-    reads.collect()
 }
 
 fn length(seconds: &Range<u64>) -> f32 {

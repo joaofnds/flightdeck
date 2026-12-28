@@ -75,15 +75,15 @@ fn where_it_went_beside_an_app_singled_out_adds_up_to_the_whole_mac() {
     let bands = |alpha: &str| {
         [
             ("Alpha", alpha),
-            ("Beta", "0.20 cores"),
-            ("Rest of the Mac", "0.10 cores"),
+            ("Beta", "10%"),
+            ("Rest of the Mac", "5.0%"),
         ]
         .map(|(name, reading)| (name.to_owned(), reading.to_owned()))
     };
     // Three seconds of a whole core in twenty minutes of a tenth.
-    assert_eq!(ranged, bands("0.10 cores"));
+    assert_eq!(ranged, bands("5.1%"));
     assert_eq!(pointed, ranged);
-    assert_eq!(held, bands("1.00 cores"));
+    assert_eq!(held, bands("50%"));
     assert_eq!(pointed_held, held);
 }
 
@@ -111,9 +111,9 @@ fn the_held_second_of_a_long_range_reads_exactly_under_the_pointer_too() {
     let minute = board_span_text(&(6_300..6_360));
     assert_eq!(
         pointed,
-        (json!({"name": "Alpha", "reading": "0.14"}), json!(minute))
+        (json!({"name": "Alpha", "reading": "7.2%"}), json!(minute))
     );
-    assert_eq!(held.0, json!({"name": "Alpha", "reading": "1.00"}));
+    assert_eq!(held.0, json!({"name": "Alpha", "reading": "50%"}));
 }
 
 #[test]
@@ -147,8 +147,8 @@ fn a_second_an_app_that_did_little_of_the_range_ruled_says_so() {
     let held = result(&mut pages, "page");
 
     let brief = |page: &Value| shares(page).into_iter().find(|(name, _)| name == "brief");
-    assert_eq!(brief(&ranged), Some(("brief".into(), "<0.1 cores".into())));
-    assert_eq!(brief(&held), Some(("brief".into(), "1.0 cores".into())));
+    assert_eq!(brief(&ranged), Some(("brief".into(), "0.13%".into())));
+    assert_eq!(brief(&held), Some(("brief".into(), "50%".into())));
     let headline = held["board"]["simple"]["headline"].as_str().unwrap();
     assert!(
         headline.starts_with("brief did 62% of the processor's work"),

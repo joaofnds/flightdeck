@@ -156,12 +156,12 @@ fn pointing_at_one_chart_makes_every_module_read_that_second(cx: &mut TestAppCon
     // Method: rest it on the memory chart before Surge started, and read the processor's key,
     // which counts Surge at half a core in the newest second.
     let mut board = Board::open(cx, "board-input-point");
-    assert!(board.shows("board-key-reading:board-cpu:Surge:0.5"));
+    assert!(board.shows("board-key-reading:board-cpu:Surge:25%"));
 
     board.point_at("board-memory-plot", MORNING + 2);
 
     assert!(board.shows("chart-tooltip:board-memory"));
-    assert!(board.shows("board-key-reading:board-cpu:Surge:0"));
+    assert!(board.shows("board-key-reading:board-cpu:Surge:0%"));
     assert_eq!(board.apps(), (Some(MORNING + 2), vec!["Steady".to_owned()]));
     board.close();
 }
@@ -193,7 +193,7 @@ fn dragging_across_a_chart_shows_that_range(cx: &mut TestAppContext) {
         .read_with(&board.context, |page, _| page.view_window().unwrap());
     assert_eq!((window.first, window.span), (MORNING, 5));
     assert_eq!(board.apps(), (None, vec!["Steady".to_owned()]));
-    assert!(board.shows("board-key-reading:board-cpu:Steady:0.2"));
+    assert!(board.shows("board-key-reading:board-cpu:Steady:13%"));
     board.close();
 }
 
@@ -370,22 +370,24 @@ fn an_opened_app_reads_the_second_under_the_pointer(cx: &mut TestAppContext) {
     // and on one before it.
     let mut board = Board::open(cx, "board-input-open-second");
     board.press("board-open:Surge");
-    let cores = |board: &Board| {
+    let used = |board: &Board| {
         board.page.read_with(&board.context, |page, _| {
             let table = page.files_board_table().unwrap();
             let programs = table.opened.values().next().unwrap();
             (
                 table.second,
-                programs.first().and_then(|program| program.cores),
+                programs
+                    .first()
+                    .and_then(|program| program.processor_percent),
             )
         })
     };
 
     board.point_at("board-cpu-plot", MORNING + 5);
-    assert_eq!(cores(&board), (Some(MORNING + 5), Some(0.5)));
+    assert_eq!(used(&board), (Some(MORNING + 5), Some(25.0)));
 
     board.point_at("board-cpu-plot", MORNING + 2);
-    assert_eq!(cores(&board), (Some(MORNING + 2), None));
+    assert_eq!(used(&board), (Some(MORNING + 2), None));
     board.close();
 }
 

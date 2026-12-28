@@ -93,9 +93,8 @@ impl Reading {
     /// The figures its number can give, the usual one first.
     pub(crate) const fn figures(self) -> &'static [Figure] {
         match self {
-            Self::Processor => &[Figure::Cores, Figure::Percent],
             Self::Memory => &[Figure::Used, Figure::Free, Figure::Percent],
-            Self::Graphics | Self::Battery => &[Figure::Percent],
+            Self::Processor | Self::Graphics | Self::Battery => &[Figure::Percent],
             Self::Temperature => &[Figure::Celsius, Figure::Fahrenheit],
             Self::Fans => &[Figure::Speed],
             Self::Power => &[Figure::Watts],
@@ -134,7 +133,7 @@ impl Reading {
     /// The lines it reads of the whole Mac, whose sum it is.
     pub(crate) const fn lines(self) -> &'static [Line] {
         match self {
-            Self::Processor => &[Line::CpuBusySum],
+            Self::Processor => &[Line::CpuBusy],
             Self::Memory => &[Line::MemoryUsed],
             Self::Graphics => &[Line::GpuActive],
             Self::Temperature => &[Line::CpuCelsius],
@@ -184,7 +183,8 @@ impl Form {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Figure {
-    Cores,
+    /// Until Flightdeck 0.8.19 the processor's number could count cores.
+    #[serde(alias = "cores")]
     Percent,
     Used,
     Free,
@@ -211,7 +211,6 @@ impl Figure {
 
     pub(crate) const fn label(self) -> &'static str {
         match self {
-            Self::Cores => "Cores",
             Self::Percent => "Percent",
             Self::Used => "Used",
             Self::Free => "Free",

@@ -769,8 +769,17 @@ things follow, the last two by inference:
      0.68. In that second of 24.2 cores the processes were read at least 236 ms late, which accounts
      for about 4 of the 7.6 cores over the Mac, and the next second read 8.5 under it. Disk passes
      the Mac too, in 178 of 900 seconds, and what else puts it there is not known.
-   - The processor's graph ends at the Mac's cores however far the layers pass them, since no App
-     uses more than there are. Memory has no such end. A footprint counts what macOS compressed or
+   - Every reading of the processor is a part of the whole processor, so 100% is every core busy. They
+     were numbers of cores until 2026-12-28, and the owner could not read them: "I'm seeing Git
+     taking 5.8 cores. What is that supposed to mean? ... I don't know how much that is or what
+     percentage of the CPU is being used by it." [Windows' Task
+     Manager](https://aloiskraus.wordpress.com/2025/02/09/windows-task-manager-shows-misleading-values/)
+     divides by all the cores too. [Activity
+     Monitor](https://eclecticlight.co/2026/02/14/explainer-cpu-in-activity-monitor/) gives a
+     process 100% for each core it fills, up to 1,800% on 18 cores, so its reading of a process
+     compares with none of the whole Mac.
+   - The processor's graph ends at 100% however far the layers pass it, since no App uses more than
+     there is. Memory has no such end. A footprint counts what macOS compressed or
      moved to swap, and the Mac's reading only what is in RAM, so the Apps can hold more than the
      Mac has. Their sum was above the Mac's in 879 of 900 seconds of a busy quarter hour, and once
      read 77 of 48 GB.
@@ -779,7 +788,6 @@ things follow, the last two by inference:
      drawn at first as the lowest layer with all the others in gray over it, at the whole Mac's
      scale. Most Apps in the table do so little beside the rest of the Mac that their layer was a
      line along the bottom of a gray block, though the note in the strip said "Only" and the name.
-     The processor's heading still says of how many cores.
    - A process alone draws only over the seconds it ran in, and the heading and the hover card say
      "Not running" outside them. At zero it looked like a process that rested, and the graph hid when
      it started and ended, which is what a reader who follows one looks for. Means over the range
@@ -963,7 +971,7 @@ things follow, the last two by inference:
      tall, and a point stands for five seconds. An App that would take less than a quarter of a
      point joins the other Apps in gray, as nearly all of some eighty do on a Mac at rest, since each
      layer costs as much however thin it is.
-   - It ends at all the Mac's cores. Nothing beside it says where it ends, so on a scale that fits
+   - It ends at the whole processor. Nothing beside it says where it ends, so on a scale that fits
      its readings one busy core would look like all of them. Every graph of a reading that has an end
      ends there.
    - The line of the whole Mac is what lies along the foot. It is as thick as a core and a half is

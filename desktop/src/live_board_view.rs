@@ -291,7 +291,7 @@ impl LiveDashboard {
 
     /// How the graph `id` gives its readings.
     pub(super) fn board_format(&self, id: &str) -> Format {
-        self.board_graph(id).units().format
+        self.board_graph(id).format()
     }
 
     /// How `panel` says its readings.
@@ -1300,7 +1300,7 @@ fn fact_name(fact: &NamedReading, summary: &Value) -> String {
         (Some(name), _) => name.clone(),
         (None, Some(level)) => {
             let name = summary["performance_levels"][level]["name"].as_str();
-            name.unwrap_or(LEVELS[level]).to_owned()
+            format!("{} cores", name.unwrap_or(LEVELS[level]))
         }
         (None, None) => unreachable!("a fact the Mac doesn't name has a name"),
     }

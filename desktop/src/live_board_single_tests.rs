@@ -43,7 +43,7 @@ fn pressing_an_app_draws_it_alone_in_every_graph(cx: &mut TestAppContext) {
     for id in ["board-cpu", "board-memory"] {
         assert_eq!(board.layers(id), std::slice::from_ref(&surge), "{id}");
     }
-    assert!(board.shows("board-reading:board-cpu:0.50 of 2 cores now"));
+    assert!(board.shows("board-reading:board-cpu:25% now"));
     let colors = board.table_colors();
     let colored: Vec<_> = colors.iter().filter(|(_, color)| color.is_some()).collect();
     assert_eq!(colored.len(), 1);
@@ -81,7 +81,7 @@ fn pressing_a_process_draws_it_alone_in_every_graph(cx: &mut TestAppContext) {
     }
     let color = |id| board.layers(id)[0].1.clone();
     assert_eq!(color("board-cpu"), color("board-memory"));
-    assert!(board.shows("board-reading:board-cpu:0.50 of 2 cores now"));
+    assert!(board.shows("board-reading:board-cpu:25% now"));
 
     board.point_at("board-cpu-plot", MORNING + 3);
     assert!(board.shows("chart-tooltip-row:board-cpu:surge 101:No reading"));
@@ -118,7 +118,7 @@ fn a_process_whose_memory_was_never_read_is_not_said_to_have_rested(cx: &mut Tes
         })
     };
 
-    assert!(board.shows("board-reading:board-cpu:0.50 of 2 cores now"));
+    assert!(board.shows("board-reading:board-cpu:25% now"));
     assert!(board.shows("board-reading:board-memory:No reading"));
     assert_eq!(notice(&board).as_deref(), Some("No readings"));
     board.point_at("board-memory-plot", MORNING + 2);
@@ -158,7 +158,7 @@ fn an_app_singled_out_reads_a_dash_at_a_missed_second(cx: &mut TestAppContext) {
     assert!(board.shows("chart-tooltip-row:board-cpu:Surge:No reading"));
 
     board.point_at("board-cpu-plot", MORNING + 2);
-    assert!(board.shows("chart-tooltip-row:board-cpu:Surge:0"));
+    assert!(board.shows("chart-tooltip-row:board-cpu:Surge:0%"));
     board.close();
 }
 
@@ -169,7 +169,7 @@ fn a_legend_singles_an_app_out_and_it_and_escape_end_it(cx: &mut TestAppContext)
     // Method: press Surge in the processor's legend and then its name there alone, and do it again
     // with Escape.
     let mut board = Board::open(cx, "single-legend");
-    let surge = "board-key-reading:board-cpu:Surge:0.5";
+    let surge = "board-key-reading:board-cpu:Surge:25%";
     assert!(!board.shows("board-single-end:board-cpu"));
 
     let places = |board: &mut Board| {
@@ -198,7 +198,7 @@ fn a_look_at_settings_ends_where_it_began(cx: &mut TestAppContext) {
     // Goal: Escape and a second press leave Settings, and the App singled out behind them stays.
     // Method: single an App out from a legend, then open Settings and leave them each way.
     let mut board = Board::open(cx, "single-settings");
-    board.press("board-key-reading:board-cpu:Surge:0.5");
+    board.press("board-key-reading:board-cpu:Surge:25%");
     assert!(board.shows("board-single-end:board-cpu"));
 
     board.press("board-settings");
@@ -222,17 +222,17 @@ fn where_it_went_splits_the_app_singled_out(cx: &mut TestAppContext) {
     // less than Steady's two, and then Steady.
     let mut board = Board::open_programs(cx, "single-flow");
     board.press("simple-see-all");
-    assert!(board.shows("flow:steady helper:0.4 cores"));
+    assert!(board.shows("flow:steady helper:20%"));
 
     board.press("board-app:Surge");
-    assert!(!board.shows("flow:steady helper:0.4 cores"));
-    assert!(board.shows("flow:Surge:0.20 cores"));
+    assert!(!board.shows("flow:steady helper:20%"));
+    assert!(board.shows("flow:Surge:10%"));
     // It ran one program, so the other App shows how much of the work it did.
-    assert!(board.shows("flow:Steady:0.60 cores"));
+    assert!(board.shows("flow:Steady:30%"));
 
     board.press("board-app:Steady");
-    assert!(board.shows("flow:steady helper:0.40 cores"));
-    assert!(!board.shows("flow:Surge:0.20 cores"));
-    assert!(!board.shows("flow:Other apps:0.1 cores"));
+    assert!(board.shows("flow:steady helper:20%"));
+    assert!(!board.shows("flow:Surge:10%"));
+    assert!(!board.shows("flow:Other apps:5.0%"));
     board.close();
 }

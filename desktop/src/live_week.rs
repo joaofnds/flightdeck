@@ -14,7 +14,9 @@ use recording_files::lines::Line;
 use recording_files::read::{OwnerLine, Points, Reader};
 
 use crate::charts::facts::{LineStretch, seconds_f32};
+use crate::live_graph_readings::ProcessUnits;
 use crate::live_happened::{AppReads, Line as Told, LinesOf};
+use crate::live_projection::files_projection::cpu_count;
 use crate::live_projection::{AppKeyed, app_known, app_name, measure_index};
 
 const MINUTE: u64 = 60;
@@ -33,11 +35,9 @@ const SETTLED_SECONDS: u64 = 2 * MINUTE;
 
 const GIBIBYTE: f64 = 1_073_741_824.0;
 const MEGABYTE: f64 = 1e6;
-const CORE_NS: f64 = 1e9;
-
 /// What a minute has to read of an App for the App to be kept in its hour, which leaves out those
 /// that never come near what did most.
-const CORES_MIN: f32 = 0.1;
+const PERCENT_MIN: f32 = 0.5;
 const MEGABYTES_MIN: f32 = 1.0;
 const GIGABYTES_MIN: f32 = 0.125;
 
@@ -54,7 +54,7 @@ struct AppMinutes {
 /// What the Apps did of one kind, in the units of the graph of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Did {
-    /// In cores.
+    /// In percent of the whole processor.
     Processor,
     /// In megabytes a second.
     Disk,
@@ -65,12 +65,34 @@ pub(crate) enum Did {
 impl Did {
     const ALL: [Self; 3] = [Self::Processor, Self::Disk, Self::Memory];
 
-    /// What the recording calls it, what one of its unit is there, and the least kept of an App.
-    const fn kept(self) -> (&'static str, f64, f32) {
+    /// What the recording calls it.
+    const fn measure(self) -> &'static str {
         match self {
-            Self::Processor => ("cpu_ns", CORE_NS, CORES_MIN),
-            Self::Disk => ("disk_bytes", MEGABYTE, MEGABYTES_MIN),
-            Self::Memory => ("footprint_bytes", GIBIBYTE, GIGABYTES_MIN),
+            Self::Processor => "cpu_ns",
+            Self::Disk => "disk_bytes",
+            Self::Memory => "footprint_bytes",
+        }
+    }
+
+    /// What one of its unit is in the recording of a Mac with `cores` cores, none for a part of
+    /// the processor where nobody counted them.
+    fn unit(self, cores: Option<u64>) -> Option<f64> {
+        match self {
+            Self::Processor => {
+                let units = ProcessUnits::CoreTime.on(cores)?;
+                Some(f64::from(units.divisor))
+            }
+            Self::Disk => Some(MEGABYTE),
+            Self::Memory => Some(GIBIBYTE),
+        }
+    }
+
+    /// The least kept of an App.
+    const fn least(self) -> f32 {
+        match self {
+            Self::Processor => PERCENT_MIN,
+            Self::Disk => MEGABYTES_MIN,
+            Self::Memory => GIGABYTES_MIN,
         }
     }
 }
@@ -82,7 +104,6 @@ pub(crate) struct Hour {
     settled: bool,
     /// In percent of the whole processor.
     pub(crate) processor: Minutes,
-    pub(crate) cores: Minutes,
     /// In percent.
     pub(crate) graphics: Minutes,
     pub(crate) memory: Minutes,
@@ -104,7 +125,6 @@ impl Hour {
         Self {
             settled,
             processor: [None; HOUR_MINUTES],
-            cores: [None; HOUR_MINUTES],
             graphics: [None; HOUR_MINUTES],
             memory: [None; HOUR_MINUTES],
             memory_all: [None; HOUR_MINUTES],
@@ -122,10 +142,9 @@ impl Hour {
     }
 
     /// Each reading of the whole Mac, with what one of its unit is in the recording.
-    fn whole(&mut self) -> [(Line, f64, &mut Minutes); 12] {
+    fn whole(&mut self) -> [(Line, f64, &mut Minutes); 11] {
         [
             (Line::CpuBusy, 1.0, &mut self.processor),
-            (Line::LogicalCpus, 1.0, &mut self.cores),
             (Line::GpuActive, 1.0, &mut self.graphics),
             (Line::MemoryUsed, GIBIBYTE, &mut self.memory),
             (Line::MemoryTotal, GIBIBYTE, &mut self.memory_all),
@@ -297,14 +316,9 @@ impl Week {
             name: String::new(),
             reads: self.line(read),
         };
-        let cores = self.newest(|hour| &hour.cores).unwrap_or(0.0);
-        let mut processor = line(|hour| &hour.processor);
-        for read in &mut processor.reads {
-            read.value *= cores / 100.0;
-        }
         LinesOf {
             processor_apps: WeekApps(self, Did::Processor),
-            processor,
+            processor: line(|hour| &hour.processor),
             disk_apps: WeekApps(self, Did::Disk),
             disk: line(|hour| &hour.disk),
             received: line(|hour| &hour.received),
@@ -383,10 +397,8 @@ fn hours_read(
         read.insert(hour, Hour::empty(settled));
     }
     let lines = Hour::empty(false).whole().map(|(line, _, _)| line);
-    let measures = Did::ALL.map(|did| {
-        let (name, _, _) = did.kept();
-        measure_index(name)
-    });
+    let lines: Vec<Line> = lines.into_iter().chain([Line::LogicalCpus]).collect();
+    let measures = Did::ALL.map(|did| measure_index(did.measure()));
     let mut points = Points::with_apps(&lines, &measures);
     reader.read_at(
         recording,
@@ -405,8 +417,11 @@ fn hours_read(
             minutes[place] = value.and_then(|value| (value / unit).to_f32());
         }
     }
+    let cores = cpu_count(&points);
     for (did, index) in Did::ALL.into_iter().zip(measures) {
-        apps_read(&points, (did, index), &mut read)?;
+        if let Some(unit) = did.unit(cores) {
+            apps_read(&points, (did, index, unit), &mut read)?;
+        }
     }
     Ok(read
         .into_iter()
@@ -424,10 +439,10 @@ fn placed(hours: &mut BTreeMap<u64, Hour>, second: u64) -> Option<(&mut Hour, us
 /// Puts into `hours` what each App of `points` did that comes near what did most.
 fn apps_read(
     points: &Points,
-    (did, index): (Did, usize),
+    (did, index, unit): (Did, usize, f64),
     hours: &mut BTreeMap<u64, Hour>,
 ) -> Result<(), ReadError> {
-    let (_, unit, least) = did.kept();
+    let least = did.least();
     let ranked = points.ranked_apps(index)?;
     // One that reads the least in a minute has added up to as much over it.
     let least_sum = f64::from(least) * unit * seconds_f64(MINUTE);

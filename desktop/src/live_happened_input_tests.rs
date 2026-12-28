@@ -13,8 +13,8 @@ use crate::live_board::{Module, place};
 use crate::live_dashboards::EVERYTHING_ROUTE;
 use crate::live_projection::files_projection::tests::{appender_start, recording_path, tick_at};
 
-/// The minute from `MORNING` in which Steady used five cores from the twentieth second to the
-/// thirty fifth, eight in one of them, and next to nothing before and after.
+/// The minute from `MORNING` in which Steady used one of two cores from the twentieth second to
+/// the thirty fifth, and most of the other in one of them, and next to nothing before and after.
 fn worked_recording(label: &str) -> PathBuf {
     let path = recording_path(label);
     let recording = Recording::open(&path).unwrap();
@@ -23,8 +23,8 @@ fn worked_recording(label: &str) -> PathBuf {
         let mut second = Second::new();
         tick_at(&mut second, MORNING + tick, tick);
         let cpu_ns = match tick {
-            25 => 8 * SECOND_NS,
-            20..35 => 5 * SECOND_NS,
+            25 => 8 * SECOND_NS / 5,
+            20..35 => SECOND_NS,
             _ => SECOND_NS / 100,
         };
         second.processes.push(process(0, cpu_ns, 1 << 30));

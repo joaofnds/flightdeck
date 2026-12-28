@@ -352,15 +352,16 @@ fn a_second_held_in_an_hour_let_go_shows_the_averages_of_its_ten(cx: &mut TestAp
                 assert_eq!(temperature_shown(page).map(rounded), Some(54.5));
                 assert_eq!(
                     graph_reading(page, "board-cpu", "Steady").map(rounded),
-                    Some(0.9)
+                    Some(45.0)
                 );
                 let table = page.files_board_table().unwrap();
                 assert_eq!(
                     (table.second, &table.span),
                     (Some(target.second), &Some(span.clone()))
                 );
-                let cores = table.apps.iter().map(|app| app.cores.map(rounded));
-                assert_eq!(cores.collect::<Vec<_>>(), [Some(0.9)]);
+                let used = table.apps.iter();
+                let used = used.map(|app| app.processor_percent.map(rounded));
+                assert_eq!(used.collect::<Vec<_>>(), [Some(45.0)]);
                 assert_eq!(fact_said(page, "Memory pressure"), "warning");
                 assert_eq!(fact_said(page, "Thermal state"), "fair");
             });
@@ -528,12 +529,12 @@ fn a_graph_of_one_process_says_from_when_it_is_kept(cx: &mut TestAppContext) {
     page.show(FIRST..NEXT_HOUR);
     let over_gone = said(&page);
 
-    let average = "0.90 of 2 cores on average".into();
+    let average = "45% on average".into();
     assert_eq!(over_both, [average, kept.clone()]);
     assert_eq!(at_gone, [SPLIT_LET_GO.into(), kept.clone()]);
     assert!(gone_note);
     let span = board_span_text(&(NEXT_HOUR + 20..NEXT_HOUR + 30));
-    let at = format!("0.90 of 2 cores on average, {span}");
+    let at = format!("45% on average, {span}");
     assert_eq!(at_kept, [at.into(), kept]);
     assert!(!kept_note);
     assert_eq!(
@@ -579,7 +580,7 @@ fn the_data_table_names_an_app_s_highest_second_past_its_first_day(cx: &mut Test
 
         page.open_table("board-cpu");
 
-        let tenth = ("1.8".to_owned(), Some(first + 9));
+        let tenth = ("90%".to_owned(), Some(first + 9));
         assert_eq!(page.table_highest("Steady"), tenth);
         assert_eq!(page.table_highest("Whole Mac"), tenth);
         assert_eq!(page.table_notes(), Vec::<String>::new());
@@ -605,7 +606,7 @@ fn the_data_table_says_that_the_highest_of_apps_together_is_kept_for_a_day(
 
     let said = vec![HIGHEST_LET_GO.to_owned()];
     assert_eq!(let_go, (("Not kept".to_owned(), None), said));
-    assert_eq!(kept, (("1.8".to_owned(), Some(NEXT_HOUR + 9)), vec![]));
+    assert_eq!(kept, (("90%".to_owned(), Some(NEXT_HOUR + 9)), vec![]));
     page.close();
 }
 
@@ -630,7 +631,7 @@ fn the_data_table_finds_the_highest_over_most_of_an_hour_past_its_first_day(
     page.show(NEXT_HOUR + 60 - 2_400..NEXT_HOUR + 60);
     let reaching_past = read(&page);
 
-    let steady = ("≥ 1.8".to_owned(), Some(FIRST + 9));
+    let steady = ("≥ 90%".to_owned(), Some(FIRST + 9));
     let together = ("Not kept".to_owned(), None);
     let said = vec![HIGHEST_LET_GO.to_owned()];
     assert_eq!(gone, ([steady, together], said));
@@ -646,7 +647,7 @@ fn the_ends_of_a_range_past_its_first_day_count_toward_its_highest(cx: &mut Test
     // processor, whose load peaks as each ten seconds end, then those of what peaks as they begin.
     let mut page = Page::over(cx, "let-go-ends", FIRST + 13..FIRST + 53);
 
-    let first_peak = ("1.8".to_owned(), Some(FIRST + 19));
+    let first_peak = ("90%".to_owned(), Some(FIRST + 19));
     assert_eq!(page.highest_of("board-cpu", "Steady"), first_peak);
     assert_eq!(page.highest_of("board-cpu", "Whole Mac"), first_peak);
 
@@ -723,7 +724,7 @@ fn a_few_seconds_of_an_hour_let_go_show_the_ten_that_hold_them(cx: &mut TestAppC
     page.show(FIRST + 33..FIRST + 45);
     let across = said(&page);
 
-    let average = serde_json::json!("0.9 of 2 cores on average");
+    let average = serde_json::json!("45% on average");
     let nothing = serde_json::Value::Null;
     assert_eq!(within, (30..40, average.clone(), nothing.clone()));
     assert_eq!(later, within);

@@ -7,12 +7,12 @@ use crate::live_board_format::{Format, reads_little};
 use crate::live_graphs::shipped;
 use crate::live_projection::BoardApp;
 
-fn app(name: &str, cores: Option<f64>) -> BoardApp {
+fn app(name: &str, processor_percent: Option<f64>) -> BoardApp {
     BoardApp {
         key: (KeyKind::Bundle, name.as_bytes().to_vec()),
         name: name.into(),
         color: None,
-        cores,
+        processor_percent,
         memory_bytes: None,
         disk_bytes: None,
         watts: None,
@@ -223,23 +223,24 @@ fn only_what_runs_as_several_processes_counts_them() {
 fn a_small_reading_never_reads_as_a_zero() {
     // Goal: work too small for the decimals shown still shows as work.
     // Method: read the smallest readings of each kind of number.
-    assert_eq!(Format::Cores.short(Some(0.004)), "<0.1");
+    assert_eq!(Format::Percent.short(Some(0.004)), "<0.01%");
+    assert_eq!(Format::Watts.short(Some(0.004)), "<0.1");
     assert_eq!(Format::Rate.reading(Some(0.000_2)), "1 KB/s");
     assert_eq!(Format::Events.reading(Some(0.2)), "<1/s");
-    assert_eq!(Column::Processor.reading(&app("a", Some(0.004))), "<0.01");
+    assert_eq!(Column::Processor.reading(&app("a", Some(0.004))), "<0.01%");
 }
 
 #[test]
 fn a_table_tells_apart_rows_that_did_little() {
-    // Goal: most processes use less than a tenth of a core, and the column still ranks them by
-    // eye. Method: read rows on both sides of each place the decimals change.
-    let read = |cores| Column::Processor.reading(&app("a", Some(cores)));
-    let rows = [0.005, 0.006, 0.04, 0.12, 3.21, 9.99, 10.02, 17.96].map(read);
+    // Goal: most processes use less than a hundredth of the processor, and the column still ranks
+    // them by eye. Method: read rows on both sides of each place the decimals change.
+    let read = |percent| Column::Processor.reading(&app("a", Some(percent)));
+    let rows = [0.004, 0.006, 0.12, 0.99, 0.996, 9.94, 9.96, 44.4].map(read);
 
     assert_eq!(
         rows,
         [
-            "<0.01", "0.01", "0.04", "0.12", "3.21", "9.99", "10.0", "18.0"
+            "<0.01%", "0.01%", "0.12%", "0.99%", "1.0%", "9.9%", "10%", "44%"
         ]
     );
 }
@@ -248,8 +249,8 @@ fn a_table_tells_apart_rows_that_did_little() {
 fn a_key_quiets_the_readings_that_say_least() {
     // Goal: the Apps at work stand out among those that rest.
     // Method: read a zero, a missing reading, a trace and work, with a unit and without.
-    let little = ["0", "–", "<0.1", "0 cores", "<1/s"];
-    let more = ["0.1", "10", "0.5 W", "none"];
+    let little = ["0", "–", "<0.1", "0 W", "0%", "<1/s"];
+    let more = ["0.1", "10%", "0.5 W", "none"];
 
     assert!(little.into_iter().all(reads_little));
     assert!(!more.into_iter().any(reads_little));
@@ -259,8 +260,8 @@ fn a_key_quiets_the_readings_that_say_least() {
 fn readings_drop_the_digits_nobody_compares() {
     // Goal: a reading stays short at every size.
     // Method: read one of each size the Mac gives.
-    assert_eq!(Format::Cores.reading(Some(14.83)), "14.8 cores");
-    assert_eq!(Format::Cores.short(Some(18.0)), "18");
+    assert_eq!(Format::Percent.reading(Some(14.83)), "15%");
+    assert_eq!(Format::Percent.short(Some(100.0)), "100%");
     assert_eq!(Format::Gigabytes.reading(Some(26.4)), "26 GB");
     assert_eq!(Format::Rate.reading(Some(33.2)), "33 MB/s");
     assert_eq!(Format::Rate.reading(Some(1240.0)), "1.2 GB/s");
@@ -272,8 +273,8 @@ fn readings_drop_the_digits_nobody_compares() {
 fn an_axis_names_its_unit_once() {
     // Goal: the outermost limit has the unit, and the ones between are bare.
     // Method: label limits of a processor chart and of one that draws below zero too.
-    assert_eq!(Format::Cores.limit(18.0), "18 cores");
-    assert_eq!(Format::Cores.limit_within(6.0, 18.0), "6");
+    assert_eq!(Format::Percent.limit(100.0), "100%");
+    assert_eq!(Format::Percent.limit_within(50.0, 100.0), "50");
     assert_eq!(Format::Clock.limit_within(2.5, 5.0), "2.5");
     assert_eq!(Format::Rate.limit(-0.4), "400 KB/s");
     assert_eq!(Format::Rate.limit(0.0), "0");

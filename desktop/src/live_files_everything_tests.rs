@@ -108,17 +108,17 @@ fn a_board_s_processor_chart_accounts_for_the_whole_mac() {
             "Whole Mac"
         ]
     );
-    assert_eq!(values(cpu, "Steady"), [Some(0.25); 4]);
+    assert_eq!(values(cpu, "Steady"), [Some(12.5); 4]);
     assert_eq!(
         values(cpu, "Surge"),
-        [Some(0.0), Some(0.0), Some(0.0), Some(0.5)]
+        [Some(0.0), Some(0.0), Some(0.0), Some(25.0)]
     );
     assert_eq!(values(cpu, "Other apps"), [Some(0.0); 4]);
     assert_eq!(
         values(cpu, "Rest of the Mac"),
-        [Some(0.5), Some(0.5), Some(0.5), Some(0.0)]
+        [Some(25.0), Some(25.0), Some(25.0), Some(0.0)]
     );
-    assert_eq!(values(cpu, "Whole Mac"), [Some(0.75); 4]);
+    assert_eq!(values(cpu, "Whole Mac"), [Some(37.5); 4]);
 }
 
 #[test]
@@ -165,7 +165,7 @@ fn a_chart_by_app_cut_from_its_reach_is_the_chart_drawn_of_the_range_alone() {
         assert_eq!(cut, **alone);
     }
     let surge = values(panel(&chart, "board-cpu"), "Surge");
-    assert_eq!(surge[..3], [Some(0.0), Some(0.0), Some(0.5)]);
+    assert_eq!(surge[..3], [Some(0.0), Some(0.0), Some(25.0)]);
 }
 
 #[test]
@@ -273,14 +273,14 @@ fn a_board_s_table_averages_the_range_and_reads_the_second_shown() {
     let table = range.board.range.as_ref().unwrap();
     let surge = table.apps.iter().find(|app| app.name == "Surge").unwrap();
     assert_eq!(table.second, None);
-    assert_eq!(surge.cores, Some(0.125));
+    assert_eq!(surge.processor_percent, Some(6.25));
     assert_eq!(surge.memory_bytes, Some(2.0_f64.powi(29)));
     assert_eq!(surge.processes, Some(0.25));
     let table = second.board.second.as_ref().unwrap();
     let names: Vec<_> = table.apps.iter().map(|app| app.name.as_str()).collect();
     assert_eq!(table.second, Some(MORNING + 4));
     assert_eq!(names, ["Steady"]);
-    assert_eq!(table.apps[0].cores, Some(0.25));
+    assert_eq!(table.apps[0].processor_percent, Some(12.5));
     assert_eq!(table.apps[0].key.1, STEADY.as_bytes());
 }
 

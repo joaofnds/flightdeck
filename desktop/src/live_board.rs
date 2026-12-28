@@ -3,7 +3,7 @@
 use gpui::{Bounds, Pixels, SharedString, Size, point, px, size};
 use num_traits::ToPrimitive;
 
-use crate::live_board_format::{decimal_bytes, hundredths, number, whole};
+use crate::live_board_format::{Format, decimal_bytes, hundredths, number, whole};
 use crate::live_projection::{BoardApp, TableList};
 
 /// The colors of a board. Color names an App or a direction, so the board itself takes none.
@@ -492,7 +492,7 @@ impl Column {
     pub(crate) fn value(self, app: &BoardApp) -> Option<f64> {
         match self {
             Self::Name => None,
-            Self::Processor => app.cores,
+            Self::Processor => app.processor_percent,
             Self::Memory => app.memory_bytes,
             Self::Disk => app.disk_bytes,
             Self::Power => app.watts,
@@ -537,7 +537,7 @@ impl Column {
         };
         match self {
             Self::Name => unreachable!("a name has no reading"),
-            Self::Processor => hundredths(small),
+            Self::Processor => Format::Percent.reading(Some(small)),
             Self::Memory => binary_bytes(value),
             Self::Disk => decimal_bytes(small / 1e6),
             Self::Power => format!("{} W", hundredths(small)),

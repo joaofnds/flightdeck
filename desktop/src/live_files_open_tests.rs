@@ -453,7 +453,7 @@ fn the_memory_in_use_is_set_against_what_the_mac_has(cx: &mut TestAppContext) {
             (board.installed, board.all.map(|all| all.top))
         })
     });
-    assert_eq!(processor, (Some(2.0), Some(2.0)));
+    assert_eq!(processor, (None, Some(100.0)));
     assert_eq!(memory, (Some(64.0), None));
     close_dashboard_window(&mut context, &page);
 }

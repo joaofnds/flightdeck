@@ -53,7 +53,7 @@ fn answer_reads_the_chart_a_window_over_the_recording_shows() {
             {"first_second": 6_000, "last_second": 6_000,
              "readings": ["No reading", "No reading", "No reading", "No reading"]},
             {"first_second": 6_001, "last_second": 6_001,
-             "readings": ["0.5 cores", "0 cores", "0.4 cores", "0.9 cores"]},
+             "readings": ["25%", "0%", "20%", "45%"]},
         ])
     );
 }
@@ -76,7 +76,7 @@ fn answer_reads_a_saved_recording_from_its_newest_second() {
     let app = &page["board"]["apps"]["rows"][0];
     assert_eq!(
         (&app["name"], &app["CPU"]),
-        (&json!("Alpha Two"), &json!("0.50"))
+        (&json!("Alpha Two"), &json!("25%"))
     );
 }
 
@@ -371,7 +371,7 @@ fn the_data_table_of_a_long_range_names_and_holds_an_app_s_highest_second() {
     let (row, held) = highest_over_four_hours("headless-highest", 6_605);
 
     assert_eq!(row["cells"][0], "Alpha Two");
-    assert_eq!(row["cells"][3], "1.0");
+    assert_eq!(row["cells"][3], "50%");
     assert_eq!(row["highest_second"], 6_605);
     assert_eq!(held, 6_605);
 }
@@ -383,7 +383,7 @@ fn an_app_s_highest_second_is_found_in_the_newest_minute() {
     // span covers yet, and read its row over four hours and what holding it shows.
     let (row, held) = highest_over_four_hours("headless-highest-newest", 7_205);
 
-    assert_eq!(row["cells"][3], "1.0");
+    assert_eq!(row["cells"][3], "50%");
     assert_eq!(row["highest_second"], 7_205);
     assert_eq!(held, 7_205);
 }
@@ -428,10 +428,10 @@ fn the_data_table_reads_the_second_its_column_names() {
     let at = format!("At {}", crate::chart_axes::clock(7_199, true));
     assert_eq!(newest["selected"], at);
     assert_eq!(newest["rows"][0]["cells"][0], "Alpha Two");
-    assert_eq!(newest["rows"][0]["cells"][1], "1.0");
+    assert_eq!(newest["rows"][0]["cells"][1], "50%");
     let headings = json!(["Line", "Average", "Highest", "Read at"]);
     assert_eq!(dragged["headings"], headings);
-    assert_eq!(dragged["rows"][0]["cells"][1], "0.1");
+    assert_eq!(dragged["rows"][0]["cells"][1], "5.0%");
 }
 
 #[test]
@@ -455,7 +455,7 @@ fn the_list_of_processes_counts_the_newest_part_of_its_range() {
     assert!(apps["note"].as_str().unwrap().ends_with(&ends));
     assert_eq!(apps["rows"][0]["name"], "alpha");
     // Twenty seconds at a core and 830 at a tenth of one.
-    assert_eq!(apps["rows"][0]["CPU"], "0.12");
+    assert_eq!(apps["rows"][0]["CPU"], "6.1%");
 }
 
 /// Twenty minutes in which `alpha` uses a tenth of a core, but for three seconds of a whole one.
@@ -529,7 +529,7 @@ fn condense_says_what_each_graphs_points_show() {
         if way == "average" {
             assert_eq!(averages["title"], "10 s average");
             // Three seconds of one core and seven of a tenth.
-            assert_eq!(averages["rows"][0], "0.4");
+            assert_eq!(averages["rows"][0], "19%");
         }
         (points, page["hover_highest"].as_str().unwrap().to_owned())
     };
@@ -538,11 +538,11 @@ fn condense_says_what_each_graphs_points_show() {
     let (average, busiest, highest) = (said("average"), said("busiest"), said("highest"));
 
     assert_eq!(average.0, "10 s averages");
-    let at_highest = format!("Whole Mac reached 1.0 at {}", clock(6_312));
+    let at_highest = format!("Whole Mac reached 50% at {}", clock(6_312));
     assert_eq!(average.1, at_highest);
     assert_eq!(busiest.0, "busiest 2 s in 10 s");
     let from = clock(6_312);
-    let at_busiest = format!("Whole Mac averaged 1.0 for 2 s from {from}");
+    let at_busiest = format!("Whole Mac averaged 50% for 2 s from {from}");
     assert_eq!(busiest.1, at_busiest);
     assert_eq!(highest.0, "highest second in 10 s");
     assert_eq!(highest.1, at_highest);
@@ -554,7 +554,7 @@ fn following_a_brief_process_shows_the_seconds_around_it() {
     // rather than a sliver, says where it was not running, and one press leads back.
     // Method: follow it from the search, read the range and the graph's heading at a second of its
     // and at one after it, and go back.
-    let mut stated = String::from("second 6000\n");
+    let mut stated = String::from("cpus 1 1\nsecond 6000\n");
     for second in 6_001..7_200 {
         writeln!(stated, "second {second}\nprocess 100 alpha").unwrap();
         if (6_600..6_612).contains(&second) {
@@ -589,8 +589,9 @@ fn following_a_brief_process_shows_the_seconds_around_it() {
 
     assert_eq!(shown(&followed), (json!(6_576), json!(6_635)));
     let averaged = heading(&followed);
-    assert!(averaged.starts_with("0.10"), "{averaged}"); // half a core in 12 of 60 seconds
-    assert!(during.starts_with("0.5"), "{during}");
+    // It ran on half of one of two cores in 12 of the 60 seconds.
+    assert!(averaged.starts_with("5.0% "), "{averaged}");
+    assert!(during.starts_with("25% "), "{during}");
     assert!(after.starts_with("Not running"), "{after}");
     result(&mut pages, "range back");
     assert_eq!(shown(&result(&mut pages, "page")), before);
@@ -661,17 +662,17 @@ fn a_held_second_of_a_long_range_reads_that_second_alone() {
 
     let held_at = crate::chart_axes::clock(6_313, true);
     let minute = crate::live_board_bar::board_span_text(&(6_300..6_360));
-    assert_eq!(held, format!("1.0 of 2 cores at {held_at}"));
-    assert_eq!(held_alpha, json!({"name": "Alpha Two", "reading": "1.0"}));
+    assert_eq!(held, format!("50% at {held_at}"));
+    assert_eq!(held_alpha, json!({"name": "Alpha Two", "reading": "50%"}));
     assert_eq!(held_page["hover_card_when"], Value::Null);
     // Three seconds of one core and 57 of a tenth.
-    assert_eq!(pointed, format!("0.1 of 2 cores on average, {minute}"));
+    assert_eq!(pointed, format!("7.2% on average, {minute}"));
     assert_eq!(
         pointed_alpha,
-        json!({"name": "Alpha Two", "reading": "0.1"})
+        json!({"name": "Alpha Two", "reading": "7.2%"})
     );
     assert_eq!(pointed_page["hover_card_when"], minute);
-    assert_eq!(pointed_page["hover_card_unit"], "average cores");
+    assert_eq!(pointed_page["hover_card_unit"], "average");
 }
 
 #[test]
@@ -692,7 +693,9 @@ fn condense_gives_the_facts_under_a_graph_the_seconds_the_graph_reads() {
     let charts = page["board"]["charts"].as_array().unwrap();
     let chart = |id: &str| charts.iter().find(|chart| chart["id"] == id).unwrap();
     let facts = chart("board-cpu")["facts"].as_array().unwrap();
-    let level = facts.iter().find(|fact| fact["label"] == "Performance");
+    let level = facts
+        .iter()
+        .find(|fact| fact["label"] == "Performance cores");
     let level = level.unwrap()["reading"].as_str().unwrap();
     // Three seconds of a whole core among ten, and a tenth of one in the others.
     assert_eq!(level, "37%");
@@ -723,8 +726,8 @@ fn a_picked_range_gives_the_facts_under_a_graph_their_means_over_it() {
             chart("board-cpu")["facts"],
             json!([
                 {"label": "Load", "reading": "–"},
-                {"label": "Super", "reading": "0%"},
-                {"label": "Performance", "reading": level},
+                {"label": "Super cores", "reading": "0%"},
+                {"label": "Performance cores", "reading": level},
             ])
         );
         let cores = chart("board-cores")["reading"].as_str().unwrap();
@@ -775,7 +778,7 @@ fn condense_names_no_busiest_stretch_that_was_barely_read() {
 
     let highest = page["hover_highest"].as_str().unwrap();
     assert!(
-        highest.starts_with("Whole Mac averaged 0.1 for 10 s from"),
+        highest.starts_with("Whole Mac averaged 5.0% for 10 s from"),
         "{highest}"
     );
 }

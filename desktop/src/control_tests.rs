@@ -498,13 +498,13 @@ fn page_answers_each_graph_with_the_readings_the_window_shows(cx: &mut TestAppCo
     assert_eq!(page["shown_second"], 10_000);
     let graph = harness.driver.graph("board-cpu");
     assert_eq!(graph["title"], "Processor");
-    assert_eq!(graph["reading"], "0.3 of 2 cores now");
+    assert_eq!(graph["reading"], "15% now");
     assert_eq!(
         graph["facts"],
         json!([
             {"label": "Load", "reading": "–"},
-            {"label": "Super", "reading": "20%"},
-            {"label": "Performance", "reading": "10%"},
+            {"label": "Super cores", "reading": "20%"},
+            {"label": "Performance cores", "reading": "10%"},
         ])
     );
     harness.teardown();
@@ -802,12 +802,12 @@ fn chart_answers_every_point_a_chart_draws_across_its_range(cx: &mut TestAppCont
             {
                 "first_second": 9_999,
                 "last_second": 9_999,
-                "readings": ["<0.1 cores", "<0.1 cores", "0 cores", "7.2 cores", "7.2 cores"],
+                "readings": ["0.04%", "0.02%", "0%", "40%", "40%"],
             },
             {
                 "first_second": 10_000,
                 "last_second": 10_000,
-                "readings": ["<0.1 cores", "<0.1 cores", "0 cores", "7.2 cores", "7.2 cores"],
+                "readings": ["0.07%", "0.03%", "0%", "40%", "40%"],
             },
         ])
     );
@@ -1049,8 +1049,8 @@ fn table_opens_the_data_table_of_a_chart(cx: &mut TestAppContext) {
     // The whole is what the rest is read against, so it stands first.
     let whole = &table["rows"][0];
     assert_eq!(whole["cells"][0], "Whole Mac");
-    assert_eq!(whole["cells"][3], "7.2");
-    assert_eq!(table["unit"], "cores");
+    assert_eq!(whole["cells"][3], "40%");
+    assert_eq!(table["unit"], json!(null));
     assert_eq!(whole["highest_second"], 9_999);
     assert_eq!(whole["highest_tick"]["second"], 9_999);
     harness.teardown();
@@ -1070,7 +1070,7 @@ fn the_data_table_says_zero_for_other_apps_where_every_app_is_drawn(cx: &mut Tes
     let other = rows.iter().find(|row| row["cells"][0] == "Other apps");
     assert_eq!(
         other.unwrap()["cells"],
-        json!(["Other apps", "0", "0", "0", ""])
+        json!(["Other apps", "0%", "0%", "0%", ""])
     );
     // Every row is without the same reading, so the table says it once.
     let notes = table["notes"].as_array().unwrap();
@@ -1416,9 +1416,9 @@ fn the_hover_card_puts_first_the_app_under_the_pointer(cx: &mut TestAppContext) 
     let low = driver.page()["hover_card"].clone();
     driver.result("hover board-cpu 10000 99");
     let high = driver.page()["hover_card"].clone();
-    assert_eq!(driver.page()["hover_card_unit"], "cores");
+    assert_eq!(driver.page()["hover_card_unit"], json!(null));
 
-    let [whole, others, unnamed] = ["Whole Mac 7.2", "Other apps <0.1", "Rest of the Mac 7.2"];
+    let [whole, others, unnamed] = ["Whole Mac 40%", "Other apps 0.10%", "Rest of the Mac 40%"];
     assert_eq!(low, json!([unnamed, whole, others]));
     assert_eq!(high, json!([whole, others, unnamed]));
     harness.teardown();
@@ -1439,7 +1439,7 @@ fn the_page_reports_the_highest_reading_the_hover_card_names(cx: &mut TestAppCon
 
     let highest = driver.page()["hover_highest"].clone();
     let time = clock(9_999, true);
-    assert_eq!(highest, format!("Whole Mac reached 7.2 at {time}"));
+    assert_eq!(highest, format!("Whole Mac reached 40% at {time}"));
     harness.teardown();
 }
 
@@ -1503,7 +1503,7 @@ fn hover_leaves_the_chart(cx: &mut TestAppContext) {
 
     assert_eq!(harness.driver.page()["hover_second"], json!(null));
     let graph = harness.driver.graph("board-cpu");
-    assert_eq!(graph["reading"], "7.2 of 18 cores now");
+    assert_eq!(graph["reading"], "40% now");
     harness.teardown();
 }
 
@@ -2167,7 +2167,7 @@ fn process_open_shows_the_counters_of_a_listed_process(cx: &mut TestAppContext) 
             "total_exact": null,
             "minimum_reason": null,
             "placement": null,
-            "rate": "No recorded exit · 1.0% of one core · 2 measured · 1 unavailable",
+            "rate": "No recorded exit · 0.06% of the processor · 2 measured · 1 unavailable",
             "ran": format!("{} – {}", clock(9_998, true), clock(10_000, true)),
             "cpu_time": "20 ms, 10 ms of it in the kernel",
             "memory_highest": "6 MB",
@@ -3366,7 +3366,7 @@ fn a_window_over_a_stated_recording_ranks_the_apps_stated(cx: &mut TestAppContex
     // and read the table of Everything.
     let mut harness = ControlHarness::setup(cx);
     let stated = recording_path("control-stated-apps");
-    let text = [6_000, 6_001, 6_002]
+    let seconds = [6_000, 6_001, 6_002]
         .map(|second| {
             format!(
                 "second {second}\n\
@@ -3375,6 +3375,7 @@ fn a_window_over_a_stated_recording_ranks_the_apps_stated(cx: &mut TestAppContex
             )
         })
         .concat();
+    let text = format!("cpus 1 1\n{seconds}");
     assert_eq!(recording_files::stated::write(&text, &stated), Ok(3));
 
     harness
@@ -3392,8 +3393,8 @@ fn a_window_over_a_stated_recording_ranks_the_apps_stated(cx: &mut TestAppContex
     assert_eq!(
         listed,
         [
-            (json!("Alpha Two"), json!("0.50")),
-            (json!("beta"), json!("0.25"))
+            (json!("Alpha Two"), json!("25%")),
+            (json!("beta"), json!("13%"))
         ]
     );
     harness.teardown();

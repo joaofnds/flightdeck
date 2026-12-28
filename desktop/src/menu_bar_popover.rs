@@ -215,7 +215,7 @@ impl PopoverRead {
             .map(|(used, line)| AppSaid {
                 name: line.name.clone(),
                 color: line.color.clone(),
-                reading: Format::Cores.reading(Some(used)),
+                reading: Format::Percent.reading(Some(used)),
             })
             .collect()
     }
@@ -242,7 +242,7 @@ fn whole_said(panel: &Panel, value: Option<f32>) -> String {
         unreachable!("the popover shows no graph {}", panel.id);
     };
     let format = ChartFormat {
-        format: graph.units().format,
+        format: graph.format(),
         alone: false,
     };
     format.whole(value, panel.board.installed)

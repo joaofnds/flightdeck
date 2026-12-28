@@ -1,5 +1,6 @@
 //! What a description calls each reading, and the unit a graph gives it. A description names
 //! readings alone, so one reading has one unit in every graph.
+use num_traits::ToPrimitive;
 use recording_files::lines::{GpuStatistic, Line};
 use recording_files::summary::measure;
 
@@ -36,6 +37,42 @@ impl Units {
             format,
             divisor,
             top_min: format.top_min(),
+        }
+    }
+}
+
+/// How a graph gives a reading of processes. A part of the processor is known only beside how many
+/// cores the Mac has, which the recording says.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum ProcessUnits {
+    Of(Units),
+    /// CPU time, as the part of all the time every core has.
+    CoreTime,
+}
+
+/// What one percent of a second of one core is, in the nanoseconds of CPU time.
+const CORE_PERCENT_NS: f32 = 1e7;
+
+impl ProcessUnits {
+    pub(crate) const fn format(self) -> Format {
+        match self {
+            Self::Of(units) => units.format,
+            Self::CoreTime => Format::Percent,
+        }
+    }
+
+    /// Those of a Mac with `cores` cores, none for a part of the processor where nobody counted
+    /// them.
+    pub(crate) fn on(self, cores: Option<u64>) -> Option<Units> {
+        match self {
+            Self::Of(units) => Some(units),
+            Self::CoreTime => {
+                let cores = cores.filter(|cores| *cores > 0)?.to_f32()?;
+                Some(Units {
+                    divisor: CORE_PERCENT_NS * cores,
+                    ..Units::PERCENT
+                })
+            }
         }
     }
 }
@@ -104,6 +141,7 @@ impl MacReading {
 pub(crate) fn line_units(line: Line) -> Units {
     match line {
         Line::CpuBusy
+        | Line::CpuBusySum
         | Line::CpuLevelBusy(_)
         | Line::LogicalCpuBusy(_)
         | Line::OpenFilesShare
@@ -114,7 +152,6 @@ pub(crate) fn line_units(line: Line) -> Units {
             top_min: CHARGE_TOP_MIN,
             ..Units::of(Format::Percent, 1.0)
         },
-        Line::CpuBusySum => Units::of(Format::Cores, 100.0),
         Line::CpuLevelFrequency(_) => Units::of(Format::Clock, 1.0),
         Line::LoadAverage(_) => Units::of(Format::Load, 1.0),
         Line::CpuCelsius | Line::GpuCelsius | Line::SocCelsius => Units::of(Format::Degrees, 1.0),
@@ -183,11 +220,10 @@ fn driver_units(statistic: GpuStatistic) -> Units {
 
 /// How a graph gives the process reading of number `index`, whose counters it gives as what they
 /// grew by in a second.
-pub(crate) fn measure_units(index: usize) -> Units {
-    match measure(index).name {
-        // Nanoseconds of CPU time per second, of which 1e9 keep one core busy.
+pub(crate) fn measure_units(index: usize) -> ProcessUnits {
+    ProcessUnits::Of(match measure(index).name {
         "cpu_ns" | "user_ns" | "system_ns" | "fastest_ns" | "slower_ns" => {
-            Units::of(Format::Cores, 1e9)
+            return ProcessUnits::CoreTime;
         }
         "resident_bytes" | "footprint_bytes" => Units::of(Format::Gigabytes, GIBIBYTE),
         "disk_bytes" | "disk_read_bytes" | "disk_written_bytes" => Units::of(Format::Rate, 1e6),
@@ -198,7 +234,7 @@ pub(crate) fn measure_units(index: usize) -> Units {
         | "mach_syscalls" | "unix_syscalls" => Units::of(Format::Events, 1.0),
         "instructions" | "cycles" => Units::of(Format::Instructions, 1.0),
         name => unreachable!("no graph has a unit for {name}"),
-    }
+    })
 }
 
 #[cfg(test)]

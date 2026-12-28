@@ -120,7 +120,7 @@ fn a_shown_overview_draws_its_cpu_chart_from_the_files(cx: &mut TestAppContext) 
     let whole_mac = page.read_with(cx, |page, _| {
         whole_mac_drawn(page.files_chart_shown().unwrap())
     });
-    assert_eq!(whole_mac, [None, Some(0.3), Some(0.6)]);
+    assert_eq!(whole_mac, [None, Some(15.0), Some(30.0)]);
 }
 
 #[gpui::test]
@@ -1337,7 +1337,7 @@ fn a_watch_that_cannot_begin_leaves_the_files_drawn(cx: &mut TestAppContext) {
     let whole_mac = page.read_with(cx, |page, _| {
         whole_mac_drawn(page.files_chart_shown().unwrap())
     });
-    assert_eq!(whole_mac, [None, Some(0.3), Some(0.6)]);
+    assert_eq!(whole_mac, [None, Some(15.0), Some(30.0)]);
     assert_eq!(
         files_error(cx, &page),
         Some(FilesError::Watch(io::ErrorKind::Other))
@@ -1525,7 +1525,7 @@ fn a_range_whose_newest_reading_trails_the_clock_draws_its_oldest_second() {
     assert_eq!(read, Ok(true));
     assert_eq!(
         whole_mac_drawn(&chart),
-        [Some(0.6), Some(0.9), Some(1.2), Some(1.5)]
+        [Some(30.0), Some(45.0), Some(60.0), Some(75.0)]
     );
 }
 
@@ -1566,7 +1566,7 @@ fn a_range_whose_newest_reading_stopped_seconds_ago_draws_every_second_up_to_it(
     assert_eq!(read, Ok(true));
     assert_eq!(
         whole_mac_drawn(&chart),
-        [Some(0.6), Some(0.9), Some(1.2), Some(1.5)]
+        [Some(30.0), Some(45.0), Some(60.0), Some(75.0)]
     );
 }
 
@@ -1615,7 +1615,7 @@ fn a_dashboard_reuses_its_sealed_minutes_after_layout_and_scroll() {
 
     chart.window.shown = Some(["board-cpu".into()].into());
     chart.read(range, now, &chosen).unwrap();
-    assert_eq!(whole_mac_drawn(&chart).last(), Some(&Some(0.75)));
+    assert_eq!(whole_mac_drawn(&chart).last(), Some(&Some(37.5)));
     assert_eq!(chart.readers.files_read(), 3);
 
     chart.window.shown = Some(["board-disk".into()].into());

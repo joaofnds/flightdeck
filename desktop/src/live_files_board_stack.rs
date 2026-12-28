@@ -1,7 +1,6 @@
 //! One graph of a board that stacks those who share a process reading: Apps, programs or processes.
 //! It ends at the whole Mac's own reading where its description names one, and what none of them
 //! accounts for then draws as a layer of its own.
-use num_traits::ToPrimitive;
 use recording_files::ReadError;
 use recording_files::apps::KeyKind;
 use recording_files::lines::Line;
@@ -17,8 +16,9 @@ use super::super::{
     AppKeyed, OwnerObservations, OwnerSource, Owners, OwnersDrawn, app_name, owner_line_name,
 };
 use super::{BoardAsked, BoardColors};
-use crate::charts::board::{BoardPlot, Limit, OwnerLayers};
+use crate::charts::board::{BoardPlot, OwnerLayers};
 use crate::data;
+use crate::live_graph_readings::{ProcessUnits, Units};
 use crate::live_graphs::{Graph, Split};
 
 /// The key of the layer the whole Mac's reading leaves once every owner is taken from it.
@@ -86,6 +86,9 @@ pub(super) fn board_stack(
         Some((_, question)) => Owners::Asked(question.clone()),
         None => Owners::Apps,
     };
+    // Without a count of the cores, no part of the processor is known.
+    let known = split.units.on(cpu_count(points));
+    let units = known.unwrap_or(Units::PERCENT);
     let source = match &owners {
         Owners::Apps if split.question().is_none() => apps,
         Owners::Apps | Owners::Asked(_) => &owners,
@@ -96,25 +99,28 @@ pub(super) fn board_stack(
             split.question().is_none() && points.app_measures().contains(&split.measure)
         }
     };
-    let series = if read && visible {
+    let series = if read && visible && known.is_some() {
         vec![(split.measure, source.points(points, split.measure, &keys)?)]
     } else {
         Vec::new()
     };
-    let stacked = stack_plot(split, points);
+    let stacked = stack_plot((split, known), points);
     let specification = match (colors.singled(), keys.as_slice()) {
         (Some(singled), [drawn]) if singled == drawn => Specification {
-            unit: split.units.format.unit(),
+            unit: units.format.unit(),
             fill: FILL_ALONE,
             board: BoardPlot {
                 all: stacked.all,
                 installed: stacked.installed,
-                ..plot_alone(split.units)
+                ..plot_alone(units)
             },
-            ..graph_specification(graph, vec![stack_line_alone((graph, split), drawn, colors)])
+            ..graph_specification(
+                graph,
+                vec![stack_line_alone((graph, split, units), drawn, colors)],
+            )
         },
         _ => Specification {
-            unit: split.units.format.unit(),
+            unit: units.format.unit(),
             stack: true,
             fill: 1.0,
             board: BoardPlot {
@@ -124,7 +130,7 @@ pub(super) fn board_stack(
                 },
                 ..stacked
             },
-            ..graph_specification(graph, stack_lines((graph, split), &keys, colors))
+            ..graph_specification(graph, stack_lines((graph, split, units), &keys, colors))
         },
     };
     Ok(OwnersDrawn {
@@ -138,7 +144,7 @@ pub(super) fn board_stack(
 /// The line of `owner`, which a graph draws without the others so that its own scale shows what it
 /// did, however little that is of what the whole Mac did.
 fn stack_line_alone(
-    (graph, split): (&Graph, &Split),
+    (graph, split, units): (&Graph, &Split, Units),
     owner: &AppKeyed,
     colors: &BoardColors,
 ) -> Reading {
@@ -152,20 +158,20 @@ fn stack_line_alone(
             measure(split.measure).name,
             owner_name(*kind, key),
             color,
-            split.units.divisor,
+            units.divisor,
         )
     }
 }
 
 /// The lines of a stack from its lowest layer up, and last the line it ends at.
 fn stack_lines(
-    (graph, split): (&Graph, &Split),
+    (graph, split, units): (&Graph, &Split, Units),
     keys: &[AppKeyed],
     colors: &BoardColors,
 ) -> Vec<Reading> {
     let called = StackNames::of(split.by);
     let key = measure(split.measure).name;
-    let divisor = split.units.divisor;
+    let divisor = units.divisor;
     let mut names = [called.others, REST_OF_MAC, called.everyone, WHOLE_MAC]
         .map(str::to_owned)
         .to_vec();
@@ -199,50 +205,29 @@ fn stack_lines(
     lines
 }
 
-/// The Mac that recorded `points` sets where a graph of all its processor work or its memory
-/// ends. No App can use more than every core, but macOS may charge the Apps for more memory than
-/// the Mac has, so only the processor's graph never ends past that.
-pub(super) fn stack_plot(split: &Split, points: &Points) -> BoardPlot {
-    let plot = plot(split.units);
-    match split.whole.as_ref().map(|whole| whole.line) {
-        Some(Line::CpuBusySum) => {
-            let limits = cpu_count(points).map_or_else(Vec::new, core_limits);
-            BoardPlot {
-                all: limits.last().copied(),
-                installed: limits.last().map(|all| all.top),
-                limits,
-                ..plot
-            }
-        }
-        Some(Line::MemoryUsed) => {
-            let installed = points.facts().and_then(|facts| facts.memory_bytes);
-            let limits = installed.map_or_else(Vec::new, memory_limits);
-            BoardPlot {
-                installed: limits.last().map(|all| all.top),
-                limits,
-                ..plot
-            }
-        }
-        _ => plot,
+/// The Mac that recorded `points` sets where a graph of what its processes read ends. No App can
+/// use more than every core, but macOS may charge the Apps for more memory than the Mac has, so
+/// only the processor's graph never ends past that. `units` are none where nobody counted its
+/// cores.
+pub(super) fn stack_plot((split, units): (&Split, Option<Units>), points: &Points) -> BoardPlot {
+    let plot = plot(units.unwrap_or(Units::PERCENT));
+    if split.units == ProcessUnits::CoreTime {
+        return BoardPlot {
+            all: units.and(plot.limits.last().copied()),
+            ..plot
+        };
     }
-}
-
-/// Where a processor chart may end: a few cores, or every one of the Mac's.
-fn core_limits(cores: u64) -> Vec<Limit> {
-    let Some(all) = cores.to_f32().filter(|cores| *cores > 0.0) else {
-        return Vec::new();
-    };
-    let parts = [3_u8, 4, 2]
-        .into_iter()
-        .find(|parts| cores.is_multiple_of(u64::from(*parts)))
-        .unwrap_or(1);
-    let mut limits: Vec<Limit> = [(3.0, 1.0), (6.0, 2.0), (12.0, 4.0), (24.0, 8.0)]
-        .into_iter()
-        .map(|(top, step)| Limit::of(top, step))
-        .filter(|limit| limit.top < all)
-        .collect();
-    limits.push(Limit::of(all, all / f32::from(parts)));
-    limits
+    let whole = split.whole.as_ref().map(|whole| whole.line);
+    if whole != Some(Line::MemoryUsed) {
+        return plot;
+    }
+    let installed = points.facts().and_then(|facts| facts.memory_bytes);
+    let limits = installed.map_or_else(Vec::new, memory_limits);
+    BoardPlot {
+        installed: limits.last().map(|all| all.top),
+        limits,
+        ..plot
+    }
 }
 
 /// The points of a stack and of the line it ends at, or of the one owner a graph draws alone.

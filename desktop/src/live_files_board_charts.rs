@@ -51,7 +51,7 @@ pub(super) fn board_specifications(graphs: &Graphs, mac: Mac<'_>) -> Vec<Specifi
         Drawing::States(rows) => Some(states_drawn(graph, rows, mac)),
         Drawing::Cores => Some(cores_drawn(graph, mac)),
         Drawing::Refused(_) => Some(Specification {
-            board: plot(graph.units()),
+            board: plot(Units::NONE),
             ..graph_specification(graph, Vec::new())
         }),
         Drawing::Split(_) => None,
@@ -79,8 +79,15 @@ fn lines_drawn(
             ..line_drawn(line, color, mac.levels)
         })
         .collect();
-    let units = lines[0].reading.units;
-    let limits = lines_limits((lines, stand), mac);
+    let mut units = lines[0].reading.units;
+    let mut limits = lines_limits((lines, stand), mac);
+    if own_cost(lines) {
+        // Without a count of the cores there is no reading to draw either.
+        let cores = mac.cores.and_then(|cores| cores.to_f32()).unwrap_or(1.0);
+        drawn[0].divisor *= cores;
+        units.top_min = OWN_COST_TOP_MIN;
+        limits.clear();
+    }
     let installed = limits.last().filter(|_| memory_used_alone(lines));
     // The line to read first draws last, over the others.
     if stand == Stand::Apart {
@@ -179,6 +186,16 @@ fn lines_limits((lines, stand): (&[NamedReading], Stand), mac: Mac<'_>) -> Vec<L
     }
 }
 
+/// The least of the processor, in percent, that a graph of what Flightdeck's own recording used
+/// ends at. On the scale of the other graphs it would be a line along the bottom.
+const OWN_COST_TOP_MIN: f32 = 0.1;
+
+/// Whether a graph of `lines` draws what Flightdeck's own recording used of the processor, which
+/// the recording keeps as a part of one core.
+fn own_cost(lines: &[NamedReading]) -> bool {
+    matches!(lines, [line] if line.reading.line == Line::RecordingCpu)
+}
+
 /// Whether a graph of `lines` draws all the memory the Mac uses and nothing else.
 fn memory_used_alone(lines: &[NamedReading]) -> bool {
     matches!(lines, [line] if line.reading.line == Line::MemoryUsed)
@@ -248,9 +265,10 @@ pub(super) fn plot(units: Units) -> BoardPlot {
 }
 
 /// `plot` for a graph that draws one App or process alone, whose readings are small beside those of
-/// the whole Mac.
+/// the whole Mac, so it ends at a round limit near its own highest.
 pub(super) fn plot_alone(units: Units) -> BoardPlot {
     BoardPlot {
+        limits: Vec::new(),
         top_min: units.format.top_min_alone().min(units.top_min),
         alone: true,
         ..plot(units)

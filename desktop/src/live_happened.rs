@@ -61,7 +61,7 @@ impl AppReads for Vec<Line> {
 /// The lines things stand out in. One without a reading has none to stand out.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct LinesOf<Apps> {
-    /// In cores, that of each App the graph draws apart.
+    /// In percent of the whole processor, that of each App the graph draws apart.
     pub(crate) processor_apps: Apps,
     pub(crate) processor: Line,
     /// In megabytes a second.
@@ -88,8 +88,8 @@ pub(crate) struct LinesOf<Apps> {
 /// Those of a page's graphs.
 pub(crate) type Lines = LinesOf<Vec<Line>>;
 
-/// The cores under which the Mac counts as quiet.
-const QUIET_CORES: f32 = 0.8;
+/// The part of the processor, in percent, under which the Mac counts as quiet.
+const QUIET_PERCENT: f32 = 5.0;
 /// The shortest quiet worth telling, since every Mac rests between two pieces of work.
 const QUIET_SECONDS_MIN: u64 = 40 * 60;
 /// The longest reading said to be a highest.
@@ -108,7 +108,7 @@ pub(crate) fn happened<Apps: AppReads>(
         let stretches = stretches(reads, range, WORKED);
         happenings.extend(stretches.into_iter().map(|seconds| Happening {
             title: format!("{name} worked hard"),
-            details: usual_and_most(reads, &seconds, Format::Cores),
+            details: usual_and_most(reads, &seconds, Format::Percent),
             seconds,
         }));
     });
@@ -238,7 +238,7 @@ fn fans_spun_up<Apps: AppReads>(lines: &LinesOf<Apps>, seconds: Range<u64>) -> H
     let ahead = ahead(&lines.processor_apps, &seconds);
     // One App looked at alone is ahead of no other.
     let ahead = ahead.filter(|_| lines.memory_of.is_none());
-    let ahead = ahead.map(|ahead| ahead_said(ahead, Format::Cores));
+    let ahead = ahead.map(|ahead| ahead_said(ahead, Format::Percent));
     Happening {
         title: "The fans spun up".into(),
         details: sentence([speed, ahead, hottest(lines, &seconds)]),
@@ -345,7 +345,7 @@ fn sentence<const PARTS: usize>(said: [Option<String>; PARTS]) -> Vec<String> {
 
 fn quiet(processor: &[LineStretch], range: &Range<u64>) -> Vec<Happening> {
     let rested = processor.iter().map(|read| LineStretch {
-        value: if read.value < QUIET_CORES { 1.0 } else { 0.0 },
+        value: if read.value < QUIET_PERCENT { 1.0 } else { 0.0 },
         seconds: read.seconds.clone(),
     });
     let rested: Vec<_> = rested.collect();
@@ -356,7 +356,7 @@ fn quiet(processor: &[LineStretch], range: &Range<u64>) -> Vec<Happening> {
         Happening {
             seconds,
             title: "Quiet".into(),
-            details: vec![format!("{} on average", Format::Cores.reading(used))],
+            details: vec![format!("{} on average", Format::Percent.reading(used))],
         }
     });
     quiet.collect()

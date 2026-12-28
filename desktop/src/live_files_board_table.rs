@@ -7,8 +7,10 @@ use recording_files::ReadError;
 use recording_files::apps::KeyKind;
 use recording_files::read::{By, OwnerReading, Points, Question, RankedOwner, ReadingName};
 
+use super::super::super::cpu_count;
 use super::super::{AppKeyed, app_name, measure_index};
 use super::{BoardColors, BoardRanks, files_whole_spans};
+use crate::live_graph_readings::ProcessUnits;
 
 /// The measures the table of Apps lists, in the order of its columns.
 pub const TABLE_MEASURES: [&str; 4] = ["cpu_ns", "footprint_bytes", "disk_bytes", "energy_nj"];
@@ -137,7 +139,8 @@ pub struct BoardApp {
     pub name: String,
     /// The color it has in the board's charts as an App, none where no chart draws it apart.
     pub color: Option<&'static str>,
-    pub cores: Option<f64>,
+    /// The part of the whole processor it used, in percent.
+    pub processor_percent: Option<f64>,
     pub memory_bytes: Option<f64>,
     pub disk_bytes: Option<f64>,
     pub watts: Option<f64>,
@@ -153,7 +156,7 @@ impl BoardApp {
             key: (KeyKind::Ungrouped, Vec::new()),
             name,
             color: None,
-            cores: None,
+            processor_percent: None,
             memory_bytes: None,
             disk_bytes: None,
             watts: None,
@@ -166,7 +169,7 @@ impl BoardApp {
             }
         };
         for owner in owners {
-            add(&mut together.cores, owner.cores);
+            add(&mut together.processor_percent, owner.processor_percent);
             add(&mut together.memory_bytes, owner.memory_bytes);
             add(&mut together.disk_bytes, owner.disk_bytes);
             add(&mut together.watts, owner.watts);
@@ -177,7 +180,12 @@ impl BoardApp {
 
     /// Its reading of each of `TABLE_MEASURES`.
     fn readings(&self) -> [Option<f64>; TABLE_MEASURES.len()] {
-        [self.cores, self.memory_bytes, self.disk_bytes, self.watts]
+        [
+            self.processor_percent,
+            self.memory_bytes,
+            self.disk_bytes,
+            self.watts,
+        ]
     }
 }
 
@@ -307,6 +315,7 @@ impl BoardTable {
         listed: &TableListed,
         colors: &BoardColors,
     ) -> Result<Self, ReadError> {
+        let cores = cpu_count(points);
         let owners = |question: &Question, name: &dyn Fn(&RankedOwner) -> Option<String>| {
             if !points.asks(question) {
                 return Ok(None);
@@ -326,7 +335,7 @@ impl BoardTable {
                     })
                 }
             };
-            ranks.map(|ranks| Some(table_owners(&ranks, colors, name)))
+            ranks.map(|ranks| Some(table_owners((&ranks, cores), colors, name)))
         };
         let question = match read {
             TableRead::Second(second, _) => listed.list.question_at(second),
@@ -355,7 +364,7 @@ impl BoardTable {
                 TableRead::Second(second, _) | TableRead::Span(second, _) => Some(second),
             },
             apps: ranks.map_or_else(Vec::new, |ranks| {
-                table_owners(ranks, colors, &|owner| TableList::Apps.name(owner))
+                table_owners((ranks, cores), colors, &|owner| TableList::Apps.name(owner))
             }),
             opened,
             processes_from: match read {
@@ -414,12 +423,15 @@ fn process_name(pid: i32) -> String {
     format!("PID {pid}")
 }
 
-/// The owners `ranks` ranks, each called what `name` calls it, without those it gives no name.
+/// The owners `ranks` ranks on a Mac with `cores` cores, each called what `name` calls it, without
+/// those it gives no name.
 fn table_owners(
-    ranks: &BoardRanks,
+    (ranks, cores): (&BoardRanks, Option<u64>),
     colors: &BoardColors,
     name: &dyn Fn(&RankedOwner) -> Option<String>,
 ) -> Vec<BoardApp> {
+    let percent_ns = ProcessUnits::CoreTime.on(cores);
+    let percent_ns = percent_ns.map(|units| f64::from(units.divisor));
     let mut apps = BTreeMap::<AppKeyed, BoardApp>::new();
     for measure in TABLE_MEASURES {
         let ranked = &ranks.by_measure[&measure_index(measure)];
@@ -433,7 +445,7 @@ fn table_owners(
                 name,
                 color: colors.color((owner.kind, &owner.key)),
                 key,
-                cores: None,
+                processor_percent: None,
                 memory_bytes: None,
                 disk_bytes: None,
                 watts: None,
@@ -442,7 +454,9 @@ fn table_owners(
             });
             let reading = ranked.reading(owner);
             match measure {
-                "cpu_ns" => app.cores = reading.value.map(|value| value / 1e9),
+                "cpu_ns" => {
+                    app.processor_percent = reading.value.zip(percent_ns).map(|(ns, one)| ns / one);
+                }
                 "footprint_bytes" => {
                     app.memory_bytes = seconds.and_then(|seconds| memory(&reading, seconds));
                     app.processes = seconds.and_then(|seconds| processes(&reading, seconds));

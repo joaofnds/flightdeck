@@ -15,7 +15,7 @@ use crate::data::Panel;
 use crate::live_minutes::MinutesError;
 use crate::live_plot::{Begin, Look, Motion, Plots, Shown, Studio, motion_reduced};
 use crate::menu_bar::{self, MenuBarItem, Studios};
-use crate::menu_bar_choice::{Choice, Form, Names, Paint, Reading, ReadingChoice};
+use crate::menu_bar_choice::{Choice, Form, Paint, Reading, ReadingChoice};
 use crate::menu_bar_color_panel::ColorPanel;
 use crate::menu_bar_graph::{self, GraphRead, GraphReader, Wanted};
 use crate::menu_bar_paint::{AppShare, Ink};
@@ -111,7 +111,7 @@ pub(crate) fn choose(choice: Choice, cx: &mut App) {
 pub(crate) fn said(one: &ReadingChoice, cx: &App) -> String {
     let unread = Recent::default();
     let recent = super::collection::collector_recent(cx).map_or(&unread, Rc::as_ref);
-    Showing::of(one, true, recent).says
+    Showing::of(one, recent).says
 }
 
 /// Opens macOS's panel of colors, which gives `reading` each color the user picks there.
@@ -249,9 +249,8 @@ fn follow_recent(recent: Option<&Recent>, cx: &mut App) {
     bar.beat = beat;
     let unread = Recent::default();
     let recent = recent.unwrap_or(&unread);
-    let named = choice.names != Names::None;
     let shown = choice.shown();
-    let showings: Vec<_> = shown.map(|one| Showing::of(one, named, recent)).collect();
+    let showings: Vec<_> = shown.map(|one| Showing::of(one, recent)).collect();
     if turns_a_graph(&choice, &bar.showings, &showings) {
         bar.schedule.again();
     }

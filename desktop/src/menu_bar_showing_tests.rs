@@ -12,23 +12,23 @@ const GIBIBYTE: f64 = 1_073_741_824.0;
 /// What is said of `reading` where the last seconds read `values`.
 fn showing(reading: Reading, values: &[(Line, f64)]) -> Showing {
     let choice = Choice::default();
-    Showing::of(choice.of(reading), true, &recent(values))
+    Showing::of(choice.of(reading), &recent(values))
 }
 
 /// The number of `reading` given as `figure`.
 fn numbers(reading: Reading, figure: Figure, values: &[(Line, f64)]) -> Vec<String> {
     let mut choice = Choice::default();
     choice.of_mut(reading).figure = figure;
-    Showing::of(choice.of(reading), true, &recent(values)).number
+    Showing::of(choice.of(reading), &recent(values)).number
 }
 
 mod the_processor {
     use super::*;
 
-    const BUSY: [(Line, f64); 2] = [(Line::CpuBusySum, 450.0), (Line::LogicalCpus, 18.0)];
+    const BUSY: [(Line, f64); 1] = [(Line::CpuBusy, 25.0)];
 
     #[test]
-    fn fills_the_share_of_its_cores_that_work() {
+    fn fills_the_share_of_it_that_works() {
         assert_eq!(showing(Reading::Processor, &BUSY).share, Some(0.25));
     }
 
@@ -39,36 +39,9 @@ mod the_processor {
         let mut recent = recent(&BUSY);
         recent.take_cores(&Cores::parse("cores 1 1 50 -").unwrap());
 
-        let showing = Showing::of(choice.of(Reading::Processor), true, &recent);
+        let showing = Showing::of(choice.of(Reading::Processor), &recent);
 
         assert_eq!(showing.cores, [Some(0.5), None]);
-    }
-
-    #[test]
-    fn counts_the_cores_that_work() {
-        assert_eq!(numbers(Reading::Processor, Figure::Cores, &BUSY), ["4.5"]);
-    }
-
-    #[test]
-    fn says_what_it_counts_where_no_name_stands_beside_it() {
-        let choice = Choice::default();
-
-        let showing = Showing::of(choice.of(Reading::Processor), false, &recent(&BUSY));
-
-        assert_eq!(showing.number, ["4.5 cores"]);
-    }
-
-    #[test]
-    fn that_hardly_works_has_room_to_say_so() {
-        let mac = Mac {
-            cores: 8,
-            memory_gigabytes: 48,
-        };
-        let mut choice = Choice::default();
-        let choice = choice.of_mut(Reading::Processor);
-        choice.figure = Figure::Cores;
-
-        assert!(widest(choice, true, mac).contains(&"<0.1".to_owned()));
     }
 
     #[test]
@@ -77,11 +50,8 @@ mod the_processor {
     }
 
     #[test]
-    fn says_of_how_many_cores_in_words() {
-        assert_eq!(
-            showing(Reading::Processor, &BUSY).words(),
-            "Processor 4.5 of 18 cores"
-        );
+    fn says_its_share_in_words() {
+        assert_eq!(showing(Reading::Processor, &BUSY).words(), "Processor 25%");
     }
 }
 
@@ -243,7 +213,7 @@ mod a_network_in_bits {
         let mut choice = Choice::default();
         choice.of_mut(Reading::Network).figure = Figure::SplitBits;
 
-        let showing = Showing::of(choice.of(Reading::Network), true, &recent(&MOVED));
+        let showing = Showing::of(choice.of(Reading::Network), &recent(&MOVED));
 
         assert_eq!(showing.words(), "Network 100 Mbps in, 32 kbps out");
     }

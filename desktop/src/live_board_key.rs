@@ -390,7 +390,7 @@ fn key_row() -> Div {
         .text_size(px(KEY_TEXT_SIZE))
 }
 
-/// What the shades of the cores mean, from a core at rest to one that was busy all the time.
+/// What the colors of the cores mean, from a core at rest to one that was busy all the time.
 fn cores_key() -> Div {
     let label = |text: &'static str| div().text_color(rgb(ink::LABEL)).child(text);
     let shades = [0.0, 25.0, 50.0, 75.0, 100.0].map(|percent| {
@@ -402,9 +402,9 @@ fn cores_key() -> Div {
         .overflow_hidden()
         .debug_selector(|| "board-key:cores".into())
         .gap(px(SWATCH_GAP))
-        .child(label("Idle"))
+        .child(label("0%"))
         .child(div().flex().gap(px(1.0)).children(shades))
-        .child(label("Busy"))
+        .child(label("100%"))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

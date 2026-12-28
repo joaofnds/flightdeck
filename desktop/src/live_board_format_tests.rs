@@ -44,12 +44,12 @@ fn a_column_says_a_shared_unit_once_and_lines_its_decimals_up() {
     // Goal: a column of readings in one unit says it over them, and each keeps its tenth so the
     // decimals stand in line, while a unit that goes with the size of the reading stays beside it.
     // Method: read small and large values of a format of either kind, and a missing one.
-    let cores = |value| Format::Cores.in_column(value);
+    let watts = |value| Format::Watts.in_column(value);
 
-    assert_eq!(Format::Cores.column_unit(), Some("cores"));
-    assert_eq!([cores(Some(8.27)), cores(Some(11.0))], ["8.3", "11.0"]);
-    assert_eq!([cores(Some(0.0)), cores(Some(0.01))], ["0", "<0.1"]);
-    assert_eq!(cores(None), "No reading");
+    assert_eq!(Format::Watts.column_unit(), Some("W"));
+    assert_eq!([watts(Some(8.27)), watts(Some(11.0))], ["8.3", "11.0"]);
+    assert_eq!([watts(Some(0.0)), watts(Some(0.01))], ["0", "<0.1"]);
+    assert_eq!(watts(None), "No reading");
     assert_eq!(Format::Rate.column_unit(), None);
     assert_eq!(Format::Rate.in_column(Some(0.5)), "500 KB/s");
 }
@@ -105,10 +105,10 @@ fn a_chart_of_one_app_keeps_the_hundredths_of_what_it_did() {
     let said = |format, alone, value| ChartFormat { format, alone }.reading(value);
     let small = Some(0.034);
 
-    assert_eq!(said(Format::Cores, false, small), "<0.1 cores");
-    assert_eq!(said(Format::Cores, true, small), "0.03 cores");
+    assert_eq!(said(Format::Watts, false, small), "<0.1 W");
     assert_eq!(said(Format::Watts, true, small), "0.03 W");
+    assert_eq!(said(Format::Percent, true, small), "0.03%");
     assert_eq!(said(Format::Gigabytes, true, Some(0.32)), "0.32 GB");
     assert_eq!(said(Format::Rate, true, small), "34 KB/s");
-    assert_eq!(said(Format::Cores, true, None), "No reading");
+    assert_eq!(said(Format::Percent, true, None), "No reading");
 }

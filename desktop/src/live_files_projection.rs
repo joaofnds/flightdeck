@@ -365,12 +365,28 @@ fn files_levels(points: &Points) -> Option<[PerformanceLevel; 2]> {
         name: level.name.clone(),
         logical_cpus: level.logical_cpus,
     });
-    crate::live_inventory::checked_levels(levels, cpu_count(points))
+    crate::live_inventory::checked_levels(levels, cpu_count_read(points))
+}
+
+/// How many cores the Mac that recorded `points` has. Points that hold none of its readings, as
+/// those of every process do, say it by the facts of their files.
+pub(crate) fn cpu_count(points: &Points) -> Option<u64> {
+    cpu_count_read(points)
+        .or_else(|| {
+            let levels = files_levels(points)?;
+            Some(
+                levels
+                    .iter()
+                    .map(|level| u64::from(level.logical_cpus))
+                    .sum(),
+            )
+        })
+        .or_else(|| points.facts()?.cpu_cores.map(u64::from))
 }
 
 /// How many logical CPUs the newest of `points` that counts them has. The first tick after a missed
 /// one counts none, since they are counted by how far their readings changed.
-fn cpu_count(points: &Points) -> Option<u64> {
+fn cpu_count_read(points: &Points) -> Option<u64> {
     if !points.lines().contains(&Line::LogicalCpus) {
         return None;
     }
@@ -724,7 +740,6 @@ pub(crate) fn line_of(resource: Option<&str>, key: &str, channel: Option<usize>)
 fn line_of_machine(key: &str) -> Option<Line> {
     let line = match key {
         "cpu_percent" => Line::CpuBusy,
-        "cpu_percent_one_core" => Line::CpuBusySum,
         "logical_cpu_count" => Line::LogicalCpus,
         "open_files" => Line::OpenFiles,
         "open_files_percent" => Line::OpenFilesShare,

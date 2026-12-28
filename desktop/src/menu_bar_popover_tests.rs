@@ -98,11 +98,10 @@ fn the_newest_reading_is_of_now_only_while_the_recorder_writes() {
 }
 
 #[test]
-fn the_processor_is_said_against_all_its_cores() {
+fn the_processor_is_said_as_a_part_of_all_of_it() {
     let said = read_apps("popover-whole").said(None, NEWEST);
 
-    let reading = said.processor;
-    assert!(reading.ends_with(" of 18 cores"), "{reading}");
+    assert_eq!(said.processor, "Now, 40%");
 }
 
 #[test]

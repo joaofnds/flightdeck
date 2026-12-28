@@ -11,7 +11,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::live_board::{COLUMNS, Module, Place, Placed, ROW_LAST, ROWS_MAX};
-use crate::live_graph_readings::{MacReading, Units, measure_units};
+use crate::live_board_format::Format;
+use crate::live_graph_readings::{MacReading, ProcessUnits, measure_units};
 use crate::live_projection::TABLE_MEASURES;
 
 /// The most graphs one description gives.
@@ -112,7 +113,7 @@ impl NamedReading {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Split {
     pub(crate) measure: usize,
-    pub(crate) units: Units,
+    pub(crate) units: ProcessUnits,
     /// What the layers are: Apps, programs or single processes.
     pub(crate) by: By,
     /// What the name of a process's App or program holds, none where every process counts.
@@ -395,12 +396,13 @@ impl Graph {
         })
     }
 
-    pub(crate) fn units(&self) -> Units {
+    /// How the graph says its readings.
+    pub(crate) fn format(&self) -> Format {
         match &self.drawing {
-            Drawing::Lines { lines, .. } => lines[0].reading.units,
-            Drawing::Split(split) => split.units,
-            Drawing::Cores => Units::PERCENT,
-            Drawing::States(_) | Drawing::Refused(_) => Units::NONE,
+            Drawing::Lines { lines, .. } => lines[0].reading.units.format,
+            Drawing::Split(split) => split.units.format(),
+            Drawing::Cores => Format::Percent,
+            Drawing::States(_) | Drawing::Refused(_) => Format::Count,
         }
     }
 }
@@ -609,7 +611,7 @@ impl GraphDescribed {
         let whole = self.whole.as_deref().map(mac_reading).transpose()?;
         if whole
             .as_ref()
-            .is_some_and(|whole| whole.units.format != units.format)
+            .is_some_and(|whole| whole.units.format != units.format())
         {
             return Err(format!(
                 "{reading} and the whole Mac's reading differ in unit."

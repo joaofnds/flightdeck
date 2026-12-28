@@ -130,13 +130,13 @@ fn peak_tick(page: &Value, peak: u64) -> io::Result<&Value> {
         .ok_or_else(|| io::Error::other("the Processor table has no Whole Mac"))?;
     let tick = &row["highest_tick"];
     require(
-        row["cells"][3] == "16.2 cores"
+        row["cells"][3] == "90%"
             && row["highest_second"] == peak
             && tick["second"] == peak
             && tick["part"] == 50
             && tick["tick"] == peak
             && tick["run"] == json!(([171_u8; 16])),
-        &format!("expected the generated 16.2 cores peak of the whole Mac at {peak}, found {row}"),
+        &format!("expected the generated 90% peak of the whole Mac at {peak}, found {row}"),
     )?;
     Ok(tick)
 }
@@ -155,7 +155,7 @@ fn leader(page: &Value, peak: u64) -> io::Result<&str> {
     held(page, peak)?;
     let first = &page["board"]["apps"]["rows"][0];
     require(
-        first["name"] == "fd_probe_a" && first["CPU"] == "12",
+        first["name"] == "fd_probe_a" && first["CPU"] == "67%",
         "wrong CPU leader",
     )?;
     first["app"]
@@ -488,17 +488,17 @@ mod tests {
         // The Mac's own readings follow the generated ones. Let one of them pass the generated
         // peak.
         let page = json!({"table":{"rows":[{
-            "cells":["Whole Mac", "6.3 cores", "4.0 cores", "17.5 cores"], "highest_second":1700,
+            "cells":["Whole Mac", "35%", "22%", "97%"], "highest_second":1700,
             "highest_tick":{"second":1700, "part":0, "tick":41, "run":([7_u8; 16])}
         }]}});
 
         let error = peak_tick(&page, 1000).unwrap_err().to_string();
 
         assert!(
-            error.contains("16.2 cores peak of the whole Mac at 1000"),
+            error.contains("90% peak of the whole Mac at 1000"),
             "{error}"
         );
-        assert!(error.contains(r#""17.5 cores""#), "{error}");
+        assert!(error.contains(r#""97%""#), "{error}");
         assert!(error.contains(r#""highest_second":1700"#), "{error}");
     }
 
@@ -506,7 +506,7 @@ mod tests {
     fn finding_the_right_process_cannot_excuse_opening_another_app() {
         // A process search over the whole Mac can succeed after opening the wrong row.
         let mut page = json!({"held_second":20,"shown_second":20,"board":{"apps":{"rows":[
-            {"app":"executable:61", "name":"fd_probe_a", "CPU":"12", "depth":0},
+            {"app":"executable:61", "name":"fd_probe_a", "CPU":"67%", "depth":0},
             {"app":"executable:62", "process":PROCESS, "depth":1}
         ]}}});
         assert!(opened_app(&page, 20).is_err());

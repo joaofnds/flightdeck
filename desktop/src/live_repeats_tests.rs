@@ -22,8 +22,8 @@ fn when(times: &[Time]) -> Vec<Range<u64>> {
 
 #[test]
 fn each_time_the_processor_was_busy_is_counted_with_the_app_that_did_most() {
-    // Goal: the reader learns how often it happened and who is behind it. Method: a Mac of ten
-    // cores over half busy three times, twice for one App and once for another.
+    // Goal: the reader learns how often it happened and who is behind it. Method: a Mac
+    // over half busy three times, twice for one App and once for another.
     let mut made = rested(0..DAY);
     for (busy, name) in [
         (100..110, "Builder"),
@@ -31,8 +31,8 @@ fn each_time_the_processor_was_busy_is_counted_with_the_app_that_did_most() {
         (700..705, "Player"),
     ] {
         made.whole(|hour| &mut hour.processor, busy.clone(), 80.0);
-        made.app(Did::Processor, name, busy.clone(), 6.0);
-        made.app(Did::Processor, "Helper", busy, 1.0);
+        made.app(Did::Processor, name, busy.clone(), 60.0);
+        made.app(Did::Processor, "Helper", busy, 10.0);
     }
 
     let repeats = Found::of(&made.week()).within(minutes(0..DAY));
@@ -128,11 +128,11 @@ fn an_app_that_came_back_is_listed_with_each_time_it_did() {
     // Goal: the owner sees an App kick in again and again, also where another did more. Method: an
     // App that uses a tenth of the processor four times while another uses more all day.
     let mut made = rested(0..DAY);
-    made.app(Did::Processor, "Server", 0..DAY, 4.0);
+    made.app(Did::Processor, "Server", 0..DAY, 40.0);
     for start in [100, 300, 500, 700] {
-        made.app(Did::Processor, "Builder", start..start + 10, 1.0);
+        made.app(Did::Processor, "Builder", start..start + 10, 10.0);
     }
-    made.app(Did::Processor, "Once", 900..910, 9.0);
+    made.app(Did::Processor, "Once", 900..910, 90.0);
 
     let repeats = Found::of(&made.week()).within(minutes(0..DAY));
 

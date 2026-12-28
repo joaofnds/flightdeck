@@ -20,7 +20,7 @@ use crate::chart_axes::{clock, interval_text, other_day};
 use crate::charts::{BLUE, FOCUS_RING, ORANGE};
 use crate::live_board::{GAP, PAGE_PADDING, ink};
 use crate::live_board_bar::today_or;
-use crate::live_board_format::{decimal_bytes, hundredths};
+use crate::live_board_format::{Format, decimal_bytes, hundredths};
 use crate::live_controls::{Ground, Lit, action, surface};
 use crate::live_dashboards::Shipped;
 use crate::live_icons::{Icon, icon};
@@ -90,6 +90,7 @@ impl LiveDashboard {
             )
             .child(note(panel.interval()).min_w_0().truncate())
             .child(panel.filters(cx).ml_auto());
+        let cores = self.files_cores();
         let mut body = div()
             .id("process-history")
             .flex()
@@ -120,7 +121,7 @@ impl LiveDashboard {
                     .min_h_0()
                     .gap(px(GAP))
                     .child(panel.results(listed, self.files_app_colors(), cx))
-                    .children(panel.card().map(|card| process_card(&card, cx))),
+                    .children(panel.card().map(|card| process_card(&card, cores, cx))),
             ),
             Body::Searching => body.child(panel.awaited()),
         };
@@ -422,8 +423,8 @@ fn card_surface() -> Div {
     surface().w(px(CARD_WIDTH)).flex_shrink_0()
 }
 
-/// The card of a process beside the results it was picked from.
-fn process_card(card: &Card<'_>, cx: &mut Context<LiveDashboard>) -> Div {
+/// The card of a process beside the results it was picked from, of a Mac with `cores` cores.
+fn process_card(card: &Card<'_>, cores: Option<u64>, cx: &mut Context<LiveDashboard>) -> Div {
     let (Card::Failed(member, _) | Card::Reading(member, _) | Card::Read(member, _)) = card;
     let name = group_name(&member.group);
     let owner = owner_name(&member.group);
@@ -462,7 +463,7 @@ fn process_card(card: &Card<'_>, cx: &mut Context<LiveDashboard>) -> Div {
             note(reason).debug_selector(move || reason.into())
         }
         Card::Reading(_, notice) => note(notice.unwrap_or_default()),
-        Card::Read(member, detail) => process_detail(member, detail, cx),
+        Card::Read(member, detail) => process_detail((member, detail, cores), cx),
     };
     card_surface()
         .flex()
@@ -482,7 +483,10 @@ fn process_card(card: &Card<'_>, cx: &mut Context<LiveDashboard>) -> Div {
         )
 }
 
-fn process_detail(member: &Member, detail: &Detail, cx: &mut Context<LiveDashboard>) -> Div {
+fn process_detail(
+    (member, detail, cores): (&Member, &Detail, Option<u64>),
+    cx: &mut Context<LiveDashboard>,
+) -> Div {
     let name = group_name(&member.group);
     let pid = member.identity.pid;
     let selector = format!(
@@ -497,7 +501,7 @@ fn process_detail(member: &Member, detail: &Detail, cx: &mut Context<LiveDashboa
         .child(
             facts()
                 .child(fact("PID", pid.to_string()))
-                .child(process_summary(detail))
+                .child(process_summary(detail, cores))
                 .children(detail.held.as_ref().map(|held| held.view(cx))),
         )
         .children(lifetime_known(detail).then(|| process_lifetime(detail)))
@@ -813,14 +817,14 @@ impl NetworkReading {
 }
 
 /// What the recording read of the process in the stretch searched, or at the second held.
-fn process_summary(detail: &Detail) -> Div {
-    let rate = process_summary_rate(detail);
+fn process_summary(detail: &Detail, cores: Option<u64>) -> Div {
+    let rate = process_summary_rate(detail, cores);
     let held = detail.held.is_some();
-    let cores = process_summary_cores(detail);
-    let cpu = match (held, cores) {
+    let used = process_summary_processor(detail, cores);
+    let cpu = match (held, used) {
         (_, None) => fact("Average CPU", "–".into()),
-        (true, Some(cores)) => fact("CPU", cores),
-        (false, Some(cores)) => fact("Average CPU", format!("{cores} while it ran")),
+        (true, Some(used)) => fact("CPU", used),
+        (false, Some(used)) => fact("Average CPU", format!("{used} while it ran")),
     };
     let cpu = cpu.debug_selector(move || format!("process-rate:{rate}"));
     if let Some(held) = &detail.held {
@@ -891,15 +895,12 @@ fn process_summary_missing(detail: &Detail) -> Option<Div> {
     Some(row.debug_selector(move || format!("process-coverage:{measured}:{missing}")))
 }
 
-/// The cores the process used on average, counted as the table of Apps counts them, none where no
-/// change was measured.
-fn process_summary_cores(detail: &Detail) -> Option<String> {
-    let percent = detail.sampled.percent_one_core()?;
-    Some(if percent < 10.0 {
-        format!("{percent:.1}% of a core")
-    } else {
-        format!("{:.1} cores", percent / 100.0)
-    })
+/// The part of the whole processor the process used on average, as the table of Apps gives it, none
+/// where no change was measured or nobody counted the cores.
+fn process_summary_processor(detail: &Detail, cores: Option<u64>) -> Option<String> {
+    let cores = cores.filter(|cores| *cores > 0)?.to_f64()?;
+    let percent = detail.sampled.percent_one_core()? / cores;
+    Some(Format::Percent.reading(Some(percent.to_f32()?)))
 }
 
 /// The CPU time the process used in the stretch searched, a dash where no change was measured. It
@@ -1020,11 +1021,11 @@ fn process_summary_minimum(detail: &Detail) -> bool {
 
 /// The line that says whether the process exited, its sampled rate, and how many of its
 /// readings were measured.
-fn process_summary_rate(detail: &Detail) -> String {
+fn process_summary_rate(detail: &Detail, cores: Option<u64>) -> String {
     let sampled = detail.sampled;
-    let rate = sampled.percent_one_core().map_or_else(
+    let rate = process_summary_processor(detail, cores).map_or_else(
         || "No sampled rate".into(),
-        |value| format!("{value:.1}% of one core"),
+        |used| format!("{used} of the processor"),
     );
 
     format!(

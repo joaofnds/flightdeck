@@ -47,14 +47,14 @@ fn said(seconds: Range<u64>, title: &str, detail: &str) -> Happening {
 #[test]
 fn an_app_that_worked_hard_is_told_from_when_it_began_to_when_it_stopped() {
     // Goal: the list names who worked, when, and how hard on average and at most.
-    // Method: an App at 6 cores for nine minutes, one at 9 for one of them, beside an App at 3.
+    // Method: an App at 30% for nine minutes, at 45% in one of them, beside an App at 15%.
     let builder = |minute| match minute {
-        20 => Some(9.0),
-        12..=22 => Some(6.0),
+        20 => Some(45.0),
+        12..=22 => Some(30.0),
         _ => Some(0.1),
     };
     let lines = Lines {
-        processor_apps: vec![line("Builder", builder), line("Reader", |_| Some(3.0))],
+        processor_apps: vec![line("Builder", builder), line("Reader", |_| Some(15.0))],
         ..Lines::default()
     };
 
@@ -63,7 +63,7 @@ fn an_app_that_worked_hard_is_told_from_when_it_began_to_when_it_stopped() {
         [said(
             minutes(12..23),
             "Builder worked hard",
-            "6.3 cores on average, 9.0 cores in its busiest 10 seconds"
+            "31% on average, 45% in its busiest 10 seconds"
         )]
     );
 }
@@ -75,7 +75,7 @@ fn work_that_pauses_for_a_moment_is_told_once_and_work_after_a_long_rest_twice()
     let worked = |rest: Range<u64>| {
         let work = line("Builder", move |minute| {
             Some(if (10..30).contains(&minute) && !rest.contains(&minute) {
-                5.0
+                25.0
             } else {
                 0.0
             })
@@ -102,7 +102,7 @@ fn a_time_nobody_read_ends_what_happened_and_is_no_rest() {
         })
     };
     let lines = Lines {
-        processor_apps: vec![missed(20..22, 5.0)],
+        processor_apps: vec![missed(20..22, 25.0)],
         ..Lines::default()
     };
     let found: Vec<_> = happened(&lines, &HOUR)
@@ -112,7 +112,7 @@ fn a_time_nobody_read_ends_what_happened_and_is_no_rest() {
     assert_eq!(found, [minutes(22..60), minutes(0..20)]);
 
     let lines = Lines {
-        processor: missed(20..40, 0.2),
+        processor: missed(20..40, 1.0),
         ..Lines::default()
     };
     assert_eq!(happened(&lines, &HOUR), []);
@@ -121,10 +121,11 @@ fn a_time_nobody_read_ends_what_happened_and_is_no_rest() {
 #[test]
 fn a_mac_at_rest_is_quiet_only_for_long() {
     // Goal: an hour nobody used the Mac is told, and a pause between two pieces of work is not.
-    // Method: rest for forty minutes and for thirty nine, with the work of three cores around.
+    // Method: rest for forty minutes and for thirty nine, with a sixth of the processor at work
+    // around.
     let rested = |minutes: u64| {
         let lines = Lines {
-            processor: line("Whole Mac", during(10..10 + minutes, 0.3, 3.0)),
+            processor: line("Whole Mac", during(10..10 + minutes, 2.0, 16.0)),
             ..Lines::default()
         };
         happened(&lines, &HOUR)
@@ -132,7 +133,7 @@ fn a_mac_at_rest_is_quiet_only_for_long() {
 
     assert_eq!(
         rested(40),
-        [said(minutes(10..50), "Quiet", "0.3 cores on average")]
+        [said(minutes(10..50), "Quiet", "2.0% on average")]
     );
     assert_eq!(rested(39), []);
 }
@@ -343,7 +344,7 @@ fn fans_that_spun_up_say_how_fast_and_what_the_mac_was_doing() {
             title: "The fans spun up".into(),
             details: vec![
                 "Up to 5,200 rpm".into(),
-                "with Builder ahead at 3.0 cores".into(),
+                "with Builder ahead at 3.0%".into(),
                 "processor up to 101 °C".into(),
             ],
         }]
@@ -535,7 +536,7 @@ fn a_stretch_keeps_its_words_while_the_range_follows_the_mac() {
     // Goal: the list does not flicker as each second comes in. Method: look at the same work from
     // ranges that end at each of twenty seconds.
     let lines = Lines {
-        processor_apps: vec![line("Builder", during(20..30, 5.0, 0.0))],
+        processor_apps: vec![line("Builder", during(20..30, 25.0, 0.0))],
         ..Lines::default()
     };
     let first = happened(&lines, &(FIRST..FIRST + 2400));
@@ -555,7 +556,7 @@ fn a_range_read_in_spans_of_ten_minutes_still_says_what_happened() {
     let reads = (0..144).map(|place| LineStretch {
         seconds: FIRST + place * 600..FIRST + (place + 1) * 600,
         value: if (60..78).contains(&place) && place != 66 {
-            7.0
+            35.0
         } else {
             0.0
         },
@@ -570,7 +571,7 @@ fn a_range_read_in_spans_of_ten_minutes_still_says_what_happened() {
 
     let found = happened(&lines, &(FIRST..FIRST + 86_400));
 
-    let detail = "7.0 cores on average";
+    let detail = "35% on average";
     assert_eq!(
         found,
         [

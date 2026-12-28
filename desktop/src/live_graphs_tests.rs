@@ -164,7 +164,7 @@ fn a_graph_of_some_processes_ends_at_no_reading_of_the_whole_mac() {
     assert_refused(
         &json!({
             "id": "a", "title": "A", "reading": "cpu_ns", "by": "app", "named": "claude",
-            "whole": "cpu_percent_one_core",
+            "whole": "cpu_percent",
         }),
         "A graph of some processes does not add up to the whole Mac.",
     );

@@ -1239,11 +1239,15 @@ impl InputDriver {
         })
     }
 
-    /// The name of the App of the page's table that kept the most cores busy.
+    /// The name of the App of the page's table that used the most of the processor.
     fn leading_cpu_app(&self) -> String {
         self.view.read_with(&self.context, |dashboard, _| {
             let apps = dashboard.files_board_table().unwrap().apps.iter();
-            let leader = apps.max_by(|one, other| one.cores.partial_cmp(&other.cores).unwrap());
+            let leader = apps.max_by(|one, other| {
+                one.processor_percent
+                    .partial_cmp(&other.processor_percent)
+                    .unwrap()
+            });
             leader.unwrap().name.clone()
         })
     }

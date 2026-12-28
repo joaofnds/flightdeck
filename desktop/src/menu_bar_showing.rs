@@ -10,8 +10,6 @@ use crate::menu_bar_recent::Recent;
 
 /// Stands in the place of a number nobody read.
 const MISSING: &str = "–";
-/// A number that is not a zero and would read as one.
-const NEXT_TO_NOTHING: &str = "<0.1";
 /// What the names of what a disk and a network move stand for, the way in first.
 const DISK_WAYS: [&str; 2] = ["R", "W"];
 const NETWORK_WAYS: [&str; 2] = ["↓", "↑"];
@@ -57,9 +55,9 @@ pub(crate) struct Mac {
 }
 
 impl Showing {
-    /// What the menu bar shows of the reading `choice` is of, whose name stands beside it where it
-    /// is `named`. A missing reading says that it is missing, and never looks like a zero.
-    pub(crate) fn of(choice: &ReadingChoice, named: bool, recent: &Recent) -> Self {
+    /// What the menu bar shows of the reading `choice` is of. A missing reading says that it is
+    /// missing, and never looks like a zero.
+    pub(crate) fn of(choice: &ReadingChoice, recent: &Recent) -> Self {
         let reading = choice.reading;
         let share = share(reading, recent);
         let cores = choice.shows(Form::Cores).then(|| recent.cores());
@@ -68,7 +66,7 @@ impl Showing {
             share,
             cores: cores.unwrap_or_default(),
             level: level(reading, share, recent),
-            number: number(choice, named, recent),
+            number: number(choice, recent),
             says: says(choice, recent).unwrap_or_else(|| "no reading".to_owned()),
         }
     }
@@ -86,9 +84,7 @@ fn mean(line: Line, recent: &Recent) -> Option<f32> {
 
 fn share(reading: Reading, recent: &Recent) -> Option<f64> {
     let share = match reading {
-        Reading::Processor => {
-            recent.mean(Line::CpuBusySum)? / 100.0 / recent.newest(Line::LogicalCpus)?
-        }
+        Reading::Processor => recent.mean(Line::CpuBusy)? / 100.0,
         Reading::Memory => recent.mean(Line::MemoryUsed)? / recent.newest(Line::MemoryTotal)?,
         Reading::Graphics => recent.mean(Line::GpuActive)? / 100.0,
         Reading::Battery => recent.mean(Line::BatteryCharge)? / 100.0,
@@ -121,7 +117,7 @@ fn level(reading: Reading, share: Option<f64>, recent: &Recent) -> Level {
     }
 }
 
-fn number(choice: &ReadingChoice, named: bool, recent: &Recent) -> Vec<String> {
+fn number(choice: &ReadingChoice, recent: &Recent) -> Vec<String> {
     let reading = choice.reading;
     if choice.figure.lines() == 2 {
         let ways = ways(reading).into_iter().zip(reading.lines());
@@ -131,7 +127,7 @@ fn number(choice: &ReadingChoice, named: bool, recent: &Recent) -> Vec<String> {
         });
         return said.collect();
     }
-    vec![figure(choice, named, recent).unwrap_or_else(|| MISSING.to_owned())]
+    vec![figure(choice, recent).unwrap_or_else(|| MISSING.to_owned())]
 }
 
 fn ways(reading: Reading) -> [&'static str; 2] {
@@ -151,12 +147,10 @@ fn rate(figure: Figure, megabytes: f32) -> String {
 }
 
 /// The one number of `choice`, none where nobody read it.
-fn figure(choice: &ReadingChoice, named: bool, recent: &Recent) -> Option<String> {
+fn figure(choice: &ReadingChoice, recent: &Recent) -> Option<String> {
     let reading = choice.reading;
     let first = || mean(reading.lines()[0], recent);
     Some(match choice.figure {
-        Figure::Cores if named => Format::Cores.short(Some(first()?)),
-        Figure::Cores => Format::Cores.reading(Some(first()?)),
         Figure::Percent => percent(share(reading, recent)?),
         Figure::Used => Format::Gigabytes.reading(Some(first()?)),
         Figure::Free => {
@@ -204,14 +198,10 @@ fn says(choice: &ReadingChoice, recent: &Recent) -> Option<String> {
         format.whole(Some(value), all)
     };
     Some(match reading {
-        Reading::Processor => {
-            let cores = recent
-                .newest(Line::LogicalCpus)
-                .and_then(|cores| cores.to_f32());
-            of(Format::Cores, first()?, cores)
-        }
         Reading::Memory => of(Format::Gigabytes, first()?, mean(Line::MemoryTotal, recent)),
-        Reading::Graphics | Reading::Battery => percent(share(reading, recent)?),
+        Reading::Processor | Reading::Graphics | Reading::Battery => {
+            percent(share(reading, recent)?)
+        }
         Reading::Temperature if choice.figure == Figure::Fahrenheit => {
             format!("{} °F", whole(fahrenheit(first()?)))
         }
@@ -229,23 +219,11 @@ fn says(choice: &ReadingChoice, recent: &Recent) -> Option<String> {
     })
 }
 
-/// The texts of which one is as wide as any number of `figure` gets on `mac`, whose name stands
-/// beside it where it is `named`. A number that kept no more room than it takes would push the
-/// whole menu bar about.
-pub(crate) fn widest(choice: &ReadingChoice, named: bool, mac: Mac) -> Vec<String> {
+/// The texts of which one is as wide as any number of `choice` gets on `mac`. A number that kept no
+/// more room than it takes would push the whole menu bar about.
+pub(crate) fn widest(choice: &ReadingChoice, mac: Mac) -> Vec<String> {
     let text = |texts: &[&str]| texts.iter().map(|text| (*text).to_owned()).collect();
     match choice.figure {
-        Figure::Cores => {
-            let most = if mac.cores < 10 { "8.8" } else { "88.8" };
-            let texts = [most, NEXT_TO_NOTHING].map(|cores| {
-                if named {
-                    cores.to_owned()
-                } else {
-                    format!("{cores} cores")
-                }
-            });
-            texts.into()
-        }
         Figure::Percent => text(&["100%"]),
         Figure::Used | Figure::Free if mac.memory_gigabytes < 100 => text(&["88 GB", "8.8 GB"]),
         Figure::Used | Figure::Free => text(&["888 GB"]),

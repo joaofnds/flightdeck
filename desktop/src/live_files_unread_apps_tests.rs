@@ -70,10 +70,11 @@ fn apps_listed(cx: &mut TestAppContext, recording: PathBuf) -> Vec<BoardApp> {
     listed
 }
 
-/// The cores, memory and processes the App `name` of `listed` reads.
+/// The part of the processor in percent, the memory and the processes that the App `name` of
+/// `listed` reads.
 fn read_of(listed: &[BoardApp], name: &str) -> [Option<f64>; 3] {
     let app = listed.iter().find(|app| app.name == name).unwrap();
-    [app.cores, app.memory_bytes, app.processes]
+    [app.processor_percent, app.memory_bytes, app.processes]
 }
 
 #[gpui::test]
@@ -85,7 +86,7 @@ fn an_app_macos_refuses_every_process_of_has_cpu_and_no_other_reading(cx: &mut T
 
     let listed = apps_listed(cx, recording);
 
-    assert_eq!(read_of(&listed, "Surge"), [Some(1.0), None, None]);
+    assert_eq!(read_of(&listed, "Surge"), [Some(50.0), None, None]);
 }
 
 #[gpui::test]
@@ -113,7 +114,7 @@ fn an_app_counts_the_process_macos_let_a_tick_read_and_not_its_coalition(cx: &mu
 
     assert_eq!(
         read_of(&listed, "Steady"),
-        [Some(1.0), Some(f64::from(IDLE_BYTES)), Some(1.0)]
+        [Some(50.0), Some(f64::from(IDLE_BYTES)), Some(1.0)]
     );
 }
 
@@ -125,7 +126,7 @@ fn an_app_macos_refuses_is_listed_where_the_tick_read_no_process_at_all(cx: &mut
 
     let listed = apps_listed(cx, recording);
 
-    assert_eq!(read_of(&listed, "Surge"), [Some(1.0), None, None]);
+    assert_eq!(read_of(&listed, "Surge"), [Some(50.0), None, None]);
 }
 
 #[gpui::test]
@@ -143,6 +144,6 @@ fn an_app_whose_recording_lost_its_memory_reads_none_and_keeps_its_cpu(cx: &mut 
 
     let listed = apps_listed(cx, recording);
 
-    let [cores, memory_bytes, _] = read_of(&listed, "Steady");
-    assert_eq!([cores, memory_bytes], [Some(1.0), None]);
+    let [used, memory_bytes, _] = read_of(&listed, "Steady");
+    assert_eq!([used, memory_bytes], [Some(50.0), None]);
 }

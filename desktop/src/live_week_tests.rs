@@ -36,14 +36,13 @@ pub(crate) struct Made {
     minutes: Range<u64>,
 }
 
-/// A recording of the minutes `minutes` of a Mac of ten cores and 32 GB that is at rest.
+/// A recording of the minutes `minutes` of a Mac of 32 GB that is at rest.
 pub(crate) fn rested(minutes: Range<u64>) -> Made {
     let mut made = Made {
         hours: BTreeMap::new(),
         minutes: minutes.clone(),
     };
     made.whole(|hour| &mut hour.processor, minutes.clone(), 1.0);
-    made.whole(|hour| &mut hour.cores, minutes.clone(), 10.0);
     made.whole(|hour| &mut hour.memory_all, minutes, 32.0);
     made
 }
@@ -133,8 +132,8 @@ fn process(values: [i64; PROCESS_READINGS]) -> SecondProcess {
     }
 }
 
-/// Four minutes from `FIRST`, whose second Steady spent on five cores and writing 200 MB/s, and
-/// whose third nobody recorded.
+/// Four minutes from `FIRST`, whose second Steady spent on one of two cores and writing 200 MB/s,
+/// and whose third nobody recorded.
 fn recorded(label: &str) -> std::path::PathBuf {
     let path = recording_path(label);
     let recording = Recording::open(&path).unwrap();
@@ -148,7 +147,7 @@ fn recorded(label: &str) -> std::path::PathBuf {
         second.machine.push(files_value("fan_rpm", 0, 1_200.0));
         let busy = (60..120).contains(&tick);
         let mut values = [0; PROCESS_READINGS];
-        values[USER_NS] = if busy { 5_000_000_000 } else { 1_000_000 };
+        values[USER_NS] = if busy { 1_000_000_000 } else { 1_000_000 };
         values[DISK_WRITTEN_BYTES] = if busy { 200_000_000 } else { 0 };
         values[FOOTPRINT_BYTES] = 2 << 30;
         second.processes.push(process(values));
@@ -176,7 +175,7 @@ fn each_minute_says_what_the_mac_and_its_apps_read() {
 
     let steady = app("Steady");
     let did = |did| week.did(did, &minutes(1..2));
-    assert_eq!(did(Did::Processor), [(steady.clone(), 5.0)]);
+    assert_eq!(did(Did::Processor), [(steady.clone(), 50.0)]);
     assert_eq!(did(Did::Disk), [(steady.clone(), 200.0)]);
     assert_eq!(did(Did::Memory), [(steady, 2.0)]);
 }

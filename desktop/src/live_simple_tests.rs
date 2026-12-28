@@ -179,14 +179,13 @@ mod by_app {
     #[test]
     fn the_app_behind_most_of_it_leads_with_its_share() {
         // Goal: the first thing read is who did it. Method: one App at three quarters of the work.
-        let mut readings = readings(stack(&[("node", 6.0), ("Safari", 1.0)], 1.0, 8.0));
-        readings.all = Some(18.0);
+        let readings = readings(stack(&[("node", 6.0), ("Safari", 1.0)], 1.0, 8.0));
 
         assert_eq!(
             spoken(Part::Processor, &readings),
             said(
                 "node did 75% of the processor's work in the last 30 minutes",
-                &[&["The Mac used 8.0 of its 18 cores on average."]]
+                &[&["The Mac used 8.0% of its processor on average."]]
             )
         );
     }
@@ -196,7 +195,7 @@ mod by_app {
         // Goal: the words go one step past the App, and say nothing its name said already.
         // Method: give a program most of the App's work, then the program named as the App, then
         // one that did it all.
-        let whole = "The Mac used 10 cores on average.";
+        let whole = "The Mac used 10% of its processor on average.";
         let lines = |name: &str, part: f32| {
             let mut readings = readings(stack(&[("T3 Code", 6.0)], 1.0, 10.0));
             readings.program = Some((name.into(), part));
@@ -231,7 +230,10 @@ mod by_app {
 
         assert_eq!(
             said(Part::Processor),
-            words("node used the processor most", "It did 25% of the work.")
+            words(
+                "node used the processor most",
+                "It used 2.0% of the processor, 25% of the work done."
+            )
         );
         assert_eq!(
             said(Part::Power),
@@ -294,7 +296,7 @@ mod by_app {
             said(
                 "This Mac was quiet in the last 30 minutes",
                 &[
-                    &["The Mac used 0.4 cores on average."],
+                    &["The Mac used 0.40% of its processor on average."],
                     &["No single app used much."]
                 ]
             )
@@ -376,16 +378,13 @@ mod by_app {
 
         assert_eq!(
             highest_said(12.0, 60),
-            format!("It averaged 12 cores in its busiest minute, around {time}.")
+            format!("It averaged 12% in its busiest minute, around {time}.")
         );
         assert_eq!(
             highest_said(12.0, 20),
-            format!("It averaged 12 cores in its busiest 20 seconds, around {time}.")
+            format!("It averaged 12% in its busiest 20 seconds, around {time}.")
         );
-        assert_eq!(
-            highest_said(12.0, 1),
-            format!("It reached 12 cores at {time}.")
-        );
+        assert_eq!(highest_said(12.0, 1), format!("It reached 12% at {time}."));
     }
 
     #[test]
@@ -468,7 +467,7 @@ mod by_app {
             spoken(Part::Processor, &readings),
             said(
                 "node did 75% of the processor's work at 12:00:00",
-                &[&["The Mac used 8.0 cores."]]
+                &[&["The Mac used 8.0% of its processor."]]
             )
         );
     }

@@ -17,10 +17,10 @@ pub(crate) struct Rule {
     pub(crate) gap: usize,
 }
 
-/// More than an app takes while a person only looks at it.
+/// In percent of the whole processor, more than an app takes while a person only looks at it.
 pub(crate) const WORKED: Rule = Rule {
-    on: 4.0,
-    off: 2.0,
+    on: 20.0,
+    off: 10.0,
     gap: 3,
 };
 pub(crate) const DISK_BUSY: Rule = Rule {

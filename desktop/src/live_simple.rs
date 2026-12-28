@@ -86,8 +86,7 @@ impl Part {
     /// memory has none.
     pub(crate) fn calm(self) -> f32 {
         match self {
-            Self::Processor => 1.5,
-            Self::Power => 8.0,
+            Self::Processor | Self::Power => 8.0,
             Self::Disk => 5.0,
             Self::Memory | Self::Network | Self::Graphics | Self::Temperature => 0.0,
         }
@@ -209,8 +208,8 @@ pub(crate) struct Readings {
 pub(crate) const YOUNG_SECONDS: u64 = 60;
 /// The part of the whole past which an App a chart draws among the others is named.
 const OTHER_SHARE_MIN: f32 = 0.05;
-/// The cores under which the Mac counts as quiet.
-const QUIET_CORES: f32 = 0.8;
+/// The part of the processor, in percent, under which the Mac counts as quiet.
+const QUIET_PERCENT: f32 = 5.0;
 /// The part of an App's work past which one program did it all, and naming it says nothing new.
 const PROGRAM_SHARE_ALL: f32 = 0.99;
 /// The longest range whose times read to the second.
@@ -326,7 +325,7 @@ pub(crate) fn others_named<'a>(
 /// The App that did most of the processor's work and its share, none on a quiet Mac.
 pub(crate) fn busiest(lines: &[Heard]) -> Option<(String, f32)> {
     let stack = Stack::of(lines)?;
-    let leader = stack.leader.filter(|_| stack.value >= QUIET_CORES)?;
+    let leader = stack.leader.filter(|_| stack.value >= QUIET_PERCENT)?;
     Some((leader.name.clone(), share(leader.value?, stack.value)))
 }
 
@@ -346,7 +345,7 @@ fn by_app(part: Part, readings: &Readings) -> Spoken {
     if part == Part::Memory {
         return memory(leader, whole_line, readings);
     }
-    if part == Part::Processor && value < QUIET_CORES {
+    if part == Part::Processor && value < QUIET_PERCENT {
         return Spoken {
             headline: format!("This Mac was quiet {when}"),
             lines: vec![whole_line, vec!["No single app used much.".into()]],
@@ -368,22 +367,22 @@ fn by_app(part: Part, readings: &Readings) -> Spoken {
     };
     let led = share(leader.value.unwrap_or(0.0), value);
     let most_of_it = led >= 0.5;
-    let (work, used_most, all) = match part {
-        Part::Processor => (
-            "the processor's work",
-            "used the processor most",
-            "the work",
-        ),
-        Part::Power => ("the power", "used the most power", "the total"),
-        _ => ("the disk's data", "used the disk most", "the data"),
-    };
+    let [work, used_most, all] = words_of(part);
     let (name, did) = (&leader.name, did(part));
     let led = percent(led);
     let mut about_it = Vec::new();
     let headline = if most_of_it {
         format!("{name} {did} {led} of {work} {when}")
     } else {
-        about_it.push(format!("It {did} {led} of {all}."));
+        about_it.push(match part {
+            // Beside the part of the whole processor that the lists give, that of the work alone
+            // would read as another answer to the same question.
+            Part::Processor => {
+                let used = format_of(part).reading(leader.value);
+                format!("It used {used} of the processor, {led} of {all}.")
+            }
+            _ => format!("It {did} {led} of {all}."),
+        });
         format!("{name} {used_most} {when}")
     };
     about_it.extend(of_program(part, readings));
@@ -391,6 +390,19 @@ fn by_app(part: Part, readings: &Readings) -> Spoken {
     Spoken {
         headline,
         lines: about_it.into_iter().chain([whole_line]).collect(),
+    }
+}
+
+/// What `part` gives an App, how the App that had most of it is told, and what all of it is.
+fn words_of(part: Part) -> [&'static str; 3] {
+    match part {
+        Part::Processor => [
+            "the processor's work",
+            "used the processor most",
+            "the work done",
+        ],
+        Part::Power => ["the power", "used the most power", "the total"],
+        _ => ["the disk's data", "used the disk most", "the data"],
     }
 }
 
@@ -431,10 +443,10 @@ fn of_no_app(
 ) -> Spoken {
     let when = &readings.when;
     let average = if when.second { "" } else { " on average" };
-    let (mac, used) = match part {
-        Part::Processor => ("The Mac", "used"),
-        Part::Power => ("The Mac", "drew"),
-        _ => ("The disk", "moved"),
+    let (mac, used, of) = match part {
+        Part::Processor => ("The Mac", "used", " of its processor"),
+        Part::Power => ("The Mac", "drew", ""),
+        _ => ("The disk", "moved", ""),
     };
     let reading = format_of(part).reading(Some(value));
     let mut owners = vec![match leader {
@@ -457,7 +469,7 @@ fn of_no_app(
     let beside = beside_mean(part, readings, whole, mac);
     lines.extend((!beside.is_empty()).then_some(beside));
     Spoken {
-        headline: format!("{mac} {used} {reading}{average} {}", when.words),
+        headline: format!("{mac} {used} {reading}{of}{average} {}", when.words),
         lines,
     }
 }
@@ -655,7 +667,7 @@ fn whole_line(part: Part, value: f32, readings: &Readings, whole: &Heard) -> Vec
         None => format.reading(Some(value)),
     };
     let used = match part {
-        Part::Processor => format!("The Mac used {amount}"),
+        Part::Processor => format!("The Mac used {amount} of its processor"),
         Part::Memory => format!("The Mac had {amount} in use"),
         Part::Power => format!("The Mac drew {amount}"),
         _ => format!("The disk moved {amount}"),
@@ -741,7 +753,7 @@ pub(crate) fn format_of(part: Part) -> Format {
     let Some(graph) = shipped().graphs.graph(part.chart()) else {
         unreachable!("each part has a graph");
     };
-    graph.units().format
+    graph.format()
 }
 
 /// "at 09:06", with the day where it is not that of the range's end.

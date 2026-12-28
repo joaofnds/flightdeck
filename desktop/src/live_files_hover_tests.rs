@@ -775,7 +775,7 @@ macro_rules! span_mean_cases {
 span_mean_cases! {
     a_hovered_span_of_cores_by_app_reads_each_app_s_mean, EVERYTHING_ROUTE,
         "board-cpu-plot", USER_NS, [SECOND_NS / 2, 2 * SECOND_NS],
-        "chart-tooltip-row:board-cpu:Surge:0.4";
+        "chart-tooltip-row:board-cpu:Surge:20%";
     a_hovered_span_of_memory_by_app_reads_each_app_s_mean, "memory-dashboard",
         "board-memory-plot", FOOTPRINT_BYTES, [1 << 29, 1 << 31],
         "chart-tooltip-row:board-memory:Surge:0.4";
@@ -812,7 +812,7 @@ fn an_app_with_a_long_name_moves_no_edge_of_the_card_at_the_pointer(cx: &mut Tes
     let (page, mut context) = window_from_files_on(cx, EVERYTHING_ROUTE, path, MORNING + 12);
     let mut width_at = |second| {
         hover_on(&page, &mut context, "board-cpu-plot", second);
-        let row = format!("chart-tooltip-row:board-cpu:{app}:0.5");
+        let row = format!("chart-tooltip-row:board-cpu:{app}:25%");
         let listed = context.debug_bounds(row.leak()).is_some();
         let card = context.debug_bounds("chart-tooltip:board-cpu").unwrap();
         (listed, card.size.width)

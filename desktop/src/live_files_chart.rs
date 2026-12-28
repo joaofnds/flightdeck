@@ -27,8 +27,8 @@ use crate::live_graphs::{Graph, Graphs, shipped};
 use crate::live_hover::{Preview, Target};
 use crate::live_let_go::Kept;
 use crate::live_projection::files_projection::{
-    AppColors, files_points_highest, files_points_mean, files_seconds_shown, files_spans_over,
-    files_whole_spans, point_value,
+    AppColors, cpu_count, files_points_highest, files_points_mean, files_seconds_shown,
+    files_spans_over, files_whole_spans, point_value,
 };
 use crate::live_projection::{
     AppKeyed, BoardLeaders, BoardTable, OwnersDrawn, PLOT_PIXELS, Shown, StackRoom, TableList,
@@ -815,6 +815,11 @@ impl LiveDashboard {
             of_range(points, seconds, fact.reading.line)
         });
         Some(facts.collect())
+    }
+
+    /// How many cores the Mac that made the recording has, none before a read says.
+    pub(crate) fn files_cores(&self) -> Option<u64> {
+        cpu_count(self.files_chart.as_ref()?.graphed())
     }
 
     /// What each temperature sensor read at the second a board shows. While another second is

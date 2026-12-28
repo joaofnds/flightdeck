@@ -192,7 +192,10 @@ fn its_first_frame_shows_what_the_files_say(cx: &mut TestAppContext) {
     board.context.run_until_parked();
 
     let spoken = board.spoken();
-    assert_eq!(spoken.headline, "This Mac was quiet in the last 6 seconds");
+    assert_eq!(
+        spoken.headline,
+        "Steady used the processor most in the last 6 seconds"
+    );
     assert_eq!(first, Some(spoken));
     board.close();
 }
@@ -237,7 +240,10 @@ fn it_says_nothing_of_a_part_the_files_are_still_read_for(cx: &mut TestAppContex
     board.context.run_until_parked();
 
     assert_eq!(meanwhile, (true, None));
-    assert_eq!(board.said(), "This Mac was quiet in the last 6 seconds");
+    assert_eq!(
+        board.said(),
+        "Steady used the processor most in the last 6 seconds"
+    );
     board.close();
 }
 
@@ -291,7 +297,7 @@ fn pointing_reads_the_second_and_leaves_the_words_alone(cx: &mut TestAppContext)
     // under the pointer. Method: rest the pointer on the missed second.
     let mut board = Board::open_simple(cx, "simple-point");
     let said = board.said();
-    assert!(board.shows("simple-part:Processor:2.0 cores"));
+    assert!(board.shows("simple-part:Processor:100%"));
 
     board.point_at("board-cpu-plot", MORNING + 3);
 
@@ -319,8 +325,8 @@ fn a_part_yet_to_be_read_has_no_reading_rather_than_a_dash(cx: &mut TestAppConte
 
     let (before, after) = route(SIMPLE_ROUTE);
 
-    assert_eq!(before, ["2.0 cores", ""]);
-    assert_eq!(after, ["2.0 cores", "–"]);
+    assert_eq!(before, ["100%", ""]);
+    assert_eq!(after, ["100%", "–"]);
     board.close();
 }
 
@@ -355,8 +361,8 @@ fn the_split_names_where_the_work_went_and_opens_every_app(cx: &mut TestAppConte
     // Method: read the split of the processor's work, pick the memory so the table is to be
     // sorted by it, and press through.
     let mut board = Board::open_simple(cx, "simple-split");
-    assert!(board.shows("flow:Steady:1.5 cores"));
-    assert!(board.shows("flow:Rest of the Mac:0.5 cores"));
+    assert!(board.shows("flow:Steady:75%"));
+    assert!(board.shows("flow:Rest of the Mac:25%"));
     board.press("simple-part:Memory:–");
 
     board.press("simple-see-all");
@@ -376,11 +382,11 @@ fn a_dashboard_splits_a_part_it_has_no_chart_of(cx: &mut TestAppContext) {
     let mut board = Board::open_programs(cx, "flow-dashboard");
     board.press("board-tab-apps-dashboard");
 
-    assert!(board.shows("flow:steady helper:0.4 cores"));
+    assert!(board.shows("flow:steady helper:20%"));
     assert!(!board.shows("board-module:board-cpu"));
 
     board.press("flow-part:Memory");
-    assert!(!board.shows("flow:steady helper:0.4 cores"));
+    assert!(!board.shows("flow:steady helper:20%"));
     let halves = [("steady", 50), ("steady helper", 50)];
     assert_eq!(board.programs(), Some(programs("Steady", &halves)));
     board.close();
@@ -441,8 +447,8 @@ fn the_busiest_app_splits_into_its_programs(cx: &mut TestAppContext) {
     let mut board = Board::open_programs(cx, "simple-programs");
 
     assert_eq!(board.programs(), Some(programs("Steady", &STEADY_PARTS)));
-    assert!(board.shows("flow:steady helper:0.4 cores"));
-    assert!(board.shows("flow:steady:0.2 cores"));
+    assert!(board.shows("flow:steady helper:20%"));
+    assert!(board.shows("flow:steady:10%"));
     let lines = board.page.read_with(&board.context, |page, _| {
         page.simple_spoken().unwrap().lines
     });
@@ -461,7 +467,7 @@ fn a_held_second_splits_the_app_that_led_then(cx: &mut TestAppContext) {
     board.pick(MORNING + 4);
     let surge = Some(programs("Surge", &[("surge", 100)]));
     assert_eq!(board.programs(), surge);
-    assert!(!board.shows("flow:surge:1.0 cores"));
+    assert!(!board.shows("flow:surge:50%"));
     board.point_at("board-cpu-plot", MORNING + 2);
     assert_eq!(board.programs(), surge);
 

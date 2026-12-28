@@ -29,10 +29,7 @@ pub(crate) fn facts(summary: &Value) -> [Fact; 25] {
         ),
         ("Running for", running(&summary["uptime_seconds"])),
         ("Load average", loads(&summary["load_average"])),
-        (
-            "Flightdeck recorder",
-            recorder(&summary["recording_cpu_percent"]),
-        ),
+        ("Flightdeck recorder", recorder(summary)),
         (
             "Recorder's memory",
             recorder_memory(&summary["recording_footprint_bytes"]),
@@ -121,11 +118,15 @@ fn open_files(summary: &Value) -> String {
     }
 }
 
-fn recorder(value: &Value) -> String {
-    single(value).map_or_else(
-        || UNREAD.into(),
-        |percent| format!("{}% of a core", number(percent)),
-    )
+/// The recorder's part of the whole processor, which the recording keeps as a part of one core.
+fn recorder(summary: &Value) -> String {
+    let of_core = single(&summary["recording_cpu_percent"]);
+    let cores = single(&summary["machine_cpu_cores"]).filter(|cores| *cores >= 1.0);
+    let percent = of_core.zip(cores).map(|(percent, cores)| percent / cores);
+    match percent {
+        Some(_) => format!("{} of the processor", Format::Percent.reading(percent)),
+        None => UNREAD.into(),
+    }
 }
 
 fn recorder_memory(value: &Value) -> String {
