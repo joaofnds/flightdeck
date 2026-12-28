@@ -4,6 +4,7 @@ use super::{
     DirBuilder, DirBuilderExt, Opened, PathBuf, Recorded, Worker, controlled,
     create_recording_child, recorded_identity, recorded_live_published, recorded_points,
 };
+use std::io::Write;
 
 pub(crate) struct Session<'a> {
     pub children: [Recorded; 2],
@@ -94,6 +95,22 @@ impl Session<'_> {
         self.add_first_pair()?;
         self.finish_changes(0)?;
         self.finish_changes(1)
+    }
+
+    pub fn replace_first_pair(&mut self) -> Result<Recorded, String> {
+        let child = &mut self.children[0];
+        let control = &mut self.workers[0].control;
+        control.write_all(b"=").map_err(|error| error.to_string())?;
+        let before = Opened::read(control).map_err(|error| error.to_string())?;
+        let after = Opened::read(control).map_err(|error| error.to_string())?;
+        child.opened = cfg!(debug_assertions).then_some(after);
+        Ok(Recorded {
+            path: child.path.clone(),
+            pid: child.pid,
+            id: child.id,
+            key: child.key.clone(),
+            opened: cfg!(debug_assertions).then_some(before),
+        })
     }
 
     // Asking for the exact handles ends this child's command loop.

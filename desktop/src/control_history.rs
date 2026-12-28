@@ -29,6 +29,7 @@ struct Minute {
     during: u64,
     later: u64,
     child: Recorded,
+    before_reuse: Recorded,
 }
 
 pub(super) fn run(mode: &str) -> Result<Option<String>, String> {
@@ -53,22 +54,19 @@ fn inspect(session: &mut Session<'_>) -> Result<Observed, String> {
     let (initial, enabled) = inspect_enable(&mut pages, session)?;
 
     let saved = minute(&mut pages, session)?;
-    let live = cards(session, saved.first, 0)?;
-    trial_absent_at(&saved.child, saved.first)?;
-    let short_lived = trial_recorded(&saved.child, saved.during, 2)?;
-    trial_absent_at(&saved.child, saved.later)?;
-    let later = cards(session, saved.later, 1)?;
+    let mut report = saved.check(session)?;
     drop(pages);
 
     let mut pages = open(session)?;
     if choose(&mut pages, "settings")? != enabled {
         return Err("permissions changed on restart".into());
     }
-    if trial_recorded(&saved.child, saved.during, 2)? != short_lived {
-        return Err("short-lived child's history changed on restart".into());
+    let mut reopened = saved.check(session)?;
+    if reopened != report {
+        return Err("process histories changed on restart".into());
     }
 
-    let (reopened, remaining) = withdraw_files(&mut pages, session, saved.first, &enabled)?;
+    let remaining = withdraw_files(&mut pages, session, saved.first, &enabled)?;
     // Let the new network-only session collect several ordinary samples.
     // Shutdown publishes the final partial minute.
     advance(&mut pages, 5)?;
@@ -78,10 +76,11 @@ fn inspect(session: &mut Session<'_>) -> Result<Observed, String> {
     }
     drop(pages);
     let deleted = session.published()?[0] == 0;
-    let report = json!({
-        "initial":initial, "enabled":enabled, "live":live, "later":later, "reopened":reopened,
-        "short_lived":short_lived, "remaining":remaining, "deleted":deleted
-    });
+    report["initial"] = initial;
+    report["enabled"] = enabled;
+    report["reopened"] = reopened["live"].take();
+    report["remaining"] = remaining;
+    report["deleted"] = deleted.into();
 
     Ok(Observed {
         first: saved.first,
@@ -109,11 +108,25 @@ fn inspect_enable(pages: &mut Pages, session: &Session<'_>) -> Result<(Value, Va
     Ok((initial, enabled))
 }
 
-fn cards(session: &Session<'_>, time: u64, pairs: usize) -> Result<Value, String> {
-    Ok(json!([
-        trial_recorded(&session.children[0], time, pairs)?,
-        trial_recorded(&session.children[1], time, 4)?
-    ]))
+impl Minute {
+    // Each lookup opens the saved recording in a fresh dashboard. Check
+    // every child at the same three seconds, including both absent holds.
+    fn check(&self, session: &Session<'_>) -> Result<Value, String> {
+        let [after, steady] = &session.children;
+        let cards = |child, time, pairs| -> Result<Value, String> {
+            Ok(json!([
+                trial_recorded(child, time, pairs)?,
+                trial_recorded(steady, time, 4)?
+            ]))
+        };
+        let live = cards(&self.before_reuse, self.first, 0)?;
+        trial_absent_at(&self.child, self.first)?;
+        let during = cards(&self.before_reuse, self.during, 1)?;
+        let short = trial_recorded(&self.child, self.during, 2)?;
+        let later = cards(after, self.later, 1)?;
+        trial_absent_at(&self.child, self.later)?;
+        Ok(json!({"live":live,"during":during,"short_lived":short,"later":later}))
+    }
 }
 
 // Leave room for the entire third lifetime and a hold on each side.
@@ -128,12 +141,14 @@ fn minute(pages: &mut Pages, session: &mut Session<'_>) -> Result<Minute, String
         first = session.completed()?;
     }
     let before = session.published()?;
-    session.change_first()?;
+    session.add_first_pair()?;
+    session.finish_changes(1)?;
     let (child, during) = session.short_lived(|| {
         advance(pages, 4)?;
         session.completed()
     })?;
 
+    let before_reuse = session.replace_first_pair()?;
     advance(pages, 4)?;
     let later = session.completed()?;
     if !(first < during && during < later)
@@ -150,6 +165,7 @@ fn minute(pages: &mut Pages, session: &mut Session<'_>) -> Result<Minute, String
         during,
         later,
         child,
+        before_reuse,
     })
 }
 
@@ -180,8 +196,7 @@ fn withdraw_files(
     session: &Session<'_>,
     first: u64,
     enabled: &Value,
-) -> Result<(Value, Value), String> {
-    let reopened = cards(session, first, 0)?;
+) -> Result<Value, String> {
     let mut held = trial_open(&session.children[0], first)?;
     if pages
         .ask("process-history files delete")
@@ -198,7 +213,7 @@ fn withdraw_files(
     if trial_counts(&mut held)?["files"] != json!({"status":"Denied"}) {
         return Err("revoked file history still visible on a held card".into());
     }
-    Ok((reopened, remaining))
+    Ok(remaining)
 }
 
 fn after_exit(children: &[Recorded; 2], observed: Observed) -> Result<String, String> {

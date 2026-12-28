@@ -574,15 +574,17 @@ target/debug/flightctl --descriptor-trial settings --command page
 The check opens a live dashboard on the test platform and enables both sources
 in Settings. It waits for the ordinary minute save, so allow up to two minutes.
 Each pair in the reply lists the changing child first and the steady child second.
-In `live` the children have one and five listeners. In `later`, from the same
-minute, the first child has added one file and one listener. Debug builds
-compare the revealed entries with each child's own handles.
+In `live` the children have one and five listeners. In `during` the first
+child has added one file and one listener. In `later` it has replaced both
+on the same descriptor numbers. The counts stay the same. Debug builds
+compare each revealed path and endpoint with the children's own handles.
 
 A third child starts and exits between those holds, before the minute saves.
 After the save, `short_lived` shows its seven file entries and five network
 sockets, including three listeners. The check looks up its exact identity
 at both surrounding seconds and requires both searches to finish without
-listing it. It opens the same historical card again after recorder restart.
+listing it. After recorder restart it repeats all three searches for each
+child and checks the same saved entries again.
 
 After restarting the recorder, `reopened` must match `live`. The check cancels
 one deletion, then confirms deletion of file history. After the other two children exit,

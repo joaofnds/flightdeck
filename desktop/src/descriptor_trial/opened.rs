@@ -1,6 +1,6 @@
 //! The child's own handles are independent of the scanner and the archive.
-//! Only the final list travels over the private control socket. Earlier lists
-//! are prefixes because each change adds one file and one listener.
+//! Each list travels over the private control socket. Earlier lists are
+//! prefixes until a replacement, which sends both sides of the change.
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -16,6 +16,10 @@ pub(crate) struct Opened {
 impl Opened {
     pub(super) fn request(control: &mut UnixStream) -> io::Result<Self> {
         control.write_all(b"?")?;
+        Self::read(control)
+    }
+
+    pub(super) fn read(control: &mut UnixStream) -> io::Result<Self> {
         let mut length = [0; 2];
         control.read_exact(&mut length)?;
         let mut bytes = vec![0; usize::from(u16::from_be_bytes(length))];
@@ -62,12 +66,41 @@ impl Opened {
         Ok(Self { files, network })
     }
 
-    pub(super) fn send_and_wait(&self, control: &mut UnixStream) -> io::Result<()> {
+    // Keep every count and descriptor number the same. A stale archive
+    // will differ only in the file path and the listening endpoint.
+    pub(super) fn replace_pair(
+        &mut self,
+        control: &mut UnixStream,
+        pairs: &mut Vec<(File, TcpListener)>,
+    ) -> io::Result<()> {
+        self.send(control)?;
+        let (file, socket) = pairs.pop().ok_or(io::ErrorKind::InvalidInput)?;
+        let numbers = (file.as_raw_fd(), socket.as_raw_fd());
+        // Bind before closing so the kernel cannot give us the same port.
+        let next = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))?;
+        drop((file, socket));
+        let path = scratch::directory().join("trial-file-replacement");
+        let file = File::create_new(&path)?;
+        let socket = next.try_clone()?;
+        if (file.as_raw_fd(), socket.as_raw_fd()) != numbers {
+            return Err(io::Error::other("child did not reuse both descriptors"));
+        }
+        *self.files.last_mut().ok_or(io::ErrorKind::InvalidData)? =
+            format!("FD {} · {}", file.as_raw_fd(), path.display());
+        *self.network.last_mut().ok_or(io::ErrorKind::InvalidData)? = listening(&socket)?;
+        pairs.push((file, socket));
+        Ok(())
+    }
+
+    fn send(&self, control: &mut UnixStream) -> io::Result<()> {
         let bytes = serde_json::to_vec(self).map_err(|_| io::ErrorKind::InvalidData)?;
         let length = u16::try_from(bytes.len()).map_err(|_| io::ErrorKind::InvalidData)?;
         control.write_all(&length.to_be_bytes())?;
-        control.write_all(&bytes)?;
+        control.write_all(&bytes)
+    }
 
+    pub(super) fn send_and_wait(&self, control: &mut UnixStream) -> io::Result<()> {
+        self.send(control)?;
         // The parent still controls the exact point of exit during tick 5.
         if control.read(&mut [0])? != 0 {
             return Err(io::ErrorKind::InvalidData.into());

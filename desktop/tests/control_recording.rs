@@ -443,6 +443,7 @@ mod automation {
                 "initial":{"files":"off","network":"off"},
                 "enabled":{"files":"on","network":"on"},
                 "live":[initial,steady],
+                "during":[changed,steady],
                 "later":[changed,steady],
                 "short_lived":held_descriptors_counts(7,3),
                 "reopened":[initial,steady],

@@ -797,8 +797,11 @@ fn child_hold() -> io::Result<()> {
         if control.read(&mut command)? == 0 {
             break;
         }
-        if command == *b"?" {
-            let opened = Opened::held(&file, &local, &listener, &client, &server, &pairs)?;
+        if command == *b"?" || command == *b"=" {
+            let mut opened = Opened::held(&file, &local, &listener, &client, &server, &pairs)?;
+            if command == *b"=" {
+                opened.replace_pair(&mut control, &mut pairs)?;
+            }
             return opened.send_and_wait(&mut control);
         }
         if command != *b"+" || index == PAIRS_MAX {
