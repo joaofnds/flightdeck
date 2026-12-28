@@ -5,12 +5,13 @@ use super::Scale;
 use super::condense::Condense;
 use super::cores::CoreLevel;
 use super::states::StateRow;
+use crate::live_board::ink;
 
-pub(crate) const GRID: u32 = 0x002b_2e34;
-pub(crate) const GRID_TIME: u32 = 0x0024_262b;
-pub(crate) const GRID_ZERO: u32 = 0x0047_4b55;
+pub(crate) const GRID: u32 = ink::HAIRLINE;
+pub(crate) const GRID_TIME: u32 = 0x001b_1d22;
+pub(crate) const GRID_ZERO: u32 = 0x003c_404a;
 /// What separates two layers of a stack, the color behind the modules.
-pub(crate) const SEPARATOR: u32 = 0x0014_1518;
+pub(crate) const SEPARATOR: u32 = ink::WINDOW;
 /// The room between a limit and a reading just past it, which the stroke covers.
 const TOP_OVERSHOOT: f32 = 1.02;
 /// The most of its plot a peak takes where the chart can end further up. One that touches the top

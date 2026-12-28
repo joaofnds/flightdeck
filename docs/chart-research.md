@@ -751,10 +751,11 @@ things follow, the last two by inference:
    ("approved"), after asking for "something that feels like a well-built Datadog dashboard".
    [The board](../desktop/src/live_board_view.rs) keeps Decisions 1 to 4 and changes what a chart
    needs when sixteen others stand beside it.
-   - A full color names an App. A line of the whole Mac is white or gray, and what comes in, goes
-     out or makes up a whole of the Mac is a steel blue, which no App has. The owner could not
-     follow charts without names beside their colors, so every stack names its largest layers under
-     it and every one under the pointer.
+   - On a graph by App a full color names an App, and the line of the whole Mac over it is white. A
+     graph of the whole Mac draws no App, so its lines and what comes in and goes out take a blue, a
+     green and a purple. They were white, gray and steel blue until the owner picked these on
+     2026-12-28. The owner could not follow charts without names beside their colors, so every stack
+     names its largest layers under it and every one under the pointer.
    - The parts of one whole of the Mac, such as what memory holds, stack as the approved prototype
      drew them. As lines, locked and compressed memory lay almost on each other, a look the owner
      had rejected. The third layer alone is yellow, so that it shows between two blues.
@@ -816,12 +817,14 @@ things follow, the last two by inference:
    - Every core has a row of cells, one for each span the chart's plot has room for, which go from
      green over yellow to red as the core was busier in it. Cells told apart by brightness alone
      said less to the owner, who asked for these back on 2026-12-27 ("those convey the information
-     way better than just brightness"). The green of a core at rest is darker than every color of a
-     busy one, so that a reader who confuses the hues still tells them apart. Eighteen crossing
-     lines could not be told apart, and their mean hides the one core a program keeps full, which is
-     why Gregg draws such readings as a heat map. A core at rest is a dark green three times as
-     light as the module, so that it never looks like a missing reading, whose cell stays empty. A
-     core's exact reading is under the pointer.
+     way better than just brightness"). Eighteen crossing lines could not be told apart, and their
+     mean hides the one core a program keeps full, which is why Gregg draws such readings as a heat
+     map. A core at rest is a leaf green and a full one a coral, as in the owner's own Grafana. The
+     green was darker than every busier color at first, so that a reader who confuses the hues still
+     told them apart, but over the whole plot of a resting Mac it looked murky. That reader has a
+     core's exact reading under the pointer. Every one of the colors is at least five times as light
+     as the module, so that none looks like a missing reading, whose cell stays empty. The cells of
+     a core touch, since a gap after each striped a core that did the same for minutes.
    - A graph a description adds may split programs or single processes. They take pale tints of
      the Apps' colors, since a full color on a board names an App. Grays were tried first and
      could not be told apart in the legend. The owner has not judged the tints yet.
@@ -903,20 +906,30 @@ things follow, the last two by inference:
      day, such as `WindowServer`, to share its color with the tools of a build. Before, two Apps
      that shared a color and met in a chart made one of them move, and on 2026-12-25 five pages over
      ten ranges changed an App's color 13 times, Brave Browser's among three. Ten colors were too
-     few.
-   - The twenty colors follow the sets of Grafana and Datadog, whose graphs the owner finds "more
-     pleasant" than the first set here (2026-12-27).
-     [Grafana's](https://github.com/grafana/grafana/blob/main/packages/grafana-data/src/themes/createVisualizationColors.ts)
-     is six hues in three shades each, and [Datadog's Consistent
-     set](https://docs.datadoghq.com/dashboards/guide/widget_colors/) is twenty colors that each
-     stay with one name for good, as an App's does here. The first set had browns and olives among
-     its second ten, which made every busy stretch muddy. Now a clear color of each hue comes first
-     and then its lighter and deeper ones, with no brown, no olive and no full red. Read by
-     CIEDE2000, no two are closer than 13.6, where Grafana's come within 6.2 of each other and
-     Datadog's within 7.1. Others were tried on the same recorded minutes on 2026-12-28. Datadog's
-     own set gave a large App a crimson that read as an alarm, Grafana's holds two full reds, and a
-     set as strong as the screen allows read as neon. Areas a third darker than their lines, as
-     Grafana often draws them, turned the yellow to mustard and thin layers to mush.
+     few while every small tool took one of them.
+   - Ten soft hues are the full colors, and ten slate blues are for the many small tools. The owner
+     picked both from three sets on 2026-12-28, each drawn over the same recorded hour of builds
+     ([Datadog's default palette](https://docs.datadoghq.com/dashboards/guide/widget_colors/) has
+     six, and the owner's own Grafana draws a graph with two or three). Twenty equally strong ones,
+     which followed Grafana's and Datadog's larger sets, were turned down the same day ("I'm not sure
+     I like the colors still"). A build runs some sixty tools, so each of its peaks was confetti
+     whichever the hues. Twenty hues of one lightness were calmer and still confetti, and faint
+     fills under a line of each layer's own turned sixty layers to mud. Before those, browns and
+     olives had made every busy stretch muddy.
+   - An App with a bundle has a full color, and a tool has one from when it does a fifth of all a
+     graph adds up to and stands a tenth of its height. The app sees nearly every tool first in its
+     first second, when it is small, so a tool that grows has its full color from the next run on
+     and nothing in view is repainted. Over a day of the owner's builds, with a new run every two
+     hours, full colors drew four fifths of the processor's graph. Twenty hours of them were then
+     replayed through the menu bar's minute and a window of 15 minutes, in steps of 15 seconds with a
+     new run every 100 minutes. Two of the six Apps that the processor's key names had one color in
+     13% of the views, against 8% with twenty full colors, and the new runs changed 9 full colors
+     where they had changed 25. A quiet color never changes for another quiet one. With a bar of a
+     tenth instead of a fifth more tools had a full color than there are, and two of one stood side
+     by side. Having two leaders of one color part at the next run brought the 13% down to 8% and
+     changed 64 full colors, so it was left out.
+   - Every full color is at least 0.085 from any other in Oklab, and every quiet one 0.04 from the
+     next and from the gray of the other Apps. All of them stand 3:1 or more from the module.
    - An App too low for a layer is gray, summed with what no App accounts for. A higher bar than one
      point was tried and let an App turn from gray to color where it had drawn a band one could see.
    - A chart keeps its pictures until a point it does not hold is about to come into view, so over

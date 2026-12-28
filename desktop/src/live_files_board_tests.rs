@@ -1,4 +1,4 @@
-use super::{AppKeyed, BoardColors, COLORS, KeyKind, Layer, SizesKept};
+use super::{AppKeyed, BoardColors, COLORS, KeyKind, Layer, QUIET_COLORS, SizesKept};
 use crate::charts;
 use crate::contrast_tests::{GRAPHIC_RATIO, contrast};
 use crate::live_board::ink;
@@ -7,7 +7,7 @@ fn app(name: &str) -> AppKeyed {
     (KeyKind::Bundle, name.as_bytes().to_vec())
 }
 
-/// As many Apps as there are colors.
+/// As many Apps as there are full colors.
 fn apps() -> Vec<AppKeyed> {
     (0..COLORS.len())
         .map(|index| app(&index.to_string()))
@@ -54,20 +54,50 @@ fn distance(first: u32, second: u32) -> f64 {
     squares.sum::<f64>().sqrt()
 }
 
-#[test]
-fn every_app_s_color_is_found_on_a_board_and_told_from_the_others() {
-    // Goal: a reader finds an App in a graph and in its key, whichever color it was given.
-    // Method: compare each color with the module it is drawn on, and with each of the others. Two
-    // of the set before this one were 0.072 apart.
-    let colors = COLORS.map(charts::color);
+/// How far apart the two that look most alike are, one of `first` and another of `second`.
+fn closest(first: &[u32], second: &[u32]) -> f64 {
+    let pairs = first.iter().enumerate().flat_map(|(place, one)| {
+        let others = second.iter().enumerate();
+        let others = others.filter(move |(other, _)| first != second || place != *other);
+        others.map(|(_, other)| distance(*one, *other))
+    });
+    pairs.fold(f64::INFINITY, f64::min)
+}
 
-    for (index, color) in colors.into_iter().enumerate() {
-        assert!(contrast(color, ink::MODULE) >= GRAPHIC_RATIO, "{color:06x}");
-        for other in &colors[..index] {
-            let apart = distance(color, *other);
-            assert!(apart >= 0.075, "{color:06x} and {other:06x}: {apart}");
-        }
+#[test]
+fn every_app_s_color_is_found_on_a_board() {
+    // Goal: a reader finds an App in a graph and in its key, whichever color it was given.
+    // Method: compare each color, the quiet ones too, with the module it is drawn on.
+    for color in COLORS.iter().chain(&QUIET_COLORS) {
+        let ratio = contrast(charts::color(color), ink::MODULE);
+        assert!(ratio >= GRAPHIC_RATIO, "{color}: {ratio}");
     }
+}
+
+#[test]
+fn a_full_color_is_told_from_every_other() {
+    // Goal: a reader knows an App by its full color. Method: compare each with the others and with
+    // the quiet ones. Two of an earlier set were 0.072 apart.
+    let full = COLORS.map(charts::color);
+
+    let apart = closest(&full, &full);
+    let from_quiet = closest(&full, &QUIET_COLORS.map(charts::color));
+
+    assert!(apart >= 0.085, "{apart}");
+    assert!(from_quiet >= 0.085, "{from_quiet}");
+}
+
+#[test]
+fn a_quiet_color_is_told_from_the_next_and_from_the_gray_of_the_other_apps() {
+    // Goal: two small tools that touch look like two, and neither like the Apps drawn as one.
+    // Method: compare the quiet colors with each other and with that gray.
+    let quiet = QUIET_COLORS.map(charts::color);
+
+    let apart = closest(&quiet, &quiet);
+    let from_gray = closest(&quiet, &[ink::OTHER_APPS]);
+
+    assert!(apart >= 0.04, "{apart}");
+    assert!(from_gray >= 0.04, "{from_gray}");
 }
 
 #[test]
@@ -123,6 +153,25 @@ fn a_color_only_a_later_flightdeck_has_is_given_anew() {
     assert_eq!(colors.color((KeyKind::Bundle, b"Safari")), Some(COLORS[3]));
     assert_eq!(colors.color((KeyKind::Bundle, b"Mail")), Some(COLORS[0]));
     assert_eq!(colors.kept().len(), 2);
+}
+
+#[test]
+fn a_large_app_of_an_earlier_set_of_colors_has_a_full_color_at_once() {
+    // Goal: an update that brings new colors draws the tools the user knows as large in full ones,
+    // the largest in the first, although each is small as a run first sees it.
+    // Method: keep three tools in colors this build lacks, two of them large, and draw all low.
+    let tools = ["node", "rustc", "cc"].map(|name| (KeyKind::Executable, name.into()));
+    let names = ["executable:node", "executable:rustc", "executable:cc"].map(str::to_owned);
+    let colors = ["#5b9bff", "#ff8b61", "#e6d56a"].map(str::to_owned);
+    let kept = names.iter().cloned().zip(colors).collect();
+    let sizes = names.iter().cloned().zip([50, 90, 2]).collect();
+
+    let colors = BoardColors::of_kept(&kept, &sizes);
+    colors.apps.give(&[stack(&tools)]);
+
+    let given = colors_of(&colors, &tools);
+    let expected = [COLORS[1], COLORS[0], QUIET_COLORS[0]];
+    assert_eq!(given, expected.map(Some));
 }
 
 #[test]

@@ -9,21 +9,18 @@ use super::{number, widened_start};
 use crate::data::Panel;
 
 /// The color of a core at rest, a quarter busy, half, three quarters and all of it, from green
-/// over yellow to red. The green of a core at rest is dark, since a resting Mac fills the whole
-/// plot with it, and still stands out from the module, since a core at rest was read and a missing
-/// reading was not.
+/// over yellow to coral. A dark green at rest looked murky over the whole plot of a resting Mac.
+/// Every one of them stands out from the module, which shows where nobody read the core.
 const BUSY: [[f32; 3]; 5] = [
-    [55.0, 120.0, 76.0],
-    [79.0, 154.0, 82.0],
-    [240.0, 197.0, 46.0],
-    [245.0, 146.0, 74.0],
-    [226.0, 72.0, 63.0],
+    [106.0, 174.0, 98.0],
+    [147.0, 183.0, 80.0],
+    [198.0, 180.0, 59.0],
+    [216.0, 151.0, 61.0],
+    [221.0, 98.0, 76.0],
 ];
 /// The room between the cores of two performance levels.
 const LEVEL_GAP: f32 = 6.0;
 const ROW_GAP: f32 = 1.0;
-/// The room between two stretches of several seconds, which tells them apart where both read alike.
-const STRETCH_GAP: f32 = 0.5;
 
 /// The cores of one performance level, whose rows stand together.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -79,20 +76,14 @@ pub(super) fn fills(panel: &Panel, levels: &[CoreLevel], strip: Strip) -> Vec<Fi
         let row = core_bounds(plot, levels, core);
         let mut before = Pixels::MIN;
         for LineStretch { seconds, value } in line_stretches(panel, core, width_of(window, strip)) {
-            let gap = if seconds.end - seconds.start > 1 {
-                px(STRETCH_GAP)
-            } else {
-                Pixels::ZERO
-            };
             let end = strip.x(seconds.end);
             let left = widened_start(strip.x(seconds.start), end, before);
             before = end;
             if seconds.end <= strip.first || strip.end < seconds.start {
                 continue;
             }
-            let across = strip.whole_stretch(&(left..end));
             fills.push(Fill {
-                across: across.start..across.end - gap,
+                across: strip.whole_stretch(&(left..end)),
                 down: row.top()..row.bottom(),
                 color: core_color(value),
             });

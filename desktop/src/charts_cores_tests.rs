@@ -50,13 +50,13 @@ fn a_height_names_the_core_whose_row_it_is_in() {
 #[test]
 fn a_busier_core_goes_from_green_over_yellow_to_red() {
     // Goal: the color alone says how busy a core was. Method: the hue of each tenth, which falls
-    // from that of green to that of red.
+    // from that of a leaf green to that of a coral red.
     let hues: Vec<_> = (0..=10_u8)
         .map(|tenth| hue(core_color(f32::from(tenth) * 10.0)))
         .collect();
 
     assert!(hues.is_sorted_by(|calmer, busier| calmer > busier));
-    assert!(hues[0] > 120.0);
+    assert!(hues[0] > 110.0);
     assert!((40.0..60.0).contains(&hues[5]));
     assert!(hues[10] < 10.0);
     assert_eq!(core_color(140.0), core_color(100.0));

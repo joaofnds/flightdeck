@@ -8,8 +8,8 @@ is in [chart-research.md](chart-research.md), and the colors and the grid are in
 [live_board.rs](../desktop/src/live_board.rs).
 
 The owner approved the design on 2026-12-22, after comparing nine whole designs in a browser. Every
-page is a dark dashboard, every graph is a module on one shared clock, and a color means the same
-App everywhere.
+page is a near-black dashboard, every graph is a module on one shared clock, and a color means the
+same App everywhere.
 
 ## It explains the whole Mac, not the fans
 
@@ -72,7 +72,8 @@ Add to this list when the owner rejects a look.
 - Paragraphs of explanation under page titles.
 - A long sidebar where every page weighs the same.
 - The usual generated looks: near-black with one neon accent, cream with a serif, purple gradients,
-  glows, monospace or all-caps labels, pill-shaped buttons.
+  glows, monospace or all-caps labels, pill-shaped buttons. Near-black itself is not one of them,
+  since the owner picked it over the charcoal gray on 2026-12-28.
 - Light mode, a page built around the fans, and a design that shows too little.
 - Lines that nearly overlap, graphs that don't name their colors, values far from the pointer, and
   gray bands behind lines.
@@ -82,7 +83,11 @@ Add to this list when the owner rejects a look.
 - Flat steps in place of a line.
 - Browns, olives and pale beiges among the graphs' colors, which made a busy stretch muddy. The
   owner holds up the colors of Datadog and Grafana.
-- Cores told apart by brightness alone. They go from green to red.
+- An equally strong color for every App. A build runs some sixty tools, so each of its peaks turned
+  to confetti. Ten soft full colors are for the Apps a reader looks for, and slate blues for the
+  many small tools.
+- Cores told apart by brightness alone, and a dark green for a core at rest, which looked murky over
+  the whole graph. They go from a leaf green over yellow to coral.
 - A processor reading told as a number of cores, as in "5.8 cores". It says neither how much of the
   processor that is nor which kind of core did it.
 

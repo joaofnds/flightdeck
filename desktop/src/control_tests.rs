@@ -2101,7 +2101,7 @@ fn process_find_lists_the_processes_of_the_range(cx: &mut TestAppContext) {
     assert!(before["process"].is_null());
     let apps = before["board"]["apps"]["rows"].as_array().unwrap();
     let colors: Vec<_> = apps.iter().map(|app| &app["color"]).collect();
-    assert_eq!(colors, ["#409efc", "#f5c02a"]);
+    assert_eq!(colors, ["#5fa1f3", "#e6b55d"]);
     assert_eq!(search["search"], "");
     assert_eq!(search["controls"], json!(["apps"]));
     assert_eq!(search["caption"], "2 processes, the busiest first");
@@ -2115,7 +2115,7 @@ fn process_find_lists_the_processes_of_the_range(cx: &mut TestAppContext) {
                 "cpu_time": "20 ms",
                 "memory_highest": "6 MB",
                 "seen": seen,
-                "color": "#409efc",
+                "color": "#5fa1f3",
                 "pid": 101,
                 "id": 101,
             },
@@ -2126,7 +2126,7 @@ fn process_find_lists_the_processes_of_the_range(cx: &mut TestAppContext) {
                 "cpu_time": "10 ms",
                 "memory_highest": "3 MB",
                 "seen": seen,
-                "color": "#f5c02a",
+                "color": "#e6b55d",
                 "pid": 100,
                 "id": 100,
             },

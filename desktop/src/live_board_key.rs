@@ -416,7 +416,7 @@ pub(super) enum Swatch {
 }
 
 /// The colors a swatch of several layers shows, by its quarters.
-const SEVERAL: [[u32; 2]; 2] = [[0x0040_9efc, 0x00f5_c02a], [0x006d_c067, 0x00cf_88e4]];
+const SEVERAL: [[u32; 2]; 2] = [[0x005f_a1f3, 0x00e6_b55d], [0x006c_c185, 0x00b7_86db]];
 
 /// The swatch of `key`, which is `shape` where it stands for one line.
 fn key_swatch(key: &KeyText, shape: Swatch) -> Swatch {

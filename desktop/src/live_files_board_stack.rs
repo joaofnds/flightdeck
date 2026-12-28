@@ -25,7 +25,7 @@ use crate::live_graphs::{Graph, LEVELS_UNNAMED, Split};
 pub(in super::super) const NO_OWNER_KEY: &str = "no_owner";
 /// The reading a process has none of once it exits.
 const MEMORY_KEY: &str = "footprint_bytes";
-const OTHERS_COLOR: &str = "#6d7380";
+const OTHERS_COLOR: &str = "#70737a";
 const NO_OWNER_COLOR: &str = "#454a55";
 const TOTAL_COLOR: &str = "#e9edf3";
 const WHOLE_MAC: &str = "Whole Mac";

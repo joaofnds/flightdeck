@@ -32,27 +32,36 @@ pub use asked::{BoardAsked, board_asks, board_rankings};
 pub use kept::{COLORS_KEPT_BYTES_MAX, ColorsKept, SizesKept};
 use layers::{Layers, Sizes};
 use leaders::Leaders;
-use palette::{AppsPalette, Layer, OWNERS_MAX, Palette};
+use palette::{AppsPalette, Colors, Layer, OWNERS_MAX, Palette};
 pub(super) use stack::{NO_OWNER_KEY, StackObservations, StackPoint};
 pub use stack::{REST_OF_MAC, owner_name};
 use table::TABLE_MEASURES;
 pub use table::{BoardApp, BoardTable, Opened, TableList, TableListed};
 pub(super) use table::{TableRead, table_ranks_at, table_ranks_in};
 
-/// The colors the Apps of a board share, the first for the App that led its first chart the first
-/// time the user saw one. They follow the sets Grafana and Datadog draw with: a clear color of each
-/// hue first, then its lighter and deeper ones, and no brown, olive or full red, which the busiest
-/// core and an alarm keep.
-const COLORS: [&str; 20] = [
-    "#409efc", "#f5c02a", "#6dc067", "#fd9039", "#cf88e4", "#5ec9df", "#fb94a5", "#12a18c",
-    "#ea7058", "#756fe6", "#b1bdfa", "#f2caf2", "#b1e3c7", "#f3df9a", "#c3e070", "#fdc4a6",
-    "#dc5493", "#1273b8", "#38893a", "#9f44aa",
+/// The full colors the Apps of a board share, the first for the App that led its first chart the
+/// first time the user saw one: ten soft hues and no full red, which an alarm keeps.
+const COLORS: [&str; 10] = [
+    "#5fa1f3", "#e6b55d", "#6cc185", "#b786db", "#ee8773", "#71cfd9", "#e78db9", "#777ad8",
+    "#b4d181", "#d1c1f2",
 ];
+/// The slate blues of the many small tools between them.
+const QUIET_COLORS: [&str; 10] = [
+    "#7696ae", "#617994", "#91adb9", "#608998", "#9899b3", "#50717f", "#a2a6c9", "#7d7a9c",
+    "#7ea3ac", "#8888a0",
+];
+const APP_COLORS: Colors = Colors {
+    full: &COLORS,
+    quiet: &QUIET_COLORS,
+};
 /// The colors of a graph's programs or processes, paler than the Apps' own, since a full color on
-/// a board names an App.
-const PART_COLORS: [&str; 8] = [
-    "#a3d0fe", "#fae199", "#b2e5f0", "#e8c6f2", "#b9e1b6", "#fecaa0", "#bdbaf3", "#fdccd4",
-];
+/// a graph by App names an App.
+const PART_COLORS: Colors = Colors {
+    full: &[
+        "#afd0f9", "#f2daae", "#b6e0c2", "#dbc2ed", "#f6c3b9", "#b8e7ec", "#f3c6dc", "#bbbcec",
+    ],
+    quiet: &[],
+};
 
 /// The whole-Mac lines those of `graphs` that split what the Mac read end at.
 pub(in super::super) fn board_total_lines(
@@ -228,7 +237,7 @@ pub(super) struct BoardColors {
 
 impl Default for BoardColors {
     fn default() -> Self {
-        Self::with(AppsPalette::of(Palette::of(&COLORS)))
+        Self::with(AppsPalette::of(Palette::of(APP_COLORS)))
     }
 }
 
@@ -413,7 +422,7 @@ pub(super) fn board_apps(
             stacks.push(order.layers.clone());
         } else {
             let held = colors.parts.remove(&graph.id);
-            let mut held = held.unwrap_or_else(|| Palette::of(&PART_COLORS));
+            let mut held = held.unwrap_or_else(|| Palette::of(PART_COLORS));
             held.give(std::slice::from_ref(&order.layers));
             parts.insert(graph.id.clone(), held);
         }

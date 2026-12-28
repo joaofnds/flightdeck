@@ -109,7 +109,7 @@ fn a_dashboard_draws_the_memory_of_each_process_of_a_name() {
             {"name": "Other processes", "reading": "0"},
         ])
     );
-    assert_eq!(graph["colors"], json!(["#a3d0fe", "#fae199", "#6d7380"]));
+    assert_eq!(graph["colors"], json!(["#afd0f9", "#f2daae", "#70737a"]));
 }
 
 #[test]

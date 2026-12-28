@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use num_traits::ToPrimitive;
 use recording_files::apps::KeyKind;
 
-use super::{AppKeyed, AppsPalette, BoardColors, COLORS, OWNERS_MAX, Palette};
+use super::{APP_COLORS, AppKeyed, AppsPalette, BoardColors, OWNERS_MAX, Palette};
 
 /// The longest name kept, past any App's own. An App with a longer one gets its color anew in each
 /// run.
@@ -42,11 +42,14 @@ impl BoardColors {
     /// The board's colors before it drew anything, with each App of `colors` to have its own, as
     /// large as `sizes` has it.
     pub(in super::super) fn of_kept(colors: &ColorsKept, sizes: &SizesKept) -> Self {
-        let mut apps = Palette::of(&COLORS);
-        for (name, color) in colors {
+        let percent = |name: &String| sizes.get(name).copied().unwrap_or(0).min(100);
+        let mut kept: Vec<_> = colors.iter().collect();
+        // Those of an earlier set of colors choose from this one, the largest first.
+        kept.sort_by_key(|(name, _)| std::cmp::Reverse(percent(name)));
+        let mut apps = Palette::of(APP_COLORS);
+        for (name, color) in kept {
             if let Some(app) = kept_app(name) {
-                let percent = sizes.get(name).copied().unwrap_or(0).min(100);
-                apps.own(&app, (color, f64::from(percent) / 100.0));
+                apps.own(&app, (color, f64::from(percent(name)) / 100.0));
             }
         }
         Self::with(AppsPalette::of(apps))

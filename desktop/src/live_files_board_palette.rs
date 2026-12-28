@@ -1,14 +1,29 @@
 //! The color each App, program or process has for good. There are far more of them than colors a
 //! reader can tell apart, so several share one, and nobody's changes once it is drawn: a color that
 //! did would repaint what the reader follows. Where two of the largest in a graph share one from an
-//! earlier run, the smaller takes another before this run first draws it.
+//! earlier run, the smaller takes another before this run first draws it. The Apps a reader looks
+//! for have full colors and the many small tools quiet ones, and a tool that grew to lead a graph
+//! has a full one from the next run on.
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use recording_files::apps::KeyKind;
 
 use super::super::{AppKeyed, app_known};
 
+/// The share of all a graph adds up to from which an owner has a full color. With a lower bar more
+/// tools of a build had one than there are colors, and two of one color stood side by side. Over a
+/// day of several builds those that ever passed this one drew four fifths of a graph of the
+/// processor and were 17 of its 243 layers.
+const LEADS_SUM: f64 = 0.2;
+/// The share of the graph's height such an owner has at least. On a Mac at rest a fifth of what
+/// little there is makes no tool one to look for.
+const LEADS_HEIGHT: f64 = 0.1;
+/// The share of a graph's height from which an owner of an earlier set of colors has a full one of
+/// these, where nobody kept what it added up to.
+const LED_HEIGHT: f64 = 0.4;
+const _: () = assert!(LED_HEIGHT > LEADS_HEIGHT);
 /// How many owners a palette remembers the colors of, past those it draws.
 pub(super) const OWNERS_MAX: usize = 2_048;
 /// What an owner in view counts for at least, as a share of its graph. A small one may grow, so two
@@ -81,9 +96,46 @@ impl Layer {
     }
 }
 
+/// The colors a palette gives out. A place counts the full ones first.
+#[derive(Clone, Copy)]
+pub(super) struct Colors {
+    /// Those of the Apps a reader looks for.
+    pub(super) full: &'static [&'static str],
+    /// Those of the many small tools between them, none where every owner has a full one. A build
+    /// runs some sixty, and in full colors they turned each of its peaks into confetti.
+    pub(super) quiet: &'static [&'static str],
+}
+
+impl Colors {
+    const fn count(self) -> usize {
+        self.full.len() + self.quiet.len()
+    }
+
+    fn at(self, place: usize) -> &'static str {
+        let quiet = place.checked_sub(self.full.len());
+        quiet.map_or_else(|| self.full[place], |quiet| self.quiet[quiet])
+    }
+
+    fn place(self, color: &str) -> Option<usize> {
+        (0..self.count()).find(|place| self.at(*place) == color)
+    }
+
+    const fn full_places(self) -> Range<usize> {
+        0..self.full.len()
+    }
+
+    const fn quiet_places(self) -> Range<usize> {
+        self.full.len()..self.count()
+    }
+
+    fn is_quiet(self, place: usize) -> bool {
+        self.quiet_places().contains(&place)
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct Palette {
-    colors: &'static [&'static str],
+    colors: Colors,
     owners: BTreeMap<AppKeyed, OwnColor>,
     /// How many times colors were given out.
     turns: u64,
@@ -95,6 +147,8 @@ struct View {
     /// The least sum of each stack's owners that its graph names.
     named: Vec<f64>,
     keys: BTreeSet<AppKeyed>,
+    /// Those that lead a graph, and those the user opens by an icon of their own.
+    leading: BTreeSet<AppKeyed>,
 }
 
 impl View {
@@ -111,9 +165,18 @@ impl View {
             sums.sort_by(|left, right| right.total_cmp(left));
             sums.get(NAMED - 1).copied().unwrap_or(0.0)
         });
+        let leading = stacks.iter().flat_map(|stack| {
+            let all: f64 = stack.iter().map(|layer| layer.sum).sum();
+            let leads = move |layer: &&Layer| {
+                let much = layer.share >= LEADS_HEIGHT && layer.sum >= all * LEADS_SUM;
+                much || layer.owner.0 == KeyKind::Bundle
+            };
+            stack.iter().filter(leads).map(|layer| layer.owner.clone())
+        });
         Self {
             keys: keys.collect(),
             named: named.collect(),
+            leading: leading.collect(),
             stacks,
         }
     }
@@ -124,15 +187,25 @@ impl View {
 struct OwnColor {
     /// Its place in the palette.
     place: usize,
+    /// The place it has from the next run on, none where that is the one it has. This run keeps the
+    /// one it drew, since a change would repaint what is in view.
+    next: Option<usize>,
     /// The share of a graph the owner had at its largest, which fades while it draws less.
     size: f64,
     /// The turn a graph last drew the owner in, zero where none has since the app started.
     drawn: u64,
 }
 
+impl OwnColor {
+    /// The place of its color and that of the one it has from the next run on.
+    fn places(&self) -> impl Iterator<Item = usize> {
+        std::iter::once(self.place).chain(self.next)
+    }
+}
+
 impl Palette {
-    pub(super) fn of(colors: &'static [&'static str]) -> Self {
-        assert!(!colors.is_empty());
+    pub(super) fn of(colors: Colors) -> Self {
+        assert!(!colors.full.is_empty());
         Self {
             colors,
             owners: BTreeMap::new(),
@@ -143,26 +216,36 @@ impl Palette {
     /// The color of `owner`, none for one that no graph ever drew.
     pub(super) fn color(&self, owner: (KeyKind, &[u8])) -> Option<&'static str> {
         let colored = self.owners.get(&app_known(owner))?;
-        Some(self.colors[colored.place])
+        Some(self.colors.at(colored.place))
     }
 
-    /// The owners remembered, each with its color and its size.
+    /// The owners remembered, each with the color the next run has for it and its size.
     pub(super) fn owned(&self) -> impl Iterator<Item = (&AppKeyed, &'static str, f64)> {
         let owners = self.owners.iter();
-        owners.map(|(owner, colored)| (owner, self.colors[colored.place], colored.size))
+        owners.map(|(owner, colored)| {
+            let place = colored.next.unwrap_or(colored.place);
+            (owner, self.colors.at(place), colored.size)
+        })
     }
 
-    /// Gives `owner` the color and the size it had in an earlier run, unless the color is none of
-    /// these or the owner has one.
+    /// Gives `owner` the color and the size it had in an earlier run, unless the owner has one. A
+    /// color that is none of these is of another Flightdeck. A large owner of one has the full
+    /// color here that shows least, and a small one waits until it is drawn.
     pub(super) fn own(&mut self, owner: &AppKeyed, (color, size): (&str, f64)) {
-        let place = self.colors.iter().position(|own| *own == color);
+        let key = app_known((owner.0, &owner.1));
+        let place = self.colors.place(color).or_else(|| {
+            (size >= LED_HEIGHT).then(|| {
+                let weights = self.give_weights(&key, &View::of(&[]));
+                lightest(&weights, self.colors.full_places())
+            })
+        });
         if let Some(place) = place.filter(|_| self.owners.len() < OWNERS_MAX) {
             let colored = OwnColor {
                 place,
+                next: None,
                 size,
                 drawn: 0,
             };
-            let key = app_known((owner.0, &owner.1));
             self.owners.entry(key).or_insert(colored);
         }
     }
@@ -195,13 +278,14 @@ impl Palette {
                 }
             }
         }
+        self.give_next(&view);
         self.give_forgets();
     }
 
     /// Takes the color of an earlier run from each owner the graph of `stack` names, those of at
     /// least the sum `named`, the smallest first, that shares it with a larger one named there
     /// while another color weighs much less. One this run has drawn keeps its color, whoever shares
-    /// it.
+    /// it, and so does one of a quiet color, whose repainting would tell a reader nothing.
     fn give_apart(&mut self, (stack, named): (&[Layer], f64), view: &View) {
         let known = stack.iter().filter(|layer| layer.sum >= named);
         let known = known.filter_map(|layer| {
@@ -214,17 +298,17 @@ impl Palette {
             let mut larger = known[index + 1..].iter();
             let shared =
                 larger.any(|(other, owner, _)| other != key && owner.place == colored.place);
-            if !shared || colored.drawn > 0 {
+            if !shared || colored.drawn > 0 || self.colors.is_quiet(colored.place) {
                 continue;
             }
 
             self.owners.remove(*key);
             let weights = self.give_weights(key, view);
-            let least = weights.iter().map(|(weight, _)| *weight);
-            let least = least.fold(f64::INFINITY, f64::min);
-            if least >= weights[colored.place].0 * WEIGHT_BETTER {
-                self.owners.insert((*key).clone(), *colored);
-            }
+            let least = lightest(&weights, self.colors.full_places());
+            let better = weights[least].0 < weights[colored.place].0 * WEIGHT_BETTER;
+            let place = if better { least } else { colored.place };
+            self.owners
+                .insert((*key).clone(), OwnColor { place, ..*colored });
         }
     }
 
@@ -233,46 +317,69 @@ impl Palette {
             return;
         }
 
-        let weights = self.give_weights(&layer.owner, view);
-        let place = (0..self.colors.len()).min_by(|&left, &right| {
-            let (left, right) = (weights[left], weights[right]);
-            left.0.total_cmp(&right.0).then(left.1.cmp(&right.1))
-        });
-        let Some(place) = place else {
-            unreachable!("a palette has colors");
+        let leads = view.leading.contains(&layer.owner);
+        let places = if leads || self.colors.quiet.is_empty() {
+            self.colors.full_places()
+        } else {
+            self.colors.quiet_places()
         };
         let colored = OwnColor {
-            place,
+            place: lightest(&self.give_weights(&layer.owner, view), places),
+            next: None,
             size: layer.share,
             drawn: self.turns,
         };
         self.owners.insert(layer.owner.clone(), colored);
     }
 
+    /// Has each owner of a quiet color that leads a graph have a full one from the next run on.
+    fn give_next(&mut self, view: &View) {
+        for owner in &view.leading {
+            let colored = self.owners.get(owner);
+            let waits = colored.is_some_and(|colored| {
+                self.colors.is_quiet(colored.place) && colored.next.is_none()
+            });
+            if !waits {
+                continue;
+            }
+
+            let weights = self.give_weights(owner, view);
+            let next = lightest(&weights, self.colors.full_places());
+            if let Some(colored) = self.owners.get_mut(owner) {
+                colored.next = Some(next);
+            }
+        }
+    }
+
     /// What each color weighs to a newcomer known by `newcomer`, and how many owners it has.
     fn give_weights(&self, newcomer: &AppKeyed, view: &View) -> Vec<(f64, usize)> {
-        let mut weights = vec![(0.0, 0); self.colors.len()];
+        let mut weights = vec![(0.0, 0); self.colors.count()];
         for (key, colored) in &self.owners {
-            if !view.keys.contains(key) {
-                weights[colored.place].0 += colored.size * WEIGHT_RESTING;
+            for place in colored.places() {
+                if !view.keys.contains(key) {
+                    weights[place].0 += colored.size * WEIGHT_RESTING;
+                }
+                weights[place].1 += 1;
             }
-            weights[colored.place].1 += 1;
         }
         for (stack, named) in view.stacks.iter().zip(&view.named) {
             let joins = stack.iter().any(|layer| layer.owner == *newcomer);
-            for (place, layer) in stack.iter().enumerate() {
+            for (index, layer) in stack.iter().enumerate() {
                 let Some(colored) = self.owners.get(&layer.owner) else {
                     continue;
                 };
-                let under = place.checked_sub(1).and_then(|under| stack.get(under));
-                let beside = [under, stack.get(place + 1)];
+                let under = index.checked_sub(1).and_then(|under| stack.get(under));
+                let beside = [under, stack.get(index + 1)];
                 let mut beside = beside.into_iter().flatten();
-                weights[colored.place].0 += layer.share.max(WEIGHT_MIN);
+                let mut weight = layer.share.max(WEIGHT_MIN);
                 if joins && layer.sum >= *named {
-                    weights[colored.place].0 += WEIGHT_NAMED;
+                    weight += WEIGHT_NAMED;
                 }
                 if beside.any(|layer| layer.owner == *newcomer) {
-                    weights[colored.place].0 += WEIGHT_BESIDE;
+                    weight += WEIGHT_BESIDE;
+                }
+                for place in colored.places() {
+                    weights[place].0 += weight;
                 }
             }
         }
@@ -297,6 +404,19 @@ impl Palette {
             self.owners.remove(&owner);
         }
     }
+}
+
+/// The one of `places` whose color weighs least, and of those that weigh the same the one that
+/// fewest owners have.
+fn lightest(weights: &[(f64, usize)], places: Range<usize>) -> usize {
+    let least = places.min_by(|&left, &right| {
+        let (left, right) = (weights[left], weights[right]);
+        left.0.total_cmp(&right.0).then(left.1.cmp(&right.1))
+    });
+    let Some(least) = least else {
+        unreachable!("a palette has colors of each kind it gives out");
+    };
+    least
 }
 
 #[cfg(test)]

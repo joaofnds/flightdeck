@@ -13,11 +13,11 @@ use crate::charts::cores::CoreLevel;
 use crate::live_graph_readings::{MacReading, Units};
 use crate::live_graphs::{CORE_READING, Drawing, Graph, Graphs, NamedReading, Stand};
 
-/// The colors of a graph's lines, the first the one to read first. Color on a board names an App,
-/// so a graph of the Mac's parts takes none.
-const PLAIN: [&str; 3] = ["#eef0f4", "#9aa1af", "#666d7b"];
-/// The colors of what comes in and what goes out, steel blues which no App has.
-const DIRECTIONS: [&str; 2] = ["#8fc3f5", "#5480ab"];
+/// The colors of a graph's lines, the first the one to read first. A graph of the whole Mac draws
+/// no App, so its hues can't be taken for one.
+const PLAIN: [&str; 3] = ["#7ab0f5", "#86c98c", "#b48ad8"];
+/// The colors of what comes in and what goes out.
+const DIRECTIONS: [&str; 2] = ["#7ab0f5", "#b48ad8"];
 /// The colors of a stack's layers from its lowest up, as its parts come in a description. The
 /// third is warm, so that a thin layer between two blues is still found.
 const LAYERS: [&str; 4] = ["#6296cc", "#3f6389", "#e3b341", "#3b4351"];

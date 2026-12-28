@@ -6,19 +6,19 @@ use num_traits::ToPrimitive;
 use crate::live_board_format::{Format, decimal_bytes, hundredths, number, whole};
 use crate::live_projection::{BoardApp, TableList};
 
-/// The colors of a board. Color names an App or a direction, so the board itself takes none.
+/// The colors of a board. Color is for what was read, so the board itself takes none.
 pub(crate) mod ink {
-    pub(crate) const WINDOW: u32 = 0x0014_1518;
-    pub(crate) const MODULE: u32 = 0x001d_1f23;
-    pub(crate) const RAISED: u32 = 0x0028_2a30;
-    pub(crate) const SELECTED: u32 = 0x0034_373f;
-    pub(crate) const HAIRLINE: u32 = 0x002b_2e34;
-    pub(crate) const EDGE: u32 = 0x003b_3f48;
+    pub(crate) const WINDOW: u32 = 0x000b_0d11;
+    pub(crate) const MODULE: u32 = 0x0014_161b;
+    pub(crate) const RAISED: u32 = 0x001f_2229;
+    pub(crate) const SELECTED: u32 = 0x002b_2f38;
+    pub(crate) const HAIRLINE: u32 = 0x0023_262d;
+    pub(crate) const EDGE: u32 = 0x0034_3841;
     pub(crate) const TEXT: u32 = 0x00f1_f2f5;
     pub(crate) const VALUE: u32 = 0x00c3_c7d0;
     pub(crate) const LABEL: u32 = 0x0097_9ca8;
     pub(crate) const LIVE: u32 = 0x004c_c38a;
-    pub(crate) const OTHER_APPS: u32 = 0x006d_7380;
+    pub(crate) const OTHER_APPS: u32 = 0x0070_737a;
     pub(crate) const REST_OF_MAC: u32 = 0x0045_4a55;
 
     /// The clearest color that looks as `ink` over the window's own, so what lies under it shows
