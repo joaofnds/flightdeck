@@ -179,6 +179,12 @@ desktop-files files: sweep
     cargo build --locked -p collector --bin collector --bin recording_build
     cargo run --locked --manifest-path desktop/Cargo.toml -- --files {{files}}
 
+# Measure the Settings recorder with both private histories and six controlled bursts.
+descriptor-cpu: sweep
+    cargo build --locked --release -p collector --features incident-probe --bin collector --bin recording_build
+    cargo build --locked --release --manifest-path desktop/Cargo.toml --bin flightdeck --bin flightctl
+    "${CARGO_TARGET_DIR:-target}/release/flightctl" --descriptor-trial cpu --command page
+
 # Inspect the probe-only recording during capture and after both processes exit.
 # desktop-test rebuilds the ordinary helpers before the rest of the suite.
 descriptor-check: sweep

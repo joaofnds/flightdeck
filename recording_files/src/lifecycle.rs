@@ -171,6 +171,20 @@ impl Recording {
             return Err(StartRefusal::DirectoryRefused);
         }
 
+        Self::create_fresh(path)
+    }
+
+    /// The headless CPU trial needs the ordinary Settings layout. It must
+    /// never append modeled activity to a directory it did not create.
+    #[cfg(feature = "fixtures")]
+    pub fn create_history_trial(path: &Path) -> Result<Self, StartRefusal> {
+        if !crate::read::incident::history_trial(path) {
+            return Err(StartRefusal::DirectoryRefused);
+        }
+        Self::create_fresh(path)
+    }
+
+    fn create_fresh(path: &Path) -> Result<Self, StartRefusal> {
         std::fs::DirBuilder::new().mode(0o700).create(path)?;
         let root = Directory::open(path).map_err(|_| StartRefusal::DirectoryRefused)?;
         Self::create_empty(path, root)

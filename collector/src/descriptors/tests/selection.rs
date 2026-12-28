@@ -279,3 +279,113 @@ fn the_handoff_refuses_a_torn_or_oversized_sample() {
     let error = samples.read(&mut bytes.as_slice()).unwrap_err();
     assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
 }
+
+#[cfg(feature = "incident-probe")]
+#[test]
+fn modeled_lifetimes_rotate_without_ever_targeting_a_synthetic_pid_or_a_replacement() {
+    // Occupy the first candidate PID range, then replace the chosen child.
+    use crate::descriptors::stream::{Encoder, Samples};
+    let sibling = ProcessIdentity {
+        pid: 50_123,
+        unique_id: 401,
+        ..FIRST
+    };
+    let replacement = ProcessIdentity {
+        unique_id: 402,
+        ..FIRST
+    };
+    let mut samples = Samples::empty();
+    let mut bytes = Encoder::buffer();
+    let mut handoff = |tick, holder| {
+        let (position, sample) = sample_enrolled(&[Ok(holder), Ok(sibling)], tick);
+        Encoder::new(position.boot, None)
+            .encode(position, &sample, &mut bytes)
+            .unwrap();
+        samples.read(&mut bytes.as_slice()).unwrap().unwrap();
+        let calls = crate::allocator_count::allocator_calls_in(|| {
+            samples
+                .model(NonZeroU64::new(FIRST.unique_id).unwrap())
+                .unwrap();
+        });
+        assert_eq!(calls, 0);
+        let rows = samples.rows();
+        assert_eq!(rows[..2], [holder, sibling]);
+        assert_eq!(samples.target(&sibling), sibling);
+        assert!(rows.windows(2).all(|pair| pair[0].pid < pair[1].pid));
+        assert!(rows[2..].iter().all(|row| samples.target(row) == FIRST));
+        rows[2..].to_vec()
+    };
+    // At the 66th replacement, the fourteen slots wrap past the last PID.
+    let before = handoff(66, FIRST);
+    let after = handoff(67, FIRST);
+    assert_eq!(before.len(), 915);
+    assert_eq!(after.len(), 915);
+    assert_eq!(before[9..910], after[9..910]);
+    assert_eq!(
+        before
+            .iter()
+            .zip(after)
+            .filter(|(old, new)| **old != *new)
+            .count(),
+        14
+    );
+    assert!(handoff(68, replacement).is_empty());
+}
+
+#[cfg(feature = "incident-probe")]
+#[test]
+fn benchmark_readback_requires_both_archives_every_tick_and_the_expected_list_sizes() {
+    // Save 915 independently constructed identities with measured empty lists.
+    use super::{Source, place_of, saved::now};
+    use crate::descriptors::stream::check_models;
+    use recording_files::lifecycle::sensitive::descriptors::Store;
+    use recording_files::lifecycle::sensitive::descriptors::minutes::{
+        Interval, Observation, Sample,
+    };
+    use recording_files::retention::RetentionPeriod;
+    let parent = history_directory("model-audit");
+    let period = RetentionPeriod::DEFAULT;
+    let mut stores = [Source::Files, Source::Network].map(|source| {
+        Store::enable_in(&parent, source, &now(), period).unwrap();
+        Store::resume_in(&parent, source, &now(), period)
+            .unwrap()
+            .unwrap()
+    });
+    let (position, second) = sample_enrolled(&[Ok(FIRST)], 5);
+    let processes: Vec<_> = (0..915)
+        .map(|i| Observation {
+            // Four rotations of fourteen have reached the first 56 slots.
+            identity: ProcessIdentity {
+                pid: 50_000 + i,
+                unique_id: (1 << 59) + u64::try_from(i).unwrap() + if i < 56 { 915 } else { 0 },
+                pid_version: if i < 56 { 2 } else { 1 },
+                start_awake_ns: if i < 56 { 2 } else { 1 },
+            },
+            coverage: crate::descriptors::Coverage::default(),
+            count: 0,
+            rows: &[],
+        })
+        .collect();
+    let at = second.tick.continuous_ns;
+    let samples = [Sample {
+        place: place_of(position, &second).unwrap(),
+        sampled_ns: at,
+        interval: Interval {
+            first_ns: at,
+            last_ns: at,
+        },
+        processes: &processes,
+    }];
+    for store in &mut stores {
+        let enrollment = store.enroll_minutes().unwrap();
+        store.save_minute(&enrollment, &now(), &samples).unwrap();
+    }
+    drop(stores);
+    let audit = |ticks, counts| check_models(&parent, &now(), ticks, &[FIRST.pid], counts);
+    assert_eq!(audit(5, [0, 0]).unwrap(), [(samples[0].place, at)]);
+    assert!(audit(6, [0, 0]).is_err());
+    assert!(audit(5, [1, 0]).is_err());
+    assert!(audit(5, [0, 1]).is_err());
+    Store::disable_in(&parent, Source::Network).unwrap();
+    assert!(audit(5, [0, 0]).is_err());
+}

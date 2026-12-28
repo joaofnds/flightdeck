@@ -39,6 +39,8 @@ use recording_files::second::Second;
 
 use crate::stop;
 
+#[cfg(feature = "incident-probe")]
+mod benchmark;
 mod checkpoint;
 mod deadline;
 #[cfg(feature = "incident-probe")]
@@ -113,6 +115,20 @@ fn record(
         }
         None
     };
+    #[cfg(feature = "incident-probe")]
+    if let Some(workload) = options.benchmark {
+        let worker = started
+            .acquisition
+            .descriptors
+            .as_ref()
+            .ok_or(io::ErrorKind::NotFound)?;
+        started.acquisition.benchmark = Some(benchmark::Trial::start(
+            &mut started.collector,
+            started.recording.trial_directory(),
+            workload,
+            worker.worker_pid(),
+        )?);
+    }
     record_started(
         started,
         timebase,
@@ -184,9 +200,7 @@ fn record_started(
     acquisition.report(&mut *out, &collector, timebase, marks)?;
     out.submit();
     #[cfg(any(test, feature = "incident-probe"))]
-    if let Some(probe) = acquisition.probe {
-        probe.report()?;
-    }
+    acquisition.finish_probes()?;
     Ok(())
 }
 
@@ -243,7 +257,7 @@ fn run_start(
     let probe_configured = false;
     let path = options.path.as_path();
     let isolation = options.isolation(probe_configured);
-    let recording = recording_open(path, isolation).map_err(recording_error)?;
+    let recording = options.open_recording(isolation).map_err(recording_error)?;
     let first_marker = run_report::marker_child().map(|marker| marker.pid);
     let mut meter = Meter::default();
     #[cfg(feature = "incident-probe")]
@@ -396,6 +410,9 @@ fn run_builder(path: &Path) -> io::Result<ChildBuild> {
         &program,
         collector::recording::BUILD,
         BUILD_DEADLINE,
+        #[cfg(feature = "incident-probe")]
+        benchmark::builder_stopped,
+        #[cfg(not(feature = "incident-probe"))]
         stop::Stop::requested,
     )
 }
@@ -449,6 +466,8 @@ fn input_watch(#[cfg(feature = "incident-probe")] mut controlled: bool) {
 
 /// What the acquisition thread keeps from tick to tick.
 struct Acquisition {
+    #[cfg(feature = "incident-probe")]
+    benchmark: Option<benchmark::Trial>,
     #[cfg(any(test, feature = "incident-probe"))]
     probe: Option<incident::Probe>,
     #[cfg(feature = "incident-probe")]
@@ -491,6 +510,18 @@ struct TickRecorded {
 }
 
 impl Acquisition {
+    #[cfg(any(test, feature = "incident-probe"))]
+    fn finish_probes(self) -> io::Result<()> {
+        if let Some(probe) = self.probe {
+            probe.report()?;
+        }
+        #[cfg(feature = "incident-probe")]
+        if let Some(trial) = self.benchmark {
+            trial.finish()?;
+        }
+        Ok(())
+    }
+
     /// The acquisition of `collector`, whose start charged `meter`, in the process
     /// `recording_pid`, into a recording opened as `isolation` asks.
     /// Only a trial records exit evidence, since only a trial's recording is fresh and private.
@@ -516,6 +547,8 @@ impl Acquisition {
             events: None,
             #[cfg(feature = "incident-probe")]
             descriptors: None,
+            #[cfg(feature = "incident-probe")]
+            benchmark: None,
             second: Second::new(),
             meter,
             whole: None,
@@ -642,6 +675,14 @@ impl Acquisition {
         if REPLAY.swap(false, Ordering::Relaxed) {
             collector.replay_history_burst()?;
         }
+        #[cfg(feature = "incident-probe")]
+        if let Some(target) = self
+            .benchmark
+            .as_ref()
+            .and_then(|trial| trial.workload.target(tick))
+        {
+            collector.arm_history_burst(tick, target);
+        }
         let mut times = self.record_read(collector, timebase, tick)?;
         timing.read_end = (timing.now)();
         times.wall_ns = wall_due(&times, timebase.nanoseconds(schedule.deadline(tick))?);
@@ -654,6 +695,10 @@ impl Acquisition {
             next_deadline: schedule.deadline(tick.strict_add(1)),
         };
         self.record_append(collector, appender, checkpoints, due, &times, &mut timing)?;
+        #[cfg(feature = "incident-probe")]
+        if let Some(trial) = &mut self.benchmark {
+            trial.submitted(collector, tick, times.wall_ns)?;
+        }
         #[cfg(any(test, feature = "incident-probe"))]
         if let Some(probe) = &mut self.probe {
             probe.converted(tick, self.fill.exit_cpu().iter().map(Into::into));
@@ -1151,9 +1196,19 @@ pub struct FilesOptions {
     events: Events,
     #[cfg(feature = "incident-probe")]
     descriptors: Option<descriptors::Request>,
+    #[cfg(feature = "incident-probe")]
+    benchmark: Option<collector::benchmark::Workload>,
 }
 
 impl FilesOptions {
+    fn open_recording(&self, isolation: Isolation) -> Result<Recording, StartRefusal> {
+        #[cfg(feature = "incident-probe")]
+        if self.benchmark.is_some() {
+            return Recording::create_history_trial(&self.path);
+        }
+        recording_open(&self.path, isolation)
+    }
+
     // Keep Settings grants and the ordinary appender on their resumable
     // path. Only the event stream uses the trial writer and its page limit.
     #[cfg(feature = "incident-probe")]
@@ -1179,7 +1234,22 @@ impl FilesOptions {
     }
 
     #[cfg(feature = "incident-probe")]
-    fn with_descriptors(mut self, flush: Option<u8>) -> Result<Self, String> {
+    fn with_descriptors(mut self, flush: Option<u8>, cpu: Option<&str>) -> Result<Self, String> {
+        if let Some(spec) = cpu {
+            if !self.history_journal() || self.seconds.is_some() || flush.is_some() {
+                return Err(files_usage());
+            }
+            let (mode, holder) = spec.split_once(':').ok_or_else(files_usage)?;
+            self.benchmark = Some(match mode {
+                "full" => collector::benchmark::Workload::Full,
+                "smoke" => collector::benchmark::Workload::Smoke,
+                _ => return Err(files_usage()),
+            });
+            self.descriptors
+                .as_mut()
+                .ok_or_else(files_usage)?
+                .model_holder = Some(holder.parse().map_err(|_| files_usage())?);
+        }
         if let Some(request) = &mut self.descriptors {
             if request.trial() {
                 if !matches!(self.seconds, Some(1..=599)) {
@@ -1213,9 +1283,7 @@ pub fn options(arguments: &[String]) -> Result<FilesOptions, String> {
     let mut trial_network = false;
     let mut events = Events::Inline;
     #[cfg(feature = "incident-probe")]
-    let mut descriptors = None;
-    #[cfg(feature = "incident-probe")]
-    let mut flush = None;
+    let (mut descriptors, mut flush, mut cpu) = (None, None, None);
     let mut words = arguments.iter();
     for _word in 0..arguments.len() {
         let Some(flag) = words.next() else {
@@ -1232,6 +1300,10 @@ pub fn options(arguments: &[String]) -> Result<FilesOptions, String> {
             "--until-input-ends" if !until_input_ends => until_input_ends = true,
             "--trial-exit-cpu" if !trial_exit_cpu => trial_exit_cpu = true,
             "--trial-network" if !trial_network => trial_network = true,
+            #[cfg(feature = "incident-probe")]
+            "--trial-cpu" if cpu.is_none() => {
+                cpu = Some(words.next().ok_or_else(usage)?.as_str());
+            }
             #[cfg(feature = "incident-probe")]
             "--trial-flush-ticks" if flush.is_none() => {
                 let Some(ticks @ 1..=60) = words.next().and_then(|n| n.parse::<u8>().ok()) else {
@@ -1265,9 +1337,11 @@ pub fn options(arguments: &[String]) -> Result<FilesOptions, String> {
         events,
         #[cfg(feature = "incident-probe")]
         descriptors,
+        #[cfg(feature = "incident-probe")]
+        benchmark: None,
     };
     #[cfg(feature = "incident-probe")]
-    let options = options.with_descriptors(flush)?;
+    let options = options.with_descriptors(flush, cpu)?;
     Ok(options)
 }
 
@@ -1276,7 +1350,7 @@ fn files_usage() -> String {
         " [--trial-events] [--trial-descriptors files|network|both \
             all|KERNEL_ID|children:KERNEL_ID \
             [--trial-flush-ticks 1..60]] [--process-history all|children:KERNEL_ID \
-            [--trial-flush-ticks 1..60]]"
+            [--trial-flush-ticks 1..60] [--trial-cpu smoke:KERNEL_ID|full:KERNEL_ID]]"
     } else {
         ""
     };

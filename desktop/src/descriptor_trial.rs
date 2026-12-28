@@ -102,7 +102,7 @@ pub(crate) enum Recorder {
 pub(crate) struct Recorded {
     pub path: PathBuf,
     pub pid: i32,
-    id: u64,
+    pub id: u64,
     pub key: String,
     pub opened: Option<Opened>,
 }
@@ -776,9 +776,9 @@ fn child_hold() -> io::Result<()> {
     if std::env::var_os(scratch::RETAIN).is_some() || !control.peer_addr()?.is_unnamed() {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
-    // The Settings check holds both children through a real minute cut
-    // and a recorder restart. Closing the parent socket still ends the wait.
-    control.set_read_timeout(Some(Duration::from_secs(120)))?;
+    // The CPU trial holds three children through 330 ticks and a restart.
+    // Closing the parent socket still ends the wait immediately.
+    control.set_read_timeout(Some(Duration::from_secs(420)))?;
     control.set_write_timeout(Some(WITHIN))?;
     let root = scratch::directory();
     let file = File::create_new(root.join("trial-file"))?;
@@ -796,6 +796,20 @@ fn child_hold() -> io::Result<()> {
         let mut command = [0];
         if control.read(&mut command)? == 0 {
             break;
+        }
+        if command == *b"M" && index == 0 {
+            // Keep the connected pair but remove the listener. The eight
+            // extra files bring the holder to thirteen file-side entries.
+            drop(listener);
+            let mut files = Vec::with_capacity(8);
+            for slot in 0..8 {
+                files.push(File::create_new(root.join(format!("held-{slot}")))?);
+            }
+            control.write_all(b"r")?;
+            if control.read(&mut command)? != 0 {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            return Ok(());
         }
         if command == *b"?" || command == *b"=" {
             let mut opened = Opened::held(&file, &local, &listener, &client, &server, &pairs)?;

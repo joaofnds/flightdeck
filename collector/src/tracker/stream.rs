@@ -161,6 +161,11 @@ impl Capture {
         self.interval.through
     }
 
+    #[cfg(any(test, feature = "incident-probe"))]
+    pub(super) fn observed(&self) -> u64 {
+        self.interval.through - self.interval.before
+    }
+
     // Only the reader can acknowledge a number, after the callback returns.
     // A name in a partial block needs protection even before the sample ends.
     pub(crate) fn unread_programs(&self) -> impl Iterator<Item = u32> + '_ {

@@ -9,6 +9,10 @@ use crate::live_launch;
 use serde_json::{Value, json};
 use std::time::{Duration, SystemTime};
 
+#[path = "control_history_benchmark.rs"]
+mod benchmark;
+#[path = "control_history_budget.rs"]
+mod budget;
 #[path = "control_history_overflow.rs"]
 mod overflow;
 #[path = "control_history_renewal.rs"]
@@ -44,6 +48,8 @@ struct Hold {
 
 pub(super) fn run(mode: &str) -> Result<Option<String>, String> {
     let trial: fn() -> Result<String, String> = match mode {
+        "cpu" => || benchmark::run(collector::benchmark::Workload::Full),
+        "cpu-smoke" => || benchmark::run(collector::benchmark::Workload::Smoke),
         "overflow" => overflow::run,
         "renew-files" => || renewal::run(Source::Files),
         "renew-network" => || renewal::run(Source::Network),
@@ -362,10 +368,17 @@ fn remaining_history(
 }
 
 fn open(session: &Session<'_>) -> Result<Pages, String> {
+    open_with(session, None)
+}
+
+fn open_with(
+    session: &Session<'_>,
+    cpu: Option<(collector::benchmark::Workload, u64)>,
+) -> Result<Pages, String> {
     let context = TestAppContext::single();
     let (commands, receiver) = command_channel();
     let recording = session.children[0].path.clone();
-    context.update(|cx| live_launch::install_history_trial(&recording, session.parent, cx))?;
+    context.update(|cx| live_launch::install_history_trial(&recording, session.parent, cpu, cx))?;
     context
         .update(|cx| {
             cx.open_window(WindowOptions::default(), |_, cx| {

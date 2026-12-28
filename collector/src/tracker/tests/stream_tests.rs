@@ -34,6 +34,106 @@ fn following(count: usize) -> (Tracker, Blocks) {
 }
 
 #[test]
+fn a_history_burst_counts_only_this_interval_even_when_the_sample_is_full() {
+    // Drop one exec from each sample. The second interval needs four more events,
+    // including the start of the next process, to reach six.
+    let (mut tracker, mut blocks) = following(2);
+    tracker.set_event_room(1);
+    execs(&mut tracker, 2);
+    tracker.end_interval().unwrap();
+    tracker.drain_observations().for_each(drop);
+    blocks.try_read(|_, _| ()).unwrap().unwrap();
+    let before = tracker.counts();
+    execs(&mut tracker, 2);
+
+    let calls = crate::allocator_count::allocator_calls_in(|| {
+        assert_eq!(tracker.fill_history_burst(5, 6).unwrap(), 4);
+    });
+
+    assert_eq!(calls, 0);
+    let interval = tracker.end_interval().unwrap().unwrap();
+    assert_eq!(interval.before, 2);
+    assert_eq!(interval.through, 8);
+    let dropped = tracker.counts().since(&before);
+    assert_eq!(dropped.dropped_starts, 2);
+    assert_eq!(dropped.dropped_execs, 2);
+    assert_eq!(dropped.dropped_exits, 1);
+    let mut events = Vec::new();
+    blocks
+        .try_read(|_, records| {
+            records
+                .visit(|item| events.push((EventKind::of(&item.event), item.identity.pid)))
+                .unwrap();
+        })
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        events.as_slice(),
+        [
+            (EventKind::Exec, 1),
+            (EventKind::Exec, 2),
+            (EventKind::Start, 70_000),
+            (EventKind::Exec, 70_000),
+            (EventKind::Exit, 70_000),
+            (EventKind::Start, 70_001),
+        ]
+    ));
+}
+
+#[test]
+fn a_history_burst_reuses_a_pid_with_a_fresh_creation() {
+    // Stop just after the second exec of PID 70,000. Delay the reader until the cut.
+    const EVENTS: usize = 30_000 * 3 + 2;
+    let count = EVENTS.div_ceil(BLOCK_EVENTS);
+    let (mut tracker, mut blocks) = following(count);
+
+    let calls = crate::allocator_count::allocator_calls_in(|| {
+        let target = crate::u64_from_usize(EVENTS);
+        assert_eq!(tracker.fill_history_burst(2, target).unwrap(), target);
+        assert_eq!(tracker.end_interval().unwrap().unwrap().through, target);
+    });
+
+    assert_eq!(calls, 0);
+    let mut programs = Vec::new();
+    for _ in 0..count {
+        blocks
+            .try_read(|_, records| {
+                records
+                    .visit(|item| {
+                        if item.identity.pid == 70_000
+                            && let EventCreation::Program(
+                                ProcessIdentity::Unavailable {
+                                    creation: Some(creation),
+                                    ..
+                                },
+                                _,
+                            ) = item.identity.creation
+                        {
+                            programs.push((creation.unique_id, creation.pid_version));
+                        }
+                    })
+                    .unwrap();
+            })
+            .unwrap()
+            .unwrap();
+    }
+    let first = (1_u64 << 60) + 200_000;
+    let next = first + 30_000;
+    assert_eq!(programs, [(first, 1), (first, 2), (next, 1), (next, 2)]);
+}
+
+#[test]
+fn a_history_burst_never_discards_activity_to_meet_its_target() {
+    // A native prefix exceeding the requested count invalidates the run.
+    let (mut tracker, _blocks) = following(1);
+    execs(&mut tracker, 3);
+
+    assert!(tracker.fill_history_burst(1, 2).is_err());
+    assert_eq!(tracker.fill_history_burst(1, 3).unwrap(), 0);
+    assert_eq!(tracker.end_interval().unwrap().unwrap().through, 3);
+}
+
+#[test]
 fn each_reader_keeps_the_names_it_still_needs() {
     // One block holds the first name. Only the sample gets the second.
     let (mut tracker, mut blocks) = following(1);

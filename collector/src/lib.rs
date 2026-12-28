@@ -1,4 +1,6 @@
 pub mod battery;
+#[cfg(any(test, feature = "incident-probe"))]
+pub mod benchmark;
 pub mod clock;
 pub mod clock_states;
 pub mod coalitions;

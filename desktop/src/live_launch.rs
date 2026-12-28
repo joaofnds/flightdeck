@@ -41,7 +41,7 @@ pub use collection::{
 };
 #[cfg(feature = "automation")]
 pub(crate) use collection::{
-    collector_pid, history_tick, process_history_enabled, replay_history_burst,
+    collector_pid, history_quit, history_tick, process_history_enabled, replay_history_burst,
 };
 pub(crate) use menu_bar::{
     choice as menu_bar_choice, choose as menu_bar_choose, pick_color as menu_bar_pick_color,
@@ -419,6 +419,7 @@ fn prepare(
 pub(crate) fn install_history_trial(
     recording: &std::path::Path,
     parent: u64,
+    cpu: Option<(collector::benchmark::Workload, u64)>,
     cx: &mut App,
 ) -> Result<(), String> {
     let path = recording.to_str().ok_or("invalid trial path")?;
@@ -426,7 +427,7 @@ pub(crate) fn install_history_trial(
     let options = Options::parse_arguments(&arguments).map_err(|error| error.to_string())?;
     let (mut installed, _) = prepare(&options, std::env::var_os("HOME").as_deref())
         .map_err(|error| error.to_string())?;
-    installed.collector.history = Some(recording_process::HistoryScope::Children(parent));
+    installed.collector.history = Some(recording_process::HistoryScope::Children(parent, cpu));
     collection::install(installed.collector, cx);
     Ok(())
 }

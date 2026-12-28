@@ -37,7 +37,13 @@ impl Slot {
         }
     }
 
-    fn observe(&mut self, history: &mut History, sampled: u64, scope: &Scope) -> io::Result<()> {
+    fn observe(
+        &mut self,
+        history: &mut History,
+        sampled: u64,
+        scope: &Scope,
+        target: impl Fn(&ProcessIdentity) -> ProcessIdentity,
+    ) -> io::Result<()> {
         let timebase = history.timebase;
         let verifier = Verifier::new();
         let mut previous = 0;
@@ -55,7 +61,7 @@ impl Slot {
                 Pending::at(history.files.len(), 0..0),
                 Pending::at(history.network.len(), 0..0),
             ];
-            let row = history.scan(identity, sampled, lists, |process| {
+            let row = history.scan(target(&identity), sampled, lists, |process| {
                 verifier.verify(&process)?;
                 if check_start {
                     check_start = false;
@@ -67,10 +73,11 @@ impl Slot {
                 }
                 Ok(())
             });
-            if let Some(row) = row {
+            if let Some(mut row) = row {
                 if self.rows.len() == PROCESSES_MAX {
                     return Err(io::ErrorKind::OutOfMemory.into());
                 }
+                row.identity = identity;
                 self.rows.push(row);
             }
         }
@@ -264,7 +271,7 @@ impl<const N: usize> PendingScans<N> {
         if history.began.is_some_and(|began| sampled >= began) {
             // A pending tick must own its lists. An earlier append can still fail.
             slot.exchange(history);
-            let result = slot.observe(history, sampled, &self.trial.scope);
+            let result = slot.observe(history, sampled, &self.trial.scope, |row| *row);
             if let Err(error) = result {
                 slot.exchange(history);
                 slot.clear();
@@ -366,7 +373,9 @@ impl<const N: usize> PendingScans<N> {
             rows.retain(|row| row.unique_id == only.get());
         }
         slot.exchange(history);
-        let result = slot.observe(history, tick.continuous_ns, &self.trial.scope);
+        let result = slot.observe(history, tick.continuous_ns, &self.trial.scope, |identity| {
+            samples.target(identity)
+        });
         slot.exchange(history);
         if result.is_ok() && history.now().is_some() {
             self.offer(

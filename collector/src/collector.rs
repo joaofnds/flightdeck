@@ -63,9 +63,20 @@ pub struct Collector {
     interval: Option<stream::Interval>,
     sample_timer: Option<SampleTimer>,
     stream_sweep: Vec<(i32, u64)>,
+    #[cfg(feature = "incident-probe")]
+    history: History,
     cpu_limit: usize,
     process_limit: usize,
     coalition_limit: usize,
+}
+
+#[cfg(feature = "incident-probe")]
+#[derive(Default)]
+struct History {
+    burst: Option<(u64, u64)>,
+    injected: u64,
+    meter: Option<crate::benchmark::Meter>,
+    cut: Option<[crate::benchmark::Reading; 2]>,
 }
 
 /// Elapsed continuous clock ticks in the last read. Waiting for the tracker is
@@ -132,7 +143,34 @@ impl Collector {
     /// Keep discovery outside the burst so its events occupy consecutive stream positions.
     #[cfg(feature = "incident-probe")]
     pub fn replay_history_burst(&mut self) -> io::Result<()> {
-        self.follower.acquire()?.tracker.replay_history_burst()
+        self.follower
+            .acquire()?
+            .tracker
+            .replay_history_burst(0, 7_094 * 3)
+    }
+
+    #[cfg(feature = "incident-probe")]
+    pub fn measure_history(&mut self, meter: crate::benchmark::Meter) {
+        self.history.meter = Some(meter);
+    }
+
+    #[cfg(feature = "incident-probe")]
+    pub fn take_history_cut(&mut self) -> Option<[crate::benchmark::Reading; 2]> {
+        self.history.cut.take()
+    }
+
+    /// Top up the next stream interval to `target` events, including native activity.
+    #[cfg(feature = "incident-probe")]
+    pub fn arm_history_burst(&mut self, tick: u64, target: u64) {
+        assert!(self.history.burst.is_none());
+        self.history.burst = Some((tick, target));
+    }
+
+    /// Number of synthetic events at the end of the last interval.
+    #[cfg(feature = "incident-probe")]
+    #[must_use]
+    pub fn history_injected(&self) -> u64 {
+        self.history.injected
     }
 
     /// The last sample's independent stream boundary, including quiet intervals.
@@ -209,6 +247,8 @@ impl Collector {
             event_identities: Vec::with_capacity(limits.events_per_tick_max),
             swept: Vec::with_capacity(chunks),
             stream_sweep,
+            #[cfg(feature = "incident-probe")]
+            history: History::default(),
             sample_timer,
             counts_previous: Counts::default(),
             counts_tick: Counts::default(),
@@ -548,11 +588,25 @@ impl Collector {
         let mut tracking = self.follower.acquire_timed()?;
         tracking.charge(meter)?;
         meter.measure(Source::Events, || {
+            // Hold the discovery lock from counting the native prefix through the cut.
+            #[cfg(feature = "incident-probe")]
+            {
+                self.history.injected = match self.history.burst.take() {
+                    Some((tick, target)) => tracking.tracker.fill_history_burst(tick, target)?,
+                    None => 0,
+                };
+            }
             self.events.clear();
             self.event_identities.clear();
             self.counts_tick =
                 read_counts_added(&mut self.counts_previous, tracking.tracker.counts());
             self.interval = tracking.tracker.end_interval()?;
+            // No discovery can enter the new interval until we release the lock.
+            // Bracket its opening here, before any work on the drained sample.
+            #[cfg(feature = "incident-probe")]
+            if let Some(meter) = &mut self.history.meter {
+                self.history.cut = Some([meter.read()?, meter.read()?]);
+            }
             let drained = tracking.tracker.drain_observations();
             assert!(drained.len() <= self.events.capacity());
             assert!(drained.len() <= self.event_identities.capacity());

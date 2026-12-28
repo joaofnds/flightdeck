@@ -28,6 +28,7 @@ pub(super) struct Request {
     sources: Sources,
     scope: Scope,
     pub(super) flush_ticks: u8,
+    pub(super) model_holder: Option<NonZeroU64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,6 +73,7 @@ impl Request {
             sources,
             scope,
             flush_ticks: 60,
+            model_holder: None,
         })
     }
 
@@ -133,6 +135,9 @@ impl Request {
         run: AppendPosition,
         now: &ClockReading,
     ) -> io::Result<Box<Capture>> {
+        if self.model_holder.is_some() && !self.controlled_history() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
         let grant = |source| {
             let Sources::Trial(single) = self.sources else {
                 return Ok(0);
@@ -158,6 +163,7 @@ impl Request {
                 Scope::All | Scope::Children(_) => None,
             },
             flush_ticks: self.flush_ticks,
+            model_holder: self.model_holder,
         };
         let (worker, socket) = Worker::start(path, &start, self.sources)?;
         let family = match self.scope {
@@ -262,6 +268,10 @@ pub(super) struct Capture {
 }
 
 impl Capture {
+    pub(super) fn worker_pid(&self) -> u32 {
+        self.worker.0.id()
+    }
+
     fn new(
         worker: Worker,
         socket: UnixStream,

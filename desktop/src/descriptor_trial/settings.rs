@@ -65,6 +65,18 @@ fn settings_in<T, U>(
 }
 
 impl Session<'_> {
+    pub fn with_holder<T>(
+        inspect: impl FnOnce(&Recorded) -> Result<T, String>,
+    ) -> Result<T, String> {
+        create_recording_child(|worker| {
+            worker.control.write_all(b"M")?;
+            worker.ready()?;
+            let child = recorded_identity(worker.process.id())?;
+            Ok(inspect(&child))
+        })
+        .map_err(|error| error.to_string())?
+    }
+
     pub fn short_lived<T>(
         &self,
         while_alive: impl FnOnce() -> Result<T, String>,

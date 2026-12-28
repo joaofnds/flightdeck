@@ -560,6 +560,53 @@ fn at_cut(key: u64, floor: u64, granted_ns: u64) -> bool {
     floor > granted_ns && key.strict_sub(floor) < MINUTE + NANOSECONDS_PER_SECOND
 }
 
+/// Check a completed benchmark one batch at a time. No paths, addresses or
+/// descriptor numbers leave the decoder, and inspection never starts a writer.
+#[cfg(feature = "fixtures")]
+pub fn check_counts(
+    parent: &Directory,
+    source: Source,
+    now: &ClockReading,
+    mut check: impl FnMut(Place, u64, &[(ProcessIdentity, u32)]) -> bool,
+) -> Result<(), Error> {
+    let mut storage = Storage::inspect(parent, source)?;
+    let state = storage.saved()?.ok_or(Error::Denied)?;
+    if !state.valid_at(now)
+        || !storage
+            .recording
+            .is_some_and(|recording| recording.application)
+    {
+        return Err(Error::Denied);
+    }
+    let floor = state
+        .earliest_ns
+        .max(super::super::earliest(now, state.period));
+    let mut keys = published(&mut storage, &state)?;
+    keys.sort_unstable();
+    let mut counts = Vec::new();
+    for key in keys {
+        let bytes = read(&storage, &state, key)?;
+        for tick in codec::decode(source, &state, key, &bytes)? {
+            state.check_sample(tick.sampled_ns, floor)?;
+            if tick.interval.first_ns < floor {
+                return Err(Error::Expired);
+            }
+            if storage.saved()? != Some(state) {
+                return Err(Error::Denied);
+            }
+            counts.clear();
+            counts.extend(tick.processes.iter().map(|row| (row.identity, row.count)));
+            if !check(tick.place, tick.sampled_ns, &counts) {
+                return Err(Error::Missing);
+            }
+        }
+    }
+    if storage.saved()? != Some(state) {
+        return Err(Error::Denied);
+    }
+    Ok(())
+}
+
 fn find<Guard>(
     storage: &mut Storage<Guard>,
     state: Access,

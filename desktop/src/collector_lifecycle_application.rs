@@ -306,6 +306,14 @@ pub(crate) fn replay_history_burst(cx: &mut App) -> Result<(), String> {
     cx.global_mut::<Collection>().session.replay_history_burst()
 }
 
+#[cfg(feature = "automation")]
+pub(crate) fn history_quit(cx: &mut App) -> Result<(), String> {
+    cx.global_mut::<Collection>()
+        .session
+        .quit()
+        .map_err(|error| error.to_string())
+}
+
 /// The headless platform has no native timer to poll the recording process.
 #[cfg(feature = "automation")]
 pub(crate) fn history_tick(cx: &mut App) -> u64 {

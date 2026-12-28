@@ -879,11 +879,26 @@ impl Tracker {
         Ok(())
     }
 
-    #[cfg(feature = "incident-probe")]
-    pub(crate) fn replay_history_burst(&mut self) -> io::Result<()> {
-        for index in 0_u16..7_094 {
-            let pid = 70_000 + i32::from(index);
-            let unique_id = (1_u64 << 60) + u64::from(index);
+    #[cfg(any(test, feature = "incident-probe"))]
+    pub(crate) fn fill_history_burst(&mut self, tick: u64, target: u64) -> io::Result<u64> {
+        let stream = self.stream.as_ref().ok_or(io::ErrorKind::InvalidInput)?;
+        // Every observation consumes one sequence number even if either sink dropped it.
+        let count = target
+            .checked_sub(stream.observed())
+            .ok_or_else(|| io::Error::other("native events exceeded the burst target"))?;
+        self.replay_history_burst(tick, count)?;
+        Ok(count)
+    }
+
+    #[cfg(any(test, feature = "incident-probe"))]
+    pub(crate) fn replay_history_burst(&mut self, tick: u64, count: u64) -> io::Result<()> {
+        // Each tick owns a disjoint range of creation IDs, even when PIDs wrap.
+        const GROUPS: u64 = 100_000;
+        assert!(u32::try_from(tick).is_ok());
+        assert!(count <= GROUPS * 3);
+        for index in 0..count.div_ceil(3) {
+            let pid = 70_000 + i32::try_from(index % 30_000).unwrap_or_else(|_| unreachable!());
+            let unique_id = (1_u64 << 60) + tick * GROUPS + index;
             let creation = |pid_version| ProcessCreation {
                 unique_id,
                 pid_version,
@@ -911,26 +926,17 @@ impl Tracker {
                 },
                 program(1),
             )?;
+            if index * 3 + 1 == count {
+                break;
+            }
             admit(Event::Exec { pid }, program(2))?;
+            if index * 3 + 2 == count {
+                break;
+            }
             admit(
                 Event::Exit {
                     pid,
-                    last: Ok(Usage {
-                        awake_ns_at_start: 0,
-                        user_ns: 1,
-                        system_ns: 0,
-                        energy_nj: 0,
-                        instructions: 0,
-                        fastest_ns: 0,
-                        cycles: 0,
-                        idle_wakeups: 0,
-                        interrupt_wakeups: 0,
-                        pageins: 0,
-                        resident_bytes: 0,
-                        footprint_bytes: 0,
-                        disk_read_bytes: 0,
-                        disk_written_bytes: 0,
-                    }),
+                    last: Ok(Self::replay_usage()),
                     noticed: Noticed::OnExit,
                 },
                 EventCreation::Exit(ExitSource {
@@ -942,6 +948,26 @@ impl Tracker {
         }
 
         Ok(())
+    }
+
+    #[cfg(any(test, feature = "incident-probe"))]
+    fn replay_usage() -> Usage {
+        Usage {
+            awake_ns_at_start: 0,
+            user_ns: 1,
+            system_ns: 0,
+            energy_nj: 0,
+            instructions: 0,
+            fastest_ns: 0,
+            cycles: 0,
+            idle_wakeups: 0,
+            interrupt_wakeups: 0,
+            pageins: 0,
+            resident_bytes: 0,
+            footprint_bytes: 0,
+            disk_read_bytes: 0,
+            disk_written_bytes: 0,
+        }
     }
 
     #[cfg(any(test, feature = "incident-probe"))]

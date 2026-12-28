@@ -75,7 +75,7 @@ impl Configuration {
 #[cfg(feature = "automation")]
 pub(super) enum HistoryScope {
     All,
-    Children(u64),
+    Children(u64, Option<(collector::benchmark::Workload, u64)>),
 }
 
 pub(super) struct RecordingProcess {
@@ -178,7 +178,7 @@ impl RecordingProcess {
 
     #[cfg(feature = "automation")]
     pub(super) fn replay_history_burst(&mut self) -> Result<(), String> {
-        if !matches!(self.history, Some(HistoryScope::Children(_))) {
+        if !matches!(self.history, Some(HistoryScope::Children(..))) {
             return Err("a burst requires controlled children".into());
         }
         let running = self.running.as_mut().ok_or("missing history recorder")?;
@@ -313,10 +313,17 @@ impl RecordingProcess {
             Some(HistoryScope::All) => {
                 command.args(["--process-history", "all"]);
             }
-            Some(HistoryScope::Children(parent)) => {
+            Some(HistoryScope::Children(parent, cpu)) => {
                 command
                     .arg("--process-history")
                     .arg(format!("children:{parent}"));
+                if let Some((workload, holder)) = cpu {
+                    let mode = match workload {
+                        collector::benchmark::Workload::Full => "full",
+                        collector::benchmark::Workload::Smoke => "smoke",
+                    };
+                    command.arg("--trial-cpu").arg(format!("{mode}:{holder}"));
+                }
                 // Like the other headless trials, return only the controlled
                 // observations. The supervisor still receives progress on stdout.
                 command.stderr(Stdio::null());

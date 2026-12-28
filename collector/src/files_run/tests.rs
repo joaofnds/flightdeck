@@ -85,6 +85,8 @@ fn the_files_mode_takes_a_recording_and_its_seconds() {
             events: super::Events::Inline,
             #[cfg(feature = "incident-probe")]
             descriptors: None,
+            #[cfg(feature = "incident-probe")]
+            benchmark: None,
         })
     );
 }
@@ -106,6 +108,8 @@ fn the_files_mode_takes_a_stop_at_the_end_of_its_input() {
             events: super::Events::Inline,
             #[cfg(feature = "incident-probe")]
             descriptors: None,
+            #[cfg(feature = "incident-probe")]
+            benchmark: None,
         })
     );
 }
@@ -128,6 +132,8 @@ fn the_files_mode_takes_a_trial_of_exit_cpu() {
             events: super::Events::Inline,
             #[cfg(feature = "incident-probe")]
             descriptors: None,
+            #[cfg(feature = "incident-probe")]
+            benchmark: None,
         })
     );
 }
@@ -846,6 +852,62 @@ fn process_history_reserves_the_journal_for_controlled_trials() {
     assert!(!journal("a/recording", "children:123"));
     assert!(!journal("a/other-history-trial/recording", "children:123"));
     assert!(journal(trial, "children:123"));
+}
+
+#[cfg(feature = "incident-probe")]
+#[test]
+fn process_history_benchmark_cannot_resume_an_existing_recording() {
+    // Even the correct directory suffix must not let a second benchmark
+    // inject into the first one's data. Ordinary restart must still work.
+    let directory = ScratchDirectory::new("history-existing");
+    let root = directory.0.join("history-trial");
+    std::fs::create_dir(&root).unwrap();
+    let path = root.join("recording");
+    let options = options_of(&[
+        "--files",
+        path.to_str().unwrap(),
+        "--until-input-ends",
+        "--process-history",
+        "children:123",
+        "--trial-cpu",
+        "smoke:1",
+    ])
+    .unwrap();
+    drop(options.open_recording(super::Isolation::Ordinary).unwrap());
+
+    let next = options.open_recording(super::Isolation::Ordinary);
+
+    let exists = std::io::ErrorKind::AlreadyExists;
+    assert!(matches!(next, Err(super::StartRefusal::Io(error)) if error.kind() == exists));
+    drop(Recording::open(&path).unwrap());
+}
+
+#[test]
+fn process_history_benchmark_requires_a_controlled_child_and_an_isolated_recording() {
+    // A user recording must never receive synthetic events, even with both grants.
+    let trial = "a/history-trial/recording";
+    let parse = |path, scope, mode| {
+        options_of(&[
+            "--files",
+            path,
+            "--until-input-ends",
+            "--process-history",
+            scope,
+            "--trial-cpu",
+            mode,
+        ])
+    };
+    for mode in ["smoke:1", "full:1"] {
+        assert_eq!(
+            parse(trial, "children:123", mode).is_ok(),
+            cfg!(feature = "incident-probe")
+        );
+        assert!(parse(trial, "all", mode).is_err());
+        assert!(parse("a/recording", "children:123", mode).is_err());
+    }
+    for mode in ["full:0", "full", "unknown:1"] {
+        assert!(parse(trial, "children:123", mode).is_err());
+    }
 }
 
 #[test]

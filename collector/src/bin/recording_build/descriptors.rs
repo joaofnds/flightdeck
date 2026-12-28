@@ -45,6 +45,9 @@ fn verify(directory: &Directory, start: &Start) -> io::Result<()> {
 }
 
 fn trial(parent: &Directory, start: &Start, now: &ClockReading) -> io::Result<Streams> {
+    if start.model_holder.is_some() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
     verify(parent, start)?;
     let open = |source, grant| {
         Store::resume_trial(parent, source, grant, now).map_err(|_| io::ErrorKind::PermissionDenied)
@@ -103,6 +106,9 @@ impl Worker<'_> {
             };
             if let Self::History(history) = self {
                 history.verify()?;
+                if let Some(holder) = history.start.model_holder {
+                    samples.model(holder)?;
+                }
             }
             self.streams()
                 .scan(&retention_reading(timebase)?, &tick, part, &samples)?;
@@ -380,6 +386,7 @@ mod tests {
             files: 0,
             network: 0,
             only: None,
+            model_holder: None,
             flush_ticks: 1,
         };
         (parent, recording, clock, start)

@@ -637,10 +637,53 @@ The sample can hold 20,736 events. `sample_omissions` counts starts, execs
 and exits beyond that prefix, including concurrent native activity. The
 same counts must appear in `journal_suffix`. `missing` counts absent replay
 events and `lost_readings` measures the increase in Settings during replay.
-Both must be zero. Only this disposable Settings check selects the bounded
-journal under `history-trial/recording` with a controlled child scope. Its
-4,096-part search limit spans both runs. Other Settings checks and the
-all-process recorder still use inline events.
+Both must be zero. This check and the CPU benchmark use the bounded journal
+under `history-trial/recording` with a controlled child scope. Its 4,096-part
+search limit spans both runs. Other Settings checks and the all-process
+recorder still use inline events.
+
+#### Combined recorder CPU
+
+Run `just descriptor-cpu` from the repository root on an awake Mac. Allow
+about six minutes after the release build. Avoid competing builds, and save
+the JSON with the revision and the Mac's workload. To repeat with the same
+binaries, run `target/release/flightctl --descriptor-trial cpu --command page`.
+The short `cpu-smoke` variant runs in `just descriptor-check`, reaches
+300,000 events at tick 9 and always reports `verdict: smoke`.
+
+The headless window enables both histories in Settings in a fresh recording.
+Two children hold distinct lists for inspection after exit. A third holds
+13 file entries and two connected sockets. Each tick the helper repeats the
+native scan against that child for 915 modeled process identities, replacing
+14 each tick. This measures scanning and saving shared handles. It leaves out
+the discovery and scheduling cost of 915 real processes and the storage cost
+of more diverse paths. The ordinary recorder still sees native activity.
+
+At ticks 68, 97, 126, 155, 184 and 213, the tracker fills the current interval
+to 100k, 200k, 300k, 300k, 200k and 100k events, respectively. Starts, execs
+and exits already seen count toward each target. The remaining events use
+synthetic identities, without spawning processes. The driver waits for
+330 ticks, checks both archives from tick 5, restarts the recorder and reads
+the event journal and both process cards. An incomplete history, skipped tick,
+full-stream drop or discrepancy between the inline omissions and journal
+fails the command. This cannot detect a process the tracker never saw.
+
+A successful command means the measurement completed. Check `result.verdict`
+for the [CPU budget](../docs/implementation-plan.md#recording-cpu). A
+`cpu_ppm` of 50,000 means 5% of one core. Each burst runs between consecutive
+tracker cuts. The driver polls the recorder and descriptor helper about every
+20 ms. Paired reads under the tracker lock bracket the cuts. The report
+bounds every rolling awake minute between cuts, the first minute after the
+last burst and the final minute. The worst lower and upper bounds can occur
+at different times. Cycle counts cover the same intervals.
+
+The reaped CPU total bounds windows extending into startup or shutdown.
+An upper bound reaching the limit leaves the result inconclusive unless a
+lower bound proves failure. An additional hour or day builder also prevents
+a pass because its lifetime total cannot locate its work within the run.
+Repeat away from an hour boundary in that case.
+
+#### Retention
 
 To check retention separately, run `target/debug/flightctl --descriptor-trial retention --command page`
 with the same helpers. Allow about 90 seconds. The trial shortens retention

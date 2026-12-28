@@ -6,6 +6,9 @@ use recording_files::second::Tick;
 use std::io::{self, Read, Write};
 use std::num::NonZeroU64;
 
+mod model;
+pub use model::{MODEL_COUNT, MODEL_ROTATION, check_models};
+
 pub struct Start {
     pub device: u64,
     pub inode: u64,
@@ -14,6 +17,7 @@ pub struct Start {
     pub files: u128,
     pub network: u128,
     pub only: Option<NonZeroU64>,
+    pub model_holder: Option<NonZeroU64>,
     pub flush_ticks: u8,
 }
 
@@ -24,6 +28,7 @@ impl Start {
         out.write_all(&self.boot.to_le_bytes())?;
         out.write_all(&self.run)?;
         out.write_all(&self.only.map_or(0, NonZeroU64::get).to_le_bytes())?;
+        out.write_all(&self.model_holder.map_or(0, NonZeroU64::get).to_le_bytes())?;
         out.write_all(&self.files.to_le_bytes())?;
         out.write_all(&self.network.to_le_bytes())?;
         out.write_all(&[self.flush_ticks])
@@ -35,6 +40,7 @@ impl Start {
         let boot = u128::from_le_bytes(read(input)?);
         let run = read(input)?;
         let only = NonZeroU64::new(u64::from_le_bytes(read(input)?));
+        let model_holder = NonZeroU64::new(u64::from_le_bytes(read(input)?));
         let files = u128::from_le_bytes(read(input)?);
         let network = u128::from_le_bytes(read(input)?);
         let [flush_ticks @ 1..=60] = read(input)? else {
@@ -48,6 +54,7 @@ impl Start {
             files,
             network,
             only,
+            model_holder,
             flush_ticks,
         })
     }
@@ -127,6 +134,7 @@ impl Encoder {
 pub struct Samples {
     rows: Vec<ProcessIdentity>,
     last: u64,
+    holder: Option<ProcessIdentity>,
 }
 
 impl Samples {
@@ -135,11 +143,13 @@ impl Samples {
         Self {
             rows: Vec::with_capacity(SECOND_PROCESSES_MAX),
             last: 0,
+            holder: None,
         }
     }
 
     pub fn read(&mut self, input: &mut impl Read) -> io::Result<Option<(Tick, u32)>> {
         self.rows.clear();
+        self.holder = None;
         let tick = u64::from_le_bytes(read(input)?);
         if tick == 0 {
             return Ok(None);

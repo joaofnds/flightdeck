@@ -308,6 +308,35 @@ mod automation {
 
     #[test]
     #[ignore = "requires the incident-probe collector beside flightdeck"]
+    fn the_recorder_keeps_only_the_requested_histories_after_the_child_exits_at_scale() {
+        // A short run must verify both archives, the journal and the real
+        // process cards. It cannot certify five minutes of CPU consumption.
+        let reply = held_descriptors_history("cpu-smoke");
+        let result = &reply["result"];
+
+        assert_eq!(result["verdict"], "smoke");
+        assert_eq!(result["complete"], false);
+        assert_eq!(result["workload"]["modeled"], 915);
+        assert_eq!(result["workload"]["rotating"], 14);
+        assert!(result["workload"]["verified_ticks"].as_u64().unwrap() >= 8);
+        assert_eq!(result["card_pairs"], 2);
+        assert_eq!(result["events"]["drops"], 0);
+        let burst = &result["events"]["bursts"][0];
+        assert_eq!(burst["tick"], 9);
+        assert_eq!(burst["total"], 300_000);
+        assert_eq!(result["bursts"][0]["events"], burst["total"]);
+        assert_eq!(result["bursts"][0]["limit_ppm"], 100_000);
+        let suffix: u64 = burst["journal_suffix"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|value| value.as_u64().unwrap())
+            .sum();
+        assert_eq!(suffix, 300_000 - 20_736);
+    }
+
+    #[test]
+    #[ignore = "requires the incident-probe collector beside flightdeck"]
     fn the_recorder_keeps_only_the_requested_histories_after_the_child_exits_in_a_burst() {
         // Cross the sample limit while two children hold distinct lists.
         // Reopen the event sequence and both cards after a recorder restart.
