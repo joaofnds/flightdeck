@@ -52,6 +52,7 @@ pub(super) const MINUTE_MAX: usize = 512 * 1024;
 const ALLOCATED_MAX: u64 = 64 * 1024 * 1024;
 const RESERVE: u64 = 1024 * 1024;
 const ACCESS: &str = "access";
+const PROGRESS: &str = ".progress.tmp";
 const PENDING: &str = "pending";
 
 pub(super) struct Storage<Guard = RecordingLock> {
@@ -88,10 +89,7 @@ impl Storage {
     pub fn open(parent: &Directory, source: Source, layout: Layout) -> Result<Self, Error> {
         Self::ensure_directory(parent, source)?;
         let storage = Self::open_existing(parent, source, layout)?;
-        if storage
-            .recording
-            .is_some_and(|recording| recording.application)
-        {
+        if storage.is_application() {
             return Err(Error::Denied);
         }
         Ok(storage)
@@ -117,6 +115,8 @@ impl Storage {
         }
         let storage = Self::open_existing(parent, source, Layout::Minutes)?;
         storage.check_application(expected)?;
+        // Only the writer holding the directory lock can discard a prior writer's scratch.
+        storage.remove(&Name::text(PROGRESS))?;
         Ok(storage)
     }
 
@@ -203,6 +203,11 @@ impl Storage<()> {
 }
 
 impl<Guard> Storage<Guard> {
+    pub(super) fn is_application(&self) -> bool {
+        self.recording
+            .is_some_and(|recording| recording.application)
+    }
+
     pub(super) fn check_application(&self, expected: Option<(u64, u64)>) -> Result<(), Error> {
         let recording = self.recording.ok_or(Error::Denied)?;
         if !recording.application || expected.is_some_and(|identity| identity != recording.identity)
@@ -386,32 +391,66 @@ impl Storage {
             .map_err(|_| Error::PendingDeletion)
     }
 
-    pub fn save(&self, access: Option<&Access>) -> Result<(), Error> {
+    // A restart recomputes expiry from the committed period and the current clock.
+    // An interrupted refresh or stop therefore needs no veto on the old access record.
+    pub(super) fn advance(&mut self, current: &mut Access, next: Access) -> Result<(), Error> {
+        assert_eq!(current.grant, next.grant);
+        assert_eq!(current.boot, next.boot);
+        assert_eq!(current.granted_ns, next.granted_ns);
+        assert_eq!(current.period, next.period);
+        let temporary = Name::text(PROGRESS);
+        if let Err(error) = self.replace_access(&temporary, &next) {
+            self.remove(&temporary)?;
+            return Err(error);
+        }
+        // Rename has already made the new cut visible. Finish expiry even if
+        // sync fails so an old batch cannot block the retained history.
+        *current = next;
+        let synced = self.directory.sync();
+        self.clean(Some(current))
+            .map_err(|_| Error::PendingDeletion)?;
+        synced?;
+        Ok(())
+    }
+
+    fn replace_access(&self, temporary: &Name, state: &Access) -> Result<(), Error> {
         if !owned_private(self.directory.file())? {
             return Err(Error::Denied);
         }
+        self.write(
+            temporary,
+            &[
+                &state.grant.to_le_bytes(),
+                &state.boot.to_le_bytes(),
+                &state.last_ns.to_le_bytes(),
+                &state.earliest_ns.to_le_bytes(),
+                &state.period.seconds().to_le_bytes(),
+                &[u8::from(state.stopped)],
+                &state.granted_ns.to_le_bytes(),
+            ],
+        )?;
+        self.directory
+            .rename(temporary, &self.directory, &Name::text(ACCESS))?;
+        Ok(())
+    }
+
+    pub fn save(&self, access: Option<&Access>) -> Result<(), Error> {
         let name = Name::text(ACCESS);
         let temporary = name.temporary();
         if let Some(state) = access {
-            self.write(
-                &temporary,
-                &[
-                    &state.grant.to_le_bytes(),
-                    &state.boot.to_le_bytes(),
-                    &state.last_ns.to_le_bytes(),
-                    &state.earliest_ns.to_le_bytes(),
-                    &state.period.seconds().to_le_bytes(),
-                    &[u8::from(state.stopped)],
-                    &state.granted_ns.to_le_bytes(),
-                ],
-            )?;
-            self.directory.rename(&temporary, &self.directory, &name)?;
+            self.replace_access(&temporary, state)?;
         } else {
+            if !owned_private(self.directory.file())? {
+                return Err(Error::Denied);
+            }
             // The temporary record vetoes the old grant. Keep that veto
             // until the old access record is durably gone.
             self.remove(&name)?;
             self.directory.sync()?;
             self.remove(&temporary)?;
+            if self.layout == Layout::Minutes {
+                self.remove(&Name::text(PROGRESS))?;
+            }
         }
         self.directory.sync()?;
         Ok(())
@@ -428,26 +467,31 @@ impl Storage {
 
 impl<Guard> Storage<Guard> {
     // No names from disk reach a removal. Only canonical decimal numbers
-    // and the two fixed staging names belong to this trial.
+    // and fixed staging names belong to this archive.
     pub fn times(&mut self) -> Result<(Vec<u64>, bool), Error> {
         let mut times = Vec::new();
         let mut unknown = false;
         let mut pending = false;
-        let found =
-            self.listing
-                .list(&self.directory, self.layout.files().strict_add(1), |name| {
-                    if name == PENDING && self.layout == Layout::Minutes {
-                        pending = true;
-                    } else if name != ACCESS {
-                        if let Ok(time) = name.parse::<u64>()
-                            && Name::decimal(time).as_str() == name
-                        {
-                            times.push(time);
-                        } else {
-                            unknown = true;
-                        }
-                    }
-                })?;
+        // The committed marker remains authoritative while progress is staged.
+        let progress = self.is_application();
+        let bound = self
+            .layout
+            .files()
+            .strict_add(1)
+            .strict_add(usize::from(progress));
+        let found = self.listing.list(&self.directory, bound, |name| {
+            if name == PENDING && self.layout == Layout::Minutes {
+                pending = true;
+            } else if name != ACCESS && !(progress && name == PROGRESS) {
+                if let Ok(time) = name.parse::<u64>()
+                    && Name::decimal(time).as_str() == name
+                {
+                    times.push(time);
+                } else {
+                    unknown = true;
+                }
+            }
+        })?;
         if pending {
             match Self::publishing(&self.directory) {
                 Ok(()) => {}
@@ -457,7 +501,11 @@ impl<Guard> Storage<Guard> {
             }
         }
 
-        Ok((times, !unknown && !found.past_bound && found.not_text == 0))
+        let complete = !unknown
+            && !found.past_bound
+            && found.not_text == 0
+            && times.len() <= self.layout.files();
+        Ok((times, complete))
     }
 
     fn publishing(directory: &Directory) -> Result<(), Error> {

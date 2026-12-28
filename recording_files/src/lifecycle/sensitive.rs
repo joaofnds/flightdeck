@@ -157,6 +157,12 @@ impl Archive {
     }
 
     fn publish(&mut self, state: Access) -> Result<(), Error> {
+        if let Some(current) = &mut self.access
+            && current.period == state.period
+            && self.storage.is_application()
+        {
+            return self.storage.advance(current, state);
+        }
         if let Err(error) = self.storage.save(Some(&state)) {
             self.revoke()?;
             return Err(error);

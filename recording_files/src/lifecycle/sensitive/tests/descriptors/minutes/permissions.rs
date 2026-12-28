@@ -3,6 +3,8 @@ use crate::lifecycle::sensitive::descriptors::minutes::History;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::Path;
 
+mod restart;
+
 fn recording(root: &Path) -> History {
     named_recording(root, "files")
 }
