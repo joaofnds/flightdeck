@@ -36,6 +36,8 @@ pub enum OwnerLine {
 /// had no member in them, and what the others and everyone read together.
 struct OwnerPoint {
     totals: SpanTotals,
+    /// How long of `totals` nobody could be read, which no mean of several owners is taken over.
+    unread: u64,
     drawn: Vec<Option<AppSummary>>,
     others: Together,
     everyone: Together,
@@ -43,7 +45,7 @@ struct OwnerPoint {
 }
 
 /// What several owners read in one point: their sum, none where none of them had a value. It holds
-/// no withheld time, since theirs overlaps.
+/// no withheld time, since theirs overlaps, and the point holds the time all of them withheld.
 #[derive(Default)]
 struct Together {
     sum: Option<i64>,
@@ -105,6 +107,9 @@ impl OwnerPoints {
                 let place = points.place(first);
                 let point = &mut points.read[place].1;
                 point.totals.add(read.totals)?;
+                if read.owners_total.unread() {
+                    point.unread = point.unread.strict_add(mean_time(kind, read.totals));
+                }
                 point.everyone.add(&read.owners_total)?;
                 places.push(place);
             }
@@ -174,16 +179,18 @@ impl OwnerPoints {
     }
 
     /// Whether an owner could be read at point `index`. A counter's change needs a tick before it,
-    /// so the first tick of a run reads none, and an owner without a value there was not idle.
+    /// so the first tick of a run reads none, and an earlier Flightdeck recorded who ran and not
+    /// each reading there is now. An owner without a value there was not idle.
     #[must_use]
     pub fn reads(&self, index: usize) -> bool {
-        let totals = self.points[index].1.totals;
-        owner_mean(self.kind, totals, (0, 0)).is_some()
+        let point = &self.points[index].1;
+        owner_mean(self.kind, point.totals, (0, point.unread)).is_some()
     }
 
     /// What `line` reads at point `index`: a counter's change per second over the point's
     /// elapsed time and a gauge's mean over its seconds, less those in which the line's share was
-    /// withheld; none where the line has no member in the point, or no time is left.
+    /// withheld, or nobody was read where the line is several owners; none where the line has no
+    /// member in the point, or no time is left.
     #[must_use]
     pub fn value(&self, index: usize, line: OwnerLine) -> Option<f64> {
         let kind = self.kind;
@@ -194,8 +201,10 @@ impl OwnerPoints {
                 summary.high?;
                 owner_mean(kind, point.totals, (summary.sum, summary.withheld))
             }
-            OwnerLine::Other => owner_mean(kind, point.totals, (point.others.sum?, 0)),
-            OwnerLine::Everyone => owner_mean(kind, point.totals, (point.everyone.sum?, 0)),
+            OwnerLine::Other => owner_mean(kind, point.totals, (point.others.sum?, point.unread)),
+            OwnerLine::Everyone => {
+                owner_mean(kind, point.totals, (point.everyone.sum?, point.unread))
+            }
         }
     }
 }
@@ -238,6 +247,7 @@ impl PointsRead {
         *self.places.entry(first).or_insert_with(|| {
             let point = OwnerPoint {
                 totals: SpanTotals::default(),
+                unread: 0,
                 drawn: vec![None; self.drawn],
                 others: Together::default(),
                 everyone: Together::default(),
@@ -254,14 +264,19 @@ impl PointsRead {
 /// elapsed nanoseconds or a gauge's seconds: a counter's change per second, or a gauge's mean;
 /// none where no time is left.
 fn owner_mean(kind: Kind, totals: SpanTotals, (sum, withheld): (i64, u64)) -> Option<f64> {
+    let known = mean_time(kind, totals).strict_sub(withheld);
+    let sum_by_time = match kind {
+        Kind::Counter => f64_from_i64(sum) * 1e9,
+        Kind::Gauge | Kind::Float => f64_from_i64(sum),
+    };
+    (known > 0).then(|| sum_by_time / f64_from_u64(known))
+}
+
+/// What a mean over a point whose totals are `totals` is taken over: a counter's elapsed
+/// nanoseconds, or a gauge's seconds.
+fn mean_time(kind: Kind, totals: SpanTotals) -> u64 {
     match kind {
-        Kind::Counter => {
-            let known_ns = totals.elapsed_ns.strict_sub(withheld);
-            (known_ns > 0).then(|| f64_from_i64(sum) * 1e9 / f64_from_u64(known_ns))
-        }
-        Kind::Gauge | Kind::Float => {
-            let known_seconds = totals.seconds.strict_sub(withheld);
-            (known_seconds > 0).then(|| f64_from_i64(sum) / f64_from_u64(known_seconds))
-        }
+        Kind::Counter => totals.elapsed_ns,
+        Kind::Gauge | Kind::Float => totals.seconds,
     }
 }

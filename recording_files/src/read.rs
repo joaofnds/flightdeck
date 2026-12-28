@@ -89,6 +89,8 @@ mod rows_tests;
 mod tests;
 #[cfg(test)]
 mod told_tests;
+#[cfg(test)]
+mod unread_tests;
 
 const SECOND_NS: u64 = 1_000_000_000;
 const MINUTE_SECONDS: u64 = 60;

@@ -30,7 +30,7 @@ pub(super) const MORNING: u64 = 1_796_119_200;
 /// 2026-12-02 at 00:00 UTC.
 const MIDNIGHT: u64 = MORNING + 14 * HOUR;
 pub(super) const MINUTE: u64 = 60;
-const HOUR: u64 = 60 * MINUTE;
+pub(super) const HOUR: u64 = 60 * MINUTE;
 /// The measures the tests rank under, as indexes into `MEASURES`.
 pub(super) const CPU: usize = 0;
 pub(super) const MEMORY: usize = 1;

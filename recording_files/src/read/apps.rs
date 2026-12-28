@@ -142,6 +142,11 @@ impl OwnersTotal {
         self.evidence.merge(&other.evidence)
     }
 
+    /// Whether owners ran in the point and none of them could be read.
+    fn unread(&self) -> bool {
+        self.evidence.measured == 0 && self.evidence.incomplete()
+    }
+
     /// The contribution of a drawn owner was counted once in this same point.
     fn remove(&mut self, summary: &AppSummary) {
         self.sum = self.sum.strict_sub(i128::from(summary.sum));
