@@ -36,16 +36,16 @@ On **Everything**, click a spike to read the same second in every graph and in t
 jump straight to an app's highest reading, click the title **Processor** and pick the time
 beside that app under **Read at**. Drag across a graph to zoom to that stretch.
 
-In this sample recording with fictional apps, the Mac was using **8 of its 18 cores** at
-**18:09:40**, and Studio **6.4** of them. Power draw had reached **39 W**, while graphics
-had already started falling.
+In this sample recording with fictional apps, **44%** of the processor was in use at
+**18:09:40**, **36%** by Studio alone. The super cores, the Mac's fastest, were **81%** busy,
+and the performance cores **26%**.
 
-![Everything held at the processor's peak, with each app's share in color, a table of apps, and memory, cores, disk, network, graphics and power at the same second](docs/screenshots/overview.png)
+![Everything held at the processor's peak, with each app's share in color, a table of apps, and memory, every core, both kinds of core, disk and network at the same second](docs/screenshots/overview.png)
 
 **Apps** shows where it went at that second. Click Studio in the table to list its programs,
-and a program to list its processes. Here, Studio's Renderer was using **5.7 cores**.
+and a program to list its processes. Here, Studio's Renderer was using **32%**.
 
-![Apps at 18:09:40, with Studio split into Renderer at 5.7 cores and its main program at 0.7](docs/screenshots/processes.png)
+![Apps at 18:09:40, with Studio split into Renderer at 32% and its main program at 3.9%](docs/screenshots/processes.png)
 
 **Memory**, **Disk and network** and **Heat and power** work the same way.
 
