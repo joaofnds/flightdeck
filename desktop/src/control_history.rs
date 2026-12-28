@@ -403,8 +403,11 @@ fn open_with(
 
 fn restart(session: &Session<'_>, expected: &Value) -> Result<u64, String> {
     let mut pages = open(session)?;
-    if choose(&mut pages, "settings")? != *expected {
-        return Err("process history permissions changed on restart".into());
+    let restored = choose(&mut pages, "settings")?;
+    if restored != *expected {
+        return Err(format!(
+            "process history permissions before restart {expected}, after {restored}"
+        ));
     }
 
     advance(&mut pages, 4)?;
