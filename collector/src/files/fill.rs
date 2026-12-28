@@ -998,7 +998,7 @@ impl<const PROCESS_ROWS: bool> SecondFill<PROCESS_ROWS> {
         crate::push_without_growing(&mut second.processes, row);
     }
 
-    /// Only a private trial records exit evidence.
+    /// Only a private trial records final counters and earlier CPU minima.
     pub fn enable_exit_evidence(&mut self) {
         assert_eq!(self.event_number, 0);
         self.record_exit_evidence = true;
@@ -1054,13 +1054,12 @@ impl<const PROCESS_ROWS: bool> SecondFill<PROCESS_ROWS> {
         let lifetime = ExitCPU::new(self.event_number, pid, noticed, exit, last, program);
         // Before the exit's row forgets the pid's read.
         let observed = if self.record_exit_evidence && lifetime.cpu().is_err() {
-            exit.watched_unique_id
-                .filter(|&id| id != 0)
-                .and_then(|id| self.processes.observed_cpu(pid, id, exit, last))
+            exit.watched_lifetime()
+                .and_then(|id| self.processes.observed_cpu(pid, id.get(), exit, last))
         } else {
             None
         };
-        let row = self.fill_processes_exit(
+        let start_awake_ns = self.fill_processes_exit(
             second,
             read,
             (pid, sweep),
@@ -1070,7 +1069,7 @@ impl<const PROCESS_ROWS: bool> SecondFill<PROCESS_ROWS> {
         );
         second
             .events
-            .push(lifetime.event(&row, self.record_exit_evidence, observed));
+            .push(lifetime.event(start_awake_ns, self.record_exit_evidence, observed));
         crate::push_without_growing(&mut self.exit_cpu, lifetime);
     }
 
@@ -1107,7 +1106,7 @@ impl<const PROCESS_ROWS: bool> SecondFill<PROCESS_ROWS> {
         )
     }
 
-    /// Resolve the exit's identity and program even when only the event is recorded.
+    /// Return the verified start time for the event even when the row has no room.
     fn fill_processes_exit(
         &mut self,
         second: &mut Second,
@@ -1116,7 +1115,7 @@ impl<const PROCESS_ROWS: bool> SecondFill<PROCESS_ROWS> {
         (exit, tick): (&crate::tracker::ExitSource, u64),
         last: &Result<crate::processes::Usage, Unreadable>,
         program: Result<u32, ProgramUnavailable>,
-    ) -> (ProcessIdentity, u32) {
+    ) -> u64 {
         let creation = exit.identity();
         let last = match (creation, last) {
             (Err(_), Ok(_)) => &Err(Unreadable::Gone),
@@ -1129,7 +1128,7 @@ impl<const PROCESS_ROWS: bool> SecondFill<PROCESS_ROWS> {
         let mut identity = identity_of(pid, creation.ok(), start);
         let Some(index) = self.processes.entry(pid) else {
             self.process_rows_left_out += 1;
-            return (identity, PROGRAM_UNREAD);
+            return identity.start_awake_ns;
         };
         let ended = creation.ok();
         if let Some(ended) = ended {
@@ -1154,11 +1153,11 @@ impl<const PROCESS_ROWS: bool> SecondFill<PROCESS_ROWS> {
         let program = creation.map_err(program_unavailable).and(program);
         let number = program.unwrap_or(PROGRAM_UNREAD);
         if already_seen {
-            return (identity, number);
+            return identity.start_awake_ns;
         }
         if PROCESS_ROWS && second.processes.len() == second.processes.capacity() {
             self.process_rows_left_out += 1;
-            return (identity, number);
+            return identity.start_awake_ns;
         }
         // A later exit in another block may have lost its start clock.
         self.processes.current[index].identity = Some(identity);
@@ -1174,7 +1173,7 @@ impl<const PROCESS_ROWS: bool> SecondFill<PROCESS_ROWS> {
             };
             self.push_process(second, row);
         }
-        (identity, number)
+        identity.start_awake_ns
     }
 
     /// The totals of each coalition that count for an App, the one of the program `program_of`

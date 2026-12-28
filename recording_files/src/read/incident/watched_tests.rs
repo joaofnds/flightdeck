@@ -17,7 +17,7 @@ use crate::second::{
 const START: u64 = 1_796_119_260;
 const BOOT: u128 = 1;
 
-fn tool(seconds: Range<u64>) -> Selection<'static> {
+pub(super) fn tool(seconds: Range<u64>) -> Selection<'static> {
     Selection {
         kind: KeyKind::Bundle,
         app: b"/Applications/Tool.app",
@@ -36,7 +36,11 @@ fn job() -> ProcessIdentity {
     }
 }
 
-fn focused<'a>(path: &'a Path, selection: Selection<'a>, identity: &ProcessIdentity) -> Page<'a> {
+pub(super) fn focused<'a>(
+    path: &'a Path,
+    selection: Selection<'a>,
+    identity: &ProcessIdentity,
+) -> Page<'a> {
     let mut incident = Incident::for_process(path, selection, BOOT, identity).unwrap();
     for _ in 0..incident.pages_max() {
         let page = incident.page().unwrap();
@@ -49,7 +53,7 @@ fn focused<'a>(path: &'a Path, selection: Selection<'a>, identity: &ProcessIdent
 }
 
 /// An exit the collector could not tie to a creation, apart from its watch.
-fn unidentified_exit(pid: i32, watched: u64) -> SecondEvent {
+pub(super) fn unidentified_exit(pid: i32, watched: u64) -> SecondEvent {
     SecondEvent {
         exit: Some(ExitEvidence {
             watched_unique_id: NonZeroU64::new(watched),

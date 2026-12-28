@@ -187,6 +187,29 @@ fn numbered_notices_keep_occurrence_separate_from_observation() {
 }
 
 #[test]
+fn a_watch_alone_identifies_the_exit_in_the_current_tick() {
+    // Goal: inspection keeps a reaped child's lifetime without borrowing its earlier image.
+    // Method: observe the start, then lose the closing creation read around a numeric result.
+    let id = creation(7, 2);
+    let mut read = TickRead::default()
+        .start(42, measured(id, 3))
+        .exit(42, id, usage(90, 17));
+    let EventCreation::Exit(source) = &mut read.event_identities[1].creation else {
+        unreachable!();
+    };
+    source.creation = Err(IdentityUnavailable::Gone);
+
+    let items = inspect(&mut fill(), &read, 11, 9);
+
+    assert_eq!(items[0].lifetime.unwrap().unique_id.get(), 7);
+    assert_eq!(items[1].lifetime, items[0].lifetime);
+    assert_eq!(items[1].version, None);
+    assert_eq!(items[1].image, None);
+    assert_eq!(items[1].parent, None);
+    assert_eq!(items[1].exit_awake_ns, None);
+}
+
+#[test]
 fn zero_creations_share_neither_a_baseline_nor_a_row() {
     // Goal: the reserved creation number never witnesses an identity.
     // Method: repeat a measured PID with unique ID zero, then drain a notice for that PID.

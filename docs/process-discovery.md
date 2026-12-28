@@ -73,7 +73,8 @@ replay matched all final probe counters and all 16 changes field by field.
 The totals were 1,602,732,684 ns at the probe and 1,607,337 µs at reap.
 Twelve system counters were 71,834 to 845,959 ns lower at the probe. The
 other 52 counters agreed within 1 µs. The difference remains unexplained.
-Ordinary recordings do not enable this exit evidence.
+Ordinary recordings now preserve a [verified watch](recording-format.md#optional-exit-evidence)
+when the final image read fails. Lifetime CPU totals and minima remain trial-only.
 
 The [sweep check](../collector/src/collector.rs) starts a child between
 chunks, reads its identity, then reaps it before polling for its exit.

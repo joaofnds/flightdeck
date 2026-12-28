@@ -149,8 +149,8 @@ Each tick reads what the collector reads (docs/collector.md, One tick). One seco
   page shows one and their rows took 61 MB a day. A file an older version wrote holds a row for
   each coalition the tick read, whose entry names no program where it counted for no App.
 - **The tick's events:** each fork, exec and exit, with its number in the run, kind, process,
-  coalition and how it was noticed, and counts by kind beyond the inline prefix. A trial can
-  also carry [evidence at exit](#optional-exit-evidence).
+  coalition and how it was noticed, and counts by kind beyond the inline prefix. An exit can
+  also carry [the watched lifetime or trial measurements](#optional-exit-evidence).
 - **The counts** of processes refused and gone, and of the whole-Mac values, interfaces, disks
   and process rows left out at their bounds. The collector stages up to eleven counts
   separately. It reserves their places and one for `machine_values_left_out` before
@@ -468,15 +468,25 @@ for the limits of attribution.
 
 ### Optional exit evidence
 
-Use `collector --files PATH --trial-exit-cpu` to record extended exits. A collector
+An ordinary exit event identifies the executable version when both creation reads
+agree with the watch, even if the exit clock is missing. Without an exit witness,
+the final resource row keeps an unknown identity and withholds the readings.
+If the process has been reaped or the PID reused,
+the watch alone can identify the lifetime. In that case the event keeps its
+nonzero watched ID and the reasons the image and CPU are unavailable in item 10.
+The process entry has an unknown ID. The event claims no version, parent, program,
+exit time or counters. Without a verified watch the recorder cannot make this link.
+
+Use `collector --files PATH --trial-exit-cpu` to record lifetime CPU evidence. A collector
 built with `incident-probe` and given `FLIGHTDECK_INCIDENT_JOBS` also writes this
 extension. Both require a fresh directory named `files` under a private
 [trial](phase-0.md#reproduction).
 An existing directory, another final name or an ACL on the new directory fails startup.
-An ordinary collector can recover the trial and writes subsequent exits without evidence.
+An ordinary collector can recover the trial and resumes ordinary recording.
 
-An open event with item tag 9 has no lifetime evidence. An absent total is unavailable, even
-if the process has sampled changes. Item 10 has the same number, kind (3), process index,
+An open event with item tag 9 can identify a lifetime through its process entry but
+has no separate exit payload. An absent total is unavailable, even if the process
+has sampled changes. Item 10 has the same number, kind (3), process index,
 coalition (0) and notice, followed by one length byte and at most 94 payload bytes.
 The [decoder](../recording_files/src/exit.rs) requires these fields in order and consumes
 exactly that length within the same checksummed piece. A short or invalid item loses the whole

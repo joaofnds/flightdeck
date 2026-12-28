@@ -34,7 +34,7 @@ fn an_unpublished_overflow_cannot_pass_as_a_complete_search() {
 #[test]
 fn a_whole_group_cannot_claim_fewer_events_than_the_sample_reported() {
     // The sample saw two more exits, but the complete page set adds only one.
-    let (trial, _) = publish_with(0, 1, |second| second.machine[0].value = 2);
+    let (trial, _) = publish_with(0, 1, |second, _| second.machine[0].value = 2);
     assert_eq!(exits(&trial), Err(ReadError::Refused));
 }
 
@@ -46,6 +46,31 @@ fn a_hold_gets_the_inline_exit_and_the_overflow_exit_once_each() {
     let exits = exits(&trial).unwrap();
 
     assert_eq!(exits, [BEFORE + 20_736, BEFORE + 20_737]);
+}
+
+#[test]
+fn a_watch_only_in_the_overflow_ends_the_selected_lifetime_after_sealing() {
+    // Goal: a reaped child's exit survives even when it falls beyond the inline prefix.
+    // Method: name the child in the first event and put the watch in the last journal page.
+    use crate::read::incident::watched_tests::{focused, tool, unidentified_exit};
+    let start = event(1, 99, EventKind::Start { coalition: 0 });
+    let (mut trial, _) = publish_with(0, 1, |second, last| {
+        second.events[0] = start;
+        *last = SecondEvent {
+            number: last.number,
+            ..unidentified_exit(99, 99)
+        };
+    });
+    seal(&mut trial);
+
+    let page = focused(&trial.path, tool(trial.seconds.clone()), &start.identity);
+
+    let work = page.lifetime.unwrap();
+    assert!(work.exited);
+    assert!(!work.conflict);
+    assert_eq!(work.exit_awake_ns, None);
+    assert_eq!(work.user.lifetime_ns, None);
+    assert_eq!(work.system.lifetime_ns, None);
 }
 
 #[test]
@@ -84,7 +109,7 @@ fn an_overflow_exit_precedes_the_next_ticks_inline_exit() {
 #[test]
 fn journal_pages_cannot_retire_a_live_process_between_two_samples() {
     // At 9 ns the last process ranks 129th. Its next 2 ns put it in first place.
-    let (mut trial, _) = publish_with(0, 129, |second| {
+    let (mut trial, _) = publish_with(0, 129, |second, _| {
         for row in &mut second.processes {
             row.usage.values[USER_NS] = if row.identity.pid == 129 { 9 } else { 10 };
         }
@@ -112,7 +137,7 @@ fn journal_pages_cannot_retire_a_live_process_between_two_samples() {
 fn the_journal_preserves_exit_order_across_sealing() {
     // PID 7 exits before PID 2, whose first exec precedes PID 7. A minute
     // stores the events grouped by process, losing this interleaving.
-    let (mut trial, _) = publish_with(0, 1, |second| {
+    let (mut trial, _) = publish_with(0, 1, |second, _| {
         second.events[1] = event(2, 7, EventKind::Exit(ExitNoticed::OnExit));
     });
     let before = exits(&trial).unwrap();
@@ -307,13 +332,13 @@ fn event(number: u64, pid: i32, kind: EventKind) -> SecondEvent {
 }
 
 fn publish(skew_ns: u64) -> (Trial, PathBuf) {
-    publish_with(skew_ns, 1, |_| {})
+    publish_with(skew_ns, 1, |_, _| {})
 }
 
 fn publish_with(
     skew_ns: u64,
     processes: i32,
-    prepare: impl FnOnce(&mut Second),
+    prepare: impl FnOnce(&mut Second, &mut SecondEvent),
 ) -> (Trial, PathBuf) {
     let mut trial = Trial::one_tick();
     trial.mac.wait(1);
@@ -326,7 +351,8 @@ fn publish_with(
         .extend((1..20_736).map(|number| event(number, 2, EventKind::Exec)));
     let exit = EventKind::Exit(ExitNoticed::OnExit);
     second.events.push(event(20_736, 2, exit));
-    prepare(&mut second);
+    let mut last = event(20_737, 99, exit);
+    prepare(&mut second, &mut last);
     assert_eq!(trial.run.append(&second), Outcome::Written);
 
     let group = trial
@@ -347,7 +373,7 @@ fn publish_with(
     let mut page = Second::new();
     page.tick = second.tick;
     page.tick.wall_ns += skew_ns;
-    second.events.push(event(20_737, 99, exit));
+    second.events.push(last);
     for (index, events) in second.events.chunks(4_096).enumerate() {
         page.events.clear();
         page.events.extend_from_slice(events);

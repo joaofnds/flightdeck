@@ -204,15 +204,19 @@ impl Observation {
         parent: Option<Parent>,
     ) {
         if let Some(unique_id) = NonZeroU64::new(unique_id) {
-            self.lifetime = Some(Lifetime {
-                boot: self.position.boot,
-                unique_id,
-                pid: self.pid,
-                start_awake_ns: start,
-            });
+            self.identify_lifetime(unique_id, start);
             self.version = Some(version);
             self.parent = parent;
         }
+    }
+
+    fn identify_lifetime(&mut self, unique_id: NonZeroU64, start_awake_ns: Option<u64>) {
+        self.lifetime = Some(Lifetime {
+            boot: self.position.boot,
+            unique_id,
+            pid: self.pid,
+            start_awake_ns,
+        });
     }
 
     fn measured(&mut self, program: Option<u32>, tick: u64) {
@@ -222,9 +226,14 @@ impl Observation {
     }
 
     fn exited(&mut self, exit: &super::ExitCPU) {
+        let Some(unique_id) = exit.source.watched_lifetime() else {
+            return;
+        };
+        let start = exit.cpu().ok().and_then(|cpu| cpu.start_awake_ns.ok());
+        self.identify_lifetime(unique_id, start);
         if let Ok(id) = exit.source.watched_creation() {
-            let start = exit.cpu().ok().and_then(|cpu| cpu.start_awake_ns.ok());
-            self.identify(id.unique_id, id.pid_version, start, exit.source.parent);
+            self.version = Some(id.pid_version);
+            self.parent = exit.source.parent;
             self.exit_awake_ns = exit.source.exit_awake_ns.ok();
             self.image = exit.image.ok();
         }

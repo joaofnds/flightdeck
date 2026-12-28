@@ -9,6 +9,7 @@ use collector::files::facts_encode_of;
 use collector::processes;
 use collector::schedule::Schedule;
 use recording_files::bounds::FACTS_BYTES_MAX;
+use recording_files::exit::ExitCPU;
 use recording_files::facts::facts_decode;
 use recording_files::lifecycle::{Appender, AppenderStart, Recording, Run, Shared};
 use recording_files::machine::code;
@@ -300,7 +301,7 @@ fn a_trial_records_exit_evidence_with_an_exit() {
     // Goal: a trial run's exits carry their CPU evidence with no jobs manifest or feature.
     // Method: read a tick with a child of the test alive, reap the child, which the kernel
     // reports as an exit before the reaping returns, and read the next tick.
-    let evidence = exit_evidence_of_a_child(
+    let (lifetime, event) = exit_of_a_child(
         "trial-evidence",
         super::Isolation::Trial {
             exit_cpu: true,
@@ -308,31 +309,56 @@ fn a_trial_records_exit_evidence_with_an_exit() {
         },
     );
 
-    assert_eq!(evidence, Some(true));
+    let evidence = event.exit.unwrap();
+    assert_eq!(evidence.watched_unique_id.unwrap().get(), lifetime);
+    assert!(matches!(
+        evidence.cpu,
+        ExitCPU::Verified(_) | ExitCPU::Minimum { .. }
+    ));
 }
 
 #[test]
-fn an_ordinary_run_records_no_exit_evidence() {
-    // Goal: the default recording keeps the exit events its readers read today.
-    // Method: read a tick with a child of the test alive, reap the child, which the kernel
-    // reports as an exit before the reaping returns, and read the next tick.
-    let evidence = exit_evidence_of_a_child("ordinary-evidence", super::Isolation::Ordinary);
+fn an_ordinary_run_keeps_the_childs_lifetime_without_trial_counters() {
+    // Goal: reaping cannot erase the verified lifetime or enable trial measurements.
+    // Method: match the exit to the child's live reading whichever read won the race.
+    let (lifetime, event) = exit_of_a_child("ordinary-evidence", super::Isolation::Ordinary);
 
-    assert_eq!(evidence, Some(false));
+    match event.exit {
+        None => assert_eq!(event.identity.unique_id, lifetime),
+        Some(evidence) => {
+            assert_eq!(evidence.watched_unique_id.unwrap().get(), lifetime);
+            assert_eq!(evidence.pid_version, None);
+            assert_eq!(evidence.parent, None);
+            assert!(matches!(evidence.cpu, ExitCPU::Unavailable(_)));
+        }
+    }
 }
 
-/// Whether the exit of a child the run saw alive carried exit evidence, or `None` where the run
-/// recorded no exit of it.
-fn exit_evidence_of_a_child(name: &str, isolation: super::Isolation) -> Option<bool> {
+/// Sample the child alive, reap it and collect the next tick's exit.
+fn exit_of_a_child(
+    name: &str,
+    isolation: super::Isolation,
+) -> (u64, recording_files::second::SecondEvent) {
     let mut child = OwnedChild::sleeping();
     let mut run = AcquisitionRun::open(name, isolation);
     let schedule = Schedule::starting_now(1).unwrap();
     run.tick(&schedule, 1, schedule.deadline(1));
+    let lifetime = run
+        .acquisition
+        .second
+        .processes
+        .iter()
+        .find(|row| row.identity.pid == child.pid)
+        .unwrap()
+        .identity
+        .unique_id;
+    assert_ne!(lifetime, 0);
     child.end();
 
     run.tick(&schedule, 2, schedule.deadline(2));
 
-    run.acquisition
+    let event = run
+        .acquisition
         .second
         .events
         .iter()
@@ -340,7 +366,8 @@ fn exit_evidence_of_a_child(name: &str, isolation: super::Isolation) -> Option<b
             event.identity.pid == child.pid
                 && matches!(event.kind, recording_files::second::EventKind::Exit(_))
         })
-        .map(|event| event.exit.is_some())
+        .unwrap();
+    (lifetime, *event)
 }
 
 /// A child of the test, killed and reaped however the test ends, so none outlives it.

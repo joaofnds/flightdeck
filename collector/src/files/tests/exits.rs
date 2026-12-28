@@ -468,14 +468,76 @@ fn the_open_recording_keeps_a_watched_image_without_claiming_final_cpu() {
 }
 
 #[test]
+fn a_reused_pid_keeps_only_the_watched_lifetime_across_blocks() {
+    // Goal: a replacement's name and final readings cannot follow the old watch.
+    // Method: stage the old start before the cut and read the replacement at exit.
+    let mut read = TickRead::default()
+        .start(42, measured(creation(7, 1), 2))
+        .exit(42, creation(8, 3), usage(99, 17));
+    let EventCreation::Exit(source) = &mut read.event_identities[1].creation else {
+        unreachable!();
+    };
+    source.watched_unique_id = Some(7);
+    let mut journal = crate::files::fill::JournalFill::for_overflow(1);
+
+    let page = blocks::split_at(&mut journal, &read, 1, 1, |_| {});
+
+    let exit = &page.events[1];
+    assert_eq!(exit.identity.unique_id, 0);
+    assert_eq!(exit.identity.start_awake_ns, 0);
+    assert_eq!(exit.program, PROGRAM_UNREAD);
+    let evidence = exit.exit.unwrap();
+    assert_eq!(
+        evidence.watched_unique_id,
+        NonZeroU64::new(page.events[0].identity.unique_id)
+    );
+    assert_eq!(evidence.pid_version, None);
+    assert_eq!(evidence.image, Err(ProgramUnavailable::Changed));
+    assert_eq!(
+        evidence.exit_awake_ns,
+        Err(recorded::ExitTimeUnavailable::Unread)
+    );
+    assert_eq!(
+        evidence.cpu,
+        recorded::ExitCPU::Unavailable(recorded::FinalCPUUnavailable::DifferentCreation)
+    );
+}
+
+#[test]
+fn a_watched_image_without_an_exit_clock_names_only_the_event() {
+    // Goal: the clock gates resource measurements independently of the executable.
+    // Method: match both creation reads to the watch but get a live usage reading.
+    let id = creation(7, 2);
+    let mut read = TickRead::default()
+        .exec(42, measured(id, 3))
+        .exit(42, id, usage(99, 17));
+    let EventCreation::Exit(source) = &mut read.event_identities[1].creation else {
+        unreachable!();
+    };
+    source.exit_awake_ns = Err(ExitTimeUnavailable::Live);
+
+    let second = second_of(&mut fill(), &read, 1);
+
+    let exit = &second.events[1];
+    assert_eq!(exit.identity.unique_id, 7);
+    assert_eq!(exit.identity.pid_version, 2);
+    assert_eq!(exit.identity.start_awake_ns, 0);
+    assert_eq!(exit.program, 3);
+    assert_eq!(exit.exit, None);
+    assert_eq!(second.processes[0].identity.unique_id, 0);
+    assert!(user_time(&second.processes[0]).is_err());
+}
+
+#[test]
 fn zero_cannot_name_a_verified_creation() {
     // Goal: the recording's unknown ID cannot identify a measured lifetime.
     // Method: use the reserved value on both sides of the comparison.
     let mut fill = fill();
     let read = TickRead::default().exit(42, creation(0, 1), usage(123, 17));
 
-    second_of(&mut fill, &read, 1);
+    let second = second_of(&mut fill, &read, 1);
 
+    assert_eq!(second.events[0].exit, None);
     assert_eq!(
         fill.exit_cpu()[0].cpu(),
         Err(FinalCPUUnavailable::Creation(IdentityUnavailable::Invalid))
@@ -501,7 +563,7 @@ fn a_gone_read_keeps_the_watch_and_the_failure() {
         }),
     });
 
-    second_of(&mut fill, &read, 1);
+    let second = second_of(&mut fill, &read, 1);
 
     let exit = &fill.exit_cpu()[0];
     assert_eq!(
@@ -510,6 +572,20 @@ fn a_gone_read_keeps_the_watch_and_the_failure() {
     );
     assert_eq!(exit.source.watched_unique_id, Some(7));
     assert_eq!(exit.source.creation, Err(IdentityUnavailable::Gone));
+    let event = &second.events[0];
+    assert_eq!(event.identity.unique_id, 0);
+    assert_eq!(event.program, PROGRAM_UNREAD);
+    assert_eq!(
+        event.exit,
+        Some(recorded::ExitEvidence {
+            watched_unique_id: NonZeroU64::new(7),
+            pid_version: None,
+            parent: None,
+            exit_awake_ns: Err(recorded::ExitTimeUnavailable::Unread),
+            cpu: recorded::ExitCPU::Unavailable(recorded::FinalCPUUnavailable::UsageGone),
+            image: Err(ProgramUnavailable::Gone),
+        })
+    );
 }
 
 #[test]

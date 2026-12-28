@@ -2,6 +2,7 @@ use crate::programs::ProgramDictionary;
 use std::ffi::{c_int, c_void};
 use std::io;
 use std::mem::offset_of;
+use std::num::NonZeroU64;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::time::Duration;
 
@@ -114,6 +115,12 @@ pub enum FinalCPUUnavailable {
 }
 
 impl ExitSource {
+    /// Registration verifies a lifetime across execs, even after the parent reaps it.
+    pub(crate) fn watched_lifetime(&self) -> Option<NonZeroU64> {
+        self.watched_unique_id.and_then(NonZeroU64::new)
+    }
+
+    /// The final image also needs matching creation reads on both sides of the usage read.
     pub(crate) fn watched_creation(&self) -> Result<ProcessCreation, IdentityUnavailable> {
         self.check_watch().map_err(Self::identity_reason)
     }
@@ -125,9 +132,9 @@ impl ExitSource {
         }
 
         let watched = self
-            .watched_unique_id
+            .watched_lifetime()
             .ok_or(FinalCPUUnavailable::UnverifiedWatch)?;
-        if creation.unique_id != watched {
+        if creation.unique_id != watched.get() {
             return Err(FinalCPUUnavailable::DifferentCreation);
         }
 
@@ -143,7 +150,7 @@ impl ExitSource {
         Ok(creation)
     }
 
-    /// The identity codes the recording can express.
+    /// The resource row additionally needs a witnessed exit.
     pub fn identity(&self) -> Result<ProcessCreation, IdentityUnavailable> {
         self.verified().map_err(Self::identity_reason)
     }

@@ -1,9 +1,5 @@
-use std::num::NonZeroU64;
-
 use recording_files::exit as recorded;
-use recording_files::second::{
-    EventKind, ExitNoticed, PROGRAM_UNREAD, ProcessIdentity, SecondEvent,
-};
+use recording_files::second::{EventKind, ExitNoticed, PROGRAM_UNREAD, SecondEvent};
 
 use super::Image;
 use crate::identity::{IdentityUnavailable, ProcessCreation};
@@ -87,7 +83,7 @@ impl ExitCPU {
     /// which the extended evidence keeps as a minimum where the final read failed.
     pub(super) fn event(
         &self,
-        row: &(ProcessIdentity, u32),
+        start_awake_ns: u64,
         extended: bool,
         observed: Option<[u64; 2]>,
     ) -> SecondEvent {
@@ -99,23 +95,17 @@ impl ExitCPU {
             Noticed::OnExit => ExitNoticed::OnExit,
             Noticed::AlreadyExited => ExitNoticed::AlreadyExited,
         };
-        let mut event = SecondEvent {
+        // A watch alone cannot supply a PID version. Keep its ID separately so
+        // a lifetime survives reaping without naming the last executable.
+        let watched = self.source.watched_creation().ok();
+        let lifetime_only = watched.is_none() && self.source.watched_lifetime().is_some();
+        SecondEvent {
             number: self.event_number,
             kind: EventKind::Exit(noticed),
-            identity: row.0,
-            program: row.1,
-            exit: None,
-        };
-
-        if extended {
-            // The watch can confirm an image even without the clock needed for final usage.
-            let watched = self.source.watched_creation().ok();
-            event.identity = super::fill::identity_of(self.pid, watched, row.0.start_awake_ns);
-            event.program = self.program().unwrap_or(PROGRAM_UNREAD);
-            event.exit = Some(self.evidence(watched, observed));
+            identity: super::fill::identity_of(self.pid, watched, start_awake_ns),
+            program: self.program().unwrap_or(PROGRAM_UNREAD),
+            exit: (extended || lifetime_only).then(|| self.evidence(watched, observed)),
         }
-
-        event
     }
 
     fn evidence(
@@ -124,7 +114,7 @@ impl ExitCPU {
         observed: Option<[u64; 2]>,
     ) -> recorded::ExitEvidence {
         if observed.is_some() {
-            assert!(self.source.watched_unique_id.is_some_and(|id| id != 0));
+            assert!(self.source.watched_lifetime().is_some());
         }
         let parent = watched
             .and(self.source.parent)
@@ -160,7 +150,7 @@ impl ExitCPU {
         };
 
         recorded::ExitEvidence {
-            watched_unique_id: self.source.watched_unique_id.and_then(NonZeroU64::new),
+            watched_unique_id: self.source.watched_lifetime(),
             pid_version: watched.map(|id| id.pid_version),
             parent,
             exit_awake_ns,

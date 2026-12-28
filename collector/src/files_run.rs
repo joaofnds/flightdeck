@@ -510,7 +510,7 @@ impl Acquisition {
 
     /// The acquisition of `collector`, whose start charged `meter`, in the process
     /// `recording_pid`, into a recording opened as `isolation` asks.
-    /// Only a trial records exit evidence, since only a trial's recording is fresh and private.
+    /// Only a fresh private trial records lifetime CPU counters at exit.
     fn new(
         collector: &Collector,
         meter: Meter,
