@@ -87,7 +87,7 @@ const BUSY: Reading = Reading {
 };
 
 /// The plot the tests place behind the dialog.
-const PLOT_BEHIND: &str = "board-graphics-plot";
+const PLOT_BEHIND: &str = "board-disk-plot";
 
 /// The second the tests hold, ten seconds before the newest second the recordings hold.
 const HELD: u64 = OPENED_SECOND - 11;

@@ -17,7 +17,7 @@ use super::{
     PerformanceLevel, Reading,
 };
 use crate::data::NamedReading;
-use crate::live_graph_readings::line_units;
+use crate::live_graph_readings::{CoreCounts, line_units};
 use crate::live_graphs::Graphs;
 
 #[path = "live_files_apps.rs"]
@@ -31,9 +31,9 @@ pub(crate) mod tests;
 pub use apps::{
     AppColors, AppKeyed, BoardApp, BoardAsked, BoardLeaders, BoardRanks, BoardTable,
     CHART_LINES_MAX, COLORS_KEPT_BYTES_MAX, ColorsKept, Opened, OwnersDrawn, REST_OF_MAC,
-    SizesKept, StackRoom, TABLE_MEASURES, TableList, TableListed, app_display_name, app_known,
-    app_measures, app_name, apps_question, board_asks, board_leader, board_ranked, board_rankings,
-    measure_index, owner_name,
+    SizesKept, StackRoom, TableList, TableListed, app_display_name, app_known, app_measures,
+    app_name, apps_question, board_asks, board_leader, board_ranked, board_rankings, measure_index,
+    owner_name, ranked_with_table,
 };
 use apps::{board_total_lines, process_unread_mark};
 
@@ -368,6 +368,12 @@ fn files_levels(points: &Points) -> Option<[PerformanceLevel; 2]> {
     crate::live_inventory::checked_levels(levels, cpu_count_read(points))
 }
 
+/// What the Mac that recorded `points` calls its fastest cores, none where its files don't say.
+pub(crate) fn fastest_name(points: &Points) -> Option<String> {
+    let [fastest, _] = files_levels(points)?;
+    Some(fastest.name)
+}
+
 /// How many cores the Mac that recorded `points` has. Points that hold none of its readings, as
 /// those of every process do, say it by the facts of their files.
 pub(crate) fn cpu_count(points: &Points) -> Option<u64> {
@@ -382,6 +388,15 @@ pub(crate) fn cpu_count(points: &Points) -> Option<u64> {
             )
         })
         .or_else(|| points.facts()?.cpu_cores.map(u64::from))
+}
+
+/// How many cores of each kind the Mac that recorded `points` has.
+pub(crate) fn core_counts(points: &Points) -> CoreCounts {
+    let levels = files_levels(points);
+    CoreCounts {
+        all: cpu_count(points),
+        levels: levels.map(|levels| levels.map(|level| u64::from(level.logical_cpus))),
+    }
 }
 
 /// How many logical CPUs the newest of `points` that counts them has. The first tick after a missed

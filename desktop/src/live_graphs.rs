@@ -13,8 +13,13 @@ use serde_json::Value;
 use crate::live_board::{COLUMNS, Module, Place, Placed, ROW_LAST, ROWS_MAX};
 use crate::live_board_format::Format;
 use crate::live_graph_readings::{MacReading, ProcessUnits, measure_units};
-use crate::live_projection::TABLE_MEASURES;
+use crate::live_projection::ranked_with_table;
 
+/// What a description writes where the Mac's own name of a performance level goes, the fastest
+/// first. Macs before the M5 call them performance and efficiency.
+const LEVEL_WORDS: [&str; 2] = ["{fastest}", "{slower}"];
+/// What stands there on a Mac that names neither, and before the first reading.
+pub(crate) const LEVELS_UNNAMED: [&str; 2] = ["Fastest", "Slower"];
 /// The most graphs one description gives.
 const GRAPHS_MAX: usize = 32;
 /// The most graphs a dashboard has, those of the two descriptions Flightdeck ships and its own.
@@ -125,10 +130,10 @@ pub(crate) struct Split {
 }
 
 impl Split {
-    /// What the graph asks of the recording for itself, none where the table of Apps ranks what it
-    /// draws already.
+    /// What the graph asks of the recording for itself, none where the read of the table of Apps
+    /// ranks what it draws.
     pub(crate) fn question(&self) -> Option<Question> {
-        let ranked = TABLE_MEASURES.contains(&measure(self.measure).name);
+        let ranked = ranked_with_table(measure(self.measure).name);
         if self.by == By::App && self.named.is_none() && ranked {
             return None;
         }
@@ -396,6 +401,20 @@ impl Graph {
         })
     }
 
+    /// The graph's title on a Mac that calls its performance levels `names`, the fastest first.
+    pub(crate) fn title_on(&self, names: Option<[&str; 2]>) -> String {
+        levels_named(
+            &self.title,
+            names.unwrap_or(LEVELS_UNNAMED).map(str::to_owned),
+        )
+    }
+
+    /// The graph's help on such a Mac, whose sentences name its cores in the middle.
+    pub(crate) fn help_on(&self, names: Option<[&str; 2]>) -> Option<String> {
+        let names = names.unwrap_or(LEVELS_UNNAMED).map(str::to_lowercase);
+        Some(levels_named(self.help.as_deref()?, names))
+    }
+
     /// How the graph says its readings.
     pub(crate) fn format(&self) -> Format {
         match &self.drawing {
@@ -405,6 +424,14 @@ impl Graph {
             Drawing::States(_) | Drawing::Refused(_) => Format::Count,
         }
     }
+}
+
+/// `text`, which a description writes, with the Mac's `names` of its performance levels.
+fn levels_named(text: &str, names: [String; 2]) -> String {
+    let words = LEVEL_WORDS.into_iter().zip(names);
+    words.fold(text.to_owned(), |text, (word, name)| {
+        text.replace(word, &name)
+    })
 }
 
 #[derive(Deserialize)]

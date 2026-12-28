@@ -88,10 +88,30 @@
       ]
     },
     {
+      "id": "board-fastest",
+      "title": "{fastest} cores",
+      "group": "Processor",
+      "help": "How much of the {fastest} cores each App used. All of them busy at once is 100%. They are the fastest this Mac has, so work is done soonest here and takes the most power. macOS gives them first to what you are waiting for.",
+      "reading": "fastest_ns",
+      "by": "app",
+      "apart": 6,
+      "whole": "cpu_level_percent.0"
+    },
+    {
+      "id": "board-slower",
+      "title": "{slower} cores",
+      "group": "Processor",
+      "help": "How much of the {slower} cores each App used. All of them busy at once is 100%. They are slower than the {fastest} cores and do the same work with less power. macOS runs work in the background here, and what the {fastest} cores have no room for.",
+      "reading": "slower_ns",
+      "by": "app",
+      "apart": 6,
+      "whole": "cpu_level_percent.1"
+    },
+    {
       "id": "board-cores",
       "title": "Cores",
       "group": "Processor",
-      "help": "How busy each core was, from green at rest to red when it worked all the time. A stretch without a reading stays empty.",
+      "help": "How busy each core was, from green at rest to red when it worked all the time. A stretch without a reading stays empty. macOS says which kind of core an App ran on, and not which core.",
       "reading": "logical_cpu_percent",
       "by": "core"
     },
@@ -137,19 +157,21 @@
     {"show": "apps", "column": 7, "row": 0, "columns": 5, "rows": 18},
     {"show": "board-memory", "column": 0, "row": 12, "columns": 4, "rows": 6},
     {"show": "board-cores", "column": 4, "row": 12, "columns": 3, "rows": 6},
-    {"show": "board-disk", "column": 0, "row": 18, "columns": 3, "rows": 5},
-    {"show": "board-network", "column": 3, "row": 18, "columns": 3, "rows": 5},
-    {"show": "board-graphics", "column": 6, "row": 18, "columns": 3, "rows": 5},
-    {"show": "board-power", "column": 9, "row": 18, "columns": 3, "rows": 5},
-    {"show": "board-temperature", "column": 0, "row": 23, "columns": 3, "rows": 5},
-    {"show": "board-clock", "column": 3, "row": 23, "columns": 3, "rows": 5},
-    {"show": "board-fans", "column": 6, "row": 23, "columns": 3, "rows": 5},
-    {"show": "board-load", "column": 9, "row": 23, "columns": 3, "rows": 5},
-    {"show": "board-operations", "column": 0, "row": 28, "columns": 3, "rows": 5},
-    {"show": "board-battery", "column": 3, "row": 28, "columns": 3, "rows": 5},
-    {"show": "board-swap", "column": 6, "row": 28, "columns": 3, "rows": 5},
-    {"show": "board-page-ins", "column": 9, "row": 28, "columns": 3, "rows": 5},
-    {"show": "happened", "column": 0, "row": 33, "columns": 5, "rows": 8},
-    {"show": "this-mac", "column": 5, "row": 33, "columns": 7, "rows": 8}
+    {"show": "board-fastest", "column": 0, "row": 18, "columns": 3, "rows": 5},
+    {"show": "board-slower", "column": 3, "row": 18, "columns": 3, "rows": 5},
+    {"show": "board-disk", "column": 6, "row": 18, "columns": 3, "rows": 5},
+    {"show": "board-network", "column": 9, "row": 18, "columns": 3, "rows": 5},
+    {"show": "board-graphics", "column": 0, "row": 23, "columns": 3, "rows": 5},
+    {"show": "board-power", "column": 3, "row": 23, "columns": 3, "rows": 5},
+    {"show": "board-temperature", "column": 6, "row": 23, "columns": 3, "rows": 5},
+    {"show": "board-clock", "column": 9, "row": 23, "columns": 3, "rows": 5},
+    {"show": "board-fans", "column": 0, "row": 28, "columns": 3, "rows": 5},
+    {"show": "board-load", "column": 3, "row": 28, "columns": 3, "rows": 5},
+    {"show": "board-operations", "column": 6, "row": 28, "columns": 3, "rows": 5},
+    {"show": "board-battery", "column": 9, "row": 28, "columns": 3, "rows": 5},
+    {"show": "happened", "column": 0, "row": 33, "columns": 6, "rows": 13},
+    {"show": "board-swap", "column": 6, "row": 33, "columns": 3, "rows": 5},
+    {"show": "board-page-ins", "column": 9, "row": 33, "columns": 3, "rows": 5},
+    {"show": "this-mac", "column": 6, "row": 38, "columns": 6, "rows": 8}
   ]
 }

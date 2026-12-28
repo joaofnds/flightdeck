@@ -10,7 +10,7 @@ use recording_files::read::{By, OwnerReading, Points, Question, RankedOwner, Rea
 use super::super::super::cpu_count;
 use super::super::{AppKeyed, app_name, measure_index};
 use super::{BoardColors, BoardRanks, files_whole_spans};
-use crate::live_graph_readings::ProcessUnits;
+use crate::live_graph_readings::processor_units;
 
 /// The measures the table of Apps lists, in the order of its columns.
 pub const TABLE_MEASURES: [&str; 4] = ["cpu_ns", "footprint_bytes", "disk_bytes", "energy_nj"];
@@ -430,8 +430,7 @@ fn table_owners(
     colors: &BoardColors,
     name: &dyn Fn(&RankedOwner) -> Option<String>,
 ) -> Vec<BoardApp> {
-    let percent_ns = ProcessUnits::CoreTime.on(cores);
-    let percent_ns = percent_ns.map(|units| f64::from(units.divisor));
+    let percent_ns = processor_units(cores).map(|units| f64::from(units.divisor));
     let mut apps = BTreeMap::<AppKeyed, BoardApp>::new();
     for measure in TABLE_MEASURES {
         let ranked = &ranks.by_measure[&measure_index(measure)];

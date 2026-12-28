@@ -541,21 +541,23 @@ own ones other ids. A graph draws one of these:
   core was busier.
 
 `facts` lists up to four readings of the whole Mac for the row under a graph, and `help` says what the
-graph shows. The names of the whole Mac's readings are those `line_of` takes in
+graph shows. `{fastest}` and `{slower}` in a `title` or a `help` stand for what the Mac that recorded
+calls its two kinds of core, such as Super and Performance. The names of the whole Mac's readings are those `line_of` takes in
 [src/live_files_projection.rs](src/live_files_projection.rs), where `storage.` and `battery.` start
 those of the disks and the battery and a number ends those the Mac has several of, such as
 `load_average.0`. Those of processes are `MEASURES` and
 `ROW_MEASURES` in [summary.rs](../recording_files/src/summary.rs). A reading's unit comes with it.
 
 A graph of processes asks the recording for itself, after the others have drawn, unless it is one
-`by` `app`, not `named`, of a reading the table has a column for, which are the `TABLE_MEASURES` of
-[src/live_files_board.rs](src/live_files_board.rs). `page` says `awaited` on such a graph
+`by` `app`, not `named`, of a reading the table's own read takes. Those are the `TABLE_MEASURES` of
+[src/live_files_board_table.rs](src/live_files_board_table.rs), which the table has columns for, and
+the time on each kind of core, which that read takes where a graph draws it. `page` says `awaited` on such a graph
 until then, and on one no read has drawn, as one out of view. One that waits half a second says
 `Loading`.
 
 A graph whose description is wrong says why in its place. `page` gives the words that stand in a
 graph's plot as its `notice`, and under `kept` what stands beside its title where the recording
-keeps what it splits for part of the range alone.
+keeps what it splits for part of the range alone, or holds none of it.
 A description that cannot be laid out, such as one where two modules overlap, is refused whole and
 leaves the page as it was.
 
@@ -922,8 +924,8 @@ memory macOS charged to it. Both can be read on the first sample.
 Open another result's **Details** to compare another instance at the same second.
 To compare across seconds, check that the boot and kernel ID still match.
 
-The card shows when the process ran in the interval, the CPU it used while it ran and its most
-memory, and in a trial recording the evidence of its whole life. **Located** is time attributed by samples.
+The card shows when the process ran in the interval, the CPU it used while it ran, how much of that
+time the Mac's fastest cores ran and its most memory, and in a trial recording the evidence of its whole life. **Located** is time attributed by samples.
 **Unplaced** is the remaining verified CPU time that cannot be assigned to a second or App.
 The rate uses only measured changes. A job that started and exited between two ticks has the
 rate of the second that holds its exit. In a [trial

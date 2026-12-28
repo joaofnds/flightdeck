@@ -9,7 +9,7 @@ use recording_files::ReadError;
 use recording_files::apps::KeyKind;
 use recording_files::read::{By, OwnerProcess, Points, Question};
 
-use super::super::super::cpu_count;
+use super::super::super::core_counts;
 use super::super::{AppKeyed, Shown};
 use super::{Followed, FollowedRanks, LAYERS_MAX, Order, StackRoom, fitted_height_min};
 use crate::live_graphs::{Graph, Graphs, Split};
@@ -112,7 +112,7 @@ impl BoardAsked {
                 asked_by_graph.insert(graph.id.clone(), asked);
                 continue;
             }
-            let Some(units) = split.units.on(cpu_count(points)) else {
+            let Some(units) = split.units.on(core_counts(points)) else {
                 continue;
             };
             let biggest = everyone.clone().biggest();

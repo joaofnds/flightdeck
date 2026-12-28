@@ -1,7 +1,7 @@
 //! What a description calls each reading, and the unit a graph gives it. A description names
 //! readings alone, so one reading has one unit in every graph.
 use num_traits::ToPrimitive;
-use recording_files::lines::{GpuStatistic, Line};
+use recording_files::lines::{CpuLevel, GpuStatistic, Line};
 use recording_files::summary::measure;
 
 use crate::charts::states::StateRow;
@@ -46,8 +46,23 @@ impl Units {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum ProcessUnits {
     Of(Units),
-    /// CPU time, as the part of all the time every core has.
-    CoreTime,
+    /// CPU time, as the part of all the time the cores it was spent on have.
+    CoreTime(CoresOf),
+}
+
+/// The cores a reading of CPU time counts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CoresOf {
+    Mac,
+    Level(CpuLevel),
+}
+
+/// How many cores a Mac has, none where its recording doesn't say.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CoreCounts {
+    pub(crate) all: Option<u64>,
+    /// Those of each performance level, the fastest first.
+    pub(crate) levels: Option<[u64; 2]>,
 }
 
 /// What one percent of a second of one core is, in the nanoseconds of CPU time.
@@ -57,24 +72,32 @@ impl ProcessUnits {
     pub(crate) const fn format(self) -> Format {
         match self {
             Self::Of(units) => units.format,
-            Self::CoreTime => Format::Percent,
+            Self::CoreTime(_) => Format::Percent,
         }
     }
 
-    /// Those of a Mac with `cores` cores, none for a part of the processor where nobody counted
-    /// them.
-    pub(crate) fn on(self, cores: Option<u64>) -> Option<Units> {
+    /// Those of a Mac with `cores`, none for a part of the processor where nobody counted them.
+    pub(crate) fn on(self, cores: CoreCounts) -> Option<Units> {
         match self {
             Self::Of(units) => Some(units),
-            Self::CoreTime => {
-                let cores = cores.filter(|cores| *cores > 0)?.to_f32()?;
-                Some(Units {
-                    divisor: CORE_PERCENT_NS * cores,
-                    ..Units::PERCENT
-                })
+            Self::CoreTime(CoresOf::Mac) => processor_units(cores.all),
+            Self::CoreTime(CoresOf::Level(level)) => {
+                processor_units(cores.levels.map(|[fastest, slower]| match level {
+                    CpuLevel::Fastest => fastest,
+                    CpuLevel::Slower => slower,
+                }))
             }
         }
     }
+}
+
+/// How CPU time reads as a part of all that `cores` cores have, none where nobody counted them.
+pub(crate) fn processor_units(cores: Option<u64>) -> Option<Units> {
+    let cores = cores.filter(|cores| *cores > 0)?.to_f32()?;
+    Some(Units {
+        divisor: CORE_PERCENT_NS * cores,
+        ..Units::PERCENT
+    })
 }
 
 /// A reading of the whole Mac.
@@ -222,9 +245,9 @@ fn driver_units(statistic: GpuStatistic) -> Units {
 /// grew by in a second.
 pub(crate) fn measure_units(index: usize) -> ProcessUnits {
     ProcessUnits::Of(match measure(index).name {
-        "cpu_ns" | "user_ns" | "system_ns" | "fastest_ns" | "slower_ns" => {
-            return ProcessUnits::CoreTime;
-        }
+        "cpu_ns" | "user_ns" | "system_ns" => return ProcessUnits::CoreTime(CoresOf::Mac),
+        "fastest_ns" => return ProcessUnits::CoreTime(CoresOf::Level(CpuLevel::Fastest)),
+        "slower_ns" => return ProcessUnits::CoreTime(CoresOf::Level(CpuLevel::Slower)),
         "resident_bytes" | "footprint_bytes" => Units::of(Format::Gigabytes, GIBIBYTE),
         "disk_bytes" | "disk_read_bytes" | "disk_written_bytes" => Units::of(Format::Rate, 1e6),
         // Nanojoules per second.

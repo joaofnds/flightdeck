@@ -1,8 +1,14 @@
 use recording_files::lines::{CpuLevel, LINE_CODES_COUNT, Line, LoadWindow};
-use recording_files::summary::{MEASURES_ALL, measure};
+use recording_files::summary::{MEASURES_ALL, measure, measure_named};
 
-use super::{MacReading, ProcessUnits, measure_units};
+use super::{CoreCounts, MacReading, measure_units, processor_units};
 use crate::live_board_format::Format;
+
+/// Those of an M5 Pro.
+const CORES: CoreCounts = CoreCounts {
+    all: Some(18),
+    levels: Some([6, 12]),
+};
 
 /// What a reading of each number would be called where only the files name it.
 fn named(name: &str) -> Option<Line> {
@@ -68,7 +74,7 @@ fn every_reading_has_a_unit_a_graph_can_give() {
         assert!(super::line_units(line).divisor > 0.0, "{line:?}");
     }
     for index in 0..MEASURES_ALL {
-        let units = measure_units(index).on(Some(18)).unwrap();
+        let units = measure_units(index).on(CORES).unwrap();
         assert!(units.divisor > 0.0, "{}", measure(index).name);
         assert!(!units.format.names_states(), "{}", measure(index).name);
     }
@@ -80,14 +86,32 @@ fn a_part_of_the_processor_is_known_only_beside_its_cores() {
     // where the recording doesn't say how many there are.
     // Method: read the nanoseconds of nine cores on Macs of which one counted its cores.
     let nine_cores = 9e9;
-    let read = |cores| {
-        let units = ProcessUnits::CoreTime.on(cores)?;
-        Some((nine_cores / units.divisor).round())
-    };
+    let read = |cores| Some((nine_cores / processor_units(cores)?.divisor).round());
 
     assert_eq!(read(Some(18)), Some(50.0));
     assert_eq!(read(Some(0)), None);
     assert_eq!(read(None), None);
+}
+
+#[test]
+fn a_part_of_one_kind_of_core_is_a_part_of_those_cores_alone() {
+    // Goal: an App that fills three of six super cores reads half of them, which the graph of
+    // those cores then shows as half of its height, and never as a part of the whole processor.
+    // Method: read the nanoseconds of three cores as time on each kind of 6 and 12 cores, and on
+    // a Mac whose recording doesn't say how many of each it has.
+    let three_cores = 3e9;
+    let read = |name, cores| {
+        let units = measure_units(measure_named(name).unwrap()).on(cores)?;
+        Some((three_cores / units.divisor).round())
+    };
+    let unnamed = CoreCounts {
+        levels: None,
+        ..CORES
+    };
+
+    assert_eq!(read("fastest_ns", CORES), Some(50.0));
+    assert_eq!(read("slower_ns", CORES), Some(25.0));
+    assert_eq!(read("fastest_ns", unnamed), None);
 }
 
 #[test]

@@ -113,7 +113,8 @@ impl LiveDashboard {
     pub(crate) fn edit_title(&self, module: &Module) -> String {
         let graph = self.board.dashboard.graphs.graph(module_id(module));
         match (graph, module) {
-            (Some(graph), _) => graph.title.clone(),
+            (Some(graph), _) => (self.board_panel(&graph.id))
+                .map_or_else(|| graph.title_on(None), |panel| panel.title.clone()),
             (None, Module::Flow) => FLOW_TITLE.into(),
             (None, Module::Happened) => HAPPENED_TITLE.into(),
             (None, Module::ThisMac) => self.this_mac_title().into(),

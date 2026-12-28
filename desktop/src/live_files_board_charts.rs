@@ -1,4 +1,6 @@
 //! The board's graphs of the whole Mac, which its graphs by App stand beside.
+use std::borrow::Cow;
+
 use recording_files::lines::Line;
 
 use num_traits::ToPrimitive;
@@ -52,7 +54,7 @@ pub(super) fn board_specifications(graphs: &Graphs, mac: Mac<'_>) -> Vec<Specifi
         Drawing::Cores => Some(cores_drawn(graph, mac)),
         Drawing::Refused(_) => Some(Specification {
             board: plot(Units::NONE),
-            ..graph_specification(graph, Vec::new())
+            ..graph_specification((graph, mac), Vec::new())
         }),
         Drawing::Split(_) => None,
     });
@@ -109,7 +111,7 @@ fn lines_drawn(
             limits,
             ..plot(units)
         },
-        ..graph_specification(graph, drawn)
+        ..graph_specification((graph, mac), drawn)
     }
 }
 
@@ -126,7 +128,7 @@ fn states_drawn(graph: &Graph, rows: &[NamedReading], mac: Mac<'_>) -> Specifica
             form: BoardForm::States(states.collect()),
             ..plot(Units::NONE)
         },
-        ..graph_specification(graph, lines.collect())
+        ..graph_specification((graph, mac), lines.collect())
     }
 }
 
@@ -166,7 +168,7 @@ fn cores_drawn(graph: &Graph, mac: Mac<'_>) -> Specification {
             form: BoardForm::Cores(levels),
             ..plot(Units::NONE)
         },
-        ..graph_specification(graph, lines)
+        ..graph_specification((graph, mac), lines)
     }
 }
 
@@ -227,7 +229,11 @@ fn line_drawn(
 }
 
 /// The line that draws `source`, named `name`.
-pub(super) fn mac_line(source: &MacReading, name: &'static str, color: &'static str) -> Reading {
+pub(super) fn mac_line(
+    source: &MacReading,
+    name: impl Into<Cow<'static, str>>,
+    color: &'static str,
+) -> Reading {
     Reading {
         channel: source.channel,
         resource: source.resource,
@@ -236,15 +242,21 @@ pub(super) fn mac_line(source: &MacReading, name: &'static str, color: &'static 
 }
 
 /// `graph` drawing `lines`, without a fill or a place to end.
-pub(super) fn graph_specification(graph: &Graph, lines: Vec<Reading>) -> Specification {
+pub(super) fn graph_specification(
+    (graph, mac): (&Graph, Mac<'_>),
+    lines: Vec<Reading>,
+) -> Specification {
+    let names = mac
+        .levels
+        .map(|levels| levels.each_ref().map(|level| level.name.as_str()));
     Specification {
         id: graph.id.clone().into(),
-        title: graph.title.clone().into(),
+        title: graph.title_on(names).into(),
         unit: "",
         lines,
         stack: false,
         fill: 0.0,
-        help: graph.help.clone(),
+        help: graph.help_on(names),
         board: plot(Units::NONE),
     }
 }

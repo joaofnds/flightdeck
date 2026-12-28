@@ -85,7 +85,7 @@ fn apps_processes_push(second: &mut Second, reading: usize, values: [Option<u64>
 
 /// The readings of a second of two CPUs at 50% and 25% busy and one disk, of a complete scan,
 /// reading 1 MB and writing 2 MB.
-fn whole_mac_busy_and_disk() -> Vec<MachineValue> {
+pub(super) fn whole_mac_busy_and_disk() -> Vec<MachineValue> {
     let mut machine = Vec::new();
     for (cpu, busy) in [(0, 50.0), (1, 25.0)] {
         machine.push(files_value("cpu_user_ticks", cpu, busy));

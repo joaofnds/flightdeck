@@ -8,7 +8,7 @@ use recording_files::apps::KeyKind;
 use recording_files::lines::Line;
 use recording_files::read::{By, OwnerProcess, Points, RankedOwners};
 
-use super::super::{cpu_count, files_whole_spans};
+use super::super::{core_counts, files_whole_spans};
 use super::{AppKeyed, Owners, OwnersDrawn, Shown, measure_index};
 use crate::live_graph_readings::Units;
 use crate::live_graphs::{Graph, Graphs, Split};
@@ -35,7 +35,8 @@ use leaders::Leaders;
 use palette::{AppsPalette, Layer, OWNERS_MAX, Palette};
 pub(super) use stack::{NO_OWNER_KEY, StackObservations, StackPoint};
 pub use stack::{REST_OF_MAC, owner_name};
-pub use table::{BoardApp, BoardTable, Opened, TABLE_MEASURES, TableList, TableListed};
+use table::TABLE_MEASURES;
+pub use table::{BoardApp, BoardTable, Opened, TableList, TableListed};
 pub(super) use table::{TableRead, table_ranks_at, table_ranks_in};
 
 /// The colors the Apps of a board share, the first for the App that led its first chart the first
@@ -63,11 +64,28 @@ pub(in super::super) fn board_total_lines(
     drawn.filter_map(|(_, split)| Some(split.whole.as_ref()?.line))
 }
 
-/// The measures the board ranks its Apps under, whichever graphs are in view, since its table
-/// shows them all.
+/// What a graph of Apps reads beside the measures of the table in the table's own read. One that
+/// asked for itself would read who did most and then those it draws, and two such graphs doubled
+/// the time a page of a quarter of an hour took.
+const BESIDE_TABLE_MEASURES: [&str; 2] = ["fastest_ns", "slower_ns"];
+
+/// Whether the table's read takes the measure `name` for a graph of Apps.
 #[must_use]
-pub fn app_measures() -> Vec<usize> {
-    TABLE_MEASURES.map(measure_index).into()
+pub fn ranked_with_table(name: &str) -> bool {
+    TABLE_MEASURES.contains(&name) || BESIDE_TABLE_MEASURES.contains(&name)
+}
+
+/// The measures a page of `graphs` ranks its Apps under, whichever of them are in view: those its
+/// table shows, and those read beside them that one of the graphs draws.
+#[must_use]
+pub fn app_measures(graphs: &Graphs) -> Vec<usize> {
+    let beside = BESIDE_TABLE_MEASURES.map(measure_index).into_iter();
+    let drawn = |index: &usize| {
+        let mut splits = graphs.splits();
+        splits.any(|(_, split)| split.measure == *index && split.question().is_none())
+    };
+    let table = TABLE_MEASURES.map(measure_index).into_iter();
+    table.chain(beside.filter(drawn)).collect()
 }
 
 /// The App of `ranked` that read most, none where none read anything.
@@ -363,10 +381,15 @@ pub(super) fn board_apps(
     let mut followed = std::mem::take(&mut colors.followed);
     let mut orders = BTreeMap::new();
     let mut parts = BTreeMap::new();
-    let cores = cpu_count(points);
+    let cores = core_counts(points);
     for (graph, split) in graphs.splits() {
         let ranks = by.ranks.filter(|_| split.question().is_none());
-        if let Some((ranks, units)) = ranks.zip(split.units.on(cores)) {
+        // A page just turned to draws what the read for the page before it took.
+        let ranks = ranks.and_then(|ranks| {
+            let range = ranks.range.by_measure.get(&split.measure)?;
+            Some((range, ranks.before.by_measure.get(&split.measure)))
+        });
+        if let Some(((range, before), units)) = ranks.zip(split.units.on(cores)) {
             let last = followed.remove(&graph.id);
             let last = last.filter(|(before, _)| before == split);
             let mut drawn = last.map_or_else(Followed::default, |(_, drawn)| drawn);
@@ -374,8 +397,8 @@ pub(super) fn board_apps(
             let all = plot.all.map(|all| all.top).or(plot.installed);
             let all = all.filter(|_| by.room.ends_at_all);
             let ranks = FollowedRanks {
-                range: &ranks.range.by_measure[&split.measure],
-                before: ranks.before.by_measure.get(&split.measure),
+                range,
+                before,
                 point_seconds: by.point_seconds,
                 room: by.room,
                 height_min: all

@@ -9,17 +9,17 @@ use recording_files::summary::measure;
 
 use super::super::super::super::{LineReach, Observations, Reading, Specification, reading};
 use super::super::super::board_charts::{
-    graph_specification, mac_line, memory_limits, plot, plot_alone,
+    Mac, graph_specification, mac_line, memory_limits, plot, plot_alone,
 };
-use super::super::super::cpu_count;
+use super::super::super::{core_counts, files_levels};
 use super::super::{
     AppKeyed, OwnerObservations, OwnerSource, Owners, OwnersDrawn, app_name, owner_line_name,
 };
-use super::{BoardAsked, BoardColors};
+use super::{BoardAsked, BoardColors, Order};
 use crate::charts::board::{BoardPlot, OwnerLayers};
 use crate::data;
-use crate::live_graph_readings::{ProcessUnits, Units};
-use crate::live_graphs::{Graph, Split};
+use crate::live_graph_readings::{CoresOf, MacReading, ProcessUnits, Units};
+use crate::live_graphs::{Graph, LEVELS_UNNAMED, Split};
 
 /// The key of the layer the whole Mac's reading leaves once every owner is taken from it.
 pub(in super::super) const NO_OWNER_KEY: &str = "no_owner";
@@ -87,8 +87,7 @@ pub(super) fn board_stack(
         None => Owners::Apps,
     };
     // Without a count of the cores, no part of the processor is known.
-    let known = split.units.on(cpu_count(points));
-    let units = known.unwrap_or(Units::PERCENT);
+    let known = split.units.on(core_counts(points));
     let source = match &owners {
         Owners::Apps if split.question().is_none() => apps,
         Owners::Apps | Owners::Asked(_) => &owners,
@@ -104,8 +103,32 @@ pub(super) fn board_stack(
     } else {
         Vec::new()
     };
+    let specification = stack_specification((graph, split, known), points, &order, colors);
+    Ok(OwnersDrawn {
+        owners,
+        keys,
+        points: series,
+        specification,
+    })
+}
+
+/// How `graph` draws those of `order`: stacked, or the one singled out alone. `known` are the units
+/// of what it splits, none where nobody counted the cores.
+fn stack_specification(
+    (graph, split, known): (&Graph, &Split, Option<Units>),
+    points: &Points,
+    order: &Order,
+    colors: &BoardColors,
+) -> Specification {
+    let units = known.unwrap_or(Units::PERCENT);
+    let levels = files_levels(points);
+    let mac = Mac {
+        levels: levels.as_ref(),
+        ..Mac::UNKNOWN
+    };
+    let keys = order.keys();
     let stacked = stack_plot((split, known), points);
-    let specification = match (colors.singled(), keys.as_slice()) {
+    match (colors.singled(), keys.as_slice()) {
         (Some(singled), [drawn]) if singled == drawn => Specification {
             unit: units.format.unit(),
             fill: FILL_ALONE,
@@ -115,7 +138,7 @@ pub(super) fn board_stack(
                 ..plot_alone(units)
             },
             ..graph_specification(
-                graph,
+                (graph, mac),
                 vec![stack_line_alone((graph, split, units), drawn, colors)],
             )
         },
@@ -126,19 +149,16 @@ pub(super) fn board_stack(
             board: BoardPlot {
                 owners: OwnerLayers {
                     count: keys.len(),
-                    named: order.named,
+                    named: order.named.clone(),
                 },
                 ..stacked
             },
-            ..graph_specification(graph, stack_lines((graph, split, units), &keys, colors))
+            ..graph_specification(
+                (graph, mac),
+                stack_lines((graph, split, units), (&keys, mac), colors),
+            )
         },
-    };
-    Ok(OwnersDrawn {
-        owners,
-        keys,
-        points: series,
-        specification,
-    })
+    }
 }
 
 /// The line of `owner`, which a graph draws without the others so that its own scale shows what it
@@ -163,18 +183,30 @@ fn stack_line_alone(
     }
 }
 
+/// What `mac` calls the line of its own reading `whole` that a stack ends at. The whole of one kind
+/// of its cores is not the whole Mac.
+fn whole_name(whole: &MacReading, mac: Mac<'_>) -> String {
+    let Some(level) = whole.level() else {
+        return WHOLE_MAC.into();
+    };
+    let named = mac.levels.map(|levels| levels[level].name.as_str());
+    format!("{} cores", named.unwrap_or(LEVELS_UNNAMED[level]))
+}
+
 /// The lines of a stack from its lowest layer up, and last the line it ends at.
 fn stack_lines(
     (graph, split, units): (&Graph, &Split, Units),
-    keys: &[AppKeyed],
+    (keys, mac): (&[AppKeyed], Mac<'_>),
     colors: &BoardColors,
 ) -> Vec<Reading> {
     let called = StackNames::of(split.by);
     let key = measure(split.measure).name;
     let divisor = units.divisor;
-    let mut names = [called.others, REST_OF_MAC, called.everyone, WHOLE_MAC]
-        .map(str::to_owned)
-        .to_vec();
+    let total = match &split.whole {
+        Some(whole) => whole_name(whole, mac),
+        None => called.everyone.into(),
+    };
+    let mut names = vec![called.others.into(), REST_OF_MAC.into(), total.clone()];
     let mut lines = Vec::with_capacity(keys.len() + names.len());
     for (index, (kind, owner)) in keys.iter().enumerate() {
         let name = owner_name(*kind, owner);
@@ -194,9 +226,9 @@ fn stack_lines(
     let total = match &split.whole {
         Some(whole) => {
             lines.push(reading(NO_OWNER_KEY, REST_OF_MAC, NO_OWNER_COLOR, 1.0));
-            mac_line(whole, WHOLE_MAC, TOTAL_COLOR)
+            mac_line(whole, total, TOTAL_COLOR)
         }
-        None => reading(key, called.everyone, TOTAL_COLOR, divisor),
+        None => reading(key, total, TOTAL_COLOR, divisor),
     };
     lines.push(Reading {
         stack: Some(false),
@@ -211,9 +243,15 @@ fn stack_lines(
 /// cores.
 pub(super) fn stack_plot((split, units): (&Split, Option<Units>), points: &Points) -> BoardPlot {
     let plot = plot(units.unwrap_or(Units::PERCENT));
-    if split.units == ProcessUnits::CoreTime {
+    if let ProcessUnits::CoreTime(cores) = split.units {
+        let all = plot.limits.last().copied();
         return BoardPlot {
-            all: units.and(plot.limits.last().copied()),
+            all: units.and(all),
+            limits: match cores {
+                CoresOf::Mac => plot.limits,
+                // The two kinds stand beside each other, where one height has to be one share.
+                CoresOf::Level(_) => all.into_iter().collect(),
+            },
             ..plot
         };
     }

@@ -18,7 +18,8 @@ use recording_files::read::incident::{
 };
 use recording_files::read::{OwnerProcess, Points, Reader};
 use recording_files::second::{
-    DISK_READ_BYTES, DISK_WRITTEN_BYTES, ENERGY_NJ, FOOTPRINT_BYTES, NetworkBytes, RESIDENT_BYTES,
+    DISK_READ_BYTES, DISK_WRITTEN_BYTES, ENERGY_NJ, FASTEST_NS, FOOTPRINT_BYTES, NetworkBytes,
+    RESIDENT_BYTES, SYSTEM_NS, USER_NS,
 };
 
 use super::work::LONG_READ;
@@ -139,6 +140,31 @@ struct Observed {
     /// The bytes it read from disk and those it wrote there, none where no sample read a change.
     disk_bytes: [Option<u64>; 2],
     energy: Energy,
+    on_fastest: OnFastest,
+}
+
+/// The CPU time a process used in the samples that say which kind of core ran it, those of an older
+/// Flightdeck saying nothing of it.
+#[derive(Default)]
+struct OnFastest {
+    fastest_ns: u64,
+    all_ns: u64,
+}
+
+impl OnFastest {
+    fn add(&mut self, [fastest, user, system]: [u64; 3]) -> Option<()> {
+        self.fastest_ns = self.fastest_ns.checked_add(fastest)?;
+        self.all_ns = self.all_ns.checked_add(user)?.checked_add(system)?;
+        Some(())
+    }
+
+    /// The part of its CPU time the fastest cores ran, none where it used none that says. macOS
+    /// counts that part apart from the whole, so it can come out a little over it.
+    fn percent(&self) -> Option<f64> {
+        let [fastest, all] = [self.fastest_ns, self.all_ns].map(|time| time.to_f64());
+        let all = all.filter(|all| *all > 0.0)?;
+        Some((fastest? * 100.0 / all).min(100.0))
+    }
 }
 
 /// The energy a process used over the ticks that read it, which divided by their time is its power.
@@ -172,7 +198,10 @@ impl Energy {
 impl Observed {
     /// Refuses changes a recording cannot hold, whose sum passes what a counter counts to.
     fn add(&mut self, row: &Observation) -> Result<(), ReadError> {
-        let Record::Sample { usage, .. } = &row.record else {
+        let Record::Sample {
+            usage, invalid_cpu, ..
+        } = &row.record
+        else {
             return Ok(());
         };
         let second = row.place.name().wall_second;
@@ -202,6 +231,13 @@ impl Observed {
         }
         if let Some(change) = change(ENERGY_NJ).transpose()? {
             self.energy.add(change, row).ok_or(ReadError::Refused)?;
+        }
+        let times = [FASTEST_NS, USER_NS, SYSTEM_NS].map(change);
+        if let [Some(fastest), Some(user), Some(system)] = times
+            && *invalid_cpu == [false; 2]
+        {
+            let times = [fastest?, user?, system?];
+            self.on_fastest.add(times).ok_or(ReadError::Refused)?;
         }
         Ok(())
     }

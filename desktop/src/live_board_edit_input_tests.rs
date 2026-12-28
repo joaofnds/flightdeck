@@ -156,13 +156,13 @@ mod with_the_keyboard {
     #[gpui::test]
     fn shift_and_an_arrow_key_size_it(cx: &mut TestAppContext) {
         // Goal: everything the corner does has a key.
-        // Method: make the page-ins module, which nothing stands beside or under, taller.
+        // Method: make the module of this Mac's facts, which nothing stands under, taller.
         let mut board = Board::editing(cx, "edit-key-size");
-        board.focus("board-page-ins");
+        board.focus("this-mac");
 
         board.keys("shift-down shift-down");
 
-        assert_eq!(board.place("board-page-ins"), Some(place(9, 28, 3, 7)));
+        assert_eq!(board.place("this-mac"), Some(place(6, 38, 6, 10)));
         board.close();
     }
 

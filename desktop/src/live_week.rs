@@ -14,7 +14,7 @@ use recording_files::lines::Line;
 use recording_files::read::{OwnerLine, Points, Reader};
 
 use crate::charts::facts::{LineStretch, seconds_f32};
-use crate::live_graph_readings::ProcessUnits;
+use crate::live_graph_readings::processor_units;
 use crate::live_happened::{AppReads, Line as Told, LinesOf};
 use crate::live_projection::files_projection::cpu_count;
 use crate::live_projection::{AppKeyed, app_known, app_name, measure_index};
@@ -79,7 +79,7 @@ impl Did {
     fn unit(self, cores: Option<u64>) -> Option<f64> {
         match self {
             Self::Processor => {
-                let units = ProcessUnits::CoreTime.on(cores)?;
+                let units = processor_units(cores)?;
                 Some(f64::from(units.divisor))
             }
             Self::Disk => Some(MEGABYTE),

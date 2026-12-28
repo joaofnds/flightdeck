@@ -9,6 +9,7 @@ use gpui::{
     Window, div, point, prelude::*, px, rgb, size,
 };
 use num_traits::ToPrimitive;
+use recording_files::read::By;
 use serde_json::Value;
 
 use super::drawer_view::TILE_PLOT_WIDTH;
@@ -31,7 +32,7 @@ use crate::live_board_format::{ChartFormat, Format};
 use crate::live_controls::{Ground, Lit};
 use crate::live_dashboard::{LOADING, LiveDashboard, Wanted};
 use crate::live_dashboards::Shipped;
-use crate::live_graphs::{Drawing, Graph, NamedReading, Split};
+use crate::live_graphs::{Drawing, Graph, LEVELS_UNNAMED, NamedReading, Split};
 use crate::live_let_go::{Kept, PROCESSES_LET_GO, SPLIT_LET_GO};
 use crate::live_plot::{Look, Shown};
 use crate::live_projection::BOARD_PANELS_MAX;
@@ -74,14 +75,13 @@ const READING_SIZE: f32 = 12.0;
 const NOT_RUNNING: &str = "Not running";
 /// What a part of a module that shows only under the pointer follows.
 const MODULE_GROUP: &str = "board-module";
-/// What macOS calls the performance levels of the newest Macs, the fastest first.
-const LEVELS: [&str; 2] = ["Super", "Performance"];
 
 /// What a chart's module says beside its plot.
 struct ChartText {
     /// The whole chart's reading, none where each line has its own in the key.
     reading: Option<String>,
-    /// How much of the range the recording keeps what the chart splits for, where it is not all.
+    /// How much of the range the recording keeps what the chart splits for, where it is not all, or
+    /// that it holds none of it.
     kept: Option<String>,
     keys: Vec<KeyText>,
     /// What macOS says of the same resource that the chart does not draw, as the row under the
@@ -603,9 +603,14 @@ impl LiveDashboard {
         let kept = self
             .board_kept(&panel.id)
             .filter(|_| !awaits && !self.board_unread(panel));
+        let split = self.board_graphs().split(&panel.id);
+        let unsplit = split.filter(|_| !awaits && whole_alone(panel));
+        let unsplit = unsplit.map(|split| not_recorded(split.by).to_owned());
         let named = match keyed {
             // Dashes beside the names would say that nothing was read of them.
             _ if awaits => Vec::new(),
+            // The plot draws no layer to name.
+            Keyed::Stacked(_) if unsplit.is_some() => Vec::new(),
             Keyed::Alone | Keyed::Cores => Vec::new(),
             Keyed::Stacked(_) => key_rows(panel),
             // A state has no mean over a range that names no second.
@@ -637,7 +642,7 @@ impl LiveDashboard {
             reading: self
                 .board_chart_text_reading(panel, index)
                 .filter(|_| !awaits),
-            kept: kept.map(Kept::beside_title),
+            kept: kept.map(Kept::beside_title).or(unsplit),
             keys,
             facts: self
                 .board_chart_facts(self.board_graph(&panel.id))
@@ -1239,6 +1244,25 @@ fn tooltip_row(panel: &Panel, row: TooltipRow, averages_given: bool) -> Div {
         .children(beside)
 }
 
+/// Whether `panel` read the whole its layers add up to and none of its layers, as of minutes an
+/// older Flightdeck recorded, which didn't ask macOS for them.
+fn whole_alone(panel: &Panel) -> bool {
+    let Some((whole, layers)) = panel.lines.split_last() else {
+        return false;
+    };
+    let read = |line: &crate::data::Line| line.values.iter().any(Option::is_some);
+    matches!(keyed(panel), Keyed::Stacked(_)) && read(whole) && !layers.iter().any(read)
+}
+
+/// Said of a graph where the recording holds the whole Mac's reading and none of those `by` splits.
+const fn not_recorded(by: By) -> &'static str {
+    match by {
+        By::App => "Apps not recorded",
+        By::Executable => "Programs not recorded",
+        By::Process => "Processes not recorded",
+    }
+}
+
 /// A line of `text` under a tooltip's rows, which a test finds by `note` and the text.
 fn tooltip_note((panel, note): (&Panel, &str), text: String) -> Div {
     let selector = format!("chart-tooltip-{note}:{}:{text}", panel.id);
@@ -1300,7 +1324,7 @@ fn fact_name(fact: &NamedReading, summary: &Value) -> String {
         (Some(name), _) => name.clone(),
         (None, Some(level)) => {
             let name = summary["performance_levels"][level]["name"].as_str();
-            format!("{} cores", name.unwrap_or(LEVELS[level]))
+            format!("{} cores", name.unwrap_or(LEVELS_UNNAMED[level]))
         }
         (None, None) => unreachable!("a fact the Mac doesn't name has a name"),
     }

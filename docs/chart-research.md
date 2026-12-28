@@ -750,7 +750,7 @@ things follow, the last two by inference:
 5. **Many charts share one board.** The owner approved a prototype of it on 2026-12-22
    ("approved"), after asking for "something that feels like a well-built Datadog dashboard".
    [The board](../desktop/src/live_board_view.rs) keeps Decisions 1 to 4 and changes what a chart
-   needs when fourteen others stand beside it.
+   needs when sixteen others stand beside it.
    - A full color names an App. A line of the whole Mac is white or gray, and what comes in, goes
      out or makes up a whole of the Mac is a steel blue, which no App has. The owner could not
      follow charts without names beside their colors, so every stack names its largest layers under
@@ -778,6 +778,19 @@ things follow, the last two by inference:
      Monitor](https://eclecticlight.co/2026/02/14/explainer-cpu-in-activity-monitor/) gives a
      process 100% for each core it fills, up to 1,800% on 18 cores, so its reading of a process
      compares with none of the whole Mac.
+   - Each kind of core has a graph by App, which always ends at all the cores of that kind, so that
+     one height is one share in both. The owner asked "which cores are being used, what superior
+     performance means for the process, and what percentage of the cores are being used". A part of
+     the whole processor hides the kind, and a second on a slower core does less work than one on a
+     faster, as Oakley says of Activity Monitor's percent. macOS counts a process's time on the
+     faster kind and never says which single core ran it, so the graph of the cores shows the whole
+     Mac alone and its help says so. The table of Apps has no column for the kind, since a part of
+     an App's own time beside a part of the processor reads as the same thing. A process's card
+     gives that part, in words.
+   - Recordings made before 2026-12-28 hold no kind for an App. There these two graphs draw the
+     Mac's line alone under "Apps not recorded", since layers at zero would say that no App ran.
+   - The two graphs take their readings from the table's read. With a read of their own they doubled
+     the time a page of 15 minutes takes, 220 ms against 111 ms, and in the table's it takes 144 ms.
    - The processor's graph ends at 100% however far the layers pass it, since no App uses more than
      there is. Memory has no such end. A footprint counts what macOS compressed or
      moved to swap, and the Mac's reading only what is in RAM, so the Apps can hold more than the

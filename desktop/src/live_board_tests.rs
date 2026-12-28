@@ -86,7 +86,7 @@ fn a_narrow_board_keeps_every_module_apart_and_inside_the_window() {
     assert_fits(px(999.0));
     let placed = modules(&shipped().modules, px(999.0));
 
-    assert_eq!(placed.len(), 18);
+    assert_eq!(placed.len(), 20);
     assert!(placed.iter().all(|(_, place)| place.columns >= 6));
 }
 

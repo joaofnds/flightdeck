@@ -43,7 +43,7 @@ fn every_graph_flightdeck_ships_draws() {
             graph.drawing
         );
     }
-    assert_eq!(shipped().graphs.len(), 47);
+    assert_eq!(shipped().graphs.len(), 49);
 }
 
 #[test]
@@ -52,8 +52,8 @@ fn the_graphs_flightdeck_places_and_three_modules_more_fill_its_dashboard() {
     // Method: count its modules, three of which draw no graph.
     let shipped = shipped();
 
-    assert_eq!(shipped.placed().len(), 15);
-    assert_eq!(shipped.modules.len(), 18);
+    assert_eq!(shipped.placed().len(), 17);
+    assert_eq!(shipped.modules.len(), 20);
 }
 
 #[test]
@@ -95,13 +95,15 @@ fn an_arrangement_of_a_graph_that_is_gone_is_refused() {
 #[test]
 fn only_the_processor_graph_is_tall_enough_to_label_its_steps() {
     // Goal: a graph's place alone says how much of its axis it labels.
-    // Method: list the shipped graphs whose modules are tall.
+    // Method: list the shipped modules that are tall, of which the lists draw no graph.
     let grid = Grid::of(gpui::px(1320.0));
     let modules = shipped().modules.iter();
     let tall = modules.filter(|(_, place)| tall(grid.bounds(*place).size.height));
     let modules: Vec<_> = tall.map(|(module, _)| module.clone()).collect();
 
-    assert_eq!(modules, [Module::Chart(id::CPU.into()), Module::Apps]);
+    let lists = [Module::Apps, Module::Happened];
+    assert_eq!(modules[0], Module::Chart(id::CPU.into()));
+    assert_eq!(modules[1..], lists);
 }
 
 #[test]
@@ -124,6 +126,29 @@ fn the_mac_names_its_own_performance_levels() {
     });
 
     assert_eq!(names(&described(&[graph]).graphs[0]), [None, None]);
+}
+
+#[test]
+fn a_graph_of_one_kind_of_core_is_called_what_the_mac_calls_them() {
+    // Goal: the fastest cores are super cores on an M5 Pro and performance cores on an M4, and the
+    // graph says so in a title and in the middle of a sentence. Method: name them as each does.
+    let graph = json!({
+        "id": "a", "title": "{fastest} cores", "reading": "fastest_ns", "by": "app",
+        "help": "The {fastest} cores beside the {slower} ones.",
+    });
+    let graph = &described(&[graph]).graphs[0];
+
+    assert_eq!(
+        graph.title_on(Some(["Super", "Performance"])),
+        "Super cores"
+    );
+    assert_eq!(
+        graph
+            .help_on(Some(["Performance", "Efficiency"]))
+            .as_deref(),
+        Some("The performance cores beside the efficiency ones.")
+    );
+    assert_eq!(graph.title_on(None), "Fastest cores");
 }
 
 #[test]

@@ -23,6 +23,7 @@ use crate::live_board_bar::today_or;
 use crate::live_board_format::{Format, decimal_bytes, hundredths};
 use crate::live_controls::{Ground, Lit, action, surface};
 use crate::live_dashboards::Shipped;
+use crate::live_graphs::LEVELS_UNNAMED;
 use crate::live_icons::{Icon, icon};
 use crate::live_projection::TableList;
 use num_traits::ToPrimitive;
@@ -90,7 +91,7 @@ impl LiveDashboard {
             )
             .child(note(panel.interval()).min_w_0().truncate())
             .child(panel.filters(cx).ml_auto());
-        let cores = self.files_cores();
+        let mac = CardMac::of(self);
         let mut body = div()
             .id("process-history")
             .flex()
@@ -121,7 +122,7 @@ impl LiveDashboard {
                     .min_h_0()
                     .gap(px(GAP))
                     .child(panel.results(listed, self.files_app_colors(), cx))
-                    .children(panel.card().map(|card| process_card(&card, cores, cx))),
+                    .children(panel.card().map(|card| process_card(&card, &mac, cx))),
             ),
             Body::Searching => body.child(panel.awaited()),
         };
@@ -423,8 +424,26 @@ fn card_surface() -> Div {
     surface().w(px(CARD_WIDTH)).flex_shrink_0()
 }
 
-/// The card of a process beside the results it was picked from, of a Mac with `cores` cores.
-fn process_card(card: &Card<'_>, cores: Option<u64>, cx: &mut Context<LiveDashboard>) -> Div {
+/// What a card says of the Mac its process ran on.
+struct CardMac {
+    cores: Option<u64>,
+    /// What it calls its fastest cores, as the middle of a sentence writes it.
+    fastest: String,
+}
+
+impl CardMac {
+    fn of(page: &LiveDashboard) -> Self {
+        let fastest = page.files_fastest_name();
+        let fastest = fastest.unwrap_or_else(|| LEVELS_UNNAMED[0].into());
+        Self {
+            cores: page.files_cores(),
+            fastest: fastest.to_lowercase(),
+        }
+    }
+}
+
+/// The card of a process beside the results it was picked from, of the Mac `mac`.
+fn process_card(card: &Card<'_>, mac: &CardMac, cx: &mut Context<LiveDashboard>) -> Div {
     let (Card::Failed(member, _) | Card::Reading(member, _) | Card::Read(member, _)) = card;
     let name = group_name(&member.group);
     let owner = owner_name(&member.group);
@@ -463,7 +482,7 @@ fn process_card(card: &Card<'_>, cores: Option<u64>, cx: &mut Context<LiveDashbo
             note(reason).debug_selector(move || reason.into())
         }
         Card::Reading(_, notice) => note(notice.unwrap_or_default()),
-        Card::Read(member, detail) => process_detail((member, detail, cores), cx),
+        Card::Read(member, detail) => process_detail((member, detail, mac), cx),
     };
     card_surface()
         .flex()
@@ -484,7 +503,7 @@ fn process_card(card: &Card<'_>, cores: Option<u64>, cx: &mut Context<LiveDashbo
 }
 
 fn process_detail(
-    (member, detail, cores): (&Member, &Detail, Option<u64>),
+    (member, detail, mac): (&Member, &Detail, &CardMac),
     cx: &mut Context<LiveDashboard>,
 ) -> Div {
     let name = group_name(&member.group);
@@ -501,7 +520,7 @@ fn process_detail(
         .child(
             facts()
                 .child(fact("PID", pid.to_string()))
-                .child(process_summary(detail, cores))
+                .child(process_summary(detail, mac))
                 .children(detail.held.as_ref().map(|held| held.view(cx))),
         )
         .children(lifetime_known(detail).then(|| process_lifetime(detail)))
@@ -817,10 +836,14 @@ impl NetworkReading {
 }
 
 /// What the recording read of the process in the stretch searched, or at the second held.
-fn process_summary(detail: &Detail, cores: Option<u64>) -> Div {
-    let rate = process_summary_rate(detail, cores);
+fn process_summary(detail: &Detail, mac: &CardMac) -> Div {
+    let rate = process_summary_rate(detail, mac.cores);
     let held = detail.held.is_some();
-    let used = process_summary_processor(detail, cores);
+    let used = process_summary_processor(detail, mac.cores);
+    let on_fastest = fact(
+        format!("On {} cores", mac.fastest),
+        process_summary_on_fastest(detail).unwrap_or_else(|| "–".into()),
+    );
     let cpu = match (held, used) {
         (_, None) => fact("Average CPU", "–".into()),
         (true, Some(used)) => fact("CPU", used),
@@ -832,6 +855,7 @@ fn process_summary(detail: &Detail, cores: Option<u64>) -> Div {
         return facts()
             .children(exited.then(|| fact("Ran", "Exited in this second".into())))
             .child(cpu)
+            .child(on_fastest)
             .child(held.memory_view())
             .children(process_summary_used(detail));
     }
@@ -844,6 +868,7 @@ fn process_summary(detail: &Detail, cores: Option<u64>) -> Div {
         .child(
             fact("CPU time", time.clone()).debug_selector(move || format!("process-time:{time}")),
         )
+        .child(on_fastest)
         .children(detail.observed.memory_highest.map(|bytes| {
             let memory = process_memory(Some(bytes));
             fact("Most memory", memory.clone())
@@ -916,6 +941,13 @@ fn process_summary_time(detail: &Detail) -> String {
     )
 }
 
+/// How much of its CPU time the process spent on the fastest cores, none where no sample says.
+fn process_summary_on_fastest(detail: &Detail) -> Option<String> {
+    let percent = detail.observed.on_fastest.percent()?.to_f32()?;
+    let percent = Format::Percent.reading(Some(percent));
+    Some(format!("{percent} of its CPU time"))
+}
+
 /// When the process ran, as far as its samples and its exit say.
 fn process_summary_ran(detail: &Detail) -> String {
     let exited = detail.cpu.exited;
@@ -975,7 +1007,7 @@ fn facts() -> Div {
 }
 
 /// One line of the card, its `label` before what it reads.
-fn fact(label: &'static str, reading: String) -> Div {
+fn fact(label: impl Into<gpui::SharedString>, reading: String) -> Div {
     div()
         .flex()
         .gap(px(12.0))

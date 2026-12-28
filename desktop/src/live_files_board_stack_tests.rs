@@ -3,6 +3,7 @@ use recording_files::read::Points;
 use super::{StackPoint, absent_points, memory_limits, stack_plot};
 use crate::charts::board::Limit;
 use crate::live_board_ids::CPU;
+use crate::live_graph_readings::CoreCounts;
 use crate::live_graphs::shipped;
 
 #[test]
@@ -11,10 +12,33 @@ fn a_processor_chart_never_ends_past_all_of_the_processor() {
     // nobody counted ends at no such place, since nothing it draws is a part of a known whole.
     // Method: ask for the processor's chart on a Mac of 18 cores and on one that doesn't say.
     let split = shipped().graphs.split(CPU).unwrap();
-    let ends = |cores| stack_plot((split, split.units.on(cores)), &Points::new(&[])).all;
+    let ends = |all| {
+        let cores = CoreCounts { all, levels: None };
+        stack_plot((split, split.units.on(cores)), &Points::new(&[])).all
+    };
 
     assert_eq!(ends(Some(18)), Some(Limit::of(100.0, 50.0)));
     assert_eq!(ends(None), None);
+}
+
+#[test]
+fn the_charts_of_both_kinds_of_core_end_at_all_of_their_cores_however_little_ran() {
+    // Goal: the two charts stand beside each other, so the same height is the same share of a kind.
+    // Method: ask each chart for the places it may end at, and the processor's, which stands alone
+    // and fits what it read.
+    let cores = CoreCounts {
+        all: Some(18),
+        levels: Some([6, 12]),
+    };
+    let ends = |id| {
+        let split = shipped().graphs.split(id).unwrap();
+        stack_plot((split, split.units.on(cores)), &Points::new(&[])).limits
+    };
+
+    let all = Limit::of(100.0, 50.0);
+    assert_eq!(ends("board-fastest"), [all]);
+    assert_eq!(ends("board-slower"), [all]);
+    assert!(ends(CPU).iter().any(|limit| limit.top < all.top));
 }
 
 #[test]

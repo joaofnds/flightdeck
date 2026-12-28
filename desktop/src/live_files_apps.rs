@@ -27,9 +27,9 @@ mod peaks;
 pub(super) use board::board_total_lines;
 pub use board::{
     BoardApp, BoardAsked, BoardLeaders, BoardRanks, BoardTable, CHART_LINES_MAX,
-    COLORS_KEPT_BYTES_MAX, ColorsKept, Opened, REST_OF_MAC, SizesKept, StackRoom, TABLE_MEASURES,
-    TableList, TableListed, app_measures, board_asks, board_leader, board_ranked, board_rankings,
-    owner_name,
+    COLORS_KEPT_BYTES_MAX, ColorsKept, Opened, REST_OF_MAC, SizesKept, StackRoom, TableList,
+    TableListed, app_measures, board_asks, board_leader, board_ranked, board_rankings, owner_name,
+    ranked_with_table,
 };
 use board::{TableRead, table_ranks_at, table_ranks_in};
 /// An App as the files key it.
