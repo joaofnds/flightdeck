@@ -882,11 +882,13 @@ fn process_history_benchmark_cannot_resume_an_existing_recording() {
     drop(Recording::open(&path).unwrap());
 }
 
-#[test]
-fn process_history_benchmark_requires_a_controlled_child_and_an_isolated_recording() {
-    // A user recording must never receive synthetic events, even with both grants.
-    let trial = "a/history-trial/recording";
-    let parse = |path, scope, mode| {
+mod process_history_benchmark {
+    use super::options_of;
+
+    const TRIAL: &str = "a/history-trial/recording";
+    const CHILDREN: &str = "children:123";
+
+    fn accepts(path: &str, scope: &str, mode: &str) -> bool {
         options_of(&[
             "--files",
             path,
@@ -896,17 +898,67 @@ fn process_history_benchmark_requires_a_controlled_child_and_an_isolated_recordi
             "--trial-cpu",
             mode,
         ])
-    };
-    for mode in ["smoke:1", "full:1"] {
+        .is_ok()
+    }
+
+    #[test]
+    fn smoke_requires_the_probe_build() {
+        // Parse a valid controlled trial with and without the probe.
         assert_eq!(
-            parse(trial, "children:123", mode).is_ok(),
+            accepts(TRIAL, CHILDREN, "smoke:1"),
             cfg!(feature = "incident-probe")
         );
-        assert!(parse(trial, "all", mode).is_err());
-        assert!(parse("a/recording", "children:123", mode).is_err());
     }
-    for mode in ["full:0", "full", "unknown:1"] {
-        assert!(parse(trial, "children:123", mode).is_err());
+
+    #[test]
+    fn smoke_refuses_all_processes() {
+        // A trial directory alone cannot authorize a system-wide scan.
+        assert!(!accepts(TRIAL, "all", "smoke:1"));
+    }
+
+    #[test]
+    fn smoke_refuses_an_ordinary_recording() {
+        // A controlled child alone cannot authorize synthetic events in user data.
+        assert!(!accepts("a/recording", CHILDREN, "smoke:1"));
+    }
+
+    #[test]
+    fn full_requires_the_probe_build() {
+        // Parse a valid controlled trial with and without the probe.
+        assert_eq!(
+            accepts(TRIAL, CHILDREN, "full:1"),
+            cfg!(feature = "incident-probe")
+        );
+    }
+
+    #[test]
+    fn full_refuses_all_processes() {
+        // A trial directory alone cannot authorize a system-wide scan.
+        assert!(!accepts(TRIAL, "all", "full:1"));
+    }
+
+    #[test]
+    fn full_refuses_an_ordinary_recording() {
+        // A controlled child alone cannot authorize synthetic events in user data.
+        assert!(!accepts("a/recording", CHILDREN, "full:1"));
+    }
+
+    #[test]
+    fn refuses_a_zero_holder() {
+        // Zero cannot identify the child holding the handles.
+        assert!(!accepts(TRIAL, CHILDREN, "full:0"));
+    }
+
+    #[test]
+    fn refuses_a_missing_holder() {
+        // Omit the identity from a valid mode.
+        assert!(!accepts(TRIAL, CHILDREN, "full"));
+    }
+
+    #[test]
+    fn refuses_an_unknown_mode() {
+        // Keep the holder valid and change only the workload.
+        assert!(!accepts(TRIAL, CHILDREN, "unknown:1"));
     }
 }
 

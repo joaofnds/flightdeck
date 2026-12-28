@@ -352,14 +352,17 @@ fn benchmark_readback_requires_both_archives_every_tick_and_the_expected_list_si
             .unwrap()
     });
     let (position, second) = sample_enrolled(&[Ok(FIRST)], 5);
-    let processes: Vec<_> = (0..915)
-        .map(|i| Observation {
-            // Four rotations of fourteen have reached the first 56 slots.
+    // At tick five, four rotations have replaced the first 56 of 915 lifetimes.
+    let replaced = (0..56).map(|i| (i, 915, 2));
+    let original = (56..915).map(|i| (i, 0, 1));
+    let processes: Vec<_> = replaced
+        .chain(original)
+        .map(|(i, offset, version)| Observation {
             identity: ProcessIdentity {
                 pid: 50_000 + i,
-                unique_id: (1 << 59) + u64::try_from(i).unwrap() + if i < 56 { 915 } else { 0 },
-                pid_version: if i < 56 { 2 } else { 1 },
-                start_awake_ns: if i < 56 { 2 } else { 1 },
+                unique_id: (1 << 59) + u64::try_from(i + offset).unwrap(),
+                pid_version: version,
+                start_awake_ns: u64::try_from(version).unwrap(),
             },
             coverage: crate::descriptors::Coverage::default(),
             count: 0,

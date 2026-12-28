@@ -94,13 +94,22 @@ fn a_history_burst_reuses_a_pid_with_a_fresh_creation() {
     });
 
     assert_eq!(calls, 0);
+    let first = (1_u64 << 60) + 200_000;
+    let next = first + 30_000;
+    assert_eq!(
+        programs_for_pid(&mut blocks, count, 70_000),
+        [(first, 1), (first, 2), (next, 1), (next, 2)]
+    );
+}
+
+fn programs_for_pid(blocks: &mut Blocks, count: usize, pid: i32) -> Vec<(u64, i32)> {
     let mut programs = Vec::new();
     for _ in 0..count {
         blocks
             .try_read(|_, records| {
                 records
                     .visit(|item| {
-                        if item.identity.pid == 70_000
+                        if item.identity.pid == pid
                             && let EventCreation::Program(
                                 ProcessIdentity::Unavailable {
                                     creation: Some(creation),
@@ -117,9 +126,7 @@ fn a_history_burst_reuses_a_pid_with_a_fresh_creation() {
             .unwrap()
             .unwrap();
     }
-    let first = (1_u64 << 60) + 200_000;
-    let next = first + 30_000;
-    assert_eq!(programs, [(first, 1), (first, 2), (next, 1), (next, 2)]);
+    programs
 }
 
 #[test]
