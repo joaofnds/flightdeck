@@ -424,8 +424,8 @@ mod automation {
     #[test]
     #[ignore = "requires the incident-probe collector beside flightdeck"]
     fn the_recorder_keeps_only_the_requested_histories_after_the_child_exits_and_restarts() {
-        // A third child starts and exits within the unsaved minute. Check
-        // its card between two holds where only the other children exist.
+        // One child spans a scan, another lives entirely between sweeps.
+        // Only the first can supply lists, even if both exits are recorded.
         let initial = held_descriptors_counts(5, 1);
         let changed = held_descriptors_counts(6, 2);
         let steady = held_descriptors_counts(9, 5);
@@ -446,6 +446,7 @@ mod automation {
                 "during":[changed,steady],
                 "later":[changed,steady],
                 "short_lived":held_descriptors_counts(7,3),
+                "between_sweeps":"no observation",
                 "reopened":[initial,steady],
                 "remaining":{"files":"off","network":"on"},
                 "prior":[initial["network"],steady["network"]],

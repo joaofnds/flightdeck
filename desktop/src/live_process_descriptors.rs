@@ -371,8 +371,20 @@ impl Inspection {
     }
 }
 
-#[cfg(test)]
 impl LiveDashboard {
+    // The Settings trial checks the held card's clocks without putting
+    // private observations or timing data on the control socket.
+    pub(crate) fn descriptor_scan(&self) -> Option<(u64, Interval)> {
+        let reads = self.process_reads.borrow();
+        let held = reads.inspection.as_ref()?.detail.as_ref()?.held.as_ref()?;
+        let page = held.descriptors.as_ref()?;
+        let files = page.files.current().ok()?;
+        let network = page.network.current().ok()?;
+        (files.interval == network.interval)
+            .then_some((held.transfer.as_ref()?.end_ns, files.interval))
+    }
+
+    #[cfg(test)]
     pub(crate) fn descriptor_shown(&self, expected: &str) -> bool {
         self.process_reads
             .borrow()

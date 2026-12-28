@@ -583,8 +583,16 @@ A third child starts and exits between those holds, before the minute saves.
 After the save, `short_lived` shows its seven file entries and five network
 sockets, including three listeners. The check looks up its exact identity
 at both surrounding seconds and requires both searches to finish without
-listing it. After recorder restart it repeats all three searches for each
-child and checks the same saved entries again.
+listing it. For each populated card, the sample and the shared file and
+socket scan interval must fall within the time the children held those
+handles open.
+
+A fourth child opens the same number of handles and exits between two
+consecutive sweeps. The trial starts it after the first sample is written
+and reaps it before the next sample starts. The steady child's card gives
+the second sample's clock. An exit can appear in search, but
+`between_sweeps` must report `no observation`. After recorder restart the
+trial repeats the searches and checks the saved entries and scan times again.
 
 After restarting the recorder, `reopened` must match `live`. The check cancels
 one deletion, then confirms deletion of file history. After the other two children exit,

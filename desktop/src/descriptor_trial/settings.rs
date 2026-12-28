@@ -65,10 +65,10 @@ fn settings_in<T, U>(
 }
 
 impl Session<'_> {
-    pub fn short_lived(
+    pub fn short_lived<T>(
         &self,
-        while_alive: impl FnOnce() -> Result<u64, String>,
-    ) -> Result<(Recorded, u64), String> {
+        while_alive: impl FnOnce() -> Result<T, String>,
+    ) -> Result<(Recorded, T), String> {
         create_recording_child(|worker| {
             worker.add_pair()?;
             worker.add_pair()?;
@@ -78,9 +78,9 @@ impl Session<'_> {
                 child.opened = Some(Opened::request(&mut worker.control)?);
             }
 
-            let second = while_alive().map_err(std::io::Error::other)?;
+            let observed = while_alive().map_err(std::io::Error::other)?;
 
-            Ok((child, second))
+            Ok((child, observed))
         })
         .map_err(|error| error.to_string())
     }
@@ -145,6 +145,22 @@ impl Session<'_> {
     // Leave one ordinary tick for the asynchronous scan to finish.
     pub fn completed(&self) -> Result<u64, String> {
         self.second_from_end(2)
+    }
+
+    // A skipped tick or a restart cannot prove an absence between sweeps.
+    pub fn following(&self, second: u64) -> Result<u64, String> {
+        let points = recorded_points(&self.children[0]).map_err(|error| error.to_string())?;
+        for index in 1..points.count() {
+            let before = points.place(index - 1);
+            let after = points.place(index);
+            if points.wall_second(index - 1) == second
+                && after.run == before.run
+                && before.tick.checked_add(1) == Some(after.tick)
+            {
+                return Ok(points.wall_second(index));
+            }
+        }
+        Err("missing consecutive sweeps around the child".into())
     }
 
     fn second_from_end(&self, distance: usize) -> Result<u64, String> {

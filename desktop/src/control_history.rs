@@ -4,7 +4,7 @@ use super::{
     Pages, Recorded, Source, TestAppContext, WindowOptions, command_channel, install, success,
     trial_absent_at, trial_counts, trial_open, trial_recorded,
 };
-use crate::descriptor_trial::Session;
+use crate::descriptor_trial::{Session, current_time};
 use crate::live_launch;
 use serde_json::{Value, json};
 use std::time::{Duration, SystemTime};
@@ -25,11 +25,21 @@ struct Observed {
 }
 
 struct Minute {
-    first: u64,
-    during: u64,
-    later: u64,
+    first: Hold,
+    following: Hold,
+    between: Recorded,
+    during: Hold,
+    later: Hold,
     child: Recorded,
     before_reuse: Recorded,
+}
+
+// Bound each stable set of handles by acknowledgements from the children,
+// independently of the timestamps published by the recorder.
+struct Hold {
+    second: u64,
+    ready_ns: u64,
+    until_ns: u64,
 }
 
 pub(super) fn run(mode: &str) -> Result<Option<String>, String> {
@@ -66,12 +76,12 @@ fn inspect(session: &mut Session<'_>) -> Result<Observed, String> {
         return Err("process histories changed on restart".into());
     }
 
-    let remaining = withdraw_files(&mut pages, session, saved.first, &enabled)?;
+    let remaining = withdraw_files(&mut pages, session, saved.first.second, &enabled)?;
     // Let the new network-only session collect several ordinary samples.
     // Shutdown publishes the final partial minute.
     advance(&mut pages, 5)?;
     let last = session.completed()?;
-    if last <= saved.later {
+    if last <= saved.later.second {
         return Err("missing network-only second after restart".into());
     }
     drop(pages);
@@ -83,7 +93,7 @@ fn inspect(session: &mut Session<'_>) -> Result<Observed, String> {
     report["deleted"] = deleted.into();
 
     Ok(Observed {
-        first: saved.first,
+        first: saved.first.second,
         last,
         report,
     })
@@ -109,63 +119,153 @@ fn inspect_enable(pages: &mut Pages, session: &Session<'_>) -> Result<(Value, Va
 }
 
 impl Minute {
-    // Each lookup opens the saved recording in a fresh dashboard. Check
-    // every child at the same three seconds, including both absent holds.
+    // Each lookup opens the saved recording in a fresh dashboard.
     fn check(&self, session: &Session<'_>) -> Result<Value, String> {
         let [after, steady] = &session.children;
-        let cards = |child, time, pairs| -> Result<Value, String> {
-            Ok(json!([
-                trial_recorded(child, time, pairs)?,
-                trial_recorded(steady, time, 4)?
-            ]))
+        let cards = |child, hold: &Hold, pairs| -> Result<Value, String> {
+            Ok(json!([hold.card(child, pairs)?, hold.card(steady, 4)?]))
         };
-        let live = cards(&self.before_reuse, self.first, 0)?;
-        trial_absent_at(&self.child, self.first)?;
-        let during = cards(&self.before_reuse, self.during, 1)?;
-        let short = trial_recorded(&self.child, self.during, 2)?;
-        let later = cards(after, self.later, 1)?;
-        trial_absent_at(&self.child, self.later)?;
-        Ok(json!({"live":live,"during":during,"short_lived":short,"later":later}))
+        let live = cards(&self.before_reuse, &self.first, 0)?;
+        trial_absent_at(&self.between, self.first.second)?;
+        // The steady child's sample clock must follow the control's reap.
+        self.following.card(steady, 4)?;
+        between_sweeps(&self.between, self.following.second)?;
+        trial_absent_at(&self.child, self.first.second)?;
+        let during = cards(&self.before_reuse, &self.during, 1)?;
+        let short = self.during.card(&self.child, 2)?;
+        let later = cards(after, &self.later, 1)?;
+        trial_absent_at(&self.child, self.later.second)?;
+        Ok(json!({
+            "live": live, "during": during, "short_lived": short, "later": later,
+            "between_sweeps": "no observation"
+        }))
     }
 }
 
-// Leave room for the entire third lifetime and a hold on each side.
+impl Hold {
+    fn card(&self, child: &Recorded, pairs: usize) -> Result<Value, String> {
+        let mut pages = super::trial_checked(child, self.second, pairs)?;
+        let (sampled, scan) = pages
+            .context
+            .read(|cx| {
+                super::super::install_window(cx)?
+                    .read(cx)
+                    .ok()?
+                    .descriptor_scan()
+            })
+            .ok_or("missing shared file and socket scan interval")?;
+        if !(self.ready_ns <= sampled
+            && sampled <= scan.first_ns
+            && scan.first_ns <= scan.last_ns
+            && scan.last_ns <= self.until_ns)
+        {
+            return Err("sample or scan outside the child's confirmed hold".into());
+        }
+        trial_counts(&mut pages)
+    }
+}
+
+fn now_ns() -> Result<u64, String> {
+    current_time()
+        .map(|time| time.continuous_ns)
+        .map_err(|error| error.to_string())
+}
+
+// An exit may still appear in search. It must not supply a descriptor list.
+fn between_sweeps(child: &Recorded, second: u64) -> Result<(), String> {
+    let mut pages = super::trial_search(child, second)?;
+    let page: Value =
+        serde_json::from_str(&pages.answer("page")).map_err(|_| "invalid process page")?;
+    if page["ok"] != true || page["result"]["shown_second"] != second {
+        return Err("incomplete search after the child exited".into());
+    }
+    let reply = pages.answer(&format!("process open {}", child.key));
+    if reply == super::failure(&format!("the search lists no process {}", child.key)) {
+        return super::trial_absent(&page["result"]["process"], &child.key);
+    }
+    if !reply.starts_with(r#"{"ok":true"#) {
+        return Err("could not open the child's exit card".into());
+    }
+    let page: Value =
+        serde_json::from_str(&pages.answer("page")).map_err(|_| "invalid exit card")?;
+    let detail = &page["result"]["process"]["detail"];
+    if page["result"]["shown_second"] != second
+        || !detail["title"].is_string()
+        || !detail["notice"].is_null()
+    {
+        return Err("unavailable exit card".into());
+    }
+    let lists = &detail["descriptors"];
+    if !lists.is_null()
+        && ["files", "network"]
+            .iter()
+            .any(|source| lists[source]["status"] != "No observation")
+    {
+        return Err("unexpected descriptor report for a child between sweeps".into());
+    }
+    Ok(())
+}
+
+// Leave room for both short lifetimes and their surrounding sweeps.
 fn minute(pages: &mut Pages, session: &mut Session<'_>) -> Result<Minute, String> {
+    let ready_ns = now_ns()?;
     advance(pages, 5)?;
-    let mut first = session.completed()?;
+    let mut first = session.latest()?;
     for _ in 0..6 {
-        if (3..=43).contains(&(first % 60)) {
+        if (3..=41).contains(&(first % 60)) {
             break;
         }
         advance(pages, 4)?;
-        first = session.completed()?;
+        first = session.latest()?;
     }
     let before = session.published()?;
+    // The first sample was already appended before this spawn.
+    let (between, ()) = session.short_lived(|| Ok(()))?;
+    let reaped_ns = now_ns()?;
+    advance(pages, 2)?;
+    let following = session.following(first)?;
+    let until_ns = now_ns()?;
     session.add_first_pair()?;
     session.finish_changes(1)?;
-    let (child, during) = session.short_lived(|| {
-        advance(pages, 4)?;
-        session.completed()
-    })?;
+    let (child, during) = session.short_lived(|| hold(pages, session))?;
 
     let before_reuse = session.replace_first_pair()?;
-    advance(pages, 4)?;
-    let later = session.completed()?;
-    if !(first < during && during < later)
-        || later / 60 != first / 60
+    let later = hold(pages, session)?;
+    if !(first < following && following < during.second && during.second < later.second)
+        || later.second / 60 != first / 60
         || session.published()? != before
     {
-        return Err("expected three unsaved seconds in the same minute".into());
+        return Err("expected four unsaved seconds in the same minute".into());
     }
 
     minute_wait(pages, session, first, before)?;
 
     Ok(Minute {
-        first,
+        first: Hold {
+            second: first,
+            ready_ns,
+            until_ns,
+        },
+        following: Hold {
+            second: following,
+            ready_ns: reaped_ns,
+            until_ns,
+        },
+        between,
         during,
         later,
         child,
         before_reuse,
+    })
+}
+
+fn hold(pages: &mut Pages, session: &Session<'_>) -> Result<Hold, String> {
+    let ready_ns = now_ns()?;
+    advance(pages, 4)?;
+    Ok(Hold {
+        second: session.completed()?,
+        ready_ns,
+        until_ns: now_ns()?,
     })
 }
 
