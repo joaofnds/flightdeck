@@ -35,12 +35,18 @@ const STROKE_REACH: Pixels = px(2.0);
 
 /// The color spaces of a picture.
 pub(crate) struct Spaces {
+    pub drawing: DrawingSpaces,
+    converter: Converter,
+}
+
+/// The color spaces a picture is drawn in, which any thread may draw with.
+#[derive(Clone)]
+pub(crate) struct DrawingSpaces {
     /// What the app's own colors are given in, as macOS reads those of the window's own drawing.
     colors: CFRetained<CGColorSpace>,
     /// What the picture's pixels are in. In the screen's own space macOS shows those of a layer as
     /// they are, and in any other it converts each of them first.
     pixels: CFRetained<CGColorSpace>,
-    converter: Converter,
 }
 
 impl Spaces {
@@ -51,8 +57,7 @@ impl Spaces {
     ) -> Option<Self> {
         let converter = Converter::new(&pixels, &colors)?;
         Some(Self {
-            colors,
-            pixels,
+            drawing: DrawingSpaces { colors, pixels },
             converter,
         })
     }
@@ -70,13 +75,17 @@ pub(crate) struct Bitmap {
     pub height: usize,
 }
 
+// SAFETY: The bitmap owns its context alone, and Core Graphics ties none to the thread that made
+// it, so the thread that holds the bitmap is the only one that draws into it or reads it.
+unsafe impl Send for Bitmap {}
+
 /// What a plot showed and its picture, from which its next picture keeps what stays.
 pub(crate) type Print<'a> = (&'a Content, &'a Bitmap);
 
 impl Bitmap {
     /// A clear bitmap of `width` by `height` pixels to draw into in points, down from its top. None
     /// where macOS gives no memory for it or its size is past the limit.
-    fn new([width, height]: [usize; 2], scale: f32, spaces: &Spaces) -> Option<Self> {
+    fn new([width, height]: [usize; 2], scale: f32, spaces: &DrawingSpaces) -> Option<Self> {
         let fits = 1..=PICTURE_PIXELS_MAX;
         if !fits.contains(&width) || !fits.contains(&height) {
             return None;
@@ -167,7 +176,7 @@ impl Bitmap {
 pub(crate) fn plot_picture(
     shown: &Content,
     last: Option<Print<'_>>,
-    spaces: &Spaces,
+    spaces: &DrawingSpaces,
 ) -> Option<Bitmap> {
     let strip = shown.strip;
     let mut bitmap = Bitmap::new(strip.pixels(strip.height)?, strip.scale, spaces)?;
@@ -204,6 +213,11 @@ pub(crate) fn plot_picture(
     Some(bitmap)
 }
 
+/// Whether a picture of `shown` keeps a part of `last`.
+pub(crate) fn plot_keeps(shown: &Content, last: Print<'_>) -> bool {
+    plot_picture_kept(shown, last).is_some()
+}
+
 /// The picture of `last`, how far right in it the first column of a picture of `shown` stands, and
 /// how many columns from there on both have alike. None where they have none.
 fn plot_picture_kept<'a>(
@@ -221,13 +235,13 @@ fn plot_picture_kept<'a>(
 }
 
 /// Draws a time under a plot, as wide as it is.
-pub(crate) fn label_picture(label: &str, scale: f32, spaces: &Spaces) -> Option<Bitmap> {
+pub(crate) fn label_picture(label: &str, scale: f32, spaces: &DrawingSpaces) -> Option<Bitmap> {
     let look = Lettering::new(TIME_LABEL_SIZE, TIME_LABEL_COLOR);
     word_picture((label, &look), px(LABEL_LINE), (scale, spaces))
 }
 
 /// Draws the name of a state, as wide as it is.
-pub(crate) fn name_picture(name: &Name, scale: f32, spaces: &Spaces) -> Option<Bitmap> {
+pub(crate) fn name_picture(name: &Name, scale: f32, spaces: &DrawingSpaces) -> Option<Bitmap> {
     let look = Lettering::new(super::states::NAME_SIZE, name.ink);
     word_picture(
         (name.word, &look),
@@ -239,7 +253,7 @@ pub(crate) fn name_picture(name: &Name, scale: f32, spaces: &Spaces) -> Option<B
 fn word_picture(
     (word, look): (&str, &Lettering),
     line: Pixels,
-    (scale, spaces): (f32, &Spaces),
+    (scale, spaces): (f32, &DrawingSpaces),
 ) -> Option<Bitmap> {
     let sides = [look.width(word), line];
     let sides = sides.map(|side| (f32::from(side) * scale).ceil().to_usize());

@@ -3,6 +3,7 @@
 //! compares where it stands.
 use std::time::Duration;
 
+use super::drawing::Drawing;
 use super::told::{Showing, Told};
 use super::*;
 use crate::charts::content::Name;
@@ -369,7 +370,7 @@ fn no_word_is_cut_on_its_way_through_a_plot() {
         room: px(20.0)..px(150.0),
     });
     let origin = content.strip.origin();
-    let words = Drawing::of(&Rc::new(content), None, &spaces()).words;
+    let words = words_of(content);
 
     let passes = (-700..700_i32).map(|pixel| origin + f64::from(pixel));
     let mut whole = vec![false; words.len()];
@@ -394,7 +395,7 @@ fn a_word_is_seldom_seen_half_drawn_however_long_the_range() {
     for width in [300.0, 3.0] {
         let content = whole((&panel_busy(Some(1.0)), Look::Page), px(width));
         let pixels_per_second = content.strip.pixels_per_second;
-        let words = Drawing::of(&Rc::new(content), None, &spaces()).words;
+        let words = words_of(content);
         let time = &words[0];
         let Track::Time(stands) = time.track else {
             unreachable!("the first word under a plot is a time");
@@ -440,6 +441,11 @@ fn a_chart_with_no_window_glides_on_layers_from_its_first_picture() {
     let went = layer.way.at(now + Duration::from_secs(5)) - layer.way.at(now);
     assert_eq!(layer.plot, all);
     assert!((went - 5.0).abs() < 0.1, "{went}");
+}
+
+/// The times under a plot of `content` and the names of its states.
+fn words_of(content: Content) -> Vec<Sprite<Bitmap>> {
+    Drawing::of(&Arc::new(content), None, &spaces().drawing).words
 }
 
 /// A chart whose line reads `reading` at each second.

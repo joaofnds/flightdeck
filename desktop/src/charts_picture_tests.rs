@@ -54,7 +54,7 @@ fn draw_stack(apps: &[(&str, [Option<f32>; 60])]) -> Pixels4 {
 fn draw_panel(panel: &serde_json::Value) -> Pixels4 {
     let content = minute(&panel_of(panel), Look::Mini);
 
-    let image = image(plot_picture(&content, None, &spaces()));
+    let image = image(plot_picture(&content, None, &spaces().drawing));
 
     assert_eq!(CGImage::width(Some(&image)), 248);
     assert_eq!(CGImage::height(Some(&image)), 200);
@@ -240,7 +240,7 @@ fn a_time_label_stands_centered_on_its_second() {
     }));
     let strip = minute(&panel, Look::Page).strip;
 
-    let image = image(label_picture("16:40:30", strip.scale, &spaces()));
+    let image = image(label_picture("16:40:30", strip.scale, &spaces().drawing));
 
     let [width, height] = [CGImage::width(Some(&image)), CGImage::height(Some(&image))];
     let picture = read(&image, 0);
@@ -269,7 +269,7 @@ fn the_window_shows_a_picture_drawn_for_a_wide_color_screen_in_the_apps_own_colo
     let names = unsafe { [kCGColorSpaceSRGB, kCGColorSpaceDisplayP3] };
     let [own, screen] = names.map(|name| CGColorSpace::with_name(Some(name)).unwrap());
     let spaces = Spaces::new(own, screen).unwrap();
-    let bitmap = plot_picture(&minute(&panel, Look::Mini), None, &spaces).unwrap();
+    let bitmap = plot_picture(&minute(&panel, Look::Mini), None, &spaces.drawing).unwrap();
 
     let window = bitmap.window_picture(&spaces).unwrap();
 
@@ -347,8 +347,8 @@ fn moving_parted(chart: &Moving, least: u8) -> usize {
         let kept = last_print.and_then(|last| plot_picture_kept(&content, last));
         assert_eq!(kept.is_some(), last_print.is_some());
 
-        let bitmap = plot_picture(&content, last_print, &spaces);
-        let whole = plot_picture(&content, None, &spaces);
+        let bitmap = plot_picture(&content, last_print, &spaces.drawing);
+        let whole = plot_picture(&content, None, &spaces.drawing);
         let [shown, whole] = [&bitmap, &whole].map(|bitmap| {
             let picture = bitmap.as_ref().unwrap().layer_picture().unwrap();
             self::read(&picture, 0)
