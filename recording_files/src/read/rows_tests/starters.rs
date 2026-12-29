@@ -9,7 +9,7 @@ use super::super::{By, Points};
 use super::answer::{Answer, asking, read};
 use super::processes::{every_measure, spans_of};
 use super::recording::{STEADY_MAIN, SURGE_MAIN, WINDOW_SERVER, programs, sealed, starter_of};
-use super::written::{Total, coalitions_written, name_of, processes_written};
+use super::written::{Total, coalitions_written, name_of, processes_written, started_written};
 use super::{ACROSS_MIDNIGHT, CUT, MIDNIGHT, MINUTE_SECONDS, minute_file_of, steady};
 use crate::directory::tests::Scratch;
 use crate::level::Level;
@@ -25,8 +25,8 @@ level_cases! {
 }
 
 /// Goal: the work of a program counts for the App that started it, whichever App the program is
-/// of, what macOS gives of the programs it refuses counts for them, and a process nothing says
-/// the starter of counts for nobody.
+/// of and across its execs, what macOS gives of the programs it refuses counts for them, and a
+/// process nothing says the starter of counts for nobody.
 /// Method: rank the starters under every measure, and compare each with the rows the runs wrote
 /// of the processes it started.
 fn starters_match(path: &Path, level: Level, seconds: Range<u64>) {
@@ -38,11 +38,11 @@ fn starters_match(path: &Path, level: Level, seconds: Range<u64>) {
     for index in every_measure() {
         let mut expected = BTreeMap::<Vec<u8>, Total>::new();
         for app in [STEADY_MAIN, SURGE_MAIN, WINDOW_SERVER] {
-            let processes = processes_written(index, &seconds, |pid, _| starter_of(pid) == app);
+            let processes = started_written(index, &seconds, app);
             let coalitions = coalitions_written(index, &seconds, |program| program == app);
             let program = programs(app);
             let key = program.app_path.unwrap_or(program.executable_name);
-            let totals = processes.into_values().chain(coalitions.into_values());
+            let totals = coalitions.into_values().chain(processes);
             for (sum, measured) in totals {
                 let total = expected.entry(key.to_vec()).or_default();
                 total.0 += sum;

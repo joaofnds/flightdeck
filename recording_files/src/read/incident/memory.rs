@@ -13,7 +13,7 @@ use crate::bounds::{
 use crate::column::Entry;
 use crate::open_file::{
     DecodedCoalition, DecodedEvent, DecodedProcess, DecodedSecond, FileCoalition, FileProcess,
-    FileProgram,
+    FileProgram, FileStarter,
 };
 use crate::second::{Label, MachineValue, NetworkRow, PROCESS_GAUGES, ProcessIdentity, Tick};
 
@@ -21,7 +21,8 @@ const MIB: usize = 1_024 * 1_024;
 const DECODED: usize = FACTS_BYTES_MAX
     + PROGRAMS_MAX * size_of::<FileProgram>()
     + PROGRAM_TEXT_BYTES_MAX
-    + PROCESS_ROWS_MAX * (size_of::<FileProcess>() + size_of::<DecodedProcess>())
+    + PROCESS_ROWS_MAX
+        * (size_of::<FileProcess>() + size_of::<FileStarter>() + size_of::<DecodedProcess>())
     + COALITION_ROWS_MAX * (size_of::<FileCoalition>() + size_of::<DecodedCoalition>())
     + LABELS_MAX * size_of::<Label>()
     + LABEL_TEXT_BYTES_MAX
@@ -52,7 +53,7 @@ const _: () = {
 /// Conservative heap budget in bytes for one incident reader and its current page.
 /// Includes transient growth of the decoder, column cache and placement buffers.
 /// Excludes the caller's selection, any retained results and allocator overhead.
-pub const INCIDENT_BYTES_MAX: usize = 484 * MIB;
+pub const INCIDENT_BYTES_MAX: usize = 487 * MIB;
 
 // Account for the previous allocation during growth and up to twice the logical
 // length for the replacement. Allow 16 MiB for both part listings, directory scratch,

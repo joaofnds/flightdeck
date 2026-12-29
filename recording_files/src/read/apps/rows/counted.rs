@@ -266,8 +266,8 @@ fn new_counted(
             })
         })
         .collect();
-    // A coalition's totals name none of its processes, so no pid takes them, and the program they
-    // count for is the one that started the others.
+    // A coalition's totals name none of its processes, so no pid takes them. The program they count
+    // for is that of the oldest process left, which started the others or stands for what did.
     let coalitions = (grouping.coalition_group.iter())
         .map(|&group| {
             let asked = |&group: &u32| group_asked(group) && started(Some(group)) && pid.is_none();

@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::ops::Range;
 
-use super::recording::{programs, written};
+use super::recording::{programs, starter_of, written};
 use crate::machine::Kind;
 use crate::read::SECOND_NS;
 use crate::second::{Attribution, PROGRAM_UNREAD, SecondCoalition, SecondProcess, Usage};
@@ -36,6 +36,22 @@ pub(super) fn processes_written(
         }
     });
     totals
+}
+
+/// The total under measure `index` over `seconds` of every process that `app` started, none where
+/// it started none. An exec does not change what started a process, so what it did across one
+/// counts.
+pub(super) fn started_written(index: usize, seconds: &Range<u64>, app: u32) -> Option<Total> {
+    let mut totals = BTreeMap::<Owner, Total>::new();
+    each_written(index, seconds, |second| {
+        for row in &second.processes {
+            if starter_of(row.identity.pid) == app {
+                let owner = Owner::Refused(name_of(app));
+                add(&mut totals, owner, process_reading(row, index));
+            }
+        }
+    });
+    totals.into_values().next()
 }
 
 /// The totals macOS gives of refused processes, as `processes_written` adds up its processes. A
@@ -89,6 +105,11 @@ fn process_value(row: &SecondProcess, index: usize) -> Option<i64> {
     if measure.kind == Kind::Counter && row.attribution == Attribution::WithheldAcrossExec {
         return None;
     }
+    process_reading(row, index)
+}
+
+fn process_reading(row: &SecondProcess, index: usize) -> Option<i64> {
+    let measure = measure(index);
     sum_of(&row.usage, measure.readings, measure.without_last)
 }
 

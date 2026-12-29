@@ -362,23 +362,29 @@ fn a_process_keeps_the_program_that_started_it() {
     );
 }
 
-#[test]
-fn a_file_of_the_version_before_starters_reads_and_names_none() {
-    // Goal: the open files 0.8.22 left still read, and say of no process what started it.
-    // Method: write a second under a header that names that version.
+/// A file whose header says it is of `version`, and what goes on writing it.
+fn begun_as(version: u8) -> (OpenFileWriter, Vec<u8>) {
     let mut writer = OpenFileWriter::new();
     let mut fields = [0; 256];
     let mut out = crate::varint::Writer::new(&mut fields);
     super::header_encode(&header(), &mut out).unwrap();
     let length = out.length();
-    let version = super::OPEN_MAGIC.len();
-    assert_eq!(fields[version], 4);
-    fields[version] = 3;
+    let place = super::OPEN_MAGIC.len();
+    assert_eq!(fields[place], 4);
+    fields[place] = version;
     let mut sink = Vec::new();
     writer.begin(&header(), &mut Vec::new()).unwrap();
     writer.records.piece[..length].copy_from_slice(&fields[..length]);
     let record = (writer.records).record_fill(super::RECORD_HEADER, super::PIECE_LAST, length);
     sink.extend_from_slice(&writer.records.record[..record.unwrap()]);
+    (writer, sink)
+}
+
+#[test]
+fn a_file_of_the_version_before_starters_reads_and_names_none() {
+    // Goal: the open files 0.8.22 left still read, and say of no process what started it.
+    // Method: write a second under a header that names that version.
+    let (mut writer, mut sink) = begun_as(3);
     let mut second = Second::new();
     second_at(&mut second, 0, 2);
     writer.append(&second, programs, &mut sink).unwrap();
@@ -444,36 +450,67 @@ fn a_second_written_again_after_a_failed_write_names_its_starters_again() {
     assert_eq!(once, never);
 }
 
+/// What a reader takes of a file of `version` whose second second says that the program of index
+/// `program` started the process of index `process`, where the file holds two of each. The item has
+/// a checksum of its own, so nothing but its content refuses it.
+fn starter_read(version: u8, (process, program): (u8, u8)) -> (DecodedFile, super::Recovered) {
+    let (mut writer, mut sink) = begun_as(version);
+    let mut second = Second::new();
+    second_at(&mut second, 0, 2);
+    writer.append(&second, programs, &mut sink).unwrap();
+    second_at(&mut second, 1, 0);
+    writer.records.piece_number = 0;
+    writer
+        .records
+        .item(&mut sink, |out| {
+            super::tick_encode(&second, out)?;
+            out.bytes(&[super::ITEM_STARTER, process, program])
+        })
+        .unwrap();
+    writer
+        .records
+        .flush_piece(super::PIECE_LAST, &mut sink)
+        .unwrap();
+    read(&sink)
+}
+
 #[test]
-fn a_starter_the_file_does_not_name_invalidates_the_whole_tick() {
-    // Goal: no index of a damaged file reaches past its process or its program table.
-    // Method: replace the starter of a whole second with each index one past the last, in an
-    // item with a checksum of its own.
-    for (process, program) in [(2, 0), (0, 2)] {
-        let mut sink = Vec::new();
-        let mut writer = OpenFileWriter::new();
-        writer.begin(&header(), &mut sink).unwrap();
-        let mut second = Second::new();
-        second_at(&mut second, 0, 2);
-        writer.append(&second, programs, &mut sink).unwrap();
-        second_at(&mut second, 1, 0);
-        writer
-            .records
-            .item(&mut sink, |out| {
-                super::tick_encode(&second, out)?;
-                out.bytes(&[super::ITEM_STARTER, process, program])
-            })
-            .unwrap();
-        writer
-            .records
-            .flush_piece(super::PIECE_LAST, &mut sink)
-            .unwrap();
+fn a_starter_the_file_names_is_read() {
+    // Goal: the refusals below are of what they name. Method: name the last process and program.
+    let (file, recovered) = starter_read(4, (1, 1));
 
-        let (file, recovered) = read(&sink);
+    assert!(!recovered.stopped_early);
+    assert_eq!(file.seconds.len(), 2);
+}
 
-        assert!(recovered.stopped_early);
-        assert_eq!(file.seconds.len(), 1);
-    }
+#[test]
+fn a_starter_of_a_process_past_the_table_invalidates_the_whole_tick() {
+    // Goal: no index of a damaged file reaches past its process table.
+    // Method: name the process one past the last.
+    let (file, recovered) = starter_read(4, (2, 0));
+
+    assert!(recovered.stopped_early);
+    assert_eq!(file.seconds.len(), 1);
+}
+
+#[test]
+fn a_starter_past_the_program_table_invalidates_the_whole_tick() {
+    // Goal: no index of a damaged file reaches past its program table.
+    // Method: name the program one past the last.
+    let (file, recovered) = starter_read(4, (0, 2));
+
+    assert!(recovered.stopped_early);
+    assert_eq!(file.seconds.len(), 1);
+}
+
+#[test]
+fn a_starter_in_a_file_of_a_version_without_them_invalidates_the_whole_tick() {
+    // Goal: only bytes nobody wrote put a starter in an older file, so nothing takes them for one.
+    // Method: read the good item above in a file of the version before starters.
+    let (file, recovered) = starter_read(3, (1, 1));
+
+    assert!(recovered.stopped_early);
+    assert_eq!(file.seconds.len(), 1);
 }
 
 #[test]

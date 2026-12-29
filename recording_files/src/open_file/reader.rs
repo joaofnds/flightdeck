@@ -1367,7 +1367,7 @@ impl<V: Visit> Items<'_, V> {
             super::journal::ITEM_RUN if self.counts.journal => return self.read_run(cursor),
             ITEM_PROGRAM => return self.program_read(cursor),
             ITEM_PROCESS => return self.process_read(cursor),
-            ITEM_STARTER => return self.starter_read(cursor),
+            ITEM_STARTER if version == FORMAT_VERSION => return self.starter_read(cursor),
             ITEM_COALITION | ITEM_COALITION_NAMED => {
                 let id = cursor.unsigned()?;
                 let program = if tag == ITEM_COALITION_NAMED {

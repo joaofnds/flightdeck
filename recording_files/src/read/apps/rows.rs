@@ -172,8 +172,9 @@ impl RowNumbers {
         measure: &Measure,
     ) -> Result<(), Refusal> {
         let attribution = match (self.by, attribution) {
-            // Its readings are its own, whatever App they count for.
-            (By::Process, Attribution::ProgramUnread(_)) => Attribution::App,
+            // A process's readings are its own, whatever App they count for, and what started it
+            // stays the same whichever program it runs.
+            (By::Process, Attribution::ProgramUnread(_)) | (By::Starter, _) => Attribution::App,
             (_, attribution) => attribution,
         };
         member_add(&mut one.second, usage, attribution, *measure)?;
