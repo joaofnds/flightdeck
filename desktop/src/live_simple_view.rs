@@ -16,6 +16,7 @@ use crate::live_board::{Grid, Module, Placed, frame, ink, modules};
 use crate::live_board_bar::HEIGHT as BAR_HEIGHT;
 use crate::live_board_ids as id;
 use crate::live_chart_view::board_view::keyed;
+use crate::live_chart_view::lasting_view::dot;
 use crate::live_controls::whole_parts;
 use crate::live_dashboard::{LiveDashboard, STRIP_HEIGHT};
 use crate::live_plot::{Look, Shown};
@@ -90,6 +91,7 @@ impl LiveDashboard {
     /// Shows `part` in the Simple page's chart.
     pub(crate) fn simple_pick(&mut self, part: Part, cx: &mut Context<Self>) {
         self.board.part = part;
+        self.board.part_picked = true;
         cx.notify();
     }
 
@@ -170,6 +172,11 @@ impl LiveDashboard {
         let reading = self.simple_part_text(part);
         let label = format!("{name}, {reading}");
         let shown = reading.clone();
+        let outgrowing = self.lasting_outgrowing().filter(|_| part == Part::Memory);
+        let label = match outgrowing {
+            Some(outgrowing) => format!("{label}, {}", outgrowing.lasting.title()),
+            None => label,
+        };
 
         div()
             .id(name)
@@ -193,7 +200,11 @@ impl LiveDashboard {
                 }
             })
             .on_click(cx.listener(move |page, _, _, cx| page.simple_pick(part, cx)))
-            .child(simple_part_heading(name, shown, picked))
+            .child(simple_part_heading(
+                (name, outgrowing.is_some()),
+                shown,
+                picked,
+            ))
             .children(chart)
             .into_any_element()
     }
@@ -264,12 +275,16 @@ impl LiveDashboard {
     }
 
     /// The sentence over the chart, and the lines that explain it.
-    pub(super) fn simple_answer(&self, module: Size<Pixels>) -> AnyElement {
+    pub(super) fn simple_answer(&self, module: Size<Pixels>, cx: &Context<Self>) -> AnyElement {
         let Some(spoken) = self.simple_spoken() else {
             return div().into_any_element();
         };
+        let outgrowing = self.lasting_spoken();
+        let beside = outgrowing.and_then(|outgrowing| self.lasting_beside(module, outgrowing, cx));
+        let (taken, beside) = beside.unzip();
+        let taken = taken.unwrap_or(0.0);
         let letters = spoken.headline.chars().count().to_f32().unwrap_or(f32::MAX);
-        let room = f32::from(module.width) - 2.0 * ANSWER_PADDING;
+        let room = f32::from(module.width) - 2.0 * ANSWER_PADDING - taken;
         let headline_size = if letters * HEADLINE_SIZE * HEADLINE_GLYPH_SHARE <= room {
             HEADLINE_SIZE
         } else {
@@ -283,7 +298,9 @@ impl LiveDashboard {
         };
 
         div()
-            .px(px(ANSWER_PADDING))
+            .size_full()
+            .pl(px(ANSWER_PADDING))
+            .pr(px(ANSWER_PADDING + taken))
             .pt(px(9.0))
             .child(
                 div()
@@ -305,6 +322,7 @@ impl LiveDashboard {
                     .text_color(rgb(ink::LABEL))
                     .children(spoken.lines.iter().take(2).map(line)),
             )
+            .children(beside)
             .into_any_element()
     }
 
@@ -319,7 +337,15 @@ impl LiveDashboard {
         if self.board_awaits(part.chart()) {
             return None;
         }
-        Some(live_simple::spoken(part, &self.simple_readings(part)?))
+        let mut spoken = live_simple::spoken(part, &self.simple_readings(part)?);
+        if let Some(outgrowing) = self.lasting_spoken() {
+            // What it says of the App that held most is said by the first line already.
+            let about_the_mac = spoken.lines.pop();
+            spoken.headline = outgrowing.headline();
+            spoken.lines = vec![outgrowing.sentences()];
+            spoken.lines.extend(about_the_mac);
+        }
+        Some(spoken)
     }
 
     fn simple_readings(&self, part: Part) -> Option<Readings> {
@@ -502,8 +528,12 @@ impl LiveDashboard {
     }
 }
 
-/// The name of a part and its reading, over its small chart.
-fn simple_part_heading(name: &'static str, reading: String, picked: bool) -> Div {
+/// The name of a part and its reading, over its small chart, with a mark where it is `alarmed`.
+fn simple_part_heading(
+    (name, alarmed): (&'static str, bool),
+    reading: String,
+    picked: bool,
+) -> Div {
     let (name_ink, reading_ink, weight) = if picked {
         (ink::TEXT, ink::VALUE, gpui::FontWeight::SEMIBOLD)
     } else {
@@ -526,7 +556,14 @@ fn simple_part_heading(name: &'static str, reading: String, picked: bool) -> Div
                 .text_size(px(13.0))
                 .font_weight(weight)
                 .text_color(rgb(name_ink))
-                .child(name),
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .child(name)
+                .children(
+                    alarmed
+                        .then(|| dot().debug_selector(move || format!("simple-part-alarm:{name}"))),
+                ),
         )
         .child(
             div()

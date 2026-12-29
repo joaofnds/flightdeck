@@ -806,6 +806,15 @@ things follow, the last two by inference:
      Data table and the sentences of Simple keep the Mac's own reading. The graph takes this form
      only while its axis passes the memory the Mac has, so a range in which everything fitted looks as
      it did.
+   - What is still going has a graph of its own beside its words, as the owner agreed on 2026-12-29
+     ("agree") to a prototype. It draws the App alone from the beginning of what is told to now, from
+     zero to its highest and without an axis, since the words beside it hold the reading and the
+     time. It breaks where nobody recorded. The same program, once it holds more than all others
+     together, takes over the sentence of Simple's Memory. "All your apps" was the prototype's word,
+     and was untrue of a tool that is no app and of an app macOS ships. An App counts from 0.8 of a
+     core over six recorded hours, or from growth of 4 GB and an eighth of the Mac's memory over as
+     long. Those bounds were run over seven days of the owner's recording at every sixth hour, on
+     which they named `fseventsd` at its core for 32 hours and nothing else.
    - One App or process can be singled out by a press on its name. Every chart by App then draws it
      alone, in its color and to its own scale, and its heading reads it instead of the Mac. It was
      drawn at first as the lowest layer with all the others in gray over it, at the whole Mac's

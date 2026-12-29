@@ -106,6 +106,11 @@ This document holds the rules they came down to. Check a page you build or chang
 - Open details beside the list they came from, with at least the readings its columns give.
 - Make a pressed row lead to the graphs, and let Escape or a second press undo it.
 - Say "Whole Mac" on the graphs that cannot follow the App or process looked at.
+- Put what is still going over what is over, and name it with what it takes and since when. A program
+  that takes a little more memory every minute, or keeps one of many cores busy, stands out in no
+  range, however far back a reader looks.
+- Flag only what a person would act on. The rules for it named one program over a week of the
+  owner's Mac, the one that had filled its memory.
 
 ## A page never empties while it reads
 

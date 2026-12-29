@@ -226,7 +226,7 @@ impl LiveDashboard {
         }
         if module == Module::Answer {
             return shell
-                .child(self.simple_answer(bounds.size))
+                .child(self.simple_answer(bounds.size, cx))
                 .into_any_element();
         }
 
@@ -911,9 +911,10 @@ impl LiveDashboard {
         let format = self.board_chart_format(panel);
         let listed = self.board_tooltip_listed((panel, plot), index, cx);
         // Where a stack ends at what its layers add up to, so does the row of its end.
-        let passed = self.board_passed(panel).is_some();
-        let ends = |line| passed && line + 1 == panel.lines.len();
         let read = |line: usize| self.chart_line_shown(panel, line, index).0;
+        let passed =
+            self.board_passed(panel).is_some() && Self::board_asked_past(panel, read).is_some();
+        let ends = |line| passed && line + 1 == panel.lines.len();
         let read = |line: usize| {
             if ends(line) {
                 Self::board_asked(panel, read)
@@ -1210,6 +1211,7 @@ impl LiveDashboard {
             "singled": self.board_singled_report(),
             "flow": self.flow_report(),
             "happened": self.happened_report(),
+            "still_going": self.lasting_report(),
             "this_mac": self.this_mac_report(),
             "sensors": self.sensors_report(),
             "repeats": self.repeats_report(),

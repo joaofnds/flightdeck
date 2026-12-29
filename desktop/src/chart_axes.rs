@@ -364,6 +364,47 @@ pub(crate) fn stretch_text(first: u64, end: Option<u64>, today: u64, seconds: bo
     format!("{} – {}", dated(first_day, first), dated(end_day, end))
 }
 
+/// About when something began that still goes on at `now`, as a person says it: the hour where that
+/// is today, and else the day and the part of it.
+pub(crate) fn since_text(second: u64, now: u64) -> String {
+    const DAYS: [&str; 7] = [
+        "Sunday",
+        "Monday",
+        "Tuesday",
+        "Wednesday",
+        "Thursday",
+        "Friday",
+        "Saturday",
+    ];
+    let today = day_start(now);
+    let Some(parts) = local_parts(second) else {
+        return "Unavailable".into();
+    };
+    if second >= today {
+        let into = u64::from(parts.tm_min.unsigned_abs()) * 60 + second % 60;
+        let hour = second - into;
+        let nearest = if into < 1_800 { hour } else { hour + 3_600 };
+        return format!("about {}", clock(nearest, false));
+    }
+    let day = day_start(second);
+    let yesterday = day_start(today.saturating_sub(1));
+    // A day of a week ago has the name of today, and none before it is of this week.
+    let within_week = second >= day_start(today.saturating_sub(6 * DAY - DAY / 2));
+    let named = usize::try_from(parts.tm_wday).ok();
+    let named = named.and_then(|index| DAYS.get(index)).copied();
+    let name = match named {
+        _ if day == yesterday => "yesterday",
+        Some(name) if within_week => name,
+        _ => return day_month(&parts),
+    };
+    match parts.tm_hour {
+        0..5 => format!("early {name}"),
+        5..12 => format!("{name} morning"),
+        12..18 => format!("{name} afternoon"),
+        _ => format!("{name} evening"),
+    }
+}
+
 fn day_month(parts: &libc::tm) -> String {
     let Ok(index) = usize::try_from(parts.tm_mon) else {
         return "Unavailable".into();
@@ -479,6 +520,47 @@ mod tests {
         );
         assert_eq!(text(None, noon + HOUR), "12:00 – now");
         assert_eq!(text(None, noon + DAY), format!("{day} 12:00 – now"));
+    }
+
+    /// Checks what `since_text` says of `hours` and `minutes` on the local day `days` days before
+    /// Tuesday 1 December, on which it is noon.
+    fn since(days: u64, (hours, minutes): (u64, u64), said: &str) {
+        let today = day_start(1_796_126_400);
+        let day = day_start(today - days * DAY + 1);
+
+        let text = since_text(day + hours * 3_600 + minutes * 60, today + 12 * 3_600);
+
+        assert_eq!(text, said);
+    }
+
+    #[test]
+    fn what_began_today_is_told_by_its_time() {
+        // Goal: a person reads when it began as they would say it. Method: two times of this
+        // morning, each side of a half hour.
+        since(0, (9, 5), "about 09:00");
+        since(0, (9, 40), "about 10:00");
+    }
+
+    #[test]
+    fn what_began_yesterday_is_told_by_the_part_of_the_day() {
+        // Goal: as above. Method: each part of yesterday.
+        since(1, (3, 0), "early yesterday");
+        since(1, (8, 0), "yesterday morning");
+        since(1, (15, 0), "yesterday afternoon");
+        since(1, (20, 0), "yesterday evening");
+    }
+
+    #[test]
+    fn what_began_this_week_is_told_by_its_day() {
+        // Goal: as above. Method: the evening two days ago and the night six days ago.
+        since(2, (20, 0), "Sunday evening");
+        since(6, (3, 0), "early Wednesday");
+    }
+
+    #[test]
+    fn what_began_a_week_ago_is_not_told_as_today() {
+        // Goal: no weekday reads as another week's. Method: the same weekday a week before.
+        since(7, (20, 0), "24 Nov");
     }
 
     #[test]

@@ -2003,10 +2003,15 @@ fn a_frame_that_draws_no_chart_keeps_the_charts_the_page_drew(cx: &mut TestAppCo
 #[gpui::test]
 fn a_page_the_files_drew_is_settled_for_a_screenshot(cx: &mut TestAppContext) {
     // Goal: a screenshot of a page the files draw waits for the files' read.
-    // Method: draw Everything from a recording whose readings exist only in the files, and ask
-    // whether the page has settled as a screenshot asks.
+    // Method: draw Everything from a recording whose readings exist only in the files, let the
+    // window's ticks read the day and the week that What happened counts, and ask whether the page
+    // has settled as a screenshot asks.
     let (recording, newest) = recording_of_a_morning_run("files-chart-settled");
     let (page, mut context) = window_from_files(cx, recording, newest + NEWEST_TRAIL_SECONDS);
+    for _ in 0..2 {
+        page.update(&mut context, LiveDashboard::tick);
+        context.run_until_parked();
+    }
 
     let settled = page.read_with(&context, |page, _| crate::control::page_settled(page));
 

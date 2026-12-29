@@ -19,8 +19,8 @@ use crate::live_happened::{AppReads, Line as Told, LinesOf};
 use crate::live_projection::files_projection::cpu_count;
 use crate::live_projection::{AppKeyed, app_known, app_name, measure_index};
 
-const MINUTE: u64 = 60;
-const HOUR: u64 = 60 * MINUTE;
+pub(crate) const MINUTE: u64 = 60;
+pub(crate) const HOUR: u64 = 60 * MINUTE;
 pub(crate) const DAY: u64 = 24 * HOUR;
 const HOUR_MINUTES: usize = 60;
 /// How far back the minutes reach: seven days, the hour the clock may have been put back in them,
@@ -115,6 +115,10 @@ pub(crate) struct Hour {
     pub(crate) heat: Minutes,
     pub(crate) memory_pressure: Minutes,
     pub(crate) heat_pressure: Minutes,
+    /// What all Apps hold together, which can pass what the Mac has.
+    pub(crate) memory_held: Minutes,
+    /// How many cores the processor has.
+    pub(crate) cores: Minutes,
     processor_apps: Vec<AppMinutes>,
     disk_apps: Vec<AppMinutes>,
     memory_apps: Vec<AppMinutes>,
@@ -135,6 +139,8 @@ impl Hour {
             heat: [None; HOUR_MINUTES],
             memory_pressure: [None; HOUR_MINUTES],
             heat_pressure: [None; HOUR_MINUTES],
+            memory_held: [None; HOUR_MINUTES],
+            cores: [None; HOUR_MINUTES],
             processor_apps: Vec::new(),
             disk_apps: Vec::new(),
             memory_apps: Vec::new(),
@@ -142,7 +148,7 @@ impl Hour {
     }
 
     /// Each reading of the whole Mac, with what one of its unit is in the recording.
-    fn whole(&mut self) -> [(Line, f64, &mut Minutes); 11] {
+    fn whole(&mut self) -> [(Line, f64, &mut Minutes); 12] {
         [
             (Line::CpuBusy, 1.0, &mut self.processor),
             (Line::GpuActive, 1.0, &mut self.graphics),
@@ -155,6 +161,7 @@ impl Hour {
             (Line::CpuCelsius, 1.0, &mut self.heat),
             (Line::MemoryPressure, 1.0, &mut self.memory_pressure),
             (Line::ThermalPressure, 1.0, &mut self.heat_pressure),
+            (Line::LogicalCpus, 1.0, &mut self.cores),
         ]
     }
 
@@ -397,7 +404,6 @@ fn hours_read(
         read.insert(hour, Hour::empty(settled));
     }
     let lines = Hour::empty(false).whole().map(|(line, _, _)| line);
-    let lines: Vec<Line> = lines.into_iter().chain([Line::LogicalCpus]).collect();
     let measures = Did::ALL.map(|did| measure_index(did.measure()));
     let mut points = Points::with_apps(&lines, &measures);
     reader.read_at(
@@ -442,6 +448,9 @@ fn apps_read(
     (did, index, unit): (Did, usize, f64),
     hours: &mut BTreeMap<u64, Hour>,
 ) -> Result<(), ReadError> {
+    if did == Did::Memory {
+        apps_read_held(points, (index, unit), hours)?;
+    }
     let least = did.least();
     let ranked = points.ranked_apps(index)?;
     // One that reads the least in a minute has added up to as much over it.
@@ -482,6 +491,22 @@ fn apps_read(
             Did::Memory => &mut hour.memory_apps,
         };
         apps.push(AppMinutes { app, read });
+    }
+    Ok(())
+}
+
+/// Puts into `hours` what all Apps of `points` held together of the measure `index`.
+fn apps_read_held(
+    points: &Points,
+    (index, unit): (usize, f64),
+    hours: &mut BTreeMap<u64, Hour>,
+) -> Result<(), ReadError> {
+    let read = points.app_points(index, &[])?;
+    for point in 0..read.count() {
+        if let Some((hour, place)) = placed(hours, read.wall_second(point)) {
+            let held = read.value(point, OwnerLine::Everyone);
+            hour.memory_held[place] = held.and_then(|held| (held / unit).to_f32());
+        }
     }
     Ok(())
 }

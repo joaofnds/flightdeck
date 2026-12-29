@@ -130,7 +130,7 @@ impl Board {
         Self { page, context }
     }
 
-    fn part(&self) -> Part {
+    pub(super) fn part(&self) -> Part {
         self.page
             .read_with(&self.context, |page, _| page.board.part)
     }

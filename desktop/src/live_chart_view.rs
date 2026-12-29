@@ -68,6 +68,8 @@ pub(crate) mod edit_view;
 pub(crate) mod happened_view;
 #[path = "live_chart_inspector.rs"]
 pub(crate) mod inspector;
+#[path = "live_lasting_view.rs"]
+pub(crate) mod lasting_view;
 #[path = "live_repeats_view.rs"]
 pub(crate) mod repeats_view;
 #[path = "live_sensors_view.rs"]

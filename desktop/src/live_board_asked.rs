@@ -89,6 +89,16 @@ impl LiveDashboard {
         Some((0..whole).filter_map(value).sum())
     }
 
+    /// As `board_asked`, none where that is what is in use. The layers add up to no less, since the
+    /// rest of the Mac is one of them, and nobody asked for that one.
+    pub(super) fn board_asked_past(
+        panel: &Panel,
+        value: impl Fn(usize) -> Option<f32>,
+    ) -> Option<f32> {
+        let used = value(panel.lines.len().checked_sub(1)?)?;
+        Self::board_asked(panel, value).filter(|asked| asked.round() > used.round())
+    }
+
     /// The mark at all the Mac has over the plot of `panel`, which lies at `plot` in the box the
     /// mark is drawn in, none where the axis ends there or the chart draws nothing yet.
     pub(super) fn board_installed_mark(&self, panel: &Panel, plot: Bounds<Pixels>) -> Option<Div> {
@@ -110,7 +120,10 @@ impl LiveDashboard {
     ) -> Option<AskedText> {
         let value = |line| self.board_value(panel, line, index);
         let (asked, installed) = match keyed(panel) {
-            Keyed::Stacked(_) => (Self::board_asked(panel, value)?, self.board_passed(panel)?),
+            Keyed::Stacked(_) => (
+                Self::board_asked_past(panel, value)?,
+                self.board_passed(panel)?,
+            ),
             Keyed::Singled => {
                 let installed = panel.board.installed?;
                 (

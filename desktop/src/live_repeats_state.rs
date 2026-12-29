@@ -13,14 +13,19 @@ use crate::charts::facts::share;
 use crate::live_board::Module;
 use crate::live_dashboards::EVERYTHING_ROUTE;
 use crate::live_happened::{Happening, happened};
+use crate::live_lasting::{Lasting, Outgrowing, outgrowing, still_going};
 use crate::live_projection::AppKeyed;
 use crate::live_repeats::{Found, Kind, Repeats};
+use crate::live_simple::Part;
 use crate::live_week::{DAY, Week};
 
 /// How many days the week shows, today's with them.
 const WEEK_DAYS: usize = 7;
 /// How far before the day the first read reaches, so what began before it is found whole.
 const BEFORE_DAY: u64 = 4 * 3_600;
+
+/// How long after its last second a count is still of now. One is made each minute.
+const LATELY_SECONDS: u64 = 5 * 60;
 
 /// The time over which the page counts.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -86,6 +91,11 @@ pub(crate) struct Counted {
     happened: Vec<Happening>,
     /// The second from which on `happened` leaves nothing out.
     from: u64,
+    /// The second the count ends with.
+    end: u64,
+    /// Nothing before the whole week was read, since until then no beginning is known.
+    still_going: Vec<Lasting>,
+    outgrowing: Option<Outgrowing>,
 }
 
 /// What the user chose of the page, and what it last counted.
@@ -137,6 +147,23 @@ impl RepeatsState {
         self.shown().is_none() && self.reading.as_ref().is_some_and(|reading| reading.long)
     }
 
+    /// What is still going at `newest`, nothing before the week was counted, nor where that was too
+    /// long ago to say so of now, as after the window was closed.
+    pub(crate) fn still_going(&self, newest: u64) -> &[Lasting] {
+        let counted = self.counted_lately(newest);
+        counted.map_or(&[], |counted| &counted.still_going)
+    }
+
+    /// The program that outgrew all others at `newest`, none where none did.
+    pub(crate) fn outgrowing(&self, newest: u64) -> Option<&Outgrowing> {
+        self.counted_lately(newest)?.outgrowing.as_ref()
+    }
+
+    fn counted_lately(&self, newest: u64) -> Option<&Counted> {
+        let counted = self.counted.as_deref()?;
+        (counted.end + LATELY_SECONDS >= newest).then_some(counted)
+    }
+
     /// Whether the last read failed.
     pub(crate) const fn failed(&self) -> bool {
         self.failed
@@ -149,6 +176,7 @@ fn count(week: &Week, whole: bool) -> Counted {
     let found = Found::of(week);
     let end = seconds.end;
     let week_first = days_before(end).first().map_or(end, |day| day.start);
+    let still_going = if whole { still_going(week) } else { Vec::new() };
     Counted {
         day: found.within(end.saturating_sub(DAY)..end),
         week: whole.then(|| found.within(week_first..end)),
@@ -158,6 +186,9 @@ fn count(week: &Week, whole: bool) -> Counted {
             happened(&week.lines(), &seconds)
         },
         from: if whole { 0 } else { end.saturating_sub(DAY) },
+        end,
+        outgrowing: outgrowing(week, &still_going),
+        still_going,
     }
 }
 
@@ -197,10 +228,15 @@ impl LiveDashboard {
         self.board_shown() && follows
     }
 
+    /// Whether the page shows anything counted in the minutes of the week.
+    fn repeats_wanted(&self) -> bool {
+        self.repeats_stand() || self.happened_needs_week() || self.lasting_wanted()
+    }
+
     /// Whether what the page shows of the week is counted, or nothing on it is.
     #[cfg(feature = "automation")]
     pub(crate) fn repeats_counted(&self) -> bool {
-        if !self.repeats_stand() && !self.happened_needs_week() {
+        if !self.repeats_wanted() {
             return true;
         }
         let state = &self.board.repeats;
@@ -211,7 +247,7 @@ impl LiveDashboard {
     /// Counts again once a minute has passed, and goes on to the days before the last one once
     /// that is counted. Does nothing on a page that shows none of it.
     pub(super) fn repeats_refresh(&mut self, cx: &mut Context<Self>) {
-        if !self.repeats_stand() && !self.happened_needs_week() {
+        if !self.repeats_wanted() {
             return;
         }
         let state = &mut self.board.repeats;
@@ -286,11 +322,36 @@ impl LiveDashboard {
         match read {
             Ok((week, counted)) => {
                 state.week = week;
-                state.counted = Some(Rc::new(counted));
-                self.repeats_color();
+                self.repeats_keep(counted);
             }
             Err(error) => eprintln!("what keeps coming back: {}", FilesError::Read(error)),
         }
+        cx.notify();
+    }
+
+    /// Shows what was counted, and turns the Simple page to memory where a program outgrew all
+    /// others.
+    fn repeats_keep(&mut self, counted: Counted) {
+        let state = &self.board.repeats;
+        let lately = state.counted_lately(counted.end);
+        let first = lately.is_none_or(|last| last.week.is_none());
+        let appeared = first || lately.is_none_or(|last| last.outgrowing.is_none());
+        // Nothing turns under its reader but the page they just opened, nor over one they hold.
+        let unread = !self.simple_shown() || (first && self.charts_follow_newest());
+        let turns = counted.outgrowing.is_some() && appeared && unread;
+        if turns && !self.board.part_picked {
+            self.board.part = Part::Memory;
+        }
+        self.board.repeats.counted = Some(Rc::new(counted));
+        self.repeats_color();
+    }
+
+    /// Shows `week` as if the files had it.
+    #[cfg(test)]
+    pub(crate) fn repeats_given(&mut self, week: Week, cx: &mut Context<Self>) {
+        let counted = count(&week, true);
+        self.board.repeats.week = week;
+        self.repeats_keep(counted);
         cx.notify();
     }
 
@@ -312,6 +373,8 @@ impl LiveDashboard {
         }
         let apps = repeats.apps.iter();
         stacks.extend(apps.map(|own| vec![(own.app.clone(), 0.0)]));
+        let going = counted.still_going.iter();
+        stacks.extend(going.map(|lasting| vec![(lasting.app.clone(), 0.0)]));
         colors.board_give(&stacks);
     }
 

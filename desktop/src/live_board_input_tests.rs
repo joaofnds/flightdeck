@@ -25,6 +25,8 @@ mod condense;
 mod edit;
 #[path = "live_happened_input_tests.rs"]
 mod happened;
+#[path = "live_lasting_input_tests.rs"]
+mod lasting;
 #[path = "live_repeats_input_tests.rs"]
 mod repeats;
 #[path = "live_simple_input_tests.rs"]

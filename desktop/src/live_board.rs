@@ -20,6 +20,8 @@ pub(crate) mod ink {
     pub(crate) const LIVE: u32 = 0x004c_c38a;
     pub(crate) const OTHER_APPS: u32 = 0x0070_737a;
     pub(crate) const REST_OF_MAC: u32 = 0x0045_4a55;
+    /// What wants the user's eye.
+    pub(crate) const ALARM: u32 = 0x00e9_a23b;
     /// All the Mac has of something, on a graph that reaches past it.
     pub(crate) const LIMIT: u32 = 0x00e9_c07a;
 

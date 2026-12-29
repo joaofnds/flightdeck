@@ -108,6 +108,8 @@ pub(crate) struct BoardState {
     pub(crate) condense: crate::charts::condense::Condense,
     /// The part of the Mac the Simple page shows.
     pub(crate) part: crate::live_simple::Part,
+    /// Whether the user picked it.
+    pub(crate) part_picked: bool,
     /// The part whose use the dashboard shown splits, where it has that module.
     pub(crate) flow: crate::live_simple::Part,
     /// How far the board is scrolled, as the frame being drawn began.
@@ -140,6 +142,7 @@ impl Default for BoardState {
             singled: None,
             condense: crate::charts::condense::Condense::default(),
             part: crate::live_simple::Part::default(),
+            part_picked: false,
             flow: crate::live_simple::Part::default(),
             scrolled: Pixels::default(),
             view: Pixels::default(),

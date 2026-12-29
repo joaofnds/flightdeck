@@ -61,6 +61,11 @@ impl Made {
     }
 
     pub(crate) fn app(&mut self, did: Did, name: &str, minutes: Range<u64>, value: f32) {
+        self.keyed(did, &app(name), minutes, value);
+    }
+
+    /// As `app`, of any App.
+    pub(crate) fn keyed(&mut self, did: Did, key: &AppKeyed, minutes: Range<u64>, value: f32) {
         for minute in minutes {
             let (hour, place) = self.at(minute);
             let apps = match did {
@@ -68,11 +73,10 @@ impl Made {
                 Did::Disk => &mut hour.disk_apps,
                 Did::Memory => &mut hour.memory_apps,
             };
-            let key = app(name);
-            let index = apps.iter().position(|other| other.app == key);
+            let index = apps.iter().position(|other| other.app == *key);
             let index = index.unwrap_or_else(|| {
                 apps.push(AppMinutes {
-                    app: key,
+                    app: key.clone(),
                     read: [0.0; HOUR_MINUTES],
                 });
                 apps.len() - 1
@@ -178,6 +182,7 @@ fn each_minute_says_what_the_mac_and_its_apps_read() {
     assert_eq!(did(Did::Processor), [(steady.clone(), 50.0)]);
     assert_eq!(did(Did::Disk), [(steady.clone(), 200.0)]);
     assert_eq!(did(Did::Memory), [(steady, 2.0)]);
+    assert_eq!(week.newest(|hour| &hour.memory_held), Some(2.0));
 }
 
 #[test]

@@ -133,15 +133,20 @@ impl LiveDashboard {
     pub(super) fn happened(&self, module: Size<Pixels>, cx: &mut Context<Self>) -> AnyElement {
         let editing = self.edit().is_some();
         let list = self.happened_list();
+        let going = self.lasting_rows((module, TOP), cx);
         let notice = match &list {
             None => self.board_waits_long().then_some("Loading"),
-            Some(list) => list.is_empty().then_some("Nothing stood out in this range"),
+            Some(list) if !list.is_empty() => None,
+            Some(_) if going.is_some() => Some("Nothing else stood out in this range"),
+            Some(_) => Some("Nothing stood out in this range"),
         };
+        let (taken, going) = going.unzip();
+        let top = TOP + taken.unwrap_or(0.0);
         let notice = notice.map(|text| {
-            let room = module.height - px(TOP + MODULE_PADDING);
+            let room = module.height - px(top + MODULE_PADDING);
             board_notice(
                 text,
-                Bounds::new(point(px(0.0), px(TOP)), size(module.width, room)),
+                Bounds::new(point(px(0.0), px(top)), size(module.width, room)),
             )
         });
         let list = Rc::new(list.unwrap_or_default());
@@ -161,10 +166,11 @@ impl LiveDashboard {
                 module_heading(HAPPENED_TITLE)
                     .when(editing, |heading| heading.right(px(REMOVE_ROOM))),
             )
+            .children(going)
             .child(
                 div()
                     .absolute()
-                    .top(px(TOP))
+                    .top(px(top))
                     .left_0()
                     .right_0()
                     .bottom_0()

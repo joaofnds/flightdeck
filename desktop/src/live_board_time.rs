@@ -264,7 +264,7 @@ impl LiveDashboard {
 
     /// The newest second the recording holds. While the page holds a second, its files are read
     /// only up to the range it shows, so the clock gives how far the live recording went on.
-    pub(super) fn newest_second(&self) -> Option<u64> {
+    pub(crate) fn newest_second(&self) -> Option<u64> {
         let read = self.files_newest_second();
         let held = self.hold.as_ref().map(|hold| hold.last);
         let known = read.max(held)?;
