@@ -2,6 +2,7 @@
 //! one place, so a chart moves by moving its pictures and one drawn again for a new reading looks
 //! as it did wherever nothing changed. The window's own drawing and the layers macOS moves both
 //! show these pictures, so a chart looks the same whichever of the two shows it.
+use std::ops::Range;
 use std::sync::Arc;
 
 use gpui::{Hsla, Pixels, Point, px};
@@ -18,6 +19,7 @@ use objc2_core_graphics::{
     CGImageByteOrderInfo, CGLineJoin,
 };
 use objc2_foundation::{NSDictionary, NSString};
+use recording_files::read::on_threads;
 
 use super::content::{Content, Fill, Name, Trace};
 use super::converter::{Converter, PIXEL_BYTES, Rows};
@@ -30,6 +32,9 @@ use crate::chart_axes::{LABEL_LINE, TIME_LABEL_COLOR, TIME_LABEL_SIZE};
 const PARTED_HEIGHT_MIN: f32 = 3.0;
 /// The widest and tallest a picture gets, in pixels, which is Metal's own limit for a layer.
 const PICTURE_PIXELS_MAX: usize = 16_384;
+/// About how many pixels of a plot one thread draws. The largest graph of a window has some
+/// 600,000 and the others up to 130,000, which take 1 to 5 ms on an M5 Pro.
+const BAND_PIXELS: usize = 1 << 17;
 /// The most a line reaches past the points it is drawn through.
 const STROKE_REACH: Pixels = px(2.0);
 
@@ -118,12 +123,12 @@ impl Bitmap {
         })
     }
 
-    /// Takes its columns before `until` from `last`, where they stand `shift` further right.
-    fn keep(&mut self, last: &Self, (shift, until): (usize, usize)) {
-        assert_eq!(self.height, last.height);
-        assert!(until <= self.width);
-        assert!(shift + until <= last.width);
-        let [to, from] = [&*self, last].map(|bitmap| {
+    /// Takes its `columns` from `other`, where the first of them is column `first`.
+    fn take(&mut self, columns: &Range<usize>, (other, first): (&Self, usize)) {
+        assert_eq!(self.height, other.height);
+        assert!(columns.end <= self.width);
+        assert!(first + columns.len() <= other.width);
+        let [to, from] = [&*self, other].map(|bitmap| {
             let stride = CGBitmapContextGetBytesPerRow(Some(&bitmap.context));
             assert!(stride >= bitmap.width * PIXEL_BYTES);
             let data = CGBitmapContextGetData(Some(&bitmap.context)).cast::<u8>();
@@ -135,13 +140,13 @@ impl Bitmap {
         let (to_rows, from_rows) = unsafe {
             (
                 std::slice::from_raw_parts_mut(to.0, to.1 * self.height),
-                std::slice::from_raw_parts(from.0, from.1 * last.height),
+                std::slice::from_raw_parts(from.0, from.1 * other.height),
             )
         };
         let rows = to_rows.chunks_exact_mut(to.1);
         for (to, from) in rows.zip(from_rows.chunks_exact(from.1)) {
-            let kept = shift * PIXEL_BYTES..(shift + until) * PIXEL_BYTES;
-            to[..until * PIXEL_BYTES].copy_from_slice(&from[kept]);
+            let to = &mut to[columns.start * PIXEL_BYTES..columns.end * PIXEL_BYTES];
+            to.copy_from_slice(&from[first * PIXEL_BYTES..][..to.len()]);
         }
     }
 
@@ -179,38 +184,71 @@ pub(crate) fn plot_picture(
     spaces: &DrawingSpaces,
 ) -> Option<Bitmap> {
     let strip = shown.strip;
-    let mut bitmap = Bitmap::new(strip.pixels(strip.height)?, strip.scale, spaces)?;
-    let mut from = 0;
-    if let Some((last, kept)) = last.and_then(|last| plot_picture_kept(shown, last)) {
-        bitmap.keep(last, kept);
-        from = kept.1;
-    }
-    let from = from.to_f64()? / f64::from(strip.scale);
+    let [width, height] = strip.pixels(strip.height)?;
+    let kept = last.and_then(|last| plot_picture_kept(shown, last));
+    let Some((last, (shift, until))) = kept else {
+        let bands = (width * height).div_ceil(BAND_PIXELS);
+        return plot_picture_banded(shown, bands, spaces);
+    };
 
-    let context = &*bitmap.context;
+    let mut bitmap = Bitmap::new([width, height], strip.scale, spaces)?;
+    bitmap.take(&(0..until), (last, shift));
+    let curves = Curves::of(shown, px(until.to_f32()? / strip.scale));
+    columns_draw(&bitmap.context, (shown, &curves), &(until..width))?;
+    Some(bitmap)
+}
+
+/// Draws all of `shown` in `bands` side by side, each on a thread of its own, since Core Graphics
+/// fills the layers of a stack one after another on one core.
+fn plot_picture_banded(shown: &Content, bands: usize, spaces: &DrawingSpaces) -> Option<Bitmap> {
+    let strip = shown.strip;
+    let [width, height] = strip.pixels(strip.height)?;
+    let bands = bands.clamp(1, width);
+    let columns = |band: usize| band * width / bands..(band + 1) * width / bands; // floors
+    let curves = Curves::of(shown, Pixels::ZERO);
+    let drawn = on_threads(bands, |band| {
+        let columns = columns(band);
+        let bitmap = Bitmap::new([columns.len(), height], strip.scale, spaces)?;
+        let left = columns.start.to_f64()? / f64::from(strip.scale);
+        CGContext::translate_ctm(Some(&bitmap.context), -left, 0.0);
+        columns_draw(&bitmap.context, (shown, &curves), &columns)?;
+        Some(bitmap)
+    });
+
+    let mut bitmap = Bitmap::new([width, height], strip.scale, spaces)?;
+    for (band, drawn) in drawn.into_iter().enumerate() {
+        bitmap.take(&columns(band), (&drawn?, 0));
+    }
+    Some(bitmap)
+}
+
+/// Draws the pixel `columns` of `shown` and its `curves`, none where they pass what a float holds.
+fn columns_draw(
+    context: &CGContext,
+    (shown, curves): (&Content, &Curves),
+    columns: &Range<usize>,
+) -> Option<()> {
+    let strip = shown.strip;
+    let left = columns.start.to_f32()? / strip.scale;
+    let right = columns.end.to_f32()? / strip.scale;
+    let tall = CGFloat::from(f32::from(strip.height));
+    let across = |left: f32, right: f32| {
+        CGRect::new(
+            CGPoint::new(CGFloat::from(left), 0.0),
+            CGSize::new(CGFloat::from((right - left).max(0.0)), tall),
+        )
+    };
+
     CGContext::set_line_join(Some(context), CGLineJoin::Round);
-    let rest = CGRect::new(
-        CGPoint::new(from, 0.0),
-        CGSize::new(
-            CGFloat::from(f32::from(strip.width())),
-            CGFloat::from(f32::from(strip.height)),
-        ),
-    );
-    CGContext::clip_to_rect(Some(context), rest);
+    CGContext::clip_to_rect(Some(context), across(left, right));
     grid(context, shown);
-    let read = CGRect::new(
-        CGPoint::new(0.0, 0.0),
-        CGSize::new(
-            CGFloat::from(f32::from(strip.x(shown.read))),
-            CGFloat::from(f32::from(strip.height)),
-        ),
-    );
-    CGContext::clip_to_rect(Some(context), read);
+    let read = f32::from(strip.x(shown.read));
+    CGContext::clip_to_rect(Some(context), across(0.0, read));
     for fill in &shown.fills {
         rectangle(context, fill);
     }
-    traces(context, shown, px(from.to_f32()?));
-    Some(bitmap)
+    curves.draw(context, &(px(left)..px(right)));
+    Some(())
 }
 
 /// Whether a picture of `shown` keeps a part of `last`.
@@ -366,36 +404,87 @@ fn rectangle(context: &CGContext, fill: &Fill) {
 /// A curve's look and points.
 type Drawn = (CurveLook, Vec<RunPoint>);
 
-/// Draws the curves right of `from`.
-fn traces(context: &CGContext, shown: &Content, from: Pixels) {
-    let before = |point: &RunPoint| point.top.x + STROKE_REACH < from;
-    let drawn = |trace: &Trace| {
-        let mut points = trace.points(shown);
-        points.last().filter(|last| !before(last))?;
-        // The curve into the first point that shows bends by the two before it.
-        let cut = points.partition_point(before).saturating_sub(2);
-        points.drain(..cut);
-        Some((trace.look, points))
-    };
-    let (layers, lines): (Vec<Drawn>, Vec<Drawn>) = shown
-        .traces
-        .iter()
-        .filter_map(drawn)
-        .partition(|(look, _)| look.is_layer());
+/// The curves of a plot, with what each layer of a stack shares with those around it over all of
+/// its length, so every band of a picture draws it alike.
+struct Curves {
+    /// The opaque layers of a stack, from the lowest up.
+    layers: Vec<Layer>,
+    lines: Vec<Drawn>,
+}
 
-    stack(context, &layers, shown.bend);
-    for (look, points) in &lines {
-        let outline = trace::outline(*look, points, shown.bend);
-        area(context, *look, &outline, &outline);
-        stroke(context, *look, &outline);
+/// One layer of a stack.
+struct Layer {
+    look: CurveLook,
+    outline: Vec<RunPoint>,
+    /// The layer whose base it reaches down to.
+    base: usize,
+    /// The points of its outline along which a line parts it from the layer above.
+    parted: Vec<Range<usize>>,
+}
+
+impl Curves {
+    /// Those of `shown` right of `from`.
+    fn of(shown: &Content, from: Pixels) -> Self {
+        let before = |point: &RunPoint| point.top.x + STROKE_REACH < from;
+        let drawn = |trace: &Trace| {
+            let mut points = trace.points(shown);
+            points.last().filter(|last| !before(last))?;
+            // The curve into the first point that shows bends by the two before it.
+            let cut = points.partition_point(before).saturating_sub(2);
+            points.drain(..cut);
+            Some((trace.look, points))
+        };
+        let (layers, lines): (Vec<Drawn>, Vec<Drawn>) = shown
+            .traces
+            .iter()
+            .filter_map(drawn)
+            .partition(|(look, _)| look.is_layer());
+
+        let outlined = |(look, points): Drawn| (look, trace::outline(look, &points, shown.bend));
+        Self {
+            layers: stack(&layers, shown.bend),
+            lines: lines.into_iter().map(outlined).collect(),
+        }
+    }
+
+    /// Draws what of them lies between the left and the right of `view`.
+    ///
+    /// It paints the layers of a stack from the top one down. Each reaches down to the base of the
+    /// lowest layer under all of its length, and those under it paint over all but its own share.
+    /// Core Graphics then follows each edge between two layers once instead of twice, at half the
+    /// cost.
+    fn draw(&self, context: &CGContext, view: &Range<Pixels>) {
+        for layer in self.layers.iter().rev() {
+            let base = &self.layers[layer.base].outline;
+            let shown = within(&layer.outline, view);
+            area(context, layer.look, shown, within(base, view));
+            // The next layer would cover the upper half of a line of its whole width.
+            let half = CurveLook {
+                width: layer.look.width / 2.0,
+                ..layer.look
+            };
+            for parted in &layer.parted {
+                stroke(context, half, within(&layer.outline[parted.clone()], view));
+            }
+        }
+        for (look, outline) in &self.lines {
+            let outline = within(outline, view);
+            area(context, *look, outline, outline);
+            stroke(context, *look, outline);
+        }
     }
 }
 
-/// Paints the opaque `layers` of a stack, given from the lowest up, from the top one down. Each
-/// reaches down to the base of the lowest layer under all of its length, and those under it
-/// paint over all but its own share. Core Graphics then follows each edge between two layers
-/// once instead of twice, at half the cost.
-fn stack(context: &CGContext, layers: &[Drawn], bend: trace::Bend) {
+/// The points of `outline` whose line reaches into `view`, with one past each side of it, so what
+/// shows ends nowhere inside.
+fn within<'a>(outline: &'a [RunPoint], view: &Range<Pixels>) -> &'a [RunPoint] {
+    let first = outline.partition_point(|point| point.top.x + STROKE_REACH < view.start);
+    let end = outline.partition_point(|point| point.top.x - STROKE_REACH <= view.end);
+    &outline[first.saturating_sub(1)..(end + 1).min(outline.len())]
+}
+
+/// The stack of `layers`, given from the lowest up.
+fn stack(layers: &[Drawn], bend: trace::Bend) -> Vec<Layer> {
     // An App out of view keeps its layer, which has no height there.
     let layers = layers.iter();
     let layers: Vec<&Drawn> = layers
@@ -405,28 +494,29 @@ fn stack(context: &CGContext, layers: &[Drawn], bend: trace::Bend) {
         .iter()
         .map(|(look, points)| trace::outline(*look, points, bend))
         .collect();
+    let parted: Vec<_> = (0..layers.len())
+        .map(|index| stack_parted(&outlines[index], outlines.get(index + 1)))
+        .collect();
     let bases = stack_bases(&layers);
 
-    for (index, (look, _)) in layers.iter().enumerate().rev() {
-        area(context, *look, &outlines[index], &outlines[bases[index]]);
-        // The next layer would cover the upper half of a line of its whole width.
-        let half = CurveLook {
-            width: look.width / 2.0,
-            ..*look
-        };
-        for parted in stack_parted(&outlines[index], outlines.get(index + 1)) {
-            stroke(context, half, parted);
-        }
-    }
+    let shared = outlines.into_iter().zip(bases).zip(parted);
+    let stack = layers.iter().zip(shared);
+    let stack = stack.map(|((look, _), ((outline, base), parted))| Layer {
+        look: *look,
+        outline,
+        base,
+        parted,
+    });
+    stack.collect()
 }
 
 fn tall(point: &RunPoint) -> Pixels {
     point.bottom.y - point.top.y
 }
 
-/// The stretches of `outline` along which a line parts its layer from the one `above` it, where it
-/// has one: those along which both stand tall enough.
-fn stack_parted<'a>(outline: &'a [RunPoint], above: Option<&Vec<RunPoint>>) -> Vec<&'a [RunPoint]> {
+/// The points of `outline` along which a line parts its layer from the one `above` it, where it has
+/// one: those along which both stand tall enough.
+fn stack_parted(outline: &[RunPoint], above: Option<&Vec<RunPoint>>) -> Vec<Range<usize>> {
     let least = px(PARTED_HEIGHT_MIN);
     // A layer that starts or stops beside this one has its points elsewhere.
     let above = above.filter(|above| above.len() == outline.len());
@@ -441,7 +531,7 @@ fn stack_parted<'a>(outline: &'a [RunPoint], above: Option<&Vec<RunPoint>>) -> V
             continue;
         }
         if start < index {
-            stretches.push(&outline[start..index]);
+            stretches.push(start..index);
         }
         start = index + 1;
     }

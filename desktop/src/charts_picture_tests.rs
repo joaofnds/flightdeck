@@ -393,21 +393,49 @@ fn a_picture_that_keeps_the_last_one_shows_what_one_drawn_whole_does() {
     }
 }
 
+/// Five Apps of a stack that start and end while `moving` shows it.
+const RAN_IN_PART: [Ran; 5] = [
+    ("#c04040", 0, 60),
+    ("#40c040", 22, 31),
+    ("#4040c0", 0, 27),
+    ("#c0c040", 33, 60),
+    ("#40c0c0", 0, 60),
+];
+
+#[test]
+fn a_picture_drawn_in_bands_shows_what_one_drawn_in_one_does() {
+    // Goal: no seam shows where two threads drew side by side, whether Apps start and end beside
+    // it, as layers or as lines. Core Graphics rounds as in the test above. Method: draw the same
+    // chart in one band and in several, the last of more columns than the first.
+    for (stacked, missed) in [(true, &[][..]), (false, &[]), (true, &[30, 31, 40])] {
+        let chart = Moving {
+            ran: &RAN_IN_PART,
+            stacked,
+            missed,
+            pixels_per_second: 11.3,
+        };
+        let content = moving(&chart, 40);
+
+        let [one, bands] = [1, 7].map(|bands| {
+            let bitmap = plot_picture_banded(&content, bands, &spaces().drawing);
+            read(&image(bitmap), 0).bytes
+        });
+
+        assert_eq!(one.len(), bands.len());
+        let parted = one.iter().zip(&bands);
+        let parted = parted.filter(|(one, bands)| one.abs_diff(**bands) > 2);
+        assert_eq!(parted.count(), 0, "{stacked} {missed:?}");
+    }
+}
+
 #[test]
 fn a_picture_keeps_the_last_one_while_apps_start_and_end() {
     // Goal: the same as Apps start, end and leave the view. A whole drawing then blends the edges
     // of the layers around them another way over all of their length, and lets the grid through
     // between two, a pixel tall. The picture that keeps the last one leaves the seconds in view as
     // they were, so a few hundred of 200,000 colors part.
-    let ran = [
-        ("#c04040", 0, 60),
-        ("#40c040", 22, 31),
-        ("#4040c0", 0, 27),
-        ("#c0c040", 33, 60),
-        ("#40c0c0", 0, 60),
-    ];
     let chart = Moving {
-        ran: &ran,
+        ran: &RAN_IN_PART,
         stacked: true,
         missed: &[],
         pixels_per_second: 11.3,
