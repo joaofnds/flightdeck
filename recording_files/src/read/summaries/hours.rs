@@ -4,11 +4,10 @@
 //! what a read may hold.
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
-use std::sync::atomic::AtomicU64;
 
 use super::{
-    Asked, Coverage, FileDecoder, FileOwners, Listed, Plan, Reader, Spans, SummarizedFile,
-    SummaryRead,
+    Asked, Coverage, Decoding, FileDecoder, FileOwners, Listed, Plan, Reader, Spans,
+    SummarizedFile, SummaryRead,
 };
 use crate::ReadError;
 use crate::level::Level;
@@ -141,15 +140,20 @@ impl FileDecoder {
         &mut self,
         minutes: &[FileName],
         listed: Listed<'_>,
-        (rows, opened): (&SharedBudget, &AtomicU64),
+        decoding: Decoding<'_>,
     ) -> Vec<SummaryRead> {
         let (_, plan, asked) = listed;
+        let rows = decoding.rows;
         let refused = |error| {
             let read = |&name: &FileName| SummaryRead::failed(name, error);
             minutes.iter().map(read).collect()
         };
         // The rows of the minutes last until they are added, so only the hour's count.
         let passing = SharedBudget::new(usize::MAX);
+        let passing = Decoding {
+            rows: &passing,
+            ..decoding
+        };
         let mut hour = SummarizedFile::of_hour(&minutes[0], plan, asked);
         let mut waiting = Vec::with_capacity(WAITING_MAX);
         let mut reads = Vec::new();
@@ -158,7 +162,7 @@ impl FileDecoder {
                 if let Err(error) = rows.check() {
                     return refused(error);
                 }
-                let read = self.summary_opened(name, listed, (&passing, opened));
+                let read = self.summary_opened(name, listed, passing);
                 match read.file {
                     Ok(minute) if minute.adds_up() => waiting.push(minute),
                     file => {

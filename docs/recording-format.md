@@ -2239,10 +2239,13 @@ The name avoids `recording`, which names a module of the collector, `collector/s
    the app's reader decodes the minute files of each day's listing in a range at the second level on
    one thread for each core macOS reports, twelve at most, each taking the next file none has taken
    rather than an equal share, since a minute of a heavy build takes longer to decode than a quiet
-   one. A file decodes on one thread, so the slowest minute of a range bounds the read. The other
-   threads' decoders end with the read, since a read of many files comes only after a long hide or a
-   range switch, and only the reader's own decoder keeps the rows of the last minute it decoded,
-   which the app's footprint counts. Eight threads, the bound before 2026-12-12, were measured
+   one. A minute file decodes on one thread, so the slowest minute of a range bounds the read. An
+   hour or a day file decodes each measure of its Apps on its own, on the threads its read has no
+   file for. *Measured* on 2026-12-29 on this Mac, on a day the installed app recorded, one hour
+   file's Apps under seven measures by ten seconds took 62 to 71 ms at the median on one thread and
+   13 to 15 on six to twelve. The other threads' decoders end with the read, since a read of many
+   files comes only after a long hide or a range switch, and only the reader's own decoder keeps
+   the rows of the last minute it decoded, which the app's footprint counts. Eight threads, the bound before 2026-12-12, were measured
    against one alone. *Measured* on 2026-12-12 on this Mac's 18 cores, on an hour of minute files
    the collector wrote, all in the page cache and none kept by the reader, five runs a side: the
    Apps page's App columns and one App's process groups read in 37.8 to 38.5 ms on eight threads and

@@ -7,12 +7,10 @@ use std::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use super::apps::{
-    FileOwners, Origin, Programs, read_apps_spans_period, read_programs_spans_period,
-};
+use super::apps::{FileOwners, Origin};
 use super::open_cache::{POINT_BYTES_MAX, SharedBudget, allocated, charge, selection_bytes};
 use super::plan::Plan;
-use super::question::{Asked, Owners, Question};
+use super::question::{Asked, Question};
 use super::{
     DayListing, FileDecoder, FileFacts, Gap, Losses, MINUTE_SECONDS, Minute, OpenParts, Points,
     Reader, ReadingName, Untaken, facts_newer, minute_seconds, of_file_facts,
@@ -30,13 +28,26 @@ use crate::summary::LineSummary;
 use crate::{ReadAt, ReadError};
 
 mod hours;
+mod measures;
 mod rows;
 
 use hours::hours_together;
+use measures::period_owners_take;
 
 /// What a read decodes a listed file for: the listing that names it, the plan it is read under and
 /// what the read asks of it.
 type Listed<'a> = (&'a DayListing<'a>, &'a Plan, Asked<'a>);
+
+/// What the threads that decode the files of one read share.
+#[derive(Clone, Copy)]
+struct Decoding<'a> {
+    /// Bounds the rows the files add.
+    rows: &'a SharedBudget,
+    /// Counts the files opened.
+    opened: &'a AtomicU64,
+    /// The threads each hour or day file decodes its owners on, those its read has no file for.
+    threads: usize,
+}
 
 #[derive(Clone, Copy, Default)]
 struct LineSpan {
@@ -1014,10 +1025,16 @@ impl Reader {
 
         let rows = SharedBudget::new(left);
         let opened = AtomicU64::new(0);
-        let files = (unread.len(), self.decode_threads);
+        let threads = self.decode_threads;
+        let decoding = Decoding {
+            rows: &rows,
+            opened: &opened,
+            threads: threads.strict_div(unread.len().clamp(1, threads)), // floors
+        };
+        let files = (unread.len(), threads);
         let decoded = self.files_decoded(files, |decoder, index| match unread[index] {
-            &[name] => vec![decoder.summary_opened(name, listed, (&rows, &opened))],
-            minutes => decoder.summary_hour(minutes, listed, (&rows, &opened)),
+            &[name] => vec![decoder.summary_opened(name, listed, decoding)],
+            minutes => decoder.summary_hour(minutes, listed, decoding),
         });
         self.files_read = self.files_read.strict_add(opened.into_inner());
 
@@ -1101,14 +1118,15 @@ impl FileDecoder {
     fn summary_opened(
         &mut self,
         name: FileName,
-        (listing, plan, asked): Listed<'_>,
-        (rows, opened): (&SharedBudget, &AtomicU64),
+        listed: Listed<'_>,
+        decoding: Decoding<'_>,
     ) -> SummaryRead {
+        let (listing, ..) = listed;
         let mut missing = BTreeSet::new();
-        let file = rows.check().and_then(|()| listing.opened(&name));
+        let file = (decoding.rows.check()).and_then(|()| listing.opened(&name));
         let file = file.and_then(|file| {
-            opened.fetch_add(1, Ordering::Relaxed);
-            self.summary_file(&file, (listing, plan, asked), name, (&mut missing, rows))
+            decoding.opened.fetch_add(1, Ordering::Relaxed);
+            self.summary_file(&file, listed, name, (&mut missing, decoding))
         });
         SummaryRead {
             name,
@@ -1118,14 +1136,14 @@ impl FileDecoder {
     }
 
     /// The sealed file `file`, named `name`, folded into the spans of the plan. Its owners' rows
-    /// are charged to `rows` as each measure's are packed, so a read too large for its memory
-    /// ends within an hour's first measures.
+    /// are charged as each measure's are packed, so a read too large for its memory ends within an
+    /// hour's first measures.
     fn summary_file(
         &mut self,
         file: &File,
-        (listing, plan, asked): (&DayListing<'_>, &Plan, Asked<'_>),
+        (listing, plan, asked): Listed<'_>,
         name: FileName,
-        (missing, rows): (&mut BTreeSet<Minute>, &SharedBudget),
+        (missing, decoding): (&mut BTreeSet<Minute>, Decoding<'_>),
     ) -> Result<SummarizedFile, ReadError> {
         let level = plan.spans_level(&name);
         let cutoff = plan.stamp_kept_min;
@@ -1165,7 +1183,8 @@ impl FileDecoder {
                 if level < plan.level() {
                     spans.reduce_hour(plan.level())?;
                 }
-                period_owners_take(reader, (file, &origin, &sources), level, (&mut spans, rows))?;
+                let of = (file, &origin, sources.as_slice());
+                period_owners_take(reader, of, level, (&mut spans, decoding))?;
                 missing.clear();
             }
             FileName::Open { .. } => unreachable!("a day directory holds only sealed files"),
@@ -1179,7 +1198,7 @@ impl FileDecoder {
         if matches!(name, FileName::Minute { .. }) {
             read.fold(plan.level())?;
             for owner in &read.spans.owners {
-                rows.charge(owner.rows_bytes())?;
+                decoding.rows.charge(owner.rows_bytes())?;
             }
         }
         Ok(read)
@@ -1263,41 +1282,6 @@ fn period_lines_take(
     )?;
     let step = period.levels()[1].span_seconds();
     spans.counts_take(reader.column(file, counts::PERIOD_COUNTS)?, step)
-}
-
-/// Takes the owners `spans` asks of the hour or day file `reader` last read, `file`, whose readings
-/// `origin` names and whose ticks are those of `sources`, from its spans of `level` into those of
-/// `spans`, and charges their rows to `rows`.
-fn period_owners_take(
-    reader: &mut PeriodFile,
-    (file, origin, sources): (&File, &Origin, &[Source]),
-    level: Level,
-    (spans, rows): (&mut Spans, &SharedBudget),
-) -> Result<(), ReadError> {
-    let named = |name| (origin.name_of(name)).is_some_and(|name| sources_hold(sources, name));
-    let mut read = Vec::<Arc<FileOwners>>::new();
-    let levels = (level, spans.level);
-    for (question, asked) in spans.asked().saved() {
-        let programs = match asked {
-            Owners::Programs => Some(Programs::of_period(reader, file, question)?),
-            Owners::Apps | Owners::App(_) | Owners::GroupsOf(_) => None,
-        };
-        for ranking in Question::rankings(question) {
-            let owners = if let Some(programs) = &programs {
-                let asked = (ranking, programs);
-                read_programs_spans_period(reader, file, levels, asked, named)?
-            } else {
-                let drawn = (level, spans.level, &spans.apps_kept);
-                read_apps_spans_period(reader, file, drawn, (ranking, asked), named)?
-            };
-            let mut owners = owners.named(origin);
-            rows.charge(owners.rows_bytes())?;
-            owners.share_keys(read.last().map(Arc::as_ref));
-            read.push(Arc::new(owners));
-        }
-    }
-    spans.owners.extend(read);
-    Ok(())
 }
 
 /// Takes into `spans` the summaries of each of its line codes that `summaries_each` hands, a

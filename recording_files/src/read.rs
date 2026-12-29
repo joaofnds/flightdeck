@@ -2130,10 +2130,11 @@ impl Reader {
         let mut helpers: Vec<FileDecoder> = (1..count.min(threads))
             .map(|_| FileDecoder::new())
             .collect();
-        files_decoded_on_threads(
+        let owner = &self.owner;
+        decoded_on_threads(
             (self.decoder.taken(), &mut helpers),
             count,
-            &self.owner,
+            &|| owner.check(),
             &decode,
         )
     }
@@ -2282,47 +2283,48 @@ fn regular_file_opened(directory: &Directory, name: &FileName) -> Result<File, R
         })
 }
 
-/// What `decode` makes of each of `count` files by its index, in their order. A range's files are
-/// independent and about half of a cold read on one thread waits for the disk, one read at a
-/// time, so this thread through `decoder`, and a thread through each of `helpers`, each take the
-/// next file none has taken, which keeps them busy though a minute of many processes takes longer
-/// than a quiet one (docs/recording-format.md, open question 4). Each holds one file open at a
-/// time, so a read holds no more files open than it has threads, however many the range holds. A
-/// thread macOS refuses leaves its files to the others.
-fn files_decoded_on_threads<T: Send>(
-    (decoder, helpers): (&mut FileDecoder, &mut [FileDecoder]),
+/// What `decode` makes of each of `count` parts of a read by its index, in their order: a range's
+/// files, or the measures of one file. The parts are independent and about half of a cold read of
+/// files on one thread waits for the disk, one read at a time, so this thread through `decoder`,
+/// and a thread through each of `helpers`, each take the next part none has taken, which keeps them
+/// busy though a minute of many processes takes longer than a quiet one (docs/recording-format.md,
+/// open question 4). Each holds one file open at a time, so a read holds no more files open than it
+/// has threads, however many the range holds. A thread macOS refuses leaves its parts to the
+/// others, and an error of `check`, which each asks before a part, ends the read.
+fn decoded_on_threads<D: Send, T: Send>(
+    (decoder, helpers): (&mut D, &mut [D]),
     count: usize,
-    owner: &ReadOwner,
-    decode: &(impl Fn(&mut FileDecoder, usize) -> T + Sync),
+    check: &(impl Fn() -> Result<(), ReadError> + Sync),
+    decode: &(impl Fn(&mut D, usize) -> T + Sync),
 ) -> Result<Vec<T>, ReadError> {
     let next = AtomicUsize::new(0);
-    let decode_next = |decoder: &mut FileDecoder| {
-        let mut files = Vec::new();
-        for _file in 0..count {
-            owner.check()?;
+    let decode_next = |decoder: &mut D| {
+        let mut parts = Vec::new();
+        for _part in 0..count {
+            check()?;
             let index = next.fetch_add(1, AtomicOrdering::Relaxed);
             if index >= count {
                 break;
             }
-            files.push((index, decode(decoder, index)));
+            parts.push((index, decode(decoder, index)));
         }
-        Ok::<_, ReadError>(files)
+        Ok::<_, ReadError>(parts)
     };
     let mut slots: Vec<Option<T>> = (0..count).map(|_| None).collect();
-    let mut place = |files: Vec<(usize, T)>| {
-        for (index, file) in files {
+    let mut place = |parts: Vec<(usize, T)>| {
+        for (index, part) in parts {
             assert!(slots[index].is_none());
-            slots[index] = Some(file);
+            slots[index] = Some(part);
         }
     };
     std::thread::scope(|scope| {
         let decode_next = &decode_next;
         let mut others = Vec::new();
         for helper in helpers {
-            owner.check()?;
+            check()?;
             match std::thread::Builder::new().spawn_scoped(scope, move || decode_next(helper)) {
                 Ok(other) => others.push(other),
-                // A thread macOS refused leaves its files to the threads that started.
+                // A thread macOS refused leaves its parts to the threads that started.
                 Err(_) => break,
             }
         }
@@ -2334,19 +2336,19 @@ fn files_decoded_on_threads<T: Send>(
                     .unwrap_or_else(|panic| std::panic::resume_unwind(panic))?,
             );
         }
-        owner.check()
+        check()
     })?;
 
-    let files = slots
+    let parts = slots
         .into_iter()
         .map(|slot| {
-            let Some(file) = slot else {
-                unreachable!("each file is decoded once");
+            let Some(part) = slot else {
+                unreachable!("each part is decoded once");
             };
-            file
+            part
         })
         .collect();
-    Ok(files)
+    Ok(parts)
 }
 
 /// What the encoded facts `facts` tell a page.

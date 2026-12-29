@@ -22,6 +22,7 @@ use crate::lines::Line;
 use crate::machine::code;
 use crate::minute::{MINUTE_MAGIC, ids};
 use crate::names::FileName;
+use crate::period::{Period, ids as period_ids};
 use crate::second::{RESIDENT_BYTES, Second, USER_NS};
 
 const HOUR: u64 = 60 * MINUTE;
@@ -199,6 +200,37 @@ fn the_minutes_of_an_hour_without_a_file_read_as_its_file_does() {
     // Reading by the hour took what the read by ten minutes kept, and only a finer one after it
     // had to read the minutes again.
     assert_eq!((opened, reader.files_read()), (21, 42));
+}
+
+#[test]
+fn an_hours_measures_read_the_same_on_several_threads_as_on_one() {
+    // Goal: which thread decodes a measure never changes what a page says of it, and an hour whose
+    // file lost one measure still reads from its minutes.
+    // Method: read an hour's file under two measures on one thread and on two, then damage what it
+    // says of the Apps' memory and do so again.
+    let scratch = Scratch::new("hours-measures");
+    let path = recording_path(&scratch.0);
+    twenty_minutes_recorded(&path, MORNING);
+    hour_built(&path);
+    let on = |decode_threads: usize| {
+        let mut reader = Reader {
+            decode_threads,
+            ..Reader::new()
+        };
+        let read = told(&read(&mut reader, &path, Level::TenSeconds));
+        (read, reader.files_read())
+    };
+    let whole = on(1);
+
+    assert_eq!(on(2), whole);
+
+    // An App of one program has no row of its own beside that of its one group.
+    let memory = period_ids::owner(Level::TenSeconds, true, MEMORY, 0);
+    column_damaged(&hour_file(&path), Period::Hour.magic(), memory);
+    let damaged = on(1);
+    assert_eq!(on(2), damaged);
+    assert_eq!((whole.1, damaged.1), (1, 22));
+    assert_eq!(damaged.0, whole.0);
 }
 
 #[test]
