@@ -25,7 +25,9 @@ use super::hover_tests::hover;
 use super::recordings::recording_of_apps;
 use super::watch::FilesWatch;
 use super::watch::tests::{WAIT, signal_channel, signaled_when};
-use super::{Chosen, ChosenBy, Drawn, FilesChart, FilesError, Laid, NEWEST_TRAIL_SECONDS, Page};
+use super::{
+    Chosen, ChosenBy, Drawn, FilesChart, FilesError, Laid, NEWEST_TRAIL_SECONDS, Page, reached,
+};
 use crate::chart_axes::TimeWindow;
 use crate::charts::condense::Condense;
 use crate::live_dashboards::{DASHBOARDS, EVERYTHING_ROUTE};
@@ -1314,6 +1316,27 @@ fn a_watch_that_stops_shows_why(cx: &mut TestAppContext) {
     let mut appender = appender_start(&replacement, [1; 16]);
     append_at(&mut appender, now_second() - 1, 0);
     assert_eq!(new_changes.recv_timeout(WAIT), Ok(()));
+}
+
+#[test]
+fn the_watch_follows_a_week_at_every_hour_of_the_day() {
+    // Goal: the longest range never says that the files could not be watched, whatever the time.
+    // Method: end a week at each hour of a day, once at the newest second and once long before it,
+    // and follow all the days its charts read, with a held second across a midnight.
+    let recording = recording_path("files-chart-watch-week");
+    let _recording = Recording::open(&recording).unwrap();
+    let (signal, _signaled) = signal_channel();
+    let mut watch = FilesWatch::start(&recording, signal).unwrap();
+    let midnight = MORNING / DAY_SECONDS * DAY_SECONDS;
+
+    for hour in 0..24 {
+        let end = midnight + hour * HOUR_SECONDS;
+        for now in [end, end + 30 * DAY_SECONDS] {
+            let week = reached(&(end - super::HISTORY_SECONDS_MAX..end), now);
+            watch.follow_days(&recording, week, Some(midnight - 1..midnight + 1));
+            assert!(watch.failure().is_none(), "hour {hour}, {now}");
+        }
+    }
 }
 
 #[gpui::test]

@@ -24,9 +24,12 @@ pub(crate) mod tests;
 /// run left unsealed waits for the next run's recovery, so a recording holds more only after
 /// many runs in a row ended without one.
 const WATCHED_FILES_MAX: usize = 16;
-/// The range can start mid-day. The held reading and its predecessor
-/// can independently straddle a different midnight.
-const WATCHED_DAYS_MAX: usize = super::HISTORY_DAYS_MAX + 3;
+/// The most days a chart reads. Over its longest range it reads thirty hours past each end, by
+/// `reach_margin`, and what it reads can start and end mid-day.
+const CHART_DAYS_MAX: usize = super::HISTORY_DAYS_MAX + 4;
+/// The held reading and its predecessor can straddle a midnight.
+const CHOSEN_DAYS_MAX: usize = 2;
+const WATCHED_DAYS_MAX: usize = CHART_DAYS_MAX + CHOSEN_DAYS_MAX;
 /// One event per watched file and day, plus the root, the open directory and the stop.
 const EVENTS_MAX: usize = WATCHED_FILES_MAX + WATCHED_DAYS_MAX + 3;
 /// The identity of the event that stops the watch's thread.
@@ -119,9 +122,9 @@ impl FilesWatch {
         });
         if ranges.clone().enumerate().any(|(index, days)| {
             let limit = if index == 0 {
-                super::HISTORY_DAYS_MAX + 1
+                CHART_DAYS_MAX
             } else {
-                2
+                CHOSEN_DAYS_MAX
             };
             let count = usize::try_from(days.end.saturating_sub(days.start));
             !count.is_ok_and(|count| count <= limit)
