@@ -184,9 +184,13 @@ pub(crate) struct Week {
 
 impl Week {
     /// The seconds of whole minutes a week that ends at the reading of `newest` holds, of a
-    /// recording that holds none before `oldest`.
+    /// recording that holds none before `oldest`. Where the recording lets go of a second as it
+    /// takes one in, both ends move once a minute and in the same second, since each move is a
+    /// read of the last hour.
     pub(crate) fn seconds_of(oldest: u64, newest: u64) -> Range<u64> {
-        let end = (newest + 1).saturating_sub(LATE_SECONDS) / MINUTE * MINUTE;
+        let minute = |second: u64| second.saturating_sub(LATE_SECONDS) / MINUTE * MINUTE; // floors
+        let end = minute(newest + 1);
+        let oldest = minute(oldest) + MINUTE;
         let first = end.saturating_sub(KEPT_SECONDS).max(oldest).min(end);
         first..end
     }

@@ -209,6 +209,24 @@ fn a_minute_counts_once_it_is_over() {
 }
 
 #[test]
+fn a_week_asks_for_the_same_seconds_until_a_minute_is_over() {
+    // Goal: the page reads its last hour once a minute, not once a second, where the recording
+    // lets go of a second as it takes one in. Method: follow a recording that keeps a week, whose
+    // oldest second moves with its newest, through two minutes.
+    let newest = FIRST + 230..FIRST + 350;
+
+    let asked = newest.map(|newest| Week::seconds_of(newest + 1 - 7 * DAY, newest));
+
+    let mut asked: Vec<_> = asked.collect();
+    asked.dedup();
+    let week = |minute| {
+        let end = FIRST + minute * MINUTE;
+        end + MINUTE - 7 * DAY..end
+    };
+    assert_eq!(asked, [week(3), week(4), week(5)]);
+}
+
+#[test]
 fn an_hour_that_is_over_is_not_read_again() {
     // Goal: the page costs one hour's read a minute. Method: read the hour after it ended, take
     // the recording away and read again.
