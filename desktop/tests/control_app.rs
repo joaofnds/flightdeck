@@ -95,10 +95,15 @@ mod automation {
             let mut quit = Command::new(env!("CARGO_BIN_EXE_flightctl"));
             quit.arg("--socket").arg(self.folder.join("control.sock"));
             let quit = quit.args(["--command", "quit"]).output();
-            // A test that fails because the app ended must still say so.
-            if !std::thread::panicking() {
-                assert!(quit.unwrap().status.success());
+            let quits = quit.as_ref().is_ok_and(|quit| quit.status.success());
+            let failing = std::thread::panicking();
+            if failing || !quits {
+                // The folder goes with the test, and its log is all that says what the app met.
+                let log = std::fs::read_to_string(self.folder.join("flightdeck.log"));
+                eprintln!("quit: {quit:?}\nthe app's log: {}", log.unwrap_or_default());
             }
+            // A test that fails because the app ended must still say so.
+            assert!(failing || quits);
         }
     }
 
