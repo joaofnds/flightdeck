@@ -106,10 +106,11 @@ fn columns_of_rows(valid: &[u8]) -> Vec<u64> {
             .filter(|&column| matches!(column, Some(Column::RowValues(of, _)) if of == kind))
             .count()
     };
-    // Nothing reads a process's instructions on the fastest cores, which an older file holds.
+    // Nothing reads a process's instructions on the fastest cores, which an older file holds, and
+    // it holds no memory of a coalition.
     let later = usize::from(magic_of(valid) == OLDER_MAGIC);
     assert_eq!(values(RowKind::Process), PROCESS_READINGS - later);
-    assert_eq!(values(RowKind::Coalition), COALITION_READINGS - later);
+    assert_eq!(values(RowKind::Coalition), COALITION_READINGS - 2 * later);
     held
 }
 

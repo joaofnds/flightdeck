@@ -153,7 +153,9 @@ processes in PID order. Otherwise a listing taken before a fork could undo a lat
 cause a second start for the same process on the next tick. The collector drains the tick's events and
 reads the resource coalitions those processes belong to. It names a program for each coalition
 none of whose processes gave the tick a reading, so that the coalition's totals count for that
-program's App ([recording-format.md](recording-format.md), What one second holds).
+program's App ([recording-format.md](recording-format.md), What one second holds). It then takes what
+`top` has printed of the memory of the processes macOS refused, or starts it where the last run
+began a minute ago, and waits for it in neither case.
 
 It reads the SMC's temperatures, fans and power last. The SMC takes about 52 ms to answer, and
 none of its readings is a counter, so reading it late harms none of them. A rate divides a
@@ -392,13 +394,20 @@ runs the recording process). Each start recovers what the run before it left uns
 Each choice below names what was weighed against it and what decided it, or says that it is
 still open.
 
-**Read the kernel directly, and start no program while collecting.** Every reading comes from
-a system call or a framework call in the collector's own process. A monitor that runs `ps` or
-`nettop` each sample pays for a new process, its startup and text parsing on every read, and
+**Read the kernel directly, and start a program only for what the kernel refuses.** Every reading
+but one comes from a system call or a framework call in the collector's own process. A monitor that
+runs `ps` or `nettop` each sample pays for a new process, its startup and text parsing on every read, and
 `nettop` alone takes about 30 ms of CPU and 5 seconds a run. The research found that reading
 the kernel is the cost and moving the data is nearly free (Reading the kernel is what costs
-CPU, not moving the data). The collector starts only the builder of hour and day files, from
-the seal thread, and the marker children at a run's start and end, never one a tick.
+CPU, not moving the data). The one reading is the memory of the processes of other users, which
+macOS gives to root alone and totals for no coalition. Without it, `fseventsd` held 47 GB on a Mac
+of 48 while Flightdeck named no program that did. A helper installed as root would read it for
+less, but it needs an administrator's password and leaves a part of Flightdeck running as root.
+`/usr/bin/top` already runs as root for any user. One run takes 0.35 s of CPU, whatever it is
+asked to print, so the collector starts it once a minute and not each tick, which takes 0.58% of a
+core (*measured* on 2026-12-29 over 180 s, on an M5 Pro with some 700 processes). It runs beside the
+ticks and holds none up. The collector otherwise starts only the builder of hour and day files, from
+the seal thread, and the marker children at a run's start and end.
 
 **Sleep until a deadline or an event, and never poll.** Waiting in `kevent` on a timer and the
 process watches means the collector runs only when there is work. Following processes this way
@@ -508,9 +517,9 @@ collector tries again after 60 ticks. The rest of the recording continues.
 Without root, about a third of processes, those of other users such as `launchd` and
 `WindowServer`, refuse `proc_pid_rusage`. Their starts and exits still arrive through kqueue
 and their CPU time, energy, disk bytes and wakeups through coalition totals, which count for the
-App of the coalition's oldest process. macOS totals no memory, threads or page-ins for a
-coalition, so those Apps have none. One coalition holds the kernel's own process and `launchd`,
-so `kernel_task` counts both.
+App of the coalition's oldest process. Their memory comes from `top`, once a minute and rounded
+down as `top` prints it. Nothing gives their threads or page-ins, so those Apps have none. One
+coalition holds the kernel's own process and `launchd`, so `kernel_task` counts both.
 
 The retention period is one day unless set otherwise, in Settings or, for a collector run
 without the app, in `period` inside the recording, a file holding a whole number of seconds from
@@ -610,6 +619,8 @@ which the app reads (`collector/src/files/told.rs`).
 - `collector/src/processes.rs`, `coalitions.rs`, `ioreport.rs`, `smc.rs`, `machine.rs`,
   `interfaces.rs`, `battery.rs`, `disks.rs`, `system.rs`: one source each.
 - `collector/src/coalitions/programs.rs`: the program whose App a coalition's totals count for.
+- `collector/src/footprints.rs` and `footprints/`: the memory of the processes macOS refuses, from
+  `top`'s listing.
 - `collector/src/programs/`: the executable path of each process.
 - `collector/src/identity.rs`: the identity of a process and the program it runs.
 - `collector/src/files.rs` and `files/fill.rs`: the run's program dictionary and the filling of

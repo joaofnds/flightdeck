@@ -6,10 +6,11 @@
 use std::ops::Range;
 
 use super::{
-    FORMAT_VERSION, FORMAT_VERSION_OLDER, GaugeTable, Gauges, ITEM_COALITION, ITEM_COALITION_NAMED,
-    ITEM_COALITION_ROW, ITEM_EVENT, ITEM_EXIT, ITEM_LABEL, ITEM_MACHINE, ITEM_NETWORK,
-    ITEM_PROCESS, ITEM_PROCESS_ROW, ITEM_PROGRAM, ITEM_TICK, OPEN_MAGIC, OpenHeader, PIECE_LAST,
-    RECORD_HEADER, RECORD_PIECE, Rows, STATE_ATTRIBUTION, STATE_IDLE,
+    FORMAT_VERSION, FORMAT_VERSION_NO_FASTEST, FORMAT_VERSION_NO_FOOTPRINTS, GaugeTable, Gauges,
+    ITEM_COALITION, ITEM_COALITION_NAMED, ITEM_COALITION_ROW, ITEM_EVENT, ITEM_EXIT, ITEM_LABEL,
+    ITEM_MACHINE, ITEM_NETWORK, ITEM_PROCESS, ITEM_PROCESS_ROW, ITEM_PROGRAM, ITEM_TICK,
+    OPEN_MAGIC, OpenHeader, PIECE_LAST, RECORD_HEADER, RECORD_PIECE, Rows, STATE_ATTRIBUTION,
+    STATE_IDLE,
 };
 use crate::bounds::{
     COALITION_ROWS_MAX, EVENTS_MAX, FACTS_BYTES_MAX, LABEL_TEXT_BYTES_MAX, LABELS_MAX,
@@ -22,9 +23,10 @@ use crate::convert::{u32_from_usize, u64_from_usize, usize_from_u32};
 use crate::crc::crc32c;
 use crate::read_at::ReadAt;
 use crate::second::{
-    Absence, Attribution, COALITION_CPU_NS, COALITION_FASTEST_NS, COALITION_READINGS, FASTEST_NS,
-    Label, MachineValue, NetworkBytes, NetworkRow, PROCESS_GAUGE_FIRST, PROCESS_GAUGES,
-    PROCESS_READINGS, ProcessIdentity, SYSTEM_NS, Series, Tick, USER_NS, Usage,
+    Absence, Attribution, COALITION_CPU_NS, COALITION_FASTEST_NS, COALITION_FOOTPRINT_BYTES,
+    COALITION_GAUGE_FIRST, COALITION_READINGS, FASTEST_NS, Label, MachineValue, NetworkBytes,
+    NetworkRow, PROCESS_GAUGE_FIRST, PROCESS_GAUGES, PROCESS_READINGS, ProcessIdentity, SYSTEM_NS,
+    Series, Tick, USER_NS, Usage,
 };
 use crate::varint::Cursor;
 use crate::{ReadError, Refusal};
@@ -297,7 +299,7 @@ impl DecodedFile {
     /// Startup may hold the open prefix and one minute together. Reserve the row limits
     /// without touching unused pages and return the mappings as each file drops.
     pub(crate) fn for_recovery() -> std::io::Result<Self> {
-        const { assert!(2 * Self::RECOVERY_ROW_BYTES <= 106 * 1_024 * 1_024) };
+        const { assert!(2 * Self::RECOVERY_ROW_BYTES <= 108 * 1_024 * 1_024) };
         Ok(Self {
             process_rows: Rows::mapped(PROCESS_ROWS_MAX)?,
             coalition_rows: Rows::mapped(COALITION_ROWS_MAX)?,
@@ -821,8 +823,8 @@ struct Counts {
     tick_seen: bool,
     tick_last: Option<u64>,
     wall_minute: u64,
-    /// Whether the file is of the version before this one.
-    older: bool,
+    /// The file's format version, one of those a reader knows.
+    version: u64,
 }
 
 impl Counts {
@@ -836,7 +838,7 @@ impl Counts {
             tick_seen: false,
             tick_last: None,
             wall_minute: 0,
-            older: false,
+            version: FORMAT_VERSION,
         }
     }
 
@@ -1176,9 +1178,10 @@ impl RecordReader {
         if cursor.take(OPEN_MAGIC.len())? != OPEN_MAGIC {
             return Err(Refusal);
         }
-        counts.older = match cursor.unsigned()? {
-            FORMAT_VERSION => false,
-            FORMAT_VERSION_OLDER => true,
+        counts.version = match cursor.unsigned()? {
+            version @ (FORMAT_VERSION
+            | FORMAT_VERSION_NO_FOOTPRINTS
+            | FORMAT_VERSION_NO_FASTEST) => version,
             _ => return Err(Refusal),
         };
         let mut run = [0; 16];
@@ -1318,7 +1321,7 @@ impl<V: Visit> Items<'_, V> {
 
     /// Reads one item of a second after its tick.
     fn item_read(&mut self, tag: u8, cursor: &mut Cursor<'_>) -> Result<(), ReadError> {
-        let older = self.counts.older;
+        let version = self.counts.version;
         let lengths = &mut self.counts.lengths;
         match tag {
             super::journal::ITEM_RUN if self.counts.journal => return self.read_run(cursor),
@@ -1354,11 +1357,7 @@ impl<V: Visit> Items<'_, V> {
             ITEM_NETWORK => self.network_read(cursor),
             ITEM_COALITION_ROW => {
                 let coalition = u32_from_usize(cursor.index(lengths.coalitions)?);
-                let usage = if older {
-                    coalition_usage_older(cursor)?
-                } else {
-                    usage_read::<COALITION_READINGS>(cursor, COALITION_READINGS)?.0
-                };
+                let usage = coalition_usage_read(cursor, version)?;
                 counted(&mut lengths.coalition_rows, COALITION_ROWS_MAX)?;
                 self.visit
                     .coalition_row(&DecodedCoalition { coalition, usage })
@@ -1514,7 +1513,7 @@ impl<V: Visit> Items<'_, V> {
         let process = u32_from_usize(cursor.index(lengths.processes)?);
         self.network.rows[row] = self.network.processes[usize_from_u32(process)];
         let (mut usage, attribution) = usage_read::<PROCESS_READINGS>(cursor, PROCESS_GAUGE_FIRST)?;
-        if self.counts.older {
+        if self.counts.version == FORMAT_VERSION_NO_FASTEST {
             let cpu = [USER_NS, SYSTEM_NS].map(|reading| usage.absences[reading]);
             usage.withhold(FASTEST_NS, Absence::of_part(cpu));
         }
@@ -1579,10 +1578,24 @@ fn usage_read<const READINGS: usize>(
     Ok((usage, attribution))
 }
 
-/// Reads a coalition's row of the version before this one, which ends before the last reading.
-fn coalition_usage_older(cursor: &mut Cursor<'_>) -> Result<Usage<COALITION_READINGS>, Refusal> {
-    const OLDER: usize = COALITION_READINGS - 1;
-    const { assert!(COALITION_FASTEST_NS == OLDER) };
+/// Reads a coalition's readings as a file of `version` holds them.
+fn coalition_usage_read(
+    cursor: &mut Cursor<'_>,
+    version: u64,
+) -> Result<Usage<COALITION_READINGS>, Refusal> {
+    match version {
+        FORMAT_VERSION_NO_FASTEST => coalition_usage_older::<COALITION_FASTEST_NS>(cursor),
+        FORMAT_VERSION_NO_FOOTPRINTS => coalition_usage_older::<COALITION_FOOTPRINT_BYTES>(cursor),
+        _ => Ok(usage_read::<COALITION_READINGS>(cursor, COALITION_GAUGE_FIRST)?.0),
+    }
+}
+
+/// Reads a coalition's row of a version that held only the first `OLDER` of its readings, all of
+/// them counters.
+fn coalition_usage_older<const OLDER: usize>(
+    cursor: &mut Cursor<'_>,
+) -> Result<Usage<COALITION_READINGS>, Refusal> {
+    const { assert!(OLDER <= COALITION_GAUGE_FIRST) };
     let (read, _attribution) = usage_read::<OLDER>(cursor, OLDER)?;
     let mut usage = Usage::read([0; COALITION_READINGS]);
     usage.values[..OLDER].copy_from_slice(&read.values);
@@ -1591,8 +1604,11 @@ fn coalition_usage_older(cursor: &mut Cursor<'_>) -> Result<Usage<COALITION_READ
             usage.withhold(reading, *absence);
         }
     }
-    let cpu = [read.absences[COALITION_CPU_NS]];
-    usage.withhold(COALITION_FASTEST_NS, Absence::of_part(cpu));
+    if OLDER <= COALITION_FASTEST_NS {
+        let cpu = [read.absences[COALITION_CPU_NS]];
+        usage.withhold(COALITION_FASTEST_NS, Absence::of_part(cpu));
+    }
+    usage.withhold(COALITION_FOOTPRINT_BYTES, Absence::NoBaseline);
     Ok(usage)
 }
 

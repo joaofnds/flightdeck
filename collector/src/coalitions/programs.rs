@@ -49,6 +49,8 @@ struct Member {
     creation: Option<ProcessCreation>,
     /// Whether the tick read the process's usage, alive or as it exited.
     read: bool,
+    /// Whether the tick met the process, rather than its end.
+    live: bool,
 }
 
 /// The oldest process of a coalition, whose program names it.
@@ -94,6 +96,21 @@ impl CoalitionPrograms {
     /// The program of `coalition` in the last tick.
     pub(crate) fn program_of(&self, coalition: u64) -> Option<ProgramReference> {
         leader_of(&self.leaders, coalition).map(|leader| leader.program)
+    }
+
+    /// The processes of `coalition` the last tick met and was refused, by pid and creation.
+    pub(crate) fn refused_of(
+        &self,
+        coalition: u64,
+    ) -> impl Iterator<Item = (i32, ProcessCreation)> {
+        let first = self
+            .members
+            .partition_point(|member| member.coalition < coalition);
+        self.members[first..]
+            .iter()
+            .take_while(move |member| member.coalition == coalition)
+            .filter(|member| member.live && !member.read)
+            .filter_map(|member| Some((member.pid, member.creation?)))
     }
 
     /// Names the coalitions of the tick that swept `swept` and drained `events` with their
@@ -179,6 +196,7 @@ impl CoalitionPrograms {
                 pid,
                 creation,
                 read,
+                live: true,
             },
         );
         Ok(())
@@ -198,6 +216,7 @@ impl CoalitionPrograms {
                         pid: known.pid,
                         creation: known.creation,
                         read,
+                        live: false,
                     },
                 );
             }

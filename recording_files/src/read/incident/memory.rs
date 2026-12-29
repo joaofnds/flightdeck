@@ -52,7 +52,7 @@ const _: () = {
 /// Conservative heap budget in bytes for one incident reader and its current page.
 /// Includes transient growth of the decoder, column cache and placement buffers.
 /// Excludes the caller's selection, any retained results and allocator overhead.
-pub const INCIDENT_BYTES_MAX: usize = 480 * MIB;
+pub const INCIDENT_BYTES_MAX: usize = 484 * MIB;
 
 // Account for the previous allocation during growth and up to twice the logical
 // length for the replacement. Allow 16 MiB for both part listings, directory scratch,

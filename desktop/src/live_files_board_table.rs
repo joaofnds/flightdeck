@@ -15,6 +15,10 @@ use crate::live_graph_readings::processor_units;
 /// The measures the table of Apps lists, in the order of its columns.
 pub const TABLE_MEASURES: [&str; 4] = ["cpu_ns", "footprint_bytes", "disk_bytes", "energy_nj"];
 
+/// The measure that counts the processes of an App, since every process is a member under it and no
+/// coalition is, whose processes macOS gives no count of.
+pub const PROCESSES_MEASURE: &str = "threads";
+
 /// What the programs that did too little to keep apart are called together.
 const OTHER_PROGRAMS: &str = "Other programs";
 const OTHER_PROCESSES: &str = "Other processes";
@@ -380,7 +384,8 @@ impl BoardTable {
 }
 
 fn table_measures() -> Vec<usize> {
-    TABLE_MEASURES.map(measure_index).into()
+    let listed = TABLE_MEASURES.into_iter().chain([PROCESSES_MEASURE]);
+    listed.map(measure_index).collect()
 }
 
 /// The Apps of the span of wall seconds `span` ranked under each measure of the table.
@@ -432,7 +437,7 @@ fn table_owners(
 ) -> Vec<BoardApp> {
     let percent_ns = processor_units(cores).map(|units| f64::from(units.divisor));
     let mut apps = BTreeMap::<AppKeyed, BoardApp>::new();
-    for measure in TABLE_MEASURES {
+    for measure in TABLE_MEASURES.into_iter().chain([PROCESSES_MEASURE]) {
         let ranked = &ranks.by_measure[&measure_index(measure)];
         let seconds = ranked.seconds().to_f64().filter(|seconds| *seconds > 0.0);
         for owner in ranked.ranked() {
@@ -458,6 +463,8 @@ fn table_owners(
                 }
                 "footprint_bytes" => {
                     app.memory_bytes = seconds.and_then(|seconds| memory(&reading, seconds));
+                }
+                PROCESSES_MEASURE => {
                     app.processes = seconds.and_then(|seconds| processes(&reading, seconds));
                 }
                 "disk_bytes" => app.disk_bytes = reading.value,
@@ -476,7 +483,7 @@ fn memory(reading: &OwnerReading, seconds: f64) -> Option<f64> {
     Some(reading.sum.to_f64()? / seconds)
 }
 
-/// Each second counts every process of the App once, whether its memory could be read or not.
+/// Each second counts every process of the App once, whether its threads could be read or not.
 fn processes(reading: &OwnerReading, seconds: f64) -> Option<f64> {
     let counted = reading.known?.checked_add(reading.unknown)?;
     Some(counted.to_f64()? / seconds)

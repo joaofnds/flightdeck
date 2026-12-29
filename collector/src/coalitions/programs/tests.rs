@@ -525,3 +525,23 @@ mod when_the_tick_read_one_of_its_processes {
         assert_eq!(mac.name(), Some("WindowServer"));
     }
 }
+
+#[test]
+fn gives_the_refused_processes_a_coalition_still_has() {
+    // Goal: a coalition's memory is that of the processes it has now, so one that exited since
+    // the tick before is left out, though it counts among those that name the coalition, and so
+    // is one of another coalition.
+    // Method: run three processes of one coalition and one of another, and end one of the three.
+    let mut mac = Mac::new();
+    let other = Running {
+        coalition: COALITION + 1,
+        ..refused(4, "/usr/libexec/other")
+    };
+    let [first, second, third] = [1, 2, 3].map(|pid| refused(pid, "/usr/libexec/logd"));
+    mac.tick(&[first, second, third, other], vec![]);
+
+    mac.tick(&[first, third, other], vec![exit(&second)]);
+
+    let of_coalition: Vec<_> = mac.programs.refused_of(COALITION).collect();
+    assert_eq!(of_coalition, [(1, first.creation), (3, third.creation)]);
+}

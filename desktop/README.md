@@ -1055,8 +1055,9 @@ describes hiding and restoring a window; the
 their limits.
 
 An App macOS gives only coalition totals for, such as `WindowServer`, has CPU, disk
-and power from those totals and no memory. The table shows a dash where nothing was read and a zero
-where zero was. The recording has no network or GPU readings by App.
+and power from those totals, and its memory as `top` listed it at most about a minute before. It
+has no memory in a recording made by 0.8.20 or before. The table shows a dash where nothing was
+read and a zero where zero was. The recording has no network or GPU readings by App.
 
 The macOS text backend is enabled and checked
 at startup; the earlier blank-text builds are unsuitable performance baselines.

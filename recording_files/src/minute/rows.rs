@@ -12,8 +12,8 @@ use crate::bounds::{
 use crate::convert::usize_from_u32;
 use crate::read_at::ReadAt;
 use crate::second::{
-    COALITION_CPU_NS, COALITION_FASTEST_NS, COALITION_READINGS, FASTEST_NS, PROCESS_GAUGE_FIRST,
-    PROCESS_READINGS, SYSTEM_NS, USER_NS,
+    COALITION_CPU_NS, COALITION_FASTEST_NS, COALITION_FOOTPRINT_BYTES, COALITION_GAUGE_FIRST,
+    COALITION_READINGS, FASTEST_NS, PROCESS_GAUGE_FIRST, PROCESS_READINGS, SYSTEM_NS, USER_NS,
 };
 use crate::sparse::Codes;
 use crate::{ReadError, Refusal};
@@ -44,8 +44,12 @@ impl RowKind {
     }
 
     /// Whether reading `reading` is a gauge.
-    fn gauge(self, reading: usize) -> bool {
-        self == Self::Process && reading >= PROCESS_GAUGE_FIRST
+    pub(super) fn gauge(self, reading: usize) -> bool {
+        reading
+            >= match self {
+                Self::Process => PROCESS_GAUGE_FIRST,
+                Self::Coalition => COALITION_GAUGE_FIRST,
+            }
     }
 }
 
@@ -121,20 +125,30 @@ impl MinuteFile {
                 statuses_read(codes, reader, rows, statuses)?;
             }
         }
-        if !self.holds_part(kind) {
-            let (part, cpu) = kind.part();
-            for status in statuses {
+        let (part, cpu) = kind.part();
+        if !self.holds_values(kind, part) {
+            for status in &mut *statuses {
                 status.withhold_part(part, cpu);
+            }
+        }
+        if kind == RowKind::Coalition && !self.holds_coalition_footprints() {
+            for status in statuses {
+                status.withhold_part(COALITION_FOOTPRINT_BYTES, &[]);
             }
         }
         Ok(())
     }
 
-    /// Whether the file holds what part of its CPU time each owner of `kind` spent on the fastest
-    /// cores.
-    fn holds_part(&self, kind: RowKind) -> bool {
-        let (part, _) = kind.part();
-        let column = ids::row_values(kind, part);
+    /// Whether the file is of a version that kept the memory of the coalitions whose processes
+    /// macOS refuses, which Flightdeck 0.8.20 and before did not.
+    pub(super) fn holds_coalition_footprints(&self) -> bool {
+        self.holds_values(RowKind::Coalition, COALITION_FOOTPRINT_BYTES)
+    }
+
+    /// Whether the file holds reading `reading` of the owners of `kind`, for one that Flightdeck
+    /// came to record after the first version of the format.
+    fn holds_values(&self, kind: RowKind, reading: usize) -> bool {
+        let column = ids::row_values(kind, reading);
         self.format == Format::Current && self.columns.entry(column).is_some()
     }
 
@@ -147,7 +161,9 @@ impl MinuteFile {
         placed: &RowsPlaced,
         mut each: impl FnMut(usize, Option<i64>),
     ) -> Result<(), ReadError> {
-        if reading == kind.part().0 && !self.holds_part(kind) {
+        let later = reading == kind.part().0
+            || (kind, reading) == (RowKind::Coalition, COALITION_FOOTPRINT_BYTES);
+        if later && !self.holds_values(kind, reading) {
             (0..placed.statuses.len()).for_each(|place| each(place, None));
             return Ok(());
         }

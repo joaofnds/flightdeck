@@ -18,7 +18,8 @@ use crate::convert::{u16_from_usize, u32_from_usize, u64_from_usize, usize_from_
 use crate::machine::Kind;
 use crate::read::Evidence;
 use crate::second::{
-    Absence, Attribution, COALITION_READINGS, PROCESS_READINGS, ProgramUnavailable,
+    Absence, Attribution, COALITION_GAUGE_FIRST, COALITION_READINGS, PROCESS_READINGS,
+    ProgramUnavailable,
 };
 use crate::sparse::Codes;
 use crate::steps::{MEASURE_STEPS, gauge_kept, sum_kept};
@@ -69,12 +70,17 @@ impl Member {
         }
     }
 
-    /// The verdict on a coalition, none where it has no reading of `measure` and so is no member.
+    /// The verdict on a coalition, none where it has no reading of `measure` and so is no member. A
+    /// gauge needs no reading before it, so one without a baseline is of a version of Flightdeck
+    /// that did not record it.
     pub(crate) fn of_coalition(
         measure: &Measure,
         absences: &[Option<Absence>; COALITION_READINGS],
     ) -> Option<Self> {
-        if measure.coalition_readings.is_empty() {
+        let unrecorded = |&reading: &usize| {
+            reading >= COALITION_GAUGE_FIRST && absences[reading] == Some(Absence::NoBaseline)
+        };
+        if measure.coalition_readings.iter().all(unrecorded) {
             return None;
         }
         Some(Self::of_readings(measure.coalition_readings, absences))
@@ -415,6 +421,9 @@ pub(crate) struct GroupMembers {
     /// How many processes and how many coalitions each group had in each second, group by group.
     counts: Vec<[u16; 2]>,
     odd: Vec<Odd>,
+    /// Whether a coalition is a member under a gauge, which it is in no file of a version that kept
+    /// none of its gauges.
+    coalition_gauges: bool,
 }
 
 impl GroupMembers {
@@ -439,6 +448,11 @@ impl GroupMembers {
 
     pub(super) fn groups(&self) -> usize {
         self.groups
+    }
+
+    /// Says whether the file the members were read of holds the gauges of its coalitions.
+    pub(super) fn coalition_gauges_held(&mut self, held: bool) {
+        self.coalition_gauges = held;
     }
 
     pub(super) fn seconds(&self) -> usize {
@@ -528,7 +542,8 @@ impl GroupMembers {
         let odd = self.odd.partition_point(|odd| usize_from_u32(odd.at) < at);
         MembersUnder {
             measure,
-            coalitions: !MEASURES[measure].coalition_readings.is_empty(),
+            coalitions: !MEASURES[measure].coalition_readings.is_empty()
+                && (MEASURES[measure].kind == Kind::Counter || self.coalition_gauges),
             counts: self.counts[at..].iter(),
             at,
             odd: self.odd[odd..].iter().peekable(),

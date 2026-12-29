@@ -17,7 +17,7 @@ const THREADS_MEASURE: usize = 9;
 /// The seconds the process group `executable` of the App whose key ends with `app` holds under
 /// measure `measure` in the minute file `bytes`, each its offset in the file's seconds and its
 /// sum, read with the rows of that App's groups alone.
-fn group_seconds_of(
+pub(super) fn group_seconds_of(
     bytes: &[u8],
     (app, executable): (&[u8], &[u8]),
     measure: usize,

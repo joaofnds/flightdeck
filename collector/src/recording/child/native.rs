@@ -6,8 +6,11 @@ use std::io;
 use std::mem::offset_of;
 
 const WAIT_INTERRUPTS_MAX: usize = 8;
+// <sys/wait.h>
+const WNOHANG: c_int = 1;
 
 pub(super) struct Reaped {
+    status: c_int,
     usage: Rusage,
 }
 
@@ -18,21 +21,40 @@ impl Reaped {
         let cpu_ns = user_ns
             .checked_add(system_ns)
             .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))?;
-        Ok(Finished { cpu_ns })
+        Ok(Finished {
+            cpu_ns,
+            status: self.status,
+        })
     }
 }
 
 /// Waits for the child `pid` to end and reaps it.
 pub(super) fn wait(pid: i32) -> io::Result<Reaped> {
+    match wait_with(pid, 0)? {
+        Some(reaped) => Ok(reaped),
+        // Without `WNOHANG` the call returns no pid of zero.
+        None => Err(io::Error::from(io::ErrorKind::InvalidData)),
+    }
+}
+
+/// Reaps the child `pid` where it has ended.
+pub(super) fn wait_ended(pid: i32) -> io::Result<Option<Reaped>> {
+    wait_with(pid, WNOHANG)
+}
+
+fn wait_with(pid: i32, options: c_int) -> io::Result<Option<Reaped>> {
     let mut reaped = Reaped {
+        status: 0,
         usage: Rusage::default(),
     };
-    // The exit status goes unread: a marker child is reaped for the CPU time it spent.
-    let mut status = 0;
     for _interruption in 0..WAIT_INTERRUPTS_MAX {
-        let returned = unsafe { wait4(pid, &raw mut status, 0, &raw mut reaped.usage) };
+        let returned =
+            unsafe { wait4(pid, &raw mut reaped.status, options, &raw mut reaped.usage) };
         if returned == pid {
-            return Ok(reaped);
+            return Ok(Some(reaped));
+        }
+        if returned == 0 {
+            return Ok(None);
         }
         if returned == -1 {
             let error = io::Error::last_os_error();

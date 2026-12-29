@@ -17,7 +17,7 @@ use std::time::Duration;
 use collector::clock::ObservationTimes;
 use collector::clock::{self, Timebase};
 use collector::collector::Collector;
-use collector::cost::{Meter, Source};
+use collector::cost::{Cost, Meter, Source};
 use collector::diagnostics;
 use collector::files::{SecondFill, facts_encode_of, told};
 use collector::identity::ProgramReference;
@@ -474,6 +474,8 @@ struct Acquisition {
     /// The CPU time of the children the process had waited for as the report's span began,
     /// which only this mode reads, since only it starts builders.
     children_start_ns: u64,
+    /// The part of it that listed footprints.
+    listings_start_ns: u64,
     /// A fixed run stops following at this tick's drain, before its final append.
     seconds: Option<u64>,
     /// The last tick that ran.
@@ -539,6 +541,7 @@ impl Acquisition {
             whole: None,
             warm_up_starts: 0,
             children_start_ns: 0,
+            listings_start_ns: 0,
             seconds,
             last_tick: 0,
             part_last: None,
@@ -820,6 +823,7 @@ impl Acquisition {
         } else {
             self.warm_up_starts = run_report::warm_up_starts(collector.events());
             self.children_start_ns = processes::read_own_children_cpu_ns()?;
+            self.listings_start_ns = collector.footprints_cpu_ns();
             let start = Mark::take(&self.meter, timebase, collector)?;
             self.whole = Some(Span::begin(start, following));
         }
@@ -866,6 +870,7 @@ impl Acquisition {
             collector.read_last(&mut self.meter)?;
         } else {
             collector.read(&mut self.meter)?;
+            collector.read_footprints(times.continuous_ns, &mut self.meter)?;
         }
         collector.prepare_process_gpu();
         Ok(times)
@@ -921,7 +926,31 @@ impl Acquisition {
             &end,
         )?;
         let cost = whole.cost_until(&end)?;
-        match report_children_spent(self.children_start_ns, children_end_ns, last_cpu_ns)? {
+        let listings_end_ns = collector.footprints_cpu_ns();
+        self.report_programs(out, &cost, listings_end_ns, children_end_ns, last_cpu_ns)?;
+        writeln!(
+            out,
+            "  disk written by this process {} bytes",
+            cost.disk_written_bytes()
+        )
+    }
+
+    /// Writes what the programs the run started cost, `children_end_ns` for all of them, of which
+    /// the listings took `listings_end_ns` and the last marker child `last_cpu_ns`, none where it
+    /// failed.
+    fn report_programs(
+        &self,
+        out: &mut impl io::Write,
+        cost: &Cost,
+        listings_end_ns: u64,
+        children_end_ns: u64,
+        last_cpu_ns: Option<u64>,
+    ) -> io::Result<()> {
+        assert!(listings_end_ns >= self.listings_start_ns);
+        let listings_ns = listings_end_ns - self.listings_start_ns;
+        // Neither the last marker child nor a listing is a builder.
+        let others_ns = last_cpu_ns.map(|marker_ns| marker_ns.saturating_add(listings_ns));
+        match report_children_spent(self.children_start_ns, children_end_ns, others_ns)? {
             Some(children) => writeln!(
                 out,
                 "  builder processes {:.2} ms of CPU a second",
@@ -934,8 +963,8 @@ impl Acquisition {
         }
         writeln!(
             out,
-            "  disk written by this process {} bytes",
-            cost.disk_written_bytes()
+            "  footprint listings {:.2} ms of CPU a second",
+            cost.ms_per_second_of(Duration::from_nanos(listings_ns))
         )
     }
 }
@@ -951,27 +980,27 @@ fn wall_due(times: &ObservationTimes, due_ns: u64) -> u64 {
 }
 
 /// The CPU time the builders spent from `start_ns` to `end_ns` of the children's, less the
-/// `marker_ns` the last marker child spent, `None` where the marker's is unknown, or an error
-/// where the children's went back or grew by less than the marker's, which only a fault in
-/// macOS's accounting gives.
+/// `others_ns` the other children spent, `None` where that is unknown, or an error where the
+/// children's went back or grew by less than the others', which only a fault in macOS's
+/// accounting gives.
 fn report_children_spent(
     start_ns: u64,
     end_ns: u64,
-    marker_ns: Option<u64>,
+    others_ns: Option<u64>,
 ) -> io::Result<Option<Duration>> {
-    let Some(marker_ns) = marker_ns else {
+    let Some(others_ns) = others_ns else {
         return Ok(None);
     };
     match end_ns
         .checked_sub(start_ns)
-        .and_then(|spent_ns| spent_ns.checked_sub(marker_ns))
+        .and_then(|spent_ns| spent_ns.checked_sub(others_ns))
     {
         Some(spent_ns) => Ok(Some(Duration::from_nanos(spent_ns))),
         None => Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!(
                 "the children's CPU time went from {start_ns} to {end_ns} ns, which leaves \
-                 less than the last marker child's {marker_ns} ns"
+                 less than the {others_ns} ns of those that built nothing"
             ),
         )),
     }

@@ -5,8 +5,8 @@ use recording_files::lifecycle::{Outcome, Recording};
 use recording_files::machine::code;
 use recording_files::minute::ids;
 use recording_files::second::{
-    COALITION_CPU_NS, COALITION_READINGS, FOOTPRINT_BYTES, MachineValue, PROCESS_READINGS, Second,
-    SecondCoalition, Series, USER_NS, Usage,
+    COALITION_CPU_NS, COALITION_FOOTPRINT_BYTES, COALITION_READINGS, FOOTPRINT_BYTES, MachineValue,
+    PROCESS_READINGS, Second, SecondCoalition, Series, USER_NS, Usage,
 };
 use recording_files::summary::MEASURES;
 
@@ -21,10 +21,12 @@ const STEADY_PROGRAM: u32 = 0;
 const SURGE_PROGRAM: u32 = 1;
 /// The memory each idle process holds, since macOS charges every running process for some.
 const IDLE_BYTES: i32 = 1 << 20;
+/// The memory listed for the coalition's processes.
+const LISTED_BYTES: i32 = 1 << 24;
 
 /// A recording of six ticks with an idle process of each of `read` and a coalition of `program`
-/// none of whose processes macOS let a tick read, which used one core. macOS refused eight
-/// processes.
+/// none of whose processes macOS let a tick read, which used one core and was listed with
+/// `LISTED_BYTES`. macOS refused eight processes.
 fn recording_of_coalition(label: &str, read: &[u32], program: u32) -> PathBuf {
     let path = recording_path(label);
     let recording = Recording::open(&path).unwrap();
@@ -32,6 +34,7 @@ fn recording_of_coalition(label: &str, read: &[u32], program: u32) -> PathBuf {
     let mut second = Second::new();
     let mut totals = [0; COALITION_READINGS];
     totals[COALITION_CPU_NS] = 1_000_000_000;
+    totals[COALITION_FOOTPRINT_BYTES] = i64::from(LISTED_BYTES);
     let mut idle = [0; PROCESS_READINGS];
     idle[FOOTPRINT_BYTES] = i64::from(IDLE_BYTES);
     for tick in 0..6 {
@@ -78,15 +81,21 @@ fn read_of(listed: &[BoardApp], name: &str) -> [Option<f64>; 3] {
 }
 
 #[gpui::test]
-fn an_app_macos_refuses_every_process_of_has_cpu_and_no_other_reading(cx: &mut TestAppContext) {
-    // Goal: an App macOS gives only the totals of has their CPU, and neither its memory nor its
-    // count of processes reads zero.
+fn an_app_macos_refuses_every_process_of_has_its_cpu_and_memory_and_no_count(
+    cx: &mut TestAppContext,
+) {
+    // Goal: an App macOS gives only the totals of has their CPU and the memory its processes were
+    // listed with, and its count of processes, which nothing gives, reads neither zero nor one.
     // Method: record only the coalition of Surge, at one core, beside Steady's idle process.
     let recording = recording_of_coalition("unread-app", &[STEADY_PROGRAM], SURGE_PROGRAM);
 
     let listed = apps_listed(cx, recording);
 
-    assert_eq!(read_of(&listed, "Surge"), [Some(50.0), None, None]);
+    let listed_bytes = f64::from(LISTED_BYTES);
+    assert_eq!(
+        read_of(&listed, "Surge"),
+        [Some(50.0), Some(listed_bytes), None]
+    );
 }
 
 #[gpui::test]
@@ -104,9 +113,11 @@ fn an_app_macos_let_flightdeck_read_whole_keeps_its_zeros(cx: &mut TestAppContex
 }
 
 #[gpui::test]
-fn an_app_counts_the_process_macos_let_a_tick_read_and_not_its_coalition(cx: &mut TestAppContext) {
-    // Goal: an App with a daemon macOS refuses keeps its other process's readings and count, and
-    // its CPU holds the daemon's.
+fn an_app_adds_its_coalition_s_memory_and_counts_only_the_process_a_tick_read(
+    cx: &mut TestAppContext,
+) {
+    // Goal: an App with a daemon macOS refuses keeps its other process's count, and its CPU and
+    // its memory hold the daemon's.
     // Method: record Steady's idle process beside a coalition of Steady at one core.
     let recording = recording_of_coalition("half-read-app", &[STEADY_PROGRAM], STEADY_PROGRAM);
 
@@ -114,19 +125,27 @@ fn an_app_counts_the_process_macos_let_a_tick_read_and_not_its_coalition(cx: &mu
 
     assert_eq!(
         read_of(&listed, "Steady"),
-        [Some(50.0), Some(f64::from(IDLE_BYTES)), Some(1.0)]
+        [
+            Some(50.0),
+            Some(f64::from(IDLE_BYTES + LISTED_BYTES)),
+            Some(1.0)
+        ]
     );
 }
 
 #[gpui::test]
 fn an_app_macos_refuses_is_listed_where_the_tick_read_no_process_at_all(cx: &mut TestAppContext) {
     // Goal: an App with no process read stands in the table by its totals alone.
-    // Method: record a coalition of Surge and no process, so no App has a memory reading.
+    // Method: record a coalition of Surge and no process.
     let recording = recording_of_coalition("unread-alone", &[], SURGE_PROGRAM);
 
     let listed = apps_listed(cx, recording);
 
-    assert_eq!(read_of(&listed, "Surge"), [Some(50.0), None, None]);
+    let listed_bytes = f64::from(LISTED_BYTES);
+    assert_eq!(
+        read_of(&listed, "Surge"),
+        [Some(50.0), Some(listed_bytes), None]
+    );
 }
 
 #[gpui::test]

@@ -810,7 +810,7 @@ fn the_chart_bounds_open_decoders_across_restarts() {
     let kept = crate::allocator_count::bytes_kept_by(&mut read);
     read();
 
-    assert!(kept < 120 * 1_024 * 1_024, "{kept}");
+    assert!(kept < 122 * 1_024 * 1_024, "{kept}");
     let mut opens = reader.opens.take();
     assert_eq!(opens.len(), 2);
     // A single ranking fits this allowance. Refuse before retaining all five.

@@ -144,7 +144,8 @@ Each tick reads what the collector reads (docs/collector.md, One tick). One seco
     changes known and withholds only its App's share, so the attribution is stored apart from the
     readings. A process whose program was not read names no program, so it belongs to no App.
 - **Each resource coalition whose totals count for an App:** its index in the file's coalition
-  table and its totals, with presence and reasons as for processes. Its table entry names the
+  table, its totals and its [memory footprint](#coalition-memory), with presence and reasons as for
+  processes. Its table entry names the
   program whose App the totals count for. A coalition that counts for none takes no row, since no
   page shows one and their rows took 61 MB a day. A file an older version wrote holds a row for
   each coalition the tick read, whose entry names no program where it counted for no App.
@@ -289,6 +290,20 @@ numbered core a process ran on, so no file does. The reading takes no call of it
 calls that give the CPU time give it. A process row kept the instructions it ran on those cores in
 its place until 0.8.19, which no page drew.
 
+<a id="coalition-memory"></a>
+**The memory of a coalition.** macOS totals no memory for a coalition, and gives the footprint of
+another user's process to root alone. Its own `top` runs as root for any user and prints every
+process's footprint, so once a minute the collector starts it and takes from its listing the
+processes macOS refused (`collector/src/footprints.rs`). A coalition that keeps a row holds the sum
+of its own processes' footprints as that listing gave them, in every second until the next one, so
+the reading is up to a minute and a few seconds old. `top` rounds each down to a whole kilobyte,
+megabyte or gigabyte with at most five digits, so a process of 12 GB can read up to one short. A
+process that started since the listing adds nothing until the next. The footprint is refused in a
+second no listing covers: a run's first few seconds, and after a listing that failed. A file of
+0.8.20 and before holds no footprint of a coalition, and a read counts no coalition as a member
+under that measure there, so it says as before that the App has no memory rather than that macOS
+refused it.
+
 **Per-process GPU time is not recorded.** The GPU driver names each client only by a process ID,
 which cannot say which process created it after the ID is reused, so the collector keeps it
 unavailable (`collector/src/collector.rs`, `prepare_process_gpu`). Recording it later is a new
@@ -413,7 +428,7 @@ raw_length   u32 little-endian, the piece's decompressed length, at most 256 KiB
 payload      one zstd frame of raw_length bytes, made with ZSTD_compress2
 ```
 
-- The header record comes first: magic `FDOPEN03`, format version, which is 2, run, part, wall minute, boot,
+- The header record comes first: magic `FDOPEN03`, format version, which is 3, run, part, wall minute, boot,
   the run's retention offset and the machine's facts. The facts are, in order, the model, the
   chip, the architecture, the CPU and GPU core counts, the memory size, the chip's two
   performance levels (each a name and a count of logical CPUs) and the boot's wall time in
@@ -432,8 +447,11 @@ payload      one zstd frame of raw_length bytes, made with ZSTD_compress2
   their CPU time at `ps`'s 10 ms resolution, and 18 their resident memory. `top -l 2 -s 1` the same
   day showed 54 of 994 with idle wakeups and 43 of 994 with CPU in one second. The sizes below
   assume a quarter of processes change at rest, which these counts suggest is high.
-- **Gauges** (resident memory, footprint, threads) are stored as their change since the same
-  process's previous second in the file, and as read where the file first names the process.
+- **Gauges** (a process's resident memory, footprint and threads, and a coalition's footprint) are
+  stored as their change since the same process's or coalition's previous second in the file, and as
+  read where the file first names it.
+- **Version 2**, which 0.8.20 wrote, holds ten readings of a coalition rather than eleven. A reader
+  gives its footprint as not recorded.
 - **Version 1**, which 0.8.19 and before wrote, holds a process's super-core instructions where the
   time on the fastest cores stands now, and nine totals of a coalition rather than ten. A reader
   skips the first and gives both rows' time on the fastest cores as not read.
@@ -622,9 +640,10 @@ bytes and no codes.
    members of the second do the same. Each measure takes two bits of what a member withholds, with 0
    measured, 1 missing, 2 refused and 3 dropped. A combined measure counts the member once, with a
    drop taking precedence over refusal and then absence. A group's members are its processes and the
-   coalitions whose program is one of its own. A coalition is a member only under the measures macOS
-   totals, which are CPU, the time on either kind of core, disk, power and idle wakeups, so memory,
-   threads and page-ins count processes alone.
+   coalitions whose program is one of its own. A coalition is a member only under the measures it has
+   a reading of, which are CPU, the time on either kind of core, disk, power, idle wakeups and the
+   memory footprint, so resident memory, threads and page-ins count processes alone. It is none
+   under the footprint in a file of 0.8.20 and before.
 5. <a id="sums"></a>**The sums of a group**, `(11 << 56) | (1 << 32)` with the measure's number, one
    column a measure: what the group's members read together in each second of the file, in the
    measure's step, 0 in a second none was read in. A member adds nothing where one of the measure's
@@ -1121,8 +1140,9 @@ A process macOS refused counts as refused in what all Apps add up to and in a
 chart's Other, and qualifies no App, since the recording counts these processes
 and names none. Where macOS gave their coalition's totals, those count for an App.
 A measure with such totals then counts one member more than a measure without
-them, which tells how many coalitions the App's memory misses. Nothing marks an App
-for a refused process that shares its coalition with a process that was read.
+them, so the threads of an App tell how many of its processes were read. Nothing
+marks an App for a refused process that shares its coalition with a process that
+was read.
 
 If a column fails and its member count is unknowable, each affected tick counts
 as one refusal for that measure. If a whole source disappears, the number of
@@ -1166,6 +1186,10 @@ or on the others. A read answers those two measures there as readings nobody too
 process group in each second or span in which its CPU time says it ran, so a chart breaks its line
 and never draws a core as unused. An hour built from such minutes and newer ones counts the older
 seconds the same way.
+
+A minute file 0.8.20 and before wrote has no column for the footprint of its coalitions, so an App
+that only a coalition's totals count for has no memory there, and hours built from such minutes and
+newer ones say so of the older seconds alone.
 
 An hour past a day old cannot be written again, since its minutes are [gone](#letting-go). So a
 version that changes the hour or day file must go on reading FDHOURF4 and FDDAYFL3, where every

@@ -13,10 +13,11 @@ use recording_files::machine::{
     detail,
 };
 use recording_files::second::{
-    Absence, Attribution, COALITION_READINGS, EventKind, FASTEST_NS, FOOTPRINT_BYTES, Label,
-    MachineValue, PROCESS_GAUGE_FIRST, PROCESS_READINGS, PROGRAM_UNREAD, ProcessIdentity,
-    ProgramUnavailable, SOURCE_BATTERY, SOURCE_DISKS, SOURCE_IOREPORT, SOURCE_SMC, SOURCE_SYSTEM,
-    SYSTEM_NS, Second, SecondCoalition, SecondEvent, SecondProcess, Series, Tick, USER_NS, Usage,
+    Absence, Attribution, COALITION_FOOTPRINT_BYTES, COALITION_GAUGE_FIRST, COALITION_READINGS,
+    EventKind, FASTEST_NS, FOOTPRINT_BYTES, Label, MachineValue, PROCESS_GAUGE_FIRST,
+    PROCESS_READINGS, PROGRAM_UNREAD, ProcessIdentity, ProgramUnavailable, SOURCE_BATTERY,
+    SOURCE_DISKS, SOURCE_IOREPORT, SOURCE_SMC, SOURCE_SYSTEM, SYSTEM_NS, Second, SecondCoalition,
+    SecondEvent, SecondProcess, Series, Tick, USER_NS, Usage,
 };
 use recording_files::steps::{
     COALITION_STEPS, PROCESS_STEPS, TIME_STEP_NS, celsius_kept, change_kept, gauge_kept,
@@ -184,7 +185,15 @@ struct DiskSlot {
 #[derive(Clone, Copy)]
 struct CoalitionSlot {
     id: u64,
-    counters: [u64; COALITION_READINGS],
+    counters: [u64; COALITION_GAUGE_FIRST],
+}
+
+/// What a coalition no process of which was read counts for an App besides its totals.
+#[derive(Clone, Copy)]
+pub(crate) struct CoalitionApp {
+    pub(crate) program: u32,
+    /// The memory of its processes, where any of it was listed.
+    pub(crate) footprint_bytes: Option<u64>,
 }
 
 /// The pid of a free entry, which no process has.
@@ -316,7 +325,11 @@ impl<const PROCESS_ROWS: bool> SecondFill<PROCESS_ROWS> {
         self.fill_processes(machine.second, &read, tick, &program_number);
         let readings = &collector.coalitions.readings;
         self.fill_coalitions(machine.second, readings, tick, |coalition| {
-            collector.coalition_program(coalition).map(&program_number)
+            let program = collector.coalition_program(coalition)?;
+            Some(CoalitionApp {
+                program: program_number(program),
+                footprint_bytes: collector.coalition_footprint(coalition),
+            })
         });
         machine.left_out += self.fill_recording(machine.second, tick);
         machine.count(code("process_rows_left_out"), self.process_rows_left_out);
@@ -1176,7 +1189,7 @@ impl<const PROCESS_ROWS: bool> SecondFill<PROCESS_ROWS> {
         identity.start_awake_ns
     }
 
-    /// The totals of each coalition that count for an App, the one of the program `program_of`
+    /// The totals of each coalition that count for an App, the one of the program `app_of`
     /// gives it, as changes since the tick before for a coalition read then. The rest hold what a
     /// process read this tick has already counted, so no page has a use for them.
     pub(crate) fn fill_coalitions(
@@ -1184,7 +1197,7 @@ impl<const PROCESS_ROWS: bool> SecondFill<PROCESS_ROWS> {
         second: &mut Second,
         readings: &[Coalition],
         tick: u64,
-        program_of: impl Fn(u64) -> Option<u32>,
+        app_of: impl Fn(u64) -> Option<CoalitionApp>,
     ) {
         assert!(readings.len() <= self.coalitions_next.capacity());
         self.coalitions_next.clear();
@@ -1209,7 +1222,7 @@ impl<const PROCESS_ROWS: bool> SecondFill<PROCESS_ROWS> {
         self.coalitions_next.sort_unstable_by_key(|slot| slot.id);
         let baseline = self.coalitions_at != 0 && self.coalitions_at == tick;
         for now in &self.coalitions_next {
-            let Some(program) = program_of(now.id) else {
+            let Some(app) = app_of(now.id) else {
                 continue;
             };
             if second.coalitions.len() == second.coalitions.capacity() {
@@ -1222,21 +1235,12 @@ impl<const PROCESS_ROWS: bool> SecondFill<PROCESS_ROWS> {
                 .ok()
                 .filter(|_| baseline)
                 .map(|index| self.coalitions[index].counters);
-            let mut usage = Usage::read([0; COALITION_READINGS]);
-            for (reading, &value) in now.counters.iter().enumerate() {
-                let step = COALITION_STEPS[reading];
-                match before.map(|before| change(before[reading], value, step)) {
-                    None => usage.withhold(reading, Absence::NoBaseline),
-                    Some(Ok(change)) => usage.values[reading] = change,
-                    Some(Err(absence)) => usage.withhold(reading, absence),
-                }
-            }
             crate::push_without_growing(
                 &mut second.coalitions,
                 SecondCoalition {
                     coalition: now.id,
-                    program,
-                    usage,
+                    program: app.program,
+                    usage: coalition_usage(before, &now.counters, app.footprint_bytes),
                 },
             );
         }
@@ -2498,6 +2502,33 @@ fn fact_bytes(fact: Option<&crate::system::FactText>) -> Option<&[u8]> {
 }
 
 /// A counter's change from `before` to `now` in steps of `step`, or why it has none.
+/// A coalition's readings: what its counters gained since `before`, none where the tick before did
+/// not read it, and the memory listed for its processes, none where no listing covers the second.
+fn coalition_usage(
+    before: Option<[u64; COALITION_GAUGE_FIRST]>,
+    now: &[u64; COALITION_GAUGE_FIRST],
+    footprint_bytes: Option<u64>,
+) -> Usage<COALITION_READINGS> {
+    let mut usage = Usage::read([0; COALITION_READINGS]);
+    for (reading, &value) in now.iter().enumerate() {
+        let step = COALITION_STEPS[reading];
+        match before.map(|before| change(before[reading], value, step)) {
+            None => usage.withhold(reading, Absence::NoBaseline),
+            Some(Ok(change)) => usage.values[reading] = change,
+            Some(Err(absence)) => usage.withhold(reading, absence),
+        }
+    }
+    match footprint_bytes.map(i64::try_from) {
+        None => usage.withhold(COALITION_FOOTPRINT_BYTES, Absence::Refused),
+        Some(Err(_)) => usage.withhold(COALITION_FOOTPRINT_BYTES, Absence::Overflow),
+        Some(Ok(bytes)) => {
+            let step = COALITION_STEPS[COALITION_FOOTPRINT_BYTES];
+            usage.values[COALITION_FOOTPRINT_BYTES] = gauge_kept(bytes, step);
+        }
+    }
+    usage
+}
+
 fn change(before: u64, now: u64, step: i64) -> Result<i64, Absence> {
     let change = now.checked_sub(before).ok_or(Absence::WentBack)?;
     let change = i64::try_from(change).map_err(|_| Absence::Overflow)?;

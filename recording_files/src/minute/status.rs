@@ -92,8 +92,8 @@ impl RowStatus {
         self.0 |= u64::from(absence.code()).strict_shl(SHIFTS[reading]);
     }
 
-    /// Takes the part of the row's CPU time out, reading `reading`, whatever the file's bits say of
-    /// it. `cpu` are the row's readings of CPU time.
+    /// Takes reading `reading` out, which the file is too old to hold, whatever its bits say of it.
+    /// `cpu` are the row's readings of CPU time where the reading is a part of that time.
     pub(super) fn withhold_part(&mut self, reading: usize, cpu: &[usize]) {
         let absence = Absence::of_part(cpu.iter().map(|&reading| self.absence(reading)));
         self.0 &= !ABSENCE.strict_shl(SHIFTS[reading]);

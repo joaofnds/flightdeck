@@ -33,7 +33,7 @@ use crate::exit::{EXIT_BYTES_MAX, ExitEvidence};
 use crate::facts::facts_decode;
 use crate::open_file::{DecodedEvent, DecodedFile, OpenFileReader, OpenTables, Rows, Visit};
 use crate::read_at::ReadAt;
-use crate::second::{PROCESS_GAUGE_FIRST, Series, Tick};
+use crate::second::{COALITION_FOOTPRINT_BYTES, Series, Tick};
 use crate::sparse::{BLOCK_CODES, CodesWriter};
 use crate::steps::{COALITION_STEPS, PROCESS_STEPS};
 use crate::summary::MEASURES;
@@ -41,8 +41,8 @@ use crate::varint::{VARINT_BYTES_MAX, Writer};
 pub(crate) use passes::{DecodedRows, MinuteRows};
 use passes::{NetworkReading, NetworkStaged, OpenFileRows, TicksChecked};
 use staging::{
-    Census, Item, ItemRows, Once, Owners, STAGED_VALUES_MAX, Staging, place_of, second_next,
-    second_of,
+    Census, Counted, Item, ItemRows, Once, Owners, STAGED_VALUES_MAX, Staging, place_of,
+    second_next, second_of,
 };
 
 mod passes;
@@ -238,29 +238,30 @@ impl MinuteEncoder {
         facts_decode(&tables.facts)?;
         self.grouping.group(tables);
         processes_order(&tables.processes, &mut self.order, &mut self.places);
-        let exits = self.encode_passes_census(tables, rows)?;
+        let counted = self.encode_passes_census(tables, rows)?;
         let same_reading = |left: &Series, right: &Series| left.reading == right.reading;
         let column_count = FIXED_COLUMNS
             .strict_add(usize::from(!rows.network.rows.is_empty()))
-            .strict_add(usize::from(exits > 0))
+            .strict_sub(usize::from(!counted.footprints))
+            .strict_add(usize::from(counted.exits > 0))
             .strict_add(self.series.chunk_by(same_reading).count());
         let spans = span_totals(tables)?;
         self.writer.begin(column_count, |fields| {
             header_encode(tables, stamp, &spans, fields)
         })?;
         self.encode_passes_columns(tables, &rows.network.rows, out)?;
-        self.encode_passes_staged(tables, rows, exits, out)?;
+        self.encode_passes_staged(tables, rows, counted, out)?;
         self.writer.finish(out, MINUTE_MAGIC)
     }
 
     /// The first pass: each process's and coalition's seconds, the whole-Mac series, sorted, and
-    /// the events, sorted by process, and returns how many of them hold evidence. Refuses a minute
-    /// that names more series than a file holds.
+    /// the events, sorted by process, and returns what the columns the file takes depend on.
+    /// Refuses a minute that names more series than a file holds.
     fn encode_passes_census(
         &mut self,
         tables: &OpenTables,
         rows: &mut impl MinuteRows,
-    ) -> io::Result<usize> {
+    ) -> io::Result<Counted> {
         self.processes.presence.prepare(tables.processes.len())?;
         self.processes.clear(tables.processes.len());
         self.coalitions.clear(tables.coalitions.len());
@@ -275,11 +276,11 @@ impl MinuteEncoder {
             coalitions: &mut self.coalitions,
             events: &mut self.events,
             numbers: &mut self.numbers,
-            exits: 0,
+            counted: Counted::default(),
             failed: None,
         };
         let passed = rows.pass(&mut census);
-        let exits = census.exits;
+        let counted = census.counted;
         // A list that found no room refused the pass, which the reader reports as a file that no
         // longer reads, so the list's own error goes up in its place.
         match census.failed {
@@ -290,7 +291,7 @@ impl MinuteEncoder {
         self.coalitions.starts_count();
         self.events
             .sort_unstable_by_key(|event| (event.process, event.place));
-        Ok(exits)
+        Ok(counted)
     }
 
     /// Writes the columns the census was enough for: the seconds, the labels, the traffic and the
@@ -316,13 +317,13 @@ impl MinuteEncoder {
         Ok(())
     }
 
-    /// Stages the readings a pass at a time and writes the columns after the names, `exits` of the
-    /// events having evidence.
+    /// Stages the readings a pass at a time and writes the columns after the names, those the
+    /// census `counted` a use for.
     fn encode_passes_staged(
         &mut self,
         tables: &OpenTables,
         rows: &mut TicksChecked<'_, impl MinuteRows>,
-        exits: usize,
+        counted: Counted,
         out: &mut impl WriteAt,
     ) -> io::Result<()> {
         let seconds = tables.ticks.len();
@@ -376,7 +377,7 @@ impl MinuteEncoder {
             places: &self.places,
             events: &self.events,
             numbers: &self.numbers,
-            exits,
+            exits: counted.exits,
         };
         processes_columns(
             &mut columns,
@@ -384,7 +385,7 @@ impl MinuteEncoder {
             processes,
             (&table, &mut self.exits),
         )?;
-        coalitions_columns(&mut columns, &mut staging, coalitions, tables)
+        coalitions_columns(&mut columns, &mut staging, coalitions, (tables, counted))
     }
 
     /// The rows the census counted of a minute of `seconds` seconds.
@@ -555,7 +556,7 @@ fn processes_columns(
     if table.exits > 0 {
         exits_column(columns, staging.passes, (places, table.exits), staged)?;
     }
-    values_columns(columns, staging, rows)
+    values_columns(columns, staging, rows, ids::readings_in_order(rows.kind))
 }
 
 /// The coalitions and their rows.
@@ -563,13 +564,17 @@ fn coalitions_columns(
     columns: &mut Columns<'_, impl WriteAt>,
     staging: &mut Staging<'_, impl MinuteRows>,
     rows: KindRows<'_>,
-    tables: &OpenTables,
+    (tables, counted): (&OpenTables, Counted),
 ) -> io::Result<()> {
     columns.codes(ids::COALITIONS, |push| {
         coalitions_codes(tables, staging.grouping, push)
     })?;
     rows_columns(columns, rows, staging.rows.seconds)?;
-    values_columns(columns, staging, rows)
+    // A column in the file says that its version recorded the reading, which that of an open file
+    // an older version wrote did not.
+    let recorded = |&reading: &usize| reading != COALITION_FOOTPRINT_BYTES || counted.footprints;
+    let readings = ids::readings_in_order(rows.kind).filter(recorded);
+    values_columns(columns, staging, rows, readings)
 }
 
 /// The column of what each process group read under measure `measure` in each second.
@@ -611,21 +616,22 @@ fn rows_columns(
     })
 }
 
-/// A column for each reading of the rows of `rows`: the values of those that hold it, owner by
-/// owner and each owner's by its seconds.
+/// A column for each of the readings `readings` of the rows of `rows`: the values of those that
+/// hold it, owner by owner and each owner's by its seconds.
 fn values_columns(
     columns: &mut Columns<'_, impl WriteAt>,
     staging: &mut Staging<'_, impl MinuteRows>,
     rows: KindRows<'_>,
+    readings: impl Iterator<Item = usize>,
 ) -> io::Result<()> {
-    for reading in ids::readings_in_order(rows.kind) {
+    for reading in readings {
         let (item, step) = match rows.kind {
             RowKind::Process => (Item::Process(reading), PROCESS_STEPS[reading]),
             RowKind::Coalition => (Item::Coalition(reading), COALITION_STEPS[reading]),
         };
         let values = staging.values(&item)?;
         // A row that withholds the reading holds zero there, which is in every step.
-        let layout = if rows.kind == RowKind::Process && reading >= PROCESS_GAUGE_FIRST {
+        let layout = if rows.kind.gauge(reading) {
             Layout::of_gauge(step, values.iter().copied())
         } else {
             Layout::of_counter(step, values.iter().copied())

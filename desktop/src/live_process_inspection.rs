@@ -49,7 +49,7 @@ const _: () = {
     // One decoder without a cache of its own, beside the open-file caches of the charts and of
     // their readouts. One search result can be in flight while the one before is still shown.
     let payload = INCIDENT_BYTES_MAX + 2 * OPEN_CACHE_BYTES_MAX + INSPECTION_BYTES_MAX;
-    assert!(payload <= 851 * 1_024 * 1_024);
+    assert!(payload <= 855 * 1_024 * 1_024);
 };
 
 /// The worker of the search, which stops once `stop` is set.

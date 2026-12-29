@@ -176,15 +176,16 @@ fn seconds_withheld_from_many_at_once_are_not_added_up() {
 fn a_crowd_counted_as_one_peaks_at_what_it_held_together() {
     // Goal: the most memory of the processes counted as one is what they all held in one second,
     // as it is in a minute still open, and not what one of them held.
-    // Method: rank the recording that starts a crowd every second, each holding one page.
+    // Method: rank the recording that starts a crowd every second, each holding one page, by the
+    // memory in RAM, which macOS totals for no coalition the crowd is counted with.
     let scratch = Scratch::new("rows-crowd-peak");
     let (path, _process) = sealed_crowded(&scratch);
-    let footprint = measure_named("footprint_bytes").unwrap();
-    let question = Question::new(By::Process, &[footprint]).biggest();
+    let resident = measure_named("resident_bytes").unwrap();
+    let question = Question::new(By::Process, &[resident]).biggest();
 
     let points = read(&path, LAST_HOUR, Level::Hour, asking(&question));
 
-    let ranked = points.ranked(&question, footprint).unwrap();
+    let ranked = points.ranked(&question, resident).unwrap();
     let mut owners = ranked.ranked().iter();
     let crowd = owners.find(|owner| owner.kind == KeyKind::Ungrouped);
     let most = ranked.reading(crowd.unwrap()).value.unwrap();

@@ -30,7 +30,8 @@ its helper processes. Processes outside any bundle group by executable name, so 
 `claude` processes are one app. macOS refuses the readings of some processes, such as
 `WindowServer`, and gives only their resource coalition's totals. While it gives no reading of
 any process of a coalition, the totals count for the App of the coalition's oldest process,
-which gets CPU, disk, energy and wakeups from them and no memory.
+which gets CPU, disk, energy and wakeups from them. macOS totals no memory, so that App's memory
+is what macOS's own `top` lists for the coalition's processes, read once a minute.
 
 A **process** keeps its PID for its entire **lifetime**, from start to exit. macOS can
 give that PID to another process after the first exits. Within one boot, the kernel

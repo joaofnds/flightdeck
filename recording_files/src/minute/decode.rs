@@ -393,6 +393,7 @@ impl MinuteFile {
                     })
                 }
             };
+            members.coalition_gauges_held(self.holds_coalition_footprints());
             self.members = members;
             self.members_held = Some(match read {
                 Ok(()) => Ok(()),

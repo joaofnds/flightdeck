@@ -16,7 +16,7 @@ use crate::convert::{u32_from_usize, u64_from_usize, usize_from_u32};
 use crate::crc::crc32c;
 use crate::interner::{Interned, Interner, InternerRoom, Key};
 use crate::second::{
-    COALITION_READINGS, PROCESS_GAUGE_FIRST, PROCESS_GAUGES, PROCESS_READINGS, PROGRAM_UNREAD,
+    COALITION_GAUGE_FIRST, PROCESS_GAUGE_FIRST, PROCESS_GAUGES, PROCESS_READINGS, PROGRAM_UNREAD,
     ProcessIdentity, Second, SecondCoalition, SecondEvent, SecondProcess, Series, Usage,
 };
 use crate::varint::Writer;
@@ -39,11 +39,13 @@ pub(crate) use rows::{FAIL_MAP, fail_next_release, fail_next_reuse, peak_mapping
 
 /// The magic an open file's header starts with.
 pub const OPEN_MAGIC: [u8; 8] = *b"FDOPEN03";
-pub const FORMAT_VERSION: u64 = 2;
+pub const FORMAT_VERSION: u64 = 3;
+/// The version Flightdeck 0.8.20 wrote, whose rows of coalitions end before their memory.
+pub const FORMAT_VERSION_NO_FOOTPRINTS: u64 = 2;
 /// The version Flightdeck 0.8.19 and before wrote. Where a process's row holds its time on the
 /// fastest cores now, theirs holds the instructions it ran there, and a coalition's row ends before
 /// that time.
-pub const FORMAT_VERSION_OLDER: u64 = 1;
+pub const FORMAT_VERSION_NO_FASTEST: u64 = 1;
 
 /// The kinds of record.
 const RECORD_HEADER: u8 = 1;
@@ -619,7 +621,7 @@ impl OpenFileWriter {
         written = written.strict_add(self.records.item(sink, |writer| {
             writer.byte(ITEM_COALITION_ROW)?;
             writer.unsigned(u64::from(number))?;
-            usage_encode(&coalition.usage, COALITION_READINGS, 0, writer)
+            usage_encode(&coalition.usage, COALITION_GAUGE_FIRST, 0, writer)
         })?);
         self.counts.coalition_rows = self.counts.coalition_rows.strict_add(1);
         Ok(written)

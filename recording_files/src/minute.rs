@@ -85,7 +85,9 @@ const SECOND_NS: u64 = 1_000_000_000;
 pub mod ids {
     use super::RowKind;
     use crate::convert::u64_from_usize;
-    use crate::second::{COALITION_FASTEST_NS, COALITION_READINGS, FASTEST_NS, PROCESS_READINGS};
+    use crate::second::{
+        COALITION_FOOTPRINT_BYTES, COALITION_READINGS, FASTEST_NS, PROCESS_READINGS,
+    };
     use crate::summary::MEASURES;
 
     pub const SECONDS: u64 = 5 << 56;
@@ -154,7 +156,7 @@ pub mod ids {
     pub(in crate::minute) fn readings_in_order(kind: RowKind) -> impl Iterator<Item = usize> {
         let (readings, last) = match kind {
             RowKind::Process => (PROCESS_READINGS, FASTEST_NS),
-            RowKind::Coalition => (COALITION_READINGS, COALITION_FASTEST_NS),
+            RowKind::Coalition => (COALITION_READINGS, COALITION_FOOTPRINT_BYTES),
         };
         let before = (0..readings).filter(move |&reading| reading != last);
         before.chain(std::iter::once(last))
@@ -249,9 +251,9 @@ pub fn minute_offset(wall_ns: u64) -> u32 {
     u32_from_u64(wall_ns / SECOND_NS % 60)
 }
 
-/// The columns the encoder writes whatever the minute holds: the seconds, the labels, the names
-/// and the members of the process groups and what those read under each measure; the tables of the
-/// processes and the coalitions, the seconds and the statuses of the rows of each and each
+/// The most columns the encoder writes whatever the minute holds: the seconds, the labels, the
+/// names and the members of the process groups and what those read under each measure; the tables
+/// of the processes and the coalitions, the seconds and the statuses of the rows of each and each
 /// reading's values; and the events.
 const FIXED_COLUMNS: usize = 4 + MEASURES.len() + 2 * 3 + PROCESS_READINGS + COALITION_READINGS + 1;
 

@@ -58,10 +58,11 @@ pub const THREADS: usize = 17;
 /// their change since the previous tick of the run.
 pub const PROCESS_GAUGE_FIRST: usize = RESIDENT_BYTES;
 pub const PROCESS_GAUGES: usize = PROCESS_READINGS - PROCESS_GAUGE_FIRST;
-/// A coalition's totals, all counters: tasks started and exited, CPU time, interrupt and idle
-/// wakeups, disk bytes read and written, GPU time, energy and the part of its CPU time it spent on
-/// the Mac's fastest cores.
-pub const COALITION_READINGS: usize = 10;
+/// A coalition's totals: the counters macOS keeps of it, tasks started and exited, CPU time,
+/// interrupt and idle wakeups, disk bytes read and written, GPU time, energy and the part of its
+/// CPU time it spent on the Mac's fastest cores, then a gauge, the memory footprints of its
+/// processes added up.
+pub const COALITION_READINGS: usize = 11;
 pub const COALITION_CPU_NS: usize = 2;
 pub const COALITION_INTERRUPT_WAKEUPS: usize = 3;
 pub const COALITION_IDLE_WAKEUPS: usize = 4;
@@ -70,10 +71,13 @@ pub const COALITION_DISK_WRITTEN_BYTES: usize = 6;
 pub const COALITION_GPU_NS: usize = 7;
 pub const COALITION_ENERGY_NJ: usize = 8;
 pub const COALITION_FASTEST_NS: usize = 9;
+pub const COALITION_FOOTPRINT_BYTES: usize = 10;
+/// The first gauge among a coalition's readings, as `PROCESS_GAUGE_FIRST` is among a process's.
+pub const COALITION_GAUGE_FIRST: usize = COALITION_FOOTPRINT_BYTES;
 
 const _: () = assert!(THREADS == PROCESS_READINGS - 1);
 const _: () = assert!(PROCESS_GAUGES == 3);
-const _: () = assert!(COALITION_FASTEST_NS == COALITION_READINGS - 1);
+const _: () = assert!(COALITION_FOOTPRINT_BYTES == COALITION_READINGS - 1);
 
 /// Why a reading is absent from a second. Zero is no reason, so a decoder refuses it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

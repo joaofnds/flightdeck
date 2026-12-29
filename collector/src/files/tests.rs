@@ -1,12 +1,12 @@
 use recording_files::bounds::{RUN_PROGRAMS_MAX, SECOND_COALITIONS_MAX, SECOND_PROCESSES_MAX};
 use recording_files::machine::{code, detail};
 use recording_files::second::{
-    Absence, Attribution, COALITION_CPU_NS, COALITION_FASTEST_NS, FASTEST_NS, PROGRAM_UNREAD,
-    ProgramUnavailable, SOURCE_BATTERY, Second, SecondProcess, USER_NS,
+    Absence, Attribution, COALITION_CPU_NS, COALITION_FASTEST_NS, COALITION_FOOTPRINT_BYTES,
+    FASTEST_NS, PROGRAM_UNREAD, ProgramUnavailable, SOURCE_BATTERY, Second, SecondProcess, USER_NS,
 };
 use recording_files::steps::{MEMORY_STEP_BYTES, SOME, TIME_STEP_NS};
 
-use super::fill::ProcessesRead;
+use super::fill::{CoalitionApp, ProcessesRead};
 use super::{FilesDictionary, Room, SecondFill};
 use crate::battery::{Battery, BatteryReading, BatterySource, Error, READ_INTERVAL_NS};
 use crate::clock::ObservationTimes;
@@ -388,10 +388,12 @@ fn a_process_row_and_a_coalition_row_hold_the_time_on_the_fastest_cores() {
     };
     let first = TickRead::default().live(process(42, 0), identity);
     let mut before = second_of(&mut fill, &first, 1);
-    fill.fill_coalitions(&mut before, &[coalition(9)], 1, |_coalition| Some(0));
+    fill.fill_coalitions(&mut before, &[coalition(9)], 1, |_id| {
+        Some(app_of_no_memory())
+    });
 
     let mut second = second_of(&mut fill, &TickRead::default().live(next, identity), 2);
-    fill.fill_coalitions(&mut second, &[later], 2, |_coalition| Some(0));
+    fill.fill_coalitions(&mut second, &[later], 2, |_id| Some(app_of_no_memory()));
 
     let process = second.processes[0].usage.values;
     let coalition = second.coalitions[0].usage.values;
@@ -747,7 +749,12 @@ fn a_reclaim_keeps_the_program_a_coalition_of_the_new_file_s_first_second_names(
     dictionary.reclaim(&Second::new(), &fill());
     let mut second = Second::new();
     let mut fill = fill();
-    fill.fill_coalitions(&mut second, &[coalition(9)], 1, |_coalition| Some(named));
+    fill.fill_coalitions(&mut second, &[coalition(9)], 1, |_coalition| {
+        Some(CoalitionApp {
+            program: named,
+            footprint_bytes: None,
+        })
+    });
 
     dictionary.reclaim(&second, &fill);
     let other = intern(&mut dictionary, b"other", None);
@@ -833,7 +840,7 @@ fn coalition_rows_past_the_second_s_room_are_counted() {
         .collect();
     let mut second = Second::new();
 
-    fill.fill_coalitions(&mut second, &readings, 1, |_coalition| Some(0));
+    fill.fill_coalitions(&mut second, &readings, 1, |_id| Some(app_of_no_memory()));
 
     assert_eq!(second.coalitions.len(), SECOND_COALITIONS_MAX);
     assert_eq!(fill.coalition_rows_left_out(), 1);
@@ -852,7 +859,12 @@ fn a_coalition_that_counts_for_no_app_takes_no_row_and_keeps_its_baseline() {
         },
         RECORDING_PID,
     );
-    let named = |tick: u64| move |id: u64| (id == 7 || tick == 3).then_some(5);
+    let named = |tick: u64| {
+        move |id: u64| {
+            let app = Some(app_of_no_memory());
+            app.filter(|_| id == 7 || tick == 3)
+        }
+    };
     let held = |fill: &mut SecondFill, tick: u64| {
         let readings = [7, 8].map(|id| Coalition {
             cpu_ns: time_ns(10 * tick * id),
@@ -894,11 +906,71 @@ fn a_coalition_s_change_counts_what_the_second_before_left_out() {
         };
         let mut second = Second::new();
         let tick = u64::try_from(tick).unwrap();
-        fill.fill_coalitions(&mut second, &[read], tick, |_| Some(5));
+        fill.fill_coalitions(&mut second, &[read], tick, |_id| Some(app_of_no_memory()));
         second.coalitions[0].usage.values[COALITION_CPU_NS]
     });
 
     assert_eq!(changes[1..], changes_within_steps(TIME_STEP_NS));
+}
+
+#[test]
+fn a_coalition_holds_the_memory_listed_for_it_and_says_where_none_was() {
+    // Goal: a coalition no process of which was read keeps the memory its processes were listed
+    // with, to the step a process's is kept to, from its first tick, and where none was listed it
+    // says macOS refused it, never that it holds nothing.
+    // Method: fill one second with a coalition listed at three quarters of a page past a
+    // gigabyte, one listed at zero, and one that was not listed.
+    let mut fill = SecondFill::with_room(
+        Room {
+            cpus: 1,
+            coalitions: 3,
+            processes: 1,
+        },
+        RECORDING_PID,
+    );
+    let mut second = Second::new();
+    let gigabyte = 1 << 30;
+    let listed = |id| match id {
+        7 => Some(gigabyte + MEMORY_STEP_BYTES.cast_unsigned() * 3 / 4),
+        8 => Some(0),
+        _ => None,
+    };
+
+    let readings = [coalition(7), coalition(8), coalition(9)];
+    fill.fill_coalitions(&mut second, &readings, 1, |id| {
+        Some(CoalitionApp {
+            program: 5,
+            footprint_bytes: listed(id),
+        })
+    });
+
+    let footprints: Vec<_> = second
+        .coalitions
+        .iter()
+        .map(|row| {
+            let usage = &row.usage;
+            match usage.absences[COALITION_FOOTPRINT_BYTES] {
+                None => Ok(usage.values[COALITION_FOOTPRINT_BYTES]),
+                Some(absence) => Err(absence),
+            }
+        })
+        .collect();
+    assert_eq!(
+        footprints,
+        [
+            Ok(gigabyte.cast_signed() + MEMORY_STEP_BYTES),
+            Ok(0),
+            Err(Absence::Refused)
+        ]
+    );
+}
+
+/// The App of every coalition, for a test that asks nothing of its memory.
+fn app_of_no_memory() -> CoalitionApp {
+    CoalitionApp {
+        program: 5,
+        footprint_bytes: None,
+    }
 }
 
 /// A coalition `id` that has done nothing.

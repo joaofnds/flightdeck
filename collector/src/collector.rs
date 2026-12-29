@@ -11,6 +11,7 @@ use crate::coalitions::{self, Coalitions};
 use crate::cost::{Meter, Snapshot, Source};
 use crate::disks::Disks;
 use crate::files::{FilesDictionary, SecondFill};
+use crate::footprints::Footprints;
 use crate::identity::ProgramReference;
 use crate::interfaces::Interfaces;
 use crate::ioreport::{ACTIVE_STATES_MAX, IOReport};
@@ -44,6 +45,8 @@ pub struct Collector {
     pub smc: Option<Smc>,
     pub battery: Option<Battery>,
     pub disks: Option<Disks>,
+    /// `None` where the program that lists footprints could not be set up.
+    pub footprints: Option<Footprints>,
     pub system: System,
     /// Unavailable GPU times, aligned with each process `identities` observed.
     pub process_gpu_ns: Vec<Option<u64>>,
@@ -225,7 +228,7 @@ impl Collector {
             first.extend_from_slice(tracker.last_listing());
         }
         let (follower, sources) = startup::follow_while(tracker, dictionary, |_| {
-            startup::Sources::open(timebase, cpu_limit)
+            startup::Sources::open(timebase, cpu_limit, limits.process_limit)
         })?;
 
         let mut collector = Self {
@@ -238,6 +241,7 @@ impl Collector {
             smc: sources.smc,
             battery: sources.battery,
             disks: sources.disks,
+            footprints: sources.footprints,
             system: sources.system,
             process_gpu_ns: Vec::with_capacity(limits.process_limit),
             processes: Sweep::new(limits.process_limit),
@@ -301,6 +305,16 @@ impl Collector {
     /// tick read without identities.
     pub(crate) fn coalition_program(&self, coalition: u64) -> Option<ProgramReference> {
         self.coalition_programs.program_of(coalition)
+    }
+
+    /// The memory of the processes of `coalition` the last tick met and was refused, added up as
+    /// the footprints last listed give it. None where they give none of its processes.
+    pub(crate) fn coalition_footprint(&self, coalition: u64) -> Option<u64> {
+        let footprints = self.footprints.as_ref()?;
+        self.coalition_programs
+            .refused_of(coalition)
+            .filter_map(|(pid, creation)| footprints.of(pid, creation))
+            .reduce(u64::saturating_add)
     }
 
     /// What the tracker counted in the last tick, such as the events it dropped.
@@ -484,6 +498,34 @@ impl Collector {
         }
 
         Ok(())
+    }
+
+    /// Lists the footprints of the processes the tick was refused, once a minute. It follows
+    /// `read`, whose sweep says which processes they are.
+    pub fn read_footprints(&mut self, continuous_ns: u64, meter: &mut Meter) -> io::Result<()> {
+        if let Some(footprints) = &mut self.footprints {
+            meter.measure(Source::Coalitions, || {
+                let failed_before = footprints.failed();
+                let swept = self.identities.observations();
+                if let Err(error) = footprints.refresh(continuous_ns, swept) {
+                    if failed_before != Some(error) {
+                        crate::diagnostics::error(format_args!(
+                            "collector: footprint listing failed: {error:?}"
+                        ));
+                    }
+                }
+
+                Ok(())
+            })?;
+        }
+
+        Ok(())
+    }
+
+    /// The CPU time of the runs that listed footprints, which this process's children's time holds.
+    #[must_use]
+    pub fn footprints_cpu_ns(&self) -> u64 {
+        self.footprints.as_ref().map_or(0, Footprints::cpu_ns)
     }
 
     /// Reads the tick's independent machine-wide system readings.
@@ -803,6 +845,18 @@ fn new_battery() -> Option<Battery> {
         Ok(battery) => Some(battery),
         Err(error) => {
             crate::diagnostics::error(format_args!("collector: battery open failed: {error:?}"));
+            None
+        }
+    }
+}
+
+fn new_footprints(process_limit: usize) -> Option<Footprints> {
+    match Footprints::open(process_limit) {
+        Ok(footprints) => Some(footprints),
+        Err(error) => {
+            crate::diagnostics::error(format_args!(
+                "collector: footprint listing setup failed: {error:?}"
+            ));
             None
         }
     }

@@ -14,7 +14,10 @@ use crate::minute::machine::MachineStaged;
 use crate::minute::status::RowStatus;
 use crate::minute::{RowKind, coalition_add, ids, member_add};
 use crate::open_file::{DecodedCoalition, DecodedEvent, DecodedProcess, Rows, Visit};
-use crate::second::{COALITION_READINGS, MachineValue, PROCESS_READINGS, Series, Tick};
+use crate::second::{
+    Absence, COALITION_FOOTPRINT_BYTES, COALITION_READINGS, MachineValue, PROCESS_READINGS, Series,
+    Tick,
+};
 use crate::summary::{AppSecond, MEASURES};
 
 /// The values a seal stages in one pass for the columns of readings: 4 MiB, so a minute of the
@@ -94,6 +97,16 @@ impl Owners {
     }
 }
 
+/// What the first pass counted that the columns a file takes depend on.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Counted {
+    /// How many of the events hold evidence of an exit.
+    pub(super) exits: usize,
+    /// Whether the minute was recorded by a version that reads the memory of coalitions, which
+    /// gives one it could not read a reason of its own.
+    pub(super) footprints: bool,
+}
+
 /// The first pass's visitor: each process's and coalition's seconds, the whole-Mac series and the
 /// events.
 pub(super) struct Census<'pass> {
@@ -106,8 +119,7 @@ pub(super) struct Census<'pass> {
     pub(super) events: &'pass mut Rows<ProcessEvent>,
     /// The number of the first event of each second, and how many it holds.
     pub(super) numbers: &'pass mut Vec<(u64, u32)>,
-    /// How many of the events hold evidence of an exit.
-    pub(super) exits: usize,
+    pub(super) counted: Counted,
     /// Why the list of events took no more of them.
     pub(super) failed: Option<io::Error>,
 }
@@ -135,6 +147,8 @@ impl Visit for Census<'_> {
     }
 
     fn coalition_row(&mut self, row: &DecodedCoalition) -> Result<(), Refusal> {
+        let absence = row.usage.absences[COALITION_FOOTPRINT_BYTES];
+        self.counted.footprints |= absence != Some(Absence::NoBaseline);
         self.coalitions
             .row_add(row.coalition, second_of(self.second))
     }
@@ -156,7 +170,8 @@ impl Visit for Census<'_> {
             noticed: event.noticed,
             coalition: event.coalition,
         });
-        self.exits = self.exits.strict_add(usize::from(event.exit.is_some()));
+        let exits = &mut self.counted.exits;
+        *exits = exits.strict_add(usize::from(event.exit.is_some()));
         let Some((first, count)) = self.numbers.last_mut() else {
             unreachable!("a pass hands out an event only inside a second");
         };

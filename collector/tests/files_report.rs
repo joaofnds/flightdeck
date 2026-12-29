@@ -22,7 +22,7 @@ mod tests {
 
     use recording_files::machine::code;
     use recording_files::open_file::{DecodedFile, OpenFileReader};
-    use recording_files::second::{FOOTPRINT_BYTES, SYSTEM_NS, USER_NS};
+    use recording_files::second::{COALITION_FOOTPRINT_BYTES, FOOTPRINT_BYTES, SYSTEM_NS, USER_NS};
 
     use super::builds::{collector_beside_builder, open_file_of_an_ended_hour};
     use super::process::OwnedChild;
@@ -77,7 +77,7 @@ mod tests {
             .lines()
             .skip_while(|line| !line.starts_with("whole run, ticks "))
             .collect();
-        assert_eq!(report.len(), 6, "{errors}");
+        assert_eq!(report.len(), 7, "{errors}");
         assert!(report[0].contains(": collector CPU "), "{}", report[0]);
         // A three-second run cannot establish the budget for a minute of process events.
         assert!(!report[0].contains("budget"), "{}", report[0]);
@@ -97,7 +97,12 @@ mod tests {
         // A new recording has no ended hour, and no hour ends in the run, so it starts no
         // builder, and the marker children the report starts are not counted as builders.
         assert_eq!(report[4], "  builder processes 0.00 ms of CPU a second");
-        assert!(written_bytes(report[5]) > 0, "{}", report[5]);
+        assert!(
+            report[5].starts_with("  footprint listings "),
+            "{}",
+            report[5]
+        );
+        assert!(written_bytes(report[6]) > 0, "{}", report[6]);
     }
 
     #[test]
@@ -226,7 +231,7 @@ mod tests {
             .lines()
             .skip_while(|line| !line.starts_with("whole run, ticks "))
             .collect();
-        assert_eq!(report.len(), 6, "{errors}");
+        assert_eq!(report.len(), 7, "{errors}");
     }
 
     #[test]
@@ -282,6 +287,47 @@ mod tests {
                 Some(usage.values[FOOTPRINT_BYTES])
             )
         );
+    }
+
+    #[test]
+    fn a_run_records_the_memory_of_a_program_macos_refuses_it() {
+        // Goal: a second of a files run holds the memory of a program whose processes macOS
+        // refuses the recorder, as another program lists it.
+        // Method: record until the open files hold some seconds more than a listing takes, kill
+        // the run, and find the kernel's own coalition in the newest second.
+        let scratch = Scratch::new("files-report-refused-memory");
+        let recording = scratch.path.join("recording");
+        let mut collector = OwnedChild::spawn(
+            Command::new(COLLECTOR)
+                .arg("--files")
+                .arg(&recording)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null()),
+        );
+        assert!(seconds_recorded_within(
+            &recording,
+            6,
+            Duration::from_secs(30)
+        ));
+        collector.child.kill().unwrap();
+        collector.wait(Duration::from_secs(10));
+
+        let file = newest_open_file(&recording);
+
+        let second = file.seconds.last().unwrap();
+        let kernel = file.coalition_rows[indices(&second.coalitions)]
+            .iter()
+            .find(|row| {
+                let coalition = &file.tables.coalitions[index(row.coalition)];
+                let program = coalition
+                    .program
+                    .expect("a coalition with a row has a program");
+                let name = &file.tables.programs[index(program)].executable_name;
+                file.tables.program_text[indices(name)] == *b"kernel_task"
+            })
+            .unwrap();
+        assert!(kernel.usage.has(COALITION_FOOTPRINT_BYTES));
+        assert!(kernel.usage.values[COALITION_FOOTPRINT_BYTES] > 1 << 20);
     }
 
     /// The open file of `recording` whose last whole second is the newest.

@@ -14,8 +14,10 @@ use crate::lifecycle::{Outcome, no_steps};
 use crate::machine::code;
 use crate::names::FileName;
 use crate::second::{
-    Absence, Attribution, FAULTS, FOOTPRINT_BYTES, MachineValue, PROCESS_READINGS, PROGRAM_UNREAD,
-    ProcessIdentity, ProgramUnavailable, Second, SecondCoalition, SecondProcess, Series, Usage,
+    Absence, Attribution, COALITION_FOOTPRINT_BYTES, COALITION_GAUGE_FIRST, COALITION_IDLE_WAKEUPS,
+    COALITION_READINGS, FAULTS, FOOTPRINT_BYTES, MachineValue, PROCESS_READINGS, PROGRAM_UNREAD,
+    ProcessIdentity, ProgramUnavailable, RESIDENT_BYTES, Second, SecondCoalition, SecondProcess,
+    Series, Usage,
 };
 use crate::steps::{COALITION_STEPS, MEMORY_STEP_BYTES, PROCESS_STEPS};
 
@@ -99,6 +101,27 @@ impl Chance {
         }
         usage
     }
+
+    /// A coalition's readings, its counters drawn as a process's are. Its memory comes and goes
+    /// with them, and lacks a reading for the one reason a collector gives.
+    fn coalition_usage(&mut self) -> Usage<COALITION_READINGS> {
+        let steps = std::array::from_fn(|reading| COALITION_STEPS[reading]);
+        let counters = self.usage::<COALITION_GAUGE_FIRST>(&steps);
+        let mut usage = Usage::read([0; COALITION_READINGS]);
+        usage.values[..COALITION_GAUGE_FIRST].copy_from_slice(&counters.values);
+        for (reading, absence) in counters.absences.iter().enumerate() {
+            if let Some(absence) = absence {
+                usage.withhold(reading, *absence);
+            }
+        }
+        let wakeups = counters.values[COALITION_IDLE_WAKEUPS];
+        if wakeups == 0 {
+            usage.withhold(COALITION_FOOTPRINT_BYTES, Absence::Refused);
+        } else {
+            usage.values[COALITION_FOOTPRINT_BYTES] = wakeups * MEMORY_STEP_BYTES;
+        }
+        usage
+    }
 }
 
 /// The recording at `scratch`, its files still open.
@@ -158,6 +181,7 @@ pub(super) fn sealed_crowded(scratch: &Scratch) -> (PathBuf, (Process, Mac)) {
         for number in before..before + u64::from(CROWD) {
             let mut readings = [0; PROCESS_READINGS];
             readings[FAULTS] = 1;
+            readings[RESIDENT_BYTES] = MEMORY_STEP_BYTES;
             readings[FOOTPRINT_BYTES] = MEMORY_STEP_BYTES;
             let mut usage = Usage::read(readings);
             if number % 2 == 0 {
@@ -279,7 +303,7 @@ fn coalitions_add(second: &mut Second, chance: &mut Chance) {
             second.coalitions.push(SecondCoalition {
                 coalition,
                 program,
-                usage: chance.usage(&COALITION_STEPS),
+                usage: chance.coalition_usage(),
             });
         }
     }

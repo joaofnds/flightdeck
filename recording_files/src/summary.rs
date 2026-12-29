@@ -10,10 +10,11 @@ use crate::convert::f64_from_u64;
 use crate::machine::Kind;
 use crate::second::{
     COALITION_CPU_NS, COALITION_DISK_READ_BYTES, COALITION_DISK_WRITTEN_BYTES, COALITION_ENERGY_NJ,
-    COALITION_FASTEST_NS, COALITION_IDLE_WAKEUPS, COALITION_INTERRUPT_WAKEUPS, CONTEXT_SWITCHES,
-    CYCLES, DISK_READ_BYTES, DISK_WRITTEN_BYTES, ENERGY_NJ, FASTEST_NS, FAULTS, FOOTPRINT_BYTES,
-    IDLE_WAKEUPS, INSTRUCTIONS, INTERRUPT_WAKEUPS, MACH_SYSCALLS, PAGEINS, PROCESS_GAUGE_FIRST,
-    PROCESS_READINGS, RESIDENT_BYTES, SYSTEM_NS, THREADS, UNIX_SYSCALLS, USER_NS,
+    COALITION_FASTEST_NS, COALITION_FOOTPRINT_BYTES, COALITION_GAUGE_FIRST, COALITION_IDLE_WAKEUPS,
+    COALITION_INTERRUPT_WAKEUPS, CONTEXT_SWITCHES, CYCLES, DISK_READ_BYTES, DISK_WRITTEN_BYTES,
+    ENERGY_NJ, FASTEST_NS, FAULTS, FOOTPRINT_BYTES, IDLE_WAKEUPS, INSTRUCTIONS, INTERRUPT_WAKEUPS,
+    MACH_SYSCALLS, PAGEINS, PROCESS_GAUGE_FIRST, PROCESS_READINGS, RESIDENT_BYTES, SYSTEM_NS,
+    THREADS, UNIX_SYSCALLS, USER_NS,
 };
 use crate::varint::{Cursor, Writer};
 
@@ -266,7 +267,7 @@ pub const MEASURES: [Measure; 12] = [
         name: "footprint_bytes",
         kind: Kind::Gauge,
         readings: &[FOOTPRINT_BYTES],
-        coalition_readings: &[],
+        coalition_readings: &[COALITION_FOOTPRINT_BYTES],
         without_last: false,
     },
     Measure {
@@ -352,8 +353,7 @@ pub fn measure_named(name: &str) -> Option<usize> {
     (0..MEASURES_ALL).find(|&index| measure(index).name == name)
 }
 
-// A coalition's totals are all counters, so they give rates only. A measure sums readings of its
-// own kind, and each reading of a process is a measure alone.
+// A measure sums readings of its own kind, and each reading of a process is a measure alone.
 const _: () = {
     let mut alone = 0_u32;
     let mut index = 0_usize;
@@ -365,8 +365,12 @@ const _: () = {
             ..
         } = measure(index);
         let counter = matches!(kind, Kind::Counter);
-        assert!(coalition_readings.is_empty() || counter);
         let mut at = 0_usize;
+        while at < coalition_readings.len() {
+            assert!((coalition_readings[at] < COALITION_GAUGE_FIRST) == counter);
+            at = at.strict_add(1);
+        }
+        at = 0;
         while at < readings.len() {
             assert!((readings[at] < PROCESS_GAUGE_FIRST) == counter);
             at = at.strict_add(1);
