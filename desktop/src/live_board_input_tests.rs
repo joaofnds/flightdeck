@@ -671,6 +671,54 @@ fn no_tab_stands_under_the_window_buttons(cx: &mut TestAppContext) {
     board.close();
 }
 
+/// The widths, from a small laptop's up, at which the bar cuts a tab while the page holds a day
+/// with a range before it and, where `after`, one after it. It writes with the Mac's own letters,
+/// since what fits turns on how wide they stand.
+fn widths_that_cut_a_tab(label: &'static str, after: bool) -> Vec<u16> {
+    let letters = std::sync::Arc::new(gpui_apple::AppleTextSystem::new());
+    let dispatcher = gpui::TestDispatcher::new(0);
+    let mut cx = TestAppContext::build_with_text_system(dispatcher, Some(label), letters);
+    let mut board = Board::open(&mut cx, label);
+    board.page.update(&mut board.context, |page, cx| {
+        page.set_range(crate::time_range::Range::Last(86_400), cx);
+        if after {
+            page.set_range(crate::time_range::Range::Last(900), cx);
+            page.time_move(crate::live_dashboard::Move::Back, cx);
+        }
+        page.pause(cx);
+    });
+    board.context.run_until_parked();
+    assert!(board.shows("board-back"));
+    assert_eq!(board.shows("board-forward"), after);
+
+    let mut cut = Vec::new();
+    for width in (1_200_u16..=1_700).step_by(4) {
+        let size = gpui::size(gpui::px(f32::from(width)), gpui::px(900.0));
+        board.context.simulate_resize(size);
+        board.context.update(gpui::Window::simulate_next_frame);
+        if board.shows("tabs-fade-after") || board.shows("tabs-fade-before") {
+            cut.push(width);
+        }
+    }
+    board.close();
+    cx.quit();
+    cut
+}
+
+#[test]
+fn a_held_day_cuts_no_tab() {
+    // Goal: a reader who looks at an earlier day still reads the name of every page. Method: hold
+    // a day, whose dates take the most room, and look for a cut tab at each width.
+    assert_eq!(widths_that_cut_a_tab("board-tabs-day", false), [0_u16; 0]);
+}
+
+#[test]
+fn a_held_day_with_a_range_to_go_forward_to_cuts_no_tab() {
+    // Goal: the same, with both buttons that lead to other ranges in the bar. Method: go back to
+    // the day from a shorter range.
+    assert_eq!(widths_that_cut_a_tab("board-tabs-days", true), [0_u16; 0]);
+}
+
 #[gpui::test]
 fn a_tab_the_bar_cuts_fades_out(cx: &mut TestAppContext) {
     // Goal: a tab cut by a narrow window reads as one more to scroll to, not as a broken name.

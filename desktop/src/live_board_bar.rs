@@ -27,13 +27,18 @@ const WINDOW_BUTTONS_WIDTH: f32 = 84.0;
 /// How much of a tab the bar cuts fades out.
 const TABS_FADE_WIDTH: f32 = 24.0;
 const RANGE_WIDTH_MIN: f32 = 236.0;
+/// Holds the longest usual name of a range that stands without its dates.
+const RANGE_NAME_WIDTH_MIN: f32 = 132.0;
 /// Holds its longest usual word, so a pause moves nothing beside it.
 const FOLLOW_WIDTH_MIN: f32 = 112.0;
+/// The window's width under which the tabs stand a little closer, so they fit beside a range with
+/// its dates.
+const SNUG_WIDTH: f32 = 1450.0;
 /// The window's width under which the tabs stand closer, the range gives its name alone and
 /// Settings its icon, so the tabs still fit beside the time.
-const CLOSE_WIDTH: f32 = 1290.0;
+const CLOSE_WIDTH: f32 = 1380.0;
 /// The window's width under which every control stands closer still.
-const CLOSER_WIDTH: f32 = 1100.0;
+const CLOSER_WIDTH: f32 = 1240.0;
 
 impl LiveDashboard {
     pub(crate) fn board_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -72,6 +77,7 @@ impl LiveDashboard {
         let padding = match self.viewport_size.width {
             _ if self.bar_close() => 5.0,
             width if width < px(CLOSE_WIDTH) => 6.0,
+            width if width < px(SNUG_WIDTH) => 7.0,
             _ => 10.0,
         };
         div()
@@ -104,11 +110,22 @@ impl LiveDashboard {
 
     fn board_time(&self, cx: &mut Context<Self>) -> Div {
         let wide = self.viewport_size.width >= px(CLOSE_WIDTH);
-        let ends = self.board_range_ends().filter(|_| wide);
+        let steps = [Move::Back, Move::Forward]
+            .into_iter()
+            .filter(|step| self.edit().is_none() && self.time_move_leads(*step))
+            .filter(|_| self.board_follows_range());
+        let steps: Vec<_> = steps.map(|step| self.board_move(step, cx)).collect();
+        // A second step takes the room of the dates in a window the tabs fill.
+        let dated = steps.len() < 2 || self.viewport_size.width >= px(SNUG_WIDTH);
+        let ends = self.board_range_ends().filter(|_| wide && dated);
         let picker = self
             .time_picker()
             .h(px(CONTROL_HEIGHT))
-            .when(wide, |picker| picker.min_w(px(RANGE_WIDTH_MIN)))
+            .map(|picker| match (wide, self.bar_close()) {
+                (true, _) => picker.min_w(px(RANGE_WIDTH_MIN)),
+                (false, false) => picker.min_w(px(RANGE_NAME_WIDTH_MIN)),
+                (false, true) => picker,
+            })
             .px(px(self.bar_padding()))
             .gap(px(10.0))
             .rounded(px(6.0))
@@ -132,13 +149,7 @@ impl LiveDashboard {
             .gap(px(4.0))
             // They look like an undo and a redo, so they stand here only once there is one to do,
             // and never while the user arranges the page. The controls past them hold still.
-            .children(
-                [Move::Back, Move::Forward]
-                    .into_iter()
-                    .filter(|step| self.edit().is_none() && self.time_move_leads(*step))
-                    .filter(|_| self.board_follows_range())
-                    .map(|step| self.board_move(step, cx)),
-            )
+            .children(steps)
             .when(self.board_follows_range(), |time| {
                 time.child(self.board_move(Move::Earlier, cx))
                     .child(div().relative().child(picker).children(ranges))
