@@ -22,7 +22,7 @@ flowchart TB
   end
 
   subgraph collector["collector process"]
-    follow["Discovery thread<br/>while opening, reading sensors and writing"]
+    follow["Discovery thread<br/>while opening, waiting, reading sensors and writing"]
     wait["Wait<br/>kevent until the deadline"]
     read["Read every source<br/>into buffers sized at startup"]
     append["Append<br/>the tick's second to the open file"]
@@ -35,10 +35,9 @@ flowchart TB
   procs --> read
   hw --> read
   coal --> read
-  events --> wait
   events --> follow
   follow -->|shared tracker| read
-  events -->|during the PID sweep| read
+  events -->|at the deadline and during the PID sweep| read
 
   append --> open[("Open files")]
   open --> seal
@@ -75,11 +74,11 @@ starts, the report keeps the sample counts and omits the estimate.
 The recorder saves the tracker's first PID listing before any rescan can replace it.
 A [discovery thread](../collector/src/collector/follower.rs) starts before the hardware
 sources open and keeps listening through recording recovery and the first tick. Before
-the thread starts, the recorder [registers the tracker's kqueue and a shutdown pipe
-once](../collector/src/tracker/discovery_wait.rs) on a second kqueue. The thread sleeps
-until either is readable. If a batch leaves notices behind, the next wait returns
-immediately. Closing the pipe stops the thread even when notices are pending, leaving
-them for acquisition. A process that ran before its parent was watched can still go unseen.
+the thread starts, the recorder [registers a control pipe](../collector/src/tracker/discovery_wait.rs)
+on the tracker's kqueue. A byte on the pipe asks discovery to yield the queue to
+acquisition. Closing the pipe stops discovery. In either case discovery first
+handles any process notices returned with the pipe event. A process that ran
+before its parent was watched can still go unseen.
 
 ## One tick
 
@@ -92,12 +91,13 @@ sequenceDiagram
   participant S as seal thread
 
   Note over C: asleep in kevent
-  K-->>C: a process forked
-  C->>K: look for new pids, watch them
-  K-->>C: a process exited
-  C->>K: read final usage if the event fits
-  Note over C: asleep in kevent
+  K-->>D: a process forked
+  D->>K: look for new pids, watch them
+  K-->>D: a process exited
+  D->>K: read final usage if the event fits
   K-->>C: timer: the tick's deadline
+  C->>D: request the process queue
+  C->>K: check for a pending batch and release the queue
   par Reads of the whole Mac
     C->>K: read battery, disks, system readings
     C->>K: read machine, interfaces, IOReport
@@ -119,9 +119,8 @@ sequenceDiagram
   Note over S: once a minute, seal the open files
 ```
 
-The diagram shows ordinary recording. In the private `--trial-events` run, acquisition
-waits on a separate timer so discovery can use the tracker throughout the wait.
-At the deadline, acquisition checks for one pending batch without waiting.
+Ordinary recording and the private `--trial-events` run both give acquisition
+a separate timer so discovery can use the tracker throughout the wait.
 
 The trial writes process events in pages of up to 4,096. The writer stores each
 process identity beside its event, so it can leave building a process table to
@@ -140,9 +139,7 @@ Each tick has an absolute deadline, a whole number of seconds after the run star
 `mach_continuous_time`. That clock keeps counting while the Mac sleeps, so a sleep shows up
 as slipped ticks rather than as a pause in the clock. The collector registers the deadline as
 a kqueue timer and sleeps in `kevent` until it fires. The acquisition thread uses no CPU
-while asleep. The diagnostic writer may still be delivering a report. In ordinary recording
-the same kqueue carries a watch on every process, so a fork, an exec or an exit wakes it early to
-handle that event, and it goes back to sleep until the deadline.
+while asleep. The diagnostic writer may still be delivering a report.
 
 When the deadline fires, the collector takes the tick's clocks and reads, in this order: the
 battery, which it refreshes only once every 60 seconds; the disks; the system readings, such
@@ -169,17 +166,18 @@ readings of one second join on equality.
 
 A fork notice identifies the parent. The recorder has to find the child before it
 disappears. While acquisition reads sensors, reads coalitions or appends a second,
-the discovery thread can handle up to 64 kernel notices at a time. It waits for
-readiness without taking the notices. To take a batch it locks the shared tracker
-and reads without waiting, since acquisition may already have taken that batch.
+the discovery thread takes up to 64 kernel notices directly from the process
+queue. It locks the tracker only after the wait returns, so the writer can
+still look up program names during the wait.
 
-Acquisition holds the tracker while waiting in `kevent` and again while reconciling
-and sweeping the PID list. During the sweep it handles one pending batch after each
+Acquisition holds the queue and tracker while reconciling and sweeping the
+PID list. During the sweep it handles one pending batch after each
 group of up to 32 processes. Both threads use the same event limit, watches, program
 dictionary and scratch space for notices. Events and counts move to the tick
 together. A notice handled after that drain goes to the next tick. The CPU report
 includes both threads' charges at each end of its interval. That keeps discovery
 work during the first append in warmup even when its events reach tick two.
+
 A short job can still escape between observations, including during a single batch
 or group. The [discovery trials](process-discovery.md) distinguish these misses from
 full event lists.
