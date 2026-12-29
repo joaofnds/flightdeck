@@ -104,8 +104,27 @@ impl LiveDashboard {
                 }
                 tab.text_color(rgb(ink::LABEL))
                     .lit_words(Ground::Window)
-                    .on_click(cx.listener(move |page, _, _, cx| page.navigate(route, cx)))
+                    .on_hover(cx.listener(move |page, over: &bool, _, cx| {
+                        if *over {
+                            page.files_ahead(route, cx);
+                        } else {
+                            page.files_ahead_let_go();
+                        }
+                    }))
+                    // The press itself turns the page, as it does on the tabs of Safari and Finder.
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |page, _, _, cx| page.tab_turn_to(route, cx)),
+                    )
+                    .on_click(cx.listener(move |page, _, _, cx| page.tab_turn_to(route, cx)))
             }))
+    }
+
+    /// Turns to the page `route`, which the click a press ends in finds shown.
+    fn tab_turn_to(&mut self, route: &str, cx: &mut Context<Self>) {
+        if self.request.route != route || self.settings.open {
+            self.navigate(route, cx);
+        }
     }
 
     fn board_time(&self, cx: &mut Context<Self>) -> Div {

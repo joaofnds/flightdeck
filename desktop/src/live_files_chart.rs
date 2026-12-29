@@ -418,6 +418,7 @@ impl LiveDashboard {
             }
         } else {
             self.files_chart_read(cx);
+            self.files_ahead_follow(cx);
         }
     }
 
@@ -437,6 +438,7 @@ impl LiveDashboard {
         let placed = self.board_placed();
         if let Some(chart) = &mut self.files_chart {
             chart.window.shown = Some(placed);
+            chart.window.plot_points = chart.window.plot_points_of(&self.request.route);
         }
     }
 
@@ -576,6 +578,7 @@ impl LiveDashboard {
         if let Some(chart) = &mut self.files_chart {
             chart.pending = None;
             chart.work = work::Queue::default();
+            chart.ahead = None;
             chart.read_since_hidden = false;
         }
     }
@@ -715,7 +718,7 @@ impl LiveDashboard {
         }
         let width = self.plots.widest().map(f32::from);
         if let Some(points) = width.and_then(|width| width.round().to_u32()) {
-            chart.window.plot_points = points.max(1);
+            chart.window.plot_drawn(&self.request.route, points.max(1));
         }
 
         let chosen = Chosen::of(&self.request, self.preview.as_ref(), self.hold.as_ref());
@@ -1323,6 +1326,8 @@ pub(super) struct FilesChart {
     panels: Vec<Rc<Panel>>,
     page: Page,
     work: work::Queue,
+    /// The page whose tab the pointer is over, none while it is over none.
+    ahead: Option<work::Ahead>,
     /// Whether a tick of the window found Settings or the list of every process over the charts,
     /// and nothing was read for them since. Their newest second is then as old as that, whatever
     /// the recording goes on to hold.
@@ -1496,9 +1501,27 @@ struct FilesWindow {
     /// The width in points of the widest plot the page drew, by which the charts choose the spans
     /// they read, `PLOT_PIXELS` before a frame measured one.
     plot_points: u32,
+    /// That of each page a frame drew, which the page has again when the user goes back to it, so
+    /// it is read once.
+    plot_points_by_route: BTreeMap<String, u32>,
     /// The charts in view the last time a frame drew any, by their ids.
     shown: Option<BTreeSet<String>>,
     timings: FilesTimings,
+}
+
+impl FilesWindow {
+    /// The width in points of the widest plot of the page `route`, that of the page shown where no
+    /// frame drew it yet.
+    fn plot_points_of(&self, route: &str) -> u32 {
+        let drawn = self.plot_points_by_route.get(route);
+        drawn.copied().unwrap_or(self.plot_points)
+    }
+
+    /// Takes the width in `points` of the widest plot a frame drew of the page `route`.
+    fn plot_drawn(&mut self, route: &str, points: u32) {
+        self.plot_points = points;
+        self.plot_points_by_route.insert(route.to_owned(), points);
+    }
 }
 
 /// Why the charts the files drew may not be current.
@@ -1602,6 +1625,26 @@ impl Page {
         }
     }
 
+    /// A page of the same recording for the next read, which begins from what this one found and
+    /// has read nothing itself.
+    fn following(&self) -> Self {
+        let mut next = Self::new(self.recording.clone());
+        next.too_fine = self.too_fine;
+        next.finer.refused = self.finer.refused;
+        next.board_newest.clone_from(&self.board_newest);
+        next.held.clone_from(&self.held);
+        next.panels_seconds.clone_from(&self.panels_seconds);
+        next.reach_seconds.clone_from(&self.reach_seconds);
+        next.newest_wall_ns = self.newest_wall_ns;
+        next.app_colors.clone_from(&self.app_colors);
+        next.owners.clone_from(&self.owners);
+        next.board.programs.clone_from(&self.board.programs);
+        next.board.processes.clone_from(&self.board.processes);
+        next.led.clone_from(&self.led);
+        next.resumed = self.resumed;
+        next
+    }
+
     fn new(recording: PathBuf) -> Self {
         Self {
             recording,
@@ -1670,11 +1713,13 @@ impl FilesChart {
                 clock: Box::new(SystemTime::now),
                 signal: None,
                 plot_points: PLOT_PIXELS,
+                plot_points_by_route: BTreeMap::new(),
                 shown: None,
                 timings: FilesTimings::new(),
             },
             panels: Vec::new(),
             work: work::Queue::default(),
+            ahead: None,
             covered: false,
             asked: None,
             controls: None,
@@ -1701,6 +1746,7 @@ impl FilesChart {
             self.opening_wake = true;
         }
         self.readers.discard_open_parts();
+        self.ahead = None;
         let mut next = Self::new(recording);
         next.app_colors = self.app_colors.elsewhere();
         next.window.plot_points = self.window.plot_points;
@@ -1727,6 +1773,7 @@ impl FilesChart {
     /// nor the watch that wakes it, and the window opened again gives the page its own.
     fn closed(mut self) -> Self {
         self.work = work::Queue::default();
+        self.ahead = None;
         self.pending = None;
         self.window.signal = None;
         self.watch = None;

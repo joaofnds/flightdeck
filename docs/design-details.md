@@ -127,6 +127,9 @@ This document holds the rules they came down to. Check a page you build or chang
 - Change everything a press or a step asks for in one frame, and hold that frame up to a fifth of a
   second for its readings. A part of the page that catches up a moment later reads as a flash. Have
   the window draw the graphs of that frame too, since those macOS moves reach the screen before it.
+- Turn to a page as the button goes down on its tab, as Safari and Finder do, and read the page from
+  the moment the pointer comes to the tab. A hand takes a tenth of a second or more from one to the
+  other, which is about what the read takes, so the page is there with the press.
 - Name what was picked on the control that picks it in that frame too, however long its readings take,
   and never go back to the name before it.
 - Carry the graphs along with a drag on the strip, one read after another, since the user finds a

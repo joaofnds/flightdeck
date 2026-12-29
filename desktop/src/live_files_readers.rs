@@ -20,12 +20,21 @@ pub(super) struct Readers {
 
 impl Readers {
     pub(super) fn new() -> Self {
-        let opens = OpenFilesDecoded::default();
+        Self::sharing(&OpenFilesDecoded::default())
+    }
+
+    fn sharing(opens: &OpenFilesDecoded) -> Self {
         Self {
-            levels: LevelCaches::sharing(&opens),
-            seconds: Cache::sharing(&opens),
-            owners: Cache::sharing(&opens),
+            levels: LevelCaches::sharing(opens),
+            seconds: Cache::sharing(opens),
+            owners: Cache::sharing(opens),
         }
+    }
+
+    /// The readers of another page of the same recording, which share what these decoded of the
+    /// open files and no other file.
+    pub(super) fn apart(&self) -> Self {
+        Self::sharing(&self.seconds.opens)
     }
 
     /// The readers for the next read, which leaves these empty until it ends.

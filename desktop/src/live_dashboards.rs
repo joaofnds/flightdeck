@@ -144,10 +144,18 @@ impl BoardState {
     /// Shows the dashboard of the page `route` as it was left, and leaves the one shown. A page
     /// without a dashboard changes nothing.
     pub(crate) fn turn_to(&mut self, route: &str) {
+        if Shipped::of(route).is_some() {
+            self.tabs.scroll_to_item(tab_place(route));
+            self.arrange_as(route);
+        }
+    }
+
+    /// Arranges the modules as the dashboard of the page `route` was left, which `turn_to` shows,
+    /// and leaves its tab where it is.
+    pub(crate) fn arrange_as(&mut self, route: &str) {
         let Some(next) = Shipped::of(route) else {
             return;
         };
-        self.tabs.scroll_to_item(tab_place(route));
         if next.route == self.shipped.route {
             return;
         }

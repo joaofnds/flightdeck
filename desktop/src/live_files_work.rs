@@ -21,6 +21,10 @@ use crate::live_graphs::Graphs;
 use crate::live_projection::{AppKeyed, TableListed};
 use crate::live_sensors::SensorsListed;
 
+#[path = "live_files_ahead.rs"]
+mod ahead;
+pub(super) use ahead::Ahead;
+
 /// A failed read rests this many times as long as it took, up to a minute, so an error that lasts
 /// keeps the worker busy about a fiftieth of the time, however often the files change. A read
 /// that fails at once, as before the recorder makes the files, still repeats at every tick.
@@ -248,6 +252,11 @@ impl LiveDashboard {
         if chart.work.rests(&selection, now) {
             return false;
         }
+        // The pointer came to the tab of this page before the press, so its read goes on or ended.
+        if let Some(ahead) = chart.ahead.take_if(|ahead| ahead.answers(&selection)) {
+            chart.work = ahead.queue(cx);
+            return true;
+        }
         self.schedule_page_begin(selection, cx);
         true
     }
@@ -261,17 +270,7 @@ impl LiveDashboard {
         chart.window.starting = crate::live_launch::collector_starts(cx);
         let started = cx.background_executor().now();
         let job = Job::take(chart, Arc::clone(&selection));
-        let owner = Arc::downgrade(&chart.work.owner);
-        let executor = cx.background_executor().clone();
-        // The user waits for it, whatever else keeps the Mac busy.
-        let worker = cx
-            .background_executor()
-            .spawn_with_priority(Priority::High, async move {
-                owner.upgrade()?;
-                let finished = job.run(executor);
-                owner.upgrade().map(|_| finished)
-            });
-        let worker = Rc::new(RefCell::new(worker));
+        let worker = job.begin(cx);
         chart.work.waiting = Some(page_wait(&selection, &worker, cx));
         chart.work.active = Some(Active {
             selection,
@@ -541,32 +540,20 @@ impl Job {
             chart.board_owners_let_go(&selection, now.as_secs());
         }
         chart.opening_wake = false;
-        let mut next = Page::new(chart.recording.clone());
+        let mut next = chart.page.following();
         next.readers = chart.page.readers.lend();
         next.watch = chart.watch.take();
         next.spare = chart.spare.take();
         next.graphs = Arc::clone(&selection.graphs);
         next.placed.clone_from(&selection.placed);
-        next.too_fine = chart.too_fine;
-        next.finer.refused = chart.finer.refused;
-        next.board_newest.clone_from(&chart.board_newest);
         // A graph of the one now singled out draws a line the held charts lack.
-        if selection.singled.as_ref() == chart.app_colors.board_singled() {
-            next.held.clone_from(&chart.held);
+        if selection.singled.as_ref() != chart.app_colors.board_singled() {
+            next.held = None;
         }
         next.inspected.clone_from(&selection.inspected);
-        next.panels_seconds.clone_from(&chart.panels_seconds);
-        next.reach_seconds.clone_from(&chart.reach_seconds);
-        next.newest_wall_ns = chart.newest_wall_ns;
-        next.app_colors.clone_from(&chart.app_colors);
-        next.owners.clone_from(&chart.owners);
         next.board_single_out(selection.singled.as_ref());
-        next.board.programs.clone_from(&chart.board.programs);
-        next.board.processes.clone_from(&chart.board.processes);
         next.programs_asked.clone_from(&selection.programs);
-        next.led.clone_from(&chart.led);
         next.laid = Some(selection.laid);
-        next.resumed = chart.resumed;
         next.range_picked = selection.range_picked;
         next.table_listed.clone_from(&selection.table);
         next.sensors_listed = selection.sensors;
@@ -587,6 +574,21 @@ impl Job {
             signal: chart.window.signal.clone(),
             plot_points: chart.window.plot_points,
         }
+    }
+
+    /// Runs it off the main thread, and gives nothing once its owner is gone.
+    fn begin(self, cx: &Context<LiveDashboard>) -> Worker {
+        let owner = self.owner.clone();
+        let executor = cx.background_executor().clone();
+        // The user waits for it, whatever else keeps the Mac busy.
+        let worker = cx
+            .background_executor()
+            .spawn_with_priority(Priority::High, async move {
+                owner.upgrade()?;
+                let finished = self.run(executor);
+                owner.upgrade().map(|_| finished)
+            });
+        Rc::new(RefCell::new(worker))
     }
 
     pub(super) fn run(self, executor: BackgroundExecutor) -> Finished {
@@ -663,7 +665,10 @@ impl Finished {
 
     fn discard(self, chart: &mut FilesChart) {
         chart.readers = self.page.readers;
-        chart.watch = self.page.watch;
+        // A page read ahead has no watch, and the one shown before it kept its own.
+        if self.page.watch.is_some() {
+            chart.watch = self.page.watch;
+        }
         // The watch reports a changed directory once, and a failed read may have missed files, so
         // the next read takes the whole range. A pointer that moved on needs none of it again.
         let missed = self.directories_changed || self.watched.is_err() || self.read.is_err();
@@ -695,7 +700,11 @@ impl Finished {
         if let Some(panels) = panels {
             chart.panels = panels;
         }
-        let previous = std::mem::replace(&mut chart.page, *self.page);
+        let mut previous = std::mem::replace(&mut chart.page, *self.page);
+        if chart.watch.is_none() {
+            // A page read ahead has none, and the one shown before it kept its own.
+            chart.watch = previous.watch.take();
+        }
         // Charts that rest keep their points, and with them the room for the next read.
         let rested = Arc::ptr_eq(&previous.points, &chart.points);
         if self.read.is_ok() && !rested && previous.shares_points(chart) {
