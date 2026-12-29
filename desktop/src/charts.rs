@@ -19,6 +19,9 @@ pub(crate) mod content;
 #[path = "charts_facts.rs"]
 pub(crate) mod facts;
 
+#[path = "charts_facts_means.rs"]
+pub(crate) mod facts_means;
+
 #[path = "charts_cores.rs"]
 pub(crate) mod cores;
 

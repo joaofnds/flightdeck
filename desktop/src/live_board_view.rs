@@ -572,7 +572,11 @@ impl LiveDashboard {
         index: Option<usize>,
     ) -> Option<f32> {
         if self.board_averages() {
-            return line_mean(panel, line);
+            let mut shown = self.panels.iter();
+            return match shown.find(|shown| std::ptr::eq(Rc::as_ptr(shown), panel)) {
+                Some(shown) => self.panel_means.borrow_mut().mean(shown, line),
+                None => line_mean(panel, line),
+            };
         }
         let name = &panel.lines.get(line)?.name;
         match self.files_board_now(&panel.id, name) {

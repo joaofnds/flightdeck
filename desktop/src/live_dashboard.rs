@@ -1,6 +1,8 @@
+use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crate::charts::facts_means::LineMeans;
 use crate::data::Panel;
 use crate::live_request::Request;
 use gpui::{
@@ -94,11 +96,13 @@ pub struct LiveDashboard {
     pub request: Request,
     /// The dashboards' charts, drawn from the recording's files.
     files_chart: Option<files_chart::FilesChart>,
-    process_reads: Rc<std::cell::RefCell<files_chart::ProcessReads>>,
+    process_reads: Rc<RefCell<files_chart::ProcessReads>>,
     pub panels: Vec<Rc<Panel>>,
     /// The files' panels before zooming. A new read can replace them without changing the
     /// window. Keep only their identities so a range change can free the old readings at once.
     panel_sources: Vec<Weak<Panel>>,
+    /// The means the page says of `panels` where it shows no one second.
+    pub(crate) panel_means: RefCell<LineMeans>,
     presence: Presence,
     /// Why the window cannot follow the files, as when its timers failed to start, shown above
     /// the page.
@@ -253,6 +257,7 @@ impl LiveDashboard {
             process_reads: Rc::default(),
             panels: Vec::with_capacity(8),
             panel_sources: Vec::new(),
+            panel_means: RefCell::default(),
             presence: Presence::Shown,
             error: None,
             settings: crate::live_settings::Settings::default(),
