@@ -49,7 +49,7 @@ impl Page {
     }
 
     fn newest_before(&mut self, second: u64) -> Result<Option<u64>, FilesError> {
-        let reader = self.seconds_reader.get();
+        let reader = self.readers.seconds.get();
         let newest = reader.newest_second(&self.recording, second);
         newest.map_err(FilesError::Read)
     }

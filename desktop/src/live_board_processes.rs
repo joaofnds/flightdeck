@@ -161,7 +161,7 @@ impl FilesChart {
         let questions = TableList::Processes.question_at(second).into_iter();
         let mut points = questions.fold(Points::new(&[]), Points::asking);
         let page = &mut self.page;
-        let reader = page.owners_reader.get();
+        let reader = page.readers.owners.get();
         let seconds = second..second + 1;
         let read = match held.name {
             Some(name) => {

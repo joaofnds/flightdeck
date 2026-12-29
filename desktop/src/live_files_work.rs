@@ -11,11 +11,10 @@ use std::task::Poll;
 use std::time::{Duration, Instant, SystemTime};
 
 use gpui::{BackgroundExecutor, Context, Priority};
-use recording_files::level::Level;
 
 use super::{
-    Chosen, ChosenBy, FilesChart, FilesError, FilesWatch, Laid, LastRead, LiveDashboard,
-    OpenFilesDecoded, Page, Panel, Presence, ProgramsAsked, Reader, ReadingName, Signal,
+    Chosen, ChosenBy, FilesChart, FilesError, FilesWatch, Laid, LastRead, LiveDashboard, Page,
+    Panel, Presence, ProgramsAsked, ReadingName, Signal,
 };
 use crate::charts::condense::Condense;
 use crate::live_graphs::Graphs;
@@ -120,118 +119,6 @@ pub(super) struct Selection {
     /// The App a board's graphs draw apart from every other.
     pub(super) singled: Option<AppKeyed>,
     pub(super) condense: Condense,
-}
-
-/// Keep the published revisions available while the worker owns the reader.
-pub(super) struct Cache {
-    reader: Option<Box<Reader>>,
-    /// What the page's readers decoded of the open files, which each of them keeps in here.
-    opens: OpenFilesDecoded,
-    owner: Option<Weak<()>>,
-    files: u64,
-}
-
-impl Cache {
-    pub(super) fn sharing(opens: &OpenFilesDecoded) -> Self {
-        Self {
-            reader: None,
-            opens: opens.clone(),
-            owner: None,
-            files: 0,
-        }
-    }
-
-    pub(super) fn lend(&mut self) -> Self {
-        self.files = self.files_revision();
-        Self {
-            reader: self.reader.take(),
-            ..Self::sharing(&self.opens)
-        }
-    }
-
-    pub(super) fn beside(&self) -> Reader {
-        Reader::sharing(&self.opens)
-    }
-
-    pub(super) fn files_revision(&self) -> u64 {
-        self.reader
-            .as_deref()
-            .map_or(self.files, Reader::files_revision)
-    }
-
-    pub(super) fn discard_open_parts(&mut self) {
-        if let Some(reader) = &mut self.reader {
-            reader.discard_open_parts();
-        }
-    }
-
-    #[cfg(test)]
-    pub(super) fn files_read(&self) -> u64 {
-        self.reader.as_deref().map_or(0, Reader::files_read)
-    }
-
-    pub(super) fn get(&mut self) -> &mut Reader {
-        let reader = self
-            .reader
-            .get_or_insert_with(|| Box::new(Reader::sharing(&self.opens)));
-        if let Some(owner) = self.owner.take() {
-            reader.cancel_with(owner);
-        }
-        reader
-    }
-}
-
-/// A reader for each level the charts read, since a reader keeps the files of its last read alone.
-/// A range shown again, or moved, then finds what was decoded for it, whatever other level the
-/// charts read in between.
-pub(super) struct LevelCaches([Cache; Level::ALL.len()]);
-
-impl LevelCaches {
-    pub(super) fn sharing(opens: &OpenFilesDecoded) -> Self {
-        Self(Level::ALL.map(|_| Cache::sharing(opens)))
-    }
-
-    pub(super) fn lend(&mut self) -> Self {
-        Self(self.0.each_mut().map(Cache::lend))
-    }
-
-    fn owned_by(&mut self, owner: &Weak<()>) {
-        for cache in &mut self.0 {
-            cache.owner = Some(owner.clone());
-        }
-    }
-
-    pub(super) fn beside(&self) -> Reader {
-        self.0[0].beside()
-    }
-
-    pub(super) fn files_revision(&self, level: Level) -> u64 {
-        self.0[level_index(level)].files_revision()
-    }
-
-    pub(super) fn discard_open_parts(&mut self) {
-        for cache in &mut self.0 {
-            cache.discard_open_parts();
-        }
-    }
-
-    #[cfg(test)]
-    pub(super) fn files_read(&self) -> u64 {
-        self.0.iter().map(Cache::files_read).sum()
-    }
-
-    pub(super) fn get(&mut self, level: Level) -> &mut Reader {
-        self.0[level_index(level)].get()
-    }
-}
-
-/// The place of `level` among `Level::ALL`.
-fn level_index(level: Level) -> usize {
-    let index = Level::ALL.into_iter().position(|each| each == level);
-    let Some(index) = index else {
-        unreachable!("every level is among them all");
-    };
-    index
 }
 
 pub(super) struct Job {
@@ -655,9 +542,7 @@ impl Job {
         }
         chart.opening_wake = false;
         let mut next = Page::new(chart.recording.clone());
-        next.readers = chart.readers.lend();
-        next.seconds_reader = chart.seconds_reader.lend();
-        next.owners_reader = chart.owners_reader.lend();
+        next.readers = chart.page.readers.lend();
         next.watch = chart.watch.take();
         next.spare = chart.spare.take();
         next.graphs = Arc::clone(&selection.graphs);
@@ -714,9 +599,7 @@ impl Job {
             unreachable!("the preceding read finished");
         };
         let mut chart = FilesChart::with_page(*self.page);
-        chart.readers.owned_by(&self.owner);
-        chart.seconds_reader.owner = Some(self.owner.clone());
-        chart.owners_reader.owner = Some(self.owner);
+        chart.readers.owned_by(self.owner);
         chart.window.signal = self.signal;
         chart.window.plot_points = self.plot_points;
         chart.window.shown = self.shown;
@@ -779,8 +662,6 @@ impl Finished {
 
     fn discard(self, chart: &mut FilesChart) {
         chart.readers = self.page.readers;
-        chart.seconds_reader = self.page.seconds_reader;
-        chart.owners_reader = self.page.owners_reader;
         chart.watch = self.page.watch;
         // The watch reports a changed directory once, and a failed read may have missed files, so
         // the next read takes the whole range. A pointer that moved on needs none of it again.

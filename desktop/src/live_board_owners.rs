@@ -271,7 +271,7 @@ impl FilesChart {
             let page = &mut self.page;
             let margin = margin.next_multiple_of(ranked.level.span_seconds());
             let first = ranked.seconds.start.saturating_sub(margin);
-            let read = page.owners_reader.get().read_at(
+            let read = page.readers.owners.get().read_at(
                 &page.recording,
                 first..ranked.seconds.end,
                 ranked.level,

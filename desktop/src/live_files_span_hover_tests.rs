@@ -275,7 +275,7 @@ fn a_range_shown_again_opens_none_of_its_files_again(cx: &mut TestAppContext) {
         context.run_until_parked();
         page.read_with(&context, |page, _| {
             let chart = page.files_chart_shown().unwrap();
-            (chart.points.level(), chart.readers.files_read())
+            (chart.points.level(), chart.readers.levels.files_read())
         })
     };
     let (hour, _) = show(1);

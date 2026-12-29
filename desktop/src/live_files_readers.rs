@@ -1,0 +1,169 @@
+//! The readers of the recording's files behind a page. Each keeps the files of its last read
+//! decoded, so what the user looks at again is not decoded again.
+use std::sync::Weak;
+
+use recording_files::level::Level;
+
+use super::{OpenFilesDecoded, Reader};
+
+/// The readers of one page.
+pub(super) struct Readers {
+    /// Read the charts.
+    pub(super) levels: LevelCaches,
+    /// Reads exact seconds for the readouts when a chart uses summaries or a second is chosen,
+    /// without evicting the charts' cached files.
+    pub(super) seconds: Cache,
+    /// Ranks whom the board's graphs that ask for themselves draw apart, over longer spans than
+    /// the charts' own readers keep.
+    pub(super) owners: Cache,
+}
+
+impl Readers {
+    pub(super) fn new() -> Self {
+        let opens = OpenFilesDecoded::default();
+        Self {
+            levels: LevelCaches::sharing(&opens),
+            seconds: Cache::sharing(&opens),
+            owners: Cache::sharing(&opens),
+        }
+    }
+
+    /// The readers for the next read, which leaves these empty until it ends.
+    pub(super) fn lend(&mut self) -> Self {
+        Self {
+            levels: self.levels.lend(),
+            seconds: self.seconds.lend(),
+            owners: self.owners.lend(),
+        }
+    }
+
+    pub(super) fn owned_by(&mut self, owner: Weak<()>) {
+        self.levels.owned_by(&owner);
+        self.seconds.owner = Some(owner.clone());
+        self.owners.owner = Some(owner);
+    }
+
+    /// A reader that shares what these decoded of the open files and no other file.
+    pub(super) fn beside(&self) -> Reader {
+        self.seconds.beside()
+    }
+
+    pub(super) fn discard_open_parts(&mut self) {
+        self.levels.discard_open_parts();
+        self.seconds.discard_open_parts();
+        self.owners.discard_open_parts();
+    }
+
+    #[cfg(test)]
+    pub(super) fn files_read(&self) -> u64 {
+        self.levels.files_read() + self.seconds.files_read() + self.owners.files_read()
+    }
+}
+
+/// Keep the published revisions available while the worker owns the reader.
+pub(super) struct Cache {
+    reader: Option<Box<Reader>>,
+    /// What the page's readers decoded of the open files, which each of them keeps in here.
+    opens: OpenFilesDecoded,
+    owner: Option<Weak<()>>,
+    files: u64,
+}
+
+impl Cache {
+    fn sharing(opens: &OpenFilesDecoded) -> Self {
+        Self {
+            reader: None,
+            opens: opens.clone(),
+            owner: None,
+            files: 0,
+        }
+    }
+
+    fn lend(&mut self) -> Self {
+        self.files = self.files_revision();
+        Self {
+            reader: self.reader.take(),
+            ..Self::sharing(&self.opens)
+        }
+    }
+
+    fn beside(&self) -> Reader {
+        Reader::sharing(&self.opens)
+    }
+
+    pub(super) fn files_revision(&self) -> u64 {
+        self.reader
+            .as_deref()
+            .map_or(self.files, Reader::files_revision)
+    }
+
+    fn discard_open_parts(&mut self) {
+        if let Some(reader) = &mut self.reader {
+            reader.discard_open_parts();
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn files_read(&self) -> u64 {
+        self.reader.as_deref().map_or(0, Reader::files_read)
+    }
+
+    pub(super) fn get(&mut self) -> &mut Reader {
+        let reader = self
+            .reader
+            .get_or_insert_with(|| Box::new(Reader::sharing(&self.opens)));
+        if let Some(owner) = self.owner.take() {
+            reader.cancel_with(owner);
+        }
+        reader
+    }
+}
+
+/// A reader for each level the charts read, since a reader keeps the files of its last read alone.
+/// A range shown again, or moved, then finds what was decoded for it, whatever other level the
+/// charts read in between.
+pub(super) struct LevelCaches([Cache; Level::ALL.len()]);
+
+impl LevelCaches {
+    fn sharing(opens: &OpenFilesDecoded) -> Self {
+        Self(Level::ALL.map(|_| Cache::sharing(opens)))
+    }
+
+    fn lend(&mut self) -> Self {
+        Self(self.0.each_mut().map(Cache::lend))
+    }
+
+    fn owned_by(&mut self, owner: &Weak<()>) {
+        for cache in &mut self.0 {
+            cache.owner = Some(owner.clone());
+        }
+    }
+
+    pub(super) fn files_revision(&self, level: Level) -> u64 {
+        self.0[level_index(level)].files_revision()
+    }
+
+    fn discard_open_parts(&mut self) {
+        for cache in &mut self.0 {
+            cache.discard_open_parts();
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn files_read(&self) -> u64 {
+        self.0.iter().map(Cache::files_read).sum()
+    }
+
+    pub(super) fn get(&mut self, level: Level) -> &mut Reader {
+        self.0[level_index(level)].get()
+    }
+}
+
+/// The place of `level` among `Level::ALL`.
+fn level_index(level: Level) -> usize {
+    let index = Level::ALL.into_iter().position(|each| each == level);
+    let Some(index) = index else {
+        unreachable!("every level is among them all");
+    };
+    index
+}

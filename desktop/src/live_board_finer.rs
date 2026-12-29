@@ -88,7 +88,7 @@ impl FilesChart {
         let mut points = questions.fold(Points::new(&lines), Points::asking);
 
         let page = &mut self.page;
-        page.readers.get(level).read_at(
+        page.readers.levels.get(level).read_at(
             &page.recording,
             reached(seconds, now_second),
             level,

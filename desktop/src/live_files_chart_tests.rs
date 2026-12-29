@@ -1384,7 +1384,7 @@ fn a_readout_of_a_point_that_spans_ten_minutes_reads_its_newest_minute() {
     );
 
     assert_eq!(read, Ok(true));
-    assert_eq!(chart.seconds_reader.files_read(), 1);
+    assert_eq!(chart.readers.seconds.files_read(), 1);
     assert_eq!(chart.newest_wall_ns, Some((MORNING + 29 * 60) * SECOND_NS));
 }
 
@@ -1430,7 +1430,7 @@ fn a_hovered_read_of_spans_finds_the_newest_reading_in_the_newest_minute() {
     );
 
     assert_eq!(read, Ok(true));
-    assert_eq!(chart.seconds_reader.files_read(), 2);
+    assert_eq!(chart.readers.seconds.files_read(), 2);
     assert_eq!(chart.newest_wall_ns, Some((MORNING + 19 * 60) * SECOND_NS));
 }
 
@@ -1451,7 +1451,7 @@ fn every_dashboard_opens_each_file_once_for_its_charts(cx: &mut TestAppContext) 
         tick_and_read(cx, &page);
         let files = page.read_with(cx, |page, _| {
             page.files_chart_shown()
-                .map(|chart| chart.readers.files_read())
+                .map(|chart| chart.readers.levels.files_read())
         });
         (shipped.route, files)
     });
@@ -1634,19 +1634,19 @@ fn a_dashboard_reuses_its_sealed_minutes_after_layout_and_scroll() {
     let now = wall_second(MORNING + 121 + NEWEST_TRAIL_SECONDS);
     let chosen = newest_chosen();
     chart.read(range, now, &chosen).unwrap();
-    assert_eq!(chart.readers.files_read(), 3);
+    assert_eq!(chart.readers.levels.files_read(), 3);
     let surge = line_drawn(&chart, "board-disk", "Surge");
     assert_eq!(surge.last(), Some(&Some(2.0)));
 
     chart.window.shown = Some(["board-cpu".into()].into());
     chart.read(range, now, &chosen).unwrap();
     assert_eq!(whole_mac_drawn(&chart).last(), Some(&Some(37.5)));
-    assert_eq!(chart.readers.files_read(), 3);
+    assert_eq!(chart.readers.levels.files_read(), 3);
 
     chart.window.shown = Some(["board-disk".into()].into());
     chart.read(range, now, &chosen).unwrap();
     assert_eq!(line_drawn(&chart, "board-disk", "Surge"), surge);
-    assert_eq!(chart.readers.files_read(), 3);
+    assert_eq!(chart.readers.levels.files_read(), 3);
 }
 
 #[test]
@@ -2144,15 +2144,15 @@ fn the_readers_of_a_page_decode_the_open_minute_once() {
             .unwrap();
         points.count()
     };
-    let whole = read(page.readers.get(Level::Second));
+    let whole = read(page.readers.levels.get(Level::Second));
     open_file_damage(&path);
     let mut lent = page.readers.lend();
 
     let counts = [
-        lent.get(Level::Second),
-        page.readers.get(Level::Second),
-        page.seconds_reader.get(),
-        page.owners_reader.get(),
+        lent.levels.get(Level::Second),
+        page.readers.levels.get(Level::Second),
+        page.readers.seconds.get(),
+        page.readers.owners.get(),
     ]
     .map(read);
 
@@ -2504,8 +2504,6 @@ fn files_read(cx: &mut TestAppContext, page: &Entity<LiveDashboard>) -> u64 {
 /// The files every reader of `chart` has opened, for its charts, readouts and tables.
 pub(super) fn page_files_read(chart: &FilesChart) -> u64 {
     chart.readers.files_read()
-        + chart.seconds_reader.files_read()
-        + chart.owners_reader.files_read()
 }
 
 /// Why the chart `page` drew from the files may not be current.
@@ -2617,7 +2615,7 @@ fn closing_before_dispatch_cancels_the_page_without_reading_or_starting_a_watch(
         page.files_window_state().unwrap()
     });
     cx.run_until_parked();
-    assert_eq!(closed.readers.files_read(), 0);
+    assert_eq!(closed.readers.levels.files_read(), 0);
     assert!(closed.watch.is_none());
     assert_eq!(
         signaled.recv_timeout(WAIT),

@@ -48,6 +48,7 @@ use board_rest::BoardRest;
 pub(super) use inspection::ProcessReads;
 pub(crate) use inspection::Wanted;
 use pending::{PageControls, Pending};
+use readers::Readers;
 use resumed::Resumed;
 use timings::{FilesTiming, FilesTimings};
 use watch::{FilesWatch, Signal};
@@ -144,6 +145,8 @@ mod let_go_tests;
 mod open_tests;
 #[path = "live_page_pending.rs"]
 mod pending;
+#[path = "live_files_readers.rs"]
+mod readers;
 #[cfg(test)]
 #[path = "live_files_recordings_tests.rs"]
 mod recordings;
@@ -1361,7 +1364,7 @@ pub(super) struct Page {
     /// Only the previous page's empty buffers can go to the worker. The
     /// published points must stay readable until a completed request replaces them.
     spare: Option<Box<Points>>,
-    readers: work::LevelCaches,
+    readers: Readers,
     /// What the page's board draws.
     graphs: Arc<Graphs>,
     /// Those of `graphs` that stand on the board, in view or not.
@@ -1424,9 +1427,6 @@ pub(super) struct Page {
     highest_kept_from: Option<u64>,
     latest_name: Option<ReadingName>,
     latest_values: Vec<(Line, Option<f32>)>,
-    /// Read exact seconds for the readouts when a chart uses summaries
-    /// or a second is chosen, without evicting the charts' cached files.
-    seconds_reader: work::Cache,
     /// The chosen second, or where the charts read spans the seconds of their newest point. Unused
     /// where the charts read seconds and no second is chosen, since `points` then hold them.
     seconds: Points,
@@ -1434,8 +1434,6 @@ pub(super) struct Page {
     app_colors: AppColors,
     /// Whom the board's graphs that ask for themselves draw apart.
     owners: BoardOwners,
-    /// Ranks them, apart from the charts' own reader, which keeps finer spans.
-    owners_reader: work::Cache,
     /// The wall seconds the charts of the last read show, empty before it.
     panels_seconds: std::ops::Range<u64>,
     /// Those and the seconds past them the plots draw from.
@@ -1602,11 +1600,10 @@ impl Page {
     }
 
     fn new(recording: PathBuf) -> Self {
-        let opens = OpenFilesDecoded::default();
         Self {
             recording,
             spare: None,
-            readers: work::LevelCaches::sharing(&opens),
+            readers: Readers::new(),
             graphs: Arc::clone(&shipped().graphs),
             placed: shipped().placed(),
             retention_seconds: None,
@@ -1633,13 +1630,11 @@ impl Page {
             latest_values: Vec::new(),
             app_colors: AppColors::default(),
             owners: BoardOwners::default(),
-            owners_reader: work::Cache::sharing(&opens),
             panels_seconds: 0..0,
             reach_seconds: 0..0,
             laid: None,
             resumed: None,
             range_picked: None,
-            seconds_reader: work::Cache::sharing(&opens),
             seconds: Points::new(&readout_lines()),
             summary: None,
             board: BoardTables::default(),
@@ -1702,8 +1697,6 @@ impl FilesChart {
             self.opening_wake = true;
         }
         self.readers.discard_open_parts();
-        self.seconds_reader.discard_open_parts();
-        self.owners_reader.discard_open_parts();
         let mut next = Self::new(recording);
         next.app_colors = self.app_colors.elsewhere();
         next.window.plot_points = self.window.plot_points;
@@ -1754,8 +1747,8 @@ impl FilesChart {
     fn coverage_inputs(&self) -> (Option<u64>, u64, u64) {
         (
             self.kept_from,
-            self.readers.files_revision(self.points.level()),
-            self.seconds_reader.files_revision(),
+            self.readers.levels.files_revision(self.points.level()),
+            self.readers.seconds.files_revision(),
         )
     }
 
@@ -1930,7 +1923,7 @@ impl FilesChart {
         let page = &mut self.page;
         let mut lookup = chart.peak_request(&page.points);
         if let Some(exact) = &mut lookup {
-            let reader = page.seconds_reader.get();
+            let reader = page.readers.seconds.get();
             reader.read_at(&page.recording, seconds.clone(), Level::Second, exact)?;
             // The charts draw ten seconds a point over the longer of these ranges, so no read
             // before this one asked for their seconds.
@@ -1961,7 +1954,7 @@ impl FilesChart {
         // The oldest go first, so where the last second has gone they all have.
         let last = seconds.end - 1..seconds.end;
         let mut points = Points::new(&[]);
-        let reader = page.seconds_reader.get();
+        let reader = page.readers.seconds.get();
         reader.read_seconds(&page.recording, last.clone(), &mut points)?;
         Ok(points.let_go_until(&last))
     }
@@ -2010,7 +2003,7 @@ impl FilesChart {
             }
             let mut exact =
                 chart.map_or_else(|| Points::new(&lines), |chart| chart.request(&lines));
-            let reader = page.seconds_reader.get();
+            let reader = page.readers.seconds.get();
             reader
                 .read_seconds(&page.recording, edge.clone(), &mut exact)
                 .map_err(FilesError::Read)?;
@@ -2132,7 +2125,8 @@ impl FilesChart {
 
         let newest = self
             .page
-            .seconds_reader
+            .readers
+            .seconds
             .get()
             .newest_second(&self.page.recording, now_second + 1)
             .map_err(FilesError::Read)?;
@@ -2345,6 +2339,7 @@ impl FilesChart {
             unreachable!("only this page holds the points it prepared");
         };
         page.readers
+            .levels
             .get(level)
             .read_at(&page.recording, reached(seconds, now_second), level, points)
             .map_err(FilesError::Read)?;
@@ -2381,7 +2376,7 @@ impl FilesChart {
         points_holding(&mut page.seconds, wanted);
         let newest_minute = ((seconds.end - 1) / 60 * 60).max(seconds.start);
 
-        let reader = page.seconds_reader.get();
+        let reader = page.readers.seconds.get();
         reader
             .read_seconds(
                 &page.recording,
@@ -2413,7 +2408,7 @@ impl FilesChart {
         points_holding(&mut page.seconds, wanted);
 
         let named = (chosen, page.read_name);
-        let reader = page.seconds_reader.get();
+        let reader = page.readers.seconds.get();
         read_second_or_span(reader, &page.recording, named, &mut page.seconds)
             .map_err(FilesError::Read)
     }

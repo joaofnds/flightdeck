@@ -395,7 +395,7 @@ impl Page {
         named: (u64, Option<ReadingName>),
         points: &mut Points,
     ) -> Result<(), ReadError> {
-        read_second_or_span(self.seconds_reader.get(), &self.recording, named, points)
+        read_second_or_span(self.readers.seconds.get(), &self.recording, named, points)
     }
 }
 

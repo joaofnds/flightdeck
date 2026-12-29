@@ -1120,7 +1120,7 @@ fn charts_files_read(page: &Entity<LiveDashboard>, context: &VisualTestContext) 
         let Some(chart) = &page.files_chart else {
             unreachable!("the page draws its charts from the files");
         };
-        chart.readers.files_read()
+        chart.readers.levels.files_read()
     })
 }
 
