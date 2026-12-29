@@ -24,7 +24,7 @@ const WEEK_DAYS: usize = 7;
 /// How far before the day the first read reaches, so what began before it is found whole.
 const BEFORE_DAY: u64 = 4 * 3_600;
 
-/// How long after its last second a count is still of now. One is made each minute.
+/// How long after the last minute recorded a count is still of now. One is made each minute.
 const LATELY_SECONDS: u64 = 5 * 60;
 
 /// The time over which the page counts.
@@ -91,8 +91,8 @@ pub(crate) struct Counted {
     happened: Vec<Happening>,
     /// The second from which on `happened` leaves nothing out.
     from: u64,
-    /// The second the count ends with.
-    end: u64,
+    /// Where the last minute somebody recorded ends.
+    recorded_end: u64,
     /// Nothing before the whole week was read, since until then no beginning is known.
     still_going: Vec<Lasting>,
     outgrowing: Option<Outgrowing>,
@@ -161,7 +161,7 @@ impl RepeatsState {
 
     fn counted_lately(&self, newest: u64) -> Option<&Counted> {
         let counted = self.counted.as_deref()?;
-        (counted.end + LATELY_SECONDS >= newest).then_some(counted)
+        (counted.recorded_end + LATELY_SECONDS >= newest).then_some(counted)
     }
 
     /// Whether the last read failed.
@@ -186,7 +186,7 @@ fn count(week: &Week, whole: bool) -> Counted {
             happened(&week.lines(), &seconds)
         },
         from: if whole { 0 } else { end.saturating_sub(DAY) },
-        end,
+        recorded_end: week.recorded().last().map_or(0, |last| last.end),
         outgrowing: outgrowing(week, &still_going),
         still_going,
     }
@@ -333,13 +333,11 @@ impl LiveDashboard {
     /// others.
     fn repeats_keep(&mut self, counted: Counted) {
         let state = &self.board.repeats;
-        let lately = state.counted_lately(counted.end);
+        let lately = state.counted_lately(counted.recorded_end);
         let first = lately.is_none_or(|last| last.week.is_none());
-        let appeared = first || lately.is_none_or(|last| last.outgrowing.is_none());
         // Nothing turns under its reader but the page they just opened, nor over one they hold.
         let unread = !self.simple_shown() || (first && self.charts_follow_newest());
-        let turns = counted.outgrowing.is_some() && appeared && unread;
-        if turns && !self.board.part_picked {
+        if counted.outgrowing.is_some() && unread && !self.board.part_picked {
             self.board.part = Part::Memory;
         }
         self.board.repeats.counted = Some(Rc::new(counted));
@@ -349,7 +347,18 @@ impl LiveDashboard {
     /// Shows `week` as if the files had it.
     #[cfg(test)]
     pub(crate) fn repeats_given(&mut self, week: Week, cx: &mut Context<Self>) {
-        let counted = count(&week, true);
+        self.repeats_given_of((week, true), cx);
+    }
+
+    /// Shows the last day of `week` as if the days before it were yet to be read.
+    #[cfg(test)]
+    pub(crate) fn repeats_given_day(&mut self, week: Week, cx: &mut Context<Self>) {
+        self.repeats_given_of((week, false), cx);
+    }
+
+    #[cfg(test)]
+    fn repeats_given_of(&mut self, (week, whole): (Week, bool), cx: &mut Context<Self>) {
+        let counted = count(&week, whole);
         self.board.repeats.week = week;
         self.repeats_keep(counted);
         cx.notify();

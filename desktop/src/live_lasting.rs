@@ -19,13 +19,10 @@ const LASTING_MINUTES_MIN: usize = 6 * 60;
 const CORES_BUSY: f32 = 0.8;
 /// The cores from which it keeps more than one busy.
 const CORES_SEVERAL: f32 = 1.5;
-/// The longest pause in which it still does, and in which a missing reading of memory is taken for
-/// the one before it.
+/// The longest pause in which it still does.
 const PAUSE_MINUTES_MAX: usize = 5;
 /// The minutes at rest after which it no longer does.
 const ENDED_MINUTES: usize = 1;
-/// How far the newest minute recorded may lie behind the newest there is.
-const LATE_SECONDS_MAX: u64 = 5 * MINUTE;
 /// One minute in this many may be a pause.
 const PAUSE_SHARE: usize = 20;
 
@@ -33,22 +30,11 @@ const PAUSE_SHARE: usize = 20;
 /// eighth of a small Mac is what a browser takes over a day.
 const GROWTH_SHARE: f32 = 1.0 / 8.0;
 const GROWTH_GIGABYTES: f32 = 4.0;
-/// How far memory may fall back and still be growing, in gigabytes and as a part of what it is.
-const FALL_GIGABYTES: f32 = 1.0;
-const FALL_SHARE: f32 = 0.1;
-/// The parts of the growth between which its pace is taken, to date its beginning by. Under the
-/// first it cannot be told from a level that moves a little.
-const PACE_SHARES: [f32; 2] = [0.1, 0.3];
-/// How near the first minute read a climb begins of which nobody saw the beginning.
-const UNSEEN_MINUTES_MAX: usize = 30;
-/// The part of the growth each quarter of the time adds at least. One jump leaves a quarter
-/// without.
-const QUARTER_SHARE: f32 = 0.08;
-/// The newest part of the time, one minute in this many, which adds at least this share of the
-/// growth. A climb that is over adds nothing to it.
-const NEWEST_MINUTES: usize = 10;
-const NEWEST_SHARE: f32 = 0.025;
-const QUARTERS: usize = 4;
+/// The recorded minutes whose least memory is compared with that of as many before them. A climb
+/// that rests for an hour or two goes on.
+const STEP_MINUTES: usize = 3 * 60;
+/// How many gigabytes more that has to be. A level moves by less.
+const STEP_GIGABYTES: f32 = 0.1;
 
 /// The most readings of its graph.
 const GRAPH_SPANS: u64 = 95;
@@ -73,7 +59,7 @@ pub(crate) struct Lasting {
     pub(crate) seconds: Range<u64>,
     /// The time of it somebody recorded, which leaves out what the Mac slept.
     pub(crate) recorded_seconds: u64,
-    /// Whether it was going before the first minute anybody read it in.
+    /// Whether nobody read it before, so it may have begun earlier.
     pub(crate) began_before: bool,
     /// What it read over equal parts of those seconds, none where nobody recorded.
     pub(crate) graph: Vec<Option<f32>>,
@@ -91,38 +77,56 @@ pub(crate) struct Outgrowing {
 /// What is still going at the end of `week`, the memory first and the most of each before the
 /// less.
 pub(crate) fn still_going(week: &Week) -> Vec<Lasting> {
-    let mut going = Vec::new();
-    if let Some(installed) = week.newest(|hour| &hour.memory_all) {
-        let growth_min = (installed * GROWTH_SHARE).max(GROWTH_GIGABYTES);
-        week.each_app(Did::Memory, growth_min, |app, reads| {
-            let Some((start, began_before)) = growing(reads, growth_min) else {
-                return;
-            };
-            let gigabytes = reads.last().map_or(0.0, |last| last.value);
-            let keeps = Keeps::Taking { gigabytes };
-            going.push(Lasting::of(app, keeps, &reads[start..], began_before));
-        });
-    }
-    if let Some(cores) = week.newest(|hour| &hour.cores) {
-        let busy_min = CORES_BUSY * 100.0 / cores;
-        week.each_app(Did::Processor, busy_min, |app, reads| {
-            let Some(start) = busy(reads, busy_min) else {
-                return;
-            };
-            let busy: Vec<f32> = reads[start..].iter().map(|read| read.value).collect();
-            let percent = mean(&busy);
-            let keeps = Keeps::Busy {
-                cores: percent * cores / 100.0,
-                percent,
-            };
-            going.push(Lasting::of(app, keeps, &reads[start..], start == 0));
-        });
-    }
-    // A recorder that stopped leaves the newest minute hours behind.
-    let newest = week.seconds().end.saturating_sub(LATE_SECONDS_MAX);
-    going.retain(|lasting| lasting.seconds.end >= newest);
-    going.sort_by(|left, right| right.order().total_cmp(&left.order()));
+    let mut going = taking(week);
+    going.extend(keeping_busy(week));
     going
+}
+
+/// The Apps that keep taking memory, the one that holds most first.
+fn taking(week: &Week) -> Vec<Lasting> {
+    let Some(installed) = week.newest(|hour| &hour.memory_all) else {
+        return Vec::new();
+    };
+    let growth_min = (installed * GROWTH_SHARE).max(GROWTH_GIGABYTES);
+    let mut taking = Vec::new();
+    week.each_app(Did::Memory, growth_min, |app, reads| {
+        let Some((start, began_before)) = growing(reads, growth_min) else {
+            return;
+        };
+        let gigabytes = reads.last().map_or(0.0, |last| last.value);
+        let keeps = Keeps::Taking { gigabytes };
+        let lasting = Lasting::of(app, keeps, &reads[start..], began_before);
+        taking.push((gigabytes, lasting));
+    });
+    most_first(taking)
+}
+
+/// The Apps that keep the processor busy, the one that takes most first.
+fn keeping_busy(week: &Week) -> Vec<Lasting> {
+    let Some(cores) = week.newest(|hour| &hour.cores) else {
+        return Vec::new();
+    };
+    let busy_min = CORES_BUSY * 100.0 / cores;
+    let mut keeping = Vec::new();
+    week.each_app(Did::Processor, busy_min, |app, reads| {
+        let Some(start) = busy(reads, busy_min) else {
+            return;
+        };
+        let busy: Vec<f32> = reads[start..].iter().map(|read| read.value).collect();
+        let percent = mean(&busy);
+        let keeps = Keeps::Busy {
+            cores: percent * cores / 100.0,
+            percent,
+        };
+        let lasting = Lasting::of(app, keeps, &reads[start..], start == 0);
+        keeping.push((percent, lasting));
+    });
+    most_first(keeping)
+}
+
+fn most_first(mut read: Vec<(f32, Lasting)>) -> Vec<Lasting> {
+    read.sort_by(|(left, _), (right, _)| right.total_cmp(left));
+    read.into_iter().map(|(_, lasting)| lasting).collect()
 }
 
 /// The first of `going`, what is still going in `week`, where it holds more memory than all other
@@ -166,70 +170,36 @@ fn busy(reads: &[LineStretch], busy_min: f32) -> Option<usize> {
     lasts(reads, start).then_some(start)
 }
 
-/// The first of `reads` from which on an App took at least `growth_min` more gigabytes, a part of
-/// them in each quarter of the time and in the newest of it, and whether it was growing before
-/// anybody read it. None where that is not for hours.
+/// The first of `reads` from which on an App took at least `growth_min` more gigabytes, holding
+/// more in each step of the time than in the one before, and whether nobody read it before that
+/// step. None where that is not for hours or it is over.
 fn growing(reads: &[LineStretch], growth_min: f32) -> Option<(usize, bool)> {
-    let held = held(reads);
-    let now = *held.last()?;
-    let fall_max = (now * FALL_SHARE).max(FALL_GIGABYTES);
-    if reads.last()?.value < now - fall_max {
-        return None;
-    }
-    let mut least = now;
-    let mut first = held.len();
-    for (index, value) in held.iter().enumerate().rev() {
-        if *value == 0.0 || *value > least + fall_max {
+    let now = reads.last()?.value;
+    let mut lowest = now;
+    let mut start = reads.len();
+    let mut before = reads;
+    for step in reads.rchunks(STEP_MINUTES) {
+        let Some((place, held)) = least(step) else {
+            break;
+        };
+        if held + STEP_GIGABYTES > lowest {
             break;
         }
-        least = least.min(*value);
-        first = index;
-    }
-    let growth = now - least;
-    if growth < growth_min {
-        return None;
+        before = &before[..before.len() - step.len()];
+        start = before.len() + place;
+        lowest = held;
     }
 
-    let [slow, fast] = PACE_SHARES.map(|share| {
-        let reached = least + growth * share;
-        let index = held.iter().rposition(|value| *value <= reached);
-        index.unwrap_or(first).max(first)
-    });
-    // At the pace it went from the first share to the second, it took half as long to reach the
-    // first. That rounds down.
-    let mut start = slow.saturating_sub((fast - slow) / 2).max(first);
-    // An App first read with little memory started then.
-    let seen = first > 0 && held[first] < FALL_GIGABYTES;
-    let began_before = !seen && start - first <= UNSEEN_MINUTES_MAX;
-    if began_before {
-        start = first;
-    }
-    let grew = lasts(reads, start) && grew_throughout(&held[start..], growth);
-    grew.then_some((start, began_before))
+    let grew = now - lowest >= growth_min && lasts(reads, start);
+    grew.then(|| (start, least(before).is_none()))
 }
 
-/// Whether `held` took a part of `growth` in each quarter of its time, and in the newest of it.
-fn grew_throughout(held: &[f32], growth: f32) -> bool {
-    let quarters = held.chunks(held.len().div_ceil(QUARTERS));
-    let means: Vec<f32> = quarters.map(mean).collect();
-    assert_eq!(means.len(), QUARTERS);
-    let grows = |pair: &[f32]| pair[1] - pair[0] >= growth * QUARTER_SHARE;
-    // Rounds up, so there is always a newest part.
-    let newest = held.len().div_ceil(NEWEST_MINUTES);
-    let added = held[held.len() - 1] - held[held.len() - newest];
-    means.windows(2).all(grows) && added >= growth * NEWEST_SHARE
-}
-
-/// What an App held in each of `reads`, that of the minutes before where it read less for no longer
-/// than a pause. After the recorder starts again, macOS's own programs have no memory for a moment,
-/// which would otherwise look like all of it given back.
-fn held(reads: &[LineStretch]) -> Vec<f32> {
-    let indexes = 0..reads.len();
-    let held = indexes.map(|index| {
-        let before = &reads[index.saturating_sub(PAUSE_MINUTES_MAX)..=index];
-        before.iter().map(|read| read.value).fold(0.0, f32::max)
-    });
-    held.collect()
+/// The least memory an App held in `reads` and the last place it held no more in, none where it was
+/// not read. An App that runs holds some.
+fn least(reads: &[LineStretch]) -> Option<(usize, f32)> {
+    let held = reads.iter().map(|read| read.value).enumerate().rev();
+    let held = held.filter(|(_, held)| *held > 0.0);
+    held.min_by(|(_, left), (_, right)| left.total_cmp(right))
 }
 
 /// Whether what began at `start` of `reads` went on for hours.
@@ -277,8 +247,8 @@ impl Lasting {
             }
             Keeps::Busy { percent, .. } => {
                 let percent = Format::Percent.reading(Some(percent));
-                let more = if self.began_before { "more than " } else { "" };
-                format!("{percent} of the processor for {more}{lasted}")
+                let least = if self.began_before { "at least " } else { "" };
+                format!("{percent} of the processor for {least}{lasted}")
             }
         }
     }
@@ -287,18 +257,9 @@ impl Lasting {
     pub(crate) fn since(&self) -> String {
         if self.began_before {
             let length = self.seconds.end - self.seconds.start;
-            return format!("for more than {}", hours_text(length));
+            return format!("for at least {}", hours_text(length));
         }
         format!("since {}", since_text(self.seconds.start, self.seconds.end))
-    }
-
-    /// Where it stands among the others, the highest first.
-    fn order(&self) -> f32 {
-        match self.keeps {
-            // A Mac has fewer cores than this, so every memory stands before them.
-            Keeps::Taking { gigabytes } => 10_000.0 + gigabytes,
-            Keeps::Busy { cores, .. } => cores,
-        }
     }
 }
 

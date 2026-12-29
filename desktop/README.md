@@ -318,9 +318,9 @@ Keeps coming back reads, so a longer range leaves nothing out.
 
 Over that list it tells what is still going, while the charts follow the newest second: an App that
 kept four fifths of a core or more busy for six recorded hours or longer with no pause over five
-minutes, and one whose memory grew by 4 GB or more, and by an eighth or more of what the Mac has, over as
-long, some of it in each quarter of that time and in the newest tenth. It looks for them in the
-minutes of the last week. `page` answers under
+minutes, and one whose memory grew by 4 GB or more, and by an eighth or more of what the Mac has,
+over as long. Memory grows for as long as the least an App holds in each three recorded hours is more
+than in the three before. It looks for them in the minutes of the last week. `page` answers under
 `still_going` when each began and what it is, `controls Still going` lists them where the module is
 in view, and `press` with such a name shows all of it in every graph. Where the program whose memory
 grows holds more than all others together, the Simple page says so over its graph of memory, marks

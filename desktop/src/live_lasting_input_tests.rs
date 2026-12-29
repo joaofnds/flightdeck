@@ -9,7 +9,7 @@ use crate::live_dashboard::LiveDashboard;
 use crate::live_dashboards::EVERYTHING_ROUTE;
 use crate::live_projection::AppKeyed;
 use crate::live_simple::{Part, SIMPLE_ROUTE};
-use crate::live_week::tests::{Made, app, rested};
+use crate::live_week::tests::{Made, app, minutes, rested};
 use crate::live_week::{Did, Week};
 
 const HOURS: u64 = 10;
@@ -19,9 +19,14 @@ fn fseventsd() -> AppKeyed {
     (KeyKind::Executable, b"fseventsd".to_vec())
 }
 
+/// Ten hours of a Mac on which `runaway` runs away.
+fn runaway_week(runaway: &AppKeyed) -> Week {
+    runaway_made(runaway).week()
+}
+
 /// Ten hours of a Mac of eight cores and 32 GB on which `runaway` keeps a core busy and climbs to
 /// 24 GB, beside four that all other programs hold.
-fn runaway_week(runaway: &AppKeyed) -> Week {
+fn runaway_made(runaway: &AppKeyed) -> Made {
     let mut made: Made = rested(0..MINUTES);
     made.whole(|hour| &mut hour.cores, 0..MINUTES, 8.0);
     made.whole(|hour| &mut hour.memory_held, 0..MINUTES, 28.0);
@@ -30,7 +35,7 @@ fn runaway_week(runaway: &AppKeyed) -> Week {
         let share = (minute + 1).to_f32().unwrap() / MINUTES.to_f32().unwrap();
         made.keyed(Did::Memory, runaway, minute..minute + 1, 24.0 * share);
     }
-    made.week()
+    made
 }
 
 impl Board {
@@ -124,6 +129,24 @@ fn a_held_second_is_told_nothing_of_now(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn nothing_is_still_going_once_the_recording_stopped(cx: &mut TestAppContext) {
+    // Goal: "now" is never said of what was read a while ago. Method: a week whose last ten minutes
+    // nobody recorded, asked for at its end.
+    let mut board = open_happened(cx, "lasting-stopped");
+    let mut made = runaway_made(&app("Steady"));
+    made.unrecorded(MINUTES - 10..MINUTES);
+
+    board.update(|page, cx| page.repeats_given(made.week(), cx));
+
+    let newest = minutes(0..MINUTES).end;
+    let going = board.page.read_with(&board.context, |page, _| {
+        page.board.repeats.still_going(newest).len()
+    });
+    assert_eq!(going, 0);
+    board.close();
+}
+
+#[gpui::test]
 fn an_app_singled_out_is_told_only_what_it_keeps_doing(cx: &mut TestAppContext) {
     // Goal: a page about one App says nothing of another. Method: single out the other App.
     let mut board = open_happened(cx, "lasting-singled");
@@ -165,7 +188,7 @@ fn the_simple_page_opens_on_a_program_that_outgrew_every_app(cx: &mut TestAppCon
     assert_eq!(board.part(), Part::Memory);
     assert_eq!(
         board.headline(),
-        "fseventsd has kept taking memory for more than 10 hours"
+        "fseventsd has kept taking memory for at least 10 hours"
     );
     assert!(board.shows("simple-outgrowing"));
     board.close();
@@ -195,6 +218,32 @@ fn the_simple_page_never_turns_under_its_reader(cx: &mut TestAppContext) {
 
     assert_eq!(board.part(), Part::Processor);
     assert!(board.shows("simple-part-alarm:Memory"));
+    board.close();
+}
+
+#[gpui::test]
+fn the_simple_page_turns_once_the_whole_week_is_read(cx: &mut TestAppContext) {
+    // Goal: the last day, which is counted first and names nothing, does not count as a page the
+    // reader has seen. Method: count the day of a runaway week and then all of it.
+    let mut board = open_simple(cx, "lasting-simple-day");
+    board.update(|page, cx| page.repeats_given_day(runaway_week(&fseventsd()), cx));
+
+    board.update(|page, cx| page.repeats_given(runaway_week(&fseventsd()), cx));
+
+    assert_eq!(board.part(), Part::Memory);
+    board.close();
+}
+
+#[gpui::test]
+fn the_simple_page_turns_as_it_is_opened_again(cx: &mut TestAppContext) {
+    // Goal: a window closed for hours opens on what grew meanwhile. Method: count a calm hour, and
+    // then ten hours at whose end a program outgrew the others.
+    let mut board = open_simple(cx, "lasting-simple-again");
+    board.update(|page, cx| page.repeats_given(rested(0..60).week(), cx));
+
+    board.update(|page, cx| page.repeats_given(runaway_week(&fseventsd()), cx));
+
+    assert_eq!(board.part(), Part::Memory);
     board.close();
 }
 

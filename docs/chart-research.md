@@ -815,6 +815,15 @@ things follow, the last two by inference:
      core over six recorded hours, or from growth of 4 GB and an eighth of the Mac's memory over as
      long. Those bounds were run over seven days of the owner's recording at every sixth hour, on
      which they named `fseventsd` at its core for 32 hours and nothing else.
+   - Memory grows for as long as the least an App holds in each three recorded hours is at least 0.1
+     GB more than in the three before. The first rule took the whole climb at once and wanted a part of
+     it in each quarter and in the newest tenth, and each climb of another shape needed an exception.
+     Both were run over 65 hours of the owner's recording in which `fseventsd` took 47 GB. The
+     recording has no reading of its memory, so the memory of the Mac that no App accounted for stood
+     in for it, which also holds what macOS keeps for files. Checked at each hour, the first rule told
+     of it at 2 and the present one at 14, and neither named an App. To the present one a rest of more
+     than three hours can look like the end of a climb. Neither has been run on the memory a program
+     read while it leaked.
    - One App or process can be singled out by a press on its name. Every chart by App then draws it
      alone, in its color and to its own scale, and its heading reads it instead of the Mac. It was
      drawn at first as the lowest layer with all the others in gray over it, at the whole Mac's

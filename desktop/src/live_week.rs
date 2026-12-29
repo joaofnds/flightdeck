@@ -44,7 +44,7 @@ const GIGABYTES_MIN: f32 = 0.125;
 /// A reading of each minute of an hour, none for one nobody read.
 type Minutes = [Option<f32>; HOUR_MINUTES];
 
-/// What an App read in each minute of an hour, zero where it did not run.
+/// What an App read in each minute of an hour, zero where it did not run or was not read.
 #[derive(Clone, Debug, PartialEq)]
 struct AppMinutes {
     app: AppKeyed,

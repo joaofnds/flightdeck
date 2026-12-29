@@ -128,7 +128,7 @@ fn what_began_before_the_recording_says_so() {
     let mut made = made(80);
     made.app(Did::Processor, "Runaway", 0..80 * HOUR, ONE_CORE);
 
-    assert_eq!(details(made), ["13% of the processor for more than 3 days"]);
+    assert_eq!(details(made), ["13% of the processor for at least 3 days"]);
 }
 
 #[test]
@@ -153,7 +153,7 @@ fn memory_that_was_climbing_before_the_recording_says_so() {
     let mut made = made(9);
     climbs(&mut made, "Leaky", 0..9 * HOUR, (4.0, 14.0));
 
-    assert_eq!(details(made), ["14 GB now, growing for more than 9 hours"]);
+    assert_eq!(details(made), ["14 GB now, growing for at least 9 hours"]);
 }
 
 #[test]
@@ -187,7 +187,7 @@ fn a_few_minutes_without_a_reading_do_not_start_a_climb_again() {
     climbs(&mut made, "Leaky", 0..10 * HOUR, (4.0, 14.0));
     made.app(Did::Memory, "Leaky", 8 * HOUR..8 * HOUR + 3, 0.0);
 
-    assert_eq!(details(made), ["14 GB now, growing for more than 10 hours"]);
+    assert_eq!(details(made), ["14 GB now, growing for at least 10 hours"]);
 }
 
 #[test]
@@ -208,6 +208,31 @@ fn a_little_memory_is_not_worth_telling() {
     climbs(&mut made, "Little", 0..10 * HOUR, (1.0, 4.0));
 
     assert_eq!(titles(made), Vec::<String>::new());
+}
+
+#[test]
+fn a_climb_of_less_than_six_hours_is_not_lasting() {
+    // Goal: an app that fills up over a morning is not flagged. Method: 2 GB for five hours and
+    // then a climb to 12 in five.
+    let mut made = made(10);
+    made.app(Did::Memory, "Filling", 0..5 * HOUR, 2.0);
+    climbs(&mut made, "Filling", 5 * HOUR..10 * HOUR, (2.0, 12.0));
+
+    assert_eq!(titles(made), Vec::<String>::new());
+}
+
+#[test]
+fn the_one_that_holds_most_is_told_first() {
+    // Goal: what a short module has room for is what matters most. Method: two climbs, the lower of
+    // the App whose name comes first.
+    let mut made = made(10);
+    climbs(&mut made, "Alpha", 0..10 * HOUR, (2.0, 10.0));
+    climbs(&mut made, "Beta", 0..10 * HOUR, (2.0, 14.0));
+
+    assert_eq!(
+        titles(made),
+        ["Beta keeps taking memory", "Alpha keeps taking memory"]
+    );
 }
 
 #[test]
@@ -264,7 +289,7 @@ fn a_program_that_holds_more_than_all_others_is_told_beside_them() {
 
     assert_eq!(
         outgrown.headline(),
-        "fseventsd has kept taking memory for more than 10 hours"
+        "fseventsd has kept taking memory for at least 10 hours"
     );
     assert_eq!(
         outgrown.sentences(),
@@ -326,12 +351,12 @@ fn a_program_first_read_while_it_held_much_was_growing_before() {
     let mut made = made(38);
     climbs(&mut made, "Leaky", 30 * HOUR..38 * HOUR, (20.0, 30.0));
 
-    assert_eq!(details(made), ["30 GB now, growing for more than 8 hours"]);
+    assert_eq!(details(made), ["30 GB now, growing for at least 8 hours"]);
 }
 
 #[test]
 fn a_level_seen_before_the_climb_is_no_part_of_it() {
-    // Goal: "for more than" is said only where the beginning is unknown. Method: 2 GB for the first
+    // Goal: "for at least" is said only where the beginning is unknown. Method: 2 GB for the first
     // fifteen hours of a week and then a climb over the rest.
     let mut made = made(160);
     made.app(Did::Memory, "Leaky", 0..15 * HOUR, 2.0);
@@ -343,15 +368,19 @@ fn a_level_seen_before_the_climb_is_no_part_of_it() {
 }
 
 #[test]
-fn nothing_is_still_going_once_the_recording_stopped() {
-    // Goal: "now" is never said of hours ago. Method: a runaway in the last minutes recorded, ten
-    // minutes before the time the week was read at.
-    let mut made = made(10);
-    made.app(Did::Processor, "Runaway", 0..10 * HOUR, ONE_CORE);
-    climbs(&mut made, "Runaway", 0..10 * HOUR, (2.0, 12.0));
-    made.unrecorded(10 * HOUR - 10..10 * HOUR);
+fn a_climb_that_rests_for_an_hour_or_two_goes_on() {
+    // Goal: a leak that grows with the work is told while the user is at lunch. Method: 16 hours of
+    // which each third one takes 4 GB and the last two take nothing.
+    let mut made = made(16);
+    for third in 0..5 {
+        let held = 1.0 + 4.0 * third.to_f32().unwrap();
+        let (first, rest) = (3 * third * HOUR, (3 * third + 1) * HOUR);
+        climbs(&mut made, "Leaky", first..rest, (held, held + 4.0));
+        made.app(Did::Memory, "Leaky", rest..rest + 2 * HOUR, held + 4.0);
+    }
+    climbs(&mut made, "Leaky", 15 * HOUR..16 * HOUR, (21.0, 25.0));
 
-    assert_eq!(titles(made), Vec::<String>::new());
+    assert_eq!(titles(made), ["Leaky keeps taking memory"]);
 }
 
 #[test]
