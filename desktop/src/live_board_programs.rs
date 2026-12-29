@@ -226,13 +226,11 @@ impl LiveDashboard {
 
 impl Page {
     /// The App whose programs the charts' read takes: the one singled out, or the one that led when
-    /// they were last read, since only the read tells which leads now.
+    /// the Apps were last ranked, for whichever page, since only the read tells which leads now.
     pub(super) fn programs_app(&self) -> Option<AppKeyed> {
         let asked = self.programs_asked.as_ref()?;
-        if asked.app.is_some() {
-            return asked.app.clone();
-        }
-        self.board.programs.range.as_ref()?.app.clone()
+        let app = asked.app.as_ref();
+        app.or_else(|| self.led.get(&asked.measure())).cloned()
     }
 
     /// Whether the charts last read hold the programs of the App that leads what `asked` splits.

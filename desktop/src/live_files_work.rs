@@ -564,6 +564,7 @@ impl Job {
         next.board.programs.clone_from(&chart.board.programs);
         next.board.processes.clone_from(&chart.board.processes);
         next.programs_asked.clone_from(&selection.programs);
+        next.led.clone_from(&chart.led);
         next.laid = Some(selection.laid);
         next.resumed = chart.resumed;
         next.range_picked = selection.range_picked;

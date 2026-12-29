@@ -357,6 +357,14 @@ impl BoardRanks {
         board_leader(&self.by_measure[&measure])
     }
 
+    /// The App that reads most under each measure where one read anything.
+    pub fn leaders(&self) -> BTreeMap<usize, AppKeyed> {
+        let measures = self.by_measure.iter();
+        measures
+            .filter_map(|(&measure, ranked)| Some((measure, board_leader(ranked)?)))
+            .collect()
+    }
+
     fn each(
         measures: Vec<usize>,
         ranked: impl Fn(usize) -> Result<RankedOwners, ReadError>,

@@ -2286,7 +2286,8 @@ pub(super) fn recording_each_minute_sealed(label: &str, minutes: u64) -> PathBuf
     path
 }
 
-fn seal_minutes(path: &std::path::Path, minutes: u64) {
+/// Seals the `minutes` minutes of the recording at `path` that begin at `MORNING`.
+pub(super) fn seal_minutes(path: &std::path::Path, minutes: u64) {
     let recording = Recording::open(path).unwrap();
     let run = Run {
         identity: [2; 16],

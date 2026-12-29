@@ -1,5 +1,5 @@
 //! The charts of the dashboards a window given `--files` draws from the recording's files.
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -1452,6 +1452,9 @@ pub(super) struct Page {
     board: BoardTables,
     /// What the page splits further than into Apps, none on a page that splits nothing.
     programs_asked: Option<ProgramsAsked>,
+    /// The App that led under each measure when the Apps were last ranked, which the next page the
+    /// user turns to may split.
+    led: BTreeMap<usize, AppKeyed>,
     /// What the board's table lists.
     table_listed: TableListed,
     /// Which temperature sensors the board lists.
@@ -1639,6 +1642,7 @@ impl Page {
             summary: None,
             board: BoardTables::default(),
             programs_asked: None,
+            led: BTreeMap::new(),
             table_listed: TableListed::default(),
             sensors_listed: SensorsListed::None,
             condense: Condense::default(),
@@ -2182,6 +2186,9 @@ impl FilesChart {
             .app_colors
             .board_apps(&page.graphs, &page.points, leaders, visible)?;
         let ranks = ranks.map(|shown| shown.range);
+        if let Some(ranks) = &ranks {
+            page.led = ranks.leaders();
+        }
         let programs = match &ranks {
             Some(ranks) => page.programs_over(ranks, shown)?,
             None => None,
