@@ -1672,8 +1672,8 @@ time (`recording_files/src/retention.rs`).
 - **A day of seconds, then ten-second spans.** The recording keeps every second for a day
   (`RetentionPeriod::EVERY_SECOND`). Where the period is longer, each pass deletes the minute files
   of an hour once the newest of them is a day old, and keeps the hour and day files for the whole
-  period (`recording_files/src/lifecycle/seal/letting_go.rs`). A week then takes 0.46 GB and not
-  2.0 (Sizes). What goes with the minutes is each single second, each single process, and every
+  period (`recording_files/src/lifecycle/seal/letting_go.rs`). A week then takes about 0.5 GB and
+  not 2.0 (Sizes). What goes with the minutes is each single second, each single process, and every
   reading an hour file keeps no sums of, such as page faults. Each App's and the whole Mac's mean
   and highest over ten seconds stay, and so does the second each highest was read in.
   - Only a minute the hour file names by its name and inode goes, only where the build left nothing
@@ -1905,9 +1905,13 @@ with their readings in the collector's [steps](#steps), and the hour files are t
 | The day file | 1.4 MB for twelve hours | 28 MB for eleven |
 | Together | 0.29 GB | 1.7 GB |
 
-A period longer than a day adds only the hour and day files of each further day, 28 MB, so a week
-takes 0.46 GB and 30 days 1.1 GB, *computed* from these, where keeping every second would take 2.0
-and 8.7.
+A day the recorder wrote itself takes 0.25 GB, *measured* on 2026-12-29 over the 24 hours to 07:37
+UTC, with no minute missing: 210 MB of minute files, 41 of the 24 hour files of 28 December and 4
+of its day file.
+
+A period longer than a day adds only the hour and day files of each further day, 34 MB for 27
+December and 45 for 28 December, so a week takes about 0.5 GB and 30 days 1.2 to 1.6 GB, *computed*
+from these, where keeping every second would take 2.0 and 8.7.
 
 A quiet hour's minutes come to 138 MB a day and a busy one's to 268. A minute takes 140 KB at the
 median, 345 KB at the 90th percentile and 479 KB at the most. What the parts of a minute take is
