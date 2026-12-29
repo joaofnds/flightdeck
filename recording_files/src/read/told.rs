@@ -87,7 +87,7 @@ impl Points {
                 let owners = (0_u32..).zip(&second.owners);
                 owners.map(move |(owner, sum)| (owner, tick, *sum))
             });
-            let tables = tables(newest, minute);
+            let tables = tables(newest, minute.iter().map(tick_of).collect());
             FileOwners::told(ranking, owners.to_vec(), &tables, sums).map(Arc::new)
         });
         files.collect()
@@ -113,21 +113,25 @@ impl Points {
     }
 }
 
-/// The ticks of `minute`, seconds of one wall minute that the run of `newest` read, as an open file
-/// names them.
-fn tables(newest: &Place, minute: &[ToldSecond]) -> OpenTables {
-    let ticks = minute.iter().map(|second| Tick {
+/// `minute`, seconds of one wall minute that the run of `newest` read, as an open file names them.
+pub(super) fn tables(newest: &Place, minute: Vec<Tick>) -> OpenTables {
+    let mut tables = OpenTables::new();
+    (tables.run, tables.part) = (newest.run, newest.part);
+    // Floors to the minute all of them lie in.
+    tables.wall_minute = minute
+        .first()
+        .map_or(0, |tick| tick.wall_ns / SECOND_NS / 60);
+    tables.ticks = minute;
+    tables
+}
+
+fn tick_of(second: &ToldSecond) -> Tick {
+    Tick {
         tick: second.tick,
         wall_ns: second.wall_second.strict_mul(SECOND_NS),
         continuous_ns: 0,
         awake_ns: 0,
         elapsed_ns: Some(second.elapsed_ns),
         sources: 0,
-    });
-    let mut tables = OpenTables::new();
-    (tables.run, tables.part) = (newest.run, newest.part);
-    // Floors to the minute all of them lie in.
-    tables.wall_minute = minute.first().map_or(0, |second| second.wall_second / 60);
-    tables.ticks = ticks.collect();
-    tables
+    }
 }

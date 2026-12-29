@@ -26,6 +26,7 @@ use crate::period::Period;
 use crate::retention::{Clock, RetentionPeriod, stamp_of};
 
 mod apps;
+mod between;
 mod biggest;
 mod decoder;
 mod evidence;
@@ -63,6 +64,8 @@ use threads::{decoded_on_threads, read_threads};
 mod alone_tests;
 #[cfg(test)]
 mod apps_tests;
+#[cfg(test)]
+mod between_tests;
 #[cfg(test)]
 mod coalitions_tests;
 #[cfg(test)]

@@ -1,0 +1,133 @@
+//! Goal: a window that shows a reading taken between two seconds shows of it what it would of a
+//! second the files hold.
+//! Method: the tests record Apps under one reading of the whole Mac, take the next second as one
+//! read in between, and compare what the points give with a read of the files.
+use super::apps_tests::{CPU, MORNING, Ran, STEADY, SURGE, keys, programs_run, two_apps};
+use super::{Points, Reader};
+use crate::apps::KeyKind;
+use crate::directory::tests::Scratch;
+use crate::level::Level;
+use crate::lifecycle::harness::{Mac, Process, SECOND_NS, recording_path, second_at};
+use crate::lifecycle::{Outcome, no_steps};
+use crate::lines::Line;
+use crate::machine::code;
+use crate::second::{FOOTPRINT_BYTES, MachineValue, Second, Series, USER_NS};
+use crate::summary::measure_named;
+
+const LINES: [Line; 1] = [Line::MemoryWired];
+/// The seconds recorded before the one read in between.
+const RECORDED: u64 = 3;
+
+/// The second of `tick`, in which Steady and Surge each work `tick` times as long as in the first
+/// and hold as much memory, and the Mac holds `tick` bytes wired.
+fn ran(second: &mut Second, mac: &Mac, tick: u64) {
+    second_at(second, mac, tick, 0);
+    let apps = [tick * 1_000_000, tick * 2_000_000].map(Ran::Using);
+    programs_run(second, &[USER_NS, FOOTPRINT_BYTES], apps);
+    second.machine.push(MachineValue {
+        series: Series {
+            reading: code("memory_wired_bytes"),
+            instance: 0,
+        },
+        value: i64::try_from(tick).unwrap(),
+    });
+    second.machine.sort_by_key(|value| value.series);
+}
+
+fn footprint() -> usize {
+    measure_named("footprint_bytes").unwrap()
+}
+
+fn points() -> Points {
+    Points::with_apps(&LINES, &[CPU, footprint()])
+}
+
+/// The points of the seconds recorded, the second after them, and a read of the files that holds
+/// it.
+fn recorded(name: &str) -> (Points, Second, Points) {
+    let scratch = Scratch::new(name);
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    let first = mac.wall_ns / SECOND_NS;
+    let mut second = Second::new();
+    for tick in 1..=RECORDED + 1 {
+        ran(&mut second, &mac, tick);
+        assert_eq!(process.appender.append(&second, two_apps), Outcome::Written);
+        mac.wait(1);
+    }
+    let read = |seconds| {
+        let mut points = points();
+        let mut reader = Reader::new();
+        reader.read_seconds(&path, seconds, &mut points).unwrap();
+        points
+    };
+    let after = first + RECORDED;
+    (read(first..after), second, read(after..after + 1))
+}
+
+/// All a page draws of the newest second of `points`.
+fn drawn(points: &Points) -> String {
+    let newest = points.count() - 1;
+    let values = LINES.map(|line| points.value(newest, line));
+    let ranked = [CPU, footprint()].map(|measure| {
+        let ranked = points.ranked_apps(measure).unwrap();
+        let owners = ranked.ranked().iter();
+        let read: Vec<_> = owners.map(|owner| ranked.reading(owner)).collect();
+        format!("{:?} {read:#?} {}", keys(&ranked), ranked.elapsed_ns())
+    });
+    format!("{values:?} {}", ranked.join("\n"))
+}
+
+#[test]
+fn a_reading_between_two_seconds_shows_as_the_second_would() {
+    let (points, second, read) = recorded("between-second");
+
+    let between = points.between(&second, &two_apps).unwrap().unwrap();
+
+    assert_eq!(drawn(&between), drawn(&read));
+    assert_eq!(between.count(), 1);
+    assert_eq!(
+        between.place(0).name(),
+        points.place(points.count() - 1).name()
+    );
+}
+
+#[test]
+fn what_was_not_read_in_between_stays_as_the_newest_second_has_it() {
+    // Goal: an App macOS gives only once a second and a sensor read as seldom never vanish or
+    // fall to zero in between. Method: leave Surge and the wired memory out of a reading of half
+    // a second, over which Surge at its last pace works half as long.
+    let (points, mut second, _) = recorded("between-kept");
+    second.tick.elapsed_ns = Some(SECOND_NS / 2);
+    second.machine.clear();
+    second.processes.retain(|process| process.program == 0);
+
+    let between = points.between(&second, &two_apps).unwrap().unwrap();
+
+    assert_eq!(between.value(0, Line::MemoryWired), Some(3.0));
+    let sum = |measure, app: &str| {
+        let ranked = between.ranked_apps(measure).unwrap();
+        let key = (KeyKind::Bundle, app.as_bytes());
+        let mut owners = ranked.ranked().iter();
+        let owner = owners.find(|owner| (owner.kind, owner.key.as_slice()) == key);
+        ranked.reading(owner.unwrap()).sum
+    };
+    assert_eq!([sum(CPU, STEADY), sum(CPU, SURGE)], [4_000_000, 3_000_000]);
+    let held = [STEADY, SURGE].map(|app| sum(footprint(), app));
+    assert_eq!(held, [4_000_000, 6_000_000]);
+}
+
+#[test]
+fn points_without_a_second_have_nothing_to_show_in_between() {
+    // Goal: a page still waiting for its first second, or over spans, shows no reading of an
+    // unknown second. Method: ask points nobody read, and points of spans.
+    let (_, second, _) = recorded("between-none");
+    let unread = points();
+    let mut spans = points();
+    spans.clear(Level::TenSeconds, &(0..10));
+
+    for points in [unread, spans] {
+        assert!(points.between(&second, &two_apps).unwrap().is_none());
+    }
+}
