@@ -16,6 +16,7 @@ use crate::live_dashboard::LiveDashboard;
 use crate::live_projection::{AppKeyed, Opened, TableList};
 use crate::live_range::CLICK_TRAVEL_MAX;
 use crate::live_settings_retention::RetentionUnit;
+use crate::live_updates::Updates;
 use crate::time_range::SHORTEST_SECONDS;
 
 /// The longest description of a dashboard read, many times what one of every graph takes.
@@ -43,6 +44,13 @@ pub(super) fn execute(
         }),
         "retention" => execute_retention(word(words, 1)?, dashboard, cx),
         "retry-recording" => execute_retry_recording(cx),
+        "updates" => {
+            let word = word(words, 1)?;
+            let updates = word.parse().ok().and_then(Updates::of_per_second);
+            let updates = updates.ok_or_else(|| format!("updates takes 1, 2 or 4, not {word}"))?;
+            dashboard.update(cx, |page, cx| page.updates_choose(updates, cx));
+            Ok(Value::Null)
+        }
         "settings" => {
             dashboard.update(cx, LiveDashboard::open_settings);
             Ok(Value::Null)

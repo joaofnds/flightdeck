@@ -107,6 +107,8 @@ pub struct LiveDashboard {
     /// Why the window cannot follow the files, as when its timers failed to start, shown above
     /// the page.
     pub error: Option<String>,
+    /// How often the page says what the Mac does now.
+    pub(crate) updates: crate::live_updates::Updates,
     /// Settings overlays the dashboard without changing its route.
     pub settings: crate::live_settings::Settings,
     pub started: Instant,
@@ -159,6 +161,7 @@ pub(crate) struct WindowState {
     left: std::collections::BTreeMap<&'static str, crate::live_dashboards::Left>,
     /// What the points of its graphs showed.
     condense: crate::charts::condense::Condense,
+    updates: crate::live_updates::Updates,
     views: board_time::ViewHistory,
     range: crate::time_range::Range,
     range_picked: Option<u64>,
@@ -260,6 +263,7 @@ impl LiveDashboard {
             panel_means: RefCell::default(),
             presence: Presence::Shown,
             error: None,
+            updates: crate::live_updates::Updates::default(),
             settings: crate::live_settings::Settings::default(),
             started: Instant::now(),
             seconds,
@@ -300,6 +304,7 @@ impl LiveDashboard {
             kept: self.board.kept.clone(),
             left: self.board.left.clone(),
             condense: self.board.condense,
+            updates: self.updates,
             views: std::mem::take(&mut self.views),
             range: self.range,
             range_picked: self.range_picked,
@@ -319,6 +324,7 @@ impl LiveDashboard {
         dashboard.board.kept = state.kept;
         dashboard.board.left = state.left;
         dashboard.board.condense = state.condense;
+        dashboard.updates = state.updates;
         dashboard.files_restore(state.files);
         dashboard.process_reads = state.process_reads;
         dashboard.range = state.range;

@@ -1310,6 +1310,22 @@ fn retention_states_the_period_in_a_unit(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn updates_sets_how_often_the_window_updates(cx: &mut TestAppContext) {
+    // Goal: a check sets the rate, and one with a rate no control offers fails there.
+    // Method: ask for a rate, then for one there is not, and read what the page kept.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.result("settings");
+
+    harness.driver.result("updates 4");
+    let refused = harness.driver.send("updates 3");
+
+    let says = "{\"ok\":false,\"error\":\"updates takes 1, 2 or 4, not 3\"}";
+    assert_eq!(refused.as_deref(), Some(says));
+    assert_eq!(harness.driver.page()["updates"]["per_second"], 4);
+    harness.teardown();
+}
+
+#[gpui::test]
 fn retention_refuses_a_press_the_page_has_no_control_for(cx: &mut TestAppContext) {
     // Goal: retention refuses a word that names none of the period's controls, and names them.
     // Method: open Settings, send retention weeks, and read the reply.

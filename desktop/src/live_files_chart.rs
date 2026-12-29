@@ -39,6 +39,7 @@ use crate::live_request::Request;
 use crate::live_sensors::SensorsListed;
 use crate::live_source_mode::SourceMode;
 use crate::time_range::{Anchor, Range};
+use between::Between;
 use board_finer::Finer;
 use board_held::BoardHeld;
 use board_owners::BoardOwners;
@@ -103,6 +104,11 @@ fn coarser(level: Level) -> Option<Level> {
     Level::ALL.into_iter().find(|coarser| *coarser > level)
 }
 
+#[path = "live_files_between.rs"]
+mod between;
+#[cfg(test)]
+#[path = "live_files_between_tests.rs"]
+mod between_tests;
 #[path = "live_board_finer.rs"]
 mod board_finer;
 #[path = "live_board_held.rs"]
@@ -369,6 +375,7 @@ impl LiveDashboard {
             // The first frame back waits for what was recorded meanwhile, as for a press.
             chart.asked = None;
         }
+        self.files_between_tick(cx);
         if self.settings.open {
             return;
         }
@@ -579,6 +586,7 @@ impl LiveDashboard {
             chart.pending = None;
             chart.work = work::Queue::default();
             chart.ahead = None;
+            chart.between = Between::default();
             chart.read_since_hidden = false;
         }
     }
@@ -814,7 +822,8 @@ impl LiveDashboard {
     /// read: none where the files draw none of the page's charts, and none before they first read
     /// for the page.
     pub(crate) fn files_summary(&self) -> Option<&Value> {
-        self.files_chart_shown()?.summary.as_ref()
+        let read = self.files_chart_shown()?.summary.as_ref();
+        self.files_between_summary().or(read)
     }
 
     /// What the row under `graph` says of the whole range the charts show, in the order of the
@@ -923,6 +932,9 @@ impl LiveDashboard {
         let chart = self.files_chart_shown()?;
         if self.board_second_named() || chart.read_second.is_some() {
             return None;
+        }
+        if let Some(line) = self.files_between_line(id, name) {
+            return Some(line);
         }
         let panels = chart.board_newest.as_ref()?;
         let panel = panels.iter().find(|panel| panel.id == id)?;
@@ -1328,6 +1340,8 @@ pub(super) struct FilesChart {
     work: work::Queue,
     /// The page whose tab the pointer is over, none while it is over none.
     ahead: Option<work::Ahead>,
+    /// What the page says between two seconds of the recorder.
+    between: Between,
     /// Whether a tick of the window found Settings or the list of every process over the charts,
     /// and nothing was read for them since. Their newest second is then as old as that, whatever
     /// the recording goes on to hold.
@@ -1720,6 +1734,7 @@ impl FilesChart {
             panels: Vec::new(),
             work: work::Queue::default(),
             ahead: None,
+            between: Between::default(),
             covered: false,
             asked: None,
             controls: None,

@@ -2,6 +2,7 @@ use gpui::{Modifiers, TestAppContext};
 
 use super::{InputDriver, InputHarness};
 use crate::live_request::Request;
+use crate::live_updates::Updates;
 
 #[gpui::test]
 fn settings_remains_reachable_in_a_short_window(cx: &mut TestAppContext) {
@@ -108,6 +109,27 @@ fn the_application_settings_action_opens_the_page(cx: &mut TestAppContext) {
         .dispatch_action(crate::native_workflows::OpenSettings);
 
     assert!(harness.driver.reading_is_visible("settings-page"));
+    harness.teardown();
+}
+
+#[gpui::test]
+fn settings_set_how_often_the_window_updates(cx: &mut TestAppContext) {
+    // Goal: the user sets the rate in Settings.
+    // Method: press each rate's control and read the one the page keeps.
+    let mut harness = InputHarness::setup(cx);
+    harness.driver.click_settings_control("board-settings");
+
+    for (control, updates) in [
+        ("updates:4", Updates::FourTimes),
+        ("updates:2", Updates::Twice),
+        ("updates:1", Updates::Once),
+    ] {
+        harness.driver.click_settings_control(control);
+
+        let view = &harness.driver.view;
+        let kept = view.read_with(&harness.driver.context, |page, _| page.updates);
+        assert_eq!(kept, updates);
+    }
     harness.teardown();
 }
 

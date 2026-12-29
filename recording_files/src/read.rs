@@ -109,6 +109,7 @@ const DAY_LISTINGS: usize = 3;
 
 /// The points of a chart's lines, oldest first: at the second level, each reading, and at a
 /// level of summaries, each span the files hold a reading of.
+#[derive(Clone)]
 pub struct Points {
     /// The inclusive cutoff used to decode these points. Until it passes the first
     /// retained tick, advancing it changes nothing in the cached file.

@@ -1160,6 +1160,7 @@ const HELP: &[&str] = &[
     "edit drag|hold GRAPH_ID|apps COLUMN ROW",
     "edit size GRAPH_ID|apps COLUMNS ROWS",
     "condense average|busiest|highest",
+    "updates 1|2|4",
     "part processor|memory|power|disk|network|graphics|temperature",
     "flow program|starter",
     "happened PLACE",

@@ -22,6 +22,7 @@ use crate::live_projection::files_projection::{
     AppColors, COLORS_KEPT_BYTES_MAX, ColorsKept, SizesKept,
 };
 use crate::live_routes::ROUTES;
+use crate::live_updates::Updates;
 use crate::menu_bar_choice::Choice;
 use crate::performance::DEFAULT_PAGE;
 use crate::time_range::Range;
@@ -154,6 +155,16 @@ pub(super) fn condense(cx: &App) -> Condense {
     word.and_then(Condense::of_word).unwrap_or_default()
 }
 
+/// How often the window says what the Mac does now: as the user left it, and as often as the
+/// recorder reads the Mac where that is a rate this build does not have.
+pub(super) fn updates(cx: &App) -> Updates {
+    let store = cx.try_global::<Store>();
+    let per_second = store.and_then(|store| store.current.updates_per_second);
+    per_second
+        .and_then(Updates::of_per_second)
+        .unwrap_or_default()
+}
+
 /// The colors of the live recording's Apps, those of the last run first. All that asks for them
 /// shares them, so that an App has one color in the window and in the menu bar.
 pub(super) fn colors(cx: &mut App) -> AppColors {
@@ -261,6 +272,7 @@ pub(super) fn remember(dashboard: &LiveDashboard, cx: &mut App) {
         .current
         .remember_view(&dashboard.request.route, dashboard.range);
     store.current.remember_condense(dashboard.board.condense);
+    store.current.remember_updates(dashboard.updates);
     if let Some(colors) = dashboard.files_app_colors() {
         store.current.remember_colors(colors);
     }
@@ -318,6 +330,10 @@ struct Preferences {
     /// The word of what the graphs' points show, none for the average. It is kept as text, since a
     /// later Flightdeck may have written one this build does not know.
     condense: Option<String>,
+    /// How many times a second the window says what the Mac does now, none for what Flightdeck
+    /// ships.
+    #[serde(default)]
+    updates_per_second: Option<u32>,
     /// How the user arranged each dashboard, by its page's route. Each stays as it was found until
     /// the page that shows it reads it, since a later Flightdeck may have written it.
     #[serde(default)]
@@ -370,6 +386,10 @@ impl Preferences {
         if self.condense.as_deref() != word {
             self.condense = word.map(str::to_owned);
         }
+    }
+
+    fn remember_updates(&mut self, updates: Updates) {
+        self.updates_per_second = (updates != Updates::default()).then(|| updates.per_second());
     }
 
     /// Keeps `arrangement` for the page `route`, or nothing where the page shows what Flightdeck

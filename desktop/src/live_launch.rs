@@ -315,6 +315,7 @@ fn create_dashboard(
         dashboard.files_colors_share(preferences::colors(cx));
         dashboard.range_restore(range, cx);
         dashboard.board.condense = preferences::condense(cx);
+        dashboard.updates = preferences::updates(cx);
         dashboard.native.notice = preferences::unread(cx);
         for shipped in &DASHBOARDS {
             if let Some(kept) = preferences::dashboard(shipped.route, cx) {

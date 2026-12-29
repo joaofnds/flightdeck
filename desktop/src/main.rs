@@ -60,6 +60,7 @@ mod live_thermal_pressure;
 mod live_this_mac;
 mod live_time_navigation;
 mod live_timer;
+mod live_updates;
 mod live_wake;
 mod live_week;
 mod menu_bar;

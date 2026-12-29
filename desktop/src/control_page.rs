@@ -39,6 +39,7 @@ impl LiveDashboard {
             "range_minutes": window.map(|window| window.span.div_ceil(60)),
             "range_moves": self.page_report_moves(),
             "condense": self.board.condense.word(),
+            "updates": self.files_between_report(),
             "strip": self.strip_report(),
             "edit": self.edit_report(),
             "first_second": window.map(|window| window.first),

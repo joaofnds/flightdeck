@@ -1,5 +1,6 @@
 //! The Settings page: how long the recording keeps its readings, how much of the disk they take,
-//! what this run recorded, what the menu bar shows, and which Flightdeck this is.
+//! what this run recorded, how often the window's numbers change, what the menu bar shows, and
+//! which Flightdeck this is.
 use gpui::{App, Context, IntoElement, SharedString, Stateful, div, prelude::*, px, rgb};
 
 use crate::live_board::{PAGE_PADDING, ink};
@@ -71,6 +72,7 @@ impl LiveDashboard {
                     .flex_col()
                     .child(settings_heading())
                     .child(self.settings_view_recording(cx))
+                    .child(self.settings_view_updates(cx))
                     .child(self.settings_view_menu_bar(cx))
                     .child(settings_view_about()),
             )

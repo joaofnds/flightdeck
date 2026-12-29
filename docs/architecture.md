@@ -47,7 +47,8 @@ recording at a time, through the recording's lock.
 The collector sends state changes on standard output. The desktop also requests
 [tick progress and the last cleanup result](recording-format.md#retention). These repeat
 independently so a missed notification can recover. A failed cleanup does not imply a
-failed append. Only the files supply page readings. The bundle check verifies that
+failed append. The files supply every reading of a page but the ones it shows
+[between two seconds](#between-two-seconds). The bundle check verifies that
 `collector` and `recording_build` are the only programs in `Contents/Helpers`.
 
 After an exit, the app waits one second before restarting the collector. The wait doubles
@@ -136,6 +137,23 @@ left behind is thrown away without reading the range again. A held second keeps 
 keep the window they were drawn in, and shows the held second's reading from the files over them
 until the user lets go ([`live_hold.rs`](../desktop/src/live_hold.rs)). File > Open Recording
 draws the window's pages from another recording's files, from its newest second.
+
+### Between two seconds
+
+The recorder reads the Mac once a second. Where the user asks in Settings for the present numbers to
+change two or four times a second, the app reads the Mac itself at the moments between, one or three
+a second, and shows what it read until the recorder's next second arrives
+([`live_files_between.rs`](../desktop/src/live_files_between.rs)). The recording, the charts, the
+table of Apps and the menu bar take nothing from those readings.
+
+One thread of the app holds the sources and reads them
+([`between.rs`](../collector/src/between.rs)). Each moment of the second counts from the same moment
+of the second before, so its rates tell of a whole second, as the recorder's do. It leaves the
+sensors, the battery and the totals macOS keeps for a coalition to the recorder, since the sensors
+take 46 ms to answer and the others change slowly or need the recorder's own history. A reading the
+moment has none of keeps what the recorder's last second said. The thread reads only while the
+window shows the present, so a held or hovered second, Settings, a hidden window and a recording the
+user opened each stop it.
 
 ## Hiding and restoring a window
 

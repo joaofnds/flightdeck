@@ -64,6 +64,40 @@ fn a_way_only_a_later_flightdeck_has_draws_averages(cx: &mut TestAppContext) {
     assert_eq!(cx.update(|cx| condense(cx)), Condense::Average);
 }
 
+#[gpui::test]
+fn keeps_how_often_the_window_updates(cx: &mut TestAppContext) {
+    // Goal: the window opens at the rate the user left it at.
+    // Method: save each rate and read it from the file.
+    let directory = Directory::new("updates");
+    for updates in Updates::ALL {
+        let mut preferences = Preferences::default();
+        preferences.remember_updates(updates);
+        write(&directory.file(), &preferences).unwrap();
+
+        let read = load(&directory.file()).unwrap().preferences;
+        cx.update(|cx| cx.set_global(store(directory.file(), read)));
+
+        assert_eq!(cx.update(|cx| super::updates(cx)), updates);
+    }
+}
+
+#[gpui::test]
+fn a_rate_only_a_later_flightdeck_has_updates_as_shipped(cx: &mut TestAppContext) {
+    // Goal: going back to an older Flightdeck keeps the user's other preferences.
+    // Method: read a file whose rate this build does not have.
+    let directory = Directory::new("updates-later");
+    let text = r#"{"window":null,"page":"power-dashboard","range_minutes":5,
+        "updates_per_second":8}"#;
+    std::fs::write(directory.file(), text).unwrap();
+
+    let loaded = load(&directory.file()).unwrap();
+
+    assert_eq!(loaded.damage, None);
+    assert_eq!(loaded.preferences.range(), Range::minutes(5));
+    cx.update(|cx| cx.set_global(store(directory.file(), loaded.preferences)));
+    assert_eq!(cx.update(|cx| updates(cx)), Updates::default());
+}
+
 #[test]
 fn keeps_how_the_user_arranged_a_dashboard() {
     // Goal: an arrangement outlasts the app that made it.

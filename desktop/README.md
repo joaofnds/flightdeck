@@ -372,6 +372,10 @@ minutes|hours|days` states the period in that unit. Where a shorter period would
 Settings asks first, which `page` answers under `question`, and `retention delete|keep` answers it.
 A window opened with `--files` keeps what is set in it only where `--preferences FOLDER` names a
 folder for it, while a period is saved to the recording the window shows.
+`updates 1|2|4` has the window's present numbers change that many times a second, as the choice under
+Window in Settings does. `page` answers under `updates` the rate as `per_second`, how many readings
+between the recorder's seconds the page has shown since it began to take them as `between_seconds`,
+and when the one it shows was read as `read_wall_ns`, null while it shows the recorder's.
 `retry-recording` presses Retry recording, which the window shows beside the notice of a
 recording that stopped. `page` answers that notice under `recording`, with whether the window
 draws the retry beside it, and under `notice` the window's own notice, such as why a folder did
