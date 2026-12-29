@@ -178,14 +178,20 @@ impl Setup {
 
 impl Drop for Setup {
     fn drop(&mut self) {
+        let mut returned = [0; 2];
         // SAFETY: a pointer that is not null was opened by `new`, and nothing uses it after this.
         unsafe {
             if !self.actions.is_null() {
-                posix_spawn_file_actions_destroy(&raw mut self.actions);
+                returned[0] = posix_spawn_file_actions_destroy(&raw mut self.actions);
             }
             if !self.attributes.is_null() {
-                posix_spawnattr_destroy(&raw mut self.attributes);
+                returned[1] = posix_spawnattr_destroy(&raw mut self.attributes);
             }
+        }
+        if returned != [0; 2] {
+            crate::diagnostics::error(format_args!(
+                "collector: letting go of the footprint listing's setup failed: {returned:?}"
+            ));
         }
     }
 }

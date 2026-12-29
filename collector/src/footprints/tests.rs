@@ -370,6 +370,24 @@ fn stops_a_program_that_prints_more_than_its_room() {
 }
 
 #[test]
+fn lists_again_after_a_program_that_ended_past_its_room() {
+    // Goal: one listing too long costs one minute of footprints and not the rest of the run.
+    // Method: print a little past the room and end, then list as usual a minute later.
+    let mut mac = Mac::new();
+    mac.lists(&"9  1G\n".repeat(720));
+    mac.lists("9  1G\n");
+    let swept = [refused(9)];
+    mac.refresh(0, &swept).unwrap();
+    assert_eq!(mac.refresh(1, &swept), Err(Error::TooLong));
+
+    for second in 60..63 {
+        mac.refresh(second, &swept).unwrap();
+    }
+
+    assert_eq!(mac.footprint(&refused(9)), Some(1 << 30));
+}
+
+#[test]
 fn a_run_of_the_mac_s_own_program_lists_a_process_macos_refuses_and_allocates_nothing() {
     // Goal: the program this Mac has lists launchd's memory, which macOS refuses this process,
     // in the layout this code reads, and neither its start nor its reading allocates.

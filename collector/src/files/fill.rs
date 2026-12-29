@@ -2501,7 +2501,6 @@ fn fact_bytes(fact: Option<&crate::system::FactText>) -> Option<&[u8]> {
     fact.map(|fact| fact.as_str().as_bytes())
 }
 
-/// A counter's change from `before` to `now` in steps of `step`, or why it has none.
 /// A coalition's readings: what its counters gained since `before`, none where the tick before did
 /// not read it, and the memory listed for its processes, none where no listing covers the second.
 fn coalition_usage(
@@ -2529,6 +2528,7 @@ fn coalition_usage(
     usage
 }
 
+/// A counter's change from `before` to `now` in steps of `step`, or why it has none.
 fn change(before: u64, now: u64, step: i64) -> Result<i64, Absence> {
     let change = now.checked_sub(before).ok_or(Absence::WentBack)?;
     let change = i64::try_from(change).map_err(|_| Absence::Overflow)?;

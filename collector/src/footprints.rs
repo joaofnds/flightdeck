@@ -208,18 +208,17 @@ impl Footprints {
         match result {
             Ok(None) => return Ok(()),
             Ok(Some(status)) => {
-                self.run = Run::Ended;
                 if status != 0 {
                     return Err(Error::Ended(status));
                 }
             }
             Err(error) => {
                 // A program nobody can wait for any more is gone.
-                self.run = match error {
-                    Error::Wait(_) => Run::Ended,
-                    _ => Run::Stopping,
-                };
-                if self.run == Run::Stopping {
+                if matches!(error, Error::Wait(_)) {
+                    self.run = Run::Ended;
+                }
+                if self.run == Run::Listing {
+                    self.run = Run::Stopping;
                     self.program.stop()?;
                 }
                 return Err(error);
@@ -240,6 +239,9 @@ impl Footprints {
     fn refresh_listing_read(&mut self, now_ns: u64) -> Result<Option<i32>, Error> {
         // Asked before the read, so the read after an end takes the last the program printed.
         let status = self.ended()?;
+        if status.is_some() {
+            self.run = Run::Ended;
+        }
         while self.output_length < self.output.len() {
             let length = self.program.read(&mut self.output[self.output_length..])?;
             if length == 0 {

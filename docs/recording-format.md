@@ -297,7 +297,7 @@ process's footprint, so once a minute the collector starts it and takes from its
 processes macOS refused (`collector/src/footprints.rs`). A coalition that keeps a row holds the sum
 of its own processes' footprints as that listing gave them, in every second until the next one, so
 the reading is up to a minute and a few seconds old. `top` rounds each down to a whole kilobyte,
-megabyte or gigabyte with at most five digits, so a process of 12 GB can read up to one short. A
+megabyte or gigabyte with at most four digits, so a process of 12 GB can read up to one short. A
 process that started since the listing adds nothing until the next. The footprint is refused in a
 second no listing covers: a run's first few seconds, and after a listing that failed. A file of
 0.8.20 and before holds no footprint of a coalition, and a read counts no coalition as a member
@@ -447,9 +447,12 @@ payload      one zstd frame of raw_length bytes, made with ZSTD_compress2
   their CPU time at `ps`'s 10 ms resolution, and 18 their resident memory. `top -l 2 -s 1` the same
   day showed 54 of 994 with idle wakeups and 43 of 994 with CPU in one second. The sizes below
   assume a quarter of processes change at rest, which these counts suggest is high.
-- **Gauges** (a process's resident memory, footprint and threads, and a coalition's footprint) are
-  stored as their change since the same process's or coalition's previous second in the file, and as
-  read where the file first names it.
+- **Gauges** (a process's resident memory, footprint and threads) are stored as their change since
+  the same process's previous second in the file, and as read where the file first names it. A
+  coalition's footprint is stored as read in every second, so its row is never the index and one
+  state byte alone. *Measured* on 2026-12-29 with both versions recording one Mac side by side: the
+  open files of a minute took 400,917 bytes rather than 370,426, and a sealed minute file 49,657
+  rather than 48,868.
 - **Version 2**, which 0.8.20 wrote, holds ten readings of a coalition rather than eleven. A reader
   gives its footprint as not recorded.
 - **Version 1**, which 0.8.19 and before wrote, holds a process's super-core instructions where the

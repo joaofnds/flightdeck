@@ -42,7 +42,7 @@ fn pid_of(word: &[u8]) -> Result<i32, Error> {
 }
 
 /// The bytes `word` stands for, a whole number and its unit, as `6896K`. The program rounds down
-/// to the unit, which it picks so that the number has at most five digits.
+/// to the unit, which it picks so that the number has at most four digits.
 fn bytes_of(word: &[u8]) -> Result<u64, Error> {
     let (unit, number) = word.split_last().ok_or(Error::Layout)?;
     let unit_bytes = match unit {
