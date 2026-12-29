@@ -103,11 +103,11 @@ fn the_strip_covers_the_recording_from_its_first_tick(cx: &mut TestAppContext) {
     });
     board.context.run_until_parked();
 
-    let minute = TimeWindow {
-        first: NEWEST - 59,
-        span: 60,
+    let filled = TimeWindow {
+        first: NEWEST - 14,
+        span: 15,
     };
-    assert_eq!(first, minute);
+    assert_eq!(first, filled);
     assert_eq!(window(&board).span, 180);
     board.close();
 }

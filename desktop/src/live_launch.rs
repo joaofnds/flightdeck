@@ -37,7 +37,8 @@ pub(crate) use buffers::screen_buffers;
 #[cfg(any(test, feature = "automation"))]
 pub(crate) use collection::collector_status;
 pub use collection::{
-    collector_cleanup, collector_notice, collector_progress, collector_runs, retry_collector,
+    collector_cleanup, collector_notice, collector_progress, collector_runs, collector_starts,
+    retry_collector,
 };
 #[cfg(feature = "automation")]
 pub(crate) use collection::{
@@ -160,6 +161,11 @@ struct Start {
     /// The recording whose files draw every page.
     files: PathBuf,
 }
+
+#[cfg(test)]
+pub(crate) use collection::tests::{
+    install_missing as recorder_install_missing, tick_missing as recorder_tick_missing,
+};
 
 #[cfg(test)]
 #[path = "live_launch_tests.rs"]
@@ -307,7 +313,7 @@ fn create_dashboard(
         // Before the range has the files read, since a read under way holds the colors it began
         // with.
         dashboard.files_colors_share(preferences::colors(cx));
-        dashboard.range_apply(range, cx);
+        dashboard.range_restore(range, cx);
         dashboard.board.condense = preferences::condense(cx);
         dashboard.native.notice = preferences::unread(cx);
         for shipped in &DASHBOARDS {

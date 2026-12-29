@@ -129,6 +129,8 @@ pub struct LiveDashboard {
     rendered_source: Option<crate::live_source_mode::SourceMode>,
     /// The stretch of time the charts show.
     pub(crate) range: crate::time_range::Range,
+    /// The newest second as the user picked `range`, none where it came with the window.
+    pub(crate) range_picked: Option<u64>,
     /// The selection a drag across a chart is making.
     pub(crate) drag: Option<Drag>,
     /// Whether the selected second is pinned, which the end of a hover then shows again.
@@ -155,6 +157,7 @@ pub(crate) struct WindowState {
     condense: crate::charts::condense::Condense,
     views: board_time::ViewHistory,
     range: crate::time_range::Range,
+    range_picked: Option<u64>,
     pinning: Pinning,
     /// The second the page held, which the window opened again shows as the closed one did.
     hold: Option<hold::Hold>,
@@ -273,6 +276,7 @@ impl LiveDashboard {
             last_status: String::new(),
             rendered_source: None,
             range: crate::time_range::Range::default(),
+            range_picked: None,
             drag: None,
             pinning: Pinning::Unpinned,
             hold: None,
@@ -293,6 +297,7 @@ impl LiveDashboard {
             condense: self.board.condense,
             views: std::mem::take(&mut self.views),
             range: self.range,
+            range_picked: self.range_picked,
             pinning: self.pinning,
             hold: self.hold.take(),
             files: self.files_window_state(),
@@ -312,6 +317,7 @@ impl LiveDashboard {
         dashboard.files_restore(state.files);
         dashboard.process_reads = state.process_reads;
         dashboard.range = state.range;
+        dashboard.range_picked = state.range_picked;
         dashboard.views = state.views;
         dashboard.pinning = state.pinning;
         dashboard.hold = state.hold;
@@ -445,6 +451,7 @@ impl LiveDashboard {
         self.hold_let_go();
         // The new recording's page follows its newest second, so nothing stays pinned.
         self.pinning = Pinning::Unpinned;
+        self.range_picked = None;
         self.views = board_time::ViewHistory::default();
         self.board.strip = board_strip::StripState::default();
         self.board.repeats.forget();
@@ -609,8 +616,30 @@ impl LiveDashboard {
         }
     }
 
-    /// Lays the charts out over `range`, which its caller keeps the view before it for.
+    /// Lays the charts out over `range` as the user picked it, and its caller keeps the view before
+    /// it.
     pub(crate) fn range_apply(&mut self, range: crate::time_range::Range, cx: &mut Context<Self>) {
+        // Before the page read one, the newest second is the clock's.
+        let picked = self.newest_second().or_else(|| self.files_live_second());
+        self.range_replace(range, picked, cx);
+    }
+
+    /// Lays the charts out over `range` as the window had it.
+    pub(crate) fn range_restore(
+        &mut self,
+        range: crate::time_range::Range,
+        cx: &mut Context<Self>,
+    ) {
+        self.range_replace(range, None, cx);
+    }
+
+    fn range_replace(
+        &mut self,
+        range: crate::time_range::Range,
+        picked: Option<u64>,
+        cx: &mut Context<Self>,
+    ) {
+        self.range_picked = picked;
         self.native.cancel_open();
         self.leave_processes();
         self.views.range_picked();

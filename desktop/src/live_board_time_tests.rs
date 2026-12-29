@@ -362,20 +362,21 @@ fn a_pause_moves_no_control_of_the_bar(cx: &mut TestAppContext) {
 fn a_young_recording_fills_the_default_range(cx: &mut TestAppContext) {
     // Goal: the first page of a new recording draws its seconds wide enough to read, and says how
     // long a stretch it shows.
-    // Method: ask for the default range over a recording of six seconds, read its strip, which
-    // says where the recording began, and pause.
+    // Method: ask for the default range over a recording of six seconds, and pause.
     let mut board = Board::open(cx, "board-time-young");
-    board.choose(Range::History);
+    board.page.update(&mut board.context, |page, cx| {
+        page.range_restore(Range::History, cx);
+    });
     board.page.update(&mut board.context, LiveDashboard::tick);
     board.context.run_until_parked();
 
-    assert_eq!(board.window(), (NEWEST - 59, NEWEST, true));
+    assert_eq!(board.window(), (NEWEST - 14, NEWEST, true));
     board.page.read_with(&board.context, |page, _| {
-        assert_eq!(page.range_label(), "Last minute");
+        assert_eq!(page.range_label(), "Last 15 seconds");
     });
 
     board.press("board-follow");
 
-    assert_eq!(board.window(), (NEWEST - 59, NEWEST, false));
+    assert_eq!(board.window(), (NEWEST - 14, NEWEST, false));
     board.close();
 }

@@ -49,6 +49,10 @@ This document holds the rules they came down to. Check a page you build or chang
   time is blank.
 - Let the range of a recording younger than it grow a few times, each in one frame with its readings
   and with room for what comes. One that grew every minute looked as if the graph shrank by itself.
+  Do the same where Flightdeck was closed for longer than the range, since a sliver at the edge of an
+  empty graph read as an app that takes minutes to load.
+- Draw no reading from before Flightdeck was closed as the Mac's now. The graphs cleared a second
+  later, which read as readings lost.
 - Show the present in the first frame of a page that comes back from Settings, the Dock or another
   window. Graphs that stood a moment as they were left and then leapt read as a fault.
 - Have a graph no one sees stand where a graph in view would, since macOS shows its last picture

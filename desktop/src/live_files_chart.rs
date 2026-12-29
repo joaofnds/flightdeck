@@ -48,6 +48,7 @@ use board_rest::BoardRest;
 pub(super) use inspection::ProcessReads;
 pub(crate) use inspection::Wanted;
 use pending::{PageControls, Pending};
+use resumed::Resumed;
 use timings::{FilesTiming, FilesTimings};
 use watch::{FilesWatch, Signal};
 
@@ -149,6 +150,8 @@ mod recordings;
 #[cfg(all(test, feature = "automation"))]
 #[path = "live_files_resume_tests.rs"]
 mod resume_tests;
+#[path = "live_files_resumed.rs"]
+mod resumed;
 #[cfg(test)]
 #[path = "live_files_retention_tests.rs"]
 mod retention_tests;
@@ -515,12 +518,10 @@ impl LiveDashboard {
     }
 
     fn publish_page(&mut self, finished: work::Finished) -> bool {
-        let controls = PageControls::of(self);
         let Some(chart) = &mut self.files_chart else {
             return false;
         };
 
-        chart.controls = Some(controls);
         chart.pending = None;
         let previous = chart.last_read;
         let inputs = chart.coverage_inputs();
@@ -536,6 +537,11 @@ impl LiveDashboard {
         let error = read.as_ref().err().cloned().or(watched.err());
         let error_changed = chart.error != error;
         chart.error = error;
+        // The range can fill another length with what was just read.
+        let controls = PageControls::of(self);
+        if let Some(chart) = &mut self.files_chart {
+            chart.controls = Some(controls);
+        }
 
         if read.is_err() && drawn_changed {
             // The window keeps its own panels and inspector. A failed read
@@ -1126,6 +1132,20 @@ impl LiveDashboard {
         now.as_secs().checked_sub(1)
     }
 
+    /// As much of the page's range, laid at `anchor`, as the recording can about fill since it
+    /// began or went on after a pause.
+    pub(crate) fn files_range_filled(&self, anchor: &Anchor) -> Range {
+        self.files_chart.as_ref().map_or(self.range, |chart| {
+            chart.range_filled(self.range, self.range_picked, anchor)
+        })
+    }
+
+    /// The second the recording went on in `window`, none where it holds a reading of `window` from
+    /// before the pause, or no pause.
+    pub(crate) fn files_resumed_in(&self, window: &TimeWindow) -> Option<u64> {
+        self.files_chart.as_ref()?.resumed_in(window)
+    }
+
     /// What the clock the page's range ends at reads now, none before the page has files.
     pub(super) fn files_clock(&self) -> Option<SystemTime> {
         Some((self.files_chart.as_ref()?.window.clock)())
@@ -1422,6 +1442,11 @@ pub(super) struct Page {
     reach_seconds: std::ops::Range<u64>,
     /// The range the last read was asked for, none before it.
     laid: Option<Laid>,
+    /// Where the recording began or went on, once a read found nothing at the beginning of the
+    /// range it follows.
+    resumed: Option<Resumed>,
+    /// The second the user picked the range's length at, none where it came with the window.
+    range_picked: Option<u64>,
     /// What the readouts read of the second the page chose or else the newest second the last read
     /// drew, keyed as the summary of a second keys them, none before the first read of the page.
     summary: Option<Value>,
@@ -1461,6 +1486,8 @@ struct FilesWindow {
     /// The recording the window opened over, the live Mac's, which it draws again once it shows
     /// no recording the user opened: none where it opened over a saved recording alone.
     live: Option<PathBuf>,
+    /// Whether the recorder has yet to append the first second the live recording goes on with.
+    starting: bool,
     /// The clock whose second the range of each read ends at while the page follows the Mac.
     clock: Clock,
     /// What wakes the page when the files change, none before the app gives it.
@@ -1610,6 +1637,8 @@ impl Page {
             panels_seconds: 0..0,
             reach_seconds: 0..0,
             laid: None,
+            resumed: None,
+            range_picked: None,
             seconds_reader: work::Cache::sharing(&opens),
             seconds: Points::new(&readout_lines()),
             summary: None,
@@ -1638,6 +1667,7 @@ impl FilesChart {
             window: FilesWindow {
                 serial: Arc::default(),
                 live: Some(page.recording.clone()),
+                starting: false,
                 clock: Box::new(SystemTime::now),
                 signal: None,
                 plot_points: PLOT_PIXELS,
@@ -1678,6 +1708,7 @@ impl FilesChart {
         next.app_colors = self.app_colors.elsewhere();
         next.window.plot_points = self.window.plot_points;
         next.window.signal.clone_from(&self.window.signal);
+        next.window.live.clone_from(&self.window.live);
         let now = (self.window.clock)();
         next.window.clock = Box::new(move || now);
         next
@@ -2044,7 +2075,9 @@ impl FilesChart {
 
     /// Reads the files of the charts' seconds, `laid` as the page lays them, up to `now_second`,
     /// and the programs of the App `leader`, and gives the charts' wall seconds: those the hold
-    /// keeps, or the range's, which end at the newest second the files hold.
+    /// keeps, or the range's, which end at the newest second the files hold. A range is read again
+    /// where its readings tell that the recording fills less of it, which one more read can refine
+    /// where the first read spans.
     fn read_range_files(
         &mut self,
         laid: Laid,
@@ -2059,6 +2092,26 @@ impl FilesChart {
             }
             Laid::Newest(range) => range,
         };
+
+        let mut drawn = self.read_range_followed(range, now_second, leader)?;
+        for _ in 0..2 {
+            if !self.resumed_follow(range, &drawn)? {
+                break;
+            }
+            drawn = self.read_range_followed(range, now_second, leader)?;
+        }
+        Ok(drawn)
+    }
+
+    /// Reads the files of `range`, which ends at the newest second they hold, up to `now_second`.
+    /// While the recorder starts and the live recording holds none of the range that ends at the
+    /// clock, its charts are empty, since older readings drawn there would read as the Mac's now.
+    fn read_range_followed(
+        &mut self,
+        range: Range,
+        now_second: u64,
+        leader: Option<&AppKeyed>,
+    ) -> Result<std::ops::Range<u64>, FilesError> {
         let clock = self.range_seconds(range, now_second);
         // The first read, or one after the charts showed seconds of the range that ends at the
         // clock, finds the newest reading there. Where they showed older seconds, as in a
@@ -2083,9 +2136,10 @@ impl FilesChart {
             .get()
             .newest_second(&self.page.recording, now_second + 1)
             .map_err(FilesError::Read)?;
+        let starting = self.window.starting && self.source() == SourceMode::Live;
         let drawn = match newest {
-            Some(newest) => self.range_seconds(range, newest),
-            None => clock,
+            Some(newest) if !starting || newest >= clock.start => self.range_seconds(range, newest),
+            Some(_) | None => clock,
         };
         self.read_files(&drawn, now_second, leader)?;
         Ok(drawn)
@@ -2769,15 +2823,21 @@ impl FilesChart {
         Some(newest / span * span + span - 1)
     }
 
-    /// The seconds of `range` where `last` is the newest second.
+    /// The seconds the charts show of `range` where `last` is the newest second.
     fn range_seconds(&self, range: Range, last: u64) -> std::ops::Range<u64> {
-        let anchor = Anchor {
+        let anchor = self.anchor_at(last);
+        let range = self.range_filled(range, self.range_picked, &anchor);
+        let TimeWindow { first, span } = range.window(&anchor);
+        first..first + span
+    }
+
+    /// What a range that follows the newest second is laid at where that second is `last`.
+    fn anchor_at(&self, last: u64) -> Anchor {
+        Anchor {
             selected: last,
             context_last: last,
             reach_seconds: self.reach_seconds(),
-        };
-        let TimeWindow { first, span } = range.window(&anchor);
-        first..first + span
+        }
     }
 
     /// Never extend a chart before its recording's retention has been read.

@@ -198,6 +198,7 @@ impl FilesChart {
             && selection.graphs == self.graphs
             && selection.placed == self.placed
             && selection.laid == rest.laid
+            && self.range_length_stands(selection, now.as_secs())
             && self.programs_serve(selection.programs.as_ref())
             && self.table_listed.serves(&selection.table)
             && self.sensors_listed == selection.sensors
@@ -206,6 +207,18 @@ impl FilesChart {
             && selection.name.is_none()
             && selection.inspected.is_none()
             && rest.seconds.contains(&now.as_secs())
+    }
+
+    /// Whether a read for `selection` at `now_second` lays its range as long as the charts show it,
+    /// which changes as a young recording fills more of it and once the user picks it.
+    fn range_length_stands(&self, selection: &Selection, now_second: u64) -> bool {
+        let Laid::Newest(range) = selection.laid else {
+            return true;
+        };
+        let last = self.anchor_at(now_second.saturating_sub(NEWEST_TRAIL_SECONDS));
+        let drawn_last = self.anchor_at(self.panels_seconds.end.saturating_sub(1));
+        self.range_filled(range, selection.range_picked, &last)
+            == self.range_filled(range, self.range_picked, &drawn_last)
     }
 
     /// Reads the readouts of the newest second up to `now`, or of the second `chosen`, under

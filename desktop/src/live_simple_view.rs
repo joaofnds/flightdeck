@@ -505,7 +505,8 @@ impl LiveDashboard {
         let last = window.first + window.span - 1;
         let last = if following { last.min(newest) } else { last };
         let began = self.recording_began().filter(|began| *began > window.first);
-        let first = began.unwrap_or(window.first).min(last);
+        let resumed = self.files_resumed_in(&window);
+        let first = began.or(resumed).unwrap_or(window.first).min(last);
         let seconds = last - first + 1;
         let words = if self.shows_everything() {
             "in the whole recording".into()
@@ -514,6 +515,8 @@ impl LiveDashboard {
             format!("from {interval}")
         } else if began.is_some() {
             "since the recording began".into()
+        } else if resumed.is_some() {
+            "since the recording went on".into()
         } else {
             format!("in the {}", self.range_label().replacen('L', "l", 1))
         };

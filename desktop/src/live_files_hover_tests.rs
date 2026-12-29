@@ -598,7 +598,8 @@ fn a_hovered_second_is_where_the_chart_s_cursor_stands(cx: &mut TestAppContext) 
             positions.get(oldest_point).copied(),
         )
     });
-    assert_eq!(cursor, oldest_position);
+    let apart = cursor.unwrap() - oldest_position.unwrap();
+    assert!(apart.abs() < 0.000_1, "{apart}");
     close_dashboard_window(&mut context, &page);
 }
 

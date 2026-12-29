@@ -269,6 +269,11 @@ pub fn collector_status(cx: &App) -> Option<(String, bool)> {
         .and_then(|collection| collection.session.status())
 }
 
+/// Whether the recorder has yet to append its first second, and nothing says that it cannot.
+pub fn collector_starts(cx: &App) -> bool {
+    collector_status(cx).is_some_and(|(status, _)| status == super::recording_process::STARTING)
+}
+
 /// What the window draws of the recording's status. A start takes about a second, and a row that
 /// came and went with it would push every graph down and up again at each launch, so the window
 /// says nothing of a start until it takes long.

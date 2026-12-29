@@ -36,12 +36,7 @@ fn the_recording_ticks_with_no_window_at_each_tick_of_its_source(cx: &mut TestAp
     // Goal: an agent with no window records, since each tick of its source ticks the session.
     // Method: install a session whose collector path names nothing, start its ticks from a
     // source this test holds, send one tick, and read the status before and after.
-    let session = RecordingProcess::new(super::super::recording_process::Configuration {
-        binary: std::path::PathBuf::from("/nonexistent/collector"),
-        recording: std::path::PathBuf::from("/nonexistent/recording"),
-        played: None,
-    });
-    cx.update(|app| install(Box::new(session), app));
+    install_missing(cx);
     let held: HeldTick = std::rc::Rc::default();
     let paced = cx.update(|app| start_paced(app, &held));
     let before = cx.update(|app| collector_status(app));
@@ -77,15 +72,10 @@ fn the_window_says_nothing_of_a_start_until_it_goes_wrong(cx: &mut TestAppContex
     // that cannot start is still said to.
     // Method: install a session whose collector path names nothing, and read what the window
     // draws before its first tick, which is a start, and after it, which fails.
-    let session = RecordingProcess::new(super::super::recording_process::Configuration {
-        binary: std::path::PathBuf::from("/nonexistent/collector"),
-        recording: std::path::PathBuf::from("/nonexistent/recording"),
-        played: None,
-    });
-    cx.update(|app| install(Box::new(session), app));
+    install_missing(cx);
     let starting = cx.update(|app| (collector_status(app), collector_notice(app)));
 
-    cx.update(|app| app.global_mut::<Collection>().session.tick());
+    tick_missing(cx);
 
     assert_eq!(starting, (Some((STARTING.to_owned(), false)), None));
     let (notice, _) = cx.update(|app| collector_notice(app)).unwrap();
@@ -195,6 +185,22 @@ fn a_recording_about_to_begin_shows_no_error(cx: &mut TestAppContext) {
     assert_eq!(error(cx), None);
     assert!(cx.read(collector_status).is_some());
     cx.update(gpui::App::shutdown);
+}
+
+/// Has the app record with a collector that does not exist, which is starting until the first tick
+/// finds that out.
+pub(crate) fn install_missing(cx: &TestAppContext) {
+    let session = RecordingProcess::new(super::super::recording_process::Configuration {
+        binary: std::path::PathBuf::from("/nonexistent/collector"),
+        recording: std::path::PathBuf::from("/nonexistent/recording"),
+        played: None,
+    });
+    cx.update(|app| install(Box::new(session), app));
+}
+
+/// Ticks what `install_missing` installed, which says from then on that it cannot record.
+pub(crate) fn tick_missing(cx: &TestAppContext) {
+    cx.update(|app| app.global_mut::<Collection>().session.tick());
 }
 
 fn install_recording(cx: &TestAppContext, recording: &Path) {

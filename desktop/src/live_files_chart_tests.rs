@@ -129,10 +129,11 @@ fn a_shown_overview_draws_its_cpu_chart_from_the_files(cx: &mut TestAppContext) 
 fn a_shown_page_lays_its_time_axis_over_the_range_the_files_draw(cx: &mut TestAppContext) {
     // Goal: the time axis of a page drawn from the files names the seconds its charts show, which
     // end at the files' newest second, though no other reading gave the page a second.
-    // Method: append three seconds ending a second ago, open Everything over the files, tick it,
-    // and ask the window the page shows.
+    // Method: append three seconds ending a second ago, open Everything over the files, pick the
+    // default range, tick it, and ask the window the page shows.
     let (recording, newest) = recording_ending_now_at("files-chart-time-axis");
     let page = page_from_files(cx, EVERYTHING_ROUTE, recording);
+    page.update(cx, |page, cx| page.set_range(Range::default(), cx));
 
     tick_and_read(cx, &page);
 
@@ -245,7 +246,7 @@ fn the_first_frame_back_from_settings_draws_the_newest_second(cx: &mut TestAppCo
 
 #[gpui::test]
 fn a_range_that_grows_by_itself_comes_with_its_readings(cx: &mut TestAppContext) {
-    // Goal: the default range of a new recording is longer at its second minute, and its graphs
+    // Goal: the default range of a new recording is longer once it is a minute old, and its graphs
     // take the longer range and its readings in one frame. Method: watch sixty seconds of a live
     // recording, record and read one more, and read which seconds the graphs stand on once the
     // page has drawn one frame.
@@ -284,7 +285,7 @@ fn a_range_that_grows_by_itself_comes_with_its_readings(cx: &mut TestAppContext)
     });
 
     assert_eq!(minute, MORNING..MORNING + 60);
-    assert_eq!(shown(&context), MORNING - 59..MORNING + 61);
+    assert_eq!(shown(&context), MORNING - 29..MORNING + 61);
     crate::live_dashboard::input_tests::close_dashboard_window(&mut context, &page);
 }
 
@@ -1374,7 +1375,7 @@ fn a_readout_of_a_point_that_spans_ten_minutes_reads_its_newest_minute() {
     // Method: read a recording of a reading at the start of each of 30 minutes over a week, which
     // reads ten-minute spans, as the newest of them ends, and count the files the readouts opened.
     let path = recording_each_minute("files-chart-hour-readouts", 30);
-    let mut chart = FilesChart::new(path);
+    let mut chart = chart_saved(path);
 
     let read = chart.read(
         Laid::Newest(Range::Last(7 * DAY_SECONDS)),
@@ -1394,7 +1395,7 @@ fn a_readout_whose_newest_minute_is_empty_reads_the_whole_span() {
     // Method: read a recording of a reading at the start of each of 30 minutes over a week, which
     // reads ten-minute spans, 20 minutes after the newest of them.
     let path = recording_each_minute("files-chart-hour-readouts-stopped", 30);
-    let mut chart = FilesChart::new(path);
+    let mut chart = chart_saved(path);
 
     let read = chart.read(
         Laid::Newest(Range::Last(7 * DAY_SECONDS)),
@@ -1415,7 +1416,7 @@ fn a_hovered_read_of_spans_finds_the_newest_reading_in_the_newest_minute() {
     // second hovered, and count the files the readouts opened, one for the newest minute and one
     // for the hovered second.
     let path = recording_each_minute("files-chart-hover-newest-minute", 20);
-    let mut chart = FilesChart::new(path);
+    let mut chart = chart_saved(path);
     chart.window.plot_points = 100;
     let hovered = Chosen {
         second: Some(MORNING),
@@ -1446,6 +1447,7 @@ fn every_dashboard_opens_each_file_once_for_its_charts(cx: &mut TestAppContext) 
     let read = DASHBOARDS.map(|shipped| {
         let clock = MORNING + 4 * 60;
         let page = page_from_files_on(cx, shipped.route, path.clone(), clock);
+        page.update(cx, |page, cx| page.set_range(Range::minutes(15), cx));
         tick_and_read(cx, &page);
         let files = page.read_with(cx, |page, _| {
             page.files_chart_shown()
@@ -1496,7 +1498,7 @@ fn a_narrow_plot_reads_an_hour_at_a_minute() {
     // Method: read an hour of a recording of 30 minutes as its newest second ends, over a plot
     // measured at 100 points.
     let path = recording_each_minute("files-chart-narrow-plot", 30);
-    let mut chart = FilesChart::new(path);
+    let mut chart = chart_saved(path);
     chart.window.plot_points = 100;
 
     let read = chart.read(
@@ -1516,7 +1518,7 @@ fn a_range_that_cuts_a_span_draws_the_spans_it_holds_whole() {
     // Method: read 55 and a half minutes over a plot 100 points wide, which reads minutes, so the
     // range's first second cuts a minute in half.
     let path = recording_each_minute("files-chart-cut-span", 30);
-    let mut chart = FilesChart::new(path);
+    let mut chart = chart_saved(path);
     chart.window.plot_points = 100;
 
     let read = chart.read(
@@ -2208,6 +2210,13 @@ pub(super) fn hold_second(
     context.run_until_parked();
 }
 
+/// The charts of a saved recording nothing writes to, whose range stays as long as it was asked for.
+fn chart_saved(recording: PathBuf) -> FilesChart {
+    let mut chart = FilesChart::new(recording);
+    chart.window.live = None;
+    chart
+}
+
 /// Page `route` drawn from `recording` in a window, as `window_from_files_on` draws it, with
 /// `prepare` done to the page before the files are first read.
 pub(super) fn window_from_files_after(
@@ -2662,6 +2671,8 @@ fn assert_fresh(page: &LiveDashboard, newest: u64) {
     fresh.placed.clone_from(&chart.placed);
     fresh.window.plot_points = chart.read_width;
     fresh.window.shown.clone_from(&chart.window.shown);
+    fresh.window.live.clone_from(&chart.window.live);
+    fresh.range_picked = chart.range_picked;
     let laid = Laid::Newest(page.range);
     let now = (chart.window.clock)();
     let chosen = Chosen::of(&page.request, None, None);

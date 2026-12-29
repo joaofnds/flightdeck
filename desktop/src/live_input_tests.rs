@@ -932,6 +932,8 @@ impl InputHarness {
         let view = window.root(cx).unwrap();
         let mut context = VisualTestContext::from_window(window.into(), cx);
         view.update(&mut context, |page, cx| {
+            // The recordings hold a few seconds, which a range nobody picked would fill.
+            page.set_range(Range::default(), cx);
             page.tick(cx);
         });
         context.run_until_parked();

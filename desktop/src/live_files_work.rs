@@ -3,6 +3,7 @@
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::future::{Future, poll_fn};
+use std::path::PathBuf;
 use std::pin::pin;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, Weak};
@@ -109,6 +110,7 @@ pub(super) struct Selection {
     pub(super) placed: BTreeSet<String>,
     pub(super) inspected: Option<String>,
     pub(super) laid: Laid,
+    pub(super) range_picked: Option<u64>,
     second: Option<u64>,
     pub(super) name: Option<ReadingName>,
     by: ChosenBy,
@@ -241,6 +243,8 @@ pub(super) struct Job {
     signal: Option<Signal>,
     plot_points: u32,
     shown: Option<BTreeSet<String>>,
+    live: Option<PathBuf>,
+    starting: bool,
     /// Whether the page's charts stay as they are, so only the readouts are read.
     rests: bool,
 }
@@ -286,7 +290,7 @@ impl LiveDashboard {
 
     pub(super) fn page_laid(&self) -> Laid {
         self.held_window()
-            .map_or(Laid::Newest(self.laid_range()), Laid::Held)
+            .map_or(Laid::Newest(self.range), Laid::Held)
     }
 
     fn page_selection(&self) -> Selection {
@@ -306,6 +310,7 @@ impl LiveDashboard {
             placed: self.board_placed(),
             inspected: self.inspected_chart().map(str::to_owned),
             laid: self.page_laid(),
+            range_picked: self.range_picked,
             second: chosen.second,
             name: chosen.name,
             by: chosen.by,
@@ -366,6 +371,7 @@ impl LiveDashboard {
             return;
         };
         assert!(!chart.work.active());
+        chart.window.starting = crate::live_launch::collector_starts(cx);
         let started = cx.background_executor().now();
         let job = Job::take(chart, Arc::clone(&selection));
         let owner = Arc::downgrade(&chart.work.owner);
@@ -624,6 +630,7 @@ pub(super) fn open_job(previous: &FilesChart, chart: &mut FilesChart, range: sup
             placed: previous.placed.clone(),
             inspected: None,
             laid: Laid::Newest(range),
+            range_picked: None,
             second: None,
             name: None,
             by: ChosenBy::Hold,
@@ -673,6 +680,8 @@ impl Job {
         next.board.processes.clone_from(&chart.board.processes);
         next.programs_asked.clone_from(&selection.programs);
         next.laid = Some(selection.laid);
+        next.resumed = chart.resumed;
+        next.range_picked = selection.range_picked;
         next.table_listed.clone_from(&selection.table);
         next.sensors_listed = selection.sensors;
         next.condense = selection.condense;
@@ -683,6 +692,8 @@ impl Job {
             serial: Arc::clone(&chart.window.serial),
             owner: Arc::downgrade(&chart.work.owner),
             shown: chart.window.shown.clone(),
+            live: chart.window.live.clone(),
+            starting: chart.window.starting,
             selection,
             now,
             rests,
@@ -709,6 +720,8 @@ impl Job {
         chart.window.signal = self.signal;
         chart.window.plot_points = self.plot_points;
         chart.window.shown = self.shown;
+        chart.window.live = self.live;
+        chart.window.starting = self.starting;
         let watched = chart.watch_keep();
         if let Some(watch) = &mut chart.watch {
             watch.join_on = Some(executor);

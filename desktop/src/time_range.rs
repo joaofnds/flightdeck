@@ -15,8 +15,8 @@ pub const LOADED_SECONDS: u64 = 3_600;
 const _: () = assert!(HISTORY_SECONDS < LOADED_SECONDS);
 /// By how much a range that holds a growing recording grows at once, each from where the recording
 /// is twice as long. Each length it takes is one a user would pick.
-const GROWTH_SECONDS: [u64; 12] = [
-    60, 120, 300, 600, 900, 1_800, 3_600, 7_200, 10_800, 21_600, 43_200, 86_400,
+const GROWTH_SECONDS: [u64; 14] = [
+    15, 30, 60, 120, 300, 600, 900, 1_800, 3_600, 7_200, 10_800, 21_600, 43_200, 86_400,
 ];
 /// How far beyond the plot a reading may sit and still be painted, as a share of its width.
 const EDGE: f32 = 0.001;
@@ -136,14 +136,21 @@ impl Range {
         }
     }
 
-    /// The range a recording of `recorded` seconds shows of this one: of the default range, about
-    /// as much as it can fill, so that its first minutes are not a sliver at the edge of an empty
-    /// chart. A range the user picked stays theirs.
-    pub(crate) fn filled(self, recorded: u64) -> Self {
+    /// How many seconds up to the newest the range follows, none where it stays where it is.
+    pub(crate) const fn seconds_followed(self) -> Option<u64> {
         match self {
-            Self::History => Self::seconds(grown_seconds(recorded).min(HISTORY_SECONDS)),
-            Self::Last(_) | Self::Between { .. } => self,
+            Self::History => Some(HISTORY_SECONDS),
+            Self::Last(seconds) => Some(seconds),
+            Self::Between { .. } => None,
         }
+    }
+
+    /// About as much of the range as `recorded` seconds can fill, so that they are not a sliver at
+    /// the edge of an empty chart. A stretch of the past stays as it is.
+    pub(crate) fn filled(self, recorded: u64) -> Self {
+        self.seconds_followed().map_or(self, |seconds| {
+            Self::seconds(grown_seconds(recorded).min(seconds))
+        })
     }
 
     /// How the picker names the range, as much of it as the page reaches back.
@@ -389,15 +396,16 @@ mod tests {
 
     #[test]
     fn a_young_recording_fills_the_default_range() {
-        // Goal: a new recording's charts are at least half full after its first half minute, and
-        // the default range is its own from its tenth minute on.
+        // Goal: a new recording's charts are at least half full from its eighth second on, and the
+        // default range is its own from its tenth minute on.
         // Method: ask for the range at each side of the seconds it changes at.
         let filled = |recorded| Range::History.filled(recorded);
 
-        assert_eq!(filled(0), Range::Last(60));
-        assert_eq!(filled(1), Range::Last(60));
+        assert_eq!(filled(0), Range::Last(15));
+        assert_eq!(filled(15), Range::Last(15));
+        assert_eq!(filled(16), Range::Last(30));
         assert_eq!(filled(60), Range::Last(60));
-        assert_eq!(filled(61), Range::Last(120));
+        assert_eq!(filled(61), Range::Last(90));
         assert_eq!(filled(600), Range::Last(600));
         assert_eq!(filled(601), Range::History);
         assert_eq!(filled(u64::MAX), Range::History);
@@ -425,22 +433,26 @@ mod tests {
         let minutes = |range: std::ops::Range<usize>| -> Vec<u64> {
             lengths[range].iter().map(|length| length / 60).collect()
         };
-        assert_eq!(minutes(0..12), [1, 2, 3, 4, 6, 8, 10, 15, 20, 30, 45, 60]);
-        assert_eq!(minutes(12..19), [90, 120, 180, 240, 360, 540, 720]);
+        assert_eq!(lengths[..6], [15, 30, 45, 60, 90, 120]);
+        assert_eq!(minutes(6..16), [3, 4, 6, 8, 10, 15, 20, 30, 45, 60]);
+        assert_eq!(minutes(16..23), [90, 120, 180, 240, 360, 540, 720]);
         assert_eq!(lengths.last(), Some(&WEEK_SECONDS));
-        assert_eq!(lengths.len(), 28);
+        assert_eq!(lengths.len(), 32);
     }
 
     #[test]
-    fn a_range_the_user_picked_stays_theirs_over_a_young_recording() {
-        // Goal: only the default range follows what a new recording holds.
-        // Method: fill two picked ranges from a recording of ten seconds.
+    fn a_range_is_filled_up_to_its_own_length() {
+        // Goal: a range that follows the newest second never shows more than its own length, and a
+        // stretch of the past keeps its ends.
+        // Method: fill a range of 5 minutes from recordings of 10 seconds and of an hour, and a
+        // stretch from one of 10 seconds.
         let stretch = Range::Between {
             first: 100,
             last: 109,
         };
 
-        assert_eq!(Range::Last(1_800).filled(10), Range::Last(1_800));
+        assert_eq!(Range::Last(300).filled(10), Range::Last(15));
+        assert_eq!(Range::Last(300).filled(3_600), Range::Last(300));
         assert_eq!(stretch.filled(10), stretch);
     }
 

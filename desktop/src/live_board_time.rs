@@ -247,19 +247,11 @@ impl LiveDashboard {
             || known.is_none_or(|(first, newest)| first + seconds <= newest)
     }
 
-    /// The range the charts are laid over, which is the user's unless that is the default one.
+    /// The range the charts are laid over, which is the user's once the recording fills it.
     pub(crate) fn laid_range(&self) -> Range {
-        self.range_filled(self.range)
-    }
-
-    /// `range` as `Range::filled` gives it for the recording the charts show.
-    pub(crate) fn range_filled(&self, range: Range) -> Range {
-        let recorded = self.recording_began().and_then(|began| {
-            // A hold keeps the seconds its charts had, however long the recording goes on.
-            let last = self.range_anchor()?.context_last;
-            Some(last.checked_sub(began)? + 1)
-        });
-        recorded.map_or(range, |seconds| range.filled(seconds))
+        // A hold keeps the seconds its charts had, however long the recording goes on.
+        self.range_anchor()
+            .map_or(self.range, |anchor| self.files_range_filled(&anchor))
     }
 
     /// The newest second the recording holds. While the page holds a second, its files are read
@@ -458,16 +450,17 @@ impl LiveDashboard {
         })
     }
 
-    /// Picks `second`, with as many seconds around it as the charts show now.
+    /// Picks `second`, with as many seconds around it as the range the charts show has.
     fn show_around(&mut self, second: u64, cx: &mut Context<Self>) {
         let (Some(oldest), Some(newest)) = (self.oldest_second(), self.newest_second()) else {
             return;
         };
         // The recording lets its oldest second go while the list stands open.
         let second = second.clamp(oldest, newest);
-        let span = self
-            .view_window()
-            .map_or(1, |window| window.span.min(newest - oldest + 1));
+        // A recording that has just gone on fills less of it, and one from before that all.
+        let length = self.range.seconds_followed();
+        let length = length.or_else(|| self.view_window().map(|window| window.span));
+        let span = length.map_or(1, |seconds| seconds.min(newest - oldest + 1));
         let first = second
             .saturating_sub(span / 2)
             .clamp(oldest, newest + 1 - span);
