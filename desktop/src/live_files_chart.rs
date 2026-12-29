@@ -2404,7 +2404,8 @@ impl FilesChart {
     /// spans, as the readouts read them, and gives when the tick took the newest of their
     /// readings, none where they hold none. A point that spans ten minutes or an hour has its
     /// newest second in its newest minute unless the run stopped, so they read that minute, and
-    /// the whole span only where the minute holds no reading.
+    /// the whole span only where the minute holds no reading. Under another second the readouts read
+    /// that one, so this asks only when the newest was taken.
     fn read_newest_seconds(&mut self, now_second: u64) -> Result<Option<u64>, FilesError> {
         let (Some(newest), Some(end)) = (
             self.page.points.count().checked_sub(1),
@@ -2416,11 +2417,17 @@ impl FilesChart {
         };
 
         let first = self.page.points.wall_second(newest);
-        self.read_newest_within(first..end.min(now_second + 1))
+        let seconds = first..end.min(now_second + 1);
+        if self.read_second.is_none() {
+            return self.read_newest_within(seconds);
+        }
+        let page = &mut self.page;
+        let reader = page.readers.newest.get();
+        read_newest(reader, &page.recording, &seconds, &mut Points::new(&[]))
+            .map_err(FilesError::Read)
     }
 
-    /// Reads the newest minute of `seconds` that way, all of them where it holds no reading, and
-    /// their spans of ten seconds where the recording has let go of the seconds.
+    /// Reads the newest reading of `seconds` as the readouts read it, as `read_newest` finds it.
     fn read_newest_within(
         &mut self,
         seconds: std::ops::Range<u64>,
@@ -2428,31 +2435,8 @@ impl FilesChart {
         let wanted = self.seconds_wanted(true);
         let page = &mut self.page;
         points_holding(&mut page.seconds, wanted);
-        let newest_minute = ((seconds.end - 1) / 60 * 60).max(seconds.start);
-
         let reader = page.readers.seconds.get();
-        reader
-            .read_seconds(
-                &page.recording,
-                newest_minute..seconds.end,
-                &mut page.seconds,
-            )
-            .map_err(FilesError::Read)?;
-        if page.seconds.count() == 0 && newest_minute > seconds.start {
-            reader
-                .read_at(
-                    &page.recording,
-                    seconds.clone(),
-                    Level::Second,
-                    &mut page.seconds,
-                )
-                .map_err(FilesError::Read)?;
-        }
-        if page.seconds.count() == 0 && page.seconds.let_go_until(&seconds).is_some() {
-            read_spans_around(reader, &page.recording, &seconds, &mut page.seconds)
-                .map_err(FilesError::Read)?;
-        }
-        Ok(newest_reading_wall_ns(&page.seconds))
+        read_newest(reader, &page.recording, &seconds, &mut page.seconds).map_err(FilesError::Read)
     }
 
     /// Reads the chosen second `chosen` as the readouts read it, as `read_second_or_span` does.
@@ -2990,6 +2974,26 @@ pub(crate) fn read_second_or_span(
         read_spans_around(reader, recording, &seconds, points)?;
     }
     Ok(())
+}
+
+/// Reads into `points` the newest minute of `seconds`, all of them where it holds no reading, and
+/// their spans of ten seconds where the recording has let go of the seconds. When the tick took the
+/// newest of their readings.
+fn read_newest(
+    reader: &mut Reader,
+    recording: &Path,
+    seconds: &std::ops::Range<u64>,
+    points: &mut Points,
+) -> Result<Option<u64>, ReadError> {
+    let newest_minute = ((seconds.end - 1) / 60 * 60).max(seconds.start);
+    reader.read_seconds(recording, newest_minute..seconds.end, points)?;
+    if points.count() == 0 && newest_minute > seconds.start {
+        reader.read_at(recording, seconds.clone(), Level::Second, points)?;
+    }
+    if points.count() == 0 && points.let_go_until(seconds).is_some() {
+        read_spans_around(reader, recording, seconds, points)?;
+    }
+    Ok(newest_reading_wall_ns(points))
 }
 
 /// Reads into `points` the spans of ten seconds that hold some of `seconds`, the shortest a

@@ -13,6 +13,9 @@ pub(super) struct Readers {
     /// Reads exact seconds for the readouts when a chart uses summaries or a second is chosen,
     /// without evicting the charts' cached files.
     pub(super) seconds: Cache,
+    /// Finds when the newest reading was taken where the page shows another second, which `seconds`
+    /// then keeps the file of.
+    pub(super) newest: Cache,
     /// Ranks whom the board's graphs that ask for themselves draw apart, over longer spans than
     /// the charts' own readers keep.
     pub(super) owners: Cache,
@@ -27,6 +30,7 @@ impl Readers {
         Self {
             levels: LevelCaches::sharing(opens),
             seconds: Cache::sharing(opens),
+            newest: Cache::sharing(opens),
             owners: Cache::sharing(opens),
         }
     }
@@ -42,6 +46,7 @@ impl Readers {
         Self {
             levels: self.levels.lend(),
             seconds: self.seconds.lend(),
+            newest: self.newest.lend(),
             owners: self.owners.lend(),
         }
     }
@@ -49,6 +54,7 @@ impl Readers {
     pub(super) fn owned_by(&mut self, owner: Weak<()>) {
         self.levels.owned_by(&owner);
         self.seconds.owner = Some(owner.clone());
+        self.newest.owner = Some(owner.clone());
         self.owners.owner = Some(owner);
     }
 
@@ -60,12 +66,14 @@ impl Readers {
     pub(super) fn discard_open_parts(&mut self) {
         self.levels.discard_open_parts();
         self.seconds.discard_open_parts();
+        self.newest.discard_open_parts();
         self.owners.discard_open_parts();
     }
 
     #[cfg(test)]
     pub(super) fn files_read(&self) -> u64 {
-        self.levels.files_read() + self.seconds.files_read() + self.owners.files_read()
+        let caches = [&self.seconds, &self.newest, &self.owners];
+        self.levels.files_read() + caches.map(Cache::files_read).iter().sum::<u64>()
     }
 }
 

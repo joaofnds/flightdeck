@@ -1413,8 +1413,7 @@ fn a_hovered_read_of_spans_finds_the_newest_reading_in_the_newest_minute() {
     // newest minute alone. The readouts then read the hovered second.
     // Method: read a recording of a reading at the start of each of 20 minutes over
     // an hour on a plot 100 pixels wide, which reads minutes, with its oldest
-    // second hovered, and count the files the readouts opened, one for the newest minute and one
-    // for the hovered second.
+    // second hovered, and count the files opened for the newest minute and for the hovered second.
     let path = recording_each_minute("files-chart-hover-newest-minute", 20);
     let mut chart = chart_saved(path);
     chart.window.plot_points = 100;
@@ -1430,8 +1429,40 @@ fn a_hovered_read_of_spans_finds_the_newest_reading_in_the_newest_minute() {
     );
 
     assert_eq!(read, Ok(true));
-    assert_eq!(chart.readers.seconds.files_read(), 2);
+    assert_eq!(chart.readers.newest.files_read(), 1);
+    assert_eq!(chart.readers.seconds.files_read(), 1);
     assert_eq!(chart.newest_wall_ns, Some((MORNING + 19 * 60) * SECOND_NS));
+}
+
+#[test]
+fn a_second_held_while_its_range_moves_is_decoded_once() {
+    // Goal: a drag along the timeline decodes the held second's file for its first step alone, since
+    // that takes longer than reading the charts of a short range.
+    // Method: hold the first second of a recording of 20 sealed minutes of a reading each,
+    // on a plot 100 pixels wide, which reads an hour by the minute, and read an hour that ends in
+    // its last minutes and then one that ends a minute sooner.
+    let path = recording_each_minute_sealed("files-chart-held-range-moves", 20);
+    let mut chart = chart_saved(path);
+    chart.window.plot_points = 100;
+    let held = Chosen {
+        second: Some(MORNING),
+        by: ChosenBy::Hold,
+        ..newest_chosen()
+    };
+    let range = |minute: u64| {
+        let last = MORNING + minute * 60;
+        let first = last - HOUR_SECONDS;
+        Laid::Newest(Range::Between { first, last })
+    };
+
+    let files_read = [18, 17, 16, 15].map(|minute| {
+        let read = chart.read(range(minute), wall_second(MORNING + 19 * 60), &held);
+        assert_eq!(read, Ok(true));
+        chart.readers.seconds.files_read()
+    });
+
+    assert_eq!(chart.points.level(), Level::Minute);
+    assert_eq!(files_read, [1, 1, 1, 1]);
 }
 
 #[gpui::test]
