@@ -1,6 +1,9 @@
 use super::*;
+use crate::collector::Collector;
+use crate::files::SecondFill;
 use recording_files::bounds::MACHINE_VALUES_PER_SECOND_MAX;
-use recording_files::steps::{DISK_TIME_STEP_NS, ENERGY_STEP_NJ, SOME};
+use recording_files::machine::STATES_MAX;
+use recording_files::steps::{DISK_TIME_STEP_NS, ENERGY_STEP_NJ, SOME, TIME_STEP_NS};
 
 fn value(second: &Second, name: &str) -> Option<i64> {
     second
@@ -108,15 +111,8 @@ fn the_latest_tick_replaces_the_previous_loss_count() {
     }
 }
 
-fn fill() -> SecondFill {
-    SecondFill::with_room(
-        Room {
-            cpus: 1,
-            coalitions: 1,
-            processes: 1,
-        },
-        1,
-    )
+fn fill() -> MachineFill {
+    MachineFill::with_room(1)
 }
 
 #[test]
@@ -139,7 +135,7 @@ fn the_257th_disk_is_counted_even_in_a_full_tick() {
         }
         second.clear();
         let mut machine = MachineValues::new(&mut second, tick);
-        fill.fill_machine_disks(&mut machine, &disks);
+        fill.fill_disks(&mut machine, &disks);
     }
 
     second.clear();
@@ -151,7 +147,7 @@ fn the_257th_disk_is_counted_even_in_a_full_tick() {
         let instance = index / STATES_MAX * CORE_STATE_STRIDE + index % STATES_MAX; // floors
         machine.push(code("core_state_active_ns"), instance, 1);
     }
-    fill.fill_machine_disks(&mut machine, &disks);
+    fill.fill_disks(&mut machine, &disks);
     machine.finish(None);
 
     assert_eq!(value(&second, "disks_left_out"), Some(1));
@@ -182,7 +178,7 @@ fn a_disk_s_time_counts_what_the_second_before_left_out() {
         };
         let mut second = Second::new();
         let mut machine = MachineValues::new(&mut second, tick);
-        fill.fill_machine_disks(&mut machine, &disks);
+        fill.fill_disks(&mut machine, &disks);
         value(&second, "disk_read_ns")
     });
 
@@ -221,12 +217,12 @@ fn a_reset_interface_still_counts_towards_the_expected_changes() {
     let mut fill = fill();
     let mut second = Second::new();
     let mut baseline = MachineValues::new(&mut second, 0);
-    fill.fill_machine_interfaces(&mut baseline, &[interface]);
+    fill.fill_interfaces(&mut baseline, &[interface]);
 
     second.clear();
     interface.received_bytes = 0;
     let mut machine = MachineValues::new(&mut second, 1);
-    fill.fill_machine_interfaces(&mut machine, &[interface]);
+    fill.fill_interfaces(&mut machine, &[interface]);
     machine.finish(None);
 
     assert_eq!(value(&second, "interface_received_bytes"), None);
@@ -292,7 +288,7 @@ fn gpu_statistics_keep_independent_gauges_and_identity_on_the_first_tick() {
     };
 
     let calls = crate::allocator_count::allocator_calls_in(|| {
-        fill_machine_system(&mut machine, &reading);
+        fill_system(&mut machine, &reading);
     });
 
     assert_eq!(calls, 0);
@@ -335,7 +331,7 @@ fn gpu_statistics_keep_the_renderer_when_other_percentages_are_invalid_and_memor
         ..Default::default()
     };
 
-    fill_machine_system(&mut machine, &reading);
+    fill_system(&mut machine, &reading);
 
     assert_eq!(detail_value(&second, detail::GPU_REGISTRY_ID, 0), Some(988));
     assert_eq!(value(&second, "gpu_renderer_percent"), Some(42));
@@ -419,7 +415,7 @@ fn losing_energy_does_not_break_residency_or_bridge_the_gap() {
             gpu_active_ns: &[tick * 15 * time_step],
             cores: &[],
         };
-        fill.fill_machine_ioreport(&mut machine, &reading, None);
+        fill.fill_ioreport(&mut machine, &reading, None);
         assert_eq!(
             detail_value(&second, detail::GPU_CHANNEL, 0),
             energy.map(|_| 9)
@@ -447,7 +443,7 @@ fn a_failed_fan_and_missing_temperature_do_not_renumber_the_remaining_channels()
     for key in [*b"Tp0C", *b"Tp1C"].map(u32::from_be_bytes) {
         let mut second = Second::new();
         let mut machine = MachineValues::new(&mut second, 1);
-        fill_machine_smc(
+        fill_smc(
             &mut machine,
             &crate::smc::SmcReadings {
                 enumeration_complete: true,
@@ -499,7 +495,7 @@ fn the_hottest_temperatures_are_kept_in_tenths() {
     let mut second = Second::new();
     let mut machine = MachineValues::new(&mut second, 10);
 
-    fill_machine_smc(&mut machine, &smc.reading().unwrap());
+    fill_smc(&mut machine, &smc.reading().unwrap());
 
     let celsius = ["soc_celsius", "cpu_celsius", "gpu_celsius"]
         .map(|name| value(&second, name).map(|bits| f64::from_bits(bits.cast_unsigned())));
