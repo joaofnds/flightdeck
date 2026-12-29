@@ -58,7 +58,7 @@ mod tests {
     fn the_event_trial_seals_only_samples_and_publishes_each_sweep() {
         // Run the real CLI and read both sides after shutdown, including quiet groups.
         use recording_files::minute::MinuteFile;
-        use recording_files::open_file::DecodedFile;
+        use recording_files::open_file::{DecodedFile, OpenFileReader};
         use std::fs::{File, read_dir};
 
         let scratch = Scratch::new("trial-event-writer");
@@ -88,6 +88,22 @@ mod tests {
                 }
             }
         }
+        // Shutdown seals the last part only. Crossing a wall minute can
+        // leave earlier samples in the backlog until the next startup.
+        let last_sealed = samples.iter().copied().max().expect("sealed final sample");
+        for (name, _, _) in super::open_seconds::open_names(&recording) {
+            let file = File::open(recording.join("open").join(name)).unwrap();
+            let read = OpenFileReader::new().read(&file, &mut decoded);
+            assert!(read.header && !read.stopped_early);
+            assert_eq!(read.unreadable, None);
+            assert_eq!(read.whole_length, file.metadata().unwrap().len());
+            assert!(decoded.events.is_empty());
+            assert!(!decoded.tables.ticks.is_empty());
+            for tick in &decoded.tables.ticks {
+                assert!(tick.tick < last_sealed);
+                samples.push(tick.tick);
+            }
+        }
         let mut groups = Vec::new();
         for group in read_dir(recording.join("trial-events")).unwrap() {
             let name = group.unwrap().file_name().into_string().unwrap();
@@ -103,8 +119,7 @@ mod tests {
         }
         samples.sort_unstable();
         groups.sort_unstable();
-        assert!(!samples.is_empty());
-        assert!(samples.last().is_some_and(|tick| *tick >= 2));
+        assert!(last_sealed >= 2);
         assert_eq!(groups, samples);
         assert!(!recording.join("event-buffer").exists());
     }
