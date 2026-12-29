@@ -535,7 +535,12 @@ fn network(readings: &Readings) -> Spoken {
     } else {
         (received, "Receiving")
     };
-    first.extend(highest((busier, Format::Rate), when, subject, "busiest"));
+    first.extend(sentence(highest(
+        (busier, Format::Rate),
+        when,
+        subject,
+        "busiest",
+    )));
     let mut lines = Vec::new();
     lines.extend((!first.is_empty()).then_some(first));
     lines.push(vec![
@@ -564,12 +569,8 @@ fn graphics(readings: &Readings) -> Spoken {
     let mut first = Vec::new();
     first.extend(missed(readings, line));
     if value > 0.0 {
-        first.extend(highest(
-            (line, Format::Percent),
-            when,
-            "The chip",
-            "busiest",
-        ));
+        let read = (line, Format::Percent);
+        first.extend(sentence(highest(read, when, "The chip", "busiest")));
     }
     let mut lines = Vec::new();
     lines.extend((!first.is_empty()).then_some(first));
@@ -596,19 +597,14 @@ fn temperature(readings: &Readings) -> Spoken {
         .iter()
         .map(|(name, led)| format!("{name} did {} of the processor's work.", percent(*led)));
 
-    let (headline, mut first) = match line.facts.highest {
-        Some(highest) if !when.second => (
-            format!(
-                "The processor reached {} {}",
-                degrees(highest.value),
-                at_time(highest.second, when, "at")
-            ),
-            vec![format!("It averaged {} {}.", degrees(value), when.words)],
-        ),
-        _ => (
-            format!("The processor was at {} {}", degrees(value), when.words),
-            Vec::new(),
-        ),
+    let hottest = highest((line, Format::Degrees), when, "The processor", "hottest");
+    let (headline, mut first) = if let Some(hottest) = hottest {
+        let averaged = format!("It averaged {} {}.", degrees(value), when.words);
+        (hottest, vec![averaged])
+    } else {
+        let was = if when.second { "was at" } else { "averaged" };
+        let headline = format!("The processor {was} {} {}", degrees(value), when.words);
+        (headline, Vec::new())
     };
     first.extend(missed(readings, line));
     first.extend(
@@ -689,7 +685,7 @@ fn beside_mean(part: Part, readings: &Readings, whole: &Heard, subject: &str) ->
         "busiest"
     };
     let read = (whole, format_of(part));
-    let highest = highest(read, &readings.when, subject, busiest);
+    let highest = sentence(highest(read, &readings.when, subject, busiest));
     missed(readings, whole).into_iter().chain(highest).collect()
 }
 
@@ -708,14 +704,18 @@ fn highest(
     let value = format.reading(Some(highest.value));
     if highest.seconds == 1 {
         let time = at_time(highest.second, when, "at");
-        return Some(format!("{subject} reached {value} {time}."));
+        return Some(format!("{subject} reached {value} {time}"));
     }
     let time = at_time(highest.second, when, "around");
     let length = lasted(highest.seconds);
     let length = length.strip_prefix("1 ").unwrap_or(&length);
     Some(format!(
-        "{subject} averaged {value} in its {busiest} {length}, {time}."
+        "{subject} averaged {value} in its {busiest} {length}, {time}"
     ))
+}
+
+fn sentence(said: Option<String>) -> Option<String> {
+    said.map(|said| format!("{said}."))
 }
 
 /// How much of the time has no reading, said before a peak so a narrow window still has room for

@@ -633,7 +633,7 @@ mod for_the_whole_mac {
         assert_eq!(
             heat(600),
             said(
-                &format!("The processor reached 92 °C at {time}"),
+                &format!("The processor averaged 92 °C in its hottest minute, around {time}"),
                 &[
                     &[
                         "It averaged 60 °C in the last 30 minutes.",
@@ -643,6 +643,20 @@ mod for_the_whole_mac {
                     &["macOS reports no heat pressure."],
                 ]
             )
+        );
+    }
+
+    #[test]
+    fn the_heat_of_one_second_is_said_to_be_reached() {
+        // Goal: only a reading counts as reached, since the mean of a minute hides hotter seconds.
+        // Method: a half hour whose highest point is one second.
+        let mut readings = hot(600);
+        readings.lines[1].facts.highest = Some(highest(92.0, 1));
+        let time = clock(LAST - 300, false);
+
+        assert_eq!(
+            spoken(Part::Temperature, &readings).headline,
+            format!("The processor reached 92 °C at {time}")
         );
     }
 
