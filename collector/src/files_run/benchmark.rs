@@ -1,5 +1,5 @@
 //! Keep the CPU readings made under the tracker lock in memory until shutdown.
-use collector::benchmark::{Meter, REPORT, Reading, Workload};
+use collector::benchmark::{Cut, Meter, REPORT, Workload};
 use collector::collector::Collector;
 use recording_files::directory::Directory;
 use recording_files::names::Name;
@@ -31,8 +31,7 @@ struct Tick {
     total: u64,
     injected: u64,
     drops: u64,
-    before: Reading,
-    after: Reading,
+    cut: Cut,
 }
 
 impl Trial {
@@ -63,7 +62,7 @@ impl Trial {
         tick: u64,
         wall_ns: u64,
     ) -> io::Result<()> {
-        let [before, after] = collector
+        let cut = collector
             .take_history_cut()
             .ok_or(io::ErrorKind::InvalidData)?;
         let stream = collector
@@ -78,13 +77,19 @@ impl Trial {
             total: stream.through - stream.before,
             injected: collector.history_injected(),
             drops: stream.dropped_starts + stream.dropped_execs + stream.dropped_exits,
-            before,
-            after,
+            cut,
         });
         Ok(())
     }
 
-    pub(super) fn finish(self) -> io::Result<()> {
+    pub(super) fn finish(self, collector: &Collector) -> io::Result<()> {
+        // A final listing can start after the last cut. Drop's bounded wait
+        // does not guarantee its CPU will reach the parent's lifetime total.
+        if collector::benchmark::reaped_at_cut(collector.footprints.as_ref())?.is_none() {
+            return Err(io::Error::other(
+                "footprint listing still pending at shutdown",
+            ));
+        }
         let mut output = self.output;
         writeln!(output, "builder {}", BUILDER.load(Ordering::Relaxed))?;
         for tick in self.ticks {
@@ -93,14 +98,18 @@ impl Trial {
                 "{} {} {} {} {}",
                 tick.number, tick.wall, tick.total, tick.injected, tick.drops
             )?;
-            for sample in [tick.before, tick.after] {
+            for sample in [tick.cut.before, tick.cut.after] {
                 write!(
                     output,
                     " {} {} {} {} {}",
                     sample.start, sample.end, sample.recorder, sample.helper, sample.cycles
                 )?;
             }
-            writeln!(output)?;
+            write!(output, " ")?;
+            match tick.cut.children_ns {
+                Some(cpu) => writeln!(output, "{cpu}")?,
+                None => writeln!(output, "pending")?,
+            }
         }
         output.flush()
     }

@@ -1,6 +1,40 @@
-use super::{Sample, report};
+use super::{Readings, Sample, Totals};
+use collector::benchmark::Workload;
+
+fn report(
+    samples: &[Sample],
+    from: u64,
+    to: u64,
+    bursts: &[(u64, u64, u64)],
+    full: bool,
+) -> Result<serde_json::Value, String> {
+    let last = samples.last().unwrap();
+    let totals = Totals {
+        lifetime_ns: last.recorder_ns + last.helper_ns,
+        builder: false,
+        workload: if full {
+            Workload::Full
+        } else {
+            Workload::Smoke
+        },
+    };
+    super::report(samples, from, to, bursts, totals)
+}
 
 const SECOND: u64 = 1_000_000_000;
+
+fn edges(samples: &[Sample], lifetime_ns: u64, builder: bool, initial: &str) -> serde_json::Value {
+    let totals = Totals {
+        lifetime_ns,
+        builder,
+        workload: Workload::Full,
+    };
+    let mut result = serde_json::json!({"verdict":initial});
+    Readings::new(samples, &totals)
+        .unwrap()
+        .include_edges(&mut result, 0, 120 * SECOND, builder);
+    result
+}
 
 fn sample(second: u64, recorder_ns: u64, helper_ns: u64) -> Sample {
     Sample {
@@ -9,7 +43,224 @@ fn sample(second: u64, recorder_ns: u64, helper_ns: u64) -> Sample {
         recorder_ns,
         helper_ns,
         cycles: 2 * recorder_ns + helper_ns,
+        children_ns: None,
     }
+}
+
+fn trial_samples() -> Vec<Sample> {
+    (0..=330)
+        .map(|tick| sample(tick, tick * 10_000_000, tick * 10_000_000))
+        .collect()
+}
+
+fn trial(samples: &[Sample], lifetime: u64) -> serde_json::Value {
+    let bursts: Vec<_> = [68, 97, 126, 155, 184, 213]
+        .into_iter()
+        .zip(super::TARGETS)
+        .map(|(tick, events)| ((tick - 1) * SECOND, tick * SECOND, events))
+        .collect();
+    let totals = Totals {
+        lifetime_ns: lifetime,
+        builder: false,
+        workload: Workload::Full,
+    };
+    super::report(samples, 0, 330 * SECOND, &bursts, totals).unwrap()
+}
+
+#[test]
+fn a_child_can_push_a_burst_over_budget_even_when_both_edges_pass() {
+    // Of the 60 ms that could fall in the first burst, only 40 ms are located.
+    let mut samples = trial_samples();
+    for reading in &mut samples[68..] {
+        reading.recorder_ns += 20_000_000;
+    }
+
+    let result = trial(&samples, 6_640_000_000);
+
+    assert_eq!(result["verdict"], "inconclusive");
+    assert_eq!(result["bursts"][0]["verdict"], "inconclusive");
+    assert_eq!(result["bursts"][0]["lower"]["combined_ns"], 40_000_000);
+    assert_eq!(result["bursts"][0]["upper"]["combined_ns"], 60_000_001);
+
+    samples[67].children_ns = Some(0);
+    samples[68].children_ns = Some(20_000_000);
+    let located = trial(&samples, 6_640_000_000);
+    assert_eq!(located["bursts"][0]["verdict"], "fail");
+    assert_eq!(located["verdict"], "fail");
+}
+
+#[test]
+fn an_unlocated_child_can_push_a_busy_interior_minute_over_budget() {
+    // The known work in seconds 230 through 290 takes 2.88 seconds.
+    let mut samples: Vec<_> = (0..=330 * 50)
+        .map(|index| Sample {
+            start_ns: index * 20_000_000,
+            end_ns: index * 20_000_000,
+            recorder_ns: index * 200_000,
+            helper_ns: index * 200_000,
+            children_ns: None,
+            cycles: index * 1_000_000,
+        })
+        .collect();
+    for reading in &mut samples {
+        let elapsed = reading.end_ns.saturating_sub(230 * SECOND).min(60 * SECOND);
+        reading.recorder_ns += elapsed * 28 / 1000;
+    }
+
+    let result = trial(&samples, 8_420_000_000);
+
+    assert_eq!(result["verdict"], "inconclusive");
+    assert_eq!(
+        result["rolling_minute"]["lower"]["combined_ns"],
+        2_880_000_000_u64
+    );
+    // A window between polls can include one extra 20 ms of steady activity.
+    assert_eq!(
+        result["rolling_minute"]["upper"]["combined_ns"],
+        3_020_400_001_u64
+    );
+    assert_eq!(result["recovery_minute"]["verdict"], "pass");
+
+    samples[250 * 50].children_ns = Some(0);
+    samples[251 * 50].children_ns = Some(140_000_000);
+    let located = trial(&samples, 8_420_000_000);
+    assert_eq!(
+        located["rolling_minute"]["lower"]["combined_ns"],
+        3_019_999_999_u64
+    );
+    assert_eq!(located["rolling_minute"]["verdict"], "fail");
+    assert_eq!(located["verdict"], "fail");
+}
+
+#[test]
+fn a_listing_between_bursts_and_shutdown_work_leave_a_clear_pass() {
+    // All cuts except 80 see an idle listing. Its 140 ms lie between
+    // cuts 79 and 81. Another 60 ms came after the last cut.
+    let mut samples = trial_samples();
+    for reading in &mut samples {
+        reading.children_ns = Some(if reading.end_ns > 80 * SECOND {
+            140_000_000
+        } else {
+            0
+        });
+    }
+    samples[80].children_ns = None;
+
+    let result = trial(&samples, 6_800_000_000);
+
+    assert_eq!(result["verdict"], "pass");
+    assert_eq!(result["bursts"][0]["upper"]["other_children_ns"], 1);
+    assert_eq!(
+        result["rolling_minute"]["lower"]["combined_ns"],
+        1_339_999_999
+    );
+    assert_eq!(result["shutdown_upper_ns"], 1_260_000_001);
+}
+
+#[test]
+fn a_listing_straddling_a_cut_can_belong_to_either_burst() {
+    // Both endpoints are inside a single interval between idle cuts.
+    let mut samples = trial_samples();
+    samples[66].children_ns = Some(1_000_000);
+    samples[98].children_ns = Some(61_000_000);
+
+    let result = trial(&samples, 6_661_000_000);
+
+    let bursts = &result["bursts"];
+    assert_eq!(bursts[0]["verdict"], "inconclusive");
+    assert_eq!(bursts[1]["verdict"], "inconclusive");
+    assert_eq!(bursts[0]["lower"]["other_children_ns"], 0);
+    assert_eq!(bursts[1]["upper"]["other_children_ns"], 60_000_001);
+    assert_eq!(
+        result["rolling_minute"]["upper"]["other_children_ns"],
+        61_000_001
+    );
+    assert_eq!(bursts[2]["verdict"], "pass");
+}
+
+#[test]
+fn a_child_wholly_inside_a_burst_can_prove_failure() {
+    // A child only one microsecond over the remaining 30 ms proves failure.
+    let mut samples = trial_samples();
+    samples[67].children_ns = Some(2_000_000);
+    samples[68].children_ns = Some(32_001_000);
+
+    let result = trial(&samples, 6_632_001_000);
+
+    assert_eq!(result["verdict"], "fail");
+    assert_eq!(result["bursts"][0]["lower"]["combined_ns"], 50_000_999);
+    assert_eq!(result["bursts"][0]["upper"]["helper_ns"], 10_000_000);
+}
+
+#[test]
+fn the_child_upper_bound_can_jump_just_after_a_noninstantaneous_cut() {
+    // At 61 s the child has done nothing. Just afterwards both its second
+    // of work and the rise before 2 s could fall in the same minute.
+    let mut samples = [
+        sample(0, 0, 0),
+        sample(2, SECOND, 0),
+        sample(61, SECOND, SECOND),
+        sample(62, SECOND, SECOND),
+    ];
+    samples[2].start_ns -= SECOND / 2;
+    samples[2].children_ns = Some(0);
+    samples[3].children_ns = Some(SECOND);
+    let totals = Totals {
+        lifetime_ns: 3 * SECOND,
+        builder: false,
+        workload: Workload::Full,
+    };
+
+    let result = super::report(&samples, 0, 62 * SECOND, &[], totals).unwrap();
+
+    let upper = &result["rolling_minute"]["upper"];
+    assert_eq!(upper["to_ns"], 61 * SECOND + 1);
+    assert_eq!(upper["combined_ns"], 3 * SECOND + 1);
+}
+
+#[test]
+fn a_builder_invalidates_child_cuts_even_when_none_show_growth() {
+    // The builder might still have been running at both ends of a burst.
+    let mut samples = trial_samples();
+    for reading in &mut samples {
+        reading.children_ns = Some(0);
+    }
+    let totals = Totals {
+        lifetime_ns: 6_700_000_000,
+        builder: true,
+        workload: Workload::Full,
+    };
+
+    let result = super::report(
+        &samples,
+        0,
+        330 * SECOND,
+        &[(67 * SECOND, 68 * SECOND, 100_000)],
+        totals,
+    )
+    .unwrap();
+
+    assert_eq!(result["child_cuts"], 0);
+    assert_eq!(result["bursts"][0]["verdict"], "inconclusive");
+}
+
+#[test]
+fn a_decreasing_child_total_invalidates_the_trial() {
+    // The two live counters keep growing even as the child counter reverses.
+    let mut samples = trial_samples();
+    samples[67].children_ns = Some(1_000);
+    samples[68].children_ns = Some(0);
+
+    assert!(report(&samples, 0, 330 * SECOND, &[], true).is_err());
+}
+
+#[test]
+fn the_lifetime_must_cover_all_three_counters() {
+    // One nanosecond more than the rounding allowance cannot fit.
+    let mut samples = trial_samples();
+    samples[68].children_ns = Some(2);
+
+    assert!(report(&samples, 0, 330 * SECOND, &[], true).is_err());
 }
 
 #[test]
@@ -49,7 +300,7 @@ fn the_largest_possible_minute_can_start_between_observations() {
 
     let minute = &result["rolling_minute"];
     assert_eq!(minute["verdict"], "inconclusive");
-    assert_eq!(minute["upper"]["combined_ns"], 3 * SECOND);
+    assert_eq!(minute["upper"]["combined_ns"], 3 * SECOND + 1);
     assert_eq!(minute["lower"]["combined_ns"], 2 * SECOND);
     assert_eq!(minute["lower"]["cycles_max"], 2 * SECOND);
     assert_eq!(minute["upper"]["cycles_min"], 0);
@@ -75,19 +326,20 @@ fn an_uncertain_read_spanning_the_burst_cannot_prove_a_failure() {
     assert_eq!(result["verdict"], "smoke");
     assert_eq!(result["bursts"][0]["verdict"], "inconclusive");
     assert_eq!(result["bursts"][0]["lower"]["combined_ns"], 0);
-    assert_eq!(result["bursts"][0]["upper"]["combined_ns"], 70_000_000);
+    assert_eq!(result["bursts"][0]["upper"]["combined_ns"], 70_000_001);
     assert!(result["rolling_minute"].is_null());
 }
 
 #[test]
 fn bursts_use_exact_cpu_and_actual_event_counts() {
-    // Cross each tier by one event and the first CPU limit by one nanosecond.
+    // Cross each tier by one event. Leave one nanosecond under the first limit
+    // even after allowing for the lifetime tick conversion.
     let samples = [
         sample(0, 0, 0),
-        sample(1, 49_999_999, 0),
-        sample(2, 124_999_999, 0),
-        sample(3, 224_999_999, 0),
-        sample(4, 424_999_999, 0),
+        sample(1, 49_999_998, 0),
+        sample(2, 124_999_998, 0),
+        sample(3, 224_999_998, 0),
+        sample(4, 424_999_998, 0),
     ];
     let bursts = [
         (0, SECOND, 100_000),
@@ -117,6 +369,7 @@ fn only_a_complete_run_with_recovery_can_pass() {
             end_ns: index * 20_000_000,
             recorder_ns: index * 600_000,
             helper_ns: index * 200_000,
+            children_ns: None,
             cycles: index * 2_000_000,
         })
         .collect();
@@ -175,15 +428,13 @@ fn startup_shutdown_and_an_unmetered_builder_can_each_prevent_a_pass() {
         let samples: Vec<_> = (0..=120)
             .map(|tick| sample(tick, startup + tick * 20_000_000, 0))
             .collect();
-        let mut result = serde_json::json!({"verdict":initial,"from_ns":0,"to_ns":120*SECOND});
         let lifetime = startup + 2_400_000_000 + shutdown;
-        super::include_edges(&mut result, &samples, lifetime, builder).unwrap();
-        result["verdict"].clone()
+        edges(&samples, lifetime, builder, initial)["verdict"].clone()
     };
 
     assert_eq!(check(0, 0, false, "pass"), "pass");
     assert_eq!(check(1_800_000_000, 0, false, "pass"), "inconclusive");
-    assert_eq!(check(0, 1_799_998_000, false, "pass"), "inconclusive");
+    assert_eq!(check(0, 1_799_999_999, false, "pass"), "inconclusive");
     assert_eq!(check(0, 0, true, "pass"), "inconclusive");
     assert_eq!(check(0, 0, true, "fail"), "fail");
 }
@@ -197,9 +448,8 @@ fn the_marker_can_put_the_startup_minute_over_budget() {
         sample(60, 2_999_900_000, 0),
         sample(120, 3_000_000_000, 0),
     ];
-    let mut result = serde_json::json!({"verdict":"pass","from_ns":0,"to_ns":120*SECOND});
-    super::include_edges(&mut result, &samples, 3_000_200_000, false).unwrap();
-    assert_eq!(result["startup_upper_ns"], 3_000_102_000_u64);
+    let result = edges(&samples, 3_000_200_000, false, "pass");
+    assert_eq!(result["startup_upper_ns"], 3_000_100_001_u64);
     assert_eq!(result["verdict"], "inconclusive");
 }
 
@@ -214,8 +464,7 @@ fn a_late_poll_cannot_shorten_the_shutdown_minute() {
         sample(120, 2_980_000_000, 0),
         sample(121, 3_010_000_000, 0),
     ];
-    let mut result = serde_json::json!({"verdict":"pass","from_ns":0,"to_ns":120*SECOND});
-    super::include_edges(&mut result, &samples, 3_010_000_000, false).unwrap();
-    assert_eq!(result["shutdown_upper_ns"], 3_010_002_000_u64);
+    let result = edges(&samples, 3_010_000_000, false, "pass");
+    assert_eq!(result["shutdown_upper_ns"], 3_010_000_001_u64);
     assert_eq!(result["verdict"], "inconclusive");
 }

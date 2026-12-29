@@ -473,6 +473,25 @@ fn usage_of(timebase: Timebase, usage: &RusageInfoV6, overflow: &mut UsageOverfl
     }
 }
 
+/// The trial must sum ticks before conversion. getrusage loses up to two
+/// microseconds for every descendant before adding it to the reaped total.
+#[cfg(any(test, feature = "incident-probe"))]
+pub fn reaped_cpu_ns() -> io::Result<u64> {
+    let pid = own_pid()?;
+    let mut usage = std::mem::MaybeUninit::<RusageInfoV6>::zeroed();
+    // SAFETY: this is writable storage for the requested V6 structure.
+    if unsafe { proc_pid_rusage(pid, RUSAGE_INFO_V6, usage.as_mut_ptr().cast()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the successful call filled the structure, whose fields are integers.
+    let usage = unsafe { usage.assume_init_ref() };
+    let ticks = usage
+        .child_user_time
+        .checked_add(usage.child_system_time)
+        .ok_or(io::ErrorKind::InvalidData)?;
+    Timebase::read()?.nanoseconds(ticks)
+}
+
 /// Reads the CPU time, user and system together, of the children this process has waited for
 /// and of the children they waited for, which macOS adds up as it reaps each of them.
 pub fn read_own_children_cpu_ns() -> io::Result<u64> {
@@ -1001,6 +1020,7 @@ mod tests {
             "processes::tests::reads_the_cpu_time_of_a_child_waited_for_in_nanoseconds",
             || {
                 let before = read_own_children_cpu_ns().unwrap();
+                let ticks_before = reaped_cpu_ns().unwrap();
 
                 let spun = std::process::Command::new("/bin/sh")
                     .arg("-c")
@@ -1010,6 +1030,11 @@ mod tests {
 
                 assert!(spun.success());
                 let grown_ns = read_own_children_cpu_ns().unwrap() - before;
+                let measured = reaped_cpu_ns().unwrap() - ticks_before;
+                assert!(
+                    measured.abs_diff(grown_ns) <= 2_000,
+                    "{measured} vs {grown_ns}"
+                );
                 assert!(grown_ns > 50_000_000, "{grown_ns}");
                 assert!(grown_ns < 5_000_000_000, "{grown_ns}");
             },

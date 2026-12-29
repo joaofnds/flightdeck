@@ -80,7 +80,7 @@ struct History {
     burst: Option<(u64, u64)>,
     injected: u64,
     meter: Option<crate::benchmark::Meter>,
-    cut: Option<[crate::benchmark::Reading; 2]>,
+    cut: Option<crate::benchmark::Cut>,
 }
 
 /// Elapsed continuous clock ticks in the last read. Waiting for the tracker is
@@ -159,7 +159,7 @@ impl Collector {
     }
 
     #[cfg(feature = "incident-probe")]
-    pub fn take_history_cut(&mut self) -> Option<[crate::benchmark::Reading; 2]> {
+    pub fn take_history_cut(&mut self) -> Option<crate::benchmark::Cut> {
         self.history.cut.take()
     }
 
@@ -650,7 +650,14 @@ impl Collector {
             // Bracket its opening here, before any work on the drained sample.
             #[cfg(feature = "incident-probe")]
             if let Some(meter) = &mut self.history.meter {
-                self.history.cut = Some([meter.read()?, meter.read()?]);
+                let before = meter.read()?;
+                let after = meter.read()?;
+                let children_ns = crate::benchmark::reaped_at_cut(self.footprints.as_ref())?;
+                self.history.cut = Some(crate::benchmark::Cut {
+                    before,
+                    after,
+                    children_ns,
+                });
             }
             let drained = tracking.tracker.drain_observations();
             assert!(drained.len() <= self.events.capacity());

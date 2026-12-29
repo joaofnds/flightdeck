@@ -53,6 +53,26 @@ pub struct Reading {
     pub cycles: u64,
 }
 
+pub struct Cut {
+    pub before: Reading,
+    pub after: Reading,
+    pub children_ns: Option<u64>,
+}
+
+/// Only the sampling thread starts and reaps footprint listings. The
+/// descriptor worker is still live. A builder voids these readings.
+pub fn reaped_at_cut(listing: Option<&crate::footprints::Footprints>) -> io::Result<Option<u64>> {
+    if let Some(listing) = listing {
+        if matches!(listing.failed(), Some(crate::footprints::Error::Wait(_))) {
+            return Err(io::Error::other("footprint listing wait failed"));
+        }
+        if !listing.idle() {
+            return Ok(None);
+        }
+    }
+    crate::processes::reaped_cpu_ns().map(Some)
+}
+
 impl Meter {
     pub fn new(recorder: i32, helper: i32) -> io::Result<Self> {
         if recorder <= 1 || helper <= 1 || recorder == helper {

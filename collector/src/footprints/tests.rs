@@ -29,6 +29,7 @@ struct FakeProgram {
     printed: VecDeque<u8>,
     starts: u32,
     stops: u32,
+    wait_error: Option<Error>,
 }
 
 struct FakeRun {
@@ -56,6 +57,9 @@ impl ListingProgram for Shared {
 
     fn ended(&mut self) -> Result<Option<Finished>, Error> {
         let mut program = self.0.borrow_mut();
+        if let Some(error) = program.wait_error.take() {
+            return Err(error);
+        }
         let status = program.running.as_ref().and_then(|run| run.status);
         if status.is_some() {
             program.running = None;
@@ -149,6 +153,40 @@ fn refused_as(pid: i32, unique_id: u64, pid_version: i32) -> IdentityObservation
             reason: IdentityUnavailable::Refused,
         },
     }
+}
+
+#[test]
+fn the_cpu_trial_skips_cuts_until_the_listing_is_reaped() {
+    // A listing may already have spent CPU that is absent from the reaped total.
+    let mut mac = Mac::new();
+    mac.lists("9  1G\n");
+    let swept = [refused(9)];
+
+    mac.refresh(1, &swept).unwrap();
+    assert_eq!(
+        crate::benchmark::reaped_at_cut(Some(&mac.footprints)).unwrap(),
+        None
+    );
+    mac.refresh(2, &swept).unwrap();
+    assert!(
+        crate::benchmark::reaped_at_cut(Some(&mac.footprints))
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[test]
+fn a_failed_wait_cannot_certify_the_cpu_of_a_listing() {
+    // The collector can carry on after a wait error, but the missing child
+    // could have spent CPU that will never appear in the reaped total.
+    let mut mac = Mac::new();
+    mac.lists("9  1G\n");
+    let swept = [refused(9)];
+    mac.refresh(1, &swept).unwrap();
+    mac.program.0.borrow_mut().wait_error = Some(Error::Wait(Some(4)));
+
+    assert_eq!(mac.refresh(2, &swept), Err(Error::Wait(Some(4))));
+    assert!(crate::benchmark::reaped_at_cut(Some(&mac.footprints)).is_err());
 }
 
 #[test]

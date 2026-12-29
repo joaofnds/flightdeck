@@ -143,6 +143,11 @@ impl Footprints {
         self.cpu_ns
     }
 
+    #[cfg(any(test, feature = "incident-probe"))]
+    pub(crate) fn idle(&self) -> bool {
+        self.run == Run::Ended
+    }
+
     /// The last failure, none once a listing was read after it.
     #[must_use]
     pub fn failed(&self) -> Option<Error> {

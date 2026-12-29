@@ -197,7 +197,13 @@ fn record_started(
     acquisition.report(&mut *out, &collector, timebase, marks)?;
     out.submit();
     #[cfg(any(test, feature = "incident-probe"))]
-    acquisition.finish_probes()?;
+    if let Some(probe) = acquisition.probe {
+        probe.report()?;
+    }
+    #[cfg(feature = "incident-probe")]
+    if let Some(trial) = acquisition.benchmark {
+        trial.finish(&collector)?;
+    }
     Ok(())
 }
 
@@ -498,18 +504,6 @@ struct TickRecorded {
 }
 
 impl Acquisition {
-    #[cfg(any(test, feature = "incident-probe"))]
-    fn finish_probes(self) -> io::Result<()> {
-        if let Some(probe) = self.probe {
-            probe.report()?;
-        }
-        #[cfg(feature = "incident-probe")]
-        if let Some(trial) = self.benchmark {
-            trial.finish()?;
-        }
-        Ok(())
-    }
-
     /// The acquisition of `collector`, whose start charged `meter`, in the process
     /// `recording_pid`, into a recording opened as `isolation` asks.
     /// Only a fresh private trial records lifetime CPU counters at exit.

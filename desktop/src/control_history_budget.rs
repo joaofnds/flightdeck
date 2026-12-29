@@ -1,6 +1,6 @@
 //! CPU bounds for the Settings recording trial. Each counter was read
 //! somewhere in its sample's awake interval, possibly on different calls.
-use collector::benchmark::TARGETS;
+use collector::benchmark::{TARGETS, Workload};
 use serde_json::{Value, json};
 
 #[derive(Clone, Copy, Debug)]
@@ -10,8 +10,20 @@ pub(super) struct Sample {
     pub recorder_ns: u64,
     pub helper_ns: u64,
     pub cycles: u64,
+    /// Reaped child CPU at a tracker cut (`end_ns`) with no listing outstanding.
+    pub children_ns: Option<u64>,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct Totals {
+    pub lifetime_ns: u64,
+    pub builder: bool,
+    pub workload: Workload,
+}
+
+// Each cumulative child counter is converted from ticks once. Subtracting
+// two such readings can lose less than one nanosecond at either end.
+const ROUNDING_NS: u64 = 1;
 const MINUTE_NS: u64 = 60_000_000_000;
 const MINUTE_LIMIT_PPM: u64 = 50_000;
 
@@ -20,9 +32,10 @@ pub(super) fn report(
     from_ns: u64,
     to_ns: u64,
     bursts: &[(u64, u64, u64)],
-    full: bool,
+    totals: Totals,
 ) -> Result<Value, String> {
     report_check(samples, from_ns, to_ns, bursts)?;
+    let readings = Readings::new(samples, &totals)?;
     let duration_ns = to_ns - from_ns;
     let recovery = bursts
         .last()
@@ -35,76 +48,38 @@ pub(super) fn report(
     } else {
         Verdict::Inconclusive
     };
-    let rows = report_bursts(samples, bursts, &mut measured)?;
+    let rows = report_bursts(&readings, bursts, &mut measured)?;
     let mut result = json!({
         "from_ns": from_ns, "to_ns": to_ns, "duration_ns": duration_ns,
         "complete": complete, "sequence": sequence, "bursts": rows,
-        "samples": samples.len(),
+        "samples": samples.len(), "child_cuts": readings.children.len(),
+        "lifetime_ns": totals.lifetime_ns, "extra_builder": totals.builder,
+        "lifetime_outside_live_samples_upper_ns": readings.remainder,
+        "cycles_scope": "recorder and descriptor worker",
         "max_gap_ns": samples.windows(2).map(|pair| pair[1].start_ns - pair[0].end_ns).max(),
         "max_read_ns": samples.iter().map(|sample| sample.end_ns - sample.start_ns).max(),
     });
     let limit = Some(MINUTE_LIMIT_PPM);
     if duration_ns >= MINUTE_NS {
-        result["rolling_minute"] = rolling(samples, from_ns, to_ns).report(limit, &mut measured)?;
+        result["rolling_minute"] =
+            rolling(&readings, from_ns, to_ns).report(limit, &mut measured)?;
         result["last_minute"] =
-            bounds(samples, to_ns - MINUTE_NS, to_ns).report(limit, &mut measured)?;
+            bounds(&readings, to_ns - MINUTE_NS, to_ns).report(limit, &mut measured)?;
     }
     if let Some(&(_, end, _)) = recovery {
         result["recovery_minute"] =
-            bounds(samples, end, end + MINUTE_NS).report(limit, &mut measured)?;
+            bounds(&readings, end, end + MINUTE_NS).report(limit, &mut measured)?;
     }
     result["measured_verdict"] = measured.name().into();
-    result["verdict"] = if full { measured.name() } else { "smoke" }.into();
+    result["verdict"] = match totals.workload {
+        Workload::Smoke => "smoke",
+        Workload::Full => measured.name(),
+    }
+    .into();
+    if totals.workload == Workload::Full && duration_ns >= MINUTE_NS {
+        readings.include_edges(&mut result, from_ns, to_ns, totals.builder);
+    }
     Ok(result)
-}
-
-/// Account for every minute extending beyond the first or last meter read.
-/// Charge all startup to the earliest such windows, and all outstanding
-/// work through reap to the latest. An upper bound alone cannot prove failure.
-pub(super) fn include_edges(
-    result: &mut Value,
-    samples: &[Sample],
-    lifetime: u64,
-    builder: bool,
-) -> Result<(), String> {
-    let last = samples.last().ok_or("missing final CPU")?;
-    let combined = |s: &Sample| s.recorder_ns + s.helper_ns;
-    // getrusage returns user and system in whole microseconds.
-    let upper = lifetime.checked_add(2_000).ok_or("lifetime CPU overflow")?;
-    if upper < combined(last) {
-        return Err("reaped CPU does not cover the metered processes".into());
-    }
-    result["lifetime_ns"] = lifetime.into();
-    result["extra_builder"] = builder.into();
-    if result["verdict"] == "smoke" {
-        return Ok(());
-    }
-    // External polls may precede the first cut or follow the last.
-    // Cover windows crossing the cuts even when a poll arrives late.
-    let from = result["from_ns"].as_u64().ok_or("missing first cut")?;
-    let to = result["to_ns"].as_u64().ok_or("missing last cut")?;
-    let head = samples
-        .iter()
-        .find(|s| s.start_ns >= from + MINUTE_NS)
-        .ok_or("missing startup minute")?;
-    let tail = samples
-        .iter()
-        .rev()
-        .find(|s| s.end_ns + MINUTE_NS <= to)
-        .ok_or("missing shutdown minute")?;
-    // The total also includes the short marker processes at launch and
-    // shutdown. Charge the unassigned remainder to either edge as an
-    // upper bound, without assuming when those children ran.
-    let startup = combined(head) + (upper - combined(last));
-    let shutdown = upper - combined(tail);
-    result["startup_upper_ns"] = startup.into();
-    result["shutdown_upper_ns"] = shutdown.into();
-    // An extra period builder is in the reaped total but its individual
-    // windows cannot be assigned from the descriptor helper's counters.
-    if result["verdict"] == "pass" && (builder || startup.max(shutdown) >= 3_000_000_000) {
-        result["verdict"] = "inconclusive".into();
-    }
-    Ok(())
 }
 
 fn report_check(
@@ -143,8 +118,85 @@ fn report_check(
     Ok(())
 }
 
+struct Readings<'a> {
+    samples: &'a [Sample],
+    children: Vec<(u64, u64)>,
+    remainder: u64,
+}
+
+impl<'a> Readings<'a> {
+    fn new(samples: &'a [Sample], totals: &Totals) -> Result<Self, String> {
+        let last = samples.last().ok_or("missing final CPU")?;
+        let upper = totals
+            .lifetime_ns
+            .checked_add(ROUNDING_NS)
+            .ok_or("lifetime CPU overflow")?;
+        // Never add the live descriptor worker a second time through the reaped total.
+        let remainder = upper
+            .checked_sub(last.recorder_ns + last.helper_ns)
+            .ok_or("reaped CPU does not cover the metered processes")?;
+        let mut children = Vec::new();
+        // A builder may span any cut. Only the lifetime bound is safe in that case.
+        if !totals.builder {
+            for sample in samples {
+                if let Some(cpu) = sample.children_ns {
+                    if cpu > remainder
+                        || children
+                            .last()
+                            .is_some_and(|&(at, previous)| at >= sample.end_ns || previous > cpu)
+                    {
+                        return Err("invalid reaped child CPU at tracker cut".into());
+                    }
+                    children.push((sample.end_ns, cpu));
+                }
+            }
+        }
+        Ok(Self {
+            samples,
+            children,
+            remainder,
+        })
+    }
+
+    // A child's time enters the total all at once on reap. While a listing
+    // spans a cut, its CPU could fall anywhere between the adjacent idle cuts.
+    fn children_lower(&self, time: u64) -> u64 {
+        let end = self.children.partition_point(|&(at, _)| at <= time);
+        self.children[..end].last().map_or(0, |&(_, cpu)| cpu)
+    }
+
+    fn children_upper(&self, time: u64) -> u64 {
+        let start = self.children.partition_point(|&(at, _)| at < time);
+        self.children
+            .get(start)
+            .map_or(self.remainder, |&(_, cpu)| {
+                cpu.saturating_add(ROUNDING_NS).min(self.remainder)
+            })
+    }
+
+    // External polls may precede the first cut or follow the last. Cover
+    // minutes crossing those cuts, including both marker processes.
+    fn include_edges(&self, result: &mut Value, from: u64, to: u64, builder: bool) {
+        let head = self
+            .samples
+            .partition_point(|s| s.start_ns < from + MINUTE_NS);
+        let tail = self.samples.partition_point(|s| s.end_ns <= to - MINUTE_NS);
+        let combined = |s: &Sample| s.recorder_ns + s.helper_ns;
+        let startup = combined(&self.samples[head]) + self.children_upper(from + MINUTE_NS);
+        let last = &self.samples[self.samples.len() - 1];
+        let shutdown = combined(last) + self.remainder
+            - combined(&self.samples[tail - 1])
+            - self.children_lower(to - MINUTE_NS);
+        result["startup_upper_ns"] = startup.into();
+        result["shutdown_upper_ns"] = shutdown.into();
+        if result["verdict"] == "pass" && (builder || startup.max(shutdown) >= 3_000_000_000) {
+            result["verdict"] = "inconclusive".into();
+        }
+    }
+}
+
 fn report_bursts(
-    samples: &[Sample],
+    readings: &Readings<'_>,
     bursts: &[(u64, u64, u64)],
     measured: &mut Verdict,
 ) -> Result<Vec<Value>, String> {
@@ -156,7 +208,7 @@ fn report_bursts(
             200_001..=300_000 => Some(100_000),
             _ => None,
         };
-        let mut row = bounds(samples, start, end).report(limit, measured)?;
+        let mut row = bounds(readings, start, end).report(limit, measured)?;
         row["events"] = events.into();
         rows.push(row);
     }
@@ -173,6 +225,7 @@ struct Window {
     to_ns: u64,
     recorder_ns: u64,
     helper_ns: u64,
+    other_children_ns: u64,
     from_read_ns: [u64; 2],
     to_read_ns: [u64; 2],
     cycles_min: u64,
@@ -182,13 +235,18 @@ struct Window {
 // For either bound, advancing the left edge can only subtract more CPU.
 // Check the first window and each possible increase at the right edge.
 // The lower bound gains a read when it ends, the upper just after it starts.
-fn rolling(samples: &[Sample], from_ns: u64, to_ns: u64) -> Bounds {
+fn rolling(readings: &Readings<'_>, from_ns: u64, to_ns: u64) -> Bounds {
     let first = from_ns + MINUTE_NS;
-    let mut worst = bounds(samples, from_ns, first);
-    for sample in samples {
-        for end in [sample.end_ns, sample.start_ns.saturating_add(1)] {
+    let mut worst = bounds(readings, from_ns, first);
+    for sample in readings.samples {
+        // Child readings are located at the cut itself, the end of the first read.
+        let later = sample.children_ns.map(|_| sample.end_ns.saturating_add(1));
+        for end in [sample.end_ns, sample.start_ns.saturating_add(1)]
+            .into_iter()
+            .chain(later)
+        {
             if end > first && end <= to_ns {
-                let current = bounds(samples, end - MINUTE_NS, end);
+                let current = bounds(readings, end - MINUTE_NS, end);
                 if current.lower.combined_ns() > worst.lower.combined_ns() {
                     worst.lower = current.lower;
                 }
@@ -201,14 +259,16 @@ fn rolling(samples: &[Sample], from_ns: u64, to_ns: u64) -> Bounds {
     worst
 }
 
-fn bounds(samples: &[Sample], from_ns: u64, to_ns: u64) -> Bounds {
+fn bounds(readings: &Readings<'_>, from_ns: u64, to_ns: u64) -> Bounds {
+    let samples = readings.samples;
     let before = |time| &samples[samples.partition_point(|sample| sample.end_ns <= time) - 1];
     let after = |time| &samples[samples.partition_point(|sample| sample.start_ns < time)];
     let inside = (after(from_ns), before(to_ns));
     let outside = (before(from_ns), after(to_ns));
-    let window = |(left, right): (&Sample, &Sample)| Window {
+    let window = |(left, right): (&Sample, &Sample), other_children_ns| Window {
         from_ns,
         to_ns,
+        other_children_ns,
         from_read_ns: [left.start_ns, left.end_ns],
         to_read_ns: [right.start_ns, right.end_ns],
         // The two worst minutes can differ, so keep both cycle bounds on each.
@@ -218,9 +278,13 @@ fn bounds(samples: &[Sample], from_ns: u64, to_ns: u64) -> Bounds {
         recorder_ns: right.recorder_ns.saturating_sub(left.recorder_ns),
         helper_ns: right.helper_ns.saturating_sub(left.helper_ns),
     };
+    let lower = readings
+        .children_lower(to_ns)
+        .saturating_sub(readings.children_upper(from_ns));
+    let upper = readings.children_upper(to_ns) - readings.children_lower(from_ns);
     Bounds {
-        lower: window(inside),
-        upper: window(outside),
+        lower: window(inside, lower),
+        upper: window(outside, upper),
     }
 }
 
@@ -270,7 +334,7 @@ impl Bounds {
 
 impl Window {
     fn combined_ns(&self) -> u64 {
-        self.recorder_ns + self.helper_ns
+        self.recorder_ns + self.helper_ns + self.other_children_ns
     }
 
     fn scaled(&self) -> u128 {
@@ -282,7 +346,7 @@ impl Window {
         Ok(json!({
             "from_ns": self.from_ns, "to_ns": self.to_ns, "cpu_ppm": cpu_ppm,
             "recorder_ns": self.recorder_ns, "helper_ns": self.helper_ns,
-            "combined_ns": self.combined_ns(),
+            "other_children_ns": self.other_children_ns, "combined_ns": self.combined_ns(),
             "from_read_ns": self.from_read_ns, "to_read_ns": self.to_read_ns,
             "cycles_min": self.cycles_min, "cycles_max": self.cycles_max,
         }))

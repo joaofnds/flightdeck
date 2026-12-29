@@ -701,7 +701,16 @@ tracker cuts. The driver polls the recorder and descriptor helper about every
 20 ms. Paired reads under the tracker lock bracket the cuts. The report
 bounds every rolling awake minute between cuts, the first minute after the
 last burst and the final minute. The worst lower and upper bounds can occur
-at different times. Cycle counts cover the same intervals.
+at different times. Cycle counts cover just the recorder and descriptor
+helper over those intervals.
+
+Each CPU bound includes `other_children_ns` for the recorder's other
+children. At each cut with no footprint listing running, the recorder
+reads the CPU of children it has waited for. A listing that spans a cut
+could have spent its time on either side. The upper bound counts all
+the work that could fall in the window. The lower counts only work that
+must fall inside it. A failed wait or a listing still outstanding at
+shutdown invalidates the trial.
 
 The reaped CPU total bounds windows extending into startup or shutdown.
 An upper bound reaching the limit leaves the result inconclusive unless a

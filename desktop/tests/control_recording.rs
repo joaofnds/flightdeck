@@ -339,6 +339,14 @@ mod automation {
         let result = &reply["result"];
 
         assert_eq!(result["verdict"], "smoke");
+        assert!(result["child_cuts"].as_u64().unwrap() > 0 || result["extra_builder"] == true);
+        let upper = &result["bursts"][0]["upper"];
+        assert_eq!(
+            upper["combined_ns"],
+            upper["recorder_ns"].as_u64().unwrap()
+                + upper["helper_ns"].as_u64().unwrap()
+                + upper["other_children_ns"].as_u64().unwrap()
+        );
         assert_eq!(result["complete"], false);
         assert_eq!(result["workload"]["modeled"], 915);
         assert_eq!(result["workload"]["rotating"], 14);
