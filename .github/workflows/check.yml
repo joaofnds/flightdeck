@@ -246,7 +246,8 @@ jobs:
       # the action deletes from a listed workspace's target every crate that workspace does not
       # name. The desktop workspace names every crate the root one takes from crates.io, so list
       # it alone.
-      - id: rust-cache
+      - &restore-desktop-cache
+        id: rust-cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: desktop -> ../target
@@ -274,10 +275,23 @@ jobs:
           retention-days: 90
           # The zip is compressed already.
           compression-level: 0
+  descriptors:
+    # The trials of open file and socket histories, which wait for the seconds they record.
+    runs-on: macos-26
+    # See the check job's limit.
+    timeout-minutes: 120
+    outputs: *build-timing
+    steps:
+      - *checkout
+      - *install-toolchain
+      - *keep-only-the-pinned-toolchain
+      - *restore-desktop-cache
+      - *install-just
+      - run: just descriptor-check
 
   verdict:
     if: github.event_name == 'push'
-    needs: [check, capacity, desktop]
+    needs: [check, capacity, desktop, descriptors]
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     permissions:

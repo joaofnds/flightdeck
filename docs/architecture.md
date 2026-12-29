@@ -381,6 +381,6 @@ measures a show, a range switch, a navigation and a hold.
 
 For development checks use the [contributor guide’s Check section](../CONTRIBUTING.md#check).
 The CI workflow runs `just check-root`, `just agent-check` and `just check-desktop`, and
-`just test-recording-capacity` in a job of its own. The
+`just descriptor-check` and `just test-recording-capacity` each in a job of its own. The
 [native verification record](../desktop/LIVE.md) distinguishes automated checks
 from observations that still require an interactive Mac session.

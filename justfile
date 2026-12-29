@@ -1,6 +1,6 @@
 # Recipes for working on Flightdeck, run from anywhere in the checkout. mise.toml pins the
-# tools they run. CI runs check-root and check-desktop, so a step added to either runs in CI
-# and in just check alike.
+# tools they run. CI runs check-root, descriptor-check and check-desktop, so a step added to any
+# of them runs in CI and in just check alike.
 
 # Arguments for the root workspace's test binaries, which CI sets on the command line to skip
 # the tests its runner lacks the hardware for: just test_arguments='--skip ::this_mac::' test
@@ -102,7 +102,7 @@ release level="patch":
 # check-desktop comes after the root workspace's tests, so desktop-lint is named ahead of it, and
 # a formatting or lint failure of the desktop workspace ends the check before any test runs.
 # Run the CI check on this Mac, with no test skipped for lack of hardware.
-check: desktop-lint check-root check-desktop
+check: desktop-lint check-root descriptor-check check-desktop
 
 # Check the root workspace as CI's check job does.
 check-root: fmt clippy test
@@ -185,8 +185,10 @@ descriptor-cpu: sweep
     cargo build --locked --release --manifest-path desktop/Cargo.toml --bin flightdeck --bin flightctl
     "${CARGO_TARGET_DIR:-target}/release/flightctl" --descriptor-trial cpu --command page
 
+# It leaves the probe's helpers in target/debug, which desktop-test replaces with the ordinary
+# ones, so check runs it first. CI runs it in a job of its own, since it takes several minutes, half
+# of them waiting for the seconds it records.
 # Inspect the probe-only recording during capture and after both processes exit.
-# desktop-test rebuilds the ordinary helpers before the rest of the suite.
 descriptor-check: sweep
     cargo clippy --locked -p collector --all-targets --features incident-probe -- --deny warnings
     cargo test --locked -p collector --features incident-probe --bin collector -- descriptor_trials process_history
@@ -205,7 +207,7 @@ descriptor-check: sweep
 # build the recipe leaves there is then the one that takes commands. The second run is set in
 # India's time zone, which is not CI's, so a test that expects the time of the Mac it was written
 # on fails here and not first on another Mac.
-desktop-test: sweep descriptor-check
+desktop-test: sweep
     cargo build --locked -p collector --bin collector --bin recording_build --bin recording_play
     cargo test --locked --manifest-path desktop/Cargo.toml --no-default-features \
         --bin flightdeck --test control_recording
