@@ -667,6 +667,8 @@ fn capture_ticks_select(
             .any(|child| matches(identity, child))
     };
     second.processes.retain(|row| selected(&row.identity));
+    // What started a child is a program of the whole machine.
+    second.starters.clear();
     second.events.retain(|event| selected(&event.identity));
     second.network.clear();
     second.coalitions.clear();
