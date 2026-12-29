@@ -169,7 +169,7 @@ impl Directory {
 
     // A reader must distinguish a live staging file from one left by a crash
     // without ever racing the writer to acquire the lock.
-    #[cfg(feature = "fixtures")]
+    #[cfg(feature = "process-history")]
     pub(crate) fn create_locked(&self, name: &Name) -> io::Result<File> {
         const O_EXLOCK: c_int = 0x0020;
         self.open_at(

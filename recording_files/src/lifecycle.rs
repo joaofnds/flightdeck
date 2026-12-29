@@ -33,7 +33,7 @@ mod model_tests;
 mod recovery_tests;
 mod reserve;
 mod seal;
-#[cfg(feature = "fixtures")]
+#[cfg(feature = "process-history")]
 pub mod sensitive;
 #[cfg(test)]
 mod tests;

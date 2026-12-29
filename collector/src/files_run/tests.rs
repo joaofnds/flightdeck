@@ -84,7 +84,7 @@ fn the_files_mode_takes_a_recording_and_its_seconds() {
             trial_exit_cpu: false,
             trial_network: false,
             events: super::Events::Inline,
-            #[cfg(feature = "incident-probe")]
+            #[cfg(feature = "process-history")]
             descriptors: None,
             #[cfg(feature = "incident-probe")]
             benchmark: None,
@@ -107,7 +107,7 @@ fn the_files_mode_takes_a_stop_at_the_end_of_its_input() {
             trial_exit_cpu: false,
             trial_network: false,
             events: super::Events::Inline,
-            #[cfg(feature = "incident-probe")]
+            #[cfg(feature = "process-history")]
             descriptors: None,
             #[cfg(feature = "incident-probe")]
             benchmark: None,
@@ -131,7 +131,7 @@ fn the_files_mode_takes_a_trial_of_exit_cpu() {
             trial_exit_cpu: true,
             trial_network: false,
             events: super::Events::Inline,
-            #[cfg(feature = "incident-probe")]
+            #[cfg(feature = "process-history")]
             descriptors: None,
             #[cfg(feature = "incident-probe")]
             benchmark: None,
@@ -1010,6 +1010,23 @@ mod process_history_benchmark {
 }
 
 #[test]
+fn process_history_accepts_the_app_launch_only_in_a_history_build() {
+    // Parse the supervisor's ordinary invocation with each feature set.
+    let parsed = options_of(&[
+        "--files",
+        "a/recording",
+        "--until-input-ends",
+        "--process-history",
+        "all",
+    ]);
+
+    assert_eq!(
+        parsed.map(|options| options.isolation(false)).ok(),
+        cfg!(feature = "process-history").then_some(super::Isolation::Ordinary)
+    );
+}
+
+#[test]
 fn process_history_keeps_the_ordinary_recording_and_requires_an_explicit_scope() {
     // History must never create trial grants or widen an invalid selection.
     for (scope, stop) in [
@@ -1037,6 +1054,8 @@ fn process_history_keeps_the_ordinary_recording_and_requires_an_explicit_scope()
             "all",
         ],
         &["all", "--seconds", "1", "--trial-events"],
+        &["all", "--seconds", "1", "--trial-exit-cpu"],
+        &["all", "--seconds", "1", "--trial-network"],
         &["all", "--seconds", "1", "--process-history", "all"],
         &["all", "--seconds", "1", "--trial-flush-ticks", "61"],
     ] {

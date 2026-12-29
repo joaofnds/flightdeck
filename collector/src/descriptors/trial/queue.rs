@@ -1,7 +1,8 @@
 //! One producer and one worker per source. Only control requests use a
 //! channel. The scanner never waits on the worker.
 use super::{Destination, Error, Gap, History, SaveError, Snapshot, Source};
-use crate::descriptors::{BYTES, Control, SECOND_NS, SECONDS, erase, trial_time};
+use crate::descriptors::{BYTES, Control, Lifetime, SECOND_NS, SECONDS, erase};
+use recording_files::lifecycle::sensitive::HISTORY_SECONDS_MAX;
 use recording_files::lifecycle::sensitive::descriptors::Withdrawal;
 use recording_files::lifecycle::sensitive::descriptors::minutes::PROCESSES_MAX;
 use recording_files::retention::ClockReading;
@@ -28,7 +29,7 @@ type Reply = Result<(), SaveError>;
 
 pub(super) struct Writer {
     pub(super) source: Source,
-    #[cfg(feature = "incident-probe")]
+    #[cfg(feature = "process-history")]
     pub(super) granted_ns: u64,
     withdrawal: Withdrawal,
     queue: Arc<Queue>,
@@ -127,7 +128,10 @@ impl Queue {
         if !self.enabled(source) {
             return Err(Error::Denied);
         }
-        trial_time(self.began, (self.clock)().ok_or(Error::Expired)?).ok_or(Error::Expired)
+        self.control
+            .lifetime
+            .time(self.began, (self.clock)().ok_or(Error::Expired)?)
+            .ok_or(Error::Expired)
     }
 
     fn floor(&self, now: u64) -> u64 {
@@ -142,13 +146,17 @@ impl Queue {
             pending.clear();
             return false;
         };
-        // Shared lists cannot expire during the trial. Shorter grants have
-        // independently stored prefixes that can expire during acquisition.
-        if self.retention_ns >= crate::u64_from_usize(SECONDS) * SECOND_NS {
-            return true;
+        let floor = self.floor(now);
+        if self.short() {
+            pending.release_expired(floor);
+        } else if floor > self.began {
+            pending.release_expired_shared(floor);
         }
-        pending.release_expired(self.floor(now));
         true
+    }
+
+    fn short(&self) -> bool {
+        self.retention_ns < crate::u64_from_usize(SECONDS) * SECOND_NS
     }
 
     fn push(&self, source: Source, snapshots: &[Snapshot], bytes: &[u8]) -> bool {
@@ -194,8 +202,13 @@ impl Queue {
                 unreachable!("scanner dropped a tick");
             };
             if keep {
-                let short = self.retention_ns < crate::u64_from_usize(SECONDS) * SECOND_NS;
-                pending.append(&slot, || short.then(|| self.floor.load(Ordering::Acquire)));
+                let floor = || self.floor.load(Ordering::Acquire);
+                let current = floor();
+                if !self.short() && current > self.began {
+                    pending.append_after_sleep(&slot, current);
+                } else {
+                    pending.append(&slot, || self.short().then(floor));
+                }
             }
             slot.clear();
         }
@@ -244,7 +257,7 @@ impl Writer {
     }
 
     pub(super) fn short(&self) -> bool {
-        self.queue.retention_ns < crate::u64_from_usize(SECONDS) * SECOND_NS
+        self.queue.short()
     }
 
     pub(super) fn floor(&self) -> u64 {
@@ -256,12 +269,16 @@ impl Writer {
     pub(super) fn maintain(&mut self, history: &mut History) {
         if history.began.is_none() || !self.queue.enabled(self.source) {
             self.expire_queued(u64::MAX);
-        } else if self.short() {
+        } else if self.short() || self.queue.control.lifetime == Lifetime::Settings {
+            let floor = self.floor();
+            if floor <= self.queue.began {
+                return;
+            }
+
             let bytes = match self.source {
                 Source::Files => &mut history.files,
                 Source::Network => &mut history.network,
             };
-            let floor = self.floor();
             release_expired(self.source, &mut history.snapshots, bytes, floor);
             self.expire_queued(floor);
         }
@@ -286,7 +303,7 @@ impl Writer {
         clock: impl Fn() -> Option<u64> + Send + Sync + 'static,
     ) -> io::Result<Self> {
         let source = destination.store.source();
-        #[cfg(feature = "incident-probe")]
+        #[cfg(feature = "process-history")]
         let granted_ns = destination
             .store
             .granted_ns()
@@ -301,7 +318,10 @@ impl Writer {
             .map_err(|_| io::ErrorKind::InvalidInput)?;
         let queue = Arc::new(Queue {
             permission_lost: AtomicBool::new(false),
-            retention_ns: period.seconds().strict_mul(SECOND_NS),
+            retention_ns: period
+                .seconds()
+                .min(HISTORY_SECONDS_MAX)
+                .strict_mul(SECOND_NS),
             floor: AtomicU64::new(0),
             control,
             saves,
@@ -330,7 +350,7 @@ impl Writer {
             })?;
         Ok(Self {
             source,
-            #[cfg(feature = "incident-probe")]
+            #[cfg(feature = "process-history")]
             granted_ns,
             withdrawal,
             queue,
@@ -373,7 +393,7 @@ impl Writer {
         }
     }
 
-    #[cfg(feature = "incident-probe")]
+    #[cfg(feature = "process-history")]
     pub(super) fn pending(&self) -> bool {
         self.queue.enabled(self.source)
             && (self.overflow || self.accepted > self.queue.released.load(Ordering::Acquire))

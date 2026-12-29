@@ -72,14 +72,15 @@ impl Configuration {
     }
 }
 
-#[cfg(feature = "automation")]
+#[cfg(feature = "process-history")]
 pub(super) enum HistoryScope {
     All,
+    #[cfg(feature = "automation")]
     Children(u64, Option<(collector::benchmark::Workload, u64)>),
 }
 
 pub(super) struct RecordingProcess {
-    #[cfg(feature = "automation")]
+    #[cfg(feature = "process-history")]
     pub(super) history: Option<HistoryScope>,
     configuration: Configuration,
     policy: Policy,
@@ -126,7 +127,7 @@ impl RecordingProcess {
     pub fn new(configuration: Configuration) -> Self {
         Self {
             configuration,
-            #[cfg(feature = "automation")]
+            #[cfg(feature = "process-history")]
             history: None,
             policy: Policy::new(),
             running: None,
@@ -307,12 +308,13 @@ impl RecordingProcess {
         self.policy.started(now);
         let binary = self.configuration.binary.display().to_string();
         let mut command = self.configuration.command();
-        #[cfg(feature = "automation")]
+        #[cfg(feature = "process-history")]
         match self.history {
             None => {}
             Some(HistoryScope::All) => {
                 command.args(["--process-history", "all"]);
             }
+            #[cfg(feature = "automation")]
             Some(HistoryScope::Children(parent, cpu)) => {
                 command
                     .arg("--process-history")

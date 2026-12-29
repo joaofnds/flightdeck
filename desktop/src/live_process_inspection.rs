@@ -27,7 +27,7 @@ use super::{LiveDashboard, PageControls, ReadingName};
 use crate::live_projection::AppKeyed;
 use crate::native_input::{FIELD_BACKGROUND, Field, TextInput};
 
-#[cfg(feature = "automation")]
+#[cfg(feature = "process-history")]
 #[path = "live_process_descriptors.rs"]
 mod descriptors;
 #[path = "live_process_detail.rs"]
@@ -105,7 +105,7 @@ struct Inspection {
     /// going on after `LONG_READ`.
     long: bool,
     selected: Option<Member>,
-    #[cfg(feature = "automation")]
+    #[cfg(feature = "process-history")]
     reveal: Option<descriptors::Reveal>,
     detail: Option<Box<Detail>>,
     error: Option<ReadError>,
@@ -248,7 +248,7 @@ struct HeldSample {
     resident_bytes: Option<u64>,
     footprint_bytes: Option<u64>,
     network: Option<NetworkBytes>,
-    #[cfg(feature = "automation")]
+    #[cfg(feature = "process-history")]
     descriptors: Option<descriptors::Page>,
     transfer: Option<Transfer>,
     sampled: bool,
@@ -333,7 +333,7 @@ struct Work {
     test_flows: Option<std::sync::Weak<Vec<Flow>>>,
     #[cfg(feature = "automation")]
     trial: Option<Arc<crate::descriptor_trial::Trial>>,
-    #[cfg(feature = "automation")]
+    #[cfg(feature = "process-history")]
     reveal: Option<descriptors::Reveal>,
     request: Request,
     cancelled: Arc<AtomicBool>,
@@ -532,7 +532,7 @@ impl LiveDashboard {
             entered: false,
             long: false,
             selected: None,
-            #[cfg(feature = "automation")]
+            #[cfg(feature = "process-history")]
             reveal: None,
             detail: None,
             error: None,
@@ -638,7 +638,7 @@ impl LiveDashboard {
                 .try_global::<crate::control::headless::DescriptorAccess>()
                 .filter(|access| access.0.recording == path)
                 .map(|access| Arc::clone(&access.0)),
-            #[cfg(feature = "automation")]
+            #[cfg(feature = "process-history")]
             reveal: panel.reveal.clone(),
             path: path.into(),
             kept_from: panel.kept_from,
@@ -764,7 +764,7 @@ impl Inspection {
     fn clear_results(&mut self) {
         self.listed = None;
         self.long = false;
-        #[cfg(feature = "automation")]
+        #[cfg(feature = "process-history")]
         {
             self.reveal = None;
         }
@@ -786,7 +786,7 @@ impl Inspection {
     /// Closes the card, which leaves the results as they are.
     fn deselect(&mut self) {
         self.selected = None;
-        #[cfg(feature = "automation")]
+        #[cfg(feature = "process-history")]
         {
             self.reveal = None;
         }
@@ -915,11 +915,11 @@ impl Work {
         };
         let mut incident =
             Incident::for_process(&self.path, selection, member.boot, &member.identity)?;
-        #[cfg(feature = "automation")]
+        #[cfg(feature = "process-history")]
         let history = self.held.and_then(|_| incident.descriptor_history());
         let mut held = self.held.map(|_| HeldSample::default());
         let mut observed = Observed::default();
-        #[cfg(feature = "automation")]
+        #[cfg(feature = "process-history")]
         let mut observation = None;
         for _page in 0..incident.pages_max() {
             if self.cancelled.load(Ordering::Relaxed) {
@@ -932,7 +932,7 @@ impl Work {
             if let Some(sample) = &mut held {
                 for row in &page.rows {
                     sample.observe(row, flows)?;
-                    #[cfg(feature = "automation")]
+                    #[cfg(feature = "process-history")]
                     if matches!(row.record, Record::Sample { .. }) {
                         observation = Some((row.place, row.identity, row.continuous_ns));
                     }
@@ -940,7 +940,7 @@ impl Work {
             }
             let Some(next) = page.continuation else {
                 let cpu = page.lifetime.ok_or(ReadError::Refused)?;
-                #[cfg(feature = "automation")]
+                #[cfg(feature = "process-history")]
                 if !cpu.conflict
                     && let Some(sample) = &mut held
                     && sample.transfer.is_some()
@@ -949,6 +949,7 @@ impl Work {
                 {
                     sample.descriptors = descriptors::Page::read(
                         history,
+                        #[cfg(feature = "automation")]
                         self.trial.as_deref(),
                         place,
                         identity,

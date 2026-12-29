@@ -584,7 +584,7 @@ impl HeldSample {
             .child(network)
             .children(self.network_rows().into_iter().map(NetworkReading::view))
             .children(connections.map(|transfer| transfer.view(cx)));
-        #[cfg(feature = "automation")]
+        #[cfg(feature = "process-history")]
         let section = section.children(self.descriptors.as_ref().map(|page| page.view(cx)));
         section
     }

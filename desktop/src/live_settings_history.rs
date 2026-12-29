@@ -10,6 +10,7 @@ use recording_files::lifecycle::sensitive::descriptors::{Choice as Grant, Store}
 use recording_files::lifecycle::sensitive::{Error, Source};
 use recording_files::names::Name;
 use recording_files::retention::RetentionPeriod;
+#[cfg(feature = "automation")]
 use serde_json::{Value, json};
 
 use crate::live_dashboard::LiveDashboard;
@@ -96,6 +97,7 @@ impl LiveDashboard {
         }
     }
 
+    #[cfg(feature = "automation")]
     pub(crate) fn history_report(&self, cx: &App) -> Option<Value> {
         let history = &self.settings.history;
         self.history_available(cx).then(|| {
@@ -106,6 +108,7 @@ impl LiveDashboard {
         })
     }
 
+    #[cfg(feature = "automation")]
     pub(crate) fn history_command(
         &mut self,
         words: &[&str],
@@ -195,7 +198,7 @@ fn history_change(recording: &Path, source: Source, action: State) -> Result<Sta
                 return Err(Error::Denied);
             }
             let period = RetentionPeriod::read(&root)?;
-            let now = crate::descriptor_trial::current_time()?;
+            let now = crate::live_launch::history_clock()?;
             Store::enable_at(&parent, source, &now, period, expected)?;
         }
         State::Deleting(grant) => history_delete(&parent, source, grant)?,

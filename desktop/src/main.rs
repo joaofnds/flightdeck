@@ -46,7 +46,7 @@ mod live_resume_metrics;
 mod live_routes;
 mod live_sensors;
 mod live_settings;
-#[cfg(feature = "automation")]
+#[cfg(feature = "process-history")]
 mod live_settings_history;
 mod live_settings_menu_bar;
 mod live_settings_retention;

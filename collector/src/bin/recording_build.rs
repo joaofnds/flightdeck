@@ -21,10 +21,10 @@ use recording_files::build_process::build_file;
 use recording_files::lifecycle::OTHER_BUILD_EXIT_STATUS;
 use recording_files::period::{Period, PeriodName};
 
-#[cfg(feature = "incident-probe")]
+#[cfg(feature = "process-history")]
 #[path = "recording_build/descriptors.rs"]
 mod descriptors;
-#[cfg(feature = "incident-probe")]
+#[cfg(feature = "process-history")]
 #[path = "recording_build/saves.rs"]
 mod saves;
 
@@ -41,15 +41,13 @@ fn main() -> ExitCode {
         );
         return ExitCode::from(OTHER_BUILD_EXIT_STATUS);
     }
-    #[cfg(feature = "incident-probe")]
+    #[cfg(feature = "process-history")]
     if let [flag, _, mode] = &arguments[..]
         && flag == "--build"
-        && matches!(
-            mode.as_str(),
-            "--descriptor-worker" | "--process-history-worker" | "--history-exit-trial"
-        )
+        && let Some(worker) = descriptors::Mode::parse(mode)
     {
-        return descriptors::run(mode).map_or_else(|error| failed(&error), |()| ExitCode::SUCCESS);
+        return descriptors::run(worker)
+            .map_or_else(|error| failed(&error), |()| ExitCode::SUCCESS);
     }
     let build = match parsed(&arguments) {
         Ok(build) => build,

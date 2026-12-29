@@ -212,7 +212,7 @@ impl<const SOURCES: usize> Trial<SOURCES> {
 
     /// Once the last save has replied, does this source have any observations
     /// or overflow to report? A tick may contain no eligible processes.
-    #[cfg(feature = "incident-probe")]
+    #[cfg(feature = "process-history")]
     #[must_use]
     pub fn pending(&self, source: Source) -> bool {
         self.stores

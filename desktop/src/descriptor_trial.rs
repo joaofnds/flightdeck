@@ -25,6 +25,8 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
+pub(crate) use crate::live_launch::history_clock as current_time;
+
 mod children;
 pub(crate) use children::{Children, recorded_children};
 mod settings;
@@ -51,10 +53,6 @@ pub struct History {
     pub second_start_ticks: Vec<u64>,
     pub second_exit_ticks: Vec<u64>,
     pub(crate) opened: Option<Box<[Opened; 2]>>,
-}
-
-pub(crate) fn current_time() -> io::Result<ClockReading> {
-    retention_reading(Timebase::read()?)
 }
 
 const WITHIN: Duration = Duration::from_secs(10);

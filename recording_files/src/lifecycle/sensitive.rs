@@ -1,4 +1,4 @@
-//! Private synthetic recordings for exercising deletion independently of ordinary seals.
+//! Private histories with independent permissions, retention and deletion.
 use crate::retention::{ClockReading, NANOSECONDS_PER_SECOND, RetentionPeriod};
 
 pub mod descriptors;
@@ -304,10 +304,13 @@ impl Access {
     }
 }
 
+/// Limit both unsaved observations and archived lists to twelve hours.
+pub const HISTORY_SECONDS_MAX: u64 = 12 * 3_600;
+
 fn earliest(now: &ClockReading, period: RetentionPeriod) -> u64 {
     let duration = period
         .seconds()
-        .min(12 * 3_600)
+        .min(HISTORY_SECONDS_MAX)
         .strict_mul(NANOSECONDS_PER_SECOND);
     now.continuous_ns.saturating_sub(duration.strict_sub(1))
 }

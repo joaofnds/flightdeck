@@ -6,6 +6,67 @@ use std::time::{Duration, Instant};
 use super::{Configuration, RecordingProcess};
 use crate::live_dashboard::LiveDashboard;
 
+#[cfg(all(feature = "process-history", not(feature = "automation")))]
+#[test]
+fn process_history_starts_the_ordinary_recorder_without_granting_either_source() {
+    // Start the app's own recording in an empty home with the non-probe helpers.
+    use crate::performance::Options;
+    use recording_files::directory::Directory;
+    use recording_files::lifecycle::sensitive::{Source, descriptors::Store};
+
+    let home = scratch::directory().join("history-home");
+    let options = Options::parse_arguments(&[]).unwrap();
+    let (installed, files) = super::super::prepare(&options, Some(home.as_os_str())).unwrap();
+    let mut session = installed.collector;
+    assert!(matches!(session.history, Some(super::HistoryScope::All)));
+    session.configuration.binary = history_recorder(&home);
+    session.tick();
+    let recovered = tick_until(&mut session, Duration::from_secs(15), |status| {
+        status.is_none() && home.join("resumed").exists()
+    });
+    let progress = session.progress().map(|report| report.appended);
+    session.quit().unwrap();
+
+    assert!(home.join("started").exists(), "no history helper");
+    assert!(home.join("ready").exists(), "startup failure was permanent");
+    assert!(recovered, "the failed socket stopped history");
+    assert!(home.join("finished").exists(), "worker did not drain");
+    assert!(progress.is_some_and(|count| count > 0));
+    let parent = Directory::open(files.parent().unwrap()).unwrap();
+    for source in [Source::Files, Source::Network] {
+        assert!(Store::choice_in(&parent, source).unwrap().is_none());
+    }
+}
+
+// Drop the first handshake and close the second socket after acknowledging it.
+// The third worker runs the actual history protocol with both sources off.
+#[cfg(all(feature = "process-history", not(feature = "automation")))]
+fn history_recorder(home: &std::path::Path) -> PathBuf {
+    let collector = collector_built();
+    let copy = home.join("collector");
+    std::fs::copy(&collector, &copy).unwrap();
+    std::os::unix::fs::symlink(
+        collector.with_file_name("recording_build"),
+        home.join("real"),
+    )
+    .unwrap();
+    let helper = home.join("recording_build");
+    std::fs::write(
+        &helper,
+        r#"#!/bin/sh
+dir=${0%/*}
+if [ "$3" != "--process-history-worker" ]; then exec "$dir/real" "$@"; fi
+if [ ! -f "$dir/started" ]; then touch "$dir/started"; exit 1; fi
+if [ ! -f "$dir/ready" ]; then touch "$dir/ready"; printf R; exit 1; fi
+touch "$dir/resumed"
+"$dir/real" "$@" && touch "$dir/finished"
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(helper, std::fs::Permissions::from_mode(0o700)).unwrap();
+    copy
+}
+
 #[test]
 fn a_started_recording_shows_no_notice_once_the_process_records() {
     // Goal: the app starts the recording process on its recording, and shows nothing once the

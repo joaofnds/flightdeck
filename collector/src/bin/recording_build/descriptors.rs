@@ -2,7 +2,9 @@
 //! and their transient compression buffers live outside acquisition.
 use super::saves::Saves;
 use collector::clock::Timebase;
-use collector::descriptors::stream::{EXIT_SOCKET, Samples, Start};
+#[cfg(feature = "incident-probe")]
+use collector::descriptors::stream::EXIT_SOCKET;
+use collector::descriptors::stream::{Samples, Start};
 use collector::descriptors::{PendingScans, Source};
 use collector::recording::retention_reading;
 use recording_files::directory::Directory;
@@ -13,10 +15,33 @@ use recording_files::retention::{ClockReading, RetentionPeriod};
 use recording_files::second::Tick;
 use std::io::{self, Read, Write};
 use std::os::unix::fs::MetadataExt;
+#[cfg(feature = "incident-probe")]
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 
-pub(super) fn run(mode: &str) -> io::Result<()> {
+#[derive(Clone, Copy)]
+pub(super) enum Mode {
+    History,
+    #[cfg(feature = "incident-probe")]
+    Trial,
+    #[cfg(feature = "incident-probe")]
+    ExitTrial,
+}
+
+impl Mode {
+    pub(super) fn parse(mode: &str) -> Option<Self> {
+        match mode {
+            "--process-history-worker" => Some(Self::History),
+            #[cfg(feature = "incident-probe")]
+            "--descriptor-worker" => Some(Self::Trial),
+            #[cfg(feature = "incident-probe")]
+            "--history-exit-trial" => Some(Self::ExitTrial),
+            _ => None,
+        }
+    }
+}
+
+pub(super) fn run(mode: Mode) -> io::Result<()> {
     let mut input = io::stdin().lock();
     let start = Start::read(&mut input)?;
     let parent = Directory::open(Path::new("."))?;
@@ -25,21 +50,29 @@ pub(super) fn run(mode: &str) -> io::Result<()> {
     if now.boot != start.boot {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
-    let mut worker = if mode == "--descriptor-worker" {
-        Worker::Trial(trial(&parent, &start, &now)?)
-    } else {
-        let mut history = History::new(&parent, &start)?;
-        history.refresh(timebase)?;
-        Worker::History(history)
+    let mut worker = match mode {
+        #[cfg(feature = "incident-probe")]
+        Mode::Trial => Worker::Trial(trial(&parent, &start, &now)?),
+        _ => {
+            let mut history = History::new(&parent, &start)?;
+            history.refresh(timebase)?;
+            Worker::History(history)
+        }
     };
-    let exit = if mode == "--history-exit-trial" {
+    #[cfg(feature = "incident-probe")]
+    let exit = if matches!(mode, Mode::ExitTrial) {
         let stream = UnixStream::connect(EXIT_SOCKET)?;
         stream.set_nonblocking(true)?;
         Some(stream)
     } else {
         None
     };
-    let result = worker.record(&mut input, timebase, exit);
+    let result = worker.record(
+        &mut input,
+        timebase,
+        #[cfg(feature = "incident-probe")]
+        exit,
+    );
     worker.streams().finish(&retention_reading(timebase)?)?;
     result
 }
@@ -52,6 +85,7 @@ fn verify(directory: &Directory, start: &Start) -> io::Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "incident-probe")]
 fn trial(parent: &Directory, start: &Start, now: &ClockReading) -> io::Result<Streams> {
     if start.model_holder.is_some() {
         return Err(io::ErrorKind::InvalidInput.into());
@@ -73,6 +107,7 @@ fn trial(parent: &Directory, start: &Start, now: &ClockReading) -> io::Result<St
 }
 
 enum Worker<'a> {
+    #[cfg(feature = "incident-probe")]
     Trial(Streams),
     History(History<'a>),
 }
@@ -80,6 +115,7 @@ enum Worker<'a> {
 impl Worker<'_> {
     fn streams(&mut self) -> &mut Streams {
         match self {
+            #[cfg(feature = "incident-probe")]
             Self::Trial(streams) => streams,
             Self::History(history) => &mut history.streams,
         }
@@ -87,6 +123,7 @@ impl Worker<'_> {
 
     fn refresh(&mut self, timebase: Timebase) -> io::Result<()> {
         match self {
+            #[cfg(feature = "incident-probe")]
             Self::Trial(streams) => {
                 streams.maintain();
                 Ok(())
@@ -99,9 +136,10 @@ impl Worker<'_> {
         &mut self,
         input: &mut impl Read,
         timebase: Timebase,
-        mut exit: Option<UnixStream>,
+        #[cfg(feature = "incident-probe")] mut exit: Option<UnixStream>,
     ) -> io::Result<()> {
         let limit = match self {
+            #[cfg(feature = "incident-probe")]
             Self::Trial(_) => 600,
             Self::History(_) => u64::MAX,
         };
@@ -117,12 +155,18 @@ impl Worker<'_> {
             else {
                 return Ok(());
             };
-            if let Self::History(history) = self {
-                history.verify()?;
-                if let Some(holder) = history.start.model_holder {
-                    samples.model(holder)?;
+            match self {
+                #[cfg(feature = "incident-probe")]
+                Self::Trial(_) => {}
+                Self::History(history) => {
+                    history.verify()?;
+                    #[cfg(feature = "incident-probe")]
+                    if let Some(holder) = history.start.model_holder {
+                        samples.model(holder)?;
+                    }
                 }
             }
+            #[cfg(feature = "incident-probe")]
             if let Some(stream) = &mut exit
                 && record_exit(stream, &tick, &samples)?
             {
@@ -132,8 +176,10 @@ impl Worker<'_> {
                 .scan(&retention_reading(timebase)?, &tick, part, &samples)?;
             // Each scan checks its original grants before touching any descriptors.
             // Start fresh grants between samples so no older tick acquires today's lists.
-            if let Self::History(history) = self {
-                history.refresh(timebase)?;
+            match self {
+                #[cfg(feature = "incident-probe")]
+                Self::Trial(_) => {}
+                Self::History(history) => history.refresh(timebase)?,
             }
         }
         Err(io::ErrorKind::InvalidData.into())
@@ -142,6 +188,7 @@ impl Worker<'_> {
 
 // One controlled tick only. The desktop returns the child's kernel ID
 // after reaping it. Never add a process the ordinary selector omitted.
+#[cfg(feature = "incident-probe")]
 fn record_exit(stream: &mut UnixStream, tick: &Tick, samples: &Samples) -> io::Result<bool> {
     let mut command = [0];
     match stream.read(&mut command) {
@@ -362,7 +409,7 @@ impl<'a> History<'a> {
     }
 
     fn enroll(&mut self, stores: [Option<Store>; 2], period: RetentionPeriod, now: &ClockReading) {
-        // Drain one minute before the scanner's ten-minute in-memory limit.
+        // Rotate the in-memory batches regularly. Sleep may delay this renewal.
         const RENEW_NS: u64 = 540_000_000_000;
         let enabled = stores.each_ref().map(Option::is_some);
         let streams = match stores {
@@ -416,6 +463,33 @@ mod tests {
     use super::*;
     use recording_files::lifecycle::sensitive::Error;
 
+    #[test]
+    fn process_history_worker_accepts_the_recorder_command() {
+        // Check the mode selected before the helper reads any private requests.
+        assert!(matches!(
+            Mode::parse("--process-history-worker"),
+            Some(Mode::History)
+        ));
+    }
+
+    #[test]
+    fn descriptor_worker_requires_the_probe() {
+        // Check the separate command for one-shot grants in both builds.
+        assert_eq!(
+            Mode::parse("--descriptor-worker").is_some(),
+            cfg!(feature = "incident-probe")
+        );
+    }
+
+    #[test]
+    fn exit_trial_worker_requires_the_probe() {
+        // Check the command for a controlled child exit in both builds.
+        assert_eq!(
+            Mode::parse("--history-exit-trial").is_some(),
+            cfg!(feature = "incident-probe")
+        );
+    }
+
     fn setup(test: &str) -> (Directory, Directory, Timebase, Start) {
         let root = Directory::open(scratch::directory()).unwrap();
         root.make_directory(&Name::text(test)).unwrap();
@@ -438,6 +512,17 @@ mod tests {
             flush_ticks: 1,
         };
         (parent, recording, clock, start)
+    }
+
+    #[test]
+    fn process_history_rejects_a_grant_from_the_recorder() {
+        // Try to substitute a one-shot file grant for the durable permission.
+        let (parent, _, _, mut start) = setup("unexpected-grant");
+        start.files = 1;
+
+        let worker = History::new(&parent, &start);
+
+        assert!(matches!(worker, Err(error) if error.kind() == io::ErrorKind::PermissionDenied));
     }
 
     #[test]

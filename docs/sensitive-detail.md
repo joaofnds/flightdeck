@@ -149,6 +149,18 @@ save a controlled child's observations in two private archives, reopen them
 and read the child's held process card. The ordinary collector and the
 installed app still leave both choices off.
 
+`just process-history-check` builds the same Settings controls, recorder
+and process card without the automation socket or probe commands. In this
+build only the app's own live recording offers the two choices. The recorder
+hands confirmed samples to a helper that checks the recording directory
+and resumes only existing grants. If the helper fails to start or its socket
+breaks, the sender retries with increasing delays up to thirty seconds while
+ordinary recording continues. Missed observations remain gaps.
+
+The ten-minute trial deadline does not apply to a Settings grant. A sleep
+can delay a save past that deadline. On wake the writer keeps observations
+still within retention, including a list shared with an expired tick.
+
 The controlled recorder persists two [permissions](../recording_files/src/lifecycle/sensitive/storage/permission.rs)
 beside the private archives. Files and local sockets share one choice.
 Internet sockets use the other. Each opt-in records a fresh grant in an
@@ -232,10 +244,10 @@ validates each complete observation before saving it and again before returning
 any rows. It rejects duplicate descriptor numbers, conflicting observations,
 and a scan outside the selected second.
 
-In an automation build, the ordinary saved-recording process card can also
+In a build with `process-history`, the ordinary process card can also
 read published observations while recording continues and after the writer
-exits. At opt-in each permission
-records the device and inode of the private parent and its `files` directory.
+exits. At opt-in each permission records the device and inode of the private
+parent and its `recording` directory (`files` for a controlled trial).
 The [incident reader](../recording_files/src/read/incident.rs) checks the
 same recording through the last page. A copy of `files` has no private
 history. Copying its siblings too does not transfer permission. A standalone

@@ -63,6 +63,14 @@ impl Pending {
         }
     }
 
+    pub(super) fn append_after_sleep(&mut self, slot: &Buffer, floor: u64) {
+        assert!(self.data.offered() + slot.snapshots.len() <= ROWS);
+        for tick in &slot.ticks {
+            self.append_tick(tick, slot, true);
+            self.release_expired_shared(floor);
+        }
+    }
+
     fn append_tick(&mut self, tick: &Position, slot: &Buffer, share: bool) {
         let data = &mut self.data;
         let mut interval = None;
@@ -97,18 +105,32 @@ impl Pending {
     pub(super) fn release_expired(&mut self, floor: u64) {
         let data = &mut self.data;
         assert_eq!(data.indexes.len(), data.snapshots.len());
-        let end = data
-            .ticks
-            .iter()
-            .take_while(|tick| {
-                tick.interval
-                    .is_none_or(|interval| interval.first_ns < floor)
-            })
-            .last()
-            .map_or(0, |tick| tick.verified.end);
+        let end = expired_indexes(data, floor);
         super::release_prefix(&mut data.snapshots, &mut data.bytes, end, |row| {
             &mut row.bytes
         });
+    }
+
+    // Sleep can carry the oldest tick past retention while a later tick
+    // still names the very same list. Keep only the bytes the suffix uses.
+    pub(super) fn release_expired_shared(&mut self, floor: u64) {
+        let data = &mut self.data;
+        let end = expired_indexes(data, floor);
+        if end == 0 || data.bytes.is_empty() {
+            return;
+        }
+
+        let mut retained = vec![false; data.snapshots.len()];
+        for &index in &data.indexes[end..] {
+            retained[usize_from_u32(index)] = true;
+        }
+        for (row, keep) in data.snapshots.iter_mut().zip(retained) {
+            if !keep {
+                row.bytes = 0..0;
+            }
+        }
+
+        self.compact();
     }
 
     pub(super) fn discard(&mut self, count: usize) {
@@ -132,6 +154,11 @@ impl Pending {
         }
         data.indexes.drain(..verified);
         discard_unused(data);
+        self.compact();
+    }
+
+    fn compact(&mut self) {
+        let data = &mut self.data;
         self.latest.clear();
         // Keep shared ranges intact even if their first use was in the saved prefix.
         // Old offsets name immutable lists, appended in scan order.
@@ -159,6 +186,17 @@ impl Pending {
         data.bytes.clear();
         std::mem::swap(&mut self.spare, &mut data.bytes);
     }
+}
+
+fn expired_indexes(data: &Batch, floor: u64) -> usize {
+    data.ticks
+        .iter()
+        .take_while(|tick| {
+            tick.interval
+                .is_none_or(|interval| interval.first_ns < floor)
+        })
+        .last()
+        .map_or(0, |tick| tick.verified.end)
 }
 
 fn append_process(

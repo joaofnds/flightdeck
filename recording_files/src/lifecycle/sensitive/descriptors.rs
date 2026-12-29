@@ -236,6 +236,15 @@ impl Store {
         Ok(self.archive.access.ok_or(Error::Denied)?.period)
     }
 
+    /// Only Settings grants last beyond the bounded scanner trials.
+    #[must_use]
+    pub fn is_application(&self) -> bool {
+        self.archive
+            .storage
+            .recording
+            .is_some_and(|recording| recording.application)
+    }
+
     /// Continuous time on this boot when the current permission began.
     /// Resuming a writer keeps the original permission boundary.
     pub fn granted_ns(&self) -> Result<u64, Error> {

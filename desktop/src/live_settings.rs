@@ -17,7 +17,7 @@ const SECTION_PADDING: f32 = 16.0;
 #[derive(Default)]
 pub struct Settings {
     pub open: bool,
-    #[cfg(feature = "automation")]
+    #[cfg(feature = "process-history")]
     pub(crate) history: crate::live_settings_history::Permissions,
     pub(crate) retention: crate::live_settings_retention::RetentionChoice,
     pub(crate) space: crate::live_settings_space::SpaceUsed,
@@ -33,7 +33,7 @@ impl LiveDashboard {
         self.settings.open = true;
         self.open_settings_retention(cx);
         self.open_settings_space(cx);
-        #[cfg(feature = "automation")]
+        #[cfg(feature = "process-history")]
         self.open_settings_history(cx);
         self.native.close_time_menu();
         self.chart_inspector = None;
@@ -85,7 +85,7 @@ impl LiveDashboard {
             .unwrap_or_else(|| "Reading…".into());
 
         let section = settings_section("Recording");
-        #[cfg(feature = "automation")]
+        #[cfg(feature = "process-history")]
         let section = section.children(self.settings_view_history(cx));
         section
             .child(self.settings_view_retention(cx))

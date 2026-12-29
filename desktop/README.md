@@ -580,9 +580,19 @@ leaves the page as it was.
 
 ### Process history in Settings
 
-The installed app leaves open file and socket histories off. Numeric traffic
-counts do not enable either history. To check the development
-controls without collecting private data from other apps, run from the repository root
+The bundle leaves open file and socket histories off. Numeric traffic
+counts do not enable either history.
+
+Run `just process-history-check` to build the desktop, collector and recording
+helper with `process-history` alone. This checks the ordinary startup in a
+temporary home. Both permissions start off. In this build only the app's own
+live recording offers the Settings switches. The recorder can resume a
+previous choice but cannot grant access. A named recording or playback
+does not start private collection. The app has no automation socket and
+the helpers reject trial controls.
+
+Run the controlled checks from the repository root to exercise the switches
+and process cards without collecting private data from other apps.
 
 ```sh
 just descriptor-check

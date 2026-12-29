@@ -185,11 +185,26 @@ descriptor-cpu: sweep
     cargo build --locked --release --manifest-path desktop/Cargo.toml --bin flightdeck --bin flightctl
     "${CARGO_TARGET_DIR:-target}/release/flightctl" --descriptor-trial cpu --command page
 
+# Build the app and both helpers without automation, trial controls or fixture storage.
+process-history-check: sweep
+    cargo clippy --locked -p collector --features process-history --bin collector --bin recording_build -- --deny warnings
+    cargo test --locked -p collector --features process-history --lib -- \
+        descriptors::stream::tests descriptors::trial::queue::tests::sleep
+    cargo test --locked -p collector --features process-history --bin collector -- descriptor_trials process_history
+    cargo test --locked -p collector --features process-history --bin recording_build -- saves:: descriptors::
+    cargo build --locked -p collector --features process-history --bin collector --bin recording_build
+    cargo clippy --locked --manifest-path desktop/Cargo.toml --no-default-features \
+        --features process-history --bin flightdeck -- --deny warnings
+    cargo build --locked --manifest-path desktop/Cargo.toml --no-default-features \
+        --features process-history --bin flightdeck
+    cargo test --locked --manifest-path desktop/Cargo.toml --no-default-features \
+        --features process-history --bin flightdeck -- process_history_
+
 # It leaves the probe's helpers in target/debug, which desktop-test replaces with the ordinary
 # ones, so check runs it first. CI runs it in a job of its own, since it takes several minutes, half
 # of them waiting for the seconds it records.
 # Inspect the probe-only recording during capture and after both processes exit.
-descriptor-check: sweep
+descriptor-check: process-history-check
     cargo clippy --locked -p collector --all-targets --features incident-probe -- --deny warnings
     cargo test --locked -p collector --features incident-probe --bin collector -- descriptor_trials process_history
     cargo test --locked -p collector --features incident-probe --lib descriptors::tests::selection

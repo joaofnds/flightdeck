@@ -43,7 +43,7 @@ use crate::stop;
 mod benchmark;
 mod checkpoint;
 mod deadline;
-#[cfg(feature = "incident-probe")]
+#[cfg(feature = "process-history")]
 mod descriptors;
 mod progress;
 
@@ -94,27 +94,33 @@ fn record(
 ) -> io::Result<()> {
     let timebase = Timebase::read()?;
     let started = run_start(options, timebase, run_builder)?;
-    #[cfg(feature = "incident-probe")]
+    #[cfg(feature = "process-history")]
     let mut started = started;
     #[cfg(feature = "incident-probe")]
     let active = if let Some((request, root, active)) = trial {
         let run = started.appender.position(0);
-        let now = reading(timebase)?;
-        started.acquisition.descriptors = Some(request.start(root, &options.path, run, &now)?);
+        started.acquisition.descriptors =
+            Some(request.start(root, &options.path, run, timebase)?);
         Some(active)
     } else {
-        if let Some(request) = options.descriptors.filter(|request| !request.trial()) {
-            let run = started.appender.position(0);
-            let root = started.recording.trial_directory();
-            match reading(timebase).and_then(|now| request.start(root, &options.path, run, &now)) {
-                Ok(capture) => started.acquisition.descriptors = Some(capture),
-                Err(error) => diagnostics::error(format_args!(
-                    "collector: starting process history failed: {error}"
-                )),
-            }
-        }
         None
     };
+    #[cfg(feature = "process-history")]
+    if let Some(request) = options.descriptors.filter(|request| !request.trial()) {
+        let run = started.appender.position(0);
+        let root = started.recording.event_directory();
+        // Like the seal thread, the handoff thread must exist before we
+        // report a successful start. The supervisor can retry a failed start.
+        // The helper itself starts and recovers independently on that thread.
+        let capture = request.start(
+            root,
+            &options.path,
+            run,
+            #[cfg(feature = "incident-probe")]
+            timebase,
+        )?;
+        started.acquisition.descriptors = Some(capture);
+    }
     #[cfg(feature = "incident-probe")]
     if let Some(workload) = options.benchmark {
         let worker = started
@@ -126,7 +132,7 @@ fn record(
             &mut started.collector,
             started.recording.trial_directory(),
             workload,
-            worker.worker_pid(),
+            worker.worker_pid()?,
         )?);
     }
     record_started(
@@ -476,7 +482,7 @@ struct Acquisition {
     #[cfg(any(test, feature = "incident-probe"))]
     probe: Option<incident::Probe>,
     events: Option<collector::files::events::Writer>,
-    #[cfg(feature = "incident-probe")]
+    #[cfg(feature = "process-history")]
     descriptors: Option<Box<descriptors::Capture>>,
     reporter: progress::Reporter,
     append_times: progress::AppendTimes,
@@ -542,7 +548,7 @@ impl Acquisition {
             #[cfg(any(test, feature = "incident-probe"))]
             probe: None,
             events: None,
-            #[cfg(feature = "incident-probe")]
+            #[cfg(feature = "process-history")]
             descriptors: None,
             #[cfg(feature = "incident-probe")]
             benchmark: None,
@@ -571,9 +577,9 @@ impl Acquisition {
             .map_or(Ok(()), collector::files::events::Writer::finish);
         // Let the sealer finish the ordinary files even if private storage stalls.
         appender.end();
-        #[cfg(not(feature = "incident-probe"))]
+        #[cfg(not(feature = "process-history"))]
         let descriptors = Ok(());
-        #[cfg(feature = "incident-probe")]
+        #[cfg(feature = "process-history")]
         let descriptors = self
             .descriptors
             .take()
@@ -773,7 +779,7 @@ impl Acquisition {
             let position = appender.position(tick);
             assert_eq!(position.part.is_some(), outcome == Outcome::Written);
             fill.locate(position);
-            #[cfg(feature = "incident-probe")]
+            #[cfg(feature = "process-history")]
             if let Some(scans) = &mut self.descriptors {
                 scans.confirm(position, second, &collector.identities);
             }
@@ -1224,7 +1230,7 @@ pub struct FilesOptions {
     /// Record per-process socket byte deltas in a fresh private recording.
     pub trial_network: bool,
     events: Events,
-    #[cfg(feature = "incident-probe")]
+    #[cfg(feature = "process-history")]
     descriptors: Option<descriptors::Request>,
     #[cfg(feature = "incident-probe")]
     benchmark: Option<collector::benchmark::Workload>,
@@ -1280,23 +1286,29 @@ impl FilesOptions {
                 .model_holder = Some(holder.parse().map_err(|_| files_usage())?);
         }
         if let Some(request) = &mut self.descriptors {
-            if request.trial() {
-                if !matches!(self.seconds, Some(1..=599)) {
-                    return Err("descriptor trials require --seconds 1 through 599".into());
-                }
-            } else if (self.seconds.is_none() && !self.until_input_ends)
-                || self.trial_exit_cpu
-                || self.trial_network
-                || self.events != Events::Inline
-                || self.path.file_name() != Some(std::ffi::OsStr::new("recording"))
-            {
-                return Err(files_usage());
+            if request.trial() && !matches!(self.seconds, Some(1..=599)) {
+                return Err("descriptor trials require --seconds 1 through 599".into());
             }
             request.flush_ticks = flush.unwrap_or(60);
         } else if flush.is_some() {
             return Err(files_usage());
         }
         Ok(self)
+    }
+
+    #[cfg(feature = "process-history")]
+    fn validate_history(&self) -> Result<(), String> {
+        if self.descriptors.is_some_and(|request| !request.trial())
+            && ((self.seconds.is_none() && !self.until_input_ends)
+                || self.trial_exit_cpu
+                || self.trial_network
+                || self.events != Events::Inline
+                || self.path.file_name() != Some(std::ffi::OsStr::new("recording")))
+        {
+            return Err(files_usage());
+        }
+
+        Ok(())
     }
 }
 
@@ -1308,11 +1320,12 @@ pub fn options(arguments: &[String]) -> Result<FilesOptions, String> {
     let mut path = None;
     let mut seconds = None;
     let mut until_input_ends = false;
-    let mut trial_exit_cpu = false;
-    let mut trial_network = false;
+    let (mut trial_exit_cpu, mut trial_network) = (false, false);
     let mut events = Events::Inline;
+    #[cfg(feature = "process-history")]
+    let mut descriptors = None;
     #[cfg(feature = "incident-probe")]
-    let (mut descriptors, mut flush, mut cpu) = (None, None, None);
+    let (mut flush, mut cpu) = (None, None);
     let mut words = arguments.iter();
     for _word in 0..arguments.len() {
         let Some(flag) = words.next() else {
@@ -1321,10 +1334,7 @@ pub fn options(arguments: &[String]) -> Result<FilesOptions, String> {
         match flag.as_str() {
             "--files" if path.is_none() => path = words.next().map(PathBuf::from),
             "--seconds" if seconds.is_none() => {
-                match words.next().map(|value| value.parse::<u64>()) {
-                    Some(Ok(count)) if count > 0 => seconds = Some(count),
-                    _ => return Err(usage()),
-                }
+                seconds = Some(options_seconds(words.next().ok_or_else(usage)?)?);
             }
             "--until-input-ends" if !until_input_ends => until_input_ends = true,
             "--trial-exit-cpu" if !trial_exit_cpu => trial_exit_cpu = true,
@@ -1346,7 +1356,7 @@ pub fn options(arguments: &[String]) -> Result<FilesOptions, String> {
                 let scope = words.next().ok_or_else(usage)?;
                 descriptors = Some(descriptors::Request::parse(sources, scope).ok_or_else(usage)?);
             }
-            #[cfg(feature = "incident-probe")]
+            #[cfg(feature = "process-history")]
             "--process-history" if descriptors.is_none() => {
                 let scope = words.next().ok_or_else(usage)?;
                 descriptors = Some(descriptors::Request::history(scope).ok_or_else(usage)?);
@@ -1364,14 +1374,23 @@ pub fn options(arguments: &[String]) -> Result<FilesOptions, String> {
         trial_exit_cpu,
         trial_network,
         events,
-        #[cfg(feature = "incident-probe")]
+        #[cfg(feature = "process-history")]
         descriptors,
         #[cfg(feature = "incident-probe")]
         benchmark: None,
     };
     #[cfg(feature = "incident-probe")]
     let options = options.with_descriptors(flush, cpu)?;
+    #[cfg(feature = "process-history")]
+    options.validate_history()?;
     Ok(options)
+}
+
+fn options_seconds(count: &str) -> Result<u64, String> {
+    count
+        .parse::<std::num::NonZeroU64>()
+        .map(std::num::NonZeroU64::get)
+        .map_err(|_| files_usage())
 }
 
 fn files_usage() -> String {
@@ -1380,6 +1399,8 @@ fn files_usage() -> String {
             all|KERNEL_ID|children:KERNEL_ID \
             [--trial-flush-ticks 1..60]] [--process-history all|children:KERNEL_ID \
             [--trial-flush-ticks 1..60] [--trial-cpu smoke:KERNEL_ID|full:KERNEL_ID]]"
+    } else if cfg!(feature = "process-history") {
+        " [--process-history all]"
     } else {
         ""
     };

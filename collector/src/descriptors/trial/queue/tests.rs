@@ -1,4 +1,5 @@
 mod scale;
+mod sleep;
 
 use super::*;
 use crate::descriptors::Trial;
@@ -123,11 +124,11 @@ fn losing_the_only_offer_is_an_overflow_even_with_no_rows_to_save() {
     files.offer(&mut [tick(2, 0..0)], &mut Vec::new(), 0);
     drop(busy);
 
-    #[cfg(feature = "incident-probe")]
+    #[cfg(feature = "process-history")]
     assert!(files.pending());
     files.start_save(&at(5)).unwrap();
     assert_eq!(files.finish_save(), Err(SaveError::Gap(Gap::Full)));
-    #[cfg(feature = "incident-probe")]
+    #[cfg(feature = "process-history")]
     assert!(!files.pending());
 }
 

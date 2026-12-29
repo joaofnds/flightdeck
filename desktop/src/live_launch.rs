@@ -36,14 +36,14 @@ pub(crate) use background::{live_window, menu_bar_controls, shown};
 pub(crate) use buffers::screen_buffers;
 #[cfg(any(test, feature = "automation"))]
 pub(crate) use collection::collector_status;
+#[cfg(feature = "process-history")]
+pub(crate) use collection::process_history_enabled;
 pub use collection::{
     collector_cleanup, collector_notice, collector_progress, collector_runs, collector_starts,
     retry_collector,
 };
 #[cfg(feature = "automation")]
-pub(crate) use collection::{
-    collector_pid, history_quit, history_tick, process_history_enabled, replay_history_burst,
-};
+pub(crate) use collection::{collector_pid, history_quit, history_tick, replay_history_burst};
 pub(crate) use menu_bar::{
     choice as menu_bar_choice, choose as menu_bar_choose, pick_color as menu_bar_pick_color,
     pick_color_end as menu_bar_pick_color_end, said as menu_bar_said,
@@ -402,10 +402,10 @@ fn prepare(
         },
     ));
 
-    #[cfg(feature = "automation")]
+    #[cfg(feature = "process-history")]
     let collector = {
         let mut collector = collector;
-        if options.process_history {
+        if history_requested(options) {
             collector.history = Some(recording_process::HistoryScope::All);
         }
         collector
@@ -417,6 +417,21 @@ fn prepare(
     };
 
     Ok((installed, files))
+}
+
+#[cfg(feature = "process-history")]
+pub(crate) fn history_clock() -> std::io::Result<recording_files::retention::ClockReading> {
+    collector::recording::retention_reading(collector::clock::Timebase::read()?)
+}
+
+// In the app only its own live recording can resume a Settings grant.
+// A development launch must opt in explicitly on an isolated recording.
+#[cfg(feature = "process-history")]
+fn history_requested(options: &Options) -> bool {
+    #[cfg(feature = "automation")]
+    return options.process_history;
+    #[cfg(not(feature = "automation"))]
+    return options.files.is_none() && options.play.is_none();
 }
 
 /// Run the same recording supervisor as the live window, narrowed to the

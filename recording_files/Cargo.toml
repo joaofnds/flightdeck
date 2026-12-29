@@ -19,10 +19,12 @@ scratch = { path = "../scratch", optional = true }
 # Builds at the format's bounds, which take minutes in a debug build and so run optimized,
 # in CI's capacity job.
 capacity = []
+# Durable permissions and private archives, independent of fixture writers.
+process-history = []
 # The full disk the tests of other crates write to, as the tests here do, the parts of a
 # recording's minute files their tests of a stop read, and the build of an hour or day file in
 # their own process.
-fixtures = ["dep:scratch"]
+fixtures = ["dep:scratch", "process-history"]
 
 [dev-dependencies]
 # The integration tests fill a disk through what other crates' tests use.

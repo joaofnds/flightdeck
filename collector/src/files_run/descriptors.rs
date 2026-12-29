@@ -1,25 +1,30 @@
 //! Only confirmed ordinary appends reach the private writers. A finite trial
 //! creates grants in a fresh directory. Process history may only resume them.
-use collector::descriptors::Source;
-use collector::descriptors::stream::{EXIT_SOCKET, Encoder, Start};
+use collector::descriptors::stream::{Encoder, Start};
+#[cfg(feature = "incident-probe")]
+use collector::descriptors::{Source, stream::EXIT_SOCKET};
 use collector::diagnostics;
 use collector::identity::IdentityObservation;
 use collector::programs::{Parent, sweep::Sweep};
-use recording_files::directory::{Directory, Listing};
+use recording_files::directory::Directory;
+#[cfg(feature = "incident-probe")]
+use recording_files::directory::Listing;
 use recording_files::lifecycle::AppendPosition;
+#[cfg(feature = "incident-probe")]
 use recording_files::lifecycle::sensitive::descriptors::Store;
-use recording_files::retention::ClockReading;
 use recording_files::second::{ProcessIdentity, Second};
 use std::io;
 use std::io::{Read, Write};
 use std::num::NonZeroU64;
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::MetadataExt;
+#[cfg(feature = "incident-probe")]
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -33,6 +38,7 @@ pub(super) struct Request {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Sources {
+    #[cfg(feature = "incident-probe")]
     Trial(Option<Source>),
     Permissions,
 }
@@ -40,11 +46,14 @@ enum Sources {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Scope {
     All,
+    #[cfg(feature = "incident-probe")]
     One(NonZeroU64),
+    #[cfg(feature = "incident-probe")]
     Children(NonZeroU64),
 }
 
 impl Request {
+    #[cfg(feature = "incident-probe")]
     pub(super) fn parse(sources: &str, scope: &str) -> Option<Self> {
         let sources = match sources {
             "files" => Sources::Trial(Some(Source::Files)),
@@ -60,14 +69,13 @@ impl Request {
     }
 
     fn with_scope(sources: Sources, scope: &str) -> Option<Self> {
-        let scope = if scope == "all" {
-            Scope::All
-        } else if let Some(parent) = scope.strip_prefix("children:") {
-            Scope::Children(parent.parse().ok()?)
-        } else if matches!(sources, Sources::Trial(_)) {
-            Scope::One(scope.parse().ok()?)
-        } else {
-            return None;
+        let scope = match scope.split_once(':') {
+            None if scope == "all" => Scope::All,
+            #[cfg(feature = "incident-probe")]
+            Some(("children", parent)) => Scope::Children(parent.parse().ok()?),
+            #[cfg(feature = "incident-probe")]
+            None if matches!(sources, Sources::Trial(_)) => Scope::One(scope.parse().ok()?),
+            _ => return None,
         };
         Some(Self {
             sources,
@@ -77,16 +85,18 @@ impl Request {
         })
     }
 
+    #[cfg(feature = "incident-probe")]
     pub(super) fn controlled_history(self) -> bool {
         self.sources == Sources::Permissions && matches!(self.scope, Scope::Children(_))
     }
 
     pub(super) fn trial(self) -> bool {
-        matches!(self.sources, Sources::Trial(_))
+        self.sources != Sources::Permissions
     }
 
     /// The grants and archives are siblings of files. Owning just a fresh
     /// files directory would allow startup to replace another run's grants.
+    #[cfg(feature = "incident-probe")]
     pub(super) fn run(
         self,
         path: &Path,
@@ -133,20 +143,24 @@ impl Request {
         directory: &Directory,
         path: &Path,
         run: AppendPosition,
-        now: &ClockReading,
+        #[cfg(feature = "incident-probe")] timebase: collector::clock::Timebase,
     ) -> io::Result<Box<Capture>> {
+        #[cfg(feature = "incident-probe")]
         if self.model_holder.is_some() && !self.controlled_history() {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        let grant = |source| {
-            let Sources::Trial(single) = self.sources else {
-                return Ok(0);
-            };
-            if single.is_some_and(|only| only != source) {
-                return Ok(0);
+        let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+        let (mode, files, network) = match self.sources {
+            #[cfg(feature = "incident-probe")]
+            Sources::Trial(single) => {
+                let (files, network) = Self::start_grants(directory, single, timebase)?;
+                ("--descriptor-worker", files, network)
             }
-            Store::grant_trial(directory, source, now)
-                .map_err(|error| io::Error::other(format!("descriptor grant: {error:?}")))
+            #[cfg(feature = "incident-probe")]
+            Sources::Permissions if self.controlled_history() && exit_trial(parent)? => {
+                ("--history-exit-trial", 0, 0)
+            }
+            Sources::Permissions => (HISTORY, 0, 0),
         };
         // Bind a trial to its newly created parent. Bind history to the
         // recording whose exclusive lock the ordinary appender holds.
@@ -156,41 +170,50 @@ impl Request {
             inode: metadata.ino(),
             boot: run.boot,
             run: run.run,
-            files: grant(Source::Files)?,
-            network: grant(Source::Network)?,
+            files,
+            network,
             only: match self.scope {
+                #[cfg(feature = "incident-probe")]
                 Scope::One(id) => Some(id),
-                Scope::All | Scope::Children(_) => None,
+                _ => None,
             },
             flush_ticks: self.flush_ticks,
             model_holder: self.model_holder,
         };
-        let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
-        let mode = match self.sources {
-            Sources::Trial(_) => "--descriptor-worker",
-            Sources::Permissions if self.controlled_history() && exit_trial(parent)? => {
-                "--history-exit-trial"
-            }
-            Sources::Permissions => "--process-history-worker",
-        };
-        let (worker, socket) = Worker::start(parent, &start, mode)?;
         let family = match self.scope {
+            #[cfg(feature = "incident-probe")]
             Scope::Children(id) => Some((
                 id,
                 i32::try_from(std::process::id()).map_err(io::Error::other)?,
             )),
-            Scope::All | Scope::One(_) => None,
+            _ => None,
         };
-        Capture::new(
-            worker,
-            socket,
-            Encoder::new(run.boot, start.only),
-            family,
-            self.sources,
-        )
+        let encoder = Encoder::new(run.boot, start.only);
+        let link = Link::new(parent, start, mode)?;
+        Capture::new(link, encoder, family, self.sources)
+    }
+
+    #[cfg(feature = "incident-probe")]
+    fn start_grants(
+        directory: &Directory,
+        single: Option<Source>,
+        timebase: collector::clock::Timebase,
+    ) -> io::Result<(u128, u128)> {
+        let now = super::reading(timebase)?;
+        let grant = |source| {
+            if single.is_some_and(|only| only != source) {
+                return Ok(0);
+            }
+
+            Store::grant_trial(directory, source, &now)
+                .map_err(|error| io::Error::other(format!("descriptor grant: {error:?}")))
+        };
+
+        Ok((grant(Source::Files)?, grant(Source::Network)?))
     }
 }
 
+#[cfg(feature = "incident-probe")]
 fn exit_trial(parent: &Path) -> io::Result<bool> {
     if !parent.ends_with("history-trial") {
         return Ok(false);
@@ -207,33 +230,24 @@ const DEADLINE: Duration = Duration::from_secs(10);
 // for stopping a stuck sender, reaping the worker and ordinary shutdown.
 const HISTORY_DRAIN: Duration = Duration::from_secs(2);
 const BUFFERS: usize = 4;
+const HISTORY: &str = "--process-history-worker";
 
 struct Worker(Child);
 
 impl Worker {
-    fn start(parent: &Path, start: &Start, mode: &str) -> io::Result<(Self, UnixStream)> {
-        let (mut socket, peer) = UnixStream::pair()?;
+    fn spawn(command: &mut Command) -> io::Result<(Self, UnixStream)> {
+        let (socket, peer) = UnixStream::pair()?;
         peer.set_read_timeout(Some(Duration::from_secs(1)))?;
         socket.set_read_timeout(Some(DEADLINE))?;
         socket.set_write_timeout(Some(DEADLINE))?;
-        let child = Command::new(collector::helpers::helper("recording_build")?)
-            .args([
-                "--build",
-                &format!("{:016x}", collector::recording::BUILD),
-                mode,
-            ])
-            .current_dir(parent)
+        let child = command
             .stdin(Stdio::from(OwnedFd::from(peer.try_clone()?)))
             .stdout(Stdio::from(OwnedFd::from(peer)))
-            .spawn()?;
-        let worker = Self(child);
-        start.send(&mut socket)?;
-        let mut reply = [0];
-        socket.read_exact(&mut reply)?;
-        if reply != *b"R" {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
-        Ok((worker, socket))
+            .spawn();
+        // Release both copies even on failure. A retained peer hides EOF
+        // when the child exits, and prevents the next attempt.
+        command.stdin(Stdio::null()).stdout(Stdio::null());
+        Ok((Self(child?), socket))
     }
 
     fn terminate(&mut self) {
@@ -250,7 +264,8 @@ impl Worker {
                 if status.success() {
                     return Ok(());
                 }
-                return Err(io::Error::other(format!("descriptor worker: {status}")));
+                diagnostics::error(format_args!("collector: descriptor worker: {status}"));
+                return Err(io::ErrorKind::Other.into());
             }
             thread::sleep(Duration::from_millis(10));
         }
@@ -271,8 +286,135 @@ impl Drop for Worker {
     }
 }
 
+// Shutdown can interrupt a blocked handshake or write. The sampling thread
+// never takes this lock. The sender holds it only to replace the child.
+#[derive(Default)]
+struct Slot {
+    child: Option<Worker>,
+    stopped: bool,
+}
+
+struct Link {
+    worker: Arc<Mutex<Slot>>,
+    socket: Option<UnixStream>,
+    restart: Option<Restart>,
+}
+
+struct Restart {
+    command: Command,
+    start: Start,
+    after: Instant,
+    delay: Duration,
+}
+
+impl Link {
+    fn new(parent: &Path, start: Start, mode: &str) -> io::Result<Self> {
+        let mut command = Command::new(collector::helpers::helper("recording_build")?);
+        command
+            .args([
+                "--build",
+                &format!("{:016x}", collector::recording::BUILD),
+                mode,
+            ])
+            .current_dir(parent);
+        let worker = Arc::default();
+        if mode == HISTORY && start.model_holder.is_none() {
+            // Even the first handshake belongs on the sender thread.
+            let restart = Restart {
+                command,
+                start,
+                after: Instant::now(),
+                delay: Duration::from_secs(1),
+            };
+            Ok(Self {
+                worker,
+                socket: None,
+                restart: Some(restart),
+            })
+        } else {
+            // A trial's one-shot grant and a benchmark's measured PID cannot
+            // transfer to another worker.
+            let socket = Self::connect(&worker, &mut command, &start)?;
+            Ok(Self {
+                worker,
+                socket: Some(socket),
+                restart: None,
+            })
+        }
+    }
+
+    fn connect(
+        worker: &Mutex<Slot>,
+        command: &mut Command,
+        start: &Start,
+    ) -> io::Result<UnixStream> {
+        let (child, mut socket) = Worker::spawn(command)?;
+        {
+            let mut slot = worker.lock().map_err(|_| io::ErrorKind::BrokenPipe)?;
+            if slot.stopped {
+                return Err(io::ErrorKind::BrokenPipe.into());
+            }
+            slot.child = Some(child);
+        }
+        start.send(&mut socket)?;
+        let mut reply = [0];
+        socket.read_exact(&mut reply)?;
+        if reply != *b"R" {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok(socket)
+    }
+
+    fn resume(&mut self) -> io::Result<()> {
+        let Some(restart) = &mut self.restart else {
+            return Ok(());
+        };
+        if Instant::now() >= restart.after {
+            match Self::connect(&self.worker, &mut restart.command, &restart.start) {
+                Ok(socket) => self.socket = Some(socket),
+                Err(error) => self.interrupted(error)?,
+            }
+        }
+        Ok(())
+    }
+
+    fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
+        let Some(socket) = &mut self.socket else {
+            // Never replay a failed frame or scan the tick spent reconnecting.
+            return self.resume();
+        };
+        if let Err(error) = socket.write_all(bytes) {
+            return self.interrupted(error);
+        }
+        if let Some(restart) = &mut self.restart {
+            restart.delay = Duration::from_secs(1);
+        }
+        Ok(())
+    }
+
+    fn interrupted(&mut self, error: io::Error) -> io::Result<()> {
+        let Some(restart) = &mut self.restart else {
+            return Err(error);
+        };
+        diagnostics::error(format_args!(
+            "collector: process history interrupted: {error}"
+        ));
+        self.socket = None;
+        let child = self
+            .worker
+            .lock()
+            .map_err(|_| io::ErrorKind::BrokenPipe)?
+            .child
+            .take();
+        drop(child);
+        restart.after = Instant::now() + restart.delay;
+        restart.delay = (restart.delay * 2).min(Duration::from_secs(30));
+        Ok(())
+    }
+}
+
 pub(super) struct Capture {
-    worker: Worker,
+    worker: Arc<Mutex<Slot>>,
     sources: Sources,
     encoder: Encoder,
     family: Option<(NonZeroU64, i32)>,
@@ -284,13 +426,14 @@ pub(super) struct Capture {
 }
 
 impl Capture {
-    pub(super) fn worker_pid(&self) -> u32 {
-        self.worker.0.id()
+    #[cfg(feature = "incident-probe")]
+    pub(super) fn worker_pid(&self) -> io::Result<u32> {
+        let slot = self.worker.lock().map_err(|_| io::ErrorKind::BrokenPipe)?;
+        Ok(slot.child.as_ref().ok_or(io::ErrorKind::NotFound)?.0.id())
     }
 
     fn new(
-        worker: Worker,
-        socket: UnixStream,
+        mut link: Link,
         encoder: Encoder,
         family: Option<(NonZeroU64, i32)>,
         sources: Sources,
@@ -302,9 +445,17 @@ impl Capture {
                 .map_err(|_| io::ErrorKind::BrokenPipe)?;
         }
         let (queue, pending) = mpsc::sync_channel(BUFFERS);
+        let worker = Arc::clone(&link.worker);
         let sender = thread::Builder::new()
             .name("descriptor handoff".into())
-            .spawn(move || send(socket, &pending, &release))?;
+            .spawn(move || {
+                link.resume()?;
+                send(&pending, &release, |bytes| link.write(bytes))?;
+                if let Some(mut socket) = link.socket {
+                    socket.write_all(&0_u64.to_le_bytes())?;
+                }
+                Ok(())
+            })?;
         Ok(Box::new(Self {
             worker,
             sources,
@@ -374,7 +525,7 @@ impl Capture {
     }
 
     pub(super) fn finish(self: Box<Self>) -> io::Result<()> {
-        if matches!(self.sources, Sources::Trial(_)) {
+        if self.sources != Sources::Permissions {
             return self.drain();
         }
         if let Err(error) = self.drain() {
@@ -386,17 +537,21 @@ impl Capture {
     fn drain(mut self: Box<Self>) -> io::Result<()> {
         let deadline = Instant::now()
             + match self.sources {
+                #[cfg(feature = "incident-probe")]
                 Sources::Trial(_) => DEADLINE,
                 Sources::Permissions => HISTORY_DRAIN,
             };
         self.queue.take();
-        self.sender
-            .as_ref()
-            .ok_or(io::ErrorKind::BrokenPipe)?
-            .thread()
-            .unpark();
-        self.worker.finish(deadline)?;
         self.join(deadline)?;
+        let child = self
+            .worker
+            .lock()
+            .map_err(|_| io::ErrorKind::BrokenPipe)?
+            .child
+            .take();
+        if let Some(mut child) = child {
+            child.finish(deadline)?;
+        }
         if self.failed {
             return Err(io::Error::other("descriptor handoff failed"));
         }
@@ -410,7 +565,7 @@ impl Capture {
     }
 
     fn join(&mut self, deadline: Instant) -> io::Result<()> {
-        if let Some(sender) = self.sender.take() {
+        if let Some(sender) = self.sender.as_ref() {
             self.queue.take();
             sender.thread().unpark();
             while !sender.is_finished() {
@@ -419,7 +574,9 @@ impl Capture {
                 }
                 thread::sleep(Duration::from_millis(5));
             }
-            sender
+            self.sender
+                .take()
+                .ok_or(io::ErrorKind::BrokenPipe)?
                 .join()
                 .map_err(|_| io::Error::other("descriptor sender panicked"))??;
         }
@@ -454,7 +611,12 @@ fn children<'a>(
 impl Drop for Capture {
     fn drop(&mut self) {
         if self.sender.is_some() {
-            self.worker.terminate();
+            if let Ok(mut slot) = self.worker.lock() {
+                slot.stopped = true;
+                if let Some(worker) = &mut slot.child {
+                    worker.terminate();
+                }
+            }
             if let Err(error) = self.join(Instant::now() + Duration::from_secs(1)) {
                 diagnostics::error(format_args!(
                     "collector: joining descriptor sender: {error}"
@@ -465,19 +627,19 @@ impl Drop for Capture {
 }
 
 fn send(
-    mut socket: UnixStream,
     pending: &Receiver<Vec<u8>>,
     free: &SyncSender<Vec<u8>>,
+    mut write: impl FnMut(&[u8]) -> io::Result<()>,
 ) -> io::Result<()> {
     for _ in 0..u64::MAX {
         match pending.try_recv() {
             Ok(bytes) => {
-                socket.write_all(&bytes)?;
+                write(&bytes)?;
                 free.try_send(bytes)
                     .map_err(|_| io::ErrorKind::BrokenPipe)?;
             }
             Err(TryRecvError::Empty) => thread::park(),
-            Err(TryRecvError::Disconnected) => return socket.write_all(&0_u64.to_le_bytes()),
+            Err(TryRecvError::Disconnected) => return Ok(()),
         }
     }
     unreachable!("descriptor sender exceeded its wake bound")
@@ -488,14 +650,43 @@ fn send(
 mod allocator_count;
 
 #[test]
+fn process_history_reuses_the_launch_command_without_allocating_or_holding_the_socket() {
+    // Both launches must drop their peer descriptors so the sender sees EOF.
+    let mut command = Command::new("/usr/bin/true");
+    command.current_dir(".").args(["--build", "0", HISTORY]);
+    for _ in 0..2 {
+        let calls = allocator_count::allocator_calls_in(|| {
+            let (mut child, mut socket) = Worker::spawn(&mut command).unwrap();
+            child.finish(Instant::now() + DEADLINE).unwrap();
+            assert_eq!(socket.read(&mut [0]).unwrap(), 0);
+        });
+        assert_eq!(calls, 0);
+    }
+}
+
+#[cfg(test)]
+fn assert_reaped(pid: u32) {
+    let pid = i32::try_from(pid).unwrap();
+    let error = collector::recording::child::reap_ended(pid).unwrap_err();
+    assert_eq!(error.raw_os_error(), Some(10)); // Darwin ECHILD
+}
+
+#[test]
 fn process_history_stops_a_stalled_private_worker_before_the_desktop_deadline() {
     // A worker that finishes in four seconds would succeed with the ten-second
     // trial limit. The live supervisor must time it out and reap it instead.
     let child = Command::new("/bin/sleep").arg("4").spawn().unwrap();
+    let pid = child.id();
     let (socket, mut peer) = UnixStream::pair().unwrap();
     let capture = Capture::new(
-        Worker(child),
-        socket,
+        Link {
+            worker: Arc::new(Mutex::new(Slot {
+                child: Some(Worker(child)),
+                stopped: false,
+            })),
+            socket: Some(socket),
+            restart: None,
+        },
         Encoder::new(1, None),
         None,
         Sources::Permissions,
@@ -505,6 +696,7 @@ fn process_history_stops_a_stalled_private_worker_before_the_desktop_deadline() 
     let result = capture.drain();
 
     assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
+    assert_reaped(pid);
     let mut bytes = Vec::new();
     peer.read_to_end(&mut bytes).unwrap();
     assert_eq!(bytes, [0; 8]);
@@ -515,7 +707,7 @@ fn descriptor_trials_transfer_and_recycle_buffers_without_allocating() {
     // Fill every slot, drain the socket and check that the sender returns
     // the original allocations in order, followed by one end marker.
     use allocator_count::allocator_calls_in;
-    let (socket, mut peer) = UnixStream::pair().unwrap();
+    let (mut socket, mut peer) = UnixStream::pair().unwrap();
     let (release, free) = mpsc::sync_channel(BUFFERS);
     let (queue, pending) = mpsc::sync_channel(BUFFERS);
     let mut pointers = Vec::with_capacity(BUFFERS);
@@ -528,8 +720,12 @@ fn descriptor_trials_transfer_and_recycle_buffers_without_allocating() {
     }
     drop(queue);
 
-    let sender =
-        thread::spawn(move || allocator_calls_in(|| send(socket, &pending, &release).unwrap()));
+    let sender = thread::spawn(move || {
+        allocator_calls_in(|| {
+            send(&pending, &release, |bytes| socket.write_all(bytes)).unwrap();
+            socket.write_all(&0_u64.to_le_bytes()).unwrap();
+        })
+    });
     let mut output = Vec::new();
     peer.read_to_end(&mut output).unwrap();
     assert_eq!(sender.join().unwrap(), 0);

@@ -186,7 +186,7 @@ impl SampledCPU {
 impl<'a> Incident<'a> {
     /// Retain the same directory identity that the last incident page rechecks.
     /// Use only after that page confirms the process and sample.
-    #[cfg(feature = "fixtures")]
+    #[cfg(feature = "process-history")]
     #[must_use]
     pub fn descriptor_history(
         &self,

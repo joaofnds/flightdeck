@@ -300,7 +300,7 @@ pub fn retry_collector(cx: &mut App) {
     }
 }
 
-#[cfg(feature = "automation")]
+#[cfg(feature = "process-history")]
 pub(crate) fn process_history_enabled(cx: &App) -> bool {
     cx.try_global::<Collection>()
         .is_some_and(|app| app.session.history.is_some())

@@ -1,8 +1,8 @@
-//! Controlled, local descriptor trials. The ordinary recorder never scans for these details.
+//! Permission-bound file and network history. Only the worker scans on ordinary runs.
 
 mod native;
 mod selection;
-#[cfg(feature = "incident-probe")]
+#[cfg(feature = "process-history")]
 pub mod stream;
 mod trial;
 
@@ -16,6 +16,7 @@ mod tests;
 use crate::clock::{self, Timebase};
 use crate::programs::{self, CreationError};
 use recording_files::lifecycle::AppendPosition;
+use recording_files::lifecycle::sensitive::descriptors::Store;
 use recording_files::lifecycle::sensitive::descriptors::minutes::Interval;
 pub use recording_files::lifecycle::sensitive::descriptors::minutes::Reading;
 use recording_files::lifecycle::sensitive::descriptors::rows;
@@ -59,9 +60,31 @@ const SECONDS: usize = 600;
 const BYTES: usize = 4 * 1024 * 1024;
 const SECOND_NS: u64 = 1_000_000_000;
 
-/// One trial's permissions can only shrink. A fresh grant needs a new history.
+/// One session's permissions can only shrink. A fresh grant needs a new history.
 pub struct Control {
     state: AtomicU8,
+    lifetime: Lifetime,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Lifetime {
+    Trial,
+    Settings,
+}
+
+impl Lifetime {
+    fn eligible(stores: &[Store]) -> Self {
+        if stores.iter().all(Store::is_application) {
+            Self::Settings
+        } else {
+            Self::Trial
+        }
+    }
+
+    fn time(self, began: u64, now: u64) -> Option<u64> {
+        let age = now.checked_sub(began)?;
+        (self == Self::Settings || age < crate::u64_from_usize(SECONDS) * SECOND_NS).then_some(now)
+    }
 }
 
 impl Control {
@@ -70,11 +93,16 @@ impl Control {
     const RUNNING: u8 = 4;
 
     fn new(choices: Choices) -> Self {
+        Self::with_lifetime(choices, Lifetime::Trial)
+    }
+
+    fn with_lifetime(choices: Choices, lifetime: Lifetime) -> Self {
         let files = u8::from(choices.files) * Self::FILES;
         let network = u8::from(choices.network) * Self::NETWORK;
 
         Self {
             state: AtomicU8::new(files | network | Self::RUNNING),
+            lifetime,
         }
     }
 
@@ -332,11 +360,6 @@ pub struct History {
     network: Vec<u8>,
 }
 
-fn trial_time(began: u64, now: u64) -> Option<u64> {
-    let age = now.checked_sub(began)?;
-    (age < crate::u64_from_usize(SECONDS) * SECOND_NS).then_some(now)
-}
-
 impl History {
     /// Bind the trial to already running controlled children. Reaped PIDs cannot enroll.
     pub fn new(choices: Choices, children: &mut [&mut Child]) -> io::Result<Self> {
@@ -352,16 +375,17 @@ impl History {
         if children.is_empty() || children.len() > slots || slots > TARGETS {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        Self::allocate(choices, children, ticks, slots)
+        Self::allocate(Control::new(choices), children, ticks, slots)
     }
 
     fn allocate(
-        choices: Choices,
+        control: Control,
         children: &mut [&mut Child],
         ticks: usize,
         slots: usize,
     ) -> io::Result<Self> {
         let timebase = Timebase::read()?;
+        let choices = control.choices();
         let slots = if choices == Choices::default() {
             0
         } else {
@@ -375,7 +399,7 @@ impl History {
         }
         let reading = crate::recording::retention_reading(timebase)?;
         Ok(Self {
-            control: Arc::new(Control::new(choices)),
+            control: Arc::new(control),
             separate: Choices::default(),
             selection: selection::Selection::new(reading.boot),
             timebase,
@@ -406,7 +430,7 @@ impl History {
     }
 
     fn maintain_at(&mut self, now: Option<u64>) {
-        let choices = if self.trial_time(now).is_some() {
+        let choices = if self.time(now).is_some() {
             self.control.choices()
         } else {
             self.began = None;
@@ -427,11 +451,11 @@ impl History {
     }
 
     fn now(&self) -> Option<u64> {
-        self.trial_time(self.timebase.checked_nanoseconds(clock::now()))
+        self.time(self.timebase.checked_nanoseconds(clock::now()))
     }
 
-    fn trial_time(&self, now: Option<u64>) -> Option<u64> {
-        trial_time(self.began?, now?)
+    fn time(&self, now: Option<u64>) -> Option<u64> {
+        self.control.lifetime.time(self.began?, now?)
     }
 
     /// Take one snapshot per enrolled process present in this successful append.

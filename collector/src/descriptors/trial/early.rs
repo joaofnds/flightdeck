@@ -2,7 +2,9 @@
 //! The acquisition thread owns these slots in the order of the ordinary sample queue.
 
 use super::{AppendPosition, Choices, History, Scope, Second, Snapshot, Source, Trial};
-use crate::descriptors::{BYTES, Gap, Pending, TARGETS, erase, native::Verifier, place_of};
+use crate::descriptors::{
+    BYTES, Control, Gap, Lifetime, Pending, TARGETS, erase, native::Verifier, place_of,
+};
 use recording_files::lifecycle::sensitive::descriptors::Store;
 use recording_files::lifecycle::sensitive::descriptors::minutes::PROCESSES_MAX;
 use recording_files::second::{ProcessIdentity, Tick};
@@ -152,8 +154,14 @@ impl<const N: usize> PendingScans<N> {
         if !crate::descriptors::native::ordinary_user() {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
+        let lifetime = Lifetime::eligible(&stores);
         let trial = Trial::start(stores, Scope::Eligible, |choices| {
-            History::allocate(choices, &mut [], 1, PROCESSES_MAX)
+            History::allocate(
+                Control::with_lifetime(choices, lifetime),
+                &mut [],
+                1,
+                PROCESSES_MAX,
+            )
         })?;
         Self::start(trial, run, count)
     }
@@ -341,7 +349,7 @@ impl<const N: usize> PendingScans<N> {
     /// The scanner helper receives lifetimes only after a successful ordinary append.
     /// The encoder has already removed exits and conflicts. The native identity and
     /// ownership checks still bracket every observation.
-    #[cfg(feature = "incident-probe")]
+    #[cfg(feature = "process-history")]
     pub fn scan_appended(
         &mut self,
         tick: &Tick,
@@ -373,9 +381,11 @@ impl<const N: usize> PendingScans<N> {
             rows.retain(|row| row.unique_id == only.get());
         }
         slot.exchange(history);
-        let result = slot.observe(history, tick.continuous_ns, &self.trial.scope, |identity| {
-            samples.target(identity)
-        });
+        #[cfg(feature = "incident-probe")]
+        let target = |identity: &ProcessIdentity| samples.target(identity);
+        #[cfg(not(feature = "incident-probe"))]
+        let target = |identity: &ProcessIdentity| *identity;
+        let result = slot.observe(history, tick.continuous_ns, &self.trial.scope, target);
         slot.exchange(history);
         if result.is_ok() && history.now().is_some() {
             self.offer(

@@ -10,10 +10,13 @@ use recording_files::lifecycle::sensitive::descriptors::minutes::{History, Inter
 use recording_files::lifecycle::sensitive::descriptors::{Detail, Source, Witness};
 use recording_files::read::Place;
 use recording_files::second::ProcessIdentity;
+#[cfg(feature = "automation")]
 use serde_json::{Value, json};
 
 use super::{Inspection, LiveDashboard, detail::note};
+#[cfg(feature = "automation")]
 use crate::control::headless::descriptor_row;
+#[cfg(feature = "automation")]
 use crate::descriptor_trial::Trial;
 use crate::live_controls::action;
 
@@ -36,6 +39,7 @@ pub(super) struct Page {
 struct Snapshot {
     reading: Result<Reading, &'static str>,
     listeners: u32,
+    #[cfg(feature = "automation")]
     local_sockets: u32,
     first: usize,
     witness: Option<Arc<Witness>>,
@@ -46,29 +50,34 @@ struct Snapshot {
 impl Snapshot {
     fn read(
         history: &History,
-        trial: Option<&Trial>,
+        #[cfg(feature = "automation")] trial: Option<&Trial>,
         source: Source,
         place: Place,
         identity: ProcessIdentity,
         time: u64,
         reveal: Option<&Reveal>,
     ) -> Self {
-        let capture = trial.map_or(Ok(()), |trial| match source {
-            Source::Files => trial.files,
-            Source::Network => trial.network,
-        });
         let mut snapshot = Self {
             reading: Err("Unavailable"),
             listeners: 0,
+            #[cfg(feature = "automation")]
             local_sockets: 0,
             first: 0,
             witness: None,
-            clock: trial.map_or(crate::descriptor_trial::current_time, |trial| trial.clock),
+            clock: crate::live_launch::history_clock,
             lines: RefCell::default(),
         };
-        if let Err(status) = capture {
-            snapshot.reading = Err(status);
-            return snapshot;
+        #[cfg(feature = "automation")]
+        if let Some(trial) = trial {
+            snapshot.clock = trial.clock;
+            let capture = match source {
+                Source::Files => trial.files,
+                Source::Network => trial.network,
+            };
+            if let Err(status) = capture {
+                snapshot.reading = Err(status);
+                return snapshot;
+            }
         }
         let Ok(now) = (snapshot.clock)() else {
             return snapshot;
@@ -111,14 +120,17 @@ impl Snapshot {
     }
 
     fn count_socket(&mut self, detail: Detail<'_>) {
-        match detail {
-            Detail::Internet {
-                transport: 6,
-                state: Some(1),
-                ..
-            } => self.listeners += 1,
-            Detail::Local { .. } => self.local_sockets += 1,
-            _ => {}
+        if let Detail::Internet {
+            transport: 6,
+            state: Some(1),
+            ..
+        } = detail
+        {
+            self.listeners += 1;
+        }
+        #[cfg(feature = "automation")]
+        if let Detail::Local { .. } = detail {
+            self.local_sockets += 1;
         }
     }
 
@@ -163,6 +175,7 @@ impl Snapshot {
         scan.missed != 0 || scan.denied != 0 || scan.truncated
     }
 
+    #[cfg(feature = "automation")]
     fn counts(&self, source: Source) -> Value {
         let report = match self.current() {
             Ok(report) => report,
@@ -265,22 +278,24 @@ fn line(number: i32, detail: Detail<'_>) -> String {
 impl Page {
     pub(super) fn read(
         history: &History,
-        trial: Option<&Trial>,
+        #[cfg(feature = "automation")] trial: Option<&Trial>,
         place: Place,
         identity: ProcessIdentity,
         time: u64,
         reveal: Option<&Reveal>,
     ) -> Option<Self> {
-        let files = Snapshot::read(history, trial, Source::Files, place, identity, time, reveal);
-        let network = Snapshot::read(
-            history,
-            trial,
-            Source::Network,
-            place,
-            identity,
-            time,
-            reveal,
-        );
+        let [files, network] = [Source::Files, Source::Network].map(|source| {
+            Snapshot::read(
+                history,
+                #[cfg(feature = "automation")]
+                trial,
+                source,
+                place,
+                identity,
+                time,
+                reveal,
+            )
+        });
         if files.reading == Err("Off") && network.reading == Err("Off") {
             return None;
         }
@@ -291,6 +306,7 @@ impl Page {
         })
     }
 
+    #[cfg(feature = "automation")]
     pub(super) fn counts(&self) -> Value {
         json!({
             "files": self.files.counts(Source::Files),
@@ -331,12 +347,16 @@ impl Page {
             let reading = snapshot.current();
             let lines = snapshot.lines.borrow();
             let title = snapshot.title(source, reading);
+            #[cfg(feature = "automation")]
+            let title = note(title.clone()).debug_selector(|| title);
+            #[cfg(not(feature = "automation"))]
+            let title = note(title);
             let mut row = div()
                 .flex()
                 .items_center()
                 .flex_wrap()
                 .gap(px(8.0))
-                .child(note(title.clone()).debug_selector(|| title));
+                .child(title);
             if let Ok(report) = reading
                 && report.count > 0
                 && let Some(witness) = &snapshot.witness
@@ -373,12 +393,14 @@ impl Page {
                     }
                 }
             }
-            section = section
-                .child(row)
-                .children(lines.iter().enumerate().map(|(index, text)| {
-                    note(text.clone())
-                        .debug_selector(|| descriptor_row(cx, source, snapshot.first, index, text))
-                }));
+            #[cfg(feature = "automation")]
+            let rows = lines.iter().enumerate().map(|(index, text)| {
+                note(text.clone())
+                    .debug_selector(|| descriptor_row(cx, source, snapshot.first, index, text))
+            });
+            #[cfg(not(feature = "automation"))]
+            let rows = lines.iter().cloned().map(note);
+            section = section.child(row).children(rows);
         }
         section
     }
@@ -390,6 +412,7 @@ impl Inspection {
     }
 }
 
+#[cfg(feature = "automation")]
 impl LiveDashboard {
     // The Settings trial checks the held card's clocks without putting
     // private observations or timing data on the control socket.

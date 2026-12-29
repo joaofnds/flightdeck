@@ -5,7 +5,8 @@ edition = "2024"
 publish = false
 
 [features]
-incident-probe = ["recording_files/fixtures"]
+process-history = ["recording_files/process-history"]
+incident-probe = ["process-history", "recording_files/fixtures"]
 
 [dependencies]
 model = { path = "../model" }

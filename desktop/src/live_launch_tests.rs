@@ -2,6 +2,15 @@ use super::{prepare, start};
 use crate::performance::Options;
 use crate::time_range::Range;
 
+#[cfg(feature = "process-history")]
+#[test]
+fn process_history_never_follows_a_named_recording_by_default() {
+    // Even a directory named like the user's own has no implicit permission to scan.
+    let options = options_of(&["--files", "/tmp/recording"]);
+    let (installed, _) = prepare(&options, None).unwrap();
+    assert!(installed.collector.history.is_none());
+}
+
 #[test]
 fn a_first_launch_can_open_the_recording_before_preferences_are_saved() {
     // Let the recorder open its own directory in a home with no Flightdeck files.

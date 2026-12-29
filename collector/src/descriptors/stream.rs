@@ -1,4 +1,4 @@
-//! Private socket between a trial recorder and its same-build scanner.
+//! Private socket between the recorder and its same-build scanner.
 //! Only appended times and lifetimes cross it. Paths and sockets stay in the helper.
 use super::{AppendPosition, ProcessIdentity, Second, selection::Selection};
 use recording_files::bounds::SECOND_PROCESSES_MAX;
@@ -6,10 +6,15 @@ use recording_files::second::Tick;
 use std::io::{self, Read, Write};
 use std::num::NonZeroU64;
 
+#[cfg(feature = "incident-probe")]
 mod model;
+#[cfg(test)]
+mod tests;
+#[cfg(feature = "incident-probe")]
 pub use model::{MODEL_COUNT, MODEL_ROTATION, check_models};
 
 /// One-shot rendezvous inside the controlled history trial directory.
+#[cfg(feature = "incident-probe")]
 pub const EXIT_SOCKET: &str = "scan";
 
 pub struct Start {
@@ -49,6 +54,10 @@ impl Start {
         let [flush_ticks @ 1..=60] = read(input)? else {
             return Err(io::ErrorKind::InvalidData.into());
         };
+        #[cfg(not(feature = "incident-probe"))]
+        if model_holder.is_some() || flush_ticks != 60 {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
         Ok(Self {
             device,
             inode,
@@ -137,6 +146,7 @@ impl Encoder {
 pub struct Samples {
     rows: Vec<ProcessIdentity>,
     last: u64,
+    #[cfg(feature = "incident-probe")]
     holder: Option<ProcessIdentity>,
 }
 
@@ -146,13 +156,17 @@ impl Samples {
         Self {
             rows: Vec::with_capacity(SECOND_PROCESSES_MAX),
             last: 0,
+            #[cfg(feature = "incident-probe")]
             holder: None,
         }
     }
 
     pub fn read(&mut self, input: &mut impl Read) -> io::Result<Option<(Tick, u32)>> {
         self.rows.clear();
-        self.holder = None;
+        #[cfg(feature = "incident-probe")]
+        {
+            self.holder = None;
+        }
         let tick = u64::from_le_bytes(read(input)?);
         if tick == 0 {
             return Ok(None);
