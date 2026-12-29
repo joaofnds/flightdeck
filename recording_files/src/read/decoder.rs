@@ -210,7 +210,8 @@ impl FileDecoder {
         // Naming the owners takes about the room of the rows, so each thread of a read would hold
         // both at once if the last minute's rows kept theirs.
         self.rows = OwnerRows::default();
-        let named = match self.minute.decode_owners(file, &mut self.decoded) {
+        let starters = asked.unsaved().any(|question| question.asks_starters());
+        let named = match (self.minute).decode_owners(file, &mut self.decoded, starters) {
             Ok(()) => true,
             Err(ReadError::Refused) => false,
             Err(error) => return Err(error),

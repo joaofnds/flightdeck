@@ -4,8 +4,8 @@ use std::sync::LazyLock;
 use model::programs::Program;
 
 use super::{
-    Appended, DecodedFile, FileCoalition, OpenFileReader, OpenFileWriter, OpenHeader, OpenRead,
-    OpenTables,
+    Appended, DecodedFile, FileCoalition, FileStarter, OpenFileReader, OpenFileWriter, OpenHeader,
+    OpenRead, OpenTables,
 };
 use crate::allocator_count::allocator_calls_in;
 use crate::bounds::{
@@ -328,6 +328,155 @@ fn a_coalition_keeps_the_program_each_second_gave_it() {
 }
 
 #[test]
+fn a_process_keeps_the_program_that_started_it() {
+    // Goal: a file says once which program started a process, and again only where it learns
+    // another, since the first program of a coalition can be one macOS starts others through.
+    // Method: write a process and one whose starter is not known over four seconds, the starter
+    // of the first changing at the third, and read what the file names.
+    let mut second = Second::new();
+    let mut writer = OpenFileWriter::new();
+    let mut sink = Vec::new();
+    writer.begin(&header(), &mut sink).unwrap();
+    for (offset, starter) in [(0, 7), (1, 7), (2, 1_005), (3, 1_005)] {
+        second_at(&mut second, offset, 2);
+        second.starters.extend([starter, PROGRAM_UNREAD]);
+        writer.append(&second, programs, &mut sink).unwrap();
+    }
+
+    let (file, recovered) = read(&sink);
+
+    assert!(!recovered.stopped_early);
+    let named: Vec<_> = (file.tables.starters.iter())
+        .map(|&FileStarter { process, program }| {
+            let program = &file.tables.programs[crate::convert::usize_from_u32(program)];
+            let name = &program.executable_name;
+            (process, DecodedFile::text(&file.tables.program_text, name))
+        })
+        .collect();
+    assert_eq!(
+        named,
+        [
+            (0, programs(7).executable_name),
+            (0, programs(1_005).executable_name)
+        ]
+    );
+}
+
+#[test]
+fn a_file_of_the_version_before_starters_reads_and_names_none() {
+    // Goal: the open files 0.8.22 left still read, and say of no process what started it.
+    // Method: write a second under a header that names that version.
+    let mut writer = OpenFileWriter::new();
+    let mut fields = [0; 256];
+    let mut out = crate::varint::Writer::new(&mut fields);
+    super::header_encode(&header(), &mut out).unwrap();
+    let length = out.length();
+    let version = super::OPEN_MAGIC.len();
+    assert_eq!(fields[version], 4);
+    fields[version] = 3;
+    let mut sink = Vec::new();
+    writer.begin(&header(), &mut Vec::new()).unwrap();
+    writer.records.piece[..length].copy_from_slice(&fields[..length]);
+    let record = (writer.records).record_fill(super::RECORD_HEADER, super::PIECE_LAST, length);
+    sink.extend_from_slice(&writer.records.record[..record.unwrap()]);
+    let mut second = Second::new();
+    second_at(&mut second, 0, 2);
+    writer.append(&second, programs, &mut sink).unwrap();
+
+    let (file, recovered) = read(&sink);
+
+    assert!(!recovered.stopped_early);
+    assert_eq!(file.process_rows.len(), 2);
+    assert!(file.tables.starters.is_empty());
+}
+
+#[test]
+fn a_torn_second_leaves_none_of_the_starters_it_named() {
+    // Goal: no starter outlives the program it names, which goes with the torn second.
+    // Method: write a second, then one that names a starter, tear the last, and read the file.
+    let mut second = Second::new();
+    let mut writer = OpenFileWriter::new();
+    let mut sink = Vec::new();
+    writer.begin(&header(), &mut sink).unwrap();
+    second_at(&mut second, 0, 2);
+    writer.append(&second, programs, &mut sink).unwrap();
+    second_at(&mut second, 1, 2);
+    second.starters.extend([1_005, PROGRAM_UNREAD]);
+    writer.append(&second, programs, &mut sink).unwrap();
+    sink.truncate(sink.len() - 3);
+
+    let (file, recovered) = read(&sink);
+
+    assert!(recovered.stopped_early);
+    assert_eq!(file.seconds.len(), 1);
+    assert_eq!(file.tables.programs.len(), 2);
+    assert!(file.tables.starters.is_empty());
+}
+
+#[test]
+fn a_second_written_again_after_a_failed_write_names_its_starters_again() {
+    // Goal: a failed write forgets the starters it named with the rest of its second.
+    // Method: fail the write of the second that names a starter, write it again, and compare
+    // the file with one whose write never failed.
+    let mut second = Second::new();
+    let mut written = [0, 1].map(|failures| {
+        let mut writer = OpenFileWriter::new();
+        let mut disk = FullDisk {
+            bytes: Vec::new(),
+            room: usize::MAX,
+        };
+        writer.begin(&header(), &mut disk).unwrap();
+        second_at(&mut second, 0, 2);
+        second.starters.extend([7, 7]);
+        writer.append(&second, programs, &mut disk).unwrap();
+        second_at(&mut second, 1, 2);
+        second.starters.extend([1_005, 7]);
+        for _failure in 0..failures {
+            disk.room = disk.bytes.len();
+            writer.append(&second, programs, &mut disk).unwrap_err();
+            disk.room = usize::MAX;
+        }
+        writer.append(&second, programs, &mut disk).unwrap();
+        disk.bytes
+    });
+
+    let [never, once] = &mut written;
+    assert_eq!(once, never);
+}
+
+#[test]
+fn a_starter_the_file_does_not_name_invalidates_the_whole_tick() {
+    // Goal: no index of a damaged file reaches past its process or its program table.
+    // Method: replace the starter of a whole second with each index one past the last, in an
+    // item with a checksum of its own.
+    for (process, program) in [(2, 0), (0, 2)] {
+        let mut sink = Vec::new();
+        let mut writer = OpenFileWriter::new();
+        writer.begin(&header(), &mut sink).unwrap();
+        let mut second = Second::new();
+        second_at(&mut second, 0, 2);
+        writer.append(&second, programs, &mut sink).unwrap();
+        second_at(&mut second, 1, 0);
+        writer
+            .records
+            .item(&mut sink, |out| {
+                super::tick_encode(&second, out)?;
+                out.bytes(&[super::ITEM_STARTER, process, program])
+            })
+            .unwrap();
+        writer
+            .records
+            .flush_piece(super::PIECE_LAST, &mut sink)
+            .unwrap();
+
+        let (file, recovered) = read(&sink);
+
+        assert!(recovered.stopped_early);
+        assert_eq!(file.seconds.len(), 1);
+    }
+}
+
+#[test]
 fn a_file_whose_program_table_is_nearly_full_asks_for_a_new_part_before_a_coalition_s_program() {
     // Goal: a coalition's program takes a place in the file's program table as a process's does,
     // so a second whose coalitions name more programs than the table has left goes to a new part
@@ -538,9 +687,9 @@ fn appending_a_second_allocates_nothing() {
 #[test]
 fn a_first_second_that_names_a_whole_dictionary_allocates_nothing() {
     // Goal: a file takes its first second whatever it holds, so the list of the programs it
-    // names has room for as many as its processes, events and coalitions can.
-    // Method: append a second at all three row limits, each row of a program of its own until
-    // the run's dictionary is spent, and count the allocator's calls.
+    // names has room for as many as its processes, what started them, events and coalitions can.
+    // Method: append a second at all three row limits, each row and each starter a program of its
+    // own until the run's dictionary is spent, and count the allocator's calls.
     let mut writer = OpenFileWriter::new();
     let mut sink = Vec::with_capacity(64 << 20);
     let mut second = Second::new();
@@ -549,6 +698,7 @@ fn a_first_second_that_names_a_whole_dictionary_allocates_nothing() {
     for unique_id in (1_u64..).take(SECOND_PROCESSES_MAX) {
         let program = entries.next().unwrap();
         second.processes.push(process(unique_id, program, 0, 0));
+        second.starters.push(entries.next().unwrap());
     }
     for number in (1_u64..).take(SECOND_EVENTS_MAX) {
         second.events.push(SecondEvent {

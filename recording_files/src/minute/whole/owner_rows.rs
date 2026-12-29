@@ -214,21 +214,25 @@ fn withheld<const READINGS: usize>(
 
 impl MinuteFile {
     /// Adds to `file`, whose seconds `decode_machine` read, the file's programs, processes and
-    /// coalitions.
+    /// coalitions, and what started each process where `starters` asks for it.
     pub(crate) fn decode_owners(
         &mut self,
         source: &(impl ReadAt + ?Sized),
         file: &mut DecodedFile,
+        starters: bool,
     ) -> Result<(), ReadError> {
         assert_eq!(file.tables.wall_minute, self.header.wall_minute);
         self.load_columns(source, |column| {
             matches!(
                 column,
                 Column::GroupNames | Column::Processes | Column::Coalitions
-            )
+            ) || (starters && column == Column::Starters)
         })?;
         self.programs_read(source, &mut file.tables)?;
         self.processes_read(source, &mut file.tables)?;
+        if starters {
+            self.starters_read(source, &mut file.tables)?;
+        }
         self.coalitions_read(source, &mut file.tables)
     }
 

@@ -2,6 +2,10 @@
 //! the usage of another user's process and still gives its coalition's totals, which a reader
 //! counts for the App of the program named here. A coalition with a process the tick read has
 //! none, since that process's row already counts part of its totals.
+//!
+//! It also gives the program that started each process: that of the first process of its
+//! coalition, which macOS puts an App and everything it starts in, however many programs lie
+//! between them.
 use std::io;
 
 use super::coalition_of;
@@ -32,6 +36,11 @@ pub(crate) struct CoalitionPrograms {
     /// The coalitions the last tick named, by id.
     leaders: Vec<Leader>,
     leaders_next: Vec<Leader>,
+    /// The first process of each coalition the last tick met a process of, by id.
+    founders: Vec<Leader>,
+    founders_next: Vec<Leader>,
+    /// The program that started each process the last tick met, by pid and then by unique id.
+    starters: Vec<Started>,
     scratch: [u8; 4096],
 }
 
@@ -61,6 +70,14 @@ struct Leader {
     program: ProgramReference,
 }
 
+/// The program that started a process.
+#[derive(Clone, Copy)]
+struct Started {
+    pid: i32,
+    unique_id: u64,
+    program: ProgramReference,
+}
+
 /// What this reads of a process whose usage macOS may refuse.
 pub(crate) trait ProcessCalls {
     fn coalition(&mut self, pid: i32) -> io::Result<Option<u64>>;
@@ -83,14 +100,40 @@ impl CoalitionPrograms {
             members: Vec::with_capacity(members),
             leaders: Vec::with_capacity(members),
             leaders_next: Vec::with_capacity(members),
+            founders: Vec::with_capacity(members),
+            founders_next: Vec::with_capacity(members),
+            starters: Vec::with_capacity(members),
             scratch: [0; 4096],
         }
     }
 
-    /// Forgets the programs named so far, so the next tick names each coalition again. A
-    /// dictionary that reclaims its entries can give their numbers to other programs.
+    /// Forgets the programs named so far, for a dictionary that lasts one tick.
     pub(crate) fn clear(&mut self) {
         self.leaders.clear();
+        self.founders.clear();
+        self.starters.clear();
+    }
+
+    /// Forgets the programs named so far but for those `retained_programs` gives, so the next tick
+    /// names each coalition again. A dictionary that reclaims its entries can give their numbers
+    /// to other programs.
+    pub(crate) fn reclaimed(&mut self) {
+        self.leaders.clear();
+    }
+
+    /// The programs a dictionary must keep past its reclaim, since the process that ran one may be
+    /// gone, and nothing names it again.
+    pub(crate) fn retained_programs(&self) -> impl Iterator<Item = u32> + '_ {
+        self.founders.iter().map(|founder| founder.program.number())
+    }
+
+    /// The program that started the process of `pid` whose kernel ID is `unique_id`, none for one
+    /// the last tick did not meet, or whose coalition's first process has no path.
+    pub(crate) fn starter_of(&self, pid: i32, unique_id: u64) -> Option<ProgramReference> {
+        let key = (pid, unique_id);
+        let index =
+            (self.starters).binary_search_by_key(&key, |started| (started.pid, started.unique_id));
+        index.ok().map(|index| self.starters[index].program)
     }
 
     /// The program of `coalition` in the last tick.
@@ -155,6 +198,8 @@ impl CoalitionPrograms {
 
         self.update_leaders(calls, dictionary);
         std::mem::swap(&mut self.leaders, &mut self.leaders_next);
+        self.update_founders(calls, dictionary);
+        std::mem::swap(&mut self.founders, &mut self.founders_next);
         Ok(())
     }
 
@@ -265,6 +310,62 @@ impl CoalitionPrograms {
                 );
             }
         }
+    }
+
+    /// Fills the next founders and the starters from the members, which are sorted. A founder keeps
+    /// its place after it exits, and what it started keeps running. launchd starts most programs
+    /// through another, so an exec of a founder names it again.
+    fn update_founders(
+        &mut self,
+        calls: &mut impl ProcessCalls,
+        dictionary: &mut dyn ProgramDictionary,
+    ) {
+        self.founders_next.clear();
+        self.starters.clear();
+        for members in self.members.chunk_by(|a, b| a.coalition == b.coalition) {
+            let Member { coalition, pid, .. } = members[0];
+            let known = leader_of(&self.founders, coalition).copied();
+            let founder = match (known, members[0].creation) {
+                (known, None) => known,
+                (Some(known), Some(oldest))
+                    if known.creation == oldest || known.creation.unique_id < oldest.unique_id =>
+                {
+                    Some(known)
+                }
+                (known, Some(creation)) => {
+                    let leader = leader_of(&self.leaders, coalition);
+                    let program = match leader.filter(|leader| leader.creation == creation) {
+                        Some(leader) => Some(leader.program),
+                        None => program_read(calls, (pid, creation), &mut self.scratch, dictionary),
+                    };
+                    let read = program.map(|program| Leader {
+                        coalition,
+                        creation,
+                        program,
+                    });
+                    // One whose program was not read asks again at the next tick.
+                    read.or(known)
+                }
+            };
+            let Some(founder) = founder else {
+                continue;
+            };
+            push_without_growing(&mut self.founders_next, founder);
+            for member in members {
+                if let Some(creation) = member.creation {
+                    push_without_growing(
+                        &mut self.starters,
+                        Started {
+                            pid: member.pid,
+                            unique_id: creation.unique_id,
+                            program: founder.program,
+                        },
+                    );
+                }
+            }
+        }
+        self.starters
+            .sort_unstable_by_key(|started| (started.pid, started.unique_id));
     }
 }
 

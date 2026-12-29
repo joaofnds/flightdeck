@@ -345,6 +345,7 @@ fn event_page() -> Second {
         labels: Vec::new(),
         label_text: Vec::new(),
         processes: Vec::new(),
+        starters: Vec::new(),
         network: Vec::new(),
         coalitions: Vec::new(),
         events: Vec::with_capacity(BLOCK_EVENTS),

@@ -6,11 +6,11 @@
 use std::ops::Range;
 
 use super::{
-    FORMAT_VERSION, FORMAT_VERSION_NO_FASTEST, FORMAT_VERSION_NO_FOOTPRINTS, GaugeTable, Gauges,
-    ITEM_COALITION, ITEM_COALITION_NAMED, ITEM_COALITION_ROW, ITEM_EVENT, ITEM_EXIT, ITEM_LABEL,
-    ITEM_MACHINE, ITEM_NETWORK, ITEM_PROCESS, ITEM_PROCESS_ROW, ITEM_PROGRAM, ITEM_TICK,
-    OPEN_MAGIC, OpenHeader, PIECE_LAST, RECORD_HEADER, RECORD_PIECE, Rows, STATE_ATTRIBUTION,
-    STATE_IDLE,
+    FORMAT_VERSION, FORMAT_VERSION_NO_FASTEST, FORMAT_VERSION_NO_FOOTPRINTS,
+    FORMAT_VERSION_NO_STARTERS, GaugeTable, Gauges, ITEM_COALITION, ITEM_COALITION_NAMED,
+    ITEM_COALITION_ROW, ITEM_EVENT, ITEM_EXIT, ITEM_LABEL, ITEM_MACHINE, ITEM_NETWORK,
+    ITEM_PROCESS, ITEM_PROCESS_ROW, ITEM_PROGRAM, ITEM_STARTER, ITEM_TICK, OPEN_MAGIC, OpenHeader,
+    PIECE_LAST, RECORD_HEADER, RECORD_PIECE, Rows, STATE_ATTRIBUTION, STATE_IDLE,
 };
 use crate::bounds::{
     COALITION_ROWS_MAX, EVENTS_MAX, FACTS_BYTES_MAX, LABEL_TEXT_BYTES_MAX, LABELS_MAX,
@@ -47,6 +47,14 @@ pub struct FileProgram {
 pub struct FileProcess {
     pub identity: ProcessIdentity,
     pub program: Option<u32>,
+}
+
+/// The program that started a process, each by its number in the file. A later one of a process
+/// takes the place of an earlier.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FileStarter {
+    pub process: u32,
+    pub program: u32,
 }
 
 /// A coalition of a file's table, and the program whose App its totals count for, none where
@@ -127,6 +135,7 @@ pub struct OpenTables {
     pub programs: Vec<FileProgram>,
     pub program_text: Rows<u8>,
     pub processes: Rows<FileProcess>,
+    pub starters: Rows<FileStarter>,
     pub coalitions: Vec<FileCoalition>,
     pub labels: Vec<Label>,
     pub label_text: Vec<u8>,
@@ -180,12 +189,17 @@ impl OpenTables {
             std::convert::identity,
             Rows::mapped(PROGRAM_TEXT_BYTES_MAX)?,
             Rows::mapped(PROCESS_ROWS_MAX)?,
+            Rows::mapped(PROCESS_ROWS_MAX)?,
         ))
     }
 
-    pub(crate) fn release(&mut self) -> [std::io::Result<()>; 2] {
+    pub(crate) fn release(&mut self) -> [std::io::Result<()>; 3] {
         self.clear();
-        [self.program_text.release(), self.processes.release()]
+        [
+            self.program_text.release(),
+            self.processes.release(),
+            self.starters.release(),
+        ]
     }
 
     fn with_capacity(capacity: fn(usize) -> usize) -> Self {
@@ -193,6 +207,8 @@ impl OpenTables {
             capacity,
             Rows::with_capacity(capacity(PROGRAM_TEXT_BYTES_MAX)),
             Rows::with_capacity(capacity(PROCESS_ROWS_MAX)),
+            // Grown as a file names them, since a chart holds the tables of several files.
+            Rows::new(),
         )
     }
 
@@ -200,6 +216,7 @@ impl OpenTables {
         capacity: fn(usize) -> usize,
         program_text: Rows<u8>,
         processes: Rows<FileProcess>,
+        starters: Rows<FileStarter>,
     ) -> Self {
         Self {
             run: [0; 16],
@@ -211,6 +228,7 @@ impl OpenTables {
             programs: Vec::with_capacity(capacity(PROGRAMS_MAX)),
             program_text,
             processes,
+            starters,
             coalitions: Vec::with_capacity(capacity(COALITION_ROWS_MAX)),
             labels: Vec::with_capacity(capacity(LABELS_MAX)),
             label_text: Vec::with_capacity(capacity(LABEL_TEXT_BYTES_MAX)),
@@ -225,6 +243,7 @@ impl OpenTables {
         self.programs.clear();
         self.program_text.clear();
         self.processes.clear();
+        self.starters.clear();
         self.coalitions.clear();
         self.labels.clear();
         self.label_text.clear();
@@ -238,6 +257,7 @@ impl OpenTables {
             programs: self.programs.len(),
             program_text: self.program_text.len(),
             processes: self.processes.len(),
+            starters: self.starters.len(),
             coalitions: self.coalitions.len(),
             labels: self.labels.len(),
             label_text: self.label_text.len(),
@@ -251,6 +271,7 @@ impl OpenTables {
         self.programs.truncate(lengths.programs);
         self.program_text.truncate(lengths.program_text);
         self.processes.truncate(lengths.processes);
+        self.starters.truncate(lengths.starters);
         self.coalitions.truncate(lengths.coalitions);
         self.labels.truncate(lengths.labels);
         self.label_text.truncate(lengths.label_text);
@@ -405,6 +426,7 @@ struct TableLengths {
     programs: usize,
     program_text: usize,
     processes: usize,
+    starters: usize,
     coalitions: usize,
     labels: usize,
     label_text: usize,
@@ -428,6 +450,7 @@ struct Lengths {
     programs: usize,
     program_text: usize,
     processes: usize,
+    starters: usize,
     coalitions: usize,
     labels: usize,
     label_text: usize,
@@ -463,6 +486,10 @@ pub(crate) trait Visit {
     }
     /// The file's next process, numbered from zero in the order the file names them.
     fn process(&mut self, _process: FileProcess) -> Result<(), ReadError> {
+        Ok(())
+    }
+    /// The program that started a process the file already named.
+    fn starter(&mut self, _starter: FileStarter) -> Result<(), ReadError> {
         Ok(())
     }
     /// The file's next coalition.
@@ -548,6 +575,14 @@ impl Visit for OpenTables {
         Ok(())
     }
 
+    fn starter(&mut self, starter: FileStarter) -> Result<(), ReadError> {
+        self.starters
+            .prepare(self.starters.len().strict_add(1))
+            .map_err(|error| ReadError::Unreadable(error.kind()))?;
+        self.starters.push(starter);
+        Ok(())
+    }
+
     fn coalition(&mut self, coalition: FileCoalition) -> Result<(), Refusal> {
         self.coalitions.push(coalition);
         Ok(())
@@ -603,6 +638,10 @@ impl Visit for DecodedFile {
 
     fn process(&mut self, process: FileProcess) -> Result<(), ReadError> {
         self.tables.process(process)
+    }
+
+    fn starter(&mut self, starter: FileStarter) -> Result<(), ReadError> {
+        self.tables.starter(starter)
     }
 
     fn coalition(&mut self, coalition: FileCoalition) -> Result<(), Refusal> {
@@ -1180,6 +1219,7 @@ impl RecordReader {
         }
         counts.version = match cursor.unsigned()? {
             version @ (FORMAT_VERSION
+            | FORMAT_VERSION_NO_STARTERS
             | FORMAT_VERSION_NO_FOOTPRINTS
             | FORMAT_VERSION_NO_FASTEST) => version,
             _ => return Err(Refusal),
@@ -1327,6 +1367,7 @@ impl<V: Visit> Items<'_, V> {
             super::journal::ITEM_RUN if self.counts.journal => return self.read_run(cursor),
             ITEM_PROGRAM => return self.program_read(cursor),
             ITEM_PROCESS => return self.process_read(cursor),
+            ITEM_STARTER => return self.starter_read(cursor),
             ITEM_COALITION | ITEM_COALITION_NAMED => {
                 let id = cursor.unsigned()?;
                 let program = if tag == ITEM_COALITION_NAMED {
@@ -1382,6 +1423,16 @@ impl<V: Visit> Items<'_, V> {
             _ => Err(Refusal),
         }
         .map_err(ReadError::from)
+    }
+
+    fn starter_read(&mut self, cursor: &mut Cursor<'_>) -> Result<(), ReadError> {
+        let lengths = &mut self.counts.lengths;
+        let starter = FileStarter {
+            process: u32_from_usize(cursor.index(lengths.processes)?),
+            program: u32_from_usize(cursor.index(lengths.programs)?),
+        };
+        counted(&mut lengths.starters, PROCESS_ROWS_MAX)?;
+        self.visit.starter(starter)
     }
 
     fn network_read(&mut self, cursor: &mut Cursor<'_>) -> Result<(), Refusal> {

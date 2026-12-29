@@ -30,7 +30,7 @@ mod tests;
 
 pub use reader::{
     DecodedCoalition, DecodedEvent, DecodedFile, DecodedProcess, DecodedSecond, FileCoalition,
-    FileProcess, FileProgram, OpenFileReader, OpenTables, Recovered,
+    FileProcess, FileProgram, FileStarter, OpenFileReader, OpenTables, Recovered,
 };
 pub(crate) use reader::{OpenRead, Visit};
 pub use rows::Rows;
@@ -39,7 +39,9 @@ pub(crate) use rows::{FAIL_MAP, fail_next_release, fail_next_reuse, peak_mapping
 
 /// The magic an open file's header starts with.
 pub const OPEN_MAGIC: [u8; 8] = *b"FDOPEN03";
-pub const FORMAT_VERSION: u64 = 3;
+pub const FORMAT_VERSION: u64 = 4;
+/// The version Flightdeck 0.8.21 and 0.8.22 wrote, which says of no process what started it.
+pub const FORMAT_VERSION_NO_STARTERS: u64 = 3;
 /// The version Flightdeck 0.8.20 wrote, whose rows of coalitions end before their memory.
 pub const FORMAT_VERSION_NO_FOOTPRINTS: u64 = 2;
 /// The version Flightdeck 0.8.19 and before wrote. Where a process's row holds its time on the
@@ -68,6 +70,8 @@ const ITEM_EXIT: u8 = 10;
 const ITEM_NETWORK: u8 = 11;
 /// A coalition whose totals count for the App of a program the file already named.
 const ITEM_COALITION_NAMED: u8 = 12;
+/// The program that started a process, where the file learns it or learns another.
+const ITEM_STARTER: u8 = 13;
 const _: () = assert!(8 * crate::varint::VARINT_BYTES_MAX < ITEM_BYTES_MAX);
 const _: () = assert!(
     3 + 3 * crate::varint::VARINT_BYTES_MAX + crate::exit::EXIT_BYTES_MAX <= ITEM_BYTES_MAX
@@ -82,6 +86,11 @@ const STATE_ATTRIBUTION: u8 = 0x07;
 const ITEM_BYTES_MAX: usize = 1 + 2 * (2 + NAME_BYTES_MAX) + 1;
 
 const _: () = assert!(ITEM_BYTES_MAX * 4 < PIECE_RAW_BYTES_MAX);
+
+/// The most programs a second names: each process's own and the one that started it, each event's
+/// and each coalition's.
+const SECOND_PROGRAMS_MAX: usize =
+    2 * SECOND_PROCESSES_MAX + SECOND_EVENTS_MAX + SECOND_COALITIONS_MAX;
 
 /// An open file's header: whose file it is and where its seconds stand.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -170,6 +179,10 @@ pub struct OpenFileWriter {
     programs: ProgramIndex,
     gauges: GaugeTable,
     gauges_since_mark: Vec<(u32, Gauges)>,
+    /// The file's number of the program that started each verified key, `PROGRAM_LEFT_OUT` where
+    /// the file names none.
+    starters: Vec<u32>,
+    starters_since_mark: Vec<(u32, u32)>,
     counts: Counts,
     counts_at_mark: Counts,
     /// The bytes of the file's whole records, where a failed write truncates the file back to.
@@ -257,10 +270,12 @@ impl OpenFileWriter {
                 count_max: LABELS_MAX,
                 marked_max: LABELS_MAX,
             }),
-            programs: ProgramIndex::new(per_second + SECOND_COALITIONS_MAX),
+            programs: ProgramIndex::new(SECOND_PROGRAMS_MAX),
             gauges: GaugeTable::new(PROCESS_ROWS_MAX),
             // New slots disappear on undo. Only process rows can change existing gauges.
             gauges_since_mark: Vec::with_capacity(SECOND_PROCESSES_MAX),
+            starters: Vec::with_capacity(PROCESS_ROWS_MAX),
+            starters_since_mark: Vec::with_capacity(SECOND_PROCESSES_MAX),
             counts: Counts::default(),
             counts_at_mark: Counts::default(),
             whole_length: 0,
@@ -285,6 +300,7 @@ impl OpenFileWriter {
         assert!(header.facts.len() <= FACTS_BYTES_MAX);
         self.processes.clear();
         self.process_numbers.clear();
+        self.starters.clear();
         self.coalitions.clear();
         self.series.clear();
         self.labels.clear();
@@ -317,6 +333,9 @@ impl OpenFileWriter {
         // A tick holds at most these, so a file's first second, which `fits` always takes,
         // stays within the file's tables.
         assert!(second.processes.len() <= SECOND_PROCESSES_MAX);
+        if !second.starters.is_empty() {
+            assert_eq!(second.starters.len(), second.processes.len());
+        }
         assert!(second.coalitions.len() <= SECOND_COALITIONS_MAX);
         assert!(second.events.len() <= SECOND_EVENTS_MAX);
         assert!(second.machine.len() <= MACHINE_SERIES_MAX);
@@ -369,6 +388,7 @@ impl OpenFileWriter {
         let entries = second.processes.iter().map(|process| process.program);
         let entries = entries.chain(second.events.iter().map(|event| event.program));
         let entries = entries.chain(second.coalitions.iter().map(|coalition| coalition.program));
+        let entries = entries.chain(second.starters.iter().copied());
         let mut count = 0_usize;
         let mut bytes = 0_usize;
         for entry in entries.filter(|&entry| entry != PROGRAM_UNREAD) {
@@ -387,6 +407,7 @@ impl OpenFileWriter {
         self.labels.mark();
         self.programs.since_mark.clear();
         self.gauges_since_mark.clear();
+        self.starters_since_mark.clear();
         self.counts_at_mark = self.counts;
         self.records.piece_length = 0;
         self.records.piece_number = 0;
@@ -402,6 +423,10 @@ impl OpenFileWriter {
         while let Some((process, gauges)) = self.gauges_since_mark.pop() {
             self.gauges.set(process, gauges);
         }
+        while let Some((process, starter)) = self.starters_since_mark.pop() {
+            self.starters[usize_from_u32(process)] = starter;
+        }
+        self.starters.truncate(self.processes.count());
         self.counts = self.counts_at_mark;
     }
 
@@ -442,8 +467,10 @@ impl OpenFileWriter {
                 writer.signed(value.value)
             })?);
         }
-        for process in &second.processes {
-            written = written.strict_add(self.process_row(process, programs, sink)?);
+        let starters = second.starters.iter().copied();
+        let starters = starters.chain(std::iter::repeat(PROGRAM_UNREAD));
+        for (process, starter) in second.processes.iter().zip(starters) {
+            written = written.strict_add(self.process_row(process, starter, programs, sink)?);
         }
         written = written.strict_add(self.append_items_network(second, sink)?);
         for coalition in &second.coalitions {
@@ -526,6 +553,7 @@ impl OpenFileWriter {
                 Interned::New(slot) => {
                     assert_eq!(usize_from_u32(slot), self.process_numbers.len());
                     self.process_numbers.push(number);
+                    self.starters.push(PROGRAM_LEFT_OUT);
                     self.gauges.set(slot, Gauges::default());
                     Some(slot)
                 }
@@ -563,6 +591,7 @@ impl OpenFileWriter {
     fn process_row(
         &mut self,
         process: &SecondProcess,
+        starter: u32,
         programs: &impl Programs,
         sink: &mut impl Write,
     ) -> io::Result<u64> {
@@ -586,6 +615,45 @@ impl OpenFileWriter {
             usage_encode(&stored, PROCESS_GAUGE_FIRST, attribution, writer)
         })?);
         self.counts.process_rows = self.counts.process_rows.strict_add(1);
+        if let Some(slot) = slot {
+            written = written.strict_add(self.process_starter(
+                (slot, number),
+                starter,
+                programs,
+                sink,
+            )?);
+        }
+        Ok(written)
+    }
+
+    /// Names the program of run entry `entry` as the one that started the process of file number
+    /// `number` and gauge slot `slot`, where the file does not say so already. One that is not
+    /// known leaves what the file says.
+    fn process_starter(
+        &mut self,
+        (slot, number): (u32, u32),
+        entry: u32,
+        programs: &impl Programs,
+        sink: &mut impl Write,
+    ) -> io::Result<u64> {
+        let (program, new_program) = self.programs.number(&mut self.counts, entry, programs);
+        let prior = self.starters[usize_from_u32(slot)];
+        if program == PROGRAM_LEFT_OUT || program == prior {
+            assert!(new_program.is_none());
+            return Ok(0);
+        }
+
+        let mut written = 0_u64;
+        if let Some(entry) = new_program {
+            written = written.strict_add(self.records.program_item(entry, programs, sink)?);
+        }
+        self.starters_since_mark.push((slot, prior));
+        self.starters[usize_from_u32(slot)] = program;
+        written = written.strict_add(self.records.item(sink, |writer| {
+            writer.byte(ITEM_STARTER)?;
+            writer.unsigned(u64::from(number))?;
+            writer.unsigned(u64::from(program))
+        })?);
         Ok(written)
     }
 

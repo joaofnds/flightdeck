@@ -152,7 +152,7 @@ fn asked_rows(bytes: &[u8], wanted: RowReadings) -> Option<(OwnerRows, (usize, u
     let mut file = DecodedFile::new();
     minute.decode_machine(bytes, &mut file, &[]).ok()?;
     let mut rows = OwnerRows::default();
-    minute.decode_owners(bytes, &mut file).ok()?;
+    minute.decode_owners(bytes, &mut file, false).ok()?;
     let read = minute.decode_owner_rows(bytes, &file, wanted, &mut rows);
     let held = (rows.processes.held, rows.coalitions.held);
     assert!(read.is_ok() || held == (0, 0));

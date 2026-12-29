@@ -113,7 +113,17 @@ impl Mac {
 
     fn name_of(&self, coalition: u64) -> Option<&str> {
         let program = self.programs.program_of(coalition)?;
-        Some(std::str::from_utf8(self.dictionary.program(program).0).unwrap())
+        Some(self.named(program))
+    }
+
+    /// The name of the program that started `process`.
+    fn starter(&self, process: &Running) -> Option<&str> {
+        let starter = (self.programs).starter_of(process.pid, process.creation.unique_id);
+        Some(self.named(starter?))
+    }
+
+    fn named(&self, program: ProgramReference) -> &str {
+        std::str::from_utf8(self.dictionary.program(program).0).unwrap()
     }
 }
 
@@ -325,6 +335,127 @@ fn a_forgotten_program_is_named_again_at_the_next_tick() {
     mac.tick(&[refused(8, WINDOW_SERVER)], Vec::new());
 
     assert_eq!(mac.name(), Some("WindowServer"));
+}
+
+mod what_started_a_process {
+    use super::*;
+
+    const APP: &str = "/Applications/Editor.app/Contents/MacOS/Editor";
+    const SHELL: &str = "/bin/zsh";
+    const XPCPROXY: &str = "/usr/libexec/xpcproxy";
+
+    #[test]
+    fn is_the_first_process_of_its_coalition() {
+        // Goal: a program counts for the App that started it, through however many between, and
+        // an App for itself, whether macOS gives their readings or not.
+        // Method: sweep an App, a shell and a tool of one coalition and a daemon of another.
+        let mut mac = Mac::new();
+        let mut daemon = refused(4, WINDOW_SERVER);
+        daemon.coalition = COALITION + 1;
+        let [app, shell, tool] =
+            [(8, APP), (9, SHELL), (10, HELPER)].map(|(pid, path)| readable(pid, path));
+
+        mac.tick(&[daemon, app, shell, tool], Vec::new());
+
+        for started in [app, shell, tool] {
+            assert_eq!(mac.starter(&started), Some("Editor"));
+        }
+        assert_eq!(mac.starter(&daemon), Some("WindowServer"));
+    }
+
+    #[test]
+    fn stays_the_same_once_that_process_is_gone() {
+        // Goal: a server an App left running still says who started it, past a reclaim of the
+        // dictionary, which must keep the App's name since nothing reads it again.
+        // Method: quit the App, tick, reclaim, and start another process beside the server.
+        let mut mac = Mac::new();
+        let (app, server) = (readable(8, APP), readable(9, HELPER));
+        mac.tick(&[app, server], Vec::new());
+        let program = mac.programs.starter_of(8, 8).unwrap().number();
+
+        mac.tick(&[server], vec![exit(&app)]);
+        let quitting = mac.starter(&app).map(str::to_owned);
+        let retained: Vec<_> = mac.programs.retained_programs().collect();
+        mac.programs.reclaimed();
+        let worker = readable(12, SHELL);
+        mac.tick(&[server, worker], vec![start(&worker)]);
+
+        assert_eq!(quitting.as_deref(), Some("Editor"));
+        assert_eq!(retained, [program]);
+        assert_eq!(mac.starter(&server), Some("Editor"));
+        assert_eq!(mac.starter(&worker), Some("Editor"));
+        assert_eq!(mac.starter(&app), None);
+    }
+
+    #[test]
+    fn is_the_program_that_process_ran_last() {
+        // Goal: launchd starts most programs through another, which is nobody's answer to what
+        // started them.
+        // Method: exec the first process of a coalition, then quit it, with a child beside it.
+        let mut mac = Mac::new();
+        let child = readable(9, HELPER);
+        mac.tick(&[readable(8, XPCPROXY), child], Vec::new());
+        let mut executed = readable(8, APP);
+        executed.creation.pid_version = 2;
+
+        mac.tick(&[executed, child], Vec::new());
+        let running = mac.starter(&child).map(str::to_owned);
+        mac.tick(&[child], vec![exit(&executed)]);
+
+        assert_eq!(running.as_deref(), Some("Editor"));
+        assert_eq!(mac.starter(&child), Some("Editor"));
+    }
+
+    #[test]
+    fn is_known_of_a_process_in_the_tick_it_exits() {
+        // Goal: the last readings of a process count for who started it.
+        // Method: exit a tool that ran, and start and exit another between two sweeps.
+        let mut mac = Mac::new();
+        let (app, tool, brief) = (readable(8, APP), readable(9, HELPER), readable(10, SHELL));
+        mac.tick(&[app, tool], Vec::new());
+
+        mac.tick(&[app], vec![start(&brief), exit(&tool), exit(&brief)]);
+
+        assert_eq!(mac.starter(&tool), Some("Editor"));
+        assert_eq!(mac.starter(&brief), Some("Editor"));
+    }
+
+    #[test]
+    fn is_the_oldest_left_where_the_first_was_gone_before_the_run() {
+        // Goal: a recorder that starts after an App quit names the oldest process left, and keeps
+        // it, rather than naming nothing.
+        let mut mac = Mac::new();
+        let (server, worker) = (readable(9, HELPER), readable(10, SHELL));
+
+        mac.tick(&[server, worker], Vec::new());
+        mac.tick(&[worker], vec![exit(&server)]);
+
+        assert_eq!(mac.starter(&worker), Some("helper"));
+    }
+
+    #[test]
+    fn is_not_known_while_its_path_is_not() {
+        // Goal: a path macOS does not give names nobody, and is asked for again.
+        // Method: sweep an App whose path fails, then one whose path reads.
+        let mut mac = Mac::new();
+        let child = readable(9, HELPER);
+
+        mac.tick(&[readable(8, ""), child], Vec::new());
+        let unread = mac.starter(&child).map(str::to_owned);
+        mac.tick(&[readable(8, APP), child], Vec::new());
+
+        assert_eq!(unread, None);
+        assert_eq!(mac.starter(&child), Some("Editor"));
+    }
+
+    #[test]
+    fn is_not_another_process_s_that_took_the_pid() {
+        // Goal: a pid macOS gave again does not carry who started the process before.
+        let mut mac = Mac::new();
+        mac.tick(&[readable(8, APP)], Vec::new());
+
+        assert!(mac.programs.starter_of(8, 900).is_none());
+    }
 }
 
 #[test]

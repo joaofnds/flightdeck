@@ -69,6 +69,9 @@ pub struct Question {
     by: By,
     /// The key of the one App it asks about, none where it asks about every App.
     app: Option<(KeyKind, Vec<u8>)>,
+    /// The key of the one App that must have started a process, none where it asks about those
+    /// any App started.
+    starter: Option<(KeyKind, Vec<u8>)>,
     /// The text, in lowercase, that the name of a process's executable or App must hold.
     name: Option<String>,
     /// The bytes of the executable's name a process must run.
@@ -96,6 +99,9 @@ pub enum By {
     App,
     /// Each executable name, which processes of several Apps may share.
     Executable,
+    /// The App that started each process, for every program that ran. A process the recording says
+    /// no starter of counts for none.
+    Starter,
     /// Each process, once for each program it ran. What macOS gives of the processes it refuses
     /// counts beside them for the executable's name it stands for.
     Process,
@@ -129,6 +135,7 @@ impl Question {
             measures: measures.to_vec(),
             by,
             app: None,
+            starter: None,
             name: None,
             executable: None,
             pid: None,
@@ -142,6 +149,16 @@ impl Question {
     pub fn of_app(self, app: (KeyKind, Vec<u8>)) -> Self {
         Self {
             app: Some(app),
+            ..self
+        }
+    }
+
+    /// The question about the processes alone that the App whose key is `app` started, its own
+    /// among them.
+    #[must_use]
+    pub fn started_by(self, app: (KeyKind, Vec<u8>)) -> Self {
+        Self {
+            starter: Some(app),
             ..self
         }
     }
@@ -245,6 +262,15 @@ impl Question {
         self.app.as_ref()
     }
 
+    pub(super) fn starter(&self) -> Option<&(KeyKind, Vec<u8>)> {
+        self.starter.as_ref()
+    }
+
+    /// Whether what started a process decides which owner it counts for.
+    pub(super) fn asks_starters(&self) -> bool {
+        self.by == By::Starter || self.starter.is_some()
+    }
+
     pub(super) fn name(&self) -> Option<&str> {
         self.name.as_deref()
     }
@@ -279,7 +305,10 @@ impl Question {
 
     /// Whether it counts every process of the Apps it asks about.
     pub(super) fn counts_every_process(&self) -> bool {
-        self.name.is_none() && self.executable.is_none() && self.pid.is_none()
+        self.starter.is_none()
+            && self.name.is_none()
+            && self.executable.is_none()
+            && self.pid.is_none()
     }
 
     /// Whether only the rows of single seconds answer it, which a recording keeps for a day under a
@@ -312,7 +341,7 @@ impl Question {
             // What two Apps read of one program adds up, but their highest readings may be of
             // different seconds, which only a ranking of the biggest may overlook.
             (By::Executable, None) if self.ranks_biggest() => Some(Owners::Programs),
-            (By::Executable, None) | (By::Process, _) => None,
+            (By::Executable, None) | (By::Starter | By::Process, _) => None,
         }
     }
 

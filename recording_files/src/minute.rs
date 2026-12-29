@@ -99,6 +99,8 @@ pub mod ids {
     pub const EVENTS: u64 = (13 << 56) | 3;
     /// The evidence of the exits that have some, in a minute with one.
     pub const EXITS: u64 = (13 << 56) | 4;
+    /// The program that started each process, in a minute that says it of one.
+    pub const STARTERS: u64 = (13 << 56) | 5;
     pub const COALITIONS: u64 = 14 << 56;
     const VALUES: u64 = 1 << 32;
 
@@ -175,6 +177,7 @@ pub mod ids {
         Processes,
         Events,
         Exits,
+        Starters,
         Coalitions,
         RowSeconds(RowKind),
         RowStatuses(RowKind),
@@ -194,6 +197,7 @@ pub mod ids {
             (PROCESSES, Column::Processes),
             (EVENTS, Column::Events),
             (EXITS, Column::Exits),
+            (STARTERS, Column::Starters),
             (COALITIONS, Column::Coalitions),
         ];
         if let Some(&(_, column)) = fixed.iter().find(|&&(fixed_id, _)| fixed_id == id) {

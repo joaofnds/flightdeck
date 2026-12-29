@@ -13,7 +13,7 @@ use crate::bounds::{
 use crate::convert::{u32_from_usize, usize_from_u32};
 use crate::open_file::{
     DecodedCoalition, DecodedEvent, DecodedFile, DecodedProcess, DecodedSecond, FileCoalition,
-    FileProcess, FileProgram,
+    FileProcess, FileProgram, FileStarter,
 };
 use crate::second::{Label, NetworkRow, ProcessIdentity};
 
@@ -40,6 +40,27 @@ pub(super) fn join(file: &mut DecodedFile, minute: &DecodedFile) -> Result<(), R
         file.tables.ticks.push(tick);
         let added = second_add(file, minute, second, &mut names)?;
         file.seconds.push(added);
+    }
+    starters_add(file, minute, &mut names)
+}
+
+/// Adds the starters of the processes of the seconds only the minute holds, which take the place of
+/// those the seconds before gave them.
+fn starters_add(
+    file: &mut DecodedFile,
+    minute: &DecodedFile,
+    names: &mut Names,
+) -> Result<(), Refusal> {
+    for starter in &minute.tables.starters {
+        let process = names.processes[usize_from_u32(starter.process)];
+        let Some(process) = process else {
+            continue;
+        };
+        let program = names.program(file, minute, starter.program)?;
+        if file.tables.starters.len() == PROCESS_ROWS_MAX {
+            return Err(Refusal);
+        }
+        file.tables.starters.push(FileStarter { process, program });
     }
     Ok(())
 }

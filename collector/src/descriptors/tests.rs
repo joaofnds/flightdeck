@@ -20,7 +20,7 @@ const BOTH: Choices = Choices {
 
 #[test]
 fn erasing_a_snapshot_preserves_its_neighbours() {
-    // Cover unaligned starts, whole chunks and every possible tail.
+    // Cover an empty slice and unaligned starts and ends.
     for length in 0..=64 {
         let mut bytes = [1_u8; 66];
 

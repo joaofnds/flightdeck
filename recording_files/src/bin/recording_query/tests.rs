@@ -6,8 +6,8 @@ use recording_files::facts::{Facts, facts_encode};
 use recording_files::names::open_name;
 use recording_files::open_file::{Appended, OpenFileWriter, OpenHeader};
 use recording_files::second::{
-    Absence, Attribution, PROCESS_READING_NAMES, PROCESS_READINGS, ProcessIdentity, Second,
-    SecondProcess, Usage,
+    Absence, Attribution, PROCESS_READING_NAMES, PROCESS_READINGS, PROGRAM_UNREAD, ProcessIdentity,
+    Second, SecondProcess, Usage,
 };
 
 use super::{Request, answer, arguments, unanswered};
@@ -86,6 +86,33 @@ fn an_app_asked_as_it_prints_keeps_only_its_groups() {
         [
             "owner\tfaults\t1\texecutable:Brave\t-\t50\t100\t2\t0\t0\t0",
             "owner\tfaults\t2\texecutable:Brave Helper\t-\t-\t0\t0\t2\t0\t0",
+        ]
+    );
+}
+
+#[test]
+fn a_process_counts_for_the_app_that_started_it() {
+    // Goal: a person learns what an App set in motion, and not only what ran in it.
+    // Method: record Brave starting its helper and one of two processes named claude, whose other
+    // nobody is known to have started, and ask by starter and then for what ran of Brave's.
+    let path = recorded("starters");
+
+    let starters = asked(&path, "--readings faults --by starter");
+    let started = asked(
+        &path,
+        "--readings faults --by process --started-by bundle:/Applications/Brave.app",
+    );
+
+    assert_eq!(
+        owners(&starters),
+        ["owner\tfaults\t1\tbundle:/Applications/Brave.app\t-\t55\t110\t4\t2\t0\t0"]
+    );
+    assert_eq!(
+        owners(&started),
+        [
+            "owner\tfaults\t1\tprocess:Brave\t41\t50\t100\t2\t0\t0\t0",
+            "owner\tfaults\t2\tprocess:claude\t43\t5\t10\t2\t0\t0\t0",
+            "owner\tfaults\t3\tprocess:Brave Helper\t42\t-\t0\t0\t2\t0\t0",
         ]
     );
 }
@@ -253,12 +280,13 @@ fn second(tick: u64) -> Second {
     second.tick.awake_ns = tick * 1_000_000_000 + 1;
     second.tick.continuous_ns = tick * 1_000_000_000 + 1;
     second.tick.elapsed_ns = Some(1_000_000_000);
-    for (pid, program, faults) in [
-        (41, BRAVE, Some(50)),
-        (42, BRAVE_HELPER, None),
-        (43, CLAUDE, Some(5)),
-        (44, CLAUDE, Some(0)),
+    for (pid, program, starter, faults) in [
+        (41, BRAVE, BRAVE, Some(50)),
+        (42, BRAVE_HELPER, BRAVE, None),
+        (43, CLAUDE, BRAVE, Some(5)),
+        (44, CLAUDE, PROGRAM_UNREAD, Some(0)),
     ] {
+        second.starters.push(starter);
         let mut usage = Usage::read([0; PROCESS_READINGS]);
         usage.values[THREADS] = 3;
         match faults {

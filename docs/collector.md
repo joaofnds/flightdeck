@@ -503,6 +503,26 @@ the short processes (Decisions). `burst_minute` repeats that minute against a co
 The costs of appending, sealing, building and deleting, measured on this Mac, are in
 [recording-format.md](recording-format.md) under Sealing, Building one and Reading costs.
 
+## What started a process
+
+A process counts for the App that started it, however many programs lie between them, so a compiler
+a shell in an editor ran counts for the editor. macOS puts an App and everything it starts in one
+resource coalition, so the collector names the program of a coalition's founding process, its oldest
+one, as what started each process of it (`collector/src/coalitions/programs.rs`). *Measured* on
+2026-12-29 on this Mac, that named the same App as macOS's own record of who answers for a process
+in 520 of 522 processes.
+
+- The founder keeps its place after it exits, since what it started keeps running. Its name so
+  outlives the reclaim of the program dictionary.
+- launchd starts most programs through `xpcproxy`, which execs them, so an exec of the founder names
+  it again.
+- A run that starts after the founder exited takes the oldest process left, and keeps it.
+- A program launchd started on its own, such as a daemon, founds a coalition, so it counts for
+  itself. A tick that reads no path of the founder names nobody, and the next tick asks again.
+
+The parent a process names would not do. A process whose parent exits gets launchd for a parent, and
+a server left running by a shell that ended would so count for nobody.
+
 ## Limits
 
 Ordinary recordings omit open files, socket details and most events.
@@ -616,7 +636,8 @@ which the app reads (`collector/src/files/told.rs`).
 - `collector/src/tracker.rs`: the kqueue watches, rescans and exit reads.
 - `collector/src/processes.rs`, `coalitions.rs`, `ioreport.rs`, `smc.rs`, `machine.rs`,
   `interfaces.rs`, `battery.rs`, `disks.rs`, `system.rs`: one source each.
-- `collector/src/coalitions/programs.rs`: the program whose App a coalition's totals count for.
+- `collector/src/coalitions/programs.rs`: the program whose App a coalition's totals count for, and
+  the program that started each process.
 - `collector/src/footprints.rs` and `footprints/`: the memory of the processes macOS refuses, from
   `top`'s listing.
 - `collector/src/programs/`: the executable path of each process.

@@ -648,9 +648,9 @@ impl<Builder: Build> Sealer<Builder> {
 
     /// Retention can read closed parts again after the last encode.
     fn release_scratch(&mut self) {
-        let [text, processes] = self.tables.release();
-        let [presence, summaries] = self.encoder.release();
-        for result in [self.reader.release(), text, processes, presence, summaries] {
+        let tables = self.tables.release().into_iter();
+        let results = tables.chain(self.encoder.release());
+        for result in results.chain([self.reader.release()]) {
             if let Err(error) = result {
                 self.notice(Notice::Failed {
                     step: PassStep::ReturnMemory,

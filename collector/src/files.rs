@@ -121,6 +121,7 @@ impl FilesDictionary {
         let programs = second.processes.iter().map(|process| process.program);
         let programs = programs.chain(second.events.iter().map(|event| event.program));
         let programs = programs.chain(second.coalitions.iter().map(|row| row.program));
+        let programs = programs.chain(second.starters.iter().copied());
         let programs = programs.chain(fill.retained_programs()).chain(unread);
         for program in programs.filter(|&program| program != PROGRAM_UNREAD) {
             let entry = &mut self.entries[crate::usize_from_u32(program)];

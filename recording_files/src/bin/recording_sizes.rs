@@ -150,6 +150,7 @@ fn minute_group(column: Option<Column>) -> String {
         Column::ProcessNetwork => "processes: network".to_owned(),
         Column::Events => "events".to_owned(),
         Column::Exits => "events: evidence of exits".to_owned(),
+        Column::Starters => "processes: what started each".to_owned(),
     }
 }
 

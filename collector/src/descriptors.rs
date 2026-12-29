@@ -297,16 +297,23 @@ impl Span {
 }
 
 fn erase(bytes: &mut [u8]) {
-    // A plain fill before truncation or drop could be optimized away. Wiping
-    // thousands of kernel records per tick makes byte stores expensive.
-    let (chunks, tail) = bytes.as_chunks_mut::<16>();
-    for chunk in chunks {
-        // SAFETY: Each initialized array is exclusively borrowed and has byte alignment.
-        unsafe { std::ptr::write_volatile(chunk, [0; 16]) };
+    unsafe extern "C" {
+        fn memset_s(buffer: *mut u8, size: usize, value: i32, count: usize) -> i32;
     }
-    for byte in tail {
-        // SAFETY: Each byte is exclusively borrowed and initialized.
-        unsafe { std::ptr::write_volatile(byte, 0) };
+
+    if bytes.is_empty() {
+        return;
+    }
+    // Unlike memset, memset_s must wipe even just before truncation or drop.
+    // The scanner clears a whole kernel record after each file or socket.
+    // SAFETY: bytes is writable for exactly the length passed as both bounds.
+    let result = unsafe { memset_s(bytes.as_mut_ptr(), bytes.len(), 0, bytes.len()) };
+    if result != 0 {
+        // Even if libc refuses the wipe, leave no private data behind.
+        for byte in bytes {
+            // SAFETY: Each byte is exclusively borrowed and initialized.
+            unsafe { std::ptr::write_volatile(byte, 0) };
+        }
     }
 }
 

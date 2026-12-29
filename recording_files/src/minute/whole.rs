@@ -23,7 +23,7 @@ use crate::exit::ExitEvidence;
 use crate::minute::MinuteFile;
 use crate::open_file::{
     DecodedCoalition, DecodedEvent, DecodedFile, DecodedProcess, DecodedSecond, FileCoalition,
-    OpenTables, Rows,
+    FileStarter, OpenTables, Rows,
 };
 use crate::read_at::ReadAt;
 use crate::second::{
@@ -58,6 +58,7 @@ impl MinuteFile {
         self.header_and_seconds_read(source, file)?;
         self.programs_read(source, &mut file.tables)?;
         self.processes_read(source, &mut file.tables)?;
+        self.starters_read(source, &mut file.tables)?;
         self.coalitions_read(source, &mut file.tables)?;
         self.labels_read(source, file)?;
         if !self.machine_read(source, file, |_| true)?.is_empty() {
@@ -286,6 +287,36 @@ impl MinuteFile {
         let count = self.table_rows(ids::PROCESSES, 5, PROCESS_ROWS_MAX)?;
         let mut codes = self.codes(source, ids::PROCESSES)?;
         table_read(&mut codes, count, programs, &mut tables.processes)?;
+        Ok(codes.end()?)
+    }
+
+    /// Adds the program that started each process of `tables` that the file names one for, once
+    /// its programs and processes are read. A file of an earlier version names none.
+    pub(super) fn starters_read(
+        &mut self,
+        source: &(impl ReadAt + ?Sized),
+        tables: &mut OpenTables,
+    ) -> Result<(), ReadError> {
+        if self.format == Format::Older || self.columns.entry(ids::STARTERS).is_none() {
+            return Ok(());
+        }
+        let count = self.table_rows(ids::STARTERS, 1, PROCESS_ROWS_MAX)?;
+        if count != tables.processes.len() {
+            return Err(ReadError::Refused);
+        }
+        let mut codes = self.codes(source, ids::STARTERS)?;
+        for process in 0..u32_from_usize(count) {
+            let reference = usize::try_from(codes.next()?).map_err(|_| Refusal)?;
+            if reference > tables.programs.len() {
+                return Err(ReadError::Refused);
+            }
+            if let Some(program) = reference.checked_sub(1) {
+                tables.starters.push(FileStarter {
+                    process,
+                    program: u32_from_usize(program),
+                });
+            }
+        }
         Ok(codes.end()?)
     }
 

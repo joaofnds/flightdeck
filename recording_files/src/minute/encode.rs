@@ -244,6 +244,7 @@ impl MinuteEncoder {
             .strict_add(usize::from(!rows.network.rows.is_empty()))
             .strict_sub(usize::from(!counted.footprints))
             .strict_add(usize::from(counted.exits > 0))
+            .strict_add(usize::from(!tables.starters.is_empty()))
             .strict_add(self.series.chunk_by(same_reading).count());
         let spans = span_totals(tables)?;
         self.writer.begin(column_count, |fields| {
@@ -555,6 +556,15 @@ fn processes_columns(
     })?;
     if table.exits > 0 {
         exits_column(columns, staging.passes, (places, table.exits), staged)?;
+    }
+    if !table.tables.starters.is_empty() {
+        columns.codes(ids::STARTERS, |push| {
+            for &process in order {
+                let starter = grouping.process_starter[usize_from_u32(process)];
+                push(starter.map_or(0, |group| u64::from(group).strict_add(1)))?;
+            }
+            Ok(())
+        })?;
     }
     values_columns(columns, staging, rows, ids::readings_in_order(rows.kind))
 }

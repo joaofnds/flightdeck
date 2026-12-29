@@ -1,15 +1,17 @@
 //! Reads any reading of any process from a recording, and prints what it is asked for in order.
 //!
 //! `recording_query --directory PATH --from SEC --to SEC --readings NAME[,NAME...]
-//!   --by app|executable|process [--app KIND:KEY] [--name TEXT] [--pid PID] [--span SECONDS]
-//!   [--rows COUNT]`
+//!   --by app|executable|process|starter [--app KIND:KEY] [--started-by KIND:KEY] [--name TEXT]
+//!   [--pid PID] [--span SECONDS] [--rows COUNT]`
 //!
 //! The half-open range is in Unix seconds. A reading is one of `second::PROCESS_READING_NAMES`,
-//! or a sum of two of them the app ranks, `cpu_ns` or `disk_bytes`. `--app` takes an owner as it
-//! prints, such as `bundle:/Applications/Brave Browser.app` or `executable:claude`. `--name`
-//! keeps the processes whose executable or App shows the text in any case. `--span` is how many
-//! seconds each point of the range covers, 1, 10, 60, 600 or 3600, a chart's of the range where
-//! none is given. `--rows` is how many owners print for each reading, 20 where none is given.
+//! or a sum of two of them the app ranks, `cpu_ns` or `disk_bytes`. `--by starter` counts each
+//! process for the App that started it. `--app` takes an owner as it prints, such as
+//! `bundle:/Applications/Brave Browser.app` or `executable:claude`, and `--started-by` keeps the
+//! processes the App it names so started, its own among them. `--name` keeps the processes whose
+//! executable or App shows the text in any case. `--span` is how many seconds each point of the
+//! range covers, 1, 10, 60, 600 or 3600, a chart's of the range where none is given. `--rows` is
+//! how many owners print for each reading, 20 where none is given.
 //!
 //! Output is tab separated. It opens with the span, how many seconds of the range the recording
 //! holds, the nanoseconds they took, and whether every file of the range was read. Then each

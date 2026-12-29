@@ -435,6 +435,9 @@ pub struct Second {
     pub labels: Vec<Label>,
     pub label_text: Vec<u8>,
     pub processes: Vec<SecondProcess>,
+    /// The entry in the run's dictionary of the program that started each process, in the order of
+    /// `processes`, `PROGRAM_UNREAD` where it is not known. Empty where the tick asked for none.
+    pub starters: Vec<u32>,
     pub network: Vec<NetworkRow>,
     pub coalitions: Vec<SecondCoalition>,
     pub events: Vec<SecondEvent>,
@@ -457,6 +460,7 @@ impl Second {
             labels: Vec::with_capacity(LABELS_MAX),
             label_text: Vec::with_capacity(LABEL_TEXT_BYTES_MAX),
             processes: Vec::with_capacity(SECOND_PROCESSES_MAX),
+            starters: Vec::with_capacity(SECOND_PROCESSES_MAX),
             network: Vec::with_capacity(SECOND_PROCESSES_MAX),
             coalitions: Vec::with_capacity(SECOND_COALITIONS_MAX),
             events: Vec::with_capacity(SECOND_EVENTS_MAX),
@@ -468,6 +472,7 @@ impl Second {
         self.labels.clear();
         self.label_text.clear();
         self.processes.clear();
+        self.starters.clear();
         self.network.clear();
         self.coalitions.clear();
         self.events.clear();

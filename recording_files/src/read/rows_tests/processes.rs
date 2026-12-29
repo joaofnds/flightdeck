@@ -243,7 +243,7 @@ fn the_apps_a_chart_draws_are_never_a_filtered_question_s() {
 }
 
 /// The seconds a read of `seconds` at `level` takes, whole spans.
-fn spans_of(level: Level, seconds: Range<u64>) -> Range<u64> {
+pub(super) fn spans_of(level: Level, seconds: Range<u64>) -> Range<u64> {
     let span = level.span_seconds();
     seconds.start / span * span..seconds.end.next_multiple_of(span)
 }
@@ -274,6 +274,6 @@ fn text(bytes: &[u8]) -> String {
     String::from_utf8(bytes.to_vec()).unwrap()
 }
 
-fn every_measure() -> Vec<usize> {
+pub(super) fn every_measure() -> Vec<usize> {
     (0..MEASURES_ALL).collect()
 }

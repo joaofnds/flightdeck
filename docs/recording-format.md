@@ -142,7 +142,10 @@ Each tick reads what the collector reads (docs/collector.md, One tick). One seco
     reason (codes 2 to 7: refused, gone, unsupported, changed, invalid, the dictionary full), as
     the collector keeps a process's identity reason. Across an exec the rule keeps the process's own
     changes known and withholds only its App's share, so the attribution is stored apart from the
-    readings. A process whose program was not read names no program, so it belongs to no App.
+    readings. A process whose program was not read names no program, so it belongs to no App;
+  - <a id="starter"></a>**the program that started it**, that of its resource coalition's founding
+    process, none where the tick could not say
+    ([collector.md](collector.md#what-started-a-process)).
 - **Each resource coalition whose totals count for an App:** its index in the file's coalition
   table, its totals and its [memory footprint](#coalition-memory), with presence and reasons as for
   processes. Its table entry names the
@@ -428,7 +431,7 @@ raw_length   u32 little-endian, the piece's decompressed length, at most 256 KiB
 payload      one zstd frame of raw_length bytes, made with ZSTD_compress2
 ```
 
-- The header record comes first: magic `FDOPEN03`, format version, which is 3, run, part, wall minute, boot,
+- The header record comes first: magic `FDOPEN03`, format version, which is 4, run, part, wall minute, boot,
   the run's retention offset and the machine's facts. The facts are, in order, the model, the
   chip, the architecture, the CPU and GPU core counts, the memory size, the chip's two
   performance levels (each a name and a count of logical CPUs) and the boot's wall time in
@@ -453,6 +456,11 @@ payload      one zstd frame of raw_length bytes, made with ZSTD_compress2
   state byte alone. *Measured* on 2026-12-29 with both versions recording one Mac side by side: the
   open files of a minute took 400,917 bytes rather than 370,426, and a sealed minute file 49,657
   rather than 48,868.
+- **What started a process** is item 13, the process's index and the program's, after the row that
+  first says so and again only where a later second says another. So it costs a quiet second
+  nothing. A second that cannot say leaves what the file said before.
+- **Version 3**, which 0.8.21 and 0.8.22 wrote, holds no item 13. A reader says of each of its
+  processes that nobody is known to have started it.
 - **Version 2**, which 0.8.20 wrote, holds ten readings of a coalition rather than eleven. A reader
   gives its footprint as not recorded.
 - **Version 1**, which 0.8.19 and before wrote, holds a process's super-core instructions where the
@@ -637,7 +645,8 @@ bytes and no codes.
    the App's key and, in a bundle, the executable's name, each as how many bytes it shares with the
    group's before it, how many follow, and those. Outside a bundle the key is the name. The Apps, the
    process groups and the programs of a minute all follow from this one column, since a program is a
-   process group, but for the group of the processes whose program was not read.
+   process group, but for the group of the processes whose program was not read. A program that ran
+   nothing in the minute and [started](#starter) something in it is a group without members.
 4. <a id="members"></a>**The members of a group**, `(11 << 56) | 1`: for each group, how many
    processes it had in each second and then how many coalitions, each as its change from the second
    before, then its odd members. Those are the ones that withhold a measure: how many ways they do,
@@ -687,14 +696,18 @@ bytes and no codes.
 11. **The evidence of the exits** that have some, `| 4`, form 2: each one's process, its second and
     the same [length and payload](#optional-exit-evidence) as item 10 of a second, by second and
     then by process.
-12. **The values of the rows**, `| (1 << 32)` with the reading's number, one column a reading: the
+12. **What started each process**, `| 5`, in a minute that says it of one: for each process, the
+    process group of the [program that started it](#starter) plus one, or 0 where nobody is known
+    to have. Where a minute learned two of one process it holds the later. *Measured* on 2026-12-29,
+    it took 1,582 bytes of the 231,497 of two minutes of this Mac, 0.7%.
+13. **The values of the rows**, `| (1 << 32)` with the reading's number, one column a reading: the
     value of each row that holds it, process by process and each process's by its seconds. The time
     on the fastest cores is number 18, since 4 names the instructions a file of 0.8.19 and before
     holds. *Measured*
     in recording-research.md, Compression: data sorted by process first compressed 1.9 to 7.8 times
     better than data sorted by time first.
-13. **The coalitions**, `14 << 56`: each one's id as its change from the one before, then its program
-    as a process's, and then columns 8, 9 and 12 of the coalitions' rows, which have no attribution.
+14. **The coalitions**, `14 << 56`: each one's id as its change from the one before, then its program
+    as a process's, and then columns 8, 9 and 13 of the coalitions' rows, which have no attribution.
 
 *Measured* on 2026-12-27 on a minute in six of a day and a half of this Mac's recording, of 18 CPUs,
 sealed again from what FDMINUT4 held, with the readings in the steps the collector keeps now: 153
@@ -1196,6 +1209,10 @@ A minute file 0.8.20 and before wrote has no column for the footprint of its coa
 that only a coalition's totals count for has no memory there, and hours built from such minutes and
 newer ones say so of the older seconds alone.
 
+A minute file 0.8.22 and before wrote has no column for what started each process, and no hour or
+day file holds it, since each keeps no process. A read by what started a process so answers with the
+seconds the recording still keeps, and counts for nobody a process it cannot say of.
+
 An hour past a day old cannot be written again, since its minutes are [gone](#letting-go). So a
 version that changes the hour or day file must go on reading FDHOURF4 and FDDAYFL3, where every
 version before it could delete the files of another magic and build them again.
@@ -1292,7 +1309,8 @@ version before it could delete the files of another magic and build them again.
   of CPU so and 67 s from the rows.
 - **Questions the files keep no sums for.** A minute, hour or day file keeps sums of twelve readings
   for each App and process group. `Points::asking` also takes any other reading a process row
-  holds, a process or an executable of every App, or a filter by name or pid. A read answers those
+  holds, a process or an executable of every App, the App that [started](#starter) each process, or a
+  filter by name, by pid or by what started it. A read answers those
   from the process and coalition rows of the minute files, decoding only the columns of the
   readings asked. Above the second level it finds those minutes through the sources the hour or
   day file lists. The answers have a 32 MiB allowance, and passing it fails the read with a memory

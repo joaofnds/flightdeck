@@ -24,6 +24,8 @@
 //! - `process PID EXECUTABLE [APP_PATH]`: a process the second read. The path of its App's
 //!   bundle is the rest of the line, so it may hold spaces, and a process with none groups by
 //!   its executable's name.
+//! - `started EXECUTABLE [APP_PATH]`: the program that started the process stated last, named as
+//!   `process` names one. A process without it has none the recording knows.
 //! - `usage NAME VALUE`: a reading of the process stated last, by its name in
 //!   `second::PROCESS_READING_NAMES`. A counter's value is its change in the second. A reading
 //!   the process does not state reads zero.
@@ -42,8 +44,8 @@ use crate::machine::{Kind, MACHINE_READINGS, MachineReading};
 use crate::names::WALL_DAY_END;
 use crate::open_file::Programs;
 use crate::second::{
-    Attribution, MachineValue, PROCESS_READING_NAMES, PROCESS_READINGS, ProcessIdentity, Second,
-    SecondProcess, Series, Tick, Usage,
+    Attribution, MachineValue, PROCESS_READING_NAMES, PROCESS_READINGS, PROGRAM_UNREAD,
+    ProcessIdentity, Second, SecondProcess, Series, Tick, Usage,
 };
 
 #[cfg(test)]
@@ -220,6 +222,10 @@ impl Writing {
                 let executable = word(&mut words, statement)?;
                 return self.state_process(pid, executable, rest(line, 3));
             }
+            "started" => {
+                let executable = word(&mut words, statement)?;
+                return self.state_started(executable, rest(line, 2));
+            }
             "usage" => {
                 let name = word(&mut words, statement)?;
                 self.state_usage(name, number(&mut words, statement)?)?;
@@ -336,7 +342,20 @@ impl Writing {
             usage: Usage::read([0; PROCESS_READINGS]),
             attribution: Attribution::App,
         });
+        self.second.starters.push(PROGRAM_UNREAD);
         self.usages_stated = Some(0);
+        Ok(())
+    }
+
+    fn state_started(&mut self, executable: &str, app_path: &str) -> Result<(), String> {
+        let (Some(run), Some(starter)) = (&mut self.run, self.second.starters.last_mut()) else {
+            return Err("started comes before any process of this second".to_owned());
+        };
+        if *starter != PROGRAM_UNREAD {
+            return Err("started is stated twice for this process".to_owned());
+        }
+
+        *starter = run.program(executable, app_path)?;
         Ok(())
     }
 

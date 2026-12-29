@@ -20,6 +20,8 @@ pub(crate) struct HeldMinute {
     pub(crate) labels: Vec<(Series, u64, Vec<u8>)>,
     /// In the order of their identities, which the seconds name them by their places in.
     pub(crate) processes: Vec<(ProcessIdentity, Option<ProgramHeld>)>,
+    /// The program that started each process, in their order.
+    pub(crate) starters: Vec<Option<ProgramHeld>>,
     pub(crate) coalitions: Vec<(u64, Option<ProgramHeld>)>,
     pub(crate) seconds: Vec<HeldSecond>,
 }
@@ -82,6 +84,10 @@ impl HeldMinute {
         for (place, &(_, _, index, _)) in order.iter().enumerate() {
             places[index] = place;
         }
+        let mut starters = vec![None; order.len()];
+        for starter in &tables.starters {
+            starters[places[usize_from_u32(starter.process)]] = program(Some(starter.program));
+        }
         Self {
             header: (
                 tables.run,
@@ -100,6 +106,7 @@ impl HeldMinute {
             processes: (order.into_iter())
                 .map(|(_, program, _, identity)| (identity, program))
                 .collect(),
+            starters,
             coalitions: (tables.coalitions.iter())
                 .map(|coalition| (coalition.id, program(coalition.program)))
                 .collect(),

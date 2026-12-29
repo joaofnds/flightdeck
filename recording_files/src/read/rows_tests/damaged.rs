@@ -20,8 +20,8 @@ const CASES: u64 = 400;
 fn a_question_survives_any_minute_file() {
     // Goal: a recording someone crafted answers a question about its rows with valid readings or
     // a loss, never a panic.
-    // Method: ask for every reading by App, executable and process of a minute file whose every
-    // column was swept through edge values, and of files cut, flipped and mutated at random,
+    // Method: ask for every reading by App, executable, starter and process of a minute file whose
+    // every column was swept through edge values, and of files cut, flipped and mutated at random,
     // through one decoder, as a read takes a recording's minutes.
     let valid = minute_file();
     let mut random = Random(0x6A09);
@@ -34,7 +34,7 @@ fn a_question_survives_any_minute_file() {
     });
     let swept = column_files_swept(&valid, MINUTE_MAGIC);
     let files = random_files.chain(swept.into_iter().map(|(_, bytes)| bytes));
-    let questions = [By::App, By::Executable, By::Process].map(|by| {
+    let questions = [By::App, By::Executable, By::Starter, By::Process].map(|by| {
         let measures: Vec<usize> = (0..MEASURES_ALL).collect();
         Arc::new(Question::new(by, &measures))
     });

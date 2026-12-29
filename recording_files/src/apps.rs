@@ -71,6 +71,8 @@ pub struct AppGrouping {
     pub groups: Vec<GroupEntry>,
     pub process_app: Vec<u32>,
     pub process_group: Vec<u32>,
+    /// The process group of the program that started each process, none where the file names none.
+    pub process_starter: Vec<Option<u32>>,
     pub coalition_app: Vec<Option<u32>>,
     pub coalition_group: Vec<Option<u32>>,
     program_app: Vec<u32>,
@@ -89,6 +91,7 @@ impl AppGrouping {
             groups: Vec::with_capacity(PROGRAMS_MAX + 1),
             process_app: Vec::with_capacity(PROCESS_ROWS_MAX),
             process_group: Vec::with_capacity(PROCESS_ROWS_MAX),
+            process_starter: Vec::with_capacity(PROCESS_ROWS_MAX),
             coalition_app: Vec::with_capacity(COALITION_ROWS_MAX),
             coalition_group: Vec::with_capacity(COALITION_ROWS_MAX),
             program_app: Vec::with_capacity(PROGRAMS_MAX),
@@ -199,6 +202,12 @@ impl AppGrouping {
                 self.process_app.push(ungrouped_app);
                 self.process_group.push(ungrouped_group);
             }
+        }
+        self.process_starter.clear();
+        self.process_starter.resize(tables.processes.len(), None);
+        for starter in &tables.starters {
+            self.process_starter[usize_from_u32(starter.process)] =
+                Some(self.program_group[usize_from_u32(starter.program)]);
         }
     }
 

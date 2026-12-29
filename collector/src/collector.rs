@@ -307,6 +307,15 @@ impl Collector {
         self.coalition_programs.program_of(coalition)
     }
 
+    /// The program that started the process of `identity`, none where the last tick could not say,
+    /// or was read without identities.
+    pub(crate) fn starter(
+        &self,
+        identity: &recording_files::second::ProcessIdentity,
+    ) -> Option<ProgramReference> {
+        (self.coalition_programs).starter_of(identity.pid, identity.unique_id)
+    }
+
     /// The memory of the processes of `coalition` the last tick met and was refused, added up as
     /// the footprints last listed give it. None where they give none of its processes.
     pub(crate) fn coalition_footprint(&self, coalition: u64) -> Option<u64> {
@@ -451,8 +460,10 @@ impl Collector {
         let Some(dictionary) = dictionary else {
             return Err(io::ErrorKind::InvalidInput.into());
         };
-        dictionary.reclaim_with(second, fill, tracker.unread_programs().chain(retained));
-        self.coalition_programs.clear();
+        let unread = tracker.unread_programs().chain(retained);
+        let founders = self.coalition_programs.retained_programs();
+        dictionary.reclaim_with(second, fill, unread.chain(founders));
+        self.coalition_programs.reclaimed();
         Ok(())
     }
 

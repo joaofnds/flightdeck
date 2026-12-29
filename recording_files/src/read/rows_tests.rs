@@ -43,6 +43,7 @@ mod kept;
 mod parts;
 mod processes;
 mod recording;
+mod starters;
 mod written;
 use answer::{Answer, Key, asking, read};
 use recording::{RECORDED, sealed};

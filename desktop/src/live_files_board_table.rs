@@ -93,7 +93,7 @@ impl Opened {
         let ranked = Question::new(self.by(), &table_measures());
         let ranked = match self.by() {
             By::Process => ranked.biggest(),
-            By::App | By::Executable => ranked,
+            By::App | By::Executable | By::Starter => ranked,
         };
         match self {
             Self::App(app) => ranked.of_app(app.clone()),
@@ -123,8 +123,8 @@ impl Opened {
                 || PROCESSES_REFUSED.into(),
                 |process| process_name(process.pid),
             ),
-            (By::App | By::Executable, KeyKind::Ungrouped) => OTHER_PROGRAMS.into(),
-            (By::App | By::Executable, kind) => app_name(kind, &owner.key),
+            (By::App | By::Executable | By::Starter, KeyKind::Ungrouped) => OTHER_PROGRAMS.into(),
+            (By::App | By::Executable | By::Starter, kind) => app_name(kind, &owner.key),
         }
     }
 

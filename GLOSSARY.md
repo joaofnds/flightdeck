@@ -45,6 +45,11 @@ the new image can be later than the `exec`.
 another program in one step (`posix_spawn`). An `exec` starts no new process, so it is not
 a fork.
 
+**What started a process**: the App a process counts for by its start, however many programs lie
+between them, so a compiler that a shell in an editor ran counts for the editor. An App counts for
+itself, and so does a program macOS started on its own. It is the App of the first process of the
+process's resource coalition, and stays the same once that process is gone.
+
 **Super cores and performance cores**: the two CPU core clusters of the M5 Pro. Super
 cores are the faster cluster. macOS names them in `sysctl hw.perflevel0.name` and
 `hw.perflevel1.name`. Older Apple chips call the pair performance and efficiency cores.

@@ -368,6 +368,10 @@ fn in_no_order(second: &mut Second) {
             text: 0..5,
         });
     }
+    second
+        .starters
+        .resize(second.processes.len(), PROGRAM_UNREAD);
+    second.starters[0] = if tick == 59 { 0 } else { PROGRAM_UNREAD };
     for (place, process) in (0_u64..).zip(&second.processes[1..]) {
         let known = process.identity.unique_id;
         second.events.push(SecondEvent {
@@ -660,8 +664,8 @@ fn two_usable_isolated_histories_block_a_repair() {
             assert_eq!(process.sealer.seals_dropped(), 1);
         });
 
-        // Five permanent seal buffers and three lists each for the prefix and one candidate.
-        assert_eq!(peak, 5 + 2 * 3);
+        // Six permanent seal buffers and three lists each for the prefix and one candidate.
+        assert_eq!(peak, 6 + 2 * 3);
         assert!(seal.source.exists());
         assert_eq!(isolated_inodes(&seal), damaged);
     }

@@ -242,21 +242,36 @@ fn new_counted(
         })
         .collect();
     let group_asked = |group: u32| asked[usize_from_u32(group)];
+    let started = |starter: Option<u32>| match question.starter() {
+        Some((kind, key)) => starter.is_some_and(|group| {
+            let group = &grouping.groups[usize_from_u32(group)];
+            let app = &grouping.apps[usize_from_u32(group.app)];
+            (app.kind, slice(text, &app.key)) == (*kind, key.as_slice())
+        }),
+        None => true,
+    };
     let pid = question.pid();
     let processes = (0_u32..)
         .zip(tables.processes.iter().zip(&grouping.process_group))
-        .map(|(number, (process, &group))| {
-            let asked = group_asked(group) && pid.is_none_or(|pid| process.identity.pid == pid);
-            asked.then_some(match question.by() {
+        .zip(&grouping.process_starter)
+        .map(|((number, (process, &group)), &starter)| {
+            let asked = group_asked(group)
+                && started(starter)
+                && pid.is_none_or(|pid| process.identity.pid == pid);
+            asked.then_some(())?;
+            Some(match question.by() {
                 By::App | By::Executable => Counted::Group(group),
+                By::Starter => Counted::Group(starter?),
                 By::Process => Counted::Process(number),
             })
         })
         .collect();
-    // A coalition's totals name none of its processes, so no pid takes them.
+    // A coalition's totals name none of its processes, so no pid takes them, and the program they
+    // count for is the one that started the others.
     let coalitions = (grouping.coalition_group.iter())
         .map(|&group| {
-            let group = group.filter(|&group| group_asked(group) && pid.is_none())?;
+            let asked = |&group: &u32| group_asked(group) && started(Some(group)) && pid.is_none();
+            let group = group.filter(asked)?;
             Some(Counted::Group(group))
         })
         .collect();
@@ -304,7 +319,7 @@ fn new_groups_key(
     let group = &grouping.groups[usize_from_u32(group)];
     let app = &grouping.apps[usize_from_u32(group.app)];
     match question.by() {
-        By::App => (app.kind, slice(text, &app.key).to_vec()),
+        By::App | By::Starter => (app.kind, slice(text, &app.key).to_vec()),
         By::Executable | By::Process => owners_asked_group_key(app.kind, slice(text, &group.name)),
     }
 }

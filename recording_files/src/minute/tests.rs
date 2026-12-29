@@ -301,6 +301,13 @@ reads_back_cases! {
         open_minute_with(12, 3, |offset, second| {
             second.coalitions[0].program = if offset % 3 == 0 { PROGRAM_UNREAD } else { 13 };
         });
+    a_sealed_minute_keeps_what_started_each_process:
+        open_minute_with(12, 5, |offset, second| {
+            // One starts the others through a program no process of the minute runs, and nothing
+            // says who started the last.
+            let first = if offset < 2 { 12 } else { 3 };
+            second.starters.extend([first, 13, 13, 0, PROGRAM_UNREAD]);
+        });
     a_sealed_minute_whose_apps_seconds_take_several_passes_reads_back_as_its_open_file_held_it:
         open_minute_of_many_apps();
     a_sealed_minute_of_every_whole_mac_reading_reads_back_as_its_open_file_held_it:
@@ -341,6 +348,39 @@ fn a_coalition_table_followed_by_another_code_is_refused() {
     // Goal: a reader takes no table that does not end with a whole coalition.
     // Method: write one code too many.
     refuses_coalitions(|codes| codes.push(0));
+}
+
+/// Checks that a minute of three processes, one of which the second program started, is refused
+/// with the codes of what started each of them changed by `edit`.
+fn refuses_starters(edit: impl FnOnce(&mut Vec<u64>)) {
+    let open = open_minute_with(1, 3, |_offset, second| {
+        second.starters.extend([1, PROGRAM_UNREAD, PROGRAM_UNREAD]);
+    });
+    let bytes = minute_with_codes(&sealed(&open), super::ids::STARTERS, |codes| {
+        assert_eq!(codes[..], [2, 0, 0]);
+        edit(codes);
+    });
+    let mut minute = MinuteFile::read(bytes.as_slice()).unwrap();
+
+    let read = minute.decode_whole(bytes.as_slice(), &mut DecodedFile::new());
+
+    assert_eq!(read, Err(ReadError::Refused));
+}
+
+#[test]
+fn a_starter_outside_the_program_table_is_refused() {
+    // Goal: no index of a damaged minute reaches past its program table.
+    // Method: give the starter a program one past the last.
+    refuses_starters(|codes| codes[0] = 4);
+}
+
+#[test]
+fn a_minute_that_says_the_starters_of_fewer_processes_than_it_holds_is_refused() {
+    // Goal: no process takes the starter of another.
+    // Method: leave the last process out.
+    refuses_starters(|codes| {
+        codes.pop();
+    });
 }
 
 #[test]

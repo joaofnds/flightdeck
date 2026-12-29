@@ -392,6 +392,47 @@ fn a_recording_names_the_coalition_of_the_kernel_and_leaves_its_own_to_its_proce
 }
 
 #[test]
+fn a_recording_names_what_started_each_process_before_and_after_a_reclaim() {
+    // Goal: every row of a second says who started its process where the Mac can tell, and
+    // a process counts for the same App as what it starts.
+    // Method: record two ticks of a child of this test with a reclaim between them.
+    let timebase = Timebase::read().unwrap();
+    let child = OwnedChild::spawn(Command::new("/bin/sleep").arg("60"));
+    let pids = [
+        processes::own_pid().unwrap(),
+        child.child.id().cast_signed(),
+    ];
+    let (mut collector, _) = Collector::new_with_identity(timebase).unwrap();
+    let mut readings = SecondFill::new(&collector, pids[0]);
+    let mut second = Second::new();
+
+    let named = [1, 2].map(|tick| {
+        let times = crate::recording::observation_times(timebase).unwrap();
+        collector.read(&mut Meter::default()).unwrap();
+        readings.fill(
+            &mut second,
+            &collector,
+            tick,
+            &times,
+            ProgramReference::number,
+        );
+        collector.reclaim_programs(&second, &readings).unwrap();
+        assert_eq!(second.starters.len(), second.processes.len());
+        let programs = collector.programs().unwrap();
+        pids.map(|pid| {
+            let mut rows = second.processes.iter().zip(&second.starters);
+            let (_, &starter) = rows.find(|(row, _)| row.identity.pid == pid)?;
+            Some(programs.with_program(starter, |program| program.executable_name.to_vec()))
+        })
+    });
+
+    let [[own, started], after] = &named;
+    assert!(own.as_ref().is_some_and(|name| !name.is_empty()));
+    assert_eq!(started, own);
+    assert_eq!(after, &named[0]);
+}
+
+#[test]
 fn a_coalition_is_named_again_after_a_reclaim_gave_its_program_s_number_away() {
     // Goal: a number the dictionary freed never names a coalition again.
     // Method: name launchd's coalition, which holds only launchd and the kernel, then reclaim

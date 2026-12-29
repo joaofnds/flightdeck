@@ -23,7 +23,7 @@ pub(super) struct Request {
     pub(super) rows: usize,
 }
 
-const FLAGS: usize = 10;
+const FLAGS: usize = 11;
 const ROWS: usize = 20;
 /// The device pixels of an Overview plot at the default window.
 const PLOT_PIXELS: u32 = 568;
@@ -37,6 +37,7 @@ struct Words {
     readings: Option<Vec<usize>>,
     by: Option<By>,
     app: Option<(KeyKind, Vec<u8>)>,
+    started_by: Option<(KeyKind, Vec<u8>)>,
     name: Option<String>,
     pid: Option<i32>,
     level: Option<Level>,
@@ -69,6 +70,10 @@ fn arguments_take(given: &mut Words, flag: &OsStr, value: &OsStr) -> Option<()> 
         given.app = Some(app_parsed(value.as_bytes())?);
         return Some(());
     }
+    if flag == "--started-by" {
+        given.started_by = Some(app_parsed(value.as_bytes())?);
+        return Some(());
+    }
 
     let text = value.to_str()?;
     match flag.to_str()? {
@@ -80,6 +85,7 @@ fn arguments_take(given: &mut Words, flag: &OsStr, value: &OsStr) -> Option<()> 
                 "app" => By::App,
                 "executable" => By::Executable,
                 "process" => By::Process,
+                "starter" => By::Starter,
                 _ => return None,
             });
         }
@@ -146,6 +152,9 @@ fn arguments_request(given: Words) -> Option<Request> {
     if let Some(app) = given.app {
         question = question.of_app(app);
     }
+    if let Some(app) = given.started_by {
+        question = question.started_by(app);
+    }
     if let Some(name) = given.name {
         question = question.named(&name);
     }
@@ -166,7 +175,7 @@ fn usage() -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidInput,
         "recording_query --directory PATH --from SEC --to SEC --readings NAME[,NAME...] \
-         --by app|executable|process [--app KIND:KEY] [--name TEXT] [--pid PID] \
-         [--span 1|10|60|600|3600] [--rows COUNT]",
+         --by app|executable|process|starter [--app KIND:KEY] [--started-by KIND:KEY] \
+         [--name TEXT] [--pid PID] [--span 1|10|60|600|3600] [--rows COUNT]",
     )
 }

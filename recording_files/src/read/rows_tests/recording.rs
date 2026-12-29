@@ -44,13 +44,13 @@ const ABSENCES: [Absence; 7] = [
 ];
 
 /// The programs of the runs' dictionary, each by its entry.
-const STEADY_MAIN: u32 = 0;
+pub(super) const STEADY_MAIN: u32 = 0;
 const STEADY_HELPER: u32 = 1;
-const SURGE_MAIN: u32 = 2;
+pub(super) const SURGE_MAIN: u32 = 2;
 const SURGE_NAMED_AS_STEADY: u32 = 3;
 const SHELL: u32 = 4;
 const TOOL: u32 = 5;
-const WINDOW_SERVER: u32 = 6;
+pub(super) const WINDOW_SERVER: u32 = 6;
 const SPECK: u32 = 7;
 
 /// The process that starts another program, one that never does, and one whose program is never
@@ -237,6 +237,7 @@ fn run_record(
     for tick in 1..=RUN_SECONDS {
         if second_fill(&mut second, mac, tick, chance) {
             add(&mut second, tick);
+            (second.starters).resize(second.processes.len(), PROGRAM_UNREAD);
             assert_eq!(process.appender.append(&second, programs), Outcome::Written);
         }
         mac.wait(1);
@@ -275,6 +276,7 @@ fn processes_add(second: &mut Second, tick: u64, chance: &mut Chance) {
             continue;
         }
         let exec = pid == SHELL_PID && tick == TICK_EXEC;
+        second.starters.push(starter_of(pid));
         second.processes.push(SecondProcess {
             identity: ProcessIdentity {
                 pid,
@@ -290,6 +292,16 @@ fn processes_add(second: &mut Second, tick: u64, chance: &mut Chance) {
                 Some(_) => Attribution::App,
             },
         });
+    }
+}
+
+/// The program that started the process of pid `pid`. One App started the shell and what the shell
+/// ran, and nothing says who started the processes whose program was not read.
+pub(super) fn starter_of(pid: i32) -> u32 {
+    match pid {
+        STEADY_PID..=102 | SHELL_PID => STEADY_MAIN,
+        200 | 201 => SURGE_MAIN,
+        _ => PROGRAM_UNREAD,
     }
 }
 

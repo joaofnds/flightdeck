@@ -323,6 +323,9 @@ impl<const PROCESS_ROWS: bool> SecondFill<PROCESS_ROWS> {
             self.event_number = interval.before;
         }
         self.fill_processes(machine.second, &read, tick, &program_number);
+        fill_starters(machine.second, |process| {
+            collector.starter(process).map(&program_number)
+        });
         let readings = &collector.coalitions.readings;
         self.fill_coalitions(machine.second, readings, tick, |coalition| {
             let program = collector.coalition_program(coalition)?;
@@ -2081,6 +2084,15 @@ fn usage_since(
         }
     }
     values
+}
+
+/// Gives each process row of `second` the entry of the program that started it.
+fn fill_starters(second: &mut Second, starter_of: impl Fn(&ProcessIdentity) -> Option<u32>) {
+    assert!(second.starters.is_empty());
+    for process in &second.processes {
+        let starter = starter_of(&process.identity).unwrap_or(PROGRAM_UNREAD);
+        crate::push_without_growing(&mut second.starters, starter);
+    }
 }
 
 /// Whether a process's App takes its changes, by the App rule: `previous` is its read at the
