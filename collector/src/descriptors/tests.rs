@@ -20,9 +20,9 @@ const BOTH: Choices = Choices {
 
 #[test]
 fn erasing_a_snapshot_preserves_its_neighbours() {
-    // Cover an empty slice and unaligned starts and ends.
-    for length in 0..=64 {
-        let mut bytes = [1_u8; 66];
+    // Cover an empty slice, unaligned ends and wipes spanning a page.
+    for length in (0..=64).chain([16_383, 16_384, 16_385]) {
+        let mut bytes = vec![1_u8; length + 2];
 
         erase(&mut bytes[1..=length]);
 
