@@ -1965,6 +1965,37 @@ fn the_range_list_says_what_the_typed_words_mean(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_list_names_the_days_a_recording_holds(cx: &mut TestAppContext) {
+    // Goal: a recording kept for days is looked at by the day without typing a range.
+    // Method: keep readings for five days, four of which the recording holds, and open the list.
+    let mut harness = ControlHarness::setup(cx);
+    let driver = &mut harness.driver;
+    driver.result("settings");
+    for _ in 0..4 {
+        driver.result("retention more");
+    }
+    driver.result("navigate everything");
+    let earlier = Recording::open(&driver.recording).unwrap();
+    append_every_reading_of_apps(&earlier, [2; 16], 172_797, 2);
+    drop(earlier);
+    driver.draw_every_reading_to(172_799 + 4 * 86_400);
+
+    let choices = driver.result("range menu")["choices"].clone();
+
+    let choices = choices.as_array().unwrap();
+    assert_eq!(
+        choices[6..],
+        [
+            json!(["Last 12 hours", "12h"]),
+            json!(["Last day", "1d"]),
+            json!(["Last 3 days", "3d"]),
+            json!(["Whole recording", "all"]),
+        ]
+    );
+    harness.teardown();
+}
+
+#[gpui::test]
 fn the_arrow_keys_choose_a_range_from_the_list(cx: &mut TestAppContext) {
     // Goal: the keyboard alone reaches every range the list names.
     // Method: show five minutes, open the list, move down past it, back over the top to the last

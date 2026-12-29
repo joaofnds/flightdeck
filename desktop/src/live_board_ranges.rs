@@ -15,7 +15,7 @@ use crate::time_range::Range;
 const WIDTH: f32 = 312.0;
 const ROW_HEIGHT: f32 = 30.0;
 /// The ranges the list names, each with the words that ask for it in the field.
-const PRESETS: [(&str, &str, u64); 7] = [
+const PRESETS: [(&str, &str, u64); 10] = [
     ("Last minute", "1m", 60),
     ("Last 5 minutes", "5m", 300),
     ("Last 15 minutes", "15m", 900),
@@ -23,6 +23,9 @@ const PRESETS: [(&str, &str, u64); 7] = [
     ("Last hour", "1h", 3_600),
     ("Last 4 hours", "4h", 14_400),
     ("Last 12 hours", "12h", 43_200),
+    ("Last day", "1d", 86_400),
+    ("Last 3 days", "3d", 3 * 86_400),
+    ("Last 7 days", "7d", 7 * 86_400),
 ];
 
 /// What the open list offers for the words in its field.
