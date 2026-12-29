@@ -156,9 +156,6 @@ impl LiveDashboard {
         let picked = part == self.board.part;
         let name = part.name();
         let panel = self.board_panel(part.chart());
-        let reading = self.simple_part_text(part);
-        let label = format!("{name}, {reading}");
-        let shown = reading.clone();
         let plot = size(
             mini_width(cell),
             cell.height - px(PART_HEADING + PART_PADDING),
@@ -169,6 +166,10 @@ impl LiveDashboard {
                 let corner = point(px(PART_PADDING), px(PART_HEADING));
                 self.mini_chart(panel, gpui::Bounds::new(corner, plot), cx)
             });
+        // The chart is laid out by now, whose axis says whether programs asked for more than fits.
+        let reading = self.simple_part_text(part);
+        let label = format!("{name}, {reading}");
+        let shown = reading.clone();
 
         div()
             .id(name)
@@ -209,6 +210,16 @@ impl LiveDashboard {
         }
         let format = format_of(part);
         let index = self.chart_inspection_index(panel);
+        if let Some(installed) = self.board_passed(panel) {
+            let asked = Self::board_asked(panel, |line| self.board_value(panel, line, index));
+            return asked.map_or_else(
+                || "–".into(),
+                |asked| {
+                    let format = self.board_chart_format(panel);
+                    format.whole(Some(asked), Some(installed))
+                },
+            );
+        }
         let value = match part {
             // What came in and what went out, which the chart draws apart.
             Part::Network => (0..panel.lines.len())

@@ -135,6 +135,12 @@ impl BoardPlot {
         }
     }
 
+    /// All the Mac has of what the chart draws, where an axis of `scale` reaches past it.
+    pub(crate) fn installed_within(&self, scale: Scale) -> Option<f32> {
+        self.installed
+            .filter(|installed| *installed < scale.maximum)
+    }
+
     /// Labels each step of `scale`, for a plot tall enough to tell them apart.
     pub(crate) fn label_steps(&self, scale: &mut Scale) {
         scale.step = self.within_all(self.limit(scale.maximum)).step;

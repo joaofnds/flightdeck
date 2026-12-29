@@ -10,7 +10,7 @@ use super::board::{self, BoardForm};
 use super::trace::Bend;
 use super::{
     CURVE_WIDTH_MIN, CurveLook, CurveReading, Panel, ReadingClock, RunPoint, Scale, line_curves,
-    panel_clock, prepare_lines, window_fraction,
+    panel_clock, prepare_lines, stacked, window_fraction,
 };
 use crate::chart_axes;
 use crate::live_board::MODULE_PADDING;
@@ -222,6 +222,9 @@ impl Content {
                 if look == Look::Tall {
                     panel.board.label_steps(&mut scale);
                 }
+                if panel.board.installed_within(scale).is_some() {
+                    whole_raised(panel, &mut content.traces);
+                }
                 content.scale = Some(scale);
             }
             BoardForm::States(rows) => {
@@ -389,6 +392,27 @@ fn traces(panel: &Panel, strip: Strip) -> Vec<Trace> {
         line_index += 1;
     });
     traces
+}
+
+/// Has the line the stack `panel` ends at run along the top of its layers. Under them it would
+/// cross the graph at a height nothing there explains, once they pass all the Mac has.
+fn whole_raised(panel: &Panel, traces: &mut [Trace]) {
+    let whole = panel.lines.len().strict_sub(1);
+    if panel.stack != Some(true) || stacked(panel, &panel.lines[whole]) {
+        return;
+    }
+
+    let whole_first = traces.partition_point(|trace| trace.line < whole);
+    let (layers, wholes) = traces.split_at_mut(whole_first);
+    let highest = layers.iter().filter(|trace| trace.line + 1 == whole);
+    let highest: Vec<Dot> = highest
+        .flat_map(|trace| trace.dots.iter().copied())
+        .collect();
+    for dot in wholes.iter_mut().flat_map(|trace| &mut trace.dots) {
+        let at = highest.partition_point(|layer| layer.end < dot.end);
+        let layer = highest.get(at).filter(|layer| layer.end == dot.end);
+        dot.top = layer.map_or(dot.top, |layer| dot.top.max(layer.top));
+    }
 }
 
 /// The points of `curve` that end within `wanted`, and the two on either side of them, which bend

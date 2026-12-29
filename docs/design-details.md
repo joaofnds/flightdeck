@@ -14,7 +14,8 @@ This document holds the rules they came down to. Check a page you build or chang
 - Say how long a peak lasted. "Up to 814 MB/s" beside a graph that ends at 400 looks like a mistake,
   and "in its busiest second" does not.
 - Never call a mean of minutes a highest, and never say "every" of a list that keeps the busiest.
-- Say of how much where the Mac has an end, as in "22 of 48 GB", and let no axis pass that end.
+- Say of how much where the Mac has an end, as in "22 of 48 GB", and let no axis pass that end,
+  except where programs asked for more memory than there is. Mark the end there, and say by how much.
 - Say a unit once where readings share it, such as over a column or at the end of an axis.
 - Keep zeros and dashes quiet, so that the readings stand out.
 

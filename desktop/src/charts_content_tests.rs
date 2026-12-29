@@ -171,3 +171,29 @@ fn each_second_with_a_label_has_a_line_down_the_plot() {
             .is_empty()
     );
 }
+
+#[test]
+fn the_line_of_the_whole_runs_along_layers_that_pass_what_the_mac_has() {
+    // Goal: the white line never crosses the layers at a height nothing explains, and where they
+    // stay within what the Mac has, it gives the Mac's own reading. Method: stack two layers under
+    // a whole of 40, of 48 there are, the highest of which passes both or neither.
+    let line_top = |layer: f32| {
+        let of = |value: f32| vec![value; 60];
+        let mut panel = panel_of(&serde_json::json!({
+            "id": "memory", "title": "Memory", "unit": "GB", "stack": true,
+            "lines": [
+                {"name": "Surge", "color": "#4080c0", "values": of(layer)},
+                {"name": "Steady", "color": "#c08040", "values": of(10.0)},
+                {"name": "Whole Mac", "color": "#ffffff", "values": of(40.0), "stack": false},
+            ],
+        }));
+        panel.board.top_min = 48.0;
+        panel.board.installed = Some(48.0);
+        let content = minute(&panel, Look::Page);
+        let whole = content.traces.iter().find(|trace| trace.line == 2).unwrap();
+        whole.dots[0].top
+    };
+
+    assert!((line_top(20.0) - 40.0).abs() < f32::EPSILON);
+    assert!((line_top(45.0) - 55.0).abs() < f32::EPSILON);
+}

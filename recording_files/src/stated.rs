@@ -6,6 +6,8 @@
 //!
 //! - `cpus SUPER PERFORMANCE`: the logical CPUs of the chip's two performance levels, which the
 //!   facts of each run that begins after it name. Without it a run's facts name no level.
+//! - `memory BYTES`: the memory the Mac has, which the facts of each run that begins after it name.
+//!   Without it a run's facts name none.
 //! - `run`: the seconds after it are another run's, as after a collector restart. The first
 //!   second begins the first run without it.
 //! - `second WALL_SECOND`: begins a second. A run's seconds follow one another a second apart,
@@ -117,6 +119,7 @@ pub struct Writing {
     /// What tells this text's runs from those of any other text in the recording.
     session: u128,
     cpus: Option<[u32; 2]>,
+    memory_bytes: Option<u64>,
     run: Option<RunWriting>,
     runs: u8,
     second: Second,
@@ -158,6 +161,7 @@ impl Writing {
             recording,
             session,
             cpus: None,
+            memory_bytes: None,
             run: None,
             runs: 0,
             second: Second::new(),
@@ -192,6 +196,7 @@ impl Writing {
                 ];
                 self.cpus = Some(cpus);
             }
+            "memory" => self.memory_bytes = Some(number(&mut words, statement)?),
             "run" => {
                 self.second_end()?;
                 self.run_end();
@@ -472,6 +477,7 @@ impl Writing {
                     },
                 ]
             }),
+            memory_bytes: self.memory_bytes,
             ..Facts::default()
         };
         let mut encoded = [0; FACTS_BYTES_MAX];

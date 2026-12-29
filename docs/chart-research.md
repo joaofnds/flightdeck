@@ -797,6 +797,15 @@ things follow, the last two by inference:
      moved to swap, and the Mac's reading only what is in RAM, so the Apps can hold more than the
      Mac has. Their sum was above the Mac's in 879 of 900 seconds of a busy quarter hour, and once
      read 77 of 48 GB.
+   - Where the layers of the Memory graph pass all the memory the Mac has, the graph says so, as the
+     owner agreed on 2026-12-29 ("agree") to a prototype. The heading reads "69 GB asked for, 21 GB
+     more than fits", a dashed line reads "All 48 GB", the white line runs along the top of the
+     layers, and the last row of the hover card is "Asked for". This is the one graph whose top line
+     and heading are not the Mac's own reading. That reading stays under 48 GB however much programs
+     ask for, so with it a program that had taken 47 GB showed as a Mac with 40 of 48 GB in use. The
+     Data table and the sentences of Simple keep the Mac's own reading. The graph takes this form
+     only while its axis passes the memory the Mac has, so a range in which everything fitted looks as
+     it did.
    - One App or process can be singled out by a press on its name. Every chart by App then draws it
      alone, in its color and to its own scale, and its heading reads it instead of the Mac. It was
      drawn at first as the lowest layer with all the others in gray over it, at the whole Mac's

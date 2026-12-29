@@ -39,10 +39,13 @@ use crate::live_projection::BOARD_PANELS_MAX;
 use crate::live_simple::Part;
 use crate::time_range::Range;
 
+#[path = "live_board_asked.rs"]
+mod asked;
 #[path = "live_board_key.rs"]
 mod board_key;
 #[path = "live_board_rows.rs"]
 mod board_rows;
+use asked::ASKED_FOR;
 pub(super) use board_key::swatch_area;
 use board_key::{KeyText, Swatch, named_reading, swatch_of};
 use board_rows::{Row, card_rows, key_rows};
@@ -414,22 +417,30 @@ impl LiveDashboard {
         let look = if tall { Look::Tall } else { Look::Page };
         let marked = self.chart_look(panel, look, cx);
         let ChartLook { index, cursor, .. } = marked;
-        let mut text = self.board_chart_text(panel, index);
-        let mut frame = frame(module, self.board_keyed_frame(panel), text.facts.is_some());
+        let facts = self.board_facts_shown(panel);
+        let mut frame = frame(module, self.board_keyed_frame(panel), facts);
         if self.board_row_keyed(&panel.id) {
             frame = frame.level_with_key_row();
         }
-        let levels = self.board_levels_beside((panel, frame.plot), index);
-        if !levels.is_empty() {
-            text.reading = None;
-        }
-
         let (plot, placed) = self.plots.plot(&Shown {
             panel: Rc::clone(panel),
             look,
             size: frame.plot.size,
         });
+        // The heading says of the plot's axis whether it reaches past all the Mac has.
+        let mut text = self.board_chart_text(panel, index);
+        let levels = self.board_levels_beside((panel, frame.plot), index);
+        if !levels.is_empty() {
+            text.reading = None;
+        }
+        if let Some(asked) = self
+            .board_asked_text(panel, index)
+            .filter(|_| text.reading.is_some())
+        {
+            text.reading = Some(asked.within(|words| reading_fits(panel, words, module.width)));
+        }
         let area = charts::plot_area(frame.plot);
+        let mark = self.board_installed_mark(panel, frame.plot - area.origin);
         let chart = div()
             .absolute()
             .left(area.left())
@@ -437,6 +448,7 @@ impl LiveDashboard {
             .w(area.size.width)
             .h(area.size.height)
             .child(plot)
+            .children(mark)
             .child(chart_marks(marked, self.chart_hover.clone()))
             .children(self.board_tooltip((panel, placed.plot()), (index, cursor), cx));
         // A chart being arranged is not read, so neither the pointer nor the keyboard stops at it.
@@ -646,7 +658,7 @@ impl LiveDashboard {
             keys,
             facts: self
                 .board_chart_facts(self.board_graph(&panel.id))
-                .filter(|_| !self.simple_shown())
+                .filter(|_| self.board_facts_shown(panel))
                 .map(|mut facts| {
                     if keyed == Keyed::Singled {
                         // A graph of one App doesn't draw what they are of.
@@ -661,6 +673,11 @@ impl LiveDashboard {
         }
     }
 
+    /// Whether a row of facts stands under the plot of `panel`.
+    fn board_facts_shown(&self, panel: &Panel) -> bool {
+        !self.board_graph(&panel.id).facts.is_empty() && !self.simple_shown()
+    }
+
     /// The one reading beside the title of `panel` at its point `index`, none where each of its
     /// lines has its own.
     fn board_chart_text_reading(&self, panel: &Panel, index: Option<usize>) -> Option<String> {
@@ -671,6 +688,12 @@ impl LiveDashboard {
             return None; // The plot says why it is empty.
         }
 
+        let asked = self
+            .board_asked_text(panel, index)
+            .filter(|_| !(let_go && keyed(panel) == Keyed::Singled));
+        if let Some(asked) = asked {
+            return Some(asked.whole());
+        }
         match keyed(panel) {
             Keyed::Singled if let_go => Some(SPLIT_LET_GO.into()),
             Keyed::Stacked(_) if let_go && value(panel.lines.len() - 1).is_none() => {
@@ -887,18 +910,41 @@ impl LiveDashboard {
     ) -> Vec<TooltipRow> {
         let format = self.board_chart_format(panel);
         let listed = self.board_tooltip_listed((panel, plot), index, cx);
+        // Where a stack ends at what its layers add up to, so does the row of its end.
+        let passed = self.board_passed(panel).is_some();
+        let ends = |line| passed && line + 1 == panel.lines.len();
+        let read = |line: usize| self.chart_line_shown(panel, line, index).0;
+        let read = |line: usize| {
+            if ends(line) {
+                Self::board_asked(panel, read)
+            } else {
+                read(line)
+            }
+        };
         let rows = listed.into_iter().map(|row| {
-            let value = row.reading(|line| self.chart_line_shown(panel, line, index).0);
+            let value = row.reading(read);
             let reading = if self.board_absent(panel, row.line, index) {
                 NOT_RUNNING.into()
             } else {
                 line_state(panel, row.line, value).unwrap_or_else(|| format.in_column(value))
             };
             let average = |line| self.board_tooltip_average((panel, line), second);
-            let mean = row.reading(|line| average(line).map(|read| read.mean));
+            let mean_of = |line: usize| average(line).map(|read| read.mean);
+            let mean = row.reading(|line| {
+                if ends(line) {
+                    Self::board_asked(panel, mean_of)
+                } else {
+                    mean_of(line)
+                }
+            });
             let average = average(row.line).zip(mean);
             let average = average.map(|(read, mean)| (read.seconds, format.in_column(Some(mean))));
             TooltipRow {
+                name: if ends(row.line) {
+                    ASKED_FOR.into()
+                } else {
+                    panel.lines[row.line].name.clone()
+                },
                 row,
                 value,
                 reading,
@@ -916,8 +962,7 @@ impl LiveDashboard {
         let index = self.chart_inspection_index(panel);
         let at = (index, self.reading_target()?.second);
         let rows = self.board_tooltip_rows((panel, plot), at, cx);
-        let named =
-            |row: &TooltipRow| format!("{} {}", panel.lines[row.row.line].name, row.reading);
+        let named = |row: &TooltipRow| format!("{} {}", row.name, row.reading);
         Some(rows.iter().map(named).collect())
     }
 
@@ -1197,6 +1242,7 @@ fn tooltip_line(panel: &Panel) -> Option<usize> {
 /// A row of a chart as its tooltip lists it.
 struct TooltipRow {
     row: Row,
+    name: String,
     value: Option<f32>,
     /// What the second under the pointer read.
     reading: String,
@@ -1214,7 +1260,7 @@ fn tooltip_averages_title(rows: &[TooltipRow]) -> Option<String> {
 /// A tooltip's `row` of `panel`, with room for its average where the tooltip gives averages. They
 /// stand quieter, since the second's own readings are what the tooltip is of.
 fn tooltip_row(panel: &Panel, row: TooltipRow, averages_given: bool) -> Div {
-    let series = &panel.lines[row.row.line];
+    let name = &row.name;
     let color = line_color(panel, row.row.line, row.value);
     let swatch = if row.row.sums() {
         Swatch::Several
@@ -1222,12 +1268,9 @@ fn tooltip_row(panel: &Panel, row: TooltipRow, averages_given: bool) -> Div {
         swatch_of(keyed(panel))
     };
     let reading = &row.reading;
-    let selector = format!("chart-tooltip-row:{}:{}:{reading}", panel.id, series.name);
+    let selector = format!("chart-tooltip-row:{}:{name}:{reading}", panel.id);
     let average = row.average.map(|(_, average)| {
-        let selector = format!(
-            "chart-tooltip-average:{}:{}:{average}",
-            panel.id, series.name
-        );
+        let selector = format!("chart-tooltip-average:{}:{name}:{average}", panel.id);
         div().debug_selector(move || selector).child(average)
     });
     let beside = averages_given.then(|| {
@@ -1238,7 +1281,7 @@ fn tooltip_row(panel: &Panel, row: TooltipRow, averages_given: bool) -> Div {
             .text_color(rgb(ink::LABEL))
             .children(average)
     });
-    named_reading((&series.name, color, swatch), row.reading)
+    named_reading((name, color, swatch), row.reading)
         .debug_selector(move || selector)
         .h(px(20.0))
         .children(beside)
@@ -1377,6 +1420,12 @@ fn board_heading(
             .group_hover(MODULE_GROUP, Styled::visible)
             .children(averages),
     )
+}
+
+/// Whether `reading` stands whole beside the title of `panel` in a module `width` wide.
+fn reading_fits(panel: &Panel, reading: &str, width: Pixels) -> bool {
+    let taken = text_width(&panel.title, TITLE_SIZE) + text_width(reading, READING_SIZE);
+    taken + HEADING_GAP + 2.0 * MODULE_PADDING <= f32::from(width)
 }
 
 /// Whether `note` stands beside the title and the reading of `panel` in a module `width` wide. It

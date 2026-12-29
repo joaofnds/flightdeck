@@ -15,6 +15,8 @@ use crate::live_dashboards::EVERYTHING_ROUTE;
 use crate::live_projection::TableList;
 use crate::live_projection::files_projection::tests::{appender_start, recording_path};
 
+#[path = "live_board_asked_input_tests.rs"]
+mod asked;
 #[path = "live_board_between_tests.rs"]
 mod between;
 #[path = "live_board_condense_tests.rs"]
