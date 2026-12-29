@@ -51,6 +51,8 @@ impl LiveDashboard {
             "hover_card_unit": card_unit,
             "hover_averages": self.board_tooltip_averages_shown(cx),
             "hover_highest": self.board_tooltip_highest_shown(),
+            "explained": crate::live_purpose::view::card_shown(cx)
+                .map(|[name, says]| json!({"name": name, "says": says})),
             "selecting": self.drag.as_ref().and_then(|drag| self.drag_words(&drag.chart)),
             "board": board,
             "table": self.page_report_table(),

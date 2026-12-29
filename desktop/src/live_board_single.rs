@@ -14,6 +14,7 @@ use crate::live_controls::{Ground, Lit};
 use crate::live_dashboards::EVERYTHING_ROUTE;
 use crate::live_graphs::Graphs;
 use crate::live_projection::AppKeyed;
+use crate::live_purpose::view::Explained;
 
 /// How far the ground of a pressable name reaches past what it names, to each side.
 pub(crate) const PRESS_OUTSET: f32 = 4.0;
@@ -130,13 +131,15 @@ impl LiveDashboard {
         (id, name, app): (String, &str, Option<AppKeyed>),
         cx: &Context<Self>,
     ) -> gpui::AnyElement {
-        let singles = !self.simple_shown() && self.edit().is_none();
-        let Some(app) = app.filter(|_| singles) else {
+        let Some(app) = app else {
             return named.into_any_element();
         };
+        let named = named.id(gpui::SharedString::from(id)).explained(&app);
+        if self.simple_shown() || self.edit().is_some() {
+            return named.into_any_element();
+        }
         // The table's rows do the same from the keyboard, so these stay out of its way.
         named
-            .id(gpui::SharedString::from(id))
             .role(gpui::Role::Button)
             .aria_label(format!("Only {name} in the graphs"))
             .mx(px(-PRESS_OUTSET))

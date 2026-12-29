@@ -27,6 +27,8 @@ mod edit;
 mod happened;
 #[path = "live_lasting_input_tests.rs"]
 mod lasting;
+#[path = "live_purpose_input_tests.rs"]
+mod purpose;
 #[path = "live_repeats_input_tests.rs"]
 mod repeats;
 #[path = "live_simple_input_tests.rs"]

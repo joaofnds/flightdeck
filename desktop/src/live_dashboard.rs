@@ -974,6 +974,8 @@ impl Render for LiveDashboard {
         // them.
         #[cfg(feature = "automation")]
         self.measure_resume_frame(window, cx);
+        #[cfg(feature = "automation")]
+        crate::live_purpose::view::frame_begins(cx);
         self.charts_begin_frame(window, cx);
         self.renders += 1;
         self.files_chart_rendered(SystemTime::now());

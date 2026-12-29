@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use gpui::{Modifiers, TestAppContext};
+use model::programs::Program;
 use num_traits::ToPrimitive;
 use recording_files::lifecycle::{Outcome, Recording};
 use recording_files::second::Second;
@@ -24,6 +25,11 @@ use crate::live_simple::{Part, SIMPLE_ROUTE, Spoken};
 /// The six seconds from `MORNING`, the fourth missed, of a Mac whose two cores are busy, one and
 /// a half of them with Steady's work.
 fn busy_recording(label: &str) -> PathBuf {
+    busy_recording_of(label, two_apps)
+}
+
+/// The same with Steady's work done by program 0 of `programs`.
+pub(super) fn busy_recording_of(label: &str, programs: fn(u32) -> Program<'static>) -> PathBuf {
     let path = recording_path(label);
     let recording = Recording::open(&path).unwrap();
     let mut appender = appender_start(&recording, [1; 16]);
@@ -41,7 +47,7 @@ fn busy_recording(label: &str) -> PathBuf {
         second
             .processes
             .push(process(0, SECOND_NS + SECOND_NS / 2, 1 << 30));
-        assert_eq!(appender.append(&second, two_apps), Outcome::Written);
+        assert_eq!(appender.append(&second, programs), Outcome::Written);
     }
     appender.close();
     path
@@ -50,6 +56,11 @@ fn busy_recording(label: &str) -> PathBuf {
 /// The six seconds from `MORNING` of a Mac whose two cores are busy with Steady's two programs, one
 /// with twice the work of the other, and in the fifth with Surge, whose one program did more.
 fn programs_recording(label: &str) -> PathBuf {
+    programs_recording_of(label, steady_groups)
+}
+
+/// The same with programs 0, 1 and 2 of `programs`.
+pub(super) fn programs_recording_of(label: &str, programs: fn(u32) -> Program<'static>) -> PathBuf {
     let path = recording_path(label);
     let recording = Recording::open(&path).unwrap();
     let mut appender = appender_start(&recording, [1; 16]);
@@ -69,7 +80,7 @@ fn programs_recording(label: &str) -> PathBuf {
         for (program, cpu_ns) in works {
             second.processes.push(process(program, cpu_ns, 1 << 30));
         }
-        assert_eq!(appender.append(&second, steady_groups), Outcome::Written);
+        assert_eq!(appender.append(&second, programs), Outcome::Written);
     }
     appender.close();
     path
@@ -121,7 +132,7 @@ impl Board {
         Self::open_simple_on(cx, busy_recording(label))
     }
 
-    fn open_simple_on(cx: &mut TestAppContext, path: PathBuf) -> Self {
+    pub(super) fn open_simple_on(cx: &mut TestAppContext, path: PathBuf) -> Self {
         let (page, mut context) = window_from_files_on(cx, SIMPLE_ROUTE, path, MORNING + 6);
         page.update(&mut context, |page, cx| {
             page.set_range(crate::time_range::Range::Last(6), cx);
@@ -147,7 +158,7 @@ impl Board {
         self.spoken().headline
     }
 
-    fn spoken(&self) -> Spoken {
+    pub(super) fn spoken(&self) -> Spoken {
         self.page
             .read_with(&self.context, |page, _| page.simple_spoken().unwrap())
     }

@@ -65,6 +65,7 @@ fn readings(lines: Vec<Heard>) -> Readings {
         verdict: None,
         fans: None,
         busy: None,
+        purpose: None,
         program: None,
     }
 }

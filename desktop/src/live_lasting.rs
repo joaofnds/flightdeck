@@ -4,12 +4,12 @@
 use std::ops::Range;
 
 use num_traits::ToPrimitive;
-use recording_files::apps::KeyKind;
 
 use crate::chart_axes::since_text;
 use crate::charts::facts::LineStretch;
 use crate::live_board_format::Format;
 use crate::live_projection::{AppKeyed, app_name};
+use crate::live_purpose::{Purpose, purpose};
 use crate::live_week::{DAY, Did, HOUR, MINUTE, Week};
 
 /// The least recorded minutes something lasts, which is longer than most work a person waits for.
@@ -297,22 +297,8 @@ impl Outgrowing {
         let mut sentences = vec![format!(
             "It holds {held}, {beyond} all other programs hold together."
         )];
-        sentences.extend(explained(&self.lasting.app).map(str::to_owned));
+        sentences.extend(purpose(&self.lasting.app).map(Purpose::sentence));
         sentences
-    }
-}
-
-/// What a program of macOS is for, none of one this app does not know.
-fn explained((kind, key): &AppKeyed) -> Option<&'static str> {
-    if *kind != KeyKind::Executable {
-        return None;
-    }
-    match key.as_slice() {
-        b"WindowServer" => Some("It is the part of macOS that draws every window."),
-        b"coreaudiod" => Some("It is the part of macOS that plays and records sound."),
-        b"fseventsd" => Some("It is the part of macOS that tells programs when files change."),
-        b"mds" | b"mds_stores" => Some("It is the part of macOS that keeps Spotlight's index."),
-        _ => None,
     }
 }
 

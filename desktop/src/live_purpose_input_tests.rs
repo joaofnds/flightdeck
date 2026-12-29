@@ -1,0 +1,131 @@
+//! What a page says a program is, in its words and under the pointer.
+use std::path::PathBuf;
+use std::time::Duration;
+
+use gpui::TestAppContext;
+use model::programs::Program;
+
+use super::super::recordings::steady_groups;
+use super::Board;
+use super::simple::{busy_recording_of, programs_recording_of};
+#[cfg(feature = "automation")]
+use crate::live_purpose::view::card_shown;
+
+/// Longer than the pointer rests on a name before its card comes.
+const REST: Duration = Duration::from_millis(600);
+
+fn node(_: u32) -> Program<'static> {
+    Program {
+        executable_name: b"node",
+        app_path: None,
+    }
+}
+
+/// The six seconds from `MORNING` of a Mac most of whose work `node` does.
+fn node_recording(label: &str) -> PathBuf {
+    busy_recording_of(label, node)
+}
+
+impl Board {
+    fn rest_on(&mut self, selector: &'static str) {
+        let place = self.context.debug_bounds(selector).unwrap().center();
+        self.move_to(place);
+        self.context.executor().advance_clock(REST);
+        self.context.run_until_parked();
+    }
+}
+
+#[gpui::test]
+fn the_simple_page_says_what_the_program_it_names_is(cx: &mut TestAppContext) {
+    // Goal: a strange name is explained beside it. Method: a Mac on which node leads.
+    let board = Board::open_simple_on(cx, node_recording("purpose-simple"));
+
+    let spoken = board.spoken();
+
+    assert_eq!(
+        spoken.headline,
+        "node did 75% of the processor's work in the last 6 seconds"
+    );
+    assert_eq!(spoken.lines[0], ["It runs programs written in JavaScript."]);
+    board.close();
+}
+
+#[gpui::test]
+fn resting_on_a_name_says_what_the_program_is(cx: &mut TestAppContext) {
+    // Goal: a name in the list leads to what it is once the pointer stays on it, and not as it
+    // passes. Method: pass over the row, rest on it, and leave it.
+    let mut board = Board::open_on(cx, node_recording("purpose-row"));
+
+    let row = board.context.debug_bounds("board-app:node").unwrap();
+    board.move_to(row.center());
+    assert!(!board.shows("purpose:node"));
+
+    board.rest_on("board-app:node");
+    assert!(board.shows("purpose:node"));
+
+    board.move_to(gpui::point(gpui::px(1.0), gpui::px(1.0)));
+    assert!(!board.shows("purpose:node"));
+    board.close();
+}
+
+#[cfg(feature = "automation")]
+#[gpui::test]
+fn a_command_reads_the_card_while_it_shows(cx: &mut TestAppContext) {
+    // Goal: a check reads what the card says, and never what one said that is gone. Method: ask
+    // for it while the pointer rests on a name, and once it left.
+    let mut board = Board::open_on(cx, node_recording("purpose-command"));
+
+    board.rest_on("board-app:node");
+    let shown = board.context.update(|_, cx| card_shown(cx));
+    board.move_to(gpui::point(gpui::px(1.0), gpui::px(1.0)));
+    let left = board.context.update(|_, cx| card_shown(cx));
+
+    let says = ["node", "Runs programs written in JavaScript."].map(str::to_owned);
+    assert_eq!((shown, left), (Some(says), None));
+    board.close();
+}
+
+#[gpui::test]
+fn resting_on_a_name_of_the_simple_page_says_what_the_program_is(cx: &mut TestAppContext) {
+    // Goal: the page people open first explains the names it splits the work into, though a press
+    // on one does nothing there. Method: rest on the name beside its band.
+    let mut board = Board::open_simple_on(cx, node_recording("purpose-flow"));
+
+    board.rest_on("flow:node:75%");
+
+    assert!(board.shows("purpose:node"));
+    board.close();
+}
+
+/// The programs of the tests' Mac, Steady's second one `node`.
+fn node_inside(program: u32) -> Program<'static> {
+    let mut run = steady_groups(program);
+    if program == 1 {
+        run.executable_name = b"node";
+    }
+    run
+}
+
+#[gpui::test]
+fn resting_on_a_program_inside_an_app_says_what_the_program_is(cx: &mut TestAppContext) {
+    // Goal: the App that leads is split into programs whose names say little, so each of those is
+    // explained as well. Method: rest on `node` where it did most of Steady's work.
+    let path = programs_recording_of("purpose-inside", node_inside);
+    let mut board = Board::open_simple_on(cx, path);
+
+    board.rest_on("flow:node:20%");
+
+    assert!(board.shows("purpose:node"));
+    board.close();
+}
+
+#[gpui::test]
+fn resting_on_a_program_nobody_described_shows_no_card(cx: &mut TestAppContext) {
+    // Goal: no empty card covers the list. Method: rest on an App of the user's own.
+    let mut board = Board::open(cx, "purpose-unknown");
+
+    board.rest_on("board-app:Steady");
+
+    assert!(!board.shows("purpose:Steady"));
+    board.close();
+}

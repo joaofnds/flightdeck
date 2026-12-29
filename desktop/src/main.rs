@@ -36,6 +36,7 @@ mod live_minutes;
 mod live_notices;
 mod live_plot;
 mod live_projection;
+mod live_purpose;
 mod live_range;
 mod live_range_menu;
 mod live_repeats;

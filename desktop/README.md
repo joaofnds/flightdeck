@@ -236,6 +236,9 @@ Data table before opening the process search.
 `table PANEL_ID` opens a graph's Data table, as a press on the graph's title does, and `table none`
 closes it. Over the open table `hold-highest ROW_NAME` holds the second the row's highest reading
 was read at.
+`move X Y` moves the pointer to a point of the window. Half a second after it came to rest on the
+name of an App or a program this app can describe, `page` answers the card that shows there under
+`explained`, the `name` and what the card `says` of it. It is null while no such card shows.
 `hover PANEL_ID SECOND [HEIGHT_PERCENT]` moves the pointer over that second of the chart, that far
 up its plot or halfway. `page` answers the rows of the hover card under `hover_card`, from the top
 down, and the first is what the pointer lies on, under `hover_card_when` the time they were read at,

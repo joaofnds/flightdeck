@@ -20,6 +20,7 @@ use crate::live_chart_view::lasting_view::dot;
 use crate::live_controls::whole_parts;
 use crate::live_dashboard::{LiveDashboard, STRIP_HEIGHT};
 use crate::live_plot::{Look, Shown};
+use crate::live_purpose::purpose;
 use crate::live_simple::{
     self, Fans, Heard, Part, Readings, SIMPLE_ROUTE, Spoken, When, format_of,
 };
@@ -378,9 +379,12 @@ impl LiveDashboard {
             .filter(|_| self.board.part == part)
             .and_then(|programs| programs.parts.first().filter(|_| programs.parts.len() > 1))
             .cloned();
+        let lines = self.simple_heard(panel, &when);
+        let leader = live_simple::leader(&lines).and_then(|name| self.flow_app(part, name));
         Some(Readings {
             program,
-            lines: self.simple_heard(panel, &when),
+            purpose: leader.as_ref().and_then(purpose),
+            lines,
             when,
             all,
             verdict,

@@ -35,6 +35,7 @@ use crate::live_let_go::{PROCESSES_LET_GO, processes_kept_since};
 use crate::live_projection::{
     AppKeyed, BoardApp, BoardTable, Opened, TableList, TableListed, owner_name,
 };
+use crate::live_purpose::view::Explained;
 use crate::live_simple::flow::tint;
 use crate::native_input::{Field, TextInput};
 
@@ -677,6 +678,7 @@ impl LiveDashboard {
                     .as_ref()
                     .map(|opens| self.board_table_chevron(opens, look.owner, cx));
                 let drawn = board_table_row(&look, chevron, (meter, biggest), widths).id(id);
+                let drawn = drawn.explained(&look.owner.key);
                 Some(if row.shows == Shows::App {
                     self.board_table_single(look.owner, drawn, cx)
                 } else if let Some(opens) = opens {

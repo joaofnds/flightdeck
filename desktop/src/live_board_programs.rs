@@ -1,6 +1,7 @@
 //! The programs of the App that leads one of a board's charts, which Where it went splits that App
 //! into. The charts' own read takes them, since the reader keeps each file it decoded for one
 //! selection, so a read of them alone would decode every file twice.
+use std::collections::BTreeMap;
 use std::ops::Range;
 
 use num_traits::ToPrimitive;
@@ -33,6 +34,8 @@ pub(crate) struct Programs {
     pub(crate) app: Option<AppKeyed>,
     /// Each program and its part of the App's reading, the largest first.
     pub(crate) parts: Vec<(String, f32)>,
+    /// The key of each program by the name it has in `parts`.
+    keys: BTreeMap<String, AppKeyed>,
 }
 
 /// The programs a board has: those of the range stay while the page shows a second in it, so they
@@ -100,12 +103,14 @@ impl ProgramsAsked {
 impl Programs {
     fn of(asked: ProgramsAsked, app: AppKeyed, ranked: &RankedOwners) -> Self {
         let name = app_name(app.0, &app.1);
+        let mut keys = BTreeMap::new();
         let sums = ranked.ranked().iter().map(|group| {
             let Some(sum) = ranked.reading(group).sum.to_f32() else {
                 unreachable!("every sum fits in a float");
             };
-            let program = app_name(group.kind, &group.key);
-            (program_name(&name, program), sum)
+            let program = program_name(&name, app_name(group.kind, &group.key));
+            keys.insert(program.clone(), (group.kind, group.key.clone()));
+            (program, sum)
         });
         let mut parts: Vec<(String, f32)> = sums.filter(|(_, sum)| *sum > 0.0).collect();
         let all: f32 = parts.iter().map(|(_, sum)| sum).sum();
@@ -117,7 +122,13 @@ impl Programs {
             asked,
             app: Some(app),
             parts,
+            keys,
         }
+    }
+
+    /// The key of the program `parts` calls `name`, none of the rest of them.
+    pub(crate) fn key(&self, name: &str) -> Option<&AppKeyed> {
+        self.keys.get(name)
     }
 
     /// The App's name, as a chart gives it.
@@ -254,6 +265,7 @@ impl Page {
                 asked: asked.range(),
                 app,
                 parts: Vec::new(),
+                keys: BTreeMap::new(),
             }));
         };
         let spans = files_whole_spans(&self.points, shown);
@@ -333,6 +345,7 @@ impl Page {
                 asked,
                 app: None,
                 parts: Vec::new(),
+                keys: BTreeMap::new(),
             }));
         };
 
@@ -347,6 +360,7 @@ impl Page {
                 asked,
                 app: Some(app),
                 parts: Vec::new(),
+                keys: BTreeMap::new(),
             }));
         };
         let ranked = moment.programs(&points, measure)?;

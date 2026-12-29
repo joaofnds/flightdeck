@@ -19,6 +19,7 @@ use crate::live_controls::{Ground, Lit, whole_parts};
 use crate::live_dashboard::LiveDashboard;
 use crate::live_dashboards::APPS_ROUTE;
 use crate::live_projection::{AppKeyed, BoardTable};
+use crate::live_purpose::view::Explained;
 use crate::live_simple::flow::{self, Band, Inner, Share};
 use crate::live_simple::{Heard, Part, When, flow_note, format_of};
 
@@ -163,7 +164,7 @@ impl LiveDashboard {
             })
             .chain(programs.map(|band| {
                 flow_name_place(band, (reaches.programs.to, reaches.names))
-                    .child(flow_name(band, format))
+                    .child(self.flow_program(part, band, format))
             }))
             .collect();
         let notice = self.flow_notice(part, whole, &bands).map(|notice| {
@@ -195,6 +196,19 @@ impl LiveDashboard {
             .children(labels)
             .children(notice)
             .into_any_element()
+    }
+
+    /// The name and reading of `band`, one of the programs of the App of `part` that splits.
+    fn flow_program(&self, part: Part, band: &Band, format: ChartFormat) -> AnyElement {
+        let name = &band.share.name;
+        let named = flow_name(band, format);
+        match self.programs_of(part).and_then(|read| read.key(name)) {
+            Some(program) => named
+                .id(SharedString::from(format!("flow-program-{name}")))
+                .explained(program)
+                .into_any_element(),
+            None => named.into_any_element(),
+        }
     }
 
     /// Whether the chart of `part` draws an App or a process alone, so this splits only that one.
@@ -232,7 +246,7 @@ impl LiveDashboard {
 
     /// The App the chart of `part` calls `name`, or the table where the chart draws it among the
     /// others, none for a layer of several.
-    fn flow_app(&self, part: Part, name: &str) -> Option<AppKeyed> {
+    pub(in super::super) fn flow_app(&self, part: Part, name: &str) -> Option<AppKeyed> {
         let panel = self.board_panel(part.chart())?;
         if let Some(layer) = panel.lines.iter().position(|line| line.name == name) {
             return self.board_app_at(part.chart(), layer).cloned();

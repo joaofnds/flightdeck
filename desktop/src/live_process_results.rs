@@ -22,6 +22,7 @@ use crate::live_controls::{Ground, Lit, surface, whole_parts};
 use crate::live_let_go::{PROCESSES_LET_GO, processes_kept_since};
 use crate::live_projection::app_name;
 use crate::live_projection::files_projection::AppColors;
+use crate::live_purpose::view::Explained;
 use num_traits::ToPrimitive;
 
 /// A process that ran in less than one part in this many of a range is a sliver of its graphs.
@@ -175,6 +176,7 @@ impl Inspection {
             .focus_visible(crate::charts::focus_ring)
             .rounded(px(5.0))
             .text_color(rgb(ink::TEXT))
+            .explained(&(KeyKind::Executable, member.group.executable.clone()))
             .map(|row| {
                 if self.selected.as_ref() == Some(member) {
                     row.bg(rgb(ink::SELECTED))

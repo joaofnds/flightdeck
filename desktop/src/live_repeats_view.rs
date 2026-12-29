@@ -25,6 +25,7 @@ use crate::live_dashboard::{LaneOf, LiveDashboard, Pointed, Span, Told, days_bef
 use crate::live_happened::length_text;
 use crate::live_icons::{Icon, icon};
 use crate::live_projection::{AppKeyed, app_name};
+use crate::live_purpose::view::Explained;
 use crate::live_repeats::{AppTimes, Kind, KindTimes, Repeats, Time, seconds_in};
 use crate::live_request::app_key_bytes_hex;
 use crate::live_week::Did;
@@ -397,6 +398,7 @@ impl LiveDashboard {
                     chip.lit(Ground::Module)
                 }
             })
+            .explained(&app)
             .on_click(cx.listener(move |page, _, _, cx| page.repeats_apart(&app, cx)))
             .child(swatch_area(color))
             .child(
@@ -540,6 +542,7 @@ impl LiveDashboard {
         let count = own.times.len();
         let lasted = length_text(seconds_in(&own.times, &repeats.window));
         let selector = format!("repeats-row:{name}:{count}:{lasted}");
+        let id = SharedString::from(selector.clone());
         let names = app_name_width(width);
         let color = self.repeats_app_color(Some(&own.app));
         let lanes = self.repeats_lanes((repeats, &own.times), LaneOf::App(place), cx);
@@ -560,6 +563,8 @@ impl LiveDashboard {
             .whitespace_nowrap()
             .child(
                 fixed(names)
+                    .id(id)
+                    .explained(&own.app)
                     .h(px(LANE_HEIGHT))
                     .pr(px(12.0))
                     .flex()

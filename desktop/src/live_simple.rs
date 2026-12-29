@@ -9,6 +9,7 @@ use crate::live_board::{COLUMNS, Column, Module, Placed, ROW_PITCH, place};
 use crate::live_board_format::{ChartFormat, Format, decimal_bytes};
 use crate::live_board_ids as id;
 use crate::live_graphs::shipped;
+use crate::live_purpose::Purpose;
 
 #[path = "live_simple_flow.rs"]
 pub(crate) mod flow;
@@ -199,6 +200,8 @@ pub(crate) struct Readings {
     pub(crate) fans: Option<Fans>,
     /// For the temperature, the App that kept the processor busy and its share of the work.
     pub(crate) busy: Option<(String, f32)>,
+    /// What the leading App is, none where nothing is known of it.
+    pub(crate) purpose: Option<Purpose>,
     /// The program that did most of what the leading App did, and its part of that, none where the
     /// App ran no other.
     pub(crate) program: Option<(String, f32)>,
@@ -322,6 +325,11 @@ pub(crate) fn others_named<'a>(
     lines.splice(place..place, large);
 }
 
+/// The App of `lines`, those of a chart by App, that read most, none where none read anything.
+pub(crate) fn leader(lines: &[Heard]) -> Option<&str> {
+    Some(&Stack::of(lines)?.leader?.name)
+}
+
 /// The App that did most of the processor's work and its share, none on a quiet Mac.
 pub(crate) fn busiest(lines: &[Heard]) -> Option<(String, f32)> {
     let stack = Stack::of(lines)?;
@@ -370,7 +378,7 @@ fn by_app(part: Part, readings: &Readings) -> Spoken {
     let [work, used_most, all] = words_of(part);
     let (name, did) = (&leader.name, did(part));
     let led = percent(led);
-    let mut about_it = Vec::new();
+    let mut about_it = Vec::from_iter(readings.purpose.map(Purpose::sentence));
     let headline = if most_of_it {
         format!("{name} {did} {led} of {work} {when}")
     } else {
@@ -493,7 +501,8 @@ fn memory(leader: Option<&Heard>, whole_line: Vec<String>, readings: &Readings) 
         };
     };
     let held = Format::Gigabytes.reading(leader.value);
-    let mut about_it = vec![format!("It held {held}{average}.")];
+    let mut about_it = Vec::from_iter(readings.purpose.map(Purpose::sentence));
+    about_it.push(format!("It held {held}{average}."));
     about_it.extend(of_program(Part::Memory, readings));
     Spoken {
         headline: format!("{} held the most memory {}", leader.name, when.words),
