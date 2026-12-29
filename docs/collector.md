@@ -657,6 +657,8 @@ which the app reads (`collector/src/files/told.rs`).
 - `collector/src/identity.rs`: the identity of a process and the program it runs.
 - `collector/src/files.rs` and `files/fill.rs`: the run's program dictionary and the filling of
   each tick's second.
+- `collector/src/between.rs` and `between/`: the readings the desktop app takes between two ticks,
+  in its own process ([architecture.md](architecture.md#between-two-seconds)).
 - `collector/src/files/told.rs`: the lines that tell the app the recording's state and the
   readings of each second.
 - `collector/src/stop.rs`: the stop request and its deadline.

@@ -11,7 +11,7 @@ use crate::programs::ProgramDictionary;
 
 pub mod events;
 mod exit;
-mod fill;
+pub(crate) mod fill;
 pub(crate) mod journal;
 pub use crate::tracker::FinalCPUUnavailable;
 pub use exit::{ExitCPU, FinalCPU, TimeOverflow};

@@ -35,10 +35,10 @@ use machine::{MachineFill, MachineRead, MachineValues, fill_machine_temperatures
 pub use observations::{Image, Lifetime, Observation, Source};
 
 /// The counters of a process: its readings before its gauges.
-const COUNTERS: usize = PROCESS_GAUGE_FIRST;
+pub(crate) const COUNTERS: usize = PROCESS_GAUGE_FIRST;
 /// A process counter comes from a u64 or an i32, so even a negative task count
 /// leaves this value free to mark a missing baseline in live and displaced rows.
-const NO_COUNTER: i64 = i64::MIN;
+pub(crate) const NO_COUNTER: i64 = i64::MIN;
 
 const _: () = assert!(STATES_MAX <= CORE_STATE_STRIDE);
 const _: () = assert!(SECOND_PROCESSES_MAX < (1 << u16::BITS) - 1);
@@ -1616,7 +1616,7 @@ impl ProcessesRead<'_> {
 
 /// A process's readings in their steps, counters as changes since `before`, withheld where that
 /// gives a reason instead, gauges as read, and a reading `read` lacks withheld for `missing`.
-fn usage_since(
+pub(crate) fn usage_since(
     before: Result<[i64; COUNTERS], Absence>,
     read: &[Option<i64>; PROCESS_READINGS],
     missing: Absence,
@@ -1817,7 +1817,7 @@ fn change(before: u64, now: u64, step: i64) -> Result<i64, Absence> {
     Ok(change_kept(change, left_before, step))
 }
 
-pub(super) fn identity_of(
+pub(crate) fn identity_of(
     pid: i32,
     creation: Option<ProcessCreation>,
     start_awake_ns: u64,
@@ -1842,7 +1842,7 @@ fn exit_readings(usage: &crate::processes::Usage) -> [Option<i64>; PROCESS_READI
 
 /// The readings of a process's `usage` and of its `task`, none where the task was not read, in
 /// the order of a second's, none where one passes an `i64`.
-fn process_readings(
+pub(crate) fn process_readings(
     usage: &crate::processes::Usage,
     task: Option<&crate::processes::Task>,
 ) -> [Option<i64>; PROCESS_READINGS] {
