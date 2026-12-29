@@ -576,16 +576,12 @@ impl HeldSample {
     }
 
     fn view(&self, cx: &mut Context<LiveDashboard>) -> Div {
-        // Only a recording that reads the bytes of sockets has any to show, and can leave some of
-        // them unattributed.
-        let network = self.network.as_ref().map(|_| {
-            let status = self.network_status();
-            fact("Network", status.into())
-                .debug_selector(move || format!("process-network:{status}"))
-        });
+        let status = self.network_status();
+        let network = fact("Network", status.into())
+            .debug_selector(move || format!("process-network:{status}"));
         let connections = self.transfer.as_ref().filter(|_| self.network.is_some());
         let section = facts()
-            .children(network)
+            .child(network)
             .children(self.network_rows().into_iter().map(NetworkReading::view))
             .children(connections.map(|transfer| transfer.view(cx)));
         #[cfg(feature = "automation")]
@@ -692,7 +688,11 @@ impl Transfer {
             "Unattributed to a connection · Received {} · Sent {}",
             reading.unattributed_received, reading.unattributed_sent
         );
-        let mut section = div().flex().flex_col().gap(px(6.0)).child(note(remaining));
+        let mut section = div()
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .child(note(remaining.clone()).debug_selector(move || remaining.clone()));
         if reading.connections == 0 {
             return section;
         }

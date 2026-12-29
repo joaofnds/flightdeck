@@ -313,7 +313,7 @@ fn recording_error(refusal: StartRefusal) -> io::Error {
     }
 }
 
-/// Only a fresh private trial may record exit CPU evidence or per-process network readings.
+/// Ordinary recordings include process network counters. Trials select their own sources.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Isolation {
     Ordinary,
@@ -522,7 +522,11 @@ impl Acquisition {
             reporter: progress::Reporter::new(),
             append_times: progress::AppendTimes::default(),
             fill,
-            network: matches!(isolation, Isolation::Trial { network: true, .. }).then(Network::new),
+            network: matches!(
+                isolation,
+                Isolation::Ordinary | Isolation::Trial { network: true, .. }
+            )
+            .then(Network::new),
             #[cfg(any(test, feature = "incident-probe"))]
             probe: None,
             events: None,

@@ -10,7 +10,7 @@ in the same second can belong to different processes.
 | Question at a held second | Replay together | Where the answer stops |
 | --- | --- | --- |
 | [What ran when the Mac froze?](incident-reconstruction.md) | Compare CPU busy time and memory pressure with each App's footprint and CPU. Open the executable group, separate lifetimes by boot and kernel ID, and check starts, image changes, exits and absences. | A short job can escape discovery or have no CPU baseline. An exit notice does not say who killed a process. Verified lifetime CPU, minimums and parent evidence require the [separate exit trial](recording-format.md#optional-exit-evidence). |
-| What filled the disk while the network was busy? | Compare physical reads and writes with non-loopback interface traffic, then inspect process read and write deltas. | The interface scan skips loopback. The ordinary recording lacks volume free space, process network bytes, open files, sockets and endpoints. Disk traffic alone cannot show retained file size or establish which file supplied an upload. |
+| What filled the disk while the network was busy? | Compare physical reads and writes with non-loopback interface traffic, then inspect process disk activity and bytes on reported sockets. | The interface scan skips loopback. Process traffic can omit web transfers. The ordinary recording lacks volume free space, open files, socket lists and endpoints. Disk traffic alone cannot show retained file size or establish which file supplied an upload. |
 | Why did sustained work slow down? | Align load, active clocks, GPU activity, temperatures, fan speeds, thermal state, pressure and power with independently timed units of work. | The hottest sensor can change each second. Its key and the number of usable sensors survive sealing. Individual keys are read each second too. [C3](implementation-plan.md#c3-verification) measured progress separately. Correlation alone cannot prove throttling. |
 | Did energy use fall when a job ended? | Compare system watts, GPU watts and attributed energy with the exit notice, elapsed time and presence of each value. | A missing counter or a source failure is a gap. Check the battery reading's age. Only two of the 120 ticks on 0.6.14 refreshed it. |
 
@@ -359,9 +359,9 @@ The [C4 trial](sensitive-detail.md#c4-controlled-descriptor-history) recovered
 files and sockets for controlled children after exit. The ordinary recording
 still lacks those process readings, so their inventory rows remain missing.
 
-The [C5 trial](recording-research.md#c5-process-network-bytes) shows numeric
-traffic for a process at a held second. The ordinary recording still has only
-interface totals. Socket counts cannot identify a file, destination or cause.
+The [process card](recording-research.md#c5-process-network-bytes) shows numeric
+traffic for reported sockets at a held second. Counts can miss HTTP/2 and
+HTTP/3 transfers. They cannot identify a file, destination or cause.
 
 **Limit of the comparison.** The catalog includes conditional fields even
 when the only evidence is a label. Exhaustive coverage still needs confirmation

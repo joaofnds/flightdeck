@@ -817,8 +817,25 @@ impl Drop for ScratchDirectory {
 }
 
 #[test]
-fn network_is_an_independent_private_trial() {
-    // Goal: no network evidence reaches an ordinary recording or turns on exit CPU.
+fn ordinary_recording_starts_network_queries_without_assuming_a_zero_baseline() {
+    // Start through the ordinary options and read back the first tick. macOS
+    // may refuse a query, but the collector must attempt it in either case.
+    let options = options_of(&["--files", "test/recording"]).unwrap();
+    let mut run = AcquisitionRun::open("network", options.isolation(false));
+    let snapshot = |run: &AcquisitionRun| {
+        collector::cost::Snapshot::take(&run.acquisition.meter, run.timebase).unwrap()
+    };
+    let before = snapshot(&run);
+    let recorded = run.first_second();
+    let cost = snapshot(&run).cost_since(&before).unwrap();
+
+    assert!(cost.ms_per_second(collector::cost::Source::Network) > 0.0);
+    assert!(recorded.network.is_empty());
+}
+
+#[test]
+fn the_network_trial_still_requires_a_fresh_recording() {
+    // Goal: a network trial stays separate and does not turn on exit CPU.
     // Method: parse a trial, check its isolation and refuse a repeated flag.
     let parsed = options_of(&["--files", "test/files", "--trial-network"]).unwrap();
     let isolation = parsed.isolation(false);

@@ -468,8 +468,10 @@ payload      one zstd frame of raw_length bytes, made with ZSTD_compress2
 
 ### Optional process network bytes
 
-`collector --files PATH --trial-network` requires a fresh private directory named
-`files`. The exit CPU trial can run alongside it.
+Ordinary recordings include counts for reported sockets when available. The
+partial flag describes omissions among those reports. Even when it is clear,
+macOS may have omitted other traffic. In a separate trial, `--trial-network`
+requires a fresh private directory named `files` and can accompany the exit CPU trial.
 
 Open item 11 follows the process rows. It contains eight unsigned varints. The first
 is a zero-based process row within the tick, in strictly increasing order. Next

@@ -28,7 +28,7 @@ pub enum Source {
     Appending,
     /// The seal thread's passes, sealing minutes and starting builds, in the files mode.
     Sealing,
-    /// Numeric per-process socket counters, only in a private trial.
+    /// Numeric per-process socket counters.
     Network,
 }
 
@@ -54,8 +54,7 @@ impl Source {
         Source::Network,
     ];
 
-    /// The sources a run recording into the recording's files reports, in the order its report
-    /// gives them.
+    /// Sources reported by trials that omit process network counters.
     pub const OF_FILES: [Source; 17] = [
         Source::Processes,
         Source::Coalitions,

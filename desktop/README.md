@@ -218,12 +218,12 @@ than one at that tick, and if macOS gave its memory only after it had exited.
 Without a hold, `memory` is null.
 
 The held card also includes `process.detail.network`.
-In a [network trial](../docs/recording-research.md#c5-process-network-bytes),
-the rows show bytes received and sent in the interval ending at that tick.
+The [rows](../docs/recording-research.md#c5-process-network-bytes) show bytes
+received and sent in the interval ending at that tick.
 Loopback, other interfaces and unknown interfaces have separate rows.
 “Reported sockets only” means macOS may have omitted other traffic. “Partial”
 means some of the reported sockets also lack comparable readings. “Unavailable”
-has no rows, and the card then says nothing of the network. A measured zero has
+appears on the card with no rows. A measured zero has
 rows with `0 B`. Without a hold the field is null.
 
 For a single process sample, `process.detail.transfer` reports disk writes,
@@ -573,7 +573,8 @@ leaves the page as it was.
 
 ### Process history in Settings
 
-The installed app leaves file and network history off. To check the development
+The installed app leaves open file and socket histories off. Numeric traffic
+counts do not enable either history. To check the development
 controls without collecting private data from other apps, run from the repository root
 
 ```sh

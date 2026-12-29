@@ -218,7 +218,7 @@ the decision to leave new process GPU attribution unavailable.
 | 1 s | The open-file list of every process readable without root, resolving only descriptors that are new | 1.4 ms to list, the few changes to resolve | not read yet |
 | 1 s | A few SMC keys: the SoC sensor that was hottest at startup, fans, system power | 33 µs CPU a key, paced, in C | 0.09 to 0.19 for 4 keys |
 | 1 s | Bytes and operations per disk | not measured | not read yet |
-| 1 s | Network bytes per process | [C5 private trial](#c5-process-network-bytes) | See C5 for the query and process match |
+| 1 s | Network bytes per process | [Reported sockets](#c5-process-network-bytes) | Some web traffic can be missing |
 | 10 s | The rest of the 268 SMC temperatures, on their own thread | 6 ms CPU and 52 ms wall in Go | not read yet |
 | 60 s | Battery charge and health | not measured | not read yet |
 | 60 s | Every open file and socket, resolved in full, as a keyframe | 10 to 20 ms | not read yet |
@@ -545,7 +545,8 @@ showed both sides of a transfer without root. Run the release collector with
 `--files "$trial/files" --trial-network --seconds 306` under a fresh private
 directory. Open it in the matching desktop, hold a second on Apps, then find
 and open a process. The card reports bytes over the interval ending at the
-selected tick. Ordinary recordings and the first tick show Unavailable.
+selected tick. Ordinary recordings now run the same query. The first tick has
+no baseline and shows Unavailable.
 
 The collector subscribes to TCP and UDP using the private
 [XNU statistics protocol](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/net/ntstat.h).
@@ -633,10 +634,12 @@ showed Unavailable. In the same tick a local UDP client sent and received
 All ten ticks reached disk without a slip. The network query and match
 used 0.15 ms of CPU per second in this short run.
 
-Keep the trial separate from ordinary recording. A source must account for
-both web transfers under the right process identity and interval before
-its totals can be trusted. Adding a process total to the socket counts
-could count traffic twice.
+The held card labels comparable counts “Reported sockets only” and warns
+that traffic may be missing. “Partial” means that even among the reported
+sockets some lack comparable readings. Without any usable count it says
+“Unavailable”. Complete totals still require both web transfers under the
+right process identity and interval. Adding a process total to the socket
+counts could count traffic twice.
 
 #### Controlled transfer and cost
 
@@ -672,9 +675,9 @@ run started after the project build finished. The two runs cannot isolate
 the effect of moving the query on CPU cost.
 
 The encoder reserves 131,072 entries of 64 bytes and 32,736 owner indices
-of four bytes each at startup, including in an ordinary run that could need
-to recover a trial. A tick reserves up to 32,736 readings. These are capacity
-figures. Only a trial opens the statistics socket and holds its two snapshots.
+of four bytes each at startup. A tick reserves up to 32,736 readings. These
+are capacity figures. The ordinary collector now opens the statistics socket
+and holds two snapshots too.
 The [capacity test](../recording_files/src/minute/tests/capacity.rs) filled a
 part with maximum-width byte counts, sealed it and checked every reading.
 Append and seal made no allocator calls in the measured section.

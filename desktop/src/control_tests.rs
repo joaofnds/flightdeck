@@ -2805,6 +2805,12 @@ fn a_held_process_leaves_unlinked_bytes_unattributed(cx: &mut TestAppContext) {
     assert_eq!(transfer["unattributed_sent"], "1212 B");
     assert_eq!(transfer["disk_written"], "6000000 B");
     assert_eq!(transfer["connections"], 0);
+    assert!(
+        driver
+            .context
+            .debug_bounds("Unattributed to a connection · Received 909 B · Sent 1212 B")
+            .is_some()
+    );
     harness.teardown();
 }
 
@@ -2876,6 +2882,12 @@ fn a_held_process_shows_partial_network_bytes_by_interface_and_direction(cx: &mu
     assert!(
         driver
             .context
+            .debug_bounds("process-network:Partial · Some sockets lack comparable readings.")
+            .is_some()
+    );
+    assert!(
+        driver
+            .context
             .debug_bounds("process-network:Loopback:101 B:202 B")
             .is_some()
     );
@@ -2932,11 +2944,9 @@ fn a_held_process_keeps_measured_zero_network_bytes(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_held_process_without_network_readings_shows_none(cx: &mut TestAppContext) {
-    // Goal: the card of a process whose recording reads no bytes of sockets says nothing of the
-    // network, rather than zero bytes or a line that never has a reading.
-    // Method: hold a second with CPU and disk readings only, open a process, and read the network
-    // from page and from the card.
+fn a_held_process_without_network_readings_shows_unavailable(cx: &mut TestAppContext) {
+    // Hold a second with CPU and disk readings only. The visible card and the
+    // command reply must agree that there is no measured traffic count.
     let mut harness = ControlHarness::setup(cx);
     let driver = &mut harness.driver;
     driver.draw_every_reading_to(10_000);
@@ -2949,7 +2959,7 @@ fn a_held_process_without_network_readings_shows_none(cx: &mut TestAppContext) {
         driver
             .context
             .debug_bounds("process-network:Unavailable")
-            .is_none()
+            .is_some()
     );
     harness.teardown();
 }

@@ -1,4 +1,4 @@
-//! Numeric per-process traffic for private recordings. A source reference lives only on
+//! Numeric per-process traffic from reported sockets. A source reference lives only on
 //! one kernel control socket. Compare its counters before adding bytes across sources.
 use recording_files::bounds::SECOND_PROCESSES_MAX;
 use recording_files::second::{NetworkBytes, NetworkRow, Second};

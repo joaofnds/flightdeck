@@ -121,17 +121,16 @@ printf '%s\n' "$trial/files"
 ./target/release/collector --files "$trial/files" --trial-exit-cpu --seconds 60
 ```
 
-For per-process traffic, use `--trial-network` in place of `--trial-exit-cpu` or
-combine both flags in a fresh trial. Open the recording in this build, hold a
-second on Apps and use **Find process** to see bytes received and sent. The
-[trial](docs/recording-research.md#c5-process-network-bytes) keeps numeric
-counts only.
+Ordinary recordings include [numeric traffic counts](docs/recording-research.md#c5-process-network-bytes)
+for reported sockets. To include them in the exit CPU trial too, add
+`--trial-network`. Hold a second on Apps and use **Find process** to see
+bytes received and sent and the limits of that reading.
 
 In this build, choose **File → Open Recording** and select the printed directory.
 In [Apps → Find process](desktop/README.md), a verified exit gives the final CPU
 time. When the last reliable reading was taken while the process was running,
 the inspector shows [a minimum](docs/recording-format.md#optional-exit-evidence).
-Ordinary recordings omit both trial extensions.
+Ordinary recordings omit the final CPU counters at exit.
 
 After every wake that carries a fork, the collector asks each pid past the newest it knows
 whether a process holds it, and lists every pid when the pids it asked up to the last new

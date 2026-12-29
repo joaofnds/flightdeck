@@ -505,8 +505,8 @@ The costs of appending, sealing, building and deleting, measured on this Mac, ar
 
 ## Limits
 
-Ordinary recordings omit open files, socket details, per-process network bytes and most events.
-The [network trial](recording-research.md#c5-process-network-bytes) reads TCP and UDP
+Ordinary recordings omit open files, socket details and most events.
+The [collector](recording-research.md#c5-process-network-bytes) reads TCP and UDP
 counters just after taking the tick's timestamps. It joins them to process rows after
 the sweep. The report charges both steps to `process network` and encoding to appending
 and sealing. A failed query clears the baseline and closes the subscription. The

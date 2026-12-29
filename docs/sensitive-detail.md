@@ -7,8 +7,9 @@ cover controlled inputs. User recording still needs the rollout checks below.
 
 At 08:00 you want to understand a 02:00 network spike. The ordinary recording
 puts device writes, interface traffic and process activity on the same timeline.
-The [C5 trial](recording-research.md#c5-process-network-bytes) adds each process's
-sent and received bytes where available. To see the file a process had open
+At a held second, the [process card](recording-research.md#c5-process-network-bytes)
+shows sent and received bytes for reported sockets where available. Some web
+traffic may be missing. To see the file a process had open
 or the peer it was connected to, the corresponding choice had to be on at
 02:00. Turning it on now cannot fill the gap. Even with both choices on, a file
 and a connection observed together do not prove which bytes crossed that connection.
@@ -28,6 +29,11 @@ govern resources a program opens. An exact path can also contain sensitive text.
 Explain this before consent, along with the local storage limit and deletion rules.
 
 ### What a socket lookup receives
+
+The ordinary statistics query is separate from looking up descriptors. macOS
+includes addresses and names in its counter messages. The collector skips
+those fields and clears each message after parsing, including on error.
+Numeric traffic counts do not enable either descriptor history.
 
 **Approved 21 December 2026.** Keep the two choices independent. With both
 off, skip socket inspection. With either on, macOS may briefly give Flightdeck
