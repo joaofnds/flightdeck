@@ -64,13 +64,14 @@ impl<Ordered: PartialEq, Key: Clone + Ord> Still<Ordered, Key> {
     ) where
         Key: 'a,
     {
+        // Finding a place compares names, so each row's is found once and not at every comparison.
         let place = |&row: &usize| self.places.get(key(row)).copied().unwrap_or(usize::MAX);
         if self.holds {
-            rows.sort_by_key(place);
+            rows.sort_by_cached_key(place);
             return;
         }
         for alike in rows.chunk_by_mut(|&left, &right| says(left) == says(right)) {
-            alike.sort_by_key(place);
+            alike.sort_by_cached_key(place);
         }
     }
 
