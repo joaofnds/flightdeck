@@ -1858,7 +1858,8 @@ impl Reader {
             }
         }
         self.open_points.sort_by_key(|part| part.closed);
-        opens.retain(|open| names.contains(&open.name));
+        // A read of other hours leaves what was decoded of the open minute to the next read of it.
+        opens.retain(|open| self.open_inodes.contains_key(&open.name));
         Ok(OpenParts { names, past_bound })
     }
 
