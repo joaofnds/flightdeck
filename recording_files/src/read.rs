@@ -1743,8 +1743,13 @@ impl Reader {
             return self.read_summaries(&root, &plan, points, &mut left);
         }
 
-        self.summarized = Vec::new();
-        self.read_at_runs_seconds(&root, &plan, points)
+        self.read_at_runs_seconds(&root, &plan, points)?;
+        // A read of seconds the recording let go of takes no file, and what its caller reads next
+        // is the spans around them, which the last read of spans may have kept.
+        if !self.sealed.is_empty() {
+            self.summarized = Vec::new();
+        }
+        Ok(())
     }
 
     fn read_at_runs_seconds(

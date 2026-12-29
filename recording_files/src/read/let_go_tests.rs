@@ -89,6 +89,34 @@ fn an_hour_draws_the_same_spans_once_its_minutes_are_let_go() {
 }
 
 #[test]
+fn seconds_let_go_leave_the_spans_read_for_them_in_place() {
+    // Goal: a page that steps along a day past decodes the file of an hour once. It asks for a
+    // second first, since only the answer says that the recording let go of it, and that opens the
+    // file for the names of the minutes it was made from.
+    // Method: let the seconds of an hour go, and read one second and the span that holds it, then
+    // the next second and its span, with one reader.
+    let scratch = Scratch::new("let-go-kept");
+    let (path, mut mac, mut process) = recorded(&scratch.0);
+    mac.wait(DAY);
+    passes(&mut process, &mac, 1);
+    let mut reader = Reader::new();
+    let mut read = |second: u64| {
+        let mut points = Points::new(&LINES);
+        let seconds = second..second + 1;
+        (reader.read_seconds(&path, seconds, &mut points)).unwrap();
+        let let_go = points.let_go_until(&(second..second + 1)).is_some();
+        let spans = START..START + 10;
+        (reader.read_at(&path, spans, Level::TenSeconds, &mut points)).unwrap();
+        (let_go, points.count(), reader.files_read())
+    };
+
+    let first = read(START);
+    let next = read(START + 1);
+
+    assert_eq!((first, next), ((true, 1, 2), (true, 1, 2)));
+}
+
+#[test]
 fn a_question_about_single_processes_says_that_their_minutes_were_let_go() {
     // Goal: a page can say that a day past keeps no single process, rather than that none ran.
     // Method: ask for the processes and for the lines of an hour's spans before and after its
