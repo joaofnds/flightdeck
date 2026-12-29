@@ -2,14 +2,17 @@
 use std::path::PathBuf;
 
 use gpui::TestAppContext;
+use model::programs::Program;
+use recording_files::apps::KeyKind;
 use recording_files::lifecycle::{Outcome, Recording};
 use recording_files::second::Second;
 
 use super::super::everything_tests::process;
-use super::super::recordings::two_apps;
+use super::super::recordings::{STEADY, SURGE, two_apps};
 use super::super::tests::{SECOND_NS, window_from_files_on};
 use super::Board;
 use crate::live_board::{Module, place};
+use crate::live_chart_view::repeats_view::repeats_app_id;
 use crate::live_dashboard::LiveDashboard;
 use crate::live_dashboards::{EVERYTHING_ROUTE, REPEATS_ROUTE};
 use crate::live_plot::Look;
@@ -21,10 +24,17 @@ use crate::live_repeats::Kind;
 /// A second that starts an hour.
 const FIRST: u64 = 1_796_126_400;
 const MINUTES: u64 = 20;
+const STEADY_APP: (KeyKind, &[u8]) = (KeyKind::Bundle, STEADY.as_bytes());
+const SURGE_APP: (KeyKind, &[u8]) = (KeyKind::Bundle, SURGE.as_bytes());
 
 /// Twenty minutes of a Mac of two CPUs, which Steady kept busy in the third and in the twelfth and
 /// Surge in the seventeenth, each while the disk moved 200 MB/s.
 fn recorded(label: &str) -> PathBuf {
+    recorded_of(label, two_apps)
+}
+
+/// The same Mac, on which `program` names what was busy.
+fn recorded_of(label: &str, program: impl Fn(u32) -> Program<'static> + Copy) -> PathBuf {
     let path = recording_path(label);
     let recording = Recording::open(&path).unwrap();
     let mut appender = appender_start(&recording, [1; 16]);
@@ -65,19 +75,28 @@ fn recorded(label: &str) -> PathBuf {
         };
         second.processes.push(process(0, used(0), 1 << 30));
         second.processes.push(process(1, used(1), 1 << 30));
-        assert_eq!(appender.append(&second, two_apps), Outcome::Written);
+        assert_eq!(appender.append(&second, program), Outcome::Written);
     }
     appender.close();
     path
 }
 
 fn open(cx: &mut TestAppContext, label: &str) -> Board {
-    let path = recorded(label);
+    open_on(cx, recorded(label))
+}
+
+fn open_on(cx: &mut TestAppContext, path: PathBuf) -> Board {
     let now = FIRST + MINUTES * 60 + 5;
     let (page, context) = window_from_files_on(cx, REPEATS_ROUTE, path, now);
     let mut board = Board { page, context };
     counted(&mut board);
     board
+}
+
+/// The button of `app` in the key of the busy processor.
+fn chip((kind, key): (KeyKind, &[u8])) -> &'static str {
+    let app = repeats_app_id(Kind::Processor, &(kind, key.to_vec()));
+    Box::leak(app.into_boxed_str())
 }
 
 /// Lets the page count the day and then the days before it, each at a tick of the window.
@@ -104,9 +123,28 @@ fn it_counts_each_time_and_names_the_app_that_did_most(cx: &mut TestAppContext) 
 
     assert_eq!(leaders, [2, 1]);
     assert!(board.shows("repeats-kind:processor"));
-    assert!(board.shows("repeats-app:processor:Steady"));
-    assert!(board.shows("repeats-app:processor:Surge"));
+    assert!(board.shows(chip(STEADY_APP)));
+    assert!(board.shows(chip(SURGE_APP)));
     assert!(!board.shows("repeats-kind:network"));
+    board.close();
+}
+
+#[gpui::test]
+fn two_apps_of_one_name_each_have_a_button(cx: &mut TestAppContext) {
+    // Goal: macOS tells VoiceOver of both, though it drops the second of two that answer to one
+    // identity. Method: a bundle and a program outside any bundle, both named steady.
+    let of_one_name = |program| Program {
+        executable_name: b"steady",
+        app_path: (program == 0).then_some(b"/Applications/steady.app"),
+    };
+    let path = recorded_of("repeats-one-name", of_one_name);
+    let mut board = open_on(cx, path);
+
+    let bundle = chip((KeyKind::Bundle, b"/Applications/steady.app"));
+    let program = chip((KeyKind::Executable, b"steady"));
+
+    assert!(board.shows(bundle));
+    assert!(board.shows(program));
     board.close();
 }
 
@@ -133,14 +171,15 @@ fn a_press_on_an_app_lists_the_times_it_led(cx: &mut TestAppContext) {
     // Goal: the reader follows one App through the day. Method: list the times and press an App
     // that led two of three.
     let mut board = open(cx, "repeats-apart");
+    let steady = chip(STEADY_APP);
     board.press("repeats-kind:processor");
     assert!(board.shows("repeats-time:processor:2"));
 
-    board.press("repeats-app:processor:Steady");
+    board.press(steady);
 
     assert!(board.shows("repeats-time:processor:1"));
     assert!(!board.shows("repeats-time:processor:2"));
-    board.press("repeats-app:processor:Steady");
+    board.press(steady);
     assert!(board.shows("repeats-time:processor:2"));
     board.close();
 }

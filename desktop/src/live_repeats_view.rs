@@ -26,6 +26,7 @@ use crate::live_happened::length_text;
 use crate::live_icons::{Icon, icon};
 use crate::live_projection::{AppKeyed, app_name};
 use crate::live_repeats::{AppTimes, Kind, KindTimes, Repeats, Time, seconds_in};
+use crate::live_request::app_key_bytes_hex;
 use crate::live_week::Did;
 
 pub(crate) const REPEATS_TITLE: &str = "What keeps coming back";
@@ -369,12 +370,13 @@ impl LiveDashboard {
     ) -> Stateful<Div> {
         let name = app_name(app.0, &app.1);
         let label = format!("{name}, {count}");
-        let selector = format!("repeats-app:{}:{name}", kind.word());
+        let id = repeats_app_id(kind, app);
+        let selector = id.clone();
         let picked = self.board.repeats.apart.as_ref() == Some(app);
         let color = self.repeats_app_color(Some(app));
         let app = app.clone();
         div()
-            .id(SharedString::from(selector.clone()))
+            .id(SharedString::from(id))
             .debug_selector(move || selector)
             .role(gpui::Role::Button)
             .aria_label(SharedString::from(label))
@@ -1072,4 +1074,11 @@ fn choice(name: &'static str, picked: bool) -> Stateful<Div> {
             }
         })
         .child(name)
+}
+
+/// What tells the button of `app` in the key of `kind` from the others. Two Apps can share a name,
+/// as a bundle and a tool outside any do.
+pub(crate) fn repeats_app_id(kind: Kind, (key_kind, key): &AppKeyed) -> String {
+    let key = app_key_bytes_hex(key);
+    format!("repeats-app:{}:{key_kind:?}:{key}", kind.word())
 }
