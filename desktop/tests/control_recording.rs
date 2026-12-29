@@ -203,6 +203,38 @@ mod automation {
 
     #[cfg(debug_assertions)]
     #[test]
+    fn held_descriptors_distinguish_a_partial_scan_from_an_empty_list() {
+        // Inspect one child after exit, from an empty list through denial,
+        // a missed socket and truncation, then back to the first hold.
+        let reply = held_descriptors_history("coverage");
+        let holds = reply["result"]["holds"].as_array().unwrap();
+        assert_eq!(holds.len(), 5);
+        assert_eq!(holds[0], holds[4]);
+        let empty = &holds[0]["network"];
+        assert_eq!(empty["status"], "Observed");
+        assert_eq!(empty["count"], 0);
+        assert_eq!(empty["listeners"], 0);
+        for hold in &holds[1..4] {
+            assert_eq!(hold["network"]["status"], "Partial");
+        }
+        assert_eq!(holds[1]["network"]["denied"], 1);
+        assert!(holds[1]["network"].get("listeners").is_none());
+        assert_eq!(
+            holds[2]["network"],
+            serde_json::json!({
+                "status":"Partial", "count":1, "listeners":1, "listed":2, "missed":1,
+                "denied":0, "unsupported":0, "truncated":false
+            })
+        );
+        assert_eq!(holds[3]["network"]["truncated"], true);
+        assert!(holds[3]["network"].get("listeners").is_none());
+        assert_eq!(holds[1]["files"], "Observed");
+        assert_eq!(holds[2]["files"], "No observation");
+        assert_eq!(holds[3]["files"], "Observed");
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
     fn held_descriptors_match_the_files_and_listeners_each_child_opened() {
         // Compare every local reveal with the child's own handles, including
         // later pages and earlier holds revisited after both children exited.

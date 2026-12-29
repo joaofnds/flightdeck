@@ -29,6 +29,7 @@ mod children;
 pub(crate) use children::{Children, recorded_children};
 mod settings;
 pub(crate) use settings::{Session, journal_settings, settings};
+mod coverage;
 mod ongoing;
 pub(crate) use ongoing::during;
 mod opened;
@@ -65,6 +66,7 @@ pub(crate) enum Replay {
     Both,
     History { withdraw: Source },
     Details,
+    Coverage,
 }
 
 pub(crate) fn create(mode: &str) -> Result<(Trial, Replay), String> {
@@ -74,6 +76,8 @@ pub(crate) fn create(mode: &str) -> Result<(Trial, Replay), String> {
         "both" => Replay::Both,
         "details" if cfg!(debug_assertions) => Replay::Details,
         "details" => return Err("details needs a debug build for the reveal controls".into()),
+        "coverage" if cfg!(debug_assertions) => Replay::Coverage,
+        "coverage" => return Err("coverage needs a debug build for the reveal controls".into()),
         "history" => Replay::History {
             withdraw: Source::Files,
         },
@@ -84,6 +88,7 @@ pub(crate) fn create(mode: &str) -> Result<(Trial, Replay), String> {
     };
     let trial = controlled(|first| match replay {
         Replay::Only(source) => capture(first, [source], replay),
+        Replay::Coverage => capture(first, [Source::Files], replay),
         Replay::Both | Replay::History { .. } | Replay::Details => {
             capture(first, [Source::Files, Source::Network], replay)
         }
@@ -415,12 +420,20 @@ fn capture<const N: usize>(
     let start = retention_reading(timebase)?;
     let mut trial = capture_writers(first, sources, &root, &start)?;
     let mut appender = capture_appender(&ordinary, &start)?;
-    let history = capture_ticks(timebase, first, replay, &mut appender, &mut trial)?;
+    let history = if matches!(replay, Replay::Coverage) {
+        coverage::capture(&root, &mut appender, &mut trial)?
+    } else {
+        capture_ticks(timebase, first, replay, &mut appender, &mut trial)?
+    };
     first.control.shutdown(std::net::Shutdown::Write)?;
     appender.end();
 
     let mut files = Err("Off");
-    let mut network = Err("Off");
+    let mut network = if matches!(replay, Replay::Coverage) {
+        Ok(())
+    } else {
+        Err("Off")
+    };
     let now = retention_reading(timebase)?;
     for source in sources {
         let status = match source {

@@ -2444,7 +2444,7 @@ fn a_reveal_cannot_follow_a_replaced_recording(cx: &mut TestAppContext) {
         .create(&trial.root)
         .unwrap();
     recording_files::overnight::write(&trial.recording, 10_000).unwrap();
-    descriptor_archive(&trial.root);
+    descriptor_archive(&trial.root, 0);
 
     driver.click_descriptor("Reveal files");
 
@@ -2476,7 +2476,32 @@ fn opening_another_recording_conceals_the_same_held_process(cx: &mut TestAppCont
     harness.teardown();
 }
 
-fn descriptor_archive(root: &std::path::Path) {
+#[gpui::test]
+fn a_denied_descriptor_leaves_both_lists_partial_and_the_known_file_readable(
+    cx: &mut TestAppContext,
+) {
+    // Archive a file and a listener beside one denied lookup. The missing
+    // handle could be a local socket. Reveal the file and recheck all public fields.
+    let mut harness = ControlHarness::setup(cx);
+    let driver = &mut harness.driver;
+    driver.open_descriptors_with_denials("partial-descriptors", 1);
+    driver.result("process open 00000000000000000000000000000001:1001");
+    let expected = json!({
+        "files":{"status":"Partial","count":1,"listed":3,"denied":1,
+                 "missed":0,"unsupported":0,"truncated":false},
+        "network":{"status":"Partial","count":1,"listed":3,"denied":1,
+                   "missed":0,"unsupported":0,"truncated":false,"listeners":1}
+    });
+    assert_eq!(driver.page()["process"]["detail"]["descriptors"], expected);
+    driver.click_descriptor("Reveal files");
+    assert_eq!(driver.page()["process"]["detail"]["descriptors"], expected);
+    driver.view.update(&mut driver.context, |page, _| {
+        assert!(page.descriptor_shown("FD 7 · /hidden-path"));
+    });
+    harness.teardown();
+}
+
+fn descriptor_archive(root: &std::path::Path, denied: u32) {
     use recording_files::lifecycle::sensitive::descriptors::minutes::{
         Interval, Observation, Sample,
     };
@@ -2513,7 +2538,8 @@ fn descriptor_archive(root: &std::path::Path) {
             identity: held.identity,
             count: 1,
             coverage: Coverage {
-                listed: 2,
+                listed: 2 + denied,
+                denied,
                 ..Coverage::default()
             },
             rows: &bytes,
@@ -3721,11 +3747,19 @@ impl ControlDriver {
     }
 
     fn open_descriptors(&mut self, label: &str) -> std::sync::Arc<crate::descriptor_trial::Trial> {
+        self.open_descriptors_with_denials(label, 0)
+    }
+
+    fn open_descriptors_with_denials(
+        &mut self,
+        label: &str,
+        denied: u32,
+    ) -> std::sync::Arc<crate::descriptor_trial::Trial> {
         use recording_files::retention::ClockReading;
         use std::sync::Arc;
         let recording = self.open_overnight(label, 10_000);
         let root = recording.parent().unwrap().to_owned();
-        descriptor_archive(&root);
+        descriptor_archive(&root, denied);
         let trial = Arc::new(crate::descriptor_trial::Trial {
             recording,
             root,

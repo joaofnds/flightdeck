@@ -89,6 +89,47 @@ pub(super) fn without_rows(pages: &mut Pages, removed: Source) -> io::Result<Vis
     Ok(view)
 }
 
+pub(super) fn coverage(pages: &mut Pages, trial: &Trial) -> io::Result<String> {
+    let mut view = window(pages)?;
+    let mut checks = Vec::new();
+    for (index, label) in [
+        "Internet sockets · 0 observed · 0 TCP listening",
+        "Internet sockets · Partial scan · 1 denied",
+        "Internet sockets · Partial scan · 1 observed · 1 TCP listening · 1 missed",
+        "Internet sockets · Partial scan · List truncated",
+        "Internet sockets · 0 observed · 0 TCP listening",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let tick = index % 4;
+        trial_command(pages, "process apps").map_err(Error::other)?;
+        trial_inspect(pages, trial.history.seconds[tick], &trial.processes[0])
+            .map_err(Error::other)?;
+        let concealed = pages.answer("page");
+        let detail = super::trial_counts(pages).map_err(Error::other)?;
+        if view.debug_bounds(label).is_none()
+            || view.debug_bounds("Reveal sockets").is_some() != (tick == 2)
+            || view.debug_bounds(WRONG).is_some()
+            || ROWS.iter().any(|label| view.debug_bounds(label).is_some())
+            || concealed.contains("127.0.0.1")
+        {
+            return Err(Error::other(format!("wrong coverage at tick {}", tick + 1)));
+        }
+        if tick == 2 {
+            verify_rows(
+                pages,
+                &mut view,
+                Source::Network,
+                &["FD 9 · TCP 127.0.0.1:12345 · Listening".to_owned()],
+                &concealed,
+            )?;
+        }
+        checks.push(json!({"files":detail["files"]["status"],"network":detail["network"]}));
+    }
+    Ok(success(&json!({"holds":checks})))
+}
+
 pub(super) fn verify(pages: &mut Pages, trial: &Trial) -> io::Result<String> {
     let mut view = window(pages)?;
     let opened = trial

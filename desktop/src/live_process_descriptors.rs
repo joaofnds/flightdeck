@@ -156,20 +156,32 @@ impl Snapshot {
         Err(reason)
     }
 
+    // Both choices share a scan. A failed socket lookup can hide either
+    // family. Unsupported descriptors (including pipes) are counted separately.
+    fn partial(report: &Reading) -> bool {
+        let scan = report.coverage;
+        scan.missed != 0 || scan.denied != 0 || scan.truncated
+    }
+
     fn counts(&self, source: Source) -> Value {
         let report = match self.current() {
             Ok(report) => report,
             Err(status) => return json!({"status": status}),
         };
         let scan = report.coverage;
+        let partial = Self::partial(&report);
+        let status = if partial { "Partial" } else { "Observed" };
         let mut counts = json!({
-            "status": "Observed", "count": report.count,
+            "status": status, "count": report.count,
             "listed": scan.listed, "missed": scan.missed, "denied": scan.denied,
             "unsupported": scan.unsupported, "truncated": scan.truncated,
         });
-        match source {
-            Source::Files => counts["local_sockets"] = json!(self.local_sockets),
-            Source::Network => counts["listeners"] = json!(self.listeners),
+        let (key, value) = match source {
+            Source::Files => ("local_sockets", self.local_sockets),
+            Source::Network => ("listeners", self.listeners),
+        };
+        if !partial || value > 0 {
+            counts[key] = value.into();
         }
         counts
     }
@@ -183,23 +195,29 @@ impl Snapshot {
             Ok(report) => report,
             Err(status) => return format!("{label} · {status}"),
         };
-        let mut title = format!("{label} · {} observed", report.count);
-        if source == Source::Network {
+        let mut title = label.to_owned();
+        let partial = Self::partial(&report);
+        if partial {
+            title.push_str(" · Partial scan");
+        }
+        if !partial || report.count > 0 {
+            assert!(write!(title, " · {} observed", report.count).is_ok());
+        }
+        if source == Source::Network && (!partial || self.listeners > 0) {
             assert!(write!(title, " · {} TCP listening", self.listeners).is_ok());
         }
         let scan = report.coverage;
-        if scan.missed + scan.denied + scan.unsupported > 0 {
-            assert!(
-                write!(
-                    title,
-                    " · Scan missed {} · Denied {} · Unsupported {}",
-                    scan.missed, scan.denied, scan.unsupported
-                )
-                .is_ok()
-            );
+        for (count, reason) in [
+            (scan.missed, "missed"),
+            (scan.denied, "denied"),
+            (scan.unsupported, "unsupported"),
+        ] {
+            if count > 0 {
+                assert!(write!(title, " · {count} {reason}").is_ok());
+            }
         }
         if scan.truncated {
-            title.push_str(" · Incomplete list");
+            title.push_str(" · List truncated");
         }
         title
     }
@@ -312,12 +330,13 @@ impl Page {
             };
             let reading = snapshot.current();
             let lines = snapshot.lines.borrow();
+            let title = snapshot.title(source, reading);
             let mut row = div()
                 .flex()
                 .items_center()
                 .flex_wrap()
                 .gap(px(8.0))
-                .child(note(snapshot.title(source, reading)));
+                .child(note(title.clone()).debug_selector(|| title));
             if let Ok(report) = reading
                 && report.count > 0
                 && let Some(witness) = &snapshot.witness

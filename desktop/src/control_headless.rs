@@ -293,6 +293,9 @@ fn trial_page(trial: &Arc<Trial>, replay: Replay) -> Result<String, String> {
 
     match replay {
         Replay::Only(_) | Replay::Both => Ok(pages.answer("page")),
+        Replay::Coverage => {
+            descriptors::coverage(&mut pages, trial).map_err(|error| error.to_string())
+        }
         Replay::History { withdraw } => trial_history(pages, trial, withdraw),
         Replay::Details => {
             descriptors::verify(&mut pages, trial).map_err(|error| error.to_string())

@@ -865,6 +865,19 @@ second card and then on the first, while the child and both writers are
 still running. It matches every displayed entry to the child's own handles
 and checks that revealing them leaves the public reply unchanged.
 
+To distinguish a verified empty list from an incomplete scan, run
+`target/debug/flightctl --descriptor-trial coverage --command page`.
+This debug trial pairs a controlled child's file history with four
+synthetic socket observations. It checks the rendered titles after exit,
+reveals the one known listener locally and returns to the first hold.
+The public reply carries counts and coverage only.
+
+A denied or missed lookup, or a truncated descriptor list, marks the shared
+scan as `Partial`. The two histories may have different gaps. Each shows
+the handles it actually observed. A partial scan omits a zero listener or
+local socket count because unread descriptors could change the answer.
+Unsupported descriptor types such as pipes have their own count.
+
 To check historical readings and withdraw each permission independently,
 run both commands. Each creates its own recording.
 
