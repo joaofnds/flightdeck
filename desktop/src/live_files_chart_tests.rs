@@ -2210,7 +2210,7 @@ pub(super) fn hold_second(
     context.run_until_parked();
 }
 
-/// The charts of a saved recording nothing writes to, whose range stays as long as it was asked for.
+/// A saved recording with no writer keeps the requested chart range.
 fn chart_saved(recording: PathBuf) -> FilesChart {
     let mut chart = FilesChart::new(recording);
     chart.window.live = None;
