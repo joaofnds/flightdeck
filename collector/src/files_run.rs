@@ -194,6 +194,7 @@ fn record_started(
         last: last_marker,
         live_at_first_scan: &live_at_first_scan,
     };
+    finish_listing(&mut collector);
     acquisition.report(&mut *out, &collector, timebase, marks)?;
     out.submit();
     #[cfg(any(test, feature = "incident-probe"))]
@@ -205,6 +206,17 @@ fn record_started(
         trial.finish(&collector)?;
     }
     Ok(())
+}
+
+/// Reap the listing before either report reads the children's final CPU.
+fn finish_listing(collector: &mut Collector) {
+    if let Some(listing) = collector.footprints.as_mut() {
+        if let Err(error) = listing.finish() {
+            diagnostics::error(format_args!(
+                "collector: ending footprint listing failed: {error:?}"
+            ));
+        }
+    }
 }
 
 /// What a run holds from its start to its end. Its buffers are all allocated as it starts, so
@@ -868,7 +880,7 @@ impl Acquisition {
             collector.read_last(&mut self.meter)?;
         } else {
             collector.read(&mut self.meter)?;
-            collector.read_footprints(times.continuous_ns, &mut self.meter)?;
+            collector.read_footprints(timebase.nanoseconds(clock::now())?, &mut self.meter)?;
         }
         collector.prepare_process_gpu();
         Ok(times)
@@ -924,8 +936,7 @@ impl Acquisition {
             &end,
         )?;
         let cost = whole.cost_until(&end)?;
-        let listings_end_ns = collector.footprints_cpu_ns();
-        self.report_programs(out, &cost, listings_end_ns, children_end_ns, last_cpu_ns)?;
+        self.report_programs(out, &cost, collector, children_end_ns, last_cpu_ns)?;
         writeln!(
             out,
             "  disk written by this process {} bytes",
@@ -933,17 +944,26 @@ impl Acquisition {
         )
     }
 
-    /// Writes what the programs the run started cost, `children_end_ns` for all of them, of which
-    /// the listings took `listings_end_ns` and the last marker child `last_cpu_ns`, none where it
-    /// failed.
+    /// Subtract the listings and the last marker from all children to find the builders' share.
     fn report_programs(
         &self,
         out: &mut impl io::Write,
         cost: &Cost,
-        listings_end_ns: u64,
+        collector: &Collector,
         children_end_ns: u64,
         last_cpu_ns: Option<u64>,
     ) -> io::Result<()> {
+        if collector
+            .footprints
+            .as_ref()
+            .is_some_and(|listing| !listing.cpu_settled())
+        {
+            return writeln!(
+                out,
+                "  builder processes and footprint listings not measured, listing CPU incomplete"
+            );
+        }
+        let listings_end_ns = collector.footprints_cpu_ns();
         assert!(listings_end_ns >= self.listings_start_ns);
         let listings_ns = listings_end_ns - self.listings_start_ns;
         // Neither the last marker child nor a listing is a builder.

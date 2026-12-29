@@ -151,8 +151,11 @@ cause a second start for the same process on the next tick. The collector drains
 reads the resource coalitions those processes belong to. It names a program for each coalition
 none of whose processes gave the tick a reading, so that the coalition's totals count for that
 program's App ([recording-format.md](recording-format.md), What one second holds). It then takes what
-`top` has printed of the memory of the processes macOS refused, or starts it where the last run
-began a minute ago, and waits for it in neither case.
+`top` has printed of the memory of the processes macOS refused. The collector reads the pipe
+without waiting. It uses a listing only after all the rows named in its header arrive, and only
+for processes whose creation and executable version still match the sweep before the listing.
+An incomplete listing expires after ten seconds. A missed sweep before a later listing, for
+example across sleep, discards the listing and clears the old footprints.
 
 It reads the SMC's temperatures, fans and power last. The SMC takes about 52 ms to answer, and
 none of its readings is a counter, so reading it late harms none of them. A rate divides a
@@ -401,11 +404,14 @@ CPU, not moving the data). The one reading is the memory of the processes of oth
 macOS gives to root alone and totals for no coalition. Without it, `fseventsd` held 47 GB on a Mac
 of 48 while Flightdeck named no program that did. A helper installed as root would read it for
 less, but it needs an administrator's password and leaves a part of Flightdeck running as root.
-`/usr/bin/top` already runs as root for any user. One run takes 0.35 s of CPU, whatever it is
-asked to print, so the collector starts it once a minute and not each tick, which takes 0.58% of a
-core (*measured* on 2026-12-29 over 180 s, on an M5 Pro with some 700 processes). It runs beside the
-ticks and holds none up. The collector otherwise starts only the builder of hour and day files, from
-the seal thread, and the marker children at a run's start and end.
+`/usr/bin/top` already runs as root for any user. Starting it for each listing took 0.35 s of CPU
+per minute on an M5 Pro with some 700 processes (2026-12-29). The collector now asks one child
+for three listings a minute apart. This shares the cost of startup and bounds the drift from
+sleeping a minute after printing each listing. At shutdown the collector stops the child and
+waits briefly for its CPU total. If that total is missing, it cannot report the listing cost
+or subtract it to find the builder cost. A forced kill can leave the child running until it
+finishes its three listings. The collector otherwise starts only the builder of hour and day
+files, from the seal thread, and the marker children at a run's start and end.
 
 **Sleep until a deadline or an event, and never poll.** Waiting in `kevent` on a timer and the
 process watches means the collector runs only when there is work. Following processes this way

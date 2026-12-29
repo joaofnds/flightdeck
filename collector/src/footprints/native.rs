@@ -8,15 +8,25 @@ use std::time::Duration;
 use super::{Error, ListingProgram};
 use crate::recording::child::{self, Finished};
 
-/// The program and its words, which ask for one listing of these two columns.
+/// Limit drift from top sleeping a minute *after* each listing.
 const PATH: &CStr = c"/usr/bin/top";
-const ARGUMENTS: [&CStr; 5] = [PATH, c"-l", c"1", c"-stats", c"pid,mem"];
+const ARGUMENTS: [&CStr; 9] = [
+    PATH,
+    c"-l",
+    c"3",
+    c"-s",
+    c"60",
+    c"-o",
+    c"pid",
+    c"-stats",
+    c"pid,mem,time",
+];
 const NOWHERE: &CStr = c"/dev/null";
 
 const INTERRUPTS_MAX: usize = 8;
 /// How often a drop looks whether the program it stopped is gone, and how many times.
-const DROP_WAIT: Duration = Duration::from_millis(1);
-const DROP_WAITS_MAX: usize = 200;
+pub(super) const DROP_WAIT: Duration = Duration::from_millis(1);
+pub(super) const DROP_WAITS_MAX: usize = 200;
 
 /// One pipe serves every run, opened with what a start needs, so a run allocates nothing.
 pub(super) struct Top {
@@ -46,15 +56,10 @@ impl Top {
             pid: None,
         })
     }
-
-    #[cfg(test)]
-    pub(super) fn pid(&self) -> Option<i32> {
-        self.pid
-    }
 }
 
 impl ListingProgram for Top {
-    fn start(&mut self) -> Result<(), Error> {
+    fn start(&mut self) -> Result<i32, Error> {
         assert!(self.pid.is_none());
         let mut arguments = [ptr::null(); ARGUMENTS.len() + 1];
         for (argument, word) in arguments.iter_mut().zip(ARGUMENTS) {
@@ -78,7 +83,7 @@ impl ListingProgram for Top {
             return Err(Error::Start(returned));
         }
         self.pid = Some(pid);
-        Ok(())
+        Ok(pid)
     }
 
     fn ended(&mut self) -> Result<Option<Finished>, Error> {

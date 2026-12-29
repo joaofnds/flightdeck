@@ -663,11 +663,10 @@ impl Collector {
             if let Some(meter) = &mut self.history.meter {
                 let before = meter.read()?;
                 let after = meter.read()?;
-                let children_ns = crate::benchmark::reaped_at_cut(self.footprints.as_ref())?;
                 self.history.cut = Some(crate::benchmark::Cut {
                     before,
                     after,
-                    children_ns,
+                    children: crate::benchmark::children_at_cut(self.footprints.as_ref())?,
                 });
             }
             let drained = tracking.tracker.drain_observations();

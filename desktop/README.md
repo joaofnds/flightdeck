@@ -724,8 +724,12 @@ helper over those intervals.
 
 Each CPU bound includes `other_children_ns` for the recorder's other
 children. At each cut with no footprint listing running, the recorder
-reads the CPU of children it has waited for. A listing that spans a cut
-could have spent its time on either side. The upper bound counts all
+reads the CPU of children it has waited for (`child_cuts`). During a run
+of up to three listings, the child's own TIME column gives a lower bound
+in whole hundredths of a second. The recorder adds that floor to the
+reaped total at subsequent cuts (`live_child_cuts`) until it reaps the
+child. A listing that spans a cut could have spent the rest of its time
+on either side. The upper bound counts all
 the work that could fall in the window. The lower counts only work that
 must fall inside it. A failed wait or a listing still outstanding at
 shutdown invalidates the trial.

@@ -56,21 +56,36 @@ pub struct Reading {
 pub struct Cut {
     pub before: Reading,
     pub after: Reading,
-    pub children_ns: Option<u64>,
+    pub children: Children,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Children {
+    Pending,
+    /// Reaped CPU plus the running listing's last TIME, rounded down.
+    AtLeast(u64),
+    Reaped(u64),
 }
 
 /// Only the sampling thread starts and reaps footprint listings. The
 /// descriptor worker is still live. A builder voids these readings.
-pub fn reaped_at_cut(listing: Option<&crate::footprints::Footprints>) -> io::Result<Option<u64>> {
+pub fn children_at_cut(listing: Option<&crate::footprints::Footprints>) -> io::Result<Children> {
     if let Some(listing) = listing {
-        if matches!(listing.failed(), Some(crate::footprints::Error::Wait(_))) {
-            return Err(io::Error::other("footprint listing wait failed"));
+        if listing.wait_failed() {
+            return Err(io::Error::other("footprint listing CPU incomplete"));
         }
         if !listing.idle() {
-            return Ok(None);
+            if listing.live_ns() == 0 {
+                return Ok(Children::Pending);
+            }
+            // macOS refuses a direct query while the listing runs as root.
+            let cpu = crate::processes::reaped_cpu_ns()?
+                .checked_add(listing.live_ns())
+                .ok_or(io::ErrorKind::InvalidData)?;
+            return Ok(Children::AtLeast(cpu));
         }
     }
-    crate::processes::reaped_cpu_ns().map(Some)
+    crate::processes::reaped_cpu_ns().map(Children::Reaped)
 }
 
 impl Meter {

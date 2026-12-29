@@ -1,5 +1,5 @@
 //! Keep the CPU readings made under the tracker lock in memory until shutdown.
-use collector::benchmark::{Cut, Meter, REPORT, Workload};
+use collector::benchmark::{Children, Cut, Meter, REPORT, Workload};
 use collector::collector::Collector;
 use collector::network::Network;
 use recording_files::directory::Directory;
@@ -89,7 +89,10 @@ impl Trial {
     pub(super) fn finish(self, collector: &Collector) -> io::Result<()> {
         // A final listing can start after the last cut. Drop's bounded wait
         // does not guarantee its CPU will reach the parent's lifetime total.
-        if collector::benchmark::reaped_at_cut(collector.footprints.as_ref())?.is_none() {
+        if !matches!(
+            collector::benchmark::children_at_cut(collector.footprints.as_ref())?,
+            Children::Reaped(_)
+        ) {
             return Err(io::Error::other(
                 "footprint listing still pending at shutdown",
             ));
@@ -115,9 +118,10 @@ impl Trial {
                 )?;
             }
             write!(output, " ")?;
-            match tick.cut.children_ns {
-                Some(cpu) => writeln!(output, "{cpu}")?,
-                None => writeln!(output, "pending")?,
+            match tick.cut.children {
+                Children::Reaped(cpu) => writeln!(output, "{cpu}")?,
+                Children::AtLeast(cpu) => writeln!(output, "live {cpu}")?,
+                Children::Pending => writeln!(output, "pending")?,
             }
         }
         output.flush()

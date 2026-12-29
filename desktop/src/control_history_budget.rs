@@ -1,6 +1,6 @@
 //! CPU bounds for the Settings recording trial. Each counter was read
 //! somewhere in its sample's awake interval, possibly on different calls.
-use collector::benchmark::{TARGETS, Workload};
+use collector::benchmark::{Children, TARGETS, Workload};
 use serde_json::{Value, json};
 
 #[derive(Clone, Copy, Debug)]
@@ -10,8 +10,8 @@ pub(super) struct Sample {
     pub recorder_ns: u64,
     pub helper_ns: u64,
     pub cycles: u64,
-    /// Reaped child CPU at a tracker cut (`end_ns`) with no listing outstanding.
-    pub children_ns: Option<u64>,
+    /// What is known about child CPU at the tracker cut (`end_ns`).
+    pub children: Children,
 }
 
 #[derive(Clone, Copy)]
@@ -58,6 +58,7 @@ pub(super) fn report(
         "complete": complete, "sequence": sequence, "bursts": rows,
         "missing_network_queries": totals.missing_queries,
         "samples": samples.len(), "child_cuts": readings.children.len(),
+        "live_child_cuts": readings.floors.len() - readings.children.len(),
         "lifetime_ns": totals.lifetime_ns, "extra_builder": totals.builder,
         "lifetime_outside_live_samples_upper_ns": readings.remainder,
         "cycles_scope": "recorder and descriptor worker",
@@ -126,6 +127,7 @@ fn report_check(
 struct Readings<'a> {
     samples: &'a [Sample],
     children: Vec<(u64, u64)>,
+    floors: Vec<(u64, u64)>,
     remainder: u64,
 }
 
@@ -141,33 +143,38 @@ impl<'a> Readings<'a> {
             .checked_sub(last.recorder_ns + last.helper_ns)
             .ok_or("reaped CPU does not cover the metered processes")?;
         let mut children = Vec::new();
+        let mut floors = Vec::new();
         // A builder may span any cut. Only the lifetime bound is safe in that case.
         if !totals.builder {
             for sample in samples {
-                if let Some(cpu) = sample.children_ns {
+                if let Children::AtLeast(cpu) | Children::Reaped(cpu) = sample.children {
                     if cpu > remainder
-                        || children
+                        || floors
                             .last()
                             .is_some_and(|&(at, previous)| at >= sample.end_ns || previous > cpu)
                     {
                         return Err("invalid reaped child CPU at tracker cut".into());
                     }
-                    children.push((sample.end_ns, cpu));
+                    floors.push((sample.end_ns, cpu));
+                    if matches!(sample.children, Children::Reaped(_)) {
+                        children.push((sample.end_ns, cpu));
+                    }
                 }
             }
         }
         Ok(Self {
             samples,
             children,
+            floors,
             remainder,
         })
     }
 
-    // A child's time enters the total all at once on reap. While a listing
-    // spans a cut, its CPU could fall anywhere between the adjacent idle cuts.
+    // A live listing reports CPU already spent. Only a settled cut or the
+    // lifetime total can bound how much more it might have spent.
     fn children_lower(&self, time: u64) -> u64 {
-        let end = self.children.partition_point(|&(at, _)| at <= time);
-        self.children[..end].last().map_or(0, |&(_, cpu)| cpu)
+        let end = self.floors.partition_point(|&(at, _)| at <= time);
+        self.floors[..end].last().map_or(0, |&(_, cpu)| cpu)
     }
 
     fn children_upper(&self, time: u64) -> u64 {
@@ -245,7 +252,8 @@ fn rolling(readings: &Readings<'_>, from_ns: u64, to_ns: u64) -> Bounds {
     let mut worst = bounds(readings, from_ns, first);
     for sample in readings.samples {
         // Child readings are located at the cut itself, the end of the first read.
-        let later = sample.children_ns.map(|_| sample.end_ns.saturating_add(1));
+        let later =
+            matches!(sample.children, Children::Reaped(_)).then(|| sample.end_ns.saturating_add(1));
         for end in [sample.end_ns, sample.start_ns.saturating_add(1)]
             .into_iter()
             .chain(later)

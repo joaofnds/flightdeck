@@ -6,7 +6,7 @@ use super::{
     budget::{self, Sample},
     current_time, inspect_enable, live_launch, open_with, restart, success, trial_recorded,
 };
-use collector::benchmark::{FIRST, Meter, REPORT, Reading, Workload};
+use collector::benchmark::{Children, FIRST, Meter, REPORT, Reading, Workload};
 use collector::descriptors::stream::{MODEL_COUNT, MODEL_ROTATION, check_models};
 use collector::processes::reaped_cpu_ns;
 use recording_files::directory::Directory;
@@ -121,7 +121,7 @@ fn sample(pages: &mut Pages, path: &Path, workload: Workload) -> Result<Vec<Samp
             end_ns: end,
             recorder_ns: recorder,
             helper_ns: helper,
-            children_ns: None,
+            children: Children::Pending,
             cycles,
         });
         if tick >= workload.ticks() {
@@ -136,6 +136,23 @@ fn sample(pages: &mut Pages, path: &Path, workload: Workload) -> Result<Vec<Samp
         std::thread::sleep(Duration::from_millis(20));
     }
     Err("timed out measuring the recorder".into())
+}
+
+fn children_at_cut(words: &mut std::str::SplitAsciiWhitespace<'_>) -> Result<Children, String> {
+    match words.next() {
+        Some("pending") => Ok(Children::Pending),
+        Some("live") => words
+            .next()
+            .ok_or("missing live child CPU")?
+            .parse()
+            .map(Children::AtLeast)
+            .map_err(|_| "invalid live child CPU".into()),
+        Some(value) => value
+            .parse()
+            .map(Children::Reaped)
+            .map_err(|_| "invalid child CPU".into()),
+        None => Err("missing child CPU".into()),
+    }
 }
 
 fn read_marks(path: &Path, workload: Workload) -> Result<(Vec<Mark>, bool), String> {
@@ -170,17 +187,13 @@ fn read_marks(path: &Path, workload: Workload) -> Result<(Vec<Mark>, bool), Stri
                 end_ns: next()?,
                 recorder_ns: next()?,
                 helper_ns: next()?,
-                children_ns: None,
+                children: Children::Pending,
                 cycles: next()?,
             })
         };
         let mut before = read()?;
         let after = read()?;
-        before.children_ns = match words.next() {
-            Some("pending") => None,
-            Some(value) => Some(value.parse().map_err(|_| "invalid child CPU")?),
-            None => return Err("missing child CPU".into()),
-        };
+        before.children = children_at_cut(&mut words)?;
         if usize::try_from(number) != Ok(index + 1)
             || words.next().is_some()
             || drops != 0

@@ -16,25 +16,29 @@ mod tests;
 pub struct Footprints {
     program: Box<dyn ListingProgram>,
     run: Run,
-    /// When the last run began, on the continuous clock.
+    /// Earliest start of the current snapshot, on the continuous clock.
     started_ns: Option<u64>,
     output: Box<[u8]>,
     output_length: usize,
-    /// The processes the run under way was started for, in order of pid.
+    /// Processes seen before the pending snapshot, in order of pid.
     asked: Vec<Footprint>,
-    /// What the last finished run read of the processes it was started for, in order of pid.
+    /// The last complete snapshot for those processes, in order of pid.
     held: Vec<Footprint>,
     /// The failure since the last listing read.
     failed: Option<Error>,
     /// The CPU time of the runs that ended.
     cpu_ns: u64,
+    /// A floor until wait4 supplies this child's final total.
+    live_ns: u64,
+    wait_failed: bool,
 }
 
 /// How far the program is.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Run {
     Ended,
-    Listing,
+    Listing(i32),
+    Between(i32),
     /// Told to stop, which macOS has yet to finish.
     Stopping,
 }
@@ -64,9 +68,9 @@ pub enum Error {
     TimeReversed,
 }
 
-/// A program that prints the footprint of every process and ends.
+/// A program that prints a bounded series of process listings and ends.
 pub trait ListingProgram {
-    fn start(&mut self) -> Result<(), Error>;
+    fn start(&mut self) -> Result<i32, Error>;
     /// How the program finished, none while it runs.
     fn ended(&mut self) -> Result<Option<Finished>, Error>;
     /// Moves what the program printed since the last call into `room`, giving its length, zero
@@ -76,19 +80,19 @@ pub trait ListingProgram {
     fn stop(&mut self) -> Result<(), Error>;
 }
 
-/// How long a footprint stands for its process. A run takes 0.35 s of CPU, so one a minute takes
-/// 0.6% of a core, and the memory of macOS's own processes moves over minutes and hours.
+/// Top sleeps this long between snapshots.
 pub const READ_INTERVAL_NS: u64 = 60_000_000_000;
 
 /// How long a run may take, some thirty times what one takes on a quiet Mac.
 const RUN_NS_MAX: u64 = 10_000_000_000;
 
-const _: () = assert!(RUN_NS_MAX < READ_INTERVAL_NS);
+const LEAD_NS: u64 = 5_000_000_000;
+const _: () = assert!(LEAD_NS + RUN_NS_MAX < READ_INTERVAL_NS);
 
 /// The most reads that empty the pipe. It holds 64 KiB, and one read takes most of that.
 const DRAIN_READS_MAX: usize = 64;
 
-/// The most bytes the listing gives a process, over twice what a line takes.
+/// Room for a pid, memory with its change sign, CPU time and spacing.
 const LINE_BYTES_MAX: usize = 32;
 /// The most bytes the listing gives the whole Mac above its processes, some six times what it
 /// takes.
@@ -118,6 +122,8 @@ impl Footprints {
             held: Vec::with_capacity(process_limit),
             failed: None,
             cpu_ns: 0,
+            live_ns: 0,
+            wait_failed: false,
         }
     }
 
@@ -127,14 +133,55 @@ impl Footprints {
     pub fn refresh(&mut self, now_ns: u64, swept: &[IdentityObservation]) -> Result<(), Error> {
         let refreshed = match self.run {
             Run::Ended => self.refresh_ended(now_ns, swept),
-            Run::Listing => self.refresh_listing(now_ns),
+            Run::Listing(child) => self.refresh_listing(now_ns, child, swept),
+            Run::Between(child) => self.between(now_ns, child, swept),
             Run::Stopping => self.refresh_stopping(),
         };
         if let Err(error) = refreshed {
             self.held.clear();
             self.failed = Some(error);
+            if matches!(error, Error::Wait(_)) {
+                self.run = Run::Ended;
+            } else if matches!(self.run, Run::Listing(_) | Run::Between(_)) {
+                self.run = Run::Stopping;
+                self.program.stop()?;
+            }
         }
         refreshed
+    }
+
+    /// During a run include only the CPU the child has already reported.
+    #[must_use]
+    pub fn live_ns(&self) -> u64 {
+        self.live_ns
+    }
+
+    #[cfg(any(test, feature = "incident-probe"))]
+    pub(crate) fn wait_failed(&self) -> bool {
+        self.wait_failed
+    }
+
+    /// A failed wait leaves the run's total unknown even if later listings succeed.
+    #[must_use]
+    pub fn cpu_settled(&self) -> bool {
+        self.run == Run::Ended && !self.wait_failed
+    }
+
+    /// Settle the listing before the run report measures all reaped children.
+    pub fn finish(&mut self) -> Result<(), Error> {
+        if self.run == Run::Ended {
+            return Ok(());
+        }
+        self.program.stop()?;
+        self.run = Run::Stopping;
+        for _ in 0..native::DROP_WAITS_MAX {
+            self.refresh_stopping()?;
+            if self.run == Run::Ended {
+                return Ok(());
+            }
+            std::thread::sleep(native::DROP_WAIT);
+        }
+        Err(Error::TimedOut)
     }
 
     /// The CPU time of the program's runs that ended.
@@ -173,7 +220,23 @@ impl Footprints {
                 return Ok(());
             }
         }
+        self.ask(swept);
+        if self.asked.is_empty() {
+            self.held.clear();
+            return Ok(());
+        }
+        self.started_ns = Some(now_ns);
+        for _ in 0..DRAIN_READS_MAX {
+            if self.program.read(&mut self.output)? == 0 {
+                self.run = Run::Listing(self.program.start()?);
+                return Ok(());
+            }
+        }
+        Err(Error::TooLong)
+    }
 
+    fn ask(&mut self, swept: &[IdentityObservation]) {
+        self.output_length = 0;
         self.asked.clear();
         for observation in swept {
             if let Some(footprint) = asked_of(observation) {
@@ -181,86 +244,109 @@ impl Footprints {
             }
         }
         assert!(self.asked.is_sorted_by_key(|asked| asked.pid));
-        if self.asked.is_empty() {
+    }
+
+    /// Top sleeps after printing. Arm before the next possible sample. A sweep
+    /// taken later could already name a new occupant of a listed pid.
+    fn between(
+        &mut self,
+        now_ns: u64,
+        child: i32,
+        swept: &[IdentityObservation],
+    ) -> Result<(), Error> {
+        if let Some(status) = self.ended()? {
+            self.run = Run::Ended;
+            if status != 0 {
+                return Err(Error::Ended(status));
+            }
+            return self.refresh_ended(now_ns, swept);
+        }
+        let started_ns = self.started_ns.ok_or(Error::TimeReversed)?;
+        let elapsed = elapsed_ns(started_ns, now_ns)?;
+        if elapsed < READ_INTERVAL_NS - LEAD_NS {
             return Ok(());
         }
-
-        self.started_ns = Some(now_ns);
-        self.output_length = 0;
-        self.refresh_ended_drain()?;
-        self.program.start()?;
-        self.run = Run::Listing;
+        if elapsed >= READ_INTERVAL_NS {
+            return Err(Error::TimedOut);
+        }
+        // Also refuse an early wake or extra output already in the pipe.
+        if self.program.read(&mut self.output)? != 0 {
+            return Err(Error::Layout);
+        }
+        self.ask(swept);
+        if self.asked.is_empty() {
+            self.held.clear();
+            self.run = Run::Stopping;
+            return self.program.stop();
+        }
+        self.started_ns = Some(
+            started_ns
+                .checked_add(READ_INTERVAL_NS)
+                .ok_or(Error::TimeReversed)?,
+        );
+        self.run = Run::Listing(child);
         Ok(())
     }
 
-    /// Empties the pipe of what a stopped run left there.
-    fn refresh_ended_drain(&mut self) -> Result<(), Error> {
-        for _ in 0..DRAIN_READS_MAX {
-            if self.program.read(&mut self.output)? == 0 {
-                return Ok(());
-            }
-        }
-        Err(Error::TooLong)
-    }
-
-    fn refresh_listing(&mut self, now_ns: u64) -> Result<(), Error> {
-        let result = self.refresh_listing_read(now_ns);
-        match result {
-            Ok(None) => return Ok(()),
-            Ok(Some(status)) => {
-                if status != 0 {
-                    return Err(Error::Ended(status));
-                }
-            }
-            Err(error) => {
-                // A program nobody can wait for any more is gone.
-                if matches!(error, Error::Wait(_)) {
-                    self.run = Run::Ended;
-                }
-                if self.run == Run::Listing {
-                    self.run = Run::Stopping;
-                    self.program.stop()?;
-                }
-                return Err(error);
-            }
-        }
-
-        listing::read(&self.output[..self.output_length], |pid, bytes| {
-            if let Ok(index) = self.asked.binary_search_by_key(&pid, |asked| asked.pid) {
-                self.asked[index].bytes = Some(bytes);
-            }
-        })?;
-        std::mem::swap(&mut self.asked, &mut self.held);
-        self.failed = None;
-        Ok(())
-    }
-
-    /// Takes all the program printed so far, giving the status it ended with, none while it runs.
-    fn refresh_listing_read(&mut self, now_ns: u64) -> Result<Option<i32>, Error> {
-        // Asked before the read, so the read after an end takes the last the program printed.
-        let status = self.ended()?;
-        if status.is_some() {
+    fn refresh_listing(
+        &mut self,
+        now_ns: u64,
+        child: i32,
+        swept: &[IdentityObservation],
+    ) -> Result<(), Error> {
+        let started_ns = self.started_ns.ok_or(Error::TimeReversed)?;
+        let finished = self.ended()?;
+        if let Some(status) = finished {
             self.run = Run::Ended;
+            if status != 0 {
+                return Err(Error::Ended(status));
+            }
         }
-        while self.output_length < self.output.len() {
-            let length = self.program.read(&mut self.output[self.output_length..])?;
+        let output = &mut self.output;
+        while self.output_length < output.len() {
+            let length = self.program.read(&mut output[self.output_length..])?;
             if length == 0 {
                 break;
             }
             self.output_length += length;
-            assert!(self.output_length <= self.output.len());
+            assert!(self.output_length <= output.len());
         }
-        if self.output_length == self.output.len() {
+        if self.output_length == output.len() {
             return Err(Error::TooLong);
         }
-
-        let started_ns = self.started_ns.ok_or(Error::TimeReversed)?;
-        if status.is_none() {
-            if elapsed_ns(started_ns, now_ns)? >= RUN_NS_MAX {
-                return Err(Error::TimedOut);
+        if now_ns < started_ns {
+            if self.output_length != 0 || finished.is_some() {
+                return Err(Error::TimeReversed);
             }
+            // A newer sweep still precedes every row in the coming snapshot.
+            self.ask(swept);
+            return Ok(());
         }
-        Ok(status)
+        if elapsed_ns(started_ns, now_ns)? >= RUN_NS_MAX {
+            return Err(Error::TimedOut);
+        }
+        let live = listing::read(&output[..self.output_length], child, |pid, bytes| {
+            if let Ok(index) = self.asked.binary_search_by_key(&pid, |asked| asked.pid) {
+                self.asked[index].bytes = Some(bytes);
+            }
+        })?;
+        let Some(cpu_ns) = live else {
+            return if finished.is_some() {
+                Err(Error::Layout)
+            } else {
+                Ok(())
+            };
+        };
+        if finished.is_none() {
+            if cpu_ns < self.live_ns {
+                return Err(Error::Layout);
+            }
+            self.live_ns = cpu_ns;
+            self.run = Run::Between(child);
+        }
+        std::mem::swap(&mut self.asked, &mut self.held);
+        self.failed = None;
+        Ok(())
     }
 
     /// Lets the next run start once the stopped program is gone, whatever it ended with.
@@ -274,9 +360,16 @@ impl Footprints {
 
     /// The status the program ended with, none while it runs, counting what the run cost.
     fn ended(&mut self) -> Result<Option<i32>, Error> {
-        let finished = self.program.ended()?;
+        let finished = self.program.ended().inspect_err(|_| {
+            self.live_ns = 0;
+            self.wait_failed = true;
+        })?;
         if let Some(finished) = finished {
+            if finished.cpu_ns < self.live_ns {
+                self.wait_failed = true;
+            }
             self.cpu_ns = self.cpu_ns.saturating_add(finished.cpu_ns);
+            self.live_ns = 0;
         }
         Ok(finished.map(|finished| finished.status))
     }

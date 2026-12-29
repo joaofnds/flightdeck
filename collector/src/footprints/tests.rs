@@ -7,16 +7,16 @@ use super::*;
 use crate::allocator_count::allocator_calls_in;
 use crate::identity::{IdentityUnavailable, ProcessIdentity};
 
-const PROCESS_LIMIT: usize = 4;
+const PROCESS_LIMIT: usize = 6;
 const SECOND_NS: u64 = 1_000_000_000;
 
 /// What the program prints above its rows.
 const HEADING: &str = "\
-Processes: 683 total, 4 running, 679 sleeping, 4304 threads 
+Processes: 1 total, 4 running, 679 sleeping, 4304 threads
 2026/12/29 10:45:55
 PhysMem: 46G used (5198M wired, 1971M compressor), 1306M unused.
 
-PID    MEM  
+PID    MEM TIME
 ";
 
 /// A program that prints what a test gives it, one entry a run, a few bytes at a read.
@@ -39,25 +39,26 @@ struct FakeRun {
 }
 
 /// The CPU time each run takes.
-const RUN_CPU_NS: u64 = 350_000_000;
+const RUN_CPU_NS: u64 = 500_000_000;
 
 #[derive(Clone, Default)]
 struct Shared(Rc<RefCell<FakeProgram>>);
 
 impl ListingProgram for Shared {
-    fn start(&mut self) -> Result<(), Error> {
+    fn start(&mut self) -> Result<i32, Error> {
         let mut program = self.0.borrow_mut();
         assert!(program.running.is_none());
         let run = program.runs.pop_front().ok_or(Error::Start(2))?;
         program.printed.extend(run.output.bytes());
         program.starts += 1;
         program.running = Some(run);
-        Ok(())
+        Ok(3)
     }
 
     fn ended(&mut self) -> Result<Option<Finished>, Error> {
         let mut program = self.0.borrow_mut();
         if let Some(error) = program.wait_error.take() {
+            program.running = None;
             return Err(error);
         }
         let status = program.running.as_ref().and_then(|run| run.status);
@@ -114,7 +115,25 @@ impl Mac {
     }
 
     fn lists(&self, rows: &str) {
-        self.prints(&format!("{HEADING}{rows}"), Some(0));
+        let mut lines: Vec<_> = rows
+            .lines()
+            .map(|line| format!("{line} 00:01.00\n"))
+            .collect();
+        lines.push("3 8M 00:00.33\n".to_owned());
+        lines.sort_by_key(|l| {
+            std::cmp::Reverse(
+                l.split_ascii_whitespace()
+                    .next()
+                    .unwrap()
+                    .parse::<i32>()
+                    .unwrap(),
+            )
+        });
+        let mut output = HEADING.replacen("1 total", &format!("{} total", lines.len()), 1);
+        for line in lines {
+            output.push_str(&line);
+        }
+        self.prints(&output, Some(0));
     }
 
     /// Refreshes at `second` with `swept` swept.
@@ -156,6 +175,83 @@ fn refused_as(pid: i32, unique_id: u64, pid_version: i32) -> IdentityObservation
 }
 
 #[test]
+fn a_second_listing_updates_only_the_process_seen_before_it() {
+    // Keep the child alive, change the program at one pid and reuse another.
+    let mut mac = Mac::new();
+    let first = [refused(1), refused(2), refused(3)];
+    mac.prints(
+        "Processes: 3 total, 3 sleeping\nPID MEM TIME\n\
+        3 7M 00:00.33\n2 1G 00:00.12\n1 8M 00:00.01\n",
+        None,
+    );
+    mac.refresh(0, &first).unwrap();
+    mac.refresh(1, &first).unwrap();
+    assert_eq!(mac.footprint(&first[1]), Some(1 << 30));
+
+    for second in 2..60 {
+        mac.refresh(second, &first).unwrap();
+    }
+    let later = [refused_as(1, 4, 1), refused(2), refused_as(3, 3, 2)];
+    mac.program.0.borrow_mut().printed.extend(
+        b"Processes: 3 total, 3 sleeping\nPID MEM TIME\n\
+        3 6M- 00:00.41\n2 2G+ 00:00.12\n1 9M+ 00:00.02\n",
+    );
+    mac.refresh(61, &later).unwrap();
+
+    assert_eq!(
+        later.map(|p| mac.footprint(&p)),
+        [None, Some(2 << 30), None]
+    );
+    assert_eq!(mac.starts(), 1);
+    assert_eq!(mac.footprints.live_ns(), 410_000_000);
+    assert!(matches!(
+        crate::benchmark::children_at_cut(Some(&mac.footprints)).unwrap(),
+        crate::benchmark::Children::AtLeast(cpu) if cpu >= 410_000_000
+    ));
+}
+
+#[test]
+fn a_truncated_update_expires_and_a_new_child_can_publish() {
+    // Split the second snapshot in a number and let the writer disappear.
+    let mut mac = Mac::new();
+    let swept = [refused(9)];
+    let frame = "Processes: 2 total, 2 sleeping\nPID MEM TIME\n9 1G 00:11.00\n3 7M 00:00.20\n";
+    mac.prints(frame, None);
+    for second in 0..60 {
+        mac.refresh(second, &swept).unwrap();
+    }
+    mac.program
+        .0
+        .borrow_mut()
+        .printed
+        .extend(b"Processes: 2 total, 2 sleeping\nPID MEM TIME\n9 2G+ 00:12.00\n3 7");
+    mac.refresh(60, &swept).unwrap();
+    assert_eq!(mac.footprint(&swept[0]), Some(1 << 30));
+    mac.program.0.borrow_mut().running.as_mut().unwrap().status = Some(0);
+    assert_eq!(mac.refresh(61, &swept), Err(Error::Layout));
+    assert_eq!(mac.footprint(&swept[0]), None);
+    mac.lists("9  3G\n");
+    mac.refresh(120, &swept).unwrap();
+    mac.refresh(121, &swept).unwrap();
+    assert_eq!(mac.footprint(&swept[0]), Some(3 << 30));
+}
+
+#[test]
+fn a_delayed_sweep_cannot_claim_an_earlier_listing() {
+    // Miss the lead time during sleep and reuse a pid before wake.
+    let mut mac = Mac::new();
+    let frame = "Processes: 2 total, 2 sleeping\nPID MEM TIME\n9 1G 00:11.00\n3 7M 00:00.20\n";
+    mac.prints(frame, None);
+    mac.refresh(0, &[refused(9)]).unwrap();
+    mac.refresh(1, &[refused(9)]).unwrap();
+    mac.program.0.borrow_mut().printed.extend(frame.as_bytes());
+    let replacement = refused_as(9, 99, 1);
+    assert_eq!(mac.refresh(61, &[replacement]), Err(Error::TimedOut));
+    assert_eq!(mac.footprint(&replacement), None);
+    assert_eq!(mac.stops(), 1);
+}
+
+#[test]
 fn the_cpu_trial_skips_cuts_until_the_listing_is_reaped() {
     // A listing may already have spent CPU that is absent from the reaped total.
     let mut mac = Mac::new();
@@ -164,15 +260,14 @@ fn the_cpu_trial_skips_cuts_until_the_listing_is_reaped() {
 
     mac.refresh(1, &swept).unwrap();
     assert_eq!(
-        crate::benchmark::reaped_at_cut(Some(&mac.footprints)).unwrap(),
-        None
+        crate::benchmark::children_at_cut(Some(&mac.footprints)).unwrap(),
+        crate::benchmark::Children::Pending
     );
     mac.refresh(2, &swept).unwrap();
-    assert!(
-        crate::benchmark::reaped_at_cut(Some(&mac.footprints))
-            .unwrap()
-            .is_some()
-    );
+    assert!(matches!(
+        crate::benchmark::children_at_cut(Some(&mac.footprints)).unwrap(),
+        crate::benchmark::Children::Reaped(_)
+    ));
 }
 
 #[test]
@@ -186,7 +281,7 @@ fn a_failed_wait_cannot_certify_the_cpu_of_a_listing() {
     mac.program.0.borrow_mut().wait_error = Some(Error::Wait(Some(4)));
 
     assert_eq!(mac.refresh(2, &swept), Err(Error::Wait(Some(4))));
-    assert!(crate::benchmark::reaped_at_cut(Some(&mac.footprints)).is_err());
+    assert!(crate::benchmark::children_at_cut(Some(&mac.footprints)).is_err());
 }
 
 #[test]
@@ -265,6 +360,90 @@ fn a_process_that_took_a_pid_never_gets_the_memory_of_the_one_before() {
 }
 
 #[test]
+fn a_lost_wait_never_supplies_the_floor_for_the_next_child() {
+    // Lose the first child's final CPU and start a cheaper one. Only the
+    // accounting stays broken. The new listing can still supply memory.
+    let mut mac = Mac::new();
+    let swept = [refused(9)];
+    let header = HEADING.replace("1 total", "2 total");
+    mac.prints(&format!("{header}9 1G 00:01.00\n3 7M 00:00.41\n"), None);
+    mac.prints(&format!("{header}9 2G 00:01.00\n3 7M 00:00.33\n"), None);
+    mac.refresh(0, &swept).unwrap();
+    mac.refresh(1, &swept).unwrap();
+    mac.program.0.borrow_mut().wait_error = Some(Error::Wait(Some(ECHILD)));
+    assert_eq!(mac.refresh(2, &swept), Err(Error::Wait(Some(ECHILD))));
+    assert_eq!(mac.footprints.live_ns(), 0);
+    mac.refresh(60, &swept).unwrap();
+    mac.refresh(61, &swept).unwrap();
+    assert_eq!(mac.footprint(&swept[0]), Some(2 << 30));
+    mac.footprints.finish().unwrap();
+    assert!(!mac.footprints.cpu_settled());
+}
+
+#[test]
+fn the_last_sweep_before_a_listing_can_name_a_new_process() {
+    // Replace a process after arming and split the new listing across two ticks.
+    let mut mac = Mac::new();
+    let header = HEADING.replace("1 total", "2 total");
+    mac.prints(&format!("{header}9 1G 00:01.00\n3 7M 00:00.20\n"), None);
+    for second in 0..59 {
+        mac.refresh(second, &[refused(9)]).unwrap();
+    }
+    let later = refused_as(9, 20, 2);
+    mac.refresh(59, &[later]).unwrap();
+    mac.program
+        .0
+        .borrow_mut()
+        .printed
+        .extend(format!("{header}9 4M- 00:02.00\n").bytes());
+    mac.refresh(60, &[later]).unwrap();
+    assert_eq!(mac.footprint(&later), None);
+    mac.program
+        .0
+        .borrow_mut()
+        .printed
+        .extend(b"3 7M 00:00.25\n");
+    assert_eq!(allocator_calls_in(|| mac.refresh(61, &[later]).unwrap()), 0);
+    assert_eq!(mac.footprint(&later), Some(4 << 20));
+    assert!(!mac.footprints.cpu_settled());
+    mac.footprints.finish().unwrap();
+    assert!(mac.footprints.cpu_settled());
+    assert_eq!(mac.footprints.cpu_ns(), RUN_CPU_NS);
+}
+
+#[test]
+fn malformed_rows_are_refused_even_under_a_valid_heading() {
+    // Keep a valid child row so accepting the damaged row would publish a listing.
+    let header = HEADING.replace("1 total", "2 total");
+    for row in [
+        "9 12M 00:01.00 extra",
+        "9 12 00:01.00",
+        "9 M 00:01.00",
+        "9 1.5G 00:01.00",
+        "9 1G++ 00:01.00",
+        "nine 12M 00:01.00",
+        "99999999999 12M 00:01.00",
+        "9 99999999999999T 00:01.00",
+        "3 12M 00:00.01",
+        "2 12M 00:00.01",
+    ] {
+        let listing = format!("{header}{row}\n3 7M 00:00.33\n");
+        assert_eq!(
+            listing::read(listing.as_bytes(), 3, |_, _| {}),
+            Err(Error::Layout),
+            "{row}"
+        );
+    }
+    for time in ["00:60.00", "00:00.1", "00:00.0x", "00:00.00+"] {
+        let listing = format!("{HEADING}3 7M {time}\n");
+        assert_eq!(
+            listing::read(listing.as_bytes(), 3, |_, _| {}),
+            Err(Error::Layout)
+        );
+    }
+}
+
+#[test]
 fn refuses_a_listing_laid_out_another_way() {
     // Goal: a listing this code does not know gives an error and no footprint, never a wrong one,
     // since a new macOS can print another.
@@ -273,13 +452,8 @@ fn refuses_a_listing_laid_out_another_way() {
         "",
         HEADING,
         "PID    COMMAND  MEM\n9  init  12M\n",
-        "PID    MEM\n9      12M  extra\n",
-        "PID    MEM\n9      12\n",
-        "PID    MEM\n9      M\n",
-        "PID    MEM\n9      1.5G\n",
-        "PID    MEM\nnine   12M\n",
-        "PID    MEM\n99999999999  12M\n",
-        "PID    MEM\n9      99999999999999T\n",
+        "Processes: 1 total, 1 running\n\
+        Processes: 1 total, 1 running\nPID MEM TIME\n3 5M 00:00.20\n",
     ];
 
     for listing in listings {
@@ -358,9 +532,9 @@ fn stops_a_program_that_never_ends_and_starts_the_next_on_time() {
 #[test]
 fn stops_a_program_that_prints_more_than_its_room() {
     // Goal: a listing longer than the room taken for it is refused whole.
-    // Method: print rows past the room of four processes.
+    // Method: print rows past the room of six processes.
     let mut mac = Mac::new();
-    mac.lists(&"9  1G\n".repeat(2_000));
+    mac.prints(&"9  1G\n".repeat(2_000), Some(0));
     mac.refresh(0, &[refused(9)]).unwrap();
 
     let result = mac.refresh(1, &[refused(9)]);
@@ -374,7 +548,7 @@ fn lists_again_after_a_program_that_ended_past_its_room() {
     // Goal: one listing too long costs one minute of footprints and not the rest of the run.
     // Method: print a little past the room and end, then list as usual a minute later.
     let mut mac = Mac::new();
-    mac.lists(&"9  1G\n".repeat(720));
+    mac.prints(&"9  1G\n".repeat(720), Some(0));
     mac.lists("9  1G\n");
     let swept = [refused(9)];
     mac.refresh(0, &swept).unwrap();
@@ -391,7 +565,7 @@ fn lists_again_after_a_program_that_ended_past_its_room() {
 fn a_run_of_the_mac_s_own_program_lists_a_process_macos_refuses_and_allocates_nothing() {
     // Goal: the program this Mac has lists launchd's memory, which macOS refuses this process,
     // in the layout this code reads, and neither its start nor its reading allocates.
-    // Method: start it for launchd, refresh until it ended, and count the allocator's calls.
+    // Method: start it for launchd, refresh until it prints, and count the allocator's calls.
     let mut footprints = Footprints::open(20_000).unwrap();
     let launchd = refused(1);
     let creation = *launchd.creation().unwrap();
@@ -410,6 +584,8 @@ fn a_run_of_the_mac_s_own_program_lists_a_process_macos_refuses_and_allocates_no
     let bytes = footprints.of(1, creation).unwrap();
     assert!(bytes > 1 << 20, "{bytes}");
     assert!(bytes < 1 << 40, "{bytes}");
+    assert!(footprints.live_ns() > 0);
+    footprints.finish().unwrap();
     assert!(footprints.cpu_ns() > 0);
     assert_eq!(calls, 0);
 }
@@ -420,8 +596,7 @@ fn dropping_a_run_under_way_leaves_no_program_behind() {
     // runs as root.
     // Method: start it, drop it at once, and ask macOS for the pid as this process's child.
     let mut top = native::Top::open().unwrap();
-    top.start().unwrap();
-    let pid = top.pid().unwrap();
+    let pid = top.start().unwrap();
 
     drop(top);
 
