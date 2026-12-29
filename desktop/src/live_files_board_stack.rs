@@ -44,7 +44,7 @@ struct StackNames {
 impl StackNames {
     const fn of(by: By) -> Self {
         match by {
-            By::App | By::Starter => Self {
+            By::App | By::Starter | By::Started => Self {
                 others: "Other apps",
                 everyone: "All apps",
             },

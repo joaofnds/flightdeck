@@ -20,14 +20,20 @@ use crate::live_dashboard::LiveDashboard;
 use crate::live_dashboards::APPS_ROUTE;
 use crate::live_projection::{AppKeyed, BoardTable};
 use crate::live_purpose::view::Explained;
-use crate::live_simple::flow::{self, Band, Inner, Share};
+use crate::live_simple::flow::{self, Band, FlowBy, Inner, Share};
 use crate::live_simple::{Heard, Part, When, flow_note, format_of};
 use crate::live_started::Subject;
 
+#[path = "live_simple_flow_started.rs"]
+mod started;
+
 /// What the module is called.
 pub(crate) const FLOW_TITLE: &str = "Where it went";
-const TOP: f32 = 42.0;
 const NOTE_HEIGHT: f32 = 20.0;
+/// Where the choice of whose work a band holds stands, under the heading.
+const BY_TOP: f32 = 32.0;
+const BY_HEIGHT: f32 = 20.0;
+const TOP: f32 = BY_TOP + BY_HEIGHT + 10.0;
 /// The room at each side of the words of a button in the heading.
 const BUTTON_PADDING: f32 = 6.0;
 /// The bar each end of a band closes with, in the band's full color.
@@ -54,6 +60,17 @@ const BAND_OPACITY: u32 = 0xbf;
 struct Reach {
     from: Pixels,
     to: Pixels,
+}
+
+/// What the module splits, and into what.
+struct Split {
+    shares: Vec<Share>,
+    inner: Inner,
+    /// What they are the shares of.
+    whole: Option<f32>,
+    format: ChartFormat,
+    /// What a Mac at work uses of it, under which the bands thin out.
+    calm: f32,
 }
 
 /// Where the bands of the Apps reach, those of one App's programs, and how wide each's names are.
@@ -141,34 +158,18 @@ impl LiveDashboard {
             return module_heading(FLOW_TITLE).into_any_element();
         };
         let room = module.height - px(TOP + MODULE_PADDING);
-        let whole = lines.last().and_then(|line| line.value);
-        let calm = self.flow_calm(part);
-        let (shares, inner) = self.flow_shares(part, &lines, (f32::from(room), calm));
-        let bands = flow::bands(shares, &inner, (f32::from(room), calm));
+        let by = self.flow_by_drawn(part);
+        let split = self.flow_split((part, by), &lines, f32::from(room));
+        let (whole, format) = (split.whole, split.format);
+        let bands = flow::bands(split.shares, &split.inner, (f32::from(room), split.calm));
         let splits = bands.iter().any(|band| !band.inner.is_empty());
         let reaches = Reaches::of(module.width, splits);
-        let format = self.flow_format(part);
-        let programs = bands.iter().flat_map(|band| &band.inner);
-        // The bands of a split App's programs leave where its reading ends.
-        let gap = if splits { px(SPLIT_GAP) } else { px(0.0) };
-        let labels: Vec<_> = bands
-            .iter()
-            .map(|band| {
-                let place = flow_name_place(band, (reaches.apps.to, reaches.names - gap));
-                let name = &band.share.name;
-                let pressed = (
-                    format!("flow-single-{name}"),
-                    name.as_str(),
-                    self.flow_app(part, name),
-                );
-                place.child(self.board_single_press(flow_name(band, format), pressed, cx))
-            })
-            .chain(programs.map(|band| {
-                flow_name_place(band, (reaches.programs.to, reaches.names))
-                    .child(self.flow_program(part, (band, format), cx))
-            }))
-            .collect();
-        let notice = self.flow_notice(part, whole, &bands).map(|notice| {
+        let labels = self.flow_labels((part, by), (&bands, format), reaches, cx);
+        let notice = match by {
+            FlowBy::Program => self.flow_notice(part, whole, &bands),
+            FlowBy::Starter => self.flow_started_notice(part),
+        };
+        let notice = notice.map(|notice| {
             let area = Bounds::new(point(px(0.0), px(TOP)), size(module.width, room));
             board_notice(notice, area)
         });
@@ -193,10 +194,44 @@ impl LiveDashboard {
                         self.flow_parts(picked, cx).into_any_element()
                     }),
             )
+            .child(self.flow_choice(cx))
             .child(flow_canvas(bands, reaches))
             .children(labels)
             .children(notice)
             .into_any_element()
+    }
+
+    /// The name and reading at the end of each of `bands`, into which `part` splits `by`.
+    fn flow_labels(
+        &self,
+        (part, by): (Part, FlowBy),
+        (bands, format): (&[Band], ChartFormat),
+        reaches: Reaches,
+        cx: &Context<Self>,
+    ) -> Vec<Div> {
+        let programs = bands.iter().flat_map(|band| &band.inner);
+        // The bands of a split App's programs leave where its reading ends.
+        let splits = bands.iter().any(|band| !band.inner.is_empty());
+        let gap = if splits { px(SPLIT_GAP) } else { px(0.0) };
+        let shares = bands
+            .iter()
+            .map(|band| {
+                let place = flow_name_place(band, (reaches.apps.to, reaches.names - gap));
+                let name = &band.share.name;
+                let pressed = (
+                    format!("flow-single-{name}"),
+                    name.as_str(),
+                    self.flow_named((part, by), name),
+                );
+                place.child(self.board_single_press(flow_name(band, format), pressed, cx))
+            })
+            .chain(programs.map(|band| {
+                flow_name_place(band, (reaches.programs.to, reaches.names)).child(match by {
+                    FlowBy::Program => self.flow_program(part, (band, format), cx),
+                    FlowBy::Starter => self.flow_started(part, (band, format), cx),
+                })
+            }));
+        shares.collect()
     }
 
     /// The name and reading of `band`, one of the programs of the App of `part` that splits.
@@ -321,6 +356,33 @@ impl LiveDashboard {
             .children(parts)
     }
 
+    /// What a module with `room` for its bands splits `part` into `by`, whose chart has `lines`.
+    fn flow_split(&self, (part, by): (Part, FlowBy), lines: &[Heard], room: f32) -> Split {
+        if by == FlowBy::Starter {
+            return self.flow_split_started(part, lines, room);
+        }
+        let calm = self.flow_calm(part);
+        let (shares, inner) = self.flow_shares(part, lines, (room, calm));
+        Split {
+            shares,
+            inner,
+            whole: lines.last().and_then(|line| line.value),
+            format: self.flow_format(part),
+            calm,
+        }
+    }
+
+    /// The App whose name stands on a band of `part` split `by`, none on one of several.
+    fn flow_named(&self, (part, by): (Part, FlowBy), name: &str) -> Option<AppKeyed> {
+        match by {
+            FlowBy::Program => self.flow_app(part, name),
+            FlowBy::Starter => {
+                let starter = self.flow_starter(part, name)?;
+                Some(starter.app.key.clone())
+            }
+        }
+    }
+
     /// The Apps of the chart of `part`, `lines`, that a module `room` tall names, and the
     /// programs of the one that used most.
     fn flow_shares(
@@ -335,7 +397,7 @@ impl LiveDashboard {
             let parts = &programs.parts;
             // The chart numbers an App whose name another has, so its name is not the App's own.
             (programs.app == self.flow_app(part, &app.name))
-                .then(|| flow::inner(&shares, parts, (room, calm)))
+                .then(|| flow::inner(&shares, (FlowBy::Program, parts), (room, calm)))
         });
         let awaits_programs = inner.is_none() && self.board_singled_app().is_some();
         let inner = inner.unwrap_or_default();
@@ -420,8 +482,14 @@ impl LiveDashboard {
         };
         let height = self.board_grid(&modules).bounds(*place).size.height;
         let room = f32::from(height) - TOP - MODULE_PADDING;
-        let (shares, inner) = self.flow_shares(part, &lines, (room, self.flow_calm(part)));
-        let format = self.flow_format(part);
+        let by = self.flow_by_drawn(part);
+        let Split {
+            shares,
+            inner,
+            whole,
+            format,
+            ..
+        } = self.flow_split((part, by), &lines, room);
         let said = |share: &Share| {
             serde_json::json!({
                 "name": share.name,
@@ -436,9 +504,12 @@ impl LiveDashboard {
             }
             said_share
         });
-        let note = flow_note(format, lines.last().and_then(|line| line.value), &when);
+        let note = flow_note(format, whole, &when);
+        let notice = (by == FlowBy::Starter).then(|| self.flow_started_notice(part));
         serde_json::json!({
             "part": part.name(),
+            "by": by.words(),
+            "notice": notice.flatten(),
             "note": note.join(" "),
             "shares": shares.collect::<Vec<_>>(),
         })

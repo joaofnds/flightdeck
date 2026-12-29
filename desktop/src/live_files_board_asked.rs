@@ -33,7 +33,7 @@ struct GraphAsked {
 /// process.
 fn singled_in(split: &Split, singled: &AppKeyed) -> bool {
     match split.by {
-        By::App | By::Starter => singled.0 != KeyKind::Process,
+        By::App | By::Starter | By::Started => singled.0 != KeyKind::Process,
         By::Process => singled.0 == KeyKind::Process,
         By::Executable => false,
     }

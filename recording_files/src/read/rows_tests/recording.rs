@@ -52,6 +52,8 @@ const SHELL: u32 = 4;
 const TOOL: u32 = 5;
 pub(super) const WINDOW_SERVER: u32 = 6;
 const SPECK: u32 = 7;
+/// How many entries the dictionary has.
+pub(super) const PROGRAMS: u32 = 8;
 
 /// The process that starts another program, one that never does, and one whose program is never
 /// read.

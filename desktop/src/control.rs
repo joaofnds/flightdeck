@@ -20,6 +20,7 @@ use crate::live_board::WINDOW_SIZE_MIN;
 use crate::live_dashboard::{LiveDashboard, Move, StripPull};
 use crate::live_routes::ROUTES;
 use crate::live_simple::Part;
+use crate::live_simple::flow::FlowBy;
 
 /// The longest command line the socket reads, which bounds each read and the words of a command.
 const LINE_LIMIT: u64 = 4096;
@@ -972,6 +973,7 @@ pub(crate) fn execute(
         "strip" => execute_strip(words, dashboard, window, cx),
         "edit" => edit::execute(words, dashboard, window, cx),
         "part" => execute_part(word(words, 1)?, dashboard, cx),
+        "flow" => execute_flow(word(words, 1)?, dashboard, cx),
         "happened" => execute_happened(word(words, 1)?, dashboard, cx),
         "repeats" => repeats::execute(words, dashboard, cx),
         "accessibility" => tree::step(words, dashboard, window, cx),
@@ -1159,6 +1161,7 @@ const HELP: &[&str] = &[
     "edit size GRAPH_ID|apps COLUMNS ROWS",
     "condense average|busiest|highest",
     "part processor|memory|power|disk|network|graphics|temperature",
+    "flow program|starter",
     "happened PLACE",
     "repeats day|week|kinds|apps",
     "repeats open KIND",
@@ -1305,6 +1308,26 @@ fn execute_part(
             page.flow_pick(part, cx);
         }
     });
+
+    Ok(Value::Null)
+}
+
+/// Has Where it went give each App its own work or that of all it started, as a press on the choice
+/// does.
+fn execute_flow(
+    by: &str,
+    dashboard: &Entity<LiveDashboard>,
+    cx: &mut App,
+) -> Result<Value, String> {
+    let by = match by {
+        "program" => FlowBy::Program,
+        "starter" => FlowBy::Starter,
+        _ => return Err("flow takes program or starter".into()),
+    };
+    if dashboard.read(cx).flow_part().is_none() {
+        return Err("the page shown splits no part of the Mac".into());
+    }
+    dashboard.update(cx, |page, cx| page.flow_by_pick(by, cx));
 
     Ok(Value::Null)
 }

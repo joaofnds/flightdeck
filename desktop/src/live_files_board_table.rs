@@ -12,6 +12,11 @@ use super::super::{AppKeyed, app_name, measure_index};
 use super::{BoardColors, BoardRanks, files_whole_spans};
 use crate::live_graph_readings::processor_units;
 
+#[path = "live_files_board_starters.rs"]
+mod starters;
+
+pub use starters::{BoardStarter, BoardStarters};
+
 /// The measures the table of Apps lists, in the order of its columns.
 pub const TABLE_MEASURES: [&str; 4] = ["cpu_ns", "footprint_bytes", "disk_bytes", "energy_nj"];
 
@@ -47,6 +52,8 @@ pub struct BoardTable {
     /// Every program or every process, whichever the read asked for, none where it asked for the
     /// Apps alone.
     pub every: Option<(TableList, Vec<BoardApp>)>,
+    /// What each App started, none where the read did not ask for it.
+    pub starters: Option<BoardStarters>,
 }
 
 /// The lists a board's table can show.
@@ -58,12 +65,15 @@ pub enum TableList {
     Processes,
 }
 
-/// What a board's table lists, and the rows of it opened into what ran under them.
+/// What a board's table lists, the rows of it opened into what ran under them, and what Where it
+/// went splits by who started it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TableListed {
     pub list: TableList,
     /// The one opened last at the end. Those of the list that is not shown stay with it.
     pub opened: Vec<Opened>,
+    /// The measure of what each App started, none where no module tells it.
+    pub starters: Option<usize>,
 }
 
 /// A row of a board's table that opens into what ran under it.
@@ -93,7 +103,7 @@ impl Opened {
         let ranked = Question::new(self.by(), &table_measures());
         let ranked = match self.by() {
             By::Process => ranked.biggest(),
-            By::App | By::Executable | By::Starter => ranked,
+            By::App | By::Executable | By::Starter | By::Started => ranked,
         };
         match self {
             Self::App(app) => ranked.of_app(app.clone()),
@@ -123,8 +133,12 @@ impl Opened {
                 || PROCESSES_REFUSED.into(),
                 |process| process_name(process.pid),
             ),
-            (By::App | By::Executable | By::Starter, KeyKind::Ungrouped) => OTHER_PROGRAMS.into(),
-            (By::App | By::Executable | By::Starter, kind) => app_name(kind, &owner.key),
+            (By::App | By::Executable | By::Starter | By::Started, KeyKind::Ungrouped) => {
+                OTHER_PROGRAMS.into()
+            }
+            (By::App | By::Executable | By::Starter | By::Started, kind) => {
+                app_name(kind, &owner.key)
+            }
         }
     }
 
@@ -265,8 +279,17 @@ impl TableListed {
     pub(in super::super) fn every_process() -> Self {
         Self {
             list: TableList::Processes,
-            opened: Vec::new(),
+            ..Self::default()
         }
+    }
+
+    /// Whether a read that took this holds everything `asked` asks for.
+    pub fn serves(&self, asked: &Self) -> bool {
+        self.list == asked.list
+            && self.opened == asked.opened
+            && asked
+                .starters
+                .is_none_or(|measure| self.starters == Some(measure))
     }
 
     /// The rows opened in the list shown.
@@ -283,7 +306,8 @@ impl TableListed {
             list => list.question(),
         };
         let opened = self.opened_shown().map(Opened::question);
-        every.into_iter().chain(opened).collect()
+        let starters = self.starters.into_iter().flat_map(starters::questions);
+        every.into_iter().chain(opened).chain(starters).collect()
     }
 }
 
@@ -319,27 +343,11 @@ impl BoardTable {
         listed: &TableListed,
         colors: &BoardColors,
     ) -> Result<Self, ReadError> {
-        let cores = cpu_count(points);
-        let owners = |question: &Question, name: &dyn Fn(&RankedOwner) -> Option<String>| {
-            if !points.asks(question) {
-                return Ok(None);
-            }
-            let ranks = match read {
-                TableRead::Second(_, None) => return Ok(Some(Vec::new())),
-                TableRead::Second(_, Some(name)) => BoardRanks::each(table_measures(), |measure| {
-                    points.ranked_of(question, measure, name)
-                }),
-                TableRead::Read(_) => {
-                    BoardRanks::each(table_measures(), |measure| points.ranked(question, measure))
-                }
-                TableRead::Range(shown) | TableRead::Span(_, shown) => {
-                    let spans = files_whole_spans(points, shown);
-                    BoardRanks::each(table_measures(), |measure| {
-                        points.ranked_in(question, measure, spans.clone())
-                    })
-                }
-            };
-            ranks.map(|ranks| Some(table_owners((&ranks, cores), colors, name)))
+        let owners = TableOwners {
+            points,
+            read,
+            cores: cpu_count(points),
+            colors,
         };
         let question = match read {
             TableRead::Second(second, _) => listed.list.question_at(second),
@@ -348,15 +356,19 @@ impl BoardTable {
             }
         };
         let every = match question {
-            Some(question) => owners(&question, &|owner| listed.list.name(owner))?,
+            Some(question) => owners.of(&question, &|owner| listed.list.name(owner))?,
             None => None,
         };
         let mut opened = BTreeMap::new();
         for row in listed.opened_shown() {
-            if let Some(read) = owners(&row.question(), &|owner| Some(row.name_under(owner)))? {
+            if let Some(read) = owners.of(&row.question(), &|owner| Some(row.name_under(owner)))? {
                 opened.insert(row.clone(), read);
             }
         }
+        let starters = match listed.starters {
+            Some(measure) => BoardStarters::of(measure, &owners)?,
+            None => None,
+        };
         Ok(Self {
             span: match read {
                 TableRead::Range(_) | TableRead::Second(..) => None,
@@ -368,7 +380,7 @@ impl BoardTable {
                 TableRead::Second(second, _) | TableRead::Span(second, _) => Some(second),
             },
             apps: ranks.map_or_else(Vec::new, |ranks| {
-                table_owners((ranks, cores), colors, &|owner| TableList::Apps.name(owner))
+                owners.listed(ranks, &|owner| TableList::Apps.name(owner))
             }),
             opened,
             processes_from: match read {
@@ -379,7 +391,65 @@ impl BoardTable {
                 TableRead::Read(None) => points.let_go_until(&(0..u64::MAX)),
             },
             every: every.map(|every| (listed.list, listed.list.kept(every))),
+            starters,
         })
+    }
+}
+
+/// What a table's owners come from and look like.
+struct TableOwners<'a> {
+    points: &'a Points,
+    read: TableRead<'a>,
+    cores: Option<u64>,
+    colors: &'a BoardColors,
+}
+
+impl TableOwners<'_> {
+    /// Those that answer `question`, each called what `name` calls it, without those it gives no
+    /// name. None where the points were not made to ask it.
+    fn of(
+        &self,
+        question: &Question,
+        name: &dyn Fn(&RankedOwner) -> Option<String>,
+    ) -> Result<Option<Vec<BoardApp>>, ReadError> {
+        self.under(table_measures(), question, name)
+    }
+
+    /// The same under `measures` alone, each other reading none.
+    fn under(
+        &self,
+        measures: Vec<usize>,
+        question: &Question,
+        name: &dyn Fn(&RankedOwner) -> Option<String>,
+    ) -> Result<Option<Vec<BoardApp>>, ReadError> {
+        let points = self.points;
+        if !points.asks(question) {
+            return Ok(None);
+        }
+        let ranks = match self.read {
+            TableRead::Second(_, None) => return Ok(Some(Vec::new())),
+            TableRead::Second(_, Some(name)) => BoardRanks::each(measures, |measure| {
+                points.ranked_of(question, measure, name)
+            }),
+            TableRead::Read(_) => {
+                BoardRanks::each(measures, |measure| points.ranked(question, measure))
+            }
+            TableRead::Range(shown) | TableRead::Span(_, shown) => {
+                let spans = files_whole_spans(points, shown);
+                BoardRanks::each(measures, |measure| {
+                    points.ranked_in(question, measure, spans.clone())
+                })
+            }
+        };
+        Ok(Some(self.listed(&ranks?, name)))
+    }
+
+    fn listed(
+        &self,
+        ranks: &BoardRanks,
+        name: &dyn Fn(&RankedOwner) -> Option<String>,
+    ) -> Vec<BoardApp> {
+        table_owners((ranks, self.cores), self.colors, name)
     }
 }
 
@@ -438,7 +508,9 @@ fn table_owners(
     let percent_ns = processor_units(cores).map(|units| f64::from(units.divisor));
     let mut apps = BTreeMap::<AppKeyed, BoardApp>::new();
     for measure in TABLE_MEASURES.into_iter().chain([PROCESSES_MEASURE]) {
-        let ranked = &ranks.by_measure[&measure_index(measure)];
+        let Some(ranked) = ranks.by_measure.get(&measure_index(measure)) else {
+            continue;
+        };
         let seconds = ranked.seconds().to_f64().filter(|seconds| *seconds > 0.0);
         for owner in ranked.ranked() {
             let Some(name) = name(owner) else {

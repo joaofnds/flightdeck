@@ -100,8 +100,17 @@ fn answer_owners(
     Ok(())
 }
 
-/// The kind and key of `owner` as `--app` takes them, and its pid.
+/// The kind and key of `owner` as `--app` takes them, after those of what started it where the
+/// question tells Apps apart by that, and its pid.
 fn owner_text(owner: &RankedOwner) -> (String, String) {
+    if let Some(started) = owner.started() {
+        let [starter, app] = [started.starter, started.app].map(|(kind, key)| {
+            let mut text = format!("{}:", kind_name(kind));
+            model::byte_display::append(&mut text, key);
+            text
+        });
+        return (format!("{starter} started {app}"), "-".to_owned());
+    }
     let (key, pid) = match owner.process() {
         Some(process) => (process.executable_name, process.pid.to_string()),
         None => (owner.key.as_slice(), "-".to_owned()),
@@ -117,6 +126,7 @@ fn kind_name(kind: KeyKind) -> &'static str {
         KeyKind::Executable => "executable",
         KeyKind::Ungrouped => "ungrouped",
         KeyKind::Process => "process",
+        KeyKind::Started => "started",
     }
 }
 

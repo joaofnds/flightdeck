@@ -86,6 +86,7 @@ fn arguments_take(given: &mut Words, flag: &OsStr, value: &OsStr) -> Option<()> 
                 "executable" => By::Executable,
                 "process" => By::Process,
                 "starter" => By::Starter,
+                "started" => By::Started,
                 _ => return None,
             });
         }
@@ -175,7 +176,7 @@ fn usage() -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidInput,
         "recording_query --directory PATH --from SEC --to SEC --readings NAME[,NAME...] \
-         --by app|executable|process|starter [--app KIND:KEY] [--started-by KIND:KEY] \
+         --by app|executable|process|starter|started [--app KIND:KEY] [--started-by KIND:KEY] \
          [--name TEXT] [--pid PID] [--span 1|10|60|600|3600] [--rows COUNT]",
     )
 }

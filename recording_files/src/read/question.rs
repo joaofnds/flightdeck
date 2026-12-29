@@ -102,6 +102,10 @@ pub enum By {
     /// The App that started each process, for every program that ran. A process the recording says
     /// no starter of counts for none.
     Starter,
+    /// Each App apart by the App that started it, so one answer tells what each started. What
+    /// `Starter` counts for nobody this does too, and so a change across an exec, which belongs to
+    /// neither of the two programs.
+    Started,
     /// Each process, once for each program it ran. What macOS gives of the processes it refuses
     /// counts beside them for the executable's name it stands for.
     Process,
@@ -268,7 +272,7 @@ impl Question {
 
     /// Whether what started a process decides which owner it counts for.
     pub(super) fn asks_starters(&self) -> bool {
-        self.by == By::Starter || self.starter.is_some()
+        matches!(self.by, By::Starter | By::Started) || self.starter.is_some()
     }
 
     pub(super) fn name(&self) -> Option<&str> {
@@ -341,7 +345,7 @@ impl Question {
             // What two Apps read of one program adds up, but their highest readings may be of
             // different seconds, which only a ranking of the biggest may overlook.
             (By::Executable, None) if self.ranks_biggest() => Some(Owners::Programs),
-            (By::Executable, None) | (By::Starter | By::Process, _) => None,
+            (By::Executable, None) | (By::Starter | By::Started | By::Process, _) => None,
         }
     }
 

@@ -14,6 +14,7 @@ fn table(second: Option<u64>) -> BoardTable {
         opened: BTreeMap::new(),
         processes_from: None,
         every: None,
+        starters: None,
     }
 }
 

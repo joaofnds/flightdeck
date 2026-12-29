@@ -1,7 +1,8 @@
 //! Where it went: what the whole Mac used of a part, split into a band for each App, and the band
-//! of the App that used most into its programs. Of an App singled out it splits only what that one
-//! used, or sets it beside the others where it ran one program. This file works out how tall
-//! each band is and where it ends. It draws nothing.
+//! of the App that used most into its programs. Where the user asks who started it, each App's band
+//! holds the work of everything it started, and the largest splits into those Apps. Of an App
+//! singled out it splits only what that one used, or sets it beside the others where it ran one
+//! program. This file works out how tall each band is and where it ends. It draws nothing.
 use std::ops::Range;
 
 use num_traits::ToPrimitive;
@@ -16,7 +17,8 @@ pub(crate) const REST: &str = "All other apps";
 pub(crate) const REST_PROCESSES: &str = "All other processes";
 /// The most Apps named beside one singled out, past which their bands draw the eye from its own.
 const OTHERS_MAX: usize = 6;
-const PROGRAMS_REST: &str = "Other programs";
+/// What ran without the recording saying who started it.
+pub(crate) const NOT_RECORDED: &str = "Not recorded";
 /// What the program named as its App is called beside it.
 pub(crate) const MAIN_PROGRAM: &str = "Main program";
 /// The most programs named, past which none is large.
@@ -66,7 +68,34 @@ pub(crate) struct Band {
     pub(crate) inner: Vec<Band>,
 }
 
-/// The programs of the first of the shares, each a share too.
+/// What the module gives each App: the work of its own programs, or that of everything it started.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum FlowBy {
+    #[default]
+    Program,
+    Starter,
+}
+
+impl FlowBy {
+    pub(crate) const ALL: [Self; 2] = [Self::Program, Self::Starter];
+
+    pub(crate) const fn words(self) -> &'static str {
+        match self {
+            Self::Program => "By program",
+            Self::Starter => "By who started it",
+        }
+    }
+
+    /// What the smallest things an App splits into are called together.
+    const fn rest(self) -> &'static str {
+        match self {
+            Self::Program => "Other programs",
+            Self::Starter => "Other apps",
+        }
+    }
+}
+
+/// What the first of the shares splits into, each a share too.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Inner {
     programs: Vec<Share>,
@@ -87,26 +116,61 @@ pub(crate) fn shares(lines: &[Heard], room: f32) -> Vec<Share> {
     let [apps @ .., other, no_app, whole] = lines else {
         return Vec::new();
     };
-    let least = whole.value.unwrap_or(0.0) * SHARE_MIN;
-    let mut shares: Vec<Share> = apps.iter().map(share).collect();
-    shares.retain(|share| share.value > least);
-    shares.sort_by(|left, right| right.value.total_cmp(&left.value));
-    let (mut other, no_app) = (share(other), share(no_app));
+    let apps = apps.iter().map(share).collect();
+    let rest = [share(other), share(no_app)];
+    shares_named(apps, rest, (whole.value.unwrap_or(0.0), room))
+}
+
+/// The shares of the `starters`, which started what the Apps used of the `whole` Mac's together,
+/// `apps`, that a module `room` tall can name, the largest first. A recording that does not say
+/// who started some of it has that apart.
+pub(crate) fn shares_started(
+    starters: Vec<Share>,
+    (apps, whole): (f32, f32),
+    room: f32,
+) -> Vec<Share> {
+    let known: f32 = starters.iter().map(|share| share.value).sum();
+    // A chart sums those too small to draw, and here nothing has yet.
+    let small = starters.iter().map(|share| share.value);
+    let small: f32 = small.filter(|value| *value <= whole * SHARE_MIN).sum();
+    let gray = |name: &str, color: u32, value: f32| Share {
+        name: name.to_owned(),
+        color,
+        value: value.max(0.0),
+    };
+    let rest = [
+        gray(REST, ink::OTHER_APPS, small),
+        gray(NOT_RECORDED, ink::OTHER_APPS, apps - known),
+        gray(REST_OF_MAC, ink::REST_OF_MAC, whole - apps.max(known)),
+    ];
+    shares_named(starters, rest, (whole, room))
+}
+
+/// Those of `apps` with a share of the `whole` worth a band, the largest first, as many as a module
+/// `room` tall can name beside `rest`, which name no App and end the list. The first of
+/// them takes in the smallest Apps.
+fn shares_named<const REST_COUNT: usize>(
+    mut apps: Vec<Share>,
+    mut rest: [Share; REST_COUNT],
+    (whole, room): (f32, f32),
+) -> Vec<Share> {
+    const { assert!(REST_COUNT > 0) };
+    const { assert!(REST_COUNT < ROWS_MIN) };
+    let least = whole * SHARE_MIN;
+    apps.retain(|share| share.value > least);
+    apps.sort_by(|left, right| right.value.total_cmp(&left.value));
 
     let rows_max = (room / ROW_ROOM).floor().to_usize().unwrap_or(ROWS_MIN);
-    // The two that name no App keep a row each.
-    let apps_max = rows_max.max(ROWS_MIN) - 2;
-    if shares.len() > apps_max {
-        let smallest = shares.drain(apps_max..);
-        other.value += smallest.map(|share| share.value).sum::<f32>();
-        REST.clone_into(&mut other.name);
+    // The smallest Apps together take one whenever some have no row of their own.
+    let rest_rows = 1 + rest[1..].iter().filter(|share| share.value > least).count();
+    let apps_max = rows_max.max(ROWS_MIN) - rest_rows;
+    if apps.len() > apps_max {
+        let smallest = apps.drain(apps_max..);
+        rest[0].value += smallest.map(|share| share.value).sum::<f32>();
+        REST.clone_into(&mut rest[0].name);
     }
-    shares.extend(
-        [other, no_app]
-            .into_iter()
-            .filter(|share| share.value > least),
-    );
-    shares
+    apps.extend(rest.into_iter().filter(|share| share.value > least));
+    apps
 }
 
 /// What the rest of the Mac used beside the only share of `shares`, which alone would fill the
@@ -158,12 +222,17 @@ pub(crate) fn busiest<'a>(shares: &'a [Share], lines: &[Heard]) -> Option<&'a Sh
         .then_some(first)
 }
 
-/// The programs of the first of `shares`, each a part of it in `parts`, the largest first, that a
-/// module `room` tall can name beside the other shares. None where the App ran one program, which
-/// would say its name twice, or used too little of what a Mac at work does, `calm`.
-pub(crate) fn inner(shares: &[Share], parts: &[(String, f32)], (room, calm): (f32, f32)) -> Inner {
+/// What the first of `shares` splits into `by`, each a part of it in `parts`, the largest first,
+/// that a module `room` tall can name beside the other shares. None where the App ran one program
+/// or started none but itself, which would say its name twice, or used too little of what a Mac at
+/// work does, `calm`.
+pub(crate) fn inner(
+    shares: &[Share],
+    (by, parts): (FlowBy, &[(String, f32)]),
+    (room, calm): (f32, f32),
+) -> Inner {
     let app = &shares[0];
-    if parts.len() < 2 || app.value < calm * PROGRAMS_CALM_MIN {
+    if parts.is_empty() || app.value < calm * PROGRAMS_CALM_MIN {
         return Inner::default();
     }
     let whole: f32 = shares.iter().map(|share| share.value).sum();
@@ -174,21 +243,24 @@ pub(crate) fn inner(shares: &[Share], parts: &[(String, f32)], (room, calm): (f3
     let least = whole * PROGRAM_SHARE_MIN;
     let named = parts.iter().filter(|(_, part)| part * app.value > least);
     let named = named.count();
-    // The rest takes a row of its own wherever it is worth one.
-    let left: f32 = parts[named..].iter().map(|(_, part)| part).sum();
+    // The rest takes a row of its own wherever it is worth one, as does what no part names.
+    let left_of = |named: usize| 1.0 - parts[..named].iter().map(|(_, part)| part).sum::<f32>();
+    let left = left_of(named);
     let named = if named > rows || (named == rows && left * app.value > least) {
         rows - 1
     } else {
         named
     };
-    let left: f32 = parts[named..].iter().map(|(_, part)| part).sum();
+    let left = left_of(named);
     let mut programs: Vec<(String, f32)> = parts[..named].to_vec();
     if left * app.value > least {
-        programs.push((PROGRAMS_REST.to_owned(), left));
+        programs.push((by.rest().to_owned(), left));
     }
 
     let count = programs.len();
-    if count < 2 {
+    // Who started a program is worth saying of one alone.
+    let named_once = |(only, _): &(String, f32)| by == FlowBy::Starter && *only != app.name;
+    if count < 2 && !programs.first().is_some_and(named_once) {
         return Inner::default();
     }
     let programs = programs.into_iter().enumerate();

@@ -30,6 +30,7 @@ mod processes;
 mod programs;
 mod rows;
 mod seconds;
+mod started;
 #[cfg(test)]
 mod tests;
 mod together;
@@ -44,6 +45,7 @@ pub(super) use programs::Programs;
 #[cfg(test)]
 pub(super) use rows::OPEN_ROWS;
 pub(super) use rows::{UnnamedOwners, row_owners_bytes, row_totals};
+pub use started::OwnerStarted;
 
 /// The owners of a range ranked under one measure, each with its summary over the range.
 pub struct RankedOwners {
@@ -1370,7 +1372,9 @@ fn owners_asked_group_key(app: KeyKind, name: &[u8]) -> (KeyKind, Vec<u8>) {
     match app {
         KeyKind::Ungrouped => (KeyKind::Ungrouped, Vec::new()),
         KeyKind::Bundle | KeyKind::Executable => (KeyKind::Executable, name.to_vec()),
-        KeyKind::Process => unreachable!("an App's key names no process"),
+        KeyKind::Process | KeyKind::Started => {
+            unreachable!("an App's key names one App and no process")
+        }
     }
 }
 

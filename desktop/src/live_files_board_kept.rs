@@ -66,7 +66,7 @@ fn kept_name((kind, key): &AppKeyed) -> Option<String> {
     let kind = match kind {
         KeyKind::Bundle => "bundle",
         KeyKind::Executable => "executable",
-        KeyKind::Ungrouped | KeyKind::Process => return None,
+        KeyKind::Ungrouped | KeyKind::Process | KeyKind::Started => return None,
     };
     // macOS cuts a long process name where its field ends, which can split a character.
     let Ok(name) = str::from_utf8(key) else {

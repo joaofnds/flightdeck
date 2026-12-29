@@ -83,6 +83,14 @@ impl Part {
         parts.find(|part| part.column() == Some(column))
     }
 
+    /// The measure its chart splits by App.
+    pub(crate) fn measure(self) -> usize {
+        let Some(split) = shipped().graphs.split(self.chart()) else {
+            unreachable!("only a part the recording has by App is split");
+        };
+        split.measure
+    }
+
     /// The least a Mac at work uses of it, in the chart's unit. A quiet Mac uses memory too, so
     /// memory has none.
     pub(crate) fn calm(self) -> f32 {

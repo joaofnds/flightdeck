@@ -45,7 +45,8 @@ pub use told::ToldSecond;
 
 use apps::{FileOwners, highs_of, row_owners_bytes};
 pub use apps::{
-    OwnerHigh, OwnerLine, OwnerPoints, OwnerProcess, OwnerReading, RankedOwner, RankedOwners,
+    OwnerHigh, OwnerLine, OwnerPoints, OwnerProcess, OwnerReading, OwnerStarted, RankedOwner,
+    RankedOwners,
 };
 use decoder::{FileDecoder, rows_owners};
 pub use open_cache::OpenFilesDecoded;

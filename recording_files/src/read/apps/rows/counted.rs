@@ -1,8 +1,11 @@
 //! Which owner each process and coalition of a file counts for, by what a question asks.
+use std::collections::BTreeMap;
+
 use model::programs::AppKey;
 
 use super::super::owners_asked_group_key;
 use super::super::processes::{ProcessLifetime, process_key};
+use super::super::started::started_key;
 use super::{RowNumbers, RowOwners};
 use crate::apps::{AppGrouping, KeyKind, slice};
 use crate::convert::{u32_from_usize, usize_from_u32};
@@ -15,6 +18,8 @@ use crate::read::question::{By, Question};
 enum Counted {
     /// The process group of this number.
     Group(u32),
+    /// The process group of the second number, started by a program of that of the first.
+    Started(u32, u32),
     /// The process of this number.
     Process(u32),
 }
@@ -140,10 +145,8 @@ fn new_groups<'counted>(
     let mut keyed = Vec::new();
     for &owner in counted {
         // Any number marks it as met until its key has one.
-        if let Counted::Group(group) = owner
-            && numbers.of(owner).replace(0).is_none()
-        {
-            keyed.push((new_groups_key(question, group, grouping, tables), owner));
+        if !matches!(owner, Counted::Process(_)) && numbers.of(owner).replace(0).is_none() {
+            keyed.push((new_groups_key(question, owner, grouping, tables), owner));
         }
     }
     keyed.sort();
@@ -170,7 +173,7 @@ fn new_processes<'counted>(
     // the list to its length would hold it twice over on each thread of a read.
     let mut met: Vec<(ProcessLifetime, u32)> = Vec::with_capacity(tables.processes.len());
     met.extend(counted.filter_map(|&owner| match owner {
-        Counted::Group(_) => None,
+        Counted::Group(_) | Counted::Started(..) => None,
         Counted::Process(process) => {
             let identity = &tables.processes[usize_from_u32(process)].identity;
             Some((ProcessLifetime::new(identity), process))
@@ -208,6 +211,8 @@ fn program<'tables>(
 /// starts thousands of processes, too many to look each up in a map every second.
 struct Numbers {
     groups: Vec<Option<u32>>,
+    /// Those of the pairs met, since few of all there could be are.
+    started: BTreeMap<(u32, u32), Option<u32>>,
     processes: Vec<Option<u32>>,
 }
 
@@ -215,6 +220,7 @@ impl Numbers {
     fn new(grouping: &AppGrouping) -> Self {
         Self {
             groups: vec![None; grouping.groups.len()],
+            started: BTreeMap::new(),
             processes: vec![None; grouping.process_group.len()],
         }
     }
@@ -222,6 +228,7 @@ impl Numbers {
     fn of(&mut self, owner: Counted) -> &mut Option<u32> {
         match owner {
             Counted::Group(group) => &mut self.groups[usize_from_u32(group)],
+            Counted::Started(starter, group) => self.started.entry((starter, group)).or_default(),
             Counted::Process(process) => &mut self.processes[usize_from_u32(process)],
         }
     }
@@ -262,6 +269,7 @@ fn new_counted(
             Some(match question.by() {
                 By::App | By::Executable => Counted::Group(group),
                 By::Starter => Counted::Group(starter?),
+                By::Started => Counted::Started(starter?, group),
                 By::Process => Counted::Process(number),
             })
         })
@@ -272,7 +280,10 @@ fn new_counted(
         .map(|&group| {
             let asked = |&group: &u32| group_asked(group) && started(Some(group)) && pid.is_none();
             let group = group.filter(asked)?;
-            Some(Counted::Group(group))
+            Some(match question.by() {
+                By::Started => Counted::Started(group, group),
+                By::App | By::Executable | By::Starter | By::Process => Counted::Group(group),
+            })
         })
         .collect();
     (processes, coalitions)
@@ -297,7 +308,9 @@ fn app_name((kind, key): (KeyKind, &[u8])) -> &[u8] {
             name.strip_suffix(b".app").unwrap_or(name)
         }
         KeyKind::Executable | KeyKind::Ungrouped => key,
-        KeyKind::Process => unreachable!("an App's key names no process"),
+        KeyKind::Process | KeyKind::Started => {
+            unreachable!("an App's key names one App and no process")
+        }
     }
 }
 
@@ -308,18 +321,30 @@ fn shows(name: &[u8], text: &str) -> bool {
     shown.to_lowercase().contains(text)
 }
 
-/// The key of the owner a process group counts for, which `question` ranks.
+/// The key of `owner`, which is no process and which `question` ranks.
 fn new_groups_key(
     question: &Question,
-    group: u32,
+    owner: Counted,
     grouping: &AppGrouping,
     tables: &OpenTables,
 ) -> (KeyKind, Vec<u8>) {
     let text = &tables.program_text;
-    let group = &grouping.groups[usize_from_u32(group)];
-    let app = &grouping.apps[usize_from_u32(group.app)];
-    match question.by() {
-        By::App | By::Starter => (app.kind, slice(text, &app.key).to_vec()),
-        By::Executable | By::Process => owners_asked_group_key(app.kind, slice(text, &group.name)),
+    let app_of = |group: u32| {
+        let group = &grouping.groups[usize_from_u32(group)];
+        let app = &grouping.apps[usize_from_u32(group.app)];
+        ((app.kind, slice(text, &app.key)), group)
+    };
+    match owner {
+        Counted::Started(starter, group) => started_key(app_of(starter).0, app_of(group).0),
+        Counted::Group(group) => {
+            let ((kind, key), group) = app_of(group);
+            match question.by() {
+                By::Executable | By::Process => {
+                    owners_asked_group_key(kind, slice(text, &group.name))
+                }
+                By::App | By::Starter | By::Started => (kind, key.to_vec()),
+            }
+        }
+        Counted::Process(_) => unreachable!("a process has a key of its own"),
     }
 }

@@ -5,12 +5,15 @@ use std::ops::Range;
 use std::path::Path;
 
 use super::super::question::Question;
-use super::super::{By, Points};
-use super::answer::{Answer, asking, read};
+use super::super::{By, OwnerStarted, Points};
+use super::answer::{Answer, Key, asking, read};
 use super::processes::{every_measure, spans_of};
-use super::recording::{STEADY_MAIN, SURGE_MAIN, WINDOW_SERVER, programs, sealed, starter_of};
+use super::recording::{
+    PROGRAMS, STEADY_MAIN, SURGE_MAIN, WINDOW_SERVER, programs, sealed, starter_of,
+};
 use super::written::{Total, coalitions_written, name_of, processes_written, started_written};
 use super::{ACROSS_MIDNIGHT, CUT, MIDNIGHT, MINUTE_SECONDS, minute_file_of, steady};
+use crate::apps::KeyKind;
 use crate::directory::tests::Scratch;
 use crate::level::Level;
 use crate::minute::{MINUTE_MAGIC, ids};
@@ -95,6 +98,63 @@ fn started_match(path: &Path, level: Level, seconds: Range<u64>) {
             "{}",
             measure(index).name
         );
+    }
+}
+
+level_cases! {
+    what_an_app_started_by_app_at_seconds: started_apps_match at Second over CUT;
+    what_an_app_started_by_app_at_minutes: started_apps_match at Minute over ACROSS_MIDNIGHT;
+}
+
+/// Goal: one question tells what each App started and which Apps that was, so nobody has to ask
+/// again for the App that started most, and what nobody is known to have started is left out.
+/// Method: rank the Apps apart by what started them under every measure, and compare each with the
+/// rows the runs wrote.
+fn started_apps_match(path: &Path, level: Level, seconds: Range<u64>) {
+    let question = Question::new(By::Started, &every_measure());
+
+    let points = read(path, seconds.clone(), level, asking(&question));
+
+    let seconds = spans_of(level, seconds);
+    for index in every_measure() {
+        let mut expected = BTreeMap::<(Key, Key), Total>::new();
+        for starter in [STEADY_MAIN, SURGE_MAIN, WINDOW_SERVER] {
+            for ran in (0..PROGRAMS).chain([PROGRAM_UNREAD]) {
+                let processes = processes_written(index, &seconds, |pid, program| {
+                    starter_of(pid) == starter && program == ran
+                });
+                let coalitions =
+                    coalitions_written(index, &seconds, |program| program == ran && ran == starter);
+                for (sum, measured) in processes.into_values().chain(coalitions.into_values()) {
+                    let pair = (app_of(starter), app_of(ran));
+                    let total = expected.entry(pair).or_default();
+                    total.0 += sum;
+                    total.1 += measured;
+                }
+            }
+        }
+        let answered = Answer::to(&points, &question, index).owners.into_iter();
+        let answered: BTreeMap<_, _> = answered
+            .map(|((kind, key), reading)| {
+                let started = OwnerStarted::of(kind, &key).unwrap();
+                let owned = |(kind, key): (KeyKind, &[u8])| (kind, key.to_vec());
+                let pair = (owned(started.starter), owned(started.app));
+                (pair, (reading.sum, reading.evidence.measured))
+            })
+            .collect();
+        assert_eq!(answered, expected, "{}", measure(index).name);
+    }
+}
+
+/// The key of the App that program `program` of the runs counts for.
+fn app_of(program: u32) -> Key {
+    if program == PROGRAM_UNREAD {
+        return (KeyKind::Ungrouped, Vec::new());
+    }
+    let program = programs(program);
+    match program.app_path {
+        Some(path) => (KeyKind::Bundle, path.to_vec()),
+        None => (KeyKind::Executable, program.executable_name.to_vec()),
     }
 }
 

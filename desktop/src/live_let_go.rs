@@ -6,6 +6,7 @@ use crate::live_board_bar::today_or;
 
 pub(crate) const PROCESSES_LET_GO: &str = "Single processes are kept for one day";
 pub(crate) const SENSORS_LET_GO: &str = "Single sensors are kept for one day";
+pub(crate) const STARTERS_LET_GO: &str = "Who started a program is kept for one day";
 /// Said of a graph that splits a reading by more than the averages do.
 pub(crate) const SPLIT_LET_GO: &str = "Kept for one day";
 

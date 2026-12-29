@@ -199,7 +199,7 @@ impl FilesChart {
             && selection.placed == self.placed
             && selection.laid == rest.laid
             && self.programs_serve(selection.programs.as_ref())
-            && self.table_listed == selection.table
+            && self.table_listed.serves(&selection.table)
             && self.sensors_listed == selection.sensors
             && self.condense == selection.condense
             && self.app_colors.board_singled() == selection.singled.as_ref()

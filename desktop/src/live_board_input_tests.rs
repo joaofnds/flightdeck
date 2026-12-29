@@ -23,6 +23,8 @@ mod between;
 mod condense;
 #[path = "live_board_edit_input_tests.rs"]
 mod edit;
+#[path = "live_simple_flow_started_tests.rs"]
+mod flow_started;
 #[path = "live_happened_input_tests.rs"]
 mod happened;
 #[path = "live_lasting_input_tests.rs"]

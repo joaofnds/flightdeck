@@ -49,6 +49,7 @@ const COMMANDS: &[&str] = &[
     "condense",
     "dashboard",
     "drag-range",
+    "flow",
     "happened",
     "help",
     "hold",

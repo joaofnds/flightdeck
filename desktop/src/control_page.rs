@@ -273,7 +273,9 @@ pub(crate) fn app_key_word((kind, bytes): &AppKeyed) -> String {
         KeyKind::Bundle => "bundle",
         KeyKind::Executable => "executable",
         KeyKind::Ungrouped => "ungrouped",
-        KeyKind::Process => unreachable!("only a question names a process, and no App is one"),
+        KeyKind::Process | KeyKind::Started => {
+            unreachable!("only a question names either, and no App is one")
+        }
     };
     format!("{kind}:{}", app_key_bytes_hex(bytes))
 }

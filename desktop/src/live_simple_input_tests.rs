@@ -131,7 +131,7 @@ impl Board {
         })
     }
 
-    fn pick(&mut self, second: u64) {
+    pub(super) fn pick(&mut self, second: u64) {
         let place = self.at("board-cpu-plot", second);
         self.context.simulate_click(place, Modifiers::none());
         self.context.run_until_parked();

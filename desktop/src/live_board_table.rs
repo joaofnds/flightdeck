@@ -113,6 +113,8 @@ pub(crate) struct BoardState {
     pub(crate) part_picked: bool,
     /// The part whose use the dashboard shown splits, where it has that module.
     pub(crate) flow: crate::live_simple::Part,
+    /// Whose work each band of that split is, on every page that has it.
+    pub(crate) flow_by: crate::live_simple::flow::FlowBy,
     /// How far the board is scrolled, as the frame being drawn began.
     pub(crate) scrolled: Pixels,
     /// How tall the part of the board in view is, as the frame before drew it.
@@ -146,6 +148,7 @@ impl Default for BoardState {
             part: crate::live_simple::Part::default(),
             part_picked: false,
             flow: crate::live_simple::Part::default(),
+            flow_by: crate::live_simple::flow::FlowBy::default(),
             scrolled: Pixels::default(),
             view: Pixels::default(),
             table: TableState::default(),
@@ -428,12 +431,16 @@ impl LiveDashboard {
     }
 
     /// What the table on the page lists beside its Apps, for a read to take, nothing where the page
-    /// has no table.
+    /// has no table, and what Where it went tells of who started it.
     pub(crate) fn table_listed(&self) -> TableListed {
-        if self.board_table_stands() {
+        let listed = if self.board_table_stands() {
             self.board.table.listed.clone()
         } else {
             TableListed::default()
+        };
+        TableListed {
+            starters: self.flow_starters_asked(),
+            ..listed
         }
     }
 
@@ -445,6 +452,7 @@ impl LiveDashboard {
         let listed = TableListed {
             list: self.board_table_shows(),
             opened: state.listed.opened.clone(),
+            starters: None,
         };
         let order = (self.board_table_sort(), &state.still);
         let mut rows = table_rows(table, order, &state.find_text, &listed);

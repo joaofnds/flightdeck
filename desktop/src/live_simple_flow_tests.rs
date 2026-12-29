@@ -1,4 +1,7 @@
-use super::{Band, Inner, REST, Share, bands, beside, busiest, inner, shares};
+use super::{
+    Band, FlowBy, Inner, NOT_RECORDED, REST, Share, bands, beside, busiest, inner, shares,
+    shares_started,
+};
 use crate::charts::facts::LineFacts;
 use crate::live_board::ink;
 use crate::live_simple::Heard;
@@ -91,7 +94,7 @@ fn an_app_singled_out_takes_the_module_to_itself() {
 
     let shares = shares(&lines, 300.0);
     assert!(busiest(&shares, &lines).is_some());
-    let inner = inner(&shares, &programs, (300.0, 0.0));
+    let inner = inner(&shares, (FlowBy::Program, &programs), (300.0, 0.0));
     let bands = bands(shares, &inner, (300.0, 0.0));
 
     assert_eq!(bands.len(), 1);
@@ -216,7 +219,7 @@ fn split(parts: &[f32], room: f32) -> (Vec<Share>, Inner) {
         .enumerate()
         .map(|(index, part)| (format!("program {index}"), *part))
         .collect();
-    let inner = inner(&shares, &parts, (room, 0.0));
+    let inner = inner(&shares, (FlowBy::Program, &parts), (room, 0.0));
     (shares, inner)
 }
 
@@ -310,12 +313,145 @@ fn an_app_of_one_program_or_on_a_quiet_mac_is_not_split() {
     let (shares, alone) = split(&[1.0], 300.0);
     let parts = [("a".to_owned(), 0.5), ("b".to_owned(), 0.5)];
 
-    let quiet = inner(&shares, &parts, (300.0, 600.0));
+    let quiet = inner(&shares, (FlowBy::Program, &parts), (300.0, 600.0));
 
     let (_, nearly_alone) = split(&[0.999, 0.001], 300.0);
     assert_eq!(alone, Inner::default());
     assert_eq!(nearly_alone, Inner::default());
     assert_eq!(quiet, Inner::default());
+}
+
+/// The Apps that started what ran, each with all of it.
+fn starters(apps: &[(&str, f32)]) -> Vec<Share> {
+    let share = |(name, value): &(&str, f32)| Share {
+        name: (*name).into(),
+        color: 0x005b_9bff,
+        value: *value,
+    };
+    apps.iter().map(share).collect()
+}
+
+#[test]
+fn what_nobody_is_said_to_have_started_stands_apart() {
+    // Goal: a recording that does not say who started a program never has it count for another.
+    // Method: split nine of the Mac's ten, of which two Apps started six.
+    let shares = shares_started(
+        starters(&[("Terminal", 2.0), ("Zed", 4.0)]),
+        (9.0, 10.0),
+        300.0,
+    );
+
+    assert_eq!(
+        named(&shares),
+        [
+            ("Zed", 4.0),
+            ("Terminal", 2.0),
+            (NOT_RECORDED, 3.0),
+            ("Rest of the Mac", 1.0)
+        ]
+    );
+}
+
+#[test]
+fn the_apps_that_started_little_count_as_one_and_apart_from_the_unknown() {
+    // Goal: the module names nobody it has no room for, and says of all it leaves unnamed whether
+    // the recording has it. Method: split among six Apps in a module with room for five rows.
+    let many = [
+        ("a", 6.0),
+        ("b", 5.0),
+        ("c", 4.0),
+        ("d", 3.0),
+        ("e", 2.0),
+        ("f", 1.0),
+    ];
+
+    let shares = shares_started(starters(&many), (23.0, 23.0), 150.0);
+
+    assert_eq!(
+        named(&shares),
+        [
+            ("a", 6.0),
+            ("b", 5.0),
+            ("c", 4.0),
+            (REST, 6.0),
+            (NOT_RECORDED, 2.0)
+        ]
+    );
+}
+
+#[test]
+fn a_row_nothing_needs_names_one_more_app() {
+    // Goal: a short module names as many Apps as it has room for. Method: split among four Apps in
+    // a module with room for four rows, where the recording says who started everything.
+    let shares = shares_started(
+        starters(&[("a", 6.0), ("b", 5.0), ("c", 4.0), ("d", 3.0)]),
+        (18.0, 20.0),
+        120.0,
+    );
+
+    assert_eq!(
+        named(&shares),
+        [
+            ("a", 6.0),
+            ("b", 5.0),
+            (REST, 7.0),
+            ("Rest of the Mac", 2.0)
+        ]
+    );
+}
+
+#[test]
+fn hundreds_of_apps_too_small_for_a_band_still_count() {
+    // Goal: the bands add up to what the Mac used, since a Mac runs some five hundred services that
+    // each hold a little memory. Method: split sixteen among one App and five hundred others.
+    let mut many = vec![("Zed".to_owned(), 6.0)];
+    many.extend((0..500).map(|index| (format!("service {index}"), 0.02)));
+    let many: Vec<_> = many
+        .iter()
+        .map(|(name, value)| (name.as_str(), *value))
+        .collect();
+
+    let shares = shares_started(starters(&many), (16.0, 16.0), 300.0);
+
+    assert_eq!(shares.len(), 2);
+    assert_eq!(shares[1].name, REST);
+    assert!((shares[1].value - 10.0).abs() < TOLERANCE);
+}
+
+#[test]
+fn an_app_opens_into_what_it_started_though_that_is_one() {
+    // Goal: a terminal that did nothing itself says what it started, and an App that started only
+    // itself does not say its name twice. Method: split each, and one whose own work is too little
+    // for a row.
+    let shares = starters(&[("Terminal", 4.0), ("Zed", 2.0)]);
+    let opened = |parts: &[(&str, f32)]| {
+        let parts = parts.iter();
+        let parts: Vec<_> = parts
+            .map(|(name, part)| ((*name).to_owned(), *part))
+            .collect();
+        let inner = inner(&shares, (FlowBy::Starter, &parts), (300.0, 0.0));
+        let named = inner.of(0).iter();
+        named.map(|share| share.name.clone()).collect::<Vec<_>>()
+    };
+
+    assert_eq!(opened(&[("node", 1.0)]), ["node"]);
+    assert_eq!(opened(&[("node", 0.9999), ("Terminal", 0.0001)]), ["node"]);
+    assert_eq!(opened(&[("Terminal", 1.0)]), [""; 0]);
+}
+
+#[test]
+fn what_an_app_started_that_was_not_told_apart_keeps_its_place() {
+    // Goal: over a long range the files name only the larger Apps, and the band still holds all.
+    // Method: name three quarters of what an App started.
+    let shares = starters(&[("Zed", 4.0)]);
+    let parts = [("rustc".to_owned(), 0.5), ("Zed".to_owned(), 0.25)];
+
+    let inner = inner(&shares, (FlowBy::Starter, &parts), (300.0, 0.0));
+
+    assert_eq!(
+        named(inner.of(0)),
+        [("rustc", 2.0), ("Zed", 1.0), ("Other apps", 1.0)]
+    );
 }
 
 #[test]

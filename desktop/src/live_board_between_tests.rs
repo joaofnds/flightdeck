@@ -6,6 +6,7 @@ use gpui::{Context, TestAppContext, px};
 use super::{Board, MORNING, table_names};
 use crate::live_dashboard::LiveDashboard;
 use crate::live_projection::{AppKeyed, Opened, TableList};
+use crate::live_simple::flow::FlowBy;
 use crate::live_simple::{Part, SIMPLE_ROUTE};
 
 impl Board {
@@ -259,6 +260,30 @@ fn a_list_that_is_long_to_read_says_so(cx: &mut TestAppContext) {
 
     assert_eq!(brief, (vec!["Steady".to_owned(), "Surge".to_owned()], None));
     assert_eq!(long, (Vec::new(), Some("Loading".to_owned())));
+    board.close();
+}
+
+#[gpui::test]
+fn a_split_by_who_started_it_that_is_long_to_read_says_so(cx: &mut TestAppContext) {
+    // Goal: Where it went never goes blank under the choice just made, nor passes the bands of the
+    // other for it once the user waits. Method: make the choice, and tick the window just before
+    // the wait is long and at it.
+    let mut board = Board::open_programs(cx, "between-long-started");
+    board.reads_take_long();
+    board.page.update(&mut board.context, |page, cx| {
+        page.flow_by_pick(FlowBy::Starter, cx);
+    });
+    let mut after = |passed| {
+        board.time_passes(Duration::from_millis(passed));
+        let split = board.shows("flow:steady helper:20%");
+        let notice = board.page.read_with(&board.context, |page, _| {
+            page.flow_started_notice(Part::Processor)
+        });
+        (split, notice)
+    };
+
+    assert_eq!(after(499), (true, None));
+    assert_eq!(after(1), (false, Some("Loading")));
     board.close();
 }
 

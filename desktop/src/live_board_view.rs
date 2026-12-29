@@ -1303,7 +1303,7 @@ fn whole_alone(panel: &Panel) -> bool {
 const fn not_recorded(by: By) -> &'static str {
     match by {
         By::App => "Apps not recorded",
-        By::Starter => "What started them not recorded",
+        By::Starter | By::Started => "What started them not recorded",
         By::Executable => "Programs not recorded",
         By::Process => "Processes not recorded",
     }

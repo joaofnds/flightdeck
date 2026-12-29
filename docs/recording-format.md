@@ -1309,10 +1309,10 @@ version before it could delete the files of another magic and build them again.
   of CPU so and 67 s from the rows.
 - **Questions the files keep no sums for.** A minute, hour or day file keeps sums of twelve readings
   for each App and process group. `Points::asking` also takes any other reading a process row
-  holds, a process or an executable of every App, the App that [started](#starter) each process, or a
-  filter by name, by pid or by what started it. A read answers those
-  from the process and coalition rows of the minute files, decoding only the columns of the
-  readings asked. Above the second level it finds those minutes through the sources the hour or
+  holds, a process or an executable of every App, the App that [started](#starter) each process, each
+  App apart by that one, or a filter by name, by pid or by what started it. A read answers those from
+  the process and coalition rows of the minute files, decoding only the columns of the readings
+  asked. Above the second level it finds those minutes through the sources the hour or
   day file lists. The answers have a 32 MiB allowance, and passing it fails the read with a memory
   error. Every process of a generated Mac with 1,000 passed it at the spans a chart of an hour, six
   hours or a day draws, and answered over longer spans. So a graph that splits everyone asks twice:

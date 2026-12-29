@@ -25,13 +25,15 @@ use crate::live_dashboards::EVERYTHING_ROUTE;
 use crate::live_graphs::Dashboard;
 use crate::live_hover::Target;
 use crate::live_let_go::{
-    HIGHEST_LET_GO, Kept, PROCESSES_LET_GO, SENSORS_LET_GO, SPLIT_LET_GO, processes_kept_since,
+    HIGHEST_LET_GO, Kept, PROCESSES_LET_GO, SENSORS_LET_GO, SPLIT_LET_GO, STARTERS_LET_GO,
+    processes_kept_since,
 };
 use crate::live_projection::files_projection::tests::{
     appender_start, files_value, recording_path, tick_at,
 };
 use crate::live_projection::{Opened, TableList};
-use crate::live_simple::SIMPLE_ROUTE;
+use crate::live_simple::flow::FlowBy;
+use crate::live_simple::{Part, SIMPLE_ROUTE};
 use crate::time_range;
 
 const DAY_SECONDS: u64 = 86_400;
@@ -416,6 +418,28 @@ fn the_simple_page_says_what_ten_seconds_let_go_averaged(cx: &mut TestAppContext
         "{headline}"
     );
     assert_eq!(split, (Some("Steady".into()), vec![("steady".into(), 1.0)]));
+    page.close();
+}
+
+#[gpui::test]
+fn who_started_what_ran_in_an_hour_let_go_is_said_to_be_gone(cx: &mut TestAppContext) {
+    // Goal: Where it went never splits a time by the part of it whose starters are left.
+    // Method: ask who started what ran over the minute let go, a second of it, both minutes and
+    // the one kept.
+    let mut page = Page::of_route(cx, SIMPLE_ROUTE, "let-go-started", FIRST..NEXT_HOUR);
+    page.page.update(&mut page.context, |page, cx| {
+        page.flow_by_pick(FlowBy::Starter, cx);
+    });
+    page.context.run_until_parked();
+    let said = |page: &Page| page.of(|page| page.flow_started_notice(Part::Processor));
+
+    assert_eq!(said(&page), Some(STARTERS_LET_GO));
+    page.hold(Target::of_second(FIRST + 27));
+    assert_eq!(said(&page), Some(STARTERS_LET_GO));
+    page.show(FIRST..NEXT_HOUR + 60);
+    assert_eq!(said(&page), Some(STARTERS_LET_GO));
+    page.show(NEXT_HOUR..NEXT_HOUR + 60);
+    assert_eq!(said(&page), None);
     page.close();
 }
 

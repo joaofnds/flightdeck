@@ -26,10 +26,10 @@ mod peaks;
 
 pub(super) use board::board_total_lines;
 pub use board::{
-    BoardApp, BoardAsked, BoardLeaders, BoardRanks, BoardTable, CHART_LINES_MAX,
-    COLORS_KEPT_BYTES_MAX, ColorsKept, Opened, PROCESSES_MEASURE, REST_OF_MAC, SizesKept,
-    StackRoom, TableList, TableListed, app_measures, board_asks, board_leader, board_ranked,
-    board_rankings, owner_name, ranked_with_table,
+    BoardApp, BoardAsked, BoardLeaders, BoardRanks, BoardStarter, BoardStarters, BoardTable,
+    CHART_LINES_MAX, COLORS_KEPT_BYTES_MAX, ColorsKept, Opened, PROCESSES_MEASURE, REST_OF_MAC,
+    SizesKept, StackRoom, TableList, TableListed, app_measures, board_asks, board_leader,
+    board_ranked, board_rankings, owner_name, ranked_with_table,
 };
 use board::{TableRead, table_ranks_at, table_ranks_in};
 /// An App as the files key it.
@@ -452,7 +452,7 @@ pub fn app_name(kind: KeyKind, key: &[u8]) -> String {
 pub fn app_known((kind, key): (KeyKind, &[u8])) -> AppKeyed {
     let name = match kind {
         KeyKind::Executable => program_name(key),
-        KeyKind::Bundle | KeyKind::Ungrouped | KeyKind::Process => key,
+        KeyKind::Bundle | KeyKind::Ungrouped | KeyKind::Process | KeyKind::Started => key,
     };
     (kind, name.to_vec())
 }
@@ -479,8 +479,8 @@ pub fn app_display_name(kind: KeyKind, key: &[u8]) -> String {
     let key = match kind {
         KeyKind::Bundle => model::programs::AppKey::Bundle(key),
         KeyKind::Executable => model::programs::AppKey::Executable(key),
-        KeyKind::Ungrouped | KeyKind::Process => {
-            unreachable!("the processes of no App name no App")
+        KeyKind::Ungrouped | KeyKind::Process | KeyKind::Started => {
+            unreachable!("only a key of one App names it")
         }
     };
     let mut name = String::with_capacity(key.name().len());

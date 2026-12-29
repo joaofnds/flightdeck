@@ -34,7 +34,7 @@ pub(crate) fn purpose((kind, key): &AppKeyed) -> Option<Purpose> {
             of_macos(&MACOS_APPS, std::str::from_utf8(name).ok()?)
         }
         KeyKind::Process => executable_purpose(OwnerProcess::of(*kind, key)?.executable_name),
-        KeyKind::Bundle | KeyKind::Ungrouped => None,
+        KeyKind::Bundle | KeyKind::Ungrouped | KeyKind::Started => None,
     }
 }
 

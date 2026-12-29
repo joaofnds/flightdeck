@@ -24,6 +24,7 @@ fn apps(opened: &[Opened]) -> TableListed {
     TableListed {
         list: TableList::Apps,
         opened: opened.to_vec(),
+        starters: None,
     }
 }
 
@@ -38,16 +39,19 @@ fn table(programs: Option<Vec<BoardApp>>) -> BoardTable {
         opened: BTreeMap::from_iter(opened),
         processes_from: None,
         every: None,
+        starters: None,
     }
 }
 
 const PROGRAMS: TableListed = TableListed {
     list: TableList::Programs,
     opened: Vec::new(),
+    starters: None,
 };
 const PROCESSES: TableListed = TableListed {
     list: TableList::Processes,
     opened: Vec::new(),
+    starters: None,
 };
 
 fn program(name: &str, processor_percent: Option<f64>) -> BoardApp {

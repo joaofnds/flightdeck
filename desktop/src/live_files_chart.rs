@@ -657,7 +657,7 @@ impl LiveDashboard {
                 && chart.read_for_charts(&needed)
                 && chart.read_for_selection(&chosen)
                 && chart.programs_asked == self.programs_asked()
-                && chart.table_listed == self.table_listed()
+                && chart.table_listed.serves(&self.table_listed())
                 && chart.sensors_listed == self.sensors_listed()
                 && chart.condense == self.board.condense
                 && chart.laid == Some(self.page_laid())

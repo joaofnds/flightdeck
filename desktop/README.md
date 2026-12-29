@@ -308,8 +308,10 @@ a press on it does. `page` answers under `simple` the sentence over the chart, t
 and each part with its reading.
 
 Where it went stands on the Simple page and on any dashboard given it, where `part NAME` picks what
-it splits. `page` answers under `flow` that part and each App with its reading, the busiest with
-its programs, or null where the page has no such module or the recording does not have the part by
+it splits, and `flow program` or `flow starter` whose work each band holds: the App's own, or that of
+everything it started. `page` answers under `flow` that part and that choice, each App with its
+reading, the largest with its programs or with the Apps it started, and what the module says instead
+of its bands, or null where the page has no such module or the recording does not have the part by
 App. It speaks of the range or of the second held, never of the one under the pointer.
 
 What happened lists the stretches of the range in which something stood out, the newest first: an
