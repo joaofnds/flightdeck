@@ -7,7 +7,7 @@ use std::io;
 use std::ops::Range;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering as AtomicOrdering};
+use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::sync::{Arc, Weak};
 
 use crate::ReadError;
@@ -40,6 +40,8 @@ mod room;
 mod summaries;
 mod temperatures;
 pub use temperatures::{Temperature, Temperatures};
+mod threads;
+pub use threads::on_threads;
 mod told;
 pub use told::ToldSecond;
 
@@ -55,6 +57,7 @@ use plan::{Plan, Runs};
 use question::{Asked, Ranking};
 pub use question::{By, Question};
 use room::Room;
+use threads::{decoded_on_threads, read_threads};
 
 #[cfg(test)]
 mod alone_tests;
@@ -1312,22 +1315,6 @@ fn facts_newer(held: &mut Option<(Minute, FileFacts)>, taken: &(Minute, FileFact
     }
 }
 
-/// Each thread fills a room of its own with a file. On an 18-core Mac, twelve open an hour of Apps
-/// in little over half the time six take, for some 30 MB more while the read lasts. All eighteen
-/// save another 9 ms and leave the recorder no core (docs/recording-format.md, open question 4).
-const READ_THREADS_MAX: usize = 12;
-
-/// The threads a read decodes a range's sealed files on at most: one for each core macOS reports
-/// up to the maximum, since the files decode apart and a window waits on the read
-/// (docs/recording-format.md, open question 4). Where macOS reports no count, the read decodes on
-/// its own thread, which reads the same points, only more slowly.
-fn read_threads() -> usize {
-    match std::thread::available_parallelism() {
-        Ok(cores) => cores.get().min(READ_THREADS_MAX),
-        Err(_) => 1,
-    }
-}
-
 impl Reader {
     #[must_use]
     pub fn new() -> Self {
@@ -2281,74 +2268,6 @@ fn regular_file_opened(directory: &Directory, name: &FileName) -> Result<File, R
             io::ErrorKind::InvalidData => ReadError::Refused,
             _ => ReadError::of(&error),
         })
-}
-
-/// What `decode` makes of each of `count` parts of a read by its index, in their order: a range's
-/// files, or the measures of one file. The parts are independent and about half of a cold read of
-/// files on one thread waits for the disk, one read at a time, so this thread through `decoder`,
-/// and a thread through each of `helpers`, each take the next part none has taken, which keeps them
-/// busy though a minute of many processes takes longer than a quiet one (docs/recording-format.md,
-/// open question 4). Each holds one file open at a time, so a read holds no more files open than it
-/// has threads, however many the range holds. A thread macOS refuses leaves its parts to the
-/// others, and an error of `check`, which each asks before a part, ends the read.
-fn decoded_on_threads<D: Send, T: Send>(
-    (decoder, helpers): (&mut D, &mut [D]),
-    count: usize,
-    check: &(impl Fn() -> Result<(), ReadError> + Sync),
-    decode: &(impl Fn(&mut D, usize) -> T + Sync),
-) -> Result<Vec<T>, ReadError> {
-    let next = AtomicUsize::new(0);
-    let decode_next = |decoder: &mut D| {
-        let mut parts = Vec::new();
-        for _part in 0..count {
-            check()?;
-            let index = next.fetch_add(1, AtomicOrdering::Relaxed);
-            if index >= count {
-                break;
-            }
-            parts.push((index, decode(decoder, index)));
-        }
-        Ok::<_, ReadError>(parts)
-    };
-    let mut slots: Vec<Option<T>> = (0..count).map(|_| None).collect();
-    let mut place = |parts: Vec<(usize, T)>| {
-        for (index, part) in parts {
-            assert!(slots[index].is_none());
-            slots[index] = Some(part);
-        }
-    };
-    std::thread::scope(|scope| {
-        let decode_next = &decode_next;
-        let mut others = Vec::new();
-        for helper in helpers {
-            check()?;
-            match std::thread::Builder::new().spawn_scoped(scope, move || decode_next(helper)) {
-                Ok(other) => others.push(other),
-                // A thread macOS refused leaves its parts to the threads that started.
-                Err(_) => break,
-            }
-        }
-        place(decode_next(decoder)?);
-        for other in others {
-            place(
-                other
-                    .join()
-                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))?,
-            );
-        }
-        check()
-    })?;
-
-    let parts = slots
-        .into_iter()
-        .map(|slot| {
-            let Some(part) = slot else {
-                unreachable!("each part is decoded once");
-            };
-            part
-        })
-        .collect();
-    Ok(parts)
 }
 
 /// What the encoded facts `facts` tell a page.

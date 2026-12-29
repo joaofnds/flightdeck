@@ -6,7 +6,7 @@ use std::ops::Range;
 use recording_files::ReadError;
 use recording_files::apps::KeyKind;
 use recording_files::lines::Line;
-use recording_files::read::{By, OwnerProcess, Points, RankedOwners};
+use recording_files::read::{By, OwnerProcess, Points, RankedOwners, on_threads};
 
 use super::super::{core_counts, files_whole_spans};
 use super::{AppKeyed, Owners, OwnersDrawn, Shown, measure_index};
@@ -469,11 +469,13 @@ pub(super) fn board_apps_of(
     (visible, asked): (Shown<'_>, &BoardAsked),
     colors: &BoardColors,
 ) -> Result<Vec<OwnersDrawn>, ReadError> {
-    let charts = graphs.splits().map(|split| {
+    let splits: Vec<_> = graphs.splits().collect();
+    let charts = on_threads(splits.len(), |index| {
+        let split = splits[index];
         let visible = visible.shows(&split.0.id);
         stack::board_stack(split, (points, apps, visible), asked, colors)
     });
-    charts.collect()
+    charts.into_iter().collect()
 }
 
 /// The Apps of `points` ranked over wall seconds `shown` by each reading taken of them, whose plots
@@ -489,14 +491,20 @@ pub fn board_ranked(
         return Ok(None);
     }
     let range = files_whole_spans(points, shown);
-    let ranked = |seconds: Range<u64>| {
-        BoardRanks::each(measures.to_vec(), |measure| {
-            points.ranked_apps_in(measure, seconds.clone())
-        })
-    };
+    let ranked = on_threads(measures.len(), |index| {
+        points.ranked_apps_in(measures[index], range.clone())
+    });
+    let ranked = measures.iter().zip(ranked);
+    let ranked = ranked.map(|(&measure, ranked)| Ok::<_, ReadError>((measure, ranked?)));
+    let before = first.min(range.start)..range.start;
     Ok(Some(BoardShown {
-        before: ranked(first.min(range.start)..range.start)?,
-        range: ranked(range)?,
+        // Its few spans take less time than their threads would.
+        before: BoardRanks::each(measures.to_vec(), |measure| {
+            points.ranked_apps_in(measure, before.clone())
+        })?,
+        range: BoardRanks {
+            by_measure: ranked.collect::<Result<_, _>>()?,
+        },
     }))
 }
 

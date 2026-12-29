@@ -12,8 +12,8 @@ use crate::period::{PeriodFile, Source};
 use crate::read::apps::{
     FileOwners, Origin, Programs, read_apps_spans_period, read_programs_spans_period,
 };
-use crate::read::decoded_on_threads;
 use crate::read::question::{Owners, Question, Ranking};
+use crate::read::threads::decoded_on_threads;
 
 /// A measure of the owners a question asks and, where those are programs, the file's.
 type Measured<'a> = (Ranking<'a>, Owners<'a>, Option<&'a Programs>);
