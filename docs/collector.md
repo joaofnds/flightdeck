@@ -215,8 +215,8 @@ works apart from the ticks, so a seal or a build never delays one.
 If a wait runs past additional deadlines, a regular observation takes the tick number of
 the most recent deadline already reached. The missed ticks leave a gap before it, so its App
 rates are unavailable and a valid consecutive successor can recover rates. The clocks still
-record when acquisition started. The first tick of a run warms the collector up, and the run's
-report leaves it out.
+record when acquisition started. The first tick of a run is due as its schedule starts, since a
+window that opens waits for it. It warms the collector up, and the run's report leaves it out.
 
 If acquisition runs past later deadlines, the observation keeps its starting tick number
 and clocks; the next tick is the first deadline still ahead after the work finishes. Both
