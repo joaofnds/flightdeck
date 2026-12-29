@@ -1436,8 +1436,8 @@ fn a_hovered_read_of_spans_finds_the_newest_reading_in_the_newest_minute() {
 
 #[test]
 fn a_second_held_while_its_range_moves_is_decoded_once() {
-    // Goal: a drag along the timeline decodes the held second's file for its first step alone, since
-    // that takes longer than reading the charts of a short range.
+    // Goal: a drag along the timeline decodes the held second's file only on its first step.
+    // That takes longer than reading the charts of a short range.
     // Method: hold the first second of a recording of 20 sealed minutes of a reading each,
     // on a plot 100 pixels wide, which reads an hour by the minute, and read an hour that ends in
     // its last minutes and then one that ends a minute sooner.

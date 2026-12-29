@@ -2404,8 +2404,8 @@ impl FilesChart {
     /// spans, as the readouts read them, and gives when the tick took the newest of their
     /// readings, none where they hold none. A point that spans ten minutes or an hour has its
     /// newest second in its newest minute unless the run stopped, so they read that minute, and
-    /// the whole span only where the minute holds no reading. Under another second the readouts read
-    /// that one, so this asks only when the newest was taken.
+    /// the whole span only where the minute holds no reading. When the readouts show another
+    /// second, this asks only when the newest was taken.
     fn read_newest_seconds(&mut self, now_second: u64) -> Result<Option<u64>, FilesError> {
         let (Some(newest), Some(end)) = (
             self.page.points.count().checked_sub(1),
