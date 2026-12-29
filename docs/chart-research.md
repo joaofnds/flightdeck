@@ -699,8 +699,11 @@ things follow, the last two by inference:
 
    Now where the right edge of a page's charts stands [follows from the clock
    alone](../desktop/src/live_plot_time.rs). It trails the clock by the seconds a point stands for,
-   one more where each second is a point (Decision 2), and one and a half to two and a half seconds
-   to spare for a reading that comes late. Charts whose points stand for as many seconds share an
+   one more where each second is a point (Decision 2), and half a second to two and a half seconds
+   to spare for a reading that comes late. The least to spare was one and a half seconds until
+   2026-12-29, when the owner asked for charts that feel live. Readings came 1.6 to 2.1 seconds
+   before the edge needed them then, on an M5 Pro. With half a second they come 0.5 to 1.4 seconds
+   before, beside two more windows and a build that kept its cores busy too. Charts whose points stand for as many seconds share an
    edge. One edge for the whole page was tried first, and it held the large charts back for the
    points of the small ones, by two minutes over an hour and by half an hour over a day. A chart
    that stops, for a hold, a drag or a step, stops where it is.

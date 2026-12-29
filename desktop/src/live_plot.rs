@@ -182,9 +182,12 @@ enum Edging {
     Steps(f64),
 }
 
-/// The least a chart trails the clock past what its points need, so that a reading still comes
-/// before the edge has reached it where the Mac is busy, and where the one before it was missed.
-const TRAIL_SPARE_SECONDS: Range<f64> = 1.5..2.5;
+/// The least and the most a chart trails the clock past what its points need, so that a reading
+/// still comes before the edge has reached it where the Mac is busy.
+const TRAIL_SPARE_SECONDS: Range<f64> = 0.5..2.5;
+/// The least where the recording is read less often than every second, since a reading that just
+/// missed one read comes only with the next.
+const TRAIL_SPARE_SELDOM_SECONDS: f64 = 1.5;
 /// How far the end of the range may stand from the edge for a chart that stops to stay where it
 /// is, past what it trails by and the step it takes next.
 const STOP_SECONDS: f64 = 4.0;
@@ -195,8 +198,12 @@ impl Edge {
     fn asked(point: u64, pace: Pace, (read, every): (&Range<u64>, u64)) -> Asked {
         // A smooth curve bends into a point by the one after it.
         let waits = u64::from(point == 1);
-        let spare = TRAIL_SPARE_SECONDS;
-        let spare = (seconds_f64(point) / 4.0).clamp(spare.start, spare.end);
+        let least = if every == 1 {
+            TRAIL_SPARE_SECONDS.start
+        } else {
+            TRAIL_SPARE_SELDOM_SECONDS
+        };
+        let spare = (seconds_f64(point) / 4.0).clamp(least, TRAIL_SPARE_SECONDS.end);
         Asked {
             // Whole steps, so that every edge of the page takes its steps at the same instants.
             trail_seconds: pace.whole(seconds_f64((point + waits).max(every)) + spare),
