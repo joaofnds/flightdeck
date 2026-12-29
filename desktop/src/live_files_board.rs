@@ -461,6 +461,10 @@ pub(super) fn board_apps_beside(
     board_apps_of(graphs, (points, &Owners::Apps), shown, colors)
 }
 
+/// How many points every graph is built of on one thread. A page builds its graphs of the newest
+/// second each second, which takes less than the threads would take to start.
+const POINTS_ALONE_MAX: usize = 10;
+
 /// As `board_apps_beside`, where the graphs that ask nothing for themselves draw the Apps `apps`
 /// of `points`.
 pub(super) fn board_apps_of(
@@ -470,12 +474,15 @@ pub(super) fn board_apps_of(
     colors: &BoardColors,
 ) -> Result<Vec<OwnersDrawn>, ReadError> {
     let splits: Vec<_> = graphs.splits().collect();
-    let charts = on_threads(splits.len(), |index| {
+    let stack = |index: usize| {
         let split = splits[index];
         let visible = visible.shows(&split.0.id);
         stack::board_stack(split, (points, apps, visible), asked, colors)
-    });
-    charts.into_iter().collect()
+    };
+    if points.count() <= POINTS_ALONE_MAX {
+        return (0..splits.len()).map(stack).collect();
+    }
+    on_threads(splits.len(), stack).into_iter().collect()
 }
 
 /// The Apps of `points` ranked over wall seconds `shown` by each reading taken of them, whose plots
