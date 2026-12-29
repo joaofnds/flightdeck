@@ -162,45 +162,6 @@ A separate parent started 30 named children 55 ms after launch, 3 ms apart, then
 SIGTERM. Tick 1 contained the first 30 and tick 3 contained all 60, each once with
 the expected executable name, PID, unique ID and version. All three ticks were durable.
 
-### Sharing CPU clock readings during discovery
-
-Keep the separate clock reads. On an M5 Pro, sharing adjacent CPU timestamps
-halved the cost of accounting alone, but the complete discovery thread used
-less CPU in two comparisons and more in two. Only the candidate missed children
-in these comparisons. The observations cannot tell whether the change caused
-those misses.
-
-The candidate based on `b5c413b8` timed the queue wait and notice handling
-together. Within a batch each phase used the preceding phase's closing CPU
-reading as its opening reading. It kept the PID probes, fallback listings and
-identity checks. Timing a fork and exit with empty phase bodies cost 1,780 to
-1,811 ns before and 870 to 893 ns with sharing. Each of eight alternating pairs
-measured 20,000 such sequences.
-
-For each workload, start the release collectors together with separate
-`--files` directories and `--seconds 13`. Two seconds later run
-`forkrate 700 8 6 --pids PATH`. Use `incident_read` on each directory to match
-starts and exits to the parent's PID list. Measure the discovery thread's user
-and system CPU independently with `proc_pidinfo` over ten seconds surrounding
-the forks. The last two pairs saw the same children at the same time.
-
-| Pair | Original CPU ms | Shared CPU ms | Original starts and exits | Shared starts and exits |
-| --- | ---: | ---: | ---: | ---: |
-| Original launched first | 253.1 | 237.1 | 5,600 | 5,600 |
-| Candidate launched first | 399.8 | 358.8 | 5,600 | 5,599 |
-| Four collectors, first pair | 251.4 | 272.4 | 5,600 | 5,600 |
-| Four collectors, second pair | 265.1 | 267.0 | 5,600 | 5,600 |
-
-The missing child left neither a start nor an exit. All shared observations
-agreed on lifetime identity. CPU includes other activity on the Mac.
-
-Two four-collector trials with `forkrate 350 5 1` reversed launch order.
-Across 7,000 observations per build, the original missed no children and
-lacked three start identities. The candidate missed two children and lacked
-twelve more start identities. Running one recorder at a time with
-`forkrate 350 3 1` twice per build kept all 2,100 starts and exits per build.
-The candidate still lacked two identities. No run reported a full-list drop.
-
 ### Build check
 
 The integrated recorder met the [build target](implementation-plan.md#measurement-contract)
