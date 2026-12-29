@@ -1,7 +1,6 @@
-//! A decoded file's row lists. Recovery maps each list at the format's bound up front in
-//! anonymous memory, so a pair of full minutes costs only the pages its rows write and goes back
-//! to the system as the decoded file drops. A seal keeps its mappings for the run, but gives
-//! macOS the pages it can discard between passes.
+//! Fixed buffers for capture, sealing and recovery. Recovery maps each list at the format's
+//! bound and drops it after decoding. The tracker, sampler and sealer keep their mappings
+//! for the run and give macOS the pages it can discard between passes.
 use std::ffi::{c_int, c_void};
 use std::fmt;
 use std::io;
@@ -84,6 +83,7 @@ struct Mapping<T> {
     capacity: usize,
     /// Only this prefix may be written. macOS may discard the rest.
     writable_bytes: usize,
+    retry_release: bool,
 }
 
 // SAFETY: a mapping owns its memory alone, as a `Vec` does, so it moves and shares as its rows do.
@@ -106,7 +106,7 @@ impl<T: Copy> Rows<T> {
 
     /// Maps room for `capacity` rows that never grows. The system gives a page only once a row
     /// on it is written.
-    pub(crate) fn mapped(capacity: usize) -> io::Result<Self> {
+    pub fn mapped(capacity: usize) -> io::Result<Self> {
         Ok(Self {
             storage: Storage::Mapped(Mapping::new(capacity)?),
         })
@@ -162,22 +162,36 @@ impl<T: Copy> Rows<T> {
         self.truncate(0);
     }
 
-    /// End the pass before offering any page to macOS. Even a failed call could have
-    /// released some pages, so require a successful reuse before writing there again.
+    /// End the pass before offering any page to macOS.
     pub(crate) fn release(&mut self) -> io::Result<()> {
         self.clear();
         if let Storage::Mapped(mapping) = &mut self.storage
             && mapping.size() > BATCH_BYTES
         {
-            // Offer the entire tail so the next pass retries any part macOS refused.
-            mapping.writable_bytes = BATCH_BYTES;
-            mapping.advise(BATCH_BYTES, mapping.size(), MADV_FREE_REUSABLE)?;
+            mapping.release_tail(BATCH_BYTES)?;
+        }
+        Ok(())
+    }
+
+    /// Keep the live rows and at least one batch writable. Wait until they need
+    /// less than half the writable space so ticks either side of a boundary
+    /// do not repeatedly give back and reclaim the same batch.
+    /// Call `prepare` before growing the list again, even if the release failed.
+    pub fn release_spare(&mut self) -> io::Result<()> {
+        if let Storage::Mapped(mapping) = &mut self.storage {
+            let live = mapping.length.strict_mul(size_of::<T>());
+            let keep = live.max(1).next_multiple_of(BATCH_BYTES);
+            if keep < mapping.size()
+                && (mapping.retry_release || keep.strict_mul(2) < mapping.writable_bytes)
+            {
+                mapping.release_tail(keep)?;
+            }
         }
         Ok(())
     }
 
     /// A write alone does not restore the footprint charge for a reusable page.
-    pub(crate) fn prepare(&mut self, length: usize) -> io::Result<()> {
+    pub fn prepare(&mut self, length: usize) -> io::Result<()> {
         if let Storage::Mapped(mapping) = &mut self.storage {
             assert!(length <= mapping.capacity);
             let bytes = length.strict_mul(size_of::<T>());
@@ -239,6 +253,7 @@ impl<T> Mapping<T> {
                 length: 0,
                 capacity,
                 writable_bytes: size,
+                retry_release: false,
             });
         }
         // SAFETY: the range is the one `mmap` just returned, which nothing else holds.
@@ -248,6 +263,16 @@ impl<T> Mapping<T> {
 
     fn size(&self) -> usize {
         self.capacity.strict_mul(size_of::<T>())
+    }
+
+    fn release_tail(&mut self, keep: usize) -> io::Result<()> {
+        // Even a failed call may have released some pages. Require reuse before
+        // writing there again and retry the entire tail on the next small pass.
+        self.writable_bytes = keep;
+        self.retry_release = true;
+        self.advise(keep, self.size(), MADV_FREE_REUSABLE)?;
+        self.retry_release = false;
+        Ok(())
     }
 
     fn advise(&mut self, start: usize, end: usize, advice: c_int) -> io::Result<()> {

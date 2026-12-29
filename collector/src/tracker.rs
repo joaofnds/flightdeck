@@ -1,4 +1,5 @@
 use crate::programs::ProgramDictionary;
+use recording_files::open_file::Rows;
 use std::ffi::{c_int, c_void};
 use std::io;
 use std::mem::offset_of;
@@ -22,7 +23,7 @@ pub mod stream;
 mod walk;
 mod watches;
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Event {
     Start {
         pid: i32,
@@ -38,10 +39,19 @@ pub enum Event {
     },
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EventObservation {
     pub event: Event,
     pub identity: EventIdentity,
+}
+
+// A caller that stops reading early still consumes the whole sample.
+struct ObservationsDrain<'a>(&'a mut Rows<EventObservation>);
+
+impl Drop for ObservationsDrain<'_> {
+    fn drop(&mut self) {
+        self.0.clear();
+    }
 }
 
 impl EventObservation {
@@ -320,7 +330,7 @@ pub struct Tracker {
     starts: Vec<i32>,
     /// Indices into this batch's eventlist, drained before the next wait or registration.
     exits: Vec<usize>,
-    events: Vec<EventObservation>,
+    events: Rows<EventObservation>,
     /// The most events the tick admits, at most the capacity of `events`.
     event_room: usize,
     sample_max: usize,
@@ -674,7 +684,7 @@ impl Tracker {
             eventlist: vec![Kevent::new(0, 0, 0, 0, 0); capacity.max(EVENTS_PER_WAIT_MAX)],
             starts: Vec::with_capacity(capacity),
             exits: Vec::with_capacity(capacity),
-            events: Vec::new(),
+            events: Rows::new(),
             sample_max: limits.events_per_tick_max,
             stream: None,
             event_room: limits.events_per_tick_max,
@@ -685,9 +695,9 @@ impl Tracker {
             failed: false,
         };
         if let Some(stream) = stream {
-            tracker.attach(stream);
+            tracker.attach(stream)?;
         } else {
-            tracker.events.reserve_exact(limits.events_per_tick_max);
+            tracker.events = Rows::with_capacity(limits.events_per_tick_max);
         }
         Ok(tracker)
     }
@@ -874,7 +884,7 @@ impl Tracker {
 
     // A rescan or a wait can arrive with the sample already full. Reserve
     // scratch for one such batch, including execs still awaiting identity.
-    fn attach(&mut self, stream: stream::Capture) {
+    fn attach(&mut self, stream: stream::Capture) -> io::Result<()> {
         assert!(self.events.is_empty());
         assert!(self.stream.is_none());
         let batch = self
@@ -882,8 +892,9 @@ impl Tracker {
             .capacity()
             .max(self.exits.capacity())
             .max(EVENTS_PER_WAIT_MAX);
-        self.events.reserve_exact(self.sample_max + batch);
+        self.events = Rows::mapped(self.sample_max + batch)?;
         self.stream = Some(Box::new(stream));
+        Ok(())
     }
 
     fn batch_room(&self) -> usize {
@@ -1056,11 +1067,21 @@ impl Tracker {
         self.events.truncate(kept);
     }
 
-    pub fn drain_observations(&mut self) -> std::vec::Drain<'_, EventObservation> {
+    pub fn drain_observations(
+        &mut self,
+    ) -> impl ExactSizeIterator<Item = EventObservation> + DoubleEndedIterator + '_ {
         assert!(!self.failed, "a call to the tracker failed before");
         assert!(self.starts.is_empty());
         assert!(self.exits.is_empty());
-        self.events.drain(..)
+        if let Err(error) = self.events.release_spare() {
+            crate::diagnostics::error(format_args!(
+                "collector: releasing observation pages: {:?}",
+                error.kind()
+            ));
+        }
+        let count = self.events.len();
+        let drain = ObservationsDrain(&mut self.events);
+        (0..count).map(move |index| drain.0[index])
     }
 
     /// The count of events admitted since the last drain, each at its place in the next drain.
@@ -1643,7 +1664,7 @@ fn exec_identity(watched: Option<u64>, identity: &mut ProcessIdentity) {
 /// fork, and returns what the wait woke for. An event that reports an error is that error.
 fn follow_until_handle(
     (eventlist, first): (&[Kevent], usize),
-    events: &mut Vec<EventObservation>,
+    events: &mut Rows<EventObservation>,
     room: usize,
     counts: &mut Counts,
     exits: &mut Vec<usize>,
@@ -1730,7 +1751,7 @@ fn submit_watches_receipts(
 /// Fill the reserved slot in place and discard it if acquisition fails, so the caller
 /// never sees a partial observation.
 fn record(
-    events: &mut Vec<EventObservation>,
+    events: &mut Rows<EventObservation>,
     room: usize,
     counts: &mut Counts,
     kind: EventKind,
@@ -1745,7 +1766,9 @@ fn record(
     }
 
     let retained = events.len();
-    let observation = events.push_mut(EventObservation::EMPTY);
+    events.prepare(retained.strict_add(1))?;
+    events.push(EventObservation::EMPTY);
+    let observation = &mut events[retained];
     if let Err(error) = acquire(observation) {
         events.truncate(retained);
         return Err(error);
@@ -2082,12 +2105,14 @@ pub(crate) mod tests {
     }
 
     /// A tick's event list with room for one event, which it already holds.
-    fn full_event_list() -> Vec<EventObservation> {
-        vec![Event::Exec { pid: 1 }.into()]
+    fn full_event_list() -> Rows<EventObservation> {
+        let mut events = Rows::with_capacity(1);
+        events.push(Event::Exec { pid: 1 }.into());
+        events
     }
 
     fn record_event(
-        events: &mut Vec<EventObservation>,
+        events: &mut Rows<EventObservation>,
         counts: &mut Counts,
         event: impl Into<EventObservation>,
     ) {
@@ -2105,7 +2130,7 @@ pub(crate) mod tests {
     fn keeps_an_event_while_the_tick_has_room_for_it() {
         // Goal: an event is kept while the tick's list has room for it, and nothing is dropped.
         // Method: record one event into a list with room for one.
-        let mut events = Vec::with_capacity(1);
+        let mut events = Rows::with_capacity(1);
         let mut counts = Counts::default();
 
         record_event(&mut events, &mut counts, Event::Exec { pid: 1 });
@@ -2309,14 +2334,14 @@ pub(crate) mod tests {
     /// What handling one wait's events left behind.
     struct Handled {
         wake: io::Result<Wake>,
-        events: Vec<EventObservation>,
+        events: Rows<EventObservation>,
         counts: Counts,
         exits: Vec<usize>,
     }
 
     /// Handles `eventlist` as the events one wait returned, into lists with room for all of them.
     fn handle(eventlist: &[Kevent]) -> Handled {
-        let mut events = Vec::with_capacity(EVENTS_PER_WAIT_MAX);
+        let mut events = Rows::with_capacity(EVENTS_PER_WAIT_MAX);
         let mut counts = Counts::default();
         let mut exits = Vec::with_capacity(EVENTS_PER_WAIT_MAX);
 

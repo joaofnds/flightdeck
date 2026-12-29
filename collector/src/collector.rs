@@ -1,6 +1,7 @@
 use std::io;
 use std::time::Duration;
 
+use recording_files::open_file::Rows;
 use recording_files::second::Second;
 
 use crate::battery::Battery;
@@ -52,8 +53,8 @@ pub struct Collector {
     coalition_programs: CoalitionPrograms,
     /// Scratch for a fresh listing after a dropped start. The sweep still needs its own list.
     coalition_listing: Vec<i32>,
-    events: Vec<Event>,
-    event_identities: Vec<EventIdentity>,
+    events: Rows<Event>,
+    event_identities: Rows<EventIdentity>,
     swept: Vec<SweptChunk>,
     /// What the tracker had counted when the previous tick was read.
     counts_previous: Counts,
@@ -217,6 +218,8 @@ impl Collector {
         let chunks = limits.process_limit.div_ceil(PIDS_PER_POLL);
         let stream_sweep = Vec::with_capacity(if stream.is_some() { chunks } else { 0 });
         let sample_timer = stream.as_ref().map(|_| SampleTimer::new()).transpose()?;
+        let (events, event_identities) =
+            event_buffers(limits.events_per_tick_max, stream.is_some())?;
         let tracker = Tracker::new_following(timebase, look_interval, limits, stream)?;
         if let Some(first) = first_listing {
             first.extend_from_slice(tracker.last_listing());
@@ -242,9 +245,8 @@ impl Collector {
             coalitions: Coalitions::new(timebase, coalition_limit),
             coalition_programs: CoalitionPrograms::new(limits.process_limit),
             coalition_listing: processes::pid_list(limits.process_limit),
-            // The tracker holds at most this many events a tick, so a tick's events fit.
-            events: Vec::with_capacity(limits.events_per_tick_max),
-            event_identities: Vec::with_capacity(limits.events_per_tick_max),
+            events,
+            event_identities,
             swept: Vec::with_capacity(chunks),
             stream_sweep,
             #[cfg(feature = "incident-probe")]
@@ -611,13 +613,28 @@ impl Collector {
             let drained = tracking.tracker.drain_observations();
             assert!(drained.len() <= self.events.capacity());
             assert!(drained.len() <= self.event_identities.capacity());
+            self.events.prepare(drained.len())?;
+            self.event_identities.prepare(drained.len())?;
             for observation in drained {
-                push_without_growing(&mut self.events, observation.event);
-                push_without_growing(&mut self.event_identities, observation.identity);
+                self.events.push(observation.event);
+                self.event_identities.push(observation.identity);
             }
             // Discoveries during the append belong to a fresh tick. Its wait can
             // reduce the allowance, just as it can for events found at startup.
             tracking.tracker.set_event_room(EVENTS_PER_TICK_MAX);
+            drop(tracking);
+            if let Err(error) = self.events.release_spare() {
+                crate::diagnostics::error(format_args!(
+                    "collector: releasing event pages: {:?}",
+                    error.kind()
+                ));
+            }
+            if let Err(error) = self.event_identities.release_spare() {
+                crate::diagnostics::error(format_args!(
+                    "collector: releasing event identity pages: {:?}",
+                    error.kind()
+                ));
+            }
             Ok(())
         })
     }
@@ -768,6 +785,17 @@ pub(crate) fn read_smc(smc: &mut Smc, meter: &mut Meter) -> io::Result<()> {
         }
         Ok(())
     })
+}
+
+fn event_buffers(
+    capacity: usize,
+    streaming: bool,
+) -> io::Result<(Rows<Event>, Rows<EventIdentity>)> {
+    if streaming {
+        Ok((Rows::mapped(capacity)?, Rows::mapped(capacity)?))
+    } else {
+        Ok((Rows::with_capacity(capacity), Rows::with_capacity(capacity)))
+    }
 }
 
 fn new_battery() -> Option<Battery> {

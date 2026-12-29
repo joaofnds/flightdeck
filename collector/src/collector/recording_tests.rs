@@ -14,6 +14,93 @@ use crate::test_process::OwnedChild;
 use crate::tracker::stream::{self, Blocks};
 
 #[test]
+fn a_quiet_tick_returns_burst_pages_and_the_next_burst_refills_the_same_buffers() {
+    // Stop native discovery, then compare every event and identity with the stream.
+    // Ask macOS about the last page of each list across the same three cuts.
+    const BLOCKS: usize = 8;
+    let (capture, mut blocks) = stream::channel(BLOCKS).unwrap();
+    let (mut collector, _) =
+        Collector::new_with_event_stream(Timebase::read().unwrap(), capture).unwrap();
+    collector.stop_following().unwrap();
+    let mut meter = Meter::default();
+    collector.read_inner_events(&mut meter).unwrap();
+    // Native startup can itself overflow the inline sample. Empty its blocks
+    // before comparing the controlled intervals, which all fit.
+    let mut through = collector.event_interval().unwrap().through;
+    for _ in 0..BLOCKS {
+        if blocks.try_read(|_, _| ()).unwrap().is_none() {
+            break;
+        }
+    }
+    let mut pages = [0; 3];
+
+    let calls = crate::allocator_count::allocator_calls_in(|| {
+        for (tick, count) in [EVENTS_PER_TICK_MAX, 3, EVENTS_PER_TICK_MAX]
+            .into_iter()
+            .enumerate()
+        {
+            {
+                let mut tracking = collector.follower.acquire().unwrap();
+                tracking
+                    .tracker
+                    .replay_history_burst(crate::u64_from_usize(tick), crate::u64_from_usize(count))
+                    .unwrap();
+                if tick == 0 {
+                    pages[0] = last_address(tracking.tracker.observations());
+                } else if count == EVENTS_PER_TICK_MAX {
+                    assert_eq!(pages[0], last_address(tracking.tracker.observations()));
+                }
+            }
+            collector.read_inner_events(&mut meter).unwrap();
+            assert_eq!(collector.events().len(), count);
+            through = check_stream(&collector, &mut blocks, through);
+            if tick == 0 {
+                pages[1] = last_address(collector.events());
+                pages[2] = last_address(collector.event_identities());
+            }
+            assert_eq!(pages.map(page_charged), [count == EVENTS_PER_TICK_MAX; 3]);
+        }
+    });
+
+    assert_eq!(calls, 0);
+    assert_eq!(pages[1], last_address(collector.events()));
+    assert_eq!(pages[2], last_address(collector.event_identities()));
+}
+
+fn last_address<T>(values: &[T]) -> usize {
+    std::ptr::from_ref(values.last().unwrap()).addr()
+}
+
+fn page_charged(address: usize) -> bool {
+    // <mach/vm_statistics.h> and <mach/mach_vm.h> of the macOS SDK.
+    const PRESENT: i32 = 0x0001;
+    const PAGED_OUT: i32 = 0x0010;
+    const REUSABLE: i32 = 0x0800;
+    unsafe extern "C" {
+        static mach_task_self_: u32;
+        fn mach_vm_page_query(
+            task: u32,
+            address: u64,
+            disposition: *mut i32,
+            references: *mut i32,
+        ) -> i32;
+    }
+    let mut flags = 0;
+    let mut references = 0;
+    // SAFETY: the kernel reads our own page state into the two supplied integers.
+    let result = unsafe {
+        mach_vm_page_query(
+            mach_task_self_,
+            u64::try_from(address).unwrap(),
+            &raw mut flags,
+            &raw mut references,
+        )
+    };
+    assert_eq!(result, 0);
+    flags & (PRESENT | PAGED_OUT) != 0 && flags & REUSABLE == 0
+}
+
+#[test]
 fn the_journal_can_read_a_program_while_the_sampler_waits() {
     // Goal: a writer resolving a name can recycle blocks before the next tick.
     // Method: hold the blocking call until the writer has read an enrolled name.

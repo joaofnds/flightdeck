@@ -339,7 +339,7 @@ fn counts_a_rejected_acquisition_without_invoking_it() {
 fn keeps_a_partial_failed_acquisition_out_of_retained_observations() {
     // Goal: an acquisition error exposes no partial record and counts no overflow.
     // Method: fill the last slot partially and return an error with an earlier event retained.
-    let mut events = Vec::with_capacity(2);
+    let mut events = Rows::with_capacity(2);
     events.push(Event::Exec { pid: 1 }.into());
     let mut counts = Counts::default();
     let room = events.capacity();

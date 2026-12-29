@@ -2,6 +2,18 @@ use super::*;
 use crate::tracker::stream::{self, BLOCK_EVENTS, Blocks};
 
 #[test]
+fn ending_a_drain_early_leaves_no_observations_for_the_next_sample() {
+    // Consume only one observation from a mapped list before starting a new sample.
+    let (mut tracker, _blocks) = following(2);
+    execs(&mut tracker, 10);
+
+    assert!(tracker.drain_observations().next().is_some());
+    execs(&mut tracker, 3);
+
+    assert_eq!(tracker.drain_observations().count(), 3);
+}
+
+#[test]
 fn full_blocks_leave_the_tracker_before_the_sample_and_keep_the_overflow() {
     // Delay the reader for a whole burst. Only the ordinary sample should lose its tail.
     let (mut tracker, mut blocks) = following(6);
@@ -29,7 +41,7 @@ fn full_blocks_leave_the_tracker_before_the_sample_and_keep_the_overflow() {
 fn following(count: usize) -> (Tracker, Blocks) {
     let mut tracker = tracker_with_event_capacity(EVENTS_PER_TICK_MAX);
     let (capture, blocks) = stream::channel(count).unwrap();
-    tracker.attach(capture);
+    tracker.attach(capture).unwrap();
     (tracker, blocks)
 }
 

@@ -227,7 +227,7 @@ fn start_during_exec(path: Path, owner: Owner) {
     start_during_exec_prepare(&mut tracker, owner, pid, parent);
     tracker.newest = newest;
     let (capture, mut blocks) = stream::channel(1).unwrap();
-    tracker.attach(capture);
+    tracker.attach(capture).unwrap();
     let index = known_index(parent, tracker.known.len()).unwrap();
 
     tracker

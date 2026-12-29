@@ -225,6 +225,82 @@ fn the_seal_returns_spare_pages_and_takes_back_only_the_pages_it_needs() {
 }
 
 #[test]
+fn oscillating_across_the_first_batch_keeps_the_second_batch_ready() {
+    // Alternate by one row around the boundary. The next release should only
+    // happen when a substantially larger pass has ended.
+    let mut rows = mapped(131_072);
+    let batch = super::BATCH_BYTES / size_of::<u64>();
+    rows.release_spare().unwrap();
+    rows.prepare(batch + 1).unwrap();
+    rows.resize(batch + 1, 1);
+    rows.truncate(batch);
+    super::fail_next_release();
+
+    rows.release_spare().unwrap();
+
+    rows.prepare(rows.capacity()).unwrap();
+    rows.resize(rows.capacity(), 2);
+    rows.truncate(batch);
+    assert_eq!(
+        rows.release_spare().unwrap_err().raw_os_error(),
+        Some(EINVAL)
+    );
+}
+
+#[test]
+fn a_smaller_busy_pass_keeps_its_prefix_and_returns_the_tail() {
+    // Keep a live row just past the first batch and check the distant page separately.
+    let mut rows = mapped(131_072);
+    rows.resize(rows.capacity(), 7);
+    let last = std::ptr::from_ref(&rows[131_071]).addr();
+    rows.truncate(16_385);
+
+    rows.release_spare().unwrap();
+
+    assert_eq!(rows[16_384], 7);
+    assert!(charged(std::ptr::from_ref(&rows[16_384]).addr()));
+    assert!(!charged(last));
+}
+
+#[test]
+fn returning_spare_pages_keeps_live_rows_and_retries_only_failed_returns() {
+    // Refuse the first return. A full batch and a quiet pass after a successful
+    // return must both leave the next injected failure for a later small pass.
+    let mut rows = mapped(131_072);
+    rows.resize(rows.capacity(), 1);
+    let last = std::ptr::from_ref(&rows[131_071]).addr();
+    super::fail_next_release();
+    rows.release_spare().unwrap();
+    assert_eq!(rows[131_071], 1);
+    rows.truncate(3);
+
+    assert_eq!(
+        rows.release_spare().unwrap_err().raw_os_error(),
+        Some(EINVAL)
+    );
+    rows.release_spare().unwrap();
+    assert!(!charged(last));
+    super::fail_next_reuse();
+    assert_eq!(
+        rows.prepare(rows.capacity()).unwrap_err().raw_os_error(),
+        Some(EINVAL)
+    );
+    super::fail_next_release();
+    rows.release_spare().unwrap();
+    rows.prepare(rows.capacity()).unwrap();
+    rows.resize(rows.capacity(), 2);
+
+    assert_eq!(&rows[..4], &[1, 1, 1, 2]);
+    assert_eq!(rows[131_071], 2);
+    assert!(charged(last));
+    rows.clear();
+    assert_eq!(
+        rows.release_spare().unwrap_err().raw_os_error(),
+        Some(EINVAL)
+    );
+}
+
+#[test]
 fn a_small_pass_retries_returning_pages_after_an_error() {
     // Refuse the first return, then check the last page after a pass using only the first.
     let mut rows = mapped(131_072);
