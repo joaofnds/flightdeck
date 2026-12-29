@@ -11,6 +11,7 @@ fn report(
     let last = samples.last().unwrap();
     let totals = Totals {
         lifetime_ns: last.recorder_ns + last.helper_ns,
+        missing_queries: 0,
         builder: false,
         workload: if full {
             Workload::Full
@@ -26,6 +27,7 @@ const SECOND: u64 = 1_000_000_000;
 fn edges(samples: &[Sample], lifetime_ns: u64, builder: bool, initial: &str) -> serde_json::Value {
     let totals = Totals {
         lifetime_ns,
+        missing_queries: 0,
         builder,
         workload: Workload::Full,
     };
@@ -54,6 +56,10 @@ fn trial_samples() -> Vec<Sample> {
 }
 
 fn trial(samples: &[Sample], lifetime: u64) -> serde_json::Value {
+    trial_with_gaps(samples, lifetime, 0)
+}
+
+fn trial_with_gaps(samples: &[Sample], lifetime: u64, missing_queries: u16) -> serde_json::Value {
     let bursts: Vec<_> = [68, 97, 126, 155, 184, 213]
         .into_iter()
         .zip(super::TARGETS)
@@ -61,10 +67,28 @@ fn trial(samples: &[Sample], lifetime: u64) -> serde_json::Value {
         .collect();
     let totals = Totals {
         lifetime_ns: lifetime,
+        missing_queries,
         builder: false,
         workload: Workload::Full,
     };
     super::report(samples, 0, 330 * SECOND, &bursts, totals).unwrap()
+}
+
+#[test]
+fn a_missing_traffic_query_prevents_a_pass_but_cannot_hide_an_overrun() {
+    // Keep every cut and burst fixed. Lose one query, then add CPU at the first burst.
+    let mut samples = trial_samples();
+    assert_eq!(trial(&samples, 6_600_000_000)["verdict"], "pass");
+    let incomplete = trial_with_gaps(&samples, 6_600_000_000, 1);
+    assert_eq!(incomplete["missing_network_queries"], 1);
+    assert_eq!(incomplete["complete"], false);
+    assert_eq!(incomplete["verdict"], "inconclusive");
+
+    for reading in &mut samples[68..] {
+        reading.recorder_ns += 40_000_000;
+    }
+    let over = trial_with_gaps(&samples, 6_640_000_000, 1);
+    assert_eq!(over["verdict"], "fail");
 }
 
 #[test]
@@ -207,6 +231,7 @@ fn the_child_upper_bound_can_jump_just_after_a_noninstantaneous_cut() {
     samples[3].children_ns = Some(SECOND);
     let totals = Totals {
         lifetime_ns: 3 * SECOND,
+        missing_queries: 0,
         builder: false,
         workload: Workload::Full,
     };
@@ -227,6 +252,7 @@ fn a_builder_invalidates_child_cuts_even_when_none_show_growth() {
     }
     let totals = Totals {
         lifetime_ns: 6_700_000_000,
+        missing_queries: 0,
         builder: true,
         workload: Workload::Full,
     };

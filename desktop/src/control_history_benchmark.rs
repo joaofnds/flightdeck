@@ -27,6 +27,7 @@ struct Mark {
     wall: u64,
     total: u64,
     injected: u64,
+    network_query: bool,
     before: Sample,
     after: Sample,
 }
@@ -60,6 +61,8 @@ fn record(session: &Session<'_>, holder: &Recorded, workload: Workload) -> Resul
     let (ticks, builder) = read_marks(&path, workload)?;
     let totals = budget::Totals {
         lifetime_ns: lifetime,
+        missing_queries: u16::try_from(ticks.iter().filter(|m| !m.network_query).count())
+            .map_err(|_| "too many missing network queries")?,
         builder,
         workload,
     };
@@ -78,7 +81,8 @@ fn record(session: &Session<'_>, holder: &Recorded, workload: Workload) -> Resul
     report["workload"] = json!({
         "ticks":last, "modeled":MODEL_COUNT, "rotating":MODEL_ROTATION,
         "files":13, "sockets":2, "verified_ticks":last - FIRST + 1,
-        "batches":session.published()?
+        "batches":session.published()?,
+        "network_queries":ticks.iter().filter(|m| m.network_query).count()
     });
     let restarted = restart(session, &enabled)?;
     Ok(Trial {
@@ -155,6 +159,11 @@ fn read_marks(path: &Path, workload: Workload) -> Result<(Vec<Mark>, bool), Stri
         let total = next()?;
         let injected = next()?;
         let drops = next()?;
+        let network_query = match next()? {
+            0 => false,
+            1 => true,
+            _ => return Err("invalid network query status".into()),
+        };
         let mut read = || -> Result<Sample, String> {
             Ok(Sample {
                 start_ns: next()?,
@@ -189,6 +198,7 @@ fn read_marks(path: &Path, workload: Workload) -> Result<(Vec<Mark>, bool), Stri
             wall,
             total,
             injected,
+            network_query,
             before,
             after,
         });

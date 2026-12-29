@@ -349,6 +349,11 @@ mod automation {
         );
         assert_eq!(result["complete"], false);
         assert_eq!(result["workload"]["modeled"], 915);
+        assert_eq!(
+            result["workload"]["network_queries"].as_u64().unwrap()
+                + result["missing_network_queries"].as_u64().unwrap(),
+            result["workload"]["ticks"].as_u64().unwrap()
+        );
         assert_eq!(result["workload"]["rotating"], 14);
         assert!(result["workload"]["verified_ticks"].as_u64().unwrap() >= 8);
         assert_eq!(result["card_pairs"], 2);

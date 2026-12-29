@@ -310,6 +310,27 @@ mod tests {
         assert_eq!(network.interval.after, 0);
     }
 
+    #[test]
+    fn only_a_complete_reply_counts_toward_the_recording_workload() {
+        // Acknowledge one query with no updates, then withhold the second
+        // reply. Neither the failure nor its retry delay may reuse tick one.
+        let (source, peer) = std::os::unix::net::UnixDatagram::pair().unwrap();
+        let mut network = Network::new();
+        network.control = Some(Control(source.into()));
+        let mut reply = [0; 16];
+        reply[..8].copy_from_slice(&super::QUERY.to_ne_bytes());
+        reply[12] = 16;
+        assert_eq!(peer.send(&reply).unwrap(), reply.len());
+        network.read(1);
+        assert!(network.current.is_empty());
+        assert!(Network::completed_at(Some(&network), 1));
+        assert!(!Network::completed_at(None, 1));
+        network.read(2);
+        assert!(!Network::completed_at(Some(&network), 2));
+        network.read(3);
+        assert!(!Network::completed_at(Some(&network), 3));
+    }
+
     fn packet(provider: u32) -> Vec<u8> {
         let (size, pid): (u16, usize) = if provider == 2 {
             (512, 268)

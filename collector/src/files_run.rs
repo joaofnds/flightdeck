@@ -685,7 +685,7 @@ impl Acquisition {
         self.record_append(collector, appender, checkpoints, due, &times, &mut timing)?;
         #[cfg(feature = "incident-probe")]
         if let Some(trial) = &mut self.benchmark {
-            trial.submitted(collector, tick, times.wall_ns)?;
+            trial.submitted(collector, tick, times.wall_ns, self.network.as_ref())?;
         }
         #[cfg(any(test, feature = "incident-probe"))]
         if let Some(probe) = &mut self.probe {

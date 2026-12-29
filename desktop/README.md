@@ -729,6 +729,13 @@ lower bound proves failure. An additional hour or day builder also prevents
 a pass because its lifetime total cannot locate its work within the run.
 Repeat away from an hour boundary in that case.
 
+The ordinary recorder also queries per-process traffic counters every tick,
+independently of permission to save socket details. `workload.network_queries`
+counts completed queries, including those that returned no sockets.
+`missing_network_queries` counts ticks without a completed query, including
+the retry delay after a failure. Any missing query prevents a pass because
+the run omitted part of the ordinary workload. A measured overrun still fails.
+
 #### Retention
 
 To check retention separately, run `target/debug/flightctl --descriptor-trial retention --command page`

@@ -17,6 +17,7 @@ pub(super) struct Sample {
 #[derive(Clone, Copy)]
 pub(super) struct Totals {
     pub lifetime_ns: u64,
+    pub missing_queries: u16,
     pub builder: bool,
     pub workload: Workload,
 }
@@ -42,7 +43,10 @@ pub(super) fn report(
         .filter(|&&(_, end, _)| to_ns - end >= MINUTE_NS);
     // Each target includes the native events admitted before the tracker cut.
     let sequence = bursts.iter().map(|&(_, _, events)| events).eq(TARGETS);
-    let complete = duration_ns >= 5 * MINUTE_NS && sequence && recovery.is_some();
+    let complete = duration_ns >= 5 * MINUTE_NS
+        && sequence
+        && recovery.is_some()
+        && totals.missing_queries == 0;
     let mut measured = if complete {
         Verdict::Pass
     } else {
@@ -52,6 +56,7 @@ pub(super) fn report(
     let mut result = json!({
         "from_ns": from_ns, "to_ns": to_ns, "duration_ns": duration_ns,
         "complete": complete, "sequence": sequence, "bursts": rows,
+        "missing_network_queries": totals.missing_queries,
         "samples": samples.len(), "child_cuts": readings.children.len(),
         "lifetime_ns": totals.lifetime_ns, "extra_builder": totals.builder,
         "lifetime_outside_live_samples_upper_ns": readings.remainder,

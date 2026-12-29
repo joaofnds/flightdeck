@@ -15,6 +15,8 @@ const RETRY_TICKS: u64 = 60;
 
 pub struct Network {
     control: Option<control::Control>,
+    #[cfg(any(test, feature = "incident-probe"))]
+    completed: Option<u64>,
     retry: u64,
     interval: Interval,
     previous: Vec<Reading>,
@@ -61,6 +63,8 @@ impl Network {
     pub fn new() -> Self {
         Self {
             control: None,
+            #[cfg(any(test, feature = "incident-probe"))]
+            completed: None,
             retry: 0,
             interval: Interval::default(),
             previous: Vec::with_capacity(SOURCES_MAX),
@@ -90,7 +94,18 @@ impl Network {
             ));
         } else {
             self.query_finished(crate::clock::now());
+            #[cfg(any(test, feature = "incident-probe"))]
+            {
+                self.completed = Some(tick);
+            }
         }
+    }
+
+    /// An empty reply counts. A missing source, failure or retry delay does not.
+    #[cfg(any(test, feature = "incident-probe"))]
+    #[must_use]
+    pub fn completed_at(network: Option<&Self>, tick: u64) -> bool {
+        network.is_some_and(|source| source.completed == Some(tick))
     }
 
     fn query_finished(&mut self, now: u64) {

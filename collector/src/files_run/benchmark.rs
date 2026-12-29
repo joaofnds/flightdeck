@@ -1,6 +1,7 @@
 //! Keep the CPU readings made under the tracker lock in memory until shutdown.
 use collector::benchmark::{Cut, Meter, REPORT, Workload};
 use collector::collector::Collector;
+use collector::network::Network;
 use recording_files::directory::Directory;
 use recording_files::names::Name;
 use std::fs::File;
@@ -31,6 +32,7 @@ struct Tick {
     total: u64,
     injected: u64,
     drops: u64,
+    network_query: bool,
     cut: Cut,
 }
 
@@ -61,6 +63,7 @@ impl Trial {
         collector: &mut Collector,
         tick: u64,
         wall_ns: u64,
+        network: Option<&Network>,
     ) -> io::Result<()> {
         let cut = collector
             .take_history_cut()
@@ -77,6 +80,7 @@ impl Trial {
             total: stream.through - stream.before,
             injected: collector.history_injected(),
             drops: stream.dropped_starts + stream.dropped_execs + stream.dropped_exits,
+            network_query: Network::completed_at(network, tick),
             cut,
         });
         Ok(())
@@ -95,8 +99,13 @@ impl Trial {
         for tick in self.ticks {
             write!(
                 output,
-                "{} {} {} {} {}",
-                tick.number, tick.wall, tick.total, tick.injected, tick.drops
+                "{} {} {} {} {} {}",
+                tick.number,
+                tick.wall,
+                tick.total,
+                tick.injected,
+                tick.drops,
+                u8::from(tick.network_query)
             )?;
             for sample in [tick.cut.before, tick.cut.after] {
                 write!(
