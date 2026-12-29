@@ -30,10 +30,10 @@ pub(crate) mod tests;
 
 pub use apps::{
     AppColors, AppKeyed, BoardApp, BoardAsked, BoardLeaders, BoardRanks, BoardTable,
-    CHART_LINES_MAX, COLORS_KEPT_BYTES_MAX, ColorsKept, Opened, OwnersDrawn, REST_OF_MAC,
-    SizesKept, StackRoom, TableList, TableListed, app_display_name, app_known, app_measures,
-    app_name, apps_question, board_asks, board_leader, board_ranked, board_rankings, measure_index,
-    owner_name, ranked_with_table,
+    CHART_LINES_MAX, COLORS_KEPT_BYTES_MAX, ColorsKept, Opened, OwnersDrawn, PROCESSES_MEASURE,
+    REST_OF_MAC, SizesKept, StackRoom, TableList, TableListed, app_display_name, app_known,
+    app_measures, app_name, apps_question, board_asks, board_leader, board_ranked, board_rankings,
+    measure_index, owner_name, ranked_with_table,
 };
 use apps::{board_total_lines, process_unread_mark};
 

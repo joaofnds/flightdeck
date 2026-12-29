@@ -8,6 +8,7 @@ use crate::live_dashboard::Wanted;
 use crate::live_projection::{
     BoardApp, BoardTable, Opened, TableList, TableListed, app_display_name,
 };
+use crate::live_started::Subject;
 
 use super::still::Still;
 
@@ -252,6 +253,28 @@ impl TableRow {
         Some(Opened::Program {
             app,
             executable: key.1.clone(),
+        })
+    }
+
+    /// Whose start the row's card tells of, which `owner` reads, none for several together.
+    pub(crate) fn subject(&self, owner: &BoardApp) -> Option<Subject> {
+        let app = match &self.shows {
+            Shows::Every(TableList::Programs, _) => None,
+            Shows::Under(Opened::App(app), _) => Some(app.clone()),
+            Shows::Under(Opened::Program { app, .. }, _) => app.clone(),
+            Shows::App
+            | Shows::Every(TableList::Apps | TableList::Processes, _)
+            | Shows::Rest(_)
+            | Shows::Awaited
+            | Shows::LetGo(_)
+            | Shows::Search => return Subject::of(&owner.key),
+        };
+        if owner.key.0 != KeyKind::Executable {
+            return Subject::of(&owner.key);
+        }
+        Some(Subject::Program {
+            app,
+            executable: owner.key.1.clone(),
         })
     }
 

@@ -746,6 +746,7 @@ fn status_at_newest(newest: u64, now: SystemTime) -> String {
 mod files_chart;
 pub(crate) use files_chart::Clock;
 pub(crate) use files_chart::Wanted;
+pub(crate) use files_chart::read_second_or_span;
 
 #[path = "live_charts_motion.rs"]
 mod charts_motion;
@@ -774,6 +775,9 @@ pub(crate) use repeats_state::{LaneOf, Pointed, RepeatsState, Span, Told, days_b
 
 #[path = "live_hold.rs"]
 mod hold;
+#[path = "live_started_state.rs"]
+mod started_state;
+pub(crate) use started_state::StartedState;
 
 #[cfg(test)]
 #[path = "live_input_tests.rs"]

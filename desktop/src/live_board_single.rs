@@ -134,7 +134,9 @@ impl LiveDashboard {
         let Some(app) = app else {
             return named.into_any_element();
         };
-        let named = named.id(gpui::SharedString::from(id)).explained(&app);
+        let named = named
+            .id(gpui::SharedString::from(id))
+            .explained(&app, cx.weak_entity());
         if self.simple_shown() || self.edit().is_some() {
             return named.into_any_element();
         }

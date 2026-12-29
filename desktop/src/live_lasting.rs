@@ -271,8 +271,8 @@ impl Outgrowing {
         format!("{name} has kept taking memory {}", self.lasting.since())
     }
 
-    /// The sentences under it.
-    pub(crate) fn sentences(&self) -> Vec<String> {
+    /// The sentences under it, of which `started` says what started it.
+    pub(crate) fn sentences(&self, started: Option<String>) -> Vec<String> {
         const TIMES: [&str; 9] = [
             "twice",
             "three times",
@@ -298,6 +298,7 @@ impl Outgrowing {
             "It holds {held}, {beyond} all other programs hold together."
         )];
         sentences.extend(purpose(&self.lasting.app).map(Purpose::sentence));
+        sentences.extend(started);
         sentences
     }
 }

@@ -30,6 +30,15 @@ fn busy_recording(label: &str) -> PathBuf {
 
 /// The same with Steady's work done by program 0 of `programs`.
 pub(super) fn busy_recording_of(label: &str, programs: fn(u32) -> Program<'static>) -> PathBuf {
+    busy_recording_by(label, programs, None)
+}
+
+/// The same with what program `starter` started, where the recording says it.
+pub(super) fn busy_recording_by(
+    label: &str,
+    programs: fn(u32) -> Program<'static>,
+    starter: Option<u32>,
+) -> PathBuf {
     let path = recording_path(label);
     let recording = Recording::open(&path).unwrap();
     let mut appender = appender_start(&recording, [1; 16]);
@@ -47,6 +56,7 @@ pub(super) fn busy_recording_of(label: &str, programs: fn(u32) -> Program<'stati
         second
             .processes
             .push(process(0, SECOND_NS + SECOND_NS / 2, 1 << 30));
+        second.starters.extend(starter);
         assert_eq!(appender.append(&second, programs), Outcome::Written);
     }
     appender.close();

@@ -121,6 +121,7 @@ pub(crate) struct BoardState {
     /// Where What happened is scrolled to.
     pub(crate) happened: gpui::UniformListScrollHandle,
     pub(crate) repeats: crate::live_dashboard::RepeatsState,
+    pub(crate) started: crate::live_dashboard::StartedState,
     /// Where the facts of the Mac are.
     pub(crate) this_mac: gpui::UniformListScrollHandle,
     pub(crate) sensors: gpui::UniformListScrollHandle,
@@ -150,6 +151,7 @@ impl Default for BoardState {
             table: TableState::default(),
             happened: gpui::UniformListScrollHandle::default(),
             repeats: crate::live_dashboard::RepeatsState::default(),
+            started: crate::live_dashboard::StartedState::default(),
             this_mac: gpui::UniformListScrollHandle::default(),
             sensors: gpui::UniformListScrollHandle::default(),
             tabs: gpui::ScrollHandle::new(),
@@ -678,7 +680,8 @@ impl LiveDashboard {
                     .as_ref()
                     .map(|opens| self.board_table_chevron(opens, look.owner, cx));
                 let drawn = board_table_row(&look, chevron, (meter, biggest), widths).id(id);
-                let drawn = drawn.explained(&look.owner.key);
+                let named = (&look.owner.key, row.subject(look.owner));
+                let drawn = drawn.explained_as(named, cx.weak_entity());
                 Some(if row.shows == Shows::App {
                     self.board_table_single(look.owner, drawn, cx)
                 } else if let Some(opens) = opens {

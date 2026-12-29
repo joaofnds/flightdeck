@@ -22,6 +22,7 @@ use crate::live_projection::{AppKeyed, BoardTable};
 use crate::live_purpose::view::Explained;
 use crate::live_simple::flow::{self, Band, Inner, Share};
 use crate::live_simple::{Heard, Part, When, flow_note, format_of};
+use crate::live_started::Subject;
 
 /// What the module is called.
 pub(crate) const FLOW_TITLE: &str = "Where it went";
@@ -164,7 +165,7 @@ impl LiveDashboard {
             })
             .chain(programs.map(|band| {
                 flow_name_place(band, (reaches.programs.to, reaches.names))
-                    .child(self.flow_program(part, band, format))
+                    .child(self.flow_program(part, (band, format), cx))
             }))
             .collect();
         let notice = self.flow_notice(part, whole, &bands).map(|notice| {
@@ -199,16 +200,26 @@ impl LiveDashboard {
     }
 
     /// The name and reading of `band`, one of the programs of the App of `part` that splits.
-    fn flow_program(&self, part: Part, band: &Band, format: ChartFormat) -> AnyElement {
+    fn flow_program(
+        &self,
+        part: Part,
+        (band, format): (&Band, ChartFormat),
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let name = &band.share.name;
         let named = flow_name(band, format);
-        match self.programs_of(part).and_then(|read| read.key(name)) {
-            Some(program) => named
-                .id(SharedString::from(format!("flow-program-{name}")))
-                .explained(program)
-                .into_any_element(),
-            None => named.into_any_element(),
-        }
+        let read = self.programs_of(part);
+        let Some((read, program)) = read.and_then(|read| Some((read, read.key(name)?))) else {
+            return named.into_any_element();
+        };
+        let subject = Subject::Program {
+            app: read.app.clone(),
+            executable: program.1.clone(),
+        };
+        named
+            .id(SharedString::from(format!("flow-program-{name}")))
+            .explained_as((program, Some(subject)), cx.weak_entity())
+            .into_any_element()
     }
 
     /// Whether the chart of `part` draws an App or a process alone, so this splits only that one.

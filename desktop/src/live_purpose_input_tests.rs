@@ -7,18 +7,30 @@ use model::programs::Program;
 
 use super::super::recordings::steady_groups;
 use super::Board;
-use super::simple::{busy_recording_of, programs_recording_of};
+use super::simple::{busy_recording_by, busy_recording_of, programs_recording_of};
 #[cfg(feature = "automation")]
 use crate::live_purpose::view::card_shown;
 
 /// Longer than the pointer rests on a name before its card comes.
 const REST: Duration = Duration::from_millis(600);
 
-fn node(_: u32) -> Program<'static> {
+/// Program 0 is `node` and program 1 the App Editor.
+fn node(program: u32) -> Program<'static> {
+    if program == 1 {
+        return Program {
+            executable_name: b"Editor",
+            app_path: Some(b"/Applications/Editor.app"),
+        };
+    }
     Program {
         executable_name: b"node",
         app_path: None,
     }
+}
+
+/// The six seconds from `MORNING` of a Mac most of whose work `node` does, which Editor started.
+fn node_started(label: &str) -> PathBuf {
+    busy_recording_by(label, node, Some(1))
 }
 
 /// The six seconds from `MORNING` of a Mac most of whose work `node` does.
@@ -46,7 +58,31 @@ fn the_simple_page_says_what_the_program_it_names_is(cx: &mut TestAppContext) {
         spoken.headline,
         "node did 75% of the processor's work in the last 6 seconds"
     );
-    assert_eq!(spoken.lines[0], ["It runs programs written in JavaScript."]);
+    assert_eq!(
+        spoken.lines[0],
+        [
+            "It runs programs written in JavaScript.",
+            "What started it is not known."
+        ]
+    );
+    board.close();
+}
+
+#[gpui::test]
+fn the_simple_page_says_what_started_the_program_it_names(cx: &mut TestAppContext) {
+    // Goal: the first frame that names a program says which App it runs for. Method: a Mac on
+    // which node leads, which Editor started.
+    let board = Board::open_simple_on(cx, node_started("purpose-simple-started"));
+
+    let spoken = board.spoken();
+
+    assert_eq!(
+        spoken.lines[0],
+        [
+            "It runs programs written in JavaScript.",
+            "Editor started it."
+        ]
+    );
     board.close();
 }
 
@@ -73,15 +109,19 @@ fn resting_on_a_name_says_what_the_program_is(cx: &mut TestAppContext) {
 fn a_command_reads_the_card_while_it_shows(cx: &mut TestAppContext) {
     // Goal: a check reads what the card says, and never what one said that is gone. Method: ask
     // for it while the pointer rests on a name, and once it left.
-    let mut board = Board::open_on(cx, node_recording("purpose-command"));
+    let mut board = Board::open_on(cx, node_started("purpose-command"));
 
     board.rest_on("board-app:node");
     let shown = board.context.update(|_, cx| card_shown(cx));
     board.move_to(gpui::point(gpui::px(1.0), gpui::px(1.0)));
     let left = board.context.update(|_, cx| card_shown(cx));
 
-    let says = ["node", "Runs programs written in JavaScript."].map(str::to_owned);
-    assert_eq!((shown, left), (Some(says), None));
+    let says = [
+        "node",
+        "Runs programs written in JavaScript.",
+        "Editor started it.",
+    ];
+    assert_eq!((shown, left), (Some(says.map(str::to_owned).into()), None));
     board.close();
 }
 
@@ -127,5 +167,28 @@ fn resting_on_a_program_nobody_described_shows_no_card(cx: &mut TestAppContext) 
     board.rest_on("board-app:Steady");
 
     assert!(!board.shows("purpose:Steady"));
+    board.close();
+}
+
+#[cfg(feature = "automation")]
+#[gpui::test]
+fn resting_on_a_program_nobody_described_says_what_started_it(cx: &mut TestAppContext) {
+    // Goal: a name this app cannot explain still leads to the App it runs for. Method: rest on a
+    // tool of the user's own that Editor started.
+    fn tool(program: u32) -> Program<'static> {
+        let mut run = node(program);
+        if program == 0 {
+            run.executable_name = b"frobnicate";
+        }
+        run
+    }
+    let path = busy_recording_by("purpose-tool", tool, Some(1));
+    let mut board = Board::open_on(cx, path);
+
+    board.rest_on("board-app:frobnicate");
+
+    let shown = board.context.update(|_, cx| card_shown(cx));
+    let says = ["frobnicate", "Editor started it."].map(str::to_owned);
+    assert_eq!(shown, Some(says.into()));
     board.close();
 }

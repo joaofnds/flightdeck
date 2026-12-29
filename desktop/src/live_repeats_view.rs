@@ -398,7 +398,7 @@ impl LiveDashboard {
                     chip.lit(Ground::Module)
                 }
             })
-            .explained(&app)
+            .explained(&app, cx.weak_entity())
             .on_click(cx.listener(move |page, _, _, cx| page.repeats_apart(&app, cx)))
             .child(swatch_area(color))
             .child(
@@ -564,7 +564,7 @@ impl LiveDashboard {
             .child(
                 fixed(names)
                     .id(id)
-                    .explained(&own.app)
+                    .explained(&own.app, cx.weak_entity())
                     .h(px(LANE_HEIGHT))
                     .pr(px(12.0))
                     .flex()

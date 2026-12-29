@@ -202,6 +202,8 @@ pub(crate) struct Readings {
     pub(crate) busy: Option<(String, f32)>,
     /// What the leading App is, none where nothing is known of it.
     pub(crate) purpose: Option<Purpose>,
+    /// What the page says started it, none where that is not read or would tell nothing.
+    pub(crate) started: Option<String>,
     /// The program that did most of what the leading App did, and its part of that, none where the
     /// App ran no other.
     pub(crate) program: Option<(String, f32)>,
@@ -379,6 +381,7 @@ fn by_app(part: Part, readings: &Readings) -> Spoken {
     let (name, did) = (&leader.name, did(part));
     let led = percent(led);
     let mut about_it = Vec::from_iter(readings.purpose.map(Purpose::sentence));
+    about_it.extend(readings.started.clone());
     let headline = if most_of_it {
         format!("{name} {did} {led} of {work} {when}")
     } else {
@@ -502,6 +505,7 @@ fn memory(leader: Option<&Heard>, whole_line: Vec<String>, readings: &Readings) 
     };
     let held = Format::Gigabytes.reading(leader.value);
     let mut about_it = Vec::from_iter(readings.purpose.map(Purpose::sentence));
+    about_it.extend(readings.started.clone());
     about_it.push(format!("It held {held}{average}."));
     about_it.extend(of_program(Part::Memory, readings));
     Spoken {

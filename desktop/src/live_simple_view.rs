@@ -20,6 +20,7 @@ use crate::live_chart_view::lasting_view::dot;
 use crate::live_controls::whole_parts;
 use crate::live_dashboard::{LiveDashboard, STRIP_HEIGHT};
 use crate::live_plot::{Look, Shown};
+use crate::live_projection::AppKeyed;
 use crate::live_purpose::purpose;
 use crate::live_simple::{
     self, Fans, Heard, Part, Readings, SIMPLE_ROUTE, Spoken, When, format_of,
@@ -343,10 +344,26 @@ impl LiveDashboard {
             // What it says of the App that held most is said by the first line already.
             let about_the_mac = spoken.lines.pop();
             spoken.headline = outgrowing.headline();
-            spoken.lines = vec![outgrowing.sentences()];
+            let started = self.started_sentence((part, &outgrowing.lasting.app));
+            spoken.lines = vec![outgrowing.sentences(started)];
             spoken.lines.extend(about_the_mac);
         }
         Some(spoken)
+    }
+
+    /// The part the page shows and the App its headline names, none where it names none.
+    pub(crate) fn simple_leader(&self) -> Option<(Part, AppKeyed)> {
+        if !self.simple_shown() || self.files_begin() {
+            return None;
+        }
+        let part = self.board.part;
+        if let Some(outgrowing) = self.lasting_spoken() {
+            return Some((part, outgrowing.lasting.app.clone()));
+        }
+        part.column()?;
+        let when = self.simple_when()?;
+        let lines = self.simple_heard(self.board_panel(part.chart())?, &when);
+        Some((part, self.flow_app(part, live_simple::leader(&lines)?)?))
     }
 
     fn simple_readings(&self, part: Part) -> Option<Readings> {
@@ -381,9 +398,13 @@ impl LiveDashboard {
             .cloned();
         let lines = self.simple_heard(panel, &when);
         let leader = live_simple::leader(&lines).and_then(|name| self.flow_app(part, name));
+        let started = leader
+            .as_ref()
+            .and_then(|app| self.started_sentence((part, app)));
         Some(Readings {
             program,
             purpose: leader.as_ref().and_then(purpose),
+            started,
             lines,
             when,
             all,

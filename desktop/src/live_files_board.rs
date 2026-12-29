@@ -35,8 +35,8 @@ use leaders::Leaders;
 use palette::{AppsPalette, Colors, Layer, OWNERS_MAX, Palette};
 pub(super) use stack::{NO_OWNER_KEY, StackObservations, StackPoint};
 pub use stack::{REST_OF_MAC, owner_name};
-pub use table::{BoardApp, BoardTable, Opened, TableList, TableListed};
-use table::{PROCESSES_MEASURE, TABLE_MEASURES};
+use table::TABLE_MEASURES;
+pub use table::{BoardApp, BoardTable, Opened, PROCESSES_MEASURE, TableList, TableListed};
 pub(super) use table::{TableRead, table_ranks_at, table_ranks_in};
 
 /// The full colors the Apps of a board share, the first for the App that led its first chart the

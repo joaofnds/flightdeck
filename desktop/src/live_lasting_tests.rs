@@ -292,7 +292,7 @@ fn a_program_that_holds_more_than_all_others_is_told_beside_them() {
         "fseventsd has kept taking memory for at least 10 hours"
     );
     assert_eq!(
-        outgrown.sentences(),
+        outgrown.sentences(None),
         [
             "It holds 24 GB, over three times what all other programs hold together.",
             "It is the part of macOS that tells programs when files change.",
@@ -306,7 +306,7 @@ fn a_program_barely_past_all_others_is_not_told_as_a_multiple() {
     let outgrown = outgrown_beside(13.0).unwrap();
 
     assert_eq!(
-        outgrown.sentences()[0],
+        outgrown.sentences(None)[0],
         "It holds 24 GB, more than all other programs hold together."
     );
 }

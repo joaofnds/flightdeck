@@ -626,6 +626,7 @@ impl LiveDashboard {
                 self.programs_ready();
             }
             self.files_asked_ready(cx);
+            self.started_ready(cx);
         }
 
         cx.defer_in(window, Self::files_chart_measure_drawn);
@@ -2865,7 +2866,7 @@ fn points_of(asked: PointsAsked<'_>) -> Points {
 /// Reads into `points` wall second `second`, of the run that read the reading `name` names or of
 /// every run where that is none, and the ten seconds around it where the recording has let go of
 /// the second itself.
-fn read_second_or_span(
+pub(crate) fn read_second_or_span(
     reader: &mut Reader,
     recording: &Path,
     (second, name): (u64, Option<ReadingName>),
