@@ -1392,7 +1392,9 @@ under that load opens a new part about every 50 seconds.
 Use the collector, builder and reader from the same release. A reader from 0.6.23 refuses a
 sealed tick above the earlier limits of 16,384 events or 28,384 rows of either kind. Its
 recovery treats such a tick in an open file as the end of the valid prefix. Do not start it
-on a recording written with the higher limits.
+on a recording written with the higher limits. A collector that does not know the format version of
+an open file treats the file as damaged and seals none of its seconds, so one started again from an
+earlier release loses the seconds the newer one had not sealed yet. The sealed files stay.
 
 ## Every read checks its bytes and bounds
 

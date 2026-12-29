@@ -516,9 +516,16 @@ in 520 of 522 processes.
   outlives the reclaim of the program dictionary.
 - launchd starts most programs through `xpcproxy`, which execs them, so an exec of the founder names
   it again.
-- A run that starts after the founder exited takes the oldest process left, and keeps it.
 - A program launchd started on its own, such as a daemon, founds a coalition, so it counts for
-  itself. A tick that reads no path of the founder names nobody, and the next tick asks again.
+  itself.
+- A tick that reads no path of the founder names nobody, and the next tick asks again. A founder
+  that exits before its path is read, or after an exec nothing read the new program of, keeps its
+  place without a name, so what it started counts for nobody rather than for itself.
+- A run that starts after the founder exited takes the oldest process left, and keeps it, so a
+  server that outlived its editor counts for itself once the collector restarts. macOS gives no
+  sign of it, since the kernel names launchd as the parent of a process whose parent is gone.
+- The totals macOS gives of a coalition whose processes it refuses count for the oldest process
+  left, as what started them too, though the founder may be gone.
 
 The parent a process names would not do. A process whose parent exits gets launchd for a parent, and
 a server left running by a shell that ended would so count for nobody.

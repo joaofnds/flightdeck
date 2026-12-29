@@ -31,14 +31,16 @@ pub(crate) struct CoalitionPrograms {
     known_next: Vec<Known>,
     /// The pids of the processes that exited in the tick with their final usage read, sorted.
     exited: Vec<i32>,
+    /// The creation each process of the tick's exits had last, by unique id.
+    exits: Vec<ProcessCreation>,
     /// Each process that ran since the tick before, by coalition and then by age.
     members: Vec<Member>,
     /// The coalitions the last tick named, by id.
     leaders: Vec<Leader>,
     leaders_next: Vec<Leader>,
     /// The first process of each coalition the last tick met a process of, by id.
-    founders: Vec<Leader>,
-    founders_next: Vec<Leader>,
+    founders: Vec<Founder>,
+    founders_next: Vec<Founder>,
     /// The program that started each process the last tick met, by pid and then by unique id.
     starters: Vec<Started>,
     scratch: [u8; 4096],
@@ -70,6 +72,17 @@ struct Leader {
     program: ProgramReference,
 }
 
+/// The first process of a coalition, which keeps its place once it is gone.
+#[derive(Clone, Copy)]
+struct Founder {
+    coalition: u64,
+    pid: i32,
+    creation: ProcessCreation,
+    /// None while its path is not read, and for good once it is gone unread, so that nothing it
+    /// started takes its place.
+    program: Option<ProgramReference>,
+}
+
 /// The program that started a process.
 #[derive(Clone, Copy)]
 struct Started {
@@ -97,6 +110,7 @@ impl CoalitionPrograms {
             known: Vec::with_capacity(known),
             known_next: Vec::with_capacity(known),
             exited: Vec::with_capacity(EVENTS_PER_TICK_MAX),
+            exits: Vec::with_capacity(EVENTS_PER_TICK_MAX),
             members: Vec::with_capacity(members),
             leaders: Vec::with_capacity(members),
             leaders_next: Vec::with_capacity(members),
@@ -124,11 +138,12 @@ impl CoalitionPrograms {
     /// The programs a dictionary must keep past its reclaim, since the process that ran one may be
     /// gone, and nothing names it again.
     pub(crate) fn retained_programs(&self) -> impl Iterator<Item = u32> + '_ {
-        self.founders.iter().map(|founder| founder.program.number())
+        let programs = self.founders.iter().filter_map(|founder| founder.program);
+        programs.map(ProgramReference::number)
     }
 
     /// The program that started the process of `pid` whose kernel ID is `unique_id`, none for one
-    /// the last tick did not meet, or whose coalition's first process has no path.
+    /// the last tick did not meet, or whose coalition's first process has no name.
     pub(crate) fn starter_of(&self, pid: i32, unique_id: u64) -> Option<ProgramReference> {
         let key = (pid, unique_id);
         let index =
@@ -178,6 +193,15 @@ impl CoalitionPrograms {
             }
         }
         self.exited.sort_unstable();
+        self.exits.clear();
+        for identity in identities {
+            if let EventCreation::Exit(exit) = &identity.creation
+                && let Ok(creation) = exit.creation
+            {
+                push_without_growing(&mut self.exits, creation);
+            }
+        }
+        self.exits.sort_unstable_by_key(unique_id);
         for start in starts_of(events, identities) {
             push_without_growing(&mut self.known, start);
         }
@@ -198,7 +222,7 @@ impl CoalitionPrograms {
 
         self.update_leaders(calls, dictionary);
         std::mem::swap(&mut self.leaders, &mut self.leaders_next);
-        self.update_founders(calls, dictionary);
+        self.update_founders(calls, identities, dictionary);
         std::mem::swap(&mut self.founders, &mut self.founders_next);
         Ok(())
     }
@@ -313,44 +337,44 @@ impl CoalitionPrograms {
     }
 
     /// Fills the next founders and the starters from the members, which are sorted. A founder keeps
-    /// its place after it exits, and what it started keeps running. launchd starts most programs
-    /// through another, so an exec of a founder names it again.
+    /// its place after it exits, and what it started keeps running.
     fn update_founders(
         &mut self,
         calls: &mut impl ProcessCalls,
+        identities: &[EventIdentity],
         dictionary: &mut dyn ProgramDictionary,
     ) {
         self.founders_next.clear();
         self.starters.clear();
         for members in self.members.chunk_by(|a, b| a.coalition == b.coalition) {
-            let Member { coalition, pid, .. } = members[0];
-            let known = leader_of(&self.founders, coalition).copied();
-            let founder = match (known, members[0].creation) {
-                (known, None) => known,
-                (Some(known), Some(oldest))
-                    if known.creation == oldest || known.creation.unique_id < oldest.unique_id =>
-                {
-                    Some(known)
-                }
-                (known, Some(creation)) => {
-                    let leader = leader_of(&self.leaders, coalition);
-                    let program = match leader.filter(|leader| leader.creation == creation) {
-                        Some(leader) => Some(leader.program),
-                        None => program_read(calls, (pid, creation), &mut self.scratch, dictionary),
-                    };
-                    let read = program.map(|program| Leader {
-                        coalition,
-                        creation,
-                        program,
-                    });
-                    // One whose program was not read asks again at the next tick.
-                    read.or(known)
-                }
-            };
-            let Some(founder) = founder else {
+            let known = founder_of(&self.founders, members[0].coalition).copied();
+            let Some(mut founder) = founder_met(known, &members[0]) else {
                 continue;
             };
+            // launchd starts most programs through another, so a founder that ran one since it was
+            // named is named again.
+            if let Some(last) = exit_of(&self.exits, founder.creation.unique_id)
+                && *last != founder.creation
+            {
+                founder.creation = *last;
+                founder.program = None;
+            }
+            if founder.program.is_none() {
+                let leader = leader_of(&self.leaders, founder.coalition);
+                let leader = leader.filter(|leader| leader.creation == founder.creation);
+                founder.program = leader
+                    .map(|leader| leader.program)
+                    .or_else(|| program_noticed(identities, founder.creation))
+                    .or_else(|| {
+                        let process = (founder.pid, founder.creation);
+                        program_read(calls, process, &mut self.scratch, dictionary)
+                    });
+            }
             push_without_growing(&mut self.founders_next, founder);
+
+            let Some(program) = founder.program else {
+                continue;
+            };
             for member in members {
                 if let Some(creation) = member.creation {
                     push_without_growing(
@@ -358,7 +382,7 @@ impl CoalitionPrograms {
                         Started {
                             pid: member.pid,
                             unique_id: creation.unique_id,
-                            program: founder.program,
+                            program,
                         },
                     );
                 }
@@ -367,6 +391,50 @@ impl CoalitionPrograms {
         self.starters
             .sort_unstable_by_key(|started| (started.pid, started.unique_id));
     }
+}
+
+/// The founder of the coalition whose oldest process of the tick is `oldest` and whose founder at
+/// the tick before was `known`, none before macOS gives a creation of one of its processes. One
+/// that ran another program since has none until it is named again.
+fn founder_met(known: Option<Founder>, oldest: &Member) -> Option<Founder> {
+    let Some(creation) = oldest.creation else {
+        return known;
+    };
+    match known {
+        Some(known) if known.creation == creation => Some(known),
+        Some(known) if known.creation.unique_id < creation.unique_id => Some(known),
+        _ => Some(Founder {
+            coalition: oldest.coalition,
+            pid: oldest.pid,
+            creation,
+            program: None,
+        }),
+    }
+}
+
+/// The creation the process of `unique_id` had as it exited, among `exits`, sorted by it.
+fn exit_of(exits: &[ProcessCreation], unique_id: u64) -> Option<&ProcessCreation> {
+    let index = exits.binary_search_by_key(&unique_id, |exit| exit.unique_id);
+    index.ok().map(|index| &exits[index])
+}
+
+/// The program the process `creation` names ran as it started or ran another, none where no event
+/// of the tick read it.
+fn program_noticed(
+    identities: &[EventIdentity],
+    creation: ProcessCreation,
+) -> Option<ProgramReference> {
+    let mut noticed = identities.iter().map(|identity| &identity.creation);
+    noticed.find_map(|noticed| match noticed {
+        EventCreation::Program(
+            ProcessIdentity::Measured {
+                creation: read,
+                program,
+            },
+            _,
+        ) if *read == creation => Some(*program),
+        _ => None,
+    })
 }
 
 /// The processes `events` saw start, each in a coalition macOS gave.
@@ -421,6 +489,11 @@ fn known_of(known: &[Known], pid: i32, creation: Option<ProcessCreation>) -> Opt
 
 fn unique_id(creation: &ProcessCreation) -> u64 {
     creation.unique_id
+}
+
+fn founder_of(founders: &[Founder], coalition: u64) -> Option<&Founder> {
+    let index = founders.binary_search_by_key(&coalition, |founder| founder.coalition);
+    index.ok().map(|index| &founders[index])
 }
 
 fn leader_of(leaders: &[Leader], coalition: u64) -> Option<&Leader> {

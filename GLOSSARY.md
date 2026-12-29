@@ -48,7 +48,9 @@ a fork.
 **What started a process**: the App a process counts for by its start, however many programs lie
 between them, so a compiler that a shell in an editor ran counts for the editor. An App counts for
 itself, and so does a program macOS started on its own. It is the App of the first process of the
-process's resource coalition, and stays the same once that process is gone.
+process's resource coalition, and stays the same once that process is gone. Where that process was
+gone before the collector started, it is the App of the oldest process left, and where its program
+could not be read, nobody is said to have started the others.
 
 **Super cores and performance cores**: the two CPU core clusters of the M5 Pro. Super
 cores are the faster cluster. macOS names them in `sysctl hw.perflevel0.name` and

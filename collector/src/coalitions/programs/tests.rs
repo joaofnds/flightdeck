@@ -122,6 +122,26 @@ impl Mac {
         Some(self.named(starter?))
     }
 
+    /// `noticed` as it reads where the program at `path` was read as it happened.
+    fn named_at(
+        &mut self,
+        (event, mut identity): (Event, EventIdentity),
+        path: &str,
+    ) -> (Event, EventIdentity) {
+        let creation = creation_of(&identity).unwrap();
+        let mut bytes = None;
+        split_program(path.as_bytes(), &mut bytes).unwrap();
+        let mut program = None;
+        let bytes = bytes.unwrap();
+        (self.dictionary)
+            .intern_program(&bytes, &mut program)
+            .unwrap();
+        let program = program.unwrap();
+        identity.creation =
+            EventCreation::Program(ProcessIdentity::Measured { creation, program }, None);
+        (event, identity)
+    }
+
     fn named(&self, program: ProgramReference) -> &str {
         std::str::from_utf8(self.dictionary.program(program).0).unwrap()
     }
@@ -153,6 +173,12 @@ fn start(process: &Running) -> (Event, EventIdentity) {
         creation: EventCreation::Program(unnamed(process.creation), None),
     };
     (event, identity)
+}
+
+/// The exec that made `process` run what it does.
+fn exec(process: &Running) -> (Event, EventIdentity) {
+    let (_, identity) = start(process);
+    (Event::Exec { pid: process.pid }, identity)
 }
 
 /// The exit of `process`, with its final usage where a sweep reads it.
@@ -344,6 +370,13 @@ mod what_started_a_process {
     const SHELL: &str = "/bin/zsh";
     const XPCPROXY: &str = "/usr/libexec/xpcproxy";
 
+    /// The process of pid 8 once it ran `path` in place of the program it started as.
+    fn executed(path: &'static str) -> Running {
+        let mut executed = readable(8, path);
+        executed.creation.pid_version = 2;
+        executed
+    }
+
     #[test]
     fn is_the_first_process_of_its_coalition() {
         // Goal: a program counts for the App that started it, through however many between, and
@@ -395,8 +428,7 @@ mod what_started_a_process {
         let mut mac = Mac::new();
         let child = readable(9, HELPER);
         mac.tick(&[readable(8, XPCPROXY), child], Vec::new());
-        let mut executed = readable(8, APP);
-        executed.creation.pid_version = 2;
+        let executed = executed(APP);
 
         mac.tick(&[executed, child], Vec::new());
         let running = mac.starter(&child).map(str::to_owned);
@@ -423,7 +455,8 @@ mod what_started_a_process {
     #[test]
     fn is_the_oldest_left_where_the_first_was_gone_before_the_run() {
         // Goal: a recorder that starts after an App quit names the oldest process left, and keeps
-        // it, rather than naming nothing.
+        // it, since macOS says nothing of the App that is gone.
+        // Method: tick first on a server and a worker without their App, then exit the server.
         let mut mac = Mac::new();
         let (server, worker) = (readable(9, HELPER), readable(10, SHELL));
 
@@ -431,6 +464,87 @@ mod what_started_a_process {
         mac.tick(&[worker], vec![exit(&server)]);
 
         assert_eq!(mac.starter(&worker), Some("helper"));
+    }
+
+    #[test]
+    fn is_not_known_where_the_first_exited_before_its_path_was_read() {
+        // Goal: what an App started never counts for itself because the App was too quick.
+        // Method: start and exit an App between two sweeps, and tick on beside its child.
+        let mut mac = Mac::new();
+        let (app, child) = (readable(8, APP), readable(9, HELPER));
+
+        let events = vec![start(&app), start(&child), exit(&app)];
+        mac.tick(&[child], events);
+        let exiting = mac.starter(&child).map(str::to_owned);
+        for _tick in 0..3 {
+            mac.tick(&[child], Vec::new());
+        }
+
+        assert_eq!(exiting, None);
+        assert_eq!(mac.starter(&child), None);
+    }
+
+    #[test]
+    fn is_what_its_start_named_where_it_exited_before_the_sweep() {
+        // Goal: the name read as a process started says who started what outlives it.
+        // Method: as above, with the App's name read at its start.
+        let mut mac = Mac::new();
+        let (app, child) = (readable(8, APP), readable(9, HELPER));
+
+        let events = vec![mac.named_at(start(&app), APP), start(&child), exit(&app)];
+        mac.tick(&[child], events);
+        mac.tick(&[child], Vec::new());
+
+        assert_eq!(mac.starter(&child), Some("Editor"));
+    }
+
+    #[test]
+    fn is_not_the_program_the_first_ran_before_the_one_it_exited_in() {
+        // Goal: what launchd starts a program through never counts as what started its children.
+        // Method: sweep the first process before its exec, and exit it as the program after.
+        let mut mac = Mac::new();
+        let child = readable(9, HELPER);
+        mac.tick(&[readable(8, XPCPROXY), child], Vec::new());
+
+        mac.tick(&[child], vec![exit(&executed(APP))]);
+        let exiting = mac.starter(&child).map(str::to_owned);
+        mac.tick(&[child], Vec::new());
+
+        assert_eq!(exiting, None);
+        assert_eq!(mac.starter(&child), None);
+    }
+
+    #[test]
+    fn is_what_its_exec_named_where_it_exited_before_the_sweep() {
+        // Goal: the name read at an exec says who started what outlives the process.
+        // Method: as above, with the exec drained in the tick of the exit.
+        let mut mac = Mac::new();
+        let child = readable(9, HELPER);
+        mac.tick(&[readable(8, XPCPROXY), child], Vec::new());
+
+        let executed = executed(APP);
+        let exec = mac.named_at(exec(&executed), APP);
+        mac.tick(&[child], vec![exec, exit(&executed)]);
+        mac.tick(&[child], Vec::new());
+
+        assert_eq!(mac.starter(&child), Some("Editor"));
+    }
+
+    #[test]
+    fn is_not_known_after_an_exec_until_its_new_path_is() {
+        // Goal: a path macOS does not give after an exec leaves nobody named, not the program
+        // before it.
+        // Method: exec the first process, first without a path and then with one.
+        let mut mac = Mac::new();
+        let child = readable(9, HELPER);
+        mac.tick(&[readable(8, XPCPROXY), child], Vec::new());
+
+        mac.tick(&[executed(""), child], Vec::new());
+        let unread = mac.starter(&child).map(str::to_owned);
+        mac.tick(&[executed(APP), child], Vec::new());
+
+        assert_eq!(unread, None);
+        assert_eq!(mac.starter(&child), Some("Editor"));
     }
 
     #[test]
@@ -451,6 +565,7 @@ mod what_started_a_process {
     #[test]
     fn is_not_another_process_s_that_took_the_pid() {
         // Goal: a pid macOS gave again does not carry who started the process before.
+        // Method: ask by the pid of a process met and the unique ID of another.
         let mut mac = Mac::new();
         mac.tick(&[readable(8, APP)], Vec::new());
 
