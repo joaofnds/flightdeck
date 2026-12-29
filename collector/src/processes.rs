@@ -1031,10 +1031,10 @@ mod tests {
                 assert!(spun.success());
                 let grown_ns = read_own_children_cpu_ns().unwrap() - before;
                 let measured = reaped_cpu_ns().unwrap() - ticks_before;
-                assert!(
-                    measured.abs_diff(grown_ns) <= 2_000,
-                    "{measured} vs {grown_ns}"
-                );
+                // The times round down to a microsecond each. On a busy Mac they also came to 20 to
+                // 102 microseconds more than the ticks, in 3 runs of 45.
+                assert!(measured <= grown_ns + 2_000, "{measured} vs {grown_ns}");
+                assert!(grown_ns <= measured + 2_000_000, "{measured} vs {grown_ns}");
                 assert!(grown_ns > 50_000_000, "{grown_ns}");
                 assert!(grown_ns < 5_000_000_000, "{grown_ns}");
             },
