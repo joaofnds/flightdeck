@@ -192,7 +192,7 @@ impl LiveDashboard {
 
     /// Whether the charts are of the range the page shows, rather than of the one before it while
     /// the files are read. A read that failed counts too, since no chart follows it.
-    #[cfg(feature = "automation")]
+    #[cfg(any(test, feature = "automation"))]
     pub(crate) fn files_range_read(&self) -> bool {
         self.files_chart_shown()
             .is_some_and(|chart| chart.laid == Some(self.page_laid()))

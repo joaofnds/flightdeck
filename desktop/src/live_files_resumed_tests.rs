@@ -125,6 +125,7 @@ impl Board {
     }
 
     /// What the facts under the graph of the processor say after their names.
+    #[cfg(feature = "automation")]
     fn facts(&self) -> Vec<String> {
         self.page.read_with(&self.context, |page, _| {
             let report = page.board_report();
@@ -258,6 +259,7 @@ fn a_window_opened_as_the_recorder_starts_draws_no_reading_from_before(cx: &mut 
     board.close();
 }
 
+#[cfg(feature = "automation")]
 #[gpui::test]
 fn readings_from_before_a_short_pause_stand_at_their_time_as_the_recorder_starts(
     cx: &mut TestAppContext,
