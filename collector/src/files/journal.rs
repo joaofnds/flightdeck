@@ -30,6 +30,16 @@ struct Pending {
     tick: Tick,
     events: usize,
     last: Option<u64>,
+    /// A page of it could not be written, so it is never published.
+    failed: bool,
+}
+
+/// Whether `error` is a disk or a quota with no room left.
+pub(super) fn disk_full(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded
+    )
 }
 
 impl Journal {
@@ -86,6 +96,7 @@ impl Journal {
         programs: &impl Programs,
     ) -> io::Result<()> {
         let part = position.part.ok_or(io::ErrorKind::InvalidData)?;
+        self.discard_failed()?;
         let pending = Pending::begin(&mut self.pending, &self.root, position, &page.tick)?;
         let last = pending.check_page(page)?;
         let index = crate::u64_from_usize(pending.events / EVENT_PAGE_EVENTS);
@@ -105,13 +116,44 @@ impl Journal {
             .write(&header, page, programs, &mut file)
             .and_then(|()| file.sync_all())
         {
-            // The named page may be incomplete. Only startup cleanup can
-            // reclaim the pending directory, even if the caller retries.
-            self.pending = None;
+            // The named page may be incomplete.
+            pending.failed = true;
             return Err(error);
         }
         pending.events += page.events.len();
         pending.last = Some(last);
+        Ok(())
+    }
+
+    /// Gives up the group under way and frees what its pages took. Where a full disk refuses even
+    /// that, the next group does it first.
+    pub(super) fn abandon(&mut self) -> io::Result<()> {
+        if let Some(pending) = &mut self.pending {
+            pending.failed = true;
+        }
+        match self.discard_failed() {
+            Err(error) if !disk_full(&error) => Err(error),
+            Err(_) | Ok(()) => Ok(()),
+        }
+    }
+
+    fn discard_failed(&mut self) -> io::Result<()> {
+        let Some(pending) = self.pending.as_ref().filter(|pending| pending.failed) else {
+            return Ok(());
+        };
+
+        // The page after the whole ones can have been cut short.
+        for index in 0..=pending.events.div_ceil(EVENT_PAGE_EVENTS) {
+            match pending
+                .pages
+                .remove(&Name::decimal(crate::u64_from_usize(index)))
+            {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+                Err(_) | Ok(()) => {}
+            }
+        }
+        self.root.remove_directory(&Name::text("pending"))?;
+        self.pending = None;
         Ok(())
     }
 
@@ -125,7 +167,8 @@ impl Journal {
         open: &Directory,
     ) -> io::Result<()> {
         let pending = self.pending.as_ref().ok_or(io::ErrorKind::InvalidData)?;
-        if pending.events != crate::usize_from_u32(total)
+        if pending.failed
+            || pending.events != crate::usize_from_u32(total)
             || pending.last != before.checked_add(u64::from(total))
         {
             return Err(io::ErrorKind::InvalidData.into());
@@ -214,7 +257,7 @@ impl Pending {
             return Err(io::ErrorKind::InvalidData.into());
         }
         if let Some(current) = pending {
-            if current.position != position || current.tick != *tick {
+            if current.failed || current.position != position || current.tick != *tick {
                 return Err(io::ErrorKind::InvalidData.into());
             }
             return Ok(current);
@@ -227,6 +270,7 @@ impl Pending {
             tick: *tick,
             events: 0,
             last: None,
+            failed: false,
         }))
     }
 

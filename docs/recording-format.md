@@ -581,6 +581,8 @@ start at zero. After checking the count and syncing the sample, its directory an
 pages, the writer renames the entire directory under the part's original open name. The group
 name gives the tick, the preceding event number and the count in decimal. The last event is
 `before + total`. A restart discards unpublished pages. A reader never takes a pending group.
+A full disk costs a tick its whole group and never ends the run, since the sample still holds the
+first events and counts the rest as omitted.
 
 Process inspection checks the page set, run, boot, part, clock and event numbers. It uses the
 published sequence once in place of the sample's event range. A full inline range with positive

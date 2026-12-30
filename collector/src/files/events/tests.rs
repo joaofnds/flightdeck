@@ -6,7 +6,9 @@ use recording_files::names::open_name;
 use recording_files::open_file::{DecodedFile, OpenFileReader};
 use std::fs::File;
 use std::os::unix::fs::DirBuilderExt;
+use std::path::Path;
 
+mod full_disk;
 mod recording_pipeline;
 
 #[test]
@@ -155,21 +157,25 @@ fn queue_listing(
     let mut sweep = writer
         .pool
         .capture(&[], identities, listing, &[], &interval)?;
-    let now = tick * 1_000_000_000;
-    sweep.boundary = Some(Boundary {
-        sample: None,
-        position: position(tick, part),
+    sweep.boundary = Some(boundary(position(tick, part), interval, None));
+    writer.send(sweep)
+}
+
+fn boundary(position: AppendPosition, interval: Interval, sample: Option<File>) -> Boundary {
+    let now = position.tick * 1_000_000_000;
+    Boundary {
+        sample,
+        position,
+        interval,
         tick: Tick {
-            tick,
+            tick: position.tick,
             wall_ns: now,
             continuous_ns: now,
             awake_ns: now,
             elapsed_ns: None,
             sources: 0,
         },
-        interval,
-    });
-    writer.send(sweep)
+    }
 }
 
 fn submit(
@@ -201,8 +207,12 @@ fn check(recording: &Recording, tick: u64, part: u32, count: usize, before: usiz
         .path()
         .join("trial-events")
         .join(format!("{}.{tick}.{count}", name.as_str()));
+    check_pages(&path, tick, part, count, before);
+}
+
+fn check_pages(path: &Path, tick: u64, part: u32, count: usize, before: usize) {
     assert_eq!(
-        std::fs::read_dir(&path).unwrap().count(),
+        std::fs::read_dir(path).unwrap().count(),
         count.div_ceil(BLOCK_EVENTS)
     );
     let mut seen = 0;

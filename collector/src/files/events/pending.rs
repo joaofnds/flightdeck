@@ -1,7 +1,8 @@
 //! Recycle capture blocks even while the journal is syncing an earlier tick.
 //! Swap buffers for the first queued block. Spill later ones to an unlinked
-//! file. The queue lock never covers file I/O, decoding or publication.
-use super::{Blocks, PAGES_MAX, Records};
+//! file. A block that a full disk refuses is lost, and its place in the queue
+//! says so. The queue lock never covers file I/O, decoding or publication.
+use super::{Blocks, PAGES_MAX, Records, disk_full};
 use crate::tracker::stream::{BLOCK_BYTES, JOURNAL_BLOCKS};
 use recording_files::directory::Directory;
 use recording_files::names::Name;
@@ -48,7 +49,16 @@ struct Entry {
     first: u64,
     count: usize,
     bytes: usize,
-    memory: bool,
+    place: Place,
+}
+
+/// Where a queued block waits.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Place {
+    Memory,
+    File,
+    /// A full disk refused it.
+    Lost,
 }
 
 fn buffer() -> Box<[u8]> {
@@ -127,27 +137,34 @@ impl Pending {
         )
     }
 
+    /// Lends `take` the block of the `count` events from `first`, and gives whether there was
+    /// one to lend, since a full disk can have lost it.
     pub(super) fn next(
         &mut self,
         first: u64,
+        count: usize,
         take: impl FnOnce(Records<'_>) -> io::Result<()>,
-    ) -> io::Result<()> {
+    ) -> io::Result<bool> {
         let entry = self.next_entry()?;
-        if entry.first != first {
+        if entry.first != first || entry.count != count {
             return Err(io::ErrorKind::InvalidData.into());
         }
-        if !entry.memory {
-            self.read(entry.bytes)?;
+
+        match entry.place {
+            Place::Memory => {}
+            Place::File => self.read(entry.bytes)?,
+            Place::Lost => return Ok(false),
         }
-        let (lengths, bytes) = self.buffer[..entry.bytes].split_at(entry.count);
-        take(Records { lengths, bytes })
+        let (lengths, bytes) = self.buffer[..entry.bytes].split_at(count);
+        take(Records { lengths, bytes })?;
+        Ok(true)
     }
 
     fn next_entry(&mut self) -> io::Result<Entry> {
         for _ in 0..u64::MAX {
             let mut queue = self.store.lock();
             if let Some(entry) = queue.entries.pop_front() {
-                if entry.memory {
+                if entry.place == Place::Memory {
                     std::mem::swap(&mut self.buffer, &mut queue.head);
                 }
                 return Ok(entry);
@@ -245,8 +262,8 @@ impl Recycler {
             return Err(io::ErrorKind::InvalidData.into());
         }
         let mut queue = self.store.lock();
-        let memory = queue.entries.is_empty();
-        if memory {
+        let mut place = Place::Memory;
+        if queue.entries.is_empty() {
             std::mem::swap(packed, &mut queue.head);
         } else {
             if queue.entries.len() == PAGES_MAX || bytes > BYTES - queue.used {
@@ -254,9 +271,11 @@ impl Recycler {
             }
             // Only this thread appends. The reader can only free space.
             drop(queue);
-            self.write(&packed[..bytes])?;
+            place = self.place(&packed[..bytes])?;
             queue = self.store.lock();
-            queue.used += bytes;
+            if place == Place::File {
+                queue.used += bytes;
+            }
             assert!(queue.used <= BYTES);
         }
         assert!(queue.entries.len() < PAGES_MAX);
@@ -264,10 +283,20 @@ impl Recycler {
             first,
             count,
             bytes,
-            memory,
+            place,
         });
         queue.wake();
         Ok(())
+    }
+
+    /// Writes `packed` and gives where it waits. What part of it a full disk took lies past the
+    /// offset, where the next block is written over it.
+    fn place(&mut self, packed: &[u8]) -> io::Result<Place> {
+        match self.write(packed) {
+            Ok(()) => Ok(Place::File),
+            Err(error) if disk_full(&error) => Ok(Place::Lost),
+            Err(error) => Err(error),
+        }
     }
 
     fn write(&mut self, packed: &[u8]) -> io::Result<()> {

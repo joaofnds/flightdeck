@@ -180,6 +180,48 @@ fn consecutive_creations_fit_in_one_disk_block_without_losing_identities() {
 }
 
 #[test]
+fn the_next_group_first_removes_one_a_full_disk_kept() {
+    // Goal: pages the disk had no room even to remove never end up in a later group.
+    // Method: leave a whole page and one cut short marked as given up, then publish a tick.
+    let recording = recording("journal-kept");
+    let mut journal = start(&recording).unwrap();
+    let mut page = page();
+    journal
+        .append(position(1), &page, &|_| unreachable!())
+        .unwrap();
+    let root = recording.path().join("trial-events");
+    fs::write(root.join("pending/1"), b"cut short").unwrap();
+    journal.pending.as_mut().unwrap().failed = true;
+
+    page.tick.tick = 2;
+    journal
+        .append(position(2), &page, &|_| unreachable!())
+        .unwrap();
+    journal.publish(position(2), &page.tick, 1, 1).unwrap();
+
+    let group = root.join(format!("{}.2.1", open_name(0, [3; 16], 0).as_str()));
+    assert_eq!(fs::read_dir(group).unwrap().count(), 1);
+    assert_eq!(fs::read_dir(root).unwrap().count(), 1);
+}
+
+#[test]
+fn a_group_given_up_cannot_be_published() {
+    // Goal: a group that lost a page never reaches a reader, however many events it counts.
+    // Method: mark a whole group as given up and publish it with the count it holds.
+    let recording = recording("journal-given-up");
+    let mut journal = start(&recording).unwrap();
+    journal
+        .append(position(1), &page(), &|_| unreachable!())
+        .unwrap();
+    journal.pending.as_mut().unwrap().failed = true;
+    let sample = fs::File::create(recording.path().join("sample")).unwrap();
+
+    let published = journal.publish_overflow(0, 1, &sample, recording.trial_directory());
+
+    assert_eq!(published.unwrap_err().kind(), io::ErrorKind::InvalidData);
+}
+
+#[test]
 fn a_failed_page_cannot_be_published_as_an_empty_sweep() {
     // Leave a hole in the event numbers after the page file has been created.
     let recording = recording("journal-hole");

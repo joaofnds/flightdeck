@@ -439,6 +439,12 @@ impl<const PROCESS_ROWS: bool> SecondFill<PROCESS_ROWS> {
         })
     }
 
+    /// Counts `count` events that were lost, so the ones after them keep their numbers.
+    pub(crate) fn pass_events(&mut self, count: usize) {
+        self.event_number += crate::u64_from_usize(count);
+        self.processes.events_seen += count;
+    }
+
     fn receive_event(
         &mut self,
         second: &mut Second,

@@ -3,7 +3,7 @@
 //! while the appender determines both.
 use self::sweeps::{Pool, Rows, Sweep};
 use super::fill::{JournalFill, ProcessesRead, SecondFill};
-use super::journal::{Journal, PAGES_MAX};
+use super::journal::{Journal, PAGES_MAX, disk_full};
 use crate::collector::Collector;
 use crate::identity::ProgramReference;
 use crate::tracker::staging::Records;
@@ -418,25 +418,10 @@ impl Worker {
         self.page.tick = tick;
         self.fill
             .begin_sweep(&mut self.page, &read, tick.tick, &ProgramReference::number);
-        self.write_pages(&read, boundary, programs)?;
+        let saved = self.write_pages(&read, boundary, programs)?;
         self.fill
             .finish_sweep(&read, tick.tick, &ProgramReference::number);
-        if let Some(ordinary) = &self.ordinary {
-            // Even a refused append advances identity tracking, but it has
-            // no owning sample and cannot publish any detached pages.
-            if let Some(sample) = &boundary.sample {
-                self.journal
-                    .publish_overflow(interval.before, total, sample, &ordinary.open)?;
-                ordinary.shared.events_finished(boundary.position.part);
-            }
-        } else {
-            self.journal.publish(
-                boundary.position,
-                &tick,
-                total,
-                self.previous.map_or(0, |tick| tick.tick),
-            )?;
-        }
+        self.write_group(boundary, total, saved)?;
         self.previous = Some(tick);
         let mut names = self.names.lock().map_err(|_| io::ErrorKind::Other)?;
         names.held.fill(false);
@@ -450,12 +435,51 @@ impl Worker {
         Ok(())
     }
 
+    /// Puts the saved pages beside the sample they belong to, or in a trial's own journal.
+    fn write_group(
+        &mut self,
+        boundary: &Boundary,
+        total: u32,
+        saved: io::Result<()>,
+    ) -> io::Result<()> {
+        let tick = boundary.tick;
+        let Some(ordinary) = &self.ordinary else {
+            saved?;
+            let previous = self.previous.map_or(0, |tick| tick.tick);
+            return self
+                .journal
+                .publish(boundary.position, &tick, total, previous);
+        };
+
+        // Even a refused append advances identity tracking, but it has
+        // no owning sample and cannot publish any detached pages.
+        let published = match &boundary.sample {
+            Some(sample) => saved.and_then(|()| {
+                let before = boundary.interval.before;
+                self.journal
+                    .publish_overflow(before, total, sample, &ordinary.open)
+            }),
+            None => saved,
+        };
+        if let Err(error) = published {
+            write_group_lost(&mut self.journal, tick.tick, error)?;
+        }
+        if boundary.sample.is_some() {
+            ordinary.shared.events_finished(boundary.position.part);
+        }
+        Ok(())
+    }
+
+    /// Follows the events of the sweep, which the sweeps after it need, and gives how keeping them
+    /// went. A full disk can lose a block of them, and those after it are followed all the same.
     fn write_pages(
         &mut self,
         read: &ProcessesRead<'_>,
         boundary: &Boundary,
         programs: &impl Programs,
-    ) -> io::Result<()> {
+    ) -> io::Result<io::Result<()>> {
+        let saving = self.ordinary.is_none() || boundary.sample.is_some();
+        let mut saved = Ok(());
         let tick = boundary.tick.tick;
         let end = boundary.interval.through;
         let page = &mut self.page;
@@ -465,26 +489,39 @@ impl Worker {
                 break;
             }
             let first = self.through.strict_add(1);
-            let count = (end - self.through).min(crate::u64_from_usize(BLOCK_EVENTS));
-            self.pending.next(first, |records| {
-                if crate::u64_from_usize(records.lengths.len()) != count {
-                    return Err(io::ErrorKind::InvalidData.into());
-                }
+            let left = super::usize_from_u64(end - self.through);
+            let count = left.min(BLOCK_EVENTS);
+            let received = self.pending.next(first, count, |records| {
                 fill.receive_staged(page, read, tick, records, &ProgramReference::number)
                     .map_err(|_| io::ErrorKind::InvalidData.into())
             })?;
-            if page.events.first().map(|event| event.number) != Some(first) {
+            if !received {
+                fill.pass_events(count);
+                saved = saved.and(Err(io::ErrorKind::StorageFull.into()));
+            } else if page.events.first().map(|event| event.number) != Some(first) {
                 return Err(io::ErrorKind::InvalidData.into());
+            } else if saving && saved.is_ok() {
+                saved = self.journal.append(boundary.position, page, programs);
             }
-            if self.ordinary.is_none() || boundary.sample.is_some() {
-                self.journal.append(boundary.position, page, programs)?;
-            }
-            self.through += count;
+            self.through += crate::u64_from_usize(count);
             page.events.clear();
         }
         if self.through != end {
             return Err(io::ErrorKind::InvalidData.into());
         }
-        Ok(())
+        Ok(saved)
     }
+}
+
+/// Leaves the tick `tick` without a journal where `error` is a full disk, and otherwise ends the
+/// writer. The tick's sample still holds its first events and counts the rest as omitted.
+fn write_group_lost(journal: &mut Journal, tick: u64, error: io::Error) -> io::Result<()> {
+    if !disk_full(&error) {
+        return Err(error);
+    }
+
+    crate::diagnostics::error(format_args!(
+        "collector: the disk is full and refused events of tick {tick}"
+    ));
+    journal.abandon()
 }
