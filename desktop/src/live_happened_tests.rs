@@ -576,8 +576,8 @@ fn a_mean_of_minutes_is_not_called_the_highest() {
 
 #[test]
 fn minutes_whose_highest_second_is_known_say_how_far_the_line_went() {
-    // Goal: a range of hours, whose readings each cover a minute, still says how fast the fans went.
-    // Method: read an hour in means of a minute, each with its highest second.
+    // Goal: a range of hours, whose readings each cover a minute, still says how fast the fans
+    // went. Method: read an hour in means of a minute, each with its highest second.
     let minute = |place: u64| LineStretch {
         seconds: FIRST + place * 60..FIRST + (place + 1) * 60,
         value: if (20..30).contains(&place) {
