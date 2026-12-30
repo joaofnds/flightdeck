@@ -35,7 +35,8 @@ struct Kernel {
     creation: ProcessCreation,
     /// The creation once the usage was read, where the process changes meanwhile.
     creation_after: Option<ProcessCreation>,
-    path: &'static [u8],
+    /// None once the file of its program was deleted.
+    path: Option<&'static [u8]>,
     usage_read: Rc<Cell<bool>>,
     creations_read: u32,
     paths_read: u32,
@@ -65,9 +66,11 @@ impl ReadCalls for Kernel {
     }
 
     fn path(&mut self, _pid: i32, scratch: &mut [u8; 4096]) -> Result<usize, PathError> {
+        const ENOENT: i32 = 2;
         self.paths_read += 1;
-        scratch[..self.path.len()].copy_from_slice(self.path);
-        Ok(self.path.len())
+        let path = self.path.ok_or(PathError::Gone(ENOENT))?;
+        scratch[..path.len()].copy_from_slice(path);
+        Ok(path.len())
     }
 }
 
@@ -90,7 +93,7 @@ impl Mac {
             kernel: Kernel {
                 creation: FIRST,
                 creation_after: None,
-                path,
+                path: Some(path),
                 usage_read: Rc::default(),
                 creations_read: 0,
                 paths_read: 0,
@@ -181,11 +184,64 @@ fn an_app_moved_while_it_runs_goes_by_its_new_path_within_a_minute() {
     for _ in 0..3 {
         mac.sweep();
     }
-    mac.kernel.path = EDITOR_MOVED;
+    mac.kernel.path = Some(EDITOR_MOVED);
 
     let app = std::iter::repeat_with(|| mac.app()).take(60).last();
 
     assert_eq!(app.unwrap(), b"/Users/ada/Editor.app");
+}
+
+#[test]
+fn a_program_whose_file_was_deleted_keeps_its_name() {
+    // Goal: an App that an update replaced goes by its name for as long as it runs. macOS gives no
+    // path for a program whose file is gone. Method: keep the program of an App, delete its file,
+    // and sweep once a second for two minutes.
+    let mut mac = Mac::running(EDITOR);
+    for _ in 0..3 {
+        mac.sweep();
+    }
+    mac.kernel.path = None;
+
+    let apps: Vec<_> = std::iter::repeat_with(|| mac.app()).take(120).collect();
+
+    assert_eq!(apps, vec![b"/Applications/Editor.app".to_vec(); 120]);
+}
+
+#[test]
+fn a_program_that_ran_from_a_deleted_file_takes_no_name_of_the_one_before() {
+    // Goal: a process with no path never goes by what it ran before. Method: keep the shell's
+    // program, and have the process run another whose file is gone.
+    let mut mac = Mac::new();
+    for _ in 0..3 {
+        mac.sweep();
+    }
+    mac.kernel.creation = AFTER_EXEC;
+    mac.kernel.path = None;
+
+    let identities: Vec<_> = std::iter::repeat_with(|| mac.sweep()).take(3).collect();
+
+    let unnamed = ProcessIdentity::Unavailable {
+        creation: Some(AFTER_EXEC),
+        reason: IdentityUnavailable::Gone,
+    };
+    assert_eq!(identities, vec![unnamed; 3]);
+}
+
+#[test]
+fn a_path_read_once_before_its_file_was_deleted_names_nothing_after() {
+    // Goal: a path read in the middle of an exec, which can be that of the program before, never
+    // names the process for the rest of its run. Method: read a path once, then delete its file.
+    let mut mac = Mac::running(EDITOR);
+    mac.sweep();
+    mac.kernel.path = None;
+
+    let identity = mac.sweep();
+
+    let unnamed = ProcessIdentity::Unavailable {
+        creation: Some(FIRST),
+        reason: IdentityUnavailable::Gone,
+    };
+    assert_eq!(identity, unnamed);
 }
 
 #[test]
@@ -248,7 +304,7 @@ macro_rules! read_again {
                 mac.sweep();
             }
             mac.kernel.creation = $creation;
-            mac.kernel.path = COMPILER;
+            mac.kernel.path = Some(COMPILER);
 
             assert_eq!(mac.program(), b"cc");
         }
@@ -268,7 +324,7 @@ fn a_path_read_in_the_middle_of_an_exec_is_not_kept() {
     mac.sweep();
     mac.kernel.creation = AFTER_EXEC;
     mac.sweep();
-    mac.kernel.path = COMPILER;
+    mac.kernel.path = Some(COMPILER);
 
     let names: Vec<_> = std::iter::repeat_with(|| mac.program()).take(3).collect();
 
@@ -301,7 +357,7 @@ fn an_exec_while_the_usage_of_a_kept_process_is_read_has_it_read_again() {
         mac.sweep();
     }
     mac.kernel.creation_after = Some(AFTER_EXEC);
-    mac.kernel.path = COMPILER;
+    mac.kernel.path = Some(COMPILER);
 
     let program = mac.program();
 

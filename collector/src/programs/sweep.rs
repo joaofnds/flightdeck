@@ -9,7 +9,7 @@ use crate::processes::{self, Process, Unreadable};
 use crate::programs::ProgramDictionary;
 use crate::push_without_growing;
 
-use super::{Acquisition, Parent, Turn, acquire, split_program};
+use super::{Acquisition, Parent, PathError, Turn, acquire, split_program};
 
 mod availability;
 use availability::failure_reason;
@@ -38,6 +38,16 @@ struct Known {
     /// Whether an earlier sweep read a path under the same PID version. A path read in the middle
     /// of an exec can be that of the program before, and the next sweep reads the right one.
     read_twice: bool,
+}
+
+impl Known {
+    /// Whether the process `acquired` still runs this program. The same creation says so, whether
+    /// this sweep asked for no path or macOS gave none, as for a program whose file was deleted.
+    fn stands(&self, acquired: &Acquisition) -> bool {
+        let unread = acquired.known || matches!(acquired.path, Some(Err(PathError::Gone(_))));
+
+        self.read_twice && unread && acquired.stable_creation() == Some(self.creation)
+    }
 }
 
 /// What the last sweep knew of a process, which holds while its creation is the same.
@@ -237,7 +247,7 @@ impl Sweep {
                 ..IdentityObservation::EMPTY
             };
             push_without_growing(&mut self.parents, acquired.parent);
-            let kept = kept.filter(|_| acquired.known);
+            let kept = last.filter(|last| last.stands(&acquired));
             let read_again = self.observe(&mut observation, &mut acquired, kept, dictionary);
             if let Some(read_again) = read_again {
                 self.name(&observation, read_again, last);
@@ -290,7 +300,6 @@ impl Sweep {
     ) -> Option<Turn> {
         let creation = acquired.stable_creation();
         if let (Some(creation), Some(Known { program, turn, .. })) = (creation, kept) {
-            assert!(acquired.known);
             self.diagnostics.measured += 1;
             observation.identity = ProcessIdentity::Measured { creation, program };
             return Some(turn);

@@ -311,7 +311,9 @@ decides the tick (`collector/src/programs/turn.rs`). The paths of one App are re
 moved App changes its path for all its processes at once. A process it starts between the move and
 that tick has the new path from its start and counts for a second App until then. The Apps spread
 over the sixty ticks, so no tick pays for all of them. A process the last sweep named costs one
-read of its identity, taken after its usage, where the unique ID and PID version still match.
+read of its identity, taken after its usage, where the unique ID and PID version still match. macOS
+gives no path once the program's file is deleted, as an update of a running App can do, so a process
+whose path was read twice keeps its program then.
 
 The writer borrows each name only while reading its length or encoding it in memory.
 File creation, compression and disk writes leave discovery free to use the dictionary.

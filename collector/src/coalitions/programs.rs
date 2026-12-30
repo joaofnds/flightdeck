@@ -323,11 +323,13 @@ impl CoalitionPrograms {
             if members.iter().any(|member| member.read) {
                 continue;
             }
-            let named = match leader_of(&self.leaders, coalition) {
-                Some(leader) if leader.creation == creation && leader.turn != turn => {
-                    Some((leader.program, leader.turn))
-                }
-                _ => program_read(calls, (pid, creation), &mut self.scratch, dictionary),
+            let last = leader_of(&self.leaders, coalition)
+                .filter(|leader| leader.creation == creation)
+                .map(|leader| (leader.program, leader.turn));
+            let named = match last {
+                Some((_, last_turn)) if last_turn != turn => last,
+                // macOS gives no path of a program whose file was deleted, and it runs on.
+                _ => program_read(calls, (pid, creation), &mut self.scratch, dictionary).or(last),
             };
             // One without a program asks again at the next tick.
             if let Some((program, turn)) = named {

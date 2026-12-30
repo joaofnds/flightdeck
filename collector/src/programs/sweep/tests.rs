@@ -98,7 +98,7 @@ fn retains_the_parent_with_its_child_when_the_path_is_unavailable() {
 
     harness.run_amended(&[4, 2, 4], Ok(fixture::process()), |pid, acquired, _| {
         acquired.parent = (pid == 4).then_some(parent);
-        acquired.path = Some(Err(super::super::PathError::Refused(1)));
+        acquired.path = Some(Err(PathError::Refused(1)));
         acquired.candidate = false;
     });
 
@@ -208,19 +208,19 @@ unavailable_cases! {
         value.candidate = false;
     }, IdentityUnavailable::Unsupported, STABLE;
     retains_refused_path_with_stable_creation, |_, value, _| {
-        value.path = Some(Err(super::super::PathError::Refused(13)));
+        value.path = Some(Err(PathError::Refused(13)));
         value.candidate = false;
     }, IdentityUnavailable::Refused, STABLE;
     retains_gone_path_with_stable_creation, |_, value, _| {
-        value.path = Some(Err(super::super::PathError::Gone(2)));
+        value.path = Some(Err(PathError::Gone(2)));
         value.candidate = false;
     }, IdentityUnavailable::Gone, STABLE;
     retains_invalid_path_with_stable_creation, |_, value, _| {
-        value.path = Some(Err(super::super::PathError::EmbeddedNul));
+        value.path = Some(Err(PathError::EmbeddedNul));
         value.candidate = false;
     }, IdentityUnavailable::Invalid, STABLE;
     preserves_unknown_path_errno, |_, value, _| {
-        value.path = Some(Err(super::super::PathError::Syscall(14)));
+        value.path = Some(Err(PathError::Syscall(14)));
         value.candidate = false;
     }, IdentityUnavailable::Unsupported, STABLE;
     refuses_a_changed_unique_id, |_, value, _| {
@@ -266,7 +266,7 @@ fn exposes_unexpected_native_errno_without_allocating_a_message() {
     let mut harness = Harness::new(4);
 
     harness.run_amended(&[2], Ok(fixture::process()), |_, acquired, _| {
-        acquired.path = Some(Err(super::super::PathError::Syscall(14)));
+        acquired.path = Some(Err(PathError::Syscall(14)));
         acquired.candidate = false;
     });
 
@@ -275,7 +275,7 @@ fn exposes_unexpected_native_errno_without_allocating_a_message() {
     assert_eq!(diagnostics.unsupported, 1);
     assert_eq!(
         diagnostics.last_failure.as_ref().unwrap().acquired.path,
-        Some(Err(super::super::PathError::Syscall(14)))
+        Some(Err(PathError::Syscall(14)))
     );
 }
 
@@ -414,7 +414,7 @@ fn counts_each_unexpected_native_call_and_retains_both_creation_errors() {
     harness.run_amended(&[2], Ok(fixture::process()), |_, acquired, _| {
         acquired.creation_before = Err(super::super::CreationError::Syscall(14));
         acquired.creation_after = Err(super::super::CreationError::Syscall(14));
-        acquired.path = Some(Err(super::super::PathError::Syscall(0)));
+        acquired.path = Some(Err(PathError::Syscall(0)));
         acquired.candidate = false;
     });
 
@@ -429,10 +429,7 @@ fn counts_each_unexpected_native_call_and_retains_both_creation_errors() {
         failure.acquired.creation_after,
         Err(super::super::CreationError::Syscall(14))
     );
-    assert_eq!(
-        failure.acquired.path,
-        Some(Err(super::super::PathError::Syscall(0)))
-    );
+    assert_eq!(failure.acquired.path, Some(Err(PathError::Syscall(0))));
 }
 
 #[test]

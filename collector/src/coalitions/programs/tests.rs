@@ -278,6 +278,20 @@ fn a_coalition_goes_by_the_new_path_of_an_app_moved_while_it_runs_within_a_minut
 }
 
 #[test]
+fn a_coalition_keeps_its_name_after_the_file_of_its_program_is_deleted() {
+    // Goal: the totals of an App macOS refuses to read count for it while it runs without its file.
+    // Method: name a coalition, give no path of its process, and tick for a minute.
+    let mut mac = Mac::new();
+    mac.tick(&[refused(8, WINDOW_SERVER)], Vec::new());
+
+    for second in 1..=60 {
+        mac.tick(&[refused(8, "")], Vec::new());
+
+        assert_eq!(mac.name(), Some("WindowServer"), "second {second}");
+    }
+}
+
+#[test]
 fn a_dictionary_keeps_the_program_of_a_coalition_whose_first_process_is_gone() {
     // Goal: a reclaim gives no other program the number the next tick names the coalition by.
     // Method: exit the first process of a coalition, and list the numbers a reclaim must keep.
