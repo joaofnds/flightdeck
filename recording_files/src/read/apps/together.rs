@@ -76,6 +76,8 @@ impl FileOwners {
         let mut readings = Vec::<(u32, u64, AppSummary)>::new();
         for file in files {
             assert!(file.holds(ranking));
+            // Owners added up from rows name no reading across files, so none of these does.
+            assert_eq!(file.origin.is_some(), origin.is_some());
             for point in &file.points {
                 let second = start(point.second);
                 totals.entry(second).or_default().add(point.totals)?;
@@ -90,11 +92,12 @@ impl FileOwners {
                 let mut last = None;
                 file.owner_readings(owner, 0..file.points.len(), None, |index, summary| {
                     let second = start(file.points[index].second);
-                    let named = |name| {
-                        let across = file.origin.as_ref()?.name_of(name)?;
-                        origin.as_ref()?.name_in(&across)
+                    let summary = match (&file.origin, &origin) {
+                        (Some(from), Some(to)) => {
+                            summary.high_named(|name| to.name_in(&from.name_of(name)?))
+                        }
+                        _ => *summary,
                     };
-                    let summary = summary.high_named(named);
                     if last == Some(second)
                         && let Some((.., held)) = readings.last_mut()
                     {

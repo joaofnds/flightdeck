@@ -3,6 +3,7 @@
 use std::ops::Range;
 use std::path::Path;
 
+use super::super::gaps_tests::file_named;
 use super::super::{Points, Reader};
 use super::answer::{Answer, read};
 use super::recording::{RECORDED, STEADY_PID, sealed};
@@ -10,6 +11,7 @@ use super::{ACROSS_MIDNIGHT, By, CUT, Question, column_damaged, faults, from_row
 use super::{LAST_HOUR, MINUTE_MAGIC, MINUTE_SECONDS, RowKind, ids, minute_file_of};
 use crate::directory::tests::Scratch;
 use crate::level::Level;
+use crate::names::FileName;
 use crate::second::FAULTS;
 
 level_cases! {
@@ -95,6 +97,29 @@ fn a_loss_of_rows_stays_as_questions_come_and_go() {
         let lost = Answer::to(&new, &questions[0], faults()).losses.refused;
         assert!(lost >= MINUTE_SECONDS);
         answers_match(&points, &new);
+    }
+}
+
+#[test]
+fn rows_kept_over_short_spans_answer_over_longer_ones() {
+    // Goal: the processes of a day are listed after those of its last hours as they are on their
+    // own.
+    // Method: take the day file away, as today has none, have one reader list the hour before
+    // midnight over longer and longer spans, and compare each answer with a new reader's.
+    let scratch = Scratch::new("rows-kept-longer");
+    let (path, _process) = sealed(&scratch);
+    let day = file_named(&path, |name| matches!(name, FileName::Day { .. }));
+    std::fs::remove_file(day).unwrap();
+    let [list, ..] = reads();
+    let mut reader = Reader::new();
+
+    for level in [Level::Minute, Level::TenMinutes, Level::Hour] {
+        let mut points = asking_each(&list);
+        reader
+            .read_at(&path, LAST_HOUR, level, &mut points)
+            .unwrap();
+
+        answers_match(&points, &read(&path, LAST_HOUR, level, asking_each(&list)));
     }
 }
 
