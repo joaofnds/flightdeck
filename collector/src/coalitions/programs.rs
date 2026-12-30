@@ -152,6 +152,14 @@ impl CoalitionPrograms {
         leader_of(&self.leaders, coalition).map(|leader| leader.program)
     }
 
+    /// The coalitions of which the last tick was refused a process, in order of id.
+    pub(crate) fn coalitions_refused(&self) -> impl Iterator<Item = u64> + '_ {
+        let coalitions = self.members.chunk_by(|a, b| a.coalition == b.coalition);
+        coalitions
+            .filter(|members| members.iter().any(|member| !member.read))
+            .map(|members| members[0].coalition)
+    }
+
     /// The processes of `coalition` the last tick met and was refused, by pid and creation.
     pub(crate) fn refused_of(
         &self,

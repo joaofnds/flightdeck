@@ -893,6 +893,46 @@ fn a_coalition_that_counts_for_no_app_takes_no_row_and_keeps_its_baseline() {
 }
 
 #[test]
+fn a_coalition_read_again_after_a_tick_without_it_has_no_change() {
+    // Goal: what a coalition did over several seconds is never one second's change. A coalition is
+    // read only while macOS refuses one of its processes, so it comes and goes between two ticks.
+    // Method: read one coalition at every tick and another at every tick but the second, each at
+    // ten steps of CPU time a tick.
+    let mut fill = SecondFill::with_room(
+        Room {
+            cpus: 1,
+            coalitions: 2,
+            processes: 1,
+        },
+        RECORDING_PID,
+    );
+    let mut change = |tick: u64, read: &[u64]| {
+        let readings: Vec<_> = read
+            .iter()
+            .map(|&id| Coalition {
+                cpu_ns: time_ns(10 * tick),
+                ..coalition(id)
+            })
+            .collect();
+        let mut second = Second::new();
+        fill.fill_coalitions(&mut second, &readings, tick, |_id| Some(app_of_no_memory()));
+        let usage = &second.coalitions.last().unwrap().usage;
+        match usage.absences[COALITION_CPU_NS] {
+            None => Ok(usage.values[COALITION_CPU_NS] / TIME_STEP_NS),
+            Some(absence) => Err(absence),
+        }
+    };
+
+    change(1, &[7, 8]).unwrap_err();
+    change(2, &[7]).unwrap();
+    let returned = change(3, &[7, 8]);
+    let next = change(4, &[7, 8]);
+
+    assert_eq!(returned, Err(Absence::NoBaseline));
+    assert_eq!(next, Ok(10));
+}
+
+#[test]
 fn a_coalition_s_change_counts_what_the_second_before_left_out() {
     // Goal: the changes kept of a coalition's total add up to its own, as a process's do
     // (docs/recording-format.md, Steps).

@@ -606,6 +606,47 @@ mod what_started_a_process {
 }
 
 #[test]
+fn only_a_coalition_macos_refused_a_process_of_needs_its_totals() {
+    // Goal: a tick reads the totals of the coalitions they can count for an App of, now or once
+    // the last process macOS gives a reading of is gone, and of no other.
+    // Method: sweep a coalition of readable processes, one of refused ones and one of both.
+    let mut mac = Mac::new();
+    let in_coalition = |process: Running, coalition| Running {
+        coalition,
+        ..process
+    };
+
+    mac.tick(
+        &[
+            in_coalition(readable(6, HELPER), 1),
+            in_coalition(refused(7, HELPER), 2),
+            in_coalition(readable(8, HELPER), 3),
+            in_coalition(refused(9, HELPER), 3),
+        ],
+        Vec::new(),
+    );
+
+    let refused: Vec<_> = mac.programs.coalitions_refused().collect();
+    assert_eq!(refused, [2, 3]);
+}
+
+#[test]
+fn a_coalition_of_a_refused_process_needs_its_totals_until_the_tick_it_ended_in() {
+    // Goal: what a daemon used in its last second counts, and nothing is read of it after.
+    // Method: exit a refused process, then tick once more.
+    let mut mac = Mac::new();
+    let daemon = refused(8, WINDOW_SERVER);
+    mac.tick(&[daemon], Vec::new());
+
+    let ticks = [vec![exit(&daemon)], Vec::new()].map(|events| {
+        mac.tick(&[], events);
+        mac.programs.coalitions_refused().collect::<Vec<_>>()
+    });
+
+    assert_eq!(ticks, [vec![COALITION], Vec::new()]);
+}
+
+#[test]
 fn naming_allocates_nothing_after_startup() {
     // Goal: every tick costs the same (coding-style.md, Memory).
     // Method: count the allocator's calls over two ticks that name, exec, start and exit.

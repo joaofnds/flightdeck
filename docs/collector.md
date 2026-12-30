@@ -142,20 +142,20 @@ a kqueue timer and sleeps in `kevent` until it fires. The acquisition thread use
 while asleep. The diagnostic writer may still be delivering a report.
 
 When the deadline fires, the collector takes the tick's clocks and reads, in this order: the
-battery, which it refreshes only once every 60 seconds; the disks; the system readings, such
-as the load average, open files, thermal pressure, GPU driver statistics and each core's clocks;
-the machine's counters; the network interfaces; and IOReport's frequency states and the GPU's
-energy. Then it lists every pid and reconciles that listing with the tracker before reading the
-processes in PID order. Otherwise a listing taken before a fork could undo a later discovery and
-cause a second start for the same process on the next tick. The collector drains the tick's events and
-reads the resource coalitions those processes belong to. It names a program for each coalition
-none of whose processes gave the tick a reading, so that the coalition's totals count for that
-program's App ([recording-format.md](recording-format.md), What one second holds). It then takes what
-`top` has printed of the memory of the processes macOS refused. The collector reads the pipe
-without waiting. It uses a listing only after all the rows named in its header arrive, and only
-for processes whose creation and executable version still match the sweep before the listing.
-An incomplete listing expires after ten seconds. A missed sweep before a later listing, for
-example across sleep, discards the listing and clears the old footprints.
+battery, which it refreshes only once every 60 seconds; the disks; the system readings, such as the
+load average, open files, thermal pressure, GPU driver statistics and each core's clocks; the
+machine's counters; the network interfaces; and IOReport's frequency states and the GPU's energy.
+Then it lists every pid and reconciles that listing with the tracker before reading the processes in
+PID order. Otherwise a listing taken before a fork could undo a later discovery and cause a second
+start for the same process on the next tick. The collector drains the tick's events. It names a
+program for each coalition none of whose processes gave the tick a reading, so that the coalition's
+totals count for that program's App ([recording-format.md](recording-format.md), What one second
+holds), and reads the totals of the resource coalitions with a process macOS refused it. It then
+takes what `top` has printed of the memory of the processes macOS refused. The collector reads the
+pipe without waiting. It uses a listing only after all the rows named in its header arrive, and only
+for processes whose creation and executable version still match the sweep before the listing. An
+incomplete listing expires after ten seconds. A missed sweep before a later listing, for example
+across sleep, discards the listing and clears the old footprints.
 
 It reads the SMC's temperatures, fans and power last. The SMC takes about 52 ms to answer, and
 none of its readings is a counter, so reading it late harms none of them. A rate divides a
@@ -193,10 +193,6 @@ If a PID disappears from a listing and returns, the tracker checks its kernel
 unique ID before counting another start. It can match either the verified watch
 or a replacement already seen while the previous owner's exit was still queued.
 The tracker installs the replacement's watch once the earlier watch ends.
-
-When the event list fills, a dropped start can belong to a process born after the
-scheduled listing. The recorder takes a fresh listing for coalition recovery in
-that case, leaving the sweep's PID order intact.
 
 The collector reads the accelerator's `PerformanceStatistics` dictionary once per
 tick. The GPU page shows device, renderer and tiler utilization together. Their
@@ -296,9 +292,9 @@ A tick holds at most 20,736 process events (`EVENTS_PER_TICK_MAX` in
 `collector/src/tracker.rs`), the most a second of the recording holds. A tick drops the events
 past that bound and counts them by kind, so a reader knows what is missing. One admission point
 checks capacity before optional start and exit payload acquisition and dictionary insertion.
-Rejected events still update watch lifecycle and loss accounting. After a tick that
-dropped a start, the collector reads the coalition of every listed process, not only the new
-ones, so it still learns the coalitions of the processes whose starts it dropped.
+Rejected events still update watch lifecycle and loss accounting. The next sweep lists the
+processes whose starts a tick dropped, and learns their coalitions there. The first rate of such a
+coalition comes one second later than it would have.
 
 Admitted start events and the scheduled identity sweep read executable paths with
 `proc_pidpath`. Verified paths enter the run's program dictionary, which numbers each program for
@@ -447,17 +443,16 @@ the known limit of this rate. Reading everything at 100 ms was estimated at 28 t
 so a faster mode would have to narrow to one process tree (Counters make slower reads lossless
 in total, and Reading the kernel is what costs CPU).
 
-**Coalitions catch some of what the process reads miss.** A resource coalition's CPU time,
-energy, disk bytes and GPU time include tasks that have exited, and every coalition answers
-without root, root's included. So the cost of a short process, or of one that refuses to be
-read, lands in its coalition's totals, provided the collector learned that coalition from a
-process it listed or saw start. The Apps count those totals only where no process of the
-coalition gave a reading, since they do not say which share a read process already counted, so
-what a short process of a readable App used can still show in no App. A coalition whose
-processes are all gone before a rescan is never read, a coalition with no process left is
-dropped, and 8 to 74% of the GPU's active time was charged to no coalition (Coalitions keep
-what polling misses). The call has no SDK header and its struct layout comes from XNU's
-source, so a macOS update can break it.
+**Coalitions catch some of what the process reads miss.** A resource coalition's CPU time, energy,
+disk bytes and GPU time include tasks that have exited, and every coalition answers without root,
+root's included. So the cost of a short process, or of one that refuses to be read, lands in its
+coalition's totals. The Apps count those totals only where no process of the coalition gave a
+reading, since they do not say which share a read process already counted, so what a short process
+of a readable App used can still show in no App. The collector therefore reads a coalition only
+while macOS refuses it one of the coalition's processes. A coalition whose processes are all gone
+before a rescan is never read, and 8 to 74% of the GPU's active time was charged to no coalition
+(Coalitions keep what polling misses). The call has no SDK header and its struct layout comes from
+XNU's source, so a macOS update can break it.
 
 **Buffers sized at startup, no allocation of its own per tick.** Every buffer the collector owns
 is sized at startup from the machine's limits (`kern.maxproc` for the pid list, the core count,

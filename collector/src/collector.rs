@@ -54,8 +54,6 @@ pub struct Collector {
     pub identities: programs::sweep::Sweep,
     pub coalitions: Coalitions,
     coalition_programs: CoalitionPrograms,
-    /// Scratch for a fresh listing after a dropped start. The sweep still needs its own list.
-    coalition_listing: Vec<i32>,
     events: Rows<Event>,
     event_identities: Rows<EventIdentity>,
     swept: Vec<SweptChunk>,
@@ -231,7 +229,7 @@ impl Collector {
             startup::Sources::open(timebase, cpu_limit, limits.process_limit)
         })?;
 
-        let mut collector = Self {
+        Ok(Self {
             timebase,
             listing,
             follower,
@@ -248,7 +246,6 @@ impl Collector {
             identities: programs::sweep::Sweep::new(limits.process_limit),
             coalitions: Coalitions::new(timebase, coalition_limit),
             coalition_programs: CoalitionPrograms::new(limits.process_limit),
-            coalition_listing: processes::pid_list(limits.process_limit),
             events,
             event_identities,
             swept: Vec::with_capacity(chunks),
@@ -263,12 +260,7 @@ impl Collector {
             cpu_limit,
             process_limit: limits.process_limit,
             coalition_limit,
-        };
-
-        processes::list_pids(&mut collector.listing)?;
-        add_listed_coalitions(&collector.listing, &mut collector.coalitions)?;
-
-        Ok(collector)
+        })
     }
 
     /// The events the last tick drained from the tracker. The list is private, since a tick
@@ -613,15 +605,8 @@ impl Collector {
         let coalitions_start = crate::clock::now();
         self.read_times.events = coalitions_start - events_start;
         meter.measure(Source::Coalitions, || {
-            read_coalitions(
-                &self.events,
-                self.counts_tick.dropped_starts,
-                &mut self.coalition_listing,
-                &mut self.coalitions,
-            )
-        })?;
-        meter.measure(Source::Coalitions, || {
-            self.read_coalition_programs(dictionary, &mut coalitions::programs::Native)
+            self.read_coalition_programs(dictionary, &mut coalitions::programs::Native)?;
+            (self.coalitions).read(self.coalition_programs.coalitions_refused())
         })?;
         self.read_times.tracker_wait = self.follower.wait;
         let smc_start = crate::clock::now();
@@ -639,7 +624,7 @@ impl Collector {
     }
 
     /// Transfer the events, drop counts and discovery charges together. Release the tracker
-    /// before the coalition reads, which may themselves need another process listing.
+    /// before the coalition reads, so discovery goes on through them.
     fn read_inner_events(&mut self, meter: &mut Meter) -> io::Result<()> {
         let mut tracking = self.follower.acquire_timed()?;
         tracking.charge(meter)?;
@@ -916,48 +901,6 @@ fn read_counts_added(counts_previous: &mut Counts, counts: Counts) -> Counts {
     added
 }
 
-/// Adds the coalition of each process `events` saw start. If a start was dropped,
-/// lists the live processes into `listing` and adds their coalitions too.
-fn read_coalitions(
-    events: &[Event],
-    dropped_starts: u64,
-    listing: &mut Vec<i32>,
-    coalitions: &mut Coalitions,
-) -> io::Result<()> {
-    assert!(events.len() <= EVENTS_PER_TICK_MAX);
-
-    for event in events {
-        if let Event::Start {
-            coalition: Some(id),
-            ..
-        } = event
-        {
-            coalitions.add(*id)?;
-        }
-    }
-    // A poll after the sweep's listing can drop a start. The tracker already knows the
-    // process, so the next tick's listing need not announce its coalition again.
-    if dropped_starts > 0 {
-        processes::list_pids(listing)?;
-        add_listed_coalitions(listing, coalitions)?;
-    }
-
-    coalitions.read()
-}
-
-/// Adds the coalition of every process in `listing`.
-fn add_listed_coalitions(listing: &[i32], coalitions: &mut Coalitions) -> io::Result<()> {
-    // A listing holds this process's pid at least.
-    assert!(!listing.is_empty());
-
-    for &pid in listing {
-        if let Some(id) = coalitions::coalition_of(pid)? {
-            coalitions.add(id)?;
-        }
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
@@ -968,14 +911,6 @@ mod tests {
     use crate::identity::ProcessIdentity;
     use crate::test_process::OwnedChild;
     use crate::tracker::EventCreation;
-
-    /// The pids of the processes running now, in a list with room for every process macOS
-    /// runs.
-    fn listing_now() -> Vec<i32> {
-        let mut listing = processes::pid_list(processes::process_limit().unwrap());
-        processes::list_pids(&mut listing).unwrap();
-        listing
-    }
 
     /// A collector with no SMC or `IOReport`, as CI's virtual machine has, that looks for new
     /// processes at every fork.
@@ -1470,20 +1405,20 @@ mod tests {
     fn slow_sensors_delay_no_reading_of_a_process_or_a_coalition() {
         // Goal: each counter is read close to the tick's clock however long the SMC takes, since
         // a counter read late holds work of the next second and its rate is wrong in both.
-        // Method: have the SMC note the CPU time this process and its coalition have used and
-        // answer only once both have used more, then check the tick read neither past the note.
+        // Method: have the SMC note the CPU time this process and the kernel's coalition have used
+        // and answer only once both have used more, then check the tick read neither past the note.
         let timebase = Timebase::read().unwrap();
         let own_pid = processes::own_pid().unwrap();
-        let own_coalition = coalitions::coalition_of(own_pid).unwrap().unwrap();
+        let kernel_coalition = coalitions::coalition_of(1).unwrap().unwrap();
         let used_ns = move || {
             let own = processes::read_usage(timebase, own_pid).unwrap().unwrap();
             let mut coalitions = Coalitions::new(timebase, 1);
-            coalitions.add(own_coalition).unwrap();
-            coalitions.read().unwrap();
+            coalitions.read([kernel_coalition].into_iter()).unwrap();
             [own.user_ns + own.system_ns, coalitions.readings[0].cpu_ns]
         };
         let noted = Rc::new(Cell::new([0; 2]));
-        let mut collector = collector_now();
+        let (mut collector, _) = Collector::new_with_identity(timebase).unwrap();
+        collector.ioreport = None;
         collector.smc = Some(crate::smc::tests::m5_pro_smc({
             let noted = Rc::clone(&noted);
             move || {
@@ -1510,7 +1445,7 @@ mod tests {
             .coalitions
             .readings
             .iter()
-            .find(|coalition| coalition.id == own_coalition)
+            .find(|coalition| coalition.id == kernel_coalition)
             .unwrap();
         assert!(own.usage.user_ns + own.usage.system_ns <= own_ns);
         assert!(coalition.cpu_ns <= coalition_ns);
@@ -1538,8 +1473,7 @@ mod tests {
         // records every other source.
         // Method: start a collector, leave out its SMC and IOReport as `new` does where they
         // fail to open, and read a tick.
-        let timebase = Timebase::read().unwrap();
-        let mut collector = Collector::new(timebase, Duration::ZERO).unwrap();
+        let (mut collector, _) = Collector::new_with_identity(Timebase::read().unwrap()).unwrap();
         collector.smc = None;
         collector.ioreport = None;
 
@@ -1586,123 +1520,6 @@ mod tests {
         assert_eq!(
             0,
             read_counts_added(&mut counts_previous, counts).dropped_starts
-        );
-    }
-
-    #[test]
-    fn reads_the_coalition_a_start_names() {
-        // Goal: a tick reads the coalition of each process it saw start.
-        // Method: read the coalitions of a tick whose one event is a start in launchd's
-        // coalition, with nothing listed and no start dropped.
-        let timebase = Timebase::read().unwrap();
-        let launchd = coalitions::coalition_of(1).unwrap().unwrap();
-        let start = Event::Start {
-            pid: 1,
-            coalition: Some(launchd),
-        };
-        let mut coalitions = Coalitions::new(timebase, 1);
-
-        read_coalitions(&[start], 0, &mut Vec::new(), &mut coalitions).unwrap();
-
-        let readings = &coalitions.readings;
-        assert_eq!(
-            vec![launchd],
-            readings
-                .iter()
-                .map(|coalition| coalition.id)
-                .collect::<Vec<_>>()
-        );
-    }
-
-    #[test]
-    fn reads_no_listed_coalition_after_a_tick_that_dropped_no_start() {
-        // Goal: a tick that dropped no start reads only the coalitions its starts name, never
-        // those of every process listed.
-        // Method: read the coalitions of a tick with every process listed, no event, and no
-        // start dropped.
-        let timebase = Timebase::read().unwrap();
-        let mut listing = listing_now();
-        let mut coalitions = Coalitions::new(timebase, listing.capacity());
-
-        read_coalitions(&[], 0, &mut listing, &mut coalitions).unwrap();
-
-        assert!(coalitions.readings.is_empty());
-    }
-
-    #[test]
-    fn reads_every_listed_coalition_after_a_tick_that_dropped_a_start() {
-        // Goal: a start dropped from a full event list takes its coalition with it, so the tick
-        // that dropped it adds the coalition of every process listed.
-        // Method: read the coalitions of a tick with every process listed, no event, and one
-        // start dropped. launchd's coalition holds only launchd and the kernel, so no start
-        // names it.
-        let timebase = Timebase::read().unwrap();
-        let mut listing = listing_now();
-        let mut coalitions = Coalitions::new(timebase, listing.capacity());
-
-        read_coalitions(&[], 1, &mut listing, &mut coalitions).unwrap();
-
-        let launchd = coalitions::coalition_of(1).unwrap().unwrap();
-        let readings = &coalitions.readings;
-        assert!(readings.iter().any(|coalition| coalition.id == launchd));
-    }
-
-    #[test]
-    fn a_dropped_start_after_the_sweep_listing_recovers_its_coalition() {
-        // Goal: a poll can find a new coalition after the tick listed its processes and
-        // lose the start to a full event list. The coalition still reaches this tick.
-        // Method: leave launchd out of the old listing and give recovery no retained start.
-        let timebase = Timebase::read().unwrap();
-        let mut listing = processes::pid_list(processes::process_limit().unwrap());
-        listing.push(std::process::id().cast_signed());
-        let mut coalitions = Coalitions::new(timebase, listing.capacity());
-        let launchd = coalitions::coalition_of(1).unwrap().unwrap();
-
-        read_coalitions(&[], 1, &mut listing, &mut coalitions).unwrap();
-
-        assert!(listing.contains(&1));
-        assert!(
-            coalitions
-                .readings
-                .iter()
-                .any(|reading| reading.id == launchd)
-        );
-    }
-
-    #[test]
-    fn reconciles_a_coalition_from_a_start_the_tracker_actually_dropped() {
-        // Goal: a tick recovers a coalition whose Start the tracker could not retain.
-        // Method: start without watches so the two listed processes are new to the tracker.
-        // Drop launchd's Start, then read a collector with an empty coalition store.
-        let timebase = Timebase::read().unwrap();
-        let mut collector = Collector::new(timebase, Duration::from_hours(1)).unwrap();
-        collector.smc = None;
-        collector.ioreport = None;
-        collector.coalitions = Coalitions::new(timebase, collector.coalition_limit);
-        let own = std::process::id().cast_signed();
-        let launchd = coalitions::coalition_of(1).unwrap().unwrap();
-        {
-            let mut tracking = collector.follower.acquire().unwrap();
-            let tracker = &mut tracking.tracker;
-            *tracker = crate::tracker::tests::tracker_with_event_capacity(1);
-            collector.counts_previous = tracker.counts();
-            tracker.observe(&[], &mut Meter::default()).unwrap();
-            tracker.observe(&[own, 1], &mut Meter::default()).unwrap();
-        }
-
-        collector.read(&mut Meter::default()).unwrap();
-
-        assert!(collector.counts_tick().dropped_starts > 0);
-        assert_eq!(1, collector.events().len());
-        assert!(matches!(collector.events()[0], Event::Start { pid, .. } if pid == own));
-        assert!(!collector.events().iter().any(|event| matches!(event,
-            Event::Start { coalition: Some(id), .. } if *id == launchd)));
-        assert!(
-            collector
-                .coalitions
-                .readings
-                .iter()
-                .any(|reading| reading.id == launchd)
         );
     }
 }

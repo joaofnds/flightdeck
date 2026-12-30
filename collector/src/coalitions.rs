@@ -9,13 +9,12 @@ use crate::push_without_growing;
 
 pub(crate) mod programs;
 
+/// The totals of the coalitions a tick needs.
 pub struct Coalitions {
     timebase: Timebase,
-    /// The most coalitions the list holds.
+    /// The most coalitions a tick reads.
     coalition_limit: usize,
-    /// The coalitions to read, sorted, with each id once. A coalition leaves once a read finds
-    /// no process in it.
-    ids: Vec<u64>,
+    /// The last read's, in order of id.
     pub readings: Vec<Coalition>,
 }
 
@@ -33,15 +32,6 @@ pub struct Coalition {
     pub energy_nj: u64,
     /// The part of `cpu_ns` spent on the Mac's fastest cores.
     pub fastest_ns: u64,
-}
-
-impl Coalition {
-    /// Returns whether a process still belongs to the coalition, which holds while fewer of its
-    /// tasks exited than started.
-    #[must_use]
-    pub fn holds_a_process(&self) -> bool {
-        self.tasks_exited < self.tasks_started
-    }
 }
 
 /// The first 184 bytes of `struct coalition_resource_usage`, which the call fills only up to
@@ -95,7 +85,7 @@ unsafe extern "C" {
 }
 
 impl Coalitions {
-    /// Holds at most `coalition_limit` coalitions, with room for them taken once here.
+    /// Reads at most `coalition_limit` coalitions a tick, with room for them taken once here.
     #[must_use]
     pub fn new(timebase: Timebase, coalition_limit: usize) -> Self {
         assert!(coalition_limit > 0);
@@ -103,50 +93,19 @@ impl Coalitions {
         Self {
             timebase,
             coalition_limit,
-            ids: Vec::with_capacity(coalition_limit),
             readings: Vec::with_capacity(coalition_limit),
         }
     }
 
-    /// Adds the coalition `id` unless it holds it already. A coalition past the limit is an
-    /// error, and the list does not grow.
-    pub fn add(&mut self, id: u64) -> io::Result<()> {
-        let capacity = self.ids.capacity();
-        assert!(self.ids.len() <= self.coalition_limit);
-        assert!(self.coalition_limit <= capacity);
-        let Err(position) = self.ids.binary_search(&id) else {
-            return Ok(());
-        };
-
-        if self.ids.len() < self.coalition_limit {
-            self.ids.insert(position, id);
-            // The ids stay sorted, with each id once.
-            if position > 0 {
-                assert!(self.ids[position - 1] < id);
-            }
-            if position + 1 < self.ids.len() {
-                assert!(id < self.ids[position + 1]);
-            }
-            assert_eq!(capacity, self.ids.capacity());
-            Ok(())
-        } else {
-            Err(io::Error::new(
-                io::ErrorKind::QuotaExceeded,
-                format!(
-                    "the coalitions reached the limit of {}",
-                    self.coalition_limit
-                ),
-            ))
-        }
-    }
-
-    pub fn read(&mut self) -> io::Result<()> {
-        assert!(self.ids.len() <= self.coalition_limit);
-        assert!(self.coalition_limit <= self.readings.capacity());
-        assert!(self.ids.windows(2).all(|pair| pair[0] < pair[1]));
+    /// Reads each coalition of `ids`, which rise. One macOS no longer has gives no reading, and one
+    /// past the limit is an error.
+    pub(crate) fn read(&mut self, ids: impl Iterator<Item = u64>) -> io::Result<()> {
         self.readings.clear();
 
-        for &id in &self.ids {
+        for id in ids {
+            if let Some(last) = self.readings.last() {
+                assert!(last.id < id);
+            }
             let mut usage = CoalitionResourceUsage::default();
             let returned = unsafe {
                 coalition_info_resource_usage(
@@ -156,6 +115,15 @@ impl Coalitions {
                 )
             };
             if read_returned(returned, io::Error::last_os_error())? {
+                if self.readings.len() == self.coalition_limit {
+                    return Err(io::Error::new(
+                        io::ErrorKind::QuotaExceeded,
+                        format!(
+                            "the coalitions reached the limit of {}",
+                            self.coalition_limit
+                        ),
+                    ));
+                }
                 let coalition = Coalition {
                     id,
                     tasks_started: usage.tasks_started,
@@ -173,31 +141,9 @@ impl Coalitions {
             }
         }
 
-        read_retain(&mut self.ids, &self.readings);
-
         assert!(self.readings.len() <= self.coalition_limit);
         Ok(())
     }
-}
-
-/// Keeps among `ids` each coalition whose reading in `readings` holds a process. `readings`
-/// holds a reading for each coalition macOS still has, in the order of `ids`.
-///
-/// A coalition with no process left stays readable for minutes at least, so holding it would
-/// fill the list over a long run. Its last reading is in `readings`, and a start that names it
-/// again adds it back.
-fn read_retain(ids: &mut Vec<u64>, readings: &[Coalition]) {
-    assert!(readings.len() <= ids.len());
-
-    let mut unmatched = readings.iter().peekable();
-    ids.retain(|&id| {
-        unmatched
-            .next_if(|coalition| coalition.id == id)
-            .is_some_and(Coalition::holds_a_process)
-    });
-
-    assert!(unmatched.next().is_none());
-    assert!(ids.len() <= readings.len());
 }
 
 /// Reads what a `coalition_info_resource_usage` `returned`, and the `error` it set where it
@@ -275,21 +221,6 @@ mod tests {
 
     const COALITION_LIMIT: usize = 16;
 
-    /// A reading with every count at zero, for a test to fill the counts it needs.
-    const READING: Coalition = Coalition {
-        id: 1,
-        tasks_started: 0,
-        tasks_exited: 0,
-        cpu_ns: 0,
-        interrupt_wakeups: 0,
-        idle_wakeups: 0,
-        disk_read_bytes: 0,
-        disk_written_bytes: 0,
-        gpu_ns: 0,
-        energy_nj: 0,
-        fastest_ns: 0,
-    };
-
     fn own_coalition() -> u64 {
         coalition_of(std::process::id().cast_signed())
             .unwrap()
@@ -303,13 +234,12 @@ mod tests {
         // and sleep before the second read, since the coalition takes in a running thread's time
         // only when the thread blocks or its 10 ms time slice ends.
         let mut coalitions = Coalitions::new(Timebase::read().unwrap(), COALITION_LIMIT);
-        coalitions.add(own_coalition()).unwrap();
-        coalitions.read().unwrap();
+        coalitions.read([own_coalition()].into_iter()).unwrap();
         let before = coalitions.readings[0];
 
         spin_on_this_thread_for(Duration::from_millis(50));
         std::thread::sleep(Duration::from_millis(1));
-        coalitions.read().unwrap();
+        coalitions.read([own_coalition()].into_iter()).unwrap();
 
         let after = coalitions.readings[0];
         assert!(
@@ -321,135 +251,47 @@ mod tests {
     }
 
     #[test]
-    fn reads_each_coalition_once_however_many_processes_it_holds() {
-        // Goal: a coalition added twice, as two of its processes would add it, is read once.
-        // Method: add this process's coalition twice, and read every coalition.
-        let mut coalitions = Coalitions::new(Timebase::read().unwrap(), COALITION_LIMIT);
-        coalitions.add(own_coalition()).unwrap();
-        coalitions.add(own_coalition()).unwrap();
-
-        coalitions.read().unwrap();
-
-        assert_eq!(1, coalitions.readings.len());
-    }
-
-    #[test]
     fn refuses_a_coalition_past_its_limit_without_growing() {
         // Goal: a coalition past the limit is an error, and the list keeps the room it was given.
-        // Method: fill a set with room for one coalition, then add a second.
+        // Method: read two coalitions with room for one.
+        let mut ids = [coalition_of(1).unwrap().unwrap(), own_coalition()];
+        ids.sort_unstable();
         let mut coalitions = Coalitions::new(Timebase::read().unwrap(), 1);
-        coalitions.add(1).unwrap();
-        let capacity = coalitions.ids.capacity();
+        let capacity = coalitions.readings.capacity();
 
-        let added = coalitions.add(2);
+        let read = coalitions.read(ids.into_iter());
 
-        assert_eq!(io::ErrorKind::QuotaExceeded, added.unwrap_err().kind());
-        assert_eq!(capacity, coalitions.ids.capacity());
+        assert_eq!(io::ErrorKind::QuotaExceeded, read.unwrap_err().kind());
+        assert_eq!(capacity, coalitions.readings.capacity());
     }
 
     #[test]
-    fn adds_a_coalition_it_holds_already_at_its_limit() {
-        // Goal: a full set still takes a coalition it holds, since holding it again takes no room.
-        // Method: fill a set with room for one coalition, then add that one again.
-        let mut coalitions = Coalitions::new(Timebase::read().unwrap(), 1);
-        coalitions.add(1).unwrap();
+    fn a_coalition_macos_does_not_have_gives_no_reading() {
+        // Goal: a coalition macOS dropped since it was named ends no run and leaves no reading.
+        // Method: read coalition 0, which macOS reports with ESRCH, and then this process's.
+        let mut coalitions = Coalitions::new(Timebase::read().unwrap(), COALITION_LIMIT);
 
-        let added = coalitions.add(1);
+        coalitions.read([0, own_coalition()].into_iter()).unwrap();
 
-        assert!(added.is_ok(), "{added:?}");
-    }
-
-    #[test]
-    fn finds_a_coalition_it_holds_whatever_order_the_coalitions_came_in() {
-        // Goal: a full set finds a coalition it holds after a lower one was added, since it
-        // keeps its ids sorted.
-        // Method: fill a set with room for two with 3 and then 1, and add 3 again.
-        let mut coalitions = Coalitions::new(Timebase::read().unwrap(), 2);
-        coalitions.add(3).unwrap();
-        coalitions.add(1).unwrap();
-
-        let added = coalitions.add(3);
-
-        assert!(added.is_ok(), "{added:?}");
-    }
-
-    #[test]
-    fn holds_a_process_until_every_task_it_started_exited() {
-        // Goal: a coalition holds a process while fewer of its tasks exited than started, and
-        // none once as many exited as started, which is how an ended app's coalition reads.
-        // Method: a reading with one task left, and the same reading once that task exited.
-        let running = Coalition {
-            tasks_started: 4,
-            tasks_exited: 3,
-            ..READING
+        let [own] = coalitions.readings[..] else {
+            panic!("{:?}", coalitions.readings);
         };
-        let ended = Coalition {
-            tasks_exited: 4,
-            ..running
-        };
-
-        assert!(running.holds_a_process());
-        assert!(!ended.holds_a_process());
-    }
-
-    #[test]
-    fn keeps_only_the_coalitions_read_holding_a_process() {
-        // Goal: after a read, the list keeps a coalition only while its reading holds a process,
-        // so neither one macOS no longer has nor one whose processes all exited stays.
-        // Method: keep from coalitions 1 to 4 with readings for 2 and 4, holding a process, and
-        // 3, holding none, as a read that found 1 gone would give.
-        let running = Coalition {
-            tasks_started: 1,
-            ..READING
-        };
-        let ended = Coalition {
-            id: 3,
-            tasks_started: 1,
-            tasks_exited: 1,
-            ..READING
-        };
-        let readings = [
-            Coalition { id: 2, ..running },
-            ended,
-            Coalition { id: 4, ..running },
-        ];
-        let mut ids = vec![1, 2, 3, 4];
-
-        read_retain(&mut ids, &readings);
-
-        assert_eq!(vec![2, 4], ids);
-    }
-
-    #[test]
-    fn drops_a_coalition_macos_does_not_have() {
-        // Goal: a coalition macOS no longer has leaves the list without a reading, since its last
-        // reading was taken while it had one.
-        // Method: fill a set with room for one with coalition 0, which macOS reports with ESRCH,
-        // read every coalition, and add this process's coalition in the room 0 held.
-        let mut coalitions = Coalitions::new(Timebase::read().unwrap(), 1);
-        coalitions.add(0).unwrap();
-
-        coalitions.read().unwrap();
-        let added = coalitions.add(own_coalition());
-
-        assert!(coalitions.readings.is_empty());
-        assert!(added.is_ok(), "{added:?}");
+        assert_eq!(own.id, own_coalition());
     }
 
     #[test]
     fn reports_a_coalition_read_failing_with_another_errno() {
         // Goal: a coalition read that fails with an errno other than ESRCH is that error, rather
-        // than the coalition leaving the list as if macOS no longer had it.
-        // Method: add this process's jetsam coalition, which is no resource coalition, so macOS
+        // than no reading, as if macOS no longer had the coalition.
+        // Method: read this process's jetsam coalition, which is no resource coalition, so macOS
         // refuses to read its resource usage with EINVAL.
         const COALITION_TYPE_JETSAM: usize = 1;
         let pid = std::process::id().cast_signed();
         let info = unsafe { processes::pid_info::<ProcPidcoalitioninfo>(pid) };
         let jetsam = info.unwrap().ok().unwrap().coalition_id[COALITION_TYPE_JETSAM];
         let mut coalitions = Coalitions::new(Timebase::read().unwrap(), COALITION_LIMIT);
-        coalitions.add(jetsam).unwrap();
 
-        let read = coalitions.read();
+        let read = coalitions.read([jetsam].into_iter());
 
         assert_eq!(Some(EINVAL), read.unwrap_err().raw_os_error());
     }
@@ -515,15 +357,14 @@ mod tests {
             let timebase = Timebase::read().unwrap();
             let pid = std::process::id().cast_signed();
             let mut coalitions = Coalitions::new(timebase, COALITION_LIMIT);
-            coalitions.add(own_coalition()).unwrap();
-            coalitions.read().unwrap();
+            coalitions.read([own_coalition()].into_iter()).unwrap();
             let before = coalitions.readings[0];
             let own_before = processes::read_usage(timebase, pid).unwrap().unwrap();
 
             spin_on_this_thread_for(Duration::from_millis(50));
 
             let own_after = processes::read_usage(timebase, pid).unwrap().unwrap();
-            coalitions.read().unwrap();
+            coalitions.read([own_coalition()].into_iter()).unwrap();
             let after = coalitions.readings[0];
             let own_nj = own_after.energy_nj - own_before.energy_nj;
             assert!(
