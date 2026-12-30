@@ -82,8 +82,10 @@ pub trait ListingProgram {
     fn stop(&mut self) -> Result<(), Error>;
 }
 
-/// Top sleeps this long between snapshots.
-pub const READ_INTERVAL_NS: u64 = 60_000_000_000;
+/// Top sleeps this long between snapshots, which `native::ARGUMENTS` gives it in seconds. It is
+/// two seconds over the minute the recorder's CPU is limited over, so no minute pays for two
+/// listings of one run.
+pub const READ_INTERVAL_NS: u64 = 62_000_000_000;
 
 /// How long a run may take, some thirty times what one takes on a quiet Mac.
 const RUN_NS_MAX: u64 = 10_000_000_000;
@@ -131,8 +133,8 @@ impl Footprints {
     }
 
     /// Takes what the run under way printed, or starts one for the processes `swept` was refused
-    /// where the last began a minute ago. A failure forgets the footprints held, so none stands for
-    /// longer than a minute and the run after it.
+    /// where the last began `READ_INTERVAL_NS` ago. A failure forgets the footprints held, so none
+    /// stands for longer than that and the run after it.
     pub fn refresh(&mut self, now_ns: u64, swept: &[IdentityObservation]) -> Result<(), Error> {
         let refreshed = match self.run {
             Run::Ended => self.refresh_ended(now_ns, swept),
@@ -363,7 +365,7 @@ impl Footprints {
             self.live_ns = cpu_ns;
             self.run = Run::Between(child);
         }
-        // Top sleeps from the moment it finishes, so count the next minute from here and a series
+        // Top sleeps from the moment it finishes, so count the next wait from here and a series
         // of any length stays on time.
         self.started_ns = Some(self.unfinished_ns);
         std::mem::swap(&mut self.asked, &mut self.held);

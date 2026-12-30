@@ -24,7 +24,8 @@ impl Workload {
     pub fn target(self, tick: u64) -> Option<u64> {
         match self {
             Self::Smoke => (tick == 9).then_some(300_000),
-            Self::Full => [68, 97, 126, 155, 184, 213]
+            // Between the memory listings, which take more in their second than a burst may.
+            Self::Full => [68, 97, 129, 155, 184, 213]
                 .iter()
                 .position(|&at| at == tick)
                 .map(|index| TARGETS[index]),

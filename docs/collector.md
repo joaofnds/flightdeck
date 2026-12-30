@@ -414,13 +414,15 @@ of 48 while Flightdeck named no program that did. A helper installed as root wou
 less, but it needs an administrator's password and leaves a part of Flightdeck running as root.
 `/usr/bin/top` already runs as root for any user. Starting it for each listing took 0.35 s of CPU
 per minute on an M5 Pro with some 700 processes (2026-12-29). The collector now starts one
-child for the whole run, which lists again each minute, so a run pays for one startup. Top sleeps
-a minute after it prints, so the collector counts each wait from the listing before it, and the
-drift never adds up. At shutdown the collector stops the child and waits briefly for its CPU
-total. If that total is missing, it cannot report the listing cost or subtract it to find the
-builder cost. A child whose collector was killed ends within about a minute, when it prints a
-listing nobody can read. The collector otherwise starts only the builder of hour and day
-files, from the seal thread, and the marker children at a run's start and end.
+child for the whole run, so a run pays for one startup. Top sleeps 62 seconds after it prints, two
+more than the minute the recorder's CPU is limited over, so no minute pays for two listings of one
+child. A minute may pay for the end of a child that failed and the start of the next. The collector
+counts each wait from the listing before it, and the drift never adds up. At shutdown the collector
+stops the child and waits briefly for its CPU total. If that total is missing, it cannot report the
+listing cost or subtract it to find the builder cost. A child whose collector was killed ends
+within about a minute, when it prints a listing nobody can read. The collector otherwise starts
+only the builder of hour and day files, from the seal thread, and the marker children at a run's
+start and end.
 
 **Sleep until a deadline or an event, and never poll.** Waiting in `kevent` on a timer and the
 process watches means the collector runs only when there is work. Following processes this way
@@ -559,9 +561,9 @@ the next. The rest of the recording continues.
 Without root, about a third of processes, those of other users such as `launchd` and
 `WindowServer`, refuse `proc_pid_rusage`. Their starts and exits still arrive through kqueue
 and their CPU time, energy, disk bytes and wakeups through coalition totals, which count for the
-App of the coalition's oldest process. Their memory comes from `top`, once a minute and rounded
-down as `top` prints it. Nothing gives their threads or page-ins, so those Apps have none. One
-coalition holds the kernel's own process and `launchd`, so `kernel_task` counts both.
+App of the coalition's oldest process. Their memory comes from `top`, about once a minute and
+rounded down as `top` prints it. Nothing gives their threads or page-ins, so those Apps have none.
+One coalition holds the kernel's own process and `launchd`, so `kernel_task` counts both.
 
 The retention period is one day unless set otherwise, in Settings or, for a collector run
 without the app, in `period` inside the recording, a file holding a whole number of seconds from

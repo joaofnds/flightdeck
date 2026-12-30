@@ -71,7 +71,7 @@ fn trial_of(
     missing_queries: u16,
     listings: &[ListingRead],
 ) -> Result<serde_json::Value, String> {
-    let bursts: Vec<_> = [68, 97, 126, 155, 184, 213]
+    let bursts: Vec<_> = [68, 97, 129, 155, 184, 213]
         .into_iter()
         .zip(super::TARGETS)
         .map(|(tick, events)| ((tick - 1) * SECOND, tick * SECOND, events))

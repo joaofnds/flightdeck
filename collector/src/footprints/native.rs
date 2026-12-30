@@ -12,12 +12,12 @@ const PATH: &CStr = c"/usr/bin/top";
 /// Zero listings asks for a series without an end, since starting top costs more than a listing.
 /// `-F` leaves out what the shared libraries take, which nothing here reads and which adds a tenth
 /// to a start.
-const ARGUMENTS: [&CStr; 10] = [
+pub(super) const ARGUMENTS: [&CStr; 10] = [
     PATH,
     c"-l",
     c"0",
     c"-s",
-    c"60",
+    c"62",
     c"-F",
     c"-o",
     c"pid",

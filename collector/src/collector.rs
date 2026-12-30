@@ -512,7 +512,7 @@ impl Collector {
         Ok(())
     }
 
-    /// Lists the footprints of the processes the tick was refused, once a minute. It follows
+    /// Lists the footprints of the processes the tick was refused, about once a minute. It follows
     /// `read`, whose sweep says which processes they are.
     pub fn read_footprints(&mut self, continuous_ns: u64, meter: &mut Meter) -> io::Result<()> {
         if let Some(footprints) = &mut self.footprints {

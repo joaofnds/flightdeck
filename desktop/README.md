@@ -728,7 +728,7 @@ native scan against that child for 915 modeled process identities, replacing
 the discovery and scheduling cost of 915 real processes and the storage cost
 of more diverse paths. The ordinary recorder still sees native activity.
 
-At ticks 68, 97, 126, 155, 184 and 213, the tracker fills the current interval
+At ticks 68, 97, 129, 155, 184 and 213, the tracker fills the current interval
 to 100k, 200k, 300k, 300k, 200k and 100k events, respectively. Starts, execs
 and exits already seen count toward each target. The remaining events use
 synthetic identities, without spawning processes. The driver waits for
@@ -741,7 +741,9 @@ Both private histories are saved in the second after each wall minute, so
 a burst there costs more than the same burst elsewhere. The first burst
 meets a save when the command starts 54 seconds into a minute, and the
 last when it starts 29 seconds in. Start one run at each before calling
-the 100k bursts passed.
+the 100k bursts passed. No burst meets a memory listing, which `top` makes about
+every 63 seconds and which takes 65 to 100 ms by itself, more than the 50 ms a
+100k burst may take in all. In use, about one burst in 60 meets one.
 
 A successful command means the measurement completed. Check `result.verdict`
 for the [CPU budget](../docs/implementation-plan.md#recording-cpu). A

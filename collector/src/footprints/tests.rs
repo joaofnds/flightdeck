@@ -9,6 +9,8 @@ use crate::identity::{IdentityUnavailable, ProcessIdentity};
 
 const PROCESS_LIMIT: usize = 6;
 const SECOND_NS: u64 = 1_000_000_000;
+/// The second the program may list again, where the wait for it began at second zero.
+const NEXT_LISTING: u64 = READ_INTERVAL_NS / SECOND_NS;
 
 /// What the program prints above its rows.
 const HEADING: &str = "\
@@ -188,7 +190,7 @@ fn a_second_listing_updates_only_the_process_seen_before_it() {
     mac.refresh(1, &first).unwrap();
     assert_eq!(mac.footprint(&first[1]), Some(1 << 30));
 
-    for second in 2..60 {
+    for second in 2..NEXT_LISTING {
         mac.refresh(second, &first).unwrap();
     }
     let later = [refused_as(1, 4, 1), refused(2), refused_as(3, 3, 2)];
@@ -196,7 +198,7 @@ fn a_second_listing_updates_only_the_process_seen_before_it() {
         b"Processes: 3 total, 3 sleeping\nPID MEM TIME\n\
         3 6M- 00:00.41\n2 2G+ 00:00.12\n1 9M+ 00:00.02\n",
     );
-    mac.refresh(61, &later).unwrap();
+    mac.refresh(NEXT_LISTING + 1, &later).unwrap();
 
     assert_eq!(
         later.map(|p| mac.footprint(&p)),
@@ -221,7 +223,7 @@ fn a_truncated_update_expires_and_a_new_child_can_publish() {
     let swept = [refused(9)];
     let frame = "Processes: 2 total, 2 sleeping\nPID MEM TIME\n9 1G 00:11.00\n3 7M 00:00.20\n";
     mac.prints(frame, None);
-    for second in 0..60 {
+    for second in 0..NEXT_LISTING {
         mac.refresh(second, &swept).unwrap();
     }
     mac.program
@@ -229,14 +231,14 @@ fn a_truncated_update_expires_and_a_new_child_can_publish() {
         .borrow_mut()
         .printed
         .extend(b"Processes: 2 total, 2 sleeping\nPID MEM TIME\n9 2G+ 00:12.00\n3 7");
-    mac.refresh(60, &swept).unwrap();
+    mac.refresh(NEXT_LISTING, &swept).unwrap();
     assert_eq!(mac.footprint(&swept[0]), Some(1 << 30));
     mac.program.0.borrow_mut().running.as_mut().unwrap().status = Some(0);
-    assert_eq!(mac.refresh(61, &swept), Err(Error::Layout));
+    assert_eq!(mac.refresh(NEXT_LISTING + 1, &swept), Err(Error::Layout));
     assert_eq!(mac.footprint(&swept[0]), None);
     mac.lists("9  3G\n");
-    mac.refresh(120, &swept).unwrap();
-    mac.refresh(121, &swept).unwrap();
+    mac.refresh(2 * NEXT_LISTING, &swept).unwrap();
+    mac.refresh(2 * NEXT_LISTING + 1, &swept).unwrap();
     assert_eq!(mac.footprint(&swept[0]), Some(3 << 30));
 }
 
@@ -250,16 +252,19 @@ fn a_delayed_sweep_cannot_claim_an_earlier_listing() {
     mac.refresh(1, &[refused(9)]).unwrap();
     mac.program.0.borrow_mut().printed.extend(frame.as_bytes());
     let replacement = refused_as(9, 99, 1);
-    assert_eq!(mac.refresh(61, &[replacement]), Err(Error::TimedOut));
+    assert_eq!(
+        mac.refresh(NEXT_LISTING + 1, &[replacement]),
+        Err(Error::TimedOut)
+    );
     assert_eq!(mac.footprint(&replacement), None);
     assert_eq!(mac.stops(), 1);
 }
 
 #[test]
-fn one_program_lists_every_minute_however_far_its_listings_drift() {
+fn one_program_keeps_listing_however_far_its_listings_drift() {
     // Goal: the program's sleep after each listing never adds up to a restart.
-    // Method: finish thirty listings 61 seconds apart, half a minute of drift in all, and refresh
-    // every second.
+    // Method: finish each of thirty listings a second after its wait ends, half a minute of drift
+    // in all, and refresh every second.
     let mut mac = Mac::new();
     let process = refused(9);
     mac.prints("", None);
@@ -267,7 +272,7 @@ fn one_program_lists_every_minute_however_far_its_listings_drift() {
     let mut second = 1;
 
     for listing in 1..=30 {
-        while second < 1 + (listing - 1) * 61 {
+        while second < 1 + (listing - 1) * (NEXT_LISTING + 1) {
             mac.refresh(second, &[process]).unwrap();
             second += 1;
         }
@@ -288,26 +293,26 @@ fn one_program_lists_every_minute_however_far_its_listings_drift() {
 
 #[test]
 fn a_listing_finished_when_first_looked_for_starts_the_next_wait() {
-    // Goal: a listing no refresh ever found unfinished still moves the wait on by a minute.
+    // Goal: a listing no refresh ever found unfinished still moves the wait on.
     // Method: finish one listing at the second it is due, refresh past it, and list again.
     let mut mac = Mac::new();
     let process = refused(9);
     let header = HEADING.replace("1 total", "2 total");
     mac.prints(&format!("{header}9 1G 00:01.00\n3 7M 00:00.20\n"), None);
-    for second in 0..60 {
+    for second in 0..NEXT_LISTING {
         mac.refresh(second, &[process]).unwrap();
     }
 
     for (due, listed) in [
-        (60, "9 2G 00:01.00\n3 7M 00:00.30\n"),
-        (120, "9 3G 00:01.00\n3 7M 00:00.40\n"),
+        (NEXT_LISTING, "9 2G 00:01.00\n3 7M 00:00.30\n"),
+        (2 * NEXT_LISTING, "9 3G 00:01.00\n3 7M 00:00.40\n"),
     ] {
         mac.program
             .0
             .borrow_mut()
             .printed
             .extend(format!("{header}{listed}").bytes());
-        for second in due..due + 60 {
+        for second in due..due + NEXT_LISTING {
             mac.refresh(second, &[process]).unwrap();
         }
     }
@@ -321,7 +326,7 @@ fn a_sweep_taken_once_the_program_may_list_again_cannot_claim_its_listing() {
     // Goal: the wait for the next listing counts from before the last one was finished, since the
     // program may have finished it at any moment between two refreshes.
     // Method: find a listing unfinished at one second and finished at the next, then give its pid
-    // to another process a minute after the first of the two.
+    // to another process as the wait from the first of the two ends.
     let mut mac = Mac::new();
     let listed = b"Processes: 2 total, 2 sleeping\nPID MEM TIME\n9 1G 00:01.00\n3 7M 00:00.20\n";
     mac.prints("", None);
@@ -329,14 +334,15 @@ fn a_sweep_taken_once_the_program_may_list_again_cannot_claim_its_listing() {
         mac.refresh(second, &[refused(9)]).unwrap();
     }
     mac.program.0.borrow_mut().printed.extend(listed);
-    for second in 4..63 {
+    let ended = 3 + NEXT_LISTING;
+    for second in 4..ended {
         mac.refresh(second, &[refused(9)]).unwrap();
     }
     let successor = refused_as(9, 99, 1);
 
-    mac.refresh(63, &[successor]).unwrap();
+    mac.refresh(ended, &[successor]).unwrap();
     mac.program.0.borrow_mut().printed.extend(listed);
-    mac.refresh(64, &[successor]).unwrap();
+    mac.refresh(ended + 1, &[successor]).unwrap();
 
     assert_eq!(mac.footprint(&refused(9)), Some(1 << 30));
     assert_eq!(mac.footprint(&successor), None);
@@ -368,7 +374,7 @@ fn the_cpu_trial_names_the_listing_until_it_is_reaped() {
 #[test]
 fn the_cpu_trial_finds_a_listing_at_rest_only_until_its_next_list_is_near() {
     // Goal: no burst is freed of a listing's CPU while the listing may be at work.
-    // Method: the first list is whole at second one, and the next is due 60 seconds after zero.
+    // Method: the first list is whole at second one, and the next is due a wait after second zero.
     let mut mac = Mac::new();
     mac.prints(
         "Processes: 2 total, 2 sleeping\nPID MEM TIME\n9 1G 00:11.00\n3 7M 00:00.20\n",
@@ -376,7 +382,7 @@ fn the_cpu_trial_finds_a_listing_at_rest_only_until_its_next_list_is_near() {
     );
     let mut resting = Vec::new();
 
-    for second in 0..60 {
+    for second in 0..NEXT_LISTING {
         mac.refresh(second, &[refused(9)]).unwrap();
         let children = crate::benchmark::children_at_cut(Some(&mac.footprints)).unwrap();
         if matches!(
@@ -387,7 +393,10 @@ fn the_cpu_trial_finds_a_listing_at_rest_only_until_its_next_list_is_near() {
         }
     }
 
-    assert_eq!(resting, Vec::from_iter(1..55));
+    assert_eq!(
+        resting,
+        Vec::from_iter(1..NEXT_LISTING - LEAD_NS / SECOND_NS)
+    );
 }
 
 #[test]
@@ -450,11 +459,11 @@ fn gives_a_refused_process_the_memory_the_program_listed_for_it() {
 }
 
 #[test]
-fn starts_the_program_once_a_minute_and_only_for_refused_processes() {
-    // Goal: the program's cost is bounded to one run a minute, and there is none on a Mac that
-    // refuses no process. The footprints of the minute before stand until the next are read.
-    // Method: refresh with a process that answers, then every second of two minutes with one
-    // that does not, whose memory grows.
+fn starts_the_program_once_a_wait_and_only_for_refused_processes() {
+    // Goal: the program's cost is bounded to one run a wait, and there is none on a Mac that
+    // refuses no process. The footprints of the run before stand until the next are read.
+    // Method: refresh with a process that answers, then every second of two waits with one that
+    // does not, whose memory grows.
     let mut mac = Mac::new();
     let answers = IdentityObservation {
         usage: UsageAvailability::Measured,
@@ -465,16 +474,16 @@ fn starts_the_program_once_a_minute_and_only_for_refused_processes() {
 
     mac.refresh(0, &[answers]).unwrap();
     let without_refused = mac.starts();
-    for second in 1..=60 {
+    for second in 1..=NEXT_LISTING {
         mac.refresh(second, &[refused(9)]).unwrap();
     }
-    let first_minute = (mac.starts(), mac.footprint(&refused(9)));
-    mac.refresh(61, &[refused(9)]).unwrap();
+    let first_run = (mac.starts(), mac.footprint(&refused(9)));
+    mac.refresh(NEXT_LISTING + 1, &[refused(9)]).unwrap();
     let next_run = (mac.starts(), mac.footprint(&refused(9)));
-    mac.refresh(62, &[refused(9)]).unwrap();
+    mac.refresh(NEXT_LISTING + 2, &[refused(9)]).unwrap();
 
     assert_eq!(without_refused, 0);
-    assert_eq!(first_minute, (1, Some(1 << 30)));
+    assert_eq!(first_run, (1, Some(1 << 30)));
     assert_eq!(next_run, (2, Some(1 << 30)));
     assert_eq!(mac.footprint(&refused(9)), Some(2 << 30));
 }
@@ -510,8 +519,8 @@ fn a_lost_wait_never_supplies_the_floor_for_the_next_child() {
     mac.program.0.borrow_mut().wait_error = Some(Error::Wait(Some(ECHILD)));
     assert_eq!(mac.refresh(2, &swept), Err(Error::Wait(Some(ECHILD))));
     assert_eq!(mac.footprints.live_ns(), 0);
-    mac.refresh(60, &swept).unwrap();
-    mac.refresh(61, &swept).unwrap();
+    mac.refresh(NEXT_LISTING, &swept).unwrap();
+    mac.refresh(NEXT_LISTING + 1, &swept).unwrap();
     assert_eq!(mac.footprint(&swept[0]), Some(2 << 30));
     mac.footprints.finish().unwrap();
     assert!(!mac.footprints.cpu_settled());
@@ -523,24 +532,25 @@ fn the_last_sweep_before_a_listing_can_name_a_new_process() {
     let mut mac = Mac::new();
     let header = HEADING.replace("1 total", "2 total");
     mac.prints(&format!("{header}9 1G 00:01.00\n3 7M 00:00.20\n"), None);
-    for second in 0..59 {
+    for second in 0..NEXT_LISTING - 1 {
         mac.refresh(second, &[refused(9)]).unwrap();
     }
     let later = refused_as(9, 20, 2);
-    mac.refresh(59, &[later]).unwrap();
+    mac.refresh(NEXT_LISTING - 1, &[later]).unwrap();
     mac.program
         .0
         .borrow_mut()
         .printed
         .extend(format!("{header}9 4M- 00:02.00\n").bytes());
-    mac.refresh(60, &[later]).unwrap();
+    mac.refresh(NEXT_LISTING, &[later]).unwrap();
     assert_eq!(mac.footprint(&later), None);
     mac.program
         .0
         .borrow_mut()
         .printed
         .extend(b"3 7M 00:00.25\n");
-    assert_eq!(allocator_calls_in(|| mac.refresh(61, &[later]).unwrap()), 0);
+    let calls = allocator_calls_in(|| mac.refresh(NEXT_LISTING + 1, &[later]).unwrap());
+    assert_eq!(calls, 0);
     assert_eq!(mac.footprint(&later), Some(4 << 20));
     assert!(!mac.footprints.cpu_settled());
     mac.footprints.finish().unwrap();
@@ -600,9 +610,9 @@ fn refuses_a_listing_laid_out_another_way() {
         mac.refresh(0, &[refused(9)]).unwrap();
         mac.refresh(1, &[refused(9)]).unwrap();
         assert_eq!(mac.footprint(&refused(9)), Some(1 << 30));
-        mac.refresh(60, &[refused(9)]).unwrap();
+        mac.refresh(NEXT_LISTING, &[refused(9)]).unwrap();
 
-        let result = mac.refresh(61, &[refused(9)]);
+        let result = mac.refresh(NEXT_LISTING + 1, &[refused(9)]);
 
         assert_eq!(result, Err(Error::Layout), "{listing}");
         assert_eq!(mac.footprint(&refused(9)), None, "{listing}");
@@ -611,11 +621,11 @@ fn refuses_a_listing_laid_out_another_way() {
 }
 
 #[test]
-fn a_program_that_fails_gives_no_memory_and_runs_again_a_minute_later() {
+fn a_program_that_fails_gives_no_memory_and_runs_again_a_wait_later() {
     // Goal: a run that cannot start, or that ends with an error, forgets the memory held and
-    // leaves the next minute's run to recover it.
-    // Method: end a run with status 256 after printing a listing, let the run a minute later find
-    // no program, and let the one after that list again.
+    // leaves the next run to recover it.
+    // Method: end a run with status 256 after printing a listing, let the run a wait later find no
+    // program, and let the one after that list again.
     let mut mac = Mac::new();
     let process = refused(9);
     mac.prints(&format!("{HEADING}9  1G\n"), Some(256));
@@ -623,12 +633,12 @@ fn a_program_that_fails_gives_no_memory_and_runs_again_a_minute_later() {
 
     let ended = mac.refresh(1, &[process]);
     let after_end = mac.footprint(&process);
-    let missing = mac.refresh(60, &[process]);
+    let missing = mac.refresh(NEXT_LISTING, &[process]);
     mac.lists("9  2G\n");
-    mac.refresh(61, &[process]).unwrap();
+    mac.refresh(NEXT_LISTING + 1, &[process]).unwrap();
     let too_early = mac.starts();
-    mac.refresh(120, &[process]).unwrap();
-    mac.refresh(121, &[process]).unwrap();
+    mac.refresh(2 * NEXT_LISTING, &[process]).unwrap();
+    mac.refresh(2 * NEXT_LISTING + 1, &[process]).unwrap();
 
     assert_eq!(ended, Err(Error::Ended(256)));
     assert_eq!(after_end, None);
@@ -641,7 +651,7 @@ fn a_program_that_fails_gives_no_memory_and_runs_again_a_minute_later() {
 #[test]
 fn stops_a_program_that_never_ends_and_starts_the_next_on_time() {
     // Goal: a run that hangs is stopped, and what it printed never reaches the next listing.
-    // Method: hang a run after half a row, refresh past its limit, and list a minute later.
+    // Method: hang a run after half a row, refresh past its limit, and list a wait later.
     let mut mac = Mac::new();
     let process = refused(9);
     mac.prints(&format!("{HEADING}9  1"), None);
@@ -657,8 +667,8 @@ fn stops_a_program_that_never_ends_and_starts_the_next_on_time() {
         .extend(b"2G\n8  3G\n".iter());
     mac.refresh(11, &[process]).unwrap();
     mac.lists("9  2G\n");
-    mac.refresh(60, &[process]).unwrap();
-    mac.refresh(61, &[process]).unwrap();
+    mac.refresh(NEXT_LISTING, &[process]).unwrap();
+    mac.refresh(NEXT_LISTING + 1, &[process]).unwrap();
 
     assert_eq!(before_limit, 0);
     assert_eq!(limit, Err(Error::TimedOut));
@@ -682,8 +692,8 @@ fn stops_a_program_that_prints_more_than_its_room() {
 
 #[test]
 fn lists_again_after_a_program_that_ended_past_its_room() {
-    // Goal: one listing too long costs one minute of footprints and not the rest of the run.
-    // Method: print a little past the room and end, then list as usual a minute later.
+    // Goal: one listing too long costs one wait of footprints and not the rest of the run.
+    // Method: print a little past the room and end, then list as usual a wait later.
     let mut mac = Mac::new();
     mac.prints(&"9  1G\n".repeat(720), Some(0));
     mac.lists("9  1G\n");
@@ -691,7 +701,7 @@ fn lists_again_after_a_program_that_ended_past_its_room() {
     mac.refresh(0, &swept).unwrap();
     assert_eq!(mac.refresh(1, &swept), Err(Error::TooLong));
 
-    for second in 60..63 {
+    for second in NEXT_LISTING..NEXT_LISTING + 3 {
         mac.refresh(second, &swept).unwrap();
     }
 
@@ -725,6 +735,24 @@ fn a_run_of_the_mac_s_own_program_lists_a_process_macos_refuses_and_allocates_no
     footprints.finish().unwrap();
     assert!(footprints.cpu_ns() > 0);
     assert_eq!(calls, 0);
+}
+
+#[test]
+fn the_program_sleeps_as_long_as_the_refreshes_wait_for() {
+    // Goal: the program lists when the refreshes expect it, since one that lists earlier or later
+    // is taken for a failure.
+    // Method: read the seconds it is told to sleep.
+    let seconds = native::ARGUMENTS
+        .iter()
+        .skip_while(|word| **word != c"-s")
+        .nth(1)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .parse::<u64>()
+        .unwrap();
+
+    assert_eq!(seconds, NEXT_LISTING);
 }
 
 #[test]

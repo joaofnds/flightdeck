@@ -296,7 +296,7 @@ its place until 0.8.19, which no page drew.
 <a id="coalition-memory"></a>
 **The memory of a coalition.** macOS totals no memory for a coalition, and gives the footprint of
 another user's process to root alone. Its own `top` runs as root for any user and prints every
-process's footprint, so once a minute the collector starts it and takes from its listing the
+process's footprint, so about once a minute the collector takes from its listing the
 processes macOS refused (`collector/src/footprints.rs`). A coalition that keeps a row holds the sum
 of its own processes' footprints as that listing gave them, in every second until the next one, so
 the reading is up to a minute and a few seconds old. `top` rounds each down to a whole kilobyte,
