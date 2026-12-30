@@ -11,6 +11,7 @@
 use std::cmp::Reverse;
 use std::io;
 use std::ops::Range;
+use std::rc::Rc;
 
 use super::Source;
 use super::lines::{LineShape, line_write};
@@ -24,6 +25,7 @@ use super::{
 };
 use crate::apps::KeyKind;
 use crate::bounds::{FACTS_BYTES_MAX, OWNERS_MAX, PROGRAM_TEXT_BYTES_MAX, PROGRAMS_MAX};
+use crate::build_process::{Pace, pace_keep};
 use crate::column::{ColumnFileWriter, FORM_NAMES, FORM_UNSIGNED, WriteAt};
 use crate::convert::{
     u16_from_usize, u32_from_u64, u32_from_usize, u64_from_usize, usize_from_u32, usize_from_u64,
@@ -467,6 +469,8 @@ impl Input for PeriodFile {
 /// bytes failed their checks, which it leaves out.
 struct Inputs<I: Input> {
     reader: I,
+    /// Where the build rests between two of its steps, each of which reads a column of an input.
+    pace: Option<Rc<Pace>>,
     unreadable: Option<io::ErrorKind>,
     /// A small minute column must pass to the last byte before it can affect the hour.
     pending: Vec<(usize, usize, AppSummary)>,
@@ -498,6 +502,8 @@ impl<I: Input> Inputs<I> {
     }
 
     fn reread<S: ReadAt + ?Sized>(&mut self, index: usize, source: &S) -> Result<(), Refusal> {
+        let rested = pace_keep(self.pace.as_deref());
+        self.noted(rested)?;
         let read = self.reader.reread(index, source);
         self.noted(read)
     }
@@ -807,6 +813,7 @@ impl<I: Input> PeriodBuilder<I> {
             counts: Counts::new(spans),
             input: Inputs {
                 reader: I::with_room(),
+                pace: None,
                 unreadable: None,
                 pending: Vec::with_capacity(if period == Period::Hour {
                     CHUNK_OWNERS * SPANS
@@ -854,6 +861,13 @@ impl<I: Input> PeriodBuilder<I> {
             codes: Vec::with_capacity(ROW_SPANS_MAX),
             columns_failed: 0,
         }
+    }
+
+    /// This builder, resting as `pace` asks.
+    #[must_use]
+    pub fn paced(mut self, pace: Option<Rc<Pace>>) -> Self {
+        self.input.pace = pace;
+        self
     }
 
     /// Builds the file of the period `name` names from sealed `sources` that stay unchanged

@@ -3,7 +3,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use super::harness::{
     Mac, Process, extension, files, names, period_set, read_seconds, recording_path, second_at,
 };
-use super::{Crash, Outcome, Recording, RecordingLock, StartRefusal, Step, no_steps};
+use super::{Build, Crash, Outcome, Recording, RecordingLock, StartRefusal, Step, no_steps};
 use crate::directory::tests::{Scratch, umask_permissive};
 use crate::names::{FileName, day_of_date, name_parse};
 use crate::period::{Period, PeriodFile};
@@ -14,6 +14,7 @@ mod capacity;
 mod event_expiry;
 mod exits;
 mod recovery;
+mod spanning_build;
 
 /// 2026-12-01 at 10:00 UTC.
 const MORNING: u64 = 1_796_119_200;
@@ -23,7 +24,7 @@ fn run(byte: u8) -> [u8; 16] {
 }
 
 /// Appends `count` seconds, `spacing` seconds apart, from tick `first`, to `process`.
-fn seconds(process: &mut Process, mac: &mut Mac, first: u64, count: u64, spacing: u64) {
+fn seconds(process: &mut Process<impl Build>, mac: &mut Mac, first: u64, count: u64, spacing: u64) {
     let mut second = Second::new();
     for tick in first..first + count {
         second_at(&mut second, mac, tick, 3);
@@ -928,8 +929,8 @@ fn a_period_that_does_not_read_deletes_nothing_and_is_reported() {
 
 #[test]
 fn a_start_builds_an_ended_hour_before_its_first_pass() {
-    // Goal: a process that exits within its first minute still leaves the hour files of ended
-    // hours (docs/recording-format.md, Recovery).
+    // Goal: a process builds the files of ended hours from its start, and not only from its first
+    // pass a minute later (docs/recording-format.md, Recovery).
     // Method: record two minutes of 10:00, stop as a crash would, and start at 11:03.
     let scratch = Scratch::new("start-build");
     let path = recording_path(&scratch.0);
@@ -1263,12 +1264,12 @@ struct FailingBuild {
     hour: u64,
 }
 
-impl super::Build for FailingBuild {
+impl Build for FailingBuild {
     fn build(
         &mut self,
         recording: &std::path::Path,
         request: &super::BuildRequest<'_>,
-    ) -> std::io::Result<crate::period::LeftOut> {
+    ) -> std::io::Result<Option<crate::period::LeftOut>> {
         if request.period == Period::Hour && request.name.start == self.hour {
             return Err(std::io::ErrorKind::PermissionDenied.into());
         }

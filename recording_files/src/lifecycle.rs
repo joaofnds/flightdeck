@@ -28,6 +28,8 @@ mod clock_tests;
 #[cfg(test)]
 pub(crate) mod harness;
 #[cfg(test)]
+mod held_build;
+#[cfg(test)]
 mod model_tests;
 #[cfg(test)]
 mod recovery_tests;
@@ -441,10 +443,26 @@ pub struct BuildRequest<'names> {
     pub output: &'names Name,
 }
 
-/// Builds one hour or day file: in production a builder process (`ChildBuild`), which exits
-/// after the build, and in a test the same build in the test's process.
+/// Builds one hour or day file at a time: in production a builder process (`ChildBuild`), which
+/// exits after the build, and in a test the same build in the test's process.
 pub trait Build {
-    fn build(&mut self, recording: &Path, request: &BuildRequest<'_>) -> io::Result<LeftOut>;
+    /// Starts the build of `request`, and gives what it left out where it ends in the call, or
+    /// `None` where it runs on and `ended` tells.
+    fn build(
+        &mut self,
+        recording: &Path,
+        request: &BuildRequest<'_>,
+    ) -> io::Result<Option<LeftOut>>;
+
+    /// How the build that ran on ended, or `None` while it runs.
+    fn ended(&mut self) -> Option<io::Result<LeftOut>> {
+        unreachable!("every build of this builder ends in its call")
+    }
+
+    /// Ends the build that runs on, and leaves its output to the caller to delete.
+    fn cancel(&mut self) {
+        unreachable!("every build of this builder ends in its call")
+    }
 }
 
 /// The build in this process, so a test runs a pass without the builder program.
@@ -453,7 +471,11 @@ pub struct InProcessBuild;
 
 #[cfg(any(test, feature = "fixtures"))]
 impl Build for InProcessBuild {
-    fn build(&mut self, recording: &Path, request: &BuildRequest<'_>) -> io::Result<LeftOut> {
+    fn build(
+        &mut self,
+        recording: &Path,
+        request: &BuildRequest<'_>,
+    ) -> io::Result<Option<LeftOut>> {
         let directory = recording.join(request.date.as_str());
         let inputs: Vec<PathBuf> = request
             .inputs
@@ -467,7 +489,9 @@ impl Build for InProcessBuild {
             request.name,
             request.inputs_past_bound,
             &output,
+            None,
         )
+        .map(Some)
     }
 }
 

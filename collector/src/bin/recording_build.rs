@@ -1,23 +1,29 @@
 //! Builds one hour or day file and exits (docs/recording-format.md, What the recording process
 //! allocates), so the recording process never holds a builder's room.
 //!
-//! `recording_build --period hour|day --start N --stamp N --build HEX --inputs-past-bound N
-//! --output PATH --input PATH...`
+//! `recording_build --period hour|day --start N --stamp N --build HEX --cpu-ppm N
+//! --inputs-past-bound N --output PATH --input PATH...`
 //!
 //! `--build` names the build of the recording process that started it, which must be its own,
 //! since a builder of another build may read and write the files otherwise; a program beside
 //! the process replaced while it runs, as when Flightdeck is replaced, is one. It refuses
 //! another, saying so on its standard error, and exits with `OTHER_BUILD_EXIT_STATUS`.
+//! `--cpu-ppm` is the share of one core the build may use, in millionths, which it keeps by
+//! resting between its reads.
 //! `--inputs-past-bound` counts the inputs the recording process listed past the build's bound
 //! and left out. It prints what it left out on one line, as `left out: inputs N columns N apps N
 //! groups N`, which the recording process reads, and exits 0, or prints why it failed to its
 //! standard error and exits 1.
 use std::io::{self, Write};
+use std::os::unix::process::parent_id;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
 
+use collector::cost::thread_cpu_ns;
 use collector::recording::BUILD;
-use recording_files::build_process::build_file;
+use recording_files::build_process::{Clock, Pace, build_file};
 use recording_files::lifecycle::OTHER_BUILD_EXIT_STATUS;
 use recording_files::period::{Period, PeriodName};
 
@@ -62,12 +68,17 @@ fn main() -> ExitCode {
 
 /// Builds the file `build` names and prints what it left out.
 fn main_build(build: &Build) -> io::Result<()> {
+    let clock = RecorderClock {
+        started: Instant::now(),
+    };
+    let pace = Pace::new(Box::new(clock), build.cpu_ppm);
     let left_out = build_file(
         build.period,
         &build.inputs,
         build.name,
         build.inputs_past_bound,
         &build.output,
+        Some(&Rc::new(pace)),
     )?;
 
     writeln!(
@@ -78,6 +89,34 @@ fn main_build(build: &Build) -> io::Result<()> {
         left_out.apps,
         left_out.groups
     )
+}
+
+/// The process macOS gives the children of one that has exited.
+const LAUNCHD: u32 = 1;
+
+/// The clock of a build for the recording process that started this one. The build runs on one
+/// thread, so that thread's CPU is all of it.
+struct RecorderClock {
+    started: Instant,
+}
+
+impl Clock for RecorderClock {
+    fn cpu_ns(&self) -> io::Result<u64> {
+        thread_cpu_ns()
+    }
+
+    fn awake_ns(&self) -> u64 {
+        u64::try_from(self.started.elapsed().as_nanos()).unwrap_or(u64::MAX)
+    }
+
+    fn rest(&self, rest_ns: u64) -> io::Result<()> {
+        std::thread::sleep(Duration::from_nanos(rest_ns));
+        // The next start has the file written again, so nobody waits for this one.
+        if parent_id() == LAUNCHD {
+            return Err(io::ErrorKind::BrokenPipe.into());
+        }
+        Ok(())
+    }
 }
 
 /// The build the first `--build` of `arguments` names in hexadecimal, or `None` where there is
@@ -99,6 +138,7 @@ struct Build {
     period: Period,
     inputs: Vec<PathBuf>,
     name: PeriodName,
+    cpu_ppm: u32,
     inputs_past_bound: u64,
     output: PathBuf,
 }
@@ -122,6 +162,7 @@ fn parsed(arguments: &[String]) -> io::Result<Build> {
         "--start",
         "--stamp",
         "--build",
+        "--cpu-ppm",
         "--inputs-past-bound",
         "--output",
         "--input",
@@ -149,6 +190,11 @@ fn parsed(arguments: &[String]) -> io::Result<Build> {
             start: number("--start")?,
             stamp: number("--stamp")?,
         },
+        cpu_ppm: number("--cpu-ppm")?
+            .try_into()
+            .ok()
+            .filter(|cpu_ppm| (1..=1_000_000).contains(cpu_ppm))
+            .ok_or_else(usage)?,
         inputs_past_bound: number("--inputs-past-bound")?,
         output: PathBuf::from(once("--output")?),
     })
@@ -158,6 +204,6 @@ fn usage() -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidInput,
         "usage: recording_build --period hour|day --start N --stamp N --build HEX \
-         --inputs-past-bound N --output PATH --input PATH...",
+         --cpu-ppm N --inputs-past-bound N --output PATH --input PATH...",
     )
 }

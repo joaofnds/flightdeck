@@ -8,16 +8,11 @@ use std::fs::File;
 use std::io::{self, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-// ChildBuild checks for a stop before each spawn. A builder can run
-// entirely between meter polls, so record even a short attempt.
+// A builder can run entirely between meter polls, so record even a short build.
 static BUILDER: AtomicBool = AtomicBool::new(false);
 
-pub(super) fn builder_stopped() -> bool {
-    let stopped = crate::stop::Stop::requested();
-    if !stopped {
-        BUILDER.store(true, Ordering::Relaxed);
-    }
-    stopped
+pub(super) fn builder_started() {
+    BUILDER.store(true, Ordering::Relaxed);
 }
 
 pub(super) struct Trial {

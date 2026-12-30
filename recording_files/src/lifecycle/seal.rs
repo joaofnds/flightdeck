@@ -1,8 +1,9 @@
 //! The seal thread's part (docs/recording-format.md, Sealing, Recovery, Which hours get a file,
 //! Which days get a file and Retention): once a minute it seals at most 61 open files the
-//! appender has left, oldest first, or at a stop only the run's last, has the builder write at
-//! most one pending hour file and one pending day file, deletes what the retention period no
-//! longer keeps, and saves the clock. A start first recovers what a crash or a quit left.
+//! appender has left, oldest first, or at a stop only the run's last, has the builder write the
+//! pending hour and day files one at a time, over as many passes as each takes, deletes what the
+//! retention period no longer keeps, and saves the clock. A start first recovers what a crash or
+//! a quit left.
 use std::fs::File;
 use std::io;
 use std::os::unix::fs::FileExt;
@@ -337,6 +338,9 @@ pub struct Sealer<Builder: Build> {
     deletions: Vec<Name>,
     pending_hours: Pending,
     pending_days: Pending,
+    /// The file the builder writes while passes go on. Its hour or day stays pending until the
+    /// file is in place.
+    building: Option<(Period, PeriodName)>,
     seal_tries: Vec<retry::Retry>,
     /// Newest checked tick from this attempt, even if publication then fails.
     attempt_stamp: Option<u64>,
@@ -396,8 +400,9 @@ impl<Builder: Build> Sealer<Builder> {
         Ok(sealer)
     }
 
-    /// Build at most one ended hour and one ended day, even for a run shorter than one pass.
-    /// Call once after [`Self::prepare`], before the first pass, with the clocks at handoff.
+    /// Starts the first build of an ended hour, or of an ended day where no hour waits, so that a
+    /// run's builds need not wait a minute for its first pass. Call once after [`Self::prepare`],
+    /// before the first pass, with the clocks at handoff.
     pub fn build_at_start(&mut self, now: &ClockReading, steps: Steps<'_>) -> Result<(), Crash> {
         assert_eq!(self.pass_number, 0);
         if self.pending_hours.is_empty() && self.pending_days.is_empty() {
@@ -408,8 +413,8 @@ impl<Builder: Build> Sealer<Builder> {
         if self.shared.closed_below() > 0 {
             self.opens_list();
         }
-        self.build_pending_hour(now, steps)?;
-        self.build_pending_day(now, steps)?;
+        self.build_pending(Period::Hour, now, steps)?;
+        self.build_pending(Period::Day, now, steps)?;
         // Removing a failed build's temporary file on a full disk can spend the reserve.
         self.reserve_keep();
         Ok(())
@@ -451,6 +456,7 @@ impl<Builder: Build> Sealer<Builder> {
             deletions: Vec::with_capacity(DELETIONS_PER_PASS_MAX),
             pending_hours: Pending::new(PENDING_HOURS_MAX),
             pending_days: Pending::new(PENDING_DAYS_MAX),
+            building: None,
             pass_number: 0,
             last_attempt: None,
             seal_tries: Vec::with_capacity(OPEN_ENTRIES_MAX),
@@ -572,6 +578,12 @@ impl<Builder: Build> Sealer<Builder> {
         }
     }
 
+    /// Whether a build is under way, which a later pass puts in place.
+    #[must_use]
+    pub fn building(&self) -> bool {
+        self.building.is_some()
+    }
+
     /// Whether the run has ended, after which the stop's pass is the one left to take.
     #[must_use]
     pub fn run_ended(&self) -> bool {
@@ -583,13 +595,23 @@ impl<Builder: Build> Sealer<Builder> {
     pub fn pass(&mut self, now: &ClockReading, steps: Steps<'_>) -> Result<(), Crash> {
         self.pass_begin(now);
         self.seal_closed(steps)?;
-        self.pass_end(now, steps)
+        self.opens_list();
+        // A builder opens its inputs once it runs, so one started before the deletions could find
+        // an input gone. Started after them, it has all open well before the next pass's.
+        self.expire(steps)?;
+        self.build_look(steps)?;
+        self.build_pending(Period::Hour, now, steps)?;
+        self.build_pending(Period::Day, now, steps)?;
+        self.discover_dropped(now);
+        self.pass_end();
+        Ok(())
     }
 
     /// The pass of a stop at `now`, once the run has ended: it seals the run's last file, the
     /// one the appender closed as the run ended, and no other, so it ends within the app's quit
-    /// deadline however many closed files wait, which the next start's recovery seals, then
-    /// builds and runs retention as a pass does.
+    /// deadline however many closed files wait, which the next start's recovery seals. It puts in
+    /// place the hour or day file of a build that has ended, ends one still under way, whose file
+    /// the next start has written again, and runs retention as a pass does.
     pub fn pass_last(&mut self, now: &ClockReading, steps: Steps<'_>) -> Result<(), Crash> {
         assert!(
             self.shared.ended(),
@@ -608,7 +630,12 @@ impl<Builder: Build> Sealer<Builder> {
         {
             self.seal_listed(listed, steps)?;
         }
-        self.pass_end(now, steps)
+        self.opens_list();
+        self.expire(steps)?;
+        self.build_look(steps)?;
+        self.build_cancel();
+        self.pass_end();
+        Ok(())
     }
 
     /// Advances the clock to `now`, takes the hour of the last pass as pending where it has
@@ -626,13 +653,8 @@ impl<Builder: Build> Sealer<Builder> {
         self.opens_list();
     }
 
-    /// Lists `open/` again after a pass's seals, builds at most one pending hour and one day file
-    /// that have ended at `now`, and publishes the cutoff before the first unlink.
-    fn pass_end(&mut self, now: &ClockReading, steps: Steps<'_>) -> Result<(), Crash> {
-        self.opens_list();
-        self.build_pending_hour(now, steps)?;
-        self.build_pending_day(now, steps)?;
-        self.discover_dropped(now);
+    /// Publishes the cutoff, deletes what expired before it, and reports what waits.
+    fn expire(&mut self, steps: Steps<'_>) -> Result<(), Crash> {
         let mut cleanup = Cleanup::default();
         if self.publish_cutoff() {
             self.retention(&mut cleanup, steps)?;
@@ -641,9 +663,14 @@ impl<Builder: Build> Sealer<Builder> {
         }
         self.cleanup = Some(cleanup);
         self.backlog_report();
+        Ok(())
+    }
+
+    /// Makes the reserve again, which the deletions leave room for and a build that fails to start
+    /// can spend, and gives back the pages the pass used.
+    fn pass_end(&mut self) {
         self.reserve_keep();
         self.release_scratch();
-        Ok(())
     }
 
     /// Retention can read closed parts again after the last encode.
@@ -1196,6 +1223,18 @@ impl<Builder: Build> Sealer<Builder> {
         if self.hour_alone(day, hour)? {
             return Ok(());
         }
+        self.hour_rewrite(day, hour)
+    }
+
+    /// Has the file of `hour` in `day` written, again where the hour has one.
+    fn hour_rewrite(&mut self, day: &Directory, hour: u64) -> io::Result<()> {
+        // A build under way of the hour or of its day opened its inputs as they were before.
+        let building = self.building.map(|(period, name)| (period, name.start));
+        if building == Some((Period::Hour, hour))
+            || building == Some((Period::Day, hour / HOURS_PER_DAY))
+        {
+            self.build_cancel();
+        }
         if self.hour_file_delete(day, hour)? {
             // The hour had its file, so it is written again in this pass.
             self.pending_hours.first(hour);
@@ -1256,85 +1295,118 @@ impl<Builder: Build> Sealer<Builder> {
         Ok(count)
     }
 
-    /// Writes the file of the first pending hour that has ended.
-    fn build_pending_hour(&mut self, now: &ClockReading, steps: Steps<'_>) -> Result<(), Crash> {
-        if self.builder_of_another_build {
+    /// Starts the build of the first pending file of `period` whose time has ended, where none is
+    /// under way.
+    fn build_pending(
+        &mut self,
+        period: Period,
+        now: &ClockReading,
+        steps: Steps<'_>,
+    ) -> Result<(), Crash> {
+        if self.builder_of_another_build || self.building.is_some() {
             return Ok(());
         }
         let now_hour = wall_hour(now);
-        let next = self
-            .pending_hours
-            .starts()
-            .find(|&hour| self.hour_ended(hour, now_hour));
-        let Some(hour) = next else {
+        let next = match period {
+            Period::Hour => self
+                .pending_hours
+                .starts()
+                .find(|&hour| self.hour_ended(hour, now_hour)),
+            Period::Day => self
+                .pending_days
+                .starts()
+                .find(|&day| self.day_ended(day, now_hour / HOURS_PER_DAY)),
+        };
+        let Some(start) = next else {
             return Ok(());
         };
-        match self.build(Period::Hour, hour, steps) {
-            Ok(left_out) => {
-                self.pending_hours.remove(hour);
-                self.hours_kept.retain(|&kept| kept != hour);
-                self.pending_days.push(hour / HOURS_PER_DAY);
-                self.left_out_noted(Period::Hour, hour, left_out);
-            }
-            Err(Failure::Crash) => return Err(Crash),
-            Err(Failure::Io(error)) if child::of_another_build(&error) => {
-                self.builder_of_another_build = true;
-            }
-            Err(Failure::Io(error)) => {
-                let dropped = self.pending_hours.failed(hour);
-                self.notice(Notice::BuildFailed {
-                    period: Period::Hour,
-                    start: hour,
-                    error: error.kind(),
-                });
-                if dropped {
-                    self.notice(Notice::BuildDropped {
-                        period: Period::Hour,
-                        start: hour,
-                    });
-                    self.pending_days.push(hour / HOURS_PER_DAY);
-                }
-            }
+
+        match self.build(period, start, steps).transpose() {
+            Some(built) => self.build_outcome(period, start, built),
+            None => Ok(()),
         }
-        Ok(())
     }
 
-    /// Writes the file of the first pending day that has ended and has no pending hour.
-    fn build_pending_day(&mut self, now: &ClockReading, steps: Steps<'_>) -> Result<(), Crash> {
-        if self.builder_of_another_build {
-            return Ok(());
-        }
-        let now_day = wall_hour(now) / HOURS_PER_DAY;
-        let next = self
-            .pending_days
-            .starts()
-            .find(|&day| self.day_ended(day, now_day));
-        let Some(day) = next else {
+    /// Puts the file of the build under way in place once the build has ended.
+    fn build_look(&mut self, steps: Steps<'_>) -> Result<(), Crash> {
+        let Some((period, name)) = self.building else {
             return Ok(());
         };
-        match self.build(Period::Day, day, steps) {
+        let Some(ended) = self.builder.ended() else {
+            return Ok(());
+        };
+        self.building = None;
+
+        let built = self.build_ended(period, name, ended, steps);
+        self.build_outcome(period, name.start, built)
+    }
+
+    /// Ends the build under way, whose hour or day stays pending.
+    fn build_cancel(&mut self) {
+        if let Some((period, name)) = self.building.take() {
+            self.builder.cancel();
+            self.temporary_delete(&period_temp_name(period, name));
+        }
+    }
+
+    /// Ends the build under way where the hour or day it is of has expired whole, since its file
+    /// would bring that back. Nothing is left to build of it, even where one of its files cannot be
+    /// deleted.
+    fn build_expire(&mut self, retention: RetentionPeriod) {
+        let Some((period, name)) = self.building else {
+            return;
+        };
+        if self.clock.expired(name.stamp, retention) {
+            self.build_cancel();
+            match period {
+                Period::Hour => self.pending_hours.remove(name.start),
+                Period::Day => self.pending_days.remove(name.start),
+            }
+        }
+    }
+
+    /// Takes the hour or day of `period` starting at `start` as written, or counts its failed
+    /// build.
+    fn build_outcome(
+        &mut self,
+        period: Period,
+        start: u64,
+        built: Result<LeftOut, Failure>,
+    ) -> Result<(), Crash> {
+        let pending = match period {
+            Period::Hour => &mut self.pending_hours,
+            Period::Day => &mut self.pending_days,
+        };
+        let done = match built {
             Ok(left_out) => {
-                self.pending_days.remove(day);
-                self.left_out_noted(Period::Day, day, left_out);
+                pending.remove(start);
+                if period == Period::Hour {
+                    self.hours_kept.retain(|&kept| kept != start);
+                }
+                self.left_out_noted(period, start, left_out);
+                true
             }
             Err(Failure::Crash) => return Err(Crash),
             Err(Failure::Io(error)) if child::of_another_build(&error) => {
                 self.builder_of_another_build = true;
+                false
             }
             Err(Failure::Io(error)) => {
-                let dropped = self.pending_days.failed(day);
+                let dropped = pending.failed(start);
                 self.notice(Notice::BuildFailed {
-                    period: Period::Day,
-                    start: day,
+                    period,
+                    start,
                     error: error.kind(),
                 });
                 if dropped {
-                    self.notice(Notice::BuildDropped {
-                        period: Period::Day,
-                        start: day,
-                    });
+                    self.notice(Notice::BuildDropped { period, start });
                 }
+                dropped
             }
+        };
+        // A day waits for each of its hours to have its file or to have none coming.
+        if done && period == Period::Hour {
+            self.pending_days.push(start / HOURS_PER_DAY);
         }
         Ok(())
     }
@@ -1386,28 +1458,33 @@ impl<Builder: Build> Sealer<Builder> {
             && self.closed_at_listing == self.shared.closed_below()
     }
 
-    /// Builds the file of `period` starting at `start` from the files of its day's directory,
-    /// renames it in, and deletes the files it replaces.
-    fn build(&mut self, period: Period, start: u64, steps: Steps<'_>) -> Result<LeftOut, Failure> {
+    /// Starts the build of the file of `period` starting at `start` from the files of its day's
+    /// directory, and gives what it left out where it is done, or `None` where it runs on.
+    fn build(
+        &mut self,
+        period: Period,
+        start: u64,
+        steps: Steps<'_>,
+    ) -> Result<Option<LeftOut>, Failure> {
         let day_number = period_day(period, start);
         let date = date_name(day_number);
         let day = match self.root.open_directory(&date) {
             Ok(day) => day,
             // A day with no directory has no input left, so there is nothing to build.
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(LeftOut::default()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Ok(Some(LeftOut::default()));
+            }
             Err(error) => return Err(Failure::Io(error)),
         };
         let (stamp, inputs_past_bound) = self.inputs_list(&day, period, start)?;
         if self.inputs.is_empty() {
-            return Ok(LeftOut::default());
+            return Ok(Some(LeftOut::default()));
         }
         // The minutes left of such an hour, read after the clock went back into it, stay beside
         // its file.
         if period == Period::Hour && self.hour_alone(&day, start)? {
-            return Ok(LeftOut::default());
+            return Ok(Some(LeftOut::default()));
         }
-        let mut replaced = [0_u64; 8];
-        let replaced_count = self.period_stamps(&day, period, start, &mut replaced)?;
         let name = PeriodName { start, stamp };
         let temporary = period_temp_name(period, name);
         self.remove_quietly(&temporary)?;
@@ -1421,13 +1498,44 @@ impl<Builder: Build> Sealer<Builder> {
             inputs_past_bound,
             output: &temporary,
         };
-        let left_out = match self.builder.build(&self.path, &request) {
-            Ok(left_out) => left_out,
-            Err(error) => {
-                self.temporary_delete(&temporary);
-                return Err(Failure::Io(error));
-            }
-        };
+        if let Some(ended) = self.builder.build(&self.path, &request).transpose() {
+            return self.build_ended(period, name, ended, steps).map(Some);
+        }
+        self.building = Some((period, name));
+        Ok(None)
+    }
+
+    /// Puts the file `name` of `period` in place where its build ended well, and otherwise, or
+    /// where that fails, deletes what is left of it in `open/`.
+    fn build_ended(
+        &mut self,
+        period: Period,
+        name: PeriodName,
+        ended: io::Result<LeftOut>,
+        steps: Steps<'_>,
+    ) -> Result<LeftOut, Failure> {
+        let built = ended
+            .map_err(Failure::Io)
+            .and_then(|left_out| self.build_publish(period, name, steps).map(|()| left_out));
+        if let Err(Failure::Io(_)) = built {
+            self.temporary_delete(&period_temp_name(period, name));
+        }
+        built
+    }
+
+    /// Renames the file `name` of `period` that a build wrote into its day's directory, and
+    /// deletes the files it replaces.
+    fn build_publish(
+        &mut self,
+        period: Period,
+        name: PeriodName,
+        steps: Steps<'_>,
+    ) -> Result<(), Failure> {
+        let PeriodName { start, stamp } = name;
+        let day_number = period_day(period, start);
+        let day = self.root.open_directory(&date_name(day_number))?;
+        let mut replaced = [0_u64; 8];
+        let replaced_count = self.period_stamps(&day, period, start, &mut replaced)?;
         steps(Step::PeriodWritten(period))?;
         if period == Period::Hour {
             // An hour file written for a day that has a day file deletes it first, so the day
@@ -1443,8 +1551,11 @@ impl<Builder: Build> Sealer<Builder> {
                 day.remove(&period_name(Period::Day, old_name))?;
             }
         }
-        self.open
-            .rename(&temporary, &day, &period_name(period, name))?;
+        self.open.rename(
+            &period_temp_name(period, name),
+            &day,
+            &period_name(period, name),
+        )?;
         steps(Step::PeriodRenamed(period))?;
         sync_noted(&day, &mut self.notices)?;
         for &old in &replaced[..replaced_count] {
@@ -1454,7 +1565,7 @@ impl<Builder: Build> Sealer<Builder> {
             }
         }
         steps(Step::PeriodReplacedDeleted(period))?;
-        Ok(left_out)
+        Ok(())
     }
 
     /// Lists the inputs of the file of `period` starting at `start` in `day` into `inputs`, the
@@ -1528,6 +1639,7 @@ impl<Builder: Build> Sealer<Builder> {
                 return Ok(());
             }
         };
+        self.build_expire(period);
         self.expire_closed(period, cleanup, steps)?;
         if !self.opens.complete {
             cleanup.deferred();

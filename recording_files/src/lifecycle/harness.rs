@@ -7,14 +7,15 @@ use std::path::{Path, PathBuf};
 use model::programs::Program;
 
 use super::{
-    Appender, AppenderStart, Crash, Failure, InProcessBuild, Outcome, Recording, Run, Sealer,
-    Shared, Step,
+    Appender, AppenderStart, Build, Crash, Failure, InProcessBuild, Outcome, Recording, Run,
+    Sealer, Shared, Step,
 };
 use crate::bounds::FACTS_BYTES_MAX;
 use crate::facts::{Facts, facts_encode};
 use crate::minute::MinuteFile;
 use crate::names::{FileName, name_parse};
 use crate::open_file::{DecodedFile, OpenFileReader};
+use crate::period::{Period, PeriodFile};
 use crate::retention::{ClockReading, RetentionPeriod};
 use crate::second::{
     Attribution, MachineValue, PROCESS_READINGS, ProcessIdentity, Second, SecondProcess, Series,
@@ -119,10 +120,10 @@ pub(crate) fn second_at(second: &mut Second, mac: &Mac, tick: u64, processes: i3
 }
 
 /// A recording process: the recording's lock, the appender and the sealer of one run.
-pub(crate) struct Process {
+pub(crate) struct Process<Builder: Build = InProcessBuild> {
     pub recording: Recording,
     pub appender: Appender,
-    pub sealer: Sealer<InProcessBuild>,
+    pub sealer: Sealer<Builder>,
     pub run: [u8; 16],
 }
 
@@ -135,13 +136,7 @@ impl Process {
         run: [u8; 16],
         steps: &mut dyn FnMut(Step) -> Result<(), Crash>,
     ) -> Result<Self, Failure> {
-        let facts = Facts {
-            model: Some(b"Mac17,8"),
-            ..Facts::default()
-        };
-        let mut encoded = [0; FACTS_BYTES_MAX];
-        let length = facts_encode(&facts, &mut encoded).unwrap();
-        Self::start_with_facts(path, mac, run, &encoded[..length], steps)
+        Self::start_with_builder(path, mac, run, InProcessBuild, steps)
     }
 
     /// Starts a recording process as `start` does, whose files hold the machine's facts `facts`.
@@ -152,19 +147,42 @@ impl Process {
         facts: &[u8],
         steps: &mut dyn FnMut(Step) -> Result<(), Crash>,
     ) -> Result<Self, Failure> {
+        Self::start_whole(path, mac, run, (facts, InProcessBuild), steps)
+    }
+}
+
+impl<Builder: Build> Process<Builder> {
+    /// Starts a recording process as `start` does, whose hour and day files `builder` writes.
+    pub(crate) fn start_with_builder(
+        path: &Path,
+        mac: &Mac,
+        run: [u8; 16],
+        builder: Builder,
+        steps: &mut dyn FnMut(Step) -> Result<(), Crash>,
+    ) -> Result<Self, Failure> {
+        let facts = Facts {
+            model: Some(b"Mac17,8"),
+            ..Facts::default()
+        };
+        let mut encoded = [0; FACTS_BYTES_MAX];
+        let length = facts_encode(&facts, &mut encoded).unwrap();
+        Self::start_whole(path, mac, run, (&encoded[..length], builder), steps)
+    }
+
+    fn start_whole(
+        path: &Path,
+        mac: &Mac,
+        run: [u8; 16],
+        (facts, builder): (&[u8], Builder),
+        steps: &mut dyn FnMut(Step) -> Result<(), Crash>,
+    ) -> Result<Self, Failure> {
         let recording = Recording::open(path).unwrap();
         let run_of = Run {
             identity: run,
             boot: mac.boot,
             shared: Shared::new(),
         };
-        let sealer = Sealer::start(
-            &recording,
-            run_of.clone(),
-            InProcessBuild,
-            &mac.reading(),
-            steps,
-        )?;
+        let sealer = Sealer::start(&recording, run_of.clone(), builder, &mac.reading(), steps)?;
         let start = AppenderStart {
             retention_offset_ns: sealer.clock().offset_ns(),
             facts,
@@ -322,4 +340,14 @@ pub(crate) fn period_set(path: &Path, seconds: u64) {
 /// The path of a recording inside a scratch directory.
 pub(crate) fn recording_path(scratch: &Path) -> PathBuf {
     scratch.join("recording")
+}
+
+/// Changes the last byte of the first column of the hour file `file`.
+pub(crate) fn column_damaged(file: &Path) {
+    let mut bytes = std::fs::read(file).unwrap();
+    let hour = PeriodFile::read(bytes.as_slice(), Period::Hour).unwrap();
+    let entry = hour.columns().entries()[0];
+    let last = usize::try_from(entry.offset + entry.stored_bytes - 1).unwrap();
+    bytes[last] ^= 1;
+    std::fs::write(file, bytes).unwrap();
 }

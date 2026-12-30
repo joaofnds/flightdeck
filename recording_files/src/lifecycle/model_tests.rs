@@ -1,10 +1,10 @@
 //! A model-based test of the recording's lifecycle (docs/recording-format.md, Sealing,
 //! Recovery, Retention and Which file a reader takes): from fixed seeds it drives ticks, seal
-//! passes, clock steps forward and back, sleeps, reboots, crashes between each step of a seal or
-//! a build and in the middle of a record, changes of the retention period, and readers whose
-//! listings a seal falls between, and after each it checks the recording against a model of the
-//! seconds the process wrote and of the retention clock, which it works out from the Mac's clocks
-//! itself:
+//! passes, builds that run on over several passes, clock steps forward and back, sleeps, reboots,
+//! crashes between each step of a seal or a build and in the middle of a record, changes of the
+//! retention period, and readers whose listings a seal falls between, and after each it checks
+//! the recording against a model of the seconds the process wrote and of the retention clock,
+//! which it works out from the Mac's clocks itself:
 //! - the process's retention clock is the model's;
 //! - a reader takes no second twice, and none that was never written;
 //! - a reader takes every second written in the newest day the period still keeps, and each older
@@ -24,7 +24,8 @@ use super::harness::{
     Mac, Named, OpenListing, Process, SECOND_NS, extension, files, names, open_listing, period_set,
     read_after, read_seconds, recording_path, second_at,
 };
-use super::{Crash, Failure, SEALS_PER_PASS_MAX, Step, no_steps};
+use super::held_build::{Builds, HeldBuild, Hold};
+use super::{Build, Crash, Failure, SEALS_PER_PASS_MAX, Step, no_steps};
 use crate::directory::tests::Scratch;
 use crate::names::{FileName, name_parse};
 use crate::period::{LeftOut, Period, PeriodFile};
@@ -137,7 +138,9 @@ impl Model {
 struct Driven {
     path: std::path::PathBuf,
     mac: Mac,
-    process: Option<Process>,
+    process: Option<Process<HeldBuild>>,
+    /// Which build runs on for now.
+    hold: Hold,
     runs: u8,
     tick: u64,
     model: Model,
@@ -155,6 +158,7 @@ impl Driven {
             path: recording_path(&scratch.0),
             mac,
             process: None,
+            hold: Hold::default(),
             runs: 0,
             tick: 0,
             model: Model {
@@ -172,7 +176,7 @@ impl Driven {
     }
 
     /// Starts a process where none runs, as many times as crashes during its recovery take.
-    fn running(&mut self) -> &mut Process {
+    fn running(&mut self) -> &mut Process<HeldBuild> {
         for _start in 0..16 {
             if self.process.is_some() {
                 break;
@@ -180,9 +184,12 @@ impl Driven {
             self.runs += 1;
             let run = [self.runs; 16];
             let target = self.crash_target();
+            self.hold_choose();
             let mut crashed_at = None;
             let mut steps = |step: Step| crash_hook(step, target, &mut crashed_at);
-            let started = Process::start(&self.path, &self.mac, run, &mut steps);
+            let builder = HeldBuild::new(&self.hold);
+            let started =
+                Process::start_with_builder(&self.path, &self.mac, run, builder, &mut steps);
             self.model.live = Some(self.clock_at_start());
             // Startup publishes after recovering the open parts, before building summaries.
             if started.is_ok()
@@ -279,6 +286,17 @@ impl Driven {
         Some(from[index])
     }
 
+    /// Holds the builds of hours, of days or of neither from now on.
+    fn hold_choose(&mut self) {
+        let builds = [
+            Builds::End,
+            Builds::RunOn(Period::Hour),
+            Builds::RunOn(Period::Day),
+        ];
+        let index = usize::try_from(self.choices.below(3)).unwrap();
+        self.hold.set(builds[index]);
+    }
+
     fn ticks(&mut self, count: u64) {
         let mut second = Second::new();
         for _ in 0..count {
@@ -308,6 +326,7 @@ impl Driven {
     /// and the day directories after it.
     fn pass(&mut self) {
         let target = self.crash_target();
+        self.hold_choose();
         let read_at = self.choices.below(14) + 1;
         let mac = self.mac;
         let path = self.path.clone();
@@ -338,7 +357,8 @@ impl Driven {
         self.model.deleted_below = self.model.deleted_below.max(cutoff);
         if passed.is_err() {
             let step = crashed_at.unwrap();
-            if step == Step::RetentionDeleted {
+            // A pass publishes its cutoff before it deletes or builds anything.
+            if step_index(step) >= step_index(Step::PeriodWritten(Period::Hour)) {
                 self.published();
             }
             self.crashed[step_index(step)] = true;
@@ -402,7 +422,11 @@ impl Driven {
         let wall_seconds = self.mac.wall_ns / SECOND_NS;
         self.mac.wait(86_400 - wall_seconds % 86_400 + 3_600);
         self.log.push("settle past the day's end".to_owned());
-        for _ in 0..60 {
+        for left in (0..120).rev() {
+            self.hold_choose();
+            if left < 60 {
+                self.hold.set(Builds::End);
+            }
             let mac = self.mac;
             self.model.live = Some(self.model.clock().advanced(&mac));
             let process = self.process.as_mut().unwrap();
@@ -456,7 +480,7 @@ fn day_directories(path: &Path) -> Vec<String> {
 }
 
 /// The open files of `process`'s run below the one it appends to, which it has closed.
-fn closed_count(process: &Process) -> usize {
+fn closed_count(process: &Process<impl Build>) -> usize {
     let parts: Vec<u32> = names(&process.recording.path().join("open"))
         .iter()
         .filter_map(|name| match name_parse("open", name) {
@@ -469,7 +493,7 @@ fn closed_count(process: &Process) -> usize {
 }
 
 /// The part of the file the process appends to now, none before its first second.
-fn part_of(process: &Process) -> Option<u32> {
+fn part_of(process: &Process<impl Build>) -> Option<u32> {
     let open = names(&process.recording.path().join("open"));
     open.iter()
         .filter_map(|name| match name_parse("open", name) {
@@ -602,7 +626,7 @@ fn places_of(path: &Path, date: &str, name: &str, period: Period) -> u64 {
 
 /// Tears a record onto the end of the run's open file, as a crash in the middle of a write
 /// leaves it.
-fn tear(path: &Path, process: &Process) {
+fn tear(path: &Path, process: &Process<impl Build>) {
     use std::io::Write;
     let Some(part) = part_of(process) else {
         return;

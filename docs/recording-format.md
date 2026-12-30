@@ -946,18 +946,23 @@ where they took 8.7 and 36 ms.
 
 An hour file exists only for an ended hour: one whose wall hour is before the current one and that
 holds no open file.
-- At start, and at every seal, the process finds ended hours, within the retention period, that
-  have minute files and no hour file, and writes them, at most one a seal. The start finds them by
-  listing every day directory, newest first. It keeps them in a list of at most 1,024 hours, and
-  each seal adds the hour that has just ended. A start that finds more takes the newest, and once
-  each of those has had its turn a seal lists every day directory again for the rest. An update
-  that writes every hour of a month again needs about twelve hours of seals, and readers read an
-  hour still waiting from its minute files.
+- At start, and at every seal, the process finds ended hours, within the retention period, that have
+  minute files and no hour file, and has them written one at a time, each while the seals after it
+  go on ([Building one](#building-one)). The start finds them by listing every day directory, newest
+  first. It keeps them in a list of at most 1,024 hours, and each seal adds the hour that has just
+  ended. A start that finds more takes the newest, and once each of those has had its turn a seal
+  lists every day directory again for the rest. Readers read an hour still waiting from its minute
+  files.
 - The start takes hours that have not ended too, and each waits until it has. After a wall clock
   set back, an hour already recorded can lie ahead, and no seal of this run may fall in it.
 - A minute file of an ended hour that is sealed after that hour's file exists, such as a minute
-  recovered after a crash, deletes the hour file and writes it again from all of the hour's minute
-  files, once, in that seal.
+  recovered after a crash, deletes the hour file, and the hour is written again, once, from all of
+  its minute files.
+- A minute file sealed into the hour a builder is writing, or into any hour of the day it is
+  writing, ends that build, since the builder opened its inputs before the minute was there, and the
+  seal starts it again. The hour or day has lost no try. A damaged hour file deleted so that it is
+  written again ends its day's build in the same way. A build whose file would hold nothing the
+  retention period keeps ends too, and is not started again.
 - An hour file that is all that is left of a minute it was made from, since the recording
   [let go](#letting-go) of that minute or the minute expired first, is never deleted before the
   period ends and never written again. A minute sealed in that hour later, as after the clock went
@@ -980,16 +985,17 @@ holds no open file.
 - A start deletes an hour file whose magic is not this version's, which no reader of this version
   takes, where the hour's newest minute is still there. That minute goes first, and its stamp is the
   hour file's, so then they all are, and the hour is written again from them. An update that changes
-  what the files hold writes them all again at one a seal, and a chart reads an hour not yet written
-  from its minute files. Where a minute has gone, the file stays for the version that reads it. So
-  does its day's, and a day with such an hour and no file gets none.
+  what the files hold writes them all again, one at a time, so a day of them takes hours, and a
+  chart reads an hour not yet written from its minute files. Where a minute has gone, the file stays
+  for the version that reads it. So does its day's, and a day with such an hour and no file gets
+  none.
 
 ### Which days get a file
 
 A day file exists only for an ended day: one whose wall day is before the current one.
 - At start, and at every seal after the pending hours, the process finds ended days, within the
-  retention period, that have hour files and no day file and no pending hour, and writes them, at
-  most one a seal, from the same newest-first listing and in a list of at most 64 days.
+  retention period, that have hour files and no day file and no pending hour, and has them written
+  as it does the hours, from the same newest-first listing and in a list of at most 64 days.
 - A day whose hour cannot get its file, because its build was dropped after three tries, is built
   without it. The header's bits name the hours the day file holds, and readers read any other hour
   of the day from its hour file or its minute files.
@@ -1042,11 +1048,30 @@ about 50 ms of the 1.2 s an hour of this Mac takes (*measured* on 2026-12-27). T
 what it left out on one line, which the recording process reads through a pipe it made at its start
 and reports; a report that does not parse fails the build. A build never stalls the list: a failed
 build is retried at the next two seals, then reported, dropped from the list, and left to the files
-it would have read. The recording process waits for a builder at most 120 s, more than twelve times
-the slowest build measured, an hour of 28,384 processes a second in 9.4 s, then kills it, and the
-build counts as a failed try, so a builder that hangs holds no seal or retention for longer than
-that. A stop of the process kills a build under way at once and starts none, so a stop waits for no
-build and the next start builds it again.
+it would have read.
+
+**A build rests, so that it adds little to any one minute.** The recording process and its builder
+share 3 s of CPU in any minute ([implementation-plan.md](implementation-plan.md#recording-cpu)), and
+an ordinary minute leaves a few tenths of a second of them, where an hour of this Mac takes the
+builder 1.5 s and a day 2.2 s at the cores' highest clock (*measured* on 2026-12-30). A build that
+ran at once would put the minute it fell in past the limit. The recording process therefore gives
+the builder a share of one core, 0.2% (`BUILD_CPU_PPM` in `collector/src/files_run.rs`), and after
+each 2 ms of CPU the builder rests until what it used is that share of the time since its last rest
+(`recording_files/src/build_process/pace.rs`). It then adds about 120 ms to a minute, and an hour's
+file is ready 12 to 23 minutes after its build starts and a day's 18 to 33, sooner the higher the
+clock (*computed*). On a quiet Mac an hour's build took 23 minutes and added 137 ms at the most to
+a minute (*measured* on 2026-12-30). It never stops resting, whatever its hour holds, since the limit holds at any load. An
+hour whose build takes more than 7.2 s of CPU then takes more than an hour, so hours like it wait
+for their files for as long as the load lasts, and readers take them from their minute files.
+
+**Seals go on while a build runs.** Each pass asks whether the builder has exited and puts its file
+in place where it has. It starts a build only once it has made its deletions, since a builder opens
+its inputs after it starts and could otherwise find one gone. The recording process kills a builder
+still running four hours after its start, and the build counts as a failed try. That is three times
+what the slowest build measured, an hour of 28,384 processes a second in 9.4 s of CPU, takes with
+its rests. A stop of the process kills a build under way at once and starts none, so a stop waits
+for no build and the next start builds it again. A builder whose recording process is gone, as after
+a kill, ends after its next rest.
 
 Both builds are one builder (`recording_files::period::PeriodBuilder`), which takes all its room
 when it is made and allocates nothing after (coding-style.md, Memory), run in the builder process
@@ -1566,9 +1591,10 @@ reported in diagnostics and left out of the deferred count.
 
 **Which thread seals.** A seal thread, apart from the acquisition thread, so a seal never delays a
 tick. Its passes start a minute apart, or as soon as the last ends where one takes longer. A pass
-attempts at most 61 eligible closed parts, resuming after the last run and part tried. It starts the
-builder process for at most one pending hour file, then for at most one pending day file, waiting
-for each to exit, then runs retention. The checkpoint worker has its own schedule.
+attempts at most 61 eligible closed parts, resuming after the last run and part tried. It then runs
+retention, puts in place the file of a builder that has exited, and where none runs starts one for
+the first pending hour or, with no hour to write, the first pending day. The checkpoint worker has
+its own schedule.
 - **Why 61.** A part holds at least one second, since a new file takes any second (Bounds and what
   the writer does at each), so at most 60 parts close between two passes, whatever the load: 6 a
   minute from the rows of `kern.maxproc` processes, 10 from the event table at the tracker's
@@ -1577,16 +1603,16 @@ for each to exit, then runs retention. The checkpoint worker has its own schedul
   A pass's work goes with the rows it seals, not the parts, so one-second parts cost what a minute
   of rows costs, and their syncs.
 - **The stop's pass** seals the run's last file, the one the acquisition thread closed as the run
-  ended, and no other, then builds and runs retention as a pass does. A full part takes about
-  0.1 s to seal at 1,000 forks a second, so 61 pending full parts would take about 6 s, past the
-  5 s the app's quit waits; the next start's recovery seals the rest. A pass under way when the
-  run ends seals no more after the seal it is in, so a stop waits for one seal and not a pass's
-  backlog. The acquisition thread marks the run ended once it has closed its last file, and the
-  stop's pass comes only after that mark, so the file it seals is always the one closed last.
-  Passes start a minute after the run's start, not on the wall's minutes, so a stop that comes
-  after a wall minute ended and before the next pass also leaves that minute's file open, in
-  about half of all stops, since the passes' phase and the wall's are unrelated: readers read it
-  from its open file, and the next start seals it.
+  ended, and no other, then runs retention as a pass does, puts in place the file of a builder that
+  has exited and kills one that has not. A full part takes about 0.1 s to seal at 1,000 forks a
+  second, so 61 pending full parts would take about 6 s, past the 5 s the app's quit waits; the next
+  start's recovery seals the rest. A pass under way when the run ends seals no more after the seal
+  it is in, so a stop waits for one seal and not a pass's backlog. The acquisition thread marks the
+  run ended once it has closed its last file, and the stop's pass comes only after that mark, so the
+  file it seals is always the one closed last. Passes start a minute after the run's start, not on
+  the wall's minutes, so a stop that comes after a wall minute ended and before the next pass also
+  leaves that minute's file open, in about half of all stops, since the passes' phase and the wall's
+  are unrelated: readers read it from its open file, and the next start seals it.
 
 **How a seal transposes.** A seal never holds the minute's process and coalition readings whole.
 It reads the open file's header, tables and ticks whole, then reads its seconds again in passes,
@@ -1623,9 +1649,9 @@ minutes, a quarter of the processes changing each second, beside the build that 
 
 - A minute of this Mac's recording took 22 to 34 ms at the median and 74 ms at the most to seal
   again, without the syncs. `F_FULLFSYNC` took 3 to 4 ms of wall time (*measured* on 2026-12-01).
-- An hour of 62 of this Mac's minutes took the builder 1.2 to 1.3 s, and 40 MB at its peak, where
-  it took 1.1 to 1.2 s and 81 MB from FDMINUT4 to FDHOURF3. From FDMINUT4 it takes 2.9 to 3.0 s, so
-  the pass that builds an hour takes that long for each the recording holds after an update.
+- An hour of 62 of this Mac's minutes took the builder 1.2 to 1.3 s, and 40 MB at its peak, where it
+  took 1.1 to 1.2 s and 81 MB from FDMINUT4 to FDHOURF3. From FDMINUT4 it takes 2.9 to 3.0 s. All of
+  these are without the builder's rests.
 - The collector's own sealing, with FDMINUT4, took 0.6 to 1.1 ms of CPU a second at rest and up to
   3.1 ms at 1,744 forks a second (*measured* from 2026-12-03 to 2026-12-07, recording-research.md,
   On the build that ships, and The lines' summaries).
@@ -1676,11 +1702,11 @@ Before the first tick, the acquisition thread recovers open files, settles the r
 clock and checks the reserve. Across boots, an open file can advance the clock that sets the
 new run's retention offset. Short jobs can still be missed during this work.
 
-The seal thread builds up to one pending hour and one pending day while acquisition follows
-processes and records the first seconds. The time spent building counts toward the first
-minute between passes. A clock step can return the appender to a pending period. If a part
-closes after the seal thread lists the open files, the next pass checks the parts again
-before building any remaining summary.
+The seal thread starts the build of a pending hour, or of a pending day where no hour waits, while
+acquisition follows processes and records the first seconds. A run shorter than that build leaves no
+file of it, and the next start begins it again. A clock step can return the appender to a pending
+period. If a part closes after the seal thread lists the open files, the next pass checks the parts
+again before building any remaining summary.
 
 A start does not build when `recording_build` is not beside the collector, or when the
 recording's path passes the 1,024 bytes a builder is given: it stops with the reason, rather than
@@ -2118,10 +2144,10 @@ writer, reader and encoder made at its start, with zstd's contexts, is under Wha
 MB at 1,000 processes a second and 22.1 MB at 18,500.
 
 **The builder process.** On an hour of 62 minutes of this Mac's recording, of about 830 Apps, a
-build peaks at 40 MB (*measured* on 2026-12-27). It takes room for the summaries of 24,000 lines, 400
-of each of 60 minutes, and makes those of a minute past them again each time a level asks for them.
-With the files before FDMINUT5 it peaked, over the current hour's 59 minute files and over a day's
-24 hour files, at:
+build peaks at 40 MB (*measured* on 2026-12-27), and holds its pages through its rests ([Building
+one](#building-one)). It takes room for the summaries of 24,000 lines, 400 of each of 60 minutes,
+and makes those of a minute past them again each time a level asks for them. With the files before
+FDMINUT5 it peaked, over the current hour's 59 minute files and over a day's 24 hour files, at:
 
 | Processes a second | Apps and groups | Hour build | Day build |
 |---|---|---|---|
@@ -2241,12 +2267,12 @@ desktop both link it.
   `ftruncate`, `rename`, `unlink`, the syncs, and `posix_spawn` and `waitpid` of the builder
   process, on paths its caller gives, so the collector decides when to seal and the desktop
   decides what to read.
-- `lifecycle` holds the process's part: an `Appender` for the acquisition thread and a `Sealer`
-  for the seal thread, which take every clock reading as an argument, and `ChildBuild`, which
-  starts the builder. A model-based test drives them from fixed seeds through clock steps both
-  ways, sleeps, reboots, crashes between each step of a seal or a build and in the middle of a
-  record, period changes and readers whose listings a seal falls between, and checks that a
-  reader takes every second the period keeps once.
+- `lifecycle` holds the process's part: an `Appender` for the acquisition thread and a `Sealer` for
+  the seal thread, which take every clock reading as an argument, and `ChildBuild`, which starts the
+  builder. A model-based test drives them from fixed seeds through clock steps both ways, sleeps,
+  reboots, builds that go on for many passes, crashes between each step of a seal or a build and in
+  the middle of a record, period changes and readers whose listings a seal falls between, and checks
+  that a reader takes every second the period keeps once.
 
 The name avoids `recording`, which names a module of the collector, `collector/src/recording`.
 

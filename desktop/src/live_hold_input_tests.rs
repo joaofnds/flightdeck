@@ -126,7 +126,11 @@ fn seal_left_open(recording: &Recording, now: &ClockReading) {
 struct NoHourEnded;
 
 impl Build for NoHourEnded {
-    fn build(&mut self, _: &std::path::Path, _: &BuildRequest<'_>) -> std::io::Result<LeftOut> {
+    fn build(
+        &mut self,
+        _recording: &std::path::Path,
+        _request: &BuildRequest<'_>,
+    ) -> std::io::Result<Option<LeftOut>> {
         unreachable!("no hour of the recording has ended")
     }
 }

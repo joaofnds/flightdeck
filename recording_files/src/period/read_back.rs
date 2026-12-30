@@ -4,13 +4,18 @@
 //! while its minutes are still there to build it from.
 use super::{LineCode, MEASURES, OWNER_GROUPS, PeriodFile, Source, ids};
 use crate::ReadError;
+use crate::build_process::{Pace, pace_keep};
 use crate::lines::counts;
 use crate::read_at::ReadAt;
 
 impl PeriodFile {
     /// Decodes every table and every column of summaries of `source`, whose header this holds,
-    /// and refuses the file where one fails a check a reader makes.
-    pub fn read_back(&mut self, source: &(impl ReadAt + ?Sized)) -> Result<(), ReadError> {
+    /// and refuses the file where one fails a check a reader makes. It rests as `pace` asks.
+    pub fn read_back(
+        &mut self,
+        source: &(impl ReadAt + ?Sized),
+        pace: Option<&Pace>,
+    ) -> Result<(), ReadError> {
         // A file made without some of its minutes names none, and no minute goes on its word.
         let (named, _) = self.column(source, ids::SOURCES)?;
         if named.value_count > 0 {
@@ -28,11 +33,13 @@ impl PeriodFile {
         for level in self.period().levels() {
             let lines: Vec<LineCode> = self.line_codes(*level).collect();
             for line in lines {
+                pace_keep(pace)?;
                 self.summaries_each(source, *level, line, |_, _, _| {})?;
             }
             for groups in OWNER_GROUPS {
                 let rows = 0..self.owners_kept(groups);
                 for measure in 0..MEASURES.len() {
+                    pace_keep(pace)?;
                     let measure = (measure, groups);
                     self.owner_summaries_rows(source, *level, measure, rows.clone(), |_, _, _| {})?;
                 }

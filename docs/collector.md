@@ -500,20 +500,20 @@ unsealed.
 
 ## Cost and budget
 
-The [recording CPU budget](implementation-plan.md#recording-cpu) requires less than 5% of
-one core in every rolling 60 awake seconds, including windows that overlap a burst. Count
-the recorder and its helpers together, including startup and shutdown. Check each burst
-separately against the limit for its event count, including dropped events. Report the first
-full minute after the burst separately. The controlled R7 preflight has separate limits at
-rest and at 1,000 forks a second.
-Each process's peak physical footprint in normal use must stay within 64 MiB. The
-[memory limits](implementation-plan.md#recorder-and-builder-memory) cover capacity, damaged
-history and the return to normal use in the same process. The run's
-report gives the collector's own CPU over the reported ticks. It reports builder CPU
-separately. Neither figure establishes compliance with the rolling limits. Source meters
-measure thread CPU. Measure elapsed driver-call latency separately. Older dated research
-describes older workloads and builds, including builds without today's source and identity
-reads. Diagnostic loss can make those reports incomplete.
+The [recording CPU budget](implementation-plan.md#recording-cpu) requires less than 5% of one core
+in every rolling 60 awake seconds, including windows that overlap a burst. Count the recorder and
+its helpers together, including startup and shutdown. Check each burst separately against the limit
+for its event count, including dropped events. Report the first full minute after the burst
+separately. The builder rests to keep to 0.2% of a core, so an hour or day file adds about 120 ms to a
+minute ([recording-format.md](recording-format.md#building-one)). The controlled R7 preflight has
+separate limits at rest and at 1,000 forks a second. Each process's peak physical footprint in
+normal use must stay within 64 MiB. The [memory
+limits](implementation-plan.md#recorder-and-builder-memory) cover capacity, damaged history and the
+return to normal use in the same process. The run's report gives the collector's own CPU over the
+reported ticks. It reports builder CPU separately. Neither figure establishes compliance with the
+rolling limits. Source meters measure thread CPU. Measure elapsed driver-call latency separately.
+Older dated research describes older workloads and builds, including builds without today's source
+and identity reads. Diagnostic loss can make those reports incomplete.
 
 The budget governs release checks. The recorder does not throttle sampling to meet it.
 Rescan-policy changes still need collector

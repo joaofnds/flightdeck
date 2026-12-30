@@ -110,7 +110,7 @@ mod tests {
         // Goal: the report counts the CPU of the builder processes the run waited for over the
         // ticks it reports.
         // Method: leave an open file of an ended hour beside a collector whose builder is
-        // `false`, so the start's build of that hour fails and the stop's pass builds it again,
+        // `false`, so the start's build of that hour fails and the stop's pass finds it ended,
         // record three seconds, and read the builders' line of the report.
         let scratch = Scratch::new("files-report-builds");
         let recording = scratch.path.join("recording");

@@ -36,8 +36,8 @@ pub fn open_file_of_an_ended_hour(path: &Path) {
     let builder = ChildBuild::new(
         Path::new("/usr/bin/false"),
         collector::recording::BUILD,
+        1_000_000,
         BUILD_DEADLINE,
-        never,
     )
     .unwrap();
     let sealer = Sealer::start(&recording, run.clone(), builder, &past, &mut no_steps).unwrap();
@@ -69,11 +69,6 @@ pub fn open_file_of_an_ended_hour(path: &Path) {
     // runs its program, so the lock can outlive `recording` and refuse the process the test starts
     // next. Without its file, that process locks a new one.
     std::fs::remove_file(path.join("lock")).unwrap();
-}
-
-/// A run that never stops.
-fn never() -> bool {
-    false
 }
 
 /// A copy of the collector `collector` in `directory`, with `builder` beside it under the

@@ -1,17 +1,21 @@
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use super::{Crash, Notice, PassStep, Step};
 use crate::ReadError;
 use crate::allocator_count::allocator_calls_in;
+use crate::build_process::Pace;
+use crate::build_process::pace::hand::Hand;
 use crate::directory::tests::Scratch;
 use crate::level::Level;
 use crate::lifecycle::harness::{
-    Mac, Process, extension, files, period_set, recording_path, second_at,
+    Mac, Process, column_damaged, extension, files, period_set, recording_path, second_at,
 };
 use crate::lifecycle::no_steps;
 use crate::machine::code;
-use crate::period::{Period, PeriodFile, ids};
+use crate::period::{OWNER_GROUPS, Period, PeriodFile, ids};
 use crate::second::{MachineValue, Second, Series};
+use crate::summary::MEASURES;
 
 /// 2026-12-01 at 10:00 UTC, the hour the tests record.
 const MORNING: u64 = 1_796_119_200;
@@ -73,16 +77,6 @@ fn hour_reads_failed(notices: &[Notice]) -> usize {
         matches!(notice, Notice::Failed { step: failed, .. } if *failed == step)
     };
     notices.iter().filter(hour_read).count()
-}
-
-/// Changes the last byte of the first column of `file`.
-fn damaged(file: &Path) {
-    let mut bytes = std::fs::read(file).unwrap();
-    let hour = PeriodFile::read(bytes.as_slice(), Period::Hour).unwrap();
-    let entry = hour.columns().entries()[0];
-    let last = usize::try_from(entry.offset + entry.stored_bytes - 1).unwrap();
-    bytes[last] ^= 1;
-    std::fs::write(file, bytes).unwrap();
 }
 
 /// Changes a byte of the header of `file`, so it fails its checks and the file cannot say what
@@ -330,6 +324,37 @@ fn a_minute_the_hour_was_not_made_from_stays() {
 }
 
 #[test]
+fn an_hour_written_again_lets_go_of_the_minutes_it_was_made_from() {
+    // Goal: minutes that stay because their hour's file does not stand for them take room for the
+    // whole period, so they go once a file made from them does.
+    // Method: put a copy in the place of the newest of an hour's three minutes, so that all stay
+    // once they are a day old, read a minute of that hour with the clock set back, which has the
+    // hour written again, and pass once that minute is a day old.
+    let scratch = Scratch::new("letting-go-written-again");
+    let (path, mut mac, mut process) = recorded(&scratch.0, 3);
+    pass(&mut process, &mac);
+    let newest = files_of(&path, "minute").pop().unwrap();
+    let copy = scratch.0.join("copy");
+    std::fs::copy(&newest, &copy).unwrap();
+    std::fs::rename(&copy, &newest).unwrap();
+    mac.wait(DAY);
+    pass(&mut process, &mac);
+    let stayed = files_of(&path, "minute").len();
+    let wall_ns = mac.wall_ns;
+    mac.wall_ns = (MORNING + 30 * 60) * 1_000_000_000;
+    ticks(&mut process, &mut mac, 3..4);
+    process.appender.close();
+    mac.wall_ns = wall_ns;
+    pass(&mut process, &mac);
+
+    mac.wait(DAY);
+    pass(&mut process, &mac);
+
+    assert_eq!(stayed, 3);
+    assert_eq!(files_of(&path, "minute").len(), 0);
+}
+
+#[test]
 fn an_hour_that_left_a_reading_out_keeps_its_minutes() {
     // Goal: no reading goes before the hour file holds it.
     // Method: damage one of three minutes before its hour is built, and let two days pass.
@@ -360,7 +385,7 @@ fn a_damaged_hour_file_is_written_again_before_its_minutes_go() {
     pass(&mut process, &mac);
     let hour = files_of(&path, "hour");
     let whole = std::fs::read(&hour[0]).unwrap();
-    damaged(&hour[0]);
+    column_damaged(&hour[0]);
 
     mac.wait(DAY);
     let found = pass(&mut process, &mac);
@@ -384,7 +409,7 @@ fn a_damaged_hour_file_that_is_the_only_copy_stays_and_is_reported_once() {
     let (path, mut mac, mut process) = recorded(&scratch.0, 3);
     pass(&mut process, &mac);
     let hour = files_of(&path, "hour");
-    damaged(&hour[0]);
+    column_damaged(&hour[0]);
     std::fs::remove_file(&files_of(&path, "minute")[0]).unwrap();
 
     mac.wait(DAY);
@@ -465,7 +490,7 @@ fn a_file_read_back_is_refused_where_any_one_column_is_damaged() {
     let bytes = std::fs::read(&files_of(&path, "hour")[0]).unwrap();
     let read_back = |bytes: &[u8]| {
         let mut file = PeriodFile::read(bytes, Period::Hour).unwrap();
-        file.read_back(bytes)
+        file.read_back(bytes, None)
     };
     assert_eq!(read_back(&bytes), Ok(()));
 
@@ -489,4 +514,26 @@ fn a_file_read_back_is_refused_where_any_one_column_is_damaged() {
         let refused = Err(ReadError::Refused);
         assert_eq!(read_back(&damaged), refused, "column {:#x}", entry.id);
     }
+}
+
+#[test]
+fn reading_a_file_back_rests_at_each_line_and_measure() {
+    // Goal: the read of the whole file after it is written keeps the build's pace, and no part of
+    // it that grows with the file goes without a rest.
+    // Method: read an hour of one line back at a pace whose clock counts a step of CPU at each
+    // look, so that each look rests.
+    let scratch = Scratch::new("letting-go-paced");
+    let (path, mac, mut process) = recorded(&scratch.0, 3);
+    pass(&mut process, &mac);
+    let bytes = std::fs::read(&files_of(&path, "hour")[0]).unwrap();
+    let hand = Hand::at(0, 0);
+    hand.cpu_per_look_ns.set(2_000_000);
+    let pace = Pace::new(Box::new(Rc::clone(&hand)), 2_000);
+
+    let mut file = PeriodFile::read(bytes.as_slice(), Period::Hour).unwrap();
+    file.read_back(bytes.as_slice(), Some(&pace)).unwrap();
+
+    let looks_a_level = 1 + OWNER_GROUPS.len() * MEASURES.len();
+    let levels = Period::Hour.levels().len();
+    assert_eq!(hand.rests.borrow().len(), levels * looks_a_level);
 }

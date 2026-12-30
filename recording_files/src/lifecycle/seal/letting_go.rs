@@ -166,8 +166,7 @@ impl<Builder: Build> Sealer<Builder> {
             self.hour_whole(day, hour)?
         };
         if whole {
-            self.hour_file_delete(day, hour.start)?;
-            self.pending_hours.first(hour.start);
+            self.hour_rewrite(day, hour.start)?;
         } else {
             self.hour_kept(hour.start);
         }

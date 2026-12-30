@@ -7,6 +7,7 @@ use std::io;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use crate::ReadError;
 use crate::column::open_checked;
@@ -22,20 +23,26 @@ unsafe extern "C" {
     fn fcntl(descriptor: i32, command: i32, ...) -> i32;
 }
 
+pub(crate) mod pace;
 #[cfg(test)]
 mod tests;
+
+pub(crate) use pace::pace_keep;
+pub use pace::{Clock, Pace};
 
 /// Builds the file of `period` starting at `start`, stamped `stamp`, from the files at `inputs`,
 /// into a new file at `output`, synced to the disk. An input that cannot be opened or read fails
 /// the build, and leaves `output` for the seal that asked for it to delete, which reports a
 /// deletion that fails apart from the build's failure; one that fails its checks is left out and
-/// counted, with the `inputs_past_bound` the listing left out.
+/// counted, with the `inputs_past_bound` the listing left out. The build rests as `pace` asks,
+/// or not at all where there is none.
 pub fn build_file(
     period: Period,
     inputs: &[PathBuf],
     name: PeriodName,
     inputs_past_bound: u64,
     output: &Path,
+    pace: Option<&Rc<Pace>>,
 ) -> io::Result<LeftOut> {
     let files: Vec<File> = inputs
         .iter()
@@ -52,7 +59,7 @@ pub fn build_file(
         .custom_flags(O_NOFOLLOW)
         .open(output)?;
 
-    build_file_written(period, &sources, name, inputs_past_bound, &mut out)
+    build_file_written(period, &sources, name, inputs_past_bound, (&mut out, pace))
 }
 
 /// Builds the file into `out`, syncs it to the disk and reads back all it holds.
@@ -61,18 +68,28 @@ fn build_file_written(
     sources: &[&File],
     name: PeriodName,
     inputs_past_bound: u64,
-    out: &mut File,
+    (out, pace): (&mut File, Option<&Rc<Pace>>),
 ) -> io::Result<LeftOut> {
     let left_out = match period {
-        Period::Hour => HourBuilder::hour().build_counted(sources, name, inputs_past_bound, out)?,
-        Period::Day => DayBuilder::day().build_counted(sources, name, inputs_past_bound, out)?,
+        Period::Hour => HourBuilder::hour().paced(pace.cloned()).build_counted(
+            sources,
+            name,
+            inputs_past_bound,
+            out,
+        )?,
+        Period::Day => DayBuilder::day().paced(pace.cloned()).build_counted(
+            sources,
+            name,
+            inputs_past_bound,
+            out,
+        )?,
     };
     // SAFETY: `fcntl` with `F_FULLFSYNC` takes no argument and touches no memory of ours.
     if unsafe { fcntl(out.as_raw_fd(), F_FULLFSYNC) } == -1 {
         return Err(io::Error::last_os_error());
     }
     PeriodFile::read(out, period)
-        .and_then(|mut written| written.read_back(out))
+        .and_then(|mut written| written.read_back(out, pace.map(Rc::as_ref)))
         .map_err(|error| match error {
             ReadError::Refused => io::ErrorKind::InvalidData.into(),
             ReadError::Unreadable(kind) => io::Error::from(kind),

@@ -2363,7 +2363,11 @@ pub(super) fn seal_minutes(path: &std::path::Path, minutes: u64) {
 struct NoHourEnded;
 
 impl Build for NoHourEnded {
-    fn build(&mut self, _: &std::path::Path, _: &BuildRequest<'_>) -> io::Result<LeftOut> {
+    fn build(
+        &mut self,
+        _recording: &std::path::Path,
+        _request: &BuildRequest<'_>,
+    ) -> io::Result<Option<LeftOut>> {
         unreachable!("no hour of the recording has ended")
     }
 }

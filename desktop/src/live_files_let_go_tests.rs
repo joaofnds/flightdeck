@@ -110,7 +110,10 @@ fn let_go(recording: &Recording) {
     };
     let first = reading(NOW - DAY_SECONDS + HOUR_SECONDS);
     let mut sealer = Sealer::start(recording, run, InProcessBuild, &first, &mut no_steps).unwrap();
-    sealer.pass(&reading(NOW), &mut no_steps).unwrap();
+    // A pass lets go of an hour's minutes only once a pass before it left the hour its file.
+    for now in [first, reading(NOW)] {
+        sealer.pass(&now, &mut no_steps).unwrap();
+    }
 }
 
 /// The dashboard over wall seconds `first` to before `end` of that recording.

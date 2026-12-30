@@ -58,6 +58,9 @@ const TICK_PERIOD_NS: u64 = 1_000_000_000;
 /// how often it looks whether the run has stopped.
 const PASS_PERIOD: Duration = Duration::from_secs(PASS_PERIOD_SECONDS);
 const STOP_LOOK: Duration = Duration::from_millis(200);
+/// The share of one core the builder may use, in millionths: about 120 ms in a minute, beside a
+/// recorder that may use 3 s with it.
+const BUILD_CPU_PPM: u32 = 2_000;
 
 /// Records into the recording `options` names for its ticks, or until a stop is requested or,
 /// where it asks, the standard input ends.
@@ -420,11 +423,8 @@ fn run_builder(path: &Path) -> io::Result<ChildBuild> {
     ChildBuild::new(
         &program,
         collector::recording::BUILD,
+        BUILD_CPU_PPM,
         BUILD_DEADLINE,
-        #[cfg(feature = "incident-probe")]
-        benchmark::builder_stopped,
-        #[cfg(not(feature = "incident-probe"))]
-        stop::Stop::requested,
     )
 }
 
@@ -1134,8 +1134,6 @@ fn seal_loop(
 ) -> io::Result<()> {
     let looks = PASS_PERIOD.as_millis() / STOP_LOOK.as_millis();
     let mut began = std::time::Instant::now();
-    // The tracker can already follow short jobs while the builder works. Count this time
-    // toward the first minute so a long build cannot push the regular seals further back.
     meter.measure(Source::Sealing, || {
         let built = sealer.build_at_start(&reading(timebase)?, &mut no_steps);
         assert!(built.is_ok(), "only a test's steps crash a build");
@@ -1180,6 +1178,11 @@ fn seal_loop(
 /// The notice buffer can fill and the dropped count never decreases. Only the retry
 /// list tells us whether a minute still awaits repair after this pass.
 fn sealer_reported(sealer: &mut Sealer<ChildBuild>, unsaved_told: &mut bool) {
+    // A build started in a pass is still under way as it ends.
+    #[cfg(feature = "incident-probe")]
+    if sealer.building() {
+        benchmark::builder_started();
+    }
     sealer.notices(|notice| {
         diagnostics::error(format_args!("collector: recording files: {notice:?}"));
     });
