@@ -37,8 +37,9 @@ impl Acquisition {
     }
 }
 
-/// Makes one bounded attempt. The numeric callback always runs, even if identity fails, and
-/// learns whether the process is the one `known` identifies.
+/// Makes one bounded attempt, and a second where the process proves not to be the one `known`
+/// identifies. The numeric callback runs in each, even if identity fails, and learns whether the
+/// attempt takes the process for the known one. Only its last run counts.
 /// The caller retains numeric output independently and owns the 4096-byte path scratch. A caller
 /// that knows the program of the process as `known` identifies it is spared the path.
 pub fn acquire(
@@ -47,7 +48,7 @@ pub fn acquire(
     known: Option<ProcessCreation>,
     scratch: &mut [u8; 4096],
     output: &mut Acquisition,
-    numeric: impl FnOnce(bool),
+    numeric: impl FnMut(bool),
 ) {
     acquire_using(
         &mut Native,
@@ -79,8 +80,15 @@ pub(super) fn acquire_using(
     known: Option<ProcessCreation>,
     scratch: &mut [u8; 4096],
     output: &mut Acquisition,
-    numeric: impl FnOnce(bool),
+    mut numeric: impl FnMut(bool),
 ) {
+    if let Some(known) = known {
+        acquire_known(calls, pid, include_exited, known, output, &mut numeric);
+        if output.known {
+            return;
+        }
+    }
+
     *output = Acquisition::EMPTY;
     let before = calls.creation(pid, include_exited, &mut output.creation_before);
     // A later lookup could name a replacement. Only the independent reading
@@ -91,12 +99,9 @@ pub(super) fn acquire_using(
     }
 
     let mut readiness = None;
-    output.known = known.is_some() && known == output.creation_before.ok();
-    if !output.known {
-        output.readiness = calls.readiness(pid, &mut readiness);
-    }
+    output.readiness = calls.readiness(pid, &mut readiness);
 
-    numeric(output.known);
+    numeric(false);
     if output.readiness.is_ok() {
         output.path = Some(acquire_path(calls, pid, scratch));
     }
@@ -107,6 +112,28 @@ pub(super) fn acquire_using(
         output.parent = super::Parent::stable(creation, before, after);
         output.candidate = matches!(output.path, Some(Ok(_)));
     }
+}
+
+/// macOS never gives a unique ID or a PID version twice. A process still at `known` after the
+/// numeric callback was the known one all through it, and so needs no identity read before it.
+fn acquire_known(
+    calls: &mut impl ReadCalls,
+    pid: i32,
+    include_exited: bool,
+    known: ProcessCreation,
+    output: &mut Acquisition,
+    numeric: &mut impl FnMut(bool),
+) {
+    *output = Acquisition::EMPTY;
+    numeric(true);
+    let parent = calls.creation(pid, include_exited, &mut output.creation_after);
+    if output.creation_after != Ok(known) {
+        return;
+    }
+
+    output.creation_before = Ok(known);
+    output.parent = super::Parent::stable(known, parent, parent);
+    output.known = true;
 }
 
 fn acquire_path(

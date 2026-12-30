@@ -1,6 +1,9 @@
 //! A sweep keeps the program of a process that still runs it, rather than ask macOS for its path
 //! again.
-use crate::identity::{IdentityUnavailable, ProcessCreation, ProcessIdentity};
+use std::cell::Cell;
+use std::rc::Rc;
+
+use crate::identity::{ProcessCreation, ProcessIdentity};
 use crate::programs::acquisition::{ReadCalls, acquire_using};
 use crate::programs::test_dictionary::TestDictionary;
 use crate::programs::{CreationError, Parent, PathError, Readiness, ReadinessError};
@@ -30,7 +33,8 @@ struct Kernel {
     /// The creation once the usage was read, where the process changes meanwhile.
     creation_after: Option<ProcessCreation>,
     path: &'static [u8],
-    creation_read: bool,
+    usage_read: Rc<Cell<bool>>,
+    creations_read: u32,
     paths_read: u32,
     /// Whether the last sweep's reading was handed on, a sweep each.
     lent: Vec<bool>,
@@ -43,9 +47,9 @@ impl ReadCalls for Kernel {
         _include_exited: bool,
         output: &mut Result<ProcessCreation, CreationError>,
     ) -> Option<Parent> {
-        let after = self.creation_after.filter(|_| self.creation_read);
+        let after = self.creation_after.filter(|_| self.usage_read.get());
         *output = Ok(after.unwrap_or(self.creation));
-        self.creation_read = true;
+        self.creations_read += 1;
         None
     }
 
@@ -79,7 +83,8 @@ impl Mac {
                 creation: FIRST,
                 creation_after: None,
                 path: SHELL,
-                creation_read: false,
+                usage_read: Rc::default(),
+                creations_read: 0,
                 paths_read: 0,
                 lent: Vec::new(),
             },
@@ -93,7 +98,7 @@ impl Mac {
     fn sweep(&mut self) -> ProcessIdentity {
         let mut pids = vec![PID];
         self.sweep.begin(&mut self.numeric, &mut pids);
-        self.kernel.creation_read = false;
+        self.kernel.usage_read.set(false);
         let kernel = &mut self.kernel;
         self.sweep
             .run_with(
@@ -102,8 +107,10 @@ impl Mac {
                 &mut self.dictionary,
                 |pid, last, scratch, output| {
                     let mut lent = None;
+                    let usage_read = Rc::clone(&kernel.usage_read);
                     acquire_using(kernel, pid, false, last.creation, scratch, output, |same| {
                         lent = last.reading.filter(|_| same).copied();
+                        usage_read.set(true);
                     });
                     kernel.lent.push(lent == Some(process()));
                     Ok(Ok(process()))
@@ -194,25 +201,38 @@ fn a_path_read_in_the_middle_of_an_exec_is_not_kept() {
 }
 
 #[test]
-fn an_exec_while_the_usage_is_read_leaves_a_kept_program_unnamed() {
+fn a_kept_process_is_identified_once_a_sweep() {
+    // Goal: one identity read after the usage tells a process that goes on running one program.
+    // Method: count the identities read in three sweeps of a kept process.
+    let mut mac = Mac::new();
+    mac.sweep();
+    mac.sweep();
+    let before = mac.kernel.creations_read;
+
+    for _ in 0..3 {
+        mac.sweep();
+    }
+
+    assert_eq!(mac.kernel.creations_read - before, 3);
+}
+
+#[test]
+fn an_exec_while_the_usage_of_a_kept_process_is_read_has_it_read_again() {
     // Goal: a usage of two programs counts for neither.
-    // Method: keep the shell's program, and change the PID version between the two reads of one
-    // sweep.
+    // Method: keep the shell's program, and have it run the compiler while one sweep reads its
+    // usage.
     let mut mac = Mac::new();
     for _ in 0..3 {
         mac.sweep();
     }
     mac.kernel.creation_after = Some(AFTER_EXEC);
+    mac.kernel.path = COMPILER;
 
-    let identity = mac.sweep();
+    let program = mac.program();
 
-    assert_eq!(
-        identity,
-        ProcessIdentity::Unavailable {
-            creation: None,
-            reason: IdentityUnavailable::Changed
-        }
-    );
+    assert_eq!(program, b"cc");
+    assert_eq!(mac.sweep.observations()[0].creation(), Some(&AFTER_EXEC));
+    assert_eq!(mac.kernel.lent.last(), Some(&false));
 }
 
 #[test]

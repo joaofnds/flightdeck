@@ -135,7 +135,7 @@ impl Sweep {
 
             match reading {
                 Some(reading) => reading,
-                None => unreachable!("acquire always reads numeric data once"),
+                None => unreachable!("acquire always reads numeric data"),
             }
         })
     }
@@ -156,7 +156,7 @@ impl Sweep {
         &mut self,
         observation: &mut IdentityObservation,
         dictionary: &mut dyn ProgramDictionary,
-        reading: impl FnOnce(),
+        mut reading: impl FnMut(),
     ) -> Option<Parent> {
         let mut acquired = Acquisition::EMPTY;
         acquire(

@@ -313,6 +313,8 @@ an exec can be that of the program before. The sweep reads every path again once
 freed the numbers of programs, so an App moved while it runs goes by its new path from then on. A
 reclaim is tried as each minute's file opens. It is left for the next minute while the writer still
 holds events or names of an earlier tick, so the new path can come later than a minute.
+A process the last sweep named costs one read of its identity, taken after its usage, where the
+unique ID and PID version still match.
 
 The writer borrows each name only while reading its length or encoding it in memory.
 File creation, compression and disk writes leave discovery free to use the dictionary.
