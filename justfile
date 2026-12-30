@@ -187,6 +187,7 @@ descriptor-cpu: sweep
 
 # Build the app and both helpers without automation, trial controls or fixture storage.
 process-history-check: sweep
+    cargo build --locked -p collector --example history_worker
     cargo clippy --locked -p collector --features process-history --bin collector --bin recording_build -- --deny warnings
     cargo test --locked -p collector --features process-history --lib -- \
         descriptors::stream::tests descriptors::trial::queue::tests::sleep

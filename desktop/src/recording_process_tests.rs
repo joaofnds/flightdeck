@@ -50,20 +50,11 @@ fn history_recorder(home: &std::path::Path) -> PathBuf {
         home.join("real"),
     )
     .unwrap();
-    let helper = home.join("recording_build");
-    std::fs::write(
-        &helper,
-        r#"#!/bin/sh
-dir=${0%/*}
-if [ "$3" != "--process-history-worker" ]; then exec "$dir/real" "$@"; fi
-if [ ! -f "$dir/started" ]; then touch "$dir/started"; exit 1; fi
-if [ ! -f "$dir/ready" ]; then touch "$dir/ready"; printf R; exit 1; fi
-touch "$dir/resumed"
-"$dir/real" "$@" && touch "$dir/finished"
-"#,
+    std::fs::copy(
+        collector.with_file_name("examples").join("history_worker"),
+        home.join("recording_build"),
     )
     .unwrap();
-    std::fs::set_permissions(helper, std::fs::Permissions::from_mode(0o700)).unwrap();
     copy
 }
 
