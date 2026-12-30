@@ -71,7 +71,7 @@ impl Harness {
                 &mut self.numeric,
                 pids,
                 &mut self.dictionary,
-                |pid, _known, scratch, output| {
+                |pid, _last, scratch, output| {
                     *calls += 1;
                     scratch[..15].copy_from_slice(b"/A.app/bin/x\xff\0\0");
                     output.creation_before = Ok(ProcessCreation {

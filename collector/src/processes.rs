@@ -47,10 +47,17 @@ pub enum Unreadable {
     Gone,
 }
 
+/// The sweeps in which each process gives its usage at least once, however long it stands still.
+const SWEEPS_PER_USAGE: u32 = 10;
+
 pub struct Sweep {
     pub readings: Vec<Process>,
     pub refused: u32,
     pub gone: u32,
+    /// The readings of the sweep before.
+    last: Vec<Process>,
+    /// How many sweeps `begin` started since every process last had its turn.
+    turn: u32,
 }
 
 impl Sweep {
@@ -64,6 +71,8 @@ impl Sweep {
             readings: Vec::with_capacity(process_limit),
             refused: 0,
             gone: 0,
+            last: Vec::with_capacity(process_limit),
+            turn: 0,
         }
     }
 
@@ -80,6 +89,24 @@ impl Sweep {
         let unread = pids.len() - self.readings.len();
         assert_eq!(Ok(unread), usize::try_from(self.refused + self.gone));
         Ok(())
+    }
+
+    /// Starts a sweep that pushes its readings in order of pid, and keeps those of the last one.
+    pub(crate) fn begin(&mut self) {
+        std::mem::swap(&mut self.last, &mut self.readings);
+        self.clear();
+        self.turn = (self.turn + 1) % SWEEPS_PER_USAGE;
+    }
+
+    /// The last sweep's reading of `pid`. In one sweep of ten a process has none, since macOS can
+    /// change the footprint of one that does not run.
+    pub(crate) fn last_of(&self, pid: i32) -> Option<&Process> {
+        if pid.unsigned_abs() % SWEEPS_PER_USAGE == self.turn {
+            return None;
+        }
+
+        let row = self.last.binary_search_by_key(&pid, |last| last.pid);
+        row.ok().map(|row| &self.last[row])
     }
 
     pub(crate) fn clear(&mut self) {
@@ -333,29 +360,65 @@ fn own_pid_check(pid: u32) -> io::Result<i32> {
 }
 
 pub fn read(timebase: Timebase, pid: i32) -> io::Result<Result<Process, Unreadable>> {
+    read_since(timebase, pid, None)
+}
+
+/// Reads a process a caller has a `last` reading of. One that has not run since keeps its usage,
+/// which macOS takes longer to add up than the task's own counters.
+pub(crate) fn read_since(
+    timebase: Timebase,
+    pid: i32,
+    last: Option<&Process>,
+) -> io::Result<Result<Process, Unreadable>> {
     assert!(pid >= 0);
     assert!(pid <= PID_MAX);
+    if let Some(last) = last {
+        assert_eq!(pid, last.pid);
+    }
 
-    let usage = match read_usage(timebase, pid)? {
-        Ok(usage) => usage,
-        Err(unreadable) => return Ok(Err(unreadable)),
-    };
     let task = match unsafe { pid_info::<ProcTaskinfo>(pid) }? {
         Ok(task) => task,
+        Err(unreadable) => return Ok(Err(unreadable)),
+    };
+    if let Some(last) = last
+        && last.stands_at(timebase, &task)
+    {
+        return Ok(Ok(*last));
+    }
+    let usage = match read_usage(timebase, pid)? {
+        Ok(usage) => usage,
         Err(unreadable) => return Ok(Err(unreadable)),
     };
 
     Ok(Ok(Process {
         pid,
         usage,
-        task: Task {
-            threads: task.threadnum,
-            faults: task.faults,
-            context_switches: task.csw,
-            mach_syscalls: task.syscalls_mach,
-            unix_syscalls: task.syscalls_unix,
-        },
+        task: task.counters(),
     }))
+}
+
+impl Process {
+    /// A thread that ran since moved the task's CPU time, and macOS adds up the usage's from the
+    /// same counters. So a usage with the time the task has now is still its own.
+    fn stands_at(&self, timebase: Timebase, task: &ProcTaskinfo) -> bool {
+        task.numrunning == 0
+            && timebase.checked_nanoseconds(task.total_user) == Some(self.usage.user_ns)
+            && timebase.checked_nanoseconds(task.total_system) == Some(self.usage.system_ns)
+            && task.resident_size == self.usage.resident_bytes
+            && task.counters() == self.task
+    }
+}
+
+impl ProcTaskinfo {
+    fn counters(&self) -> Task {
+        Task {
+            threads: self.threadnum,
+            faults: self.faults,
+            context_switches: self.csw,
+            mach_syscalls: self.syscalls_mach,
+            unix_syscalls: self.syscalls_unix,
+        }
+    }
 }
 
 pub fn read_usage(timebase: Timebase, pid: i32) -> io::Result<Result<Usage, Unreadable>> {
@@ -738,6 +801,9 @@ pub(crate) fn child_that_has_exited() -> std::process::Child {
 
     child
 }
+
+#[cfg(test)]
+mod still_tests;
 
 #[cfg(test)]
 mod tests {

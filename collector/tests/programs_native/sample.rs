@@ -48,7 +48,7 @@ impl Sample {
                 None,
                 &mut self.path,
                 &mut self.acquisition,
-                || {
+                |_| {
                     self.numeric = Some(collector::processes::read_usage(timebase, pid));
                     self.calls += 1;
                 },

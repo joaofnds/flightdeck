@@ -17,12 +17,12 @@ fn acquires_this_process_with_real_numeric_data_without_allocating() {
     let mut scratch = [0; 4096];
     let mut output = Acquisition::EMPTY;
     let mut numeric = None;
-    acquire(pid, false, None, &mut scratch, &mut output, || {
+    acquire(pid, false, None, &mut scratch, &mut output, |_| {
         numeric = Some(crate::processes::read(timebase, pid));
     });
 
     let allocations = crate::allocator_count::allocator_calls_in(|| {
-        acquire(pid, false, None, &mut scratch, &mut output, || {
+        acquire(pid, false, None, &mut scratch, &mut output, |_| {
             numeric = Some(crate::processes::read(timebase, pid));
         });
     });
@@ -64,7 +64,7 @@ fn identifies_the_parent_of_a_live_and_unreaped_child() {
     let pid = i32::try_from(child.child.id()).unwrap();
 
     let mut alive = Acquisition::EMPTY;
-    acquire(pid, false, None, &mut [0; 4096], &mut alive, || {});
+    acquire(pid, false, None, &mut [0; 4096], &mut alive, |_| {});
     child.child.kill().unwrap();
     wait_exited_unreaped(child.child.id());
     let mut exited = super::ExitAcquisition::EMPTY;
@@ -86,7 +86,7 @@ fn reads_owned_child_creation_alive_exited_unreaped_and_reaped() {
     let mut scratch = [0; 4096];
     let mut alive = Acquisition::EMPTY;
     let mut numeric_calls = 0;
-    acquire(pid, false, None, &mut scratch, &mut alive, || {
+    acquire(pid, false, None, &mut scratch, &mut alive, |_| {
         numeric_calls += 1;
     });
     assert!(alive.candidate);
@@ -101,7 +101,7 @@ fn reads_owned_child_creation_alive_exited_unreaped_and_reaped() {
     assert_eq!(alive.creation_before, creation);
     assert_eq!(Err(PathError::Gone(3)), read_path(pid, &mut scratch));
     let mut exited = Acquisition::EMPTY;
-    acquire(pid, true, None, &mut scratch, &mut exited, || {
+    acquire(pid, true, None, &mut scratch, &mut exited, |_| {
         numeric_calls += 1;
     });
     assert!(!exited.candidate);

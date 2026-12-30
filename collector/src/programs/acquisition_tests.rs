@@ -89,7 +89,7 @@ fn keeps_the_child_creation_across_a_parent_change() {
         None,
         &mut [0; 4096],
         &mut output,
-        || {},
+        |_| {},
     );
 
     assert!(output.candidate);
@@ -127,7 +127,7 @@ fn rejects_a_changed_unique_id_after_the_path_read() {
         None,
         &mut scratch,
         &mut output,
-        || {
+        |_| {
             log.set(log.get() * 10 + 3);
             numeric = 99;
         },
@@ -156,7 +156,7 @@ macro_rules! attempts {
             let mut output = Acquisition::EMPTY;
             let mut numeric = 0;
 
-            acquire_using(&mut calls, 42, true, None, &mut scratch, &mut output, || {
+            acquire_using(&mut calls, 42, true, None, &mut scratch, &mut output, |_| {
                 log.set(log.get() * 10 + 3);
                 numeric = 99;
             });
@@ -216,7 +216,7 @@ fn a_missing_first_identity_leaves_only_the_independent_read() {
         None,
         &mut [0; 4096],
         &mut output,
-        || {
+        |_| {
             log.set(log.get() * 10 + 3);
         },
     );
@@ -256,7 +256,7 @@ fn acquisition_reuses_only_caller_owned_storage() {
                 None,
                 &mut scratch,
                 &mut output,
-                || {
+                |_| {
                     numeric += 1;
                 },
             );

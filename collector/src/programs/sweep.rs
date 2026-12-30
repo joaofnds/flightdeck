@@ -36,6 +36,13 @@ struct Known {
     read_twice: bool,
 }
 
+/// What the last sweep knew of a process, which holds while its creation is the same.
+#[derive(Clone, Copy)]
+struct Last<'a> {
+    creation: Option<ProcessCreation>,
+    reading: Option<&'a Process>,
+}
+
 #[derive(Default)]
 /// Counts describe the last sweep; raw failures use fixed caller-owned storage.
 pub struct Diagnostics {
@@ -101,7 +108,7 @@ impl Sweep {
         self.clear();
         std::mem::swap(&mut self.known, &mut self.named);
         self.named.clear();
-        numeric.clear();
+        numeric.begin();
     }
 
     /// Has the next sweep read the program of every process, since the dictionary that numbered
@@ -119,10 +126,11 @@ impl Sweep {
         pids: &[i32],
         dictionary: &mut dyn ProgramDictionary,
     ) -> io::Result<()> {
-        self.run_with(numeric, pids, dictionary, |pid, known, scratch, output| {
+        self.run_with(numeric, pids, dictionary, |pid, last, scratch, output| {
             let mut reading = None;
-            acquire(pid, false, known, scratch, output, || {
-                reading = Some(processes::read(timebase, pid));
+            acquire(pid, false, last.creation, scratch, output, |same| {
+                let last = last.reading.filter(|_| same);
+                reading = Some(processes::read_since(timebase, pid, last));
             });
 
             match reading {
@@ -157,7 +165,7 @@ impl Sweep {
             None,
             &mut self.scratch,
             &mut acquired,
-            reading,
+            |_| reading(),
         );
 
         self.diagnostics.readiness_unavailable += u64::from(acquired.readiness.is_err());
@@ -174,7 +182,7 @@ impl Sweep {
         dictionary: &mut dyn ProgramDictionary,
         mut read: impl FnMut(
             i32,
-            Option<ProcessCreation>,
+            Last<'_>,
             &mut [u8; 4096],
             &mut Acquisition,
         ) -> io::Result<Result<Process, Unreadable>>,
@@ -190,8 +198,11 @@ impl Sweep {
             let last = self.known_of(pid);
             let kept = last.filter(|last| last.read_twice);
             let mut acquired = Acquisition::EMPTY;
-            let known = kept.map(|kept| kept.creation);
-            let reading = read(pid, known, &mut self.scratch, &mut acquired)?;
+            let last_read = Last {
+                creation: kept.map(|kept| kept.creation),
+                reading: kept.and_then(|_| numeric.last_of(pid)),
+            };
+            let reading = read(pid, last_read, &mut self.scratch, &mut acquired)?;
             if !acquired.known {
                 self.diagnostics.readiness_unavailable += u64::from(acquired.readiness.is_err());
             }

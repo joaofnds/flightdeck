@@ -37,7 +37,8 @@ impl Acquisition {
     }
 }
 
-/// Makes one bounded attempt. The numeric callback always runs, even if identity fails.
+/// Makes one bounded attempt. The numeric callback always runs, even if identity fails, and
+/// learns whether the process is the one `known` identifies.
 /// The caller retains numeric output independently and owns the 4096-byte path scratch. A caller
 /// that knows the program of the process as `known` identifies it is spared the path.
 pub fn acquire(
@@ -46,7 +47,7 @@ pub fn acquire(
     known: Option<ProcessCreation>,
     scratch: &mut [u8; 4096],
     output: &mut Acquisition,
-    numeric: impl FnOnce(),
+    numeric: impl FnOnce(bool),
 ) {
     acquire_using(
         &mut Native,
@@ -78,14 +79,14 @@ pub(super) fn acquire_using(
     known: Option<ProcessCreation>,
     scratch: &mut [u8; 4096],
     output: &mut Acquisition,
-    numeric: impl FnOnce(),
+    numeric: impl FnOnce(bool),
 ) {
     *output = Acquisition::EMPTY;
     let before = calls.creation(pid, include_exited, &mut output.creation_before);
     // A later lookup could name a replacement. Only the independent reading
     // can still contribute when we cannot establish the opening identity.
     if output.creation_before.is_err() {
-        numeric();
+        numeric(false);
         return;
     }
 
@@ -95,7 +96,7 @@ pub(super) fn acquire_using(
         output.readiness = calls.readiness(pid, &mut readiness);
     }
 
-    numeric();
+    numeric(output.known);
     if output.readiness.is_ok() {
         output.path = Some(acquire_path(calls, pid, scratch));
     }

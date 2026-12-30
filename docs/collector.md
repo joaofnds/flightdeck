@@ -594,7 +594,12 @@ a process's CPU time and the part of it spent on the Mac's fastest cores, energy
 and cycles, disk bytes read and written, wakeups, page-ins, resident memory and memory
 footprint, the figure Activity Monitor shows as a process's memory. All but the two memory
 readings are counters since the process started. It and `proc_pidinfo` together cost about 4 to
-12 µs a process.
+12 µs a process. A process with no thread running, whose CPU time, resident memory, faults, system
+calls and context switches all stand where the last sweep read them, keeps the usage of that sweep
+(`collector/src/processes.rs`), since 83 to 85% of processes stand still from one second to the
+next and this call is the larger part of a sweep. Of 24,651 such readings on the M5 Pro, no counter
+had moved and the memory footprint had in three, so every tenth sweep reads each process whole and a
+footprint is at most ten sweeps old.
 
 **Process identity.** macOS reuses pids. The collector reads the kernel's process unique ID and
 PID version around usage and executable-path acquisition, and each file's process table keeps

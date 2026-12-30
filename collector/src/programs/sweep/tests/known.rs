@@ -32,6 +32,8 @@ struct Kernel {
     path: &'static [u8],
     creation_read: bool,
     paths_read: u32,
+    /// Whether the last sweep's reading was handed on, a sweep each.
+    lent: Vec<bool>,
 }
 
 impl ReadCalls for Kernel {
@@ -79,6 +81,7 @@ impl Mac {
                 path: SHELL,
                 creation_read: false,
                 paths_read: 0,
+                lent: Vec::new(),
             },
             dictionary: TestDictionary::new(4),
             sweep: Sweep::new(4),
@@ -97,8 +100,12 @@ impl Mac {
                 &mut self.numeric,
                 &pids,
                 &mut self.dictionary,
-                |pid, known, scratch, output| {
-                    acquire_using(kernel, pid, false, known, scratch, output, || {});
+                |pid, last, scratch, output| {
+                    let mut lent = None;
+                    acquire_using(kernel, pid, false, last.creation, scratch, output, |same| {
+                        lent = last.reading.filter(|_| same).copied();
+                    });
+                    kernel.lent.push(lent == Some(process()));
                     Ok(Ok(process()))
                 },
             )
@@ -129,6 +136,23 @@ fn a_program_two_sweeps_read_is_not_read_again() {
     assert_eq!(mac.kernel.paths_read, 2);
     assert_eq!(mac.sweep.diagnostics().measured, 1);
     assert_eq!(mac.sweep.diagnostics().readiness_unavailable, 0);
+}
+
+#[test]
+fn a_process_two_sweeps_read_is_read_beside_its_last_reading() {
+    // Goal: a usage is kept only for the same process running the same program. Method: sweep one
+    // process five times, have it run another program, and sweep three times more.
+    let mut mac = Mac::new();
+    for _ in 0..5 {
+        mac.sweep();
+    }
+    mac.kernel.creation = AFTER_EXEC;
+    for _ in 0..3 {
+        mac.sweep();
+    }
+
+    let expected = [false, false, true, true, true, false, false, true];
+    assert_eq!(mac.kernel.lent, expected);
 }
 
 macro_rules! read_again {
