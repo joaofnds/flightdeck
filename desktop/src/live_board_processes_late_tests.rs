@@ -1,5 +1,5 @@
 //! The list of every process over a long range, which comes after the graphs beside it.
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use gpui::TestAppContext;
@@ -7,6 +7,7 @@ use gpui::TestAppContext;
 use super::super::everything_tests::append_tick;
 use super::super::tests::wall_second;
 use super::{Board, MORNING, table_names};
+use crate::charts::condense::Condense;
 use crate::live_dashboard::LiveDashboard;
 
 /// More tasks than any read here takes.
@@ -40,12 +41,24 @@ impl Board {
         self.page.update(&mut self.context, |page, cx| {
             page.show_seconds(MORNING, 2, cx);
         });
-        let read = (0..TASKS_MAX).any(|_| {
+        assert!(self.runs_until(LiveDashboard::files_range_read));
+    }
+
+    /// Runs the page's tasks one at a time until the page is as `reached` says. Whether it came to
+    /// be.
+    pub(super) fn runs_until(&self, reached: impl Fn(&LiveDashboard) -> bool) -> bool {
+        (0..TASKS_MAX).any(|_| {
             self.context.executor().tick();
-            self.page
-                .read_with(&self.context, |page, _| page.files_range_read())
-        });
-        assert!(read);
+            self.page.read_with(&self.context, |page, _| reached(page))
+        })
+    }
+
+    /// The read under way of every process, which the page lets go of where it is gone.
+    fn list_waited(&self) -> Weak<()> {
+        self.page.read_with(&self.context, |page, _| {
+            let chart = page.files_chart.as_ref().unwrap();
+            Arc::downgrade(chart.work.list_owner())
+        })
     }
 
     fn note(&self) -> String {
@@ -118,10 +131,7 @@ fn another_range_ends_the_list_of_the_one_before(cx: &mut TestAppContext) {
     // whether the page still waits for that list.
     let mut board = Board::list_hour(cx, "list-ended");
     board.show_two_until_drawn();
-    let waited = board.page.read_with(&board.context, |page, _| {
-        let chart = page.files_chart.as_ref().unwrap();
-        Arc::downgrade(chart.work.list_owner())
-    });
+    let waited = board.list_waited();
 
     board
         .page
@@ -156,5 +166,51 @@ fn a_window_shown_again_lists_the_processes_since(cx: &mut TestAppContext) {
 
     let awaited = |page: &LiveDashboard, _: &_| page.files_board_processes_awaited();
     assert!(!board.page.read_with(&board.context, awaited));
+    board.close();
+}
+
+#[gpui::test]
+fn a_second_held_draws_before_the_list_it_ended(cx: &mut TestAppContext) {
+    // Goal: a click on a graph shows its second at once, whatever list the page was reading.
+    // Method: hold a second while a list is read, and ask whether the next frame still waits for
+    // that list, and as the page shows the second whether the list is still to come.
+    let mut board = Board::list_hour(cx, "list-held");
+    board.show_two_until_drawn();
+    let waited = board.list_waited();
+
+    board.page.update(&mut board.context, |page, cx| {
+        page.pin_second(MORNING, cx);
+    });
+    board.context.update(|window, cx| {
+        window.draw(cx).clear(cx);
+    });
+    let ended = waited.strong_count() == 0;
+    let shown = board.runs_until(|page| {
+        let chart = page.files_chart.as_ref().unwrap();
+        chart.read_second == Some(MORNING)
+    });
+
+    let awaited = |page: &LiveDashboard, _: &_| page.files_board_processes_awaited();
+    assert_eq!([ended, shown], [true, true]);
+    assert!(board.page.read_with(&board.context, awaited));
+    board.close();
+}
+
+#[gpui::test]
+fn another_way_to_draw_a_point_ends_the_list_under_way(cx: &mut TestAppContext) {
+    // Goal: a choice of how the graphs draw never waits for a list that takes seconds.
+    // Method: have each point show its busiest stretch while a list is read, and ask whether the
+    // page still waits for that list.
+    let mut board = Board::list_hour(cx, "list-points");
+    board.show_two_until_drawn();
+    let waited = board.list_waited();
+
+    board.page.update(&mut board.context, |page, cx| {
+        page.board_condense(Condense::BusiestStretch, cx);
+    });
+
+    assert_eq!(waited.strong_count(), 0);
+    board.context.run_until_parked();
+    assert_eq!(table_names(&board), ["steady", "Search"]);
     board.close();
 }

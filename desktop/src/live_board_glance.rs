@@ -30,6 +30,8 @@ impl Page {
         });
         next.summary.clone_from(&self.summary);
         next.board.second.clone_from(&self.board.second);
+        // A glance lists nothing, so the page would read the same place until the pointer rests.
+        next.board.processes.await_none();
         next.board_apart.clone_from(&self.board_apart);
         next.seconds_kept_from = self.seconds_kept_from;
     }
@@ -52,7 +54,7 @@ impl FilesChart {
         long(&selection.laid)
             && self.last_read == LastRead::Succeeded
             && self.summary.is_some()
-            && (!selection.picked || selection.second == self.readouts_second)
+            && (selection.picked.is_none() || selection.second == self.readouts_second)
     }
 
     /// Draws the charts and the tables of the range `seconds` a glance read, `laid` as the page

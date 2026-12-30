@@ -2,7 +2,7 @@
 //! of which is two minutes, and what the page says meanwhile.
 use std::path::PathBuf;
 
-use gpui::{Modifiers, MouseButton, TestAppContext};
+use gpui::{Modifiers, MouseButton, MouseMoveEvent, PlatformInput, TestAppContext};
 use recording_files::level::Level;
 use recording_files::lifecycle::{Outcome, Recording};
 use recording_files::machine::detail::{
@@ -12,9 +12,11 @@ use recording_files::second::{MachineValue, Series};
 
 use super::flow_started::{started_programs, started_second};
 use super::{Board, MORNING};
+use crate::live_dashboard::LiveDashboard;
 use crate::live_dashboard::board_strip::REST;
 use crate::live_dashboard::files_chart::tests::window_from_files_on;
 use crate::live_dashboards::EVERYTHING_ROUTE;
+use crate::live_projection::BoardTable;
 use crate::live_projection::files_projection::tests::{appender_start, recording_path};
 use crate::live_simple::SIMPLE_ROUTE;
 use crate::time_range::Range;
@@ -215,5 +217,110 @@ fn the_page_asks_what_started_a_program_once_the_pointer_rests(cx: &mut TestAppC
 
     assert_eq!(moving, None);
     assert_eq!(says(&board).as_deref(), Some("Terminal started it."));
+    board.close();
+}
+
+/// Whether the page has yet to list every process of where it stands.
+fn awaits_processes(page: &LiveDashboard) -> bool {
+    page.files_board_processes_awaited()
+}
+
+impl Board {
+    /// The processes the page lists.
+    fn listed(&self) -> BoardTable {
+        let listed = |page: &LiveDashboard, _: &_| page.files_board_table().cloned();
+        self.page.read_with(&self.context, listed).unwrap()
+    }
+
+    /// Whether the page lists what it did not when it `listed`.
+    fn lists_others(&self, listed: &BoardTable) -> bool {
+        self.listed() != *listed
+    }
+
+    /// Has the pointer that holds the strip rest beside a list of every process, until the page is
+    /// as `rested` says, and move on at once to `minutes` into the recording.
+    fn move_on_once(&mut self, rested: fn(&LiveDashboard) -> bool, minutes: f32) {
+        self.press_strip(5.0);
+        self.pull_strip(4.0);
+        self.context.dispatcher.scheduler().clock().advance(REST);
+        assert!(self.runs_until(rested));
+
+        let position = self.strip_at(minutes);
+        self.context.update(|window, cx| {
+            let moved = PlatformInput::MouseMove(MouseMoveEvent {
+                position,
+                pressed_button: Some(MouseButton::Left),
+                modifiers: Modifiers::none(),
+            });
+            window.dispatch_event(moved, cx);
+        });
+    }
+}
+
+/// Moves the pointer on from where it rested once the page is as `rested` says, and asserts that
+/// the graphs follow it before the processes of the place it left are listed.
+fn graphs_follow_from(cx: &mut TestAppContext, label: &str, rested: fn(&LiveDashboard) -> bool) {
+    let mut board = Board::open_with_minutes(cx, EVERYTHING_ROUTE, label, 300);
+
+    board.press("board-lists:Processes");
+    let listed = board.listed();
+    board.move_on_once(rested, 3.0);
+    let followed = board.runs_until(|page| {
+        let first = page.view_window().map(|window| window.first - MORNING);
+        first == Some(180)
+    });
+
+    let list_first = board.lists_others(&listed);
+    assert_eq!([followed, list_first], [true, false]);
+    board.rest_on_strip();
+    assert_eq!(
+        (board.stands(), board.level()),
+        ((180, 479, false), Level::Second)
+    );
+    assert!(board.lists_others(&listed));
+    board.close();
+}
+
+#[gpui::test]
+fn the_graphs_follow_a_drag_that_goes_on_before_they_were_read(cx: &mut TestAppContext) {
+    // Goal: with the processes listed, a pointer that rests on its way and moves on moves the
+    // graphs with it. Method: move on while the graphs are read for where it rested.
+    graphs_follow_from(cx, "glance-processes-read", LiveDashboard::files_loading);
+}
+
+#[gpui::test]
+fn the_graphs_follow_a_drag_that_goes_on_before_the_processes_are_listed(cx: &mut TestAppContext) {
+    // Goal: as above, though a list of a day takes seconds. Method: move on while the processes of
+    // where it rested are listed.
+    graphs_follow_from(cx, "glance-processes-list", awaits_processes);
+}
+
+#[gpui::test]
+fn a_pointer_that_stops_leaves_the_page_nothing_to_read(cx: &mut TestAppContext) {
+    // Goal: a page never reads the same place over and over while a drag stands still, with the
+    // processes there still to list.
+    // Method: over an opened recording, whose graphs are read with every list, move the pointer by
+    // less than a second while the graphs are read for where it rested, and wait for the reads
+    // to end though the clock stands.
+    let label = "glance-processes-stop";
+    let mut board = Board::open_with_minutes(cx, EVERYTHING_ROUTE, label, 300);
+    let opened = minutes_recording("glance-processes-opened");
+    board.page.update(&mut board.context, |page, cx| {
+        page.begin_recording(opened, cx).detach();
+    });
+    board.context.run_until_parked();
+    board.tick();
+    board.show(Range::Last(300));
+    board.press("board-lists:Processes");
+
+    board.move_on_once(LiveDashboard::files_loading, 4.001);
+
+    assert!(board.runs_until(|page| !page.files_loading()));
+    board.rest_on_strip();
+    assert!(
+        !board
+            .page
+            .read_with(&board.context, |page, _| awaits_processes(page))
+    );
     board.close();
 }

@@ -75,6 +75,11 @@ impl BoardProcesses {
         self.awaited.is_some()
     }
 
+    /// Has the next read bring the charts before it lists the range that was still to list.
+    pub(super) fn await_none(&mut self) {
+        self.awaited = None;
+    }
+
     /// Whether the range is still to list, and there are no rows of another to show until it is.
     pub(super) fn awaits_first(&self) -> bool {
         self.awaits() && self.range.is_none()

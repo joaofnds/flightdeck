@@ -130,16 +130,29 @@ pub(super) struct Selection {
     /// The App a board's graphs draw apart from every other.
     pub(super) singled: Option<AppKeyed>,
     pub(super) condense: Condense,
-    /// Whether the user picked `second`.
-    pub(super) picked: bool,
+    /// The second the user picked, over which the pointer can show another, none where they picked
+    /// none.
+    pub(super) picked: Option<u64>,
     /// Whether a glance at the charts is enough.
     pub(super) glance: bool,
 }
 
 impl Selection {
-    /// Whether every process listed for one is listed for `other`.
-    fn lists_as(&self, other: &Self) -> bool {
-        self.laid == other.laid && self.placed == other.placed && self.table == other.table
+    /// Whether a page that reads this still reads what the user `asked`, whatever second the
+    /// pointer has it show.
+    fn serves(&self, asked: &Self) -> bool {
+        let held = self.by == ChosenBy::Pointer
+            || (self.second == asked.second && self.name == asked.name);
+        held && self.picked == asked.picked
+            && self.laid == asked.laid
+            && self.graphs == asked.graphs
+            && self.placed == asked.placed
+            && self.inspected == asked.inspected
+            && self.programs == asked.programs
+            && self.table == asked.table
+            && self.sensors == asked.sensors
+            && self.singled == asked.singled
+            && self.condense == asked.condense
     }
 }
 
@@ -231,7 +244,7 @@ impl LiveDashboard {
             sensors: self.sensors_listed(),
             singled: self.board_singled().cloned(),
             condense: self.board.condense,
-            picked: self.pinned_second().is_some(),
+            picked: self.pinned_second(),
             glance: self.glances(),
         }
     }
@@ -285,15 +298,22 @@ impl LiveDashboard {
         true
     }
 
-    /// Ends the list of every process the read under way takes where the user asked for another,
-    /// since listing a day takes seconds the one asked for would wait. The pointer asks for none.
+    /// Ends the list of every process the read under way takes where the user asked for something
+    /// else since, which would wait seconds for the list of a day.
     fn schedule_page_list_let_go(&mut self) {
         let asked = self.page_asked();
         let Some(chart) = &mut self.files_chart else {
             return;
         };
         let active = chart.work.active.as_ref();
-        if active.is_some_and(|active| !active.selection.lists_as(&asked)) {
+        if active.is_some_and(|active| !active.selection.serves(&asked)) {
+            chart.work.list_owner = Arc::default();
+        }
+    }
+
+    /// Ends the list of every process the read under way takes, which nobody waits for.
+    pub(crate) fn files_list_let_go(&mut self) {
+        if let Some(chart) = &mut self.files_chart {
             chart.work.list_owner = Arc::default();
         }
     }
@@ -442,14 +462,14 @@ impl LiveDashboard {
         } else if let Some(chart) = &mut self.files_chart {
             finished.discard(chart);
         }
-        if visible {
+        self.strip_follow(cx);
+        if visible && !self.files_loading() {
             if again || !current || self.layout_unread() {
                 self.schedule_page(false, cx);
             } else if preview {
                 self.check_after_preview(cx);
             }
         }
-        self.strip_follow(cx);
     }
 
     /// Whether the last frame drew charts the last read did not read. A frame can draw other charts
@@ -571,7 +591,7 @@ pub(super) fn open_job(previous: &FilesChart, chart: &mut FilesChart, range: sup
             sensors: SensorsListed::None,
             singled: None,
             condense: previous.condense,
-            picked: false,
+            picked: None,
             glance: false,
         }),
     );
@@ -738,6 +758,8 @@ impl Finished {
 
     fn discard(self, chart: &mut FilesChart) {
         chart.readers = self.page.readers;
+        // The next read is of something else, which comes before any list.
+        chart.board.processes.await_none();
         // A page read ahead has no watch, and the one shown before it kept its own.
         if self.page.watch.is_some() {
             chart.watch = self.page.watch;

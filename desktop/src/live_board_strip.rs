@@ -253,24 +253,24 @@ impl LiveDashboard {
 
     /// Has the charts show the stretch the drag that holds the strip reached. A pointer moves
     /// faster than the files are read, so each stretch waits for the read of the one before it,
-    /// and the charts leave out those the pointer passed meanwhile.
+    /// and the charts leave out those the pointer passed meanwhile. What a read left for another is
+    /// of a stretch the pointer may have left, so a page asks here first.
     pub(super) fn strip_follow(&mut self, cx: &mut Context<Self>) {
-        if self.files_loading() {
-            return;
-        }
-        let Some(held) = self
-            .board
-            .strip
-            .held
-            .as_mut()
-            .filter(|held| held.drag.moved)
-        else {
+        let loading = self.files_loading();
+        let held = self.board.strip.held.as_mut();
+        let Some(held) = held.filter(|held| held.drag.moved) else {
             return;
         };
         let stretch = held.drag.stretch();
-        if held.followed.replace(stretch) == Some(stretch) {
+        if held.followed == Some(stretch) {
             return;
         }
+        if loading {
+            self.files_list_let_go();
+            return;
+        }
+
+        held.followed = Some(stretch);
         let (drag, picked) = (held.drag, held.left.held.clone());
         if let Some(view) = self.strip_view(&drag, picked.as_ref()) {
             self.view_show(view, cx);

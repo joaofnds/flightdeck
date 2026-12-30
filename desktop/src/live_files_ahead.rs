@@ -189,7 +189,7 @@ impl LiveDashboard {
         Selection {
             laid: Laid::Newest(range),
             range_picked: self.range_picked_second(),
-            picked: false,
+            picked: None,
             glance: false,
             ..self.page_selection_of(&Chosen::of(&request, None, None))
         }
