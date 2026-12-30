@@ -120,10 +120,13 @@ impl BoardAsked {
             let before = self.graph((graph, split));
             let mut followed =
                 before.map_or_else(Followed::default, |asked| asked.followed.clone());
+            let shown = (0..seconds.end, point_seconds);
+            let highest = points.stretch_sums_in(&biggest, split.measure, shown)?;
             let ranks = FollowedRanks {
                 range: &ranked(seconds.clone())?,
                 before: Some(&ranked(0..seconds.start)?),
                 point_seconds,
+                highest: Some(&highest),
                 room: StackRoom::WINDOW,
                 height_min: fitted_height_min(units),
             };

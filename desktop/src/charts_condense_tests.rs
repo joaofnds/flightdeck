@@ -367,3 +367,16 @@ fn a_missed_reading_of_a_second_read_twice_parts_a_stretch() {
         [FIRST + 10..FIRST + 13, FIRST + 13..FIRST + 19]
     );
 }
+
+#[test]
+fn a_layer_draws_the_mean_of_no_fewer_seconds_than_a_reading_holds() {
+    // Goal: whom a stack draws alone is judged by the seconds its layers average, since one judged
+    // by a single second would draw hundreds of Apps nobody could see.
+    // Method: ask for a point of ten minutes read by the minute and by the second, and for one too
+    // short to hold stretches.
+    let layer = |span, stride| Condense::ALL.map(|way| way.layer_seconds(span, stride));
+
+    assert_eq!(layer(600, 60), [600, 60, 60]);
+    assert_eq!(layer(600, 1), [600, 120, 1]);
+    assert_eq!(layer(5, 1), [5, 5, 1]);
+}

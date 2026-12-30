@@ -208,7 +208,8 @@ impl MinutesReader {
             shown: ranked,
             ends: &[],
         };
-        let ranks = board_ranked(read, seconds.start).map_err(MinutesError::Read)?;
+        let layered = (graphs, self.asked.point_seconds);
+        let ranks = board_ranked(read, seconds.start, layered).map_err(MinutesError::Read)?;
         let leaders = BoardLeaders {
             ranks: ranks.as_ref(),
             seconds: &shown,

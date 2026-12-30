@@ -1690,7 +1690,7 @@ impl Page {
     fn following(&self) -> Self {
         let mut next = Self::new(self.recording.clone());
         next.too_fine = self.too_fine;
-        next.finer.refused = self.finer.refused;
+        next.finer = self.finer.following();
         next.ends.clone_from(&self.ends);
         next.board_newest.clone_from(&self.board_newest);
         next.held.clone_from(&self.held);
@@ -2294,7 +2294,7 @@ impl FilesChart {
     }
 
     fn read_board(&mut self, shown: &std::ops::Range<u64>) -> Result<AppsRead, ReadError> {
-        let point_seconds = self.board_point_seconds(shown);
+        let point_seconds = self.board_layer_seconds(shown);
         let page = &mut self.page;
         page.range_ends_read(shown)?;
         let visible = page.read_shown.as_ref().map_or(Shown::Every, Shown::Drawn);
@@ -2305,7 +2305,7 @@ impl FilesChart {
             shown,
             ends: &ends,
         };
-        let ranks = board_ranked(read, first)?;
+        let ranks = board_ranked(read, first, (&page.graphs, point_seconds))?;
         let leaders = BoardLeaders {
             ranks: ranks.as_ref(),
             seconds: shown,

@@ -63,6 +63,18 @@ impl Condense {
         }
     }
 
+    /// How many seconds a layer of a stack draws the mean of at each point of `span` seconds, where
+    /// its readings stand for `stride` seconds each. A layer under the highest second of the whole
+    /// is the mean of the reading that holds it.
+    pub(crate) fn layer_seconds(self, span: u64, stride: u64) -> u64 {
+        match self {
+            Self::HighestSecond => stride.min(span),
+            Self::Average | Self::BusiestStretch => {
+                self.stretch_seconds(span, stride).unwrap_or(span)
+            }
+        }
+    }
+
     /// How long the stretch is that a point of `span` seconds draws, where its readings stand for
     /// `stride` seconds each. None where the point draws all its seconds, as it does where it has
     /// too few to hold stretches.

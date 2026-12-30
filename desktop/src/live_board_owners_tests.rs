@@ -280,6 +280,45 @@ fn a_long_range_draws_whom_it_reads_most_of() {
 }
 
 #[test]
+fn an_app_that_is_never_a_point_tall_has_no_layer_however_long_it_ran() {
+    // Goal: the many Apps that do next to nothing all day cost no reading or drawing of their own,
+    // and one that worked for a few seconds has a layer, in a graph of what the table ranks and in
+    // one that ranks its own.
+    // Method: run a quiet App for over half an hour, with one second in which it would stand over a
+    // point tall alone, beside a loud one that works for twenty seconds and another that works for
+    // five.
+    let graph = json!({
+        "id": "faults", "title": "Faults", "reading": "faults", "by": "app", "apart": 1,
+    });
+    let disk = json!({
+        "id": "disk", "title": "Disk", "reading": "disk_bytes", "by": "app", "apart": 1,
+    });
+    let app = |pid: u64, name: &str, used: u64| {
+        format!(
+            "process {pid} {name} /Applications/{name}.app\nusage faults {used}\n\
+             usage disk_read_bytes {used}\n"
+        )
+    };
+    let mut board = Board::open("owners-never-tall", 1_900, &[graph, disk], |second| {
+        let quiet = if second == 900 { 3_000_000 } else { 100_000 };
+        let mut processes = app(201, "Quiet", quiet);
+        if (1_200..1_220).contains(&second) {
+            processes += &app(101, "Loud", 500_000_000);
+        }
+        if (1_000..1_005).contains(&second) {
+            processes += &app(301, "Brief", 200_000_000);
+        }
+        processes
+    });
+
+    board.read(1_810);
+
+    assert_eq!(board.chart.points.level(), Level::TenSeconds);
+    assert_eq!(board.drawn("faults"), ["Loud", "Brief"]);
+    assert_eq!(board.drawn("disk"), ["Loud", "Brief"]);
+}
+
+#[test]
 fn the_one_name_in_a_key_follows_who_reads_most() {
     // Goal: the key of a graph that follows the newest second never keeps naming an App that
     // stopped reading most.

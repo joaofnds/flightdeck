@@ -108,31 +108,83 @@ fn a_busy_hour_read_by_minutes_ends_at_the_same_second(cx: &mut TestAppContext) 
 
 #[test]
 fn a_finer_read_past_one_read_s_memory_stays_coarser_for_a_while() {
-    // Goal: a range whose finer spans took more memory than one read may tries the next ones, and
-    // the finest again once the collector may have summarized it.
-    // Method: show a day, refuse its minutes, and ask for the levels then and ten minutes later.
+    // Goal: a range whose graphs together took more memory than one read may reads each measure
+    // alone, one whose measure alone took too much tries the next spans, and both try again once
+    // the collector may have summarized the range.
+    // Method: show a day, refuse its minutes both ways, and ask for the ways then and ten minutes
+    // later.
     let mut chart = FilesChart::new(std::path::PathBuf::new());
     chart.read_width = 684;
     chart.condense = Condense::BusiestStretch;
     let day = chart.range_level(DAY_SECONDS, MORNING);
     assert_eq!(day, Level::TenMinutes);
-    assert_eq!(
-        chart.board_finer_levels(DAY_SECONDS, MORNING, day),
-        [Level::Minute]
-    );
-    chart.finer.refused = Some(TooFine {
+    let every = [(Level::Minute, true), (Level::Minute, false)];
+    assert_eq!(chart.board_finer_ways(DAY_SECONDS, MORNING, day), every);
+    let refused = Some(TooFine {
         seconds: DAY_SECONDS,
         level: Level::Minute,
         retried_from: MORNING + TOO_FINE_SECONDS,
     });
 
-    assert!(
-        chart
-            .board_finer_levels(DAY_SECONDS, MORNING, day)
-            .is_empty()
-    );
-    assert_eq!(
-        chart.board_finer_levels(DAY_SECONDS, MORNING + TOO_FINE_SECONDS, day),
-        [Level::Minute]
-    );
+    chart.finer.apart = refused;
+    let apart = chart.board_finer_ways(DAY_SECONDS, MORNING, day);
+    assert_eq!(apart, [(Level::Minute, false)]);
+    chart.finer.refused = refused;
+    let coarser = chart.board_finer_ways(DAY_SECONDS, MORNING, day);
+    assert!(coarser.is_empty());
+
+    let later = MORNING + TOO_FINE_SECONDS;
+    assert_eq!(chart.board_finer_ways(DAY_SECONDS, later, day), every);
+}
+
+#[gpui::test]
+fn graphs_read_a_measure_at_a_time_draw_what_one_read_of_all_draws(cx: &mut TestAppContext) {
+    // Goal: a day too busy for one read of every graph draws the same graphs from a read of each
+    // measure.
+    // Method: show four hours of two Apps as busiest stretches, refuse the read of all the graphs
+    // together, and compare every graph's lines before and after.
+    let path = recording_path("board-finer-apart");
+    let recording = Recording::open(&path).unwrap();
+    let mut appender = appender_start(&recording, [1; 16]);
+    for tick in 0..=120 {
+        append_tick(&mut appender, tick, tick > 60);
+    }
+    let (page, mut context) = window_from_files_on(cx, EVERYTHING_ROUTE, path, MORNING + 121);
+    let drawn = |page: &crate::live_dashboard::LiveDashboard| {
+        let chart = page.files_chart_shown().unwrap();
+        assert_eq!(chart.graphed().level(), Level::TenSeconds);
+        let panels = chart.panels.iter().map(|panel| {
+            let lines = panel.lines.iter();
+            let lines = lines.map(|line| (line.name.clone(), line.values.clone()));
+            (panel.id.clone(), lines.collect::<Vec<_>>())
+        });
+        panels.collect::<Vec<_>>()
+    };
+
+    page.update(&mut context, |page, cx| {
+        page.board_condense(Condense::BusiestStretch, cx);
+        page.set_range(Range::Last(4 * HOUR_SECONDS), cx);
+    });
+    context.run_until_parked();
+    let together = page.read_with(&context, |page, _| drawn(page));
+    page.update(&mut context, |page, cx| {
+        page.set_range(Range::Last(HOUR_SECONDS / 2), cx);
+    });
+    context.run_until_parked();
+    page.update(&mut context, |page, cx| {
+        page.files_chart.as_mut().unwrap().finer.apart = Some(TooFine {
+            seconds: HOUR_SECONDS,
+            level: Level::TenSeconds,
+            retried_from: MORNING + TOO_FINE_SECONDS,
+        });
+        page.set_range(Range::Last(4 * HOUR_SECONDS), cx);
+    });
+    context.run_until_parked();
+
+    let apart = page.read_with(&context, |page, _| drawn(page));
+    let by_app =
+        |(_, lines): &&(String, Vec<(String, _)>)| lines.iter().any(|(name, _)| name == "Surge");
+    assert!(apart.iter().filter(by_app).count() > 1);
+    assert_eq!(apart, together);
+    close_dashboard_window(&mut context, &page);
 }

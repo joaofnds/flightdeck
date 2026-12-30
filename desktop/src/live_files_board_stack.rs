@@ -13,7 +13,8 @@ use super::super::super::board_charts::{
 };
 use super::super::super::{core_counts, files_levels};
 use super::super::{
-    AppKeyed, OwnerObservations, OwnerSource, Owners, OwnersDrawn, app_name, owner_line_name,
+    AppKeyed, AppsQuestions, OwnerObservations, OwnerSource, Owners, OwnersDrawn, app_name,
+    owner_line_name,
 };
 use super::{BoardAsked, BoardColors, Order};
 use crate::charts::board::{BoardPlot, OwnerLayers};
@@ -71,12 +72,12 @@ pub fn owner_name(kind: KeyKind, key: &[u8]) -> String {
     format!("{program} {}", process.pid)
 }
 
-/// The graph `graph` of `points`, without a reading where no read took it for the page. It draws
-/// those of `apps` where it asks nothing for itself, and still looks one second up among every App,
-/// as the page asks each second.
+/// The graph `graph` of `points`, without a reading where no read took it for the page. Where it
+/// asks nothing for itself it draws those `apps` took by its measure, and still looks one second up
+/// among every App, as the page asks each second.
 pub(super) fn board_stack(
     (graph, split): (&Graph, &Split),
-    (points, apps, visible): (&Points, &Owners, bool),
+    (points, apps, visible): (&Points, &AppsQuestions, bool),
     asked: &BoardAsked,
     colors: &BoardColors,
 ) -> Result<OwnersDrawn, ReadError> {
@@ -88,11 +89,10 @@ pub(super) fn board_stack(
     };
     // Without a count of the cores, no part of the processor is known.
     let known = split.units.on(core_counts(points));
-    let source = match &owners {
-        Owners::Apps if split.question().is_none() => apps,
-        Owners::Apps | Owners::Asked(_) => &owners,
-    };
-    let read = match source {
+    let alone = apps.get(&split.measure);
+    let alone = alone.filter(|_| split.question().is_none());
+    let source = alone.map_or_else(|| owners.clone(), |apps| Owners::Asked(apps.clone()));
+    let read = match &source {
         Owners::Asked(question) => points.asks(question),
         Owners::Apps => {
             split.question().is_none() && points.app_measures().contains(&split.measure)

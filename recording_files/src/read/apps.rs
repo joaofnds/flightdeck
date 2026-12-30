@@ -1113,6 +1113,60 @@ impl RankedOwner {
     }
 }
 
+/// What `Points::stretch_sums_in` gives of each owner, by its key.
+pub type StretchSums = BTreeMap<(KeyKind, Vec<u8>), i64>;
+
+/// What an owner read in the stretch its readings were last added to, and in its highest one.
+struct StretchSum {
+    /// The place of the stretch on the clock.
+    stretch: u64,
+    sum: i64,
+    highest: i64,
+}
+
+/// The highest sum of each owner `ranking` asks of `files` over one stretch of `stretch_seconds` of
+/// wall seconds `seconds`. The files stand in the order of the clock, so the parts of a stretch
+/// that two of them hold follow each other. Refuses a sum past an `i64`, which only files a hand or
+/// a fault made reach.
+pub(super) fn stretch_sums_of<'a>(
+    ranking: Ranking<'_>,
+    files: impl IntoIterator<Item = &'a Arc<FileOwners>>,
+    (seconds, stretch_seconds): (&Range<u64>, u64),
+) -> Result<StretchSums, ReadError> {
+    assert!(stretch_seconds > 0);
+    let mut sums: BTreeMap<&(KeyKind, Vec<u8>), StretchSum> = BTreeMap::new();
+    for file in files.into_iter().filter(|file| file.holds(ranking)) {
+        let taken = file.taken(seconds);
+        if taken.is_empty() {
+            continue;
+        }
+        for (index, key) in file.keys.iter().enumerate() {
+            let mut last = sums.remove(key);
+            file.owner_readings(index, taken.clone(), None, |point, summary| {
+                // Floors to the stretch the point begins in.
+                let stretch = file.points[point].second.strict_div(stretch_seconds);
+                let before = last.as_ref();
+                let sum = match before.filter(|before| before.stretch == stretch) {
+                    Some(before) => before.sum.checked_add(summary.sum).ok_or(Refusal)?,
+                    None => summary.sum,
+                };
+                let highest = before.map_or(sum, |before| before.highest.max(sum));
+                last = Some(StretchSum {
+                    stretch,
+                    sum,
+                    highest,
+                });
+                Ok(())
+            })?;
+            if let Some(last) = last {
+                sums.insert(key, last);
+            }
+        }
+    }
+    let sums = sums.into_iter();
+    Ok(sums.map(|(key, sum)| (key.clone(), sum.highest)).collect())
+}
+
 /// The place in `ranked` of the owner `key`, which `places` holds by key, added where it holds
 /// none. Files name nearly the same owners in the same order, so all but a few stand at `likely`,
 /// the place after the last one, and need no search.

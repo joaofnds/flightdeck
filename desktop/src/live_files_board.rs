@@ -1,18 +1,19 @@
 //! The Apps of a board, in its stacked graphs and its table. The graphs share one color for each
 //! App, so a color means the same App in every graph and in the table.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
 use num_traits::ToPrimitive;
 use recording_files::ReadError;
 use recording_files::apps::KeyKind;
+use recording_files::level::Level;
 use recording_files::lines::Line;
 use recording_files::read::{
-    By, OwnerProcess, Points, Question, RankedOwners, Stretch, on_threads,
+    By, OwnerProcess, Points, Question, RankedOwners, Stretch, StretchSums, on_threads,
 };
 
 use super::super::{core_counts, files_whole_spans};
-use super::{AppKeyed, Owners, OwnersDrawn, Shown, measure_index};
+use super::{AppKeyed, AppsQuestions, OwnersDrawn, Shown, measure_index};
 use crate::live_graph_readings::Units;
 use crate::live_graphs::{Graph, Graphs, Split};
 
@@ -183,8 +184,10 @@ struct FollowedRanks<'a> {
     range: &'a RankedOwners,
     /// Over those before them that the plot still shows, none where it shows none.
     before: Option<&'a RankedOwners>,
-    /// How long each point of the graph stands for.
+    /// The seconds each layer of the graph draws the mean of at a point.
     point_seconds: u64,
+    /// The most each owner read in one such point of both, none where nothing says.
+    highest: Option<&'a StretchSums>,
     room: StackRoom,
     /// The least height the graph ends at, in the unit of its measure.
     height_min: f64,
@@ -413,6 +416,9 @@ pub struct BoardShown {
     pub range: BoardRanks,
     /// Over the seconds before it that its plots still show.
     before: BoardRanks,
+    /// The most each App read in one point of the graphs over both, by the measure of a graph that
+    /// draws it, none where the points are of seconds.
+    highest: BTreeMap<usize, StretchSums>,
 }
 
 impl BoardRanks {
@@ -475,9 +481,10 @@ pub(super) fn board_apps(
         // A page just turned to draws what the read for the page before it took.
         let ranks = ranks.and_then(|ranks| {
             let range = ranks.range.by_measure.get(&split.measure)?;
-            Some((range, ranks.before.by_measure.get(&split.measure)))
+            let before = ranks.before.by_measure.get(&split.measure);
+            Some((range, before, ranks.highest.get(&split.measure)))
         });
-        if let Some(((range, before), units)) = ranks.zip(split.units.on(cores)) {
+        if let Some(((range, before, highest), units)) = ranks.zip(split.units.on(cores)) {
             let last = followed.remove(&graph.id);
             let last = last.filter(|(before, _)| before == split);
             let mut drawn = last.map_or_else(Followed::default, |(_, drawn)| drawn);
@@ -488,6 +495,7 @@ pub(super) fn board_apps(
                 range,
                 before,
                 point_seconds: by.point_seconds,
+                highest,
                 room: by.room,
                 height_min: all
                     .map_or_else(|| fitted_height_min(units), |all| measured(units, all)),
@@ -522,18 +530,18 @@ pub(super) fn board_apps_beside(
     shown: (Shown<'_>, &BoardAsked),
     colors: &BoardColors,
 ) -> Result<Vec<OwnersDrawn>, ReadError> {
-    board_apps_of(graphs, (points, &Owners::Apps), shown, colors)
+    board_apps_of(graphs, (points, &AppsQuestions::new()), shown, colors)
 }
 
 /// How many points every graph is built of on one thread. A page builds its graphs of the newest
 /// second each second, which takes less than the threads would take to start.
 const POINTS_ALONE_MAX: usize = 10;
 
-/// As `board_apps_beside`, where the graphs that ask nothing for themselves draw the Apps `apps`
-/// of `points`.
+/// As `board_apps_beside`, where the graphs that ask nothing for themselves draw the Apps the
+/// questions `apps` took by their measure, and every App of `points` where none did.
 pub(super) fn board_apps_of(
     graphs: &Graphs,
-    (points, apps): (&Points, &Owners),
+    (points, apps): (&Points, &AppsQuestions),
     (visible, asked): (Shown<'_>, &BoardAsked),
     colors: &BoardColors,
 ) -> Result<Vec<OwnersDrawn>, ReadError> {
@@ -551,8 +559,13 @@ pub(super) fn board_apps_of(
 
 /// The Apps of `read` ranked over its range by each reading taken of them, whose plots show the
 /// seconds from `first` on, none where the read took no Apps, as before its first reading. The
-/// charts and the table share one ranking, which costs more than either of them.
-pub fn board_ranked(read: RangeRead<'_>, first: u64) -> Result<Option<BoardShown>, ReadError> {
+/// charts and the table share one ranking, which costs more than either of them. A layer of
+/// `graphs` draws the mean of `point_seconds` at each point.
+pub fn board_ranked(
+    read: RangeRead<'_>,
+    first: u64,
+    (graphs, point_seconds): (&Graphs, u64),
+) -> Result<Option<BoardShown>, ReadError> {
     let points = read.points;
     let measures = points.app_measures();
     let Some(apps) = points.question(By::App).filter(|_| !measures.is_empty()) else {
@@ -563,7 +576,26 @@ pub fn board_ranked(read: RangeRead<'_>, first: u64) -> Result<Option<BoardShown
     let ranked = ranked.map(|(&measure, ranked)| Ok::<_, ReadError>((measure, ranked?)));
     let whole = files_whole_spans(points, read.shown);
     let before = first.min(whole.start)..whole.start;
+    // A range of seconds is ranked again every second, and has too many readings to walk each time.
+    let mut layered = BTreeSet::new();
+    if points.level() > Level::Second {
+        let splits = graphs
+            .splits()
+            .filter(|(_, split)| split.question().is_none());
+        layered.extend(splits.map(|(_, split)| split.measure));
+    }
+    let layered: Vec<usize> = layered
+        .into_iter()
+        .filter(|measure| measures.contains(measure))
+        .collect();
+    let highest = on_threads(layered.len(), |index| {
+        let shown = before.start..read.shown.end;
+        points.stretch_sums_in(apps, layered[index], (shown, point_seconds))
+    });
+    let highest = layered.iter().zip(highest);
+    let highest = highest.map(|(&measure, sums)| Ok::<_, ReadError>((measure, sums?)));
     Ok(Some(BoardShown {
+        highest: highest.collect::<Result<_, _>>()?,
         // Its few spans take less time than their threads would.
         before: BoardRanks::each(measures.to_vec(), |measure| {
             points.ranked_apps_in(measure, before.clone())

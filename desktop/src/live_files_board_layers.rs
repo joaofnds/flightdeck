@@ -96,9 +96,12 @@ impl Sizes {
         }
 
         let point_seconds = ratio(ranks.point_seconds.max(1), 1);
-        for size in owners.values_mut() {
-            // A second's reading shows at its height only where a point stands for no more.
-            size.height = size.height.min(size.sum / point_seconds);
+        for (owner, size) in &mut owners {
+            // A second's reading shows at its height only where a point stands for no more. All an
+            // owner read would stand far above the points of one that ran all day.
+            let highest = ranks.highest.and_then(|highest| highest.get(owner));
+            let highest = highest.map_or(size.sum, |sum| sum_float(*sum).min(size.sum));
+            size.height = size.height.min(highest / point_seconds);
         }
         let highest = owners.values().map(|size| size.height);
         let mean = all / ratio(seconds.max(1), 1);

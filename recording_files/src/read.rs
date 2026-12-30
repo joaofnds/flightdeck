@@ -47,10 +47,10 @@ pub use threads::on_threads;
 mod told;
 pub use told::ToldSecond;
 
-use apps::{FileOwners, highs_of, row_owners_bytes};
+use apps::{FileOwners, highs_of, row_owners_bytes, stretch_sums_of};
 pub use apps::{
     OwnerHigh, OwnerLine, OwnerPoints, OwnerProcess, OwnerReading, OwnerStarted, RankedOwner,
-    RankedOwners, Stretch,
+    RankedOwners, Stretch, StretchSums,
 };
 use decoder::{FileDecoder, rows_owners};
 pub use open_cache::OpenFilesDecoded;
@@ -415,6 +415,28 @@ impl Points {
             drawn,
             self.owners_held(),
             &self.seconds,
+        )
+    }
+
+    /// The most each owner `question` groups processes into read under `measure` in one of the
+    /// stretches of `stretch_seconds` the wall clock splits wall seconds `seconds` into, added up
+    /// over its seconds, such as in one point of a chart. A span longer than a stretch counts
+    /// whole, so an owner may have read less than this in any of its stretches, and never more.
+    ///
+    /// # Panics
+    ///
+    /// Where the points were not made to ask `question` under `measure`, or `stretch_seconds` is
+    /// zero.
+    pub fn stretch_sums_in(
+        &self,
+        question: &Question,
+        measure: usize,
+        (seconds, stretch_seconds): (Range<u64>, u64),
+    ) -> Result<StretchSums, ReadError> {
+        stretch_sums_of(
+            self.ranking(question, measure),
+            self.owners_held(),
+            (&self.read_in(seconds), stretch_seconds),
         )
     }
 

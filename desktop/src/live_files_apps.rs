@@ -1,6 +1,6 @@
 //! What the charts by owner draw, those of Apps, programs or single processes: each that led the
 //! chart's range on a line of its own, and the others together.
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -197,17 +197,16 @@ impl AppColors {
         board::board_apps_beside(graphs, points, shown, &self.board)
     }
 
-    /// The same charts over `points`, whose question `apps` took the Apps alone that
-    /// `apps_question` found drawn, none where it found none.
+    /// The same charts over `points`, whose questions `apps` took the Apps alone that
+    /// `apps_questions` found drawn.
     pub fn board_apps_finer(
         &self,
         graphs: &Graphs,
         points: &Points,
         shown: (Shown<'_>, &BoardAsked),
-        apps: Option<&Question>,
+        apps: &AppsQuestions,
     ) -> Result<Vec<OwnersDrawn>, ReadError> {
-        let apps = apps.map_or(Owners::Apps, |apps| Owners::Asked(apps.clone()));
-        board::board_apps_of(graphs, (points, &apps), shown, &self.board)
+        board::board_apps_of(graphs, (points, apps), shown, &self.board)
     }
 
     /// The means over the range of `read` of what a board's table lists, its Apps as `ranks` holds
@@ -270,21 +269,28 @@ impl AppColors {
     }
 }
 
-/// The question that takes the Apps `drawn` draws apart alone, where the page ranked them all,
-/// under the measures it draws them by. None where it draws none.
+/// What a read asks for the graphs' Apps alone, by the measure it takes them under.
+pub type AppsQuestions = BTreeMap<usize, Question>;
+
+/// The questions that take the Apps `drawn` draws apart alone, where the page ranked them all: one
+/// for each measure it draws them by, of the Apps it draws by that one. An App that shows in the
+/// memory graph alone is thus read under no other measure.
 #[must_use]
-pub fn apps_question(drawn: &[OwnersDrawn]) -> Option<Question> {
-    let mut measures = BTreeSet::new();
-    let mut apps = BTreeSet::new();
-    for chart in drawn {
-        if matches!(chart.owners, Owners::Apps) && !chart.points.is_empty() {
-            measures.extend(chart.points.iter().map(|&(measure, _)| measure));
-            apps.extend(chart.keys.iter().cloned());
+pub fn apps_questions(drawn: &[OwnersDrawn]) -> AppsQuestions {
+    let mut apps: BTreeMap<usize, BTreeSet<&AppKeyed>> = BTreeMap::new();
+    let by_app = drawn
+        .iter()
+        .filter(|chart| matches!(chart.owners, Owners::Apps));
+    for chart in by_app {
+        for &(measure, _) in &chart.points {
+            apps.entry(measure).or_default().extend(&chart.keys);
         }
     }
-    let measures: Vec<usize> = measures.into_iter().collect();
-    let apps: Vec<AppKeyed> = apps.into_iter().collect();
-    (!measures.is_empty()).then(|| Question::new(By::App, &measures).apart(&apps))
+    let questions = apps.into_iter().map(|(measure, apps)| {
+        let apps: Vec<AppKeyed> = apps.into_iter().cloned().collect();
+        (measure, Question::new(By::App, &[measure]).apart(&apps))
+    });
+    questions.collect()
 }
 
 /// The name of an owner's line named `name`, numbered from 2 where `taken`, which takes at most
@@ -347,6 +353,11 @@ pub(super) fn process_unread_mark(drawn: &[OwnersDrawn], panels: &mut [Panel]) {
 }
 
 impl OwnersDrawn {
+    /// Whether a read took the owners it draws.
+    pub fn taken(&self) -> bool {
+        !self.points.is_empty()
+    }
+
     /// The chart with its lines and no readings.
     pub(super) fn empty_panel(&self) -> Result<Panel, String> {
         line_names_assert_apart(&self.specification.lines);

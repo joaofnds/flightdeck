@@ -12,7 +12,6 @@ use recording_files::read::{Points, Question, Reader};
 use super::work::Selection;
 use super::{FilesChart, FilesError, Laid, LiveDashboard, Page, coarser, reach_margin};
 use crate::charts::board_span_seconds;
-use crate::charts::condense::Condense;
 use crate::live_projection::{AppKeyed, BoardAsked, Shown, board_asks, board_rankings};
 use crate::live_source_mode::SourceMode;
 
@@ -247,22 +246,19 @@ impl FilesChart {
         };
         let shown = self.board_owners_shown(self.points.level());
         let singled = self.app_colors.board_singled();
-        let ranked = (&points, &ranked, self.board_point_seconds(seconds));
+        let ranked = (&points, &ranked, self.board_layer_seconds(seconds));
         let asked = &self.owners.asked;
         asked
             .ranked((&self.graphs, shown), ranked, singled)
             .map_err(FilesError::Read)
     }
 
-    /// The least seconds a point of a graph over `seconds` stands for, one where a point may show
-    /// the highest of its seconds.
-    pub(super) fn board_point_seconds(&self, seconds: &Range<u64>) -> u64 {
-        match self.condense {
-            Condense::Average => {
-                board_span_seconds((seconds.end - seconds.start).max(1), self.read_width)
-            }
-            Condense::BusiestStretch | Condense::HighestSecond => 1,
-        }
+    /// The least seconds a layer of a graph over `seconds` draws the mean of.
+    pub(super) fn board_layer_seconds(&self, seconds: &Range<u64>) -> u64 {
+        let length = (seconds.end - seconds.start).max(1);
+        let span = board_span_seconds(length, self.read_width);
+        let stride = self.board_finest(length).span_seconds();
+        self.condense.layer_seconds(span, stride)
     }
 }
 

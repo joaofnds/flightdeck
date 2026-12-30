@@ -508,7 +508,12 @@ the same point, and draws only where the point has no whole one.
 minutes take more memory than one read may. The table therefore keeps the coarse spans, and the
 graphs read shorter ones for the Apps they draw alone, with the others in one sum. On the owner's
 day that took 0.18 s for the busiest stretch against 0.13 s for the average, with a peak of 337 MB
-against 331 MB. Raising the limit was tried at 48 MB and 64 MB, and neither held a day. A range that
+against 331 MB. Raising the limit was tried at 48 MB and 64 MB, and neither held a day. A busier day,
+of 1,868 Apps, passed it even so, and the graphs drew plain averages without a word. Each graph's
+measure is therefore read for the Apps that graph draws, and alone where all together still pass the
+limit. An App has a layer by the most it read in one point rather than in the whole range, since the
+work of a day makes a small App pass for a tall one: 400 did by that, 218 do now, and 165 were ever
+tall enough to see. A range that
 begins or ends within one of the table's spans reads that span in shorter ones, since the table left
 it out before and gave an App another share of an hour than the graphs beside it.
 
