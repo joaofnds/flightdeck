@@ -154,8 +154,9 @@ and process card without the automation socket or probe commands. In this
 build only the app's own live recording offers the two choices. The recorder
 hands confirmed samples to a helper that checks the recording directory
 and resumes only existing grants. If the helper fails to start or its socket
-breaks, the sender retries with increasing delays up to thirty seconds while
-ordinary recording continues. Missed observations remain gaps.
+breaks, the sender can start the helper at most three times in any thirty
+seconds. Ordinary recording continues. Later samples can start the helper
+again, and missed observations remain gaps.
 
 The ten-minute trial deadline does not apply to a Settings grant. A sleep
 can delay a save past that deadline. On wake the writer keeps observations

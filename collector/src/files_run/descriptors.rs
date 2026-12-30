@@ -303,8 +303,9 @@ struct Link {
 struct Restart {
     command: Command,
     start: Start,
-    after: Instant,
-    delay: Duration,
+    // A worker can take a sample and immediately exit. Charge each launch
+    // for thirty seconds, regardless of what reached the socket.
+    available: [Instant; 3],
 }
 
 impl Link {
@@ -323,8 +324,7 @@ impl Link {
             let restart = Restart {
                 command,
                 start,
-                after: Instant::now(),
-                delay: Duration::from_secs(1),
+                available: [Instant::now(); 3],
             };
             Ok(Self {
                 worker,
@@ -365,11 +365,13 @@ impl Link {
         Ok(socket)
     }
 
-    fn resume(&mut self) -> io::Result<()> {
+    fn resume(&mut self, now: Instant) -> io::Result<()> {
         let Some(restart) = &mut self.restart else {
             return Ok(());
         };
-        if Instant::now() >= restart.after {
+        if now >= restart.available[0] {
+            restart.available.rotate_left(1);
+            restart.available[2] = now + Duration::from_secs(30);
             match Self::connect(&self.worker, &mut restart.command, &restart.start) {
                 Ok(socket) => self.socket = Some(socket),
                 Err(error) => self.interrupted(error)?,
@@ -381,13 +383,10 @@ impl Link {
     fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
         let Some(socket) = &mut self.socket else {
             // Never replay a failed frame or scan the tick spent reconnecting.
-            return self.resume();
+            return self.resume(Instant::now());
         };
         if let Err(error) = socket.write_all(bytes) {
             return self.interrupted(error);
-        }
-        if let Some(restart) = &mut self.restart {
-            restart.delay = Duration::from_secs(1);
         }
         Ok(())
     }
@@ -407,8 +406,11 @@ impl Link {
             .child
             .take();
         drop(child);
-        restart.after = Instant::now() + restart.delay;
-        restart.delay = (restart.delay * 2).min(Duration::from_secs(30));
+        // Stagger retries by recording run and never retry a queued frame
+        // immediately after a failure.
+        let stagger = Duration::from_millis(u64::from(restart.start.run[0]));
+        let next = Instant::now() + Duration::from_secs(1) + stagger;
+        restart.available[0] = restart.available[0].max(next);
         Ok(())
     }
 }
@@ -449,7 +451,7 @@ impl Capture {
         let sender = thread::Builder::new()
             .name("descriptor handoff".into())
             .spawn(move || {
-                link.resume()?;
+                link.resume(Instant::now())?;
                 send(&pending, &release, |bytes| link.write(bytes))?;
                 if let Some(mut socket) = link.socket {
                     socket.write_all(&0_u64.to_le_bytes())?;
@@ -648,6 +650,48 @@ fn send(
 #[cfg(test)]
 #[path = "../allocator_count.rs"]
 mod allocator_count;
+
+#[test]
+fn process_history_limits_launches_even_when_a_worker_accepts_a_sample() {
+    // Use a file to observe attempted launches. Between failures a socket
+    // accepts a complete write, just as a dying worker's socket can.
+    let marker = scratch::directory().join("attempt");
+    let start = Start {
+        device: 1,
+        inode: 2,
+        boot: 3,
+        run: [4; 16],
+        files: 0,
+        network: 0,
+        only: None,
+        model_holder: None,
+        flush_ticks: 60,
+    };
+    let mut link = Link::new(Path::new("."), start, HISTORY).unwrap();
+    let mut command = Command::new("/usr/bin/touch");
+    command.arg(&marker);
+    link.restart.as_mut().unwrap().command = command;
+    let began = Instant::now();
+
+    for second in [0, 4, 8] {
+        link.resume(began + Duration::from_secs(second)).unwrap();
+        assert!(marker.exists());
+        std::fs::remove_file(&marker).unwrap();
+        let (socket, mut peer) = UnixStream::pair().unwrap();
+        link.socket = Some(socket);
+        link.write(b"tick").unwrap();
+        let mut bytes = [0; 4];
+        peer.read_exact(&mut bytes).unwrap();
+        assert_eq!(&bytes, b"tick");
+        drop(peer);
+        link.write(b"next").unwrap();
+    }
+
+    link.resume(began + Duration::from_secs(29)).unwrap();
+    assert!(!marker.exists());
+    link.resume(began + Duration::from_secs(31)).unwrap();
+    assert!(marker.exists());
+}
 
 #[test]
 fn process_history_reuses_the_launch_command_without_allocating_or_holding_the_socket() {
