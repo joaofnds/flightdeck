@@ -3,9 +3,13 @@
 //! Until enough was recorded again, the range as the user picked it would be an empty chart with a
 //! sliver at its end.
 use std::ops::Range;
+use std::sync::Arc;
 
-use super::{FilesChart, FilesError, Page};
+use recording_files::read::Points;
+
+use super::{FilesChart, FilesError, NEWEST_TRAIL_SECONDS, Page};
 use crate::chart_axes::TimeWindow;
+use crate::live_dashboard::LATE_SECONDS_MAX;
 use crate::live_source_mode::SourceMode;
 use crate::time_range::{Anchor, Range as TimeRange};
 
@@ -48,6 +52,48 @@ impl Page {
         Ok(true)
     }
 
+    /// Whether the newest tick read is the only one since the recording began or went on. None was
+    /// read while the recorder starts.
+    pub(super) fn newest_alone(&self) -> bool {
+        let began = self.starts_at.is_none() && self.graphed().count() > 0;
+        !began
+            || self
+                .newest_wall_ns
+                .is_some_and(|newest| self.alone_ns == Some(newest))
+    }
+
+    /// Keeps which tick the charts just read is alone. The charts rest while the newest second goes
+    /// on, so their points tell it only of the tick they were read at.
+    pub(super) fn newest_alone_keep(&mut self) {
+        let points = self.graphed();
+        let alone = points.count().checked_sub(1).is_some_and(|newest| {
+            let paused = newest.checked_sub(1).is_none_or(|before| {
+                let ended = points.wall_second(before) + points.level().span_seconds();
+                points.wall_second(newest) > ended + LATE_SECONDS_MAX
+            });
+            points.ticks(newest) == 1 && paused
+        });
+        self.alone_ns = self.newest_wall_ns.filter(|_| alone);
+    }
+
+    /// Has points that hold no reading say of the Mac what its newest second before `last` does, so
+    /// that a graph has the title it keeps once its first reading comes.
+    pub(super) fn resumed_facts(&mut self, last: u64) -> Result<(), FilesError> {
+        if self.points.count() > 0 {
+            return Ok(());
+        }
+        let Some(newest) = self.newest_before(last)? else {
+            return Ok(());
+        };
+        let mut older = Points::new(&[]);
+        let reader = self.readers.seconds.get();
+        reader
+            .read_seconds(&self.recording, newest..newest + 1, &mut older)
+            .map_err(FilesError::Read)?;
+        Arc::make_mut(&mut self.points).facts_from(&older);
+        Ok(())
+    }
+
     fn newest_before(&mut self, second: u64) -> Result<Option<u64>, FilesError> {
         let reader = self.readers.seconds.get();
         let newest = reader.newest_second(&self.recording, second);
@@ -56,6 +102,28 @@ impl Page {
 }
 
 impl FilesChart {
+    /// The second the charts that follow the Mac end at while the recorder starts at `now_second`,
+    /// none where it does not or has just appended its first second. Until then it counts as the
+    /// second the recording went on, so that the range has the length it will have.
+    pub(super) fn recorder_starts_at(
+        &mut self,
+        now_second: u64,
+    ) -> Result<Option<u64>, FilesError> {
+        if !self.window.starting || self.source() != SourceMode::Live {
+            return Ok(None);
+        }
+        let last = now_second.saturating_sub(NEWEST_TRAIL_SECONDS);
+        let newest = self.page.newest_before(now_second + 1)?;
+        if newest.is_some_and(|newest| newest + LATE_SECONDS_MAX >= last) {
+            return Ok(None);
+        }
+        self.page.resumed.get_or_insert(Resumed {
+            first: last,
+            paused_seconds: newest.map(|newest| last - newest),
+        });
+        Ok(Some(last))
+    }
+
     /// As much of `range`, laid at `anchor` and picked by the user at wall second `picked`, as the
     /// recording can about fill since it went on. A length picked since then stays the user's, and
     /// one that reaches back past the pause holds what was recorded before it.

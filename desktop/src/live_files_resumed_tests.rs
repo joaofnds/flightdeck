@@ -3,16 +3,22 @@ use recording_files::lifecycle::{Appender, Recording};
 
 use super::super::everything_tests::append_tick;
 use super::super::tests::{MORNING, wall_second, window_from_files_after};
+use crate::data::Panel;
 use crate::live_dashboard::LiveDashboard;
 use crate::live_dashboard::input_tests::close_dashboard_window;
 use crate::live_dashboards::EVERYTHING_ROUTE;
 use crate::live_launch::{recorder_install_missing, recorder_tick_missing};
 use crate::live_projection::files_projection::tests::{appender_start, recording_path};
-use crate::live_simple::SIMPLE_ROUTE;
+use crate::live_simple::{Part, SIMPLE_ROUTE};
 use crate::time_range::Range;
 
 /// The range the window opens with, as the user left it.
 const RANGE_SECONDS: u64 = 300;
+
+fn cores(page: &LiveDashboard) -> &Panel {
+    let mut panels = page.panels.iter();
+    panels.find(|panel| panel.id == "board-cores").unwrap()
+}
 
 /// A board over a recording that stopped after three seconds, in a window opened later.
 struct Board {
@@ -30,12 +36,12 @@ impl Board {
         ticks: impl IntoIterator<Item = u64>,
         clock: u64,
     ) -> Self {
-        Self::open_at(cx, EVERYTHING_ROUTE, label, ticks, clock)
+        Self::open_at(cx, (EVERYTHING_ROUTE, RANGE_SECONDS), label, ticks, clock)
     }
 
     fn open_at(
         cx: &mut TestAppContext,
-        route: &'static str,
+        (route, seconds): (&'static str, u64),
         label: &str,
         ticks: impl IntoIterator<Item = u64>,
         clock: u64,
@@ -48,7 +54,7 @@ impl Board {
         }
         let clock = MORNING + clock;
         let (page, context) = window_from_files_after(cx, route, path, clock, |page| {
-            page.range = Range::Last(RANGE_SECONDS);
+            page.range = Range::Last(seconds);
         });
         Self {
             appender,
@@ -87,11 +93,10 @@ impl Board {
         })
     }
 
-    /// How many points the first chart draws.
+    /// How many seconds the graph of the cores draws, which every test tick reads.
     fn drawn(&self) -> usize {
         self.page.read_with(&self.context, |page, _| {
-            let lines = &page.panels[0].lines;
-            lines[0].values.iter().flatten().count()
+            cores(page).lines[0].values.iter().flatten().count()
         })
     }
 
@@ -101,6 +106,41 @@ impl Board {
             .page
             .read_with(&self.context, |page, _| page.files_newest_second());
         newest.map(|second| second - MORNING)
+    }
+
+    /// What each graph is called.
+    fn titles(&self) -> Vec<String> {
+        self.page.read_with(&self.context, |page, _| {
+            let titles = page.panels.iter().map(|panel| panel.title.clone());
+            titles.collect()
+        })
+    }
+
+    /// What the heading of the graph of the cores says.
+    fn reading(&self) -> String {
+        self.page.read_with(&self.context, |page, _| {
+            let last = cores(page).reached().lines[0].values.len().checked_sub(1);
+            page.board_chart_reading(cores(page), last)
+        })
+    }
+
+    /// What the facts under the graph of the processor say after their names.
+    fn facts(&self) -> Vec<String> {
+        self.page.read_with(&self.context, |page, _| {
+            let report = page.board_report();
+            let charts = report["charts"].as_array().unwrap();
+            let processor = charts.iter().find(|chart| chart["id"] == "board-cpu");
+            let facts = processor.unwrap()["facts"].as_array().unwrap();
+            let readings = facts.iter().map(|fact| fact["reading"].as_str().unwrap());
+            readings.map(str::to_owned).collect()
+        })
+    }
+
+    fn status(&self) -> String {
+        self.page.read_with(&self.context, |page, _| {
+            let clock = &page.files_chart.as_ref().unwrap().window.clock;
+            page.files_status_at(clock())
+        })
     }
 
     fn headline(&self) -> String {
@@ -174,7 +214,13 @@ fn the_simple_page_says_since_when_it_speaks_after_a_pause(cx: &mut TestAppConte
     // Goal: the sentence never claims fifteen seconds of a recording that went on three ago.
     // Method: open the page on such a recording, and let it go on until it fills its range.
     let ticks = (0..3).chain(610..613);
-    let mut board = Board::open_at(cx, SIMPLE_ROUTE, "resumed-said", ticks, 613);
+    let mut board = Board::open_at(
+        cx,
+        (SIMPLE_ROUTE, RANGE_SECONDS),
+        "resumed-said",
+        ticks,
+        613,
+    );
 
     let resumed = board.headline();
     for tick in 613..625 {
@@ -190,7 +236,8 @@ fn the_simple_page_says_since_when_it_speaks_after_a_pause(cx: &mut TestAppConte
 #[gpui::test]
 fn a_window_opened_as_the_recorder_starts_draws_no_reading_from_before(cx: &mut TestAppContext) {
     // Goal: the last readings before Flightdeck was closed never show as the Mac's now, only to
-    // go as the recorder's first arrives.
+    // go as the recorder's first arrives, and the graphs have the clock's time from the first
+    // frame on.
     // Method: open five minutes as a recorder starts, ten minutes after the last reading, then
     // record one.
     recorder_install_missing(cx);
@@ -198,11 +245,114 @@ fn a_window_opened_as_the_recorder_starts_draws_no_reading_from_before(cx: &mut 
 
     assert_eq!(board.newest(), None);
     assert_eq!(board.drawn(), 0);
+    assert_eq!(board.window(), (15, 602));
+    assert_eq!(board.status(), "Live");
+    let titles = board.titles();
 
     board.tick(603);
 
+    assert_eq!(board.titles(), titles);
+
     assert_eq!(board.newest(), Some(603));
     assert_eq!(board.window(), (15, 603));
+    board.close();
+}
+
+#[gpui::test]
+fn readings_from_before_a_short_pause_stand_at_their_time_as_the_recorder_starts(
+    cx: &mut TestAppContext,
+) {
+    // Goal: where the range reaches back past the pause, its older readings stand where they stay
+    // once the recorder goes on, so the graphs neither move nor clear, and no heading gives one of
+    // them as the Mac's now.
+    // Method: open five minutes as a recorder starts, two and a half after the last reading, read
+    // once more before it appended a second, and then as it appends its first two.
+    recorder_install_missing(cx);
+    let mut board = Board::open(cx, "resumed-near", 0..100, 250);
+
+    // The first tick of a run has no rate.
+    assert_eq!(board.drawn(), 99);
+    assert_eq!(board.window(), (RANGE_SECONDS, 249));
+    assert_eq!(board.status(), "Live");
+    assert_eq!(board.newest(), None);
+    assert_eq!(board.reading(), "");
+    assert_eq!(board.facts(), ["", "", ""]);
+
+    board.read_at(251);
+
+    assert_eq!(board.window(), (RANGE_SECONDS, 250));
+    assert_eq!(board.newest(), None);
+
+    board.tick(251);
+
+    assert_eq!(board.window(), (RANGE_SECONDS, 251));
+    assert_eq!(board.newest(), Some(251));
+    assert_eq!(board.reading(), "");
+
+    board.read_at(252);
+
+    assert_eq!(board.reading(), "");
+
+    board.tick(252);
+
+    let read = board.reading();
+    assert!(read.contains('%'), "{read}");
+    assert!(board.facts()[1].contains('%'));
+    board.close();
+}
+
+#[gpui::test]
+fn the_simple_page_speaks_of_its_range_as_the_recorder_starts(cx: &mut TestAppContext) {
+    // Goal: the sentence speaks of the whole range, so it stands from the first frame on, while no
+    // part in the list beside it reads the Mac's now from before the pause.
+    // Method: open the page as a recorder starts, two and a half minutes after the last reading.
+    recorder_install_missing(cx);
+    let at = (SIMPLE_ROUTE, RANGE_SECONDS);
+    let board = Board::open_at(cx, at, "resumed-parts", 0..100, 250);
+
+    let headline = board.headline();
+    let parts = board.page.read_with(&board.context, |page, _| {
+        Part::ALL.map(|part| page.simple_part_text(part))
+    });
+
+    assert!(headline.contains("in the last"), "{headline}");
+    assert_eq!(parts, Part::ALL.map(|_| ""));
+    board.close();
+}
+
+#[gpui::test]
+fn a_range_of_an_hour_says_the_mac_s_now_from_the_second_tick_on(cx: &mut TestAppContext) {
+    // Goal: where a point holds ten seconds, the headings read the Mac as soon as they do in a
+    // range of single seconds, and never what was read before the pause.
+    // Method: open an hour as a recorder starts, ten minutes after the last reading, read it twice
+    // before the first tick, and then record two within one point.
+    recorder_install_missing(cx);
+    let at = (EVERYTHING_ROUTE, 3600);
+    let mut board = Board::open_at(cx, at, "resumed-hour", 0..4000, 4600);
+    board.read_at(4601);
+    assert_eq!(board.newest(), None);
+    assert_eq!(board.window(), (3600, 4600));
+    assert_eq!(board.reading(), "");
+
+    board.tick(4601);
+    assert_eq!(board.reading(), "");
+    board.tick(4602);
+
+    let read = board.reading();
+    assert!(read.contains('%'), "{read}");
+    board.close();
+}
+
+#[gpui::test]
+fn a_window_opened_soon_after_the_recording_went_on_says_the_mac_s_now(cx: &mut TestAppContext) {
+    // Goal: a point that holds several ticks since the pause is no first tick.
+    // Method: open an hour on a recording that went on five seconds ago within one point.
+    let ticks = (0..4000).chain(4600..4605);
+    let board = Board::open_at(cx, (EVERYTHING_ROUTE, 3600), "resumed-soon", ticks, 4605);
+
+    let read = board.reading();
+
+    assert!(read.contains('%'), "{read}");
     board.close();
 }
 

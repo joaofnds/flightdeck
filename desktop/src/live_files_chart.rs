@@ -866,24 +866,25 @@ impl LiveDashboard {
     /// reading before that one, so until then the board waits rather than say of each graph that it
     /// has none.
     pub(crate) fn files_begin(&self) -> bool {
+        let chart = self.files_chart_shown();
+        chart.is_some_and(|chart| chart.graphed().count() <= 1) && self.files_go_on()
+    }
+
+    /// The same where the charts may hold readings from before a pause, which stay in view while
+    /// the board gives none of them as the Mac's now.
+    pub(crate) fn files_go_on(&self) -> bool {
         let Some(chart) = self
             .files_chart_shown()
             .filter(|_| self.following_live_charts())
         else {
             return false;
         };
-        let points = chart.graphed();
-        let alone = match points.count() {
-            0 => true,
-            1 => points.ticks(0) == 1,
-            _ => false,
-        };
         // A recorder that stopped after its first tick has no second one to wait for.
         let stopped = self.files_newest_second().is_some_and(|newest| {
             let now = self.files_live_second();
             now.is_none_or(|now| now >= newest + super::LATE_SECONDS_MAX)
         });
-        alone && !stopped
+        chart.newest_alone() && !stopped
     }
 
     /// The Apps the board lists, none before the files first read them: those of the second the
@@ -953,6 +954,11 @@ impl LiveDashboard {
         }
         if self.request.second.is_some() {
             return "Paused".into();
+        }
+        // The first read ends in a moment.
+        let chart = self.files_chart.as_ref();
+        if chart.is_some_and(|chart| chart.last_read == LastRead::Pending) {
+            return super::STATUS_LIVE.into();
         }
         let Some(anchor) = self.files_anchor() else {
             // A notice on the page says why a read failed.
@@ -1101,7 +1107,7 @@ impl LiveDashboard {
     /// ends a few seconds beyond the newest tick.
     pub(crate) fn files_anchor(&self) -> Option<Anchor> {
         let chart = self.files_chart_shown()?;
-        let newest = self.files_newest_second()?;
+        let newest = self.files_newest_second().or(chart.starts_at)?;
         Some(Anchor {
             selected: newest,
             context_last: newest,
@@ -1475,6 +1481,11 @@ pub(super) struct Page {
     /// Where the recording began or went on, once a read found nothing at the beginning of the
     /// range it follows.
     resumed: Option<Resumed>,
+    /// The second the range ends at while the recorder starts, none once it appended one.
+    starts_at: Option<u64>,
+    /// The newest reading where the charts were read at it and hold no other since the recording
+    /// began or went on.
+    alone_ns: Option<u64>,
     /// The second the user picked the range's length at, none where it came with the window.
     range_picked: Option<u64>,
     /// What the readouts read of the second the page chose or else the newest second the last read
@@ -1669,6 +1680,7 @@ impl Page {
         next.board.processes.clone_from(&self.board.processes);
         next.led.clone_from(&self.led);
         next.resumed = self.resumed;
+        next.alone_ns = self.alone_ns;
         next
     }
 
@@ -1708,6 +1720,8 @@ impl Page {
             reach_seconds: 0..0,
             laid: None,
             resumed: None,
+            starts_at: None,
+            alone_ns: None,
             range_picked: None,
             seconds: Points::new(&readout_lines()),
             summary: None,
@@ -1876,6 +1890,7 @@ impl FilesChart {
         apps.tables.processes = self.read_processes((&seconds, end))?;
 
         let finer = self.board_finer_read(&seconds, now_second, &apps.drawn)?;
+        self.newest_alone_keep();
         let summary = Some(self.readouts());
         let drawn = finer.as_ref().unwrap_or(&apps.drawn);
         let panels_changed = self.draw_panels(drawn, laid, seconds)?;
@@ -2182,14 +2197,23 @@ impl FilesChart {
     }
 
     /// Reads the files of `range`, which ends at the newest second they hold, up to `now_second`.
-    /// While the recorder starts and the live recording holds none of the range that ends at the
-    /// clock, its charts are empty, since older readings drawn there would read as the Mac's now.
+    /// While the recorder starts it ends at the clock, as it will once that has appended a second,
+    /// and no second is the newest, since an older one would read as the Mac's now.
     fn read_range_followed(
         &mut self,
         range: Range,
         now_second: u64,
         leader: Option<&AppKeyed>,
     ) -> Result<std::ops::Range<u64>, FilesError> {
+        self.page.starts_at = self.recorder_starts_at(now_second)?;
+        if let Some(last) = self.starts_at {
+            let drawn = self.range_seconds(range, last);
+            self.read_files(&drawn, now_second, leader)?;
+            self.newest_wall_ns = None;
+            self.page.resumed_facts(last)?;
+            return Ok(drawn);
+        }
+
         let clock = self.range_seconds(range, now_second);
         // The first read, or one after the charts showed seconds of the range that ends at the
         // clock, finds the newest reading there. Where they showed older seconds, as in a
@@ -2215,11 +2239,7 @@ impl FilesChart {
             .get()
             .newest_second(&self.page.recording, now_second + 1)
             .map_err(FilesError::Read)?;
-        let starting = self.window.starting && self.source() == SourceMode::Live;
-        let drawn = match newest {
-            Some(newest) if !starting || newest >= clock.start => self.range_seconds(range, newest),
-            Some(_) | None => clock,
-        };
+        let drawn = newest.map_or(clock, |newest| self.range_seconds(range, newest));
         self.read_files(&drawn, now_second, leader)?;
         Ok(drawn)
     }

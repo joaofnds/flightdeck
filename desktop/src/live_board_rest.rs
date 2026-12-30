@@ -135,10 +135,10 @@ impl FilesChart {
     }
 
     /// The rest that begins with a read of a board's charts at `now_second`, none where the next
-    /// second completes a point of charts that move on, or the charts show more than the range
-    /// alone.
+    /// second completes a point of charts that move on, the charts show more than the range
+    /// alone, or the recorder starts, whose first second moves them.
     pub(super) fn board_rest_after(&self, laid: Laid, now_second: u64) -> Option<BoardRest> {
-        if self.read_name.is_some() || self.inspected.is_some() {
+        if self.read_name.is_some() || self.inspected.is_some() || self.starts_at.is_some() {
             return None;
         }
         if self.points.level() == Level::Second {

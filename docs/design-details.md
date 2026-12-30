@@ -52,7 +52,9 @@ This document holds the rules they came down to. Check a page you build or chang
   Do the same where Flightdeck was closed for longer than the range, since a sliver at the edge of an
   empty graph read as an app that takes minutes to load.
 - Draw no reading from before Flightdeck was closed as the Mac's now. The graphs cleared a second
-  later, which read as readings lost.
+  later, which read as readings lost. Where the range reaches back past the pause, have them stand at
+  their own time from the first frame, and leave out what the headings read until the recorder has
+  two seconds to tell a rate from. The range and the titles of that frame are the ones that stay.
 - Show the present in the first frame of a page that comes back from Settings, the Dock or another
   window. Graphs that stood a moment as they were left and then leapt read as a fault.
 - Have a graph no one sees stand where a graph in view would, since macOS shows its last picture

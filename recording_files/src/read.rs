@@ -816,10 +816,19 @@ impl Points {
         index.strict_mul(self.lines.len()).strict_add(position)
     }
 
-    /// The facts of the file that holds the newest point, none where the points hold none.
+    /// The facts of the file that holds the newest point, none where the points hold none and took
+    /// none from others.
     #[must_use]
     pub fn facts(&self) -> Option<&FileFacts> {
         Some(&self.facts.as_ref()?.1)
+    }
+
+    /// Takes the facts of `others`, which hold readings of the same Mac at another time, where
+    /// these points hold none.
+    pub fn facts_from(&mut self, others: &Self) {
+        if self.count() == 0 {
+            self.facts.clone_from(&others.facts);
+        }
     }
 
     /// Whether the newest file's facts also describe this reading of the range.

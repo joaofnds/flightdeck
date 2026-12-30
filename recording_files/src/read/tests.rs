@@ -527,6 +527,37 @@ text_fact_not_text_cases! {
 }
 
 #[test]
+fn points_without_a_reading_take_the_facts_of_others() {
+    // Goal: a page of an hour nobody recorded still names the Mac, by what another hour tells.
+    // Method: read a second of a Mac whose file has facts and one from before the recording, and
+    // take the facts of each for the other.
+    let scratch = Scratch::new("facts-from");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let mut written = Vec::new();
+    let facts = levels_facts(b"Super", b"Performance");
+    let mut process =
+        Process::start_with_facts(&path, &mac, [1; 16], &facts, &mut no_steps).unwrap();
+    record(&mut process, &mut mac, 0..1, &mut written);
+    let newest = written.last().unwrap().0 / SECOND_NS;
+    let read = |second| {
+        let mut points = Points::new(&[Line::CpuBusy]);
+        let seconds = second..second + 1;
+        let mut reader = Reader::new();
+        reader.read_seconds(&path, seconds, &mut points).unwrap();
+        points
+    };
+    let (mut recorded, mut empty) = (read(newest), read(newest - 600));
+
+    recorded.facts_from(&empty);
+    empty.facts_from(&recorded);
+
+    assert_eq!(empty.count(), 0);
+    assert_eq!(recorded.levels().unwrap()[0].name, "Super");
+    assert_eq!(empty.facts(), recorded.facts());
+}
+
+#[test]
 fn a_read_gives_the_facts_of_the_mac_that_recorded_its_newest_point() {
     // Goal: a read gives each fact of the Mac that recorded the file of its newest point, so the
     // Computer page shows the Mac the readings came from.

@@ -219,7 +219,8 @@ impl LiveDashboard {
     }
 
     fn simple_part_reading(&self, part: Part, panel: &Panel) -> String {
-        if self.files_summary().is_none() || self.board_awaits(part.chart()) {
+        let unread = self.files_summary().is_none() || self.board_awaits(part.chart());
+        if unread || self.board_goes_on() {
             return String::new();
         }
         let format = format_of(part);
@@ -480,7 +481,7 @@ impl LiveDashboard {
     /// or the range the charts show. The pointer never changes it, since the words would then
     /// change under a reader's eyes.
     fn simple_when(&self) -> Option<When> {
-        let newest = self.files_newest_second()?;
+        let newest = self.files_anchor()?.context_last;
         if let Some(held) = self.files_board_held() {
             let second = held.second;
             let day = crate::chart_axes::other_day(second, newest);

@@ -615,6 +615,7 @@ impl LiveDashboard {
         let format = self.board_chart_format(panel);
         let keyed = keyed(panel);
         let awaits = self.board_awaits(&panel.id);
+        let goes_on = self.board_goes_on();
         let value = |line| self.board_value(panel, line, index);
         let kept = self
             .board_kept(&panel.id)
@@ -645,7 +646,11 @@ impl LiveDashboard {
                 color: line_color(panel, row.line, value),
                 sums: row.sums(),
                 remains: row.line >= panel.board.owners.count,
-                reading: state.unwrap_or_else(|| format.short(value)),
+                reading: if goes_on {
+                    String::new()
+                } else {
+                    state.unwrap_or_else(|| format.short(value))
+                },
                 app: self.board_app_at(&panel.id, row.line).cloned(),
             }
         });
@@ -657,24 +662,40 @@ impl LiveDashboard {
         ChartText {
             reading: self
                 .board_chart_text_reading(panel, index)
-                .filter(|_| !awaits),
+                .filter(|_| !awaits && !goes_on),
             kept: kept.map(Kept::beside_title).or(unsplit),
             keys,
-            facts: self
-                .board_chart_facts(self.board_graph(&panel.id))
-                .filter(|_| self.board_facts_shown(panel))
-                .map(|mut facts| {
-                    if keyed == Keyed::Singled {
-                        // A graph of one App doesn't draw what they are of.
-                        facts.insert(0, ("Whole Mac".into(), String::new()));
-                    }
-                    facts
-                }),
+            facts: self.board_chart_text_facts(panel, awaits || goes_on),
             whole_mac: self.board_singled().is_some()
                 && !self.board_singles(&panel.id)
                 && !panel.lines.is_empty()
                 && !awaits,
         }
+    }
+
+    /// The names and the readings of the row under the plot of `panel`, the names alone where they
+    /// are `unread`.
+    fn board_chart_text_facts(&self, panel: &Panel, unread: bool) -> Option<Vec<(String, String)>> {
+        if !self.board_facts_shown(panel) {
+            return None;
+        }
+        let mut facts = self.board_chart_facts(self.board_graph(&panel.id))?;
+        if unread {
+            for (_, reading) in &mut facts {
+                reading.clear();
+            }
+        }
+        if keyed(panel) == Keyed::Singled {
+            // A graph of one App doesn't draw what they are of.
+            facts.insert(0, ("Whole Mac".into(), String::new()));
+        }
+        Some(facts)
+    }
+
+    /// Whether the readings beside the graphs wait for the recorder to go on, since what was read
+    /// before is not the Mac's now.
+    pub(crate) fn board_goes_on(&self) -> bool {
+        !self.board_second_named() && self.files_go_on()
     }
 
     /// Whether a row of facts stands under the plot of `panel`.
@@ -770,7 +791,7 @@ impl LiveDashboard {
         (panel, plot): (&'a Panel, Bounds<Pixels>),
         index: Option<usize>,
     ) -> Vec<(&'a str, String)> {
-        if self.board_awaits(&panel.id) || !levels_tall(panel, plot) {
+        if self.board_awaits(&panel.id) || self.board_goes_on() || !levels_tall(panel, plot) {
             return Vec::new();
         }
         self.board_levels_read(panel, index)
@@ -865,7 +886,7 @@ impl LiveDashboard {
     }
 
     /// What a screen reader reads of a board's chart, and a command replies with.
-    pub(super) fn board_chart_reading(&self, panel: &Panel, index: Option<usize>) -> String {
+    pub(crate) fn board_chart_reading(&self, panel: &Panel, index: Option<usize>) -> String {
         let text = self.board_chart_text(panel, index);
         let keys = text.keys.into_iter();
         let keys = keys.map(|key| format!("{} {}", key.name, key.reading));
