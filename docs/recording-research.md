@@ -93,7 +93,7 @@ by other users, and file and socket events as they happen.
 | IOReport: CPU and GPU frequency states and GPU energy | 5.9 ms in Go. In C, paced, 4.5 ms for the 18 cores' states, 0.5 ms for the GPU's, 0.65 ms for its energy |
 | GPU from the I/O Registry, in Go | 2.2 ms |
 | Watching every process's fork, exec and exit with kqueue, rescanning the pid list after each wake that carries a fork, as the collector did by default until 038f3845 | 0.13% of a core at 7 process starts a second, 0.32% at 34. In the collector, 53 to 65 µs a fork over a whole run of this Mac's use, 43 µs in a burst of 1,745 forks a second, and 139 µs and 34 µs a fork under one process forking at a steady 100 and 1,000 a second, 31 to 63 µs in the windows of a steady 1,600 |
-| Running `nettop` once for per-process network bytes | about 30 ms CPU, 5 s wall |
+| Running `nettop` once for per-process network bytes | about 30 ms CPU, 5 s wall, or 0.06 s wall with `-n`, which looks up no address names |
 | Handing a tick of 610 records (9.8 KB) to another process through a shared-memory ring, paced at 10 ticks a second, the reader woken once a tick | 33 µs writer, 20 µs reader, 10 µJ together, per tick |
 | The same through a Unix socket | 50 µs writer, 30 µs reader, 12 µJ together |
 | The ring with a reader that looks at each 60 Hz screen frame instead of being woken | 14 µs writer, 52 µs reader, 13 µJ together, 7.3 reader wakeups a tick |
@@ -229,9 +229,10 @@ counts bytes in 64 bits. The `if_data` that `getifaddrs` hands back counts them 
 bits, which wrap every 4 GB. The original probe used `nettop` and the private
 NetworkStatistics framework. Without root `nettop` reported
 processes of root and four system users beside the user's own. Running `nettop` itself
-costs about 30 ms of CPU and 5 seconds a sample. C5 reads the underlying kernel
-counters in the collector. On 2026-10-19 the user's account read 95 GPU clients without root
-with `ioreg -l -w0 -r -c AGXAccelerator`. Each carried an `IOUserClientCreator` PID/name
+costs about 30 ms of CPU a sample, and 5 seconds unless `-n` turns off its lookup of
+address names. C5 reads the underlying kernel counters in the collector. On 2026-10-19
+the user's account read 95 GPU clients without root with `ioreg -l -w0 -r -c
+AGXAccelerator`. Each carried an `IOUserClientCreator` PID/name
 and `accumulatedGPUTime` in nanoseconds. Those fields expose client counters, but do not
 establish their process ownership; the attribution decision above governs collection.
 

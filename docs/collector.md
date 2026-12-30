@@ -407,9 +407,10 @@ still open.
 **Read the kernel directly, and start a program only for what the kernel refuses.** Every reading
 but one comes from a system call or a framework call in the collector's own process. A monitor that
 runs `ps` or `nettop` each sample pays for a new process, its startup and text parsing on every read, and
-`nettop` alone takes about 30 ms of CPU and 5 seconds a run. The research found that reading
-the kernel is the cost and moving the data is nearly free (Reading the kernel is what costs
-CPU, not moving the data). The one reading is the memory of the processes of other users, which
+`nettop` alone takes about 30 ms of CPU a run, and 5 seconds unless `-n` turns off its lookup of
+address names. The research found that reading the kernel is the cost and moving the data is nearly
+free (Reading the kernel is what costs CPU, not moving the data). The one reading is the memory of
+the processes of other users, which
 macOS gives to root alone and totals for no coalition. Without it, `fseventsd` held 47 GB on a Mac
 of 48 while Flightdeck named no program that did. A helper installed as root would read it for
 less, but it needs an administrator's password and leaves a part of Flightdeck running as root.
