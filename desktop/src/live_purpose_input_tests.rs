@@ -28,6 +28,14 @@ fn node(program: u32) -> Program<'static> {
     }
 }
 
+/// Programs 0 and 1 are `node`, and program 2 is `git`.
+fn tools(program: u32) -> Program<'static> {
+    Program {
+        executable_name: if program == 2 { b"git" } else { b"node" },
+        app_path: None,
+    }
+}
+
 /// The six seconds from `MORNING` of a Mac most of whose work `node` does, which Editor started.
 fn node_started(label: &str) -> PathBuf {
     busy_recording_by(label, node, Some(1))
@@ -42,6 +50,16 @@ impl Board {
     fn rest_on(&mut self, selector: &'static str) {
         let place = self.context.debug_bounds(selector).unwrap().center();
         self.move_to(place);
+        self.wait();
+    }
+
+    fn press_at(&mut self, place: gpui::Point<gpui::Pixels>) {
+        let modifiers = gpui::Modifiers::none();
+        self.context.simulate_click(place, modifiers);
+    }
+
+    /// Waits as long as a card takes to come.
+    fn wait(&mut self) {
         self.context.executor().advance_clock(REST);
         self.context.run_until_parked();
     }
@@ -101,6 +119,53 @@ fn resting_on_a_name_says_what_the_program_is(cx: &mut TestAppContext) {
 
     board.move_to(gpui::point(gpui::px(1.0), gpui::px(1.0)));
     assert!(!board.shows("purpose:node"));
+    board.close();
+}
+
+#[gpui::test]
+fn a_press_on_a_name_keeps_its_card_from_coming(cx: &mut TestAppContext) {
+    // Goal: no card comes over what a press on a name leads to, whether the press came before its
+    // card or took it away, and one comes again once the pointer is back.
+    // Method: press a row before its card is due and rest there, leave it and come back, then press
+    // it with its card up, stay still for longer than a card takes, move as little as a hand does,
+    // and rest there.
+    let mut board = Board::open_on(cx, node_recording("purpose-press"));
+    let row = board.context.debug_bounds("board-app:node").unwrap();
+    let place = row.center();
+    board.move_to(place);
+    board.context.executor().advance_clock(REST / 3);
+    board.press_at(place);
+    board.wait();
+    let pressed_early = board.shows("purpose:node");
+
+    board.move_to(gpui::point(gpui::px(1.0), gpui::px(1.0)));
+    board.rest_on("board-app:node");
+    let returned = board.shows("purpose:node");
+
+    board.press_at(place);
+    board.wait();
+    board.wait();
+    board.move_to(place + gpui::point(gpui::px(1.0), gpui::px(0.0)));
+    board.wait();
+
+    assert!(!pressed_early);
+    assert!(returned);
+    assert!(!board.shows("purpose:node"));
+    board.close();
+}
+
+#[gpui::test]
+fn a_press_on_one_name_leaves_the_card_of_the_next(cx: &mut TestAppContext) {
+    // Goal: only the name pressed goes without its card. Method: press one row and go straight on
+    // to rest on another.
+    let mut board = Board::open_on(cx, programs_recording_of("purpose-press-next", tools));
+    let pressed = board.context.debug_bounds("board-app:node").unwrap();
+    board.move_to(pressed.center());
+    board.press_at(pressed.center());
+
+    board.rest_on("board-app:git");
+
+    assert!(board.shows("purpose:git"));
     board.close();
 }
 

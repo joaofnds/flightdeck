@@ -1,5 +1,6 @@
 //! The card that says under the pointer what a program is and what started it, wherever its name
 //! stands.
+use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{Context, IntoElement, Render, Task, WeakEntity, Window, div, prelude::*, px, rgb};
@@ -157,6 +158,32 @@ impl Render for PurposeCard {
     }
 }
 
+/// What a name stands for: its App, and whose start is asked about where that is known.
+type Named = (AppKeyed, Option<Subject>);
+
+/// The name the user pressed last. Its card stays away until the pointer has left it, since it
+/// would cover what the press led to.
+pub(crate) struct NamePressed {
+    named: Rc<Named>,
+    /// Whether the pointer's last move was over it.
+    under: bool,
+}
+
+impl LiveDashboard {
+    /// Follows the pointer after it moved, which each name it moved over has heard of by now.
+    pub(crate) fn name_pressed_follow(&mut self) {
+        let pressed = self.name_pressed.as_mut();
+        if !pressed.is_some_and(|pressed| std::mem::take(&mut pressed.under)) {
+            self.name_pressed = None;
+        }
+    }
+
+    fn name_pressed_mut(&mut self, named: &Named) -> Option<&mut NamePressed> {
+        let pressed = self.name_pressed.as_mut();
+        pressed.filter(|pressed| *pressed.named == *named)
+    }
+}
+
 /// What names an App or a process and says what it is once the pointer rests on it.
 pub(crate) trait Explained: gpui::StatefulInteractiveElement {
     /// Has a card say what `app` is and what started it, over the time `page` speaks of.
@@ -173,9 +200,39 @@ pub(crate) trait Explained: gpui::StatefulInteractiveElement {
         if subject.is_none() && purpose(app).is_none() {
             return self;
         }
-        let app = app.clone();
-        self.tooltip(move |_, cx| {
-            cx.new(|cx| PurposeCard::new((&app, subject.as_ref()), &page, cx))
+        let named = Rc::new((app.clone(), subject));
+        let (pressed, moved) = (Rc::clone(&named), Rc::clone(&named));
+        let (pressed_page, moved_page) = (page.clone(), page.clone());
+        self.capture_any_mouse_down(move |_, _, cx| {
+            if let Some(page) = pressed_page.upgrade() {
+                let named = Rc::clone(&pressed);
+                page.update(cx, |page, _| {
+                    page.name_pressed = Some(NamePressed {
+                        named,
+                        under: false,
+                    });
+                });
+            }
+        })
+        .on_mouse_move(move |_, _, cx| {
+            if let Some(page) = moved_page.upgrade() {
+                page.update(cx, |page, _| {
+                    if let Some(pressed) = page.name_pressed_mut(&moved) {
+                        pressed.under = true;
+                    }
+                });
+            }
+        })
+        .tooltip(move |_, cx| {
+            let silent = page.upgrade().is_some_and(|page| {
+                page.update(cx, |page, _| page.name_pressed_mut(&named).is_some())
+            });
+            if silent {
+                // gpui takes back no card that was on its way at a press, so an empty one comes.
+                return cx.new(|_| gpui::Empty).into();
+            }
+            let (app, subject) = &*named;
+            cx.new(|cx| PurposeCard::new((app, subject.as_ref()), &page, cx))
                 .into()
         })
     }

@@ -119,6 +119,8 @@ pub struct LiveDashboard {
     /// Where the pointer stands over a plot, in window coordinates, which anchors the chart
     /// tooltip beside it. None while no plot is under the pointer.
     pub(crate) chart_pointer: Option<gpui::Point<gpui::Pixels>>,
+    /// The name pressed last of those a card explains, none once the pointer has left it.
+    pub(crate) name_pressed: Option<crate::live_purpose::view::NamePressed>,
     /// Waits for the charts to bring the next second under the pointer.
     pub(crate) hover_crossing: Option<gpui::Task<()>>,
     pub(crate) pointer: crate::live_hover::controller::PointerPlace,
@@ -271,6 +273,7 @@ impl LiveDashboard {
             plots: crate::live_plot::Plots::new(),
             chart_hover: None,
             chart_pointer: None,
+            name_pressed: None,
             hover_crossing: None,
             pointer: crate::live_hover::controller::PointerPlace::InsideWindow,
             chart_inspector: None,
@@ -921,8 +924,10 @@ impl LiveDashboard {
             .on_key_down(cx.listener(Self::board_keyboard))
             .on_mouse_move(cx.listener(|this, _: &gpui::MouseMoveEvent, _, _| {
                 this.pointer = crate::live_hover::controller::PointerPlace::InsideWindow;
+                this.name_pressed_follow();
             }))
             .on_mouse_exit(cx.listener(|this, _: &gpui::MouseExitEvent, _, cx| {
+                this.name_pressed = None;
                 this.pointer_left_window(cx);
             }))
             .child(self.plots.ground(crate::live_board::ink::WINDOW))

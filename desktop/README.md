@@ -240,7 +240,7 @@ was read at.
 name of an App or a program, `page` answers the card that shows there under `explained`, the `name`
 and the lines the card `says` of it: what it is, where this app can describe it, and what started
 it. It is null while no such card shows, as over an App the user opened that this app cannot
-describe.
+describe, and over a name pressed since the pointer came to it.
 `hover PANEL_ID SECOND [HEIGHT_PERCENT]` moves the pointer over that second of the chart, that far
 up its plot or halfway. `page` answers the rows of the hover card under `hover_card`, from the top
 down, and the first is what the pointer lies on, under `hover_card_when` the time they were read at,
