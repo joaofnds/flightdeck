@@ -49,8 +49,8 @@ fn it_names_the_five_apps_that_used_the_most() {
 #[test]
 fn a_mean_of_fewer_minutes_than_it_shows_says_of_how_many() {
     // Goal: the popover names an average of five minutes only where it is one. Method: read a
-    // recording three seconds old, one that stood still between two of its seconds for most of the
-    // five minutes, and one that never stood still for long.
+    // recording three seconds old, and one that stood still between two of its seconds for most of
+    // the five minutes.
     let begins = NEWEST + 1 - SPAN_SECONDS;
     let over = |label: &str, starts: &[u64]| {
         let read = read(label, |recording| {
@@ -60,17 +60,32 @@ fn a_mean_of_fewer_minutes_than_it_shows_says_of_how_many() {
         });
         read.said(None, NEWEST).over
     };
-    let starts: Vec<u64> = (begins + 17..=FIRST).step_by(20).collect();
 
     let young = over("popover-young", &[FIRST]);
     let paused = over("popover-paused", &[begins, FIRST]);
-    let whole = over("popover-minutes", &starts);
 
     // The first of a run's three seconds has no rate.
     assert_eq!(young, format!("Average since {}", clock(FIRST + 1, true)));
     assert_eq!(paused, "Average of 4 seconds");
-    assert_eq!(starts.last(), Some(&FIRST));
-    assert_eq!(whole, "Average of 5 minutes");
+}
+
+#[test]
+fn a_mean_of_all_the_minutes_but_a_few_seconds_is_one_of_all_of_them() {
+    // Goal: a recorder that started again moments ago, or that keeps starting again, never has
+    // the popover claim five minutes nobody read. Method: word the means of five minutes that miss
+    // ten seconds, of their first one alone, and of two seconds in every twenty.
+    let begins = NEWEST + 1 - SPAN_SECONDS;
+    let of = |read: &dyn Fn(u64) -> bool| {
+        let seconds = (begins..=NEWEST).filter(|second| read(second - begins));
+        average_of(seconds, NEWEST)
+    };
+
+    assert_eq!(
+        of(&|place| !(100..110).contains(&place)),
+        "Average of 5 minutes"
+    );
+    assert_eq!(of(&|place| place < 60), "Average of 1 minute");
+    assert_eq!(of(&|place| place % 20 < 2), "Average of 30 seconds");
 }
 
 #[test]

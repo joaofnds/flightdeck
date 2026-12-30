@@ -28,9 +28,8 @@ pub(crate) const APPS: usize = 5;
 /// How many other parts of the Mac it has a line for.
 pub(crate) const ROWS: usize = 5;
 const SPAN_SECONDS: u64 = 300;
-/// How late the first reading may be for a mean to be that of all the minutes, which it then still
-/// rounds to.
-const LATE_SECONDS: u64 = 30;
+/// How many seconds a mean may miss and still be that of all the minutes, which it then rounds to.
+const MISSED_SECONDS_MAX: u64 = 30;
 /// How old the newest reading may be for the popover to call it that of now. The recorder writes
 /// one a second, and an older one stands for a Mac that nobody read since.
 pub(crate) const NOW_SECONDS: u64 = 5;
@@ -198,25 +197,12 @@ impl PopoverRead {
         }
     }
 
-    /// What a mean over the minutes shown is of: less than all of them where the recording began
-    /// among them or left a stretch of them out, and nothing before its first rate.
+    /// What a mean over the minutes shown is of, nothing before its first rate.
     fn over(&self) -> String {
         let panel = self.processor.reached();
-        let begins = (self.newest().wall_second + 1).saturating_sub(SPAN_SECONDS);
         let read = self.whole.iter().enumerate();
         let read = read.filter_map(|(index, value)| value.and(panel.second_at(index)));
-        let read: Vec<u64> = read.filter(|second| *second >= begins).collect();
-        let Some(first) = read.first().copied() else {
-            return String::new();
-        };
-        let gap = read.windows(2).any(|pair| pair[1] > pair[0] + LATE_SECONDS);
-        if gap {
-            return format!("Average of {}", lasted(read.iter().map(|_| 1).sum()));
-        }
-        if first > begins + LATE_SECONDS {
-            return format!("Average since {}", clock(first, true));
-        }
-        format!("Average of {} minutes", SPAN_SECONDS / 60)
+        average_of(read, self.newest().wall_second)
     }
 
     pub(crate) fn newest(&self) -> ReadingName {
@@ -244,6 +230,26 @@ impl PopoverRead {
             })
             .collect()
     }
+}
+
+/// What the mean of the readings of wall seconds `read`, which run oldest first, is of in minutes
+/// that end with second `newest`: less than all of them where the recording began among them or
+/// left some out, and nothing where none was read.
+fn average_of(read: impl Iterator<Item = u64>, newest: u64) -> String {
+    let begins = (newest + 1).saturating_sub(SPAN_SECONDS);
+    let mut read = read.filter(|second| *second >= begins).peekable();
+    let Some(first) = read.peek().copied() else {
+        return String::new();
+    };
+    let count = read.map(|_| 1).sum::<u64>();
+    let missed = (newest + 1 - first).saturating_sub(count);
+    if missed > MISSED_SECONDS_MAX {
+        return format!("Average of {}", lasted(count));
+    }
+    if first > begins + MISSED_SECONDS_MAX {
+        return format!("Average since {}", clock(first, true));
+    }
+    format!("Average of {} minutes", SPAN_SECONDS / 60)
 }
 
 /// Which reading of `panel.reached()` was taken in wall second `second`, the last where a recorder
