@@ -17,14 +17,14 @@ use crate::minute::{MINUTE_MAGIC, ids};
 use crate::period::{Period, ids as period_ids};
 
 /// The hour the tests record.
-const HOUR: Range<u64> = MORNING..MORNING + 60 * MINUTE;
+pub(super) const HOUR: Range<u64> = MORNING..MORNING + 60 * MINUTE;
 /// That hour and the next, a read of which adds up the hour's minutes where it has no file.
-const HOURS: Range<u64> = MORNING..MORNING + 120 * MINUTE;
+pub(super) const HOURS: Range<u64> = MORNING..MORNING + 120 * MINUTE;
 /// What a page draws of the Mac beside its Apps.
 const LINE: Line = Line::MemoryWired;
 /// The minutes recorded, each of which has a file, and those of them Surge runs in.
 const MINUTES: u64 = 20;
-const SURGE_MINUTES: Range<u64> = 11..14;
+pub(super) const SURGE_MINUTES: Range<u64> = 11..14;
 
 /// Records twenty minutes at `path`, in three of which Surge runs beside Steady, and seals them.
 fn recorded(path: &Path) {
@@ -48,46 +48,73 @@ fn recorded(path: &Path) {
 }
 
 /// The files of the minutes Surge runs in, the first of the recording a minute into the hour.
-fn surge_files(path: &Path) -> Vec<PathBuf> {
+pub(super) fn surge_files(path: &Path) -> Vec<PathBuf> {
     let file = |minute| minute_file_of(path, MORNING / MINUTE + 1 + minute);
     SURGE_MINUTES.map(file).collect()
 }
 
 /// The bundles of Steady and Surge.
-fn bundles() -> [(KeyKind, Vec<u8>); 2] {
+pub(super) fn bundles() -> [(KeyKind, Vec<u8>); 2] {
     [STEADY, SURGE].map(|path| (KeyKind::Bundle, path.as_bytes().to_vec()))
 }
 
-/// What a page draws of the recording: its line at each point, and its Apps by each measure.
+/// What a page draws of the recording: its lines at each point, and its Apps by each measure of
+/// each question.
 #[derive(Debug, PartialEq)]
-struct Told {
-    line: Vec<(u64, Option<f64>, Evidence)>,
+pub(super) struct Told {
+    /// Each point's wall second and what each line reads in it.
+    lines: Vec<(u64, Vec<Drawn>)>,
     apps: Vec<Ranked>,
+    /// Whether a file it reads lost some of what it asks.
+    incomplete: bool,
 }
+
+/// What a line reads at a point, and out of how many ticks.
+type Drawn = (Option<f64>, Evidence);
 
 /// What a graph of the Apps draws and ranks by one measure: each App that has a rank with what it
 /// read, the highest second of each, and each line at each point.
 type Ranked = (
     Vec<(Vec<u8>, OwnerReading)>,
     Vec<Option<OwnerHigh>>,
-    Vec<(Option<f64>, Evidence)>,
+    Vec<Drawn>,
 );
 
 /// A question about wall seconds at a level.
 type Asked<'a> = (&'a Question, Level, Range<u64>);
 
+/// What a page asks of the recording: its lines, and its questions about owners.
+pub(super) type Page<'a> = (&'a [Line], &'a [Question]);
+
 /// All that the recording at `path` answers, and how many files `reader` opened for it.
 fn told(reader: &mut Reader, path: &Path, (question, level, range): Asked<'_>) -> (Told, u64) {
+    let page = (&[LINE][..], std::slice::from_ref(question));
+    told_page(reader, path, page, (level, range))
+}
+
+/// All that the recording at `path` answers `page` over wall seconds at a level, and how many files
+/// `reader` opened for it.
+pub(super) fn told_page(
+    reader: &mut Reader,
+    path: &Path,
+    (lines, questions): Page<'_>,
+    (level, range): (Level, Range<u64>),
+) -> (Told, u64) {
     let before = reader.files_read();
-    let mut points = Points::new(&[LINE]).asking(question.clone());
+    let mut points = (questions.iter().cloned()).fold(Points::new(lines), Points::asking);
     reader
         .read_at(path, range.clone(), level, &mut points)
         .unwrap();
     let line = |index| {
-        let (value, evidence) = (points.value(index, LINE), points.evidence(index, LINE));
-        (points.wall_second(index), value, evidence)
+        let drawn = lines.iter().map(|&line| {
+            let (value, evidence) = (points.value(index, line), points.evidence(index, line));
+            (value, evidence)
+        });
+        (points.wall_second(index), drawn.collect())
     };
-    let apps = question.measures().iter().map(|&measure| {
+    let rankings = (questions.iter())
+        .flat_map(|question| (question.measures().iter()).map(move |&measure| (question, measure)));
+    let apps = rankings.map(|(question, measure)| {
         let ranked = (points.ranked_in(question, measure, range.clone())).unwrap();
         let owners = ranked.ranked().iter();
         let ranks = owners.map(|owner| (owner.key.clone(), ranked.reading(owner)));
@@ -105,8 +132,9 @@ fn told(reader: &mut Reader, path: &Path, (question, level, range): Asked<'_>) -
         (ranks.collect(), highs.unwrap(), lines.collect())
     });
     let told = Told {
-        line: (0..points.count()).map(line).collect(),
+        lines: (0..points.count()).map(line).collect(),
         apps: apps.collect(),
+        incomplete: points.incomplete(),
     };
     (told, reader.files_read() - before)
 }
@@ -246,22 +274,21 @@ fn apps_that_join_a_graph_have_a_file_read_for_their_own_rows_alone() {
 #[test]
 fn a_few_apps_join_the_many_a_file_has() {
     // Goal: however many Apps a page keeps apart, up to eight more have a file read for their own
-    // rows alone.
-    // Method: record two minutes of eight Apps, draw three of them apart beside the wired memory,
-    // or none, damage that line in the first minute's file, draw six, or all eight, and look for
-    // the line.
-    for (kept, drawn) in [(3, 6), (0, 8)] {
+    // rows alone, and more than that have it read whole, which then costs less.
+    // Method: record two minutes of nine Apps, draw some of them apart beside the wired memory,
+    // damage that line in the first minute's file, draw more of them, and look for the line.
+    for (kept, drawn, alone) in [(3, 6, true), (0, 8, true), (0, 9, false)] {
         let scratch = Scratch::new("apart-many");
         let path = recording_path(&scratch.0);
         let mut mac = Mac::booted_at(MORNING);
         let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
         record(&mut process, &mut mac, (0..2 * MINUTE, many_apps), |_| {
-            [Ran::Using(1_000_000); 8]
+            [Ran::Using(1_000_000); 9]
         });
         process.appender.close();
         process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
         let key = |app| (KeyKind::Executable, format!("many-{app}").into_bytes());
-        let apps: Vec<_> = (0..8).map(key).collect();
+        let apps: Vec<_> = (0..9).map(key).collect();
         let mut reader = Reader::new();
         let (few, more) = (apps_apart(&apps[..kept]), apps_apart(&apps[..drawn]));
         let (before, _) = told(&mut reader, &path, (&few, Level::TenSeconds, HOUR));
@@ -271,7 +298,7 @@ fn a_few_apps_join_the_many_a_file_has() {
 
         let owners = (before.apps[0].0.len(), after.apps[0].0.len());
         assert_eq!(owners, (kept, drawn));
-        assert_eq!(after.line, before.line, "{kept} {drawn}");
+        assert_eq!(after.lines == before.lines, alone, "{kept} {drawn}");
     }
 }
 

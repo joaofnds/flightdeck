@@ -539,7 +539,7 @@ impl FileOwners {
     }
 
     /// Whether these are the owners `ranking` asks.
-    fn holds(&self, ranking: Ranking<'_>) -> bool {
+    pub(super) fn holds(&self, ranking: Ranking<'_>) -> bool {
         self.ranking() == ranking
     }
 
@@ -559,8 +559,8 @@ impl FileOwners {
     }
 
     /// Whether these are owners `question` asks, under any of its measures.
-    pub(super) fn answers(&self, question: &Question) -> bool {
-        *self.question == *question
+    pub(super) fn answers(&self, question: &Arc<Question>) -> bool {
+        self.question == *question
     }
 
     /// What was lost, the wall second and the tick it was of and the measure it was lost to, none

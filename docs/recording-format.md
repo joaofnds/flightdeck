@@ -1318,19 +1318,27 @@ version before it could delete the files of another magic and build them again.
   hours or a day draws, and answered over longer spans. So a graph that splits everyone asks twice:
   over longer spans for who read most (`Question::biggest`), and then for the few it draws, with
   the rest as one (`Question::apart`).
-- **A sealed file kept for other owners.** A reader keeps what each minute and hour file of its last
-  read answered, and takes it again where the next read asks the same readings of the same Apps but
-  keeps other owners apart (`Spans::owners_renamed`). It decodes a file again only where one of the
-  owners now apart had rows there that the last question left out, since those rows were let go of.
-  A page that names the Apps it draws changes them as Apps start and stop. Counted on 2026-12-30
-  from twenty hours of one Mac's recording, a page of the last hour at ten-second spans decodes
-  28,386 minute files where each change reads the hour again, and 5,924 so. Where a file lacks the
-  rows of a few Apps, the reader decodes those alone and puts them beside the ones it kept
-  (`summary_joined`), as where an App that ran all hour comes to stand out. Each App goes
-  through the columns again, so a file that lacks more than `JOINING_MAX` is read whole. Measured
-  the same day on one thread of an M5 Pro under six measures, an hour in one hour file and
-  50 minute files takes 139 ms whole, 44 ms for two Apps, 68 ms for eight and 103 ms for sixteen. A
-  day in one day file, five hour files and the same minutes takes 170, 59, 114 and 176 ms.
+- **A sealed file kept for other questions.** A reader keeps what each sealed file of its last
+  read answered, and takes from it all that the next read asks too: the lines of the Mac, each
+  measure of the Apps and of one App's programs, and the owners a question keeps apart. It reads
+  only what the file lacks of these (`Spans::lacking`) and puts the two together
+  (`summary_joined`). Every page ranks the same Apps, so a page turned to lacks its own lines, and
+  a page whose leading App changed lacks that App's programs. Measured on 2026-12-30 on an M5 Pro
+  under six lines and six measures of the Apps, an hour in one hour file and 50 minute files took
+  149 ms on one thread and 20 ms on twelve to read whole, 5 and 4 ms for other lines, and 11 and
+  4 ms for another App's programs. A file is read whole where it lost something, since only a
+  whole read says what, and where the retention period cuts its minute. So are the minutes of an
+  hour without a file, which the reader keeps added up. Which programs are the biggest is decided
+  under all the measures of a question together, so the ones kept answer no question of other
+  measures.
+  A page that names the Apps it draws changes them as Apps start and stop, and an App newly kept
+  apart has its rows read only in the files where it has some. Counted the same day from twenty
+  hours of one Mac's recording, a page of the last hour at ten-second spans decodes 28,386 minute
+  files where each change reads the hour again, and 5,924 so. Each App goes through the columns
+  again, so a file that lacks more than `JOINING_MAX` is read whole. On one thread the same hour
+  takes 44 ms for two Apps, 68 ms for eight and 103 ms for sixteen, where whole it took 139 ms. A
+  day in one day file, five hour files and the same minutes takes 59, 114 and 176 ms, and whole
+  170 ms.
 - **An open file read again.** Each chart reader keeps up to two decoded open files. This
   covers both runs during a restart. The reader visits cached runs first and reuses the least
   recently used decoder for another file. Eviction costs a full read the next time that file

@@ -82,6 +82,8 @@ mod highs_tests;
 #[cfg(test)]
 mod hours_tests;
 #[cfg(test)]
+mod kept_tests;
+#[cfg(test)]
 mod let_go_tests;
 #[cfg(test)]
 mod levels_tests;
@@ -306,6 +308,16 @@ impl Points {
         assert!(!self.asks(&question));
         self.questions.push(Arc::new(question));
         self
+    }
+
+    /// Takes each question `held` holds too from it. Questions of one allocation compare at once,
+    /// where two of their own compare each App they keep apart, for every measure of every file.
+    fn questions_share(&mut self, held: &[Arc<Question>]) {
+        for question in &mut self.questions {
+            if let Some(same) = held.iter().find(|held| *held == question) {
+                *question = Arc::clone(same);
+            }
+        }
     }
 
     /// Whether the points were made to ask `question`.
@@ -1177,7 +1189,7 @@ pub struct Reader {
     sealed: Vec<SealedMinute>,
     /// The spans of each sealed file the last read at a level of summaries took, which a later
     /// read takes rather than read the file again.
-    summarized: Vec<summaries::SummarizedFile>,
+    summarized: Vec<Arc<summaries::SummarizedFile>>,
     evidence: BTreeMap<FileName, summaries::Coverage>,
     /// The test's hold on a read between its steps. Production watches none.
     steps: Box<dyn FnMut(ReadStep) + Send>,

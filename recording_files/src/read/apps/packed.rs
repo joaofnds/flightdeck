@@ -174,9 +174,10 @@ impl FileOwners {
     /// The owners `question` keeps apart whose rows these let go of.
     pub(in super::super) fn lacking<'a>(
         &'a self,
-        question: &'a Question,
+        question: &'a Arc<Question>,
     ) -> impl Iterator<Item = &'a Key> {
-        let keys = self.keys.iter();
+        let alike = self.answers(question) || self.question.keeps_alike(question);
+        let keys = self.keys.iter().filter(move |_| !alike);
         keys.filter(move |key| self.question.leaves_out(key) && !question.leaves_out(key))
     }
 

@@ -34,7 +34,7 @@ pub(super) const HOUR: u64 = 60 * MINUTE;
 /// The measures the tests rank under, as indexes into `MEASURES`.
 pub(super) const CPU: usize = 0;
 pub(super) const MEMORY: usize = 1;
-const DISK: usize = 2;
+pub(super) const DISK: usize = 2;
 const ENERGY: usize = 3;
 const DISK_READ: usize = 4;
 const DISK_WRITTEN: usize = 5;
@@ -2296,18 +2296,28 @@ pub(super) fn programs_run<const PROGRAMS: usize>(
         for &reading in readings {
             values[reading] = i64::try_from(value).unwrap();
         }
-        second.processes.push(SecondProcess {
-            identity: ProcessIdentity {
-                pid: 100 + i32::try_from(program).unwrap(),
-                unique_id: 100 + u64::from(program),
-                pid_version: 0,
-                start_awake_ns: 0,
-            },
-            program,
-            usage: Usage::read(values),
-            attribution,
-        });
+        program_ran(second, program, values, attribution);
     }
+}
+
+/// Adds to `second` the process of program `program`, which read `values`.
+pub(super) fn program_ran(
+    second: &mut Second,
+    program: u32,
+    values: [i64; PROCESS_READINGS],
+    attribution: Attribution,
+) {
+    second.processes.push(SecondProcess {
+        identity: ProcessIdentity {
+            pid: 100 + i32::try_from(program).unwrap(),
+            unique_id: 100 + u64::from(program),
+            pid_version: 0,
+            start_awake_ns: 0,
+        },
+        program,
+        usage: Usage::read(values),
+        attribution,
+    });
 }
 
 /// Program 0 runs from Steady's bundle and program 1 from Surge's.

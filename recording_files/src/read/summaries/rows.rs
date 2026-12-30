@@ -55,8 +55,8 @@ impl SummarizedFile {
 
     /// What the rows of this file answer of `question`, none where it was not asked or where they
     /// lost more than the sums of `file`, a later read of the same file, did.
-    fn rows_answer(&self, question: &Question, file: &Self) -> Option<Vec<Arc<FileOwners>>> {
-        if !(self.spans.questions.iter()).any(|asked| **asked == *question) {
+    fn rows_answer(&self, question: &Arc<Question>, file: &Self) -> Option<Vec<Arc<FileOwners>>> {
+        if !self.spans.questions.contains(question) {
             return None;
         }
         let lost = self.owners_of(question).filter_map(|owners| owners.lost());
@@ -72,7 +72,7 @@ impl SummarizedFile {
         )
     }
 
-    fn owners_of(&self, question: &Question) -> impl Iterator<Item = &Arc<FileOwners>> {
+    fn owners_of(&self, question: &Arc<Question>) -> impl Iterator<Item = &Arc<FileOwners>> {
         (self.spans.owners.iter()).filter(move |owners| owners.answers(question))
     }
 

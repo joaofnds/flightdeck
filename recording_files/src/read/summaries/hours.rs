@@ -4,10 +4,11 @@
 //! what a read may hold.
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
+use std::sync::Arc;
 
 use super::{
     Asked, Coverage, DayListing, Decoding, FileDecoder, FileOwners, Listed, Plan, Reader, Spans,
-    SummarizedFile, SummaryRead,
+    SummarizedFile, SummaryRead, Taken,
 };
 use crate::ReadError;
 use crate::level::Level;
@@ -82,10 +83,10 @@ impl SummarizedFile {
     }
 
     /// Whether this minute can be added to others of its hour: it read whole, so no open file has
-    /// more of it, and the retention period cuts none of it. The rows of one it cuts came with its
-    /// seconds, and the period cuts more of it by the next read.
+    /// more of it, and the retention period cuts none of it, which it cuts more of by the next
+    /// read.
     fn adds_up(&self) -> bool {
-        !self.spans.incomplete && self.spans.gaps.is_empty() && self.spans.rows.is_empty()
+        self.spans.whole() && !self.spans.cut
     }
 
     /// Adds `minutes` to this hour.
@@ -123,9 +124,14 @@ impl Reader {
         minutes: &[FileName],
     ) -> Option<SummarizedFile> {
         let (listing, plan, asked) = listed;
-        self.summarized_take(asked, |file| {
+        let stands = |file: &SummarizedFile| {
             file.coverage.inode.is_none() && file.stands_for((listing, plan), minutes)
-        })
+        };
+        match self.summarized_take(asked, stands)? {
+            Taken::Whole(file) => Some(Arc::unwrap_or_clone(file)),
+            // Its minutes are read again, since what each of them lacks is no less of them all.
+            Taken::Lacking(..) => None,
+        }
     }
 }
 

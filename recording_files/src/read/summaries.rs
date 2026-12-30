@@ -33,7 +33,7 @@ mod measures;
 mod rows;
 
 use hours::hours_together;
-use joined::Unread;
+use joined::{Taken, Unread};
 use measures::period_owners_take;
 
 /// What a read decodes a listed file for: the listing that names it, the plan it is read under and
@@ -82,6 +82,8 @@ pub(super) struct Spans {
     apps_kept: Range<u64>,
     /// The wall seconds of the file whose rows answered the questions its sums do not.
     rows: Range<u64>,
+    /// Whether the retention period cuts the minute of these, so its rows came with its seconds.
+    cut: bool,
 }
 
 impl Spans {
@@ -108,7 +110,13 @@ impl Spans {
             questions: asked.questions.to_vec(),
             owners: Vec::new(),
             rows: 0..0,
+            cut: false,
         }
+    }
+
+    /// Whether the read took all that its file holds of what it asked.
+    fn whole(&self) -> bool {
+        !self.incomplete && self.gaps.is_empty()
     }
 
     /// Charge the file and its spans. Each owner is charged when its keys are shared.
@@ -137,54 +145,6 @@ impl Spans {
             lines: &self.lines,
             questions: &self.questions,
         }
-    }
-
-    /// The owners of these as their file answers `asked`, which asks something else than these
-    /// do, with the rows `joining` give of those these let go of. None where only reading the file
-    /// again tells.
-    fn owners_renamed(
-        &self,
-        asked: Asked<'_>,
-        joining: &[Arc<FileOwners>],
-    ) -> Option<Vec<Arc<FileOwners>>> {
-        let owners = self.owners_with_questions(asked)?;
-        let renamed = owners.into_iter().map(|(owners, question)| {
-            if owners.answers(question) {
-                Some(Arc::clone(owners))
-            } else {
-                owners.renamed(question, joining).map(Arc::new)
-            }
-        });
-        renamed.collect()
-    }
-
-    /// The owners of these, each beside the question of `asked` in place of the one they answer.
-    /// None where `asked` asks of the file more than to keep others apart.
-    fn owners_with_questions<'a>(
-        &'a self,
-        asked: Asked<'a>,
-    ) -> Option<Vec<(&'a Arc<FileOwners>, &'a Arc<Question>)>> {
-        if self.lines != asked.lines || self.questions.len() != asked.questions.len() {
-            return None;
-        }
-        let questions = self.questions.iter().zip(asked.questions);
-        let renamed = |(held, question): (&Arc<Question>, &Arc<Question>)| {
-            held == question || question.shares_sums(held)
-        };
-        if !questions.clone().all(renamed) {
-            return None;
-        }
-        let owners = self.owners.iter().map(|owners| {
-            let (_, question) = questions.clone().find(|(held, _)| owners.answers(held))?;
-            Some((owners, question))
-        });
-        owners.collect()
-    }
-
-    /// Makes these answer `asked` with `owners`.
-    fn rename(&mut self, asked: Asked<'_>, owners: Vec<Arc<FileOwners>>) {
-        self.questions = asked.questions.to_vec();
-        self.owners = owners;
     }
 
     /// Takes in the spans, gaps and facts of `file`, the spans of the lines of these that a
@@ -805,7 +765,7 @@ impl SummarizedFile {
     /// with a complete open copy contributes nothing from the sealed file.
     fn preferred(&self, intact: &BTreeSet<Minute>, remaining: &mut BTreeSet<Minute>) -> bool {
         if let Some(minute) = read_summaries_minute(&self.name) {
-            if (self.spans.incomplete || !self.spans.gaps.is_empty()) && intact.contains(&minute) {
+            if !self.spans.whole() && intact.contains(&minute) {
                 return false;
             }
             remaining.remove(&minute);
@@ -881,6 +841,10 @@ impl Reader {
         left: &mut usize,
     ) -> Result<(), ReadError> {
         assert!(plan.level() > Level::Second);
+        // Every file the last read kept answers the same questions.
+        if let Some(kept) = self.summarized.first() {
+            points.questions_share(&kept.spans.questions);
+        }
         let mut spans = Spans::new(plan, points);
         // A seal renames a minute file in before it deletes its open file, so reading the open
         // files before listing the days finds each minute in at least one of the two.
@@ -914,7 +878,7 @@ impl Reader {
                 spans.take(&file.spans)?;
                 // Keep bounded proofs even when a read reaches years of day files.
                 if charge(&mut cache_left, allocated(&file.coverage.sources)).is_ok() {
-                    kept.push(file);
+                    kept.push(Arc::new(file));
                 }
             }
             Ok(true)
@@ -1052,7 +1016,7 @@ impl Reader {
 
     /// Each of the sealed files `names` of `listing`, folded into the spans of `plan`, the minutes
     /// of an hour without a file together where the plan's spans are longer: what the last read
-    /// kept of it where it still stands, with the rows it lacks of a few Apps, and otherwise
+    /// kept of it where it still stands, with what it lacks of what `asked` asks, and otherwise
     /// decoded, on several threads. The rows they add are refused past `left` bytes, which `retain`
     /// charges with all else a file keeps, so a read too large for its memory ends before it
     /// decodes every file.
@@ -1078,8 +1042,7 @@ impl Reader {
                 parts.push(Ok(hour));
             }
             for name in together {
-                let kept = self.summary_file_kept(listed, name);
-                parts.push(kept.ok_or_else(|| self.summary_file_unread(listed, name)));
+                parts.push(self.summary_file_kept(listed, name));
             }
         }
         let unread: Vec<&Unread> = (parts.iter())
@@ -1096,8 +1059,8 @@ impl Reader {
         };
         let files = (unread.len(), threads);
         let decoded = self.files_decoded(files, |decoder, index| match unread[index] {
-            Unread::Joining(file, joining) => {
-                vec![decoder.summary_joined((file, joining), listed, decoding)]
+            Unread::Joining(file, lacking) => {
+                vec![decoder.summary_joined((file, lacking), listed, decoding)]
             }
             Unread::Whole(names) => match names.as_slice() {
                 &[name] => vec![decoder.summary_opened(name, listed, decoding)],
@@ -1120,37 +1083,6 @@ impl Reader {
             }
         }
         Ok(read)
-    }
-
-    /// The file `name` as the last read left it, where it is still the one `listing` holds and
-    /// answers `asked` over the spans of `plan` or finer ones.
-    fn summary_file_kept(
-        &mut self,
-        (listing, plan, asked): Listed<'_>,
-        name: FileName,
-    ) -> Option<SummarizedFile> {
-        self.summarized_take(asked, |file| file.serves(listing, plan, name))
-    }
-
-    /// The file the last read kept that `stands` finds, as it answers `asked`. None where it
-    /// cannot, and then the read that decodes it again still finds the rows it kept.
-    fn summarized_take(
-        &mut self,
-        asked: Asked<'_>,
-        stands: impl Fn(&SummarizedFile) -> bool,
-    ) -> Option<SummarizedFile> {
-        let mut files = self.summarized.iter();
-        if let Some(kept) = files.position(|file| stands(file) && file.spans.asked() == asked) {
-            return Some(self.summarized.swap_remove(kept));
-        }
-        let mut files = self.summarized.iter().enumerate();
-        let (kept, owners) = files.find_map(|(index, file)| {
-            let renamed = stands(file).then(|| file.spans.owners_renamed(asked, &[]))?;
-            Some((index, renamed?))
-        })?;
-        let mut file = self.summarized.swap_remove(kept);
-        file.spans.rename(asked, owners);
-        Some(file)
     }
 }
 
@@ -1319,6 +1251,7 @@ impl FileDecoder {
                 Arc::get_mut(owner).ok_or(Refusal)?.reduce(spans.level)?;
             }
             spans.rows = spans.seconds.clone();
+            spans.cut = true;
             seconds
         };
         // A process macOS refuses is a loss in every second, and a span says how many it had.

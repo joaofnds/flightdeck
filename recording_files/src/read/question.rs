@@ -295,9 +295,26 @@ impl Question {
         matches!(&self.apart, Apart::Named(apart) if apart.binary_search(key).is_err())
     }
 
-    /// Whether the sums a file keeps answer both this and `other`, whomever each keeps apart.
+    /// Whether it and `other` keep the same owners apart.
+    pub(super) fn keeps_alike(&self, other: &Self) -> bool {
+        self.apart == other.apart
+    }
+
+    /// Whether the sums a file keeps answer both this and `other`, whomever each keeps apart and
+    /// whichever measures it ranks them under. Which programs did little is decided under all the
+    /// measures of a question together, so those answer no question of other measures.
     pub(super) fn shares_sums(&self, other: &Self) -> bool {
-        self.saved().is_some() && self.saved() == other.saved() && self.measures == other.measures
+        let alike = !self.folds() || self.measures == other.measures;
+        self.saved().is_some() && self.saved() == other.saved() && alike
+    }
+
+    /// The question that asks the same under `measures` alone.
+    pub(super) fn under(&self, measures: Vec<usize>) -> Self {
+        assert!(!measures.is_empty());
+        Self {
+            measures,
+            ..self.clone()
+        }
     }
 
     /// The question that asks of App `app` alone what this asks of it beside others. None where it

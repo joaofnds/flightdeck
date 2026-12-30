@@ -1,4 +1,6 @@
-use super::Unread;
+use std::sync::Arc;
+
+use super::{Lacking, Unread};
 use crate::level::Level;
 use crate::names::FileName;
 use crate::read::question::Asked;
@@ -45,7 +47,11 @@ fn hour_kept(wall_hour: u64) -> Unread {
             complete: true,
         },
     };
-    Unread::Joining(Box::new(file), Vec::new())
+    let lacking = Lacking {
+        lines: false,
+        questions: Vec::new(),
+    };
+    Unread::Joining(Arc::new(file), lacking)
 }
 
 fn threads_each(unread: &[Unread]) -> usize {
