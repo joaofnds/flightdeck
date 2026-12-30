@@ -250,14 +250,21 @@ impl LiveDashboard {
             Module::Repeats => shell.child(self.repeats(bounds.size, cx)),
             Module::Chart(id) => match self.board_panel(&id) {
                 Some(panel) => shell.children(self.board_chart(panel, bounds.size, cx)),
-                // Until the recorder's first readings, there is nothing for a title to open.
-                None => shell.children(self.board_graph(&id).title_unread().map(|title| {
-                    module_heading(title).debug_selector(|| format!("board-title:{id}"))
-                })),
+                None => shell.children(self.board_title_unread(&id)),
             },
         }
         .children(over)
         .into_any_element()
+    }
+
+    /// The title of the graph `id` before the recorder's first readings, which opens nothing.
+    fn board_title_unread(&self, id: &str) -> Option<Div> {
+        let title = self.board_graph(id).title_unread()?;
+        let editing = self.edit().is_some();
+        let heading = module_heading(title)
+            .when(editing, |heading| heading.right(px(REMOVE_ROOM)))
+            .debug_selector(|| format!("board-title:{id}"));
+        Some(heading)
     }
 
     pub(super) fn board_panel(&self, id: &str) -> Option<&Rc<Panel>> {
