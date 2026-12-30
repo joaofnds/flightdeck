@@ -575,6 +575,11 @@ impl FileOwners {
         self.measure == ranking.measure && self.question.groups_alike(ranking.question)
     }
 
+    /// Whether what started a process decides which of these it counts for.
+    pub(super) fn asks_starters(&self) -> bool {
+        self.question.asks_starters()
+    }
+
     /// These as the owners `ranking` asks, which it can read on from.
     pub(super) fn asked_as(self: Arc<Self>, ranking: Ranking<'_>) -> Arc<Self> {
         assert!(self.reads_on(ranking));

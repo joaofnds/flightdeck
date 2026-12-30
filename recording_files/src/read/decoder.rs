@@ -306,6 +306,7 @@ pub(super) fn rows_owners(
     let ticks = decoded.seconds.len();
     let grouping = grouping.get_or_insert_with(AppGrouping::new);
     grouping.group(&decoded.tables);
+    grouped.go_on(&decoded.tables);
     for question in asked.questions {
         let folded = folds && question.folds();
         // A cutoff through the file changes the indexing of its retained ticks.
@@ -326,11 +327,11 @@ pub(super) fn rows_owners(
             };
             if grows && let Ok(read) = &read {
                 grouped.keep(Arc::clone(read));
+                grouped.trim(POINT_BYTES_MAX);
             }
             points.owners_charge(ranking, read, left)?;
         }
     }
-    grouped.trim(POINT_BYTES_MAX);
     Ok(())
 }
 

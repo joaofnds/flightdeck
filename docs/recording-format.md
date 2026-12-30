@@ -1343,7 +1343,9 @@ version before it could delete the files of another magic and build them again.
   This covers both runs during a restart. With each file they keep the owners they grouped its
   ticks into (`Grouped`), since an open file holds no sums and every reader and page ranks the
   same Apps, so a read reads only the rows of the ticks since the last one that grouped them
-  alike. Those kept take 32 MiB at most, and the ones used longest ago go first. The reader visits
+  alike. Those kept of one file take 32 MiB at most, and the ones used longest ago go first. Where
+  the file names another starter of a process it already had, those grouped by what started a
+  process are made again, since that process counted for another App until then. The reader visits
   cached runs first and reuses the least recently used decoder for another file. Eviction costs a
   full read the next time that file supplies rows. A run appends only to its newest part, so the
   reader can reuse the points of earlier parts even after it evicts their rows. Each set of open

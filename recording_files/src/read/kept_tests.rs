@@ -293,6 +293,62 @@ fn the_readers_of_a_page_read_each_process_of_the_open_minute_once() {
     }
 }
 
+/// Records at `path` two seconds of Steady and Surge for each of `named`, the programs that started
+/// them as the recorder knew them then, and hands `drawn` its place in `named` after each pair.
+fn started_recorded(path: &Path, named: &[[u32; 2]], mut drawn: impl FnMut(usize)) {
+    let mut mac = Mac::booted_at(MORNING);
+    let mut process = Process::start(path, &mac, [1; 16], &mut no_steps).unwrap();
+    let mut second = Second::new();
+    for tick in 0..2 * named.len() {
+        second_at(&mut second, &mac, u64::try_from(tick).unwrap(), 0);
+        programs_run(&mut second, &[USER_NS], [Ran::Using(300_000_000); 2]);
+        second.starters.extend(named[tick / 2]);
+        let appended = process.appender.append(&second, programs_of);
+        assert_eq!(appended, Outcome::Written);
+        mac.wait(1);
+        if tick % 2 == 1 {
+            drawn(tick / 2);
+        }
+    }
+}
+
+#[test]
+fn a_starter_the_recorder_finds_late_counts_from_the_first_second() {
+    // Goal: where the recorder first reads what started a process some seconds into a minute, or
+    // reads another in its place, the page says at once what it says of the minute once it is
+    // sealed: that all the process did counts for the one that started it.
+    // Method: record two programs whose starters are unknown, then known, then the same, and then
+    // changed so that one started nothing, and after each have one reader go on and compare it with
+    // a new one, counting the processes it read again.
+    const UNKNOWN: u32 = crate::second::PROGRAM_UNREAD;
+    const STEADY: u32 = 0;
+    const SURGE: u32 = 1;
+    let [steady, _] = bundles();
+    let asked = [
+        Question::new(By::Starter, &[CPU]),
+        Question::new(By::Started, &[CPU]),
+        apps(&[CPU]).started_by(steady),
+    ];
+    for level in [Level::Second, Level::TenSeconds, Level::Minute] {
+        let scratch = Scratch::new("kept-starters");
+        let path = recording_path(&scratch.0);
+        let mut reader = Reader::new();
+        let mut read = Vec::new();
+        let named = [
+            [UNKNOWN, UNKNOWN],
+            [STEADY, STEADY],
+            [STEADY, STEADY],
+            [SURGE, SURGE],
+        ];
+
+        started_recorded(&path, &named, |_| {
+            read.push(open_rows_read(&mut reader, &path, (&[], &asked), level));
+        });
+
+        assert_eq!(read, [12, 24, 12, 48], "{level:?}");
+    }
+}
+
 /// The questions pages ask together, one page's in each.
 fn pages() -> Vec<Vec<Question>> {
     let [steady, surge] = bundles();

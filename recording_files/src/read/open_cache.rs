@@ -8,7 +8,8 @@ use super::apps::FileOwners;
 use super::question::Ranking;
 use super::{FileName, Minute, Points, Reader};
 use crate::ReadError;
-use crate::open_file::OpenRead;
+use crate::convert::usize_from_u32;
+use crate::open_file::{FileStarter, OpenRead, OpenTables};
 
 /// Keep the two newest reads in use so a restart with two open runs still reads
 /// incrementally. A third file can reuse the least recently used decoder.
@@ -76,36 +77,59 @@ pub(super) struct OpenDecoded {
     pub(super) grouped: Grouped,
 }
 
-/// The owners reads grouped the first ticks of one open file into, most recently used last. Every
-/// reader of a page ranks the same owners, and so does the page turned to, and a second of a busy
-/// Mac has a thousand rows, so each row is grouped once for all of them.
+/// The owners reads grouped the first ticks of one open file into. Every reader of a page ranks the
+/// same owners, and so does the page turned to, and a second of a busy Mac has a thousand rows, so
+/// each row is grouped once for all of them.
 #[derive(Default)]
-pub(super) struct Grouped(Vec<Arc<FileOwners>>);
+pub(super) struct Grouped {
+    /// The most recently used last.
+    owners: Vec<Arc<FileOwners>>,
+    /// The processes the file named when a read last grouped its rows, and how many times it had
+    /// said what started one.
+    processes: usize,
+    starters: usize,
+}
 
 impl Grouped {
     /// Forgets them, for a file that takes the place of the one they are of.
     pub(super) fn clear(&mut self) {
-        self.0.clear();
+        *self = Self::default();
+    }
+
+    /// Goes on with the file whose `tables` a read decoded further. A file can say what started a
+    /// process after it holds rows of it, or name another starter, which counts for every row of
+    /// it, so the owners that count by starter are then grouped again.
+    pub(super) fn go_on(&mut self, tables: &OpenTables) {
+        if tables.starters.len() < self.starters {
+            self.clear();
+        }
+        let grouped = |starter: &FileStarter| usize_from_u32(starter.process) < self.processes;
+        if tables.starters[self.starters..].iter().any(grouped) {
+            self.owners.retain(|owners| !owners.asks_starters());
+        }
+        self.processes = tables.processes.len();
+        self.starters = tables.starters.len();
     }
 
     /// Takes out those a read for `ranking` reads on from in a file of `ticks` ticks, none where no
     /// read grouped them alike.
     pub(super) fn take(&mut self, ranking: Ranking<'_>, ticks: usize) -> Option<Arc<FileOwners>> {
-        let kept = self.0.iter().position(|owners| owners.reads_on(ranking))?;
-        Some(self.0.remove(kept)).filter(|owners| owners.tick_count() <= ticks)
+        let mut owners = self.owners.iter();
+        let kept = owners.position(|owners| owners.reads_on(ranking))?;
+        Some(self.owners.remove(kept)).filter(|owners| owners.tick_count() <= ticks)
     }
 
     pub(super) fn keep(&mut self, owners: Arc<FileOwners>) {
-        self.0.push(owners);
+        self.owners.push(owners);
     }
 
     /// Lets go of the ones used longest ago until the others take no more than `bytes`.
     pub(super) fn trim(&mut self, bytes: usize) {
         let mut left = bytes;
-        let newest = self.0.iter().rev();
+        let newest = self.owners.iter().rev();
         let kept = newest.take_while(|owners| charge(&mut left, owners.kept_bytes()).is_ok());
-        let past = self.0.len().strict_sub(kept.count());
-        self.0.drain(..past);
+        let past = self.owners.len().strict_sub(kept.count());
+        self.owners.drain(..past);
     }
 }
 
