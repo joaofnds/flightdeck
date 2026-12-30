@@ -1,5 +1,7 @@
 //! The board's layout and colors, and the columns of its table. A board shows the whole Mac on
 //! one page, so its modules stand close together.
+use std::cmp::{Ordering, Reverse};
+
 use gpui::{Bounds, Pixels, SharedString, Size, point, px, size};
 use num_traits::ToPrimitive;
 
@@ -586,29 +588,35 @@ impl Sort {
     /// The order of `apps`: the biggest reading first, or the names from A, each reversed by a
     /// second press. An App with no reading comes last in either, since it has no place in one.
     pub(crate) fn order(self, apps: &[BoardApp]) -> Vec<usize> {
-        // Lowering a name inside the comparison would do it again for each of its comparisons.
-        let lowered: Vec<String> = apps.iter().map(|app| app.name.to_lowercase()).collect();
         let mut order: Vec<usize> = (0..apps.len()).collect();
-        order.sort_by(|&left, &right| {
-            let names = lowered[left].cmp(&lowered[right]);
-            let (left, right) = (&apps[left], &apps[right]);
-            if self.column == Column::Name {
-                return if self.reversed {
-                    names.reverse()
-                } else {
-                    names
-                };
+        let name = |&app: &usize| apps[app].name.to_lowercase();
+        if self.column == Column::Name {
+            if self.reversed {
+                order.sort_by_cached_key(|app| Reverse(name(app)));
+            } else {
+                order.sort_by_cached_key(name);
             }
-            match (self.column.value(left), self.column.value(right)) {
-                (Some(left), Some(right)) if self.reversed => left.total_cmp(&right),
-                (Some(left), Some(right)) => right.total_cmp(&left),
-                (Some(_), None) => std::cmp::Ordering::Less,
-                (None, Some(_)) => std::cmp::Ordering::Greater,
-                (None, None) => std::cmp::Ordering::Equal,
-            }
-            .then(names)
-        });
+            return order;
+        }
+        let values = |&left: &usize, &right: &usize| self.order_values(&apps[left], &apps[right]);
+        order.sort_by(values);
+        // Every frame puts hundreds of Apps in order, and few of them read alike, so only the names
+        // of those are lowered.
+        for alike in order.chunk_by_mut(|left, right| values(left, right).is_eq()) {
+            alike.sort_by_cached_key(name);
+        }
         order
+    }
+
+    /// The order of what two Apps read.
+    fn order_values(self, left: &BoardApp, right: &BoardApp) -> Ordering {
+        match (self.column.value(left), self.column.value(right)) {
+            (Some(left), Some(right)) if self.reversed => left.total_cmp(&right),
+            (Some(left), Some(right)) => right.total_cmp(&left),
+            (Some(_), None) => Ordering::Less,
+            (None, Some(_)) => Ordering::Greater,
+            (None, None) => Ordering::Equal,
+        }
     }
 }
 

@@ -70,8 +70,12 @@ impl<Ordered: PartialEq, Key: Clone + Ord> Still<Ordered, Key> {
             rows.sort_by_cached_key(place);
             return;
         }
-        for alike in rows.chunk_by_mut(|&left, &right| says(left) == says(right)) {
-            alike.sort_by_cached_key(place);
+        let mut said: Vec<_> = rows.iter().map(|&row| (says(row), row)).collect();
+        for alike in said.chunk_by_mut(|(left, _), (right, _)| left == right) {
+            alike.sort_by_cached_key(|(_, row)| place(row));
+        }
+        for (row, (_, said)) in rows.iter_mut().zip(said) {
+            *row = said;
         }
     }
 
