@@ -96,9 +96,11 @@ impl Young {
         })
     }
 
-    /// Starts to read the process whose start `observation` is, where macOS gave its creation.
+    /// Starts to read the process whose start or exec `observation` is, where macOS gave its
+    /// creation and it is not read already. The program an exec starts can end as soon as one of a
+    /// new process.
     pub(super) fn start(&mut self, observation: &EventObservation, now: u64) {
-        assert!(matches!(observation.event, Event::Start { .. }));
+        assert!(!matches!(observation.event, Event::Exit { .. }));
         let EventCreation::Program(identity, _) = observation.identity.creation else {
             return;
         };
@@ -110,13 +112,17 @@ impl Young {
             } => creation,
             ProcessIdentity::Unavailable { creation: None, .. } => return,
         };
-        if self.processes.len() == YOUNG_MAX {
+        let pid = observation.identity.pid;
+        let mut read = self.pids.iter().zip(&self.processes);
+        if read.any(|(known, process)| *known == pid && process.unique_id == creation.unique_id)
+            || self.processes.len() == YOUNG_MAX
+        {
             return;
         }
 
         let beat = now / self.beat_ticks; // floors to the beat before
         let wait = beats_for(self.processes.len());
-        push_without_growing(&mut self.pids, observation.identity.pid);
+        push_without_growing(&mut self.pids, pid);
         push_without_growing(&mut self.due, beat + wait);
         push_without_growing(
             &mut self.processes,
@@ -132,18 +138,25 @@ impl Young {
     }
 
     /// Forgets what the process of `pid` used before it ran another program, since its exit can
-    /// come before a reading names the new one.
-    pub(super) fn exec(&mut self, pid: i32) {
+    /// come before a reading names the new one, and reads it as one found `now`, since a shell that
+    /// rested can become a compiler.
+    pub(super) fn exec(&mut self, pid: i32, now: u64) {
+        let beat = now / self.beat_ticks; // floors to the beat before
+        let wait = beats_for(self.processes.len());
         for (index, known) in self.pids.iter().enumerate() {
-            if *known == pid {
-                self.processes[index].reading = None;
+            let process = &mut self.processes[index];
+            if *known == pid && !process.gone {
+                process.reading = None;
+                process.found = beat;
+                process.read = beat;
+                self.due[index] = beat + wait;
             }
         }
     }
 
     /// Stops reading the process whose exit `observation` is. Where macOS no longer had it before
-    /// its final reading was whole, its last one takes the place, and shows that the process still
-    /// ran.
+    /// its final reading was whole, its last one takes the place. That one says whether the process
+    /// still ran, as it did unless the reading came between its exit and the exit's notice.
     pub(super) fn exit(&mut self, observation: &mut EventObservation) {
         let Event::Exit { pid, last, .. } = &mut observation.event else {
             unreachable!("only an exit ends the readings of a process");

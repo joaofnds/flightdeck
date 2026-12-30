@@ -1269,10 +1269,14 @@ impl Tracker {
             meter,
             capture.as_deref_mut(),
         )?;
+        let now = clock::now();
         for notice in &self.eventlist[..count] {
             if notice.filter == EVFILT_PROC && notice.fflags & NOTE_EXEC != 0 {
-                self.young.exec(pid_of(notice.ident)?);
+                self.young.exec(pid_of(notice.ident)?, now);
             }
+        }
+        for observation in &self.events[first..] {
+            self.young.start(observation, now);
         }
         if self.stream.is_some() && self.events.len() > first {
             meter.measure(Source::Events, || self.batch_complete(first))?;

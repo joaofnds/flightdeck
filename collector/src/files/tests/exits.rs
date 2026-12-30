@@ -6,7 +6,7 @@ use recording_files::exit as recorded;
 use recording_files::open_file::{
     Appended, DecodedFile, OpenFileReader, OpenFileWriter, OpenHeader,
 };
-use recording_files::second::{FOOTPRINT_BYTES, PROCESS_GAUGE_FIRST, RESIDENT_BYTES};
+use recording_files::second::{FOOTPRINT_BYTES, PROCESS_GAUGE_FIRST, RESIDENT_BYTES, SYSTEM_NS};
 use std::num::NonZeroU64;
 
 #[test]
@@ -544,6 +544,23 @@ fn a_last_reading_that_shows_no_cpu_time_since_the_tick_before_counts_nothing() 
     let second = second_after_40_steps(usage(40, 0));
 
     assert_nothing_known(&second.processes[0]);
+}
+
+#[test]
+fn a_last_reading_that_shows_kernel_time_alone_since_the_tick_before_counts_it() {
+    // Goal: a process that only had macOS work for it, as one that copies files, still counts.
+    // Method: read 40 steps live, then give the exit a last reading with 5 of kernel time besides.
+    let last = Usage {
+        system_ns: time_ns(5),
+        ..usage(40, 0)
+    };
+
+    let second = second_after_40_steps(last);
+
+    let row = &second.processes[0];
+    assert_eq!(user_time(row), Ok(0));
+    assert!(row.usage.has(SYSTEM_NS));
+    assert_eq!(row.usage.values[SYSTEM_NS], 5 * TIME_STEP_NS);
 }
 
 #[test]

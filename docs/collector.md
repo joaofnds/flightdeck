@@ -295,11 +295,12 @@ the discovery thread also reads the processes it saw start, on beats 25 ms apart
 the beat after it found it, and on every beat again while the process works, which is where it used
 an eighth of a core or more since it was last read. While the process rests the time between two
 readings doubles, and it is never less than a fiftieth of the process's age. Once it would reach a
-second the ticks alone read the process. An exit whose final usage is gone takes the last of these
-readings for all but its memory, which the process no longer holds, and claims no lifetime total. An
-`exec` drops the reading before it, since that one is of another program. More than 16 processes
-read so at once are each read less often, so that a beat reads 16 on average at most, and past 512
-the ticks alone read the next one found
+second the ticks alone read the process. An exit whose final usage or creation is gone takes the
+last of these readings for all but its memory, which the process no longer holds. It claims no
+lifetime total unless that reading came after the exit. An `exec` drops the reading before it, since
+that one is of another program, and the process is read again as one just found. More than 16
+processes read so at once are each read less often, so that a beat reads 16 on average at most, and
+past 512 the ticks alone read the next one found
 ([recording-research.md](recording-research.md#what-a-process-used-that-its-parent-reaped)).
 
 A tick holds at most 20,736 process events (`EVENTS_PER_TICK_MAX` in

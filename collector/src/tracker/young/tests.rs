@@ -69,16 +69,19 @@ fn an_exit_whose_usage_is_gone_takes_the_last_reading() {
 #[test]
 fn an_exit_reaped_during_its_final_reading_takes_the_last_reading() {
     // Goal: a final usage that no creation vouches for loses nothing the process was seen to use.
-    // Method: let the final usage be read and the creation after it be gone.
+    // Method: let a final usage of no CPU time be read and the creation after it be gone.
     let (mut young, own) = young_with(own_id());
+    let read = young.usage_of(own_pid()).unwrap();
     let mut exit = gone_exit(own);
     let Event::Exit { last, .. } = &mut exit.event else {
         unreachable!();
     };
-    *last = Ok(read_own().0.unwrap());
+    *last = Ok(Usage { user_ns: 0, ..read });
 
-    let (_, source) = exit_from(&mut young, exit);
+    let (last, source) = exit_from(&mut young, exit);
 
+    assert!(read.user_ns > 0);
+    assert_eq!(last, Ok(read));
     assert_eq!(source.identity().unwrap().unique_id, own);
 }
 
@@ -113,10 +116,40 @@ fn an_exec_drops_the_reading_before_it() {
     // Method: read a process, let it run another program and end it before the next reading.
     let (mut young, own) = young_with(own_id());
 
-    young.exec(own_pid());
+    young.exec(own_pid(), 0);
     let (last, _) = exit_from(&mut young, gone_exit(own));
 
     assert_eq!(last, Err(Unreadable::Gone));
+}
+
+#[test]
+fn an_exec_reads_a_process_that_rested_as_a_new_one() {
+    // Goal: a compiler that a shell becomes after it waited is read as soon as one just started.
+    // Method: let a process wait for its reading on beat 63, and run another program on beat 32.
+    let (mut young, _) = young_with(own_id());
+    young.due[0] = 63;
+
+    young.exec(own_pid(), 32 * young.beat_ticks);
+
+    assert_eq!(young.due, [33]);
+    assert_eq!(young.processes[0].found, 32);
+}
+
+#[test]
+fn an_exec_of_a_process_read_no_more_starts_its_readings() {
+    // Goal: a compiler that a shell becomes after it waited for seconds is read early too.
+    // Method: give one process an exec while it is not read, and another while it is.
+    let mut young = Young::new(Timebase::read().unwrap()).unwrap();
+    let start = start_of(own_id());
+    let exec = EventObservation {
+        event: Event::Exec { pid: own_pid() },
+        ..start
+    };
+
+    young.start(&exec, 0);
+    young.start(&exec, 0);
+
+    assert_eq!(young.pids, [own_pid()]);
 }
 
 #[test]
@@ -148,13 +181,53 @@ fn a_process_past_the_most_is_left_to_the_ticks() {
     // Goal: a burst of starts neither grows the list nor ends the recorder.
     // Method: start one more process than it holds.
     let mut young = Young::new(Timebase::read().unwrap()).unwrap();
-    let start = start_of(own_id());
 
-    for _process in 0..=YOUNG_MAX {
-        young.start(&start, 0);
+    for unique_id in 0..=u64::try_from(YOUNG_MAX).unwrap() {
+        young.start(&start_of(unique_id), 0);
     }
 
     assert_eq!(YOUNG_MAX, young.processes.len());
+}
+
+#[test]
+fn a_burst_of_starts_is_read_over_many_beats() {
+    // Goal: a build that starts hundreds of processes at once never has them all read in one wake.
+    // Method: start as many as can be read, and count those due on each beat. The first beat has
+    // one more, which came while none was read.
+    let mut young = Young::new(Timebase::read().unwrap()).unwrap();
+    for unique_id in 0..u64::try_from(YOUNG_MAX).unwrap() {
+        young.start(&start_of(unique_id), 0);
+    }
+
+    for beat in 1..=LAST_BEATS {
+        let due = young.due.iter().filter(|due| **due == beat).count();
+        assert!(due <= READS_PER_BEAT + 1, "{due} on beat {beat}");
+    }
+}
+
+#[test]
+fn a_process_read_no_more_leaves_the_others_their_own_readings() {
+    // Goal: no process ever takes the place, and with it the usage, of one that leaves.
+    // Method: read launchd, which macOS refuses, before this test's process, with a third one that
+    // is due later.
+    let own = own_id();
+    let mut young = Young::new(Timebase::read().unwrap()).unwrap();
+    for (pid, unique_id) in [(1, 1), (own_pid(), own), (2, own + 1)] {
+        let mut start = start_of(unique_id);
+        start.identity.pid = pid;
+        young.start(&start, 0);
+    }
+    young.due[2] = 30;
+
+    young.read(young.beat_ticks).unwrap();
+
+    assert_eq!(young.pids, [2, own_pid()]);
+    let ids: Vec<_> = young.processes.iter().map(|it| it.unique_id).collect();
+    assert_eq!(ids, [own + 1, own]);
+    assert_eq!(young.due[0], 30);
+    assert!(young.due[1] < 30);
+    assert_eq!(young.usage_of(2), None);
+    assert!(young.usage_of(own_pid()).is_some());
 }
 
 /// This test's process, started as the creation `unique_id` and read on its first beat.
