@@ -44,7 +44,23 @@ fn it_names_the_five_apps_that_used_the_most() {
 
     let names: Vec<_> = said.apps.iter().map(|app| &*app.name).collect();
     assert_eq!(names, ["Foxtrot", "Echo", "Delta", "Charlie", "Bravo"]);
-    assert_eq!(said.over, "Average of 5 minutes");
+}
+
+#[test]
+fn a_mean_of_fewer_minutes_than_it_shows_says_since_when() {
+    // Goal: a recording three seconds old gives no average of five minutes. Method: read one that
+    // began then, and one whose first run read a second of the start of the five minutes.
+    let begins = NEWEST + 1 - SPAN_SECONDS;
+    let young = read_apps("popover-young").said(None, NEWEST);
+    let whole = read("popover-minutes", |recording| {
+        append_every_reading_of_apps(recording, [1; 16], begins, 7);
+        append_every_reading_of_apps(recording, [2; 16], FIRST, 7);
+    });
+
+    // The first of a run's seconds has no rate.
+    let since = format!("Average since {}", clock(FIRST + 1, true));
+    assert_eq!(young.over, since);
+    assert_eq!(whole.said(None, NEWEST).over, "Average of 5 minutes");
 }
 
 #[test]

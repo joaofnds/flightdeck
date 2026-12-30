@@ -249,7 +249,7 @@ fn it_says_the_second_under_the_pointer_until_the_pointer_leaves(cx: &mut TestAp
     popover.run_until_parked();
 
     assert!(!pointed.processor.starts_with("Now, "));
-    assert_ne!(pointed.over, "Average of 5 minutes");
+    assert!(!pointed.over.starts_with("Average"));
     assert!(harness.said().processor.starts_with("Now, "));
 }
 

@@ -27,6 +27,9 @@ pub(crate) const APPS: usize = 5;
 /// How many other parts of the Mac it has a line for.
 pub(crate) const ROWS: usize = 5;
 const SPAN_SECONDS: u64 = 300;
+/// How late the first reading may be for a mean to be that of all the minutes, which it then still
+/// rounds to.
+const LATE_SECONDS: u64 = 30;
 /// How old the newest reading may be for the popover to call it that of now. The recorder writes
 /// one a second, and an older one stands for a Mac that nobody read since.
 pub(crate) const NOW_SECONDS: u64 = 5;
@@ -187,10 +190,25 @@ impl PopoverRead {
             },
             over: match pointed {
                 Some(_) => when,
-                None => format!("Average of {} minutes", SPAN_SECONDS / 60),
+                None => self.over(),
             },
             apps: self.apps_said(pointed),
             rows: rows.collect(),
+        }
+    }
+
+    /// What a mean over the minutes shown is of: less than all of them where the recording began,
+    /// or went on, among them.
+    fn over(&self) -> String {
+        let panel = self.processor.reached();
+        let begins = (self.newest().wall_second + 1).saturating_sub(SPAN_SECONDS);
+        let read = self.whole.iter().enumerate();
+        let mut read = read.filter_map(|(index, value)| value.and(panel.second_at(index)));
+        match read.find(|second| *second >= begins) {
+            Some(first) if first > begins + LATE_SECONDS => {
+                format!("Average since {}", clock(first, true))
+            }
+            _ => format!("Average of {} minutes", SPAN_SECONDS / 60),
         }
     }
 
