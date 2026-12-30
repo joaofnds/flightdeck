@@ -11,6 +11,7 @@ use recording_files::directory::Directory;
 use recording_files::lifecycle::Recording;
 use recording_files::retention::RetentionPeriod;
 
+use super::LONG_READ;
 use super::open_tests::open;
 use super::tests::{MORNING, window_from_files_on};
 use crate::live_dashboard::LiveDashboard;
@@ -178,6 +179,27 @@ fn settings_open_while_a_recording_opens_reads_the_room_the_opened_recording_tak
     let room = page.read_with(&context, |page, _| page.settings.space.stated());
     assert_ne!(expected.as_deref(), Some("9.0 GB"));
     assert_eq!(room, expected);
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn only_a_long_read_is_told_of(cx: &mut TestAppContext) {
+    // Goal: no word flashes past where the room will stand, and a slow disk leaves no blank there.
+    // Method: await a read that never ends, and read what the page says at once and after half a
+    // second.
+    let recording = recording_path("settings-space-long");
+    let (page, mut context) = window_from_files_on(cx, "everything", recording, MORNING);
+    page.update(&mut context, |page, cx| {
+        page.settings_space_await(cx.spawn(async |_, _| std::future::pending().await), cx);
+    });
+    let said =
+        |context: &VisualTestContext| page.read_with(context, |page, _| page.settings.space.said());
+
+    let first = said(&context);
+    context.executor().advance_clock(LONG_READ);
+    context.run_until_parked();
+
+    assert_eq!([first, said(&context)], ["", "Reading…"]);
     close_dashboard_window(&mut context, &page);
 }
 

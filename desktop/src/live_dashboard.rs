@@ -792,6 +792,7 @@ fn status_at_newest(newest: u64, now: SystemTime) -> String {
 #[path = "live_files_chart.rs"]
 mod files_chart;
 pub(crate) use files_chart::Clock;
+pub(crate) use files_chart::LONG_READ;
 pub(crate) use files_chart::Wanted;
 pub(crate) use files_chart::read_second_or_span;
 

@@ -80,18 +80,14 @@ impl LiveDashboard {
 
     fn settings_view_recording(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let deleted = self.settings_cleanup(cx);
-        let space = self
-            .settings
-            .space
-            .stated()
-            .unwrap_or_else(|| "Reading…".into());
+        let space = settings_value(self.settings.space.said());
 
         let section = settings_section("Recording");
         #[cfg(feature = "process-history")]
         let section = section.children(self.settings_view_history(cx));
         section
             .child(self.settings_view_retention(cx))
-            .child(settings_row("space", "Space used", deleted).child(settings_value(space)))
+            .child(settings_row("space", "Space used", deleted).child(space))
             .children(self.settings_progress(cx).map(|report| {
                 let [recorded, lost] = settings_progress_text(report);
                 settings_row(

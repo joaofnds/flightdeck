@@ -187,7 +187,7 @@ mod view_tests;
 mod watch;
 #[path = "live_files_work.rs"]
 mod work;
-pub(super) use work::LONG_READ;
+pub(crate) use work::LONG_READ;
 
 impl LiveDashboard {
     /// The page `route` of a window, which draws its pages from the files of `recording` while it

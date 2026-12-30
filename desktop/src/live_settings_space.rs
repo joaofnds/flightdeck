@@ -5,11 +5,11 @@ use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
-use gpui::Context;
+use gpui::{Context, Task};
 use num_traits::ToPrimitive as _;
 
 use crate::live_board_format::decimal_bytes;
-use crate::live_dashboard::LiveDashboard;
+use crate::live_dashboard::{LONG_READ, LiveDashboard};
 
 /// The bytes of a block, which `stat` counts a file's room in whatever the disk's own blocks are.
 const BLOCK_BYTES: u64 = 512;
@@ -24,7 +24,10 @@ pub(crate) enum SpaceUsed {
     #[default]
     Unread,
     Reading {
-        _worker: gpui::Task<()>,
+        /// Whether it has gone on for `LONG_READ`.
+        long: bool,
+        _wait: Task<()>,
+        _worker: Task<()>,
     },
     Bytes(u64),
     Failed,
@@ -39,6 +42,14 @@ impl SpaceUsed {
             Self::Failed => Some("No reading".into()),
         }
     }
+
+    /// What stands beside the room's name. A read takes a few frames, over which a word that says
+    /// so would flash past, so only a long one is told of.
+    pub(crate) fn said(&self) -> String {
+        let long = matches!(self, Self::Reading { long: true, .. });
+        let said = self.stated().or_else(|| long.then(|| "Reading…".into()));
+        said.unwrap_or_default()
+    }
 }
 
 impl LiveDashboard {
@@ -49,11 +60,31 @@ impl LiveDashboard {
             return;
         };
         let recording = recording.to_owned();
-        let worker = cx
-            .background_executor()
-            .spawn(async move { settings_space_bytes(&recording) });
+        let executor = cx.background_executor();
+        let worker = executor.spawn(async move { settings_space_bytes(&recording) });
+        self.settings_space_await(worker, cx);
+    }
 
+    /// Awaits `worker`, which reads the room.
+    pub(crate) fn settings_space_await(
+        &mut self,
+        worker: Task<io::Result<u64>>,
+        cx: &mut Context<Self>,
+    ) {
+        let wait = cx.background_executor().timer(LONG_READ);
         self.settings.space = SpaceUsed::Reading {
+            long: false,
+            _wait: cx.spawn(async move |view, cx| {
+                wait.await;
+                if let Some(view) = view.upgrade() {
+                    view.update(cx, |page, cx| {
+                        if let SpaceUsed::Reading { long, .. } = &mut page.settings.space {
+                            *long = true;
+                            cx.notify();
+                        }
+                    });
+                }
+            }),
             _worker: cx.spawn(async move |view, cx| {
                 let read = worker.await;
                 if let Some(view) = view.upgrade() {
