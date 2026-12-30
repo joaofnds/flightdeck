@@ -157,6 +157,8 @@ pub(super) struct Job {
     starting: bool,
     /// Whether the page's charts stay as they are, so only the readouts are read.
     rests: bool,
+    /// The charts that stay where no page took them yet, as of a page read ahead.
+    panels_untaken: Option<Vec<Panel>>,
 }
 
 pub(super) struct Finished {
@@ -620,6 +622,7 @@ impl Job {
             selection,
             now,
             rests,
+            panels_untaken: None,
             page: Box::new(next),
             signal: chart.window.signal.clone(),
             plot_points: chart.window.plot_points,
@@ -686,12 +689,16 @@ impl Job {
         } else {
             rested
         };
-        let panels = chart.panels.into_iter().map(Rc::unwrap_or_clone);
+        let panels = if kept {
+            self.panels_untaken
+        } else {
+            Some(chart.panels.into_iter().map(Rc::unwrap_or_clone).collect())
+        };
         Finished {
             read,
             watched,
             directories_changed,
-            panels: (!kept).then(|| panels.collect()),
+            panels,
             page: Box::new(chart.page),
         }
     }

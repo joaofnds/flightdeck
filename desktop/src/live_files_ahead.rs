@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use gpui::Context;
 
-use super::super::{Chosen, FilesChart, Laid, LastRead, LiveDashboard, Page};
+use super::super::{Chosen, FilesChart, Laid, LastRead, LiveDashboard, Page, Panel};
 use super::{Active, Job, Queue, Selection, Worker, page_wait, worker_poll};
 use crate::range_words::Asked;
 use crate::time_range::Range;
@@ -28,10 +28,11 @@ pub(in super::super) struct Ahead {
 }
 
 impl Ahead {
-    /// Begins the read of `page` for `selection`, beside that of the page `chart` shows.
+    /// Begins the read of `page` for `selection`, beside that of the page `chart` shows. `panels`
+    /// are the charts the read before it drew for the same selection, which no page took.
     fn begin(
         chart: &FilesChart,
-        page: Page,
+        (page, panels): (Page, Option<Vec<Panel>>),
         (selection, plot_points, until): (Arc<Selection>, u32, Instant),
         cx: &Context<LiveDashboard>,
     ) -> Self {
@@ -47,6 +48,7 @@ impl Ahead {
         // The list of every process, whose queue ends with `next`, waits for the press.
         let mut job = Job::take(&mut next, Arc::clone(&selection));
         job.owner = Arc::downgrade(&owner);
+        job.panels_untaken = panels;
         Self {
             selection,
             plot_points,
@@ -121,7 +123,7 @@ impl LiveDashboard {
             chart.window.plot_points_of(route),
             until,
         );
-        chart.ahead = Some(Ahead::begin(chart, page, asked, cx));
+        chart.ahead = Some(Ahead::begin(chart, (page, None), asked, cx));
     }
 
     /// The second `range` was picked at, where its read began as the pointer came to its row.
@@ -160,7 +162,8 @@ impl LiveDashboard {
             unreachable!("the page still owns the read");
         };
         let asked = (Arc::clone(&ahead.selection), ahead.plot_points, ahead.until);
-        chart.ahead = Some(Ahead::begin(chart, *finished.page, asked, cx));
+        let page = (*finished.page, finished.panels);
+        chart.ahead = Some(Ahead::begin(chart, page, asked, cx));
     }
 
     /// What the page `route` would ask the files for, were it shown.

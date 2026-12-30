@@ -56,6 +56,13 @@ impl Board {
         })
     }
 
+    fn clock_at(&mut self, second: u64) {
+        self.page.update(&mut self.context, |page, _| {
+            let chart = page.files_chart.as_mut().unwrap();
+            chart.window.clock = Box::new(move || wall_second(second));
+        });
+    }
+
     /// Has the files read as a change of them does.
     fn wake(&mut self) {
         self.page
@@ -225,10 +232,7 @@ fn a_range_read_ahead_follows_the_recording(cx: &mut TestAppContext) {
     board.point_at_minute();
     append_tick(&mut appender, 6, false);
     appender.close();
-    board.page.update(&mut board.context, |page, _| {
-        let chart = page.files_chart.as_mut().unwrap();
-        chart.window.clock = Box::new(|| wall_second(MORNING + 13));
-    });
+    board.clock_at(MORNING + 13);
     board.wake();
 
     assert!(board.minute_at_once());
@@ -289,6 +293,54 @@ fn a_range_the_pointer_left_has_nothing_read(cx: &mut TestAppContext) {
 
     board.press("board-range:1m");
     board.point_at_minute();
+    assert!(!board.reads_ahead());
+    board.close();
+}
+
+#[gpui::test]
+fn a_range_the_pointer_rested_on_draws_itself(cx: &mut TestAppContext) {
+    // Goal: the graphs a press brings are of the range it picked, however many seconds the pointer
+    // rested on its row.
+    // Method: record two seconds while the pointer is over the past hour, whose points each take
+    // several, pick it, and read how long a stretch each graph spans.
+    let (mut board, mut appender) = Board::open_before_surge(cx, "ahead-range-rested");
+    board.press("time-range");
+    board.point_at_control("board-range:1h");
+    for tick in [6, 7] {
+        append_tick(&mut appender, tick, false);
+        board.clock_at(MORNING + tick + 1);
+        board.wake();
+    }
+    appender.close();
+
+    board.context.executor().set_block_on_ticks(1..=1);
+    board.page.update(&mut board.context, |page, cx| {
+        page.show_asked(Asked::Past(3600), cx);
+    });
+
+    let spans = board.page.read_with(&board.context, |page, _| {
+        let panels = page.files_chart.as_ref().unwrap().panels.iter();
+        let windows = panels.filter_map(|panel| panel.window);
+        windows.map(|window| window.span).collect::<BTreeSet<_>>()
+    });
+    assert_eq!(spans, BTreeSet::from([3600]));
+    assert_eq!(newest_second(&board.page, &board.context), MORNING + 7);
+    board.close();
+}
+
+#[gpui::test]
+fn a_page_read_ahead_is_let_go_of_once_settings_hide_what_is_recorded(cx: &mut TestAppContext) {
+    // Goal: a page turned to after a while in Settings never shows the second the pointer came to
+    // its tab in and then jumps.
+    // Method: point at Memory's tab, and have the files change once Settings is open.
+    let mut board = Board::open(cx, "ahead-settings");
+    board.point_at_control(MEMORY_TAB);
+    board
+        .page
+        .update(&mut board.context, |page, _| page.settings.open = true);
+
+    board.wake();
+
     assert!(!board.reads_ahead());
     board.close();
 }

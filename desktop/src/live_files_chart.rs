@@ -419,11 +419,12 @@ impl LiveDashboard {
     /// recording stops here. A hidden window still waits for the next show.
     pub(crate) fn files_chart_wake(&mut self, cx: &mut Context<Self>) {
         if self.settings.open || self.presence == Presence::Opening {
-            if let Some(chart) = &mut self.files_chart
-                && !chart.opening_wake
-            {
-                chart.opening_wake = true;
-                cx.notify();
+            if let Some(chart) = &mut self.files_chart {
+                // Nothing reads the page read ahead on meanwhile, so it would show an older second.
+                chart.ahead = None;
+                if !std::mem::replace(&mut chart.opening_wake, true) {
+                    cx.notify();
+                }
             }
         } else {
             self.files_chart_read(cx);
