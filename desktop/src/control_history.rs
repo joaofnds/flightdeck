@@ -412,6 +412,11 @@ fn open_with(
 }
 
 fn restart(session: &Session<'_>, expected: &Value) -> Result<u64, String> {
+    let _pages = reopen(session, expected)?;
+    session.completed()
+}
+
+fn reopen(session: &Session<'_>, expected: &Value) -> Result<Pages, String> {
     let mut pages = open(session)?;
     let restored = choose(&mut pages, "settings")?;
     if restored != *expected {
@@ -421,7 +426,7 @@ fn restart(session: &Session<'_>, expected: &Value) -> Result<u64, String> {
     }
 
     advance(&mut pages, 4)?;
-    session.completed()
+    Ok(pages)
 }
 
 fn advance(pages: &mut Pages, ticks: u64) -> Result<(), String> {

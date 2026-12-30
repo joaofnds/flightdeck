@@ -83,6 +83,10 @@ pub struct Encoder {
     only: Option<NonZeroU64>,
 }
 
+const COUNT_AT: usize = 28;
+const HEADER_BYTES: usize = 49;
+const IDENTITY_BYTES: usize = 24;
+
 impl Encoder {
     #[must_use]
     pub fn new(boot: u128, only: Option<NonZeroU64>) -> Self {
@@ -94,7 +98,7 @@ impl Encoder {
 
     #[must_use]
     pub fn buffer() -> Vec<u8> {
-        Vec::with_capacity(49 + 24 * SECOND_PROCESSES_MAX)
+        Vec::with_capacity(HEADER_BYTES + IDENTITY_BYTES * SECOND_PROCESSES_MAX)
     }
 
     pub fn encode(
@@ -102,16 +106,6 @@ impl Encoder {
         position: AppendPosition,
         second: &Second,
         bytes: &mut Vec<u8>,
-    ) -> io::Result<()> {
-        self.encode_selected(position, second, bytes, |_| true)
-    }
-
-    pub fn encode_selected(
-        &mut self,
-        position: AppendPosition,
-        second: &Second,
-        bytes: &mut Vec<u8>,
-        keep: impl FnMut(&ProcessIdentity) -> bool,
     ) -> io::Result<()> {
         let place = self
             .selection
@@ -121,17 +115,18 @@ impl Encoder {
         if let Some(only) = self.only {
             rows.retain(|row| row.unique_id == only.get());
         }
-        rows.retain(keep);
         let count = u32::try_from(rows.len()).map_err(|_| io::ErrorKind::InvalidData)?;
         bytes.clear();
         bytes.extend_from_slice(&place.tick.to_le_bytes());
         bytes.extend_from_slice(&place.wall_ns.to_le_bytes());
         bytes.extend_from_slice(&second.tick.continuous_ns.to_le_bytes());
         bytes.extend_from_slice(&place.part.to_le_bytes());
+        assert_eq!(bytes.len(), COUNT_AT);
         bytes.extend_from_slice(&count.to_le_bytes());
         bytes.extend_from_slice(&second.tick.awake_ns.to_le_bytes());
         bytes.extend_from_slice(&second.tick.elapsed_ns.unwrap_or(0).to_le_bytes());
         bytes.push(second.tick.sources);
+        assert_eq!(bytes.len(), HEADER_BYTES);
         for row in rows {
             bytes.extend_from_slice(&row.pid.to_le_bytes());
             bytes.extend_from_slice(&row.pid_version.to_le_bytes());
@@ -140,6 +135,43 @@ impl Encoder {
         }
         Ok(())
     }
+}
+
+/// Restrict a completed handoff in place. The trial must exercise selection
+/// and encoding over the full sample, but only its children may reach the scanner.
+pub fn restrict(
+    bytes: &mut Vec<u8>,
+    mut keep: impl FnMut(&ProcessIdentity) -> bool,
+) -> io::Result<()> {
+    let mut field = bytes.get(COUNT_AT..).ok_or(io::ErrorKind::InvalidData)?;
+    let count = u32::from_le_bytes(read(&mut field)?);
+    if crate::usize_from_u32(count) > SECOND_PROCESSES_MAX
+        || bytes.len() != HEADER_BYTES + IDENTITY_BYTES * crate::usize_from_u32(count)
+    {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let mut end = HEADER_BYTES;
+    let mut kept = 0_u32;
+    for offset in (HEADER_BYTES..bytes.len()).step_by(IDENTITY_BYTES) {
+        let row = identity(&mut &bytes[offset..offset + IDENTITY_BYTES])?;
+        if keep(&row) {
+            bytes.copy_within(offset..offset + IDENTITY_BYTES, end);
+            end += IDENTITY_BYTES;
+            kept += 1;
+        }
+    }
+    bytes[COUNT_AT..COUNT_AT + 4].copy_from_slice(&kept.to_le_bytes());
+    bytes.truncate(end);
+    Ok(())
+}
+
+fn identity(input: &mut impl Read) -> io::Result<ProcessIdentity> {
+    Ok(ProcessIdentity {
+        pid: i32::from_le_bytes(read(input)?),
+        pid_version: i32::from_le_bytes(read(input)?),
+        unique_id: u64::from_le_bytes(read(input)?),
+        start_awake_ns: u64::from_le_bytes(read(input)?),
+    })
 }
 
 /// A zero tick explicitly closes the stream. EOF anywhere else is a failed handoff.
@@ -183,20 +215,12 @@ impl Samples {
         let [sources] = read(input)?;
         let mut previous = 0;
         for _ in 0..count {
-            let pid = i32::from_le_bytes(read(input)?);
-            let pid_version = i32::from_le_bytes(read(input)?);
-            let unique_id = u64::from_le_bytes(read(input)?);
-            let start_awake_ns = u64::from_le_bytes(read(input)?);
-            if pid <= previous || pid > crate::processes::PID_MAX || unique_id == 0 {
+            let row = identity(input)?;
+            if row.pid <= previous || row.pid > crate::processes::PID_MAX || row.unique_id == 0 {
                 return Err(io::ErrorKind::InvalidData.into());
             }
-            previous = pid;
-            self.rows.push(ProcessIdentity {
-                pid,
-                pid_version,
-                unique_id,
-                start_awake_ns,
-            });
+            previous = row.pid;
+            self.rows.push(row);
         }
         self.last = tick;
         Ok(Some((

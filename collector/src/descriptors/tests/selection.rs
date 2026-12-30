@@ -230,6 +230,51 @@ fn handoff(
 
 #[cfg(feature = "incident-probe")]
 #[test]
+fn the_trial_restricts_the_complete_selection_before_delivery() {
+    // Hide an intervening sibling and both sides of a PID conflict, then
+    // reuse the same storage for a sample with no allowed children.
+    use crate::descriptors::stream::{Encoder, Samples, restrict};
+    let rows = [(70, 400), (71, 401), (72, 402), (72, 403), (73, 404)].map(|(pid, unique_id)| {
+        ProcessIdentity {
+            pid,
+            unique_id,
+            ..FIRST
+        }
+    });
+    let (position, second) = sample_enrolled(&rows.map(Ok), 1);
+    let mut bytes = Encoder::buffer();
+    Encoder::new(position.boot, None)
+        .encode(position, &second, &mut bytes)
+        .unwrap();
+    let mut seen = Vec::with_capacity(rows.len());
+
+    let calls = crate::allocator_count::allocator_calls_in(|| {
+        restrict(&mut bytes, |row| {
+            seen.push(*row);
+            row.unique_id != 401
+        })
+        .unwrap();
+    });
+
+    assert_eq!(calls, 0);
+    assert_eq!(seen, [rows[0], rows[1], rows[4]]);
+    for expected in [&[rows[0], rows[4]][..], &[]] {
+        let mut input = bytes.as_slice();
+        let mut samples = Samples::empty();
+        assert_eq!(
+            samples.read(&mut input).unwrap(),
+            Some((second.tick, position.part.unwrap()))
+        );
+        assert_eq!(samples.rows(), expected);
+        assert!(input.is_empty());
+        restrict(&mut bytes, |_| false).unwrap();
+    }
+    bytes.pop();
+    assert!(restrict(&mut bytes, |_| true).is_err());
+}
+
+#[cfg(feature = "incident-probe")]
+#[test]
 fn the_handoff_preserves_only_the_requested_lifetime_and_the_appended_time() {
     // The chosen process sorts last. A sibling and a future tick must never
     // enter the first frame, even when the frame storage is reused.

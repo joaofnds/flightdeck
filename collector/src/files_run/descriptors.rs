@@ -503,15 +503,12 @@ impl Capture {
             }
             Err(TryRecvError::Disconnected) => return Err(io::ErrorKind::BrokenPipe.into()),
         };
+        self.encoder.encode(position, second, &mut bytes)?;
         if let Some((parent, recorder)) = self.family {
-            self.encoder.encode_selected(
-                position,
-                second,
+            collector::descriptors::stream::restrict(
                 &mut bytes,
                 children(parent, recorder, sweep.observations(), sweep.parents()),
             )?;
-        } else {
-            self.encoder.encode(position, second, &mut bytes)?;
         }
         self.queue
             .as_ref()

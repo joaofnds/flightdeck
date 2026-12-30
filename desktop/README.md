@@ -658,25 +658,33 @@ listeners. In both renewal trials, debug builds compare the steady child's
 other list with its open handles every second across both changes.
 
 Run `target/debug/flightctl --descriptor-trial eligibility --command page`
-to check which sampled processes reach the historical card. Two children
-hold distinct sets of handles. A third joins and exits while recording
-continues. The trial picks two consecutive ticks before, during and after
-that lifetime. It matches each child to the ordinary sample by PID and
-kernel identity, then checks the exact set of identities, sample times and
-handle counts in each archive. The controller and recorder must appear
-in ordinary history and have no private observations.
+with the debug binaries built by `just descriptor-check`. The ordinary
+selector and encoder process the full sample. Before the scanner receives
+it, the trial keeps only the controller's children and excludes the
+recorder. The native scanner reads real handles. This checks coverage
+within that controlled population only.
 
-After restart and child exit, the six ticks give 14 observed cards and 12
-excluded cards. It also checks four searches outside the third child's
-lifetime. Debug builds compare each observed list with the handles the
-child reported. Only controlled children can supply private details.
+Two children stay alive. Two more join and exit while recording continues.
+They have equal counts but different paths and endpoints. The trial takes
+two consecutive samples before, during and after their overlap. It checks
+each child's PID and kernel identity in the ordinary recording and matches
+the identities, times and counts in both archives.
+
+After restarting the recorder, the live dashboard opens all four cards
+at the same earlier second. The two steady children must also have fresh
+observations from the new run. After every child exits, the trial checks
+all six samples in the saved recording. Expect 16 observed cards, 12 cards
+with no private details for the controller and recorder, and eight searches
+outside the two arrivals' lifetimes. Each observed card must show the exact
+files, Unix sockets, connections and listeners the child reported. The
+command returns counts and statuses and keeps paths and endpoints private.
 
 The trial reports a seventh tick separately under `exit_before_scan`.
-The helper pauses after receiving the selected identities. The desktop
-waits for the third child to exit and reaps it before releasing the scan.
+The helper pauses after receiving all four identities. The desktop
+reaps one of the new children before releasing the scan.
 The ordinary sample must still contain that child. Both archives must
-contain only its two neighbors. On the historical card, `departed` must
-say `No observation` for both sources with no reveal controls. The two
+contain only its three neighbors. On the historical card, `departed` must
+say `No observation` for both sources with no reveal controls. The three
 `neighbors` must retain their exact lists. This tests an exit during
 handoff. A process that lives entirely between samples can still escape
 observation.

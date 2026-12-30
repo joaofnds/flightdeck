@@ -2,7 +2,7 @@
 //! recorder's selection. An empty archive cannot exempt a missing child.
 use super::{
     Hold, Pages, Recorded, Session, Source, advance, current_time, inspect_enable, live_launch,
-    now_ns, open, restart, success, trial_absent_at, trial_counts, trial_open,
+    now_ns, open, reopen, success, trial_absent_at, trial_counts, trial_open,
 };
 use crate::descriptor_trial::{journal_settings, recorded_identity};
 use collector::descriptors::stream::EXIT_SOCKET;
@@ -18,6 +18,9 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::time::Duration;
 
 pub(super) fn run() -> Result<String, String> {
+    if !cfg!(debug_assertions) {
+        return Err("eligibility needs a debug build to check each displayed handle".into());
+    }
     journal_settings(record, |children, trial| after_exit(children, &trial))
 }
 
@@ -26,7 +29,9 @@ struct Trial {
     during: [Hold; 2],
     exit: Exit,
     after: [Hold; 2],
-    short: Recorded,
+    restarted: Hold,
+    arrivals: [Recorded; 2],
+    live_cards: usize,
     excluded: [Recorded; 2],
 }
 
@@ -54,8 +59,45 @@ fn record(session: &mut Session<'_>) -> Result<Trial, String> {
     };
     let excluded = [excluded(std::process::id())?, excluded(recorder)?];
     let before = record_pair(&mut pages, session)?;
-    let (short, (during, wall_ns)) = session.short_lived(|| {
-        let during = record_pair(&mut pages, session)?;
+    // Both arrivals have equal counts. Keep one alive across the other's
+    // exit so the paused sample has an unambiguous set of four lifetimes.
+    let (survivor, (departed, during, exit)) =
+        session.short_lived(|| record_exit(&mut pages, session, &mut scanner))?;
+    let after = record_pair(&mut pages, session)?;
+    pages.context.update(live_launch::history_quit)?;
+    drop(pages);
+    let ready_ns = now_ns()?;
+    let mut pages = reopen(session, &enabled)?;
+    let restarted = Hold {
+        second: session.completed()?,
+        ready_ns,
+        until_ns: now_ns()?,
+    };
+    if restarted.second <= after[1].second {
+        return Err("missing fresh sample on restart".into());
+    }
+    let arrivals = [departed, survivor];
+    let live_cards = record_cards(&mut pages, &session.children, &arrivals, during[0].second)?;
+    pages.context.update(live_launch::history_quit)?;
+    Ok(Trial {
+        before,
+        during,
+        exit,
+        after,
+        restarted,
+        arrivals,
+        live_cards,
+        excluded,
+    })
+}
+
+fn record_exit(
+    pages: &mut Pages,
+    session: &Session<'_>,
+    scanner: &mut UnixStream,
+) -> Result<(Recorded, [Hold; 2], Exit), String> {
+    let (departed, (during, wall_ns)) = session.short_lived(|| {
+        let during = record_pair(pages, session)?;
         scanner.write_all(b"?").map_err(|error| error.to_string())?;
         let mut wall = [0; 8];
         scanner
@@ -65,7 +107,7 @@ fn record(session: &mut Session<'_>) -> Result<Trial, String> {
     })?;
     let reaped_ns = now_ns()?;
     scanner
-        .write_all(&short.id.to_le_bytes())
+        .write_all(&departed.id.to_le_bytes())
         .map_err(|error| error.to_string())?;
     let mut reply = [0];
     scanner
@@ -74,29 +116,42 @@ fn record(session: &mut Session<'_>) -> Result<Trial, String> {
     if reply != *b"R" {
         return Err("unconfirmed scan request".into());
     }
-    let after = record_pair(&mut pages, session)?;
+    advance(pages, 2)?;
     let exit = Exit {
         wall_ns,
         reaped_ns,
         hold: Hold {
             second: wall_ns / 1_000_000_000, // Floor to the containing second.
             ready_ns: during[0].ready_ns,
-            until_ns: after[0].until_ns,
+            until_ns: now_ns()?,
         },
     };
-    pages.context.update(live_launch::history_quit)?;
-    drop(pages);
-    if restart(session, &enabled)? <= after[1].second {
-        return Err("missing fresh sample on restart".into());
+    Ok((departed, during, exit))
+}
+
+// Inspect the original run on the restarted live dashboard while its
+// recorder is still sampling. Both arrivals have already been reaped.
+fn record_cards(
+    pages: &mut Pages,
+    children: &[Recorded; 2],
+    arrivals: &[Recorded; 2],
+    second: u64,
+) -> Result<usize, String> {
+    use super::super::{descriptors, trial_command};
+    trial_command(pages, "navigate apps-dashboard")?;
+    trial_command(pages, &format!("inspect {second}"))?;
+    trial_command(pages, "process find")?;
+    let mut checked = 0;
+    for (child, pairs) in children.iter().chain(arrivals).zip([0, 4, 2, 2]) {
+        let opened = child.opened.as_ref().ok_or("missing child's handle list")?;
+        trial_command(pages, &format!("process search {}", child.pid))?;
+        trial_command(pages, &format!("process open {}", child.key))?;
+        descriptors::during(pages, second, &child.key, opened, pairs)
+            .map_err(|error| format!("live card {}: {error}", checked + 1))?;
+        checked += 1;
+        trial_command(pages, "process results")?;
     }
-    Ok(Trial {
-        before,
-        during,
-        exit,
-        after,
-        short,
-        excluded,
-    })
+    Ok(checked)
 }
 
 fn record_open(session: &Session<'_>) -> Result<(Pages, UnixStream), String> {
@@ -191,10 +246,17 @@ fn after_exit(children: &[Recorded; 2], trial: &Trial) -> Result<String, String>
         }
     }
     for hold in trial.before.iter().chain(&trial.after) {
-        trial_absent_at(&trial.short, hold.second)?;
-        outside += 1;
+        for child in &trial.arrivals {
+            trial_absent_at(child, hold.second)?;
+            outside += 1;
+        }
     }
     Ok(success(&json!({
+        "population": "controlled children", "live_cards_after_restart": trial.live_cards,
+        "fresh_after_restart": [
+            trial.restarted.card(&children[0], 0)?,
+            trial.restarted.card(&children[1], 4)?
+        ],
         "eligible": samples.iter().map(|sample| sample.eligible.len()).collect::<Vec<_>>(),
         "file_histories": files, "socket_histories": sockets,
         "observed_cards": observed, "excluded_cards": excluded, "outside_lifetime": outside,
@@ -209,24 +271,25 @@ fn after_exit_gap(
 ) -> Result<Value, String> {
     let exit = &trial.exit;
     let mut sample = after_exit_sample(children, trial, &exit.hold, true)?;
+    let [departed, survivor] = &trial.arrivals;
     if sample.place.wall_ns != exit.wall_ns || sample.sampled_ns >= exit.reaped_ns {
         return Err("ordinary sample did not precede the controlled exit".into());
     }
-    // All three were sampled. Only the two survivors can have saved lists.
     sample
         .eligible
-        .retain(|(child, _, _)| child.id != trial.short.id);
+        .retain(|(child, _, _)| child.id != departed.id);
     let saved = std::slice::from_ref(&sample);
     after_exit_archive(parent, saved, Source::Files, 5)?;
     after_exit_archive(parent, saved, Source::Network, 3)?;
-    let mut pages = trial_open(&trial.short, exit.hold.second)?;
-    super::super::descriptors::gap(&mut pages, exit.hold.second, &trial.short.key)
+    let mut pages = trial_open(departed, exit.hold.second)?;
+    super::super::descriptors::gap(&mut pages, exit.hold.second, &departed.key)
         .map_err(|error| error.to_string())?;
     let departed = trial_counts(&mut pages)?;
     Ok(json!({
         "departed":departed,
         "neighbors":[exit.hold.card_after(&children[0], 0, exit.reaped_ns)?,
-                     exit.hold.card_after(&children[1], 4, exit.reaped_ns)?]
+                     exit.hold.card_after(&children[1], 4, exit.reaped_ns)?,
+                     exit.hold.card_after(survivor, 2, exit.reaped_ns)?]
     }))
 }
 
@@ -247,17 +310,19 @@ fn after_exit_sample<'a>(
             identity(file, second, process)?
                 .ok_or("excluded process missing from ordinary history")?;
         }
-        let mut eligible = Vec::with_capacity(3);
+        let mut eligible = Vec::with_capacity(children.len() + trial.arrivals.len());
         for (child, pairs) in [(&children[0], 0), (&children[1], 4)] {
             let row =
                 identity(file, second, child)?.ok_or("missing steady child in ordinary history")?;
             eligible.push((child, row, pairs));
         }
-        match (present, identity(file, second, &trial.short)?) {
-            (true, Some(row)) => eligible.push((&trial.short, row, 2)),
-            (true, None) => return Err("missing short-lived child in ordinary history"),
-            (false, Some(_)) => return Err("ordinary row outside the child's lifetime"),
-            (false, None) => {}
+        for child in &trial.arrivals {
+            match (present, identity(file, second, child)?) {
+                (true, Some(row)) => eligible.push((child, row, 2)),
+                (true, None) => return Err("missing short-lived child in ordinary history"),
+                (false, Some(_)) => return Err("ordinary row outside the child's lifetime"),
+                (false, None) => {}
+            }
         }
         Ok(Sample {
             hold,
