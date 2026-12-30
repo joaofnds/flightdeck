@@ -4,6 +4,7 @@ use crate::collector::Collector;
 use crate::processes::Usage;
 use crate::test_process::OwnedChild;
 use crate::tracker::{Event, EventCreation, ExitSource};
+use std::io::Write;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
@@ -39,6 +40,47 @@ fn a_child_reaped_before_its_exit_is_read_counts_what_it_used() {
         source.watched_unique_id
     );
     assert!(source.verified().is_err());
+}
+
+#[test]
+fn a_rested_shell_that_runs_another_program_is_read_early_again() {
+    // Goal: a shell that waited long enough for the ticks alone to read it, and then became a
+    // compiler, still counts what the compiler used where its parent reaps it at once.
+    // Method: let a child wait on its input until it is read early no longer, then have it run a
+    // program that works, and find that one read early and counted by its exit.
+    let (collector, _) = Collector::new_with_identity(Timebase::read().unwrap()).unwrap();
+    let follower = &collector.follower;
+    let mut child = OwnedChild::spawn(
+        Command::new("/bin/bash")
+            .args([
+                "-c",
+                "read -r; exec /bin/bash -c \
+                 'for ((i = 0; i < 100000; i++)); do :; done; read -r'",
+            ])
+            .stdin(Stdio::piped()),
+    );
+    let pid = child.child.id().cast_signed();
+    wait_until(follower, |tracking| tracking.tracker.young_usage(pid));
+    wait_until(follower, |tracking| {
+        let read = tracking.tracker.young_usage(pid);
+        read.is_none().then_some(())
+    });
+
+    let input = child.child.stdin.as_mut().unwrap();
+    input.write_all(b"\n").unwrap();
+    let worked = wait_until(follower, |tracking| {
+        tracking
+            .tracker
+            .young_usage(pid)
+            .filter(|usage| usage.user_ns > 20_000_000)
+    });
+    let held = Follower::wait_for(&follower.shared, None);
+    drop(child.child.stdin.take());
+    assert!(child.wait(Duration::from_secs(10)).code().is_some());
+    drop(held);
+
+    let (last, _) = wait_until(follower, |tracking| exit_of(tracking, pid));
+    assert!(last.user_ns >= worked.user_ns);
 }
 
 /// The usage the exit of `pid` holds, once discovery has read the exit.
