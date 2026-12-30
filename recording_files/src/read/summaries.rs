@@ -47,7 +47,7 @@ struct Decoding<'a> {
     rows: &'a SharedBudget,
     /// Counts the files opened.
     opened: &'a AtomicU64,
-    /// The threads each hour or day file decodes its owners on, those its read has no file for.
+    /// The threads each hour or day file decodes its measures on.
     threads: usize,
 }
 
@@ -1092,7 +1092,7 @@ impl Reader {
         let decoding = Decoding {
             rows: &rows,
             opened: &opened,
-            threads: threads.strict_div(unread.len().clamp(1, threads)), // floors
+            threads: Unread::threads_each(&unread, threads),
         };
         let files = (unread.len(), threads);
         let decoded = self.files_decoded(files, |decoder, index| match unread[index] {

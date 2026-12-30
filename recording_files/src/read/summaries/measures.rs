@@ -1,5 +1,5 @@
 //! The owners of an hour or a day file, each measure of them decoded apart from the others. The
-//! measures share no column, so a read of few files takes them on the threads it has no file for: a
+//! measures share no column, so the hour and day files of a read share its threads for them: a
 //! busy Mac's hour of ten-second rows takes some ten milliseconds a measure, and a page asks for
 //! several.
 use std::fs::File;

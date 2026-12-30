@@ -20,6 +20,29 @@ pub(super) enum Unread {
     Joining(Box<SummarizedFile>, Vec<Arc<Question>>),
 }
 
+impl Unread {
+    /// The threads each hour or day file of `unread` decodes its measures on, of the `threads` its
+    /// read decodes on. Those files share them alone, since a minute file decodes on one thread and
+    /// a read otherwise waits on its longest file while its other threads have none left.
+    pub(super) fn threads_each(unread: &[&Self], threads: usize) -> usize {
+        let files = unread
+            .iter()
+            .filter(|unread| unread.takes_threads())
+            .count();
+        threads.strict_div(files.clamp(1, threads)) // floors
+    }
+
+    /// Whether this is an hour or a day file, whose measures decode apart.
+    fn takes_threads(&self) -> bool {
+        let name = match self {
+            // Minutes stand together, and an hour or a day alone.
+            Self::Whole(names) => names[0],
+            Self::Joining(file, _) => file.name,
+        };
+        matches!(name, FileName::Hour { .. } | FileName::Day { .. })
+    }
+}
+
 impl Spans {
     /// The questions whose answers give these the rows they let go of and `asked` wants. None where
     /// `asked` wants something else too, or so many Apps that a whole read costs less.
@@ -99,3 +122,7 @@ impl FileDecoder {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "joined_tests.rs"]
+mod tests;
