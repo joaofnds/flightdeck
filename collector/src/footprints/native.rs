@@ -10,12 +10,15 @@ use crate::recording::child::{self, Finished};
 
 const PATH: &CStr = c"/usr/bin/top";
 /// Zero listings asks for a series without an end, since starting top costs more than a listing.
-const ARGUMENTS: [&CStr; 9] = [
+/// `-F` leaves out what the shared libraries take, which nothing here reads and which adds a tenth
+/// to a start.
+const ARGUMENTS: [&CStr; 10] = [
     PATH,
     c"-l",
     c"0",
     c"-s",
     c"60",
+    c"-F",
     c"-o",
     c"pid",
     c"-stats",
