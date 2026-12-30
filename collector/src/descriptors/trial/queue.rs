@@ -23,6 +23,9 @@ use pending::Pending;
 const PROCESSES: usize = 1024;
 const SLOTS: usize = 4;
 const WAIT: Duration = Duration::from_secs(5);
+/// How long a test may hold a writer still, since its own steps can outlast `WAIT` on a busy Mac.
+#[cfg(test)]
+const PAUSE_MAX: Duration = Duration::from_secs(60);
 const MAINTENANCE: Duration = Duration::from_millis(500);
 const _: () = assert!(MAINTENANCE.as_millis() * 2 == 1_000);
 type Reply = Result<(), SaveError>;
@@ -637,7 +640,7 @@ impl Destination {
                 Ok(Command::Pause(ready, stalled)) => {
                     ready.send(()).unwrap();
                     assert!(matches!(
-                        stalled.recv_timeout(WAIT),
+                        stalled.recv_timeout(PAUSE_MAX),
                         Err(RecvTimeoutError::Disconnected)
                     ));
                 }

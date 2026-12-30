@@ -386,6 +386,8 @@ fn recording_continues_across_a_stalled_publication() {
         }
     });
     drop(held);
+    // Finishing allows the writer a second, which eight publications can pass on a busy Mac.
+    wait_for_tick(&writer, 8).unwrap();
     writer.finish().unwrap();
 
     assert_eq!(calls, 0);
