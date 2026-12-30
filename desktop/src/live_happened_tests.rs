@@ -20,6 +20,19 @@ fn line(name: &str, value: impl Fn(u64) -> Option<f32>) -> Line {
     Line {
         name: name.into(),
         reads: reads.collect(),
+        highs: Vec::new(),
+    }
+}
+
+/// `line`, each reading of which rose by `over` for its last second.
+fn reaching(over: f32, line: Line) -> Line {
+    let highs = line.reads.iter().map(|read| LineStretch {
+        seconds: read.seconds.end - 1..read.seconds.end,
+        value: read.value + over,
+    });
+    Line {
+        highs: highs.collect(),
+        ..line
     }
 }
 
@@ -188,6 +201,7 @@ fn a_peak_of_one_second_is_said_to_be_one() {
         disk: Line {
             name: "Whole Mac".into(),
             reads: reads.collect(),
+            highs: Vec::new(),
         },
         ..Lines::default()
     };
@@ -352,6 +366,33 @@ fn fans_that_spun_up_say_how_fast_and_what_the_mac_was_doing() {
 }
 
 #[test]
+fn how_far_a_line_went_is_its_highest_second_and_not_a_mean() {
+    // Goal: the list never says less than the graph beside it shows. Method: read an hour in means
+    // of ten seconds, each with a higher second in it, while the fans and the memory go up.
+    let lines = Lines {
+        fans: reaching(400.0, line("Fans", during(20..30, 5200.0, 1350.0))),
+        heat: reaching(8.0, line("Processor", during(20..30, 88.0, 60.0))),
+        memory: reaching(2.0, line("Whole Mac", during(20..60, 29.0, 17.0))),
+        memory_all: Some(48.0),
+        ..Lines::default()
+    };
+
+    let found = happened(&lines, &HOUR).into_iter();
+
+    let found: Vec<_> = found
+        .map(|found| (found.title.clone(), found.detail()))
+        .collect();
+    let told = |title: &str, detail: &str| (title.to_owned(), detail.to_owned());
+    assert_eq!(
+        found,
+        [
+            told("The fans spun up", "Up to 5,600 rpm, processor up to 96 °C"),
+            told("Memory grew by 12 GB", "Reached 31 of 48 GB"),
+        ]
+    );
+}
+
+#[test]
 fn fans_at_rest_are_not_told() {
     // Goal: a Mac whose fans never stop does not read as one whose fans ran all day.
     // Method: an hour at the resting speed of the owner's Mac, and at the fastest found of any.
@@ -450,6 +491,7 @@ fn what_macos_said_of_the_memory_and_the_heat_is_told_with_what_they_read() {
         heat_pressure: Line {
             name: "Heat pressure".into(),
             reads: heat_pressure.collect(),
+            highs: Vec::new(),
         },
         ..Lines::default()
     };
@@ -511,6 +553,7 @@ fn a_mean_of_minutes_is_not_called_the_highest() {
                 value: if place == 3 { of } else { rest },
             })
             .collect(),
+        highs: Vec::new(),
     };
     let lines = Lines {
         heat: spans(88.0, 60.0),
@@ -529,6 +572,37 @@ fn a_mean_of_minutes_is_not_called_the_highest() {
             detail
         )]
     );
+}
+
+#[test]
+fn minutes_whose_highest_second_is_known_say_how_far_the_line_went() {
+    // Goal: a range of hours, whose readings each cover a minute, still says how fast the fans went.
+    // Method: read an hour in means of a minute, each with its highest second.
+    let minute = |place: u64| LineStretch {
+        seconds: FIRST + place * 60..FIRST + (place + 1) * 60,
+        value: if (20..30).contains(&place) {
+            5200.0
+        } else {
+            1350.0
+        },
+    };
+    let fans = Line {
+        name: "Fans".into(),
+        reads: (0..60).map(minute).collect(),
+        highs: Vec::new(),
+    };
+    let detail = |fans: Line| {
+        let lines = Lines {
+            fans,
+            ..Lines::default()
+        };
+        let found = happened(&lines, &HOUR);
+        assert_eq!(found.len(), 1);
+        found[0].detail()
+    };
+
+    assert_eq!(detail(fans.clone()), "5,200 rpm on average");
+    assert_eq!(detail(reaching(400.0, fans)), "Up to 5,600 rpm");
 }
 
 #[test]
@@ -565,6 +639,7 @@ fn a_range_read_in_spans_of_ten_minutes_still_says_what_happened() {
         processor_apps: vec![Line {
             name: "Builder".into(),
             reads: reads.collect(),
+            highs: Vec::new(),
         }],
         ..Lines::default()
     };

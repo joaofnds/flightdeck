@@ -393,7 +393,7 @@ impl Candidate {
 
 /// The highest that `line` read within its reading `index`, and when: what the recording kept of
 /// a mean of many seconds, or else the reading itself.
-fn highest_of(
+pub(super) fn highest_of(
     line: &Line,
     index: usize,
     (value, covered): (f32, &Range<u64>),

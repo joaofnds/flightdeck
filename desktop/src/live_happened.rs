@@ -31,6 +31,15 @@ impl Happening {
 pub(crate) struct Line {
     pub(crate) name: String,
     pub(crate) reads: Vec<LineStretch>,
+    /// The highest second in each of `reads`, empty where only `reads` are known.
+    pub(crate) highs: Vec<LineStretch>,
+}
+
+impl Line {
+    /// The highest second over `seconds`, or the highest of `reads` where no second is known apart.
+    fn highest(&self, seconds: &Range<u64>) -> Option<LineStretch> {
+        highest(&self.highs, seconds).or_else(|| highest(&self.reads, seconds))
+    }
 }
 
 /// What each App read, whichever way it is held.
@@ -206,13 +215,15 @@ fn memory_grew<Apps: AppReads>(
     let leader = leader.filter(|(_, grew)| share(*grew, growth) >= LED_SHARE_MIN);
     let leader = leader.filter(|_| lines.memory_of.is_none());
 
+    let most = lines.memory.highest(&high.seconds);
+    let most = most.map_or(high.value, |most| most.value);
     let reached = match lines.memory_all {
         Some(all) => format!(
             "Reached {} of {}",
-            Format::Gigabytes.short(Some(high.value)),
+            Format::Gigabytes.short(Some(most)),
             Format::Gigabytes.limit(all)
         ),
-        None => format!("Reached {}", Format::Gigabytes.reading(Some(high.value))),
+        None => format!("Reached {}", Format::Gigabytes.reading(Some(most))),
     };
     let whose = leader.map(|(app, grew)| {
         let grew = Format::Gigabytes.reading(Some(grew));
@@ -232,7 +243,7 @@ fn memory_grew<Apps: AppReads>(
 
 /// Names the App that was ahead and does not blame it, since fans follow the heat of everything.
 fn fans_spun_up<Apps: AppReads>(lines: &LinesOf<Apps>, seconds: Range<u64>) -> Happening {
-    let speed = most_or_usual(&lines.fans.reads, &seconds, |speed| {
+    let speed = most_or_usual(&lines.fans, &seconds, |speed| {
         Format::Fans.reading(Some(speed))
     });
     let ahead = ahead(&lines.processor_apps, &seconds);
@@ -250,15 +261,13 @@ fn fans_spun_up<Apps: AppReads>(lines: &LinesOf<Apps>, seconds: Range<u64>) -> H
 fn memory_pressed<Apps: AppReads>(lines: &LinesOf<Apps>, seconds: Range<u64>) -> Option<Happening> {
     let verdict = StateRow::MemoryPressure;
     let word = worst(&lines.memory_pressure.reads, &seconds, verdict)?;
-    let used = most_or_usual(&lines.memory.reads, &seconds, |used| {
-        match lines.memory_all {
-            Some(all) => format!(
-                "{} of {} in use",
-                Format::Gigabytes.short(Some(used)),
-                Format::Gigabytes.limit(all)
-            ),
-            None => format!("{} in use", Format::Gigabytes.reading(Some(used))),
-        }
+    let used = most_or_usual(&lines.memory, &seconds, |used| match lines.memory_all {
+        Some(all) => format!(
+            "{} of {} in use",
+            Format::Gigabytes.short(Some(used)),
+            Format::Gigabytes.limit(all)
+        ),
+        None => format!("{} in use", Format::Gigabytes.reading(Some(used))),
     });
     // What one App had in use says nothing of the pressure on all of them.
     let used = used.filter(|_| lines.memory_of.is_none());
@@ -290,24 +299,24 @@ fn worst(reads: &[LineStretch], seconds: &Range<u64>, verdict: StateRow) -> Opti
 }
 
 fn hottest<Apps: AppReads>(lines: &LinesOf<Apps>, seconds: &Range<u64>) -> Option<String> {
-    let heat = most_or_usual(&lines.heat.reads, seconds, |heat| {
+    let heat = most_or_usual(&lines.heat, seconds, |heat| {
         Format::Degrees.reading(Some(heat))
     })?;
     Some(format!("processor {heat}"))
 }
 
-/// The highest of `reads` over `seconds` as `said` words it, or their mean where each of them is
-/// one already.
+/// The highest `line` went over `seconds` as `said` words it, or its mean where only means of
+/// minutes are known.
 fn most_or_usual(
-    reads: &[LineStretch],
+    line: &Line,
     seconds: &Range<u64>,
     said: impl Fn(f32) -> String,
 ) -> Option<String> {
-    let highest = highest(reads, seconds)?;
+    let highest = line.highest(seconds)?;
     if is_short(&highest) {
         return Some(format!("up to {}", said(highest.value)));
     }
-    let usual = mean(reads, seconds)?;
+    let usual = mean(&line.reads, seconds)?;
     Some(format!("{} on average", said(usual)))
 }
 

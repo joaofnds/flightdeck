@@ -326,6 +326,7 @@ impl Week {
         let line = |read: fn(&Hour) -> &Minutes| Told {
             name: String::new(),
             reads: self.line(read),
+            highs: Vec::new(),
         };
         LinesOf {
             processor_apps: WeekApps(self, Did::Processor),

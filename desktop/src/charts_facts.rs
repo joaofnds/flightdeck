@@ -3,7 +3,7 @@
 use gpui::Pixels;
 use num_traits::ToPrimitive;
 
-use super::condense::{Condensed, Stretch};
+use super::condense::{Condensed, Stretch, highest_of};
 use super::{ClockedReadings, Panel, panel_clock, span_mean_f32, span_seconds_f64};
 
 /// What one line of a chart comes to over the chart's window.
@@ -130,6 +130,28 @@ pub(crate) fn line_reads(panel: &Panel, line: usize) -> Vec<LineStretch> {
     reads.collect()
 }
 
+/// The highest second in each reading `line_reads` gives, where the recording kept it beside a mean
+/// of several, or that reading itself. Nothing for a line of which it kept none.
+pub(crate) fn line_highs(panel: &Panel, line: usize) -> Vec<LineStretch> {
+    let kept = panel.lines.get(line);
+    let Some(own) = kept.filter(|line| line.extremes.is_some()) else {
+        return Vec::new();
+    };
+    let highs = line_readings(panel, line).filter_map(|reading| {
+        let covered = reading.first..reading.first + reading.seconds;
+        let (value, high) = highest_of(own, reading.index, (reading.value?, &covered));
+        // Of a second two runs read, the reading before this one covers it, and the high of this
+        // one may lie there.
+        let seconds = if covered.contains(&high.start) {
+            high
+        } else {
+            covered
+        };
+        Some(LineStretch { seconds, value })
+    });
+    highs.collect()
+}
+
 /// What line `line` of `panel` read over each span a plot `width` wide has room for, as a point of
 /// it draws them. A span with a missed second gives a stretch each side of it, and one the window
 /// cuts gives none.
@@ -189,6 +211,8 @@ pub(super) fn line_stretches(panel: &Panel, line: usize, width: Pixels) -> Vec<L
 
 /// One reading of a line, over the seconds of the window that it alone covers.
 struct LineReading {
+    /// Its place among the line's values.
+    index: usize,
     /// The second it was taken in.
     second: u64,
     /// The first of the seconds it covers.
@@ -240,6 +264,7 @@ fn line_readings(panel: &Panel, line: usize) -> impl Iterator<Item = LineReading
             }
             read_to = end;
             Some(LineReading {
+                index,
                 second,
                 first: start,
                 seconds: end - start,

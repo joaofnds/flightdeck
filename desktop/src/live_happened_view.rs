@@ -12,7 +12,7 @@ use super::board_view::{board_notice, module_heading};
 use super::edit_view::REMOVE_ROOM;
 use crate::chart_axes::{clock, other_day};
 use crate::charts;
-use crate::charts::facts::line_reads;
+use crate::charts::facts::{line_highs, line_reads};
 use crate::charts::states::StateRow;
 use crate::data::Panel;
 use crate::live_board::{MODULE_PADDING, Module, ink};
@@ -265,6 +265,7 @@ fn line(panel: &Panel, index: usize) -> Line {
             .get(index)
             .map_or_else(String::new, |line| line.name.clone()),
         reads: line_reads(panel, index),
+        highs: line_highs(panel, index),
     }
 }
 

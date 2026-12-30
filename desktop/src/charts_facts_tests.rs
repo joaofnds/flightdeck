@@ -1,8 +1,8 @@
 use gpui::px;
 
-use super::{Highest, LineFacts, line_facts, line_mean, line_stretches, share};
+use super::{Highest, LineFacts, line_facts, line_highs, line_mean, line_stretches, share};
 use crate::charts::TimeWindow;
-use crate::data::Panel;
+use crate::data::{LineReach, Panel, Peak};
 
 /// A second every span starts on.
 const FIRST: u64 = 3600;
@@ -180,6 +180,41 @@ fn a_line_drawn_below_zero_reads_as_what_it_stands_for() {
 
     assert_eq!(facts.mean, Some(4.0));
     assert_eq!(facts.highest.map(|highest| highest.value), Some(6.0));
+}
+
+#[test]
+fn a_reading_reaches_its_highest_second_where_the_recording_kept_one() {
+    // Goal: words beside a graph can say how far a line went and not only how far its means did.
+    // Method: read a second whose own high another run's clock puts before it, one with a high of
+    // its own, and one without, and then the same line with none kept.
+    let mut panel = chart(&[(5, Some(2.0)), (6, Some(3.0)), (7, Some(4.0))]);
+    let high = |high: f64, second: u64| {
+        let peak = Peak {
+            wall_second: second,
+            run: [1; 16],
+            part: 0,
+            tick: 0,
+        };
+        Some(LineReach { high, peak })
+    };
+    panel.lines[0].extremes = Some(vec![high(9.0, FIRST), high(8.0, FIRST + 6), None]);
+
+    let highs: Vec<_> = line_highs(&panel, 0)
+        .into_iter()
+        .map(|high| (high.seconds, high.value.to_bits()))
+        .collect();
+
+    let second = |second: u64| FIRST + second..FIRST + second + 1;
+    assert_eq!(
+        highs,
+        [
+            (second(5), 9.0_f32.to_bits()),
+            (second(6), 8.0_f32.to_bits()),
+            (second(7), 4.0_f32.to_bits()),
+        ]
+    );
+    panel.lines[0].extremes = None;
+    assert_eq!(line_highs(&panel, 0), []);
 }
 
 #[test]
