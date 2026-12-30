@@ -150,8 +150,11 @@ One thread of the app holds the sources and reads them
 ([`between.rs`](../collector/src/between.rs)). Each moment of the second counts from the same moment
 of the second before, so its rates tell of a whole second, as the recorder's do. It leaves the
 sensors, the battery and the totals macOS keeps for a coalition to the recorder, since the sensors
-take 46 ms to answer and the others change slowly or need the recorder's own history. A reading the
-moment has none of keeps what the recorder's last second said. The thread reads only while the
+take 46 ms to answer and the others change slowly or need the recorder's own history. Asking macOS
+for every process takes most of a reading's time, and most processes rest, so it asks only for those
+of the Apps that did anything in the recorder's last second, for those that just started, and for a
+sixteenth of the others in turn. A reading the moment has none of keeps what the recorder's last
+second said. The thread reads only while the
 window shows the present, so a held or hovered second, Settings, a hidden window and a recording the
 user opened each stop it.
 

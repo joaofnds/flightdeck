@@ -30,6 +30,7 @@ mod between;
 mod biggest;
 mod decoder;
 mod evidence;
+pub use between::Newest;
 pub use evidence::Evidence;
 pub(crate) use evidence::Losses;
 pub mod incident;

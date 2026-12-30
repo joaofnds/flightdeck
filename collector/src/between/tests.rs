@@ -2,7 +2,7 @@ use std::io::Write;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use model::programs::AppKey;
+use model::programs::{AppKey, Program};
 use recording_files::machine::code;
 use recording_files::open_file::Programs;
 use recording_files::second::{PROGRAM_UNREAD, SYSTEM_NS, SecondProcess, USER_NS};
@@ -11,6 +11,7 @@ use super::processes::NAMING_TURNS;
 use super::{Between, Second, Turn};
 use crate::clock::Timebase;
 use crate::processes::{own_pid, read_usage};
+use crate::recording::observation_times;
 use crate::test_process::OwnedChild;
 
 #[test]
@@ -22,9 +23,10 @@ fn a_reading_gives_what_a_process_did_since_the_one_before() {
     let mut between = Between::open(1).unwrap();
     work_until(pid, cpu_ns_of(pid) + 20_000_000);
     let before_ns = cpu_ns_of(pid);
-    between.read(0).unwrap();
+    between.read(0, |_| true).unwrap();
     work_until(pid, cpu_ns_of(pid) + 20_000_000);
-    let change_ns = cpu_change_ns(row_of(between.read(0).unwrap().second(), pid).unwrap());
+    let change_ns =
+        cpu_change_ns(row_of(between.read(0, |_| true).unwrap().second(), pid).unwrap());
 
     assert!(change_ns >= 20_000_000);
     assert!(change_ns <= cpu_ns_of(pid) - before_ns);
@@ -40,7 +42,7 @@ fn a_process_started_since_the_reading_before_counts_from_its_start() {
     let pid = i32::try_from(busy.child.id()).unwrap();
     wait_until(|| cpu_ns_of(pid) > 10_000_000);
 
-    let turn = between.read(0).unwrap();
+    let turn = between.read(0, |_| true).unwrap();
     let row = *row_of(turn.second(), pid).unwrap();
 
     assert!(cpu_change_ns(&row) >= 10_000_000);
@@ -62,20 +64,72 @@ fn a_process_that_becomes_another_program_takes_its_name() {
             .stdout(Stdio::null()),
     );
     let pid = i32::try_from(shell.child.id()).unwrap();
-    let turn = between.read(0).unwrap();
+    let turn = between.read(0, |_| true).unwrap();
     let row = *row_of(turn.second(), pid).unwrap();
     assert_eq!(b"bash".to_vec(), name_of(turn, &row));
 
     shell.child.stdin.take().unwrap().write_all(b"\n").unwrap();
     wait_until(|| cpu_ns_of(pid) > 10_000_000);
     for _turn in 0..NAMING_TURNS {
-        between.read(0).unwrap();
+        between.read(0, |_| true).unwrap();
     }
-    let turn = between.read(0).unwrap();
+    let turn = between.read(0, |_| true).unwrap();
     let row = *row_of(turn.second(), pid).unwrap();
 
     assert_eq!(b"yes".to_vec(), name_of(turn, &row));
     shell.child.kill().unwrap();
+}
+
+#[test]
+fn a_process_passed_over_has_no_change_until_a_second_reading() {
+    // Goal: a reading that leaves out programs at rest never gives the work one did over several
+    // readings as the work of one, and shows it again once asked.
+    // Method: leave this process out, which works, and count the readings that take it before
+    // its turn comes again. Then ask for it twice, and check it reads without a change, and then
+    // with its last work alone.
+    let pid = own_pid().unwrap();
+    let mut between = Between::open(1).unwrap();
+    let own = std::env::current_exe().unwrap();
+    let own = own.file_name().unwrap().as_encoded_bytes();
+    let others = |program: Program<'_>| program.executable_name != own;
+    let timebase = Timebase::read().unwrap();
+    let started_ns = read_usage(timebase, pid)
+        .unwrap()
+        .unwrap()
+        .awake_ns_at_start;
+    wait_until(|| observation_times(timebase).unwrap().awake_ns > started_ns + 1_000_000_000);
+
+    let mut held = || row_of(between.read(0, others).unwrap().second(), pid).is_some();
+    let readings = (0..NAMING_TURNS).filter(|_| held()).count();
+    wait_until(|| !held());
+    work_until(pid, cpu_ns_of(pid) + 20_000_000);
+    let asked = between.read(0, |_| true).unwrap();
+    let unread = *row_of(asked.second(), pid).unwrap();
+    let before_ns = cpu_ns_of(pid);
+    work_until(pid, before_ns + 20_000_000);
+    let read = between.read(0, |_| true).unwrap();
+    let change_ns = cpu_change_ns(row_of(read.second(), pid).unwrap());
+
+    assert_eq!(readings, 1);
+    assert!(!unread.usage.has(USER_NS));
+    assert!(change_ns >= 20_000_000);
+}
+
+#[test]
+fn a_program_picked_or_just_started_is_read_and_the_rest_pass() {
+    // Goal: a reading takes few processes, so reading a Mac at rest several times a second costs
+    // little, and yet misses none that just started.
+    // Method: ask for no program, start one, and count the rows two readings hold.
+    let mut between = Between::open(1).unwrap();
+    let all = between.read(0, |_| true).unwrap().second().processes.len();
+    let mut busy = OwnedChild::spawn(Command::new("/usr/bin/yes").stdout(Stdio::null()));
+    let pid = i32::try_from(busy.child.id()).unwrap();
+
+    let turn = between.read(0, |_| false).unwrap();
+
+    assert!(row_of(turn.second(), pid).is_some());
+    assert!(turn.second().processes.len() < all / 2);
+    busy.child.kill().unwrap();
 }
 
 #[test]
@@ -90,9 +144,9 @@ fn each_turn_counts_from_its_own_last_reading() {
     let elapsed_ns = |turn: &Turn| turn.second().tick.elapsed_ns.map(Duration::from_nanos);
 
     let begun = Instant::now();
-    let first = elapsed_ns(between.read(0).unwrap()).unwrap();
-    let second = elapsed_ns(between.read(1).unwrap()).unwrap();
-    let again = elapsed_ns(between.read(0).unwrap()).unwrap();
+    let first = elapsed_ns(between.read(0, |_| true).unwrap()).unwrap();
+    let second = elapsed_ns(between.read(1, |_| true).unwrap()).unwrap();
+    let again = elapsed_ns(between.read(0, |_| true).unwrap()).unwrap();
 
     assert!(first >= WAIT);
     assert!(second >= WAIT);
@@ -108,7 +162,7 @@ fn a_reading_holds_the_whole_macs_changes_in_order() {
     let mut between = Between::open(1).unwrap();
     std::thread::sleep(Duration::from_millis(50));
 
-    let second = between.read(0).unwrap().second();
+    let second = between.read(0, |_| true).unwrap().second();
 
     assert!(second.tick.elapsed_ns.unwrap() >= 50_000_000);
     // A Mac at work has no idle ticks and one at rest has few others.

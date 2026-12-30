@@ -33,6 +33,7 @@ mod seconds;
 mod started;
 #[cfg(test)]
 mod tests;
+mod tick;
 mod together;
 
 pub use highs::OwnerHigh;
@@ -46,6 +47,7 @@ pub(super) use programs::Programs;
 pub(super) use rows::OPEN_ROWS;
 pub(super) use rows::{UnnamedOwners, row_owners_bytes, row_totals};
 pub use started::OwnerStarted;
+pub(super) use tick::TickSums;
 
 /// The owners of a range ranked under one measure, each with its summary over the range.
 pub struct RankedOwners {

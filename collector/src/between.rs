@@ -64,14 +64,16 @@ impl Between {
                 processes: Processes::new()?,
                 second: Second::new(),
             });
-            between.read(turn)?;
+            between.read(turn, |_| true)?;
         }
         Ok(between)
     }
 
     /// Reads the Mac for turn `turn`, and gives what each counter grew by since that turn's last
-    /// reading and what each gauge reads now.
-    pub fn read(&mut self, turn: usize) -> io::Result<&Turn> {
+    /// reading and what each gauge reads now. It holds the processes of the programs `asked` picks
+    /// and those that started since, and few others, so a Mac whose processes mostly rest costs
+    /// little to read. One the turn's last reading passed over has no change yet.
+    pub fn read(&mut self, turn: usize, asked: impl Fn(Program<'_>) -> bool) -> io::Result<&Turn> {
         let times = observation_times(self.timebase)?;
         self.read_sources(times.continuous_ns)?;
 
@@ -89,7 +91,7 @@ impl Between {
             system: &self.system,
             continuous_ns: times.continuous_ns,
         };
-        turn.read(&read, (self.timebase, &times))?;
+        turn.read(&read, (self.timebase, &times), asked)?;
         Ok(turn)
     }
 
@@ -114,6 +116,7 @@ impl Turn {
         &mut self,
         read: &MachineRead<'_>,
         (timebase, times): (Timebase, &ObservationTimes),
+        asked: impl Fn(Program<'_>) -> bool,
     ) -> io::Result<()> {
         let tick = self.second.tick.tick;
         let mut machine = MachineValues::new(&mut self.second, tick);
@@ -122,7 +125,7 @@ impl Turn {
         self.second.machine.sort_by_key(|value| value.series);
         self.second.labels.sort_by_key(|label| label.series);
 
-        self.processes.read(timebase, times.awake_ns)?;
+        self.processes.read((timebase, times.awake_ns), asked)?;
         self.second.processes.extend(self.processes.rows());
         Ok(())
     }

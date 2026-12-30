@@ -86,9 +86,17 @@ fn sample(turns: usize, asked: &mpsc::Receiver<Ask>) {
     }
 }
 
-/// The newest second of `points` as the Mac is now, and when it was read.
+/// The newest second of `points` as the Mac is now, and when it was read. An App that rested in the
+/// second goes on resting until the recorder reads it at work.
 fn sample_points(reading: &mut Reading, turn: usize, points: &Points) -> Option<(Points, u64)> {
-    let read = match reading.read(turn) {
+    let newest = match points.newest() {
+        Ok(newest) => newest?,
+        Err(error) => {
+            eprintln!("flightdeck: the second to go on from was refused: {error:?}");
+            return None;
+        }
+    };
+    let read = match reading.read(turn, |program| newest.worked(program)) {
         Ok(read) => read,
         Err(error) => {
             eprintln!("flightdeck: reading the Mac between seconds failed: {error}");
@@ -100,8 +108,8 @@ fn sample_points(reading: &mut Reading, turn: usize, points: &Points) -> Option<
     if !(APART_MIN..=APART_MAX).contains(&apart) {
         return None;
     }
-    match points.between(read.second(), read) {
-        Ok(points) => points.map(|points| (points, tick.wall_ns)),
+    match newest.between(read.second(), read) {
+        Ok(points) => Some((points, tick.wall_ns)),
         Err(error) => {
             eprintln!("flightdeck: the reading between seconds was refused: {error:?}");
             None
