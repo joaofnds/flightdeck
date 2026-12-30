@@ -320,6 +320,39 @@ fn a_first_curve_comes_in_on_its_own_scale() {
 }
 
 #[test]
+fn a_day_that_moves_on_a_second_builds_no_curve_again() {
+    // Goal: a day of many Apps rests between two of its points, though its range moves on every
+    // second. Method: draw a day, then the same readings a second later under the range that moved,
+    // then new readings, and count how often the chart built what it draws.
+    const DAY: u64 = 86_400;
+    let now = Instant::now();
+    let later = now + Duration::from_secs(1);
+    let mut plots = Plots::new();
+    let first = begin(Motion::Glides, (now, WALL), DAY);
+    let next = Begin {
+        read: first.read.clone(),
+        ..begin(Motion::Glides, (later, WALL + 1), DAY)
+    };
+    let readings = Arc::new(panel_busy(Some(50.0)));
+    let over = |window: Option<TimeWindow>, readings: &Arc<Panel>| Panel {
+        window,
+        reach: Some(Arc::clone(readings)),
+        ..panel_busy(Some(50.0))
+    };
+    let built = |plots: &Plots| plots.charts.borrow()["cpu"].plotted.as_ref().unwrap().built;
+
+    plots.begin_frame(&first);
+    eases(&plots, over(first.window, &readings));
+    plots.begin_frame(&next);
+    eases(&plots, over(next.window, &readings));
+    let moved = built(&plots);
+    eases(&plots, over(next.window, &Arc::new(panel_busy(Some(60.0)))));
+
+    assert_eq!(moved, 1);
+    assert!(built(&plots) > moved);
+}
+
+#[test]
 fn a_scale_many_times_taller_comes_at_once() {
     // Goal: the traffic before a download never fills its chart as a blur on the way to the scale
     // of the download, and the curve on it never stands beside the values of the last one. Method:

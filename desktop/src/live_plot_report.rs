@@ -40,6 +40,7 @@ impl Plots {
             "drawn": [content.strip.first, content.strip.end],
             "pixels_per_second": plotted.measure.pixels_per_second,
             "redrawn_seconds": plotted.redrawn,
+            "built": plotted.built,
             "on_screen": on_screen,
         }))
     }

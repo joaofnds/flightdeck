@@ -515,6 +515,8 @@ struct Plotted {
     look: Look,
     measure: Measure,
     content: Arc<Content>,
+    /// What the chart showed when `content` was built.
+    view: View,
     pictures: Rc<Pictures>,
     /// Counts the contents drawn, so a layer knows a new one.
     version: u64,
@@ -526,6 +528,35 @@ struct Plotted {
     /// How many seconds in view changed how they look while the chart moved on.
     #[cfg(feature = "automation")]
     redrawn: usize,
+    /// How often its curves were built, to draw them or to find that they stay as they are.
+    #[cfg(any(test, feature = "automation"))]
+    built: usize,
+}
+
+impl Plotted {
+    /// Whether what is drawn still shows `shown` over `view`, of which `content` gives what a strip
+    /// would draw. New readings past what the pictures were drawn for leave them as they are.
+    fn stays(&mut self, shown: &Shown, view: &View, content: impl Fn(Strip) -> Content) -> bool {
+        if !self.content.strip.covers(&view.seconds) {
+            return false;
+        }
+        // A range that moved on has another panel each second. It draws the same readings over the
+        // same view until the next are read.
+        let readings_stay = std::ptr::eq(self.panel.reached(), shown.panel.reached());
+        if Rc::ptr_eq(&self.panel, &shown.panel) || (readings_stay && self.view == *view) {
+            return true;
+        }
+
+        #[cfg(any(test, feature = "automation"))]
+        {
+            self.built += 1;
+        }
+        let stays = content(self.content.strip) == *self.content;
+        if stays {
+            self.view = view.clone();
+        }
+        stays
+    }
 }
 
 /// What `Plotted::edge_began` is of a chart that comes back into view, whose edge began in no frame
@@ -878,13 +909,9 @@ impl Plots {
         let alike = |last: &&mut Plotted| {
             (last.measure, last.look) == (measure, look) && last.content.strip.draws_alike(strip)
         };
-        // New readings past what the pictures were drawn for leave them as they are.
-        let same = |last: &&mut Plotted| {
-            last.content.strip.covers(&view.seconds)
-                && (Rc::ptr_eq(&last.panel, &shown.panel)
-                    || content(last.content.strip) == *last.content)
-        };
-        if let Some(last) = last.as_mut().filter(alike).filter(same) {
+        if let Some(last) = last.as_mut().filter(alike)
+            && last.stays(shown, &view, content)
+        {
             last.panel = Rc::clone(&shown.panel);
             last.edge_began = edge.began;
             return;
@@ -896,6 +923,7 @@ impl Plots {
             look,
             measure,
             content: Arc::new(content(strip)),
+            view: view.clone(),
             pictures: Rc::new(Pictures {
                 drawing: RefCell::default(),
                 drawings: Rc::clone(&self.drawings),
@@ -909,6 +937,8 @@ impl Plots {
             easing: None,
             #[cfg(feature = "automation")]
             redrawn: 0,
+            #[cfg(any(test, feature = "automation"))]
+            built: last.as_ref().map_or(0, |last| last.built) + 1,
         };
         if let Some(last) = last.as_mut().filter(alike) {
             let before = last.pictures.drawing.borrow_mut().handed_on();

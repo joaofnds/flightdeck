@@ -86,8 +86,9 @@ readings such a chart draws. Where `right` lies past `end`, the seconds between 
 scroll over charts already seen does not raise. Under `charts`, each drawn plot gives the seconds a
 point stands for under `point_seconds`, the `limits` of its value axis as `[minimum, maximum]`, the
 seconds it was `drawn` for, the second the screen shows at
-its right edge now under `on_screen`, and under `redrawn_seconds` how many seconds in view have
-changed their look since the chart was first drawn, which stays 0 while none does.
+its right edge now under `on_screen`, under `redrawn_seconds` how many seconds in view have
+changed their look since the chart was first drawn, which stays 0 while none does, and under
+`built` how often its curves were built, which a chart that rests does not raise.
 
 `wait` answers once the page has read what its files hold, or the process search has listed what it
 found, and has drawn it, and an error after five seconds, so send it between a command that changes the page and the one that reads it. A new recording
