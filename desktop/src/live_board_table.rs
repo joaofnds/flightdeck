@@ -466,6 +466,9 @@ impl LiveDashboard {
     /// reads by now, but for another range or second. A pointer that comes from a graph finds those
     /// of the second it left, which make way for those of the range.
     pub(crate) fn board_table_keep(&mut self) {
+        if !self.board_table_stands() {
+            return;
+        }
         let ordered = Ordered {
             list: self.board_table_shows(),
             sort: self.board_table_sort(),

@@ -1,7 +1,10 @@
 use std::rc::Rc;
 
+use gpui::px;
+
 use super::LineMeans;
 use crate::charts::TimeWindow;
+use crate::charts::facts::{LineFacts, line_facts};
 use crate::data::Panel;
 
 /// A chart of two seconds with one line, which reads `values` in them.
@@ -53,4 +56,41 @@ fn a_line_a_chart_does_not_have_has_no_mean() {
 
     assert_eq!(means.mean(&panel, 1), None);
     assert_eq!(means.mean(&panel, 1), None);
+}
+
+#[test]
+fn a_line_comes_to_what_its_chart_shows_at_the_width_asked_for() {
+    // Goal: words beside a chart tell of the chart as it is now, at the width it has now.
+    // Method: ask at one width, at a width too narrow to draw the two seconds apart, and after
+    // the chart changed, and compare each with what the chart itself comes to.
+    let mut means = LineMeans::default();
+    let mut panel = chart([1.0, 3.0]);
+    let (wide, narrow) = (px(400.0), px(1.0));
+    let at = |width| line_facts(&chart([1.0, 3.0]), 0, width);
+    assert_ne!(at(wide).highest, at(narrow).highest);
+
+    for width in [wide, wide, narrow] {
+        assert_eq!(means.facts(&panel, 0, width), at(width));
+    }
+    Rc::make_mut(&mut panel).lines[0].values = vec![Some(5.0), Some(7.0)];
+
+    assert_eq!(means.facts(&panel, 0, narrow).mean, Some(6.0));
+    assert_eq!(means.facts(&panel, 1, narrow), LineFacts::default());
+}
+
+#[test]
+fn a_line_is_worked_out_once_for_every_frame_of_its_chart() {
+    // Goal: a frame that changes nothing of a chart does not go through its readings again.
+    // Method: ask twice, and look at whether what is kept stayed where it was.
+    let mut means = LineMeans::default();
+    let panel = chart([1.0, 3.0]);
+    let place = |means: &LineMeans| means.charts[0].facts.as_ref().unwrap().1.as_ptr();
+
+    means.facts(&panel, 0, px(400.0));
+    let kept = place(&means);
+    means.mean(&panel, 0);
+    means.facts(&panel, 0, px(400.0));
+
+    assert_eq!(place(&means), kept);
+    assert_eq!(means.charts.len(), 1);
 }

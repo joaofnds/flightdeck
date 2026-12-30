@@ -1,5 +1,6 @@
 //! The Simple page as it draws: the list of the Mac's parts, and the sentence over the chart.
 use std::collections::BTreeSet;
+use std::rc::Rc;
 
 use gpui::{
     AnyElement, Context, Div, IntoElement, Pixels, Size, div, point, prelude::*, px, rgb, size,
@@ -9,7 +10,7 @@ use num_traits::ToPrimitive;
 use super::{chart_line_value, chart_marks};
 use crate::chart_axes::clock;
 use crate::charts;
-use crate::charts::facts::{LineFacts, line_facts, line_reads};
+use crate::charts::facts::{LineFacts, line_reads};
 use crate::charts::states::FANS_FAST_RPM;
 use crate::data::Panel;
 use crate::live_board::{Grid, Module, Placed, frame, ink, modules};
@@ -427,7 +428,7 @@ impl LiveDashboard {
 
     /// Each line of `panel` at the second or over the range of `when`, with a line of its own for
     /// each App that used enough then and that the chart draws among the others.
-    fn simple_heard(&self, panel: &Panel, when: &When) -> Vec<Heard> {
+    fn simple_heard(&self, panel: &Rc<Panel>, when: &When) -> Vec<Heard> {
         let index = self.files_point_index(when.last, None);
         let width = self.simple_plot_width(panel);
         let held = self.files_board_held().filter(|_| when.second);
@@ -436,7 +437,7 @@ impl LiveDashboard {
                 let facts = if when.second {
                     LineFacts::default()
                 } else {
-                    line_facts(panel, line, width)
+                    self.panel_means.borrow_mut().facts(panel, line, width)
                 };
                 let alone = held.and_then(|held| held.line(&panel.id, &panel.lines[line].name));
                 let value = match alone {

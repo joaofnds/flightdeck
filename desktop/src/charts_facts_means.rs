@@ -1,10 +1,14 @@
-//! The means of a page's charts, which a page reads again on every frame.
+//! The means of a page's charts and what their lines come to, which a page reads again on every
+//! frame.
 use std::rc::{Rc, Weak};
 
-use crate::charts::facts::line_mean;
+use gpui::Pixels;
+
+use crate::charts::facts::{LineFacts, line_facts, line_mean};
 use crate::data::Panel;
 
-/// The mean of every line of the charts a page shows, worked out once for each chart.
+/// The mean of every line of the charts a page shows and what each comes to on its plot, worked
+/// out once for each chart.
 #[derive(Default)]
 pub(crate) struct LineMeans {
     charts: Vec<Means>,
@@ -14,28 +18,47 @@ struct Means {
     /// The chart the means are of. While this names it, no other chart takes its place in memory
     /// and nothing changes it, since a change moves it.
     panel: Weak<Panel>,
-    lines: Vec<Option<f32>>,
+    lines: Option<Vec<Option<f32>>>,
+    /// What each line comes to on a plot this wide, the last width asked for.
+    facts: Option<(Pixels, Vec<LineFacts>)>,
 }
 
 impl LineMeans {
     /// The mean of line `line` of `panel`, none where it has no such line or nothing was read.
     pub(crate) fn mean(&mut self, panel: &Rc<Panel>, line: usize) -> Option<f32> {
-        if let Some(means) = self.of(panel) {
-            return means.lines.get(line).copied().flatten();
-        }
-
-        self.charts.retain(|means| means.panel.strong_count() > 0);
-        let lines = 0..panel.lines.len();
-        self.charts.push(Means {
-            panel: Rc::downgrade(panel),
-            lines: lines.map(|line| line_mean(panel, line)).collect(),
+        let means = self.of(panel).lines.get_or_insert_with(|| {
+            let lines = 0..panel.lines.len();
+            lines.map(|line| line_mean(panel, line)).collect()
         });
-        self.of(panel)?.lines.get(line).copied().flatten()
+        means.get(line).copied().flatten()
     }
 
-    fn of(&self, panel: &Rc<Panel>) -> Option<&Means> {
+    /// What line `line` of `panel` comes to on a plot `width` wide, as `line_facts` works it out,
+    /// that of a line that read nothing where it has no such line.
+    pub(crate) fn facts(&mut self, panel: &Rc<Panel>, line: usize, width: Pixels) -> LineFacts {
+        let kept = &mut self.of(panel).facts;
+        if kept.as_ref().is_none_or(|(kept, _)| *kept != width) {
+            let lines = 0..panel.lines.len();
+            let facts = lines.map(|line| line_facts(panel, line, width)).collect();
+            *kept = Some((width, facts));
+        }
+        let facts = kept.as_ref().and_then(|(_, facts)| facts.get(line));
+        facts.copied().unwrap_or_default()
+    }
+
+    fn of(&mut self, panel: &Rc<Panel>) -> &mut Means {
         let mut charts = self.charts.iter();
-        charts.find(|means| means.panel.as_ptr() == Rc::as_ptr(panel))
+        let held = charts.position(|means| means.panel.as_ptr() == Rc::as_ptr(panel));
+        let held = held.unwrap_or_else(|| {
+            self.charts.retain(|means| means.panel.strong_count() > 0);
+            self.charts.push(Means {
+                panel: Rc::downgrade(panel),
+                lines: None,
+                facts: None,
+            });
+            self.charts.len() - 1
+        });
+        &mut self.charts[held]
     }
 }
 
