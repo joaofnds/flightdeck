@@ -29,7 +29,7 @@ use crate::identity::{
     IdentityObservation, IdentityUnavailable, ProcessCreation, ProgramReference,
 };
 use crate::ioreport::ACTIVE_STATES_MAX;
-use crate::processes::{Process, Unreadable};
+use crate::processes::{ExitTimeUnavailable, Process, Unreadable, UsageOverflow};
 use crate::tracker::{EVENTS_PER_TICK_MAX, Event, EventCreation, EventIdentity};
 use machine::{MachineFill, MachineRead, MachineValues, fill_machine_temperatures};
 pub use observations::{Image, Lifetime, Observation, Source};
@@ -745,9 +745,7 @@ impl<const PROCESS_ROWS: bool> SecondFill<PROCESS_ROWS> {
         // A later exit in another block may have lost its start clock.
         self.processes.current[index].identity = Some(identity);
         if PROCESS_ROWS {
-            let usage = self
-                .processes
-                .usage_exited(baseline, start, last, exit.overflow);
+            let usage = self.processes.usage_exited(baseline, start, last, exit);
             let row = SecondProcess {
                 identity,
                 program: number,
@@ -1239,7 +1237,7 @@ impl<const PROCESS_ROWS: bool> ProcessTables<PROCESS_ROWS> {
         baseline: Baseline,
         start: u64,
         last: &Result<crate::processes::Usage, Unreadable>,
-        overflow: crate::processes::UsageOverflow,
+        exit: &crate::tracker::ExitSource,
     ) -> Usage<PROCESS_READINGS> {
         let usage = match last {
             Ok(usage) => usage,
@@ -1259,10 +1257,18 @@ impl<const PROCESS_ROWS: bool> ProcessTables<PROCESS_ROWS> {
         let before = self.counters_at(baseline, start);
         let readings = exit_readings(usage);
         let mut values = usage_since(before, &readings, Absence::Gone);
-        if overflow.user || readings[USER_NS].is_none() {
+        if exit.exit_awake_ns == Err(ExitTimeUnavailable::Live) {
+            // The tick read the process after its last early reading, which adds nothing then.
+            for reading in 0..COUNTERS {
+                if values.absences[reading] == Some(Absence::WentBack) {
+                    values.withhold(reading, Absence::ExitUnknown);
+                }
+            }
+        }
+        if exit.overflow.user || readings[USER_NS].is_none() {
             values.withhold(USER_NS, Absence::Overflow);
         }
-        if overflow.system || readings[SYSTEM_NS].is_none() {
+        if exit.overflow.system || readings[SYSTEM_NS].is_none() {
             values.withhold(SYSTEM_NS, Absence::Overflow);
         }
         if readings[FASTEST_NS].is_none() {
@@ -1477,8 +1483,9 @@ impl<const PROCESS_ROWS: bool> ProcessTables<PROCESS_ROWS> {
     }
 
     /// The user and system time of the last read at `pid` that named the process with unique id
-    /// `unique_id`, its own or the one a read of another creation took the place of this tick,
-    /// none where none is kept or the final read's start disagrees with the read's.
+    /// `unique_id`, its own or the one a read of another creation took the place of this tick, or
+    /// of `last` where that reading of the running process came later. None where none is kept or
+    /// the start of `last` disagrees with the read's.
     fn observed_cpu(
         &self,
         pid: i32,
@@ -1510,7 +1517,12 @@ impl<const PROCESS_ROWS: bool> ProcessTables<PROCESS_ROWS> {
         if final_start.is_some_and(|final_start| final_start != observed.start) {
             return None;
         }
-        Some([observed.user_ns, observed.system_ns])
+        let kept = [observed.user_ns, observed.system_ns];
+        let counted = exit.identity().is_ok() && exit.overflow == UsageOverflow::default();
+        let last = last.as_ref().ok().filter(|_| counted);
+        Some(last.map_or(kept, |last| {
+            [kept[0].max(last.user_ns), kept[1].max(last.system_ns)]
+        }))
     }
 
     /// An exit can add another row for this PID after an exec. Only the sweep

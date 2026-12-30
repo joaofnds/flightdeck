@@ -22,6 +22,7 @@ pub mod staging;
 pub mod stream;
 mod walk;
 mod watches;
+mod young;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Event {
@@ -160,9 +161,14 @@ impl ExitSource {
         Ok(creation)
     }
 
-    /// The resource row additionally needs a witnessed exit.
+    /// The process whose usage the exit gives, for the resource row. One read while it still ran
+    /// used at least that much by then, so the row needs no witnessed exit, only a reading.
     pub fn identity(&self) -> Result<ProcessCreation, IdentityUnavailable> {
-        self.verified().map_err(Self::identity_reason)
+        let creation = self.watched_creation()?;
+        match self.exit_awake_ns {
+            Err(ExitTimeUnavailable::Unread) => Err(IdentityUnavailable::Unsupported),
+            Ok(_) | Err(ExitTimeUnavailable::Live | ExitTimeUnavailable::Overflow) => Ok(creation),
+        }
     }
 
     fn identity_reason(reason: FinalCPUUnavailable) -> IdentityUnavailable {
@@ -336,6 +342,7 @@ pub struct Tracker {
     sample_max: usize,
     stream: Option<Box<stream::Capture>>,
     exit_diagnostics: ExitDiagnostics,
+    young: young::Young,
     counts: Counts,
     /// The newest pid the tracker knows macOS handed out, which a walk starts past.
     newest: i32,
@@ -689,6 +696,7 @@ impl Tracker {
             stream: None,
             event_room: limits.events_per_tick_max,
             exit_diagnostics: ExitDiagnostics::default(),
+            young: young::Young::new(timebase)?,
             counts: Counts::default(),
             newest: 0,
             forks_looked: 0,
@@ -815,6 +823,40 @@ impl Tracker {
         assert!(self.timers.len() < TIMER_COUNT_MAX);
         self.failed = false;
         Ok(())
+    }
+
+    /// Reads the processes that started lately and are due, so that one whose parent reaps it at
+    /// once still counts what it used.
+    pub(crate) fn read_young(&mut self, meter: &mut Meter) -> io::Result<()> {
+        assert!(!self.failed, "a call to the tracker failed before");
+        self.failed = true;
+
+        meter.measure(Source::ExitReads, || self.young.read(clock::now()))?;
+
+        self.failed = false;
+        Ok(())
+    }
+
+    /// How long a wait for the next notices may last before `read_young` has a process to read,
+    /// none where it has none.
+    pub(crate) fn wait_limit(&self) -> io::Result<Option<Timespec>> {
+        let Some(due) = self.young.due() else {
+            return Ok(None);
+        };
+        let wait = self
+            .timebase
+            .nanoseconds(due.saturating_sub(clock::now()))?;
+        let wait = Duration::from_nanos(wait);
+        Ok(Some(Timespec {
+            tv_sec: i64::try_from(wait.as_secs()).map_err(io::Error::other)?,
+            tv_nsec: i64::from(wait.subsec_nanos()),
+        }))
+    }
+
+    /// The last usage `read_young` read of the process of `pid`.
+    #[cfg(test)]
+    pub(crate) fn young_usage(&self, pid: i32) -> Option<Usage> {
+        self.young.usage_of(pid)
     }
 
     /// Takes the events the queue holds now, waiting for none and arming no timer.
@@ -1227,6 +1269,11 @@ impl Tracker {
             meter,
             capture.as_deref_mut(),
         )?;
+        for notice in &self.eventlist[..count] {
+            if notice.filter == EVFILT_PROC && notice.fflags & NOTE_EXEC != 0 {
+                self.young.exec(pid_of(notice.ident)?);
+            }
+        }
         if self.stream.is_some() && self.events.len() > first {
             meter.measure(Source::Events, || self.batch_complete(first))?;
         }
@@ -1335,7 +1382,9 @@ impl Tracker {
                         };
                         observation.identity.pid = pid;
                         observation.identity.creation = EventCreation::NotApplicable;
-                        read_start(observation, capture.as_deref_mut())
+                        read_start(observation, capture.as_deref_mut())?;
+                        self.young.start(observation, clock::now());
+                        Ok(())
                     },
                 )?;
             }
@@ -1385,7 +1434,9 @@ impl Tracker {
                             watched,
                             observation,
                             &mut self.exit_diagnostics,
-                        )
+                        )?;
+                        self.young.exit(observation);
+                        Ok(())
                     },
                 )?;
             }
@@ -1852,6 +1903,34 @@ fn read_exits_acquire(
     diagnostics: &mut ExitDiagnostics,
 ) -> io::Result<()> {
     let (pid, noticed) = exit;
+    let ((last, mut source), acquired) = acquire_usage(timebase, pid)?;
+    source.watched_unique_id = watched;
+    if source.watched_creation().is_err() {
+        source.parent = None;
+    }
+
+    diagnostics.attempted += 1;
+    if source.verified().is_ok() {
+        diagnostics.verified += 1;
+    } else {
+        diagnostics.unavailable += 1;
+        diagnostics.last_failure = Some(ExitFailure {
+            pid,
+            acquisition: acquired,
+        });
+    }
+    observation.event = Event::Exit { pid, last, noticed };
+    observation.identity.pid = pid;
+    observation.identity.creation = EventCreation::Exit(source);
+
+    Ok(())
+}
+
+/// A usage and what vouches for the process it belongs to, which no watch has confirmed yet.
+type SourcedUsage = (Result<Usage, Unreadable>, ExitSource);
+
+/// Reads the usage of `pid` between two readings of its creation.
+fn acquire_usage(timebase: Timebase, pid: i32) -> io::Result<(SourcedUsage, ExitAcquisition)> {
     let mut acquired = ExitAcquisition::EMPTY;
     let mut reading = None;
     let mut exit_awake_ns = Err(ExitTimeUnavailable::Unread);
@@ -1871,32 +1950,15 @@ fn read_exits_acquire(
         Some(reading) => reading?,
         None => unreachable!("acquire_exit always reads numeric data once"),
     };
-    let mut source = ExitSource {
+    let source = ExitSource {
         creation: acquired.bracket(),
-        parent: None,
-        watched_unique_id: watched,
+        parent: acquired.parent,
+        watched_unique_id: None,
         exit_awake_ns,
         overflow,
     };
-    if source.watched_creation().is_ok() {
-        source.parent = acquired.parent;
-    }
 
-    diagnostics.attempted += 1;
-    if source.verified().is_ok() {
-        diagnostics.verified += 1;
-    } else {
-        diagnostics.unavailable += 1;
-        diagnostics.last_failure = Some(ExitFailure {
-            pid,
-            acquisition: acquired,
-        });
-    }
-    observation.event = Event::Exit { pid, last, noticed };
-    observation.identity.pid = pid;
-    observation.identity.creation = EventCreation::Exit(source);
-
-    Ok(())
+    Ok(((last, source), acquired))
 }
 
 /// The index of `pid` in a table of `known_count` pids. A pid the table cannot hold is an

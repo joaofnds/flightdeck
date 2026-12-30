@@ -216,8 +216,13 @@ source into a second and checks it against that read:
   where it started after that tick. A process that started and exited between two ticks
   therefore has its whole usage in the second of its exit. Its task readings (faults,
   context switches, system calls, threads) are absent as gone because an exit reads no task.
-  Missing final usage leaves the readings absent as exit unknown or refused. Only a matching
-  watch and verified final read can supply the row's identity and usage. A program needs a
+  A parent can reap a process before its final usage is read. The last of the readings the
+  collector takes of a process that started lately then stands in for it
+  ([collector.md](collector.md#following-processes-between-ticks)), so the row counts what the
+  process had used by that reading, and never more than it used. Where the tick before read it
+  later still, or nothing read it, the readings are absent as exit unknown, and where macOS
+  refused the final read, as refused. Only a reading
+  whose creation matches the watch can supply the row's identity and usage. A program needs a
   matching creation and PID version, with no conflicting start time. A measurement in the
   current tick takes precedence over a retained name. A missing match leaves the program
   unknown. If macOS reuses a PID within a tick, the new process's live reading cannot replace
@@ -505,7 +510,8 @@ for the limits of attribution.
 
 An ordinary exit event identifies the executable version when both creation reads
 agree with the watch, even if the exit clock is missing. Without an exit witness,
-the final resource row keeps an unknown identity and withholds the readings.
+the final resource row counts what the last reading shows and the event claims no
+lifetime total.
 If the process has been reaped or the PID reused,
 the watch alone can identify the lifetime. In that case the event keeps its
 nonzero watched ID and the reasons the image and CPU are unavailable in item 10.

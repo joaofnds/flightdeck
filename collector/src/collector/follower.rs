@@ -241,19 +241,20 @@ impl Tracking {
 
     fn accept(&mut self, wait: &Meter, batch: &DiscoveryBatch) -> io::Result<()> {
         self.meter.absorb(wait)?;
-        if batch.is_empty() {
-            return Ok(());
+        if !batch.is_empty() {
+            let Some(dictionary) = &mut self.dictionary else {
+                unreachable!("only a recording starts a follower");
+            };
+            self.tracker
+                .accept_batch(&mut self.meter, &mut self.capture, dictionary, batch)?;
         }
-        let Some(dictionary) = &mut self.dictionary else {
-            unreachable!("only a recording starts a follower");
-        };
-        self.tracker
-            .accept_batch(&mut self.meter, &mut self.capture, dictionary, batch)
+        self.tracker.read_young(&mut self.meter)
     }
 }
 
 fn follow(shared: &Mutex<Tracking>, registration: &DiscoveryWait) {
     let mut batch = DiscoveryBatch::new();
+    let mut limit = None;
     let mut consumer = registration.consume();
     for _batch in 0..u64::MAX {
         let guard = match consumer {
@@ -266,7 +267,9 @@ fn follow(shared: &Mutex<Tracking>, registration: &DiscoveryWait) {
             }
         };
         let mut wait = Meter::default();
-        let ready = wait.measure(Source::Events, || registration.take(&mut batch, None));
+        let ready = wait.measure(Source::Events, || {
+            registration.take(&mut batch, limit.as_ref())
+        });
         let Ok(mut tracking) = shared.lock() else {
             return;
         };
@@ -275,7 +278,12 @@ fn follow(shared: &Mutex<Tracking>, registration: &DiscoveryWait) {
         }
         // Keep ownership even on failure. The sampler must see the error
         // before it can consume anything after this batch.
-        match ready.and_then(|next| tracking.accept(&wait, &batch).map(|()| next)) {
+        let accepted = ready.and_then(|next| {
+            tracking.accept(&wait, &batch)?;
+            limit = tracking.tracker.wait_limit()?;
+            Ok(next)
+        });
+        match accepted {
             Ok(DiscoveryNext::Follow) => consumer = Ok(guard),
             Ok(DiscoveryNext::Sample) => {
                 drop(tracking);
@@ -327,6 +335,8 @@ impl Follower {
 
 #[cfg(test)]
 mod lookup_tests;
+#[cfg(test)]
+mod reaped_tests;
 
 #[cfg(test)]
 mod tests {

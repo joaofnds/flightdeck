@@ -403,7 +403,7 @@ fn a_refused_usage_read_keeps_the_independent_program_evidence() {
 
 #[test]
 fn the_open_recording_keeps_a_watched_image_without_claiming_final_cpu() {
-    // Goal: a missing exit witness leaves the name, its interval and the live CPU intact.
+    // Goal: a missing exit witness leaves the name, its interval and the last CPU read intact.
     // Method: read the name in an earlier tick and reopen a later exit with a live clock.
     let mut run = fill();
     run.enable_exit_evidence();
@@ -456,7 +456,7 @@ fn the_open_recording_keeps_a_watched_image_without_claiming_final_cpu() {
     assert_eq!(
         evidence.cpu,
         recorded::ExitCPU::Minimum {
-            user_ns: time_ns(40),
+            user_ns: time_ns(90),
             system_ns: 0,
             reason: recorded::FinalCPUUnavailable::NoExitWitness,
         }
@@ -504,9 +504,59 @@ fn a_reused_pid_keeps_only_the_watched_lifetime_across_blocks() {
 }
 
 #[test]
-fn a_watched_image_without_an_exit_clock_names_only_the_event() {
-    // Goal: the clock gates resource measurements independently of the executable.
-    // Method: match both creation reads to the watch but get a live usage reading.
+fn a_last_reading_of_a_running_process_counts_what_it_used_by_then() {
+    // Goal: a process reaped before its final reading still counts what its last one shows, and
+    // the exit claims no lifetime total.
+    // Method: read a process live, then give its exit a reading 59 steps on whose exit clock says
+    // it still ran.
+    let id = creation(7, 2);
+    let mut run = fill();
+    let live = TickRead::default().live(process(42, 40), measured(id, 3));
+    second_of(&mut run, &live, 1);
+
+    let second = second_of(&mut run, &last_reading(id, usage(99, 0)), 2);
+
+    assert_eq!(second.processes[0].identity.unique_id, 7);
+    assert_eq!(second.processes[0].program, 3);
+    assert_eq!(user_time(&second.processes[0]), Ok(59));
+    assert_eq!(
+        run.exit_cpu()[0].cpu(),
+        Err(FinalCPUUnavailable::NoExitWitness)
+    );
+}
+
+#[test]
+fn a_last_reading_older_than_the_tick_before_counts_nothing() {
+    // Goal: a reading the tick before already passed takes nothing off a sum, and says that the
+    // final usage is unknown rather than that a counter went back.
+    // Method: read 40 steps live, then give the exit a last reading of 30.
+    let id = creation(7, 2);
+    let mut run = fill();
+    let live = TickRead::default().live(process(42, 40), measured(id, 3));
+    second_of(&mut run, &live, 1);
+
+    let second = second_of(&mut run, &last_reading(id, usage(30, 0)), 2);
+
+    assert_eq!(
+        user_time(&second.processes[0]),
+        Err(Some(Absence::ExitUnknown))
+    );
+}
+
+/// A tick in which the process of `id` exits with `last` read while it still ran.
+fn last_reading(id: ProcessCreation, last: Usage) -> TickRead {
+    let mut read = TickRead::default().exit(42, id, last);
+    let EventCreation::Exit(source) = &mut read.event_identities[0].creation else {
+        unreachable!();
+    };
+    source.exit_awake_ns = Err(ExitTimeUnavailable::Live);
+    read
+}
+
+#[test]
+fn an_exit_without_a_reading_names_only_the_event() {
+    // Goal: what no reading shows stays unknown, while the event keeps the program.
+    // Method: match both creation reads to the watch and leave the usage unread.
     let id = creation(7, 2);
     let mut read = TickRead::default()
         .exec(42, measured(id, 3))
@@ -514,7 +564,7 @@ fn a_watched_image_without_an_exit_clock_names_only_the_event() {
     let EventCreation::Exit(source) = &mut read.event_identities[1].creation else {
         unreachable!();
     };
-    source.exit_awake_ns = Err(ExitTimeUnavailable::Live);
+    source.exit_awake_ns = Err(ExitTimeUnavailable::Unread);
 
     let second = second_of(&mut fill(), &read, 1);
 

@@ -93,13 +93,14 @@ impl DiscoveryWait {
         self.consume()
     }
 
+    /// Waits for notices up to `limit`, whose end leaves the batch empty.
     pub(crate) fn take(&self, batch: &mut Batch, limit: Option<&Timespec>) -> io::Result<Next> {
         for _attempt in 0..INTERRUPTS_PER_WAIT_MAX {
             let count = match take_events(self.queue, &[], &mut batch.notices, limit) {
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
                 result => result?,
             };
-            if count == 0 {
+            if count == 0 && limit.is_none() {
                 return Err(io::ErrorKind::TimedOut.into());
             }
             batch.count = count;
@@ -201,10 +202,8 @@ mod tests {
             batch.notices[0].ident,
             usize::try_from(reader.as_raw_fd()).unwrap()
         );
-        assert_eq!(
-            wait.take(&mut batch, Some(&NOW)).unwrap_err().kind(),
-            io::ErrorKind::TimedOut
-        );
+        assert_eq!(wait.take(&mut batch, Some(&NOW)).unwrap(), Next::Follow);
+        assert!(batch.is_empty());
     }
 
     #[test]
@@ -267,10 +266,8 @@ mod tests {
             sampler.join().unwrap();
         });
 
-        assert_eq!(
-            wait.take(&mut batch, Some(&NOW)).unwrap_err().kind(),
-            io::ErrorKind::TimedOut
-        );
+        assert_eq!(wait.take(&mut batch, Some(&NOW)).unwrap(), Next::Follow);
+        assert!(batch.is_empty());
     }
 
     #[test]

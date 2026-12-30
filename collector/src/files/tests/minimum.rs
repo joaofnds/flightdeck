@@ -169,9 +169,9 @@ fn an_exec_keeps_the_cpu_the_process_used_before_it() {
 }
 
 #[test]
-fn an_unwitnessed_exit_keeps_the_live_reading_and_not_the_final_one() {
-    // Goal: a final read that proves no exit is no lifetime total, and guesses none.
-    // Method: read 40 ns live, then a final read of 90 ns whose exit clock reads live.
+fn an_unwitnessed_exit_keeps_its_last_reading_as_a_minimum() {
+    // Goal: a last read that proves no exit is no lifetime total, and is the most seen used.
+    // Method: read 40 ns live, then a last read of 90 steps whose exit clock reads live.
     let mut fill = fill();
     fill.enable_exit_evidence();
     let id = creation(7, 1);
@@ -190,7 +190,7 @@ fn an_unwitnessed_exit_keeps_the_live_reading_and_not_the_final_one() {
 
     assert_eq!(
         evidence(&second).cpu,
-        minimum(40, 4, recorded::FinalCPUUnavailable::NoExitWitness)
+        minimum(time_ns(90), 4, recorded::FinalCPUUnavailable::NoExitWitness)
     );
     assert_eq!(
         fill.exit_cpu()[0].cpu(),

@@ -121,8 +121,8 @@ in watts.
 
 **Rate**: how fast a counter, such as a process's CPU time or the bytes it read from disk,
 grew between two ticks, its change divided by the time between them. A process that started
-between them began with every counter at zero, so its first reading, or its final reading if it
-exited first, is its change. An App's rates come only from two ticks in a row of one collector
+between them began with every counter at zero, so its first reading, or its last one if it exited
+first, is its change. An App's rates come only from two ticks in a row of one collector
 run, so the first tick after a missed tick or a collector restart has none.
 
 **Idle wakeup**: a process making the chip run again while all of it rested, which costs battery. A

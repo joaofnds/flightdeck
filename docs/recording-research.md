@@ -426,6 +426,27 @@ exited, the collector read the final usage of 82 to 84% in three five-minute run
 rest still count in their coalition's totals, provided the collector learned that
 coalition.
 
+### What a process used that its parent reaped
+
+The exits the collector cannot read are few, and in a compile they held much of the CPU time,
+since a compiler works on several cores to its end and its parent reaps it within microseconds. On
+an M5 Pro with macOS 27.3, on 2026-12-30, a compile of three crates was recorded for 36 seconds
+beside a probe that read every resource coalition each tick. 16 to 20% of the exits were unread,
+and 8.6 to 13% of the CPU time macOS charged to the compile's coalition stood under no process,
+up to six cores in one second.
+
+| Way to name it | What it gave |
+| --- | --- |
+| Read exits before anything else on a wake, on a thread of the highest priority | 11.8% of the exits still unread and 9% of the CPU time still unnamed, since the parent wakes first |
+| The coalition's total, less its processes | The exact amount, but in almost every such second several programs of the coalition had ended unread |
+| The parent's count of its reaped children's CPU time | About half, with the compiler and the linker it ran mixed |
+| Read every process each 120, 60, 25 or 12 ms and keep the last reading | 15.5, 18.2, 20.3 and 21.46 of the 21.49 s |
+
+The collector does the last for the processes that started lately and work, at 25 ms. In the same
+compile 0.3% of the coalition's CPU time then stood under no process, and the sum of its processes
+never passed the coalition's total. Recorded side by side, the collector took 2.05% of a core with
+these readings and 2.01% without them.
+
 ### How the collector finds new processes
 
 After a wake that carries a fork, the collector walks the pids past the newest pid it knows: it
