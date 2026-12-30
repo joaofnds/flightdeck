@@ -247,10 +247,11 @@ includes `submit_ns`, the handoff to its writer. An unused timer or submission r
 If the thread clock fails, `cpu_ns` reads `unavailable`.
 
 Each second holds what the recording process itself spent since the tick before: its CPU time
-and its memory footprint, copied from its own process row, which the Self-monitoring page draws.
-When a run ends, the collector writes to its standard error what it cost and counted over its
-ticks past the first, broken down by source, with appending each second and the seal thread's
-passes among them (`collector/src/run_report.rs`).
+and its memory footprint, copied from its own process row, which the graphs "Flightdeck
+recorder" and "Flightdeck recorder's memory" draw. When a run ends, the collector writes to its
+standard error what it cost and counted over its ticks past the first, broken down by source,
+with appending each second and the seal thread's passes among them
+(`collector/src/run_report.rs`).
 
 ## Following processes between ticks
 

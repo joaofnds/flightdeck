@@ -1823,10 +1823,10 @@ Every launch starts `collector --files PATH --until-input-ends` as its recording
 user's own launch gives it the recording in the user's Flightdeck folder, and a launch with
 `--files PATH` the files it names, which every timed window and every window under the control
 socket names, so none of them records into the user's own. The window draws every page from the
-files, Self-monitoring included, which shows what the recording process spent over time. The app
-refuses a path `--files` names where it lies in the user's own Flightdeck folder once every link
-in it is followed, which looks up names and opens nothing there, and gives the process the path
-it checked.
+files, the graphs of what the recording process spent included. The app refuses a path
+`--files` names where it lies in the user's own Flightdeck folder once every link in it is
+followed, which looks up names and opens nothing there, and gives the process the path it
+checked.
 Such a window keeps out of the user's preferences, so a test build never touches the user's
 recording. It refuses `--files` beside a check, which would ignore it. The app finds the
 collector as every program of Flightdeck finds the programs it starts (`collector::helpers`): in
