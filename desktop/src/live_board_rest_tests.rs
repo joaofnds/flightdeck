@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use gpui::{Entity, TestAppContext, VisualTestContext};
 use recording_files::lifecycle::{Appender, Recording};
+use recording_files::read::Reader;
 
 use super::board_rest::next_point_seconds;
 use super::everything_tests::append_tick;
@@ -166,6 +167,40 @@ fn a_long_range_keeps_its_charts_until_the_next_point_and_its_readouts_follow(
 
     assert!(!Arc::ptr_eq(&before, &board.points()));
     assert_eq!(board.names(), ["Steady", "Surge"]);
+    board.close();
+}
+
+#[gpui::test]
+fn the_newest_second_goes_on_from_the_few_before_it(cx: &mut TestAppContext) {
+    // Goal: the numbers of a page cost no more at the end of a minute than at its start, and are
+    // those of a page that reads the second alone.
+    // Method: append seconds under an hour whose charts rest, across the end of a minute, and
+    // compare the second each read gives with one that a new reader makes of the same files.
+    let mut board = Board::open(cx, "board-rest-onward");
+    let cpu = crate::live_projection::measure_index("cpu_ns");
+    for tick in 61..130 {
+        board.tick(tick);
+
+        let second = MORNING + tick..MORNING + tick + 1;
+        board.page.read_with(&board.context, |page, _| {
+            let chart = page.files_chart_shown().unwrap();
+            let held = &chart.seconds;
+            assert!(held.count() <= 5);
+            let mut afresh = held.clone().emptied();
+            let read = Reader::new().read_seconds(&chart.recording, second.clone(), &mut afresh);
+            read.unwrap();
+            let (newest, alone) = (held.count() - 1, afresh.count() - 1);
+            assert_eq!(held.place(newest), afresh.place(alone));
+            for &line in held.lines() {
+                assert_eq!(held.value(newest, line), afresh.value(alone, line));
+            }
+            let apps = |points: &Points| {
+                let ranked = points.ranked_apps_in(cpu, second.clone()).unwrap();
+                format!("{:?}", ranked.ranked())
+            };
+            assert_eq!(apps(held), apps(&afresh));
+        });
+    }
     board.close();
 }
 

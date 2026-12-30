@@ -50,9 +50,10 @@ pub(super) fn next_point_seconds(
 
 impl Page {
     /// What the later pages of this one start from while its charts rest, which is all of it but
-    /// what a read of the newest second replaces.
+    /// what a read of the newest second replaces, and the seconds that read goes on from.
     pub(super) fn board_rest_begin(&self, next: &mut Self) {
         next.points = Arc::clone(&self.points);
+        next.seconds.clone_from(&self.seconds);
         next.finer.points.clone_from(&self.finer.points);
         next.seconds_kept_from = self.seconds_kept_from;
         next.highest_kept_from = self.highest_kept_from;

@@ -2991,19 +2991,32 @@ pub(crate) fn read_second_or_span(
     Ok(())
 }
 
-/// Reads into `points` the newest minute of `seconds`, all of them where it holds no reading, and
-/// their spans of ten seconds where the recording has let go of the seconds. When the tick took the
-/// newest of their readings.
+/// How many of the last seconds a read of the newest reading takes at first, since a tick can land
+/// late. Each read goes on from those held, and every ranking goes through each of them.
+const NEWEST_SECONDS_MAX: u64 = 5;
+
+/// Reads into `points` the last of `seconds` with a reading, on from what `points` hold of them:
+/// the last few of their newest minute, whose file alone a read then opens, or else the last few,
+/// or else that minute, or else all of them. Reads their spans of ten seconds where the recording
+/// has let go of the seconds. When the tick took the newest of their readings.
 fn read_newest(
     reader: &mut Reader,
     recording: &Path,
     seconds: &std::ops::Range<u64>,
     points: &mut Points,
 ) -> Result<Option<u64>, ReadError> {
-    let newest_minute = ((seconds.end - 1) / 60 * 60).max(seconds.start);
-    reader.read_seconds(recording, newest_minute..seconds.end, points)?;
-    if points.count() == 0 && newest_minute > seconds.start {
-        reader.read_at(recording, seconds.clone(), Level::Second, points)?;
+    let newest_minute = (seconds.end - 1) / 60 * 60;
+    let few = seconds.end.saturating_sub(NEWEST_SECONDS_MAX);
+    let mut read_from = seconds.end;
+    for first in [few.max(newest_minute), few, newest_minute, seconds.start] {
+        let first = first.max(seconds.start);
+        if first < read_from {
+            reader.read_seconds_onward(recording, first..seconds.end, points)?;
+            read_from = first;
+        }
+        if points.count() > 0 {
+            break;
+        }
     }
     if points.count() == 0 && points.let_go_until(seconds).is_some() {
         read_spans_around(reader, recording, seconds, points)?;
