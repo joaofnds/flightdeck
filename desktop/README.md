@@ -724,7 +724,9 @@ The headless window enables both histories in Settings in a fresh recording.
 Two children hold distinct lists for inspection after exit. A third holds
 13 file entries and two connected sockets. Each tick the helper repeats the
 native scan against that child for 915 modeled process identities, replacing
-14 each tick. This measures scanning and saving shared handles. It leaves out
+14 each tick. Half of them call the kernel between any two ticks, as at least half
+of the file readings on a Mac under a compile load belong to processes that do not.
+This measures scanning and saving shared handles. It leaves out
 the discovery and scheduling cost of 915 real processes and the storage cost
 of more diverse paths. The ordinary recorder still sees native activity.
 

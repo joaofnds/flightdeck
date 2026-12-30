@@ -1,5 +1,6 @@
 //! Permission-bound file and network history. Only the worker scans on ordinary runs.
 
+mod calls;
 mod native;
 mod selection;
 #[cfg(feature = "process-history")]
@@ -30,6 +31,8 @@ use std::ops::Range;
 use std::process::Child;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
+
+use calls::Calls;
 
 /// Each source requires its own opt-in.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -148,6 +151,7 @@ struct Snapshot<P = Place> {
     sampled_ns: u64,
     interval: Interval,
     result: Result<Coverage, Failure>,
+    calls: Option<Calls>,
     files: Span,
     network: Span,
 }
@@ -177,6 +181,7 @@ impl Snapshot<()> {
             sampled_ns: self.sampled_ns,
             interval: self.interval,
             result: self.result,
+            calls: self.calls,
             files: self.files,
             network: self.network,
         }
@@ -507,17 +512,20 @@ impl History {
             Pending::new(self, &place, &identity, Source::Files),
             Pending::new(self, &place, &identity, Source::Network),
         ];
-        if let Some(row) = self.scan(identity, sampled, lists, check) {
+        if let Some(row) = self.scan(identity, sampled, lists, || &[], check) {
             self.snapshots.push(row.locate(place));
         }
         self.maintain();
     }
 
-    fn scan(
+    /// `standing` gives the file rows of an earlier scan that still hold, inside this one's
+    /// interval.
+    fn scan<'a>(
         &mut self,
         identity: ProcessIdentity,
         sampled: u64,
         [mut files, mut network]: [Pending; 2],
+        standing: impl FnOnce() -> &'a [u8],
         mut check: impl FnMut(ProcessIdentity) -> Result<(), Failure>,
     ) -> Option<Snapshot<()>> {
         if self.control.acquiring() == Choices::default() {
@@ -525,14 +533,15 @@ impl History {
         }
         let first_ns = self.within_second(sampled)?;
         let result = check(identity).and_then(|()| {
+            let take = |number, detail: Detail<'_>| match detail {
+                Detail::Internet { .. } => network.add(&mut self.network, number, detail),
+                Detail::File { .. } | Detail::Local { .. } => {
+                    files.add(&mut self.files, number, detail);
+                }
+            };
             let coverage = self
                 .scanner
-                .scan(identity.pid, &self.control, |number, detail| match detail {
-                    Detail::Internet { .. } => network.add(&mut self.network, number, detail),
-                    Detail::File { .. } | Detail::Local { .. } => {
-                        files.add(&mut self.files, number, detail);
-                    }
-                })?;
+                .scan(identity.pid, &self.control, standing(), take)?;
             check(identity)?;
             Ok(coverage)
         });
@@ -551,6 +560,7 @@ impl History {
                 sampled_ns: sampled,
                 interval: Interval { first_ns, last_ns },
                 result,
+                calls: None,
                 files,
                 network,
             });

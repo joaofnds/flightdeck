@@ -2,6 +2,8 @@ mod after_scan;
 pub(super) mod child;
 mod early;
 mod overflow;
+mod quiet;
+mod quiet_child;
 mod rows;
 mod saved;
 mod selection;
@@ -514,7 +516,7 @@ fn revoking_files_during_a_scan_suppresses_remaining_paths_only() {
     let mut endpoints = 0;
 
     scanner
-        .scan(child.pid(), &control, |_, detail| match detail {
+        .scan(child.pid(), &control, &[], |_, detail| match detail {
             Detail::Internet { .. } => endpoints += 1,
             Detail::File { .. } | Detail::Local { .. } => {
                 paths += 1;

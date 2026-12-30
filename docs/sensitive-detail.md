@@ -207,6 +207,12 @@ The current report can explain a failed verification. A save can report
 that gap while publishing the other processes. The archive has no observation
 for a failed verification.
 
+A process that made no Unix system call since its last scan keeps the file rows
+of that scan, [at most ten seconds old](recording-research.md#open-files-without-root).
+It keeps them across a missed tick too, since the count of its calls is read after the gap
+and speaks for all of it. The missed tick itself stays a gap. Its sockets are read at every
+tick, since a peer can change them.
+
 The scanner lists up to 8,192 descriptors per process and checks one more for
 overflow. It counts unsupported kinds, missed reads and refusals separately.
 It decodes file paths and device and inode numbers, bound and peer Unix socket
@@ -332,7 +338,9 @@ groups up to 60 written ticks from one wall minute. At each tick the interval
 starts before the first successful child's identity check and ends after the
 last successful child's final check. A resource was seen somewhere in that
 interval. It could have closed before the interval ended. Expiry uses the
-earliest possible observation time.
+earliest time that scan can have seen it. The path of a file a process kept
+is up to ten seconds older, so a name the file no longer has can outlast the
+retention period by as much.
 
 Within a batch the same process image can reuse an identical ordered list.
 Each tick retains its own counts and coverage. The trial reports failed

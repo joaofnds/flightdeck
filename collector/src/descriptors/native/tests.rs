@@ -75,7 +75,7 @@ fn a_scanned_child_holds_only_the_streams_its_test_gave_it() {
     let mut numbers = Vec::new();
 
     let coverage = Scanner::new()
-        .scan(pid, &Control::new(choices), |number, _| {
+        .scan(pid, &Control::new(choices), &[], |number, _| {
             numbers.push(number);
         })
         .unwrap();
@@ -107,7 +107,7 @@ fn a_child_lists_its_file_and_listener_under_separate_choices() {
         let calls = allocator_calls_in(|| {
             assert!(owned(pid, &Verifier::new()).unwrap());
             let coverage = scanner
-                .scan(pid, &control, |number, detail| {
+                .scan(pid, &control, &[], |number, detail| {
                     match (number, detail) {
                         (
                             1,
@@ -151,6 +151,106 @@ fn a_child_lists_its_file_and_listener_under_separate_choices() {
     resume_and_wait(child);
 }
 
+fn standing(names: &[(i32, &[u8])]) -> Vec<u8> {
+    let mut held = Vec::with_capacity(1024);
+    for &(number, path) in names {
+        let file = Detail::File {
+            path,
+            device: 1,
+            inode: 2,
+        };
+        assert!(rows::append(&mut held, 1024, number, file));
+    }
+    held
+}
+
+fn paths(pid: i32, control: &Control, standing: &[u8]) -> Vec<(i32, Vec<u8>)> {
+    let mut seen = Vec::new();
+    let coverage = Scanner::new()
+        .scan(pid, control, standing, |number, detail| match detail {
+            Detail::File { path, .. } => seen.push((number, path.to_owned())),
+            Detail::Internet { .. } => seen.push((number, b"socket".to_vec())),
+            Detail::Local { .. } => panic!("unexpected local socket"),
+        })
+        .unwrap();
+    assert_eq!(coverage.missed, 0);
+    seen
+}
+
+/// The numbers and names a scan gives of a child with `/dev/null` under 0 and 2 and a socket under
+/// 1, beside these standing files.
+fn paths_beside(held: &[(i32, &[u8])]) -> Vec<(i32, Vec<u8>)> {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let child = stopped_child(
+        Command::new("/bin/sh")
+            .stdin(Stdio::null())
+            .stdout(Stdio::from(OwnedFd::from(listener)))
+            .stderr(Stdio::null()),
+    );
+    let pid = i32::try_from(child.child.id()).unwrap();
+    let control = Control::new(Choices {
+        files: true,
+        network: true,
+    });
+
+    let seen = paths(pid, &control, &standing(held));
+    resume_and_wait(child);
+    seen
+}
+
+fn named(numbers: [(i32, &[u8]); 3]) -> Vec<(i32, Vec<u8>)> {
+    numbers
+        .map(|(number, path)| (number, path.to_owned()))
+        .into()
+}
+
+#[test]
+fn a_standing_file_is_taken_as_it_was_read() {
+    // Goal: a number an earlier scan read as a file goes without a fresh read, and a number that
+    // holds a socket now does not. Method: name a file under each number of the child, and one
+    // under a number it does not hold.
+    let seen = paths_beside(&[
+        (0, b"/first"),
+        (1, b"/was-a-file"),
+        (2, b"/last"),
+        (7, b"/closed"),
+    ]);
+
+    assert_eq!(seen, named([(0, b"/first"), (1, b"socket"), (2, b"/last")]));
+}
+
+#[test]
+fn a_number_no_earlier_scan_read_is_read_and_the_standing_ones_after_it_are_not() {
+    // Goal: a file the last scan missed gets its name, and costs no other file a fresh read.
+    // Method: leave the first number out of the standing files.
+    let seen = paths_beside(&[(2, b"/last")]);
+
+    let expected = [(0, &b"/dev/null"[..]), (1, b"socket"), (2, b"/last")];
+    assert_eq!(seen, named(expected));
+}
+
+#[test]
+fn a_standing_file_is_never_given_without_the_choice_of_files() {
+    // Goal: withdrawing files ends what an earlier scan read too. Method: scan with only the
+    // network chosen beside a standing file.
+    let child = stopped_child(
+        Command::new("/bin/sh")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    );
+    let pid = i32::try_from(child.child.id()).unwrap();
+    let control = Control::new(Choices {
+        files: false,
+        network: true,
+    });
+
+    let seen = paths(pid, &control, &standing(&[(0, b"/standing")]));
+
+    assert!(seen.is_empty());
+    resume_and_wait(child);
+}
+
 #[test]
 fn connected_sockets_keep_their_own_addresses_and_ports() {
     // Lend a child two connected loopback sockets and compare both ends with std.
@@ -178,7 +278,7 @@ fn connected_sockets_keep_their_own_addresses_and_ports() {
         network: true,
     };
     let coverage = scanner
-        .scan(pid, &Control::new(choices), |number, detail| {
+        .scan(pid, &Control::new(choices), &[], |number, detail| {
             let Detail::Internet {
                 local,
                 peer: Some(remote),

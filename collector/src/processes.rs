@@ -421,6 +421,13 @@ impl ProcTaskinfo {
     }
 }
 
+/// The Unix system calls a process has made. The kernel stops counting at `i32::MAX`.
+#[cfg(any(test, feature = "process-history"))]
+pub(crate) fn unix_syscalls(pid: i32) -> io::Result<Result<i32, Unreadable>> {
+    let task = unsafe { pid_info::<ProcTaskinfo>(pid) }?;
+    Ok(task.map(|task| task.syscalls_unix))
+}
+
 pub fn read_usage(timebase: Timebase, pid: i32) -> io::Result<Result<Usage, Unreadable>> {
     let mut overflow = UsageOverflow::default();
     let result = read_exit_usage(

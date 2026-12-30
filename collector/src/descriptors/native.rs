@@ -1,6 +1,6 @@
 //! Bounded descriptor snapshots from libproc. Layouts follow `sys/proc_info.h`.
 
-use super::{Choices, Control, Coverage, Detail, Failure};
+use super::{Choices, Control, Coverage, Detail, Failure, rows};
 use crate::kernel::{EINVAL, EPERM, ESRCH};
 use recording_files::second::ProcessIdentity;
 use std::ffi::c_void;
@@ -62,6 +62,29 @@ struct ProcFdinfo {
 
 const _: () = assert!(size_of::<ProcFdinfo>() == 8);
 
+/// The rows of an earlier scan, in the order of their numbers as a listing gives them.
+struct Standing<'a>(&'a [u8]);
+
+impl<'a> Standing<'a> {
+    /// Asked in rising order. A number that held no file then has none here.
+    fn file(&mut self, number: i32) -> Option<Detail<'a>> {
+        while !self.0.is_empty() {
+            let mut rest = self.0;
+            let (held, detail) = rows::next(&mut rest)?;
+            if held > number {
+                return None;
+            }
+
+            self.0 = rest;
+            if held == number {
+                return matches!(detail, Detail::File { .. }).then_some(detail);
+            }
+        }
+
+        None
+    }
+}
+
 enum Reading<'a> {
     Selected(Detail<'a>),
     Omitted,
@@ -76,10 +99,12 @@ impl Scanner {
         }
     }
 
+    /// Reads every number the process holds, except a file `standing` still names.
     pub(super) fn scan(
         &mut self,
         pid: i32,
         control: &Control,
+        standing: &[u8],
         mut take: impl FnMut(i32, Detail<'_>),
     ) -> Result<Coverage, Failure> {
         if control.acquiring() == Choices::default() {
@@ -110,10 +135,20 @@ impl Scanner {
             file: &mut [0; size_of::<VnodeFdinfowithpath>()],
             socket: &mut [0; size_of::<SocketFdinfo>()],
         };
+        let mut standing = Standing(standing);
         for entry in &self.entries[..count.min(LIMIT)] {
-            if control.acquiring() == Choices::default() {
+            let choices = control.acquiring();
+            if choices == Choices::default() {
                 break;
             }
+            if entry.proc_fdtype == PROX_FDTYPE_VNODE
+                && choices.files
+                && let Some(file) = standing.file(entry.proc_fd)
+            {
+                take(entry.proc_fd, file);
+                continue;
+            }
+
             entry.read(pid, control, &mut scratch, &mut coverage, &mut take);
         }
         Ok(coverage)

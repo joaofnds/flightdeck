@@ -46,6 +46,7 @@ fn tick(second: u64, bytes: std::ops::Range<usize>) -> Snapshot {
             listed: 1,
             ..Coverage::default()
         }),
+        calls: None,
         files: Span {
             bytes,
             count: 1,

@@ -58,6 +58,7 @@ impl Histories {
                     listed: 2,
                     ..Coverage::default()
                 }),
+                calls: None,
                 files: observe_row(&mut self.files, file),
                 network: observe_row(&mut self.network, listener),
             });

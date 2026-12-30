@@ -3,7 +3,8 @@
 
 use super::{AppendPosition, Choices, History, Scope, Second, Snapshot, Source, Trial};
 use crate::descriptors::{
-    BYTES, Control, Gap, Lifetime, Pending, TARGETS, erase, native::Verifier, place_of,
+    BYTES, Control, Failure, Gap, Lifetime, Pending, TARGETS, calls, calls::Calls, erase,
+    native::Verifier, place_of,
 };
 use recording_files::lifecycle::sensitive::descriptors::Store;
 use recording_files::lifecycle::sensitive::descriptors::minutes::PROCESSES_MAX;
@@ -45,6 +46,7 @@ impl Slot {
         sampled: u64,
         scope: &Scope,
         target: impl Fn(&ProcessIdentity) -> ProcessIdentity,
+        count: impl Fn(&ProcessIdentity) -> Result<i32, Failure>,
     ) -> io::Result<()> {
         let timebase = history.timebase;
         let verifier = Verifier::new();
@@ -57,20 +59,40 @@ impl Slot {
 
             // Only the start is immutable. Check ownership and creation on both
             // sides of every scan, even for an already verified lifetime.
-            let mut check_start = matches!(scope, Scope::Eligible)
-                && !observe_start_verified(&history.snapshots, &mut previous, &identity);
+            let confirmed = observe_confirmed(&history.snapshots, &mut previous, &identity);
+            let mut check_start = matches!(scope, Scope::Eligible) && confirmed.is_none();
+            let earlier = confirmed.and_then(|row| row.calls);
+            // The exchange before this scan left the confirmed lists in this slot. A
+            // withdrawal erases them, and with it the permission to look there.
+            let with_files = history.control.acquiring().files;
+            let files = match confirmed {
+                Some(row) if with_files => &self.files[row.files.bytes.clone()],
+                _ => &[],
+            };
             let lists = [
                 Pending::at(history.files.len(), 0..0),
                 Pending::at(history.network.len(), 0..0),
             ];
-            let row = history.scan(target(&identity), sampled, lists, |process| {
+            let mut calls = None;
+            let standing = || {
+                if with_files {
+                    let count = count(&identity);
+                    let after = Calls::after(earlier.as_ref(), count, identity.unique_id, sampled);
+                    calls = Some(after);
+                    if after.files_stand() {
+                        return files;
+                    }
+                }
+                &[]
+            };
+            let row = history.scan(target(&identity), sampled, lists, standing, |process| {
                 verifier.verify(&process)?;
                 if check_start {
                     check_start = false;
                     if crate::descriptors::start_time(timebase, process.pid)?
                         != process.start_awake_ns
                     {
-                        return Err(crate::descriptors::Failure::Changed);
+                        return Err(Failure::Changed);
                     }
                 }
                 Ok(())
@@ -80,6 +102,7 @@ impl Slot {
                     return Err(io::ErrorKind::OutOfMemory.into());
                 }
                 row.identity = identity;
+                row.calls = calls;
                 self.rows.push(row);
             }
         }
@@ -122,18 +145,18 @@ impl Slot {
 // Selection binds the trial to one boot and run. The latest confirmed
 // observations and the new candidates are both in strictly increasing PID
 // order, so the two lists need only one pass even when processes exit.
-fn observe_start_verified(
-    confirmed: &[Snapshot],
+fn observe_confirmed<'a>(
+    confirmed: &'a [Snapshot],
     previous: &mut usize,
     identity: &ProcessIdentity,
-) -> bool {
+) -> Option<&'a Snapshot> {
     while let Some(row) = confirmed.get(*previous) {
         if row.identity.pid >= identity.pid {
-            return row.identity == *identity && row.result.is_ok();
+            return (row.identity == *identity && row.result.is_ok()).then_some(row);
         }
         *previous += 1;
     }
-    false
+    None
 }
 
 impl Drop for Slot {
@@ -279,7 +302,13 @@ impl<const N: usize> PendingScans<N> {
         if history.began.is_some_and(|began| sampled >= began) {
             // A pending tick must own its lists. An earlier append can still fail.
             slot.exchange(history);
-            let result = slot.observe(history, sampled, &self.trial.scope, |row| *row);
+            let result = slot.observe(
+                history,
+                sampled,
+                &self.trial.scope,
+                |row| *row,
+                |row| calls::read(row.pid),
+            );
             if let Err(error) = result {
                 slot.exchange(history);
                 slot.clear();
@@ -383,9 +412,20 @@ impl<const N: usize> PendingScans<N> {
         slot.exchange(history);
         #[cfg(feature = "incident-probe")]
         let target = |identity: &ProcessIdentity| samples.target(identity);
+        #[cfg(feature = "incident-probe")]
+        let count = |identity: &ProcessIdentity| samples.calls(identity);
         #[cfg(not(feature = "incident-probe"))]
-        let target = |identity: &ProcessIdentity| *identity;
-        let result = slot.observe(history, tick.continuous_ns, &self.trial.scope, target);
+        let (target, count) = (
+            |identity: &ProcessIdentity| *identity,
+            |identity: &ProcessIdentity| calls::read(identity.pid),
+        );
+        let result = slot.observe(
+            history,
+            tick.continuous_ns,
+            &self.trial.scope,
+            target,
+            count,
+        );
         slot.exchange(history);
         if result.is_ok() && history.now().is_some() {
             self.offer(

@@ -437,3 +437,40 @@ fn benchmark_readback_requires_both_archives_every_tick_and_the_expected_list_si
     Store::disable_in(&parent, Source::Network).unwrap();
     assert!(audit(5, [0, 0]).is_err());
 }
+
+#[cfg(feature = "incident-probe")]
+#[test]
+fn half_of_the_modeled_processes_call_the_kernel_at_every_tick() {
+    // Goal: the benchmark cannot pass on a population that sleeps. Method: count the modeled
+    // processes whose calls changed between two ticks, beside a real child that slept.
+    use super::quiet_child::QuietChild;
+    use crate::descriptors::stream::{Encoder, Samples};
+    let root = scratch::directory().join("modeled-calls");
+    std::fs::create_dir(&root).unwrap();
+    let mut child = QuietChild::new(&root);
+    let holder = super::target(super::Timebase::read().unwrap(), child.child()).unwrap();
+    let mut samples = Samples::empty();
+    let mut bytes = Encoder::buffer();
+    let mut counts = |tick| {
+        let (position, sample) = sample_enrolled(&[Ok(holder)], tick);
+        Encoder::new(position.boot, None)
+            .encode(position, &sample, &mut bytes)
+            .unwrap();
+        samples.read(&mut bytes.as_slice()).unwrap().unwrap();
+        samples
+            .model(NonZeroU64::new(holder.unique_id).unwrap())
+            .unwrap();
+        let rows = samples.rows().iter();
+        rows.map(|row| samples.calls(row).unwrap())
+            .collect::<Vec<_>>()
+    };
+
+    let before = counts(1);
+    let after = counts(2);
+
+    let changed = before.iter().zip(&after).filter(|(old, new)| old != new);
+    // Forty-six runs of ten busy processes, and none of the other 455.
+    assert_eq!(changed.count(), 460);
+    assert_eq!(before.len(), 916);
+    child.finish();
+}

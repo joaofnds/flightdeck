@@ -515,6 +515,15 @@ misses a descriptor reused for a different file: in the sample, 51 of about 950
 changes reused the same number and type, and 10.7% of descriptors (pipes, kqueues and
 others) carry no identity to compare. The full keyframe every 60 seconds corrects those.
 
+A process that made no Unix system call since its last scan opened, closed and replaced
+nothing, so its files need no new read. `proc_taskinfo` counts those calls. Over 45 seconds
+under a compile load on the M5 Pro, none of some 141,000 file readings changed while that
+count stood still, and 53% of them belonged to processes whose count did, or 67% in
+ordinary use. Only 13% of the sockets did, so the recorder reads sockets at every tick.
+Another process can rename a file without a call from the one that holds it open, so the
+recorder reads every path again within ten seconds, and until then the list can show the
+name from before.
+
 ### What root would add
 
 Without root, 321 of 990 processes refuse `proc_pid_rusage`, `launchd` and
