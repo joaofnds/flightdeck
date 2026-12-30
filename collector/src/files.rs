@@ -6,6 +6,7 @@ use model::programs::Program;
 use recording_files::bounds::{NAME_BYTES_MAX, RUN_PROGRAMS_MAX};
 use recording_files::second::{PROGRAM_UNREAD, Second};
 
+use crate::fnv;
 use crate::identity::{IdentityAvailability, ProgramBytes, ProgramReference};
 use crate::programs::ProgramDictionary;
 
@@ -249,24 +250,18 @@ fn same_program(program: &Program<'_>, bytes: &ProgramBytes) -> bool {
     program.executable_name == bytes.executable_name && program.app_path == bytes.app_path
 }
 
-/// FNV-1a over the executable name, a separator and the app path.
+/// The hash of the executable name, a separator and the app path.
 fn hash(bytes: &ProgramBytes) -> u64 {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     let separator: &[u8] = if bytes.app_path.is_some() {
         b"\xff"
     } else {
         b"\xfe"
     };
-    for part in [
+    fnv::hash([
         bytes.executable_name,
         separator,
         bytes.app_path.unwrap_or_default(),
-    ] {
-        for &byte in part {
-            hash = (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
-        }
-    }
-    hash
+    ])
 }
 
 /// Narrows `value`, the slot of a hash below `SLOTS`.

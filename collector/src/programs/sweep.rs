@@ -9,7 +9,7 @@ use crate::processes::{self, Process, Unreadable};
 use crate::programs::ProgramDictionary;
 use crate::push_without_growing;
 
-use super::{Acquisition, Parent, acquire, split_program};
+use super::{Acquisition, Parent, Turn, acquire, split_program};
 
 mod availability;
 use availability::failure_reason;
@@ -21,6 +21,8 @@ pub struct Sweep {
     known: Vec<Known>,
     /// Those this sweep names, which the next one knows.
     named: Vec<Known>,
+    /// The sweeps begun.
+    begun: u64,
     scratch: [u8; 4096],
     diagnostics: Diagnostics,
 }
@@ -31,6 +33,8 @@ struct Known {
     pid: i32,
     creation: ProcessCreation,
     program: ProgramReference,
+    /// When a sweep reads the path again.
+    turn: Turn,
     /// Whether an earlier sweep read a path under the same PID version. A path read in the middle
     /// of an exec can be that of the program before, and the next sweep reads the right one.
     read_twice: bool,
@@ -77,6 +81,7 @@ impl Sweep {
             parents: Vec::with_capacity(process_limit),
             known: Vec::with_capacity(process_limit),
             named: Vec::with_capacity(process_limit),
+            begun: 0,
             scratch: [0; 4096],
             diagnostics: Diagnostics::default(),
         }
@@ -108,11 +113,22 @@ impl Sweep {
         self.clear();
         std::mem::swap(&mut self.known, &mut self.named);
         self.named.clear();
+        self.begun += 1;
         numeric.begin();
     }
 
-    /// Has the next sweep read the program of every process, since the dictionary that numbered
-    /// them can give a number to another one.
+    /// The turn of the last sweep begun.
+    pub(crate) fn turn(&self) -> Turn {
+        Turn::at(self.begun)
+    }
+
+    /// The programs a dictionary must keep past its reclaim, since the next sweep names a process
+    /// by one without reading its path.
+    pub(crate) fn retained_programs(&self) -> impl Iterator<Item = u32> + '_ {
+        self.named.iter().map(|named| named.program.number())
+    }
+
+    /// Has the next sweep read the program of every process, for a dictionary that lasts one tick.
     pub(crate) fn forget_programs(&mut self) {
         self.known.clear();
         self.named.clear();
@@ -190,13 +206,14 @@ impl Sweep {
         assert!(self.observations.len() + pids.len() <= self.observations.capacity());
         assert!(self.observations.len() + pids.len() <= self.parents.capacity());
 
+        let turn = self.turn();
         for &pid in pids {
             // Rows stay sorted by pid, one a pid, for readers that search them.
             if let Some(last) = self.observations.last() {
                 assert!(last.pid < pid);
             }
             let last = self.known_of(pid);
-            let kept = last.filter(|last| last.read_twice);
+            let kept = last.filter(|last| last.read_twice && last.turn != turn);
             let mut acquired = Acquisition::EMPTY;
             let last_read = Last {
                 creation: kept.map(|kept| kept.creation),
@@ -220,9 +237,11 @@ impl Sweep {
                 ..IdentityObservation::EMPTY
             };
             push_without_growing(&mut self.parents, acquired.parent);
-            let kept = kept.filter(|_| acquired.known).map(|kept| kept.program);
-            self.observe(&mut observation, &mut acquired, kept, dictionary);
-            self.name(&observation, last);
+            let kept = kept.filter(|_| acquired.known);
+            let read_again = self.observe(&mut observation, &mut acquired, kept, dictionary);
+            if let Some(read_again) = read_again {
+                self.name(&observation, read_again, last);
+            }
             push_without_growing(&mut self.observations, observation);
         }
 
@@ -243,35 +262,38 @@ impl Sweep {
         row.ok().map(|row| self.known[row])
     }
 
-    /// Has the next sweep know the program of `observation`, which the last one knew as `last`.
-    fn name(&mut self, observation: &IdentityObservation, last: Option<Known>) {
+    /// Has the next sweep know the program of `observation`, which the last one knew as `last`,
+    /// and which is read again at `turn`.
+    fn name(&mut self, observation: &IdentityObservation, turn: Turn, last: Option<Known>) {
         let ProcessIdentity::Measured { creation, program } = observation.identity else {
-            return;
+            unreachable!("a program has a turn only where it was named");
         };
         let named = Known {
             pid: observation.pid,
             creation,
             program,
+            turn,
             read_twice: last.is_some_and(|last| last.creation == creation),
         };
         push_without_growing(&mut self.named, named);
     }
 
     /// Fills `observation` from what was `acquired`, with the program `kept` where the process
-    /// still runs the one the last sweep named.
+    /// still runs the one the last sweep named. Gives the turn of the program it named the process
+    /// by.
     fn observe(
         &mut self,
         observation: &mut IdentityObservation,
         acquired: &mut Acquisition,
-        kept: Option<ProgramReference>,
+        kept: Option<Known>,
         dictionary: &mut dyn ProgramDictionary,
-    ) {
+    ) -> Option<Turn> {
         let creation = acquired.stable_creation();
-        if let (Some(creation), Some(program)) = (creation, kept) {
+        if let (Some(creation), Some(Known { program, turn, .. })) = (creation, kept) {
             assert!(acquired.known);
             self.diagnostics.measured += 1;
             observation.identity = ProcessIdentity::Measured { creation, program };
-            return;
+            return Some(turn);
         }
 
         let mut refusal = None;
@@ -302,7 +324,7 @@ impl Sweep {
                                     None => unreachable!("intern supplies its reference"),
                                 },
                             };
-                            return;
+                            return Some(Turn::of(&bytes));
                         }
                         Err(reason) => refusal = Some(reason),
                     }
@@ -319,6 +341,7 @@ impl Sweep {
             .record(observation.pid, acquired, refusal, reason);
 
         observation.identity = ProcessIdentity::Unavailable { creation, reason };
+        None
     }
 
     pub(crate) fn clear(&mut self) {

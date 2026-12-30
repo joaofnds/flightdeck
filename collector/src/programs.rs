@@ -10,6 +10,7 @@ mod readiness;
 pub mod sweep;
 #[cfg(test)]
 pub(crate) mod test_dictionary;
+mod turn;
 
 use crate::identity::{IdentityAvailability, ProgramBytes, ProgramReference};
 
@@ -28,6 +29,7 @@ pub use exit::{ExitAcquisition, acquire_exit};
 pub use native::{read_creation, read_path};
 pub use path::{PathError, split_program};
 pub use readiness::{Readiness, ReadinessError, acquire_readiness};
+pub(crate) use turn::Turn;
 
 /// The parent's unique ID and the original parent's PID version are separate
 /// evidence. A child can be reparented without changing its own creation.

@@ -461,10 +461,9 @@ impl Collector {
             return Err(io::ErrorKind::InvalidInput.into());
         };
         let unread = tracker.unread_programs().chain(retained);
-        let founders = self.coalition_programs.retained_programs();
-        dictionary.reclaim_with(second, fill, unread.chain(founders));
-        self.coalition_programs.reclaimed();
-        self.identities.forget_programs();
+        let swept = self.identities.retained_programs();
+        let coalitions = self.coalition_programs.retained_programs();
+        dictionary.reclaim_with(second, fill, unread.chain(swept).chain(coalitions));
         Ok(())
     }
 
@@ -721,7 +720,7 @@ impl Collector {
 
         self.coalition_programs.update_with(
             calls,
-            self.identities.observations(),
+            (self.identities.observations(), self.identities.turn()),
             (&self.events, &self.event_identities),
             dictionary,
         )

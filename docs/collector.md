@@ -309,12 +309,13 @@ that path.
 The sweep reads the path of a process in two ticks and then keeps its program for as long as the
 process keeps its unique ID and PID version, which another program or another process changes
 (`collector/src/programs/sweep.rs`). The second read is there because a path read in the middle of
-an exec can be that of the program before. The sweep reads every path again once a reclaim has
-freed the numbers of programs, so an App moved while it runs goes by its new path from then on. A
-reclaim is tried as each minute's file opens. It is left for the next minute while the writer still
-holds events or names of an earlier tick, so the new path can come later than a minute.
-A process the last sweep named costs one read of its identity, taken after its usage, where the
-unique ID and PID version still match.
+an exec can be that of the program before. The sweep reads each path again once in sixty ticks, so
+an App moved while it runs goes by its new path within a minute. The App a program counts for
+decides the tick (`collector/src/programs/turn.rs`). The paths of one App are read in one tick, so a
+moved App changes its path for all its processes at once. A process it starts between the move and
+that tick has the new path from its start and counts for a second App until then. The Apps spread
+over the sixty ticks, so no tick pays for all of them. A process the last sweep named costs one
+read of its identity, taken after its usage, where the unique ID and PID version still match.
 
 The writer borrows each name only while reading its length or encoding it in memory.
 File creation, compression and disk writes leave discovery free to use the dictionary.

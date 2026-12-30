@@ -71,6 +71,7 @@ struct Mac {
     running: Processes,
     programs: CoalitionPrograms,
     dictionary: TestDictionary,
+    ticks: u64,
 }
 
 impl Mac {
@@ -79,6 +80,7 @@ impl Mac {
             running: Processes(Vec::new()),
             programs: CoalitionPrograms::new(8),
             dictionary: TestDictionary::new(8),
+            ticks: 0,
         }
     }
 
@@ -97,10 +99,11 @@ impl Mac {
         self.running = Processes(now.to_vec());
         let swept: Vec<_> = listed.iter().map(observed).collect();
         let (events, identities): (Vec<_>, Vec<_>) = events.into_iter().unzip();
+        self.ticks += 1;
         self.programs
             .update_with(
                 &mut self.running,
-                &swept,
+                (&swept, Turn::at(self.ticks)),
                 (&events, &identities),
                 &mut self.dictionary,
             )
@@ -261,8 +264,38 @@ fn the_kernel_s_coalition_runs_kernel_task() {
 }
 
 #[test]
+fn a_coalition_goes_by_the_new_path_of_an_app_moved_while_it_runs_within_a_minute() {
+    // Goal: the totals of an App macOS refuses to read count for the App where it lies now.
+    // Method: name a coalition, change its path without an exec, and tick for a minute.
+    let mut mac = Mac::new();
+    mac.tick(&[refused(8, WINDOW_SERVER)], Vec::new());
+
+    for _ in 0..60 {
+        mac.tick(&[refused(8, HELPER)], Vec::new());
+    }
+
+    assert_eq!(mac.name(), Some("helper"));
+}
+
+#[test]
+fn a_dictionary_keeps_the_program_of_a_coalition_whose_first_process_is_gone() {
+    // Goal: a reclaim gives no other program the number the next tick names the coalition by.
+    // Method: exit the first process of a coalition, and list the numbers a reclaim must keep.
+    let mut mac = Mac::new();
+    let (daemon, helper) = (refused(8, WINDOW_SERVER), refused(9, HELPER));
+    mac.tick(&[daemon, helper], Vec::new());
+    mac.tick(&[helper], vec![exit(&daemon)]);
+
+    mac.tick(&[helper], Vec::new());
+
+    let program = mac.programs.program_of(COALITION).unwrap().number();
+    assert_eq!(mac.name(), Some("helper"));
+    assert!(mac.programs.retained_programs().any(|kept| kept == program));
+}
+
+#[test]
 fn a_coalition_keeps_the_path_its_leader_had_when_it_was_first_read() {
-    // Goal: a leader's path is read once and not at every tick.
+    // Goal: a leader's path is not read at every tick.
     // Method: change the path at the second tick without an exec. Renaming a running
     // executable can change its path while its PID version stays the same.
     let mut mac = Mac::new();
@@ -409,7 +442,6 @@ mod what_started_a_process {
         mac.tick(&[server], vec![exit(&app)]);
         let quitting = mac.starter(&app).map(str::to_owned);
         let retained: Vec<_> = mac.programs.retained_programs().collect();
-        mac.programs.reclaimed();
         let worker = readable(12, SHELL);
         mac.tick(&[server, worker], vec![start(&worker)]);
 
@@ -590,7 +622,7 @@ fn naming_allocates_nothing_after_startup() {
             programs
                 .update_with(
                     &mut running,
-                    &swept,
+                    (&swept, Turn::at(1)),
                     (&events, &identities),
                     &mut dictionary,
                 )

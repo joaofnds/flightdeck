@@ -433,10 +433,10 @@ fn a_recording_names_what_started_each_process_before_and_after_a_reclaim() {
 }
 
 #[test]
-fn a_coalition_is_named_again_after_a_reclaim_gave_its_program_s_number_away() {
+fn a_coalition_keeps_its_name_past_a_reclaim() {
     // Goal: a number the dictionary freed never names a coalition again.
     // Method: name launchd's coalition, which holds only launchd and the kernel, then reclaim
-    // twice with a second and a history that name nothing, which frees every program.
+    // twice with a second and a history that name nothing.
     let (mut collector, _) = Collector::new_with_identity(Timebase::read().unwrap()).unwrap();
     let launchd = coalitions::coalition_of(1).unwrap().unwrap();
     collector.read(&mut Meter::default()).unwrap();
@@ -457,10 +457,10 @@ fn a_coalition_is_named_again_after_a_reclaim_gave_its_program_s_number_away() {
 }
 
 #[test]
-fn a_process_is_named_again_after_a_reclaim_gave_its_program_s_number_away() {
+fn a_process_keeps_its_name_past_a_reclaim() {
     // Goal: a number the dictionary freed never names a process that runs the same program on.
     // Method: read every process until its program is kept, then reclaim twice with a second and a
-    // history that name nothing, which frees all but a few programs, and read them once more.
+    // history that name nothing, and read them once more.
     let own = processes::own_pid().unwrap();
     let (mut collector, _) = Collector::new_with_identity(Timebase::read().unwrap()).unwrap();
     for _read in 0..3 {

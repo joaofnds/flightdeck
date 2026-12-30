@@ -13,7 +13,7 @@ use crate::identity::{
     IdentityObservation, ProcessCreation, ProcessIdentity, ProgramBytes, ProgramReference,
     UsageAvailability,
 };
-use crate::programs::{self, CreationError, ProgramDictionary, split_program};
+use crate::programs::{self, CreationError, ProgramDictionary, Turn, split_program};
 use crate::push_without_growing;
 use crate::tracker::{EVENTS_PER_TICK_MAX, Event, EventCreation, EventIdentity};
 
@@ -70,6 +70,8 @@ struct Leader {
     coalition: u64,
     creation: ProcessCreation,
     program: ProgramReference,
+    /// When a tick reads its path again.
+    turn: Turn,
 }
 
 /// The first process of a coalition, which keeps its place once it is gone.
@@ -128,18 +130,12 @@ impl CoalitionPrograms {
         self.starters.clear();
     }
 
-    /// Forgets the programs named so far but for those `retained_programs` gives, so the next tick
-    /// names each coalition again. A dictionary that reclaims its entries can give their numbers
-    /// to other programs.
-    pub(crate) fn reclaimed(&mut self) {
-        self.leaders.clear();
-    }
-
-    /// The programs a dictionary must keep past its reclaim, since the process that ran one may be
-    /// gone, and nothing names it again.
+    /// The programs a dictionary must keep past its reclaim, since the next tick names a coalition
+    /// by one without reading its path, and the process that ran one may be gone.
     pub(crate) fn retained_programs(&self) -> impl Iterator<Item = u32> + '_ {
-        let programs = self.founders.iter().filter_map(|founder| founder.program);
-        programs.map(ProgramReference::number)
+        let leaders = self.leaders.iter().map(|leader| leader.program);
+        let founders = self.founders.iter().filter_map(|founder| founder.program);
+        leaders.chain(founders).map(ProgramReference::number)
     }
 
     /// The program that started the process of `pid` whose kernel ID is `unique_id`, none for one
@@ -171,12 +167,12 @@ impl CoalitionPrograms {
             .filter_map(|member| Some((member.pid, member.creation?)))
     }
 
-    /// Names the coalitions of the tick that swept `swept` and drained `events` with their
-    /// identities.
+    /// Names the coalitions of the tick that swept `swept` in `turn` and drained `events` with
+    /// their identities.
     pub(crate) fn update_with(
         &mut self,
         calls: &mut impl ProcessCalls,
-        swept: &[IdentityObservation],
+        (swept, turn): (&[IdentityObservation], Turn),
         (events, identities): (&[Event], &[EventIdentity]),
         dictionary: &mut dyn ProgramDictionary,
     ) -> io::Result<()> {
@@ -220,7 +216,7 @@ impl CoalitionPrograms {
         }
         std::mem::swap(&mut self.known, &mut self.known_next);
 
-        self.update_leaders(calls, dictionary);
+        self.update_leaders(calls, turn, dictionary);
         std::mem::swap(&mut self.leaders, &mut self.leaders_next);
         self.update_founders(calls, identities, dictionary);
         std::mem::swap(&mut self.founders, &mut self.founders_next);
@@ -293,10 +289,11 @@ impl CoalitionPrograms {
     }
 
     /// Fills the next leaders from the members, asking for a path only where another process,
-    /// or another program of it, led the coalition in the tick before.
+    /// or another program of it, led the coalition in the tick before, or in the path's `turn`.
     fn update_leaders(
         &mut self,
         calls: &mut impl ProcessCalls,
+        turn: Turn,
         dictionary: &mut dyn ProgramDictionary,
     ) {
         // A process gives its age where macOS gives its creation, and leads only then.
@@ -318,18 +315,21 @@ impl CoalitionPrograms {
             if members.iter().any(|member| member.read) {
                 continue;
             }
-            let program = match leader_of(&self.leaders, coalition) {
-                Some(leader) if leader.creation == creation => Some(leader.program),
+            let named = match leader_of(&self.leaders, coalition) {
+                Some(leader) if leader.creation == creation && leader.turn != turn => {
+                    Some((leader.program, leader.turn))
+                }
                 _ => program_read(calls, (pid, creation), &mut self.scratch, dictionary),
             };
             // One without a program asks again at the next tick.
-            if let Some(program) = program {
+            if let Some((program, turn)) = named {
                 push_without_growing(
                     &mut self.leaders_next,
                     Leader {
                         coalition,
                         creation,
                         program,
+                        turn,
                     },
                 );
             }
@@ -367,7 +367,8 @@ impl CoalitionPrograms {
                     .or_else(|| program_noticed(identities, founder.creation))
                     .or_else(|| {
                         let process = (founder.pid, founder.creation);
-                        program_read(calls, process, &mut self.scratch, dictionary)
+                        let read = program_read(calls, process, &mut self.scratch, dictionary);
+                        read.map(|(program, _)| program)
                     });
             }
             push_without_growing(&mut self.founders_next, founder);
@@ -501,19 +502,19 @@ fn leader_of(leaders: &[Leader], coalition: u64) -> Option<&Leader> {
     index.ok().map(|index| &leaders[index])
 }
 
-/// The program of the process `creation` names at `pid`, none where macOS gives no path, where
-/// another process or program took the pid, or where `dictionary` has no room, and so the
-/// coalition's totals count for no App.
+/// The program of the process `creation` names at `pid` and the turn its path is read again in,
+/// none where macOS gives no path, where another process or program took the pid, or where
+/// `dictionary` has no room, and so the coalition's totals count for no App.
 fn program_read(
     calls: &mut impl ProcessCalls,
     (pid, creation): (i32, ProcessCreation),
     scratch: &mut [u8; 4096],
     dictionary: &mut dyn ProgramDictionary,
-) -> Option<ProgramReference> {
+) -> Option<(ProgramReference, Turn)> {
     let mut program = None;
     if pid == KERNEL_PID {
         dictionary.intern_program(&KERNEL, &mut program).ok()?;
-        return program;
+        return Some((program?, Turn::of(&KERNEL)));
     }
     let length = calls.path(pid, scratch)?;
     // Read after the path, so the path is of the program the sweep met.
@@ -522,8 +523,9 @@ fn program_read(
     }
     let mut bytes = None;
     split_program(&scratch[..length], &mut bytes).ok()?;
-    dictionary.intern_program(&bytes?, &mut program).ok()?;
-    program
+    let bytes = bytes?;
+    dictionary.intern_program(&bytes, &mut program).ok()?;
+    Some((program?, Turn::of(&bytes)))
 }
 
 pub(crate) struct Native;

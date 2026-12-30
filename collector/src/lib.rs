@@ -12,6 +12,7 @@ pub mod descriptors;
 pub mod diagnostics;
 pub mod disks;
 pub mod files;
+mod fnv;
 pub mod footprints;
 pub mod gpu_memory;
 pub mod helpers;

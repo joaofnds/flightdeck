@@ -14,6 +14,9 @@ use super::fixture::process;
 const PID: i32 = 2;
 const SHELL: &[u8] = b"/bin/sh";
 const COMPILER: &[u8] = b"/bin/cc";
+const EDITOR: &[u8] = b"/Applications/Editor.app/Contents/MacOS/Editor";
+const EDITOR_HELPER: &[u8] = b"/Applications/Editor.app/Contents/Helpers/Helper";
+const EDITOR_MOVED: &[u8] = b"/Users/ada/Editor.app/Contents/MacOS/Editor";
 const FIRST: ProcessCreation = ProcessCreation {
     unique_id: 9,
     pid_version: 3,
@@ -78,11 +81,16 @@ struct Mac {
 impl Mac {
     /// A Mac whose one process runs the shell.
     fn new() -> Self {
+        Self::running(SHELL)
+    }
+
+    /// A Mac whose one process runs the program at `path`.
+    fn running(path: &'static [u8]) -> Self {
         Self {
             kernel: Kernel {
                 creation: FIRST,
                 creation_after: None,
-                path: SHELL,
+                path,
                 usage_read: Rc::default(),
                 creations_read: 0,
                 paths_read: 0,
@@ -129,6 +137,26 @@ impl Mac {
         };
         self.dictionary.program(program).0.to_vec()
     }
+
+    /// The path of the App the next sweep counts the process for.
+    fn app(&mut self) -> Vec<u8> {
+        let ProcessIdentity::Measured { program, .. } = self.sweep() else {
+            panic!("the process gave no program");
+        };
+        self.dictionary.program(program).1.unwrap().to_vec()
+    }
+
+    /// Which of the next two minutes' sweeps ask macOS for the path.
+    fn sweeps_that_read_a_path(&mut self) -> Vec<usize> {
+        let mut before = self.kernel.paths_read;
+        let sweeps = (0..120).filter(|_| {
+            self.sweep();
+            let read = self.kernel.paths_read > before;
+            before = self.kernel.paths_read;
+            read
+        });
+        sweeps.collect()
+    }
 }
 
 #[test]
@@ -143,6 +171,53 @@ fn a_program_two_sweeps_read_is_not_read_again() {
     assert_eq!(mac.kernel.paths_read, 2);
     assert_eq!(mac.sweep.diagnostics().measured, 1);
     assert_eq!(mac.sweep.diagnostics().readiness_unavailable, 0);
+}
+
+#[test]
+fn an_app_moved_while_it_runs_goes_by_its_new_path_within_a_minute() {
+    // Goal: a kept program does not name an App by a path it left. Method: keep the program of an
+    // App, move the App, and sweep once a second for a minute.
+    let mut mac = Mac::running(EDITOR);
+    for _ in 0..3 {
+        mac.sweep();
+    }
+    mac.kernel.path = EDITOR_MOVED;
+
+    let app = std::iter::repeat_with(|| mac.app()).take(60).last();
+
+    assert_eq!(app.unwrap(), b"/Users/ada/Editor.app");
+}
+
+#[test]
+fn a_program_is_read_again_once_a_minute() {
+    // Goal: the read that finds a moved App costs one path a minute.
+    // Method: keep a program, and list the sweeps of two minutes that read its path.
+    let mut mac = Mac::running(EDITOR);
+    for _ in 0..3 {
+        mac.sweep();
+    }
+
+    let read = mac.sweeps_that_read_a_path();
+
+    let [first, second] = read[..] else {
+        panic!("{read:?}");
+    };
+    assert_eq!(second - first, 60);
+}
+
+#[test]
+fn the_programs_of_an_app_are_read_again_in_one_sweep() {
+    // Goal: the processes of an App moved while it runs take its new path together.
+    // Method: list the sweeps that read the path of each of two programs of one App.
+    let [editor, helper] = [EDITOR, EDITOR_HELPER].map(|path| {
+        let mut mac = Mac::running(path);
+        for _ in 0..3 {
+            mac.sweep();
+        }
+        mac.sweeps_that_read_a_path()
+    });
+
+    assert_eq!(editor, helper);
 }
 
 #[test]
@@ -237,7 +312,7 @@ fn an_exec_while_the_usage_of_a_kept_process_is_read_has_it_read_again() {
 
 #[test]
 fn a_sweep_told_to_forget_reads_every_program_again() {
-    // Goal: no program is named by a number the dictionary gave to another.
+    // Goal: a dictionary that lasts one tick names every program it meets.
     // Method: keep the shell's program, forget it, and count the paths the next sweep reads.
     let mut mac = Mac::new();
     for _ in 0..3 {
