@@ -10,6 +10,9 @@ pub struct Acquisition {
     pub readiness: Result<(), ReadinessError>,
     pub path: Option<Result<usize, PathError>>,
     pub candidate: bool,
+    /// Whether the process is still the one whose program the caller knows, so that nothing asked
+    /// for its path.
+    pub known: bool,
 }
 
 impl Acquisition {
@@ -20,6 +23,7 @@ impl Acquisition {
         readiness: Err(ReadinessError::NotRead),
         path: None,
         candidate: false,
+        known: false,
     };
 
     pub(super) fn stable_creation(&self) -> Option<ProcessCreation> {
@@ -34,15 +38,25 @@ impl Acquisition {
 }
 
 /// Makes one bounded attempt. The numeric callback always runs, even if identity fails.
-/// The caller retains numeric output independently and owns the 4096-byte path scratch.
+/// The caller retains numeric output independently and owns the 4096-byte path scratch. A caller
+/// that knows the program of the process as `known` identifies it is spared the path.
 pub fn acquire(
     pid: i32,
     include_exited: bool,
+    known: Option<ProcessCreation>,
     scratch: &mut [u8; 4096],
     output: &mut Acquisition,
     numeric: impl FnOnce(),
 ) {
-    acquire_using(&mut Native, pid, include_exited, scratch, output, numeric);
+    acquire_using(
+        &mut Native,
+        pid,
+        include_exited,
+        known,
+        scratch,
+        output,
+        numeric,
+    );
 }
 
 pub(super) trait ReadCalls {
@@ -61,6 +75,7 @@ pub(super) fn acquire_using(
     calls: &mut impl ReadCalls,
     pid: i32,
     include_exited: bool,
+    known: Option<ProcessCreation>,
     scratch: &mut [u8; 4096],
     output: &mut Acquisition,
     numeric: impl FnOnce(),
@@ -75,7 +90,10 @@ pub(super) fn acquire_using(
     }
 
     let mut readiness = None;
-    output.readiness = calls.readiness(pid, &mut readiness);
+    output.known = known.is_some() && known == output.creation_before.ok();
+    if !output.known {
+        output.readiness = calls.readiness(pid, &mut readiness);
+    }
 
     numeric();
     if output.readiness.is_ok() {

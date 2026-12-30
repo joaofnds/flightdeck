@@ -1,5 +1,6 @@
 use super::*;
 mod fixture;
+mod known;
 use crate::identity::ProcessCreation;
 use crate::programs::test_dictionary::TestDictionary;
 use fixture::Harness;
@@ -396,7 +397,7 @@ fn propagates_an_unexpected_numeric_error_without_publishing_a_partial_row() {
         &mut harness.numeric,
         &harness.listing,
         &mut harness.dictionary,
-        |_, _, _| Err(io::Error::from_raw_os_error(22)),
+        |_, _, _, _| Err(io::Error::from_raw_os_error(22)),
     );
 
     assert_eq!(result.unwrap_err().raw_os_error(), Some(22));

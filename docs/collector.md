@@ -306,6 +306,13 @@ the open file's program table (`collector/src/files.rs`). A rejected start event
 a dictionary entry. An App, as the glossary defines it, comes from the outermost `.app` bundle in
 that path.
 
+The sweep reads the path of a process in two ticks and then keeps its program for as long as the
+process keeps its unique ID and PID version, which another program or another process changes
+(`collector/src/programs/sweep.rs`). The second read is there because a path read in the middle of
+an exec can be that of the program before. The sweep reads every path again once a reclaim has
+freed the numbers of programs, about once a minute, so an App moved while it runs goes by its new
+path within that minute.
+
 The writer borrows each name only while reading its length or encoding it in memory.
 File creation, compression and disk writes leave discovery free to use the dictionary.
 When a new file opens, reclaim keeps both the names in use and those interned since
@@ -587,9 +594,9 @@ readings are counters since the process started. It and `proc_pidinfo` together 
 PID version around usage and executable-path acquisition, and each file's process table keeps
 them for every process it names (`collector/src/identity.rs`;
 [recording-format.md](recording-format.md), Identity, written once a file). The unique ID
-distinguishes process creations; the PID version also detects an exec during acquisition. The
-program dictionary binds the verified executable to that observation. Refused or changed
-identity is explicit and is never replaced by a PID-only guess.
+distinguishes process creations; the PID version also detects an exec, during acquisition or
+since the last tick. The program dictionary binds the verified executable to that observation.
+Refused or changed identity is explicit and is never replaced by a PID-only guess.
 
 **sysctl.** macOS's named values about the system, such as `hw.memsize`, `vm.swapusage`,
 `kern.memorystatus_vm_pressure_level` and `kern.maxproc`, which the collector reads for the

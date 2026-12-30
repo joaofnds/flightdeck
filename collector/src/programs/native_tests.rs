@@ -17,12 +17,12 @@ fn acquires_this_process_with_real_numeric_data_without_allocating() {
     let mut scratch = [0; 4096];
     let mut output = Acquisition::EMPTY;
     let mut numeric = None;
-    acquire(pid, false, &mut scratch, &mut output, || {
+    acquire(pid, false, None, &mut scratch, &mut output, || {
         numeric = Some(crate::processes::read(timebase, pid));
     });
 
     let allocations = crate::allocator_count::allocator_calls_in(|| {
-        acquire(pid, false, &mut scratch, &mut output, || {
+        acquire(pid, false, None, &mut scratch, &mut output, || {
             numeric = Some(crate::processes::read(timebase, pid));
         });
     });
@@ -64,7 +64,7 @@ fn identifies_the_parent_of_a_live_and_unreaped_child() {
     let pid = i32::try_from(child.child.id()).unwrap();
 
     let mut alive = Acquisition::EMPTY;
-    acquire(pid, false, &mut [0; 4096], &mut alive, || {});
+    acquire(pid, false, None, &mut [0; 4096], &mut alive, || {});
     child.child.kill().unwrap();
     wait_exited_unreaped(child.child.id());
     let mut exited = super::ExitAcquisition::EMPTY;
@@ -86,7 +86,9 @@ fn reads_owned_child_creation_alive_exited_unreaped_and_reaped() {
     let mut scratch = [0; 4096];
     let mut alive = Acquisition::EMPTY;
     let mut numeric_calls = 0;
-    acquire(pid, false, &mut scratch, &mut alive, || numeric_calls += 1);
+    acquire(pid, false, None, &mut scratch, &mut alive, || {
+        numeric_calls += 1;
+    });
     assert!(alive.candidate);
     assert_eq!(1, numeric_calls);
     child.child.kill().unwrap();
@@ -99,7 +101,9 @@ fn reads_owned_child_creation_alive_exited_unreaped_and_reaped() {
     assert_eq!(alive.creation_before, creation);
     assert_eq!(Err(PathError::Gone(3)), read_path(pid, &mut scratch));
     let mut exited = Acquisition::EMPTY;
-    acquire(pid, true, &mut scratch, &mut exited, || numeric_calls += 1);
+    acquire(pid, true, None, &mut scratch, &mut exited, || {
+        numeric_calls += 1;
+    });
     assert!(!exited.candidate);
     assert_eq!(alive.creation_before, exited.creation_before);
     assert_eq!(alive.creation_before, exited.creation_after);

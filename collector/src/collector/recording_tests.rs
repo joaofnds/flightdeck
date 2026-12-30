@@ -9,7 +9,7 @@ use recording_files::open_file::{
 use recording_files::second::EventKind;
 
 use super::*;
-use crate::identity::{ProcessCreation, ProgramReference};
+use crate::identity::{ProcessCreation, ProcessIdentity, ProgramReference};
 use crate::test_process::OwnedChild;
 use crate::tracker::stream::{self, Blocks};
 
@@ -454,6 +454,52 @@ fn a_coalition_is_named_again_after_a_reclaim_gave_its_program_s_number_away() {
     let programs = collector.programs().unwrap();
     let name = programs.with_program(program, |program| program.executable_name.to_vec());
     assert_eq!(name, b"kernel_task");
+}
+
+#[test]
+fn a_process_is_named_again_after_a_reclaim_gave_its_program_s_number_away() {
+    // Goal: a number the dictionary freed never names a process that runs the same program on.
+    // Method: read every process until its program is kept, then reclaim twice with a second and a
+    // history that name nothing, which frees all but a few programs, and read them once more.
+    let own = processes::own_pid().unwrap();
+    let (mut collector, _) = Collector::new_with_identity(Timebase::read().unwrap()).unwrap();
+    for _read in 0..3 {
+        collector.read(&mut Meter::default()).unwrap();
+    }
+    let before = names_of(&collector);
+    for _reclaim in 0..2 {
+        let history = SecondFill::new(&collector, own);
+        collector
+            .reclaim_programs(&Second::new(), &history)
+            .unwrap();
+    }
+
+    collector.read(&mut Meter::default()).unwrap();
+
+    let after = names_of(&collector);
+    let mut own_names = after.iter().filter(|((pid, _), _)| *pid == own);
+    let executable = std::env::current_exe().unwrap();
+    let own_name = executable.file_name().unwrap().as_encoded_bytes();
+    assert_eq!(own_names.next().unwrap().1, own_name);
+    for (process, name) in &after {
+        let was = before.iter().find(|(earlier, _)| earlier == process);
+        assert!(was.is_none_or(|(_, was)| was == name));
+    }
+}
+
+/// The processes the last read named, by pid and creation, each with its executable's name.
+fn names_of(collector: &Collector) -> Vec<((i32, ProcessCreation), Vec<u8>)> {
+    let programs = collector.programs().unwrap();
+    let observations = collector.identities.observations().iter();
+    let names = observations.filter_map(|observed| {
+        let ProcessIdentity::Measured { creation, program } = observed.identity else {
+            return None;
+        };
+        let name =
+            programs.with_program(program.number(), |program| program.executable_name.to_vec());
+        Some(((observed.pid, creation), name))
+    });
+    names.collect()
 }
 
 fn check_child(decoded: &DecodedFile, (pid, expected): (i32, ProcessCreation), executable: &[u8]) {

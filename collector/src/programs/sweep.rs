@@ -2,8 +2,8 @@ use std::io;
 
 use crate::clock::Timebase;
 use crate::identity::{
-    IdentityAvailability, IdentityObservation, IdentityUnavailable, ProcessIdentity,
-    UsageAvailability,
+    IdentityAvailability, IdentityObservation, IdentityUnavailable, ProcessCreation,
+    ProcessIdentity, ProgramReference, UsageAvailability,
 };
 use crate::processes::{self, Process, Unreadable};
 use crate::programs::ProgramDictionary;
@@ -17,8 +17,23 @@ use availability::failure_reason;
 pub struct Sweep {
     observations: Vec<IdentityObservation>,
     parents: Vec<Option<Parent>>,
+    /// The programs the last sweep named, in order of pid.
+    known: Vec<Known>,
+    /// Those this sweep names, which the next one knows.
+    named: Vec<Known>,
     scratch: [u8; 4096],
     diagnostics: Diagnostics,
+}
+
+/// The program one sweep named a process by.
+#[derive(Clone, Copy)]
+struct Known {
+    pid: i32,
+    creation: ProcessCreation,
+    program: ProgramReference,
+    /// Whether an earlier sweep read a path under the same PID version. A path read in the middle
+    /// of an exec can be that of the program before, and the next sweep reads the right one.
+    read_twice: bool,
 }
 
 #[derive(Default)]
@@ -31,7 +46,7 @@ pub struct Diagnostics {
     pub changed: u64,
     pub invalid: u64,
     pub exhausted: u64,
-    /// Attempts without a readiness witness, including skipped checks after
+    /// Attempts to read a path without a readiness witness, including skipped checks after
     /// an unavailable opening identity. The raw failure distinguishes `NotRead`.
     pub readiness_unavailable: u64,
     /// Each unexpected creation or path syscall, rather than the number of affected PIDs.
@@ -53,6 +68,8 @@ impl Sweep {
         Self {
             observations: Vec::with_capacity(process_limit),
             parents: Vec::with_capacity(process_limit),
+            known: Vec::with_capacity(process_limit),
+            named: Vec::with_capacity(process_limit),
             scratch: [0; 4096],
             diagnostics: Diagnostics::default(),
         }
@@ -82,7 +99,16 @@ impl Sweep {
         pids.dedup();
 
         self.clear();
+        std::mem::swap(&mut self.known, &mut self.named);
+        self.named.clear();
         numeric.clear();
+    }
+
+    /// Has the next sweep read the program of every process, since the dictionary that numbered
+    /// them can give a number to another one.
+    pub(crate) fn forget_programs(&mut self) {
+        self.known.clear();
+        self.named.clear();
     }
 
     /// Reads `pids`, a chunk of those `begin` sorted, each past every pid read since.
@@ -93,9 +119,9 @@ impl Sweep {
         pids: &[i32],
         dictionary: &mut dyn ProgramDictionary,
     ) -> io::Result<()> {
-        self.run_with(numeric, pids, dictionary, |pid, scratch, output| {
+        self.run_with(numeric, pids, dictionary, |pid, known, scratch, output| {
             let mut reading = None;
-            acquire(pid, false, scratch, output, || {
+            acquire(pid, false, known, scratch, output, || {
                 reading = Some(processes::read(timebase, pid));
             });
 
@@ -128,6 +154,7 @@ impl Sweep {
         acquire(
             observation.pid,
             false,
+            None,
             &mut self.scratch,
             &mut acquired,
             reading,
@@ -135,7 +162,7 @@ impl Sweep {
 
         self.diagnostics.readiness_unavailable += u64::from(acquired.readiness.is_err());
         let parent = acquired.parent;
-        self.observe(observation, &mut acquired, dictionary);
+        self.observe(observation, &mut acquired, None, dictionary);
 
         parent
     }
@@ -147,6 +174,7 @@ impl Sweep {
         dictionary: &mut dyn ProgramDictionary,
         mut read: impl FnMut(
             i32,
+            Option<ProcessCreation>,
             &mut [u8; 4096],
             &mut Acquisition,
         ) -> io::Result<Result<Process, Unreadable>>,
@@ -159,9 +187,14 @@ impl Sweep {
             if let Some(last) = self.observations.last() {
                 assert!(last.pid < pid);
             }
+            let last = self.known_of(pid);
+            let kept = last.filter(|last| last.read_twice);
             let mut acquired = Acquisition::EMPTY;
-            let reading = read(pid, &mut self.scratch, &mut acquired)?;
-            self.diagnostics.readiness_unavailable += u64::from(acquired.readiness.is_err());
+            let known = kept.map(|kept| kept.creation);
+            let reading = read(pid, known, &mut self.scratch, &mut acquired)?;
+            if !acquired.known {
+                self.diagnostics.readiness_unavailable += u64::from(acquired.readiness.is_err());
+            }
             let usage = match &reading {
                 Ok(_) => UsageAvailability::Measured,
                 Err(Unreadable::Refused) => UsageAvailability::Refused,
@@ -176,7 +209,9 @@ impl Sweep {
                 ..IdentityObservation::EMPTY
             };
             push_without_growing(&mut self.parents, acquired.parent);
-            self.observe(&mut observation, &mut acquired, dictionary);
+            let kept = kept.filter(|_| acquired.known).map(|kept| kept.program);
+            self.observe(&mut observation, &mut acquired, kept, dictionary);
+            self.name(&observation, last);
             push_without_growing(&mut self.observations, observation);
         }
 
@@ -191,13 +226,43 @@ impl Sweep {
         Ok(())
     }
 
+    /// The program the last sweep named the process of `pid` by.
+    fn known_of(&self, pid: i32) -> Option<Known> {
+        let row = self.known.binary_search_by_key(&pid, |known| known.pid);
+        row.ok().map(|row| self.known[row])
+    }
+
+    /// Has the next sweep know the program of `observation`, which the last one knew as `last`.
+    fn name(&mut self, observation: &IdentityObservation, last: Option<Known>) {
+        let ProcessIdentity::Measured { creation, program } = observation.identity else {
+            return;
+        };
+        let named = Known {
+            pid: observation.pid,
+            creation,
+            program,
+            read_twice: last.is_some_and(|last| last.creation == creation),
+        };
+        push_without_growing(&mut self.named, named);
+    }
+
+    /// Fills `observation` from what was `acquired`, with the program `kept` where the process
+    /// still runs the one the last sweep named.
     fn observe(
         &mut self,
         observation: &mut IdentityObservation,
         acquired: &mut Acquisition,
+        kept: Option<ProgramReference>,
         dictionary: &mut dyn ProgramDictionary,
     ) {
         let creation = acquired.stable_creation();
+        if let (Some(creation), Some(program)) = (creation, kept) {
+            assert!(acquired.known);
+            self.diagnostics.measured += 1;
+            observation.identity = ProcessIdentity::Measured { creation, program };
+            return;
+        }
+
         let mut refusal = None;
         if acquired.candidate {
             assert!(creation.is_some());

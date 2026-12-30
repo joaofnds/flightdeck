@@ -45,6 +45,7 @@ impl Sample {
             acquire(
                 pid,
                 include_exited,
+                None,
                 &mut self.path,
                 &mut self.acquisition,
                 || {

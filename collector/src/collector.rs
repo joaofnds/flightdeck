@@ -464,6 +464,7 @@ impl Collector {
         let founders = self.coalition_programs.retained_programs();
         dictionary.reclaim_with(second, fill, unread.chain(founders));
         self.coalition_programs.reclaimed();
+        self.identities.forget_programs();
         Ok(())
     }
 
@@ -787,7 +788,10 @@ impl Collector {
         } = &mut *tracking;
         let dictionary: &mut dyn ProgramDictionary = match (dictionary, supplied) {
             (Some(names), None) => names,
-            (None, Some(names)) => names,
+            (None, Some(names)) => {
+                self.identities.forget_programs();
+                names
+            }
             _ => unreachable!("a sweep and its notices share exactly one dictionary"),
         };
         meter.measure(Source::Processes, || {
@@ -1099,6 +1103,40 @@ mod tests {
         let program = collector.coalition_program(launchd).unwrap();
         let name = dictionary.program(program.number()).executable_name;
         assert_eq!(name, b"kernel_task");
+    }
+
+    #[test]
+    fn a_process_is_named_in_the_dictionary_lent_for_the_tick() {
+        // Goal: a program kept from one tick to the next is not kept from one dictionary to
+        // another.
+        // Method: lend one dictionary until this process's program is kept, then another that
+        // numbered a program of its own first, and look this process up in it.
+        let mut collector = collector_now();
+        let mut meter = Meter::default();
+        let mut before = FilesDictionary::new();
+        for _tick in 0..3 {
+            collector
+                .read_with_identity(&mut meter, &mut before)
+                .unwrap();
+        }
+        let mut dictionary = FilesDictionary::new();
+        let other = crate::identity::ProgramBytes {
+            executable_name: b"other",
+            app_path: None,
+        };
+        dictionary.intern_program(&other, &mut None).unwrap();
+
+        collector
+            .read_with_identity(&mut meter, &mut dictionary)
+            .unwrap();
+
+        let own = processes::own_pid().unwrap();
+        let mut observations = collector.identities.observations().iter();
+        let observed = observations.find(|observed| observed.pid == own).unwrap();
+        let program = dictionary.program(observed.program().unwrap().number());
+        let executable = std::env::current_exe().unwrap();
+        let name = executable.file_name().unwrap().as_encoded_bytes();
+        assert_eq!(program.executable_name, name);
     }
 
     #[test]

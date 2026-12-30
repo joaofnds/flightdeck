@@ -82,7 +82,15 @@ fn keeps_the_child_creation_across_a_parent_change() {
     };
     let mut output = Acquisition::EMPTY;
 
-    acquire_using(&mut calls, 42, true, &mut [0; 4096], &mut output, || {});
+    acquire_using(
+        &mut calls,
+        42,
+        true,
+        None,
+        &mut [0; 4096],
+        &mut output,
+        || {},
+    );
 
     assert!(output.candidate);
     assert_eq!(None, output.parent);
@@ -112,10 +120,18 @@ fn rejects_a_changed_unique_id_after_the_path_read() {
     let mut output = Acquisition::EMPTY;
     let mut numeric = 0;
 
-    acquire_using(&mut calls, 42, true, &mut scratch, &mut output, || {
-        log.set(log.get() * 10 + 3);
-        numeric = 99;
-    });
+    acquire_using(
+        &mut calls,
+        42,
+        true,
+        None,
+        &mut scratch,
+        &mut output,
+        || {
+            log.set(log.get() * 10 + 3);
+            numeric = 99;
+        },
+    );
 
     assert!(!output.candidate);
     assert_eq!(None, output.parent);
@@ -140,7 +156,7 @@ macro_rules! attempts {
             let mut output = Acquisition::EMPTY;
             let mut numeric = 0;
 
-            acquire_using(&mut calls, 42, true, &mut scratch, &mut output, || {
+            acquire_using(&mut calls, 42, true, None, &mut scratch, &mut output, || {
                 log.set(log.get() * 10 + 3);
                 numeric = 99;
             });
@@ -193,9 +209,17 @@ fn a_missing_first_identity_leaves_only_the_independent_read() {
         ..Acquisition::EMPTY
     };
 
-    acquire_using(&mut calls, 42, true, &mut [0; 4096], &mut output, || {
-        log.set(log.get() * 10 + 3);
-    });
+    acquire_using(
+        &mut calls,
+        42,
+        true,
+        None,
+        &mut [0; 4096],
+        &mut output,
+        || {
+            log.set(log.get() * 10 + 3);
+        },
+    );
 
     assert_eq!(13, log.get());
     assert_eq!(Err(CreationError::Gone(3)), output.creation_before);
@@ -225,9 +249,17 @@ fn acquisition_reuses_only_caller_owned_storage() {
                 path: Ok(3),
                 log: &log,
             };
-            acquire_using(&mut calls, 42, true, &mut scratch, &mut output, || {
-                numeric += 1;
-            });
+            acquire_using(
+                &mut calls,
+                42,
+                true,
+                None,
+                &mut scratch,
+                &mut output,
+                || {
+                    numeric += 1;
+                },
+            );
         }
     });
 
