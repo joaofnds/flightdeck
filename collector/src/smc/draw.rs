@@ -65,7 +65,9 @@ impl Draw {
         } else {
             newest.with_battery_now
         };
-        Some(if watts >= 0.0 { watts } else { total })
+        // A Mac that runs draws something. Between the renewals of the two parts after its adapter
+        // is pulled, neither gives any.
+        Some(if watts > 0.0 { watts } else { total })
     }
 
     /// Keeps what one read found, as a renewal of its own where the total or the adapter's part

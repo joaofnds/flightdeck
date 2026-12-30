@@ -492,6 +492,30 @@ fn reads_a_burst_on_battery_in_the_update_that_brings_it() {
 }
 
 #[test]
+fn reads_the_total_while_neither_part_gives_any_power() {
+    // Goal: a Mac whose adapter is pulled is never recorded as drawing nothing.
+    // Method: hold a full battery beside an adapter that gives 20 W, and then beside none, before
+    // the SMC shows what the battery gives instead.
+    let mut smc = with_power_parts();
+    let full = PowerUpdate {
+        adapter_watts: 20.0,
+        battery_milliwatts: 0,
+        total_watts: 20.0,
+    };
+    power_after(&mut smc, full);
+
+    let power = power_after(
+        &mut smc,
+        PowerUpdate {
+            adapter_watts: 0.0,
+            ..full
+        },
+    );
+
+    assert_eq!(Some(20.0), power);
+}
+
+#[test]
 fn counts_the_battery_as_the_smc_held_it_when_it_updated_the_total() {
     // Goal: a tick that comes after the battery's part changed on its own, between two updates of
     // the total, still reads what the SMC's next total will show.
