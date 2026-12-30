@@ -124,7 +124,8 @@ impl Trial {
                     pid,
                     reaped,
                     listed,
-                } => writeln!(output, "live {pid} {reaped} {listed}")?,
+                    resting,
+                } => writeln!(output, "live {pid} {reaped} {listed} {}", u8::from(resting))?,
                 Children::Pending => writeln!(output, "pending")?,
             }
         }

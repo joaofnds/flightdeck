@@ -101,6 +101,7 @@ fn listing_across(cuts: std::ops::RangeInclusive<usize>, cpu: u64) -> Vec<Sample
                 pid: LISTING,
                 reaped: REAPED,
                 listed: 0,
+                resting: false,
             }
         } else if tick < *cuts.start() {
             Children::Reaped(REAPED)
@@ -109,6 +110,26 @@ fn listing_across(cuts: std::ops::RangeInclusive<usize>, cpu: u64) -> Vec<Sample
         };
     }
     samples
+}
+
+/// Every cut finds the listing at rest, with `last_listed` as its last TIME.
+fn rest(cuts: &mut [Sample], last_listed: u64) {
+    for cut in cuts {
+        cut.children = Children::Live {
+            pid: LISTING,
+            reaped: REAPED,
+            listed: last_listed,
+            resting: true,
+        };
+    }
+}
+
+/// The most CPU of other children that the first burst, between cuts 67 and 68, may hold.
+fn first_burst_children(samples: &[Sample]) -> u64 {
+    let result = trial(samples, 6_600_000_000 + REAPED + 460_000_000);
+    result["bursts"][0]["upper"]["other_children_ns"]
+        .as_u64()
+        .unwrap()
 }
 
 const LISTING: i32 = 42;
@@ -242,6 +263,7 @@ fn the_live_listing_can_prove_failure_without_certifying_a_pass() {
         pid: LISTING,
         reaped: 0,
         listed: 40_000_000,
+        resting: false,
     };
     samples[98].children = Children::Reaped(60_000_000);
 
@@ -289,6 +311,41 @@ fn a_listing_seen_asleep_on_both_sides_of_a_burst_leaves_it_a_pass() {
             "last_cpu_ns": [385_000_000, 395_000_000], "final_ns": 460_000_000,
         }])
     );
+}
+
+#[test]
+fn a_listing_at_rest_through_a_burst_adds_nothing_to_it() {
+    // Goal: the listing sleeps for most of a minute, so a burst then is charged none of its CPU.
+    // Method: no reading but the cuts themselves bounds the listing here.
+    let mut samples = listing_across_two_bursts(460_000_000);
+    rest(&mut samples[66..=68], 0);
+
+    assert_eq!(first_burst_children(&samples), 0);
+}
+
+#[test]
+fn a_listing_may_still_be_finishing_at_the_first_cut_that_finds_it_at_rest() {
+    let mut samples = listing_across_two_bursts(460_000_000);
+    rest(&mut samples[67..=68], 0);
+
+    assert_eq!(first_burst_children(&samples), 460_000_001);
+}
+
+#[test]
+fn a_listing_may_wake_after_the_last_cut_that_finds_it_at_rest() {
+    let mut samples = listing_across_two_bursts(460_000_000);
+    rest(&mut samples[66..=67], 0);
+
+    assert_eq!(first_burst_children(&samples), 460_000_001);
+}
+
+#[test]
+fn a_listing_that_worked_between_two_rests_keeps_its_cpu() {
+    let mut samples = listing_across_two_bursts(460_000_000);
+    rest(&mut samples[60..=67], 0);
+    rest(&mut samples[68..=100], 60_000_000);
+
+    assert_eq!(first_burst_children(&samples), 460_000_001);
 }
 
 #[test]
@@ -436,6 +493,7 @@ fn each_listing_reports_the_cpu_its_own_wait_added() {
             pid: LISTING,
             reaped: REAPED + 400_000_000,
             listed: 0,
+            resting: false,
         };
     }
     for reading in &mut samples[200..] {

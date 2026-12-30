@@ -207,6 +207,12 @@ impl Footprints {
         }
     }
 
+    /// Whether the program sleeps, with its next listing at least `LEAD_NS` away.
+    #[cfg(any(test, feature = "incident-probe"))]
+    pub(crate) fn resting(&self) -> bool {
+        matches!(self.run, Run::Between(_))
+    }
+
     /// The last failure, none once a listing was read after it.
     #[must_use]
     pub fn failed(&self) -> Option<Error> {

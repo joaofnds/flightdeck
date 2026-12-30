@@ -764,8 +764,12 @@ Once a tick the driver also reads the listing through `/bin/ps`, which
 rounds to the nearest hundredth. A reading between two cuts that name the
 same listing bounds its CPU within 5 ms either way at that moment. A
 burst between two equal readings can therefore hide at most 10 ms of a
-listing. The driver ignores a child that has ended, since `ps` gives it a
-time of zero.
+listing. The listing sleeps from the end of one list until the next is due.
+A cut names it at rest until about four seconds before that, and a burst
+between two such cuts, neither of them the first, holds none of its CPU. A copy of
+the listing started by `launchctl submit` had used exactly 0 ns more in its
+resource coalition at each of 169 reads between lists. The driver ignores a
+child that has ended, since `ps` gives it a time of zero.
 
 The upper bound counts all the work that could fall in the window. The
 lower counts only work that must fall inside it. `listings` gives each

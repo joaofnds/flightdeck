@@ -366,6 +366,31 @@ fn the_cpu_trial_names_the_listing_until_it_is_reaped() {
 }
 
 #[test]
+fn the_cpu_trial_finds_a_listing_at_rest_only_until_its_next_list_is_near() {
+    // Goal: no burst is freed of a listing's CPU while the listing may be at work.
+    // Method: the first list is whole at second one, and the next is due 60 seconds after zero.
+    let mut mac = Mac::new();
+    mac.prints(
+        "Processes: 2 total, 2 sleeping\nPID MEM TIME\n9 1G 00:11.00\n3 7M 00:00.20\n",
+        None,
+    );
+    let mut resting = Vec::new();
+
+    for second in 0..60 {
+        mac.refresh(second, &[refused(9)]).unwrap();
+        let children = crate::benchmark::children_at_cut(Some(&mac.footprints)).unwrap();
+        if matches!(
+            children,
+            crate::benchmark::Children::Live { resting: true, .. }
+        ) {
+            resting.push(second);
+        }
+    }
+
+    assert_eq!(resting, Vec::from_iter(1..55));
+}
+
+#[test]
 fn the_cpu_trial_locates_nothing_while_a_stopped_listing_ends() {
     // Goal: a listing told to stop is not named, since it can be reaped at any refresh.
     // Method: let a listing run past its limit and cut before it ends.

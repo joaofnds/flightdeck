@@ -135,6 +135,8 @@ struct Readings<'a> {
     /// The least and the most child CPU known at a time, each growing with it.
     floors: Vec<(u64, u64)>,
     ceilings: Vec<(u64, u64)>,
+    /// From the second to the last cut of each time the listing slept and no other child ran.
+    rests: Vec<(u64, u64)>,
     settled_cuts: usize,
     live_cuts: usize,
     listings: Vec<Listing>,
@@ -156,6 +158,7 @@ impl<'a> Readings<'a> {
             samples,
             floors: Vec::new(),
             ceilings: Vec::new(),
+            rests: Vec::new(),
             settled_cuts: 0,
             live_cuts: 0,
             listings: Vec::new(),
@@ -166,6 +169,7 @@ impl<'a> Readings<'a> {
             readings.add_cuts()?;
             readings.add_listings(totals.listings)?;
             readings.settle()?;
+            readings.rests = rests(samples);
         }
         Ok(readings)
     }
@@ -247,6 +251,12 @@ impl<'a> Readings<'a> {
             .map_or(self.remainder, |&(_, cpu)| cpu)
     }
 
+    fn at_rest(&self, from_ns: u64, to_ns: u64) -> bool {
+        self.rests
+            .iter()
+            .any(|&(from, to)| from <= from_ns && to_ns <= to)
+    }
+
     // External polls may precede the first cut or follow the last. Cover
     // minutes crossing those cuts, including both marker processes.
     fn include_edges(&self, result: &mut Value, from: u64, to: u64, builder: bool) {
@@ -266,6 +276,21 @@ impl<'a> Readings<'a> {
             result["verdict"] = "inconclusive".into();
         }
     }
+}
+
+/// Top uses no CPU while it sleeps, but it may still be finishing its list at the first cut
+/// that finds the list whole. The recorder starts to wait for the next one seconds before it
+/// is due, so the last cut that finds top at rest lies in its sleep.
+fn rests(samples: &[Sample]) -> Vec<(u64, u64)> {
+    let cuts: Vec<_> = samples
+        .iter()
+        .filter(|sample| sample.children != Children::Pending)
+        .collect();
+    cuts.chunk_by(|one, next| one.children == next.children)
+        .filter(|same| matches!(same[0].children, Children::Live { resting: true, .. }))
+        .filter(|same| same.len() > 1)
+        .map(|same| (same[1].end_ns, same[same.len() - 1].end_ns))
+        .collect()
 }
 
 fn report_bursts(
@@ -356,7 +381,11 @@ fn bounds(readings: &Readings<'_>, from_ns: u64, to_ns: u64) -> Bounds {
     let lower = readings
         .children_lower(to_ns)
         .saturating_sub(readings.children_upper(from_ns));
-    let upper = readings.children_upper(to_ns) - readings.children_lower(from_ns);
+    let upper = if readings.at_rest(from_ns, to_ns) {
+        lower
+    } else {
+        readings.children_upper(to_ns) - readings.children_lower(from_ns)
+    };
     Bounds {
         lower: window(inside, lower),
         upper: window(outside, upper),

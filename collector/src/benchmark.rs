@@ -67,10 +67,12 @@ pub enum Children {
     /// Nothing located the children's CPU here.
     Pending,
     /// A listing still runs, beyond the CPU `reaped`. Its last TIME, rounded down, is `listed`.
+    /// One that is `resting` printed a whole list and is seconds from starting its next.
     Live {
         pid: i32,
         reaped: u64,
         listed: u64,
+        resting: bool,
     },
     Reaped(u64),
 }
@@ -94,6 +96,7 @@ pub fn children_at_cut(listing: Option<&crate::footprints::Footprints>) -> io::R
             pid,
             reaped,
             listed: listing.live_ns(),
+            resting: listing.resting(),
         }))
 }
 

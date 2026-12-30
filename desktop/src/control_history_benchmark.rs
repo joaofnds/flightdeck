@@ -163,6 +163,11 @@ fn children_at_cut(words: &mut std::str::SplitAsciiWhitespace<'_>) -> Result<Chi
                 .ok_or("invalid listing pid")?,
             reaped: cpu(words.next())?,
             listed: cpu(words.next())?,
+            resting: match words.next() {
+                Some("0") => false,
+                Some("1") => true,
+                _ => return Err("invalid listing rest".into()),
+            },
         }),
         reaped => Ok(Children::Reaped(cpu(reaped)?)),
     }
