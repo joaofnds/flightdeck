@@ -73,9 +73,8 @@ impl LiveDashboard {
                     .on_click(cx.listener(move |page, _, _, cx| page.updates_choose(one, cx)));
                 group.child(control)
             });
-        let says = "How often the present numbers change. Reading the Mac more often takes more of \
-                    the processor while the window shows, and the recording keeps one reading a \
-                    second either way.";
+        let says = "How often the window updates. Faster updates use more of the processor while \
+                    the window shows. The recording keeps one reading a second either way.";
         settings_section("Window")
             .child(settings_row("updates", "Updates", Some(says.into())).child(group))
     }
