@@ -1,6 +1,6 @@
 use gpui::{
     Bounds, Context, DispatchPhase, Div, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
-    canvas, div, prelude::*, px, relative,
+    Window, canvas, div, prelude::*, px, relative,
 };
 
 use num_traits::ToPrimitive;
@@ -13,6 +13,12 @@ use crate::time_range::{Range, SHORTEST_SECONDS};
 /// How far the pointer may move, across or down, between a press and its release for the two
 /// to be a click rather than a drag.
 pub(crate) const CLICK_TRAVEL_MAX: Pixels = px(3.0);
+
+/// What a press on a chart and its release picked.
+pub(crate) enum DragPick {
+    Second,
+    Range,
+}
 
 impl LiveDashboard {
     /// Starts selecting a stretch on `chart`, from the second under the pointer.
@@ -137,39 +143,47 @@ impl LiveDashboard {
         &mut self,
         chart: &str,
         (plot, event): (Bounds<Pixels>, &MouseUpEvent),
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let second = self.second_under((chart, plot), event.position.x, cx);
 
-        self.drag_end_at(chart, (second, event.position), cx);
+        // The arrow keys go on from what the user just picked: the charts step the second held,
+        // and the page moves the range.
+        match self.drag_end_at(chart, (second, event.position), cx) {
+            Some(DragPick::Second) => self.focus_inspection(window, cx),
+            Some(DragPick::Range) => self.focus_root(window, cx),
+            None => {}
+        }
     }
 
     /// Ends the selection on `chart` at `second`, which the pointer let go at `released_at`, and
     /// shows the stretch it covers. A release that barely moved from the press is a click, which
-    /// pins the reading under the pointer.
+    /// pins the reading under the pointer. Gives what it picked, none where it ended no selection.
     pub(crate) fn drag_end_at(
         &mut self,
         chart: &str,
         (second, released_at): (Option<u64>, gpui::Point<Pixels>),
         cx: &mut Context<Self>,
-    ) {
+    ) -> Option<DragPick> {
         // Every chart is told of a release outside it, so only the chart being dragged ends it.
         if self.drag.as_ref().is_none_or(|drag| drag.chart != chart) {
-            return;
+            return None;
         }
         self.drag_move_at(chart, second, cx);
-        let Some(drag) = self.drag.take() else {
-            return;
-        };
+        let drag = self.drag.take()?;
         cx.notify();
         if !drag.moved && click(drag.pressed_at, released_at) {
             match self.drag_end_hovered(chart) {
                 Some(target) => self.pin_target(target, cx),
                 None => self.pin_second(drag.to, cx),
             }
-        } else if let Some(range) = Range::selection(drag.from, drag.to) {
-            self.select_range(range, cx);
+            return Some(DragPick::Second);
         }
+
+        let range = Range::selection(drag.from, drag.to)?;
+        self.select_range(range, cx);
+        Some(DragPick::Range)
     }
 
     /// The reading the pointer's hover of `chart` shows, which is the exact observation under

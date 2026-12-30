@@ -635,14 +635,14 @@ fn drag_input(
     )
     .on_mouse_up(
         gpui::MouseButton::Left,
-        cx.listener(move |this, event: &gpui::MouseUpEvent, _, cx| {
-            this.drag_end(&up_source, (up_placed.plot(), event), cx);
+        cx.listener(move |this, event: &gpui::MouseUpEvent, window, cx| {
+            this.drag_end(&up_source, (up_placed.plot(), event), window, cx);
         }),
     )
     .on_mouse_up_out(
         gpui::MouseButton::Left,
-        cx.listener(move |this, event: &gpui::MouseUpEvent, _, cx| {
-            this.drag_end(&source, (placed.plot(), event), cx);
+        cx.listener(move |this, event: &gpui::MouseUpEvent, window, cx| {
+            this.drag_end(&source, (placed.plot(), event), window, cx);
         }),
     )
 }

@@ -15,6 +15,7 @@ use crate::live_dashboard::input_tests::close_dashboard_window;
 use crate::live_dashboards::EVERYTHING_ROUTE;
 use crate::live_projection::TableList;
 use crate::live_projection::files_projection::tests::{appender_start, recording_path};
+use crate::time_range::Range;
 
 #[path = "live_files_ahead_tests.rs"]
 mod ahead;
@@ -226,6 +227,48 @@ fn dragging_across_a_chart_shows_that_range(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_click_on_a_chart_gives_the_arrow_keys_and_escape_to_it(cx: &mut TestAppContext) {
+    // Goal: a click holds a second, and the keys go on from there with no other press.
+    // Method: press a control, click the second tick, step back once, let go with Escape, and read
+    // the second held each time.
+    let mut board = Board::open(cx, "board-input-click-keys");
+    board.press("board-lists:Processes");
+    let place = board.at("board-cpu-plot", MORNING + 1);
+
+    board.context.simulate_click(place, Modifiers::none());
+    board.context.run_until_parked();
+    let clicked = held(&board);
+    board.keys("left");
+    let stepped = held(&board);
+    board.keys("escape");
+
+    assert_eq!([clicked, stepped], [Some(MORNING + 1), Some(MORNING)]);
+    assert_eq!(held(&board), None);
+    board.close();
+}
+
+#[gpui::test]
+fn a_drag_across_a_chart_gives_the_arrow_keys_to_the_range(cx: &mut TestAppContext) {
+    // Goal: the arrow keys move the range the user just picked, also after a click on a chart.
+    // Method: click a chart, let the second go, drag over the last seconds, and press the key.
+    let mut board = Board::open(cx, "board-input-drag-keys");
+    let place = board.at("board-cpu-plot", MORNING + 1);
+    board.context.simulate_click(place, Modifiers::none());
+    board.keys("escape");
+    board.drag("board-cpu-plot", MORNING + 1, MORNING + 5);
+
+    board.keys("left");
+
+    let range = board.page.read_with(&board.context, |page, _| page.range);
+    assert_eq!(held(&board), None);
+    assert!(
+        matches!(range, Range::Between { first, .. } if first < MORNING + 1),
+        "{range:?}"
+    );
+    board.close();
+}
+
+#[gpui::test]
 fn a_range_picked_around_a_picked_second_keeps_it(cx: &mut TestAppContext) {
     // Goal: zooming in on a second the user picked still answers for that second.
     // Method: click the second tick, then drag over the first five seconds.
@@ -238,6 +281,11 @@ fn a_range_picked_around_a_picked_second_keeps_it(cx: &mut TestAppContext) {
 
     assert_eq!(board.apps().0, Some(MORNING + 1));
     board.close();
+}
+
+fn held(board: &Board) -> Option<u64> {
+    let page = &board.page;
+    page.read_with(&board.context, |page, _| page.pinned_second())
 }
 
 fn table_names(board: &Board) -> Vec<String> {
