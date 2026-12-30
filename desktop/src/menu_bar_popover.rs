@@ -121,7 +121,7 @@ fn add_lines_up_of(panel: &mut Panel) {
         // Each line was highest in a second of its own.
         sum.extremes = None;
     }
-    panel.lines = vec![sum];
+    panel.lines = vec![sum].into();
     panel.fill = Some(FILL_ALONE);
 }
 

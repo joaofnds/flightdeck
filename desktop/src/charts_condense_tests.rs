@@ -216,7 +216,7 @@ fn summaries(condense: Condense, values: [f32; 10], highs: [f64; 10]) -> Panel {
         })
     };
     whole.extremes = Some(seconds.iter().zip(highs).map(reach).collect());
-    panel.lines = vec![whole];
+    panel.lines = vec![whole].into();
     panel
 }
 

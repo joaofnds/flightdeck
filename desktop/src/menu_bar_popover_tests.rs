@@ -195,7 +195,8 @@ fn a_sum_with_a_part_missing_is_not_known() {
         values: values.to_vec(),
         ..network.lines[0].clone()
     };
-    network.lines = vec![line(&[Some(1.0), Some(2.0)]), line(&[Some(4.0), None])];
+    let lines = vec![line(&[Some(1.0), Some(2.0)]), line(&[Some(4.0), None])];
+    network.lines = lines.into();
     network.reach = None;
 
     add_lines_up(&mut network);

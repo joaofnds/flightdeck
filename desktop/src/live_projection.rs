@@ -234,7 +234,7 @@ fn panel<O: Observations + ?Sized>(
         id: specification.id.clone().into_owned(),
         title: specification.title.clone().into_owned(),
         unit: specification.unit.to_owned(),
-        lines: panel_lines(specification, points),
+        lines: panel_lines(specification, points).into(),
         stack: Some(specification.stack),
         fill: Some(specification.fill),
         help: specification.help.clone(),

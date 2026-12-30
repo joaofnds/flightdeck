@@ -1211,7 +1211,7 @@ mod tests {
             line("unread", [None, None]),
             line("Whole Mac", [Some(20.0), Some(40.0)]),
         ];
-        panel.lines = lines;
+        panel.lines = lines.into();
         panel.board.owners.count = 3;
 
         let summaries = chart_summaries(&panel, panel.window);
@@ -1253,7 +1253,7 @@ mod tests {
             line.values = vec![Some(value); 2];
             line
         };
-        panel.lines = vec![
+        let lines = vec![
             line("zsh", 5.01),
             line("bun", 5.0),
             line("rustc", 20.0),
@@ -1261,6 +1261,7 @@ mod tests {
             line("Rest of the Mac", 2.0),
             line("Whole Mac", 62.0),
         ];
+        panel.lines = lines.into();
         panel.board.owners.count = 3;
 
         let summaries = chart_summaries(&panel, panel.window);
@@ -1290,7 +1291,8 @@ mod tests {
         // Method: two lines without the same one of three readings, then with all of them.
         let summaries = |missed: Option<f32>| {
             let mut panel = clocked_panel(1000, &[Some(1.0), missed, Some(1.0)]);
-            panel.lines.push(panel.lines[0].clone());
+            let line = panel.lines[0].clone();
+            panel.lines.push(line);
             chart_summaries(&panel, panel.window)
         };
 

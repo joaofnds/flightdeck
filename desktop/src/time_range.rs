@@ -904,6 +904,27 @@ mod tests {
     }
 
     #[test]
+    fn zooming_a_copy_of_a_panel_copies_no_line() {
+        // Goal: a page whose range follows the newest second moves every chart each second, without
+        // copying the lines, which are most of a chart over a day of many Apps.
+        // Method: zoom a copy, and see that both hold the same lines in memory until one changes.
+        let panel = history_panel();
+        let mut moved = panel.clone();
+
+        zoom(
+            &mut moved,
+            TimeWindow {
+                first: 1551,
+                span: 450,
+            },
+        );
+
+        assert_eq!(moved.lines.as_ptr(), panel.lines.as_ptr());
+        moved.lines[0].values[0] = None;
+        assert_eq!(panel.lines[0].values[0], Some(1.0));
+    }
+
+    #[test]
     fn zooming_leaves_a_panel_without_a_clock_alone() {
         // Goal: a chart that is not drawn against the clock keeps its own axis.
         // Method: zoom a panel with no window and compare its positions.

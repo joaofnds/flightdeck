@@ -19,7 +19,7 @@ pub struct Panel {
     pub id: String,
     pub title: String,
     pub unit: String,
-    pub lines: Vec<Line>,
+    pub lines: Lines,
     pub stack: Option<bool>,
     pub fill: Option<f32>,
     pub help: Option<String>,
@@ -53,6 +53,58 @@ pub struct Panel {
     /// readings were read.
     #[serde(skip)]
     pub reach: Option<Arc<Self>>,
+}
+
+/// The lines of a chart, which its copies share until one of them changes its own. A range that
+/// follows the newest second copies every chart each second to move it, and the lines of a day of
+/// many Apps are most of a chart.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[cfg_attr(test, derive(serde::Serialize))]
+#[serde(transparent)]
+pub struct Lines(Arc<Vec<Line>>);
+
+impl std::ops::Deref for Lines {
+    type Target = Vec<Line>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Lines {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        Arc::make_mut(&mut self.0)
+    }
+}
+
+impl From<Vec<Line>> for Lines {
+    fn from(lines: Vec<Line>) -> Self {
+        Self(Arc::new(lines))
+    }
+}
+
+impl FromIterator<Line> for Lines {
+    fn from_iter<Each: IntoIterator<Item = Line>>(lines: Each) -> Self {
+        Self::from(lines.into_iter().collect::<Vec<_>>())
+    }
+}
+
+impl<'lines> IntoIterator for &'lines Lines {
+    type Item = &'lines Line;
+    type IntoIter = std::slice::Iter<'lines, Line>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+impl<'lines> IntoIterator for &'lines mut Lines {
+    type Item = &'lines mut Line;
+    type IntoIter = std::slice::IterMut<'lines, Line>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter_mut()
+    }
 }
 
 impl Panel {
