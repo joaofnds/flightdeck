@@ -1,10 +1,12 @@
 //! What a reader decodes one file through: the buffers a file's columns and seconds decode into,
 //! kept from one file to the next.
+use std::cell::LazyCell;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use super::Points;
 use super::apps::{FileOwners, MinuteNames, UnnamedOwners, owners_kept, row_totals};
+use super::open_cache::{OpenDecoded, POINT_BYTES_MAX, allocated, charge};
 use super::question::{Asked, Question, Ranking};
 use super::room::Room;
 use crate::ReadAt;
@@ -143,7 +145,7 @@ impl FileDecoder {
                 if let Ok(owners) = &mut read {
                     owners.share_keys(minute.owners.last().map(Arc::as_ref));
                 }
-                minute.owners_take(ranking, read)?;
+                minute.owners_take(ranking, read.map(Arc::new))?;
             }
         }
         Ok(())
@@ -176,7 +178,7 @@ impl FileDecoder {
                 if let Ok(owners) = &mut read {
                     owners.share_keys(minute.owners.last().map(Arc::as_ref));
                 }
-                minute.owners_take(ranking, read)?;
+                minute.owners_take(ranking, read.map(Arc::new))?;
             }
         }
         Ok(())
@@ -283,61 +285,79 @@ pub(super) struct QuestionRows {
     pub(super) rankings: Vec<Option<Vec<(u32, u64, AppSummary)>>>,
 }
 
-/// The owners each ranking of `asked` asks of the rows `decoded` holds of an open file, grouped
-/// into Apps by `grouping`, which the first read of owners makes. Where the read `folds`, the
-/// owners that did little count together. Who they are changes as the file grows, so its rows are
-/// then read again from the first.
+/// The owners each ranking of `asked` asks of the rows of the open file `open`, grouped into Apps
+/// by `grouping`, which the first read of owners makes. A read reads the rows of the ticks since
+/// one last grouped them alike. Where the read `folds`, the owners that did little count together.
+/// Who they are changes as the file grows, so its rows are then read again from the first.
 pub(super) fn rows_owners(
     grouping: &mut Option<AppGrouping>,
-    decoded: &DecodedFile,
+    open: &mut OpenDecoded,
     (asked, folds): (Asked<'_>, bool),
     retention: (u64, i64),
     (points, left): (&mut Points, &mut usize),
 ) -> Result<(), ReadError> {
-    use super::open_cache::{allocated, charge};
-    // Keep source losses in place. Replace each prior ranking with one
-    // including the append, using the same measure order as the first read.
-    let previous: Vec<_> = points
-        .owners
-        .extract_if(.., |file| file.has_ticks())
-        .collect();
-    let mut previous = previous.iter();
+    // Keep source losses in place, before the rankings, which each cover every tick.
+    points.owners.retain(|file| !file.has_ticks());
     points.charge_open(left)?;
     if asked.questions.is_empty() {
         return Ok(());
     }
+    let (decoded, grouped) = (open.read.file(), &mut open.grouped);
+    let ticks = decoded.seconds.len();
     let grouping = grouping.get_or_insert_with(AppGrouping::new);
     grouping.group(&decoded.tables);
     for question in asked.questions {
-        let owners = UnnamedOwners::new(question, grouping, &decoded.tables);
         let folded = folds && question.folds();
-        let owners = if folded {
-            owners.folded(question, grouping, decoded)
-        } else {
-            owners.named(question, (grouping, &decoded.tables))
-        };
-        for ranking in Question::rankings(question) {
-            let first = points.owners.len();
-            let before = allocated(&points.owners);
-            let kept = previous.next().filter(|_| !folded).map(Arc::as_ref);
-            points.owners_take(ranking, owners.seconds(decoded, ranking, retention, kept))?;
-            charge(left, allocated(&points.owners).strict_sub(before))?;
-            for added in &points.owners[first..] {
-                charge(left, added.kept_bytes())?;
+        // A cutoff through the file changes the indexing of its retained ticks.
+        let grows = !folded && points.places.len() == ticks;
+        let named = LazyCell::new(|| {
+            let owners = UnnamedOwners::new(question, grouping, &decoded.tables);
+            if folded {
+                owners.folded(question, grouping, decoded)
+            } else {
+                owners.named(question, (grouping, &decoded.tables))
             }
+        });
+        for ranking in Question::rankings(question) {
+            let kept = grows.then(|| grouped.take(ranking, ticks)).flatten();
+            let read = match kept {
+                Some(kept) if kept.tick_count() == ticks => Ok(kept.asked_as(ranking)),
+                kept => (named.seconds(decoded, ranking, retention, kept.as_deref())).map(Arc::new),
+            };
+            if grows && let Ok(read) = &read {
+                grouped.keep(Arc::clone(read));
+            }
+            points.owners_charge(ranking, read, left)?;
         }
     }
-    assert!(previous.next().is_none());
+    grouped.trim(POINT_BYTES_MAX);
     Ok(())
 }
 
 impl Points {
+    /// Takes the owners `read` of an open file for `ranking`, and charges their room to `left`.
+    fn owners_charge(
+        &mut self,
+        ranking: Ranking<'_>,
+        read: Result<Arc<FileOwners>, ReadError>,
+        left: &mut usize,
+    ) -> Result<(), ReadError> {
+        let first = self.owners.len();
+        let before = allocated(&self.owners);
+        self.owners_take(ranking, read)?;
+        charge(left, allocated(&self.owners).strict_sub(before))?;
+        for added in &self.owners[first..] {
+            charge(left, added.kept_bytes())?;
+        }
+        Ok(())
+    }
+
     /// A refused column has no reliable member count. Count each affected
     /// tick once for this measure, including ticks sharing a wall second.
     fn owners_take(
         &mut self,
         ranking: Ranking<'_>,
-        read: Result<FileOwners, ReadError>,
+        read: Result<Arc<FileOwners>, ReadError>,
     ) -> Result<(), ReadError> {
         if let Some(result) = owners_kept(read)? {
             self.owners.push(result);

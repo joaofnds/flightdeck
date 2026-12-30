@@ -308,6 +308,12 @@ impl Question {
         self.saved().is_some() && self.saved() == other.saved() && alike
     }
 
+    /// Whether each row counts for the same owner in this as in `other`, whichever measures each
+    /// ranks the owners under.
+    pub(super) fn groups_alike(&self, other: &Self) -> bool {
+        self == other || self.under(other.measures.clone()) == *other
+    }
+
     /// The question that asks the same under `measures` alone.
     pub(super) fn under(&self, measures: Vec<usize>) -> Self {
         assert!(!measures.is_empty());

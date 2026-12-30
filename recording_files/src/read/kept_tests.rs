@@ -6,13 +6,14 @@ use std::path::{Path, PathBuf};
 use model::programs::Program;
 
 use super::apart_tests::{HOUR, HOURS, Page, SURGE_MINUTES, Told, bundles, surge_files, told_page};
+use super::apps::OPEN_ROWS;
 use super::apps_tests::{
     CPU, DISK, MEMORY, MINUTE, MORNING, Ran, program_ran, programs_run, two_apps,
 };
 use super::gaps_tests::column_damaged;
 use super::hours_tests::{hour_built, hour_file};
 use super::retention_tests::retention_saved;
-use super::{By, Question, Reader};
+use super::{By, OpenFilesDecoded, Question, Reader};
 use crate::directory::tests::Scratch;
 use crate::level::Level;
 use crate::lifecycle::harness::{Mac, Process, recording_path, second_at};
@@ -251,6 +252,47 @@ fn a_reader_that_starts_from_another_opens_no_file_it_kept() {
     }
 }
 
+/// What `reader` draws of `page` at `level`, which is what a new one draws, and the rows of
+/// processes it read for it of the file still open.
+fn open_rows_read(reader: &mut Reader, path: &Path, page: Page<'_>, level: Level) -> usize {
+    OPEN_ROWS.set(0);
+    let (told, _) = told_page(reader, path, page, (level, HOURS));
+    let read = OPEN_ROWS.get();
+    assert_eq!(told, told_new(path, page, (level, HOURS)), "{level:?}");
+    read
+}
+
+#[test]
+fn the_readers_of_a_page_read_each_process_of_the_open_minute_once() {
+    // Goal: the minute being recorded, whose file keeps no sums, costs a page one read of each
+    // process a second, however many readers the page has and whatever the page before it drew.
+    // Method: draw two readings of the Apps over half a minute that ran two processes, then draw
+    // them with another reader beside other lines, draw one other reading, and after one more
+    // second draw the first page again, and count the processes each read.
+    const PROCESSES: usize = 2;
+    for level in [Level::Second, Level::TenSeconds, Level::Minute] {
+        let scratch = Scratch::new("kept-open");
+        let path = recording_path(&scratch.0);
+        let mut mac = Mac::booted_at(MORNING);
+        let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+        seconds_recorded(&mut process, &mut mac, 0..30);
+        let (memory, disk) = ([apps(&[CPU, MEMORY])], [apps(&[CPU, DISK])]);
+        let opens = OpenFilesDecoded::default();
+        let (mut reader, mut beside) = (Reader::sharing(&opens), Reader::sharing(&opens));
+
+        let first = open_rows_read(&mut reader, &path, (WIRED, &memory), level);
+        let lines = open_rows_read(&mut beside, &path, (COMPRESSED, &memory), level);
+        let reading = open_rows_read(&mut beside, &path, (COMPRESSED, &disk), level);
+        seconds_recorded(&mut process, &mut mac, 30..31);
+        let back = open_rows_read(&mut reader, &path, (WIRED, &memory), level);
+
+        assert_eq!(first, 2 * 30 * PROCESSES, "{level:?}");
+        assert_eq!(lines, 0, "{level:?}");
+        assert_eq!(reading, 30 * PROCESSES, "{level:?}");
+        assert_eq!(back, 2 * PROCESSES, "{level:?}");
+    }
+}
+
 /// The questions pages ask together, one page's in each.
 fn pages() -> Vec<Vec<Question>> {
     let [steady, surge] = bundles();
@@ -347,4 +389,35 @@ fn a_reader_draws_any_page_of_a_minute_the_retention_period_cuts_as_a_new_one_do
     recorded(&path);
     retention_saved(&path, b"600", MORNING + 18 * MINUTE + 30);
     draws_every_page_alike(&path);
+}
+
+#[test]
+fn a_reader_draws_any_page_of_the_open_minute_after_any_other_as_a_new_one_does() {
+    // Goal: no page counts a process of the minute being recorded for another App than a new read
+    // does, whatever the page before it grouped the processes into.
+    // Method: have one reader draw each pair of pages one after the other, at every two levels, of
+    // a minute Surge left halfway, and compare the second with what a new reader draws.
+    let scratch = Scratch::new("kept-open-pairs");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    let surge_left = SURGE_MINUTES.end * MINUTE;
+    seconds_recorded(&mut process, &mut mac, surge_left - 30..surge_left + 10);
+    let levels = [Level::Second, Level::TenSeconds, Level::Minute];
+    let pages = pages();
+    for level in levels {
+        for asked in &pages {
+            let new = told_new(&path, (WIRED, asked), (level, HOURS));
+            for held in &pages {
+                for level_held in levels {
+                    let mut reader = Reader::new();
+                    told_page(&mut reader, &path, (WIRED, held), (level_held, HOURS));
+
+                    let (after, _) = told_page(&mut reader, &path, (WIRED, asked), (level, HOURS));
+
+                    assert_eq!(after, new, "{level_held:?} {held:?} {level:?} {asked:?}");
+                }
+            }
+        }
+    }
 }

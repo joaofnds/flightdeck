@@ -57,7 +57,7 @@ impl RowOwners {
         let mut readings = Vec::new();
         let first = match previous {
             Some(file) => {
-                assert!(file.holds(ranking));
+                assert!(file.reads_on(ranking));
                 file.rows_before_append(&self.keys, &mut readings)?
             }
             None => 0,

@@ -95,6 +95,7 @@ pub struct RankedOwner {
 /// the same sealed file takes it rather than read the file again. It keeps nothing of an owner in
 /// a point the owner had no member in, so it grows with the owners' readings and not with the
 /// owners times the points, since most of a busy Mac's Apps run in few of its seconds.
+#[derive(Clone)]
 pub(super) struct FileOwners {
     /// What these owners answer, under its measure `measure`.
     question: Arc<Question>,
@@ -168,6 +169,7 @@ impl OwnersTotal {
 }
 
 /// The readings of a file's owners, each owner's oldest first.
+#[derive(Clone)]
 enum FileReadings {
     /// Checked owner rows from a sealed file, indexed by byte range.
     Packed(packed::Rows),
@@ -196,6 +198,7 @@ enum FileReadings {
 const _: () = assert!(size_of::<Observed>().strict_mul(4) < size_of::<AppSummary>());
 
 /// One tick of a file of seconds.
+#[derive(Clone, Copy)]
 struct FileTick {
     /// The index of its second in the file's points.
     point_index: u32,
@@ -226,6 +229,14 @@ impl FileTick {
 impl FileOwners {
     pub(super) fn has_ticks(&self) -> bool {
         matches!(self.readings, FileReadings::Seconds { .. })
+    }
+
+    /// The ticks of an open file these are of.
+    pub(super) fn tick_count(&self) -> usize {
+        let FileReadings::Seconds { ticks, .. } = &self.readings else {
+            unreachable!("only an open file's owners are of ticks");
+        };
+        ticks.len()
     }
 
     /// An append may add programs sorting before the old ones. Reindex the
@@ -556,6 +567,25 @@ impl FileOwners {
             origin: Some(origin.clone()),
             ..self
         }
+    }
+
+    /// Whether a read for `ranking` can read on from these, which an open file's first ticks gave
+    /// for a question that may ask of other measures too.
+    pub(super) fn reads_on(&self, ranking: Ranking<'_>) -> bool {
+        self.measure == ranking.measure && self.question.groups_alike(ranking.question)
+    }
+
+    /// These as the owners `ranking` asks, which it can read on from.
+    pub(super) fn asked_as(self: Arc<Self>, ranking: Ranking<'_>) -> Arc<Self> {
+        assert!(self.reads_on(ranking));
+        if self.holds(ranking) {
+            return self;
+        }
+
+        Arc::new(Self {
+            question: Arc::clone(ranking.question),
+            ..Self::clone(&self)
+        })
     }
 
     /// Whether these are owners `question` asks, under any of its measures.
@@ -1115,10 +1145,10 @@ fn rank_reading(kind: Kind, totals: SpanTotals, summary: &AppSummary) -> Option<
 /// them failed their checks or withheld an owner for longer than a point holds, which adds none
 /// of them to the read, as a chart draws a failed column's seconds as a gap.
 pub(super) fn owners_kept(
-    owners: Result<FileOwners, ReadError>,
+    owners: Result<Arc<FileOwners>, ReadError>,
 ) -> Result<Option<Arc<FileOwners>>, ReadError> {
     match owners {
-        Ok(owners) => Ok(Some(Arc::new(owners))),
+        Ok(owners) => Ok(Some(owners)),
         Err(ReadError::Refused) => Ok(None),
         Err(error) => Err(error),
     }

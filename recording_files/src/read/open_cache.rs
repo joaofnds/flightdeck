@@ -4,6 +4,8 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use super::apps::FileOwners;
+use super::question::Ranking;
 use super::{FileName, Minute, Points, Reader};
 use crate::ReadError;
 use crate::open_file::OpenRead;
@@ -71,6 +73,40 @@ pub(super) struct OpenDecoded {
     pub(super) name: FileName,
     pub(super) inode: Option<u64>,
     pub(super) read: OpenRead,
+    pub(super) grouped: Grouped,
+}
+
+/// The owners reads grouped the first ticks of one open file into, most recently used last. Every
+/// reader of a page ranks the same owners, and so does the page turned to, and a second of a busy
+/// Mac has a thousand rows, so each row is grouped once for all of them.
+#[derive(Default)]
+pub(super) struct Grouped(Vec<Arc<FileOwners>>);
+
+impl Grouped {
+    /// Forgets them, for a file that takes the place of the one they are of.
+    pub(super) fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    /// Takes out those a read for `ranking` reads on from in a file of `ticks` ticks, none where no
+    /// read grouped them alike.
+    pub(super) fn take(&mut self, ranking: Ranking<'_>, ticks: usize) -> Option<Arc<FileOwners>> {
+        let kept = self.0.iter().position(|owners| owners.reads_on(ranking))?;
+        Some(self.0.remove(kept)).filter(|owners| owners.tick_count() <= ticks)
+    }
+
+    pub(super) fn keep(&mut self, owners: Arc<FileOwners>) {
+        self.0.push(owners);
+    }
+
+    /// Lets go of the ones used longest ago until the others take no more than `bytes`.
+    pub(super) fn trim(&mut self, bytes: usize) {
+        let mut left = bytes;
+        let newest = self.0.iter().rev();
+        let kept = newest.take_while(|owners| charge(&mut left, owners.kept_bytes()).is_ok());
+        let past = self.0.len().strict_sub(kept.count());
+        self.0.drain(..past);
+    }
 }
 
 /// The open files decoded last, most recently used last, which the readers of one page share.
@@ -199,6 +235,7 @@ pub(super) fn open_decoder(opens: &mut Vec<OpenDecoded>, name: FileName) -> Open
         name,
         inode: None,
         read,
+        grouped: Grouped::default(),
     }
 }
 
@@ -274,3 +311,7 @@ pub(super) fn selection_bytes(
         .fold(0, usize::strict_add);
     facts.strict_add(questions)
 }
+
+#[cfg(test)]
+#[path = "open_cache_tests.rs"]
+mod tests;

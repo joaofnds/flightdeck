@@ -1339,13 +1339,16 @@ version before it could delete the files of another magic and build them again.
   takes 44 ms for two Apps, 68 ms for eight and 103 ms for sixteen, where whole it took 139 ms. A
   day in one day file, five hour files and the same minutes takes 59, 114 and 176 ms, and whole
   170 ms.
-- **An open file read again.** Each chart reader keeps up to two decoded open files. This
-  covers both runs during a restart. The reader visits cached runs first and reuses the least
-  recently used decoder for another file. Eviction costs a full read the next time that file
-  supplies rows. A run appends only to its newest part, so the reader can reuse the points of
-  earlier parts even after it evicts their rows. Each set of open parts has a 32 MiB allowance
-  for chart points, including App and process group names and readings under every requested
-  measure. Exceeding it fails the whole read with a memory error.
+- **An open file read again.** The readers of a page keep up to two decoded open files together.
+  This covers both runs during a restart. With each file they keep the owners they grouped its
+  ticks into (`Grouped`), since an open file holds no sums and every reader and page ranks the
+  same Apps, so a read reads only the rows of the ticks since the last one that grouped them
+  alike. Those kept take 32 MiB at most, and the ones used longest ago go first. The reader visits
+  cached runs first and reuses the least recently used decoder for another file. Eviction costs a
+  full read the next time that file supplies rows. A run appends only to its newest part, so the
+  reader can reuse the points of earlier parts even after it evicts their rows. Each set of open
+  parts has a 32 MiB allowance for chart points, including App and process group names and
+  readings under every requested measure. Exceeding it fails the whole read with a memory error.
   A matching decoder continues after the last whole second. It starts over if it stopped inside
   a second whose first pieces changed counts and gauges (`OpenFileReader::read_on`). After
   a failed write the collector can shorten a file only to the last whole second, so it cannot

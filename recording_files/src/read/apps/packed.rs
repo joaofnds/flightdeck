@@ -401,6 +401,7 @@ pub(super) fn write(
     Ok(())
 }
 
+#[derive(Clone)]
 pub(super) struct Rows(Box<[u8]>);
 
 impl Rows {

@@ -1936,7 +1936,7 @@ impl Reader {
         file.of_file_append(decoded, &[], offset_ns)?;
         rows_owners(
             &mut self.grouping,
-            decoded,
+            held,
             (points.asked(), folds),
             (points.kept_from, offset_ns),
             (&mut file, left),
@@ -1952,7 +1952,12 @@ impl Reader {
         open: &Directory,
         held: &mut OpenDecoded,
     ) -> Result<Option<(Minute, bool)>, ReadError> {
-        let OpenDecoded { name, inode, read } = held;
+        let OpenDecoded {
+            name,
+            inode,
+            read,
+            grouped,
+        } = held;
         let file = match self.file_opened(open, name) {
             Ok(file) => file,
             // A seal deleted the file after the listing, once it had renamed in the minute file
@@ -1967,6 +1972,7 @@ impl Reader {
         self.opened_generation(*name, opened);
         if inode.replace(opened) != Some(opened) {
             read.restart();
+            grouped.clear();
         }
         let recovered = self.open.read_on(&file, read);
         if let Some(kind) = recovered.unreadable {
