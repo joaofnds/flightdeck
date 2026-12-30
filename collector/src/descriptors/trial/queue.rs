@@ -39,11 +39,19 @@ pub(super) struct Writer {
     worker: Option<JoinHandle<()>>,
     accepted: usize,
     overflow: bool,
+    cut: Option<Cut>,
     saving: bool,
 }
 
+/// Where the next save ends, among the offers the scanner made.
+#[derive(Clone, Copy)]
+struct Cut {
+    end: usize,
+    overflow: bool,
+}
+
 enum Command {
-    Save(ClockReading, usize, bool),
+    Save(ClockReading, Cut),
     Revoke(SyncSender<Result<(), Error>>),
     Stop(ClockReading, SyncSender<Result<(), Error>>),
     Close,
@@ -360,6 +368,7 @@ impl Writer {
             worker: Some(worker),
             accepted: 0,
             overflow: false,
+            cut: None,
             saving: false,
         })
     }
@@ -396,23 +405,40 @@ impl Writer {
     #[cfg(feature = "process-history")]
     pub(super) fn pending(&self) -> bool {
         self.queue.enabled(self.source)
-            && (self.overflow || self.accepted > self.queue.released.load(Ordering::Acquire))
+            && (self.overflow
+                || self.cut.is_some_and(|cut| cut.overflow)
+                || self.accepted > self.queue.released.load(Ordering::Acquire))
     }
 
-    pub(super) fn start_save(&mut self, now: &ClockReading) -> Reply {
-        if self.saving {
+    /// Ends the next save after the ticks offered so far. The save can start later.
+    pub(super) fn cut_save(&mut self) -> Reply {
+        if self.saving || self.cut.is_some() {
             return Err(SaveError::Storage(Error::Busy));
         }
         // A later tick has its own byte budget. Leave it in the queue
         // until the worker has released the requested prefix.
         let sent = self.queue.sent.load(Ordering::Relaxed);
         self.queue.drain_until.store(sent, Ordering::Release);
-        let command = Command::Save(*now, self.accepted, self.overflow);
-        if self.commands.try_send(command).is_err() {
+        self.cut = Some(Cut {
+            end: self.accepted,
+            overflow: std::mem::take(&mut self.overflow),
+        });
+        Ok(())
+    }
+
+    /// Saves up to the cut, which is after the ticks offered so far where none was made.
+    pub(super) fn start_save(&mut self, now: &ClockReading) -> Reply {
+        if self.cut.is_none() {
+            self.cut_save()?;
+        }
+        let Some(cut) = self.cut.take() else {
+            unreachable!("a save was just cut");
+        };
+        if self.commands.try_send(Command::Save(*now, cut)).is_err() {
             self.queue.drain_until.store(usize::MAX, Ordering::Release);
+            self.overflow |= cut.overflow;
             return Err(SaveError::Storage(Error::Storage));
         }
-        self.overflow = false;
         self.saving = true;
         Ok(())
     }
@@ -581,8 +607,8 @@ impl Destination {
             match command {
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) | Ok(Command::Close) => return,
-                Ok(Command::Save(now, end, overflow)) => {
-                    let result = self.run_save(queue, &mut pending, &now, end, overflow);
+                Ok(Command::Save(now, cut)) => {
+                    let result = self.run_save(queue, &mut pending, &now, cut);
                     if matches!(result, Err(SaveError::Storage(Error::PendingDeletion))) {
                         retry = Some(Instant::now());
                     }
@@ -631,8 +657,7 @@ impl Destination {
         queue: &Queue,
         pending: &mut Pending,
         now: &ClockReading,
-        end: usize,
-        overflow: bool,
+        cut: Cut,
     ) -> Reply {
         let source = self.store.source();
         let _saving = queue.saves.begin(|| {
@@ -644,7 +669,7 @@ impl Destination {
                 Err(SaveError::Gap(Gap::Off))
             }
         })?;
-        let result = self.flush(queue, pending, now, end, overflow);
+        let result = self.flush(queue, pending, now, cut);
         pending.discard(self.next);
         self.next = 0;
         result
@@ -655,8 +680,7 @@ impl Destination {
         queue: &Queue,
         pending: &Pending,
         now: &ClockReading,
-        end: usize,
-        overflow: bool,
+        Cut { end, overflow }: Cut,
     ) -> Reply {
         let source = self.store.source();
         if !queue.enabled(source) {

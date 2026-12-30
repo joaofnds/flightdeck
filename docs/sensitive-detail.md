@@ -301,7 +301,9 @@ a gap for the whole tick for that choice.
 The [scale tests](../collector/src/descriptors/trial/queue/tests/scale.rs)
 generate file and socket records for the selected identities in memory.
 
-Both writers can accept a save at the same tick. Within one trial, only
+Both writers can accept a save at the same tick. The recorder has the second
+source mark where its save ends at the minute's boundary and start it a tick
+later, so no second pays for both. Within one trial, only
 one writer at a time builds and publishes a batch and releases its saved
 rows. The other keeps checking permission and expiry while it waits
 and checks again before saving. A caller timeout leaves the original

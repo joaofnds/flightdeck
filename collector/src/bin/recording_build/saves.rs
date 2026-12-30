@@ -1,5 +1,6 @@
 //! Cut both sources before the first tick of the next minute. Each writer
 //! acknowledges independently and already splits a delayed batch by minute.
+//! The second source starts a tick after its cut, so no second pays for both.
 
 use collector::descriptors::{Gap, PendingScans, SaveError, Source};
 use recording_files::retention::ClockReading;
@@ -19,8 +20,11 @@ pub(super) struct Saves<const N: usize> {
 impl<const N: usize> Saves<N> {
     pub(super) fn new(sources: [Source; N], flush_ticks: usize) -> Self {
         assert!((1..=60).contains(&flush_ticks));
+        // Where every tick ends a batch, no tick is free of a save, and a source that waited for
+        // one would publish only every second batch.
+        let free = flush_ticks > 1;
         Self {
-            streams: sources.map(Stream::new),
+            streams: std::array::from_fn(|index| Stream::new(sources[index], free && index > 0)),
             minute: Batch::default(),
             flush_ticks,
             incomplete: false,
@@ -31,15 +35,21 @@ impl<const N: usize> Saves<N> {
         let boundary = self.minute.before(tick, self.flush_ticks);
         for stream in &mut self.streams {
             let source = stream.source;
-            match stream.request(boundary, || scans.poll_save(source)) {
-                Ok(true) if !scans.confirmed().pending(source) => stream.saving = false,
-                Ok(true) => {
-                    if let Err(error) = scans.start_save(now, source) {
-                        self.incomplete |= stream.acknowledge(Err(error)).is_err();
-                    }
+            let turn = match stream.request(boundary, || scans.poll_save(source)) {
+                Ok(Turn::Cut | Turn::Start) if !scans.confirmed().pending(source) => {
+                    stream.saving = Saving::No;
+                    Ok(())
                 }
-                Ok(false) => {}
-                Err(_) => self.incomplete = true,
+                Ok(Turn::Cut) => scans.cut_save(source),
+                Ok(Turn::Start) => scans.start_save(now, source),
+                Ok(Turn::Wait) => Ok(()),
+                Err(_) => {
+                    self.incomplete = true;
+                    Ok(())
+                }
+            };
+            if let Err(error) = turn {
+                self.incomplete |= stream.acknowledge(Err(error)).is_err();
             }
         }
     }
@@ -50,11 +60,12 @@ impl<const N: usize> Saves<N> {
         let mut trial = scans.finish();
         let mut incomplete = self.incomplete;
         for mut stream in self.streams {
-            if stream.saving {
-                incomplete |= stream
-                    .acknowledge(trial.finish_save(stream.source))
-                    .is_err();
-            }
+            let saved = match stream.saving {
+                Saving::No => Ok(()),
+                Saving::Cut => trial.save(now, stream.source),
+                Saving::Started => trial.finish_save(stream.source),
+            };
+            incomplete |= stream.acknowledge(saved).is_err();
             if stream.enabled && trial.pending(stream.source) {
                 incomplete |= stream.acknowledge(trial.save(now, stream.source)).is_err();
             }
@@ -71,17 +82,36 @@ impl<const N: usize> Saves<N> {
 
 struct Stream {
     source: Source,
+    /// Whether it starts a tick after its cut.
+    follows: bool,
     enabled: bool,
-    saving: bool,
+    saving: Saving,
     due: bool,
 }
 
+/// How far a stream's save is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Saving {
+    No,
+    Cut,
+    Started,
+}
+
+/// What a stream does before a tick.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Turn {
+    Wait,
+    Cut,
+    Start,
+}
+
 impl Stream {
-    fn new(source: Source) -> Self {
+    fn new(source: Source, follows: bool) -> Self {
         Self {
             source,
+            follows,
             enabled: true,
-            saving: false,
+            saving: Saving::No,
             due: false,
         }
     }
@@ -92,24 +122,35 @@ impl Stream {
         &mut self,
         boundary: bool,
         poll: impl FnOnce() -> Result<bool, SaveError>,
-    ) -> io::Result<bool> {
+    ) -> io::Result<Turn> {
         self.due |= boundary;
-        if self.saving {
-            match poll() {
-                Ok(false) => return Ok(false),
-                reply => self.acknowledge(reply.map(|_| ()))?,
+        match self.saving {
+            Saving::No => {}
+            Saving::Cut => {
+                self.saving = Saving::Started;
+                return Ok(Turn::Start);
             }
+            Saving::Started => match poll() {
+                Ok(false) => return Ok(Turn::Wait),
+                reply => self.acknowledge(reply.map(|_| ()))?,
+            },
         }
-        if self.enabled && self.due {
-            self.due = false;
-            self.saving = true;
-            return Ok(true);
+        if !self.enabled || !self.due {
+            return Ok(Turn::Wait);
         }
-        Ok(false)
+
+        self.due = false;
+        if self.follows {
+            self.saving = Saving::Cut;
+            Ok(Turn::Cut)
+        } else {
+            self.saving = Saving::Started;
+            Ok(Turn::Start)
+        }
     }
 
     fn acknowledge(&mut self, result: Result<(), SaveError>) -> io::Result<()> {
-        self.saving = false;
+        self.saving = Saving::No;
         if let Err(error) = result {
             eprintln!(
                 "recording_build: {:?} descriptor save: {error:?}",
@@ -193,7 +234,7 @@ mod tests {
         let mut saves = Saves::new([Source::Files], 1);
         saves.before(&mut scans, &now, &tick(5, 5));
         saves.before(&mut scans, &now, &tick(6, 6));
-        assert!(!saves.streams[0].saving);
+        assert_eq!(saves.streams[0].saving, Saving::No);
         saves.finish(scans, &now).unwrap();
     }
 
@@ -222,18 +263,54 @@ mod tests {
     fn a_late_reply_releases_one_deferred_save_without_delaying_the_other_source() {
         // Let two boundaries pass while only files are busy. The first free
         // turn must request the entire deferred prefix, even between boundaries.
-        let mut files = Stream::new(Source::Files);
-        let mut network = Stream::new(Source::Network);
+        let mut files = Stream::new(Source::Files, false);
+        let mut network = Stream::new(Source::Network, false);
         for stream in [&mut files, &mut network] {
-            assert!(stream.request(true, || unreachable!()).unwrap());
+            assert_eq!(
+                stream.request(true, || unreachable!()).unwrap(),
+                Turn::Start
+            );
         }
         for _ in 0..2 {
-            assert!(!files.request(true, || Ok(false)).unwrap());
-            assert!(network.request(true, || Ok(true)).unwrap());
+            assert_eq!(files.request(true, || Ok(false)).unwrap(), Turn::Wait);
+            assert_eq!(network.request(true, || Ok(true)).unwrap(), Turn::Start);
         }
 
-        assert!(files.request(false, || Ok(true)).unwrap());
-        assert!(!files.request(false, || Ok(true)).unwrap());
+        assert_eq!(files.request(false, || Ok(true)).unwrap(), Turn::Start);
+        assert_eq!(files.request(false, || Ok(true)).unwrap(), Turn::Wait);
+    }
+
+    #[test]
+    fn the_second_source_starts_a_tick_after_its_cut() {
+        use Turn::{Cut, Start, Wait};
+        // Goal: no second pays for both saves, and a boundary that passes meanwhile still gets
+        // its own. Method: cut a following source, cross another boundary at its start, and
+        // reply to both saves.
+        let mut network = Stream::new(Source::Network, true);
+
+        let turns = [
+            network.request(true, || unreachable!()).unwrap(),
+            network.request(true, || unreachable!()).unwrap(),
+            network.request(false, || Ok(false)).unwrap(),
+            network.request(false, || Ok(true)).unwrap(),
+            network.request(false, || unreachable!()).unwrap(),
+            network.request(false, || Ok(true)).unwrap(),
+        ];
+
+        assert_eq!(turns, [Cut, Start, Wait, Cut, Start, Wait]);
+    }
+
+    #[test]
+    fn a_save_at_every_tick_starts_both_sources_at_once() {
+        // Goal: a short trial publishes a batch of each source for every tick. Method: end a batch
+        // at two ticks in a row, with every save answered by the next.
+        let sources = [Source::Files, Source::Network];
+
+        let turns = Saves::new(sources, 1)
+            .streams
+            .map(|mut stream| [(); 2].map(|()| stream.request(true, || Ok(true)).unwrap()));
+
+        assert_eq!(turns, [[Turn::Start; 2]; 2]);
     }
 
     #[test]
@@ -243,32 +320,49 @@ mod tests {
             Gap::Missed,
             Gap::Failed(collector::descriptors::Failure::Gone),
         ] {
-            let mut stream = Stream::new(Source::Files);
-            assert!(stream.request(true, || unreachable!()).unwrap());
-            assert!(stream.request(true, || Err(SaveError::Gap(gap))).unwrap());
+            let mut stream = Stream::new(Source::Files, false);
+            assert_eq!(
+                stream.request(true, || unreachable!()).unwrap(),
+                Turn::Start
+            );
+            assert_eq!(
+                stream.request(true, || Err(SaveError::Gap(gap))).unwrap(),
+                Turn::Start
+            );
         }
     }
 
     #[test]
     fn a_revocation_stops_its_source_and_a_full_source_can_retry() {
         // Deliver revocation and overflow as the replies to two outstanding saves.
-        let mut files = Stream::new(Source::Files);
-        let mut network = Stream::new(Source::Network);
-        assert!(files.request(true, || unreachable!()).unwrap());
-        assert!(network.request(true, || unreachable!()).unwrap());
-
-        assert!(
-            !files
-                .request(true, || Err(SaveError::Gap(Gap::Off)))
-                .unwrap()
+        let mut files = Stream::new(Source::Files, false);
+        let mut network = Stream::new(Source::Network, false);
+        assert_eq!(files.request(true, || unreachable!()).unwrap(), Turn::Start);
+        assert_eq!(
+            network.request(true, || unreachable!()).unwrap(),
+            Turn::Start
         );
-        assert!(!files.request(true, || unreachable!()).unwrap());
+
+        assert_eq!(
+            files
+                .request(true, || Err(SaveError::Gap(Gap::Off)))
+                .unwrap(),
+            Turn::Wait
+        );
+        assert_eq!(files.request(true, || unreachable!()).unwrap(), Turn::Wait);
         assert!(
             network
                 .request(false, || Err(SaveError::Gap(Gap::Full)))
                 .is_err()
         );
-        assert!(network.request(true, || unreachable!()).unwrap());
-        assert!(!files.request(true, || unreachable!()).unwrap());
+        assert_eq!(
+            network.request(true, || unreachable!()).unwrap(),
+            Turn::Start
+        );
+        assert_eq!(files.request(true, || unreachable!()).unwrap(), Turn::Wait);
     }
 }
+
+#[cfg(test)]
+#[path = "saves/scanned_tests.rs"]
+mod scanned_tests;

@@ -233,6 +233,12 @@ impl<const N: usize> PendingScans<N> {
         self.trial.revoke(source)
     }
 
+    /// End the next save here and start it later. Later ticks belong to the save after it.
+    pub fn cut_save(&mut self, source: Source) -> Result<(), super::SaveError> {
+        self.maintain();
+        self.trial.writer(source)?.cut_save()
+    }
+
     pub fn start_save(
         &mut self,
         now: &super::ClockReading,

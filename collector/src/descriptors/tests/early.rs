@@ -501,6 +501,39 @@ fn a_stalled_save_cannot_hold_up_the_next_observation() {
 }
 
 #[test]
+fn a_save_that_starts_late_ends_where_it_was_cut() {
+    // Confirm one tick on each side of the cut and start the save only after both.
+    let mut child = Workload::new();
+    let (root, stores) = grants("late-start");
+    let trial = Trial::new(stores, &mut [child.child()]).unwrap();
+    let identity = trial.enrollment()[0].unwrap();
+    let (position, first) = sample_enrolled(trial.enrollment(), 1);
+    let mut early = PendingScans::new(trial, position, 1).unwrap();
+    early.observe(&first).unwrap();
+    early.confirm(position, &first).unwrap();
+
+    early.cut_save(Source::Files).unwrap();
+    let (next, second) = sample_enrolled(early.confirmed().enrollment(), 2);
+    early.observe(&second).unwrap();
+    early.confirm(next, &second).unwrap();
+    early.start_save(&now(), Source::Files).unwrap();
+    let mut trial = early.finish();
+    trial.stop(&now()).unwrap();
+    child.finish();
+    drop(trial);
+
+    let [mut files, _] = reopen(&root);
+    let mut lookup = |position, second: &Second| {
+        let place = place_of(position, second).unwrap();
+        let at = second.tick.continuous_ns;
+        let read = files.lookup_interval(&now(), place, identity, at, |_, _| {});
+        read.map(|_| ())
+    };
+    assert_eq!(lookup(position, &first), Ok(()));
+    assert_eq!(lookup(next, &second), Err(Error::Missing));
+}
+
+#[test]
 fn expiration_while_the_writer_is_full_cannot_reopen_the_queue() {
     // All four two-tick slots await one paused consumer when the grant expires.
     let mut child = Workload::new();

@@ -133,6 +133,83 @@ fn losing_the_only_offer_is_an_overflow_even_with_no_rows_to_save() {
     assert!(!files.pending());
 }
 
+/// The seconds that name the minutes an archive of files holds.
+fn saved_seconds(root: &std::path::Path) -> Vec<u64> {
+    let entries = std::fs::read_dir(root.join("trial-paths")).unwrap();
+    let names = entries.map(|entry| entry.unwrap().file_name().into_string().unwrap());
+    let mut seconds: Vec<_> = names
+        .filter_map(|name| name.parse::<u64>().ok())
+        .map(|time| time / SECOND_NS)
+        .collect();
+    seconds.sort_unstable();
+    seconds
+}
+
+#[test]
+fn a_tick_offered_after_a_cut_waits_for_the_save_after_it() {
+    // Goal: a save that starts late still ends at its cut, so a minute keeps one file. Method:
+    // offer a tick after the cut and before the start, and list the archive after each save.
+    let clock = Arc::new(AtomicU64::new(at(6).continuous_ns));
+    let (root, mut files, _) = waiting_writer("cut-before-start", clock);
+    let offer = |files: &mut Writer, second| {
+        let mut bytes = shared_file();
+        files.offer(&mut [tick(second, 0..bytes.len())], &mut bytes, 0);
+    };
+    offer(&mut files, 2);
+    files.cut_save().unwrap();
+    offer(&mut files, 3);
+
+    files.start_save(&at(6)).unwrap();
+    files.finish_save().unwrap();
+    let first = saved_seconds(&root);
+    files.start_save(&at(6)).unwrap();
+    files.finish_save().unwrap();
+
+    assert_eq!(first, [2]);
+    assert_eq!(saved_seconds(&root), [2, 3]);
+}
+
+#[test]
+fn a_loss_before_a_cut_is_told_by_the_save_it_ends() {
+    // Goal: a save tells of the ticks lost before its cut and of none lost after. Method: lose the
+    // only offer before a cut, take one after it, and save twice.
+    let clock = Arc::new(AtomicU64::new(at(6).continuous_ns));
+    let (_, mut files, _) = waiting_writer("loss-before-cut", clock);
+    let queue = Arc::clone(&files.queue);
+    let busy = queue.slots[0].lock().unwrap();
+    files.offer(&mut [tick(2, 0..0)], &mut Vec::new(), 0);
+    drop(busy);
+    files.cut_save().unwrap();
+    #[cfg(feature = "process-history")]
+    assert!(files.pending());
+    let mut bytes = shared_file();
+    files.offer(&mut [tick(3, 0..bytes.len())], &mut bytes, 0);
+
+    let saves = [(); 2].map(|()| {
+        files.start_save(&at(6)).unwrap();
+        files.finish_save()
+    });
+
+    assert_eq!(saves, [Err(SaveError::Gap(Gap::Full)), Ok(())]);
+}
+
+#[test]
+fn a_second_cut_is_refused_until_the_first_is_saved() {
+    // Goal: no cut can move while its save is owed. Method: cut twice, then once more behind the
+    // save.
+    let clock = Arc::new(AtomicU64::new(at(6).continuous_ns));
+    let (_, mut files, _) = waiting_writer("second-cut", clock);
+    let mut bytes = shared_file();
+    files.offer(&mut [tick(2, 0..bytes.len())], &mut bytes, 0);
+    files.cut_save().unwrap();
+
+    assert_eq!(files.cut_save(), Err(SaveError::Storage(Error::Busy)));
+    files.start_save(&at(6)).unwrap();
+    assert_eq!(files.cut_save(), Err(SaveError::Storage(Error::Busy)));
+    files.finish_save().unwrap();
+    assert_eq!(files.cut_save(), Ok(()));
+}
+
 #[test]
 fn a_reply_timeout_preserves_the_pending_save_its_gap_and_the_next_byte_budget() {
     // Overflow the paused writer, then stall it behind a network save.
