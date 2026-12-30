@@ -13,7 +13,7 @@ use super::{
     Inspection, Listed, LiveDashboard, SEARCHING, UNKNOWN_APP, group_name, note, seconds_text,
 };
 use crate::chart_axes::{
-    LABEL_LINE, TIME_LABEL_TOP, TimeWindow, clock, paint_time_labels, time_ticks,
+    LABEL_LINE, TIME_LABEL_TOP, TimeWindow, clock, paint_time_labels, tick_labels, time_ticks,
 };
 use crate::charts::paint_time_grid;
 use crate::live_board::ink;
@@ -339,7 +339,7 @@ fn result_times(searched: TimeWindow) -> impl IntoElement {
             let ticks = time_ticks(searched, f32::from(bounds.size.width));
             let middle = (bounds.size.height - px(LABEL_LINE)) / 2.0;
             let origin = point(bounds.left(), bounds.top() + middle - px(TIME_LABEL_TOP));
-            paint_time_labels(&ticks, origin, bounds.size.width, window, cx);
+            paint_time_labels(tick_labels(&ticks), origin, bounds.size.width, window, cx);
         },
     )
     .size_full()

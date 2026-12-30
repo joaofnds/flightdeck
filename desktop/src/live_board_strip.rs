@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use super::board_time::{Held, View, followed_length};
 use super::files_chart::FilesError;
 use super::{LiveDashboard, Presence};
-use crate::chart_axes::{TimeWindow, paint_time_labels, time_ticks};
+use crate::chart_axes::{TimeWindow, paint_time_labels, tick_labels, time_ticks};
 use crate::live_board::ink;
 use crate::recording_strip::{GRIP_REACH, Grip, Strip, StripDrag, grip_at, grips, range_place};
 
@@ -661,7 +661,7 @@ fn paint_strip_times(strip: &Strip, band: Bounds<Pixels>, window: &mut Window, c
         x > LABEL_ROOM && x < width - LABEL_ROOM
     });
     let below = point(band.left(), band.bottom() - px(LABEL_RISE));
-    paint_time_labels(&ticks, below, band.size.width, window, cx);
+    paint_time_labels(tick_labels(&ticks), below, band.size.width, window, cx);
 }
 
 /// The areas under `columns`, each a point wide, one for each stretch without a missing part.

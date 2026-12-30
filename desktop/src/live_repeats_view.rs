@@ -14,7 +14,7 @@ use super::board_view::{board_notice, module_heading, swatch_area};
 use super::edit_view::REMOVE_ROOM;
 use crate::chart_axes::{
     TIME_LABEL_TOP, TimeWindow, clock, day_name, interval_text, other_day, paint_time_labels,
-    stretch_text, time_label_width, time_ticks,
+    stretch_text, tick_labels, tick_times, time_label_width, time_ticks,
 };
 use crate::charts;
 use crate::charts::facts::share;
@@ -969,21 +969,12 @@ fn repeats_axis(repeats: &Repeats, span: Span, room: Room) -> Div {
     let line = lines(repeats, span)
         .pop()
         .unwrap_or_else(|| repeats.window.clone());
-    let time = TimeWindow {
-        first: line.start,
-        span: line.end - line.start,
-    };
     let labels = canvas(
         |_, _, _| (),
         move |bounds, (), window, cx| {
-            let width = f32::from(bounds.size.width);
-            let mut ticks = time_ticks(time, width);
-            // The first keeps to the lane, whose edge is the module's.
-            if let Some((share, _)) = ticks.first_mut() {
-                *share = share.max(time_label_width("00:00") / 2.0 / width.max(1.0));
-            }
+            let times = repeats_times(&line, span, f32::from(bounds.size.width));
             let origin = point(bounds.left(), bounds.top() - px(TIME_LABEL_TOP - 2.0));
-            paint_time_labels(&ticks, origin, bounds.size.width, window, cx);
+            paint_time_labels(times, origin, bounds.size.width, window, cx);
         },
     );
     div()
@@ -992,6 +983,24 @@ fn repeats_axis(repeats: &Repeats, span: Span, room: Room) -> Div {
         .pl(px(room.left))
         .pr(px(room.right))
         .child(labels.size_full())
+}
+
+/// The times over the lanes `width` wide of a page that shows `span`, each lane of which is as long
+/// as `line`, and how far along they stand.
+pub(crate) fn repeats_times(line: &Range<u64>, span: Span, width: f32) -> Vec<(f32, String)> {
+    let line = TimeWindow {
+        first: line.start,
+        span: line.end - line.start,
+    };
+    let mut ticks = time_ticks(line, width);
+    // The first keeps to the lane, whose edge is the module's.
+    if let Some((share, _)) = ticks.first_mut() {
+        *share = share.max(time_label_width("00:00") / 2.0 / width.max(1.0));
+    }
+    match span {
+        Span::Day => tick_labels(&ticks),
+        Span::Week => tick_times(&ticks),
+    }
 }
 
 /// The stretch counted over, and since when somebody recorded where that is later.

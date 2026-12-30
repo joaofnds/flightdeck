@@ -108,29 +108,25 @@ const TIME_INTERVALS: [u64; 26] = [
     90 * DAY,
 ];
 
-/// The labels of `ticks` under a plot `width` wide.
-pub(crate) fn time_labels(ticks: &[(f32, u64)], width: f32) -> Vec<(f32, String)> {
-    let mut labels = tick_labels(ticks);
-    labels.retain(|(share, label)| {
-        width * *share + time_label_width(label) / 2.0 <= width + TIME_LABEL_ROOM
-    });
-    labels
-}
-
 pub(crate) fn time_label_width(label: &str) -> f32 {
     let characters = u16::try_from(label.len()).map_or(f32::MAX, f32::from);
     characters * TIME_LABEL_SIZE * TIME_GLYPH_WIDTH
 }
 
+/// Paints `labels`, each at its share of a plot `width` wide, but for those its end would cut.
 pub(crate) fn paint_time_labels(
-    ticks: &[(f32, u64)],
+    labels: Vec<(f32, String)>,
     origin: gpui::Point<Pixels>,
     width: Pixels,
     window: &mut Window,
     cx: &mut App,
 ) {
-    for (fraction, label) in time_labels(ticks, f32::from(width)) {
-        let x = origin.x + width * fraction;
+    let ends = f32::from(width) + TIME_LABEL_ROOM;
+    for (share, label) in labels {
+        if f32::from(width) * share + time_label_width(&label) / 2.0 > ends {
+            continue;
+        }
+        let x = origin.x + width * share;
         paint_label(&label, (point(x, origin.y), width), (window, cx));
     }
 }
@@ -176,6 +172,14 @@ pub fn tick_labels(ticks: &[(f32, u64)]) -> Vec<(f32, String)> {
     let labels = ticks.iter();
     labels
         .map(|&(fraction, second)| (fraction, tick_label(second, interval)))
+        .collect()
+}
+
+/// The time of day at each tick, midnight's as well, for ticks over several days at once.
+pub(crate) fn tick_times(ticks: &[(f32, u64)]) -> Vec<(f32, String)> {
+    let ticks = ticks.iter();
+    ticks
+        .map(|&(share, second)| (share, clock(second, false)))
         .collect()
 }
 

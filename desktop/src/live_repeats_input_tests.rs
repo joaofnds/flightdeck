@@ -13,8 +13,8 @@ use super::super::recordings::{STEADY, SURGE, two_apps};
 use super::super::tests::{SECOND_NS, wall_second, window_from_files_on};
 use super::Board;
 use crate::live_board::{Module, place};
-use crate::live_chart_view::repeats_view::repeats_app_id;
-use crate::live_dashboard::LiveDashboard;
+use crate::live_chart_view::repeats_view::{repeats_app_id, repeats_times};
+use crate::live_dashboard::{LiveDashboard, Span};
 use crate::live_dashboards::{EVERYTHING_ROUTE, REPEATS_ROUTE};
 use crate::live_plot::Look;
 use crate::live_projection::files_projection::tests::{
@@ -309,4 +309,20 @@ fn the_drawer_beside_it_draws_every_graph(cx: &mut TestAppContext) {
     });
     assert_eq!(blank, Vec::<String>::new());
     board.close();
+}
+
+#[test]
+fn the_clock_over_the_days_of_a_week_names_none_of_them() {
+    // Goal: the times over a week's lanes hold for each of its days, while a day that begins the
+    // evening before says where the next one starts. Method: read the times over both.
+    let midnight = crate::chart_axes::day_start(FIRST);
+    let day = crate::live_week::DAY;
+    let named = |start: u64, span: Span| {
+        let times = repeats_times(&(start..start + day), span, 1_000.0);
+        let names = times.into_iter().map(|(_, time)| time);
+        names.filter(|time| !time.contains(':')).count()
+    };
+
+    assert_eq!(named(midnight, Span::Week), 0);
+    assert_eq!(named(midnight - day / 2, Span::Day), 1);
 }
