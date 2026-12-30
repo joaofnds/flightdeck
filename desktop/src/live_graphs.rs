@@ -409,6 +409,13 @@ impl Graph {
         )
     }
 
+    /// The title before anything says what the Mac calls its performance levels, none where it
+    /// names one, so that no title changes once they are read.
+    pub(crate) fn title_unread(&self) -> Option<&str> {
+        let named = LEVEL_WORDS.iter().any(|word| self.title.contains(word));
+        (!named).then_some(self.title.as_str())
+    }
+
     /// The graph's help on such a Mac, whose sentences name its cores in the middle.
     pub(crate) fn help_on(&self, names: Option<[&str; 2]>) -> Option<String> {
         let names = names.unwrap_or(LEVELS_UNNAMED).map(str::to_lowercase);

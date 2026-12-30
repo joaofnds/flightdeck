@@ -127,15 +127,7 @@ impl LiveDashboard {
     pub(super) fn repeats(&self, module: Size<Pixels>, cx: &mut Context<Self>) -> AnyElement {
         let state = &self.board.repeats;
         let shown = state.shown();
-        let notice = match shown {
-            None if state.failed() => Some("The recording could not be read"),
-            None => state.waits_long().then_some("Counting"),
-            Some(repeats) => repeats
-                .recorded
-                .is_empty()
-                .then_some("Nothing recorded yet"),
-        };
-        let notice = notice.map(|text| {
+        let notice = self.repeats_notice().map(|text| {
             let room = module.height - px(TOP + MODULE_PADDING);
             let area = Bounds::new(point(px(0.0), px(TOP)), size(module.width, room));
             board_notice(text, area)
@@ -151,6 +143,20 @@ impl LiveDashboard {
             .children(notice)
             .children(shown.and_then(|repeats| self.repeats_card(repeats)))
             .into_any_element()
+    }
+
+    /// What the module says in place of the times, none where it lists them.
+    pub(crate) fn repeats_notice(&self) -> Option<&'static str> {
+        let state = &self.board.repeats;
+        match state.shown() {
+            None if state.failed() => Some("The recording could not be read"),
+            None => state.waits_long().then_some("Counting"),
+            // It counts whole minutes, so the first of them can go by with every graph live.
+            Some(repeats) => repeats
+                .recorded
+                .is_empty()
+                .then_some("Nothing to count until a whole minute is recorded"),
+        }
     }
 
     fn repeats_heading(
@@ -800,6 +806,7 @@ impl LiveDashboard {
             "open": state.open.map(crate::live_repeats::Kind::word),
             "apart": state.apart.as_ref().map(|(kind, key)| app_name(*kind, key)),
             "failed": state.failed(),
+            "notice": self.repeats_notice(),
             "card": self.repeats_pointed().map(|pointed| match pointed {
                 PointedAt::Unrecorded => serde_json::json!("Nothing was recorded"),
                 PointedAt::Time(time) => repeats_report_time(time),

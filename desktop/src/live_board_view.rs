@@ -250,7 +250,10 @@ impl LiveDashboard {
             Module::Repeats => shell.child(self.repeats(bounds.size, cx)),
             Module::Chart(id) => match self.board_panel(&id) {
                 Some(panel) => shell.children(self.board_chart(panel, bounds.size, cx)),
-                None => shell,
+                // Until the recorder's first readings, there is nothing for a title to open.
+                None => shell.children(self.board_graph(&id).title_unread().map(|title| {
+                    module_heading(title).debug_selector(|| format!("board-title:{id}"))
+                })),
             },
         }
         .children(over)
