@@ -853,7 +853,7 @@ fn process_summary(detail: &Detail, mac: &CardMac) -> Div {
     if let Some(held) = &detail.held {
         let exited = detail.cpu.exited;
         return facts()
-            .children(exited.then(|| fact("Ran", "Exited in this second".into())))
+            .children(exited.then(|| fact("Exited", "In this second".into())))
             .child(cpu)
             .child(on_fastest)
             .child(held.memory_view())
