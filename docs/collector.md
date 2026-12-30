@@ -413,12 +413,13 @@ macOS gives to root alone and totals for no coalition. Without it, `fseventsd` h
 of 48 while Flightdeck named no program that did. A helper installed as root would read it for
 less, but it needs an administrator's password and leaves a part of Flightdeck running as root.
 `/usr/bin/top` already runs as root for any user. Starting it for each listing took 0.35 s of CPU
-per minute on an M5 Pro with some 700 processes (2026-12-29). The collector now asks one child
-for three listings a minute apart. This shares the cost of startup and bounds the drift from
-sleeping a minute after printing each listing. At shutdown the collector stops the child and
-waits briefly for its CPU total. If that total is missing, it cannot report the listing cost
-or subtract it to find the builder cost. A forced kill can leave the child running until it
-finishes its three listings. The collector otherwise starts only the builder of hour and day
+per minute on an M5 Pro with some 700 processes (2026-12-29). The collector now starts one
+child for the whole run, which lists again each minute, so a run pays for one startup. Top sleeps
+a minute after it prints, so the collector counts each wait from the listing before it, and the
+drift never adds up. At shutdown the collector stops the child and waits briefly for its CPU
+total. If that total is missing, it cannot report the listing cost or subtract it to find the
+builder cost. A child whose collector was killed ends within about a minute, when it prints a
+listing nobody can read. The collector otherwise starts only the builder of hour and day
 files, from the seal thread, and the marker children at a run's start and end.
 
 **Sleep until a deadline or an event, and never poll.** Waiting in `kevent` on a timer and the

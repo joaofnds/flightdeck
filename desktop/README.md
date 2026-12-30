@@ -752,9 +752,9 @@ helper over those intervals.
 
 Each CPU bound includes `other_children_ns` for the recorder's other
 children. At each cut with no footprint listing running, the recorder
-reads the CPU of children it has waited for (`child_cuts`). A listing
-stays alive for up to two minutes and runs as root, so macOS refuses its
-exact CPU until the recorder reaps it. At a cut during a listing
+reads the CPU of children it has waited for (`child_cuts`). One listing
+program stays alive for the whole run and runs as root, so macOS refuses
+its exact CPU until the recorder reaps it. At a cut while it lives
 (`live_child_cuts`) the recorder names it and adds its own TIME column,
 rounded down to a hundredth of a second, to the total reaped before it.
 Once a tick the driver also reads the listing through `/bin/ps`, which

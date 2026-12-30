@@ -8,12 +8,12 @@ use std::time::Duration;
 use super::{Error, ListingProgram};
 use crate::recording::child::{self, Finished};
 
-/// Limit drift from top sleeping a minute *after* each listing.
 const PATH: &CStr = c"/usr/bin/top";
+/// Zero listings asks for a series without an end, since starting top costs more than a listing.
 const ARGUMENTS: [&CStr; 9] = [
     PATH,
     c"-l",
-    c"3",
+    c"0",
     c"-s",
     c"60",
     c"-o",
@@ -145,7 +145,8 @@ impl Drop for Top {
     }
 }
 
-/// Where the program's standard streams go, and that it takes no other descriptor.
+/// Where the program's standard streams go, that it takes no other descriptor, and that a write
+/// nobody can read ends it, since Rust ignores SIGPIPE and a child inherits that.
 struct Setup {
     actions: *mut c_void,
     attributes: *mut c_void,
@@ -159,6 +160,7 @@ impl Setup {
         };
         let actions = &raw mut setup.actions;
         let attributes = &raw mut setup.attributes;
+        let signals: u32 = 1 << (SIGPIPE - 1);
         // SAFETY: each call after the two that open them takes what they opened. The drop
         // destroys only what was opened.
         unsafe {
@@ -166,7 +168,11 @@ impl Setup {
             opened(posix_spawnattr_init(attributes))?;
             opened(posix_spawnattr_setflags(
                 attributes,
-                POSIX_SPAWN_CLOEXEC_DEFAULT,
+                POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSIGDEF,
+            ))?;
+            opened(posix_spawnattr_setsigdefault(
+                attributes,
+                &raw const signals,
             ))?;
             let nowhere = NOWHERE.as_ptr();
             opened(posix_spawn_file_actions_addopen(
@@ -215,8 +221,10 @@ const F_SETFL: c_int = 4;
 const O_RDONLY: c_int = 0;
 const O_WRONLY: c_int = 1;
 const O_NONBLOCK: c_int = 4;
+const POSIX_SPAWN_SETSIGDEF: c_short = 0x0004;
 const POSIX_SPAWN_CLOEXEC_DEFAULT: c_short = 0x4000;
 const SIGKILL: c_int = 9;
+const SIGPIPE: c_int = 13;
 
 unsafe extern "C" {
     fn fcntl(descriptor: c_int, command: c_int, ...) -> c_int;
@@ -232,6 +240,7 @@ unsafe extern "C" {
     fn posix_spawnattr_init(attributes: *mut *mut c_void) -> c_int;
     fn posix_spawnattr_destroy(attributes: *mut *mut c_void) -> c_int;
     fn posix_spawnattr_setflags(attributes: *mut *mut c_void, flags: c_short) -> c_int;
+    fn posix_spawnattr_setsigdefault(attributes: *mut *mut c_void, signals: *const u32) -> c_int;
     fn posix_spawn_file_actions_init(actions: *mut *mut c_void) -> c_int;
     fn posix_spawn_file_actions_destroy(actions: *mut *mut c_void) -> c_int;
     fn posix_spawn_file_actions_adddup2(
@@ -247,3 +256,6 @@ unsafe extern "C" {
         mode: u16,
     ) -> c_int;
 }
+
+#[cfg(test)]
+mod tests;

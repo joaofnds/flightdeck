@@ -18,6 +18,8 @@ pub struct Footprints {
     run: Run,
     /// Earliest start of the current snapshot, on the continuous clock.
     started_ns: Option<u64>,
+    /// The last time the current snapshot was still unfinished, on the same clock.
+    unfinished_ns: u64,
     output: Box<[u8]>,
     output_length: usize,
     /// Processes seen before the pending snapshot, in order of pid.
@@ -68,7 +70,7 @@ pub enum Error {
     TimeReversed,
 }
 
-/// A program that prints a bounded series of process listings and ends.
+/// A program that prints one process listing after another until it is stopped.
 pub trait ListingProgram {
     fn start(&mut self) -> Result<i32, Error>;
     /// How the program finished, none while it runs.
@@ -116,6 +118,7 @@ impl Footprints {
             program,
             run: Run::Ended,
             started_ns: None,
+            unfinished_ns: 0,
             output: vec![0; HEADING_BYTES_MAX + process_limit * LINE_BYTES_MAX].into_boxed_slice(),
             output_length: 0,
             asked: Vec::with_capacity(process_limit),
@@ -235,6 +238,7 @@ impl Footprints {
             return Ok(());
         }
         self.started_ns = Some(now_ns);
+        self.unfinished_ns = now_ns;
         for _ in 0..DRAIN_READS_MAX {
             if self.program.read(&mut self.output)? == 0 {
                 self.run = Run::Listing(self.program.start()?);
@@ -288,11 +292,11 @@ impl Footprints {
             self.run = Run::Stopping;
             return self.program.stop();
         }
-        self.started_ns = Some(
-            started_ns
-                .checked_add(READ_INTERVAL_NS)
-                .ok_or(Error::TimeReversed)?,
-        );
+        let started_ns = started_ns
+            .checked_add(READ_INTERVAL_NS)
+            .ok_or(Error::TimeReversed)?;
+        self.started_ns = Some(started_ns);
+        self.unfinished_ns = started_ns;
         self.run = Run::Listing(child);
         Ok(())
     }
@@ -340,11 +344,11 @@ impl Footprints {
             }
         })?;
         let Some(cpu_ns) = live else {
-            return if finished.is_some() {
-                Err(Error::Layout)
-            } else {
-                Ok(())
-            };
+            if finished.is_some() {
+                return Err(Error::Layout);
+            }
+            self.unfinished_ns = now_ns;
+            return Ok(());
         };
         if finished.is_none() {
             if cpu_ns < self.live_ns {
@@ -353,6 +357,9 @@ impl Footprints {
             self.live_ns = cpu_ns;
             self.run = Run::Between(child);
         }
+        // Top sleeps from the moment it finishes, so count the next minute from here and a series
+        // of any length stays on time.
+        self.started_ns = Some(self.unfinished_ns);
         std::mem::swap(&mut self.asked, &mut self.held);
         self.failed = None;
         Ok(())

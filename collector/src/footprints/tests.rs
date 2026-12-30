@@ -256,6 +256,93 @@ fn a_delayed_sweep_cannot_claim_an_earlier_listing() {
 }
 
 #[test]
+fn one_program_lists_every_minute_however_far_its_listings_drift() {
+    // Goal: the program's sleep after each listing never adds up to a restart.
+    // Method: finish thirty listings 61 seconds apart, half a minute of drift in all, and refresh
+    // every second.
+    let mut mac = Mac::new();
+    let process = refused(9);
+    mac.prints("", None);
+    mac.refresh(0, &[process]).unwrap();
+    let mut second = 1;
+
+    for listing in 1..=30 {
+        while second < 1 + (listing - 1) * 61 {
+            mac.refresh(second, &[process]).unwrap();
+            second += 1;
+        }
+        mac.program.0.borrow_mut().printed.extend(
+            format!(
+                "Processes: 2 total, 2 sleeping\nPID MEM TIME\n9 {listing}G 00:01.00\n\
+                3 7M 00:{listing:02}.00\n"
+            )
+            .bytes(),
+        );
+        mac.refresh(second, &[process]).unwrap();
+        second += 1;
+        assert_eq!(mac.footprint(&process), Some(listing << 30));
+    }
+
+    assert_eq!((mac.starts(), mac.stops()), (1, 0));
+}
+
+#[test]
+fn a_listing_finished_when_first_looked_for_starts_the_next_wait() {
+    // Goal: a listing no refresh ever found unfinished still moves the wait on by a minute.
+    // Method: finish one listing at the second it is due, refresh past it, and list again.
+    let mut mac = Mac::new();
+    let process = refused(9);
+    let header = HEADING.replace("1 total", "2 total");
+    mac.prints(&format!("{header}9 1G 00:01.00\n3 7M 00:00.20\n"), None);
+    for second in 0..60 {
+        mac.refresh(second, &[process]).unwrap();
+    }
+
+    for (due, listed) in [
+        (60, "9 2G 00:01.00\n3 7M 00:00.30\n"),
+        (120, "9 3G 00:01.00\n3 7M 00:00.40\n"),
+    ] {
+        mac.program
+            .0
+            .borrow_mut()
+            .printed
+            .extend(format!("{header}{listed}").bytes());
+        for second in due..due + 60 {
+            mac.refresh(second, &[process]).unwrap();
+        }
+    }
+
+    assert_eq!(mac.footprint(&process), Some(3 << 30));
+    assert_eq!((mac.starts(), mac.stops()), (1, 0));
+}
+
+#[test]
+fn a_sweep_taken_once_the_program_may_list_again_cannot_claim_its_listing() {
+    // Goal: the wait for the next listing counts from before the last one was finished, since the
+    // program may have finished it at any moment between two refreshes.
+    // Method: find a listing unfinished at one second and finished at the next, then give its pid
+    // to another process a minute after the first of the two.
+    let mut mac = Mac::new();
+    let listed = b"Processes: 2 total, 2 sleeping\nPID MEM TIME\n9 1G 00:01.00\n3 7M 00:00.20\n";
+    mac.prints("", None);
+    for second in 0..4 {
+        mac.refresh(second, &[refused(9)]).unwrap();
+    }
+    mac.program.0.borrow_mut().printed.extend(listed);
+    for second in 4..63 {
+        mac.refresh(second, &[refused(9)]).unwrap();
+    }
+    let successor = refused_as(9, 99, 1);
+
+    mac.refresh(63, &[successor]).unwrap();
+    mac.program.0.borrow_mut().printed.extend(listed);
+    mac.refresh(64, &[successor]).unwrap();
+
+    assert_eq!(mac.footprint(&refused(9)), Some(1 << 30));
+    assert_eq!(mac.footprint(&successor), None);
+}
+
+#[test]
 fn the_cpu_trial_names_the_listing_until_it_is_reaped() {
     // A listing may already have spent CPU that is absent from the reaped total.
     let mut mac = Mac::new();
