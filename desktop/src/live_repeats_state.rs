@@ -5,6 +5,7 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use gpui::{Context, Pixels, Point, ScrollHandle, Task};
+use recording_files::read::Reader;
 
 use super::files_chart::FilesError;
 use super::{LiveDashboard, Presence};
@@ -110,6 +111,9 @@ pub(crate) struct RepeatsState {
     pub(crate) pointed: Option<Pointed>,
     pub(crate) scroll: ScrollHandle,
     week: Week,
+    /// What read the week last, none while it reads and before it first did. It keeps what it
+    /// decoded of the files of the last hours, so the next read opens only those that are new.
+    reader: Option<Reader>,
     counted: Option<Rc<Counted>>,
     /// The seconds the last read was for, and the first of them it had to reach.
     asked: Option<(Range<u64>, u64)>,
@@ -131,6 +135,18 @@ impl RepeatsState {
             told: self.told,
             ..Self::default()
         };
+    }
+
+    /// How many files the week's reader opened since it was made, none before it read.
+    #[cfg(test)]
+    pub(crate) fn files_read(&self) -> Option<u64> {
+        self.reader.as_ref().map(Reader::files_read)
+    }
+
+    /// Where the last minute counted ends, none before any was.
+    #[cfg(test)]
+    pub(crate) fn recorded_end(&self) -> Option<u64> {
+        self.counted.as_ref().map(|counted| counted.recorded_end)
     }
 
     /// What came back over the time the user chose, none before it was counted.
@@ -284,23 +300,30 @@ impl LiveDashboard {
     }
 
     fn repeats_read(&mut self, asked: (Range<u64>, u64), cx: &mut Context<Self>) {
-        let Some((recording, mut reader)) = self.files_reader_beside() else {
+        let Some((recording, reader)) = self.files_reader_beside() else {
             return;
         };
         let state = &mut self.board.repeats;
         state.asked = Some(asked.clone());
+        let mut reader = state.reader.take().unwrap_or(reader);
         let mut week = state.week.clone();
         let worker = cx.background_executor().spawn(async move {
             let (seconds, first) = asked;
             let whole = first == seconds.start;
-            week.read((&mut reader, &recording), seconds, first)?;
-            let counted = count(&week, whole);
-            Ok((week, counted))
+            let read = week.read((&mut reader, &recording), seconds, first);
+            let read = read.map(|()| {
+                let counted = count(&week, whole);
+                (week, counted)
+            });
+            (read, reader)
         });
         let ready = cx.spawn(async move |view, cx| {
-            let read = worker.await;
+            let (read, reader) = worker.await;
             if let Some(view) = view.upgrade() {
-                view.update(cx, |page, cx| page.repeats_ready(read, cx));
+                view.update(cx, |page, cx| {
+                    page.board.repeats.reader = Some(reader);
+                    page.repeats_ready(read, cx);
+                });
             }
         });
         state.reading = Some(Reading {

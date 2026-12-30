@@ -1,5 +1,6 @@
 //! What the page of what keeps coming back shows, and what a press on it does.
-use std::path::PathBuf;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
 
 use gpui::TestAppContext;
 use model::programs::Program;
@@ -9,7 +10,7 @@ use recording_files::second::Second;
 
 use super::super::everything_tests::process;
 use super::super::recordings::{STEADY, SURGE, two_apps};
-use super::super::tests::{SECOND_NS, window_from_files_on};
+use super::super::tests::{SECOND_NS, wall_second, window_from_files_on};
 use super::Board;
 use crate::live_board::{Module, place};
 use crate::live_chart_view::repeats_view::repeats_app_id;
@@ -36,10 +37,20 @@ fn recorded(label: &str) -> PathBuf {
 /// The same Mac, on which `program` names what was busy.
 fn recorded_of(label: &str, program: impl Fn(u32) -> Program<'static> + Copy) -> PathBuf {
     let path = recording_path(label);
-    let recording = Recording::open(&path).unwrap();
-    let mut appender = appender_start(&recording, [1; 16]);
+    record(&path, ([1; 16], 0..MINUTES * 60), program);
+    path
+}
+
+/// Has run `run` record the seconds `ticks` from `FIRST` at `path`.
+fn record(
+    path: &Path,
+    (run, ticks): ([u8; 16], Range<u64>),
+    program: impl Fn(u32) -> Program<'static> + Copy,
+) {
+    let recording = Recording::open(path).unwrap();
+    let mut appender = appender_start(&recording, run);
     let mut second = Second::new();
-    for tick in 0..MINUTES * 60 {
+    for tick in ticks {
         tick_at(&mut second, FIRST + tick, tick);
         let app = match tick / 60 {
             2 | 11 => Some(0),
@@ -78,7 +89,6 @@ fn recorded_of(label: &str, program: impl Fn(u32) -> Program<'static> + Copy) ->
         assert_eq!(appender.append(&second, program), Outcome::Written);
     }
     appender.close();
-    path
 }
 
 fn open(cx: &mut TestAppContext, label: &str) -> Board {
@@ -105,6 +115,39 @@ fn counted(board: &mut Board) {
         board.page.update(&mut board.context, LiveDashboard::tick);
         board.context.run_until_parked();
     }
+}
+
+#[gpui::test]
+fn a_minute_later_it_opens_only_the_files_that_are_new(cx: &mut TestAppContext) {
+    // Goal: an open page costs a minute's files a minute, not those of its whole hour again.
+    // Method: count over twenty minutes, record one more, and see how many files the next count
+    // opens: that of the new minute, and the last of the run before, which could have gone on.
+    let path = recorded("repeats-again");
+    let mut board = open_on(cx, path.clone());
+    let read = |board: &mut Board| {
+        let page = board.page.read_with(&board.context, |page, _| {
+            (
+                page.board.repeats.files_read(),
+                page.board.repeats.recorded_end(),
+            )
+        });
+        (page.0.unwrap(), page.1.unwrap())
+    };
+    let (before, end) = read(&mut board);
+    assert_eq!(end, FIRST + MINUTES * 60);
+
+    let ticks = MINUTES * 60..(MINUTES + 1) * 60 + 5;
+    record(&path, ([2; 16], ticks), two_apps);
+    board.page.update(&mut board.context, |page, _| {
+        let chart = page.files_chart.as_mut().unwrap();
+        chart.window.clock = Box::new(|| wall_second(FIRST + (MINUTES + 1) * 60 + 6));
+    });
+    counted(&mut board);
+
+    let (after, end) = read(&mut board);
+    assert_eq!(end, FIRST + (MINUTES + 1) * 60);
+    assert_eq!(after, before + 2);
+    board.close();
 }
 
 #[gpui::test]
