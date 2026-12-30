@@ -6,9 +6,9 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use super::{FileOwners, FilePoint, FileReadings, OwnersTotal};
+use super::{FileOwners, FilePoint, FileReadings, OwnersTotal, Question};
 use crate::apps::KeyKind;
-use crate::convert::{u32_from_usize, u64_from_usize, usize_from_u64};
+use crate::convert::{u32_from_usize, u64_from_usize, usize_from_u32, usize_from_u64};
 use crate::minute::SpanTotals;
 use crate::read::open_cache::allocated;
 use crate::summary::{APP_SUMMARY_VALUES_MAX, AppSummary, app_summary_decode, app_summary_encode};
@@ -20,6 +20,7 @@ pub(super) type Key = (KeyKind, Vec<u8>);
 #[cfg(test)]
 mod tests;
 
+#[derive(Clone)]
 pub(super) enum Keys {
     Owned(Vec<Key>),
     Shared(Vec<Arc<Key>>),
@@ -137,6 +138,54 @@ impl FileOwners {
             run_part: None,
             origin: file.origin.clone(),
         });
+    }
+
+    /// These as their file answers `question`, which asks what theirs does but for whom it keeps
+    /// apart. None where it keeps one apart whose rows these let go of.
+    pub(in super::super) fn renamed(&self, question: &Arc<Question>) -> Option<Self> {
+        let (starts, readings) = match &self.readings {
+            FileReadings::Packed(rows) => {
+                let mut bytes = Vec::with_capacity(rows.0.len());
+                let mut starts = Vec::with_capacity(self.starts.len());
+                for (key, bounds) in self.keys.iter().zip(self.starts.windows(2)) {
+                    starts.push(u32_from_usize(bytes.len()));
+                    if question.leaves_out(key) {
+                        continue;
+                    }
+                    if self.question.leaves_out(key) {
+                        return None;
+                    }
+                    let own = usize_from_u32(bounds[0])..usize_from_u32(bounds[1]);
+                    bytes.extend_from_slice(&rows.0[own]);
+                }
+                starts.push(u32_from_usize(bytes.len()));
+                (starts, FileReadings::Packed(Rows::new(bytes)))
+            }
+            &FileReadings::Loss {
+                second,
+                tick,
+                losses,
+            } => {
+                let loss = FileReadings::Loss {
+                    second,
+                    tick,
+                    losses,
+                };
+                (self.starts.clone(), loss)
+            }
+            FileReadings::Seconds { .. } | FileReadings::Spans { .. } => return None,
+        };
+        Some(Self {
+            question: Arc::clone(question),
+            measure: self.measure,
+            keys: self.keys.clone(),
+            points: self.points.clone(),
+            starts,
+            readings,
+            whole: Vec::new(),
+            run_part: self.run_part,
+            origin: self.origin.clone(),
+        })
     }
 
     /// Makes one loss of those each measure has in one span. `span_of` gives the start of the span

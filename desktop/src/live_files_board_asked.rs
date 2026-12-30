@@ -128,13 +128,11 @@ impl BoardAsked {
                 height_min: fitted_height_min(units),
             };
             followed.follow(&ranks, (split, seconds), LAYERS_MAX);
-            // A new order leaves the question as it was, so the files are not read again.
-            let mut apart = followed.order.keys();
-            apart.sort();
+            let question = everyone.apart(&followed.order.keys());
             let asked = GraphAsked {
                 split: split.clone(),
                 followed,
-                question: everyone.apart(&apart),
+                question,
             };
             asked_by_graph.insert(graph.id.clone(), asked);
         }

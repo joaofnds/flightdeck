@@ -64,6 +64,8 @@ use threads::{decoded_on_threads, read_threads};
 #[cfg(test)]
 mod alone_tests;
 #[cfg(test)]
+mod apart_tests;
+#[cfg(test)]
 mod apps_tests;
 #[cfg(test)]
 mod between_tests;

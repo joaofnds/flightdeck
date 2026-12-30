@@ -1318,6 +1318,13 @@ version before it could delete the files of another magic and build them again.
   hours or a day draws, and answered over longer spans. So a graph that splits everyone asks twice:
   over longer spans for who read most (`Question::biggest`), and then for the few it draws, with
   the rest as one (`Question::apart`).
+- **A sealed file kept for other owners.** A reader keeps what each minute and hour file of its last
+  read answered, and takes it again where the next read asks the same readings of the same Apps but
+  keeps other owners apart (`Spans::owners_renamed`). It decodes a file again only where one of the
+  owners now apart had rows there that the last question left out, since those rows were let go of.
+  A page that names the Apps it draws changes them as Apps start and stop. Counted on 2026-12-30
+  from twenty hours of one Mac's recording, a page of the last hour at ten-second spans decodes
+  28,386 minute files where each change reads the hour again, and 5,924 so.
 - **An open file read again.** Each chart reader keeps up to two decoded open files. This
   covers both runs during a restart. The reader visits cached runs first and reuses the least
   recently used decoder for another file. Eviction costs a full read the next time that file

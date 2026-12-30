@@ -89,7 +89,7 @@ enum Apart {
     Everyone,
     /// Those that read a share of what everyone did that a ranking could tell from none.
     Biggest,
-    /// Those of these keys.
+    /// Those of these keys, which are in order.
     Named(Vec<(KeyKind, Vec<u8>)>),
 }
 
@@ -206,11 +206,14 @@ impl Question {
     /// `KeyKind::Ungrouped`, for a chart that draws no more. Over the spans of a long range an
     /// answer of every process passes what a read may keep. Where the files keep the sums that
     /// answer it, the others of a span longer than a second are in what everyone read alone, so a
-    /// ranking leaves them out.
+    /// ranking leaves them out. The order of `owners` makes no other question, so a new one costs a
+    /// reader no file it kept.
     #[must_use]
     pub fn apart(self, owners: &[(KeyKind, Vec<u8>)]) -> Self {
+        let mut named = owners.to_vec();
+        named.sort_unstable();
         Self {
-            apart: Apart::Named(owners.to_vec()),
+            apart: Apart::Named(named),
             ..self
         }
     }
@@ -289,7 +292,12 @@ impl Question {
 
     /// Whether it adds the owner of key `key` to the others.
     pub(super) fn leaves_out(&self, key: &(KeyKind, Vec<u8>)) -> bool {
-        matches!(&self.apart, Apart::Named(apart) if !apart.contains(key))
+        matches!(&self.apart, Apart::Named(apart) if apart.binary_search(key).is_err())
+    }
+
+    /// Whether the sums a file keeps answer both this and `other`, whomever each keeps apart.
+    pub(super) fn shares_sums(&self, other: &Self) -> bool {
+        self.saved().is_some() && self.saved() == other.saved() && self.measures == other.measures
     }
 
     /// Whether it asks for the biggest owners alone.

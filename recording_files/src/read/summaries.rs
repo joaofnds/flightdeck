@@ -136,6 +136,30 @@ impl Spans {
         }
     }
 
+    /// The owners of these as their file answers `asked`, which asks something else than these
+    /// do. None where only reading the file again tells, as where a question keeps an owner apart
+    /// whose rows these let go of.
+    fn owners_renamed(&self, asked: Asked<'_>) -> Option<Vec<Arc<FileOwners>>> {
+        if self.lines != asked.lines || self.questions.len() != asked.questions.len() {
+            return None;
+        }
+        let questions = self.questions.iter().zip(asked.questions);
+        let renamed = |(held, question): (&Arc<Question>, &Arc<Question>)| {
+            held == question || question.shares_sums(held)
+        };
+        if !questions.clone().all(renamed) {
+            return None;
+        }
+        let owners = self.owners.iter().map(|owners| {
+            let (held, question) = questions.clone().find(|(held, _)| owners.answers(held))?;
+            if held == question {
+                return Some(Arc::clone(owners));
+            }
+            owners.renamed(question).map(Arc::new)
+        });
+        owners.collect()
+    }
+
     /// Takes in the spans, gaps and facts of `file`, the spans of the lines of these that a
     /// sealed file gave.
     fn take(&mut self, file: &Self) -> Result<(), ReadError> {
@@ -1063,14 +1087,34 @@ impl Reader {
         asked: Asked<'_>,
         name: FileName,
     ) -> Option<SummarizedFile> {
-        let kept = self.summarized.iter().position(|file| {
+        self.summarized_take(asked, |file| {
             file.stands(listing, plan, name)
                 && file.spans.level <= plan.level()
-                && file.spans.asked() == asked
                 && file.apps_reach(plan)
                 && (file.spans.rows.is_empty() || file.rows_reach(plan))
+        })
+    }
+
+    /// The file the last read kept that `stands` finds, as it answers `asked`. None where it
+    /// cannot, and then the read that decodes it again still finds the rows it kept.
+    fn summarized_take(
+        &mut self,
+        asked: Asked<'_>,
+        stands: impl Fn(&SummarizedFile) -> bool,
+    ) -> Option<SummarizedFile> {
+        let mut files = self.summarized.iter();
+        if let Some(kept) = files.position(|file| stands(file) && file.spans.asked() == asked) {
+            return Some(self.summarized.swap_remove(kept));
+        }
+        let mut files = self.summarized.iter().enumerate();
+        let (kept, owners) = files.find_map(|(index, file)| {
+            let renamed = stands(file).then(|| file.spans.owners_renamed(asked))?;
+            Some((index, renamed?))
         })?;
-        Some(self.summarized.swap_remove(kept))
+        let mut file = self.summarized.swap_remove(kept);
+        file.spans.questions = asked.questions.to_vec();
+        file.spans.owners = owners;
+        Some(file)
     }
 }
 

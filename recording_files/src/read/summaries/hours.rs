@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 
 use super::{
-    Asked, Coverage, Decoding, FileDecoder, FileOwners, Listed, Plan, Reader, Spans,
+    Asked, Coverage, DayListing, Decoding, FileDecoder, FileOwners, Listed, Plan, Reader, Spans,
     SummarizedFile, SummaryRead,
 };
 use crate::ReadError;
@@ -103,12 +103,10 @@ impl SummarizedFile {
 
     /// Whether this is what `minutes`, those of one hour that the listing holds, add up to for a
     /// read of the plan, which leaves out what it does not ask of any more.
-    fn stands_for(&self, listed: Listed<'_>, minutes: &[FileName]) -> bool {
-        let (listing, plan, asked) = listed;
+    fn stands_for(&self, (listing, plan): (&DayListing<'_>, &Plan), minutes: &[FileName]) -> bool {
         let coverage = &self.coverage;
         self.stands(listing, plan, self.name)
             && self.spans.level <= plan.level()
-            && self.spans.asked() == asked
             && (self.spans.rows.is_empty() || self.rows_reach(plan))
             && minutes.iter().all(|minute| {
                 let source = |(name, _): &(FileName, u64)| name == minute;
@@ -124,11 +122,10 @@ impl Reader {
         listed: Listed<'_>,
         minutes: &[FileName],
     ) -> Option<SummarizedFile> {
-        let kept = self
-            .summarized
-            .iter()
-            .position(|file| file.coverage.inode.is_none() && file.stands_for(listed, minutes))?;
-        Some(self.summarized.swap_remove(kept))
+        let (listing, plan, asked) = listed;
+        self.summarized_take(asked, |file| {
+            file.coverage.inode.is_none() && file.stands_for((listing, plan), minutes)
+        })
     }
 }
 
