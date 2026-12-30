@@ -706,19 +706,25 @@ mod tests {
         }
 
         fn until_progress(&self, reason: Reason, seconds: u64) -> Progress {
-            let deadline = Instant::now() + Duration::from_secs(seconds);
+            let started = Instant::now();
+            let deadline = started + Duration::from_secs(seconds);
+            let mut last = None;
             for _ in 0..512 {
-                let Some(line) = self.line(deadline.saturating_duration_since(Instant::now()))
-                else {
-                    break;
-                };
+                // The message says whether the process ended or was only late.
+                let line = self
+                    .lines
+                    .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                    .unwrap_or_else(|end| {
+                        panic!("no {reason:?} in {:?}, {end}: {last:?}", started.elapsed())
+                    });
                 if let Some(report) = Progress::parse(&line)
                     && report.reason == reason
                 {
                     return report;
                 }
+                last = Some(line);
             }
-            panic!("did not see {reason:?} within {seconds} s");
+            panic!("no {reason:?} in 512 lines: {last:?}");
         }
 
         /// The next line the process writes within `limit`, or `None` where none came, since the
