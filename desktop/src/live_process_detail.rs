@@ -860,10 +860,10 @@ fn process_summary(detail: &Detail, mac: &CardMac) -> Div {
             .children(process_summary_used(detail));
     }
 
-    let ran = process_summary_ran(detail);
+    let seen = process_summary_seen(detail);
     let time = process_summary_time(detail);
     facts()
-        .child(fact("Ran", ran.clone()).debug_selector(move || format!("process-ran:{ran}")))
+        .child(fact("Seen", seen.clone()).debug_selector(move || format!("process-seen:{seen}")))
         .child(cpu)
         .child(
             fact("CPU time", time.clone()).debug_selector(move || format!("process-time:{time}")),
@@ -948,26 +948,27 @@ fn process_summary_on_fastest(detail: &Detail) -> Option<String> {
     Some(format!("{percent} of its CPU time"))
 }
 
-/// When the process ran, as far as its samples and its exit say.
-fn process_summary_ran(detail: &Detail) -> String {
+/// The first and last second of the stretch searched whose reading had the process, which says
+/// nothing of how long it ran before or after, and whether it exited.
+fn process_summary_seen(detail: &Detail) -> String {
     let exited = detail.cpu.exited;
     let Some(seconds) = &detail.observed.seconds else {
         return if exited {
-            "Too short for a reading, then exited".into()
+            "Only as it exited".into()
         } else {
             "–".into()
         };
     };
     let [first, last] = [seconds.start(), seconds.end()].map(|&second| clock(second, true));
-    let ran = if first == last {
+    let seen = if first == last {
         first
     } else {
         format!("{first} – {last}")
     };
     if exited {
-        format!("{ran}, then exited")
+        format!("{seen}, then exited")
     } else {
-        ran
+        seen
     }
 }
 

@@ -313,7 +313,7 @@ fn a_new_search_includes_a_program_change_since_the_previous_list(cx: &mut TestA
     let [first, last] = [5, 1].map(|before| clock(OPENED_SECOND - before, true));
     driver.expect_readings(&[
         "process-detail:worker:10:1:10",
-        format!("process-ran:{first} – {last}, then exited").leak(),
+        format!("process-seen:{first} – {last}, then exited").leak(),
     ]);
     driver.click("Close");
     assert!(!driver.reading_is_visible("process-detail:worker:10:1:10"));
@@ -391,7 +391,7 @@ fn an_exit_between_samples_has_exact_cpu_and_no_invented_rate(cx: &mut TestAppCo
 
     harness.driver.expect_readings(&[
         "process-detail:worker:42:1:42",
-        "process-ran:Too short for a reading, then exited",
+        "process-seen:Only as it exited",
         "process-rate:Exited · No sampled rate · 0 measured · 0 unavailable",
         "process-split:0 ns:300000003 ns",
         "process-total:300000003 ns",
