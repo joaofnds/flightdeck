@@ -27,6 +27,10 @@ pub(super) enum Keys {
 }
 
 impl Keys {
+    pub(super) fn shared(keys: Vec<Key>) -> Self {
+        Self::Shared(keys.into_iter().map(Arc::new).collect())
+    }
+
     pub(super) fn len(&self) -> usize {
         match self {
             Self::Owned(keys) => keys.len(),
@@ -57,12 +61,15 @@ impl Keys {
     }
 
     fn share(&self, previous: Option<&Self>) -> Self {
-        let keys = self.iter().enumerate().map(|(index, key)| {
-            previous
-                .and_then(|last| last.find(index, key))
-                .map_or_else(|| Arc::new(key.clone()), Arc::clone)
-        });
-        Self::Shared(keys.collect())
+        let held = |index, key: &Key| previous.and_then(|last| last.find(index, key).cloned());
+        Self::Shared(match self {
+            Self::Owned(keys) => (keys.iter().enumerate())
+                .map(|(index, key)| held(index, key).unwrap_or_else(|| Arc::new(key.clone())))
+                .collect(),
+            Self::Shared(keys) => (keys.iter().enumerate())
+                .map(|(index, key)| held(index, key).unwrap_or_else(|| Arc::clone(key)))
+                .collect(),
+        })
     }
 
     /// A cached minute can now follow a different file. Reuse its rows and
@@ -266,7 +273,9 @@ impl FileOwners {
     ) -> Result<Option<Self>, ReadError> {
         let fine = matches!(self.readings, FileReadings::Spans { .. });
         let cached = matches!(self.readings, FileReadings::Packed(_));
-        if self.points.is_empty() || !(fine || cached && start.is_some()) {
+        // A minute read as one point has nothing to fold.
+        let folds = start.is_some_and(|start| self.points.iter().any(|at| at.second != start));
+        if self.points.is_empty() || !(fine || cached && folds) {
             return Ok(None);
         }
 

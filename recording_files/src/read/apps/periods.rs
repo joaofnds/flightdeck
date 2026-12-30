@@ -6,7 +6,7 @@ use std::fs::File;
 use std::ops::Range;
 use std::sync::Arc;
 
-use super::packed::{self, Key, Keys, Rows};
+use super::packed::{self, Keys, Rows};
 use super::programs::Programs;
 use super::{
     AskedRows, FileOwners, FilePoint, FileReadings, Owners, OwnersTotal, Ranking, check_span,
@@ -62,7 +62,7 @@ pub(in super::super) fn read_apps_spans_period(
         },
     )?;
     packed?;
-    packing.finish(ranking, keys)
+    packing.finish(ranking, Keys::Owned(keys))
 }
 
 /// The programs `programs` of the file under `ranking`, as `read_apps_spans_period` reads the
@@ -85,7 +85,7 @@ pub(in super::super) fn read_programs_spans_period(
 }
 
 /// The rows packed so far of a file's owners.
-struct Packing<'totals> {
+pub(super) struct Packing<'totals> {
     kind: Kind,
     /// The totals of each span of the file.
     totals: &'totals [SpanTotals],
@@ -108,7 +108,7 @@ struct Packing<'totals> {
 }
 
 impl<'totals> Packing<'totals> {
-    fn new(
+    pub(super) fn new(
         kind: Kind,
         (start, level, totals): (u64, Level, &'totals [SpanTotals]),
         (drawn, kept): (Level, &'totals Range<u64>),
@@ -142,8 +142,9 @@ impl<'totals> Packing<'totals> {
             kept,
             indexes,
             points,
+            // One for each owner and the end of the last, since a read keeps the list.
+            starts: Vec::with_capacity(left_out.len().strict_add(1)),
             left_out,
-            starts: Vec::new(),
             bytes: Vec::new(),
             folding: None,
             whole: AppSummary::default(),
@@ -151,7 +152,7 @@ impl<'totals> Packing<'totals> {
     }
 
     /// Adds the summary of owner `owner` over span `span`, which follows every span added.
-    fn add(
+    pub(super) fn add(
         &mut self,
         owner: usize,
         span: usize,
@@ -193,14 +194,20 @@ impl<'totals> Packing<'totals> {
         packed::write(&mut self.bytes, point, &summary)
     }
 
-    fn finish(mut self, ranking: Ranking<'_>, keys: Vec<Key>) -> Result<FileOwners, ReadError> {
+    pub(super) fn finish(
+        mut self,
+        ranking: Ranking<'_>,
+        keys: Keys,
+    ) -> Result<FileOwners, ReadError> {
         self.fold_end()?;
+        assert_eq!(keys.len(), self.left_out.len());
         self.starts
             .resize(keys.len().strict_add(1), u32_from_usize(self.bytes.len()));
+        self.points.shrink_to_fit();
         Ok(FileOwners {
             question: Arc::clone(ranking.question),
             measure: ranking.measure,
-            keys: Keys::Owned(keys),
+            keys,
             points: self.points,
             starts: self.starts,
             readings: FileReadings::Packed(Rows::new(self.bytes)),

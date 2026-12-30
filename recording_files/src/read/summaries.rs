@@ -1237,7 +1237,9 @@ impl FileDecoder {
             complete: true,
         };
         match name {
-            FileName::Minute { .. } => self.read_summaries_minute(file, &name, &mut spans)?,
+            FileName::Minute { .. } => {
+                self.read_summaries_minute(file, (&name, plan.level()), &mut spans)?;
+            }
             FileName::Hour { .. } | FileName::Day { .. } => {
                 let reader = self.period(&name);
                 let sources = coverage.read(reader, name, file)?;
@@ -1287,11 +1289,12 @@ impl FileDecoder {
 
 impl FileDecoder {
     /// Takes the ten-second spans of the minute file `file`, named `name`, into `spans`, made from
-    /// its seconds.
+    /// its seconds. Its owners come over the whole minute at once where a read of `level` keeps no
+    /// shorter span.
     pub(super) fn read_summaries_minute(
         &mut self,
         file: &(impl ReadAt + ?Sized),
-        name: &FileName,
+        (name, level): (&FileName, Level),
         spans: &mut Spans,
     ) -> Result<(), ReadError> {
         let request = Points {
@@ -1305,7 +1308,8 @@ impl FileDecoder {
             self.minute.oldest_stamp(file)? >= spans.kept_from
         };
         let mut seconds = if whole {
-            self.read_sealed_minute_at(file, (name, &request, &readings), Some(spans.level))?
+            let level = level.min(Level::Minute);
+            self.read_sealed_minute_at(file, (name, &request, &readings), Some(level))?
         } else {
             // The rows of a minute the retention period cuts are read with its seconds, which say
             // which ticks it keeps.

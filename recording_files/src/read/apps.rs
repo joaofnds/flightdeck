@@ -9,14 +9,17 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use super::question::{Owners, Question, Ranking};
-use super::{Evidence, FileDecoder, Losses, ReadingName, SECOND_NS, minute_seconds};
+use super::{
+    Evidence, FileDecoder, Losses, MINUTE_SECONDS, ReadingName, SECOND_NS, minute_seconds,
+};
 use crate::apps::KeyKind;
 use crate::convert::{
     f64_from_i64, f64_from_u64, u32_from_u64, u32_from_usize, u64_from_usize, usize_from_u32,
+    usize_from_u64,
 };
 use crate::level::Level;
 use crate::machine::Kind;
-use crate::minute::{Observed, SpanTotals};
+use crate::minute::{MinuteFile, Observed, SpanTotals};
 use crate::open_file::OpenTables;
 use crate::second::Tick;
 use crate::summary::{AppSecond, AppSummary, Name, Reading};
@@ -38,6 +41,7 @@ mod together;
 
 pub use highs::OwnerHigh;
 pub(super) use highs::{Origin, highs_of};
+use periods::Packing;
 pub(super) use periods::{read_apps_spans_period, read_programs_spans_period};
 pub use points::{OwnerLine, OwnerPoints};
 pub use processes::OwnerProcess;
@@ -1121,7 +1125,7 @@ pub(super) fn owners_kept(
 }
 
 impl FileDecoder {
-    /// The owners `asked`, which `ranking` ranks, of the minute file `file`, which `self.minute`
+    /// The owners `owners`, which `ranking` ranks, of the minute file `file`, which `self.minute`
     /// last read and whose ticks `self.decoded` holds, each second a point, from its column of each
     /// process group's seconds: an App's second is the sum of its groups' seconds, since each
     /// member of an App is a member of exactly one of its groups, and of an App's groups, or of the
@@ -1129,102 +1133,165 @@ impl FileDecoder {
     pub(super) fn read_owners_minute(
         &mut self,
         file: &(impl ReadAt + ?Sized),
-        (ranking, asked): (Ranking<'_>, Owners<'_>),
+        (ranking, owners): (Ranking<'_>, &MinuteOwners),
         kept_from: u64,
     ) -> Result<FileOwners, ReadError> {
-        let (keys, sums) = self.read_owners_minute_sums(file, (ranking, asked))?;
+        self.read_owners_minute_sums(file, ranking.measure, owners)?;
         let tables = &self.decoded.tables;
-        let readings = read_owners_minute_readings(&sums, keys.len(), tables.ticks.len());
+        let count = owners.keys.len();
+        let readings = read_owners_minute_readings(&self.sums, count, tables.ticks.len());
         FileOwners::seconds(
             ranking,
-            keys,
+            owners.keys.iter().cloned().collect(),
             tables,
             readings,
             (kept_from, tables.retention_offset_ns),
         )
     }
 
-    /// The same owners, each span of `level` that holds a second a point.
+    /// The same owners, each span of `level` that holds a second a point, packed as they are added
+    /// up.
     pub(super) fn read_owners_minute_spans(
         &mut self,
         file: &(impl ReadAt + ?Sized),
-        (ranking, asked): (Ranking<'_>, Owners<'_>),
+        (ranking, owners): (Ranking<'_>, &MinuteOwners),
         level: Level,
     ) -> Result<FileOwners, ReadError> {
-        let (keys, sums) = self.read_owners_minute_sums(file, (ranking, asked))?;
+        self.read_owners_minute_sums(file, ranking.measure, owners)?;
         let tables = &self.decoded.tables;
-        let start = minute_seconds(tables.wall_minute).start;
-        let width = level.span_seconds();
-        let span_of = |tick: &Tick| {
-            let second = tick.wall_ns / SECOND_NS; // floors to the second it was taken in
-            second.strict_sub(second.strict_rem(width))
-        };
-        let mut totals = BTreeMap::<u64, SpanTotals>::new();
-        for tick in &tables.ticks {
-            totals.entry(span_of(tick)).or_default().add(SpanTotals {
-                seconds: 1,
-                elapsed_ns: tick.elapsed_ns.unwrap_or_default(),
-            })?;
-        }
         let kind = ranking.kind();
-        let mut readings = Vec::<(u32, u64, AppSummary)>::new();
-        for (owner, seconds) in (0_u32..).zip(sums.chunks(tables.ticks.len())) {
-            for (one, tick) in seconds.iter().zip(&tables.ticks) {
-                if !one.has_member() {
-                    continue;
+        let minute = minute_seconds(tables.wall_minute);
+        let (totals, ticks) = read_owners_minute_ticks(tables, level)?;
+
+        let left_out = (owners.keys.iter()).map(|key| ranking.question.leaves_out(key));
+        let mut packing = Packing::new(
+            kind,
+            (minute.start, level, &totals),
+            (level, &minute),
+            left_out.collect(),
+        )?;
+        let mut spans: Vec<Option<AppSummary>> = vec![None; totals.len()];
+        for (owner, seconds) in self.sums.chunks(ticks.len()).enumerate() {
+            for (one, tick) in seconds.iter().zip(&ticks) {
+                if one.has_member() {
+                    let summary = spans[tick.span].get_or_insert_default();
+                    one.summary_add(summary, kind, tick.elapsed_ns, tick.name)?;
                 }
-                let key = (owner, span_of(tick));
-                if readings.last().map(|last| (last.0, last.1)) != Some(key) {
-                    readings.push((key.0, key.1, AppSummary::default()));
+            }
+            for (span, summary) in spans.iter_mut().enumerate() {
+                if let Some(summary) = summary.take() {
+                    // The name is of the tick it was just read in.
+                    packing.add(owner, span, &summary, &|_| true)?;
                 }
-                let Some((.., summary)) = readings.last_mut() else {
-                    unreachable!("a span was just added");
-                };
-                let name = read_apps_name(start, tables.part, tick);
-                one.summary_add(summary, kind, tick.elapsed_ns, name)?;
             }
         }
         let origin = Origin {
-            start,
+            start: minute.start,
             runs: Arc::new([tables.run]),
         };
-        Ok(FileOwners::spans(ranking, keys, totals, readings)?.named(&origin))
+        Ok(packing.finish(ranking, owners.keys.clone())?.named(&origin))
     }
 
-    /// The owners `asked` and what each read in each second of the minute file `file`, an owner's
-    /// seconds together, one with no member where it had none.
+    /// Reads into `self.sums` what each of `owners` read under measure `measure` in each second of
+    /// the minute file `file`, one with no member where it had none.
     fn read_owners_minute_sums(
         &mut self,
         file: &(impl ReadAt + ?Sized),
-        (ranking, asked): (Ranking<'_>, Owners<'_>),
-    ) -> Result<OwnersSummed, ReadError> {
-        let minute = &mut self.minute;
-        let apps = minute.apps(file)?;
-        // An App's seconds are the sums of its groups' seconds, so every owner takes the groups.
-        let groups = minute.groups(file, apps.len())?;
-        let summed = read_owners_minute_summed(&apps, &groups, asked)?;
-        let kept = groups.len();
-        let AskedRows { keys, .. } = owners_asked(apps, asked, |_| Ok(groups))?;
-        let header = minute.header();
+        measure: usize,
+        owners: &MinuteOwners,
+    ) -> Result<(), ReadError> {
+        let header = self.minute.header();
         let tables = &self.decoded.tables;
         assert_eq!(header.wall_minute, tables.wall_minute);
         assert_eq!(header.part, tables.part);
 
         let seconds = tables.ticks.len();
-        let mut sums = vec![Observed::default(); keys.len().strict_mul(seconds)];
-        let rows = summed.rows.clone();
-        minute.group_seconds_each(file, (ranking.measure, kept), rows, |group, tick, one| {
+        let sums = &mut self.sums;
+        sums.clear();
+        sums.resize(owners.keys.len().strict_mul(seconds), Observed::default());
+        let summed = &owners.summed;
+        let (rows, measured) = (summed.rows.clone(), (measure, owners.groups));
+        (self.minute).group_seconds_each(file, measured, rows, |group, tick, one| {
             let row = group.strict_sub(summed.rows.start);
             let owner = usize_from_u32(summed.owner_of[row]);
             sums[owner.strict_mul(seconds).strict_add(tick)].add(one)
-        })?;
-        Ok((keys, sums))
+        })
     }
 }
 
-/// The keys of a read's owners and what each read in each second of a minute, an owner's seconds
-/// together.
-type OwnersSummed = (Vec<(KeyKind, Vec<u8>)>, Vec<Observed>);
+/// Where a tick of a minute stands among its spans.
+struct SpanTick {
+    /// The index of the span that holds it.
+    span: usize,
+    elapsed_ns: Option<u64>,
+    name: Name,
+}
+
+/// The totals of each span of `level` of the minute of `tables`, none in one with no tick, and
+/// where each of its ticks stands among them.
+fn read_owners_minute_ticks(
+    tables: &OpenTables,
+    level: Level,
+) -> Result<(Vec<SpanTotals>, Vec<SpanTick>), ReadError> {
+    let start = minute_seconds(tables.wall_minute).start;
+    let width = level.span_seconds();
+    let spans = MINUTE_SECONDS.strict_div(width);
+    assert_eq!(spans.strict_mul(width), MINUTE_SECONDS);
+    let mut totals = vec![SpanTotals::default(); usize_from_u64(spans)];
+    let mut ticks = Vec::with_capacity(tables.ticks.len());
+    for tick in &tables.ticks {
+        let name = read_apps_name(start, tables.part, tick);
+        let span = usize_from_u64(u64::from(name.offset).strict_div(width)); // floors to its span
+        totals[span].add(SpanTotals {
+            seconds: 1,
+            elapsed_ns: tick.elapsed_ns.unwrap_or_default(),
+        })?;
+        ticks.push(SpanTick {
+            span,
+            elapsed_ns: tick.elapsed_ns,
+            name,
+        });
+    }
+    Ok((totals, ticks))
+}
+
+/// The names of a minute file's Apps and of its process groups, read once for all its measures.
+pub(super) struct MinuteNames {
+    apps: Vec<(KeyKind, Vec<u8>)>,
+    /// Each group's App, by its index in `apps`, and its executable's name.
+    groups: Vec<(u32, Vec<u8>)>,
+}
+
+/// The owners a question asks of a minute file, each the sum of some of its process groups.
+pub(super) struct MinuteOwners {
+    keys: packed::Keys,
+    summed: GroupsSummed,
+    /// How many process groups the file has.
+    groups: usize,
+}
+
+impl MinuteNames {
+    pub(super) fn read(
+        minute: &mut MinuteFile,
+        file: &(impl ReadAt + ?Sized),
+    ) -> Result<Self, ReadError> {
+        let apps = minute.apps(file)?;
+        let groups = minute.groups(file, apps.len())?;
+        Ok(Self { apps, groups })
+    }
+
+    pub(super) fn owners(&self, asked: Owners<'_>) -> Result<MinuteOwners, ReadError> {
+        let Self { apps, groups } = self;
+        // An App's seconds are the sums of its groups' seconds, so every owner takes the groups.
+        let summed = read_owners_minute_summed(apps, groups, asked)?;
+        let AskedRows { keys, .. } = owners_asked(apps.clone(), asked, |_| Ok(groups.clone()))?;
+        Ok(MinuteOwners {
+            keys: packed::Keys::shared(keys),
+            summed,
+            groups: groups.len(),
+        })
+    }
+}
 
 /// The process groups' rows a read of a minute's owners sums into each owner's seconds, and the
 /// index among the owners read of the owner each row's group sums into, in the order of the rows.

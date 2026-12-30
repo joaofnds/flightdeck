@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use super::Points;
-use super::apps::{FileOwners, UnnamedOwners, owners_kept, row_totals};
+use super::apps::{FileOwners, MinuteNames, UnnamedOwners, owners_kept, row_totals};
 use super::question::{Asked, Question, Ranking};
 use super::room::Room;
 use crate::ReadAt;
@@ -12,7 +12,7 @@ use crate::ReadError;
 use crate::apps::{AppGrouping, KeyKind};
 use crate::level::Level;
 use crate::minute::ids::Column;
-use crate::minute::{MinuteFile, OwnerRows, RowReadings, SpanTotals};
+use crate::minute::{MinuteFile, Observed, OwnerRows, RowReadings, SpanTotals};
 use crate::names::FileName;
 use crate::open_file::DecodedFile;
 use crate::period::{Period, PeriodFile};
@@ -26,6 +26,9 @@ pub(super) struct FileDecoder {
     /// The grouping of a minute file's processes, made at the first question its rows answer.
     grouping: Option<AppGrouping>,
     rows: OwnerRows,
+    /// What each owner of a minute read in each of its seconds under one measure, an owner's
+    /// seconds together.
+    pub(super) sums: Vec<Observed>,
     hour: Room<PeriodFile>,
     day: Room<PeriodFile>,
 }
@@ -37,6 +40,7 @@ impl FileDecoder {
             decoded: DecodedFile::for_readings(),
             grouping: None,
             rows: OwnerRows::default(),
+            sums: Vec::new(),
             hour: Room::new(|| PeriodFile::with_room(Period::Hour)),
             day: Room::new(|| PeriodFile::with_room(Period::Day)),
         }
@@ -106,12 +110,35 @@ impl FileDecoder {
             &refused,
             self.decoded.tables.retention_offset_ns,
         )?;
-        for (question, owners) in asked.saved() {
+        self.read_owners_saved(file, (points, level), &mut minute)?;
+        Ok(minute)
+    }
+
+    /// Adds to `minute` the owners of each question of `points` that `file`, the minute file
+    /// `read_sealed_minute_at` is reading, keeps sums for: those of its seconds, or over the spans
+    /// of `level`.
+    fn read_owners_saved(
+        &mut self,
+        file: &(impl ReadAt + ?Sized),
+        (points, level): (&Points, Option<Level>),
+        minute: &mut Points,
+    ) -> Result<(), ReadError> {
+        let mut names = None;
+        for (question, asked) in points.asked().saved() {
+            let names = names.get_or_insert_with(|| MinuteNames::read(&mut self.minute, file));
+            let owners = match names {
+                Ok(names) => names.owners(asked),
+                Err(error) => Err(*error),
+            };
             for ranking in Question::rankings(question) {
-                let ranked = (ranking, owners);
-                let mut read = match level {
-                    None => self.read_owners_minute(file, ranked, points.kept_from),
-                    Some(level) => self.read_owners_minute_spans(file, ranked, level),
+                let mut read = match (&owners, level) {
+                    (Err(error), _) => Err(*error),
+                    (Ok(owners), None) => {
+                        self.read_owners_minute(file, (ranking, owners), points.kept_from)
+                    }
+                    (Ok(owners), Some(level)) => {
+                        self.read_owners_minute_spans(file, (ranking, owners), level)
+                    }
                 };
                 if let Ok(owners) = &mut read {
                     owners.share_keys(minute.owners.last().map(Arc::as_ref));
@@ -119,7 +146,7 @@ impl FileDecoder {
                 minute.owners_take(ranking, read)?;
             }
         }
-        Ok(minute)
+        Ok(())
     }
 
     /// Adds to `minute` the owners of each question of `points` that only the rows of `file`, the

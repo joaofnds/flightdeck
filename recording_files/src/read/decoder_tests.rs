@@ -108,7 +108,7 @@ fn a_ten_second_read_takes_what_it_draws_in_one_read() {
     let mut spans = Spans::new(&Plan::new(&seconds, Level::TenSeconds, 0), &points);
 
     FileDecoder::new()
-        .read_summaries_minute(&source, &name, &mut spans)
+        .read_summaries_minute(&source, (&name, Level::TenSeconds), &mut spans)
         .unwrap();
 
     assert_eq!(source.reads.get(), 2);
