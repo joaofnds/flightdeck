@@ -161,9 +161,9 @@ take 46 ms to answer and the others change slowly or need the recorder's own his
 for every process takes most of a reading's time, and most processes rest, so it asks only for those
 of the Apps that did anything in the recorder's last second, for those that just started, and for a
 sixteenth of the others in turn. A reading the moment has none of keeps what the recorder's last
-second said. The thread reads only while the
-window shows the present, so a held or hovered second, Settings, a hidden window and a recording the
-user opened each stop it.
+second said, and so does an App that rested in it, since the moment reads only some of its
+processes. The thread reads only while the window shows the present, so a held or hovered second,
+Settings, a hidden window and a recording the user opened each stop it.
 
 ## Hiding and restoring a window
 

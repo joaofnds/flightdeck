@@ -68,19 +68,22 @@ impl Newest<'_> {
     /// the points count nothing of what an App does.
     #[must_use]
     pub fn worked(&self, program: Program<'_>) -> bool {
+        self.worked_key(key_parts(program))
+    }
+
+    fn worked_key(&self, app: (KeyKind, &[u8])) -> bool {
         let Some(worked) = &self.worked else {
             return true;
         };
-        let app = key_parts(program);
         let found = worked.binary_search_by(|key| (key.0, key.1.as_slice()).cmp(&app));
         found.is_ok()
     }
 
     /// The second, with what `read` says since in the place of what the second says. A line
-    /// `read` has no value of keeps the second's. An App goes on at the pace it had where `read`
-    /// holds none of its processes, as one that rested and one macOS gives only the totals of, and
-    /// where it has no change of one of them. What the points ask about anything but the Apps stays
-    /// as it was.
+    /// `read` has no value of keeps the second's. An App goes on at the pace it had where it
+    /// rested, since `read` need not hold all its processes, where `read` holds none of them, as of
+    /// one macOS gives only the totals of, and where it has no change of one of them. What the
+    /// points ask about anything but the Apps stays as it was.
     pub fn between(&self, read: &Second, programs: &impl Programs) -> Result<Points, ReadError> {
         let held = self.held;
         let second = self.place.name().wall_second;
@@ -131,13 +134,14 @@ impl Newest<'_> {
             while let Some((key, sum)) = read.next_if(|(read, _)| *read < key) {
                 push(key, sum);
             }
-            if read.peek().is_none_or(|(read, _)| *read != key) {
-                let sum = match summary::measure(measure).kind {
-                    Kind::Counter => paced(sum, elapsed_ns, held.elapsed_ns)?,
-                    Kind::Gauge | Kind::Float => sum,
-                };
-                push(key, sum);
-            }
+            let read = read.next_if(|(read, _)| *read == key);
+            let read = read.filter(|_| self.worked_key((key.0, &key.1)));
+            let sum = match (read, summary::measure(measure).kind) {
+                (Some((_, sum)), _) => sum,
+                (None, Kind::Counter) => paced(sum, elapsed_ns, held.elapsed_ns)?,
+                (None, Kind::Gauge | Kind::Float) => sum,
+            };
+            push(key, sum);
         }
         for (key, sum) in read {
             push(key, sum);

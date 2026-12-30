@@ -13,7 +13,9 @@ use crate::lifecycle::harness::{Mac, Process, SECOND_NS, recording_path, second_
 use crate::lifecycle::{Outcome, no_steps};
 use crate::lines::Line;
 use crate::machine::code;
-use crate::second::{Absence, FOOTPRINT_BYTES, MachineValue, Second, Series, USER_NS};
+use crate::second::{
+    Absence, FOOTPRINT_BYTES, MachineValue, PROCESS_READINGS, Second, Series, USER_NS, Usage,
+};
 use crate::summary::measure_named;
 
 const LINES: [Line; 1] = [Line::MemoryWired];
@@ -47,6 +49,11 @@ fn points() -> Points {
 /// The points of the seconds recorded, the second after them, and a read of the files that holds
 /// it.
 fn recorded(name: &str) -> (Points, Second, Points) {
+    recorded_as(name, ran)
+}
+
+/// As `recorded`, of the seconds `ran` fills.
+fn recorded_as(name: &str, ran: impl Fn(&mut Second, &Mac, u64)) -> (Points, Second, Points) {
     let scratch = Scratch::new(name);
     let path = recording_path(&scratch.0);
     let mut mac = Mac::booted_at(MORNING);
@@ -145,6 +152,31 @@ fn an_app_with_a_process_just_taken_up_goes_on_at_the_pace_it_had() {
         ranked.reading(owner.unwrap()).sum
     };
     assert_eq!([sum(CPU), sum(footprint())], [3_000_000, 8_000_000]);
+}
+
+#[test]
+fn an_app_that_rested_stays_as_it_was_whichever_of_its_processes_were_read() {
+    // Goal: an App at rest, few of whose processes a reading takes, never seems to give up its
+    // memory. Method: let Surge rest in the newest second, and read in between a process of it that
+    // started since and holds more memory than Surge did.
+    let (points, second, _) = recorded_as("between-rested", |second, mac, tick| {
+        ran(second, mac, tick);
+        if tick == RECORDED {
+            let mut values = [0; PROCESS_READINGS];
+            values[FOOTPRINT_BYTES] = 6_000_000;
+            second.processes[1].usage = Usage::read(values);
+        }
+    });
+
+    let between = since(&points, &second);
+
+    let sum = |measure| {
+        let ranked = between.ranked_apps(measure).unwrap();
+        let mut owners = ranked.ranked().iter();
+        let owner = owners.find(|owner| owner.key == SURGE.as_bytes());
+        ranked.reading(owner.unwrap()).sum
+    };
+    assert_eq!([sum(CPU), sum(footprint())], [0, 6_000_000]);
 }
 
 #[test]
