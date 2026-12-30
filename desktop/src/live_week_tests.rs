@@ -14,6 +14,7 @@ use recording_files::second::{
 };
 
 use super::{AppMinutes, DAY, Did, HOUR, HOUR_MINUTES, Hour, MINUTE, Minutes, Week, hours_of};
+use crate::charts::facts::LineStretch;
 use crate::live_projection::AppKeyed;
 use crate::live_projection::files_projection::tests::{
     appender_start, cpu_second_at, files_value, recording_path,
@@ -148,7 +149,8 @@ fn recorded(label: &str) -> std::path::PathBuf {
         second.tick.tick = tick;
         second.tick.continuous_ns = (tick + 1) * 1_000_000_000;
         second.tick.awake_ns = second.tick.continuous_ns;
-        second.machine.push(files_value("fan_rpm", 0, 1_200.0));
+        let speed = if tick == 90 { 5_600.0 } else { 1_200.0 };
+        second.machine.push(files_value("fan_rpm", 0, speed));
         let busy = (60..120).contains(&tick);
         let mut values = [0; PROCESS_READINGS];
         values[USER_NS] = if busy { 1_000_000_000 } else { 1_000_000 };
@@ -183,6 +185,25 @@ fn each_minute_says_what_the_mac_and_its_apps_read() {
     assert_eq!(did(Did::Disk), [(steady.clone(), 200.0)]);
     assert_eq!(did(Did::Memory), [(steady, 2.0)]);
     assert_eq!(week.newest(|hour| &hour.memory_held), Some(2.0));
+}
+
+#[test]
+fn a_week_keeps_how_far_the_fans_went_within_a_minute() {
+    // Goal: What happened says of a week how far a reading went, as it does of a day, and not only
+    // the mean of a minute. Method: have the fans spin fast for one second of a minute.
+    let path = recorded("week-highest");
+    let mut week = Week::default();
+
+    read(&mut week, &path, FIRST + 250);
+
+    let highs = week.lines().fans.highs;
+    assert_eq!(
+        highs[1],
+        LineStretch {
+            seconds: FIRST + 60..FIRST + 61,
+            value: 5_600.0,
+        }
+    );
 }
 
 #[test]

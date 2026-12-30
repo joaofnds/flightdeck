@@ -119,6 +119,10 @@ pub(crate) struct Hour {
     pub(crate) memory_held: Minutes,
     /// How many cores the processor has.
     pub(crate) cores: Minutes,
+    /// The highest second of each minute.
+    memory_highest: Minutes,
+    fans_highest: Minutes,
+    heat_highest: Minutes,
     processor_apps: Vec<AppMinutes>,
     disk_apps: Vec<AppMinutes>,
     memory_apps: Vec<AppMinutes>,
@@ -141,6 +145,9 @@ impl Hour {
             heat_pressure: [None; HOUR_MINUTES],
             memory_held: [None; HOUR_MINUTES],
             cores: [None; HOUR_MINUTES],
+            memory_highest: [None; HOUR_MINUTES],
+            fans_highest: [None; HOUR_MINUTES],
+            heat_highest: [None; HOUR_MINUTES],
             processor_apps: Vec::new(),
             disk_apps: Vec::new(),
             memory_apps: Vec::new(),
@@ -162,6 +169,15 @@ impl Hour {
             (Line::MemoryPressure, 1.0, &mut self.memory_pressure),
             (Line::ThermalPressure, 1.0, &mut self.heat_pressure),
             (Line::LogicalCpus, 1.0, &mut self.cores),
+        ]
+    }
+
+    /// The highest seconds in the same way, of the readings What happened says the height of.
+    fn whole_highest(&mut self) -> [(Line, f64, &mut Minutes); 3] {
+        [
+            (Line::MemoryUsed, GIBIBYTE, &mut self.memory_highest),
+            (Line::FanMean, 1.0, &mut self.fans_highest),
+            (Line::CpuCelsius, 1.0, &mut self.heat_highest),
         ]
     }
 
@@ -328,6 +344,17 @@ impl Week {
             reads: self.line(read),
             highs: Vec::new(),
         };
+        // Which second of its minute was the highest goes unsaid, so each stands at the first.
+        let reaching = |read: fn(&Hour) -> &Minutes, highest: fn(&Hour) -> &Minutes| {
+            let highs = self.line(highest).into_iter().map(|high| LineStretch {
+                seconds: high.seconds.start..high.seconds.start + 1,
+                ..high
+            });
+            Told {
+                highs: highs.collect(),
+                ..line(read)
+            }
+        };
         LinesOf {
             processor_apps: WeekApps(self, Did::Processor),
             processor: line(|hour| &hour.processor),
@@ -336,11 +363,11 @@ impl Week {
             received: line(|hour| &hour.received),
             sent: line(|hour| &hour.sent),
             memory_apps: WeekApps(self, Did::Memory),
-            memory: line(|hour| &hour.memory),
+            memory: reaching(|hour| &hour.memory, |hour| &hour.memory_highest),
             memory_of: None,
             memory_all: self.newest(|hour| &hour.memory_all),
-            fans: line(|hour| &hour.fans),
-            heat: line(|hour| &hour.heat),
+            fans: reaching(|hour| &hour.fans, |hour| &hour.fans_highest),
+            heat: reaching(|hour| &hour.heat, |hour| &hour.heat_highest),
             memory_pressure: line(|hour| &hour.memory_pressure),
             heat_pressure: line(|hour| &hour.heat_pressure),
         }
@@ -426,6 +453,10 @@ fn hours_read(
         for (line, unit, minutes) in hour.whole() {
             let value = points.value(index, line);
             minutes[place] = value.and_then(|value| (value / unit).to_f32());
+        }
+        for (line, unit, minutes) in hour.whole_highest() {
+            let high = points.high(index, line);
+            minutes[place] = high.and_then(|high| (high.value / unit).to_f32());
         }
     }
     let cores = cpu_count(&points);

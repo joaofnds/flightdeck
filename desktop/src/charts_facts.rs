@@ -137,15 +137,21 @@ pub(crate) fn line_highs(panel: &Panel, line: usize) -> Vec<LineStretch> {
     let Some(own) = kept.filter(|line| line.extremes.is_some()) else {
         return Vec::new();
     };
+    let window = panel_clock(panel).map_or(0..0, |clock| {
+        clock.window.first..clock.window.first + clock.window.span
+    });
     let highs = line_readings(panel, line).filter_map(|reading| {
+        let own_value = reading.value?;
         let covered = reading.first..reading.first + reading.seconds;
-        let (value, high) = highest_of(own, reading.index, (reading.value?, &covered));
-        // Of a second two runs read, the reading before this one covers it, and the high of this
-        // one may lie there.
-        let seconds = if covered.contains(&high.start) {
-            high
+        let (value, high) = highest_of(own, reading.index, (own_value, &covered));
+        let (seconds, value) = if covered.contains(&high.start) {
+            (high, value)
+        } else if window.contains(&high.start) {
+            // Two runs read that second, and the reading before this one covers it.
+            (covered, value)
         } else {
-            covered
+            // The window cuts the reading's seconds, and the highest is among those it leaves out.
+            (covered, own_value)
         };
         Some(LineStretch { seconds, value })
     });

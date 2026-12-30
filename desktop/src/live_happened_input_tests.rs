@@ -11,7 +11,9 @@ use super::super::tests::{MORNING, SECOND_NS, window_from_files_on};
 use super::Board;
 use crate::live_board::{Module, place};
 use crate::live_dashboards::EVERYTHING_ROUTE;
-use crate::live_projection::files_projection::tests::{appender_start, recording_path, tick_at};
+use crate::live_projection::files_projection::tests::{
+    appender_start, files_value, recording_path, tick_at,
+};
 
 /// The minute from `MORNING` in which Steady used one of two cores from the twentieth second to
 /// the thirty fifth, and most of the other in one of them, and next to nothing before and after.
@@ -34,12 +36,39 @@ fn worked_recording(label: &str) -> PathBuf {
     path
 }
 
+/// The four minutes from `MORNING` in whose second and third the fans spun fast, and faster in one
+/// second.
+fn fans_recording(label: &str) -> PathBuf {
+    let path = recording_path(label);
+    let recording = Recording::open(&path).unwrap();
+    let mut appender = appender_start(&recording, [1; 16]);
+    for tick in 0..240 {
+        let mut second = Second::new();
+        tick_at(&mut second, MORNING + tick, tick);
+        let speed = match tick {
+            90 => 5_600.0,
+            60..180 => 5_200.0,
+            _ => 1_350.0,
+        };
+        second.machine.push(files_value("fan_rpm", 0, speed));
+        second.processes.push(process(0, SECOND_NS / 100, 1 << 30));
+        assert_eq!(appender.append(&second, two_apps), Outcome::Written);
+    }
+    appender.close();
+    path
+}
+
 /// A dashboard over that minute with What happened alone.
 fn open(cx: &mut TestAppContext, label: &str) -> Board {
-    let path = worked_recording(label);
-    let (page, mut context) = window_from_files_on(cx, EVERYTHING_ROUTE, path, MORNING + 60);
+    open_over(cx, worked_recording(label), (MORNING + 60, 60))
+}
+
+/// The same over the last `seconds` of the recording at `path`, whose newest reading is that before
+/// `end`.
+fn open_over(cx: &mut TestAppContext, path: PathBuf, (end, seconds): (u64, u64)) -> Board {
+    let (page, mut context) = window_from_files_on(cx, EVERYTHING_ROUTE, path, end);
     page.update(&mut context, |page, cx| {
-        page.set_range(crate::time_range::Range::Last(60), cx);
+        page.set_range(crate::time_range::Range::Last(seconds), cx);
         page.board.dashboard.modules = vec![(Module::Happened, place(0, 0, 6, 8))];
         page.submit();
         cx.notify();
@@ -62,6 +91,22 @@ fn it_lists_what_graphs_that_are_not_on_the_dashboard_read(cx: &mut TestAppConte
     assert_eq!(list[0].title, "Steady worked hard");
     assert_eq!(list[0].seconds, MORNING + 20..MORNING + 35);
     assert!(board.shows("board-happening:0"));
+    board.close();
+}
+
+#[gpui::test]
+fn it_says_how_far_a_reading_went_where_the_graphs_read_means(cx: &mut TestAppContext) {
+    // Goal: "up to" names the highest second and not the highest mean the graphs draw.
+    // Method: read the fans over two hours, in spans of a minute, faster in one second.
+    let path = fans_recording("happened-highest");
+    let board = open_over(cx, path, (MORNING + 240, 7_200));
+
+    let list = board
+        .page
+        .read_with(&board.context, |page, _| page.happened_list().unwrap());
+
+    let fans = list.iter().find(|told| told.title == "The fans spun up");
+    assert_eq!(fans.unwrap().details[0], "Up to 5,600 rpm");
     board.close();
 }
 
