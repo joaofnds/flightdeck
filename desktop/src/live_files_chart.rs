@@ -404,9 +404,13 @@ impl LiveDashboard {
         // The worker borrows the watch until it replies, so a read slower than this tick would
         // otherwise be asked for again by each, without end. The preview already requested a
         // frame, and a poll before that frame must not put its selection behind a file read.
+        let starts = crate::live_launch::collector_starts(cx);
         let current = self.files_loading()
             || self.files_chart_shown().is_some_and(|chart| {
                 chart.watch_follows()
+                    // A recorder that could not start changes no file, so nothing else ends the
+                    // wait for its first second.
+                    && (chart.starts_at.is_none() || starts)
                     && (chart.read_for_frame(&chosen) || self.preview_awaiting_reply())
             });
         if !current {

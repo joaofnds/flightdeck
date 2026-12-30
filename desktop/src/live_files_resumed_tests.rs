@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use gpui::{Entity, TestAppContext, VisualTestContext};
 use recording_files::lifecycle::{Appender, Recording};
 
@@ -361,13 +363,21 @@ fn a_window_opened_soon_after_the_recording_went_on_says_the_mac_s_now(cx: &mut 
 #[gpui::test]
 fn a_recorder_that_cannot_start_leaves_the_last_readings_to_see(cx: &mut TestAppContext) {
     // Goal: a recorder that fails takes nothing of what was recorded from the user.
-    // Method: open five minutes as a recorder starts, and read again once it said it cannot.
+    // Method: open five minutes as a recorder starts, with a watch on files that then change no
+    // more, and have the window tick once the recorder said it cannot.
     recorder_install_missing(cx);
     let mut board = Board::open(cx, "resumed-failed", 0..3, 603);
+    board.page.update(&mut board.context, |page, _| {
+        page.files_chart_wake_with(Arc::new(|| {}));
+    });
+    board.read_at(603);
     assert_eq!(board.newest(), None);
 
     recorder_tick_missing(cx);
-    board.read_at(604);
+    board
+        .page
+        .update(&mut board.context, LiveDashboard::files_chart_tick);
+    board.context.run_until_parked();
 
     assert_eq!(board.newest(), Some(2));
     board.close();
