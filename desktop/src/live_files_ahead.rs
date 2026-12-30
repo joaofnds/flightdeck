@@ -44,6 +44,7 @@ impl Ahead {
         next.window.plot_points = plot_points;
         next.window.shown = Some(selection.placed.clone());
         let owner = Arc::new(());
+        // The list of every process, whose queue ends with `next`, waits for the press.
         let mut job = Job::take(&mut next, Arc::clone(&selection));
         job.owner = Arc::downgrade(&owner);
         Self {

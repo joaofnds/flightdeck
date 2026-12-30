@@ -42,6 +42,7 @@ fn a_held_second_lists_its_processes_where_the_range_ran_too_many() {
         name: None,
     };
     let processes = BoardProcesses {
+        awaited: None,
         range: Some((
             Ranked::of(&(0..60)),
             Listed::Unlisted(ProcessesUnlisted::TooMany),

@@ -1,5 +1,6 @@
 //! What a pointer, a key and a picked range do on the board.
 use std::path::PathBuf;
+use std::time::Duration;
 
 use gpui::{
     Entity, Focusable, Modifiers, MouseButton, Pixels, Point, TestAppContext, VisualTestContext,
@@ -33,6 +34,8 @@ mod glance;
 mod happened;
 #[path = "live_lasting_input_tests.rs"]
 mod lasting;
+#[path = "live_board_processes_late_tests.rs"]
+mod processes_late;
 #[path = "live_purpose_input_tests.rs"]
 mod purpose;
 #[path = "live_repeats_input_tests.rs"]
@@ -92,6 +95,19 @@ impl Board {
         self.page
             .update(&mut self.context, LiveDashboard::files_chart_read);
         self.context.run_until_parked();
+    }
+
+    /// Has every read take longer than a frame waits for one.
+    fn reads_take_long(&self) {
+        self.context.executor().set_block_on_ticks(0..=0);
+    }
+
+    /// Moves the clock on by `passed` and ticks the window, while what it reads goes on.
+    fn time_passes(&mut self, passed: Duration) {
+        let scheduler = self.context.dispatcher.scheduler();
+        scheduler.clock().advance(passed);
+        self.page
+            .update(&mut self.context, LiveDashboard::files_chart_tick);
     }
 
     fn at(&mut self, plot: &'static str, second: u64) -> Point<Pixels> {

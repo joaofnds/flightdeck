@@ -10,19 +10,6 @@ use crate::live_simple::flow::FlowBy;
 use crate::live_simple::{Part, SIMPLE_ROUTE};
 
 impl Board {
-    /// Has every read take longer than a frame waits for one.
-    fn reads_take_long(&self) {
-        self.context.executor().set_block_on_ticks(0..=0);
-    }
-
-    /// Moves the clock on by `passed` and ticks the window, while what it reads goes on.
-    fn time_passes(&mut self, passed: Duration) {
-        let scheduler = self.context.dispatcher.scheduler();
-        scheduler.clock().advance(passed);
-        self.page
-            .update(&mut self.context, LiveDashboard::files_chart_tick);
-    }
-
     /// Picks what the table lists, and draws the window before the files are read for it.
     fn list_at_once(&mut self, list: TableList) {
         self.page

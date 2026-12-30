@@ -916,6 +916,12 @@ impl LiveDashboard {
         chart.board.processes.unlisted(self.board_second_named())
     }
 
+    /// Whether the board lists the processes of the range before, while those of this one are read.
+    pub(crate) fn files_board_processes_awaited(&self) -> bool {
+        let chart = self.files_chart_shown();
+        chart.is_some_and(|chart| chart.board.processes.awaits())
+    }
+
     /// Whom the charts last read draw in which color, none before the files were read.
     pub(crate) fn files_app_colors(&self) -> Option<&AppColors> {
         Some(&self.files_chart_shown()?.app_colors)
@@ -1536,6 +1542,8 @@ struct FilesWindow {
     clock: Clock,
     /// What wakes the page when the files change, none before the app gives it.
     signal: Option<Signal>,
+    /// Ends the list of every process a page reads after its charts, none where no read follows.
+    list_owner: Option<std::sync::Weak<()>>,
     /// The width in points of the widest plot the page drew, by which the charts choose the spans
     /// they read, `PLOT_PIXELS` before a frame measured one.
     plot_points: u32,
@@ -1754,6 +1762,7 @@ impl FilesChart {
                 starting: false,
                 clock: Box::new(SystemTime::now),
                 signal: None,
+                list_owner: None,
                 plot_points: PLOT_PIXELS,
                 plot_points_by_route: BTreeMap::new(),
                 shown: None,

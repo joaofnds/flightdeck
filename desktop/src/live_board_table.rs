@@ -543,6 +543,9 @@ impl LiveDashboard {
 
     /// What the readings of the table are of.
     pub(crate) fn board_table_note(&self) -> String {
+        if self.board_waits_long() && self.files_board_processes_awaited() {
+            return LOADING.to_lowercase();
+        }
         let table = self.files_board_table();
         if let Some(span) = table.and_then(|table| table.span.as_ref()) {
             return format!("{AVERAGES}, {}", board_span_text(span));

@@ -2,11 +2,12 @@
 //! They are ranked over spans longer than the graphs' own, since a range has far fewer of them.
 use std::io;
 use std::ops::Range;
+use std::path::Path;
 use std::sync::Arc;
 
 use recording_files::ReadError;
 use recording_files::level::Level;
-use recording_files::read::{Points, Question};
+use recording_files::read::{Points, Question, Reader};
 
 use super::work::Selection;
 use super::{FilesChart, FilesError, Laid, LiveDashboard, Page, coarser, reach_margin};
@@ -62,6 +63,13 @@ impl Ranked {
     fn longer(&self, seconds: &Range<u64>) -> Option<Self> {
         let longer = Self::at(coarser(self.level)?, seconds);
         (!longer.seconds.is_empty()).then_some(longer)
+    }
+
+    /// Whether these rank the range `before` ranked, that much later at most that a read of them
+    /// finds almost every file as the last read left it.
+    pub(super) fn goes_on_from(&self, before: &Self) -> bool {
+        self.as_long_as(before)
+            && self.seconds.end.abs_diff(before.seconds.end) <= RANKED_SECONDS_MAX
     }
 
     /// Whether both rank ranges of about one length, whose ends cut different parts of a span, or
@@ -233,7 +241,9 @@ impl FilesChart {
             (Points::new(&[]), seconds.clone())
         } else {
             let margin = reach_margin(seconds.end - seconds.start);
-            self.read_ranked(seconds, margin, &questions)?
+            let page = &mut self.page;
+            let reader = page.readers.owners.get();
+            read_ranked((&page.recording, reader), seconds, margin, &questions)?
         };
         let shown = self.board_owners_shown(self.points.level());
         let singled = self.app_colors.board_singled();
@@ -254,38 +264,37 @@ impl FilesChart {
             Condense::BusiestStretch | Condense::HighestSecond => 1,
         }
     }
+}
 
-    /// Whom `questions` rank over `seconds`, and the wall seconds of the spans that rank them,
-    /// which are longer than those that suit the range where these hold more owners than one read
-    /// may. The points reach back over the spans of at least `margin` seconds before those.
-    pub(super) fn read_ranked(
-        &mut self,
-        seconds: &Range<u64>,
-        margin: u64,
-        questions: &[Question],
-    ) -> Result<(Points, Range<u64>), FilesError> {
-        let mut ranked = Ranked::of(seconds);
-        for _ in Level::ALL {
-            let questions = questions.iter().cloned();
-            let mut points = questions.fold(Points::new(&[]), Points::asking);
-            let page = &mut self.page;
-            let margin = margin.next_multiple_of(ranked.level.span_seconds());
-            let first = ranked.seconds.start.saturating_sub(margin);
-            let read = page.readers.owners.get().read_at(
-                &page.recording,
-                first..ranked.seconds.end,
-                ranked.level,
-                &mut points,
-            );
-            let refused = match read {
-                Ok(()) => return Ok((points, ranked.seconds)),
-                Err(error) => error,
-            };
-            let longer = ranked.longer(seconds).filter(|_| refused == TOO_LARGE);
-            ranked = longer.ok_or(FilesError::Read(refused))?;
-        }
-        unreachable!("no level is coarser than the last");
+/// Whom `questions` rank over `seconds`, and the wall seconds of the spans that rank them,
+/// which are longer than those that suit the range where these hold more owners than one read
+/// may. The points reach back over the spans of at least `margin` seconds before those.
+pub(super) fn read_ranked(
+    (recording, reader): (&Path, &mut Reader),
+    seconds: &Range<u64>,
+    margin: u64,
+    questions: &[Question],
+) -> Result<(Points, Range<u64>), FilesError> {
+    let mut ranked = Ranked::of(seconds);
+    for _ in Level::ALL {
+        let questions = questions.iter().cloned();
+        let mut points = questions.fold(Points::new(&[]), Points::asking);
+        let margin = margin.next_multiple_of(ranked.level.span_seconds());
+        let first = ranked.seconds.start.saturating_sub(margin);
+        let read = reader.read_at(
+            recording,
+            first..ranked.seconds.end,
+            ranked.level,
+            &mut points,
+        );
+        let refused = match read {
+            Ok(()) => return Ok((points, ranked.seconds)),
+            Err(error) => error,
+        };
+        let longer = ranked.longer(seconds).filter(|_| refused == TOO_LARGE);
+        ranked = longer.ok_or(FilesError::Read(refused))?;
     }
+    unreachable!("no level is coarser than the last");
 }
 
 #[cfg(test)]

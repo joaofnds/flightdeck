@@ -43,6 +43,8 @@ pub(super) struct Queue {
     failed: Option<Failed>,
     refresh: bool,
     owner: Arc<()>,
+    /// Ends the read of every process, and it alone, once the user asks for another.
+    list_owner: Arc<()>,
     waiting: Option<gpui::Task<()>>,
 }
 
@@ -72,6 +74,11 @@ impl Queue {
 
     pub(super) fn active(&self) -> bool {
         self.active.is_some()
+    }
+
+    #[cfg(test)]
+    pub(super) fn list_owner(&self) -> &Arc<()> {
+        &self.list_owner
     }
 
     pub(super) fn long(&self) -> bool {
@@ -129,9 +136,17 @@ pub(super) struct Selection {
     pub(super) glance: bool,
 }
 
+impl Selection {
+    /// Whether every process listed for one is listed for `other`.
+    fn lists_as(&self, other: &Self) -> bool {
+        self.laid == other.laid && self.placed == other.placed && self.table == other.table
+    }
+}
+
 pub(super) struct Job {
     serial: Arc<Mutex<()>>,
     owner: Weak<()>,
+    list_owner: Weak<()>,
     selection: Arc<Selection>,
     now: SystemTime,
     page: Box<Page>,
@@ -248,6 +263,7 @@ impl LiveDashboard {
         };
         if chart.work.active() {
             chart.work.refresh |= refresh;
+            self.schedule_page_list_let_go();
             return true;
         }
         let selection = Arc::new(self.page_selection());
@@ -265,6 +281,19 @@ impl LiveDashboard {
         }
         self.schedule_page_begin(selection, cx);
         true
+    }
+
+    /// Ends the list of every process the read under way takes where the user asked for another,
+    /// since listing a day takes seconds the one asked for would wait. The pointer asks for none.
+    fn schedule_page_list_let_go(&mut self) {
+        let asked = self.page_asked();
+        let Some(chart) = &mut self.files_chart else {
+            return;
+        };
+        let active = chart.work.active.as_ref();
+        if active.is_some_and(|active| !active.selection.lists_as(&asked)) {
+            chart.work.list_owner = Arc::default();
+        }
     }
 
     /// Begins the read for `selection`, which the page takes once it ends.
@@ -315,8 +344,9 @@ impl LiveDashboard {
     fn files_asked_wait(&mut self, cx: &mut Context<Self>) {
         let deadline = cx.background_executor().now() + ASKED_WAIT_MAX;
         // A read that was going on for what the page showed before has to end first, and one more
-        // follows for the graphs that rank owners themselves.
-        for _ in 0..3 {
+        // follows for the graphs that rank owners themselves, and one for a first list of every
+        // process. Where the rows of the range before stay until the list comes, no frame waits.
+        for _ in 0..4 {
             if !self.schedule_page(false, cx) {
                 return;
             }
@@ -343,7 +373,7 @@ impl LiveDashboard {
                 }
             }
             let chart = self.files_chart.as_ref();
-            if answers && !chart.is_some_and(|chart| chart.owners.awaited) {
+            if answers && !chart.is_some_and(|chart| chart.awaits_shown()) {
                 return;
             }
         }
@@ -368,7 +398,7 @@ impl LiveDashboard {
         };
         let again = std::mem::take(&mut chart.work).refresh
             || chart.opening_wake
-            || (finished.read.is_ok() && finished.page.owners.awaited);
+            || (finished.read.is_ok() && finished.page.awaits_more());
         if finished.read.is_err() {
             let now = cx.background_executor().now();
             chart.work.failed = Some(Failed::new(selection, active.started, now));
@@ -479,7 +509,12 @@ impl LiveDashboard {
         match read {
             Ok(Some(finished)) => {
                 chart.work = Queue::default();
-                self.publish_page(finished)
+                let more = finished.read.is_ok() && finished.page.awaits_more();
+                let changed = self.publish_page(finished);
+                if more {
+                    self.schedule_page(false, cx);
+                }
+                changed
             }
             Ok(None) => unreachable!("the page still owns the read"),
             Err(_) => {
@@ -539,6 +574,7 @@ pub(super) fn open_job(previous: &FilesChart, chart: &mut FilesChart, range: sup
         }),
     );
     job.owner = Arc::downgrade(&previous.work.owner);
+    job.list_owner = Arc::downgrade(&previous.work.list_owner);
     job.serial = Arc::clone(&previous.window.serial);
     job
 }
@@ -577,6 +613,7 @@ impl Job {
         Self {
             serial: Arc::clone(&chart.window.serial),
             owner: Arc::downgrade(&chart.work.owner),
+            list_owner: Arc::downgrade(&chart.work.list_owner),
             shown: chart.window.shown.clone(),
             live: chart.window.live.clone(),
             starting: chart.window.starting,
@@ -616,6 +653,7 @@ impl Job {
         };
         let mut chart = FilesChart::with_page(*self.page);
         chart.readers.owned_by(self.owner);
+        chart.window.list_owner = Some(self.list_owner);
         chart.window.signal = self.signal;
         chart.window.plot_points = self.plot_points;
         chart.window.shown = self.shown;
@@ -656,6 +694,18 @@ impl Job {
             panels: (!kept).then(|| panels.collect()),
             page: Box::new(chart.page),
         }
+    }
+}
+
+impl super::Page {
+    /// Whether the page has nothing to draw yet for a part it left to a read that follows it.
+    fn awaits_shown(&self) -> bool {
+        self.owners.awaited || self.board.processes.awaits_first()
+    }
+
+    /// Whether it left something to a read that follows it.
+    fn awaits_more(&self) -> bool {
+        self.owners.awaited || self.board.processes.awaits()
     }
 }
 

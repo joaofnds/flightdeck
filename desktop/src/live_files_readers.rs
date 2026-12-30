@@ -19,6 +19,8 @@ pub(super) struct Readers {
     /// Ranks whom the board's graphs that ask for themselves draw apart, over longer spans than
     /// the charts' own readers keep.
     pub(super) owners: Cache,
+    /// Lists every process of the range, which takes the longest, so it can end before the others.
+    pub(super) list: Cache,
 }
 
 impl Readers {
@@ -32,6 +34,7 @@ impl Readers {
             seconds: Cache::sharing(opens),
             newest: Cache::sharing(opens),
             owners: Cache::sharing(opens),
+            list: Cache::sharing(opens),
         }
     }
 
@@ -48,14 +51,16 @@ impl Readers {
             seconds: self.seconds.lend(),
             newest: self.newest.lend(),
             owners: self.owners.lend(),
+            list: self.list.lend(),
         }
     }
 
     pub(super) fn owned_by(&mut self, owner: Weak<()>) {
         self.levels.owned_by(&owner);
-        self.seconds.owner = Some(owner.clone());
-        self.newest.owner = Some(owner.clone());
-        self.owners.owner = Some(owner);
+        self.seconds.owned_by(owner.clone());
+        self.newest.owned_by(owner.clone());
+        self.owners.owned_by(owner.clone());
+        self.list.owned_by(owner);
     }
 
     /// A reader that shares what these decoded of the open files and no other file.
@@ -68,11 +73,12 @@ impl Readers {
         self.seconds.discard_open_parts();
         self.newest.discard_open_parts();
         self.owners.discard_open_parts();
+        self.list.discard_open_parts();
     }
 
     #[cfg(test)]
     pub(super) fn files_read(&self) -> u64 {
-        let caches = [&self.seconds, &self.newest, &self.owners];
+        let caches = [&self.seconds, &self.newest, &self.owners, &self.list];
         self.levels.files_read() + caches.map(Cache::files_read).iter().sum::<u64>()
     }
 }
@@ -94,6 +100,11 @@ impl Cache {
             owner: None,
             files: 0,
         }
+    }
+
+    /// Ends its reads from now on once `owner` drops.
+    pub(super) fn owned_by(&mut self, owner: Weak<()>) {
+        self.owner = Some(owner);
     }
 
     fn lend(&mut self) -> Self {
@@ -152,7 +163,7 @@ impl LevelCaches {
 
     fn owned_by(&mut self, owner: &Weak<()>) {
         for cache in &mut self.0 {
-            cache.owner = Some(owner.clone());
+            cache.owned_by(owner.clone());
         }
     }
 

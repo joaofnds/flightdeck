@@ -258,6 +258,24 @@ fn a_range_read_ahead_of_a_held_second_is_that_of_the_present(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn a_range_read_ahead_leaves_the_list_of_every_process(cx: &mut TestAppContext) {
+    // Goal: a pointer on a range never has a day's processes listed, which takes seconds the press
+    // would then wait for.
+    // Method: list the processes, point at the past minute, and pick it.
+    let mut board = Board::open(cx, "ahead-range-list");
+    board.press("board-lists:Processes");
+    board.point_at_minute();
+
+    assert!(board.minute_at_once());
+
+    let awaited = |page: &LiveDashboard, _: &_| page.files_board_processes_awaited();
+    assert!(board.page.read_with(&board.context, awaited));
+    board.context.run_until_parked();
+    assert!(!board.page.read_with(&board.context, awaited));
+    board.close();
+}
+
+#[gpui::test]
 fn a_range_the_pointer_left_has_nothing_read(cx: &mut TestAppContext) {
     // Goal: a pointer that crosses the ranges on its way elsewhere leaves none in memory, and the
     // range the charts show is read once.
