@@ -6,13 +6,15 @@ use std::time::{Duration, Instant};
 use gpui::{App, Entity, Modifiers, MouseButton, MouseMoveEvent, PlatformInput, point, px};
 use serde_json::{Value, json};
 
-use super::{answer, number, word};
+use super::{REPLY_TIMEOUT, answer, failure, number, word};
 use crate::live_dashboard::LiveDashboard;
 
 /// How many milliseconds pass between two moves, about as many as between two a mouse reports.
 const MOVE_MS: u64 = 8;
 /// How many milliseconds a drag may take.
-const TAKES_MS: RangeInclusive<u64> = 1..=60_000;
+const TAKES_MS: RangeInclusive<u64> = 1..=20_000;
+// The reply comes once the drag ends, and a page that keeps the app busy ends it late.
+const _: () = assert!(*TAKES_MS.end() < REPLY_TIMEOUT.as_secs() * 1_000);
 
 /// What the page drew since a drag began.
 struct Seen {
@@ -43,9 +45,15 @@ pub(super) async fn respond_over(
     };
     let takes = Duration::from_millis(takes_ms);
     let begun = cx.background_executor().now();
-    let (from, mut seen) = cx
-        .update(|window, cx| (window.mouse_position(), Seen::new(begun, dashboard, cx)))
+    let (held, from, mut seen) = cx
+        .update(|window, cx| {
+            let seen = Seen::new(begun, dashboard, cx);
+            (holds(dashboard.read(cx)), window.mouse_position(), seen)
+        })
         .ok()?;
+    if !held {
+        return Some(failure("no drag is held; send drag with hold first"));
+    }
 
     for _ in 0..takes_ms.div_ceil(MOVE_MS) {
         let timer = cx
@@ -69,6 +77,13 @@ pub(super) async fn respond_over(
         }
     }
     Some(answer(Ok(seen.report())))
+}
+
+/// Whether the button a command left down holds a stretch of a chart, the strip or a module.
+fn holds(page: &LiveDashboard) -> bool {
+    page.drag.is_some()
+        || page.strip_stretch().is_some()
+        || page.edit().is_some_and(|edit| edit.held().is_some())
 }
 
 /// Where `words` have the pointer go, and over how many milliseconds.

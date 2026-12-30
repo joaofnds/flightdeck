@@ -1758,17 +1758,39 @@ fn a_drag_over_a_time_says_what_the_page_drew_under_it(cx: &mut TestAppContext) 
 
 #[gpui::test]
 fn a_drag_over_a_time_takes_a_time_a_hand_would(cx: &mut TestAppContext) {
-    // Goal: a drag over no time, or a time nobody waits for, is refused and moves nothing.
-    // Method: send one over none and one over an hour.
+    // Goal: a drag over no time, or over more than a command may wait for its reply, is refused and
+    // moves nothing.
+    // Method: send one over none, one a moment too long and one over an hour.
     let mut harness = ControlHarness::setup(cx);
 
-    let replies = ["0", "3600000"].map(|time| {
+    let replies = ["0", "20001", "3600000"].map(|time| {
         let line = format!("drag-on 1 1 over {time}");
         harness.driver.send(&line).unwrap()
     });
 
-    let refused = r#"{"ok":false,"error":"a drag takes 1 to 60000 milliseconds"}"#;
-    assert_eq!(replies, [refused, refused]);
+    let refused = r#"{"ok":false,"error":"a drag takes 1 to 20000 milliseconds"}"#;
+    assert_eq!(replies, [refused; 3]);
+    harness.teardown();
+}
+
+#[gpui::test]
+fn a_drag_over_a_time_needs_one_that_is_held(cx: &mut TestAppContext) {
+    // Goal: a pointer that moves nothing never passes for a page that kept up with a drag.
+    // Method: send one with no drag held, and one after the drag held was let go.
+    let mut harness = ControlHarness::setup(cx);
+    let driver = &mut harness.driver;
+    driver.draw_every_reading_to(10_000);
+    driver.draw_frame();
+    let plot = driver.context.debug_bounds("board-cpu-plot").unwrap();
+    let (x, y) = (f32::from(plot.center().x), f32::from(plot.center().y));
+
+    let none = driver.send(&format!("drag-on {x} {y} over 80")).unwrap();
+    driver.result(&format!("drag {x} {y} {} {y} hold", x + 60.0));
+    driver.result(&format!("release {} {y}", x + 60.0));
+    let released = driver.send(&format!("drag-on {x} {y} over 80")).unwrap();
+
+    let refused = r#"{"ok":false,"error":"no drag is held; send drag with hold first"}"#;
+    assert_eq!([none, released], [refused, refused]);
     harness.teardown();
 }
 

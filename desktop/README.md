@@ -401,9 +401,10 @@ Pointer commands take window coordinates in points, `double-click X Y` among the
 `hold` after its points leaves the button down, `drag-on X Y` moves it on and `release X Y` lets it
 go, so a drag half done, or a button while it is pressed, can be captured. Each command waits for
 the frame it changed, so a drag made of them cannot time one. `drag-on X Y over MILLISECONDS` moves
-the pointer there as a hand does, every 8 ms and waiting for no frame, and answers with the `moves`
-it made, the `frames` the page drew, how many times its `graphs` changed and `graphs_ms_max`, the
-longest they stood still. `key KEYSTROKE` presses one key and lets it go, such as `key cmd-z`, and
+the pointer of a drag that is held there as a hand does, every 8 ms and waiting for no frame, over up
+to 20 seconds. It answers with the `moves` it made, the `frames` the page drew, how many times its
+`graphs` changed and `graphs_ms_max`, the longest they stood still. Send `show aside` first, since a
+hidden window draws no frame. `key KEYSTROKE` presses one key and lets it go, such as `key cmd-z`, and
 `type TEXT` types the rest of the line into whatever has the keyboard, which `press` gives a field,
 and refuses a key that nothing takes. `scroll-x X Y DELTA_X` sends a horizontal wheel delta to
 inspect tables wider than their viewport. A screenshot renders GPUI's frame offscreen at its scale
