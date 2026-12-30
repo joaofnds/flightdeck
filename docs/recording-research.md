@@ -442,10 +442,17 @@ up to six cores in one second.
 | The parent's count of its reaped children's CPU time | About half, with the compiler and the linker it ran mixed |
 | Read every process each 120, 60, 25 or 12 ms and keep the last reading | 15.5, 18.2, 20.3 and 21.46 of the 21.49 s |
 
-The collector does the last for the processes that started lately and work, at 25 ms. In the same
-compile 0.3% of the coalition's CPU time then stood under no process, and the sum of its processes
-never passed the coalition's total. Recorded side by side, the collector took 2.05% of a core with
-these readings and 2.01% without them.
+The collector does the last for the processes that started lately and work, at 25 ms. Two collectors
+then recorded one compile side by side, one of them without these readings. It left 22.7% of the
+coalition's CPU time under no process, and the other 0.2%. The seconds in which a compiler ended
+that ran before the collector started are left out, since the collector follows only the processes
+it saw start. No process counted more than its own last reading showed.
+
+A reading takes three kernel calls. During a compile it cost 3.0 µs of CPU time where 32 were taken
+together, 4.5 µs where 8 were and 11 µs alone, so the processes share their beats. A beat reads at
+most 16 on average, which costs under 0.3% of a core however many processes work at once. In a
+compile beside other work the collector took 2.34% of a core with these readings and 2.23% without
+them, and on a quiet Mac the readings took 0.02 ms of CPU a second.
 
 ### How the collector finds new processes
 
