@@ -1,4 +1,6 @@
 use super::*;
+use crate::identity::ProcessCreation;
+use crate::tracker::{EventIdentity, Noticed};
 
 const MILLISECOND_NS: u64 = 1_000_000;
 
@@ -49,4 +51,184 @@ fn reads_each_of_many_working_processes_less_often() {
     assert_eq!(Some(1), next(READS_PER_BEAT));
     assert_eq!(Some(2), next(READS_PER_BEAT + 1));
     assert_eq!(Some(32), next(YOUNG_MAX));
+}
+
+#[test]
+fn an_exit_whose_usage_is_gone_takes_the_last_reading() {
+    // Goal: a process its parent reaped at once still says what it used.
+    // Method: read this test's own process early, then give it an exit macOS no longer answers for.
+    let (mut young, own) = young_with(own_id());
+
+    let exit = exit_from(&mut young, gone_exit(own));
+
+    assert!(exit.0.unwrap().user_ns > 0);
+    assert_eq!(exit.1.identity().unwrap().unique_id, own);
+    assert_eq!(None, young.due());
+}
+
+#[test]
+fn an_exit_reaped_during_its_final_reading_takes_the_last_reading() {
+    // Goal: a final usage that no creation vouches for loses nothing the process was seen to use.
+    // Method: let the final usage be read and the creation after it be gone.
+    let (mut young, own) = young_with(own_id());
+    let mut exit = gone_exit(own);
+    let Event::Exit { last, .. } = &mut exit.event else {
+        unreachable!();
+    };
+    *last = Ok(read_own().0.unwrap());
+
+    let (_, source) = exit_from(&mut young, exit);
+
+    assert_eq!(source.identity().unwrap().unique_id, own);
+}
+
+#[test]
+fn another_process_at_the_pid_lends_no_reading() {
+    // Goal: an exit never counts what a process that has its pid now used.
+    // Method: start a process at this test's pid under a creation it does not have.
+    let other = own_id() + 1;
+    let (mut young, _) = young_with(other);
+
+    let (last, _) = exit_from(&mut young, gone_exit(other));
+
+    assert_eq!(last, Err(Unreadable::Gone));
+}
+
+#[test]
+fn an_exit_of_another_watch_leaves_the_readings_alone() {
+    // Goal: a late exit of a pid's former process takes nothing from the one that has it now.
+    // Method: end this test's pid under another watch, then under its own.
+    let (mut young, own) = young_with(own_id());
+
+    let (former, _) = exit_from(&mut young, gone_exit(own + 1));
+    let (last, _) = exit_from(&mut young, gone_exit(own));
+
+    assert_eq!(former, Err(Unreadable::Gone));
+    assert!(last.is_ok());
+}
+
+#[test]
+fn an_exec_drops_the_reading_before_it() {
+    // Goal: what the program before used is never counted for the one an exec started.
+    // Method: read a process, let it run another program and end it before the next reading.
+    let (mut young, own) = young_with(own_id());
+
+    young.exec(own_pid());
+    let (last, _) = exit_from(&mut young, gone_exit(own));
+
+    assert_eq!(last, Err(Unreadable::Gone));
+}
+
+#[test]
+fn an_exec_during_a_reading_leaves_the_process_to_the_next_beat() {
+    // Goal: a shell that becomes a compiler in the middle of a reading is still read after it.
+    // Method: give a process a reading whose creation changed, then a whole one.
+    let mut process = Process {
+        unique_id: own_id(),
+        found: 0,
+        read: 0,
+        used_ns: 0,
+        reading: None,
+        gone: false,
+    };
+    let (usage, source) = read_own();
+    let changed = ExitSource {
+        creation: Err(IdentityUnavailable::Changed),
+        ..source
+    };
+
+    assert_eq!(Some(1), process.keep((usage, changed), 1, 1));
+    assert!(process.reading.is_none());
+    assert!(process.keep((usage, source), 2, 1).is_some());
+    assert!(process.reading.is_some());
+}
+
+#[test]
+fn a_process_past_the_most_is_left_to_the_ticks() {
+    // Goal: a burst of starts neither grows the list nor ends the recorder.
+    // Method: start one more process than it holds.
+    let mut young = Young::new(Timebase::read().unwrap()).unwrap();
+    let start = start_of(own_id());
+
+    for _process in 0..=YOUNG_MAX {
+        young.start(&start, 0);
+    }
+
+    assert_eq!(YOUNG_MAX, young.processes.len());
+}
+
+/// This test's process, started as the creation `unique_id` and read on its first beat.
+fn young_with(unique_id: u64) -> (Young, u64) {
+    let mut young = Young::new(Timebase::read().unwrap()).unwrap();
+    young.start(&start_of(unique_id), 0);
+    let due = young.due().unwrap();
+    young.read(due).unwrap();
+    (young, unique_id)
+}
+
+fn own_pid() -> i32 {
+    std::process::id().cast_signed()
+}
+
+fn own_id() -> u64 {
+    read_own().1.creation.unwrap().unique_id
+}
+
+fn read_own() -> SourcedUsage {
+    acquire_usage(Timebase::read().unwrap(), own_pid())
+        .unwrap()
+        .0
+}
+
+fn start_of(unique_id: u64) -> EventObservation {
+    let creation = ProcessCreation {
+        unique_id,
+        pid_version: 1,
+    };
+    EventObservation {
+        event: Event::Start {
+            pid: own_pid(),
+            coalition: None,
+        },
+        identity: EventIdentity {
+            pid: own_pid(),
+            creation: EventCreation::Program(
+                ProcessIdentity::Unavailable {
+                    creation: Some(creation),
+                    reason: IdentityUnavailable::Refused,
+                },
+                None,
+            ),
+        },
+    }
+}
+
+/// An exit of this test's pid watched as `watched`, which macOS no longer answered for.
+fn gone_exit(watched: u64) -> EventObservation {
+    EventObservation {
+        event: Event::Exit {
+            pid: own_pid(),
+            last: Err(Unreadable::Gone),
+            noticed: Noticed::OnExit,
+        },
+        identity: EventIdentity {
+            pid: own_pid(),
+            creation: EventCreation::Exit(ExitSource {
+                watched_unique_id: Some(watched),
+                ..ExitSource::unwatched(Err(IdentityUnavailable::Gone))
+            }),
+        },
+    }
+}
+
+/// What the exit `observation` holds once `young` has seen it.
+fn exit_from(young: &mut Young, mut observation: EventObservation) -> SourcedUsage {
+    young.exit(&mut observation);
+    let Event::Exit { last, .. } = observation.event else {
+        unreachable!();
+    };
+    let EventCreation::Exit(source) = observation.identity.creation else {
+        unreachable!();
+    };
+    (last, source)
 }

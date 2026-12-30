@@ -5,9 +5,9 @@
 //! belonged to no process.
 use std::io;
 
-use super::{Event, EventCreation, EventObservation, ExitSource, acquire_usage};
+use super::{Event, EventCreation, EventObservation, ExitSource, SourcedUsage, acquire_usage};
 use crate::clock::Timebase;
-use crate::identity::ProcessIdentity;
+use crate::identity::{IdentityUnavailable, ProcessIdentity};
 use crate::processes::{Unreadable, Usage};
 use crate::push_without_growing;
 
@@ -32,20 +32,23 @@ const _: () = assert!(BEAT_NS * LAST_BEATS == 1_000_000_000);
 const _: () = assert!(YOUNG_MAX.div_ceil(READS_PER_BEAT) == 32);
 const _: () = assert!(32 < LAST_BEATS);
 
+/// Every notice searches the pids and every wake the beats, so each stands in a list of its own
+/// beside the processes, in the same order.
 pub(super) struct Young {
     timebase: Timebase,
     /// The time between two beats in ticks of the clock.
     beat_ticks: u64,
+    pids: Vec<i32>,
+    /// The beat each process is due on.
+    due: Vec<u64>,
     processes: Vec<Process>,
 }
 
-/// A process with the beats it was found and last read on, and the one it is due on.
+/// A process with the beats it was found and last read on.
 struct Process {
-    pid: i32,
     unique_id: u64,
     found: u64,
     read: u64,
-    due: u64,
     /// The CPU time of the last reading.
     used_ns: u64,
     /// None until the program it now runs is read.
@@ -86,7 +89,9 @@ impl Young {
     pub(super) fn new(timebase: Timebase) -> io::Result<Self> {
         Ok(Self {
             timebase,
-            beat_ticks: timebase.ticks(BEAT_NS)?,
+            beat_ticks: timebase.ticks(BEAT_NS)?.max(1),
+            pids: Vec::with_capacity(YOUNG_MAX),
+            due: Vec::with_capacity(YOUNG_MAX),
             processes: Vec::with_capacity(YOUNG_MAX),
         })
     }
@@ -108,16 +113,17 @@ impl Young {
         if self.processes.len() == YOUNG_MAX {
             return;
         }
+
         let beat = now / self.beat_ticks; // floors to the beat before
         let wait = beats_for(self.processes.len());
+        push_without_growing(&mut self.pids, observation.identity.pid);
+        push_without_growing(&mut self.due, beat + wait);
         push_without_growing(
             &mut self.processes,
             Process {
-                pid: observation.identity.pid,
                 unique_id: creation.unique_id,
                 found: beat,
                 read: beat,
-                due: beat + wait,
                 used_ns: 0,
                 reading: None,
                 gone: false,
@@ -128,15 +134,16 @@ impl Young {
     /// Forgets what the process of `pid` used before it ran another program, since its exit can
     /// come before a reading names the new one.
     pub(super) fn exec(&mut self, pid: i32) {
-        for process in &mut self.processes {
-            if process.pid == pid {
-                process.reading = None;
+        for (index, known) in self.pids.iter().enumerate() {
+            if *known == pid {
+                self.processes[index].reading = None;
             }
         }
     }
 
-    /// Stops reading the process whose exit `observation` is. Where macOS no longer had its final
-    /// reading, its last one takes the place, and shows that the process still ran.
+    /// Stops reading the process whose exit `observation` is. Where macOS no longer had it before
+    /// its final reading was whole, its last one takes the place, and shows that the process still
+    /// ran.
     pub(super) fn exit(&mut self, observation: &mut EventObservation) {
         let Event::Exit { pid, last, .. } = &mut observation.event else {
             unreachable!("only an exit ends the readings of a process");
@@ -145,15 +152,17 @@ impl Young {
             unreachable!("an exit's identity is an exit's");
         };
         let watched = source.watched_unique_id;
-        let ended = self.processes.iter().position(|process| {
-            let same = watched.map_or(process.reading.is_none(), |id| id == process.unique_id);
-            process.pid == *pid && same
+        let ended = self.pids.iter().enumerate().position(|(index, known)| {
+            *known == *pid && self.processes[index].is_watched_as(watched)
         });
         let Some(ended) = ended else {
             return;
         };
-        let process = self.processes.swap_remove(ended);
-        if let (Err(Unreadable::Gone), Some(reading)) = (&*last, process.reading) {
+
+        let process = self.remove(ended);
+        let reaped = matches!(last, Err(Unreadable::Gone))
+            || source.creation == Err(IdentityUnavailable::Gone);
+        if let Some(reading) = process.reading.filter(|_| reaped) {
             *last = Ok(reading.usage);
             *source = ExitSource {
                 watched_unique_id: watched,
@@ -164,7 +173,7 @@ impl Young {
 
     /// When the next reading is due, none where no process is young.
     pub(super) fn due(&self) -> Option<u64> {
-        let due = self.processes.iter().map(|process| process.due).min()?;
+        let due = self.due.iter().min()?;
         Some(due.saturating_mul(self.beat_ticks))
     }
 
@@ -172,47 +181,70 @@ impl Young {
     pub(super) fn read(&mut self, now: u64) -> io::Result<()> {
         let beat = now / self.beat_ticks; // floors to the beat before
         let count = self.processes.len();
-        let mut failed = Ok(());
-        self.processes.retain_mut(|process| {
-            if process.due > beat || failed.is_err() {
-                return true;
+        // From the last, since the last takes the place of one that is removed.
+        for index in (0..count).rev() {
+            if self.due[index] > beat {
+                continue;
             }
-            process
-                .read(self.timebase, beat, count)
-                .unwrap_or_else(|error| {
-                    failed = Err(error);
-                    true
-                })
-        });
-        failed
+            let process = &mut self.processes[index];
+            let wait = if process.gone {
+                None
+            } else {
+                let (read, _) = acquire_usage(self.timebase, self.pids[index])?;
+                process.keep(read, beat, count)
+            };
+            if let Some(wait) = wait {
+                self.due[index] = beat + wait;
+            } else {
+                self.remove(index);
+            }
+        }
+
+        Ok(())
+    }
+
+    fn remove(&mut self, index: usize) -> Process {
+        assert_eq!(self.pids.len(), self.processes.len());
+        assert_eq!(self.due.len(), self.processes.len());
+        self.pids.swap_remove(index);
+        self.due.swap_remove(index);
+        self.processes.swap_remove(index)
     }
 
     #[cfg(test)]
     pub(super) fn usage_of(&self, pid: i32) -> Option<Usage> {
-        let process = self.processes.iter().find(|process| process.pid == pid)?;
-        process.reading.map(|reading| reading.usage)
+        let index = self.pids.iter().position(|known| *known == pid)?;
+        self.processes[index].reading.map(|reading| reading.usage)
     }
 }
 
 impl Process {
-    /// Reads the process on `beat`, as one of `count`, and sets when it is due again. Gives
-    /// whether it is to be read again at all or its exit is still to come.
-    fn read(&mut self, timebase: Timebase, beat: u64, count: usize) -> io::Result<bool> {
-        if self.gone {
-            return Ok(false);
+    /// Whether an exit watched as `watched` is this process's. One no watch confirmed can only end
+    /// the readings of a process that has none.
+    fn is_watched_as(&self, watched: Option<u64>) -> bool {
+        watched.map_or(self.reading.is_none(), |id| id == self.unique_id)
+    }
+
+    /// Keeps `read`, taken on `beat` as one of `count`, where it is of this process, and gives the
+    /// beats until the process is due again. None where it is to be read no more.
+    fn keep(&mut self, read: SourcedUsage, beat: u64, count: usize) -> Option<u64> {
+        assert!(!self.gone);
+        let (usage, source) = read;
+        // It ran another program meanwhile, or another process has its pid, which the next
+        // reading tells apart.
+        if source.creation == Err(IdentityUnavailable::Changed) {
+            return Some(beats_for(count));
         }
-        let (usage, source) = acquire_usage(timebase, self.pid)?.0;
         let same = source
             .creation
             .is_ok_and(|creation| creation.unique_id == self.unique_id);
         let usage = match usage {
             Ok(usage) if same => usage,
-            Err(Unreadable::Refused) => return Ok(false),
+            Err(Unreadable::Refused) => return None,
             // Its exit's notice may still wait, and takes the last reading.
             Ok(_) | Err(Unreadable::Gone) => {
                 self.gone = true;
-                self.due = beat + LAST_BEATS;
-                return Ok(true);
+                return Some(LAST_BEATS);
             }
         };
 
@@ -222,11 +254,7 @@ impl Process {
         self.used_ns = used_ns;
         self.read = beat;
         self.reading = Some(Reading { usage, source });
-        let Some(next) = next else {
-            return Ok(false);
-        };
-        self.due = beat + next;
-        Ok(true)
+        next
     }
 }
 

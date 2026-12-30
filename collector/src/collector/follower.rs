@@ -254,7 +254,6 @@ impl Tracking {
 
 fn follow(shared: &Mutex<Tracking>, registration: &DiscoveryWait) {
     let mut batch = DiscoveryBatch::new();
-    let mut limit = None;
     let mut consumer = registration.consume();
     for _batch in 0..u64::MAX {
         let guard = match consumer {
@@ -267,8 +266,15 @@ fn follow(shared: &Mutex<Tracking>, registration: &DiscoveryWait) {
             }
         };
         let mut wait = Meter::default();
-        let ready = wait.measure(Source::Events, || {
-            registration.take(&mut batch, limit.as_ref())
+        // The sampler can find a process to read early while it has the queue.
+        let limit = match shared.lock() {
+            Ok(tracking) => tracking.tracker.wait_limit(),
+            Err(_) => return,
+        };
+        let ready = limit.and_then(|limit| {
+            wait.measure(Source::Events, || {
+                registration.take(&mut batch, limit.as_ref())
+            })
         });
         let Ok(mut tracking) = shared.lock() else {
             return;
@@ -280,7 +286,6 @@ fn follow(shared: &Mutex<Tracking>, registration: &DiscoveryWait) {
         // before it can consume anything after this batch.
         let accepted = ready.and_then(|next| {
             tracking.accept(&wait, &batch)?;
-            limit = tracking.tracker.wait_limit()?;
             Ok(next)
         });
         match accepted {
