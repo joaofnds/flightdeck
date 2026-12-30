@@ -120,7 +120,10 @@ fn a_line_reads_back_to_a_part_in_a_million() {
 fn a_zero_and_a_whole_number_read_back_as_they_were() {
     // Goal: a fan that stood still reads as zero and never as next to it.
     // Method: write a minute of zeros and one of 1,000 rpm.
-    let kept = [minute(60, 0.0, (0.0, 0)), minute(60, 1_000.0, (1_000.0, 60))];
+    let kept = [
+        minute(60, 0.0, (0.0, 0)),
+        minute(60, 1_000.0, (1_000.0, 60)),
+    ];
 
     let read = read(&written(1, &spans(kept)), None).unwrap();
 
@@ -132,7 +135,10 @@ fn a_row_a_fault_made_is_refused() {
     // Goal: a damaged row never draws a line.
     // Method: read a row whose instance does not follow the last, one of a count past its minute's
     // seconds, one whose mean is no number, and one whose highest has no tick.
-    let bytes = written(1, &spans([minute(60, 1.0, (1.0, 0)), LineSummary::default()]));
+    let bytes = written(
+        1,
+        &spans([minute(60, 1.0, (1.0, 0)), LineSummary::default()]),
+    );
     // The instance, two counts of 60 and none, the mean, the highest and the first place.
     assert_eq!(
         bytes,

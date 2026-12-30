@@ -3,6 +3,8 @@
 //! `test "tidy"` does. It is only a test, run by `cargo test`.
 #![cfg(test)]
 
+mod modules;
+
 use std::ffi::OsStr;
 use std::fs;
 use std::io;
@@ -38,6 +40,29 @@ fn repository_is_tidy() {
     }
 
     assert!(findings.is_empty(), "\n{}\n", findings.join("\n"));
+}
+
+#[test]
+fn a_module_declares_every_source_file() {
+    // Goal: a build compiles every Rust file git tracks, so no test is left out unseen.
+    // Method: look in every other file for a module that names it.
+    let root = repository_root();
+    let mut paths = repository_paths(&root);
+    // A file deleted in the working tree stays in the index until the deletion is staged.
+    paths.retain(|path| {
+        let source = Path::new(path).extension() == Some(OsStr::new("rs"));
+        source && root.join(path).exists()
+    });
+    let read = paths.into_iter().map(|path| {
+        let text = read_text(&root.join(&path));
+        (path, text)
+    });
+    let sources: Vec<(String, String)> = read.collect();
+    assert!(!sources.is_empty());
+
+    let undeclared = modules::undeclared(&sources);
+
+    assert!(undeclared.is_empty(), "\n{}\n", undeclared.join("\n"));
 }
 
 #[test]

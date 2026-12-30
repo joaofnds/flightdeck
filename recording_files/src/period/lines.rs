@@ -14,6 +14,9 @@ use crate::steps::{line_kept, line_value_kept};
 use crate::summary::{High, LineSummary};
 use crate::varint::{Cursor, VARINT_BYTES_MAX, Writer, zigzag, zigzag_decode};
 
+#[cfg(test)]
+mod tests;
+
 /// The bytes a mean, and a highest, take.
 const VALUE_BYTES: usize = 4;
 /// The most bytes a span takes: its count and its place, each with the zeros before it, its mean
