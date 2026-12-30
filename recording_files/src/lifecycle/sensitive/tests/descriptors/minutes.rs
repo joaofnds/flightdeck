@@ -822,4 +822,6 @@ fn expiry_during_staging_preserves_the_unexpired_suffix() {
     assert_eq!(found.interval, LAST);
 }
 
+mod borrowed;
+mod owners;
 mod permissions;

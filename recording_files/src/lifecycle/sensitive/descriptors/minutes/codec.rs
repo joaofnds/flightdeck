@@ -10,7 +10,10 @@ use crate::convert::{u32_from_usize, usize_from_u32};
 use crate::lifecycle::sensitive::descriptors::read_count;
 use crate::lifecycle::sensitive::storage::MINUTE_MAX;
 use crate::open_file::Rows;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
+
+mod owners;
+use owners::Owners;
 
 const DECODED_MAX: usize = 8 * 1024 * 1024;
 
@@ -37,7 +40,7 @@ pub(super) fn pack(source: Source, samples: &[impl super::Input]) -> Result<Vec<
     let first = samples.first().ok_or(Error::Expired)?.sample();
     let mut bytes = scratch(DECODED_MAX)?;
     bytes.extend_from_slice(&first.place.run);
-    let mut lists = HashMap::new();
+    let mut lists = Lists::default();
     // Only a shared immutable table makes an index mean the same observation
     // across ticks. Cache at most one full tick's worth of ordinals.
     let mut ordinals = if samples.len() > 1 && samples[0].indexes().is_some() {
@@ -84,11 +87,21 @@ pub(super) fn pack(source: Source, samples: &[impl super::Input]) -> Result<Vec<
     Ok(packed)
 }
 
+/// The ordinal of every list written so far, with its process.
+#[derive(Default)]
+struct Lists<'a> {
+    ordinals: HashMap<([u8; OWNER], &'a [u8]), u32>,
+    /// The ordinal by where the rows lie and how many there are. The ticks of a decoded minute
+    /// borrow the same rows, so a trim neither reads nor hashes them again at each tick.
+    borrowed: HashMap<([u8; OWNER], *const [u8], u32), u32>,
+    owners: Owners,
+}
+
 fn pack_processes<'a>(
     source: Source,
     input: &'a impl super::Input,
     bytes: &mut Rows<u8>,
-    lists: &mut HashMap<([u8; OWNER], &'a [u8]), u32>,
+    lists: &mut Lists<'a>,
     table: &[Observation<'_>],
     ordinals: &mut [u32],
 ) -> Result<(), Error> {
@@ -98,29 +111,40 @@ fn pack_processes<'a>(
     } else {
         &mut []
     };
-    let mut owners = Owners::default();
+    lists.owners.begin_tick();
     for position in 0..input.count() {
         let index = input
             .indexes()
             .map_or(position, |indexes| usize_from_u32(indexes[position]));
         let process = sample.processes.get(index).ok_or(Error::Damaged)?;
-        owners.insert(&process.identity)?;
         if process.rows.len() > DECODED_MAX || bytes.len() > DECODED_MAX - OBSERVATION {
             return Err(Error::Full);
         }
 
         let report = process.report(sample.interval);
-        let next = u32_from_usize(lists.len());
+        let next = u32_from_usize(lists.ordinals.len());
         let mut ordinal = ordinals.get(index).copied().unwrap_or(UNSEEN);
         if ordinal == UNSEEN {
-            report.validate(source, process.rows)?;
-            let key = (owner(&process.identity), process.rows);
-            ordinal = *lists.entry(key).or_insert(next);
+            report.validate_counts()?;
+            let owner = owner(&process.identity);
+            let borrowed = (owner, std::ptr::from_ref(process.rows), process.count);
+            ordinal = if let Some(&known) = lists.borrowed.get(&borrowed) {
+                known
+            } else {
+                report.validate_rows(source, process.rows)?;
+                let known = *lists.ordinals.entry((owner, process.rows)).or_insert(next);
+                if known == next {
+                    lists.owners.add_list(&process.identity)?;
+                }
+                lists.borrowed.insert(borrowed, known);
+                known
+            };
             if let Some(slot) = ordinals.get_mut(index) {
                 *slot = ordinal;
             }
         }
 
+        lists.owners.place(ordinal)?;
         bytes.extend_from_slice(&ordinal.to_le_bytes());
         bytes.extend_from_slice(&report.encoded());
         if ordinal == next {
@@ -146,26 +170,6 @@ fn owner(identity: &ProcessIdentity) -> [u8; OWNER] {
     bytes[16..].copy_from_slice(&identity.start_awake_ns.to_le_bytes());
 
     bytes
-}
-
-#[derive(Default)]
-struct Owners {
-    pids: HashSet<i32>,
-    unique: HashSet<u64>,
-}
-
-impl Owners {
-    fn insert(&mut self, identity: &ProcessIdentity) -> Result<(), Error> {
-        if identity.pid <= 0
-            || identity.unique_id == 0
-            || !self.pids.insert(identity.pid)
-            || !self.unique.insert(identity.unique_id)
-        {
-            return Err(Error::Damaged);
-        }
-
-        Ok(())
-    }
 }
 
 pub(super) fn unpack(mut input: &[u8]) -> Result<Rows<u8>, Error> {
@@ -222,6 +226,7 @@ pub(super) fn read_ticks<'a>(
     let run = take(&mut input)?;
     let mut ticks = Vec::new();
     let mut lists = Vec::new();
+    let mut owners = Owners::default();
     let mut trimming = false;
     for _ in 0..60 {
         if input.is_empty() {
@@ -253,10 +258,9 @@ pub(super) fn read_ticks<'a>(
             Keep::Suffix => trimming && !expired,
         };
         let mut processes = Vec::with_capacity(if retain { count } else { 0 });
-        let mut owners = Owners::default();
+        owners.begin_tick();
         for _ in 0..count {
-            let process = decode_process(source, interval, &mut lists, &mut input)?;
-            owners.insert(&process.identity)?;
+            let process = decode_process(source, interval, &mut lists, &mut owners, &mut input)?;
             if retain {
                 processes.push(process);
             }
@@ -282,9 +286,11 @@ fn decode_process<'a>(
     source: Source,
     interval: Interval,
     lists: &mut Vec<Observation<'a>>,
+    owners: &mut Owners,
     input: &mut &'a [u8],
 ) -> Result<Observation<'a>, Error> {
-    let index = usize_from_u32(read_count(input)?);
+    let ordinal = read_count(input)?;
+    let index = usize_from_u32(ordinal);
     let report = Report::read(interval.first_ns, input)?;
     report.validate_counts()?;
     if index == lists.len() {
@@ -297,6 +303,7 @@ fn decode_process<'a>(
         let length = usize_from_u32(read_count(input)?);
         let rows = input.split_off(..length).ok_or(Error::Damaged)?;
         report.validate_rows(source, rows)?;
+        owners.add_list(&identity)?;
         lists.push(Observation {
             identity,
             rows,
@@ -306,6 +313,7 @@ fn decode_process<'a>(
     }
 
     let list = lists.get(index).ok_or(Error::Damaged)?;
+    owners.place(ordinal)?;
     if list.count != report.count {
         return Err(Error::Damaged);
     }
