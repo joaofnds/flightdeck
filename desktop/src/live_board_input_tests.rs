@@ -794,6 +794,44 @@ fn a_held_day_with_a_range_to_go_forward_to_cuts_no_tab() {
 }
 
 #[gpui::test]
+fn no_fade_covers_the_tab_of_the_page_shown(cx: &mut TestAppContext) {
+    // Goal: the name of the page the user is on reads whole beside tabs the window cuts.
+    // Method: go through the pages and back in the narrowest window, and compare where the tab of
+    // each and the fades stand.
+    const PAGES: [(&str, &str); 7] = [
+        ("simple", "board-tab-simple"),
+        ("everything", "board-tab-everything"),
+        ("apps-dashboard", "board-tab-apps-dashboard"),
+        ("memory-dashboard", "board-tab-memory-dashboard"),
+        ("disk-dashboard", "board-tab-disk-dashboard"),
+        ("power-dashboard", "board-tab-power-dashboard"),
+        ("repeats-dashboard", "board-tab-repeats-dashboard"),
+    ];
+    let mut board = Board::open(cx, "board-tab-shown");
+    board.context.simulate_resize(WINDOW_SIZE_MIN);
+
+    let mut covered = Vec::new();
+    for (route, tab) in PAGES.into_iter().chain(PAGES.into_iter().rev()) {
+        board.page.update(&mut board.context, |page, cx| {
+            page.navigate(route, cx);
+        });
+        board.context.run_until_parked();
+        board.context.update(gpui::Window::simulate_next_frame);
+        let tab = board.context.debug_bounds(tab).unwrap();
+        let before = board.context.debug_bounds("tabs-fade-before");
+        let after = board.context.debug_bounds("tabs-fade-after");
+        if before.is_some_and(|fade| tab.left() < fade.right())
+            || after.is_some_and(|fade| tab.right() > fade.left())
+        {
+            covered.push(route);
+        }
+    }
+
+    assert_eq!(covered, [""; 0]);
+    board.close();
+}
+
+#[gpui::test]
 fn a_tab_the_bar_cuts_fades_out(cx: &mut TestAppContext) {
     // Goal: a tab cut by a narrow window reads as one more to scroll to, not as a broken name.
     // Method: look for the fades at both ends of the tabs in a wide window, then in the first frame

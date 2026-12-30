@@ -430,8 +430,6 @@ fn window_handle() -> Div {
     div().h_full().on_mouse_down(MouseButton::Left, move_window)
 }
 
-/// The fades over the ends that more of the `tabs` stand past, which only the frame that has placed
-/// the tabs in the window's width can tell.
 /// Keeps the tab of the page `route` in sight as the room of the tabs changes with the window and
 /// with the controls beside them.
 fn tabs_kept_in_sight(board: &BoardState, route: &str) -> impl IntoElement + use<> {
@@ -441,8 +439,8 @@ fn tabs_kept_in_sight(board: &BoardState, route: &str) -> impl IntoElement + use
     canvas(
         move |bounds, window, _| {
             if room.replace(bounds.size.width) != bounds.size.width {
-                // Tabs scroll within the room they had in the frame before.
-                tabs.scroll_to_item(place);
+                // This frame has placed the tabs already, so the next one shows them moved.
+                tab_show(&tabs, place);
                 window.request_animation_frame();
             }
         },
@@ -452,6 +450,25 @@ fn tabs_kept_in_sight(board: &BoardState, route: &str) -> impl IntoElement + use
     .inset_0()
 }
 
+/// Scrolls `tabs` as little as shows the whole of the one at `place`, clear of the fades over its
+/// neighbors. Nothing moves before the first frame has placed them.
+pub(crate) fn tab_show(tabs: &ScrollHandle, place: usize) {
+    let Some(tab) = tabs.bounds_for_item(place) else {
+        return;
+    };
+    let room = tabs.bounds();
+    let fade = px(TABS_FADE_WIDTH);
+    // A room too narrow for both fades shows where the tab starts.
+    let end = room.right() - fade - tab.right();
+    let start = room.left() + fade - tab.left();
+    let moved = tabs.offset().x.min(end).max(start);
+    // The first tab and the last have no neighbor on one side, where the tabs end.
+    let moved = moved.max(-tabs.max_offset().x).min(px(0.0));
+    tabs.set_offset(gpui::point(moved, tabs.offset().y));
+}
+
+/// The fades over the ends that more of the `tabs` stand past, which only the frame that has placed
+/// the tabs in the window's width can tell.
 fn tabs_fades(tabs: ScrollHandle) -> impl IntoElement {
     canvas(
         move |bounds, window, cx| {

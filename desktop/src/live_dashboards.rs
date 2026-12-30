@@ -5,6 +5,7 @@ use std::sync::LazyLock;
 use serde_json::Value;
 
 use crate::live_board::{Column, Module, Place, Placed, Sort};
+use crate::live_board_bar::tab_show;
 use crate::live_board_table::BoardState;
 use crate::live_graphs::shipped;
 use crate::live_simple::{Part, SIMPLE_ROUTE};
@@ -145,7 +146,7 @@ impl BoardState {
     /// without a dashboard changes nothing.
     pub(crate) fn turn_to(&mut self, route: &str) {
         if Shipped::of(route).is_some() {
-            self.tabs.scroll_to_item(tab_place(route));
+            tab_show(&self.tabs, tab_place(route));
             self.arrange_as(route);
         }
     }
