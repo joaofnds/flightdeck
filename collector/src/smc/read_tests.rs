@@ -402,6 +402,10 @@ fn a_sensor_outside_the_chip_keeps_the_controller_connected() {
 
 /// An M5 Pro whose SMC also holds what its power adapter gives and what its battery takes.
 fn with_power_parts() -> Smc {
+    Smc::open_with(Controller::Fake(fake_power_parts())).unwrap()
+}
+
+fn fake_power_parts() -> FakeSmc {
     let mut fake = FakeSmc::m5_pro();
     for (key, info) in [(ADAPTER_POWER, FLOAT), (BATTERY_POWER, SIGNED_32)] {
         fake.answers.push(Answer {
@@ -410,7 +414,7 @@ fn with_power_parts() -> Smc {
             bytes: [0; MESSAGE_BYTES_SIZE],
         });
     }
-    Smc::open_with(Controller::Fake(fake)).unwrap()
+    fake
 }
 
 /// What the SMC holds of the Mac's power from one of its updates to the next.
@@ -523,6 +527,30 @@ fn counts_the_battery_as_the_smc_held_it_when_it_updated_the_total() {
     );
 
     assert_eq!(Some(58.0), power);
+}
+
+#[test]
+fn finds_the_adapter_and_the_battery_sixty_ticks_after_a_refusal() {
+    // Goal: one refused key at the start never leaves the power a second late for good.
+    // Method: refuse the adapter's key as the SMC opens, and hold a burst after the next look.
+    let mut fake = fake_power_parts();
+    fake.failure = Some((ADAPTER_POWER, Failure::Refused));
+    let mut smc = Smc::open_with(Controller::Fake(fake)).unwrap();
+    let Some(Controller::Fake(fake)) = &mut smc.controller else {
+        panic!("expected native-answer fixture");
+    };
+    fake.failure = None;
+    let burst = PowerUpdate {
+        adapter_watts: 120.0,
+        ..RESTING
+    };
+
+    for _ in 1..60 {
+        assert_eq!(Some(40.0), power_after(&mut smc, burst));
+    }
+    power_after(&mut smc, RESTING);
+
+    assert_eq!(Some(100.0), power_after(&mut smc, burst));
 }
 
 #[test]

@@ -778,6 +778,9 @@ impl Smc {
         if self.retry_ticks == 0 {
             self.retry_ticks = RETRY_TICKS;
             if let Some(controller) = &self.controller {
+                if self.power_parts.is_none() {
+                    self.power_parts = discover(controller.power_parts()).flatten();
+                }
                 controller.discover_sensors(
                     &mut self.sensors,
                     &mut self.enumeration_started,
