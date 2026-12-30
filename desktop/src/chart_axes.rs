@@ -73,6 +73,8 @@ pub(crate) const LABEL_LINE: f32 = 15.0;
 pub(crate) const TIME_LABEL_WIDTH: f32 = 60.0;
 /// The room a label with seconds takes, which is longer.
 const TIME_LABEL_WIDTH_SECONDS: f32 = 78.0;
+/// The room it takes in a plot too narrow for two at `TIME_LABEL_WIDTH_SECONDS`.
+const TIME_LABEL_WIDTH_SECONDS_CLOSE: f32 = 65.0;
 /// The room a label without seconds takes in a plot too narrow for two at `TIME_LABEL_WIDTH`.
 const TIME_LABEL_WIDTH_CLOSE: f32 = 40.0;
 /// The labels under any plot with room for them, since one alone gives no scale.
@@ -220,8 +222,9 @@ pub fn time_ticks(time: TimeWindow, width: f32) -> Vec<(f32, u64)> {
 /// label its room.
 pub(crate) fn tick_seconds(span: u64, width: f32) -> u64 {
     let every = |label: f32| time_interval(span, width, label);
-    // The division floors, since the window may begin just past a tick.
-    let scaled = |interval: u64| span / interval >= LABELS_MIN;
+    // A window of just as many intervals may begin and end on a tick, whose labels its ends leave
+    // out.
+    let scaled = |interval: u64| span > LABELS_MIN * interval;
     let interval = every(TIME_LABEL_WIDTH);
     if interval.is_multiple_of(60) {
         // Labels without seconds are short enough to stand closer.
@@ -230,7 +233,15 @@ pub(crate) fn tick_seconds(span: u64, width: f32) -> u64 {
         return if keeps { interval } else { close };
     }
     let apart = every(TIME_LABEL_WIDTH_SECONDS);
-    if scaled(apart) { apart } else { interval }
+    if scaled(apart) {
+        return apart;
+    }
+    let close = every(TIME_LABEL_WIDTH_SECONDS_CLOSE);
+    if span / close >= LABELS_MIN {
+        close
+    } else {
+        interval
+    }
 }
 
 /// The most ticks a chart takes.
@@ -658,6 +669,16 @@ mod tests {
         assert_eq!(interval(900, 120.0), 300);
         assert_eq!(interval(60, 250.0), 20);
         assert_eq!(interval(60, 150.0), 30);
+    }
+
+    #[test]
+    fn an_even_stretch_keeps_two_labels_between_its_ends() {
+        // Goal: an hour the user picked from one hour to the next has more under a small graph than
+        // its half, since the labels at its ends are left out. Method: tick an hour, a day and a
+        // minute under a graph a quarter of the window wide.
+        assert_eq!(tick_seconds(3_600, 207.0), 900);
+        assert_eq!(tick_seconds(DAY, 207.0), 6 * 3_600);
+        assert_eq!(tick_seconds(60, 207.0), 20);
     }
 
     #[test]
