@@ -7,6 +7,7 @@ use super::super::everything_tests::append_tick;
 use super::super::tests::{MORNING, wall_second, window_from_files_after};
 use crate::data::Panel;
 use crate::live_dashboard::LiveDashboard;
+use crate::live_dashboard::board_time::Move;
 use crate::live_dashboard::input_tests::close_dashboard_window;
 use crate::live_dashboards::EVERYTHING_ROUTE;
 use crate::live_launch::{recorder_install_missing, recorder_tick_missing};
@@ -380,5 +381,48 @@ fn a_recorder_that_cannot_start_leaves_the_last_readings_to_see(cx: &mut TestApp
     board.context.run_until_parked();
 
     assert_eq!(board.newest(), Some(2));
+    board.close();
+}
+
+#[gpui::test]
+fn the_view_before_comes_back_as_long_as_it_was(cx: &mut TestAppContext) {
+    // Goal: going back over a range picked by mistake leaves the charts as they were.
+    // Method: open five minutes a little after a pause, of which the recording fills less, pick a
+    // minute, and go back.
+    let ticks = (0..3).chain(600..604);
+    let mut board = Board::open(cx, "resumed-back", ticks, 604);
+    let before = board.window();
+    assert!(before.0 < RANGE_SECONDS, "{before:?}");
+    board.page.update(&mut board.context, |page, cx| {
+        page.follow_seconds(60, cx);
+    });
+    board.context.run_until_parked();
+    assert_eq!(board.window().0, 60);
+
+    board.page.update(&mut board.context, |page, cx| {
+        page.time_move(Move::Back, cx);
+    });
+    board.context.run_until_parked();
+
+    assert_eq!(board.window(), before);
+    board.close();
+}
+
+#[gpui::test]
+fn a_second_picked_outside_the_window_leaves_the_range_as_long_as_it_was(cx: &mut TestAppContext) {
+    // Goal: a second picked in the menu bar changes which second the page reads and not how much
+    // its charts show.
+    // Method: open five minutes a little after a pause, of which the recording fills less, and
+    // show a second since the pause.
+    let ticks = (0..3).chain(600..604);
+    let mut board = Board::open(cx, "resumed-second", ticks, 604);
+    let before = board.window();
+
+    board.page.update(&mut board.context, |page, cx| {
+        page.show_second(MORNING + 602, cx);
+    });
+    board.context.run_until_parked();
+
+    assert_eq!(board.window(), before);
     board.close();
 }

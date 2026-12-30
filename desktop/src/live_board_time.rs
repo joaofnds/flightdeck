@@ -21,9 +21,20 @@ const WHOLE_MINUTES_MIN: u64 = 600;
 #[derive(Clone)]
 pub(super) struct View {
     range: Range,
+    picked: Picked,
     pub(super) held: Option<Held>,
     /// Whether the range is the whole recording's, and grows as a young recording does.
     whole: bool,
+}
+
+/// When the user picked a view's range, since one picked while a recording fills less of it is
+/// shown whole.
+#[derive(Clone, Copy)]
+enum Picked {
+    /// As the view shows.
+    Now,
+    /// Before the view was left, at a second of the recording, none where the window had the range.
+    Before(Option<u64>),
 }
 
 #[derive(Clone)]
@@ -49,6 +60,7 @@ impl View {
     pub(super) fn following(seconds: u64) -> Self {
         Self {
             range: Range::seconds(seconds),
+            picked: Picked::Now,
             held: None,
             whole: false,
         }
@@ -138,6 +150,7 @@ impl LiveDashboard {
     pub(super) fn view(&self) -> View {
         View {
             range: self.range,
+            picked: Picked::Before(self.range_picked),
             held: self.hold.as_ref().map(|hold| Held {
                 target: hold.reading.target.clone(),
                 pinning: self.pinning,
@@ -175,7 +188,10 @@ impl LiveDashboard {
             self.pinning = held.pinning;
             self.hold_target(held.target, held.last, cx);
         }
-        self.range_apply(view.range, cx);
+        match view.picked {
+            Picked::Now => self.range_apply(view.range, cx),
+            Picked::Before(picked) => self.range_replace(view.range, picked, cx),
+        }
         self.views.whole = view.whole;
     }
 
@@ -302,6 +318,7 @@ impl LiveDashboard {
         };
         Some(View {
             range: Range::Between { first, last },
+            picked: Picked::Now,
             held: Some(Held {
                 target,
                 pinning,
@@ -412,6 +429,7 @@ impl LiveDashboard {
     pub(super) fn view_of_everything(&self) -> Option<View> {
         Some(View {
             range: self.whole_range()?,
+            picked: Picked::Now,
             held: None,
             whole: true,
         })
@@ -480,6 +498,7 @@ impl LiveDashboard {
                     first,
                     last: first + span - 1,
                 },
+                picked: Picked::Now,
                 held: Some(Held {
                     target: Target::of_second(second),
                     pinning: Pinning::Pinned,
@@ -503,6 +522,7 @@ impl LiveDashboard {
         let newest = self.files_live_second().unwrap_or(second);
         let view = View {
             range,
+            picked: Picked::Before(self.range_picked),
             held: Some(Held {
                 target: Target::of_second(second),
                 pinning: Pinning::Pinned,
