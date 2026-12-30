@@ -473,6 +473,9 @@ impl Store {
                 }
                 Ok(())
             });
+            if result.is_ok() {
+                storage.newest = remaining.last().map(|input| (key, End::of(input.sample())));
+            }
             if result != Err(Error::Expired) || at.continuous_ns <= state.last_ns {
                 return result;
             }
@@ -676,20 +679,49 @@ fn check_previous(storage: &mut Storage, state: &Access, first: &Sample<'_>) -> 
         return Ok(());
     };
 
-    let bytes = read(storage, state, key)?;
-    let ticks = codec::read_ticks(storage.source, state, key, &bytes, codec::Keep::None)?;
-    let prior = ticks.last().ok_or(Error::Damaged)?;
-    if !follows(&prior.sample(), first) {
+    let end = match storage.newest {
+        Some((newest, end)) if newest == key => end,
+        _ => read_end(storage, state, key)?,
+    };
+    if !end.precedes(first) {
         return Err(Error::Damaged);
     }
 
     Ok(())
 }
 
-fn follows(prior: &Sample<'_>, next: &Sample<'_>) -> bool {
-    prior.interval.last_ns < next.interval.first_ns
-        && prior.sampled_ns < next.sampled_ns
-        && (prior.place.run != next.place.run || prior.place.tick < next.place.tick)
+fn read_end(storage: &Storage, state: &Access, key: u64) -> Result<End, Error> {
+    let bytes = read(storage, state, key)?;
+    let ticks = codec::read_ticks(storage.source, state, key, &bytes, codec::Keep::None)?;
+    let last = ticks.last().ok_or(Error::Damaged)?;
+
+    Ok(End::of(&last.sample()))
+}
+
+/// The last scan of a minute, which every later one must follow.
+#[derive(Clone, Copy)]
+pub(in crate::lifecycle::sensitive) struct End {
+    run: [u8; 16],
+    tick: u64,
+    sampled_ns: u64,
+    last_ns: u64,
+}
+
+impl End {
+    fn of(sample: &Sample<'_>) -> Self {
+        Self {
+            run: sample.place.run,
+            tick: sample.place.tick,
+            sampled_ns: sample.sampled_ns,
+            last_ns: sample.interval.last_ns,
+        }
+    }
+
+    fn precedes(&self, next: &Sample<'_>) -> bool {
+        self.last_ns < next.interval.first_ns
+            && self.sampled_ns < next.sampled_ns
+            && (self.run != next.place.run || self.tick < next.place.tick)
+    }
 }
 
 // A verified scan might have happened at the very first instant of the interval.
@@ -770,7 +802,7 @@ fn check_times(state: &Access, samples: &[impl Input]) -> Result<u64, Error> {
             || interval.last_ns < interval.first_ns
             || interval.last_ns.strict_sub(sample.sampled_ns) >= NANOSECONDS_PER_SECOND
             || sample.sampled_ns.saturating_sub(first.sampled_ns) >= MINUTE
-            || previous.is_some_and(|prior| !follows(prior, sample))
+            || previous.is_some_and(|prior| !End::of(prior).precedes(sample))
         {
             return Err(Error::Damaged);
         }

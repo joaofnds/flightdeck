@@ -591,6 +591,14 @@ fn damaged(mutate: impl FnOnce(&mut Vec<u8>)) {
 }
 
 fn save_empty_list(store: &mut Store, second: u64) -> Result<(), Error> {
+    save_empty_list_at(store, second, &at(second))
+}
+
+fn save_empty_list_at(
+    store: &mut Store,
+    second: u64,
+    now: &crate::retention::ClockReading,
+) -> Result<(), Error> {
     let time = at(second);
     let sample = Sample {
         place: Place {
@@ -610,7 +618,7 @@ fn save_empty_list(store: &mut Store, second: u64) -> Result<(), Error> {
             rows: &[],
         }],
     };
-    store.save_minute(&store.enroll()?, &time, &[sample])
+    store.save_minute(&store.enroll()?, now, &[sample])
 }
 
 #[test]
@@ -824,5 +832,6 @@ fn expiry_during_staging_preserves_the_unexpired_suffix() {
 
 mod borrowed;
 mod checked;
+mod order;
 mod owners;
 mod permissions;

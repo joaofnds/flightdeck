@@ -35,6 +35,74 @@ fn a_save_reads_an_older_minute_once_and_an_opening_reads_it_again() {
 }
 
 #[test]
+fn a_save_never_reads_back_the_minute_its_own_writer_sealed_last() {
+    // Damage the newest minute behind the writer's back. The next save already knows when it ended,
+    // so only the next opening finds the damage.
+    let (scratch, _) = root();
+    let mut store = Store::start_minutes(&scratch.0, Source::Files, GRANT, &at(1)).unwrap();
+    save_empty_list(&mut store, 90).unwrap();
+    let newest = scratch
+        .0
+        .join("trial-paths")
+        .join((90 * SECOND).to_string());
+    let mut bytes = std::fs::read(&newest).unwrap();
+    *bytes.last_mut().unwrap() ^= 1;
+    std::fs::write(&newest, bytes).unwrap();
+
+    let saved = save_empty_list(&mut store, 150);
+    drop(store);
+    let opened = Store::open_minutes(
+        &scratch.0,
+        Source::Files,
+        GRANT,
+        &at(151),
+        RetentionPeriod::DEFAULT,
+    );
+
+    assert_eq!(saved, Ok(()));
+    assert!(matches!(opened, Err(Error::PendingDeletion)));
+}
+
+#[test]
+fn a_save_after_its_last_minute_was_removed_follows_the_one_before_it() {
+    // A writer remembers when the minute it sealed last ended, and no other minute answers to that.
+    // Remove the newest minute behind the writer's back and save between the two.
+    let (scratch, _) = root();
+    let mut store = Store::start_minutes(&scratch.0, Source::Files, GRANT, &at(1)).unwrap();
+    save_empty_list(&mut store, 90).unwrap();
+    save_empty_list(&mut store, 150).unwrap();
+    let removed = (150 * SECOND).to_string();
+    std::fs::remove_file(scratch.0.join("trial-paths").join(removed)).unwrap();
+
+    let saved = save_empty_list_at(&mut store, 120, &at(151));
+
+    assert_eq!(saved, Ok(()));
+}
+
+#[test]
+fn a_scan_that_a_reopened_archive_holds_cannot_be_saved_again() {
+    // The order of minutes holds across writers. Reopen the archive, so its new writer has sealed
+    // nothing, and save the same second again.
+    let (scratch, _) = root();
+    let mut store = Store::start_minutes(&scratch.0, Source::Files, GRANT, &at(1)).unwrap();
+    save_empty_list(&mut store, 90).unwrap();
+    drop(store);
+    let mut store = Store::open_minutes(
+        &scratch.0,
+        Source::Files,
+        GRANT,
+        &at(91),
+        RetentionPeriod::DEFAULT,
+    )
+    .unwrap();
+
+    let again = save_empty_list_at(&mut store, 90, &at(92));
+
+    assert_eq!(again, Err(Error::Damaged));
+    assert_eq!(save_empty_list(&mut store, 150), Ok(()));
+}
+
+#[test]
 fn a_cut_past_the_first_tick_of_a_whole_minute_forgets_its_lists() {
     // Hold two ticks almost a minute apart, the furthest one file reaches, and expire the first.
     const LAST_TICK: u64 = 60 * SECOND + SECOND / 2;

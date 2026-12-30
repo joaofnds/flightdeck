@@ -63,10 +63,12 @@ pub(super) struct Storage<Guard = RecordingLock> {
     pub(super) identity: [u8; 17],
     pub(super) recording: Option<permission::Recording>,
     listing: Listing,
-    /// The disk blocks of each minute checked since this archive was opened. Only the cut changes
-    /// a minute's file, so a minute is checked again once the cut is near it, and no save reads a
-    /// full history.
+    /// The disk blocks of each minute checked or sealed since this archive was opened. Only the cut
+    /// changes a minute's file, so a minute is checked again once the cut is near it, and no save
+    /// reads a full history.
     checked: HashMap<u64, u64>,
+    /// The minute this writer sealed last and its last scan, so the next save need not read it.
+    pub(super) newest: Option<(u64, minutes::End)>,
     pub(super) layout: Layout,
     pub(super) source: Source,
 }
@@ -263,6 +265,7 @@ impl<Guard> Storage<Guard> {
             recording: None,
             listing: Listing::new(),
             checked: HashMap::new(),
+            newest: None,
             layout,
             source,
         })
@@ -600,7 +603,7 @@ impl Storage {
         if data.len() > self.layout.payload_max() || !self.room_for(None, data.len())? {
             return Err(Error::Full);
         }
-        let _staging = self.prepare(state, time, data)?;
+        let staging = self.prepare(state, time, data)?;
         let checked = check().and_then(|()| {
             if self.layout == Layout::Minutes && self.saved()? != Some(*state) {
                 return Err(Error::Denied);
@@ -615,6 +618,9 @@ impl Storage {
         }
         self.directory
             .rename_exclusive(&Name::text(PENDING), &Name::decimal(time))?;
+        if self.layout == Layout::Minutes {
+            self.checked.insert(time, staging.metadata()?.blocks());
+        }
         self.directory.sync()?;
         Ok(())
     }
