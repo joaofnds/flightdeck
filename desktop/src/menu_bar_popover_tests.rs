@@ -47,20 +47,47 @@ fn it_names_the_five_apps_that_used_the_most() {
 }
 
 #[test]
-fn a_mean_of_fewer_minutes_than_it_shows_says_since_when() {
-    // Goal: a recording three seconds old gives no average of five minutes. Method: read one that
-    // began then, and one whose first run read a second of the start of the five minutes.
+fn a_mean_of_fewer_minutes_than_it_shows_says_of_how_many() {
+    // Goal: the popover names an average of five minutes only where it is one. Method: read a
+    // recording three seconds old, one that stood still between two of its seconds for most of the
+    // five minutes, and one that never stood still for long.
     let begins = NEWEST + 1 - SPAN_SECONDS;
-    let young = read_apps("popover-young").said(None, NEWEST);
-    let whole = read("popover-minutes", |recording| {
-        append_every_reading_of_apps(recording, [1; 16], begins, 7);
-        append_every_reading_of_apps(recording, [2; 16], FIRST, 7);
-    });
+    let over = |label: &str, starts: &[u64]| {
+        let read = read(label, |recording| {
+            for (run, start) in (1..).zip(starts) {
+                append_every_reading_of_apps(recording, [run; 16], *start, 7);
+            }
+        });
+        read.said(None, NEWEST).over
+    };
+    let starts: Vec<u64> = (begins + 17..=FIRST).step_by(20).collect();
 
-    // The first of a run's seconds has no rate.
-    let since = format!("Average since {}", clock(FIRST + 1, true));
-    assert_eq!(young.over, since);
-    assert_eq!(whole.said(None, NEWEST).over, "Average of 5 minutes");
+    let young = over("popover-young", &[FIRST]);
+    let paused = over("popover-paused", &[begins, FIRST]);
+    let whole = over("popover-minutes", &starts);
+
+    // The first of a run's three seconds has no rate.
+    assert_eq!(young, format!("Average since {}", clock(FIRST + 1, true)));
+    assert_eq!(paused, "Average of 4 seconds");
+    assert_eq!(starts.last(), Some(&FIRST));
+    assert_eq!(whole, "Average of 5 minutes");
+}
+
+#[test]
+fn a_mac_without_a_rate_yet_has_no_average() {
+    // Goal: the popover claims no average before it has one. Method: read the first second of a
+    // recording, which has no second before it to take a rate from.
+    let mut reader = reader(
+        recorded("popover-first", |recording| {
+            append_every_reading_of_apps(recording, [1; 16], FIRST, 7);
+        }),
+        AppColors::default(),
+    );
+
+    let minutes = reader.read(FIRST + 1).unwrap().unwrap();
+
+    let said = PopoverRead::of(minutes).unwrap().said(None, FIRST);
+    assert_eq!((&*said.over, said.apps), ("", Vec::new()));
 }
 
 #[test]

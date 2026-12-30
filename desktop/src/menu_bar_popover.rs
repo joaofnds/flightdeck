@@ -18,6 +18,7 @@ use crate::live_minutes::{Asked, MinutesRead, MinutesReader};
 use crate::live_projection::StackRoom;
 use crate::live_projection::files_projection::AppColors;
 use crate::live_projection::files_projection::board_charts::FILL_ALONE;
+use crate::live_simple::lasted;
 use crate::menu_bar_graph;
 
 pub(crate) const PLOT: Size<Pixels> = size(px(300.0), px(76.0));
@@ -197,19 +198,25 @@ impl PopoverRead {
         }
     }
 
-    /// What a mean over the minutes shown is of: less than all of them where the recording began,
-    /// or went on, among them.
+    /// What a mean over the minutes shown is of: less than all of them where the recording began
+    /// among them or left a stretch of them out, and nothing before its first rate.
     fn over(&self) -> String {
         let panel = self.processor.reached();
         let begins = (self.newest().wall_second + 1).saturating_sub(SPAN_SECONDS);
         let read = self.whole.iter().enumerate();
-        let mut read = read.filter_map(|(index, value)| value.and(panel.second_at(index)));
-        match read.find(|second| *second >= begins) {
-            Some(first) if first > begins + LATE_SECONDS => {
-                format!("Average since {}", clock(first, true))
-            }
-            _ => format!("Average of {} minutes", SPAN_SECONDS / 60),
+        let read = read.filter_map(|(index, value)| value.and(panel.second_at(index)));
+        let read: Vec<u64> = read.filter(|second| *second >= begins).collect();
+        let Some(first) = read.first().copied() else {
+            return String::new();
+        };
+        let gap = read.windows(2).any(|pair| pair[1] > pair[0] + LATE_SECONDS);
+        if gap {
+            return format!("Average of {}", lasted(read.iter().map(|_| 1).sum()));
         }
+        if first > begins + LATE_SECONDS {
+            return format!("Average since {}", clock(first, true));
+        }
+        format!("Average of {} minutes", SPAN_SECONDS / 60)
     }
 
     pub(crate) fn newest(&self) -> ReadingName {
