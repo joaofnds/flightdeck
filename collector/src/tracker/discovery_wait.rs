@@ -212,6 +212,7 @@ mod tests {
         // Fill a batch, then queue one more notice and close the writer.
         let queue = event_queue().unwrap();
         let (stop, running) = io::pipe().unwrap();
+        let mut stopped = stop.try_clone().unwrap();
         let wait = DiscoveryWait::new(&queue, stop).unwrap();
         let mut batch = Batch::new();
         let mut readers: Vec<_> = (0..=EVENTS_PER_WAIT_MAX)
@@ -228,6 +229,8 @@ mod tests {
             .collect();
         assert_eq!(taken.len(), EVENTS_PER_WAIT_MAX);
         drop(running);
+        // A child another test is starting holds the writer until it runs its program.
+        assert_eq!(stopped.read(&mut [0]).unwrap(), 0);
         assert_eq!(wait.take(&mut batch, Some(&NOW)).unwrap(), Next::Stop);
         assert_eq!(batch.count, 1);
         taken.push(batch.notices[0].ident);
