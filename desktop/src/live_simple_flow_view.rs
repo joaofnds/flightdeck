@@ -1,5 +1,6 @@
 //! Where it went as it draws: a band from what the whole Mac used to each App, and from the App
 //! that used most to each of its programs.
+use std::collections::BTreeMap;
 use std::ops::Range;
 
 use gpui::{
@@ -300,6 +301,17 @@ impl LiveDashboard {
         let mut apps = self.flow_apps()?.apps.iter();
         let named = apps.find(|app| app.name == name)?;
         Some(named.key.clone())
+    }
+
+    /// What each App used of `part` over the range, as the table says it. The chart draws no span
+    /// its range cuts, so its own means leave out what an App did at the ends.
+    pub(in super::super) fn flow_apps_ranged(&self, part: Part) -> BTreeMap<&AppKeyed, f32> {
+        let read = part.column().zip(self.files_board_apps_range());
+        let read = read.into_iter().flat_map(|(column, table)| {
+            let apps = table.apps.iter();
+            apps.filter_map(move |app| Some((&app.key, column.graphed(app)?.to_f32()?)))
+        });
+        read.collect()
     }
 
     /// Each App the chart of `part` draws among the others and what it used of `part` over the time

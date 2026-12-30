@@ -155,3 +155,48 @@ fn a_second_an_app_that_did_little_of_the_range_ruled_says_so() {
         "{headline}"
     );
 }
+
+#[test]
+fn where_it_went_gives_an_app_what_the_table_beside_it_does() {
+    // Goal: one App never reads two numbers on one page, so the reader need not ask which is
+    // right. Method: pick a range that begins and ends within the ten seconds its graphs read,
+    // with Alpha at work in both ends alone, and read the band and the row of Alpha.
+    let mut stated = String::from("cpus 1 1\nsecond 6000\n");
+    for second in 6_001..10_000 {
+        let used = if (6_005..6_010).contains(&second) || (9_990..9_995).contains(&second) {
+            90
+        } else {
+            0
+        };
+        writeln!(stated, "second {second}").unwrap();
+        for (cpu, busy) in [(0, 30), (1, used)] {
+            stated.push_str(&cpu_stated(cpu, busy));
+        }
+        write!(
+            stated,
+            "process 100 alpha /Applications/Alpha.app\nusage user_ns {used}0000000\n\
+             process 200 beta /Applications/Beta.app\nusage user_ns 200000000\n"
+        )
+        .unwrap();
+    }
+    let recording = recording_path("headless-flow-ends");
+    recording_files::stated::write(&stated, &recording).unwrap();
+    let mut pages = Pages::open(&recording).unwrap();
+    result(&mut pages, "navigate apps-dashboard");
+    result(&mut pages, "range 120");
+    result(&mut pages, "drag-range board-memory 6005 9994");
+
+    let page = result(&mut pages, "page");
+
+    let rows = page["board"]["apps"]["rows"].as_array().unwrap();
+    let row = rows.iter().find(|row| row["name"] == "Alpha").unwrap();
+    let bands = shares(&page);
+    let band = bands.iter().find(|(name, _)| name == "Alpha").unwrap();
+    assert_eq!(
+        (&page["first_second"], &page["last_second"]),
+        (&json!(6_005), &json!(9_994))
+    );
+    // Ten seconds of 90% of one of two cores, over 3,990.
+    assert_eq!(row["CPU"], "0.11%");
+    assert_eq!(band.1, "0.11%");
+}

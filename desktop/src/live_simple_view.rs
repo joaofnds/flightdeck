@@ -433,6 +433,9 @@ impl LiveDashboard {
         let index = self.files_point_index(when.last, None);
         let width = self.simple_plot_width(panel);
         let held = self.files_board_held().filter(|_| when.second);
+        let part = Part::ALL.into_iter().find(|part| part.chart() == panel.id);
+        let ranged = part.filter(|_| !when.second);
+        let ranged = ranged.map(|part| self.flow_apps_ranged(part));
         let mut lines: Vec<Heard> = (0..panel.lines.len())
             .map(|line| {
                 let facts = if when.second {
@@ -446,7 +449,12 @@ impl LiveDashboard {
                     None if when.second => {
                         chart_line_value(panel.reached(), line, index).map(f32::abs)
                     }
-                    None => facts.mean,
+                    None => {
+                        let app = self.board_app_at(&panel.id, line);
+                        let listed = ranged.as_ref().zip(app);
+                        let listed = listed.and_then(|(apps, app)| apps.get(app).copied());
+                        listed.or(facts.mean)
+                    }
                 };
                 Heard {
                     name: panel.lines[line].name.clone(),
@@ -456,7 +464,6 @@ impl LiveDashboard {
                 }
             })
             .collect();
-        let part = Part::ALL.into_iter().find(|part| part.chart() == panel.id);
         if let Some(part) = part {
             live_simple::others_named(&mut lines, self.flow_apps_uncharted(part));
         }
