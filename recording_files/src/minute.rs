@@ -264,7 +264,7 @@ const FIXED_COLUMNS: usize = 4 + MEASURES.len() + 2 * 3 + PROCESS_READINGS + COA
 /// Adds one member's value under `measure` to its App's second: known where every reading the
 /// measure sums is present and, for a rate, where the App takes the member's changes. Refuses a
 /// value that takes the App's sum past an `i64`, which only an open file a hand or a fault made
-/// holds.
+/// holds. A process that had ended by the tick is known to add nothing to a gauge.
 pub fn member_add(
     second: &mut AppSecond,
     usage: &Usage<PROCESS_READINGS>,
@@ -273,6 +273,10 @@ pub fn member_add(
 ) -> Result<(), Refusal> {
     if measure.kind == Kind::Counter && attribution != Attribution::App {
         second.unknown = second.unknown.strict_add(1);
+        return Ok(());
+    }
+    if measure.has_ended(&usage.absences) {
+        second.known = second.known.strict_add(1);
         return Ok(());
     }
     readings_add(second, usage, (measure.readings, measure.without_last))

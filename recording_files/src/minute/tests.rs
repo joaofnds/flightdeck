@@ -213,6 +213,47 @@ fn member_second(usage: &Usage<PROCESS_READINGS>, measure: Measure) -> AppSecond
     second
 }
 
+/// What an App's second reads under the measure `name` of one process that withholds that for
+/// `absence`.
+fn second_withheld(name: &str, absence: Absence) -> AppSecond {
+    let measure = *MEASURES
+        .iter()
+        .find(|measure| measure.name == name)
+        .unwrap();
+    let mut usage = Usage::read([1; PROCESS_READINGS]);
+    for &reading in measure.readings {
+        usage.withhold(reading, absence);
+    }
+    member_second(&usage, measure)
+}
+
+#[test]
+fn a_process_gone_at_the_tick_is_known_to_hold_no_memory() {
+    // Goal: an App whose compiler ended reads its memory whole, not as at least so much.
+    // Method: withhold the footprint as gone, and then as refused, which leaves it unknown.
+    let second = |known, unknown| AppSecond {
+        known,
+        unknown,
+        ..AppSecond::default()
+    };
+
+    assert_eq!(
+        second_withheld("footprint_bytes", Absence::Gone),
+        second(1, 0)
+    );
+    assert_eq!(
+        second_withheld("footprint_bytes", Absence::Refused),
+        second(0, 1)
+    );
+}
+
+#[test]
+fn a_process_gone_at_the_tick_leaves_what_it_used_unknown() {
+    // Goal: work nobody read never looks like none.
+    // Method: withhold the CPU time as gone.
+    assert_eq!(1, second_withheld("cpu_ns", Absence::Gone).unknown);
+}
+
 fn sealed(file: &DecodedFile) -> Vec<u8> {
     let mut bytes = Vec::new();
     MinuteEncoder::new()
@@ -1063,7 +1104,7 @@ fn processes_and_events_out_of_order_read_back() {
 /// The length and CRC32C of each chunked seal. The adjacent test compares both seal paths.
 const SEALED: [(&str, usize, u32); 6] = [
     ("sixty seconds of twelve processes", 7_249, 2_450_953_242),
-    ("withheld readings", 2_823, 1_520_900_717),
+    ("withheld readings", 2_823, 127_967_302),
     ("400 whole-Mac series a second", 7_375, 993_824_172),
     ("sixty seconds of 2,000 processes", 332_410, 3_101_716_371),
     ("1,200 Apps", 101_129, 1_976_970_580),

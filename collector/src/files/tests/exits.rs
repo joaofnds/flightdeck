@@ -6,6 +6,7 @@ use recording_files::exit as recorded;
 use recording_files::open_file::{
     Appended, DecodedFile, OpenFileReader, OpenFileWriter, OpenHeader,
 };
+use recording_files::second::{FOOTPRINT_BYTES, PROCESS_GAUGE_FIRST, RESIDENT_BYTES};
 use std::num::NonZeroU64;
 
 #[test]
@@ -530,17 +531,52 @@ fn a_last_reading_older_than_the_tick_before_counts_nothing() {
     // Goal: a reading the tick before already passed takes nothing off a sum, and says that the
     // final usage is unknown rather than that a counter went back.
     // Method: read 40 steps live, then give the exit a last reading of 30.
+    let second = second_after_40_steps(usage(30, 0));
+
+    assert_nothing_known(&second.processes[0]);
+}
+
+#[test]
+fn a_last_reading_that_shows_no_cpu_time_since_the_tick_before_counts_nothing() {
+    // Goal: work that ended unread never looks like a measured rest.
+    // Method: read 40 steps live, then give the exit a last reading of the same 40, which says
+    // nothing of what the process did after either of them.
+    let second = second_after_40_steps(usage(40, 0));
+
+    assert_nothing_known(&second.processes[0]);
+}
+
+#[test]
+fn a_last_reading_adds_no_memory_at_the_tick_after_the_exit() {
+    // Goal: compilers that ran one after another in a second never add up to memory the Mac held
+    // at once.
+    // Method: read 40 steps live, then give the exit a last reading of 99 steps and 4 KB.
+    let last = usage(99, 0);
+    assert_eq!(4096, last.footprint_bytes);
+
+    let second = second_after_40_steps(last);
+
+    let row = &second.processes[0];
+    assert_eq!(user_time(row), Ok(59));
+    for memory in [RESIDENT_BYTES, FOOTPRINT_BYTES] {
+        assert_eq!(row.usage.absences[memory], Some(Absence::Gone));
+    }
+}
+
+/// Whether what `row` used is unknown, and it held nothing at the tick.
+fn assert_nothing_known(row: &SecondProcess) {
+    let (counters, gauges) = row.usage.absences.split_at(PROCESS_GAUGE_FIRST);
+    assert!(counters.iter().all(|&it| it == Some(Absence::ExitUnknown)));
+    assert!(gauges.iter().all(|&it| it == Some(Absence::Gone)));
+}
+
+/// The second a process read with 40 steps of user time ends in, its last reading being `last`.
+fn second_after_40_steps(last: Usage) -> Second {
     let id = creation(7, 2);
     let mut run = fill();
     let live = TickRead::default().live(process(42, 40), measured(id, 3));
     second_of(&mut run, &live, 1);
-
-    let second = second_of(&mut run, &last_reading(id, usage(30, 0)), 2);
-
-    assert_eq!(
-        user_time(&second.processes[0]),
-        Err(Some(Absence::ExitUnknown))
-    );
+    second_of(&mut run, &last_reading(id, last), 2)
 }
 
 /// A tick in which the process of `id` exits with `last` read while it still ran.

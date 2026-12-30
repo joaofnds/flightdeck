@@ -1231,7 +1231,8 @@ impl<const PROCESS_ROWS: bool> ProcessTables<PROCESS_ROWS> {
         values
     }
 
-    /// An exited process's readings, counters as changes since `baseline`.
+    /// An exited process's readings, counters as changes since `baseline`. Where `last` is of the
+    /// process while it ran, the changes are what it used by then.
     fn usage_exited(
         &self,
         baseline: Baseline,
@@ -1241,28 +1242,22 @@ impl<const PROCESS_ROWS: bool> ProcessTables<PROCESS_ROWS> {
     ) -> Usage<PROCESS_READINGS> {
         let usage = match last {
             Ok(usage) => usage,
-            Err(error) => {
-                let reason = match error {
-                    Unreadable::Gone => Absence::ExitUnknown,
-                    Unreadable::Refused => Absence::Refused,
-                };
-                let mut values = Usage::read([0; PROCESS_READINGS]);
-                for reading in 0..PROCESS_READINGS {
-                    values.withhold(reading, reason);
-                }
-                return values;
-            }
+            Err(Unreadable::Gone) => return usage_ended(Absence::ExitUnknown),
+            Err(Unreadable::Refused) => return usage_ended(Absence::Refused),
         };
 
         let before = self.counters_at(baseline, start);
         let readings = exit_readings(usage);
+        let running = exit.exit_awake_ns == Err(ExitTimeUnavailable::Live);
+        if running && before.is_ok_and(|before| !worked_since(&before, &readings)) {
+            return usage_ended(Absence::ExitUnknown);
+        }
+
         let mut values = usage_since(before, &readings, Absence::Gone);
-        if exit.exit_awake_ns == Err(ExitTimeUnavailable::Live) {
-            // The tick read the process after its last early reading, which adds nothing then.
-            for reading in 0..COUNTERS {
-                if values.absences[reading] == Some(Absence::WentBack) {
-                    values.withhold(reading, Absence::ExitUnknown);
-                }
+        if running {
+            // The memory is from before the exit, and the process holds none at the tick.
+            for gauge in COUNTERS..PROCESS_READINGS {
+                values.withhold(gauge, Absence::Gone);
             }
         }
         if exit.overflow.user || readings[USER_NS].is_none() {
@@ -1482,10 +1477,9 @@ impl<const PROCESS_ROWS: bool> ProcessTables<PROCESS_ROWS> {
         }
     }
 
-    /// The user and system time of the last read at `pid` that named the process with unique id
-    /// `unique_id`, its own or the one a read of another creation took the place of this tick, or
-    /// of `last` where that reading of the running process came later. None where none is kept or
-    /// the start of `last` disagrees with the read's.
+    /// The most user and system time the process with unique id `unique_id` at `pid` was seen to
+    /// use while it ran, by the tick that read it last or by `last`. None where neither read it
+    /// or the two disagree on its start.
     fn observed_cpu(
         &self,
         pid: i32,
@@ -1494,21 +1488,19 @@ impl<const PROCESS_ROWS: bool> ProcessTables<PROCESS_ROWS> {
         last: &Result<crate::processes::Usage, Unreadable>,
     ) -> Option<[u64; 2]> {
         assert_ne!(unique_id, 0);
-        assert!(!self.observed_unique_ids.is_empty());
-        let index = crate::usize_from_u32(self.slots[self.slot_of(pid)].checked_sub(1)?);
-        let observed = if self.observed_unique_ids[index] == unique_id {
-            self.observed_at(index)
-        } else {
-            let place = usize::from(self.observed_displaced[index].checked_sub(1)?);
-            let replaced = *self.observed_replaced.get(place)?;
-            if replaced.unique_id != unique_id {
-                return None;
-            }
-            replaced
+        let counted = exit.identity().is_ok() && exit.overflow == UsageOverflow::default();
+        let last_used = last
+            .as_ref()
+            .ok()
+            .filter(|_| counted)
+            .map(|usage| [usage.user_ns, usage.system_ns]);
+        let Some(observed) = self.observed_of(pid, unique_id) else {
+            return last_used;
         };
         if observed.disputed {
             return None;
         }
+
         let final_start = last
             .as_ref()
             .ok()
@@ -1517,12 +1509,23 @@ impl<const PROCESS_ROWS: bool> ProcessTables<PROCESS_ROWS> {
         if final_start.is_some_and(|final_start| final_start != observed.start) {
             return None;
         }
+
         let kept = [observed.user_ns, observed.system_ns];
-        let counted = exit.identity().is_ok() && exit.overflow == UsageOverflow::default();
-        let last = last.as_ref().ok().filter(|_| counted);
-        Some(last.map_or(kept, |last| {
-            [kept[0].max(last.user_ns), kept[1].max(last.system_ns)]
-        }))
+        Some(last_used.map_or(kept, |used| [kept[0].max(used[0]), kept[1].max(used[1])]))
+    }
+
+    /// The last read at `pid` that named the process with unique id `unique_id`, its own or the one
+    /// a read of another creation took the place of this tick.
+    fn observed_of(&self, pid: i32, unique_id: u64) -> Option<ObservedCPU> {
+        assert!(!self.observed_unique_ids.is_empty());
+        let index = crate::usize_from_u32(self.slots[self.slot_of(pid)].checked_sub(1)?);
+        if self.observed_unique_ids[index] == unique_id {
+            return Some(self.observed_at(index));
+        }
+
+        let place = usize::from(self.observed_displaced[index].checked_sub(1)?);
+        let replaced = *self.observed_replaced.get(place)?;
+        (replaced.unique_id == unique_id).then_some(replaced)
     }
 
     /// An exit can add another row for this PID after an exec. Only the sweep
@@ -1624,6 +1627,27 @@ impl ProcessesRead<'_> {
     fn started_since(&self, start: u64) -> bool {
         self.before_awake_ns.is_some_and(|before| start >= before)
     }
+}
+
+/// The readings of an exit whose final usage nobody read: what the process used is unknown for
+/// `reason`, and by the tick it was gone.
+fn usage_ended(reason: Absence) -> Usage<PROCESS_READINGS> {
+    let mut values = Usage::read([0; PROCESS_READINGS]);
+    for counter in 0..COUNTERS {
+        values.withhold(counter, reason);
+    }
+    for gauge in COUNTERS..PROCESS_READINGS {
+        values.withhold(gauge, Absence::Gone);
+    }
+    values
+}
+
+/// Whether `read` shows CPU time past `before`. A reading that shows none can be the older of the
+/// two, and says nothing of what the process did after either.
+fn worked_since(before: &[i64; COUNTERS], read: &[Option<i64>; PROCESS_READINGS]) -> bool {
+    [USER_NS, SYSTEM_NS]
+        .iter()
+        .any(|&counter| read[counter].is_some_and(|now| now > before[counter]))
 }
 
 /// A process's readings in their steps, counters as changes since `before`, withheld where that

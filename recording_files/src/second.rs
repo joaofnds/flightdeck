@@ -84,7 +84,8 @@ const _: () = assert!(COALITION_FOOTPRINT_BYTES == COALITION_READINGS - 1);
 pub enum Absence {
     /// macOS refused the read.
     Refused,
-    /// The process was gone before it was read.
+    /// The process was gone before it was read. At the tick it held no memory and ran no thread, so
+    /// a gauge absent so adds nothing to its App's, where a counter absent so is unknown.
     Gone,
     /// Another creation holds the pid, so the change would cross two processes.
     OtherCreation,

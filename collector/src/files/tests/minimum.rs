@@ -199,6 +199,26 @@ fn an_unwitnessed_exit_keeps_its_last_reading_as_a_minimum() {
 }
 
 #[test]
+fn a_last_reading_bounds_a_process_no_tick_read() {
+    // Goal: a compiler that started and ended between two ticks shows the CPU it was seen to use.
+    // Method: give its exit a last reading of 90 steps whose exit clock reads live, and no other.
+    let mut fill = fill();
+    fill.enable_exit_evidence();
+    let mut read = TickRead::default().exit(42, creation(7, 1), usage(90, 5));
+    let EventCreation::Exit(source) = &mut read.event_identities[0].creation else {
+        unreachable!();
+    };
+    source.exit_awake_ns = Err(ExitTimeUnavailable::Live);
+
+    let second = second_of(&mut fill, &read, 1);
+
+    assert_eq!(
+        evidence(&second).cpu,
+        minimum(time_ns(90), 0, recorded::FinalCPUUnavailable::NoExitWitness)
+    );
+}
+
+#[test]
 fn a_final_read_of_another_start_refuses_the_live_reading() {
     // Goal: a reading of a process started at another instant cannot bound this one.
     // Method: read the creation live from start 5, then a final read from start 17.

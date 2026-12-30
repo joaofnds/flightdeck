@@ -295,9 +295,10 @@ the beat after it found it, and on every beat again while the process works, whi
 an eighth of a core or more since it was last read. While the process rests the time between two
 readings doubles, and it is never less than a fiftieth of the process's age. Once it would reach a
 second the ticks alone read the process. An exit whose final usage is gone takes the last of these
-readings, and claims no lifetime total. An `exec` drops the reading before it, since that one is of
-another program. More than 16 processes read so at once are each read less often, so that a beat
-reads 16 on average at most, and past 512 the ticks alone read the next one found
+readings for all but its memory, which the process no longer holds, and claims no lifetime total. An
+`exec` drops the reading before it, since that one is of another program. More than 16 processes
+read so at once are each read less often, so that a beat reads 16 on average at most, and past 512
+the ticks alone read the next one found
 ([recording-research.md](recording-research.md#what-a-process-used-that-its-parent-reaped)).
 
 A tick holds at most 20,736 process events (`EVENTS_PER_TICK_MAX` in

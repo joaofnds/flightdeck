@@ -219,9 +219,13 @@ source into a second and checks it against that read:
   A parent can reap a process before its final usage is read. The last of the readings the
   collector takes of a process that started lately then stands in for it
   ([collector.md](collector.md#following-processes-between-ticks)), so the row counts what the
-  process had used by that reading, and never more than it used. Where the tick before read it
-  later still, or nothing read it, the readings are absent as exit unknown, and where macOS
-  refused the final read, as refused. Only a reading
+  process had used by that reading, and never more than it used. Its memory is absent as gone,
+  since the reading is from before the exit, and that tells the row from one of a final reading,
+  whose footprint is zero. Where the last reading shows no CPU time past the tick before, or
+  nothing read the process, what it used is absent as exit unknown, and where macOS refused the
+  final read, as refused. Its memory and threads are then absent as gone too. A reader takes a
+  gauge absent as gone for nothing held at the tick, so the sum of its App is whole. Only a
+  reading
   whose creation matches the watch can supply the row's identity and usage. A program needs a
   matching creation and PID version, with no conflicting start time. A measurement in the
   current tick takes precedence over a retained name. A missing match leaves the program
@@ -512,7 +516,7 @@ An ordinary exit event identifies the executable version when both creation read
 agree with the watch, even if the exit clock is missing. Without an exit witness,
 the final resource row counts what the last reading shows and the event claims no
 lifetime total.
-If the process has been reaped or the PID reused,
+If the process has been reaped with no last reading to stand in, or the PID reused,
 the watch alone can identify the lifetime. In that case the event keeps its
 nonzero watched ID and the reasons the image and CPU are unavailable in item 10.
 The process entry has an unknown ID. The event claims no version, parent, program,

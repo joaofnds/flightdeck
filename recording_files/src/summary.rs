@@ -9,12 +9,12 @@ use crate::Refusal;
 use crate::convert::f64_from_u64;
 use crate::machine::Kind;
 use crate::second::{
-    COALITION_CPU_NS, COALITION_DISK_READ_BYTES, COALITION_DISK_WRITTEN_BYTES, COALITION_ENERGY_NJ,
-    COALITION_FASTEST_NS, COALITION_FOOTPRINT_BYTES, COALITION_GAUGE_FIRST, COALITION_IDLE_WAKEUPS,
-    COALITION_INTERRUPT_WAKEUPS, CONTEXT_SWITCHES, CYCLES, DISK_READ_BYTES, DISK_WRITTEN_BYTES,
-    ENERGY_NJ, FASTEST_NS, FAULTS, FOOTPRINT_BYTES, IDLE_WAKEUPS, INSTRUCTIONS, INTERRUPT_WAKEUPS,
-    MACH_SYSCALLS, PAGEINS, PROCESS_GAUGE_FIRST, PROCESS_READINGS, RESIDENT_BYTES, SYSTEM_NS,
-    THREADS, UNIX_SYSCALLS, USER_NS,
+    Absence, COALITION_CPU_NS, COALITION_DISK_READ_BYTES, COALITION_DISK_WRITTEN_BYTES,
+    COALITION_ENERGY_NJ, COALITION_FASTEST_NS, COALITION_FOOTPRINT_BYTES, COALITION_GAUGE_FIRST,
+    COALITION_IDLE_WAKEUPS, COALITION_INTERRUPT_WAKEUPS, CONTEXT_SWITCHES, CYCLES, DISK_READ_BYTES,
+    DISK_WRITTEN_BYTES, ENERGY_NJ, FASTEST_NS, FAULTS, FOOTPRINT_BYTES, IDLE_WAKEUPS, INSTRUCTIONS,
+    INTERRUPT_WAKEUPS, MACH_SYSCALLS, PAGEINS, PROCESS_GAUGE_FIRST, PROCESS_READINGS,
+    RESIDENT_BYTES, SYSTEM_NS, THREADS, UNIX_SYSCALLS, USER_NS,
 };
 use crate::varint::{Cursor, Writer};
 
@@ -201,6 +201,18 @@ pub struct Measure {
     /// The last of each of the two lists is a part of the others together, and the measure is what
     /// they come to without it.
     pub without_last: bool,
+}
+
+impl Measure {
+    /// Whether a process that withholds readings for `absences` had ended by the tick under this
+    /// gauge, so that it is known to have held nothing then.
+    pub(crate) fn has_ended(&self, absences: &[Option<Absence>; PROCESS_READINGS]) -> bool {
+        self.kind == Kind::Gauge
+            && self
+                .readings
+                .iter()
+                .all(|&reading| absences[reading] == Some(Absence::Gone))
+    }
 }
 
 /// The measures the files keep sums of, the Overview's four first (CPU, memory, disk, power), so a

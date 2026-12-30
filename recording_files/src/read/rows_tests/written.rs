@@ -6,7 +6,7 @@ use std::ops::Range;
 use super::recording::{programs, starter_of, written};
 use crate::machine::Kind;
 use crate::read::SECOND_NS;
-use crate::second::{Attribution, PROGRAM_UNREAD, SecondCoalition, SecondProcess, Usage};
+use crate::second::{Absence, Attribution, PROGRAM_UNREAD, SecondCoalition, SecondProcess, Usage};
 use crate::summary::measure;
 
 /// What a line of a chart by process stands for: a process while it ran one program, or what
@@ -108,8 +108,13 @@ fn process_value(row: &SecondProcess, index: usize) -> Option<i64> {
     process_reading(row, index)
 }
 
+/// A process gone at the tick held nothing then.
 fn process_reading(row: &SecondProcess, index: usize) -> Option<i64> {
     let measure = measure(index);
+    let gone = |&reading: &usize| row.usage.absences[reading] == Some(Absence::Gone);
+    if measure.kind == Kind::Gauge && measure.readings.iter().all(gone) {
+        return Some(0);
+    }
     sum_of(&row.usage, measure.readings, measure.without_last)
 }
 

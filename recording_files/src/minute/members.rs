@@ -62,6 +62,9 @@ impl Member {
         absences: &[Option<Absence>; PROCESS_READINGS],
         attribution: Attribution,
     ) -> Self {
+        if measure.has_ended(absences) {
+            return Self::Measured;
+        }
         let readings = Self::of_readings(measure.readings, absences);
         if measure.kind == Kind::Counter {
             readings.max(Self::of_attribution(attribution))
