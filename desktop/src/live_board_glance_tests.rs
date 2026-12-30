@@ -122,6 +122,29 @@ fn the_charts_draw_every_second_once_the_strip_is_let_go(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+fn the_averages_beside_the_graphs_stay_through_a_drag(cx: &mut TestAppContext) {
+    // Goal: the row under a graph never goes empty while the user drags the range. Method: pull
+    // five minutes back, and count the seconds the processor's average is of before and after.
+    let mut board = Board::open_with_minutes(cx, EVERYTHING_ROUTE, "glance-averages", 300);
+    let averaged = |board: &Board| {
+        board.page.read_with(&board.context, |page, _| {
+            let graph = page.board_graphs().graph("board-cpu").unwrap();
+            let whole = graph.split().unwrap().whole.as_ref().unwrap();
+            page.files_board_line_range(whole.line).unwrap().seconds
+        })
+    };
+    let before = averaged(&board);
+
+    board.press_strip(5.0);
+    board.pull_strip(4.0);
+
+    assert_eq!(board.stands(), (300, 599, false));
+    assert_eq!(board.level(), Level::TenSeconds);
+    assert_eq!((before, averaged(&board)), (300, 300));
+    board.close();
+}
+
+#[gpui::test]
 fn a_range_shorter_than_five_minutes_draws_every_second_as_it_moves(cx: &mut TestAppContext) {
     // Goal: a drag of a minute never leaves a handful of points to go by. Method: pull a range a
     // second short of five minutes back.

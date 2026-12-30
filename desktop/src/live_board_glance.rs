@@ -69,6 +69,7 @@ impl FilesChart {
         self.page.seconds_kept_from = from.filter(|from| seconds.start < *from);
         self.draw_panels(&apps.drawn, laid, seconds)?;
         self.board.range = apps.tables.range;
+        self.board.whole = apps.tables.whole;
         self.board.programs.range = apps.tables.programs.range;
         self.last_read = LastRead::Succeeded;
         Ok(true)

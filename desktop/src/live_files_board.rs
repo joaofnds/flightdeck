@@ -370,14 +370,29 @@ impl<'a> RangeRead<'a> {
         RankedOwners::over(question, measure, &self.stretches())
     }
 
-    /// What the recording holds of `line` over the same range, none where nobody read it. A glance
-    /// goes without the ends.
-    pub fn line(&self, line: Line) -> Option<LineRanged> {
-        if !self.points.lines().contains(&line) {
-            return None;
-        }
-
+    /// What the recording holds of each line of the points over the same range, those nobody read
+    /// left out. A glance goes without the ends.
+    pub fn lines(&self) -> BTreeMap<Line, LineRanged> {
         let stretches = self.stretches();
+        let lines = self.points.lines().iter();
+        lines
+            .filter_map(|&line| Some((line, LineRanged::over(line, &stretches)?)))
+            .collect()
+    }
+}
+
+/// What the recording holds of a line over a range.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub struct LineRanged {
+    pub mean: f64,
+    /// How many seconds the mean is of, each of which read the line: fewer than the range has where
+    /// the Mac slept or the recorder did not run.
+    pub seconds: u64,
+}
+
+impl LineRanged {
+    /// Of `line` over `stretches`, none where nobody read it in them.
+    fn over(line: Line, stretches: &[Stretch<'_>]) -> Option<Self> {
         let readings = stretches.iter().flat_map(|Stretch { points, seconds }| {
             let read = points.count_before(seconds.start)..points.count_before(seconds.end);
             read.filter_map(move |index| {
@@ -385,7 +400,7 @@ impl<'a> RangeRead<'a> {
                 Some((points.value(index, line)?, seconds))
             })
         });
-        let mut ranged = LineRanged::default();
+        let mut ranged = Self::default();
         let mut sum = 0.0;
         for (value, seconds) in readings {
             sum += value * seconds.to_f64()?;
@@ -394,15 +409,6 @@ impl<'a> RangeRead<'a> {
         ranged.mean = sum / ranged.seconds.to_f64().filter(|seconds| *seconds > 0.0)?;
         Some(ranged)
     }
-}
-
-/// What the recording holds of a line over a range.
-#[derive(Clone, Copy, Default)]
-pub struct LineRanged {
-    pub mean: f64,
-    /// How many seconds the mean is of, each of which read the line: fewer than the range has where
-    /// the Mac slept or the recorder did not run.
-    pub seconds: u64,
 }
 
 /// The Apps of a board ranked under each of its measures, over one stretch of seconds.

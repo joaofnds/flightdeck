@@ -105,6 +105,15 @@ impl Board {
         })
     }
 
+    /// How many seconds the whole Mac's processor average over the range is of.
+    fn whole_seconds(&self) -> u64 {
+        self.page.read_with(&self.context, |page, _| {
+            let graph = page.board_graphs().graph("board-cpu").unwrap();
+            let whole = graph.split().unwrap().whole.as_ref().unwrap();
+            page.files_board_line_range(whole.line).unwrap().seconds
+        })
+    }
+
     fn close(mut self) {
         self.appender.close();
         close_dashboard_window(&mut self.context, &self.page);
@@ -167,6 +176,31 @@ fn a_long_range_keeps_its_charts_until_the_next_point_and_its_readouts_follow(
 
     assert!(!Arc::ptr_eq(&before, &board.points()));
     assert_eq!(board.names(), ["Steady", "Surge"]);
+    board.close();
+}
+
+#[gpui::test]
+fn the_whole_mac_s_average_stands_while_the_charts_rest(cx: &mut TestAppContext) {
+    // Goal: the average beside a graph is of the range the graph draws until its next point, so it
+    // does not lose the minute the range ended in once a newer second comes.
+    // Method: show four hours, which are read by minutes, a second into a minute. Append seconds
+    // while the charts rest, and count the seconds the processor's average is of. The first tick
+    // gives its counters nothing to count from.
+    let mut board = Board::open(cx, "board-rest-whole");
+    board.page.update(&mut board.context, |page, cx| {
+        page.set_range(Range::Last(4 * HOUR_SECONDS), cx);
+    });
+    board.context.run_until_parked();
+    let before = board.points();
+    assert_eq!(before.level(), Level::Minute);
+    assert_eq!(board.whole_seconds(), 60);
+
+    for tick in 61..65 {
+        board.tick(tick);
+
+        assert!(Arc::ptr_eq(&before, &board.points()));
+        assert_eq!(board.whole_seconds(), 60);
+    }
     board.close();
 }
 

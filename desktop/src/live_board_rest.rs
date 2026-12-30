@@ -59,6 +59,7 @@ impl Page {
         next.highest_kept_from = self.highest_kept_from;
         next.read_shown.clone_from(&self.read_shown);
         next.board.range.clone_from(&self.board.range);
+        next.board.whole = Arc::clone(&self.board.whole);
         next.rest.clone_from(&self.rest);
     }
 }

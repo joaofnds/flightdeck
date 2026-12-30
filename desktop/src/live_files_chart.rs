@@ -31,9 +31,10 @@ use crate::live_projection::files_projection::{
     files_spans_over, files_whole_spans, point_value,
 };
 use crate::live_projection::{
-    AppKeyed, BoardLeaders, BoardTable, OwnersDrawn, PLOT_PIXELS, RangeRead, Shown, StackRoom,
-    TableList, TableListed, app_measures, board_ranked, files_point_index, files_point_seconds,
-    newest_end, page_lines, page_panels, readout_lines, readout_summary, readout_summary_of,
+    AppKeyed, BoardLeaders, BoardTable, LineRanged, OwnersDrawn, PLOT_PIXELS, RangeRead, Shown,
+    StackRoom, TableList, TableListed, app_measures, board_ranked, files_point_index,
+    files_point_seconds, newest_end, page_lines, page_panels, readout_lines, readout_summary,
+    readout_summary_of,
 };
 use crate::live_request::Request;
 use crate::live_sensors::SensorsListed;
@@ -1291,6 +1292,8 @@ enum Laid {
 struct BoardTables {
     /// Their means over the range the charts show.
     range: Option<BoardTable>,
+    /// What the whole Mac read of each line over the same seconds.
+    whole: Arc<BTreeMap<Line, LineRanged>>,
     /// Their readings at the second the page shows, none where it shows the newest.
     second: Option<BoardTable>,
     /// The programs of the App that leads the chart the Simple page shows large.
@@ -2333,6 +2336,7 @@ impl FilesChart {
             leader: programs.as_ref().and_then(|programs| programs.app.clone()),
             tables: BoardTables {
                 range: range.transpose()?,
+                whole: Arc::new(read.lines()),
                 second: if page.depth == Depth::Glance {
                     None
                 } else {
