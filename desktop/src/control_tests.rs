@@ -2368,6 +2368,35 @@ fn process_follow_leads_from_the_search_to_the_graphs(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_search_keeps_the_colors_of_the_apps_while_the_graphs_draw_one_process(
+    cx: &mut TestAppContext,
+) {
+    // Goal: a result has the color its App has in every graph, also while the graphs draw one
+    // process alone and every App beside it in gray.
+    // Method: record three seconds of every reading, whose two Apps run one process each, list
+    // them, follow one of them, and list them again.
+    let mut harness = ControlHarness::setup(cx);
+    let driver = &mut harness.driver;
+    driver.draw_every_reading_to(10_000);
+    let colors = |driver: &mut ControlDriver| {
+        driver.result("process find");
+        driver.result("wait");
+        let results = driver.page()["process"]["results"].clone();
+        [0, 1].map(|place| results[place]["color"].clone())
+    };
+    driver.page();
+    let before = colors(driver);
+    driver.result("process follow 00000000000000000000000000000001:101");
+    driver.page();
+
+    let followed = colors(driver);
+
+    assert_eq!(before, ["#5fa1f3", "#e6b55d"]);
+    assert_eq!(followed, before);
+    harness.teardown();
+}
+
+#[gpui::test]
 fn a_six_hour_replay_selects_the_old_owner_and_keeps_the_copy_separate(cx: &mut TestAppContext) {
     // Find the send peak from the newest tick, where PID 101 is a replacement.
     // Follow the peak to the processes and return to the newest tick after reading each card.

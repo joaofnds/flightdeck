@@ -121,7 +121,7 @@ impl LiveDashboard {
                     .flex_1()
                     .min_h_0()
                     .gap(px(GAP))
-                    .child(panel.results(listed, self.files_app_colors(), cx))
+                    .child(panel.results(listed, self.files_app_colors_own(), cx))
                     .children(panel.card().map(|card| process_card(&card, &mac, cx))),
             ),
             Body::Searching => body.child(panel.awaited()),

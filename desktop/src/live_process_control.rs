@@ -40,7 +40,7 @@ impl LiveDashboard {
             Body::Failed(reason) => report["notice"] = json!(reason),
             Body::Results(listed) => {
                 report["caption"] = json!(panel.results_caption(listed));
-                report["results"] = report_results(&listed.matches, self.files_app_colors());
+                report["results"] = report_results(&listed.matches, self.files_app_colors_own());
             }
             Body::Searching => report["notice"] = json!(panel.long.then_some(SEARCHING)),
         }

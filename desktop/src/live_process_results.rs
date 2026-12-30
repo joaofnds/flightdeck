@@ -379,9 +379,10 @@ pub(super) fn seconds_around(
     })
 }
 
-/// The color the graphs draw the App of `member` in, none where they draw it among the others.
+/// The color the App of `member` has in every graph, also while they draw another alone, none where
+/// no graph or list gave it one.
 pub(super) fn result_color(member: &Member, colors: Option<&AppColors>) -> Option<&'static str> {
-    colors?.board_color(&(member.group.kind, member.group.app.clone()))
+    colors?.board_color_own(&(member.group.kind, member.group.app.clone()))
 }
 
 /// A bar from the first to the last second a process was `seen` in, over the seconds `searched`, so

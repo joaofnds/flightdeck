@@ -700,7 +700,7 @@ impl LiveDashboard {
 
     /// The color of `app` in every graph, and a gray where nobody records which App it was.
     pub(super) fn repeats_app_color(&self, app: Option<&AppKeyed>) -> u32 {
-        let color = app.and_then(|app| self.files_app_colors()?.board_color_own(app));
+        let color = app.and_then(|app| self.files_app_colors_own()?.board_color_own(app));
         color.map_or(ink::OTHER_APPS, charts::color)
     }
 

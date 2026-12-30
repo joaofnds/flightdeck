@@ -935,6 +935,12 @@ impl LiveDashboard {
         Some(&self.files_chart_shown()?.app_colors)
     }
 
+    /// The color each App has for good, also while the graphs of the page shown are still being
+    /// read, none in a page that reads no files.
+    pub(crate) fn files_app_colors_own(&self) -> Option<&AppColors> {
+        Some(&self.files_chart.as_ref()?.app_colors)
+    }
+
     /// Gives each App the color it has in `colors`, which others draw from too.
     pub(crate) fn files_colors_share(&mut self, colors: AppColors) {
         if let Some(chart) = &mut self.files_chart {
