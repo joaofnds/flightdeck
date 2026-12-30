@@ -392,6 +392,16 @@ impl LiveDashboard {
         }
     }
 
+    /// The range `asked` has the charts follow the newest second over, none where it names seconds
+    /// of its own.
+    pub(crate) fn range_followed(&self, asked: Asked) -> Option<Range> {
+        match asked {
+            Asked::Past(seconds) => Some(View::following(seconds).range),
+            Asked::Everything => self.whole_range(),
+            Asked::Between { .. } | Asked::At(_) => None,
+        }
+    }
+
     /// Follows the newest second over everything the recording holds.
     pub(crate) fn follow_everything(&mut self, cx: &mut Context<Self>) {
         if let Some(view) = self.view_of_everything() {

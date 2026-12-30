@@ -630,9 +630,16 @@ impl LiveDashboard {
     /// Lays the charts out over `range` as the user picked it, and its caller keeps the view before
     /// it.
     pub(crate) fn range_apply(&mut self, range: crate::time_range::Range, cx: &mut Context<Self>) {
-        // Before the page read one, the newest second is the clock's.
-        let picked = self.newest_second().or_else(|| self.files_live_second());
+        // One read as the pointer came to its row was picked then, so the read serves it.
+        let ahead = self.files_ahead_picked(range);
+        let picked = ahead.or_else(|| self.range_picked_second());
         self.range_replace(range, picked, cx);
+    }
+
+    /// The second a range picked now is picked at.
+    pub(crate) fn range_picked_second(&self) -> Option<u64> {
+        // Before the page read one, the newest second is the clock's.
+        self.newest_second().or_else(|| self.files_live_second())
     }
 
     /// Lays the charts out over `range` as the window had it.

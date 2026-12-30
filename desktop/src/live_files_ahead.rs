@@ -1,17 +1,19 @@
-//! The page the user is about to turn to, read from the moment the pointer comes to its tab. The
-//! press follows a tenth of a second or more later, which is about what the read takes, so it
-//! finds the page read.
+//! The page or the range the user is about to turn to, read from the moment the pointer comes to
+//! its tab or its row. The press follows a tenth of a second or more later, which is about what the
+//! read takes, so it finds the page read.
 use std::sync::Arc;
 use std::task::{self, Poll, Waker};
 use std::time::{Duration, Instant};
 
 use gpui::Context;
 
-use super::super::{Chosen, FilesChart, LastRead, LiveDashboard, Page};
+use super::super::{Chosen, FilesChart, Laid, LastRead, LiveDashboard, Page};
 use super::{Active, Job, Queue, Selection, Worker, page_wait, worker_poll};
+use crate::range_words::Asked;
+use crate::time_range::Range;
 
-/// How long a pointer has to rest on a tab for its page to be let go of, since every second
-/// recorded meanwhile is read for two pages.
+/// How long a pointer has to rest on a tab or a range for its page to be let go of, since every
+/// second recorded meanwhile is read for two pages.
 const AHEAD_MAX: Duration = Duration::from_secs(5);
 
 /// A page read before it is shown.
@@ -78,14 +80,32 @@ impl Ahead {
 impl LiveDashboard {
     /// Begins to read the files for the page `route`, whose tab the pointer came to.
     pub(crate) fn files_ahead(&mut self, route: &str, cx: &mut Context<Self>) {
-        let reads = self.files_chart_draws()
-            && !self.settings.open
-            && self.edit().is_none()
-            && self.request.route != route;
-        if !reads {
+        if self.request.route == route || !self.files_ahead_reads() {
             return;
         }
-        let selection = Arc::new(self.page_selection_on(route));
+        let selection = self.page_selection_on(route);
+        self.files_ahead_begin(selection, route, cx);
+    }
+
+    /// Begins to read the files for the range `asked` names, whose row the pointer came to.
+    pub(crate) fn files_ahead_range(&mut self, asked: Asked, cx: &mut Context<Self>) {
+        let range = self.range_followed(asked);
+        let range = range.filter(|range| self.page_laid() != Laid::Newest(*range));
+        let Some(range) = range.filter(|_| self.files_ahead_reads()) else {
+            return;
+        };
+        let selection = self.page_selection_over(range);
+        let route = self.request.route.clone();
+        self.files_ahead_begin(selection, &route, cx);
+    }
+
+    /// Whether the page the user looks at reads files for the next one.
+    fn files_ahead_reads(&self) -> bool {
+        self.files_chart_draws() && !self.settings.open && self.edit().is_none()
+    }
+
+    /// Begins to read the files for `selection` of the page `route`.
+    fn files_ahead_begin(&mut self, selection: Selection, route: &str, cx: &mut Context<Self>) {
         let until = cx.background_executor().now() + AHEAD_MAX;
         let Some(chart) = &mut self.files_chart else {
             unreachable!("a page the files draw has files");
@@ -95,16 +115,23 @@ impl LiveDashboard {
         }
         let mut page = chart.page.following();
         page.readers = chart.page.readers.apart();
-        let plot_points = chart.window.plot_points_of(route);
-        chart.ahead = Some(Ahead::begin(
-            chart,
-            page,
-            (selection, plot_points, until),
-            cx,
-        ));
+        let asked = (
+            Arc::new(selection),
+            chart.window.plot_points_of(route),
+            until,
+        );
+        chart.ahead = Some(Ahead::begin(chart, page, asked, cx));
     }
 
-    /// Lets go of what was read for a page whose tab the pointer left.
+    /// The second `range` was picked at, where its read began as the pointer came to its row.
+    pub(crate) fn files_ahead_picked(&self, range: Range) -> Option<u64> {
+        let ahead = self.files_chart.as_ref()?.ahead.as_ref()?;
+        (ahead.selection.laid == Laid::Newest(range))
+            .then_some(ahead.selection.range_picked)
+            .flatten()
+    }
+
+    /// Lets go of what was read for a page or a range the pointer left.
     pub(crate) fn files_ahead_let_go(&mut self) {
         if let Some(chart) = &mut self.files_chart {
             chart.ahead = None;
@@ -148,5 +175,19 @@ impl LiveDashboard {
         self.board.arrange_as(&shown);
         self.request.route = shown;
         selection
+    }
+
+    /// What the page would ask the files for, were `range` picked now, which lets go of any second
+    /// held.
+    fn page_selection_over(&self, range: Range) -> Selection {
+        let mut request = self.request.clone();
+        request.second = None;
+        Selection {
+            laid: Laid::Newest(range),
+            range_picked: self.range_picked_second(),
+            picked: false,
+            glance: false,
+            ..self.page_selection_of(&Chosen::of(&request, None, None))
+        }
     }
 }

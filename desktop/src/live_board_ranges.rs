@@ -303,6 +303,13 @@ impl LiveDashboard {
                     row.lit(Ground::Raised)
                 }
             })
+            .on_hover(cx.listener(move |page, over: &bool, _, cx| {
+                if *over {
+                    page.files_ahead_range(asked, cx);
+                } else {
+                    page.files_ahead_let_go();
+                }
+            }))
             .on_click(cx.listener(move |page, _, _, cx| page.board_range_take(Some(asked), cx)))
             .child(name)
             .child(div().ml_auto().text_color(rgb(ink::LABEL)).child(aside))
