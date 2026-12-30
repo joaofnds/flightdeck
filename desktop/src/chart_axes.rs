@@ -179,14 +179,21 @@ pub fn tick_labels(ticks: &[(f32, u64)]) -> Vec<(f32, String)> {
         .collect()
 }
 
-/// The clock label of the tick at `second` among ticks `interval` seconds apart: a day where they
-/// are days apart, and with seconds where some fall between two minutes.
+/// The ticks at least this far apart name the day at midnight.
+const DAY_NAMED_INTERVAL: u64 = 3_600;
+
+/// The clock label of the tick at `second` among ticks `interval` seconds apart, with seconds where
+/// some fall between two minutes. It is a day where they are days apart, and at midnight where they
+/// are hours apart, since the hours of several days read alike.
 pub(crate) fn tick_label(second: u64, interval: u64) -> String {
-    if interval >= DAY {
-        let day = local_parts(second);
-        return day.as_ref().map_or_else(|| "Unavailable".into(), day_month);
+    let Some(parts) = local_parts(second) else {
+        return "Unavailable".into();
+    };
+    let midnight = (parts.tm_hour, parts.tm_min, parts.tm_sec) == (0, 0, 0);
+    if interval >= DAY || (midnight && interval >= DAY_NAMED_INTERVAL) {
+        return day_month(&parts);
     }
-    clock(second, !interval.is_multiple_of(60))
+    clock_text(&parts, !interval.is_multiple_of(60))
 }
 
 /// Picks the tick interval that gives each label the room its length takes, aligned to local time,
@@ -658,6 +665,24 @@ mod tests {
             let ticks = time_ticks(time, width);
             assert!((ticks[1].0 - ticks[0].0) * width >= label * 1.4, "{width}");
         }
+    }
+
+    #[test]
+    fn a_tick_at_midnight_names_its_day_among_ticks_an_hour_or_more_apart() {
+        // Goal: an axis over several days says where each begins, which its hours repeat.
+        // Method: label four days, a day and an hour, each across the same local midnight.
+        let midnight = day_start(1_767_100_000);
+        let day = tick_label(midnight, DAY);
+        let label_at_midnight = |first: u64, span: u64| {
+            let ticks = time_ticks(TimeWindow { first, span }, 900.0);
+            let labels = tick_labels(&ticks).into_iter().zip(ticks);
+            let at = labels.filter(|(_, (_, second))| *second == midnight);
+            at.map(|((_, label), _)| label).collect::<Vec<_>>()
+        };
+
+        assert_eq!(label_at_midnight(midnight - DAY, 4 * DAY), [day.clone()]);
+        assert_eq!(label_at_midnight(midnight - DAY / 2, DAY), [day]);
+        assert_eq!(label_at_midnight(midnight - 1_800, 3_600), ["00:00"]);
     }
 
     #[test]
