@@ -117,3 +117,21 @@ fn consecutive_minutes_keep_their_own_apps_and_missing_rows() {
         previous = Some(file);
     }
 }
+
+#[test]
+fn a_file_shares_a_name_that_follows_one_only_it_holds() {
+    // Goal: an App that starts costs its own name, and none of those that sort after it.
+    // Method: look up three names in order in a file that lacks the second.
+    use crate::apps::KeyKind;
+    use std::sync::Arc;
+
+    let key = |name: &str| Arc::new((KeyKind::Executable, name.as_bytes().to_vec()));
+    let held = ["first", "third"].map(key);
+    let mut names = super::SharedNames(&held);
+
+    let found = ["first", "second", "third"].map(|name| names.find(&key(name)).cloned());
+
+    assert!(Arc::ptr_eq(found[0].as_ref().unwrap(), &held[0]));
+    assert!(found[1].is_none());
+    assert!(Arc::ptr_eq(found[2].as_ref().unwrap(), &held[1]));
+}

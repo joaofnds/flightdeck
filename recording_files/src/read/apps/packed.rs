@@ -3,6 +3,7 @@
 //! together with the member counts used by the reader. This buffer lives only
 //! in memory. An owner's offsets let a plot read its own rows without decoding
 //! every other App again.
+use std::cmp::Ordering;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -45,29 +46,25 @@ impl Keys {
         })
     }
 
-    /// App names sort by kind and bytes. Most keep their index. A start or exit
-    /// can move every later name, so check the key itself in either case.
-    fn find(&self, index: usize, key: &Key) -> Option<&Arc<Key>> {
-        let Self::Shared(keys) = self else {
-            return None;
-        };
-        if let Some(kept) = keys.get(index)
-            && kept.as_ref() == key
-        {
-            return Some(kept);
-        }
-        let found = keys.binary_search_by(|name| name.as_ref().cmp(key)).ok()?;
-        Some(&keys[found])
+    /// The names other files can share, none where these are not shared yet.
+    fn shared_names(&self) -> SharedNames<'_> {
+        SharedNames(match self {
+            Self::Owned(_) => &[],
+            Self::Shared(keys) => keys,
+        })
     }
 
     fn share(&self, previous: Option<&Self>) -> Self {
-        let held = |index, key: &Key| previous.and_then(|last| last.find(index, key).cloned());
+        let mut held = previous.map_or(SharedNames(&[]), Self::shared_names);
         Self::Shared(match self {
-            Self::Owned(keys) => (keys.iter().enumerate())
-                .map(|(index, key)| held(index, key).unwrap_or_else(|| Arc::new(key.clone())))
+            Self::Owned(keys) => (keys.iter())
+                .map(|key| {
+                    held.find(key)
+                        .map_or_else(|| Arc::new(key.clone()), Arc::clone)
+                })
                 .collect(),
-            Self::Shared(keys) => (keys.iter().enumerate())
-                .map(|(index, key)| held(index, key).unwrap_or_else(|| Arc::clone(key)))
+            Self::Shared(keys) => (keys.iter())
+                .map(|key| Arc::clone(held.find(key).unwrap_or(key)))
                 .collect(),
         })
     }
@@ -78,9 +75,10 @@ impl Keys {
         let Self::Shared(keys) = self else {
             return None;
         };
+        let mut held = previous.shared_names();
         let mut changed = None;
         for (index, key) in keys.iter().enumerate() {
-            if let Some(last) = previous.find(index, key)
+            if let Some(last) = held.find(key)
                 && !Arc::ptr_eq(last, key)
             {
                 changed.get_or_insert_with(|| keys.clone())[index] = Arc::clone(last);
@@ -95,9 +93,10 @@ impl Keys {
                 allocated(keys).strict_add(keys.iter().map(|(_, key)| key.capacity()).sum())
             }
             Self::Shared(keys) => {
+                let mut held = previous.map_or(SharedNames(&[]), Self::shared_names);
                 let mut bytes = allocated(keys);
-                for (index, key) in keys.iter().enumerate() {
-                    let last = previous.and_then(|last| last.find(index, key));
+                for key in keys {
+                    let last = held.find(key);
                     if !last.is_some_and(|last| Arc::ptr_eq(last, key)) {
                         // Each shared key has strong and weak reference counts.
                         let block = size_of::<Key>().strict_add(size_of::<[usize; 2]>());
@@ -107,6 +106,31 @@ impl Keys {
                 bytes
             }
         }
+    }
+}
+
+/// The names of a file from the one last found, in their order, by kind and bytes.
+struct SharedNames<'a>(&'a [Arc<Key>]);
+
+impl<'a> SharedNames<'a> {
+    /// The name that equals `key`, which sorts after the last one asked for. Neighboring files name
+    /// nearly the same owners from the same allocations, so few names have their bytes compared.
+    fn find(&mut self, key: &Key) -> Option<&'a Arc<Key>> {
+        while let [name, later @ ..] = self.0 {
+            let order = if std::ptr::eq(name.as_ref(), key) {
+                Ordering::Equal
+            } else {
+                name.as_ref().cmp(key)
+            };
+            if order == Ordering::Greater {
+                return None;
+            }
+            self.0 = later;
+            if order == Ordering::Equal {
+                return Some(name);
+            }
+        }
+        None
     }
 }
 
