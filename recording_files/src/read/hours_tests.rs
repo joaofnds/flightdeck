@@ -10,7 +10,10 @@ use super::gaps_tests::{column_damaged, file_named, minute_file_of, seal_retaini
 use super::open_cache::POINT_BYTES_MAX;
 use super::plan::Plan;
 use super::retention_tests::retention_saved;
-use super::{By, Evidence, High, OwnerHigh, OwnerLine, OwnerReading, Points, Question, Reader};
+use super::{
+    By, Evidence, High, OwnerHigh, OwnerLine, OwnerReading, Points, Question, RankedOwners, Reader,
+    Stretch,
+};
 use crate::ReadError;
 use crate::apps::KeyKind;
 use crate::directory::Directory;
@@ -174,6 +177,53 @@ fn processes_measured(reader: &mut Reader, path: &Path, level: Level, measures: 
     let ranked = points.ranked(&processes, CPU).unwrap();
     let read = ranked.ranked().iter().map(|owner| ranked.reading(owner));
     read.map(|reading| reading.evidence.measured).sum()
+}
+
+#[test]
+fn a_range_of_whole_minutes_and_the_seconds_at_its_ends_ranks_as_its_seconds_do() {
+    // Goal: a table of a long range, which is read in minutes, says the same as every second of it
+    // would, though the range begins and ends within a minute.
+    // Method: rank the minutes and the ends of a range together, and the range read in seconds.
+    let scratch = Scratch::new("hours-ends");
+    let path = recording_path(&scratch.0);
+    twenty_minutes_recorded(&path, MORNING);
+    let range = MORNING + 4 * MINUTE + 25..MORNING + 17 * MINUTE + 10;
+    let whole = MORNING + 5 * MINUTE..MORNING + 17 * MINUTE;
+    let mut reader = Reader::new();
+    let minutes = read(&mut reader, &path, Level::Minute);
+    let ends = [range.start..whole.start, whole.end..range.end].map(|seconds| {
+        let mut points = minutes.asking_alike();
+        reader.read_seconds(&path, seconds, &mut points).unwrap();
+        points
+    });
+    let mut seconds = minutes.asking_alike();
+    reader
+        .read_seconds(&path, range.clone(), &mut seconds)
+        .unwrap();
+
+    for measure in [CPU, MEMORY] {
+        let apps = minutes.question(By::App).unwrap();
+        let mut stretches = vec![Stretch {
+            points: &minutes,
+            seconds: whole.clone(),
+        }];
+        stretches.extend(ends.iter().map(|points| Stretch {
+            points,
+            seconds: range.clone(),
+        }));
+        let together = RankedOwners::over(apps, measure, &stretches).unwrap();
+        let exact = seconds.ranked_apps(measure).unwrap();
+
+        assert_eq!(together.seconds(), exact.seconds());
+        assert_eq!(together.elapsed_ns(), exact.elapsed_ns());
+        let read = |ranked: &RankedOwners| -> Vec<_> {
+            let owners = ranked.ranked().iter();
+            let read = owners.map(|owner| (owner.key.clone(), ranked.reading(owner)));
+            read.collect()
+        };
+        assert_eq!(read(&together), read(&exact));
+        assert_eq!(read(&together).len(), 2);
+    }
 }
 
 #[test]

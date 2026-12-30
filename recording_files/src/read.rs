@@ -50,7 +50,7 @@ pub use told::ToldSecond;
 use apps::{FileOwners, highs_of, row_owners_bytes};
 pub use apps::{
     OwnerHigh, OwnerLine, OwnerPoints, OwnerProcess, OwnerReading, OwnerStarted, RankedOwner,
-    RankedOwners,
+    RankedOwners, Stretch,
 };
 use decoder::{FileDecoder, rows_owners};
 pub use open_cache::OpenFilesDecoded;
@@ -525,8 +525,18 @@ impl Points {
         ranking
     }
 
+    /// Points without a reading that ask of owners what these ask, and of no line, to rank other
+    /// seconds beside these.
+    #[must_use]
+    pub fn asking_alike(&self) -> Self {
+        let mut points = Self::new(&[]);
+        points.questions.clone_from(&self.questions);
+        points
+    }
+
     /// The question that ranks owners of kind `by`, none where the points ask none.
-    fn question(&self, by: By) -> Option<&Arc<Question>> {
+    #[must_use]
+    pub fn question(&self, by: By) -> Option<&Arc<Question>> {
         self.questions
             .iter()
             .find(|question| question.by() == by && question.ranks_everyone())

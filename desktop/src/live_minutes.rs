@@ -14,7 +14,7 @@ use crate::data::Panel;
 use crate::live_graphs::Graphs;
 use crate::live_projection::files_projection::AppColors;
 use crate::live_projection::{
-    BoardAsked, BoardLeaders, Shown, StackRoom, board_ranked, page_lines, page_panels,
+    BoardAsked, BoardLeaders, RangeRead, Shown, StackRoom, board_ranked, page_lines, page_panels,
 };
 use crate::menu_bar_recent::WholeSecond;
 pub(crate) use told::tells;
@@ -203,8 +203,12 @@ impl MinutesReader {
         } else {
             seconds
         };
-        let ranks =
-            board_ranked(&self.points, ranked, seconds.start).map_err(MinutesError::Read)?;
+        let read = RangeRead {
+            points: &self.points,
+            shown: ranked,
+            ends: &[],
+        };
+        let ranks = board_ranked(read, seconds.start).map_err(MinutesError::Read)?;
         let leaders = BoardLeaders {
             ranks: ranks.as_ref(),
             seconds: &shown,

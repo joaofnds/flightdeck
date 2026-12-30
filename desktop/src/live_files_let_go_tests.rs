@@ -40,17 +40,17 @@ const DAY_SECONDS: u64 = 86_400;
 /// The first second of the hour that keeps its seconds.
 const NEXT_HOUR: u64 = MORNING + HOUR_SECONDS;
 /// The run's first second, a minute before that hour.
-const FIRST: u64 = NEXT_HOUR - 60;
+pub(super) const FIRST: u64 = NEXT_HOUR - 60;
 /// The recording ends two minutes after it begins, and is looked at a day later, once its first
 /// minute is older than that and before its second is.
-const NOW: u64 = NEXT_HOUR + DAY_SECONDS + 30;
+pub(super) const NOW: u64 = NEXT_HOUR + DAY_SECONDS + 30;
 
 /// A recording under a period of three days that let go of the first of its two minutes. In every
 /// ten seconds each of its two CPUs, its processor's temperature above 50 degrees and the two
 /// tenths of a core of Steady's one process climb from nothing by a step a second, its graphics'
 /// temperature and what that process writes fall from the first, and in one of the ten macOS warns
 /// of its memory and its heat.
-fn recording_let_go(label: &str) -> PathBuf {
+pub(super) fn recording_let_go(label: &str) -> PathBuf {
     let path = recording_path(label);
     let recording = Recording::open(&path).unwrap();
     let period = RetentionPeriod::from_seconds(3 * DAY_SECONDS).unwrap();

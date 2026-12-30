@@ -1,6 +1,7 @@
 //! The shorter spans a board's graphs pick from, where each point of a long range shows a part of
-//! its seconds. The table ranks every App over the page's own spans. The rows of every App over
-//! spans this short pass what one read may keep, so this read takes the Apps the graphs draw alone.
+//! its seconds. The table ranks every App over the page's own spans, and over shorter ones only
+//! where the range begins and ends within one. The rows of every App over spans this short pass
+//! what one read may keep, so this read takes the Apps the graphs draw alone.
 use std::io;
 use std::ops::Range;
 use std::sync::Arc;

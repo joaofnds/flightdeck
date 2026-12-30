@@ -31,15 +31,16 @@ use crate::live_projection::files_projection::{
     files_seconds_shown, files_spans_over, files_whole_spans, point_value,
 };
 use crate::live_projection::{
-    AppKeyed, BoardLeaders, BoardTable, OwnersDrawn, PLOT_PIXELS, Shown, StackRoom, TableList,
-    TableListed, app_measures, board_ranked, files_point_index, files_point_seconds, newest_end,
-    page_lines, page_panels, readout_lines, readout_summary, readout_summary_of,
+    AppKeyed, BoardLeaders, BoardTable, OwnersDrawn, PLOT_PIXELS, RangeRead, Shown, StackRoom,
+    TableList, TableListed, app_measures, board_ranked, files_point_index, files_point_seconds,
+    newest_end, page_lines, page_panels, readout_lines, readout_summary, readout_summary_of,
 };
 use crate::live_request::Request;
 use crate::live_sensors::SensorsListed;
 use crate::live_source_mode::SourceMode;
 use crate::time_range::{Anchor, Range};
 use between::Between;
+use board_ends::{RangeEnd, range_ends};
 use board_finer::Finer;
 use board_held::BoardHeld;
 use board_owners::BoardOwners;
@@ -109,6 +110,8 @@ mod between;
 #[cfg(test)]
 #[path = "live_files_between_tests.rs"]
 mod between_tests;
+#[path = "live_board_ends.rs"]
+mod board_ends;
 #[path = "live_board_finer.rs"]
 mod board_finer;
 #[path = "live_board_glance.rs"]
@@ -1427,6 +1430,8 @@ pub(super) struct Page {
     points: Arc<Points>,
     /// The shorter spans the graphs pick from.
     finer: Finer,
+    /// What the whole spans of `points` leave out of the range at its ends.
+    ends: Vec<RangeEnd>,
     /// The plot width in points the last read read for.
     read_width: u32,
     /// The range and the level of a read that took more memory than one may, so the reads after
@@ -1680,6 +1685,7 @@ impl Page {
         let mut next = Self::new(self.recording.clone());
         next.too_fine = self.too_fine;
         next.finer.refused = self.finer.refused;
+        next.ends.clone_from(&self.ends);
         next.board_newest.clone_from(&self.board_newest);
         next.held.clone_from(&self.held);
         next.panels_seconds.clone_from(&self.panels_seconds);
@@ -1706,6 +1712,7 @@ impl Page {
             kept_from: None,
             points: Arc::new(Points::new(&page_lines(&shipped().graphs, Shown::Every))),
             finer: Finer::default(),
+            ends: Vec::new(),
             read_width: PLOT_PIXELS,
             too_fine: None,
             rest: None,
@@ -2283,9 +2290,16 @@ impl FilesChart {
     fn read_board(&mut self, shown: &std::ops::Range<u64>) -> Result<AppsRead, ReadError> {
         let point_seconds = self.board_point_seconds(shown);
         let page = &mut self.page;
+        page.range_ends_read(shown)?;
         let visible = page.read_shown.as_ref().map_or(Shown::Every, Shown::Drawn);
         let first = shown.start - reach_margin(shown.end - shown.start).min(shown.start);
-        let ranks = board_ranked(&page.points, shown, first)?;
+        let ends = range_ends((&page.points, page.newest_wall_ns), shown, &page.ends);
+        let read = RangeRead {
+            points: &page.points,
+            shown,
+            ends: &ends,
+        };
+        let ranks = board_ranked(read, first)?;
         let leaders = BoardLeaders {
             ranks: ranks.as_ref(),
             seconds: shown,
@@ -2301,11 +2315,10 @@ impl FilesChart {
             page.led = ranks.leaders();
         }
         let programs = match &ranks {
-            Some(ranks) => page.programs_over(ranks, shown)?,
+            Some(ranks) => page.programs_over(ranks, read)?,
             None => None,
         };
         let range = ranks.map(|ranks| {
-            let read = (&*page.points, shown);
             page.app_colors
                 .board_table(&ranks, read, &page.table_listed)
         });

@@ -9,7 +9,7 @@ use recording_files::read::{By, OwnerReading, Points, Question, RankedOwner, Rea
 
 use super::super::super::cpu_count;
 use super::super::{AppKeyed, app_name, measure_index};
-use super::{BoardColors, BoardRanks, files_whole_spans};
+use super::{BoardColors, BoardRanks, RangeRead, files_whole_spans};
 use crate::live_graph_readings::processor_units;
 
 #[path = "live_files_board_starters.rs"]
@@ -314,8 +314,8 @@ impl TableListed {
 /// Where the readings of a table come from.
 #[derive(Clone, Copy)]
 pub(in super::super) enum TableRead<'a> {
-    /// The whole spans of these wall seconds.
-    Range(&'a Range<u64>),
+    /// Those of the range.
+    Range(RangeRead<'a>),
     /// Every span read, which cover these wall seconds where they are not those of the range.
     Read(Option<&'a Range<u64>>),
     /// The span of these wall seconds, for that second of it.
@@ -385,9 +385,8 @@ impl BoardTable {
             opened,
             processes_from: match read {
                 TableRead::Second(..) => None,
-                TableRead::Range(span) | TableRead::Span(_, span) | TableRead::Read(Some(span)) => {
-                    points.let_go_until(span)
-                }
+                TableRead::Range(read) => points.let_go_until(read.shown),
+                TableRead::Span(_, span) | TableRead::Read(Some(span)) => points.let_go_until(span),
                 TableRead::Read(None) => points.let_go_until(&(0..u64::MAX)),
             },
             every: every.map(|every| (listed.list, listed.list.kept(every))),
@@ -434,7 +433,10 @@ impl TableOwners<'_> {
             TableRead::Read(_) => {
                 BoardRanks::each(measures, |measure| points.ranked(question, measure))
             }
-            TableRead::Range(shown) | TableRead::Span(_, shown) => {
+            TableRead::Range(read) => {
+                BoardRanks::each(measures, |measure| read.ranked(question, measure))
+            }
+            TableRead::Span(_, shown) => {
                 let spans = files_whole_spans(points, shown);
                 BoardRanks::each(measures, |measure| {
                     points.ranked_in(question, measure, spans.clone())

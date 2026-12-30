@@ -28,8 +28,8 @@ pub(super) use board::board_total_lines;
 pub use board::{
     BoardApp, BoardAsked, BoardLeaders, BoardRanks, BoardStarter, BoardStarters, BoardTable,
     CHART_LINES_MAX, COLORS_KEPT_BYTES_MAX, ColorsKept, Opened, PROCESSES_MEASURE, REST_OF_MAC,
-    SizesKept, StackRoom, TableList, TableListed, app_measures, board_asks, board_leader,
-    board_ranked, board_rankings, owner_name, ranked_with_table,
+    RangeRead, SizesKept, StackRoom, TableList, TableListed, app_measures, board_asks,
+    board_leader, board_ranked, board_rankings, owner_name, ranked_with_table,
 };
 use board::{TableRead, table_ranks_at, table_ranks_in};
 /// An App as the files key it.
@@ -210,15 +210,15 @@ impl AppColors {
         board::board_apps_of(graphs, (points, &apps), shown, &self.board)
     }
 
-    /// The means over wall seconds `shown` of what a board's table lists, its Apps as `ranks` holds
+    /// The means over the range of `read` of what a board's table lists, its Apps as `ranks` holds
     /// them, in the colors the board's charts give them.
     pub fn board_table(
         &self,
         ranks: &BoardRanks,
-        (points, shown): (&Points, &Range<u64>),
+        read: RangeRead<'_>,
         listed: &TableListed,
     ) -> Result<BoardTable, ReadError> {
-        let read = (points, TableRead::Range(shown));
+        let read = (read.points, TableRead::Range(read));
         BoardTable::of(read, Some(ranks), listed, &self.board)
     }
 

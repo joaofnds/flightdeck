@@ -7,13 +7,12 @@ use std::ops::Range;
 use num_traits::ToPrimitive;
 use recording_files::ReadError;
 use recording_files::level::Level;
-use recording_files::read::{Points, RankedOwners, ReadingName};
+use recording_files::read::{By, Points, RankedOwners, ReadingName};
 
 use super::{Page, point_seconds, points_holding, read_second_or_span, shown_of};
 use crate::live_dashboard::LiveDashboard;
 use crate::live_graphs::shipped;
-use crate::live_projection::files_projection::files_whole_spans;
-use crate::live_projection::{AppKeyed, BoardRanks, app_name, board_leader};
+use crate::live_projection::{AppKeyed, BoardRanks, RangeRead, app_name, board_leader};
 use crate::live_simple::Part;
 use crate::live_simple::flow::MAIN_PROGRAM;
 
@@ -244,21 +243,22 @@ impl Page {
         asked.map(ProgramsAsked::measure).into_iter().collect()
     }
 
-    /// The programs over wall seconds `shown` of the App that leads there as `ranks` ranks the
-    /// Apps, without a part where the charts' read took another App's.
+    /// The programs over the range of `read` of the App that leads there as `ranks` ranks the Apps,
+    /// without a part where the charts' read took another App's.
     pub(super) fn programs_over(
         &self,
         ranks: &BoardRanks,
-        shown: &Range<u64>,
+        read: RangeRead<'_>,
     ) -> Result<Option<Programs>, ReadError> {
         let Some(asked) = &self.programs_asked else {
             return Ok(None);
         };
         let measure = asked.measure();
         let app = asked.app.clone().or_else(|| ranks.leader(measure));
-        let taken = self.points.grouped_app() == app.as_ref()
-            && self.points.group_measures().contains(&measure);
-        let Some(app) = app.clone().filter(|_| taken) else {
+        let taken = read.points.grouped_app() == app.as_ref()
+            && read.points.group_measures().contains(&measure);
+        let programs = read.points.question(By::Executable).filter(|_| taken);
+        let Some((app, programs)) = app.clone().zip(programs) else {
             return Ok(Some(Programs {
                 asked: asked.range(),
                 app,
@@ -266,8 +266,7 @@ impl Page {
                 keys: BTreeMap::new(),
             }));
         };
-        let spans = files_whole_spans(&self.points, shown);
-        let ranked = self.points.ranked_groups_in(measure, spans)?;
+        let ranked = read.ranked(programs, measure)?;
         Ok(Some(Programs::of(asked.range(), app, &ranked)))
     }
 

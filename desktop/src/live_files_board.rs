@@ -6,7 +6,9 @@ use std::ops::Range;
 use recording_files::ReadError;
 use recording_files::apps::KeyKind;
 use recording_files::lines::Line;
-use recording_files::read::{By, OwnerProcess, Points, RankedOwners, on_threads};
+use recording_files::read::{
+    By, OwnerProcess, Points, Question, RankedOwners, Stretch, on_threads,
+};
 
 use super::super::{core_counts, files_whole_spans};
 use super::{AppKeyed, Owners, OwnersDrawn, Shown, measure_index};
@@ -338,6 +340,32 @@ impl BoardColors {
     }
 }
 
+/// The readings of a range that ranks its owners.
+#[derive(Clone, Copy)]
+pub struct RangeRead<'a> {
+    pub points: &'a Points,
+    /// The wall seconds of the range.
+    pub shown: &'a Range<u64>,
+    /// Those of them that no whole span of `points` covers, which only spans longer than a second
+    /// leave out.
+    pub ends: &'a [Stretch<'a>],
+}
+
+impl RangeRead<'_> {
+    /// The owners `question` groups processes into over the whole range, ranked under `measure`.
+    pub fn ranked(&self, question: &Question, measure: usize) -> Result<RankedOwners, ReadError> {
+        let whole = Stretch {
+            points: self.points,
+            seconds: files_whole_spans(self.points, self.shown),
+        };
+        let stretches: Vec<_> = [whole]
+            .into_iter()
+            .chain(self.ends.iter().cloned())
+            .collect();
+        RankedOwners::over(question, measure, &stretches)
+    }
+}
+
 /// The Apps of a board ranked under each of its measures, over one stretch of seconds.
 pub struct BoardRanks {
     by_measure: BTreeMap<usize, RankedOwners>,
@@ -485,25 +513,20 @@ pub(super) fn board_apps_of(
     on_threads(splits.len(), stack).into_iter().collect()
 }
 
-/// The Apps of `points` ranked over wall seconds `shown` by each reading taken of them, whose plots
-/// show those from `first` on, none where the read took no Apps, as before its first reading. The
+/// The Apps of `read` ranked over its range by each reading taken of them, whose plots show the
+/// seconds from `first` on, none where the read took no Apps, as before its first reading. The
 /// charts and the table share one ranking, which costs more than either of them.
-pub fn board_ranked(
-    points: &Points,
-    shown: &Range<u64>,
-    first: u64,
-) -> Result<Option<BoardShown>, ReadError> {
+pub fn board_ranked(read: RangeRead<'_>, first: u64) -> Result<Option<BoardShown>, ReadError> {
+    let points = read.points;
     let measures = points.app_measures();
-    if measures.is_empty() {
+    let Some(apps) = points.question(By::App).filter(|_| !measures.is_empty()) else {
         return Ok(None);
-    }
-    let range = files_whole_spans(points, shown);
-    let ranked = on_threads(measures.len(), |index| {
-        points.ranked_apps_in(measures[index], range.clone())
-    });
+    };
+    let ranked = on_threads(measures.len(), |index| read.ranked(apps, measures[index]));
     let ranked = measures.iter().zip(ranked);
     let ranked = ranked.map(|(&measure, ranked)| Ok::<_, ReadError>((measure, ranked?)));
-    let before = first.min(range.start)..range.start;
+    let whole = files_whole_spans(points, read.shown);
+    let before = first.min(whole.start)..whole.start;
     Ok(Some(BoardShown {
         // Its few spans take less time than their threads would.
         before: BoardRanks::each(measures.to_vec(), |measure| {

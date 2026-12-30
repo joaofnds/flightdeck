@@ -15,10 +15,10 @@ pub(crate) use files_projection::files_spans_over;
 pub use files_projection::{
     AppKeyed, BoardApp, BoardAsked, BoardLeaders, BoardRanks, BoardStarter, BoardStarters,
     BoardTable, CHART_LINES_MAX, Opened, OwnersDrawn, PLOT_PIXELS, PROCESSES_MEASURE, REST_OF_MAC,
-    Shown, StackRoom, TableList, TableListed, app_display_name, app_known, app_measures, app_name,
-    apps_question, board_asks, board_leader, board_ranked, board_rankings, files_point_index,
-    files_point_seconds, measure_index, newest_end, owner_name, page_lines, page_panels,
-    ranked_with_table, readout_lines, readout_summary, readout_summary_of,
+    RangeRead, Shown, StackRoom, TableList, TableListed, app_display_name, app_known, app_measures,
+    app_name, apps_question, board_asks, board_leader, board_ranked, board_rankings,
+    files_point_index, files_point_seconds, measure_index, newest_end, owner_name, page_lines,
+    page_panels, ranked_with_table, readout_lines, readout_summary, readout_summary_of,
 };
 
 /// The charts of a board, few enough that the lookups of a chart by its id stay short.

@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use super::question::{Owners, Question, Ranking};
 use super::{
-    Evidence, FileDecoder, Losses, MINUTE_SECONDS, ReadingName, SECOND_NS, minute_seconds,
+    Evidence, FileDecoder, Losses, MINUTE_SECONDS, Points, ReadingName, SECOND_NS, minute_seconds,
 };
 use crate::apps::KeyKind;
 use crate::convert::{
@@ -61,6 +61,13 @@ pub struct RankedOwners {
     owners: Vec<RankedOwner>,
     evidence: Evidence,
     losses: Evidence,
+}
+
+/// Wall seconds of those a read took, to rank owners over beside other stretches.
+#[derive(Clone)]
+pub struct Stretch<'points> {
+    pub points: &'points Points,
+    pub seconds: Range<u64>,
 }
 
 /// What an owner read over a range under one measure.
@@ -928,7 +935,33 @@ impl RankedOwners {
         files: impl IntoIterator<Item = &'a Arc<FileOwners>>,
         seconds: &Range<u64>,
     ) -> Result<Self, ReadError> {
-        Self::select(ranking, files, None, seconds)
+        Self::select(ranking, [(files, seconds.clone())], None)
+    }
+
+    /// The owners `question` groups processes into, ranked under `measure` over all of `stretches`
+    /// together, as where a range begins or ends within a span. A second that two of them hold
+    /// counts twice.
+    ///
+    /// # Panics
+    ///
+    /// Where the points of a stretch were not made to ask `question` under `measure`, or
+    /// `stretches` is empty.
+    pub fn over(
+        question: &Question,
+        measure: usize,
+        stretches: &[Stretch<'_>],
+    ) -> Result<Self, ReadError> {
+        let Some(first) = stretches.first() else {
+            panic!("owners rank over at least one stretch");
+        };
+        let ranking = first.points.ranking(question, measure);
+        let held = stretches.iter().map(|stretch| {
+            // One that was never asked would read as seconds in which nobody ran.
+            assert!(stretch.points.asks(question));
+            let seconds = stretch.points.read_in(stretch.seconds.clone());
+            (stretch.points.owners_held(), seconds)
+        });
+        Self::select(ranking, held, None)
     }
 
     /// The named tick alone, even when the clock repeats a second in a single part.
@@ -938,21 +971,25 @@ impl RankedOwners {
         name: &ReadingName,
         seconds: &Range<u64>,
     ) -> Result<Self, ReadError> {
-        Self::select(ranking, files, Some(name.tick), seconds)
+        Self::select(ranking, [(files, seconds.clone())], Some(name.tick))
     }
 
-    fn select<'a>(
+    /// Those of the files of each of `stretches`, over its own wall seconds.
+    fn select<'a, Files: IntoIterator<Item = &'a Arc<FileOwners>>>(
         ranking: Ranking<'_>,
-        files: impl IntoIterator<Item = &'a Arc<FileOwners>>,
+        stretches: impl IntoIterator<Item = (Files, Range<u64>)>,
         tick: Option<u64>,
-        seconds: &Range<u64>,
     ) -> Result<Self, ReadError> {
         let kind = ranking.kind();
         let mut totals = SpanTotals::default();
         let mut ranked: Vec<RankedOwner> = Vec::new();
         let mut places = BTreeMap::new();
         let mut losses = Losses::default();
-        for file in files.into_iter().filter(|file| file.holds(ranking)) {
+        let files = stretches.into_iter().flat_map(|(files, seconds)| {
+            let files = files.into_iter();
+            files.map(move |file| (file, seconds.clone()))
+        });
+        for (file, seconds) in files.filter(|(file, _)| file.holds(ranking)) {
             if let FileReadings::Loss {
                 second,
                 tick: lost_tick,
@@ -964,7 +1001,7 @@ impl RankedOwners {
                 }
                 continue;
             }
-            let taken = file.taken(seconds);
+            let taken = file.taken(&seconds);
             // A pointer often asks for a single span in a day. Skip every owner of the
             // other files together, after accounting for any lost evidence above.
             if taken.is_empty() || !file.add_totals(&taken, tick, &mut totals)? {
