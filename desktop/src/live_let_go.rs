@@ -1,7 +1,7 @@
 //! What a page says of an hour older than a day, whose seconds the recording let go of and which it
 //! keeps only the averages and peaks of ten seconds of (docs/recording-format.md, Retention). They
 //! hold neither a single process nor a single sensor.
-use crate::chart_axes::{clock, other_day};
+use crate::chart_axes::clock_dated;
 use crate::live_board_bar::today_or;
 
 pub(crate) const PROCESSES_LET_GO: &str = "Single processes are kept for one day";
@@ -40,9 +40,5 @@ impl Kept {
 
 /// Wall second `first` as a time, with its day where that is not today.
 fn since(first: u64) -> String {
-    let time = clock(first, true);
-    match other_day(first, today_or(first)) {
-        Some(day) => format!("{day} {time}"),
-        None => time,
-    }
+    clock_dated(first, today_or(first), true)
 }

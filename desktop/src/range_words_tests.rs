@@ -1,5 +1,5 @@
 use super::{Asked, asked_range};
-use crate::chart_axes::interval_text;
+use crate::chart_axes::{interval_dated, span_text};
 use crate::live_time_navigation::local_second;
 
 /// A Tuesday at 14:20:30, away from any clock change.
@@ -37,14 +37,29 @@ macro_rules! rows {
 #[test]
 fn the_ends_a_range_is_named_by_ask_for_it_again() {
     // Goal: a reader who types what the bar says gets the range it says it of. Method: read the
-    // name of a range of whole minutes and that of one that starts and ends within one.
-    for (first, end) in [("13:00:00", "14:10:00"), ("13:00:05", "13:07:35")] {
-        let [first, end] = [first, end].map(|time| at(&format!("2026-12-22 {time}")));
-        let name = interval_text(&(first..end));
+    // name of a range of whole minutes and that of one that starts and ends within one, of today,
+    // of an earlier day, across a midnight and of the year before.
+    for (first, end) in [
+        ("2026-12-22 13:00:00", "2026-12-22 14:10:00"),
+        ("2026-12-22 13:00:05", "2026-12-22 13:07:35"),
+        ("2026-12-20 13:00:05", "2026-12-20 13:07:35"),
+        ("2026-12-20 23:00:00", "2026-12-21 01:00:00"),
+        ("2025-12-30 09:00:00", "2025-12-30 10:00:00"),
+    ] {
+        let name = span_text(&(at(first)..at(end)), at(NOW));
 
-        let last = end - 1;
-        assert_eq!(asked(&name), Ok(Asked::Between { first, last }));
+        assert_eq!(asked(&name), Ok(between(first, end)), "{name}");
     }
+}
+
+#[test]
+fn the_ends_a_sentence_gives_across_midnight_ask_for_it_again() {
+    // Goal: the times a sentence of the page gives can be typed as they stand. Method: read those
+    // of two hours across a midnight, where the sentence names both days.
+    let (first, end) = ("2026-12-20 23:00:00", "2026-12-21 01:00:00");
+    let name = interval_dated(&(at(first)..at(end)), at(NOW));
+
+    assert_eq!(asked(&name), Ok(between(first, end)), "{name}");
 }
 
 rows! {
@@ -59,6 +74,27 @@ rows! {
     reads_today_as_the_seconds_since_midnight:
         "today" => Ok(Asked::Past(at(NOW) - at("2026-12-22 00:00:00") + 1));
     reads_yesterday: "yesterday" => Ok(between("2026-12-21 00:00:00", "2026-12-22 00:00:00"));
+    reads_one_of_a_unit: "last hour" => Ok(Asked::Past(3_600));
+    reads_a_week: "last week" => Ok(Asked::Past(604_800));
+    reads_weeks: "2w" => Ok(Asked::Past(1_209_600));
+    reads_a_weekday_alone_as_all_of_it:
+        "monday" => Ok(between("2026-12-21 00:00:00", "2026-12-22 00:00:00"));
+    reads_the_weekday_of_today_as_the_seconds_since_midnight:
+        "tue" => Ok(Asked::Past(at(NOW) - at("2026-12-22 00:00:00") + 1));
+    reads_a_date_alone_as_all_of_it:
+        "2026-12-20" => Ok(between("2026-12-20 00:00:00", "2026-12-21 00:00:00"));
+    reads_a_day_of_a_month:
+        "20 Dec" => Ok(between("2026-12-20 00:00:00", "2026-12-21 00:00:00"));
+    reads_a_month_before_its_day:
+        "December 20" => Ok(between("2026-12-20 00:00:00", "2026-12-21 00:00:00"));
+    puts_a_day_still_to_come_in_the_year_before:
+        "24 dec 9:00 - 10:00" => Ok(between("2025-12-24 09:00:00", "2025-12-24 10:00:00"));
+    reads_since_a_day:
+        "since monday" => Ok(Asked::Past(at(NOW) - at("2026-12-21 00:00:00") + 1));
+    reads_a_day_until_now:
+        "20 dec - now" => Ok(Asked::Past(at(NOW) - at("2026-12-20 00:00:00") + 1));
+    reads_a_time_ago_as_a_second_to_go_to:
+        "2h ago" => Ok(Asked::At(at("2026-12-22 12:20:30")));
     reads_two_times_today:
         "13:00 - 14:10" => Ok(between("2026-12-22 13:00:00", "2026-12-22 14:10:00"));
     reads_two_times_without_spaces:
@@ -117,4 +153,6 @@ refused! {
     refuses_a_date_still_to_come: "2027-01-01 10:00";
     refuses_three_times: "9:00 - 10:00 - 11:00";
     refuses_a_day_without_a_time_in_a_range: "monday - tuesday";
+    refuses_a_day_no_month_has: "31 nov";
+    refuses_a_time_before_all_time: "3000w ago";
 }

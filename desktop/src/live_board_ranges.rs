@@ -3,7 +3,7 @@ use gpui::{
     Context, Focusable, IntoElement, SharedString, Window, deferred, div, prelude::*, px, rgb,
 };
 
-use crate::chart_axes::{TO_SECOND_MAX, clock, other_day, stretch_text};
+use crate::chart_axes::{TO_SECOND_MAX, clock_dated, stretch_text};
 use crate::charts;
 use crate::live_board::ink;
 use crate::live_board_bar::{board_span_text, today_or};
@@ -121,28 +121,27 @@ impl LiveDashboard {
             return preset;
         }
         let anchor = self.picker_anchor();
-        let long = |seconds| Range::seconds(seconds).length_label(&anchor);
         let (oldest, newest) = self
             .whole_recording()
             .map_or((0, 0), |whole| (whole.first, whole.first + whole.span - 1));
+        let today = today_or(newest);
+        let long = |seconds| Range::seconds(seconds).length_label(&anchor, today);
         let (name, aside) = match asked {
             Asked::Everything => ("Whole recording".into(), "all".into()),
             Asked::Past(seconds) => {
                 let first = (newest + 1).saturating_sub(seconds);
                 let first = first.max(oldest);
                 let to_second = seconds <= TO_SECOND_MAX;
-                let times = stretch_text(first, None, today_or(newest), to_second);
-                (Range::seconds(seconds).label(&anchor), times)
+                let times = stretch_text(first, None, today, to_second);
+                (Range::seconds(seconds).label(&anchor, today), times)
             }
             Asked::Between { first, last } => {
                 (board_span_text(&(first..last + 1)), long(last + 1 - first))
             }
             Asked::At(second) => {
-                let day = other_day(second, today_or(newest));
-                let day = day.map_or_else(String::new, |day| format!("{day} "));
-                let time = clock(second, second % 60 != 0);
+                let time = clock_dated(second, today, second % 60 != 0);
                 let span = self.view_window().map_or(1, |window| window.span);
-                (format!("Around {day}{time}"), long(span))
+                (format!("Around {time}"), long(span))
             }
         };
         RangeChoice {

@@ -153,10 +153,11 @@ impl Range {
         })
     }
 
-    /// How the picker names the range, as much of it as the page reaches back.
+    /// How the picker names the range on the day of `today`, as much of it as the page reaches
+    /// back.
     #[must_use]
-    pub fn label(self, anchor: &Anchor) -> String {
-        let name = self.length_label(anchor);
+    pub fn label(self, anchor: &Anchor, today: u64) -> String {
+        let name = self.length_label(anchor, today);
         match self {
             // One of a length needs no count, as the choices of ranges name it too.
             Self::History | Self::Last(_) => {
@@ -170,12 +171,12 @@ impl Range {
     /// The name of the range where its end is not the newest second, so it says how long the
     /// range is and not when.
     #[must_use]
-    pub fn length_label(self, anchor: &Anchor) -> String {
+    pub fn length_label(self, anchor: &Anchor, today: u64) -> String {
         match self.shown(anchor.reach_seconds) {
             Self::History => "15 minutes".into(),
             Self::Last(seconds) => length_words(seconds),
             Self::Between { .. } => {
-                crate::chart_axes::interval_text(&self.window(anchor).seconds())
+                crate::chart_axes::span_text(&self.window(anchor).seconds(), today)
             }
         }
     }
@@ -317,6 +318,11 @@ mod tests {
     /// on a page that reaches back the default hour.
     fn newest(second: u64) -> Anchor {
         newest_reaching(second, LOADED_SECONDS)
+    }
+
+    /// The name of `range` on the day of the newest second.
+    fn name(range: Range, anchor: &Anchor) -> String {
+        range.label(anchor, anchor.context_last)
     }
 
     /// Lays a range against `second` as `newest` does, on a page that reaches back
@@ -935,8 +941,8 @@ mod tests {
         // Goal: the picker names the seconds the charts show where the page reaches back less
         // than the range.
         // Method: name ninety minutes and a day on a page that reaches back an hour.
-        assert_eq!(Range::Last(5400).label(&newest(9000)), "Last hour");
-        assert_eq!(Range::Last(DAY_SECONDS).label(&newest(90_000)), "Last hour");
+        assert_eq!(name(Range::Last(5400), &newest(9000)), "Last hour");
+        assert_eq!(name(Range::Last(DAY_SECONDS), &newest(90_000)), "Last hour");
     }
 
     #[test]
@@ -982,7 +988,7 @@ mod tests {
         let first = 1_700_000_000;
         let last = first + 7 * DAY_SECONDS - 1;
         let week = Range::Between { first, last };
-        let label = week.label(&newest_reaching(last, 7 * DAY_SECONDS));
+        let label = name(week, &newest_reaching(last, 7 * DAY_SECONDS));
 
         let dates = crate::chart_axes::tick_labels(&[(0.0, first), (1.0, last)]);
         assert!(label.starts_with(&dates[0].1), "{label}");
@@ -994,25 +1000,43 @@ mod tests {
         // Goal: the picker says what the charts show.
         // Method: name the whole history, whole and part minutes, whole and part hours, days, and
         // a selected stretch.
-        assert_eq!(Range::History.label(&newest(2000)), "Last 15 minutes");
-        assert_eq!(Range::Last(60).label(&newest(2000)), "Last minute");
-        assert_eq!(Range::Last(300).label(&newest(2000)), "Last 5 minutes");
-        assert_eq!(Range::Last(90).label(&newest(2000)), "Last 90 seconds");
-        assert_eq!(Range::Last(1800).label(&newest(2000)), "Last 30 minutes");
-        assert_eq!(Range::Last(3600).label(&newest(5000)), "Last hour");
+        assert_eq!(name(Range::History, &newest(2000)), "Last 15 minutes");
+        assert_eq!(name(Range::Last(60), &newest(2000)), "Last minute");
+        assert_eq!(name(Range::Last(300), &newest(2000)), "Last 5 minutes");
+        assert_eq!(name(Range::Last(90), &newest(2000)), "Last 90 seconds");
+        assert_eq!(name(Range::Last(1800), &newest(2000)), "Last 30 minutes");
+        assert_eq!(name(Range::Last(3600), &newest(5000)), "Last hour");
         let month = newest_reaching(3_000_000, 30 * DAY_SECONDS);
-        assert_eq!(Range::Last(5400).label(&month), "Last 90 minutes");
-        assert_eq!(Range::Last(108).label(&month), "Last 1 min 48 s");
-        assert_eq!(Range::Last(6508).label(&month), "Last 1 h 48 min");
-        assert_eq!(Range::Last(7200).label(&month), "Last 2 hours");
-        assert_eq!(Range::Last(21_600).label(&month), "Last 6 hours");
-        assert_eq!(Range::Last(DAY_SECONDS).label(&month), "Last day");
-        assert_eq!(Range::Last(7 * DAY_SECONDS).label(&month), "Last 7 days");
-        assert_eq!(Range::Last(30 * DAY_SECONDS).label(&month), "Last 30 days");
+        assert_eq!(name(Range::Last(5400), &month), "Last 90 minutes");
+        assert_eq!(name(Range::Last(108), &month), "Last 1 min 48 s");
+        assert_eq!(name(Range::Last(6508), &month), "Last 1 h 48 min");
+        assert_eq!(name(Range::Last(7200), &month), "Last 2 hours");
+        assert_eq!(name(Range::Last(21_600), &month), "Last 6 hours");
+        assert_eq!(name(Range::Last(DAY_SECONDS), &month), "Last day");
+        assert_eq!(name(Range::Last(7 * DAY_SECONDS), &month), "Last 7 days");
+        assert_eq!(name(Range::Last(30 * DAY_SECONDS), &month), "Last 30 days");
         let stretch = Range::Between {
             first: 1800,
             last: 1859,
         };
-        assert!(stretch.label(&newest(2000)).contains(" to "));
+        assert!(name(stretch, &newest(2000)).contains(" – "));
+    }
+
+    #[test]
+    fn a_stretch_of_another_day_is_named_with_that_day() {
+        // Goal: an hour picked two days ago does not read as one of today.
+        // Method: name one hour on the day it lies in, and two days later.
+        const NOON: u64 = 1_798_000_000;
+        let hour = Range::Between {
+            first: NOON,
+            last: NOON + HOUR_SECONDS - 1,
+        };
+        let anchor = newest_reaching(NOON + 2 * DAY_SECONDS, 7 * DAY_SECONDS);
+        let day = crate::chart_axes::other_day(NOON, anchor.context_last).unwrap();
+
+        let same_day = hour.label(&anchor, NOON + HOUR_SECONDS);
+        let later = hour.label(&anchor, anchor.context_last);
+
+        assert_eq!(later, format!("{day} {same_day}"));
     }
 }

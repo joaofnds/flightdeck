@@ -14,8 +14,9 @@ use super::super::recordings::steady_groups;
 use super::super::recordings::two_apps;
 use super::super::tests::{SECOND_NS, window_from_files_on};
 use super::{Board, MORNING};
-use crate::chart_axes::clock;
+use crate::chart_axes::{clock, other_day};
 use crate::live_board::Column;
+use crate::live_board_bar::today_or;
 use crate::live_board_ids as id;
 use crate::live_projection::files_projection::tests::{
     appender_start, files_value, recording_path, tick_at,
@@ -353,8 +354,8 @@ fn a_part_yet_to_be_read_has_no_reading_rather_than_a_dash(cx: &mut TestAppConte
 
 #[gpui::test]
 fn picking_a_second_makes_the_page_speak_of_it(cx: &mut TestAppContext) {
-    // Goal: a click asks what happened then. Method: click a second that was read, then one that
-    // was missed.
+    // Goal: a click asks what happened then, on a day the page names where it is over. Method:
+    // click a second that was read, then one that was missed.
     let mut board = Board::open_simple(cx, "simple-second");
     let mut said_at = |second| {
         let place = board.at("board-cpu-plot", second);
@@ -366,13 +367,14 @@ fn picking_a_second_makes_the_page_speak_of_it(cx: &mut TestAppContext) {
     let read = said_at(MORNING + 1);
     let missed = said_at(MORNING + 3);
 
+    let day = other_day(MORNING, today_or(MORNING)).unwrap();
     let time = clock(MORNING + 1, true);
     assert_eq!(
         read,
-        format!("Steady did 75% of the processor's work at {time}")
+        format!("Steady did 75% of the processor's work at {time} on {day}")
     );
     let time = clock(MORNING + 3, true);
-    assert_eq!(missed, format!("Nothing was recorded at {time}"));
+    assert_eq!(missed, format!("Nothing was recorded at {time} on {day}"));
     board.close();
 }
 

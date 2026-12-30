@@ -10,7 +10,7 @@ use gpui::{
 
 use super::board_view::{board_notice, module_heading};
 use super::edit_view::REMOVE_ROOM;
-use crate::chart_axes::{clock, other_day};
+use crate::chart_axes::{clock_dated, other_day};
 use crate::charts;
 use crate::charts::facts::{line_highs, line_reads};
 use crate::charts::states::StateRow;
@@ -201,11 +201,7 @@ impl LiveDashboard {
         let shown = list.get(range.clone()).unwrap_or(&[]);
         let rows = range.zip(shown).map(|(index, happening)| {
             let seconds = happening.seconds.clone();
-            let time = clock(seconds.start, window.span <= SECONDS_READ_MAX);
-            let time = match other_day(seconds.start, newest) {
-                Some(day) => format!("{day} {time}"),
-                None => time,
-            };
+            let time = clock_dated(seconds.start, newest, window.span <= SECONDS_READ_MAX);
             happened_row(index, happening, (time, dated))
                 .tab_stop(!editing)
                 .on_click(cx.listener(move |page, _, _, cx| page.happened_show(&seconds, cx)))
@@ -233,7 +229,7 @@ impl LiveDashboard {
                 let seconds = &happening.seconds;
                 serde_json::json!({
                     "first": seconds.start,
-                    "began": clock(seconds.start, true),
+                    "began": crate::chart_axes::clock(seconds.start, true),
                     "lasted": length_text(seconds.end - seconds.start),
                     "title": happening.title,
                     "detail": happening.detail(),

@@ -193,7 +193,7 @@ fn the_bar_names_the_range_picked_while_the_charts_are_read_for_it(cx: &mut Test
     shown.push(names(&board));
     board.context.run_until_parked();
 
-    let stretch = crate::chart_axes::interval_text(&(newest - 2..newest));
+    let stretch = crate::live_board_bar::board_span_text(&(newest - 2..newest));
     let paused = (stretch, "Paused".to_owned(), true);
     let live = ("Last minute".to_owned(), "Live".to_owned(), true);
     assert_eq!(shown, [paused, live]);

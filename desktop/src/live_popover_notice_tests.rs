@@ -3,6 +3,7 @@
 use gpui::TestAppContext;
 
 use super::*;
+use crate::chart_axes::{clock, other_day};
 
 const NOW: u64 = 1_796_119_200;
 

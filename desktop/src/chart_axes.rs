@@ -280,6 +280,12 @@ pub fn clock(second: u64, seconds: bool) -> String {
     clock_text(&parts, seconds)
 }
 
+/// The same with its day before it where that is not `today`'s, as in `28 Dec 13:05`.
+pub(crate) fn clock_dated(second: u64, today: u64, seconds: bool) -> String {
+    let time = clock(second, seconds);
+    other_day(second, today).map_or_else(|| time.clone(), |day| format!("{day} {time}"))
+}
+
 fn clock_text(parts: &libc::tm, seconds: bool) -> String {
     if seconds {
         format!(
@@ -301,28 +307,55 @@ pub(crate) fn ends_to_second(seconds: &Range<u64>) -> bool {
     !minutes && seconds.end - seconds.start <= TO_SECOND_MAX
 }
 
-/// The times the wall seconds `seconds` start and end at. The end is when the last of them ends, so
-/// the two lie as far apart as the interval is long, and typing them asks for the same seconds.
-/// Distinguishes dates across midnight and repeated times across a clock change.
+/// The longest stretch whose ends name their offset from UTC where the clock changed between them.
+/// A longer one names its days, and its times are not taken for each other.
+const OFFSETS_MAX: u64 = DAY;
+
+/// The times the wall seconds `seconds` start and end at, to the second where `to_second`. The end
+/// is when the last of them ends, so the two lie as far apart as the interval is long, and typing
+/// them asks for the same seconds. A day is named where it is not `today`'s, and both where the
+/// interval crosses midnight.
+fn interval_ends(seconds: &Range<u64>, today: u64, to_second: bool) -> [String; 2] {
+    let Range { start, end } = *seconds;
+    let end_day = other_day(end, start);
+    let start_day = other_day(start, if end_day.is_some() { end } else { today });
+    let offset = |second| local_parts(second).map(|parts| parts.tm_gmtoff);
+    let changed = end - start <= OFFSETS_MAX && offset(start) != offset(end);
+
+    [(start, start_day), (end, end_day)].map(|(second, day)| {
+        let time = clock(second, to_second);
+        let time = day.map_or_else(|| time.clone(), |day| format!("{day} {time}"));
+        match offset(second).filter(|_| changed) {
+            Some(offset) => format!("{time} {}", utc_offset(offset)),
+            None => time,
+        }
+    })
+}
+
+/// The times the wall seconds `seconds` start and end at in a sentence, whose reader knows the day.
 pub(crate) fn interval_text(seconds: &Range<u64>) -> String {
-    let (Some(start), Some(end)) = (local_parts(seconds.start), local_parts(seconds.end)) else {
-        return "Unavailable".into();
-    };
-    let to_second = ends_to_second(seconds);
-    let dates = (start.tm_year, start.tm_yday) != (end.tm_year, end.tm_yday);
-    let offsets = start.tm_gmtoff != end.tm_gmtoff;
-    let label = |parts: &libc::tm| {
-        let mut text = clock_text(parts, to_second);
-        if dates {
-            text = format!("{} {text}", day_month(parts));
-        }
-        if offsets {
-            let offset = utc_offset(parts.tm_gmtoff);
-            text = format!("{text} {offset}");
-        }
-        text
-    };
-    format!("{} to {}", label(&start), label(&end))
+    interval_ends(seconds, seconds.start, ends_to_second(seconds)).join(" to ")
+}
+
+/// The same for a reader who takes every time for one of `today` unless told.
+pub(crate) fn interval_dated(seconds: &Range<u64>, today: u64) -> String {
+    let interval = interval_text(seconds);
+    // Across midnight the interval names both days itself.
+    let one_day = other_day(seconds.start, seconds.end).is_none();
+    match other_day(seconds.start, today).filter(|_| one_day) {
+        Some(day) => format!("{interval} on {day}"),
+        None => interval,
+    }
+}
+
+/// The name of the wall seconds `seconds` where a range or a menu says them.
+pub(crate) fn span_text(seconds: &Range<u64>, today: u64) -> String {
+    stretch_text(
+        seconds.start,
+        Some(seconds.end),
+        today,
+        ends_to_second(seconds),
+    )
 }
 
 /// The wall second the local day of `second` began at.
@@ -359,20 +392,12 @@ pub(crate) fn other_day(second: u64, last: u64) -> Option<String> {
     ((of.tm_year, of.tm_yday) != (end.tm_year, end.tm_yday)).then(|| day_month(&of))
 }
 
-/// The times a stretch starts and ends at, whose end is none where it follows the Mac. A day is
-/// named where it is not `today`'s, and both where the stretch crosses midnight.
+/// The times a stretch starts and ends at, whose end is none where it follows the Mac.
 pub(crate) fn stretch_text(first: u64, end: Option<u64>, today: u64, seconds: bool) -> String {
-    let dated = |day: Option<String>, second: u64| {
-        let time = clock(second, seconds);
-        day.map_or_else(|| time.clone(), |day| format!("{day} {time}"))
-    };
     let Some(end) = end else {
-        return format!("{} – now", dated(other_day(first, today), first));
+        return format!("{} – now", clock_dated(first, today, seconds));
     };
-    let crossed = other_day(first, end);
-    let end_day = crossed.as_ref().and_then(|_| other_day(end, first));
-    let first_day = crossed.or_else(|| other_day(first, today));
-    format!("{} – {}", dated(first_day, first), dated(end_day, end))
+    interval_ends(&(first..end), today, seconds).join(" – ")
 }
 
 /// About when something began that still goes on at `now`, as a person says it: the hour where that

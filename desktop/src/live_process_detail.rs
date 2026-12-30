@@ -16,7 +16,7 @@ use recording_files::read::incident::search::{Group, Matches, Member};
 use super::{
     ConnectionPage, Detail, HeldSample, Inspection, Listed, LiveDashboard, Transfer, Unsearched,
 };
-use crate::chart_axes::{clock, interval_text, other_day};
+use crate::chart_axes::{clock, interval_dated, other_day};
 use crate::charts::{BLUE, FOCUS_RING, ORANGE};
 use crate::live_board::{GAP, PAGE_PADDING, ink};
 use crate::live_board_bar::today_or;
@@ -305,19 +305,12 @@ impl Inspection {
     fn interval(&self) -> String {
         let first = self.seconds.start;
         let last = self.seconds.end.saturating_sub(1);
-        let day = other_day(last, today_or(last)).map(|day| format!(" on {day}"));
-        let day = day.unwrap_or_default();
+        let today = today_or(last);
         if self.window.is_some() {
-            return format!("At {}{day}", clock(first, true));
+            let day = other_day(last, today).map(|day| format!(" on {day}"));
+            return format!("At {}{}", clock(first, true), day.unwrap_or_default());
         }
-        let interval = interval_text(&self.seconds);
-        // Across midnight the interval names both days itself.
-        let day = if other_day(first, self.seconds.end).is_none() {
-            day.as_str()
-        } else {
-            ""
-        };
-        format!("From {interval}{day}")
+        format!("From {}", interval_dated(&self.seconds, today))
     }
 
     /// The controls of the search, its field at the end, where the table of Apps has its own.

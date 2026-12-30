@@ -1,3 +1,4 @@
+use crate::live_board_bar::today_or;
 use crate::live_dashboard::LiveDashboard;
 
 impl LiveDashboard {
@@ -8,10 +9,11 @@ impl LiveDashboard {
         }
 
         let (range, anchor) = (self.displayed_range(), self.picker_anchor());
+        let today = today_or(anchor.context_last);
         if self.board_shown() && self.displayed_pause() {
-            return range.length_label(&anchor);
+            return range.length_label(&anchor, today);
         }
-        range.label(&anchor)
+        range.label(&anchor, today)
     }
 
     /// What the picker lays the range against, which is second 0 until the page has a reading.

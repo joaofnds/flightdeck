@@ -8,13 +8,13 @@ use gpui::{
 use num_traits::ToPrimitive;
 
 use super::{chart_line_value, chart_marks};
-use crate::chart_axes::clock;
+use crate::chart_axes::{clock, interval_dated, other_day};
 use crate::charts;
 use crate::charts::facts::{LineFacts, line_seconds_over};
 use crate::charts::states::FANS_FAST_RPM;
 use crate::data::Panel;
 use crate::live_board::{Grid, Module, Placed, frame, ink, modules};
-use crate::live_board_bar::HEIGHT as BAR_HEIGHT;
+use crate::live_board_bar::{HEIGHT as BAR_HEIGHT, today_or};
 use crate::live_board_ids as id;
 use crate::live_chart_view::board_view::keyed;
 use crate::live_chart_view::lasting_view::dot;
@@ -517,19 +517,18 @@ impl LiveDashboard {
     /// change under a reader's eyes.
     fn simple_when(&self) -> Option<When> {
         let newest = self.files_anchor()?.context_last;
+        let today = today_or(newest);
         if let Some(held) = self.files_board_held() {
             let second = held.second;
-            let day = crate::chart_axes::other_day(second, newest);
-            let day = day.map_or_else(String::new, |day| format!(" on {day}"));
-            let words = match &held.span {
-                Some(span) => {
-                    let interval = crate::chart_axes::interval_text(span);
-                    format!("on average from {interval}")
+            let words = match (&held.span, other_day(second, today)) {
+                (Some(span), _) => {
+                    format!("on average from {}", interval_dated(span, today))
                 }
-                None => format!("at {}", clock(second, true)),
+                (None, Some(day)) => format!("at {} on {day}", clock(second, true)),
+                (None, None) => format!("at {}", clock(second, true)),
             };
             return Some(When {
-                words: words + &day,
+                words,
                 second: true,
                 seconds: 1,
                 last: second,
@@ -548,8 +547,7 @@ impl LiveDashboard {
         let words = if self.shows_everything() {
             "in the whole recording".into()
         } else if !following {
-            let interval = crate::chart_axes::interval_text(&(first..last + 1));
-            format!("from {interval}")
+            format!("from {}", interval_dated(&(first..last + 1), today))
         } else if began.is_some() {
             "since the recording began".into()
         } else if resumed.is_some() {

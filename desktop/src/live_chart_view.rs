@@ -430,7 +430,7 @@ impl LiveDashboard {
             .debug_selector(|| format!("{}-plot", panel.id))
             .accessibility_id(format!("flightdeck.chart.{}", panel.id))
             .role(gpui::Role::Slider)
-            .aria_label(format!("{} history inspection", panel.title))
+            .aria_label(format!("{} graph", panel.title))
             .aria_description(
                 "Left and right hold the second before and after. Unavailable readings are gaps.",
             )

@@ -16,8 +16,9 @@ use serde_json::{Value, json};
 use super::board_time::{Held, View, followed_length};
 use super::files_chart::FilesError;
 use super::{LiveDashboard, Presence};
-use crate::chart_axes::{TimeWindow, paint_time_labels, tick_labels, time_ticks};
+use crate::chart_axes::{TimeWindow, interval_dated, paint_time_labels, tick_labels, time_ticks};
 use crate::live_board::ink;
+use crate::live_board_bar::today_or;
 use crate::recording_strip::{GRIP_REACH, Grip, Strip, StripDrag, grip_at, grips, range_place};
 
 #[cfg(test)]
@@ -322,7 +323,8 @@ impl LiveDashboard {
         let label = shown.map_or_else(
             || format!("Processor, {seconds}"),
             |shown| {
-                let ends = crate::chart_axes::interval_text(&shown.seconds());
+                let span = shown.seconds();
+                let ends = interval_dated(&span, today_or(span.end));
                 format!("Processor, {seconds}, showing {ends}")
             },
         );

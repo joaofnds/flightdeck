@@ -752,7 +752,7 @@ impl LiveDashboard {
         div()
             .id("flightdeck-inspection")
             .role(gpui::Role::Group)
-            .aria_label("History inspection")
+            .aria_label("Graphs over time")
             .aria_description(
                 "Left and right hold the second before and after the one shown, and Escape goes \
                  back to the latest reading",

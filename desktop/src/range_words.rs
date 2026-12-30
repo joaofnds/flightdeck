@@ -9,7 +9,8 @@ const DAY_SECONDS: u64 = 86_400;
 const HOUR_SECONDS: i64 = 3_600;
 /// The most pairs of a number and a unit one length holds, as in `1d 2h 3m 4s`.
 const LENGTH_PARTS_MAX: usize = 4;
-/// The days as macOS counts them, from Sunday. The first three letters of each name it too.
+/// The days as macOS counts them, from Sunday. The first three letters of each name it too, as they
+/// do each month.
 const WEEKDAYS: [&str; 7] = [
     "sunday",
     "monday",
@@ -19,7 +20,22 @@ const WEEKDAYS: [&str; 7] = [
     "friday",
     "saturday",
 ];
+const MONTH_NAMES: [&str; 12] = [
+    "january",
+    "february",
+    "march",
+    "april",
+    "may",
+    "june",
+    "july",
+    "august",
+    "september",
+    "october",
+    "november",
+    "december",
+];
 const EXAMPLES: &str = "Try 2h, 14:00 - 15:30, since 8:00 or yesterday.";
+const TOO_LONG: &str = "No recording is that long.";
 
 /// What typed words ask the charts to show.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,16 +54,11 @@ pub(crate) enum Asked {
 /// the latest that has passed, since the recording holds nothing later.
 pub(crate) fn asked_range(text: &str, newest: u64) -> Result<Asked, String> {
     let text = text.trim().to_lowercase();
-    match text.as_str() {
-        "all" | "everything" | "whole recording" => return Ok(Asked::Everything),
-        "today" => return since(day_start(newest, 0)?, newest),
-        "yesterday" => {
-            return Ok(Asked::Between {
-                first: day_start(newest, 1)?,
-                last: day_start(newest, 0)? - 1,
-            });
-        }
-        _ => {}
+    if let "all" | "everything" | "whole recording" = text.as_str() {
+        return Ok(Asked::Everything);
+    }
+    if let Some(day) = Moment::day_alone(&text) {
+        return whole_day(&day, newest);
     }
     let words = text
         .strip_prefix("past ")
@@ -56,15 +67,19 @@ pub(crate) fn asked_range(text: &str, newest: u64) -> Result<Asked, String> {
     if let Some(seconds) = length(words) {
         return match seconds {
             1..=RetentionPeriod::SECONDS_MAX => Ok(Asked::Past(seconds)),
-            _ => Err("No recording is that long.".into()),
+            _ => Err(TOO_LONG.into()),
         };
+    }
+    if let Some(ago) = text.strip_suffix(" ago").and_then(length) {
+        let second = newest.checked_sub(ago);
+        return second.map(Asked::At).ok_or(TOO_LONG.into());
     }
     if let Some(start) = text
         .strip_prefix("since ")
         .or_else(|| text.strip_prefix("from "))
         && split(start).is_none()
     {
-        return since(latest(&Moment::of(start)?, newest)?, newest);
+        return since(latest(&Moment::starting(start)?, newest)?, newest);
     }
     match split(text.strip_prefix("from ").unwrap_or(&text)) {
         Some((start, end)) => between(start, end, newest),
@@ -79,11 +94,24 @@ fn since(first: u64, newest: u64) -> Result<Asked, String> {
     Ok(Asked::Past(newest - first + 1))
 }
 
-fn between(start: &str, end: &str, newest: u64) -> Result<Asked, String> {
-    let start = Moment::of(start)?;
-    if end.trim() == "now" {
-        return since(latest(&start, newest)?, newest);
+/// The seconds of the latest `day` that began, as many of them as have passed.
+fn whole_day(day: &Moment, newest: u64) -> Result<Asked, String> {
+    let first = latest(day, newest)?;
+    let next = following(&Moment::midnight(None), first)?;
+    if next > newest {
+        return since(first, newest);
     }
+    Ok(Asked::Between {
+        first,
+        last: next - 1,
+    })
+}
+
+fn between(start: &str, end: &str, newest: u64) -> Result<Asked, String> {
+    if end.trim() == "now" {
+        return since(latest(&Moment::starting(start)?, newest)?, newest);
+    }
+    let start = Moment::of(start)?;
     let end = Moment::of(end)?;
     let (first, end) = if start.day.is_some() && end.day.is_none() {
         let first = latest(&start, newest)?;
@@ -118,9 +146,16 @@ fn split(text: &str) -> Option<(&str, &str)> {
         })
 }
 
-/// The seconds of a length such as `90 sec` or `1h 30m`, none where `text` is no length.
+/// The seconds of a length such as `90 sec`, `1h 30m` or `hour`, none where `text` is no length.
 fn length(text: &str) -> Option<u64> {
     let mut rest = text.trim();
+    match rest {
+        "minute" => return Some(60),
+        "hour" => return Some(3_600),
+        "day" => return Some(DAY_SECONDS),
+        "week" => return Some(7 * DAY_SECONDS),
+        _ => {}
+    }
     let mut total = 0.0;
     for _ in 0..LENGTH_PARTS_MAX {
         let digits =
@@ -146,6 +181,7 @@ fn unit_seconds(unit: &str) -> Option<f64> {
         "m" | "min" | "mins" | "minute" | "minutes" => Some(60.0),
         "h" | "hr" | "hrs" | "hour" | "hours" => Some(3_600.0),
         "d" | "day" | "days" => Some(86_400.0),
+        "w" | "wk" | "wks" | "week" | "weeks" => Some(604_800.0),
         _ => None,
     }
 }
@@ -159,6 +195,8 @@ struct Moment {
 
 enum Day {
     Date(String),
+    /// The latest day of this month and number, as `MM-DD`.
+    OfYear(String),
     /// Days since Sunday.
     Weekday(i32),
     Yesterday,
@@ -167,11 +205,12 @@ enum Day {
 
 impl Moment {
     fn of(text: &str) -> Result<Self, String> {
-        let mut words = text.split_whitespace().peekable();
-        let day = words.peek().and_then(|word| Day::of(word));
-        if day.is_some() {
-            words.next();
-        }
+        let words: Vec<&str> = text.split_whitespace().collect();
+        let (day, words) = match Day::before(&words) {
+            Some((day, rest)) => (Some(day), rest),
+            None => (None, words.as_slice()),
+        };
+        let mut words = words.iter().copied();
         let time = words.next().ok_or(EXAMPLES)?;
         let mut clock = None;
         let mut offset = None;
@@ -195,9 +234,49 @@ impl Moment {
             },
         })
     }
+
+    /// The day `text` names without a time, from its midnight.
+    fn day_alone(text: &str) -> Option<Self> {
+        let words: Vec<&str> = text.split_whitespace().collect();
+        let (day, rest) = Day::before(&words)?;
+        rest.is_empty().then(|| Self::midnight(Some(day)))
+    }
+
+    /// What `text` names as the start of a range, where a day without a time starts at midnight.
+    fn starting(text: &str) -> Result<Self, String> {
+        Self::day_alone(text).map_or_else(|| Self::of(text), Ok)
+    }
+
+    fn midnight(day: Option<Day>) -> Self {
+        Self {
+            day,
+            clock: "00:00:00".into(),
+        }
+    }
 }
 
 impl Day {
+    /// The day `words` start with and the words after it, none where they start with no day.
+    fn before<'words, 'text>(words: &'words [&'text str]) -> Option<(Self, &'words [&'text str])> {
+        if let [first, second, rest @ ..] = words {
+            let day = Self::of_year(first, second).or_else(|| Self::of_year(second, first));
+            if let Some(day) = day {
+                return Some((day, rest));
+            }
+        }
+        let (first, rest) = words.split_first()?;
+        Some((Self::of(first)?, rest))
+    }
+
+    /// The day `number` of `month`, as in `28 dec` or `28 december`.
+    fn of_year(number: &str, month: &str) -> Option<Self> {
+        let day = number.parse::<u8>().ok()?;
+        let index = MONTH_NAMES
+            .iter()
+            .position(|name| month == *name || Some(month) == name.get(..3))?;
+        Some(Self::OfYear(format!("{:02}-{day:02}", index + 1)))
+    }
+
     fn of(word: &str) -> Option<Self> {
         match word {
             "yesterday" => return Some(Self::Yesterday),
@@ -252,6 +331,16 @@ fn latest(moment: &Moment, bound: u64) -> Result<u64, String> {
     let on = |days| local_second(&format!("{} {}", day_text(bound, days)?, moment.clock));
     let second = match &moment.day {
         Some(Day::Date(date)) => local_second(&format!("{date} {}", moment.clock))?,
+        Some(Day::OfYear(date)) => {
+            let year = i64::from(local_parts(bound).ok_or(EXAMPLES)?.tm_year) + 1900;
+            let of = |year| local_second(&format!("{year:04}-{date} {}", moment.clock));
+            let second = of(year)?;
+            if second <= bound {
+                second
+            } else {
+                of(year - 1)?
+            }
+        }
         Some(Day::Today) => on(0)?,
         Some(Day::Yesterday) => on(1)?,
         Some(Day::Weekday(weekday)) => {
@@ -284,10 +373,6 @@ fn following(moment: &Moment, first: u64) -> Result<u64, String> {
     }
     let next = noon(first)? + DAY_SECONDS;
     local_second(&format!("{} {}", day_text(next, 0)?, moment.clock))
-}
-
-fn day_start(second: u64, days_before: u64) -> Result<u64, String> {
-    local_second(&format!("{} 00:00:00", day_text(second, days_before)?))
 }
 
 /// The local date `days_before` days before that of `second`.

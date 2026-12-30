@@ -6,7 +6,7 @@ use gpui::{
 };
 
 use super::Popover;
-use crate::chart_axes::{clock, other_day};
+use crate::chart_axes::clock_dated;
 use crate::charts;
 use crate::live_board::ink;
 use crate::live_controls::action;
@@ -49,7 +49,8 @@ impl Notice {
         let (title, rest) = ends
             .min_by_key(|(title, _)| title.len())
             .unwrap_or((first, ""));
-        let last = last.map(|last| format!("The last reading is from {}", dated(last, now)));
+        let last =
+            last.map(|last| format!("The last reading is from {}", clock_dated(last, now, false)));
         let details = [rest].into_iter().chain(lines).map(str::to_owned);
         let details = details.chain(last).filter(|detail| !detail.is_empty());
         let details: Vec<_> = details.map(|detail| sentence(&detail)).collect();
@@ -134,15 +135,6 @@ impl Notice {
             )
             .child(words.children(detail))
             .children(retry)
-    }
-}
-
-/// The time of `second`, with its day where that is not the day of `now`.
-fn dated(second: u64, now: u64) -> String {
-    let time = clock(second, false);
-    match other_day(second, now) {
-        Some(day) => format!("{day} {time}"),
-        None => time,
     }
 }
 

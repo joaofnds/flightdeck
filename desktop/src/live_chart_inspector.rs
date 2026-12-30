@@ -8,9 +8,10 @@ use gpui::{
 };
 use num_traits::ToPrimitive;
 
-use crate::chart_axes::{TimeWindow, clock};
+use crate::chart_axes::{TimeWindow, clock, clock_dated};
 use crate::data::{Line, LineExtremes, NamedReading, Panel, Peak};
 use crate::live_board::{MODULE_RADIUS, ink};
+use crate::live_board_bar::today_or;
 use crate::live_board_format::{ChartFormat, reads_little};
 use crate::live_board_table::rows_fade;
 use crate::live_controls::{Ground, Lit, action};
@@ -114,6 +115,7 @@ impl ChartDataRow {
 pub(crate) const CHART_DATA_HEADINGS: [&str; 6] = [
     "Line", "Selected", "Average", "Highest", "Read at", "Readings",
 ];
+const DAY_SECONDS: u64 = 86_400;
 /// How wide each column past the first is.
 const CHART_DATA_COLUMN_WIDTH: f32 = 112.0;
 /// How wide the dialog is, where the window has the room.
@@ -509,15 +511,17 @@ impl LiveDashboard {
         self.pin_target(crate::live_hover::Target::of_peak(&place), cx);
     }
 
-    /// The control of the row `name` that says when its maximum was read and holds that reading.
+    /// The control of the row of `cells` that says when its maximum was read and holds that
+    /// reading.
     fn chart_inspector_maximum(
         panel: &Panel,
-        name: &str,
+        cells: &[String; 6],
         place: Peak,
         stop: &ChartDataStop,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
-        let read_at = clock(place.wall_second, true);
+        let name = &cells[0];
+        let read_at = cells[CHART_DATA_READ_AT_COLUMN].clone();
         let selector = format!("chart-maximum:{}:{name}", panel.id);
 
         div()
@@ -608,7 +612,7 @@ impl LiveDashboard {
     ) -> gpui::Div {
         let maximum = row
             .place
-            .map(|place| Self::chart_inspector_maximum(panel, &row.cells[0], place, stop, cx));
+            .map(|place| Self::chart_inspector_maximum(panel, &row.cells, place, stop, cx));
 
         chart_data_row((row.cells, columns), Some(row.color), maximum)
             .border_t_1()
@@ -621,6 +625,7 @@ impl LiveDashboard {
         let index = self.chart_inspection_index(panel);
         // A reading on its way has nothing said of it.
         let left_out = self.chart_inspector_left_out();
+        let view = self.view_window();
         inspector
             .lines
             .iter()
@@ -633,7 +638,7 @@ impl LiveDashboard {
                 ChartDataRow {
                     line,
                     color: line_color(panel, line, value),
-                    cells: chart_data_cells(of, selected, (summary, left_out)),
+                    cells: chart_data_cells(of, selected, (summary, left_out), view),
                     place: summary.maximum.and_then(|maximum| maximum.place),
                     #[cfg(feature = "automation")]
                     partial: summary.partial,
@@ -784,6 +789,7 @@ fn chart_data_cells(
     (panel, line, format): (&Panel, usize, ChartFormat),
     selected: String,
     (summary, left_out): (&SampleSummary, Option<HighestLeftOut>),
+    view: Option<TimeWindow>,
 ) -> [String; 6] {
     let of = (panel, line, format);
     let marked = !owners_share_losses(panel);
@@ -807,7 +813,7 @@ fn chart_data_cells(
         selected,
         mean,
         highest_reading,
-        chart_data_read_at(highest),
+        chart_data_read_at(highest, view),
         format!("{} of {}", summary.available, summary.total),
     ]
 }
@@ -842,10 +848,19 @@ fn chart_data_reading_least(
     format!("{CHART_DATA_PARTIAL_MARK} {least}")
 }
 
-fn chart_data_read_at(maximum: Option<SampleMaximum>) -> String {
-    maximum
-        .and_then(|maximum| maximum.place)
-        .map_or_else(String::new, |place| clock(place.wall_second, true))
+/// When `maximum` was read, to the second, or its day and minute where the charts show more than a
+/// day in `view`, since each time then comes more than once.
+fn chart_data_read_at(maximum: Option<SampleMaximum>, view: Option<TimeWindow>) -> String {
+    let Some(place) = maximum.and_then(|maximum| maximum.place) else {
+        return String::new();
+    };
+    match view.filter(|view| view.span > DAY_SECONDS) {
+        Some(view) => {
+            let today = today_or(view.first + view.span - 1);
+            clock_dated(place.wall_second, today, false)
+        }
+        None => clock(place.wall_second, true),
+    }
 }
 
 /// The first `columns` cells of a row of the table, whose name stands beside its line's `color` and
@@ -1081,14 +1096,16 @@ fn chart_data_higher(
 
 #[cfg(test)]
 mod tests {
-    use crate::chart_axes::TimeWindow;
+    use crate::chart_axes::{TimeWindow, clock, other_day};
     use crate::data::{LineReach, Panel, Peak};
+    use crate::live_board_bar::today_or;
     use crate::live_board_format::{ChartFormat, Format};
     use crate::live_still::Still;
 
     use super::{
-        HighestLeftOut, SampleMaximum, SampleSummary, chart_data_cells, chart_data_gap_note,
-        chart_data_lines, chart_data_loss_note, chart_data_reading, chart_summaries,
+        DAY_SECONDS, HighestLeftOut, SampleMaximum, SampleSummary, chart_data_cells,
+        chart_data_gap_note, chart_data_lines, chart_data_loss_note, chart_data_read_at,
+        chart_data_reading, chart_summaries,
     };
 
     /// A reading of no run, read at `second`.
@@ -1159,6 +1176,7 @@ mod tests {
             (&panel, 0, of_the_mac(Format::Percent)),
             String::new(),
             (&summaries[0], None),
+            None,
         );
 
         assert_eq!(cells[2], "≥ 0%");
@@ -1198,7 +1216,7 @@ mod tests {
 
         let summaries = chart_summaries(&panel, panel.window);
         let bun = (&panel, 0, of_the_mac(Format::Percent));
-        let cells = chart_data_cells(bun, String::new(), (&summaries[0], None));
+        let cells = chart_data_cells(bun, String::new(), (&summaries[0], None), None);
 
         assert_eq!(
             chart_data_lines(
@@ -1314,6 +1332,7 @@ mod tests {
             (&panel, 0, of_the_mac(Format::Percent)),
             String::new(),
             (&summaries[0], None),
+            None,
         );
 
         assert_eq!(cells[2], "≥ 10%");
@@ -1334,10 +1353,26 @@ mod tests {
             (&panel, 0, of_the_mac(Format::Percent)),
             String::new(),
             (&summaries[0], None),
+            None,
         );
 
         assert_eq!(cells[3], "95%");
-        assert_eq!(cells[4], crate::chart_axes::clock(9_000, true));
+        assert_eq!(cells[4], clock(9_000, true));
+    }
+
+    #[test]
+    fn a_data_row_over_more_than_a_day_says_the_day_a_line_reached_its_highest() {
+        // Goal: a time that a week holds seven times names one of them.
+        // Method: read when a line reached its highest over a day, and over a second more.
+        let highest = chart_summaries(&reaching_panel(false), REACHING_VIEW)[0].maximum;
+        let read_at = |span| chart_data_read_at(highest, Some(TimeWindow { first: 0, span }));
+        let day = other_day(9_000, today_or(9_000)).unwrap();
+
+        assert_eq!(read_at(DAY_SECONDS), clock(9_000, true));
+        assert_eq!(
+            read_at(DAY_SECONDS + 1),
+            format!("{day} {}", clock(9_000, false))
+        );
     }
 
     #[test]
@@ -1384,7 +1419,7 @@ mod tests {
         let highest_of = |panel: &Panel, left_out| {
             let summaries = chart_summaries(panel, REACHING_VIEW);
             let of = (panel, 0, of_the_mac(Format::Percent));
-            chart_data_cells(of, String::new(), (&summaries[0], left_out))[3].clone()
+            chart_data_cells(of, String::new(), (&summaries[0], left_out), None)[3].clone()
         };
 
         let long = highest_of(&read, Some(HighestLeftOut::Long));

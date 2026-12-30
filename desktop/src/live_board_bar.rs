@@ -9,7 +9,7 @@ use gpui::{
     prelude::*, px, rgb,
 };
 
-use crate::chart_axes::{TO_SECOND_MAX, TimeWindow, ends_to_second, interval_text, stretch_text};
+use crate::chart_axes::{TO_SECOND_MAX, TimeWindow, span_text, stretch_text};
 use crate::charts;
 use crate::live_board::ink;
 use crate::live_board_table::BoardState;
@@ -331,7 +331,7 @@ impl LiveDashboard {
             .id("time-range")
             .debug_selector(|| "time-range".into())
             .role(gpui::Role::Button)
-            .aria_label("Time range and inspection")
+            .aria_label(format!("Time range: {}", self.board_range_label()))
             .aria_expanded(self.native.time_menu_open)
             .relative()
             .child(
@@ -362,16 +362,17 @@ impl LiveDashboard {
     /// bar that named the range before it would read as a press that did nothing.
     pub(crate) fn board_range_label(&self) -> String {
         if let Some(stretch) = self.strip_stretch() {
-            return interval_text(&stretch.seconds());
+            return board_span_text(&stretch.seconds());
         }
         let Some(anchor) = self.range_anchor().filter(|_| !self.shows_everything()) else {
             return self.range_label();
         };
         let range = self.laid_range();
+        let today = today_or(anchor.context_last);
         if self.request.second.is_some() {
-            return range.length_label(&anchor);
+            return range.length_label(&anchor, today);
         }
-        range.label(&anchor)
+        range.label(&anchor, today)
     }
 
     /// The ends of the range beside its name, none where its name already gives them.
@@ -412,8 +413,7 @@ pub(crate) fn today_or(last: u64) -> u64 {
 
 /// The times the wall seconds `span` start and end at.
 pub(crate) fn board_span_text(span: &std::ops::Range<u64>) -> String {
-    let today = today_or(span.end);
-    stretch_text(span.start, Some(span.end), today, ends_to_second(span))
+    span_text(span, today_or(span.end))
 }
 
 /// Moves the window by a press on its bar, or zooms it by a double one, as macOS does.

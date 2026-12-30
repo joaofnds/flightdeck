@@ -13,8 +13,8 @@ use num_traits::ToPrimitive;
 use super::board_view::{board_notice, module_heading, swatch_area};
 use super::edit_view::REMOVE_ROOM;
 use crate::chart_axes::{
-    TIME_LABEL_TOP, TimeWindow, clock, day_name, interval_text, other_day, paint_time_labels,
-    stretch_text, tick_labels, tick_times, time_label_width, time_ticks,
+    TIME_LABEL_TOP, TimeWindow, clock_dated, day_name, paint_time_labels, span_text, stretch_text,
+    tick_labels, tick_times, time_label_width, time_ticks,
 };
 use crate::charts;
 use crate::charts::facts::share;
@@ -454,11 +454,7 @@ impl LiveDashboard {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let seconds = time.seconds.clone();
-        let began = clock(seconds.start, false);
-        let began = match other_day(seconds.start, last) {
-            Some(day) => format!("{day} {began}"),
-            None => began,
-        };
+        let began = clock_dated(seconds.start, last, false);
         let lasted = length_text(seconds.end - seconds.start);
         let leader = time.leader().map(|(kind, key)| app_name(*kind, key));
         let label = format!(
@@ -720,6 +716,7 @@ impl LiveDashboard {
     /// The card at the pointer.
     fn repeats_card(&self, repeats: &Repeats) -> Option<AnyElement> {
         let pointed = self.board.repeats.pointed.as_ref()?;
+        let last = repeats.window.end - 1;
         let card = div()
             .debug_selector(|| "repeats-card".into())
             .w(px(CARD_WIDTH))
@@ -735,11 +732,7 @@ impl LiveDashboard {
             .line_height(px(18.0));
         let card = match self.repeats_pointed()? {
             PointedAt::Unrecorded => {
-                let when = clock(pointed.second, false);
-                let when = match other_day(pointed.second, repeats.window.end - 1) {
-                    Some(day) => format!("{day} {when}"),
-                    None => when,
-                };
+                let when = clock_dated(pointed.second, last, false);
                 card.child(
                     div()
                         .text_color(rgb(ink::VALUE))
@@ -774,7 +767,7 @@ impl LiveDashboard {
                             div()
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .text_color(rgb(ink::TEXT))
-                                .child(interval_text(&time.seconds)),
+                                .child(span_text(&time.seconds, last)),
                         )
                         .child(div().flex_1())
                         .child(div().text_color(rgb(ink::LABEL)).child(lasted)),
@@ -807,9 +800,11 @@ impl LiveDashboard {
             "apart": state.apart.as_ref().map(|(kind, key)| app_name(*kind, key)),
             "failed": state.failed(),
             "notice": self.repeats_notice(),
-            "card": self.repeats_pointed().map(|pointed| match pointed {
-                PointedAt::Unrecorded => serde_json::json!("Nothing was recorded"),
-                PointedAt::Time(time) => repeats_report_time(time),
+            "card": self.repeats_pointed().zip(state.shown()).map(|(pointed, repeats)| {
+                match pointed {
+                    PointedAt::Unrecorded => serde_json::json!("Nothing was recorded"),
+                    PointedAt::Time(time) => repeats_report_time(time, repeats),
+                }
             }),
             "shown": shown,
         })
@@ -818,6 +813,10 @@ impl LiveDashboard {
     fn repeats_report_shown(&self, repeats: &Repeats) -> serde_json::Value {
         let lasted = |times: &[Time]| length_text(seconds_in(times, &repeats.window));
         let color = |app: &AppKeyed| format!("#{:06x}", self.repeats_app_color(Some(app)));
+        let times = |times: &[Time]| {
+            let times = times.iter().map(|time| repeats_report_time(time, repeats));
+            times.collect::<Vec<_>>()
+        };
         let kinds = repeats.kinds.iter().map(|own| {
             let leaders = own.leaders().into_iter().map(|(app, count)| {
                 serde_json::json!({
@@ -830,8 +829,7 @@ impl LiveDashboard {
                 "count": own.times.len(),
                 "lasted": lasted(&own.times),
                 "leaders": leaders.collect::<Vec<_>>(),
-                "times": own.times.iter().map(repeats_report_time)
-                    .collect::<Vec<_>>(),
+                "times": times(&own.times),
             })
         });
         let apps = repeats.apps.iter().map(|own| {
@@ -841,8 +839,7 @@ impl LiveDashboard {
                 "color": color(&own.app),
                 "count": own.times.len(),
                 "lasted": lasted(&own.times),
-                "times": own.times.iter().map(repeats_report_time)
-                    .collect::<Vec<_>>(),
+                "times": times(&own.times),
             })
         });
         serde_json::json!({
@@ -857,14 +854,14 @@ impl LiveDashboard {
 }
 
 #[cfg(feature = "automation")]
-fn repeats_report_time(time: &Time) -> serde_json::Value {
+fn repeats_report_time(time: &Time, repeats: &Repeats) -> serde_json::Value {
     let ahead = time.ahead.iter().map(|ahead| {
         let (kind, key) = &ahead.app;
         serde_json::json!({"app": app_name(*kind, key), "did": ahead.did})
     });
     serde_json::json!({
         "first": time.seconds.start,
-        "when": interval_text(&time.seconds),
+        "when": span_text(&time.seconds, repeats.window.end - 1),
         "lasted": length_text(time.seconds.end - time.seconds.start),
         "said": time.said,
         "ahead": ahead.collect::<Vec<_>>(),
@@ -1009,9 +1006,7 @@ fn repeats_when(repeats: &Repeats) -> String {
     let first = repeats.recorded.first().map(|seconds| seconds.start);
     match first.filter(|first| *first > start + 60) {
         Some(first) => {
-            let day = other_day(first, end - 1);
-            let day = day.map_or_else(String::new, |day| format!("{day} "));
-            format!("recorded since {day}{}", clock(first, false))
+            format!("recorded since {}", clock_dated(first, end - 1, false))
         }
         None => stretch_text(start, Some(end), end - 1, false),
     }
