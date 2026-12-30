@@ -4,15 +4,21 @@ use std::io;
 use crate::kernel::{self, KernReturn, MachPort};
 use crate::push_without_growing;
 
+use draw::{Draw, Parts};
+
+mod draw;
+
 pub struct Smc {
     controller: Option<Controller>,
     retry_ticks: u8,
     power: Option<FloatKey>,
+    power_parts: Option<PowerParts>,
     fan_count: Option<u8>,
     fans: Vec<Option<FloatKey>>,
     sensors: Vec<FloatKey>,
     enumeration_started: bool,
     missing_indices: Vec<u32>,
+    draw: Draw,
     power_watts: Option<f32>,
     fan_rpm: Vec<Option<f32>>,
     temperatures: Vec<Temperature>,
@@ -96,6 +102,17 @@ impl From<ReadError> for io::Error {
 /// it each tick need not ask again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct FloatKey(Key);
+
+/// The keys of the parts of the Mac's draw, checked as a `FloatKey` is.
+#[derive(Clone, Copy)]
+struct PowerParts {
+    adapter: FloatKey,
+    battery: SignedKey,
+}
+
+/// A key the SMC holds as a signed count, checked as a `FloatKey` is.
+#[derive(Clone, Copy)]
+struct SignedKey(Key);
 
 /// A connection to the SMC, through a port that is never 0 and that only this connection
 /// closes.
@@ -252,6 +269,20 @@ impl Controller {
         }
     }
 
+    /// The parts of the Mac's draw, or `None` on a Mac that has no key for one of them.
+    fn power_parts(&self) -> Result<Option<PowerParts>, ReadError> {
+        let parts = self.float_key(ADAPTER_POWER).and_then(|adapter| {
+            let battery = self.signed_key(BATTERY_POWER)?;
+            Ok(PowerParts { adapter, battery })
+        });
+
+        match parts {
+            Ok(parts) => Ok(Some(parts)),
+            Err(ReadError::MissingKey { .. }) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
     /// Once the controller gives a count, revisit only indices that failed.
     fn discover_sensors(
         &self,
@@ -325,6 +356,19 @@ impl Controller {
         let [first, second, third, fourth, ..] = self.bytes(key.0, FLOAT)?;
 
         Ok(f32::from_ne_bytes([first, second, third, fourth]))
+    }
+
+    /// Checks that the SMC holds `key` as a signed count.
+    fn signed_key(&self, key: Key) -> Result<SignedKey, ReadError> {
+        self.held_check(key, SIGNED_32)?;
+        Ok(SignedKey(key))
+    }
+
+    fn read_signed(&self, key: SignedKey) -> Result<i32, ReadError> {
+        const { assert!(SIGNED_32.size == 4) };
+        let [first, second, third, fourth, ..] = self.bytes(key.0, SIGNED_32)?;
+
+        Ok(i32::from_ne_bytes([first, second, third, fourth]))
     }
 
     /// Reads `key` as a value of `info` once the SMC shows it holds one, since the SMC answers
@@ -407,7 +451,13 @@ pub fn fixture(into: &mut impl io::Write) -> io::Result<()> {
         into.write_all(&controller.key_at(index)?.0.to_be_bytes())?;
     }
 
-    for key in [KEY_COUNT, FAN_COUNT, SYSTEM_POWER] {
+    for key in [
+        KEY_COUNT,
+        FAN_COUNT,
+        SYSTEM_POWER,
+        ADAPTER_POWER,
+        BATTERY_POWER,
+    ] {
         fixture_answer(&controller, key, into)?;
     }
     for fan_index in 0..fan_count {
@@ -459,6 +509,10 @@ struct Key(u32);
 const KEY_COUNT: Key = Key::named(*b"#KEY");
 const FAN_COUNT: Key = Key::named(*b"FNum");
 const SYSTEM_POWER: Key = Key::named(*b"PSTR");
+/// What the power adapter gives the Mac, in watts, and 0 with no adapter.
+const ADAPTER_POWER: Key = Key::named(*b"PDTR");
+/// What the battery takes, in milliwatts, and below 0 while it gives.
+const BATTERY_POWER: Key = Key::named(*b"B0AP");
 /// The prefixes of the keys of the chip's CPU, GPU and fabric temperature sensors, as
 /// sysmon-exporter's `sensors.go` groups them on Apple silicon, since Apple documents no SMC key.
 const SOC_TEMPERATURE_PREFIXES: [[u8; 2]; 9] = [
@@ -570,8 +624,9 @@ const _: () = assert!(MESSAGE_BYTES_SIZE == 32);
 const FLOAT: KeyInfo = KeyInfo::of(*b"flt ", 4);
 const UNSIGNED_8: KeyInfo = KeyInfo::of(*b"ui8 ", 1);
 const UNSIGNED_32: KeyInfo = KeyInfo::of(*b"ui32", 4);
+const SIGNED_32: KeyInfo = KeyInfo::of(*b"si32", 4);
 /// The types a read names.
-const READ_TYPES: [KeyInfo; 3] = [FLOAT, UNSIGNED_8, UNSIGNED_32];
+const READ_TYPES: [KeyInfo; 4] = [FLOAT, UNSIGNED_8, UNSIGNED_32, SIGNED_32];
 
 impl KeyInfo {
     const fn of(kind: [u8; 4], size: u32) -> Self {
@@ -662,11 +717,13 @@ impl Smc {
             controller: None,
             retry_ticks: RETRY_TICKS,
             power: None,
+            power_parts: None,
             fan_count: None,
             fans: Vec::with_capacity(usize::from(FANS_MAX)),
             sensors: Vec::with_capacity(crate::usize_from_u32(KEYS_MAX)),
             enumeration_started: false,
             missing_indices: Vec::with_capacity(crate::usize_from_u32(KEYS_MAX)),
+            draw: Draw::default(),
             power_watts: None,
             fan_rpm: Vec::with_capacity(usize::from(FANS_MAX)),
             temperatures: Vec::with_capacity(crate::usize_from_u32(KEYS_MAX)),
@@ -685,6 +742,8 @@ impl Smc {
         assert!(self.controller.is_none());
 
         self.power = None;
+        self.power_parts = discover(controller.power_parts()).flatten();
+        self.draw = Draw::default();
         self.fan_count = None;
         self.fans.clear();
 
@@ -739,9 +798,15 @@ impl Smc {
         };
 
         let mut status = Ok(());
-        self.power_watts = self
+        // The parts go first, so a renewal between the reads leaves a total newer than them,
+        // which `Draw` takes as it stands.
+        let parts = self
+            .power_parts
+            .and_then(|keys| read_power_parts(controller, keys, &mut status));
+        let total = self
             .power
             .and_then(|key| read_channel(controller, key, &mut status));
+        self.power_watts = self.draw.watts(total, parts);
 
         self.fan_rpm.clear();
         for &fan in &self.fans {
@@ -814,9 +879,37 @@ fn read_channel(
     key: FloatKey,
     status: &mut Result<(), ReadError>,
 ) -> Option<f32> {
-    match controller.read_float(key) {
-        Ok(value) if value.is_finite() && value >= 0.0 => Some(value),
-        Ok(_) => None,
+    read_answered(controller.read_float(key), status)
+        .filter(|value| value.is_finite() && *value >= 0.0)
+}
+
+fn read_power_parts(
+    controller: &Controller,
+    keys: PowerParts,
+    status: &mut Result<(), ReadError>,
+) -> Option<Parts> {
+    let adapter = read_channel(controller, keys.adapter, status)?;
+    let milliwatts = read_answered(controller.read_signed(keys.battery), status)?;
+
+    Some(Parts {
+        adapter,
+        battery: watts_of(milliwatts)?,
+    })
+}
+
+/// `milliwatts` in watts, or `None` for more than 32 kW, which no battery takes.
+fn watts_of(milliwatts: i32) -> Option<f32> {
+    let whole = i16::try_from(milliwatts / 1000).ok()?;
+    let rest = i16::try_from(milliwatts % 1000).ok()?;
+
+    Some(f32::from(whole) + f32::from(rest) / 1000.0)
+}
+
+/// What `read` gave. A read that failed becomes `status` where it is the tick's first, and is
+/// reported otherwise.
+fn read_answered<T>(read: Result<T, ReadError>, status: &mut Result<(), ReadError>) -> Option<T> {
+    match read {
+        Ok(value) => Some(value),
         Err(error) => {
             if status.is_ok() {
                 *status = Err(error);
@@ -1440,7 +1533,11 @@ pub(crate) mod tests {
                         {
                             return Message::default();
                         }
-                        assert!(!self.keys.contains(&key), "no answer for {key:?}");
+                        // It predates reads of the parts of the Mac's power too, so it stands for
+                        // a Mac that has none until a test gives them.
+                        if ![ADAPTER_POWER, BATTERY_POWER].contains(&key) {
+                            assert!(!self.keys.contains(&key), "no answer for {key:?}");
+                        }
                         return Message {
                             key: key.0,
                             result: KEY_NOT_FOUND,

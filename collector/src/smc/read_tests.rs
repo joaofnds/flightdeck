@@ -399,3 +399,185 @@ fn a_sensor_outside_the_chip_keeps_the_controller_connected() {
     ];
     assert_eq!(read, reading.temperatures);
 }
+
+/// An M5 Pro whose SMC also holds what its power adapter gives and what its battery takes.
+fn with_power_parts() -> Smc {
+    let mut fake = FakeSmc::m5_pro();
+    for (key, info) in [(ADAPTER_POWER, FLOAT), (BATTERY_POWER, SIGNED_32)] {
+        fake.answers.push(Answer {
+            key,
+            info,
+            bytes: [0; MESSAGE_BYTES_SIZE],
+        });
+    }
+    Smc::open_with(Controller::Fake(fake)).unwrap()
+}
+
+/// What the SMC holds of the Mac's power from one of its updates to the next.
+#[derive(Clone, Copy)]
+struct PowerUpdate {
+    adapter_watts: f32,
+    battery_milliwatts: i32,
+    total_watts: f32,
+}
+
+/// The power a tick reads once the SMC holds `update`.
+fn power_after(smc: &mut Smc, update: PowerUpdate) -> Option<f32> {
+    let Some(Controller::Fake(fake)) = &mut smc.controller else {
+        panic!("expected native-answer fixture");
+    };
+    fake.set_value(ADAPTER_POWER, update.adapter_watts.to_ne_bytes());
+    fake.set_value(BATTERY_POWER, update.battery_milliwatts.to_ne_bytes());
+    fake.set_value(SYSTEM_POWER, update.total_watts.to_ne_bytes());
+
+    smc.read().unwrap();
+    smc.reading().unwrap().power_watts
+}
+
+/// A Mac that draws 40 W while its battery takes 20 more.
+const RESTING: PowerUpdate = PowerUpdate {
+    adapter_watts: 60.0,
+    battery_milliwatts: 20_000,
+    total_watts: 40.0,
+};
+
+#[test]
+fn reads_a_burst_in_the_update_that_brings_it() {
+    // Goal: a burst counts for the second it began in, though the SMC's total shows it an update
+    // later.
+    // Method: hold the update of a burst to 100 W, whose total still reads the 40 W before it.
+    let mut smc = with_power_parts();
+    power_after(&mut smc, RESTING);
+
+    let power = power_after(
+        &mut smc,
+        PowerUpdate {
+            adapter_watts: 120.0,
+            ..RESTING
+        },
+    );
+
+    assert_eq!(Some(100.0), power);
+}
+
+#[test]
+fn reads_a_burst_on_battery_in_the_update_that_brings_it() {
+    // Goal: a Mac with no adapter reads its draw from what its battery gives, as soon.
+    // Method: hold two updates of a Mac whose battery gives 10 W and then 45, each with the total
+    // of the update before it.
+    let mut smc = with_power_parts();
+    power_after(
+        &mut smc,
+        PowerUpdate {
+            adapter_watts: 0.0,
+            battery_milliwatts: -10_000,
+            total_watts: 12.0,
+        },
+    );
+
+    let power = power_after(
+        &mut smc,
+        PowerUpdate {
+            adapter_watts: 0.0,
+            battery_milliwatts: -45_000,
+            total_watts: 10.0,
+        },
+    );
+
+    assert_eq!(Some(45.0), power);
+}
+
+#[test]
+fn counts_the_battery_as_the_smc_held_it_when_it_updated_the_total() {
+    // Goal: a tick that comes after the battery's part changed on its own, between two updates of
+    // the total, still reads what the SMC's next total will show.
+    // Method: hold the totals of a Mac whose battery took 20 W, then 25, then 32, each a tick
+    // sooner than the SMC counted it, and read the last with the adapter at 90 W.
+    let mut smc = with_power_parts();
+    for (battery_milliwatts, total_watts) in [(20_000, 43.0), (25_000, 41.0)] {
+        power_after(
+            &mut smc,
+            PowerUpdate {
+                adapter_watts: 60.0,
+                battery_milliwatts,
+                total_watts,
+            },
+        );
+    }
+    power_after(
+        &mut smc,
+        PowerUpdate {
+            adapter_watts: 70.0,
+            battery_milliwatts: 32_000,
+            total_watts: 40.0,
+        },
+    );
+
+    let power = power_after(
+        &mut smc,
+        PowerUpdate {
+            adapter_watts: 90.0,
+            battery_milliwatts: 30_000,
+            total_watts: 45.0,
+        },
+    );
+
+    assert_eq!(Some(58.0), power);
+}
+
+#[test]
+fn reads_the_same_power_again_until_the_smc_updates_it() {
+    // Goal: a tick that comes before the SMC's next update reads what the last one read.
+    // Method: read the update of a burst twice.
+    let mut smc = with_power_parts();
+    let burst = PowerUpdate {
+        adapter_watts: 120.0,
+        ..RESTING
+    };
+    power_after(&mut smc, RESTING);
+    power_after(&mut smc, burst);
+
+    assert_eq!(Some(100.0), power_after(&mut smc, burst));
+}
+
+#[test]
+fn reads_the_total_where_the_adapter_and_the_battery_do_not_make_it_up() {
+    // Goal: a Mac whose total is made of something else keeps the SMC's own total.
+    // Method: hold two updates whose total is 5 W over what the adapter gives less what the
+    // battery takes.
+    let mut smc = with_power_parts();
+    let other = PowerUpdate {
+        total_watts: 45.0,
+        ..RESTING
+    };
+    power_after(&mut smc, other);
+
+    let power = power_after(
+        &mut smc,
+        PowerUpdate {
+            adapter_watts: 120.0,
+            ..other
+        },
+    );
+
+    assert_eq!(Some(45.0), power);
+}
+
+#[test]
+fn reads_the_total_while_the_battery_does_not_answer() {
+    // Goal: a failed part leaves the Mac's power read, from the SMC's own total.
+    // Method: refuse the battery's power after an update that confirmed it.
+    let mut smc = with_power_parts();
+    power_after(&mut smc, RESTING);
+    power_after(&mut smc, RESTING);
+    let Some(Controller::Fake(fake)) = &mut smc.controller else {
+        panic!("expected native-answer fixture");
+    };
+    fake.failure = Some((BATTERY_POWER, Failure::Refused));
+    fake.set_value(ADAPTER_POWER, 120.0_f32.to_ne_bytes());
+
+    let status = smc.read();
+
+    assert_eq!(Err(ReadError::Controller(135)), status);
+    assert_eq!(Some(40.0), smc.reading().unwrap().power_watts);
+}

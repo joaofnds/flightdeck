@@ -376,8 +376,12 @@ positive temperatures are usable. Missing age or count, or an age over ten secon
 leaves the list unavailable. A short list or incomplete enumeration leaves surviving
 keys visible with a partial list warning.
 
-System power uses `PSTR` in watts and fan slot N uses `FNAc` in RPM with N replaced
-by the decimal slot number. Zero watts and a stopped fan are valid measurements.
+System power is what the SMC's own total, `PSTR` in watts, shows a second later, which is
+the adapter's power, `PDTR` in watts, less what the battery takes, `B0AP` in milliwatts. A tick
+reads all three and records the difference where the total is what the difference of the second
+before was, and the total itself otherwise, so a Mac with no battery records `PSTR`. Fan slot N
+uses `FNAc` in RPM with N replaced by the decimal slot number. Zero watts and a stopped fan are
+valid measurements.
 
 ### Identity, written once a file
 
