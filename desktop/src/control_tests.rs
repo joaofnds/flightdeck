@@ -2334,6 +2334,35 @@ fn process_open_shows_the_counters_of_a_listed_process(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn a_click_reaches_a_control_that_shows_under_the_pointer_alone(cx: &mut TestAppContext) {
+    // Goal: click presses what the pointer brings up as it arrives, as a hand does, and not what
+    // stood there before. press clicks the control it names the same way.
+    // Method: record three seconds of every reading, list their processes, and click where Details
+    // of one comes up, which opens its card where its row would leave for the graphs.
+    let mut harness = ControlHarness::setup(cx);
+    let driver = &mut harness.driver;
+    driver.draw_every_reading_to(10_000);
+    driver.result("process find");
+    driver.result("wait");
+    let details = driver
+        .context
+        .debug_bounds("process-details:alpha:101:1:101");
+    let place = details.unwrap().center();
+
+    driver.result(&format!(
+        "click {} {}",
+        f32::from(place.x),
+        f32::from(place.y)
+    ));
+
+    assert_eq!(
+        driver.page()["process"]["detail"]["title"],
+        "alpha · PID 101"
+    );
+    harness.teardown();
+}
+
+#[gpui::test]
 fn process_follow_leads_from_the_search_to_the_graphs(cx: &mut TestAppContext) {
     // Goal: process follow presses the row of a listed process and process graphs the button on
     // its card, so page answers no search and names the process its graphs draw alone.

@@ -1411,7 +1411,7 @@ fn drag_on(words: &[&str], window: &mut Window, cx: &mut App) -> Result<Value, S
         pressed_button: Some(MouseButton::Left),
         modifiers: Modifiers::default(),
     });
-    Ok(json!({"handled": drag_events([to], window, cx)}))
+    Ok(json!({"handled": pointer_events([to], window, cx)}))
 }
 
 /// Lets the button go at a point.
@@ -1422,7 +1422,7 @@ fn drag_release(words: &[&str], window: &mut Window, cx: &mut App) -> Result<Val
         modifiers: Modifiers::default(),
         click_count: 1,
     });
-    Ok(json!({"handled": drag_events([release], window, cx)}))
+    Ok(json!({"handled": pointer_events([release], window, cx)}))
 }
 
 /// Presses at one point, moves to another with the button down, and releases there.
@@ -1439,7 +1439,7 @@ fn drag_between(
         modifiers: Modifiers::default(),
         click_count: 1,
     });
-    json!({"handled": drag_events([release], window, cx) || held})
+    json!({"handled": pointer_events([release], window, cx) || held})
 }
 
 /// Presses at one point and moves to another with the button down, which stays down. Whether the
@@ -1465,17 +1465,20 @@ fn drag_hold(
             modifiers,
         }),
     ];
-    drag_events(events, window, cx)
+    pointer_events(events, window, cx)
 }
 
-fn drag_events<const COUNT: usize>(
+/// Delivers `events` one after another with a frame after each, and answers whether anything took
+/// one.
+fn pointer_events<const COUNT: usize>(
     events: [PlatformInput; COUNT],
     window: &mut Window,
     cx: &mut App,
 ) -> bool {
     let mut handled = false;
     for event in events {
-        // A press can add what hears the pointer from then on, which a frame puts in place.
+        // A move can bring up the control under the pointer, and a press can add what hears the
+        // pointer from then on, which a frame puts in place.
         handled |= !window.dispatch_event(event, cx).propagate;
         window.draw(cx).clear(cx);
     }
@@ -1543,11 +1546,7 @@ fn click(
         }),
     ];
 
-    let mut handled = false;
-    for event in events {
-        handled |= !window.dispatch_event(event, cx).propagate;
-    }
-    json!({"handled": handled})
+    json!({"handled": pointer_events(events, window, cx)})
 }
 
 fn navigate(route: &str, dashboard: &Entity<LiveDashboard>, cx: &mut App) -> Result<Value, String> {
