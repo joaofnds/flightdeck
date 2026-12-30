@@ -24,7 +24,7 @@ const TOOL: u32 = 1;
 const STRAY: u32 = 2;
 const BUILDER: u32 = 3;
 
-fn started_programs(program: u32) -> Program<'static> {
+pub(super) fn started_programs(program: u32) -> Program<'static> {
     let (executable_name, app_path): (&[u8], Option<&[u8]>) = match program {
         TERMINAL => (b"terminal", Some(b"/Applications/Terminal.app")),
         TOOL => (b"tool", None),
@@ -43,35 +43,44 @@ fn started_recording(label: &str, says: bool) -> PathBuf {
     let recording = Recording::open(&path).unwrap();
     let mut appender = appender_start(&recording, [1; 16]);
     for tick in 0..6 {
-        let mut second = Second::new();
-        tick_at(&mut second, MORNING + tick, tick);
-        for cpu in [0, 1] {
-            second.machine.extend([
-                files_value("cpu_user_ticks", cpu, 100.0),
-                files_value("cpu_system_ticks", cpu, 0.0),
-                files_value("cpu_nice_ticks", cpu, 0.0),
-                files_value("cpu_idle_ticks", cpu, 0.0),
-            ]);
-        }
-        let disk = ["disk_failed", "disk_read_bytes", "disk_written_bytes"];
-        let idle = ["disks_scan_state"].into_iter().chain(disk);
-        let idle = idle.map(|name| files_value(name, 0, 0.0));
-        second.machine.extend(idle);
-        let fifth = SECOND_NS / 5;
-        let mut ran = vec![
-            (TERMINAL, fifth, TERMINAL),
-            (TOOL, 2 * fifth, TERMINAL),
-            (STRAY, fifth, PROGRAM_UNREAD),
-        ];
-        ran.extend((tick == 4).then_some((BUILDER, SECOND_NS, BUILDER)));
-        for (program, cpu_ns, starter) in ran {
-            second.processes.push(process(program, cpu_ns, 1 << 30));
-            second.starters.extend(says.then_some(starter));
+        let mut second = started_second(tick, tick == 4);
+        if !says {
+            second.starters.clear();
         }
         assert_eq!(appender.append(&second, started_programs), Outcome::Written);
     }
     appender.close();
     path
+}
+
+/// Tick `tick` of the recording, in which the builder works where it `builds`.
+pub(super) fn started_second(tick: u64, builds: bool) -> Second {
+    let mut second = Second::new();
+    tick_at(&mut second, MORNING + tick, tick);
+    for cpu in [0, 1] {
+        second.machine.extend([
+            files_value("cpu_user_ticks", cpu, 100.0),
+            files_value("cpu_system_ticks", cpu, 0.0),
+            files_value("cpu_nice_ticks", cpu, 0.0),
+            files_value("cpu_idle_ticks", cpu, 0.0),
+        ]);
+    }
+    let disk = ["disk_failed", "disk_read_bytes", "disk_written_bytes"];
+    let idle = ["disks_scan_state"].into_iter().chain(disk);
+    let idle = idle.map(|name| files_value(name, 0, 0.0));
+    second.machine.extend(idle);
+    let fifth = SECOND_NS / 5;
+    let mut ran = vec![
+        (TERMINAL, fifth, TERMINAL),
+        (TOOL, 2 * fifth, TERMINAL),
+        (STRAY, fifth, PROGRAM_UNREAD),
+    ];
+    ran.extend(builds.then_some((BUILDER, SECOND_NS, BUILDER)));
+    for (program, cpu_ns, starter) in ran {
+        second.processes.push(process(program, cpu_ns, 1 << 30));
+        second.starters.push(starter);
+    }
+    second
 }
 
 fn open(cx: &mut TestAppContext, label: &str) -> Board {

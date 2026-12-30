@@ -111,6 +111,8 @@ mod between;
 mod between_tests;
 #[path = "live_board_finer.rs"]
 mod board_finer;
+#[path = "live_board_glance.rs"]
+mod board_glance;
 #[path = "live_board_held.rs"]
 mod board_held;
 #[cfg(test)]
@@ -682,6 +684,7 @@ impl LiveDashboard {
                 && chart.condense == self.board.condense
                 && chart.laid == Some(self.page_laid())
                 && chart.app_colors.board_singled() == self.board_singled()
+                && (chart.depth == Depth::Full || self.glances())
         })
     }
 
@@ -1377,6 +1380,14 @@ struct TooFine {
 /// How long a range that took more memory than a read may stays at a coarser level.
 const TOO_FINE_SECONDS: u64 = 600;
 
+/// How much of what a page shows a read takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Depth {
+    Full,
+    /// What the eye takes in of the charts while the pointer drags them past.
+    Glance,
+}
+
 /// Data that can cross the worker boundary. Panel handles and window controls stay local.
 pub(super) struct Page {
     recording: PathBuf,
@@ -1406,6 +1417,8 @@ pub(super) struct Page {
     too_fine: Option<TooFine>,
     /// The seconds for which a board's charts serve as they are, none where each read draws them.
     rest: Option<BoardRest>,
+    /// How much of what the page shows the last read took.
+    depth: Depth,
     /// The charts the last read covered, including those ready to scroll into view.
     /// None where it read every chart of the page.
     read_shown: Option<BTreeSet<String>>,
@@ -1673,6 +1686,7 @@ impl Page {
             read_width: PLOT_PIXELS,
             too_fine: None,
             rest: None,
+            depth: Depth::Full,
             read_shown: None,
             inspected: None,
             read_second: None,
@@ -1855,6 +1869,9 @@ impl FilesChart {
         let newest_wall_ns_before = self.newest_wall_ns;
         let now_second = since_epoch(now)?.as_secs();
         let (seconds, mut apps) = self.read_range_led(laid, now_second)?;
+        if self.depth == Depth::Glance {
+            return self.glance_draw(laid, seconds, apps);
+        }
         let end = self.readings_end(laid, now_second);
         apps.tables.processes = self.read_processes((&seconds, end))?;
 
@@ -2094,7 +2111,9 @@ impl FilesChart {
         self.read_second = chosen.second;
         self.read_name = chosen.name;
         self.read_by = chosen.by;
-        self.readouts_second = chosen.second;
+        if self.depth == Depth::Full {
+            self.readouts_second = chosen.second;
+        }
         self.read_since_hidden = true;
         self.opening_wake = false;
         (self.retention_seconds, self.kept_from) = retained_window(&self.recording)
@@ -2265,10 +2284,18 @@ impl FilesChart {
             leader: programs.as_ref().and_then(|programs| programs.app.clone()),
             tables: BoardTables {
                 range: range.transpose()?,
-                second: page.read_board_second()?,
+                second: if page.depth == Depth::Glance {
+                    None
+                } else {
+                    page.read_board_second()?
+                },
                 programs: BoardPrograms {
                     range: programs,
-                    second: page.programs_second()?,
+                    second: if page.depth == Depth::Glance {
+                        None
+                    } else {
+                        page.programs_second()?
+                    },
                 },
                 processes: BoardProcesses::default(),
             },
@@ -2306,6 +2333,9 @@ impl FilesChart {
             watch.follow_days(&self.page.recording, reached(seconds, now_second), chosen);
         }
         let (mut level, mut first) = self.read_files_fitting(seconds, now_second, leader)?;
+        if self.depth == Depth::Glance {
+            return Ok(first);
+        }
         // Each reading of a second is a point, and runs whose clocks overlap, as after the Mac's
         // clock was set back, read a second more than once, so an hour of seconds can hold more
         // points than a chart paints. A span merges every run that read it, so the spans of ten
@@ -2337,7 +2367,10 @@ impl FilesChart {
     /// The level the page's range of `seconds` reads at the width drawn, past one that took more
     /// memory than a read may.
     fn range_level(&self, seconds: u64, now_second: u64) -> Level {
-        let level = board_level(seconds, self.read_width, Condense::Average);
+        let mut level = board_level(seconds, self.read_width, Condense::Average);
+        if self.depth == Depth::Glance {
+            level = Page::glance_level(level);
+        }
         let too_fine = self
             .too_fine
             .filter(|read| read.seconds <= seconds && now_second < read.retried_from);

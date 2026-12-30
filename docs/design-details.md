@@ -133,7 +133,8 @@ This document holds the rules they came down to. Check a page you build or chang
 - Name what was picked on the control that picks it in that frame too, however long its readings take,
   and never go back to the name before it.
 - Carry the graphs along with a drag on the strip, one read after another, since the user finds a
-  time by what the graphs show at it.
+  time by what the graphs show at it. While the pointer moves, draw them from longer averages, since
+  they then change two to four times as often, and nobody reads a graph's detail as it goes by.
 - Read every graph of a dashboard, those out of view too, so that none scrolls in empty. It costs
   the app nothing measurable beside reading those in view.
 - Leave every graph where it stands when the user pauses or holds a second, at any range, and go

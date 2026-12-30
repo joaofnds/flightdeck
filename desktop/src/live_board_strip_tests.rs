@@ -12,20 +12,20 @@ const NEWEST: u64 = MORNING + 5;
 
 impl Board {
     /// The board over the newest `seconds` of its six, once its strip has been read.
-    fn open_with_strip(cx: &mut TestAppContext, label: &str, seconds: u64) -> Self {
+    pub(super) fn open_with_strip(cx: &mut TestAppContext, label: &str, seconds: u64) -> Self {
         let mut board = Self::open(cx, label);
         board.tick();
         board.show(Range::Last(seconds));
         board
     }
 
-    fn show(&mut self, range: Range) {
+    pub(super) fn show(&mut self, range: Range) {
         self.page
             .update(&mut self.context, |page, cx| page.set_range(range, cx));
         self.context.run_until_parked();
     }
 
-    fn tick(&mut self) {
+    pub(super) fn tick(&mut self) {
         self.page.update(
             &mut self.context,
             crate::live_dashboard::LiveDashboard::tick,
@@ -35,7 +35,7 @@ impl Board {
 
     /// Presses the strip `from` seconds after its first and lets go `to` seconds after it. It
     /// starts at the recording's first tick, which knows no rate yet.
-    fn drag_strip(&mut self, from: f32, to: f32) {
+    pub(super) fn drag_strip(&mut self, from: f32, to: f32) {
         self.press_strip(from);
         self.pull_strip(to);
         let to = self.strip_at(to);
@@ -44,21 +44,21 @@ impl Board {
         self.context.run_until_parked();
     }
 
-    fn press_strip(&mut self, at: f32) {
+    pub(super) fn press_strip(&mut self, at: f32) {
         let at = self.strip_at(at);
         self.context
             .simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
         self.context.run_until_parked();
     }
 
-    fn pull_strip(&mut self, to: f32) {
+    pub(super) fn pull_strip(&mut self, to: f32) {
         let to = self.strip_at(to);
         self.context
             .simulate_mouse_move(to, Some(MouseButton::Left), Modifiers::none());
         self.context.run_until_parked();
     }
 
-    fn strip_at(&mut self, seconds: f32) -> gpui::Point<gpui::Pixels> {
+    pub(super) fn strip_at(&mut self, seconds: f32) -> gpui::Point<gpui::Pixels> {
         let band = self.context.debug_bounds("board-strip-band").unwrap();
         gpui::point(
             band.left() + band.size.width * (seconds / 6.0),
@@ -66,7 +66,7 @@ impl Board {
         )
     }
 
-    fn stands(&self) -> (u64, u64, bool) {
+    pub(super) fn stands(&self) -> (u64, u64, bool) {
         self.page.read_with(&self.context, |page, _| {
             let window = page.view_window().unwrap();
             let last = window.first + window.span - 1;

@@ -138,6 +138,13 @@ keep the window they were drawn in, and shows the held second's reading from the
 until the user lets go ([`live_hold.rs`](../desktop/src/live_hold.rs)). File > Open Recording
 draws the window's pages from another recording's files, from its newest second.
 
+A drag on the strip of the whole recording reads one place after another, each as soon as the read
+before it ends. While the pointer moves a range of five minutes or more, a read takes the charts
+alone, in spans of ten seconds at least, and leaves out the shorter spans they draw at rest, the
+second the range ends at and the processes. The page keeps the readings of the second it last read,
+and says which it was. It reads the range in full once the pointer has rested for 120 ms or lets go
+([`live_board_glance.rs`](../desktop/src/live_board_glance.rs)).
+
 ### Between two seconds
 
 The recorder reads the Mac once a second. Where the user asks in Settings for the present numbers to

@@ -2,6 +2,7 @@
 //! where in it the charts stand, and moves them by a drag.
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui::{
     App, Bounds, Context, CursorStyle, Div, Hitbox, HitboxBehavior, IntoElement, MouseButton,
@@ -40,6 +41,8 @@ const RANGE_FILL: u32 = 0xffff_ff12;
 const RANGE_EDGE: u32 = 0xdfe2_e9ff;
 /// How far the pointer goes before a press beside the range means a drag.
 const DRAG_TRAVEL_MIN: f64 = 4.0;
+/// How long the pointer that holds the strip stands still before it rests.
+pub(super) const REST: Duration = Duration::from_millis(120);
 /// The seconds until a strip that read nothing is read again.
 const EMPTY_REFRESH_SECONDS: u64 = 2;
 
@@ -64,6 +67,8 @@ struct StripHeld {
     left: View,
     /// The stretch the charts were last asked to show, none before the pointer moved.
     followed: Option<TimeWindow>,
+    /// Ends once the pointer has rested, none while it rests.
+    moves: Option<Task<()>>,
 }
 
 /// The areas under the readings of a strip as they were drawn in a band. Working them out takes
@@ -206,13 +211,14 @@ impl LiveDashboard {
             },
             left: self.view(),
             followed: None,
+            moves: None,
         });
         cx.notify();
     }
 
     fn strip_move(&mut self, x: Pixels, cx: &mut Context<Self>) {
         let band = self.board.strip.band.get();
-        let Some(StripHeld { drag, .. }) = &mut self.board.strip.held else {
+        let Some(StripHeld { drag, moves, .. }) = &mut self.board.strip.held else {
             return;
         };
         let to = strip_offset(drag.strip, band, x);
@@ -220,8 +226,29 @@ impl LiveDashboard {
             * f64::from(band.size.width);
         drag.moved |= travel > DRAG_TRAVEL_MIN;
         drag.to = to;
+        // The one before it ends with it, so only the last move finds the pointer at rest.
+        *moves = Some(cx.spawn(async move |view, cx| {
+            cx.background_executor().timer(REST).await;
+            if let Some(view) = view.upgrade() {
+                view.update(cx, Self::strip_rests);
+            }
+        }));
         cx.notify();
         self.strip_follow(cx);
+    }
+
+    /// Has the charts read in full what the pointer came to rest at.
+    fn strip_rests(&mut self, cx: &mut Context<Self>) {
+        if let Some(held) = &mut self.board.strip.held {
+            held.moves = None;
+        }
+        cx.notify();
+    }
+
+    /// Whether the pointer moves the range or an end of it over the strip.
+    pub(super) fn strip_moves(&self) -> bool {
+        let held = self.board.strip.held.as_ref();
+        held.is_some_and(|held| held.moves.is_some())
     }
 
     /// Has the charts show the stretch the drag that holds the strip reached. A pointer moves
@@ -255,6 +282,7 @@ impl LiveDashboard {
             drag,
             left,
             followed,
+            ..
         }) = self.board.strip.held.take()
         else {
             return;

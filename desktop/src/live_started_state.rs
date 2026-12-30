@@ -121,8 +121,12 @@ impl LiveDashboard {
 
     /// Has the Simple page know what started the program its headline names. A frame that names
     /// another waits a moment for it, since a sentence that came later would push those after it
-    /// aside.
+    /// aside. While the pointer drags the range past other programs it asks of none, and waits for
+    /// none while it holds the range, so that the charts keep up with it.
     pub(super) fn started_ready(&mut self, cx: &mut Context<Self>) {
+        if self.strip_moves() {
+            return;
+        }
         let Some(asked) = self.started_headline_asked() else {
             return;
         };
@@ -137,7 +141,7 @@ impl LiveDashboard {
         {
             return;
         }
-        let wait = if known(NEAR_SECONDS) {
+        let wait = if known(NEAR_SECONDS) || self.strip_stretch().is_some() {
             Duration::ZERO
         } else {
             WAIT_MAX

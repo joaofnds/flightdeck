@@ -114,7 +114,7 @@ pub(super) struct Selection {
     pub(super) inspected: Option<String>,
     pub(super) laid: Laid,
     pub(super) range_picked: Option<u64>,
-    second: Option<u64>,
+    pub(super) second: Option<u64>,
     pub(super) name: Option<ReadingName>,
     by: ChosenBy,
     pub(super) programs: Option<ProgramsAsked>,
@@ -123,6 +123,10 @@ pub(super) struct Selection {
     /// The App a board's graphs draw apart from every other.
     pub(super) singled: Option<AppKeyed>,
     pub(super) condense: Condense,
+    /// Whether the user picked `second`.
+    pub(super) picked: bool,
+    /// Whether a glance at the charts is enough.
+    pub(super) glance: bool,
 }
 
 pub(super) struct Job {
@@ -210,6 +214,8 @@ impl LiveDashboard {
             sensors: self.sensors_listed(),
             singled: self.board_singled().cloned(),
             condense: self.board.condense,
+            picked: self.pinned_second().is_some(),
+            glance: self.glances(),
         }
     }
 
@@ -370,7 +376,10 @@ impl LiveDashboard {
         let visible = !matches!(self.presence, Presence::Hidden | Presence::Hiding)
             && !self.settings.open
             && !self.inspecting_processes();
-        let wanted = self.page_selection();
+        let mut wanted = self.page_selection();
+        // The charts of a pointer that came to rest or went on meanwhile are still those asked for,
+        // and the frame that draws them has those of one at rest read in full.
+        wanted.glance = selection.glance;
         let current = visible
             && (wanted == **selection
                 || (self.preview_awaiting_reply() && finished.retarget(selection, wanted)));
@@ -525,6 +534,8 @@ pub(super) fn open_job(previous: &FilesChart, chart: &mut FilesChart, range: sup
             sensors: SensorsListed::None,
             singled: None,
             condense: previous.condense,
+            picked: false,
+            glance: false,
         }),
     );
     job.owner = Arc::downgrade(&previous.work.owner);
@@ -560,6 +571,8 @@ impl Job {
         next.condense = selection.condense;
         if rests {
             chart.board_rest_begin(&mut next);
+        } else if selection.glance && chart.glance_follows(&selection) {
+            chart.glance_begin(&mut next);
         }
         Self {
             serial: Arc::clone(&chart.window.serial),
