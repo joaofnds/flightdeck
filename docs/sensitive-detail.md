@@ -343,7 +343,10 @@ is up to ten seconds older, so a name the file no longer has can outlast the
 retention period by as much.
 
 Within a batch the same process image can reuse an identical ordered list.
-Each tick retains its own counts and coverage. The trial reports failed
+A [tick](../recording_files/src/lifecycle/sensitive/descriptors/minutes/codec.rs)
+says which processes of the tick before it kept their list, counts and
+coverage, and writes only the others. The first tick of a batch writes every
+process, so each batch reads back on its own. The trial reports failed
 scans by child at acquisition. Only verified observations go on disk.
 A failed scan leaves a gap after reopening, distinct from a verified empty
 list. An expired or oversized batch raises an error and the scanner still

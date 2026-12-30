@@ -531,8 +531,9 @@ pub(super) fn progress(
     for key in published(&mut storage, &state)? {
         if at_cut(key, state.earliest_ns, state.granted_ns) {
             let bytes = read(&storage, &state, key)?;
-            let ticks = codec::read_ticks(storage.source, &state, key, &bytes, codec::Keep::None)?;
-            if ticks
+            let minute = codec::decode(storage.source, &state, key, &bytes)?;
+            if minute
+                .ticks
                 .iter()
                 .any(|tick| tick.interval.first_ns < state.earliest_ns)
             {
@@ -589,7 +590,8 @@ pub fn check_counts(
     let mut counts = Vec::new();
     for key in keys {
         let bytes = read(&storage, &state, key)?;
-        for tick in codec::decode(source, &state, key, &bytes)? {
+        let minute = codec::decode(source, &state, key, &bytes)?;
+        for tick in &minute.ticks {
             state.check_sample(tick.sampled_ns, floor)?;
             if tick.interval.first_ns < floor {
                 return Err(Error::Expired);
@@ -598,7 +600,11 @@ pub fn check_counts(
                 return Err(Error::Denied);
             }
             counts.clear();
-            counts.extend(tick.processes.iter().map(|row| (row.identity, row.count)));
+            counts.extend(
+                minute
+                    .processes_at(tick)
+                    .map(|row| (row.identity, row.count)),
+            );
             if !check(tick.place, tick.sampled_ns, &counts) {
                 return Err(Error::Missing);
             }
@@ -629,8 +635,8 @@ fn find<Guard>(
         }
 
         let bytes = read(storage, &state, key)?;
-        let ticks = codec::decode(storage.source, &state, key, &bytes)?;
-        for tick in ticks {
+        let minute = codec::decode(storage.source, &state, key, &bytes)?;
+        for tick in &minute.ticks {
             if tick.interval.first_ns < state.earliest_ns {
                 return Err(Error::PendingDeletion);
             }
@@ -641,7 +647,7 @@ fn find<Guard>(
                 return Err(Error::Expired);
             }
 
-            for process in tick.processes {
+            for process in minute.processes_at(tick) {
                 if process.identity == identity {
                     if found.is_some() {
                         return Err(Error::Damaged);
@@ -692,10 +698,11 @@ fn check_previous(storage: &mut Storage, state: &Access, first: &Sample<'_>) -> 
 
 fn read_end(storage: &Storage, state: &Access, key: u64) -> Result<End, Error> {
     let bytes = read(storage, state, key)?;
-    let ticks = codec::read_ticks(storage.source, state, key, &bytes, codec::Keep::None)?;
-    let last = ticks.last().ok_or(Error::Damaged)?;
+    let minute = codec::decode(storage.source, state, key, &bytes)?;
+    let samples = minute.samples();
+    let last = samples.last().ok_or(Error::Damaged)?;
 
-    Ok(End::of(&last.sample()))
+    Ok(End::of(&last.sample))
 }
 
 /// The last scan of a minute, which every later one must follow.
@@ -762,8 +769,8 @@ pub(in crate::lifecycle::sensitive) fn trim(
 
 fn trim_partial(storage: &Storage, state: &Access, key: u64) -> Result<(), Error> {
     let bytes = read(storage, state, key)?;
-    let ticks = codec::read_ticks(storage.source, state, key, &bytes, codec::Keep::Suffix)?;
-    let samples: Vec<_> = ticks.iter().map(codec::Tick::sample).collect();
+    let minute = codec::decode(storage.source, state, key, &bytes)?;
+    let samples = minute.samples();
     let kept = retained(state, &samples)?;
     if kept.len() < samples.len() {
         let packed = codec::pack(storage.source, kept)?;

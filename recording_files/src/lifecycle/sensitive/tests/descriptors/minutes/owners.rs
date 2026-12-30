@@ -24,18 +24,6 @@ fn a_tick_refuses_one_unique_id_at_two_pids() {
 }
 
 #[test]
-fn a_saved_tick_that_repeats_a_list_refuses_the_whole_minute() {
-    // The last tick holds the third list and the second. Name the third twice.
-    damaged(|bytes| name_last_list(bytes, 2));
-}
-
-#[test]
-fn a_saved_tick_with_two_lists_of_one_process_refuses_the_whole_minute() {
-    // The first list belongs to the process whose later list the tick already holds.
-    damaged(|bytes| name_last_list(bytes, 0));
-}
-
-#[test]
 fn a_pid_reused_between_ticks_and_a_process_that_returns_keep_their_own_lists() {
     // Give the pid to another process for one tick, then bring the first back with its old list.
     let (scratch, _) = root();
@@ -68,9 +56,9 @@ fn a_pid_reused_between_ticks_and_a_process_that_returns_keep_their_own_lists() 
         })
         .unwrap();
 
-    assert_eq!(paths(&mut store, 2, PROCESS), [MARKER]);
-    assert_eq!(paths(&mut store, 3, REPLACEMENT), [NEW]);
-    assert_eq!(paths(&mut store, 4, PROCESS), [MARKER]);
+    assert_eq!(paths(&mut store, 4, 2, PROCESS), [MARKER]);
+    assert_eq!(paths(&mut store, 4, 3, REPLACEMENT), [NEW]);
+    assert_eq!(paths(&mut store, 4, 4, PROCESS), [MARKER]);
 }
 
 fn refuses_beside_process(second: ProcessIdentity) {
@@ -94,16 +82,16 @@ fn refuses_beside_process(second: ProcessIdentity) {
     assert_eq!(result, Err(Error::Damaged));
 }
 
-fn name_last_list(bytes: &mut [u8], ordinal: u32) {
-    let start = bytes.len() - 25;
-    bytes[start..start + 4].copy_from_slice(&ordinal.to_le_bytes());
-}
-
-fn paths(store: &mut Store, tick: u64, identity: ProcessIdentity) -> Vec<Vec<u8>> {
+pub(super) fn paths(
+    store: &mut Store,
+    now: u64,
+    tick: u64,
+    identity: ProcessIdentity,
+) -> Vec<Vec<u8>> {
     let mut found = Vec::new();
     store
         .lookup_interval(
-            &at(4),
+            &at(now),
             Place { tick, ..PLACE },
             identity,
             (tick - 1) * SECOND,

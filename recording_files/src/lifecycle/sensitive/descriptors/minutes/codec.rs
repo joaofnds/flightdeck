@@ -1,33 +1,67 @@
-//! A run followed by ticks. Each observation names a list by its first-use ordinal.
-//! Only that first occurrence carries the process image and rows. Encoding a suffix
-//! therefore drops every unused list and renumbers every surviving reference.
+//! A run followed by ticks. A tick says what it keeps of the processes the tick before it held and
+//! writes only the others, so a process nothing changed about costs a minute one entry. An entry
+//! names a list by its first-use ordinal, and only that first use carries the process image and
+//! rows. Encoding a suffix therefore drops every unused list and renumbers every surviving
+//! reference.
 use super::{
-    Access, Error, Interval, Observation, PROCESSES_MAX, Place, ProcessIdentity, Report, Sample,
-    Source,
+    Access, Error, IndexedSample, Input, Interval, Observation, PROCESSES_MAX, Place,
+    ProcessIdentity, Report, Sample, Source,
 };
 use crate::compression::{Compressor, Decompressor};
 use crate::convert::{u32_from_usize, usize_from_u32};
 use crate::lifecycle::sensitive::descriptors::read_count;
 use crate::lifecycle::sensitive::storage::MINUTE_MAX;
 use crate::open_file::Rows;
-use std::collections::HashMap;
 
+mod held;
+mod lists;
 mod owners;
-use owners::Owners;
+mod view;
+
+use held::{Held, Step};
+use lists::Lists;
+use view::View;
 
 const DECODED_MAX: usize = 8 * 1024 * 1024;
 
 const OWNER: usize = 4 + 8 + 4 + 8;
-const OBSERVATION: usize = 4 + Report::BYTES;
 const TICK: usize = 4 + 5 * 8 + 4;
-const UNSEEN: u32 = u32::MAX;
 const _: () = assert!(DECODED_MAX < 1 << u32::BITS);
 
-pub(super) struct Tick<'a> {
-    pub place: Place,
-    pub sampled_ns: u64,
-    pub interval: Interval,
-    pub processes: Vec<Observation<'a>>,
+/// Every process the minute's entries name, and the ones each tick held.
+pub(super) struct Minute<'a> {
+    pub(super) processes: Vec<Observation<'a>>,
+    pub(super) ticks: Vec<Tick>,
+}
+
+pub(super) struct Tick {
+    pub(super) place: Place,
+    pub(super) sampled_ns: u64,
+    pub(super) interval: Interval,
+    pub(super) indexes: Vec<u32>,
+}
+
+impl Minute<'_> {
+    pub(super) fn samples(&self) -> Vec<IndexedSample<'_>> {
+        self.ticks
+            .iter()
+            .map(|tick| IndexedSample {
+                sample: Sample {
+                    place: tick.place,
+                    sampled_ns: tick.sampled_ns,
+                    interval: tick.interval,
+                    processes: &self.processes,
+                },
+                indexes: &tick.indexes,
+            })
+            .collect()
+    }
+
+    pub(super) fn processes_at(&self, tick: &Tick) -> impl Iterator<Item = &Observation<'_>> {
+        tick.indexes
+            .iter()
+            .map(|&index| &self.processes[usize_from_u32(index)])
+    }
 }
 
 // Scratch is reserved before publication. Busy lets the worker retry the
@@ -36,130 +70,119 @@ fn scratch(size: usize) -> Result<Rows<u8>, Error> {
     Rows::mapped(size).map_err(|_| Error::Busy)
 }
 
-pub(super) fn pack(source: Source, samples: &[impl super::Input]) -> Result<Vec<u8>, Error> {
+pub(super) fn pack(source: Source, samples: &[impl Input]) -> Result<Vec<u8>, Error> {
     let first = samples.first().ok_or(Error::Expired)?.sample();
-    let mut bytes = scratch(DECODED_MAX)?;
-    bytes.extend_from_slice(&first.place.run);
-    let mut lists = Lists::default();
-    // Only a shared immutable table makes an index mean the same observation
-    // across ticks. Cache at most one full tick's worth of ordinals.
-    let mut ordinals = if samples.len() > 1 && samples[0].indexes().is_some() {
-        vec![UNSEEN; first.processes.len().min(PROCESSES_MAX)]
-    } else {
-        Vec::new()
+    let mut encoder = Encoder {
+        source,
+        bytes: scratch(DECODED_MAX)?,
+        lists: Lists::default(),
+        held: Held::default(),
     };
-
+    encoder.write(&first.place.run)?;
+    let mut before = View::default();
     for input in samples {
-        let sample = input.sample();
-        let count = input.count();
-        if count > PROCESSES_MAX || bytes.len() > DECODED_MAX - TICK {
-            return Err(Error::Full);
-        }
-
-        bytes.extend_from_slice(&sample.place.part.to_le_bytes());
-        for value in [
-            sample.place.tick,
-            sample.place.wall_ns,
-            sample.sampled_ns,
-            sample.interval.first_ns,
-            sample.interval.last_ns,
-        ] {
-            bytes.extend_from_slice(&value.to_le_bytes());
-        }
-        bytes.extend_from_slice(&u32_from_usize(count).to_le_bytes());
-        pack_processes(
-            source,
-            input,
-            &mut bytes,
-            &mut lists,
-            first.processes,
-            &mut ordinals,
-        )?;
+        let now = View::new(input)?;
+        encoder.tick(input.sample(), &before, &now)?;
+        before = now;
     }
 
+    compress(&encoder.bytes)
+}
+
+fn compress(bytes: &[u8]) -> Result<Vec<u8>, Error> {
     let mut packed = vec![0; MINUTE_MAX];
     packed[..4].copy_from_slice(&u32_from_usize(bytes.len()).to_le_bytes());
     let length = Compressor::new(1, DECODED_MAX)
-        .compress(&bytes, &mut packed[4..])
+        .compress(bytes, &mut packed[4..])
         .map_err(|_| Error::Full)?;
     packed.truncate(length.strict_add(4));
 
     Ok(packed)
 }
 
-/// The ordinal of every list written so far, with its process.
-#[derive(Default)]
-struct Lists<'a> {
-    ordinals: HashMap<([u8; OWNER], &'a [u8]), u32>,
-    /// The ordinal by where the rows lie and how many there are. The ticks of a decoded minute
-    /// borrow the same rows, so a trim neither reads nor hashes them again at each tick.
-    borrowed: HashMap<([u8; OWNER], *const [u8], u32), u32>,
-    owners: Owners,
+struct Encoder<'a> {
+    source: Source,
+    bytes: Rows<u8>,
+    lists: Lists<'a>,
+    held: Held,
 }
 
-fn pack_processes<'a>(
-    source: Source,
-    input: &'a impl super::Input,
-    bytes: &mut Rows<u8>,
-    lists: &mut Lists<'a>,
-    table: &[Observation<'_>],
-    ordinals: &mut [u32],
-) -> Result<(), Error> {
-    let sample = input.sample();
-    let ordinals = if std::ptr::eq(sample.processes, table) {
-        ordinals
-    } else {
-        &mut []
-    };
-    lists.owners.begin_tick();
-    for position in 0..input.count() {
-        let index = input
-            .indexes()
-            .map_or(position, |indexes| usize_from_u32(indexes[position]));
-        let process = sample.processes.get(index).ok_or(Error::Damaged)?;
-        if process.rows.len() > DECODED_MAX || bytes.len() > DECODED_MAX - OBSERVATION {
+impl<'a> Encoder<'a> {
+    fn write(&mut self, bytes: &[u8]) -> Result<(), Error> {
+        if bytes.len() > DECODED_MAX.strict_sub(self.bytes.len()) {
             return Err(Error::Full);
         }
 
-        let report = process.report(sample.interval);
-        let next = u32_from_usize(lists.ordinals.len());
-        let mut ordinal = ordinals.get(index).copied().unwrap_or(UNSEEN);
-        if ordinal == UNSEEN {
-            report.validate_counts()?;
-            let owner = owner(&process.identity);
-            let borrowed = (owner, std::ptr::from_ref(process.rows), process.count);
-            ordinal = if let Some(&known) = lists.borrowed.get(&borrowed) {
-                known
-            } else {
-                report.validate_rows(source, process.rows)?;
-                let known = *lists.ordinals.entry((owner, process.rows)).or_insert(next);
-                if known == next {
-                    lists.owners.add_list(&process.identity)?;
-                }
-                lists.borrowed.insert(borrowed, known);
-                known
-            };
-            if let Some(slot) = ordinals.get_mut(index) {
-                *slot = ordinal;
-            }
-        }
-
-        lists.owners.place(ordinal)?;
-        bytes.extend_from_slice(&ordinal.to_le_bytes());
-        bytes.extend_from_slice(&report.encoded());
-        if ordinal == next {
-            let length = process.rows.len().strict_add(OWNER + 4);
-            if bytes.len().strict_add(length) > DECODED_MAX {
-                return Err(Error::Full);
-            }
-
-            bytes.extend_from_slice(&owner(&process.identity));
-            bytes.extend_from_slice(&u32_from_usize(process.rows.len()).to_le_bytes());
-            bytes.extend_from_slice(process.rows);
-        }
+        self.bytes.extend_from_slice(bytes);
+        Ok(())
     }
 
-    Ok(())
+    fn tick(
+        &mut self,
+        sample: &Sample<'_>,
+        before: &View<'a>,
+        now: &View<'a>,
+    ) -> Result<(), Error> {
+        self.write(&header(sample, now.count()))?;
+        self.held.begin_tick();
+        let mut passed = 0;
+        let mut position = 0;
+        for _ in 0..now.count() {
+            if position == now.count() {
+                break;
+            }
+            let step = now.step(position, before, passed);
+            assert!(step.held() > 0);
+
+            self.write(&step.encoded())?;
+            self.held.step(step)?;
+            passed = passed.strict_add(step.passed());
+            let added = position.strict_add(usize_from_u32(step.kept));
+            position = position.strict_add(step.held());
+            for process in (added..position).map(|added| now.process(added)) {
+                self.add(process, sample.interval)?;
+            }
+        }
+        assert_eq!(position, now.count());
+
+        self.held.end_tick()?;
+        Ok(())
+    }
+
+    fn add(&mut self, process: &Observation<'a>, interval: Interval) -> Result<(), Error> {
+        let report = process.report(interval);
+        let next = self.lists.next();
+        let ordinal = self.lists.ordinal(self.source, process, &report)?;
+        self.held.add(&process.identity)?;
+
+        self.write(&ordinal.to_le_bytes())?;
+        self.write(&report.encoded())?;
+        if ordinal == next {
+            self.write(&owner(&process.identity))?;
+            self.write(&u32_from_usize(process.rows.len()).to_le_bytes())?;
+            self.write(process.rows)?;
+        }
+
+        Ok(())
+    }
+}
+
+fn header(sample: &Sample<'_>, count: usize) -> [u8; TICK] {
+    let mut bytes = [0; TICK];
+    bytes[..4].copy_from_slice(&sample.place.part.to_le_bytes());
+    let times = [
+        sample.place.tick,
+        sample.place.wall_ns,
+        sample.sampled_ns,
+        sample.interval.first_ns,
+        sample.interval.last_ns,
+    ];
+    for (field, time) in bytes[4..].as_chunks_mut::<8>().0.iter_mut().zip(times) {
+        field.copy_from_slice(&time.to_le_bytes());
+    }
+    bytes[TICK - 4..].copy_from_slice(&u32_from_usize(count).to_le_bytes());
+
+    bytes
 }
 
 fn owner(identity: &ProcessIdentity) -> [u8; OWNER] {
@@ -187,47 +210,21 @@ pub(super) fn unpack(mut input: &[u8]) -> Result<Rows<u8>, Error> {
     Ok(bytes)
 }
 
-impl Tick<'_> {
-    pub(super) fn sample(&self) -> Sample<'_> {
-        Sample {
-            place: self.place,
-            sampled_ns: self.sampled_ns,
-            interval: self.interval,
-            processes: &self.processes,
-        }
-    }
-}
-
+/// Every read validates the whole minute.
 pub(super) fn decode<'a>(
     source: Source,
     state: &Access,
     key: u64,
-    input: &'a [u8],
-) -> Result<Vec<Tick<'a>>, Error> {
-    read_ticks(source, state, key, input, Keep::All)
-}
-
-/// Every read validates the whole minute. Only lookups and a cut
-/// inside the minute need the processes after validation.
-#[derive(Clone, Copy)]
-pub(super) enum Keep {
-    All,
-    None,
-    Suffix,
-}
-
-pub(super) fn read_ticks<'a>(
-    source: Source,
-    state: &Access,
-    key: u64,
     mut input: &'a [u8],
-    keep: Keep,
-) -> Result<Vec<Tick<'a>>, Error> {
+) -> Result<Minute<'a>, Error> {
     let run = take(&mut input)?;
+    let mut decoder = Decoder {
+        source,
+        lists: Vec::new(),
+        held: Held::default(),
+        processes: Vec::new(),
+    };
     let mut ticks = Vec::new();
-    let mut lists = Vec::new();
-    let mut owners = Owners::default();
-    let mut trimming = false;
     for _ in 0..60 {
         if input.is_empty() {
             break;
@@ -245,55 +242,98 @@ pub(super) fn read_ticks<'a>(
             first_ns: u64::from_le_bytes(take(&mut input)?),
             last_ns: u64::from_le_bytes(take(&mut input)?),
         };
-        let count = usize_from_u32(read_count(&mut input)?);
-        if count == 0 || count > PROCESSES_MAX || input.len() < count.strict_mul(OBSERVATION) {
-            return Err(Error::Damaged);
-        }
-
-        let expired = interval.first_ns < state.earliest_ns;
-        trimming |= expired;
-        let retain = match keep {
-            Keep::All => true,
-            Keep::None => false,
-            Keep::Suffix => trimming && !expired,
-        };
-        let mut processes = Vec::with_capacity(if retain { count } else { 0 });
-        owners.begin_tick();
-        for _ in 0..count {
-            let process = decode_process(source, interval, &mut lists, &mut owners, &mut input)?;
-            if retain {
-                processes.push(process);
-            }
-        }
         ticks.push(Tick {
             place,
             sampled_ns,
             interval,
-            processes,
+            indexes: decoder.tick(interval, &mut input)?,
         });
     }
 
-    let samples: Vec<_> = ticks.iter().map(Tick::sample).collect();
-    if !input.is_empty() || super::check_times(state, &samples).map_err(|_| Error::Damaged)? != key
+    let minute = Minute {
+        processes: decoder.processes,
+        ticks,
+    };
+    if !input.is_empty()
+        || super::check_times(state, &minute.samples()).map_err(|_| Error::Damaged)? != key
     {
         return Err(Error::Damaged);
     }
 
-    Ok(ticks)
+    Ok(minute)
 }
 
-fn decode_process<'a>(
+struct Decoder<'a> {
     source: Source,
-    interval: Interval,
-    lists: &mut Vec<Observation<'a>>,
-    owners: &mut Owners,
-    input: &mut &'a [u8],
-) -> Result<Observation<'a>, Error> {
-    let ordinal = read_count(input)?;
-    let index = usize_from_u32(ordinal);
-    let report = Report::read(interval.first_ns, input)?;
-    report.validate_counts()?;
-    if index == lists.len() {
+    lists: Vec<List<'a>>,
+    held: Held,
+    processes: Vec<Observation<'a>>,
+}
+
+struct List<'a> {
+    identity: ProcessIdentity,
+    count: u32,
+    rows: &'a [u8],
+}
+
+impl<'a> Decoder<'a> {
+    fn tick(&mut self, interval: Interval, input: &mut &'a [u8]) -> Result<Vec<u32>, Error> {
+        let count = usize_from_u32(read_count(input)?);
+        if count == 0 || count > PROCESSES_MAX {
+            return Err(Error::Damaged);
+        }
+
+        self.held.begin_tick();
+        for _ in 0..count {
+            if self.held.count() == count {
+                break;
+            }
+            let step = Step::read(input)?;
+            if !(1..=count.strict_sub(self.held.count())).contains(&step.held()) {
+                return Err(Error::Damaged);
+            }
+
+            self.held.step(step)?;
+            for _ in 0..step.added {
+                let process = self.process(interval, input)?;
+                self.held.add(&process.identity)?;
+                self.processes.push(process);
+            }
+        }
+        assert_eq!(self.held.count(), count);
+
+        Ok(self.held.end_tick()?.to_vec())
+    }
+
+    fn process(
+        &mut self,
+        interval: Interval,
+        input: &mut &'a [u8],
+    ) -> Result<Observation<'a>, Error> {
+        let index = usize_from_u32(read_count(input)?);
+        let report = Report::read(interval.first_ns, input)?;
+        report.validate_counts()?;
+        if index == self.lists.len() {
+            let list = List::read(report.count, input)?;
+            report.validate_rows(self.source, list.rows)?;
+            self.lists.push(list);
+        }
+        let list = self.lists.get(index).ok_or(Error::Damaged)?;
+        if list.count != report.count {
+            return Err(Error::Damaged);
+        }
+
+        Ok(Observation {
+            identity: list.identity,
+            rows: list.rows,
+            coverage: report.coverage,
+            count: report.count,
+        })
+    }
+}
+
+impl<'a> List<'a> {
+    fn read(count: u32, input: &mut &'a [u8]) -> Result<Self, Error> {
         let identity = ProcessIdentity {
             pid: i32::from_le_bytes(take(input)?),
             unique_id: u64::from_le_bytes(take(input)?),
@@ -302,28 +342,13 @@ fn decode_process<'a>(
         };
         let length = usize_from_u32(read_count(input)?);
         let rows = input.split_off(..length).ok_or(Error::Damaged)?;
-        report.validate_rows(source, rows)?;
-        owners.add_list(&identity)?;
-        lists.push(Observation {
+
+        Ok(Self {
             identity,
+            count,
             rows,
-            coverage: report.coverage,
-            count: report.count,
-        });
+        })
     }
-
-    let list = lists.get(index).ok_or(Error::Damaged)?;
-    owners.place(ordinal)?;
-    if list.count != report.count {
-        return Err(Error::Damaged);
-    }
-
-    Ok(Observation {
-        identity: list.identity,
-        rows: list.rows,
-        coverage: report.coverage,
-        count: report.count,
-    })
 }
 
 fn take<const SIZE: usize>(input: &mut &[u8]) -> Result<[u8; SIZE], Error> {

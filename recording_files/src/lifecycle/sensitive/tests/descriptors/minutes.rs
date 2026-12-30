@@ -564,9 +564,14 @@ fn replace_minute(directory: &crate::directory::Directory, key: u64, bytes: &[u8
 }
 
 fn damaged(mutate: impl FnOnce(&mut Vec<u8>)) {
+    refuses(|store| save_pair(store, &at(4)).unwrap(), mutate);
+}
+
+/// Saves a minute, damages it on the disk and has the store that opens it delete it.
+fn refuses(save: impl FnOnce(&mut Store), mutate: impl FnOnce(&mut Vec<u8>)) {
     let (scratch, directory) = root();
     let mut store = Store::start_minutes(&scratch.0, Source::Files, GRANT, &at(1)).unwrap();
-    save_pair(&mut store, &at(4)).unwrap();
+    save(&mut store);
     drop(store);
     let mut bytes = saved_bytes(&scratch.0);
     mutate(&mut bytes);
@@ -581,13 +586,8 @@ fn damaged(mutate: impl FnOnce(&mut Vec<u8>)) {
     );
 
     assert!(matches!(result, Err(Error::PendingDeletion)));
-    assert!(
-        !scratch
-            .0
-            .join("trial-paths")
-            .join(LAST.first_ns.to_string())
-            .exists()
-    );
+    let minute = LAST.first_ns.to_string();
+    assert!(!scratch.0.join("trial-paths").join(minute).exists());
 }
 
 fn save_empty_list(store: &mut Store, second: u64) -> Result<(), Error> {
@@ -624,14 +624,14 @@ fn save_empty_list_at(
 #[test]
 fn appending_checks_the_owner_even_when_no_previous_rows_are_kept() {
     // Far from expiry, maintenance checks only the envelope. Keep it valid
-    // but clear the PID after the run, tick, list ordinal and report.
+    // but clear the PID after the run, tick, step, list ordinal and report.
     let (scratch, directory) = root();
     let mut store = Store::start_minutes(&scratch.0, Source::Files, GRANT, &at(1)).unwrap();
     save_empty_list(&mut store, 90).unwrap();
     drop(store);
     let key = 90 * SECOND;
     let mut bytes = saved_at(&scratch.0, key);
-    let pid = 16 + 48 + 4 + 21;
+    let pid = 16 + 48 + 12 + 4 + 21;
     assert_eq!(&bytes[pid..pid + 4], &PROCESS.pid.to_le_bytes());
     bytes[pid..pid + 4].fill(0);
     replace_minute(&directory, key, &bytes);
@@ -647,24 +647,6 @@ fn appending_checks_the_owner_even_when_no_previous_rows_are_kept() {
     let result = save_empty_list(&mut store, 150);
 
     assert_eq!(result, Err(Error::Damaged));
-}
-
-#[test]
-fn a_forward_list_reference_refuses_the_whole_minute() {
-    // Replace the last shared index with an impossible one and renew both envelope and CRC.
-    damaged(|bytes| {
-        let start = bytes.len() - 25;
-        bytes[start..start + 4].copy_from_slice(&u32::MAX.to_le_bytes());
-    });
-}
-
-#[test]
-fn different_coverage_cannot_change_a_shared_lists_descriptor_count() {
-    // Zero is a possible scan result but disagrees with the referenced single path.
-    damaged(|bytes| {
-        let start = bytes.len() - 5;
-        bytes[start..start + 4].fill(0);
-    });
 }
 
 #[test]
@@ -831,7 +813,9 @@ fn expiry_during_staging_preserves_the_unexpired_suffix() {
 }
 
 mod borrowed;
+mod bound;
 mod checked;
 mod order;
 mod owners;
 mod permissions;
+mod steps;
