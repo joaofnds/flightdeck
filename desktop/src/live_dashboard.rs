@@ -496,7 +496,7 @@ impl LiveDashboard {
             }
         }
         self.range_changed_by(cx, |page, cx| {
-            page.range = page.views.followed(page.range);
+            page.view_follow();
             page.request.second = second;
             page.select(cx);
         });

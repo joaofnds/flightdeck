@@ -83,15 +83,17 @@ impl ViewHistory {
         self.whole = false;
     }
 
-    /// The range that follows the newest second after `range`: itself where it did, and otherwise
-    /// the last the user followed, so letting go of a stretch goes back to what they watched.
-    pub(super) fn followed(&self, range: Range) -> Range {
-        let Range::Between { first, last } = range else {
-            return range;
+    /// The view that follows the newest second after `view`: that one where its range did, and
+    /// otherwise the last the user followed, so letting go of a stretch goes back to what they
+    /// watched, as long as it was. What either held is not to be held again.
+    fn followed(&self, view: View) -> View {
+        let Range::Between { first, last } = view.range else {
+            return view;
         };
-        let mut past = self.past.iter().rev().map(|view| view.range);
-        let watched = past.find(|range| !matches!(range, Range::Between { .. }));
-        watched.unwrap_or_else(|| Range::seconds(followed_length(last - first + 1)))
+        let mut past = self.past.iter().rev();
+        let watched = past.find(|view| !matches!(view.range, Range::Between { .. }));
+        let watched = watched.cloned();
+        watched.unwrap_or_else(|| View::following(followed_length(last - first + 1)))
     }
 
     fn left(&mut self, view: View) {
@@ -192,6 +194,17 @@ impl LiveDashboard {
             Picked::Now => self.range_apply(view.range, cx),
             Picked::Before(picked) => self.range_replace(view.range, picked, cx),
         }
+        self.views.whole = view.whole;
+    }
+
+    /// Has the page show the range that follows the newest second again, as the user left it.
+    pub(super) fn view_follow(&mut self) {
+        let view = self.views.followed(self.view());
+        self.range = view.range;
+        self.range_picked = match view.picked {
+            Picked::Now => self.range_picked_second(),
+            Picked::Before(picked) => picked,
+        };
         self.views.whole = view.whole;
     }
 
@@ -514,23 +527,18 @@ impl LiveDashboard {
     /// keep a stretch that holds it, and otherwise go back to the range that follows the newest
     /// second.
     pub(crate) fn show_second(&mut self, second: u64, cx: &mut Context<Self>) {
-        let range = match self.range {
-            Range::Between { first, last } if (first..=last).contains(&second) => self.range,
-            range => self.views.followed(range),
+        let view = match self.range {
+            Range::Between { first, last } if (first..=last).contains(&second) => self.view(),
+            _ => self.views.followed(self.view()),
         };
         // From the clock, since a page that was hidden or just opened has yet to read that far.
         let newest = self.files_live_second().unwrap_or(second);
-        let view = View {
-            range,
-            picked: Picked::Before(self.range_picked),
-            held: Some(Held {
-                target: Target::of_second(second),
-                pinning: Pinning::Pinned,
-                last: newest.max(second),
-            }),
-            whole: self.views.whole && range == self.range,
-        };
-        self.view_visit(view, cx);
+        let held = Some(Held {
+            target: Target::of_second(second),
+            pinning: Pinning::Pinned,
+            last: newest.max(second),
+        });
+        self.view_visit(View { held, ..view }, cx);
     }
 
     /// Whether `step` leads anywhere from here.

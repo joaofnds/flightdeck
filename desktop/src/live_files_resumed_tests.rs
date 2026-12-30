@@ -426,3 +426,49 @@ fn a_second_picked_outside_the_window_leaves_the_range_as_long_as_it_was(cx: &mu
     assert_eq!(board.window(), before);
     board.close();
 }
+
+/// The board a little after a pause, of which the recording fills less than its five minutes, with
+/// the window it shows, once the user zoomed into a stretch since the pause.
+fn zoomed(cx: &mut TestAppContext, label: &str) -> (Board, (u64, u64)) {
+    let ticks = (0..3).chain(600..604);
+    let mut board = Board::open(cx, label, ticks, 604);
+    let before = board.window();
+    let stretch = Range::Between {
+        first: MORNING + 601,
+        last: MORNING + 602,
+    };
+    board.page.update(&mut board.context, |page, cx| {
+        page.select_range(stretch, cx);
+    });
+    board.context.run_until_parked();
+    assert_eq!(board.window().0, 2);
+    (board, before)
+}
+
+#[gpui::test]
+fn letting_go_of_a_zoom_leaves_the_range_as_long_as_it_was(cx: &mut TestAppContext) {
+    // Goal: a look at a stretch of a young recording ends in the charts it began from, and never
+    // in five minutes that are mostly blank. Method: zoom, and go to the latest reading.
+    let (mut board, before) = zoomed(cx, "resumed-zoom");
+
+    board.page.update(&mut board.context, LiveDashboard::pause);
+    board.context.run_until_parked();
+
+    assert_eq!(board.window(), before);
+    board.close();
+}
+
+#[gpui::test]
+fn a_second_picked_outside_a_zoom_leaves_the_range_as_long_as_it_was(cx: &mut TestAppContext) {
+    // Goal: a second picked in the menu bar while a stretch stands brings back the charts from
+    // before it. Method: zoom, and show a second beside the stretch.
+    let (mut board, before) = zoomed(cx, "resumed-zoom-second");
+
+    board.page.update(&mut board.context, |page, cx| {
+        page.show_second(MORNING + 600, cx);
+    });
+    board.context.run_until_parked();
+
+    assert_eq!(board.window(), before);
+    board.close();
+}
