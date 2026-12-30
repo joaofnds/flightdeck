@@ -1381,8 +1381,9 @@ impl Reader {
         }
     }
 
-    /// A reader that starts with what `other` keeps of the open and the sealed files, such as for
-    /// the page the user is about to turn to, which asks mostly what the page they look at does.
+    /// A reader that starts with what `other` keeps of the open files and of the sums of the sealed
+    /// ones, such as for the page the user is about to turn to, which asks mostly what the page
+    /// they look at does. It reads the seconds of a sealed minute again.
     #[must_use]
     pub fn starting_from(other: &Self) -> Self {
         Self {
