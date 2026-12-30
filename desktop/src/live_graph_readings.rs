@@ -10,6 +10,9 @@ use crate::live_projection::files_projection::line_of;
 
 const GIBIBYTE: f32 = 1_073_741_824.0;
 const MEBIBYTE: f32 = 1_048_576.0;
+const MEGABYTE: f32 = 1e6;
+/// A page of memory on a Mac with Apple silicon, the only one Flightdeck runs on.
+const PAGE_BYTES: f32 = 16_384.0;
 /// A full battery, so that its charge is always read against one.
 const CHARGE_TOP_MIN: f32 = 100.0;
 /// A tenth of a megabyte a second, since most of what a Mac sends is less than a disk moves.
@@ -199,14 +202,14 @@ pub(crate) fn line_units(line: Line) -> Units {
         | Line::SwapOut
         | Line::DiskRead
         | Line::DiskWritten
-        | Line::DiskReadWritten => Units::of(Format::Rate, 1e6),
+        | Line::DiskReadWritten => Units::of(Format::Rate, MEGABYTE),
         Line::NetworkReceived | Line::NetworkSent => Units {
             top_min: NETWORK_TOP_MIN,
-            ..Units::of(Format::Rate, 1e6)
+            ..Units::of(Format::Rate, MEGABYTE)
         },
+        // macOS counts these in pages, which say how much memory they are only as bytes.
+        Line::Compressions | Line::Decompressions => Units::of(Format::Rate, MEGABYTE / PAGE_BYTES),
         Line::Pageins
-        | Line::Compressions
-        | Line::Decompressions
         | Line::NetworkReceivedPackets
         | Line::NetworkSentPackets
         | Line::NetworkReceiveErrors
@@ -249,7 +252,9 @@ pub(crate) fn measure_units(index: usize) -> ProcessUnits {
         "fastest_ns" => return ProcessUnits::CoreTime(CoresOf::Level(CpuLevel::Fastest)),
         "slower_ns" => return ProcessUnits::CoreTime(CoresOf::Level(CpuLevel::Slower)),
         "resident_bytes" | "footprint_bytes" => Units::of(Format::Gigabytes, GIBIBYTE),
-        "disk_bytes" | "disk_read_bytes" | "disk_written_bytes" => Units::of(Format::Rate, 1e6),
+        "disk_bytes" | "disk_read_bytes" | "disk_written_bytes" => {
+            Units::of(Format::Rate, MEGABYTE)
+        }
         // Nanojoules per second.
         "energy_nj" => Units::of(Format::Watts, 1e9),
         "threads" => Units::of(Format::Count, 1.0),

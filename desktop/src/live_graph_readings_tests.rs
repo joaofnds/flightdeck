@@ -81,6 +81,20 @@ fn every_reading_has_a_unit_a_graph_can_give() {
 }
 
 #[test]
+fn compressed_memory_reads_as_bytes_beside_swapped_memory() {
+    // Goal: the graph of compression says how much memory it was, as the graph of swap does.
+    // Method: read 1,000 pages a second compressed and the same memory swapped.
+    let said = |line, rate: f32| {
+        let units = super::line_units(line);
+        units.format.reading(Some(rate / units.divisor))
+    };
+
+    assert_eq!(said(Line::Compressions, 1_000.0), "16 MB/s");
+    assert_eq!(said(Line::Decompressions, 1_000.0), "16 MB/s");
+    assert_eq!(said(Line::SwapIn, 16_384_000.0), "16 MB/s");
+}
+
+#[test]
 fn a_part_of_the_processor_is_known_only_beside_its_cores() {
     // Goal: an App that keeps nine of eighteen cores busy reads half of the processor, and none
     // where the recording doesn't say how many there are.
