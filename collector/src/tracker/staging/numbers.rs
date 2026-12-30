@@ -1,18 +1,58 @@
 //! The leading ones count the bytes after the first. Eight ones introduce a full u64.
 //! The temporary stream uses this to skip the byte-at-a-time continuation loop.
 
+use super::ROOM_BYTES;
 use recording_files::{
     Refusal,
     varint::{zigzag, zigzag_decode},
 };
 
+/// How to write a number, by its leading zeros. Reading this costs less than branching on the
+/// length, which no processor can predict for a process's counters.
+#[derive(Clone, Copy)]
+struct Form {
+    /// Moves the first byte the number takes to the top of a word.
+    shift: u8,
+    /// The leading ones that count the bytes after the first.
+    ones: u8,
+    bytes: u8,
+}
+
+/// Stands for a number over 56 bits, whose eight bytes follow a byte of ones.
+const WHOLE: Form = Form {
+    shift: 0,
+    ones: 255,
+    bytes: 9,
+};
+
+const FORMS: [Form; 65] = {
+    let mut forms = [WHOLE; 65];
+    let mut bits = 56_u8;
+    let mut zeros = 8;
+    while zeros < forms.len() {
+        let extra = bits.saturating_sub(1) / 7; // Floors to the bytes after the first.
+        forms[zeros] = Form {
+            shift: 56 - 8 * extra,
+            ones: !(255 >> extra),
+            bytes: extra + 1,
+        };
+        bits = bits.saturating_sub(1);
+        zeros += 1;
+    }
+    forms
+};
+
+const WORD_BYTES: usize = size_of::<u64>();
+/// The bytes past the end of a number that writing it can touch.
+pub(super) const SPILL_BYTES: usize = WORD_BYTES - 1;
+
 pub(super) struct Writer<'a> {
-    bytes: &'a mut [u8],
+    bytes: &'a mut [u8; ROOM_BYTES],
     length: usize,
 }
 
 impl<'a> Writer<'a> {
-    pub(super) fn new(bytes: &'a mut [u8]) -> Self {
+    pub(super) fn new(bytes: &'a mut [u8; ROOM_BYTES]) -> Self {
         Self { bytes, length: 0 }
     }
 
@@ -20,56 +60,39 @@ impl<'a> Writer<'a> {
         self.length
     }
 
-    pub(super) fn byte(&mut self, value: u8) -> Result<(), Refusal> {
-        *self.bytes.get_mut(self.length).ok_or(Refusal)? = value;
+    #[inline]
+    pub(super) fn byte(&mut self, value: u8) {
+        self.bytes[self.length] = value;
         self.length += 1;
-        Ok(())
     }
 
-    pub(super) fn signed(&mut self, value: i64) -> Result<(), Refusal> {
-        self.unsigned(zigzag(value))
-    }
-
-    pub(super) fn unsigned(&mut self, value: u64) -> Result<(), Refusal> {
-        match value {
-            0..=127 => self.byte(u8::try_from(value).map_err(|_| Refusal)?),
-            128..=16_383 => {
-                self.write(&(u16::try_from(value).map_err(|_| Refusal)? | 0x8000).to_be_bytes())
+    /// Writes a whole word for each number, since a copy of fixed size costs less than one that
+    /// looks at a length. The next write covers what the number did not need.
+    #[inline]
+    pub(super) fn numbers<const COUNT: usize>(&mut self, values: [u64; COUNT]) {
+        let mut length = self.length;
+        for value in values {
+            let form = FORMS[crate::usize_from_u32(value.leading_zeros())];
+            if form.bytes == WHOLE.bytes {
+                self.bytes[length] = WHOLE.ones;
+                self.word(length + 1, value);
+            } else {
+                self.word(length, value << form.shift | u64::from(form.ones) << 56);
             }
-            16_384..=2_097_151 => self.write(
-                &(u32::try_from(value).map_err(|_| Refusal)? | 0xc0_0000).to_be_bytes()[1..],
-            ),
-            2_097_152..=268_435_455 => self
-                .write(&(u32::try_from(value).map_err(|_| Refusal)? | 0xe000_0000).to_be_bytes()),
-            268_435_456..=34_359_738_367 => {
-                self.write(&(value | 0xf0_0000_0000).to_be_bytes()[3..])
-            }
-            34_359_738_368..=4_398_046_511_103 => {
-                self.write(&(value | 0xf800_0000_0000).to_be_bytes()[2..])
-            }
-            4_398_046_511_104..=562_949_953_421_311 => {
-                self.write(&(value | 0xfc_0000_0000_0000).to_be_bytes()[1..])
-            }
-            562_949_953_421_312..=72_057_594_037_927_935 => {
-                self.write(&(value | 0xfe00_0000_0000_0000).to_be_bytes())
-            }
-            _ => {
-                let mut bytes = [255; 9];
-                bytes[1..].copy_from_slice(&value.to_be_bytes());
-                self.write(&bytes)
-            }
+            length += usize::from(form.bytes);
         }
+        self.length = length;
     }
 
-    fn write(&mut self, bytes: &[u8]) -> Result<(), Refusal> {
-        let end = self.length + bytes.len();
-        self.bytes
-            .get_mut(self.length..end)
-            .ok_or(Refusal)?
-            .copy_from_slice(bytes);
-        self.length = end;
-        Ok(())
+    #[inline]
+    fn word(&mut self, at: usize, value: u64) {
+        assert!(at <= ROOM_BYTES - WORD_BYTES);
+        self.bytes[at..at + WORD_BYTES].copy_from_slice(&value.to_be_bytes());
     }
+}
+
+pub(super) fn signed(value: i32) -> u64 {
+    zigzag(i64::from(value))
 }
 
 pub(super) struct Cursor<'a>(&'a [u8]);

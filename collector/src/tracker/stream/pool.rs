@@ -10,7 +10,7 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 const CHUNK_BYTES: usize = 48 * 1024;
 // Leave room for the encoder's largest write. Every chunk but a page's
 // last therefore holds at least this many bytes.
-const USABLE: usize = CHUNK_BYTES + 1 - staging::BYTES_MAX;
+const USABLE: usize = CHUNK_BYTES + 1 - staging::ROOM_BYTES;
 pub(super) const CHUNKS_PER_BLOCK: usize = (BLOCK_EVENTS * staging::BYTES_MAX).div_ceil(USABLE);
 
 // One cut can split a burst page. At the start the reader can hold one
@@ -109,7 +109,7 @@ impl Block {
         let Some(chunk) = self.chunks.last_mut() else {
             unreachable!()
         };
-        let end = chunk.used + staging::BYTES_MAX;
+        let end = chunk.used + staging::ROOM_BYTES;
         let output = &mut chunk.bytes[chunk.used..end];
         let length = staging::encode_into(
             &observation.event,

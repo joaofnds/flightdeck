@@ -113,7 +113,7 @@ pub(super) fn split_at<const PROCESS_ROWS: bool>(
     let read = read.as_read();
     let mut lengths = Vec::with_capacity(read.events.len());
     let mut bytes = Vec::with_capacity(read.events.len() * staging::BYTES_MAX);
-    let mut record = [0; staging::BYTES_MAX];
+    let mut record = [0; staging::ROOM_BYTES];
     let number = |reference: ProgramReference| reference.number();
     let calls = crate::allocator_count::allocator_calls_in(|| {
         run.begin_sweep(&mut block, &read, tick, &number);

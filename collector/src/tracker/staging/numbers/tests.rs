@@ -25,11 +25,11 @@ fn lengths_and_truncations() {
         (1 << 56, 9),
         (u64::MAX, 9),
     ] {
-        let mut bytes = [0; 10];
+        let mut bytes = [0; ROOM_BYTES];
         let mut writer = Writer::new(&mut bytes);
-        writer.unsigned(value).unwrap();
+        writer.numbers([value]);
         assert_eq!(writer.length(), size);
-        writer.byte(77).unwrap();
+        writer.byte(77);
 
         let mut cursor = Cursor::new(&bytes);
         assert_eq!(cursor.unsigned().unwrap(), value);
@@ -38,10 +38,6 @@ fn lengths_and_truncations() {
             assert!(
                 Cursor::new(&bytes[..end]).unsigned().is_err(),
                 "read {value} cut at {end}"
-            );
-            assert!(
-                Writer::new(&mut bytes[..end]).unsigned(value).is_err(),
-                "write {value} cut at {end}"
             );
         }
     }
@@ -60,16 +56,16 @@ fn refuses_noncanonical_lengths() {
 #[test]
 fn keeps_every_short_value_and_signed_extremes() {
     // Exercise every unsigned 16-bit value and signed narrowing.
-    let mut bytes = [0; 9];
+    let mut bytes = [0; ROOM_BYTES];
     for value in 0..=u64::from(u16::MAX) {
-        Writer::new(&mut bytes).unsigned(value).unwrap();
+        Writer::new(&mut bytes).numbers([value]);
         assert_eq!(Cursor::new(&bytes).unsigned().unwrap(), value);
     }
     for value in [i32::MIN, -1, 0, 1, i32::MAX] {
-        Writer::new(&mut bytes).signed(i64::from(value)).unwrap();
+        Writer::new(&mut bytes).numbers([signed(value)]);
         assert_eq!(Cursor::new(&bytes).signed_i32().unwrap(), value);
     }
-    Writer::new(&mut bytes).unsigned(1 << 32).unwrap();
+    Writer::new(&mut bytes).numbers([1 << 32]);
     assert!(Cursor::new(&bytes).unsigned_u32().is_err());
     assert!(Cursor::new(&bytes).signed_i32().is_err());
 }
@@ -82,9 +78,9 @@ fn lengths_never_exceed_the_previous_format() {
             let mut original = [0; 10];
             let mut previous = recording_files::varint::Writer::new(&mut original);
             previous.unsigned(value).unwrap();
-            let mut bytes = [0; 9];
+            let mut bytes = [0; ROOM_BYTES];
             let mut writer = Writer::new(&mut bytes);
-            writer.unsigned(value).unwrap();
+            writer.numbers([value]);
             let size = writer.length();
             assert!(size <= previous.length());
             let mut cursor = Cursor::new(&bytes[..size]);

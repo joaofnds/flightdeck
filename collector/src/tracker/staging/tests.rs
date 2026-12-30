@@ -14,7 +14,7 @@ fn a_block_refuses_bytes_past_the_last_indexed_event() {
 }
 
 fn encode(output: &mut Vec<u8>, event: &Event, identity: &EventIdentity) {
-    let mut scratch = [0; BYTES_MAX];
+    let mut scratch = [0; ROOM_BYTES];
     let length = encode_into(event, identity, &mut scratch).unwrap();
     output.extend_from_slice(&scratch[..length]);
 }
@@ -23,7 +23,7 @@ fn encode(output: &mut Vec<u8>, event: &Event, identity: &EventIdentity) {
 fn a_full_width_exit_fits_in_one_record() {
     // Give each counter, creation, watch and time its longest encoding.
     let EventObservation { event, identity } = full_width_exit();
-    let mut buffer = [0; BYTES_MAX];
+    let mut buffer = [0; ROOM_BYTES];
 
     let length = encode_into(&event, &identity, &mut buffer).unwrap();
 

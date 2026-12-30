@@ -6,7 +6,7 @@ use crate::identity::{IdentityUnavailable, ProcessCreation, ProcessIdentity, Pro
 use crate::processes::{ExitTimeUnavailable, Unreadable, Usage, UsageOverflow};
 use crate::programs::Parent;
 use crate::tracker::{Event, EventCreation, EventIdentity, EventObservation, ExitSource, Noticed};
-use numbers::{Cursor, Writer};
+use numbers::{Cursor, Writer, signed};
 use recording_files::Refusal;
 use std::num::NonZeroU64;
 
@@ -14,6 +14,8 @@ use std::num::NonZeroU64;
 // The pid and two pid versions each take at most five bytes, plus six tags.
 pub const BYTES_MAX: usize = 18 * 9 + 3 * 5 + 6;
 const _: () = assert!(BYTES_MAX <= 255);
+/// Writing a record's last number can touch bytes past the record.
+pub const ROOM_BYTES: usize = BYTES_MAX + numbers::SPILL_BYTES;
 const START: u8 = 0;
 const START_WITH_COALITION: u8 = 1;
 const EXEC: u8 = 2;
@@ -67,7 +69,7 @@ pub struct Change {
 pub fn encode_into(
     event: &Event,
     identity: &EventIdentity,
-    buffer: &mut [u8; BYTES_MAX],
+    buffer: &mut [u8; ROOM_BYTES],
 ) -> Result<usize, Refusal> {
     let mut writer = Writer::new(buffer);
     encode_pair(&mut writer, event, identity)?;
@@ -174,15 +176,17 @@ fn encode_pair(
             return Err(Refusal);
         }
 
-        writer.byte(kind)?;
-        writer.signed(i64::from(pid))
+        writer.byte(kind);
+        writer.numbers([signed(pid)]);
+
+        Ok(())
     };
 
     match event {
         Event::Start { pid, coalition } => {
             if let Some(coalition) = coalition {
                 header(writer, START_WITH_COALITION, *pid)?;
-                writer.unsigned(*coalition)?;
+                writer.numbers([*coalition]);
             } else {
                 header(writer, START, *pid)?;
             }
@@ -202,36 +206,42 @@ fn encode_pair(
                 Noticed::AlreadyExited => ALREADY_EXITED,
             };
             header(writer, kind, *pid)?;
-            encode_usage(writer, last)?;
+            encode_usage(writer, last);
+            encode_exit(writer, source);
 
-            encode_exit(writer, source)
+            Ok(())
         }
     }
 }
 
 fn encode_program(writer: &mut Writer<'_>, observed: &EventCreation) -> Result<(), Refusal> {
     let (identity, parent) = match observed {
-        EventCreation::NotApplicable => return writer.byte(0),
+        EventCreation::NotApplicable => {
+            writer.byte(0);
+            return Ok(());
+        }
         EventCreation::Program(identity, parent) => (identity, parent),
         EventCreation::Exit(_) => return Err(Refusal),
     };
 
     match identity {
         ProcessIdentity::Measured { creation, program } => {
-            writer.byte(1)?;
-            encode_creation(writer, *creation)?;
-            writer.unsigned(u64::from(program.number()))?;
+            writer.byte(1);
+            encode_creation(writer, *creation);
+            writer.numbers([u64::from(program.number())]);
         }
         ProcessIdentity::Unavailable { creation, reason } => {
-            writer.byte(if creation.is_some() { 2 } else { 3 })?;
-            writer.byte(encode_reason(*reason))?;
+            writer.byte(if creation.is_some() { 2 } else { 3 });
+            writer.byte(encode_reason(*reason));
             if let Some(creation) = creation {
-                encode_creation(writer, *creation)?;
+                encode_creation(writer, *creation);
             }
         }
     }
 
-    encode_parent(writer, *parent)
+    encode_parent(writer, *parent);
+
+    Ok(())
 }
 
 fn decode_program(cursor: &mut Cursor<'_>) -> Result<EventCreation, Refusal> {
@@ -255,15 +265,15 @@ fn decode_program(cursor: &mut Cursor<'_>) -> Result<EventCreation, Refusal> {
     Ok(EventCreation::Program(identity, decode_parent(cursor)?))
 }
 
-fn encode_usage(writer: &mut Writer<'_>, last: &Result<Usage, Unreadable>) -> Result<(), Refusal> {
+fn encode_usage(writer: &mut Writer<'_>, last: &Result<Usage, Unreadable>) {
     let usage = match last {
         Ok(usage) => usage,
         Err(Unreadable::Refused) => return writer.byte(1),
         Err(Unreadable::Gone) => return writer.byte(2),
     };
 
-    writer.byte(0)?;
-    for value in [
+    writer.byte(0);
+    writer.numbers([
         usage.awake_ns_at_start,
         usage.user_ns,
         usage.system_ns,
@@ -278,11 +288,7 @@ fn encode_usage(writer: &mut Writer<'_>, last: &Result<Usage, Unreadable>) -> Re
         usage.footprint_bytes,
         usage.disk_read_bytes,
         usage.disk_written_bytes,
-    ] {
-        writer.unsigned(value)?;
-    }
-
-    Ok(())
+    ]);
 }
 
 fn decode_usage(cursor: &mut Cursor<'_>) -> Result<Result<Usage, Unreadable>, Refusal> {
@@ -309,28 +315,28 @@ fn decode_usage(cursor: &mut Cursor<'_>) -> Result<Result<Usage, Unreadable>, Re
     }
 }
 
-fn encode_exit(writer: &mut Writer<'_>, source: &ExitSource) -> Result<(), Refusal> {
+fn encode_exit(writer: &mut Writer<'_>, source: &ExitSource) {
     match source.creation {
         Ok(creation) => {
-            writer.byte(0)?;
-            encode_creation(writer, creation)?;
+            writer.byte(0);
+            encode_creation(writer, creation);
         }
-        Err(reason) => writer.byte(encode_reason(reason))?,
+        Err(reason) => writer.byte(encode_reason(reason)),
     }
-    encode_parent(writer, source.parent)?;
-    writer.byte(u8::from(source.watched_unique_id.is_some()))?;
+    encode_parent(writer, source.parent);
+    writer.byte(u8::from(source.watched_unique_id.is_some()));
     if let Some(watched) = source.watched_unique_id {
-        writer.unsigned(watched)?;
+        writer.numbers([watched]);
     }
 
     match source.exit_awake_ns {
         Ok(time) => {
-            writer.byte(0)?;
-            writer.unsigned(time)?;
+            writer.byte(0);
+            writer.numbers([time]);
         }
-        Err(ExitTimeUnavailable::Unread) => writer.byte(1)?,
-        Err(ExitTimeUnavailable::Live) => writer.byte(2)?,
-        Err(ExitTimeUnavailable::Overflow) => writer.byte(3)?,
+        Err(ExitTimeUnavailable::Unread) => writer.byte(1),
+        Err(ExitTimeUnavailable::Live) => writer.byte(2),
+        Err(ExitTimeUnavailable::Overflow) => writer.byte(3),
     }
     let UsageOverflow {
         start,
@@ -338,7 +344,7 @@ fn encode_exit(writer: &mut Writer<'_>, source: &ExitSource) -> Result<(), Refus
         system,
     } = source.overflow;
 
-    writer.byte(u8::from(start) | u8::from(user) << 1 | u8::from(system) << 2)
+    writer.byte(u8::from(start) | u8::from(user) << 1 | u8::from(system) << 2);
 }
 
 fn decode_exit(cursor: &mut Cursor<'_>) -> Result<ExitSource, Refusal> {
@@ -377,9 +383,8 @@ fn decode_exit(cursor: &mut Cursor<'_>) -> Result<ExitSource, Refusal> {
     })
 }
 
-fn encode_creation(writer: &mut Writer<'_>, creation: ProcessCreation) -> Result<(), Refusal> {
-    writer.unsigned(creation.unique_id)?;
-    writer.signed(i64::from(creation.pid_version))
+fn encode_creation(writer: &mut Writer<'_>, creation: ProcessCreation) {
+    writer.numbers([creation.unique_id, signed(creation.pid_version)]);
 }
 
 fn decode_creation(cursor: &mut Cursor<'_>) -> Result<ProcessCreation, Refusal> {
@@ -389,13 +394,12 @@ fn decode_creation(cursor: &mut Cursor<'_>) -> Result<ProcessCreation, Refusal> 
     })
 }
 
-fn encode_parent(writer: &mut Writer<'_>, parent: Option<Parent>) -> Result<(), Refusal> {
+fn encode_parent(writer: &mut Writer<'_>, parent: Option<Parent>) {
     let Some(parent) = parent else {
-        return writer.unsigned(0);
+        return writer.numbers([0]);
     };
 
-    writer.unsigned(parent.unique_id.get())?;
-    writer.signed(i64::from(parent.original_pid_version))
+    writer.numbers([parent.unique_id.get(), signed(parent.original_pid_version)]);
 }
 
 fn decode_parent(cursor: &mut Cursor<'_>) -> Result<Option<Parent>, Refusal> {
