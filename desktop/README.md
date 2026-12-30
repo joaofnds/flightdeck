@@ -734,6 +734,12 @@ the event journal and both process cards. An incomplete history, skipped tick,
 full-stream drop or discrepancy between the inline omissions and journal
 fails the command. This cannot detect a process the tracker never saw.
 
+Both private histories are saved in the second after each wall minute, so
+a burst there costs more than the same burst elsewhere. The first burst
+meets a save when the command starts 54 seconds into a minute, and the
+last when it starts 29 seconds in. Start one run at each before calling
+the 100k bursts passed.
+
 A successful command means the measurement completed. Check `result.verdict`
 for the [CPU budget](../docs/implementation-plan.md#recording-cpu). A
 `cpu_ppm` of 50,000 means 5% of one core. Each burst runs between consecutive
@@ -746,15 +752,23 @@ helper over those intervals.
 
 Each CPU bound includes `other_children_ns` for the recorder's other
 children. At each cut with no footprint listing running, the recorder
-reads the CPU of children it has waited for (`child_cuts`). During a run
-of up to three listings, the child's own TIME column gives a lower bound
-in whole hundredths of a second. The recorder adds that floor to the
-reaped total at subsequent cuts (`live_child_cuts`) until it reaps the
-child. A listing that spans a cut could have spent the rest of its time
-on either side. The upper bound counts all
-the work that could fall in the window. The lower counts only work that
-must fall inside it. A failed wait or a listing still outstanding at
-shutdown invalidates the trial.
+reads the CPU of children it has waited for (`child_cuts`). A listing
+stays alive for up to two minutes and runs as root, so macOS refuses its
+exact CPU until the recorder reaps it. At a cut during a listing
+(`live_child_cuts`) the recorder names it and adds its own TIME column,
+rounded down to a hundredth of a second, to the total reaped before it.
+Once a tick the driver also reads the listing through `/bin/ps`, which
+rounds to the nearest hundredth. A reading between two cuts that name the
+same listing bounds its CPU within 5 ms either way at that moment. A
+burst between two equal readings can therefore hide at most 10 ms of a
+listing. The driver ignores a child that has ended, since `ps` gives it a
+time of zero.
+
+The upper bound counts all the work that could fall in the window. The
+lower counts only work that must fall inside it. `listings` gives each
+listing's last reading beside `final_ns`, the CPU its wait returned. A
+reading that contradicts a cut or that total invalidates the trial, and
+so does a failed wait or a listing still outstanding at shutdown.
 
 The reaped CPU total bounds windows extending into startup or shutdown.
 An upper bound reaching the limit leaves the result inconclusive unless a

@@ -120,7 +120,11 @@ impl Trial {
             write!(output, " ")?;
             match tick.cut.children {
                 Children::Reaped(cpu) => writeln!(output, "{cpu}")?,
-                Children::AtLeast(cpu) => writeln!(output, "live {cpu}")?,
+                Children::Live {
+                    pid,
+                    reaped,
+                    listed,
+                } => writeln!(output, "live {pid} {reaped} {listed}")?,
                 Children::Pending => writeln!(output, "pending")?,
             }
         }

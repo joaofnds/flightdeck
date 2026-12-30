@@ -1,7 +1,11 @@
 //! CPU bounds for the Settings recording trial. Each counter was read
 //! somewhere in its sample's awake interval, possibly on different calls.
-use collector::benchmark::{Children, TARGETS, Workload};
+use collector::benchmark::{Children, ListingRead, TARGETS, Workload};
+use listing::Listing;
 use serde_json::{Value, json};
+
+#[path = "control_history_listing.rs"]
+mod listing;
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Sample {
@@ -15,11 +19,12 @@ pub(super) struct Sample {
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct Totals {
+pub(super) struct Totals<'a> {
     pub lifetime_ns: u64,
     pub missing_queries: u16,
     pub builder: bool,
     pub workload: Workload,
+    pub listings: &'a [ListingRead],
 }
 
 // Each cumulative child counter is converted from ticks once. Subtracting
@@ -33,7 +38,7 @@ pub(super) fn report(
     from_ns: u64,
     to_ns: u64,
     bursts: &[(u64, u64, u64)],
-    totals: Totals,
+    totals: Totals<'_>,
 ) -> Result<Value, String> {
     report_check(samples, from_ns, to_ns, bursts)?;
     let readings = Readings::new(samples, &totals)?;
@@ -57,8 +62,9 @@ pub(super) fn report(
         "from_ns": from_ns, "to_ns": to_ns, "duration_ns": duration_ns,
         "complete": complete, "sequence": sequence, "bursts": rows,
         "missing_network_queries": totals.missing_queries,
-        "samples": samples.len(), "child_cuts": readings.children.len(),
-        "live_child_cuts": readings.floors.len() - readings.children.len(),
+        "samples": samples.len(), "child_cuts": readings.settled_cuts,
+        "live_child_cuts": readings.live_cuts,
+        "listings": readings.listings.iter().map(Listing::report).collect::<Vec<_>>(),
         "lifetime_ns": totals.lifetime_ns, "extra_builder": totals.builder,
         "lifetime_outside_live_samples_upper_ns": readings.remainder,
         "cycles_scope": "recorder and descriptor worker",
@@ -126,13 +132,17 @@ fn report_check(
 
 struct Readings<'a> {
     samples: &'a [Sample],
-    children: Vec<(u64, u64)>,
+    /// The least and the most child CPU known at a time, each growing with it.
     floors: Vec<(u64, u64)>,
+    ceilings: Vec<(u64, u64)>,
+    settled_cuts: usize,
+    live_cuts: usize,
+    listings: Vec<Listing>,
     remainder: u64,
 }
 
 impl<'a> Readings<'a> {
-    fn new(samples: &'a [Sample], totals: &Totals) -> Result<Self, String> {
+    fn new(samples: &'a [Sample], totals: &Totals<'_>) -> Result<Self, String> {
         let last = samples.last().ok_or("missing final CPU")?;
         let upper = totals
             .lifetime_ns
@@ -142,48 +152,99 @@ impl<'a> Readings<'a> {
         let remainder = upper
             .checked_sub(last.recorder_ns + last.helper_ns)
             .ok_or("reaped CPU does not cover the metered processes")?;
-        let mut children = Vec::new();
-        let mut floors = Vec::new();
+        let mut readings = Self {
+            samples,
+            floors: Vec::new(),
+            ceilings: Vec::new(),
+            settled_cuts: 0,
+            live_cuts: 0,
+            listings: Vec::new(),
+            remainder,
+        };
         // A builder may span any cut. Only the lifetime bound is safe in that case.
         if !totals.builder {
-            for sample in samples {
-                if let Children::AtLeast(cpu) | Children::Reaped(cpu) = sample.children {
-                    if cpu > remainder
-                        || floors
-                            .last()
-                            .is_some_and(|&(at, previous)| at >= sample.end_ns || previous > cpu)
-                    {
-                        return Err("invalid reaped child CPU at tracker cut".into());
-                    }
-                    floors.push((sample.end_ns, cpu));
-                    if matches!(sample.children, Children::Reaped(_)) {
-                        children.push((sample.end_ns, cpu));
-                    }
-                }
-            }
+            readings.add_cuts()?;
+            readings.add_listings(totals.listings)?;
+            readings.settle()?;
         }
-        Ok(Self {
-            samples,
-            children,
-            floors,
-            remainder,
-        })
+        Ok(readings)
     }
 
-    // A live listing reports CPU already spent. Only a settled cut or the
-    // lifetime total can bound how much more it might have spent.
+    fn add_cuts(&mut self) -> Result<(), String> {
+        for sample in self.samples {
+            let cpu = match sample.children {
+                Children::Pending => continue,
+                Children::Live { reaped, listed, .. } => {
+                    self.live_cuts += 1;
+                    reaped.checked_add(listed).ok_or("child CPU overflow")?
+                }
+                Children::Reaped(cpu) => {
+                    self.settled_cuts += 1;
+                    self.ceilings
+                        .push((sample.end_ns, cpu.saturating_add(ROUNDING_NS)));
+                    cpu
+                }
+            };
+            if cpu > self.remainder
+                || self
+                    .floors
+                    .last()
+                    .is_some_and(|&(at, previous)| at >= sample.end_ns || previous > cpu)
+            {
+                return Err("invalid reaped child CPU at tracker cut".into());
+            }
+            self.floors.push((sample.end_ns, cpu));
+        }
+        Ok(())
+    }
+
+    /// The children had used what was reaped before a listing and what `ps` gave for it, at
+    /// some time inside the read.
+    fn add_listings(&mut self, reads: &[ListingRead]) -> Result<(), String> {
+        self.listings = Listing::all(self.samples, reads)?;
+        for listing in &self.listings {
+            for read in listing.reads() {
+                let floor = listing.reaped_ns + read.cpu_min;
+                let ceiling = listing.reaped_ns + read.cpu_max + ROUNDING_NS;
+                self.floors.push((read.end, floor));
+                self.ceilings.push((read.start, ceiling));
+            }
+        }
+        Ok(())
+    }
+
+    /// Carry each floor forward and each ceiling back. The two sources check each other, since
+    /// neither a cut nor a read can find less CPU than an earlier one did.
+    fn settle(&mut self) -> Result<(), String> {
+        self.floors.sort_unstable();
+        let mut least = 0;
+        for (_, cpu) in &mut self.floors {
+            least = least.max(*cpu);
+            *cpu = least;
+        }
+        self.ceilings.sort_unstable();
+        let mut most = self.remainder;
+        for (_, cpu) in self.ceilings.iter_mut().rev() {
+            most = most.min(*cpu);
+            *cpu = most;
+        }
+        let crossed = |&(at, cpu): &(u64, u64)| self.children_lower(at) > cpu;
+        if least > self.remainder || self.ceilings.iter().any(crossed) {
+            return Err("child CPU readings contradict each other".into());
+        }
+        Ok(())
+    }
+
     fn children_lower(&self, time: u64) -> u64 {
         let end = self.floors.partition_point(|&(at, _)| at <= time);
         self.floors[..end].last().map_or(0, |&(_, cpu)| cpu)
     }
 
     fn children_upper(&self, time: u64) -> u64 {
-        let start = self.children.partition_point(|&(at, _)| at < time);
-        self.children
+        let start = self.ceilings.partition_point(|&(at, _)| at < time);
+        self.ceilings
             .get(start)
-            .map_or(self.remainder, |&(_, cpu)| {
-                cpu.saturating_add(ROUNDING_NS).min(self.remainder)
-            })
+            .map_or(self.remainder, |&(_, cpu)| cpu)
     }
 
     // External polls may precede the first cut or follow the last. Cover
@@ -250,22 +311,23 @@ struct Window {
 fn rolling(readings: &Readings<'_>, from_ns: u64, to_ns: u64) -> Bounds {
     let first = from_ns + MINUTE_NS;
     let mut worst = bounds(readings, from_ns, first);
-    for sample in readings.samples {
-        // Child readings are located at the cut itself, the end of the first read.
-        let later =
-            matches!(sample.children, Children::Reaped(_)).then(|| sample.end_ns.saturating_add(1));
-        for end in [sample.end_ns, sample.start_ns.saturating_add(1)]
-            .into_iter()
-            .chain(later)
-        {
-            if end > first && end <= to_ns {
-                let current = bounds(readings, end - MINUTE_NS, end);
-                if current.lower.combined_ns() > worst.lower.combined_ns() {
-                    worst.lower = current.lower;
-                }
-                if current.upper.combined_ns() > worst.upper.combined_ns() {
-                    worst.upper = current.upper;
-                }
+    let polls = readings
+        .samples
+        .iter()
+        .flat_map(|sample| [sample.end_ns, sample.start_ns.saturating_add(1)]);
+    let floors = readings.floors.iter().map(|&(at, _)| at);
+    let ceilings = readings
+        .ceilings
+        .iter()
+        .map(|&(at, _)| at.saturating_add(1));
+    for end in polls.chain(floors).chain(ceilings) {
+        if end > first && end <= to_ns {
+            let current = bounds(readings, end - MINUTE_NS, end);
+            if current.lower.combined_ns() > worst.lower.combined_ns() {
+                worst.lower = current.lower;
+            }
+            if current.upper.combined_ns() > worst.upper.combined_ns() {
+                worst.upper = current.upper;
             }
         }
     }

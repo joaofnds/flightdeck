@@ -5,6 +5,9 @@ use crate::processes::read_usage;
 use crate::recording::observation_times;
 use std::io;
 
+mod listing;
+pub use listing::ListingRead;
+
 pub const TARGETS: [u64; 6] = [100_000, 200_000, 300_000, 300_000, 200_000, 100_000];
 pub const REPORT: &str = "trial-cpu";
 pub const TICKS_MAX: usize = 340;
@@ -61,31 +64,37 @@ pub struct Cut {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Children {
+    /// Nothing located the children's CPU here.
     Pending,
-    /// Reaped CPU plus the running listing's last TIME, rounded down.
-    AtLeast(u64),
+    /// A listing still runs, beyond the CPU `reaped`. Its last TIME, rounded down, is `listed`.
+    Live {
+        pid: i32,
+        reaped: u64,
+        listed: u64,
+    },
     Reaped(u64),
 }
 
 /// Only the sampling thread starts and reaps footprint listings. The
 /// descriptor worker is still live. A builder voids these readings.
 pub fn children_at_cut(listing: Option<&crate::footprints::Footprints>) -> io::Result<Children> {
-    if let Some(listing) = listing {
-        if listing.wait_failed() {
-            return Err(io::Error::other("footprint listing CPU incomplete"));
-        }
-        if !listing.idle() {
-            if listing.live_ns() == 0 {
-                return Ok(Children::Pending);
-            }
-            // macOS refuses a direct query while the listing runs as root.
-            let cpu = crate::processes::reaped_cpu_ns()?
-                .checked_add(listing.live_ns())
-                .ok_or(io::ErrorKind::InvalidData)?;
-            return Ok(Children::AtLeast(cpu));
-        }
+    let reaped = crate::processes::reaped_cpu_ns()?;
+    let Some(listing) = listing else {
+        return Ok(Children::Reaped(reaped));
+    };
+    if listing.wait_failed() {
+        return Err(io::Error::other("footprint listing CPU incomplete"));
     }
-    crate::processes::reaped_cpu_ns().map(Children::Reaped)
+    if listing.idle() {
+        return Ok(Children::Reaped(reaped));
+    }
+    Ok(listing
+        .child()
+        .map_or(Children::Pending, |pid| Children::Live {
+            pid,
+            reaped,
+            listed: listing.live_ns(),
+        }))
 }
 
 impl Meter {
@@ -126,5 +135,11 @@ impl Meter {
             helper: cpu[1],
             cycles,
         })
+    }
+
+    /// Reads the recorder's children other than the descriptor worker.
+    pub fn listings(&self) -> io::Result<Vec<ListingRead>> {
+        let [recorder, helper] = self.pids;
+        listing::read(self.timebase, recorder, helper)
     }
 }

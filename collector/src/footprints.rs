@@ -195,6 +195,15 @@ impl Footprints {
         self.run == Run::Ended
     }
 
+    /// The program under way, none once it was told to stop.
+    #[cfg(any(test, feature = "incident-probe"))]
+    pub(crate) fn child(&self) -> Option<i32> {
+        match self.run {
+            Run::Listing(child) | Run::Between(child) => Some(child),
+            Run::Ended | Run::Stopping => None,
+        }
+    }
+
     /// The last failure, none once a listing was read after it.
     #[must_use]
     pub fn failed(&self) -> Option<Error> {

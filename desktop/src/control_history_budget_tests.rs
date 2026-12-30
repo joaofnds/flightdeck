@@ -1,5 +1,5 @@
 use super::{Readings, Sample, Totals};
-use collector::benchmark::{Children, Workload};
+use collector::benchmark::{Children, ListingRead, Workload};
 
 fn report(
     samples: &[Sample],
@@ -18,6 +18,7 @@ fn report(
         } else {
             Workload::Smoke
         },
+        listings: &[],
     };
     super::report(samples, from, to, bursts, totals)
 }
@@ -30,6 +31,7 @@ fn edges(samples: &[Sample], lifetime_ns: u64, builder: bool, initial: &str) -> 
         missing_queries: 0,
         builder,
         workload: Workload::Full,
+        listings: &[],
     };
     let mut result = serde_json::json!({"verdict":initial});
     Readings::new(samples, &totals)
@@ -60,18 +62,67 @@ fn trial(samples: &[Sample], lifetime: u64) -> serde_json::Value {
 }
 
 fn trial_with_gaps(samples: &[Sample], lifetime: u64, missing_queries: u16) -> serde_json::Value {
+    trial_of(samples, lifetime, missing_queries, &[]).unwrap()
+}
+
+fn trial_of(
+    samples: &[Sample],
+    lifetime_ns: u64,
+    missing_queries: u16,
+    listings: &[ListingRead],
+) -> Result<serde_json::Value, String> {
     let bursts: Vec<_> = [68, 97, 126, 155, 184, 213]
         .into_iter()
         .zip(super::TARGETS)
         .map(|(tick, events)| ((tick - 1) * SECOND, tick * SECOND, events))
         .collect();
     let totals = Totals {
-        lifetime_ns: lifetime,
+        lifetime_ns,
         missing_queries,
         builder: false,
         workload: Workload::Full,
+        listings,
     };
-    super::report(samples, 0, 330 * SECOND, &bursts, totals).unwrap()
+    super::report(samples, 0, 330 * SECOND, &bursts, totals)
+}
+
+/// A listing under way at every cut from 60 to 100, which spans the first two bursts.
+fn listing_across_two_bursts(cpu: u64) -> Vec<Sample> {
+    listing_across(60..=100, cpu)
+}
+
+/// A listing under way at every cut of `cuts`, with 20 ms already reaped before it. It ends
+/// having used `cpu`, which the next idle cut shows.
+fn listing_across(cuts: std::ops::RangeInclusive<usize>, cpu: u64) -> Vec<Sample> {
+    let mut samples = trial_samples();
+    for (tick, reading) in samples.iter_mut().enumerate() {
+        reading.children = if cuts.contains(&tick) {
+            Children::Live {
+                pid: LISTING,
+                reaped: REAPED,
+                listed: 0,
+            }
+        } else if tick < *cuts.start() {
+            Children::Reaped(REAPED)
+        } else {
+            Children::Reaped(REAPED + cpu)
+        };
+    }
+    samples
+}
+
+const LISTING: i32 = 42;
+const REAPED: u64 = 20_000_000;
+
+/// Read a third of the way through the second after cut `tick`.
+fn listing_read(tick: u64, pid: i32, hundredths: u64) -> ListingRead {
+    ListingRead {
+        pid,
+        start: tick * SECOND + SECOND / 3,
+        end: tick * SECOND + SECOND / 3 + 5_000_000,
+        cpu_min: hundredths * 10_000_000 - 5_000_000,
+        cpu_max: hundredths * 10_000_000 + 5_000_000,
+    }
 }
 
 #[test]
@@ -187,7 +238,11 @@ fn the_live_listing_can_prove_failure_without_certifying_a_pass() {
     // 20 ms could fall on either side of the second burst.
     let mut samples = trial_samples();
     samples[67].children = Children::Reaped(0);
-    samples[68].children = Children::AtLeast(40_000_000);
+    samples[68].children = Children::Live {
+        pid: LISTING,
+        reaped: 0,
+        listed: 40_000_000,
+    };
     samples[98].children = Children::Reaped(60_000_000);
 
     let result = trial(&samples, 6_660_000_000);
@@ -205,6 +260,232 @@ fn the_live_listing_can_prove_failure_without_certifying_a_pass() {
         result["bursts"][1]["upper"]["other_children_ns"],
         20_000_001
     );
+}
+
+#[test]
+fn a_listing_seen_asleep_on_both_sides_of_a_burst_leaves_it_a_pass() {
+    // The listing used 390 ms well before the burst and 70 ms well after the next one. Only
+    // the rounding of the two equal readings around each burst could still fall inside it.
+    let samples = listing_across_two_bursts(460_000_000);
+    let lifetime = 6_600_000_000 + REAPED + 460_000_000;
+    assert_eq!(trial(&samples, lifetime)["verdict"], "inconclusive");
+    let listings: Vec<_> = (60..100)
+        .map(|tick| listing_read(tick, LISTING, 39))
+        .collect();
+
+    let result = trial_of(&samples, lifetime, 0, &listings).unwrap();
+
+    assert_eq!(result["verdict"], "pass");
+    assert_eq!(
+        result["bursts"][0]["upper"]["other_children_ns"],
+        10_000_001
+    );
+    assert_eq!(result["bursts"][0]["lower"]["other_children_ns"], 0);
+    assert_eq!(
+        result["listings"],
+        serde_json::json!([{
+            "pid": LISTING, "from_ns": 60 * SECOND, "to_ns": 100 * SECOND, "reads": 40,
+            "last_read_ns": [99 * SECOND + SECOND / 3, 99 * SECOND + SECOND / 3 + 5_000_000],
+            "last_cpu_ns": [385_000_000, 395_000_000], "final_ns": 460_000_000,
+        }])
+    );
+}
+
+#[test]
+fn a_listing_that_worked_through_a_burst_fails_it() {
+    // It used 60 ms between a reading at the first cut and one just before the second. The
+    // rounding leaves 50 ms certain, on top of the 20 ms of the other two processes.
+    let samples = listing_across_two_bursts(460_000_000);
+    let lifetime = 6_600_000_000 + REAPED + 460_000_000;
+    let mut at_cut = listing_read(67, LISTING, 39);
+    at_cut.start = 67 * SECOND;
+    at_cut.end = 67 * SECOND;
+
+    let result = trial_of(
+        &samples,
+        lifetime,
+        0,
+        &[at_cut, listing_read(67, LISTING, 45)],
+    )
+    .unwrap();
+
+    let burst = &result["bursts"][0];
+    assert_eq!(burst["lower"]["other_children_ns"], 49_999_999);
+    assert_eq!(burst["verdict"], "fail");
+}
+
+#[test]
+fn a_reading_across_a_cut_belongs_to_neither_side_of_it() {
+    // The second reading began before the burst's last cut and ended after it. The 60 ms it
+    // adds could have come later, and the listing could have used all 460 ms by that cut.
+    let samples = listing_across_two_bursts(460_000_000);
+    let lifetime = 6_600_000_000 + REAPED + 460_000_000;
+    let mut across = listing_read(67, LISTING, 45);
+    across.start = 68 * SECOND - 1_000;
+    across.end = 68 * SECOND + 1_000;
+
+    let result = trial_of(
+        &samples,
+        lifetime,
+        0,
+        &[listing_read(66, LISTING, 39), across],
+    )
+    .unwrap();
+
+    let burst = &result["bursts"][0];
+    assert_eq!(burst["lower"]["other_children_ns"], 0);
+    assert_eq!(burst["upper"]["other_children_ns"], 75_000_001);
+}
+
+#[test]
+fn a_reading_above_the_lifetime_invalidates_a_listing_nobody_reaped() {
+    // No later cut settles the listing, so only the lifetime total can refuse the reading.
+    let samples = listing_across(60..=330, 0);
+    let lifetime = 6_600_000_000 + REAPED + 380_000_000;
+
+    let result = trial_of(&samples, lifetime, 0, &[listing_read(80, LISTING, 39)]);
+
+    assert!(result.is_err());
+}
+
+#[test]
+fn a_reading_of_another_child_bounds_nothing() {
+    // The pid belongs to no listing the recorder named at its cuts.
+    let samples = listing_across_two_bursts(460_000_000);
+    let lifetime = 6_600_000_000 + REAPED + 460_000_000;
+    let listings: Vec<_> = (60..100).map(|tick| listing_read(tick, 43, 39)).collect();
+
+    let result = trial_of(&samples, lifetime, 0, &listings).unwrap();
+
+    assert_eq!(result["bursts"][0]["verdict"], "inconclusive");
+    assert_eq!(result["listings"][0]["reads"], 0);
+}
+
+#[test]
+fn a_reading_the_recorder_reaped_beside_bounds_nothing() {
+    // The first reading falls between an idle cut and the listing's first. The last falls
+    // between its last cut and the idle one. The total reaped can change beside either.
+    let samples = listing_across_two_bursts(460_000_000);
+    let lifetime = 6_600_000_000 + REAPED + 460_000_000;
+    let listings = [
+        listing_read(59, LISTING, 39),
+        listing_read(100, LISTING, 39),
+    ];
+
+    let result = trial_of(&samples, lifetime, 0, &listings).unwrap();
+
+    assert_eq!(result["listings"][0]["reads"], 0);
+}
+
+#[test]
+fn a_reading_above_the_listings_final_cpu_invalidates_the_trial() {
+    // The wait gave 380 ms, and an earlier reading at least 385 ms.
+    let samples = listing_across_two_bursts(380_000_000);
+    let lifetime = 6_600_000_000 + REAPED + 380_000_000;
+
+    let result = trial_of(&samples, lifetime, 0, &[listing_read(80, LISTING, 39)]);
+
+    assert!(result.is_err());
+}
+
+#[test]
+fn a_reading_below_cpu_already_seen_invalidates_the_trial() {
+    let samples = listing_across_two_bursts(460_000_000);
+    let lifetime = 6_600_000_000 + REAPED + 460_000_000;
+    let listings = [listing_read(80, LISTING, 39), listing_read(81, LISTING, 37)];
+
+    let result = trial_of(&samples, lifetime, 0, &listings);
+
+    assert!(result.is_err());
+}
+
+#[test]
+fn the_worst_minute_can_end_just_after_a_reading_between_polls() {
+    // The recorder's extra 100 ms came between 20 and 21 s, and the listing's 100 ms after a
+    // reading began in second 80, which took until second 81. A minute ending on a poll, or
+    // where that reading ended, cannot hold both. The wait bounds the listing at 110 ms.
+    let mut samples = listing_across_two_bursts(110_000_000);
+    for reading in &mut samples[21..] {
+        reading.recorder_ns += 100_000_000;
+    }
+    let lifetime = 6_700_000_000 + REAPED + 110_000_000;
+    let mut slow = listing_read(80, LISTING, 1);
+    slow.end = 81 * SECOND + 1;
+
+    let result = trial_of(
+        &samples,
+        lifetime,
+        0,
+        &[slow, listing_read(81, LISTING, 11)],
+    )
+    .unwrap();
+
+    let worst = &result["rolling_minute"]["upper"];
+    assert_eq!(worst["to_ns"], 80 * SECOND + SECOND / 3 + 1);
+    assert_eq!(worst["other_children_ns"], 110_000_001);
+    assert_eq!(worst["combined_ns"], 1_430_000_001);
+}
+
+#[test]
+fn each_listing_reports_the_cpu_its_own_wait_added() {
+    // The second listing starts in the tick that reaps the first, under the same pid. Another
+    // child is reaped long after both.
+    let mut samples = listing_across_two_bursts(700_000_000);
+    for reading in &mut samples[81..=100] {
+        reading.children = Children::Live {
+            pid: LISTING,
+            reaped: REAPED + 400_000_000,
+            listed: 0,
+        };
+    }
+    for reading in &mut samples[200..] {
+        reading.children = Children::Reaped(REAPED + 701_000_000);
+    }
+    let lifetime = 6_600_000_000 + REAPED + 701_000_000;
+    let listings = [
+        listing_read(70, LISTING, 35),
+        listing_read(80, LISTING, 40),
+        listing_read(90, LISTING, 25),
+    ];
+
+    let result = trial_of(&samples, lifetime, 0, &listings).unwrap();
+
+    let rows = result["listings"].as_array().unwrap();
+    let summary = rows.iter().map(|row| {
+        let [reads, last, used] = ["reads", "last_cpu_ns", "final_ns"].map(|key| row[key].clone());
+        serde_json::json!([reads, last, used])
+    });
+    assert_eq!(
+        summary.collect::<Vec<_>>(),
+        [
+            serde_json::json!([1, [345_000_000, 355_000_000], 400_000_000]),
+            serde_json::json!([1, [245_000_000, 255_000_000], 300_000_000]),
+        ]
+    );
+}
+
+#[test]
+fn the_worst_certain_minute_can_end_where_a_reading_ended() {
+    // The listing used 400 ms between a reading at 20.5 s and one at 80.3 s. By 21 s it could have
+    // used it all, so no minute ending on a poll is certain of any of it.
+    let samples = listing_across(10..=100, 500_000_000);
+    let lifetime = 6_600_000_000 + REAPED + 500_000_000;
+    let mut early = listing_read(20, LISTING, 10);
+    early.start += SECOND / 6;
+    early.end += SECOND / 6;
+
+    let result = trial_of(
+        &samples,
+        lifetime,
+        0,
+        &[early, listing_read(80, LISTING, 50)],
+    )
+    .unwrap();
+
+    let worst = &result["rolling_minute"]["lower"];
+    assert_eq!(worst["to_ns"], 80 * SECOND + SECOND / 3 + 5_000_000);
+    assert_eq!(worst["other_children_ns"], 389_999_999);
+    assert_eq!(worst["combined_ns"], 1_569_999_999_u64);
 }
 
 #[test]
@@ -260,6 +541,7 @@ fn the_child_upper_bound_can_jump_just_after_a_noninstantaneous_cut() {
         missing_queries: 0,
         builder: false,
         workload: Workload::Full,
+        listings: &[],
     };
 
     let result = super::report(&samples, 0, 62 * SECOND, &[], totals).unwrap();
@@ -281,6 +563,7 @@ fn a_builder_invalidates_child_cuts_even_when_none_show_growth() {
         missing_queries: 0,
         builder: true,
         workload: Workload::Full,
+        listings: &[],
     };
 
     let result = super::report(

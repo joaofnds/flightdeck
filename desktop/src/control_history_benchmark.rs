@@ -6,7 +6,7 @@ use super::{
     budget::{self, Sample},
     current_time, inspect_enable, live_launch, open_with, restart, success, trial_recorded,
 };
-use collector::benchmark::{Children, FIRST, Meter, REPORT, Reading, Workload};
+use collector::benchmark::{Children, FIRST, ListingRead, Meter, REPORT, Reading, Workload};
 use collector::descriptors::stream::{MODEL_COUNT, MODEL_ROTATION, check_models};
 use collector::processes::reaped_cpu_ns;
 use recording_files::directory::Directory;
@@ -44,14 +44,14 @@ pub(super) fn run(workload: Workload) -> Result<String, String> {
 }
 
 fn record(session: &Session<'_>, holder: &Recorded, workload: Workload) -> Result<Trial, String> {
-    // The three controlled children stay alive until after both reads.
-    // Only the recording process and its descendants are reaped here.
-    let reaped = reaped_cpu_ns().map_err(|e| e.to_string())?;
     let mut pages = open_with(session, Some((workload, holder.id)))?;
     let (_, enabled) = inspect_enable(&mut pages, session)?;
     let [first, steady] = &session.children;
     let path = first.path.join(REPORT);
-    let mut samples = sample(&mut pages, &path, workload)?;
+    let (mut samples, listings) = sample(&mut pages, &path, workload)?;
+    // The three controlled children stay alive until after both reads, and the last run of ps
+    // has ended. Only the recording process and its descendants are reaped here.
+    let reaped = reaped_cpu_ns().map_err(|e| e.to_string())?;
     pages.context.update(live_launch::history_quit)?;
     drop(pages);
     let lifetime = reaped_cpu_ns()
@@ -65,6 +65,7 @@ fn record(session: &Session<'_>, holder: &Recorded, workload: Workload) -> Resul
             .map_err(|_| "too many missing network queries")?,
         builder,
         workload,
+        listings: &listings,
     };
     let mut report = measure(&mut samples, &ticks, totals)?;
     let last = ticks.last().ok_or("missing submissions")?.number;
@@ -94,7 +95,11 @@ fn record(session: &Session<'_>, holder: &Recorded, workload: Workload) -> Resul
     })
 }
 
-fn sample(pages: &mut Pages, path: &Path, workload: Workload) -> Result<Vec<Sample>, String> {
+fn sample(
+    pages: &mut Pages,
+    path: &Path,
+    workload: Workload,
+) -> Result<(Vec<Sample>, Vec<ListingRead>), String> {
     let header = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
     let (parent, child) = header.trim().split_once(' ').ok_or("missing CPU meter")?;
     let pid = parent.parse::<u32>().map_err(|_| "invalid recorder")?;
@@ -104,6 +109,8 @@ fn sample(pages: &mut Pages, path: &Path, workload: Workload) -> Result<Vec<Samp
     )
     .map_err(|e| e.to_string())?;
     let mut samples = Vec::with_capacity(19_000);
+    let mut listings = Vec::new();
+    let mut listed_tick = None;
     for _ in 0..19_000 {
         let tick = pages.context.update(live_launch::history_tick);
         if pages.context.read(live_launch::collector_pid) != Some(pid) {
@@ -124,6 +131,10 @@ fn sample(pages: &mut Pages, path: &Path, workload: Workload) -> Result<Vec<Samp
             children: Children::Pending,
             cycles,
         });
+        // Once a tick keeps what the runs of ps add to the recorder's events small.
+        if listed_tick.replace(tick) != Some(tick) {
+            listings.extend(meter.listings().map_err(|e| e.to_string())?);
+        }
         if tick >= workload.ticks() {
             let losses = pages
                 .context
@@ -131,7 +142,7 @@ fn sample(pages: &mut Pages, path: &Path, workload: Workload) -> Result<Vec<Samp
             if losses != Some(0) {
                 return Err(format!("lost recorder readings: {losses:?}"));
             }
-            return Ok(samples);
+            return Ok((samples, listings));
         }
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -139,19 +150,21 @@ fn sample(pages: &mut Pages, path: &Path, workload: Workload) -> Result<Vec<Samp
 }
 
 fn children_at_cut(words: &mut std::str::SplitAsciiWhitespace<'_>) -> Result<Children, String> {
+    let cpu = |word: Option<&str>| {
+        word.and_then(|word| word.parse().ok())
+            .ok_or("invalid child CPU")
+    };
     match words.next() {
         Some("pending") => Ok(Children::Pending),
-        Some("live") => words
-            .next()
-            .ok_or("missing live child CPU")?
-            .parse()
-            .map(Children::AtLeast)
-            .map_err(|_| "invalid live child CPU".into()),
-        Some(value) => value
-            .parse()
-            .map(Children::Reaped)
-            .map_err(|_| "invalid child CPU".into()),
-        None => Err("missing child CPU".into()),
+        Some("live") => Ok(Children::Live {
+            pid: words
+                .next()
+                .and_then(|word| word.parse().ok())
+                .ok_or("invalid listing pid")?,
+            reaped: cpu(words.next())?,
+            listed: cpu(words.next())?,
+        }),
+        reaped => Ok(Children::Reaped(cpu(reaped)?)),
     }
 }
 
@@ -225,7 +238,7 @@ fn read_marks(path: &Path, workload: Workload) -> Result<(Vec<Mark>, bool), Stri
 fn measure(
     samples: &mut Vec<Sample>,
     ticks: &[Mark],
-    totals: budget::Totals,
+    totals: budget::Totals<'_>,
 ) -> Result<Value, String> {
     let workload = totals.workload;
     // Replace any overlapping poll with the two tighter reads made at the tracker cut.

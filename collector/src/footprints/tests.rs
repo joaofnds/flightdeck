@@ -206,7 +206,11 @@ fn a_second_listing_updates_only_the_process_seen_before_it() {
     assert_eq!(mac.footprints.live_ns(), 410_000_000);
     assert!(matches!(
         crate::benchmark::children_at_cut(Some(&mac.footprints)).unwrap(),
-        crate::benchmark::Children::AtLeast(cpu) if cpu >= 410_000_000
+        crate::benchmark::Children::Live {
+            pid: 3,
+            listed: 410_000_000,
+            ..
+        }
     ));
 }
 
@@ -252,22 +256,43 @@ fn a_delayed_sweep_cannot_claim_an_earlier_listing() {
 }
 
 #[test]
-fn the_cpu_trial_skips_cuts_until_the_listing_is_reaped() {
+fn the_cpu_trial_names_the_listing_until_it_is_reaped() {
     // A listing may already have spent CPU that is absent from the reaped total.
     let mut mac = Mac::new();
     mac.lists("9  1G\n");
     let swept = [refused(9)];
 
     mac.refresh(1, &swept).unwrap();
-    assert_eq!(
+    assert!(matches!(
         crate::benchmark::children_at_cut(Some(&mac.footprints)).unwrap(),
-        crate::benchmark::Children::Pending
-    );
+        crate::benchmark::Children::Live {
+            pid: 3,
+            listed: 0,
+            ..
+        }
+    ));
     mac.refresh(2, &swept).unwrap();
     assert!(matches!(
         crate::benchmark::children_at_cut(Some(&mac.footprints)).unwrap(),
         crate::benchmark::Children::Reaped(_)
     ));
+}
+
+#[test]
+fn the_cpu_trial_locates_nothing_while_a_stopped_listing_ends() {
+    // Goal: a listing told to stop is not named, since it can be reaped at any refresh.
+    // Method: let a listing run past its limit and cut before it ends.
+    let mut mac = Mac::new();
+    mac.prints("", None);
+    let swept = [refused(9)];
+    mac.refresh(0, &swept).unwrap();
+
+    assert_eq!(mac.refresh(10, &swept), Err(Error::TimedOut));
+
+    assert_eq!(
+        crate::benchmark::children_at_cut(Some(&mac.footprints)).unwrap(),
+        crate::benchmark::Children::Pending
+    );
 }
 
 #[test]
