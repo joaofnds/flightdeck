@@ -9,6 +9,9 @@ use super::{Interface, Interval, Owner, Reading, SOURCES_MAX};
 pub(super) struct Control(OwnedFd);
 
 pub(super) const PACKET_BYTES: usize = 65_536;
+const QUEUE_BYTES: i32 = 1_048_576;
+const MESSAGE_BYTES_MIN: i32 = 16;
+const _: () = assert!(QUEUE_BYTES % MESSAGE_BYTES_MIN == 0);
 const ADD_ALL_SRCS: u64 = 1002;
 const GET_UPDATE: u64 = 1007;
 const SUPPRESS_SRC_ADDED: u64 = 0x10_0000;
@@ -64,8 +67,6 @@ impl Control {
         const CTLIOCGINFO: u64 = 0xc064_4e03;
         const F_SETFD: i32 = 2;
         const FD_CLOEXEC: i32 = 1;
-        const SOL_SOCKET: i32 = 0xffff;
-        const SO_RCVBUF: i32 = 0x1002;
         let descriptor = unsafe { socket(AF_SYSTEM, SOCK_DGRAM, SYSPROTO_CONTROL) };
         if descriptor < 0 {
             return Err(io::Error::last_os_error());
@@ -91,13 +92,22 @@ impl Control {
             unit: 0,
             reserved: [0; 5],
         };
-        let room = 1_048_576;
-        if unsafe { connect(descriptor, &raw const address, 32) } != 0
-            || unsafe { setsockopt(descriptor, SOL_SOCKET, SO_RCVBUF, &raw const room, 4) } != 0
-        {
+        if unsafe { connect(descriptor, &raw const address, 32) } != 0 {
             return Err(io::Error::last_os_error());
         }
+        control.make_room()?;
         Ok(control)
+    }
+
+    fn make_room(&self) -> io::Result<()> {
+        const SOL_SOCKET: i32 = 0xffff;
+        const SO_RCVBUF: i32 = 0x1002;
+        let room = QUEUE_BYTES;
+        let descriptor = self.0.as_raw_fd();
+        if unsafe { setsockopt(descriptor, SOL_SOCKET, SO_RCVBUF, &raw const room, 4) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
     }
 
     pub(super) fn read(&self, packet: &mut [u8], readings: &mut Vec<Reading>) -> io::Result<()> {
@@ -133,7 +143,8 @@ impl Control {
         mut readings: Option<&mut Vec<Reading>>,
     ) -> io::Result<bool> {
         // The control enqueues the reply inside send. Never block a recording tick on it.
-        for _packet in 0..1024 {
+        // Two messages of every socket closed since the last query stand before the reply.
+        for _packet in 0..QUEUE_BYTES / MESSAGE_BYTES_MIN {
             let length = unsafe {
                 recv(
                     self.0.as_raw_fd(),
@@ -297,13 +308,18 @@ mod tests {
     use super::super::Network;
     use super::{Control, Interface, messages};
 
+    /// A subscription every query fails on, since it is not a socket.
+    fn broken() -> Control {
+        Control(std::fs::File::open("/dev/null").unwrap().into())
+    }
+
     #[test]
     fn a_failed_query_erases_the_previous_completion_time() {
         // Goal: a new subscription cannot claim bytes from the gap.
-        // Method: send the query to a file descriptor that is not a socket.
+        // Method: break the subscription the query goes to.
         let mut network = Network::new();
         network.query_finished(100);
-        network.control = Some(Control(std::fs::File::open("/dev/null").unwrap().into()));
+        network.control = Some(broken());
         network.read(2);
         assert!(network.control.is_none());
         network.query_finished(300);
@@ -311,9 +327,32 @@ mod tests {
     }
 
     #[test]
+    fn a_reply_behind_many_closed_sockets_still_counts() {
+        // Goal: a busy second of short connections loses no reading.
+        // Method: queue the removal of 1,500 sockets before the acknowledgement.
+        let (source, peer) = std::os::unix::net::UnixDatagram::pair().unwrap();
+        let network = Control(source.into());
+        network.make_room().unwrap();
+        let mut removed = [0; 24];
+        removed[8..12].copy_from_slice(&super::SRC_REMOVED.to_ne_bytes());
+        removed[12] = 24;
+        for _socket in 0..1500 {
+            assert_eq!(peer.send(&removed).unwrap(), removed.len());
+        }
+        let mut reply = [0; 16];
+        reply[..8].copy_from_slice(&super::QUERY.to_ne_bytes());
+        reply[12] = 16;
+        assert_eq!(peer.send(&reply).unwrap(), reply.len());
+
+        let more = network.receive(super::QUERY, &mut vec![0; super::PACKET_BYTES], None);
+
+        assert!(!more.unwrap());
+    }
+
+    #[test]
     fn only_a_complete_reply_counts_toward_the_recording_workload() {
-        // Acknowledge one query with no updates, then withhold the second
-        // reply. Neither the failure nor its retry delay may reuse tick one.
+        // Acknowledge one query with no updates, then withhold the second reply and break the
+        // third. Neither a failure nor the wait after two may reuse tick one.
         let (source, peer) = std::os::unix::net::UnixDatagram::pair().unwrap();
         let mut network = Network::new();
         network.control = Some(Control(source.into()));
@@ -327,8 +366,45 @@ mod tests {
         assert!(!Network::completed_at(None, 1));
         network.read(2);
         assert!(!Network::completed_at(Some(&network), 2));
+        network.control = Some(broken());
         network.read(3);
+        network.read(4);
         assert!(!Network::completed_at(Some(&network), 3));
+        assert!(!Network::completed_at(Some(&network), 4));
+    }
+
+    #[test]
+    fn a_lost_query_costs_one_tick_and_a_second_one_soon_after_a_minute() {
+        // Goal: one burst of closed sockets does not cost a minute of readings, and a source that
+        // keeps failing is not subscribed to at every tick.
+        // Method: break the subscription at two ticks in a row, and read until one is open again.
+        let mut network = Network::new();
+        network.control = Some(broken());
+        network.read(5);
+
+        network.control = Some(broken());
+        network.read(6);
+        let again = (7..=130).find(|&tick| {
+            network.read(tick);
+            Network::completed_at(Some(&network), tick)
+        });
+
+        assert_eq!(again, Some(66));
+    }
+
+    #[test]
+    fn a_query_lost_long_after_another_costs_one_tick() {
+        // Goal: a loss counts against the source only for a while.
+        // Method: break the subscription at two ticks a minute apart, and read at the next.
+        let mut network = Network::new();
+        for tick in [5, 65] {
+            network.control = Some(broken());
+            network.read(tick);
+        }
+
+        network.read(66);
+
+        assert!(Network::completed_at(Some(&network), 66));
     }
 
     fn packet(provider: u32) -> Vec<u8> {

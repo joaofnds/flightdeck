@@ -552,7 +552,9 @@ The [collector](recording-research.md#c5-process-network-bytes) reads TCP and UD
 counters just after taking the tick's timestamps. It joins them to process rows after
 the sweep. The report charges both steps to `process network` and encoding to appending
 and sealing. A failed query clears the baseline and closes the subscription. The
-collector tries again after 60 ticks. The rest of the recording continues.
+collector subscribes again at the next tick, or after 60 ticks where a query failed in the minute
+before, so one second with more closed sockets than macOS holds for a reader costs that second and
+the next. The rest of the recording continues.
 
 Without root, about a third of processes, those of other users such as `launchd` and
 `WindowServer`, refuse `proc_pid_rusage`. Their starts and exits still arrive through kqueue

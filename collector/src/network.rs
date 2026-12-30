@@ -11,18 +11,38 @@ mod control;
 mod tests;
 
 const SOURCES_MAX: usize = 16_384;
+/// How long a source that keeps failing is left alone.
 const RETRY_TICKS: u64 = 60;
 
 pub struct Network {
     control: Option<control::Control>,
     #[cfg(any(test, feature = "incident-probe"))]
     completed: Option<u64>,
-    retry: u64,
+    retry: Retry,
     interval: Interval,
     previous: Vec<Reading>,
     current: Vec<Reading>,
     rows: Vec<(Owner, u32)>,
     packet: Vec<u8>,
+}
+
+/// When to subscribe again after a loss. One is often a second's burst of closed sockets, so the
+/// next tick tries again. A loss soon after another costs a wait, so a source that keeps failing is
+/// tried twice a minute.
+#[derive(Default)]
+struct Retry {
+    lost: Option<u64>,
+    due: u64,
+}
+
+impl Retry {
+    fn lose(&mut self, tick: u64) {
+        let soon = self
+            .lost
+            .is_some_and(|lost| tick.saturating_sub(lost) < RETRY_TICKS);
+        self.due = tick.saturating_add(if soon { RETRY_TICKS } else { 1 });
+        self.lost = Some(tick);
+    }
 }
 
 /// Query completion times on the same continuous clock as the kernel descriptors.
@@ -65,7 +85,7 @@ impl Network {
             control: None,
             #[cfg(any(test, feature = "incident-probe"))]
             completed: None,
-            retry: 0,
+            retry: Retry::default(),
             interval: Interval::default(),
             previous: Vec::with_capacity(SOURCES_MAX),
             current: Vec::with_capacity(SOURCES_MAX),
@@ -78,7 +98,7 @@ impl Network {
     /// subscription must establish a new baseline even if the kernel reuses a reference.
     pub fn read(&mut self, tick: u64) {
         assert!(self.current.is_empty());
-        if tick < self.retry {
+        if tick < self.retry.due {
             return;
         }
         if let Err(error) = self.read_sources() {
@@ -86,7 +106,7 @@ impl Network {
             self.previous.clear();
             self.current.clear();
             self.control = None;
-            self.retry = tick.saturating_add(RETRY_TICKS);
+            self.retry.lose(tick);
             diagnostics::error(format_args!(
                 "collector: process network unavailable: {:?}, errno {:?}",
                 error.kind(),
