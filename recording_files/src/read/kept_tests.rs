@@ -227,6 +227,30 @@ fn a_page_that_asks_less_opens_no_file() {
     }
 }
 
+#[test]
+fn a_reader_that_starts_from_another_opens_no_file_it_kept() {
+    // Goal: the page read as the pointer comes to its tab takes what the shown page read, which
+    // the shown page then still has.
+    // Method: draw a page, have a second reader start from the first and draw the page too, then
+    // draw it with the first again, and count the files each opened.
+    let scratch = Scratch::new("kept-start");
+    let path = recording_path(&scratch.0);
+    recorded(&path);
+    let page = [apps(&[CPU, MEMORY]), programs(0)];
+    for level in LEVELS {
+        let mut shown = Reader::new();
+        let (drawn, _) = told_page(&mut shown, &path, (WIRED, &page), (level, HOUR));
+
+        let mut ahead = Reader::starting_from(&shown);
+        let (first, opened) = told_page(&mut ahead, &path, (WIRED, &page), (level, HOUR));
+        let (again, opened_again) = told_page(&mut shown, &path, (WIRED, &page), (level, HOUR));
+
+        assert_eq!(first, drawn);
+        assert_eq!(again, drawn);
+        assert_eq!((opened, opened_again), (0, 0), "{level:?}");
+    }
+}
+
 /// The questions pages ask together, one page's in each.
 fn pages() -> Vec<Vec<Question>> {
     let [steady, surge] = bundles();

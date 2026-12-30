@@ -1381,6 +1381,17 @@ impl Reader {
         }
     }
 
+    /// A reader that starts with what `other` keeps of the open and the sealed files, such as for
+    /// the page the user is about to turn to, which asks mostly what the page they look at does.
+    #[must_use]
+    pub fn starting_from(other: &Self) -> Self {
+        Self {
+            summarized: other.summarized.clone(),
+            evidence: other.evidence.clone(),
+            ..Self::sharing(&other.opens)
+        }
+    }
+
     /// Cancel reads when the last strong reference to this owner drops.
     /// A file already being decoded can finish. Reads return an interrupted
     /// error until a new owner is set. By default a reader has no owner.

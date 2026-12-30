@@ -38,10 +38,15 @@ impl Readers {
         }
     }
 
-    /// The readers of another page of the same recording, which share what these decoded of the
-    /// open files and no other file.
+    /// The readers of another page of the same recording, which start with what these keep.
     pub(super) fn apart(&self) -> Self {
-        Self::sharing(&self.seconds.opens)
+        Self {
+            levels: self.levels.apart(),
+            seconds: self.seconds.apart(),
+            newest: self.newest.apart(),
+            owners: self.owners.apart(),
+            list: self.list.apart(),
+        }
     }
 
     /// The readers for the next read, which leaves these empty until it ends.
@@ -115,6 +120,16 @@ impl Cache {
         }
     }
 
+    /// The same readings' cache for another page, which starts with what this one keeps, or with
+    /// what was decoded of the open files alone while a read has its reader.
+    fn apart(&self) -> Self {
+        let reader = self.reader.as_deref().map(Reader::starting_from);
+        Self {
+            reader: reader.map(Box::new),
+            ..Self::sharing(&self.opens)
+        }
+    }
+
     fn beside(&self) -> Reader {
         Reader::sharing(&self.opens)
     }
@@ -155,6 +170,10 @@ pub(super) struct LevelCaches([Cache; Level::ALL.len()]);
 impl LevelCaches {
     fn sharing(opens: &OpenFilesDecoded) -> Self {
         Self(Level::ALL.map(|_| Cache::sharing(opens)))
+    }
+
+    fn apart(&self) -> Self {
+        Self(self.0.each_ref().map(Cache::apart))
     }
 
     fn lend(&mut self) -> Self {

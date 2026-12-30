@@ -1681,6 +1681,31 @@ fn a_dashboard_reuses_its_sealed_minutes_after_layout_and_scroll() {
 }
 
 #[test]
+fn a_page_read_ahead_takes_the_files_of_the_page_shown_from_memory() {
+    // Goal: a page is there as its tab is pressed though the pointer came to it a moment before.
+    // Method: read an hour of sealed minutes over a plot 100 points wide, which draws spans, have
+    // another page's readers start from those of the first, and count the files each opened.
+    let path = recording_each_minute_sealed("files-chart-ahead", 20);
+    let hour_read = |chart: &mut FilesChart| {
+        chart.window.plot_points = 100;
+        let hour = Laid::Newest(Range::minutes(60));
+        let read = chart.read(hour, wall_second(MORNING + 19 * 60), &newest_chosen());
+        assert_eq!(read, Ok(true));
+        assert_eq!(chart.points.level(), Level::Minute);
+        chart.readers.levels.files_read()
+    };
+    let mut shown = chart_saved(path.clone());
+    let mut ahead = chart_saved(path);
+
+    let opened = hour_read(&mut shown);
+    ahead.page = shown.page.following();
+    ahead.readers = shown.readers.apart();
+
+    assert_eq!((opened, hour_read(&mut ahead)), (20, 0));
+    assert_eq!(whole_mac_drawn(&ahead), whole_mac_drawn(&shown));
+}
+
+#[test]
 fn a_read_for_the_charts_a_frame_drew_is_the_read_for_a_frame_that_draws_some_of_them() {
     // Goal: a frame that draws only some of the charts the last read was for, as one does once a
     // scroll takes charts out of view, asks for no read, since each chart it draws holds its
