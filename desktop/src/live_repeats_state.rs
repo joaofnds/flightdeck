@@ -389,8 +389,8 @@ impl LiveDashboard {
 
     /// Gives a color to each App named beside a time that has none yet.
     fn repeats_color(&self) {
-        let (Some(counted), Some(colors)) = (&self.board.repeats.counted, self.files_app_colors())
-        else {
+        let counted = self.board.repeats.counted.as_ref();
+        let (Some(counted), Some(colors)) = (counted, self.files_app_colors_own()) else {
             return;
         };
         let repeats = counted.week.as_ref().unwrap_or(&counted.day);
