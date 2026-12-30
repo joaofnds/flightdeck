@@ -355,7 +355,7 @@ fn sentence<const PARTS: usize>(said: [Option<String>; PARTS]) -> Vec<String> {
 fn quiet(processor: &[LineStretch], range: &Range<u64>) -> Vec<Happening> {
     let rested = processor.iter().map(|read| LineStretch {
         value: if read.value < QUIET_PERCENT { 1.0 } else { 0.0 },
-        seconds: read.seconds.clone(),
+        ..read.clone()
     });
     let rested: Vec<_> = rested.collect();
     let stretches = stretches(&rested, range, QUIET).into_iter();

@@ -4,13 +4,14 @@
 use std::sync::Arc;
 
 use num_traits::ToPrimitive;
+use recording_files::lines::Line;
 
+use super::board_ends::range_ends;
 use super::{BoardAlone, ChosenBy, LiveDashboard, Page, shown_of};
 use crate::data::Panel;
 use crate::live_graph_readings::MacReading;
 use crate::live_graphs::Graph;
-use crate::live_projection::BoardTable;
-use crate::live_projection::files_projection::files_points_mean;
+use crate::live_projection::{BoardTable, LineRanged, RangeRead};
 
 /// What the page read of the second the user holds.
 #[derive(PartialEq)]
@@ -112,10 +113,21 @@ impl LiveDashboard {
     /// The mean over the range the charts show of what the whole Mac read of the part `graph`
     /// splits, in the graph's unit.
     pub(crate) fn files_board_whole_range(&self, graph: &Graph) -> Option<f32> {
+        let whole = whole_of(graph)?;
+        in_units(whole, self.files_board_line_range(whole.line)?.mean)
+    }
+
+    /// What the recording holds of the whole Mac's `line` over the range the charts show, as its
+    /// files give it, over the same seconds the table counts its Apps over.
+    pub(crate) fn files_board_line_range(&self, line: Line) -> Option<LineRanged> {
         let chart = self.files_chart_shown()?;
-        let whole = whole_of(graph).filter(|whole| chart.points.lines().contains(&whole.line))?;
-        let mean = files_points_mean(&chart.points, &chart.panels_seconds, whole.line)?;
-        in_units(whole, mean)
+        let shown = &chart.panels_seconds;
+        let read = RangeRead {
+            points: &chart.points,
+            shown,
+            ends: &range_ends((&chart.points, chart.newest_wall_ns), shown, &chart.ends),
+        };
+        read.line(line)
     }
 
     /// What line `name` of the board's chart `id` reads at the second the page shows alone. None

@@ -31,6 +31,11 @@ pub struct Panel {
     /// with none holds a maximum by its second alone.
     #[serde(skip)]
     pub places: Option<Arc<[Peak]>>,
+    /// How many seconds of those each reading stands for the recording holds, fewer than all where
+    /// the Mac slept or the recorder did not run. None where each reading is one second's, and on a
+    /// chart of states.
+    #[serde(skip)]
+    pub recorded: Option<Arc<[u64]>>,
     /// Where the panel's readings are thinned, before which they stand further apart.
     #[serde(skip)]
     pub thinning: Option<Thinning>,

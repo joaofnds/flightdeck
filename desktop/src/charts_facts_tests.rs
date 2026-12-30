@@ -1,8 +1,11 @@
 use gpui::px;
 
-use super::{Highest, LineFacts, line_facts, line_highs, line_mean, line_stretches, share};
+use super::{
+    Highest, LineFacts, line_facts, line_highs, line_mean, line_reads, line_seconds_over,
+    line_stretches, share,
+};
 use crate::charts::TimeWindow;
-use crate::data::{LineReach, Panel, Peak};
+use crate::data::{LineReach, Panel, Peak, Thinning};
 
 /// A second every span starts on.
 const FIRST: u64 = 3600;
@@ -50,6 +53,29 @@ fn a_line_comes_to_the_mean_of_what_was_read_and_not_of_what_was_missed() {
             seconds_read: 3,
         }
     );
+}
+
+#[test]
+fn a_point_counts_for_the_seconds_the_recording_holds_of_it() {
+    // Goal: a Mac that slept through most of a long span does not have the seconds it was awake
+    // count for all of it. Method: read 1 and 7 over two spans of ten seconds, the recording
+    // holding all of the first and two seconds of the second.
+    let mut panel = chart(&[(0, Some(1.0)), (10, Some(7.0))]);
+    panel.thinning = Some(Thinning {
+        detail_first: FIRST + 20,
+        seconds: 10,
+    });
+    panel.recorded = Some(vec![10, 2].into());
+
+    assert_eq!(line_mean(&panel, 0), Some(2.0));
+    let facts = line_facts(&panel, 0, px(WIDE));
+    assert_eq!((facts.mean, facts.seconds_read), (Some(2.0), 12));
+    assert_eq!(line_seconds_over(&panel, 0, 7.0), 2);
+    let recorded = line_reads(&panel, 0)
+        .iter()
+        .map(|read| read.recorded)
+        .collect::<Vec<_>>();
+    assert_eq!(recorded, [10, 2]);
 }
 
 #[test]

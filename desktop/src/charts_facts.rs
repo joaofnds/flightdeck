@@ -9,8 +9,8 @@ use super::{ClockedReadings, Panel, panel_clock, span_mean_f32, span_seconds_f64
 /// What one line of a chart comes to over the chart's window.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct LineFacts {
-    /// The mean of its readings, each counted for the seconds it covers, none where the window
-    /// holds none.
+    /// The mean of its readings, each counted for the seconds of it that the recording holds, none
+    /// where the window holds none.
     pub(crate) mean: Option<f32>,
     /// The highest point the chart draws whole, none where it draws none.
     pub(crate) highest: Option<Highest>,
@@ -58,9 +58,9 @@ pub(crate) fn line_facts(panel: &Panel, line: usize, width: Pixels) -> LineFacts
     let mut points = Drawn::new(clock.span_seconds(width), window);
     let mut seconds_read = 0;
     for reading in line_readings(panel, line) {
-        seconds_read += reading.seconds;
+        seconds_read += reading.recorded;
         if let Some(used) = reading.used() {
-            mean.add(used, reading.seconds);
+            mean.add(used, reading.recorded);
         }
         let Some(value) = reading.value else {
             continue;
@@ -105,17 +105,38 @@ pub(crate) fn line_mean(panel: &Panel, line: usize) -> Option<f32> {
     let mut mean = Mean::default();
     for reading in line_readings(panel, line) {
         if let Some(used) = reading.used() {
-            mean.add(used, reading.seconds);
+            mean.add(used, reading.recorded);
         }
     }
     mean.value()
+}
+
+/// How many seconds the recording holds of the readings of line `line` of `panel` that are at
+/// least `least`.
+pub(crate) fn line_seconds_over(panel: &Panel, line: usize, least: f32) -> u64 {
+    let readings = line_readings(panel, line);
+    let over = readings.filter(|reading| reading.value.is_some_and(|value| value >= least));
+    over.map(|reading| reading.recorded).sum()
 }
 
 /// A stretch of time over which a line has one value.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct LineStretch {
     pub(crate) seconds: std::ops::Range<u64>,
+    /// How many of `seconds` the recording holds, of which `value` is the mean.
+    pub(crate) recorded: u64,
     pub(crate) value: f32,
+}
+
+impl LineStretch {
+    /// One that the recording holds every second of.
+    pub(crate) fn whole(seconds: std::ops::Range<u64>, value: f32) -> Self {
+        Self {
+            recorded: seconds.end - seconds.start,
+            seconds,
+            value,
+        }
+    }
 }
 
 /// Every reading of line `line` of `panel` in the chart's window, each over the seconds of it that
@@ -124,6 +145,7 @@ pub(crate) fn line_reads(panel: &Panel, line: usize) -> Vec<LineStretch> {
     let reads = line_readings(panel, line).filter_map(|reading| {
         Some(LineStretch {
             seconds: reading.first..reading.first + reading.seconds,
+            recorded: reading.recorded,
             value: reading.value?,
         })
     });
@@ -153,7 +175,7 @@ pub(crate) fn line_highs(panel: &Panel, line: usize) -> Vec<LineStretch> {
             // The window cuts the reading's seconds, and the highest is among those it leaves out.
             (covered, own_value)
         };
-        Some(LineStretch { seconds, value })
+        Some(LineStretch::whole(seconds, value))
     });
     highs.collect()
 }
@@ -167,10 +189,8 @@ pub(super) fn line_stretches(panel: &Panel, line: usize, width: Pixels) -> Vec<L
     };
 
     if let Some(stretches) = condensed(panel, line, width) {
-        let whole = stretches.into_iter().map(|stretch| LineStretch {
-            seconds: stretch.covered,
-            value: stretch.value,
-        });
+        let stretches = stretches.into_iter();
+        let whole = stretches.map(|stretch| LineStretch::whole(stretch.covered, stretch.value));
         return whole.collect();
     }
 
@@ -206,12 +226,8 @@ pub(super) fn line_stretches(panel: &Panel, line: usize, width: Pixels) -> Vec<L
     }
 
     let stretches = stretches.into_iter();
-    let stretches = stretches.filter_map(|(_, seconds, mean)| {
-        Some(LineStretch {
-            seconds,
-            value: mean.value()?,
-        })
-    });
+    let stretches =
+        stretches.filter_map(|(_, seconds, mean)| Some(LineStretch::whole(seconds, mean.value()?)));
     stretches.collect()
 }
 
@@ -224,6 +240,8 @@ struct LineReading {
     /// The first of the seconds it covers.
     first: u64,
     seconds: u64,
+    /// How many of those seconds the recording holds.
+    recorded: u64,
     /// None where the line was read idle, which has no value, and where the process it draws alone
     /// was not running or gave it nothing.
     value: Option<f32>,
@@ -257,6 +275,7 @@ fn line_readings(panel: &Panel, line: usize) -> impl Iterator<Item = LineReading
         let window = readings.clock.window;
         let window = window.first..window.first + window.span;
         let mut read_to = window.start;
+        let recorded = panel.recorded.as_deref();
         let values = line.values.iter().enumerate();
         values.filter_map(move |(index, value)| {
             let (second, covered) = readings.at(index)?;
@@ -269,11 +288,14 @@ fn line_readings(panel: &Panel, line: usize) -> impl Iterator<Item = LineReading
                 return None;
             }
             read_to = end;
+            let seconds = end - start;
             Some(LineReading {
                 index,
                 second,
                 first: start,
-                seconds: end - start,
+                seconds,
+                // Two runs can both hold a second.
+                recorded: recorded.map_or(seconds, |recorded| recorded[index].min(seconds)),
                 value: value.map(f32::abs),
                 absent,
             })

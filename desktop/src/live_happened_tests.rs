@@ -12,10 +12,7 @@ const HOUR: Range<u64> = FIRST..FIRST + 3600;
 fn line(name: &str, value: impl Fn(u64) -> Option<f32>) -> Line {
     let reads = (0..360).filter_map(|place| {
         let start = FIRST + place * 10;
-        Some(LineStretch {
-            seconds: start..start + 10,
-            value: value(place / 6)?,
-        })
+        Some(LineStretch::whole(start..start + 10, value(place / 6)?))
     });
     Line {
         name: name.into(),
@@ -26,9 +23,9 @@ fn line(name: &str, value: impl Fn(u64) -> Option<f32>) -> Line {
 
 /// `line`, each reading of which rose by `over` for its last second.
 fn reaching(over: f32, line: Line) -> Line {
-    let highs = line.reads.iter().map(|read| LineStretch {
-        seconds: read.seconds.end - 1..read.seconds.end,
-        value: read.value + over,
+    let highs = line.reads.iter().map(|read| {
+        let end = read.seconds.end;
+        LineStretch::whole(end - 1..end, read.value + over)
     });
     Line {
         highs: highs.collect(),
@@ -188,14 +185,12 @@ fn a_peak_of_one_second_is_said_to_be_one() {
     // Method: a second at 800 MB/s among a minute of them at 200, in a range of two minutes.
     let reads = (0..120).map(|place| {
         let start = FIRST + place;
-        LineStretch {
-            seconds: start..start + 1,
-            value: match place {
-                50 => 800.0,
-                30..90 => 200.0,
-                _ => 0.0,
-            },
-        }
+        let value = match place {
+            50 => 800.0,
+            30..90 => 200.0,
+            _ => 0.0,
+        };
+        LineStretch::whole(start..start + 1, value)
     });
     let lines = Lines {
         disk: Line {
@@ -473,9 +468,9 @@ fn what_macos_said_of_the_memory_and_the_heat_is_told_with_what_they_read() {
     // Goal: a warning of macOS is in the list even where it lasted seconds, with the worst it
     // came to. Method: a warning of the memory for two minutes that turns critical, and a heat
     // pressure of ten seconds.
-    let heat_pressure = (0..360).map(|place| LineStretch {
-        seconds: FIRST + place * 10..FIRST + (place + 1) * 10,
-        value: if place == 60 { 1.0 } else { 0.0 },
+    let heat_pressure = (0..360).map(|place| {
+        let start = FIRST + place * 10;
+        LineStretch::whole(start..start + 10, if place == 60 { 1.0 } else { 0.0 })
     });
     let lines = Lines {
         memory: line("Whole Mac", during(40..42, 47.0, 46.0)),
@@ -548,9 +543,9 @@ fn a_mean_of_minutes_is_not_called_the_highest() {
     let spans = |of: f32, rest: f32| Line {
         name: String::new(),
         reads: (0..6)
-            .map(|place| LineStretch {
-                seconds: FIRST + place * 600..FIRST + (place + 1) * 600,
-                value: if place == 3 { of } else { rest },
+            .map(|place| {
+                let start = FIRST + place * 600;
+                LineStretch::whole(start..start + 600, if place == 3 { of } else { rest })
             })
             .collect(),
         highs: Vec::new(),
@@ -578,13 +573,14 @@ fn a_mean_of_minutes_is_not_called_the_highest() {
 fn minutes_whose_highest_second_is_known_say_how_far_the_line_went() {
     // Goal: a range of hours, whose readings each cover a minute, still says how fast the fans
     // went. Method: read an hour in means of a minute, each with its highest second.
-    let minute = |place: u64| LineStretch {
-        seconds: FIRST + place * 60..FIRST + (place + 1) * 60,
-        value: if (20..30).contains(&place) {
+    let minute = |place: u64| {
+        let start = FIRST + place * 60;
+        let speed = if (20..30).contains(&place) {
             5200.0
         } else {
             1350.0
-        },
+        };
+        LineStretch::whole(start..start + 60, speed)
     };
     let fans = Line {
         name: "Fans".into(),
@@ -623,17 +619,42 @@ fn a_stretch_keeps_its_words_while_the_range_follows_the_mac() {
 }
 
 #[test]
+fn work_in_a_span_the_recording_holds_little_of_is_not_told_as_long_as_the_span() {
+    // Goal: a Mac that worked for twenty seconds before it slept is not said to have worked hard
+    // for ten minutes. Method: read an hour in spans of ten minutes, one of them busy and recorded
+    // for twenty seconds, and then for all of it.
+    let app = |recorded: u64| {
+        let reads = (0..6).map(|place| {
+            let start = FIRST + place * 600;
+            let mut read = LineStretch::whole(start..start + 600, 0.0);
+            if place == 3 {
+                (read.value, read.recorded) = (80.0, recorded);
+            }
+            read
+        });
+        Lines {
+            processor_apps: vec![Line {
+                name: "Builder".into(),
+                reads: reads.collect(),
+                highs: Vec::new(),
+            }],
+            ..Lines::default()
+        }
+    };
+
+    assert_eq!(happened(&app(20), &HOUR), []);
+    assert_eq!(happened(&app(600), &HOUR)[0].title, "Builder worked hard");
+}
+
+#[test]
 fn a_range_read_in_spans_of_ten_minutes_still_says_what_happened() {
     // Goal: a week, which is read in long spans, tells its long stretches, and calls no mean of
     // minutes the highest. Method: read a day in spans of ten minutes, one App busy for three hours
     // of it but for ten minutes after the first.
-    let reads = (0..144).map(|place| LineStretch {
-        seconds: FIRST + place * 600..FIRST + (place + 1) * 600,
-        value: if (60..78).contains(&place) && place != 66 {
-            35.0
-        } else {
-            0.0
-        },
+    let reads = (0..144).map(|place| {
+        let start = FIRST + place * 600;
+        let busy = (60..78).contains(&place) && place != 66;
+        LineStretch::whole(start..start + 600, if busy { 35.0 } else { 0.0 })
     });
     let lines = Lines {
         processor_apps: vec![Line {

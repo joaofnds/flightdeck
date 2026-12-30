@@ -303,8 +303,9 @@ impl LiveDashboard {
         Some(named.key.clone())
     }
 
-    /// What each App used of `part` over the range, as the table says it. The chart draws no span
-    /// its range cuts, so its own means leave out what an App did at the ends.
+    /// What each App used of `part` over the range, as the table says it: none where the table does
+    /// not list them. The chart draws no span its range cuts, so its own means leave out what an
+    /// App did at the ends.
     pub(in super::super) fn flow_apps_ranged(&self, part: Part) -> BTreeMap<&AppKeyed, f32> {
         let read = part.column().zip(self.files_board_apps_range());
         let read = read.into_iter().flat_map(|(column, table)| {

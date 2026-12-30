@@ -14,9 +14,9 @@ pub(crate) mod files_projection;
 pub(crate) use files_projection::files_spans_over;
 pub use files_projection::{
     AppKeyed, BoardApp, BoardAsked, BoardLeaders, BoardRanks, BoardStarter, BoardStarters,
-    BoardTable, CHART_LINES_MAX, Opened, OwnersDrawn, PLOT_PIXELS, PROCESSES_MEASURE, REST_OF_MAC,
-    RangeRead, Shown, StackRoom, TableList, TableListed, app_display_name, app_known, app_measures,
-    app_name, apps_question, board_asks, board_leader, board_ranked, board_rankings,
+    BoardTable, CHART_LINES_MAX, LineRanged, Opened, OwnersDrawn, PLOT_PIXELS, PROCESSES_MEASURE,
+    REST_OF_MAC, RangeRead, Shown, StackRoom, TableList, TableListed, app_display_name, app_known,
+    app_measures, app_name, apps_question, board_asks, board_leader, board_ranked, board_rankings,
     files_point_index, files_point_seconds, measure_index, newest_end, owner_name, page_lines,
     page_panels, ranked_with_table, readout_lines, readout_summary, readout_summary_of,
 };
@@ -45,6 +45,7 @@ fn empty_panel(specification: &Specification) -> Result<Panel, String> {
         positions: Vec::new(),
         segments: Vec::new(),
         places: Some(Vec::new().into()),
+        recorded: None,
         selected_index: None,
     };
     // One second, which holds no reading, so a state chart draws as its timeline.
@@ -120,6 +121,8 @@ struct Coordinates {
     segments: Vec<u64>,
     /// The reading at each position, none where a position stands for a span of readings.
     places: Option<Arc<[Peak]>>,
+    /// The seconds the recording holds of the span at each position, none where each is a reading.
+    recorded: Option<Arc<[u64]>>,
     selected_index: Option<usize>,
 }
 
@@ -239,6 +242,7 @@ fn panel<O: Observations + ?Sized>(
         selected_index: coordinates.selected_index,
         window: Some(coordinates.window),
         places: coordinates.places.clone(),
+        recorded: coordinates.recorded.clone(),
         board: specification.board.clone(),
         thinning: Some(coordinates.thinning),
         reading_seconds: crate::charts::TICK_SECONDS,
@@ -263,6 +267,7 @@ fn panel_cut(reached: &Panel, places: &Range<usize>, coordinates: &Coordinates) 
         selected_index: coordinates.selected_index,
         window: Some(coordinates.window),
         places: coordinates.places.clone(),
+        recorded: coordinates.recorded.clone(),
         board: reached.board.clone(),
         thinning: Some(coordinates.thinning),
         reading_seconds: reached.reading_seconds,
@@ -457,6 +462,9 @@ fn timeline_cells_place(
         }
         places.into()
     });
+    // A cell shows the highest state of its seconds, which stands for all of them however few the
+    // recording holds.
+    panel.recorded = None;
     panel.positions = Some(timeline_cells_positions(cells.count)?);
     panel.segments = None;
     panel.selected_index = cells.selected;

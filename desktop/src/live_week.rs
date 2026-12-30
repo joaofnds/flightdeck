@@ -276,10 +276,7 @@ impl Week {
     /// What `read` gives of each hour, minute by minute.
     pub(crate) fn line(&self, read: impl Fn(&Hour) -> &Minutes) -> Vec<LineStretch> {
         let minutes = self.minutes().filter_map(|(at, hour, place)| {
-            Some(LineStretch {
-                seconds: at..at + MINUTE,
-                value: read(hour)[place]?,
-            })
+            Some(LineStretch::whole(at..at + MINUTE, read(hour)[place]?))
         });
         minutes.collect()
     }
@@ -328,9 +325,9 @@ impl Week {
                 let mut apps = hour.apps(did).iter();
                 let own = apps.find(|other| other.app == *app);
                 let minutes = minutes_read((*start, hour), self.seconds.clone());
-                reads.extend(minutes.map(|(at, place)| LineStretch {
-                    seconds: at..at + MINUTE,
-                    value: own.map_or(0.0, |own| own.read[place]),
+                reads.extend(minutes.map(|(at, place)| {
+                    let value = own.map_or(0.0, |own| own.read[place]);
+                    LineStretch::whole(at..at + MINUTE, value)
                 }));
             }
             tell(app, &reads);
@@ -346,9 +343,10 @@ impl Week {
         };
         // Which second of its minute was the highest goes unsaid, so each stands at the first.
         let reaching = |read: fn(&Hour) -> &Minutes, highest: fn(&Hour) -> &Minutes| {
-            let highs = self.line(highest).into_iter().map(|high| LineStretch {
-                seconds: high.seconds.start..high.seconds.start + 1,
-                ..high
+            let highs = self.line(highest).into_iter();
+            let highs = highs.map(|high| {
+                let first = high.seconds.start;
+                LineStretch::whole(first..first + 1, high.value)
             });
             Told {
                 highs: highs.collect(),

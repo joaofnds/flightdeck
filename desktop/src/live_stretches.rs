@@ -147,9 +147,8 @@ impl Bins {
             let Some((sum, covered)) = place.and_then(|place| sums.get_mut(place)) else {
                 continue;
             };
-            let seconds = read.seconds.end - read.seconds.start;
-            *sum += read.value * seconds_f32(seconds);
-            *covered += seconds;
+            *sum += read.value * seconds_f32(read.recorded);
+            *covered += read.recorded;
         }
         let means = sums
             .into_iter()
@@ -208,8 +207,8 @@ fn grown(reads: &[LineStretch], range: &Range<u64>) -> Vec<LineStretch> {
             lows.pop_front();
         }
         grown.push(LineStretch {
-            seconds: read.seconds.clone(),
             value: read.value - lows[0].value,
+            ..read.clone()
         });
     }
     grown
@@ -226,6 +225,7 @@ pub(crate) fn summed(left: &[LineStretch], right: &[LineStretch]) -> Vec<LineStr
         let other = others.next_if(|other| other.seconds == read.seconds)?;
         Some(LineStretch {
             seconds: read.seconds.clone(),
+            recorded: read.recorded.min(other.recorded),
             value: read.value + other.value,
         })
     });
@@ -247,9 +247,9 @@ pub(crate) fn covered(read: &LineStretch, seconds: &Range<u64>) -> u64 {
 pub(crate) fn mean(reads: &[LineStretch], seconds: &Range<u64>) -> Option<f32> {
     let (mut sum, mut read_seconds) = (0.0, 0);
     for read in within(reads, seconds) {
-        let covered = covered(read, seconds);
-        sum += read.value * seconds_f32(covered);
-        read_seconds += covered;
+        let read_of_it = covered(read, seconds).min(read.recorded);
+        sum += read.value * seconds_f32(read_of_it);
+        read_seconds += read_of_it;
     }
     (read_seconds > 0).then(|| sum / seconds_f32(read_seconds))
 }

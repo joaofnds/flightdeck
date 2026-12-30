@@ -159,8 +159,122 @@ fn a_second_an_app_that_did_little_of_the_range_ruled_says_so() {
 #[test]
 fn where_it_went_gives_an_app_what_the_table_beside_it_does() {
     // Goal: one App never reads two numbers on one page, so the reader need not ask which is
-    // right. Method: pick a range that begins and ends within the ten seconds its graphs read,
-    // with Alpha at work in both ends alone, and read the band and the row of Alpha.
+    // right. Method: read the band and the row of Alpha, which worked in both ends alone.
+    let page = page_with_alpha_at_the_ends("headless-flow-ends", 30);
+
+    let rows = page["board"]["apps"]["rows"].as_array().unwrap();
+    let row = rows.iter().find(|row| row["name"] == "Alpha").unwrap();
+    assert_eq!(row["CPU"], "0.11%");
+    assert!(shares(&page).contains(&("Alpha".into(), "0.11%".into())));
+}
+
+#[test]
+fn where_it_went_counts_the_whole_mac_over_the_seconds_it_counts_its_apps_over() {
+    // Goal: no App is said to have done more than the whole Mac did. Method: a Mac on which only
+    // Alpha worked, and only at both ends of the range.
+    let page = page_with_alpha_at_the_ends("headless-flow-ends-whole", 0);
+
+    let note = page["board"]["flow"]["note"].as_str().unwrap();
+    assert_eq!(shares(&page), [("Alpha".into(), "0.11%".into())]);
+    assert!(note.starts_with("average 0.11% from "), "{note}");
+}
+
+/// The pages of a Mac of two cores that recorded two minutes, in which Alpha used most of one and
+/// the network brought a megabyte a second, and then two seconds of every minute of an hour, in
+/// which it rested. Their graphs read ten seconds.
+fn pages_of_a_mac_that_slept(name: &str) -> Pages {
+    let mut stated = String::from("cpus 1 1\nsecond 6000\n");
+    let mut state = |begun: &str, second: u32, busy: u8| {
+        writeln!(stated, "{begun} {second}").unwrap();
+        stated.push_str(&cpu_stated(0, 0));
+        stated.push_str(&cpu_stated(1, busy));
+        write!(
+            stated,
+            "reading interface_received_bytes {}\nreading interface_sent_bytes 0\n\
+             process 100 alpha /Applications/Alpha.app\nusage user_ns {busy}0000000\n",
+            if busy > 0 { 1_000_000 } else { 0 }
+        )
+        .unwrap();
+    };
+    for second in 6_001..6_120 {
+        state("second", second, 90);
+    }
+    for woke in (6_180..9_720).step_by(60) {
+        state("wake", woke, 0);
+        state("second", woke + 1, 0);
+    }
+    let recording = recording_path(name);
+    recording_files::stated::write(&stated, &recording).unwrap();
+    Pages::open(&recording).unwrap()
+}
+
+#[test]
+fn where_it_went_gives_the_whole_mac_and_its_apps_the_same_seconds_of_a_mac_that_slept() {
+    // Goal: no App is said to have done more than the whole Mac did over a night. Method: read the
+    // work of Alpha, which did all there was, in a range whose graphs read more spans at rest than
+    // at work, each of which holds a second or two.
+    let mut pages = pages_of_a_mac_that_slept("headless-flow-slept");
+    result(&mut pages, "navigate apps-dashboard");
+    result(&mut pages, "range 120");
+
+    let page = result(&mut pages, "page");
+
+    let note = page["board"]["flow"]["note"].as_str().unwrap();
+    // 119 seconds of 90% of one of two cores, over those and 59 at rest, are 30%.
+    assert_eq!(shares(&page), [("Alpha".into(), "30%".into())]);
+    assert!(note.starts_with("average 30%"), "{note}");
+}
+
+#[test]
+fn the_simple_page_adds_up_what_a_mac_that_slept_received_while_it_was_awake() {
+    // Goal: the megabytes a range received are those the recording holds. Method: receive one in
+    // each of 119 seconds, and rest for two seconds of every minute of an hour.
+    let mut pages = pages_of_a_mac_that_slept("headless-simple-slept");
+    result(&mut pages, "navigate simple");
+    result(&mut pages, "part network");
+    result(&mut pages, "range 120");
+
+    let page = result(&mut pages, "page");
+
+    let headline = page["board"]["simple"]["headline"].as_str().unwrap();
+    assert!(
+        headline.starts_with("This Mac received 119 MB"),
+        "{headline}"
+    );
+}
+
+#[test]
+fn a_warning_of_macos_just_before_the_mac_slept_is_told() {
+    // Goal: a warning counts for the time its cell covers, however little of that the recording
+    // holds. Method: read two seconds of every minute of an hour, at warning in one minute.
+    let mut stated = String::from("cpus 1 1\nsecond 6000\nreading memory_pressure 0\n");
+    for woke in (6_060..9_600).step_by(60) {
+        let pressure = u8::from(woke == 7_800);
+        for (begun, second) in [("wake", woke), ("second", woke + 1)] {
+            writeln!(
+                stated,
+                "{begun} {second}\nreading memory_pressure {pressure}"
+            )
+            .unwrap();
+        }
+    }
+    let recording = recording_path("headless-warning-slept");
+    recording_files::stated::write(&stated, &recording).unwrap();
+    let mut pages = Pages::open(&recording).unwrap();
+    result(&mut pages, "navigate everything");
+    result(&mut pages, "range 120");
+
+    let page = result(&mut pages, "page");
+
+    let told = page["board"]["happened"].as_array().unwrap();
+    let titles: Vec<_> = told.iter().map(|told| &told["title"]).collect();
+    assert_eq!(titles, ["Memory pressure rose to warning"]);
+}
+
+/// The page of Apps over a range that begins and ends within the ten seconds its graphs read, on a
+/// Mac of two cores. Alpha used most of one in five seconds at each end and nothing between, and
+/// `busy` percent of the other worked throughout.
+fn page_with_alpha_at_the_ends(name: &str, busy: u8) -> Value {
     let mut stated = String::from("cpus 1 1\nsecond 6000\n");
     for second in 6_001..10_000 {
         let used = if (6_005..6_010).contains(&second) || (9_990..9_995).contains(&second) {
@@ -169,17 +283,16 @@ fn where_it_went_gives_an_app_what_the_table_beside_it_does() {
             0
         };
         writeln!(stated, "second {second}").unwrap();
-        for (cpu, busy) in [(0, 30), (1, used)] {
+        for (cpu, busy) in [(0, busy), (1, used)] {
             stated.push_str(&cpu_stated(cpu, busy));
         }
         write!(
             stated,
-            "process 100 alpha /Applications/Alpha.app\nusage user_ns {used}0000000\n\
-             process 200 beta /Applications/Beta.app\nusage user_ns 200000000\n"
+            "process 100 alpha /Applications/Alpha.app\nusage user_ns {used}0000000\n"
         )
         .unwrap();
     }
-    let recording = recording_path("headless-flow-ends");
+    let recording = recording_path(name);
     recording_files::stated::write(&stated, &recording).unwrap();
     let mut pages = Pages::open(&recording).unwrap();
     result(&mut pages, "navigate apps-dashboard");
@@ -187,16 +300,10 @@ fn where_it_went_gives_an_app_what_the_table_beside_it_does() {
     result(&mut pages, "drag-range board-memory 6005 9994");
 
     let page = result(&mut pages, "page");
-
-    let rows = page["board"]["apps"]["rows"].as_array().unwrap();
-    let row = rows.iter().find(|row| row["name"] == "Alpha").unwrap();
-    let bands = shares(&page);
-    let band = bands.iter().find(|(name, _)| name == "Alpha").unwrap();
+    // Ten seconds of 90% of one of two cores, over 3,990, are 0.11%.
     assert_eq!(
         (&page["first_second"], &page["last_second"]),
         (&json!(6_005), &json!(9_994))
     );
-    // Ten seconds of 90% of one of two cores, over 3,990.
-    assert_eq!(row["CPU"], "0.11%");
-    assert_eq!(band.1, "0.11%");
+    page
 }

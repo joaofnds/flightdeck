@@ -75,7 +75,9 @@ pub(super) fn fills(panel: &Panel, levels: &[CoreLevel], strip: Strip) -> Vec<Fi
     for core in 0..panel.lines.len() {
         let row = core_bounds(plot, levels, core);
         let mut before = Pixels::MIN;
-        for LineStretch { seconds, value } in line_stretches(panel, core, width_of(window, strip)) {
+        for LineStretch { seconds, value, .. } in
+            line_stretches(panel, core, width_of(window, strip))
+        {
             let end = strip.x(seconds.end);
             let left = widened_start(strip.x(seconds.start), end, before);
             before = end;

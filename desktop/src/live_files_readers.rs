@@ -19,6 +19,9 @@ pub(super) struct Readers {
     /// Ranks whom the board's graphs that ask for themselves draw apart, over longer spans than
     /// the charts' own readers keep.
     pub(super) owners: Cache,
+    /// Reads the spans the range begins and ends in, whose files a ranking of the range would
+    /// otherwise have to read again.
+    pub(super) ends: Cache,
     /// Lists every process of the range, which takes the longest, so it can end before the others.
     pub(super) list: Cache,
 }
@@ -34,6 +37,7 @@ impl Readers {
             seconds: Cache::sharing(opens),
             newest: Cache::sharing(opens),
             owners: Cache::sharing(opens),
+            ends: Cache::sharing(opens),
             list: Cache::sharing(opens),
         }
     }
@@ -45,6 +49,7 @@ impl Readers {
             seconds: self.seconds.apart(),
             newest: self.newest.apart(),
             owners: self.owners.apart(),
+            ends: self.ends.apart(),
             list: self.list.apart(),
         }
     }
@@ -56,6 +61,7 @@ impl Readers {
             seconds: self.seconds.lend(),
             newest: self.newest.lend(),
             owners: self.owners.lend(),
+            ends: self.ends.lend(),
             list: self.list.lend(),
         }
     }
@@ -65,6 +71,7 @@ impl Readers {
         self.seconds.owned_by(owner.clone());
         self.newest.owned_by(owner.clone());
         self.owners.owned_by(owner.clone());
+        self.ends.owned_by(owner.clone());
         self.list.owned_by(owner);
     }
 
@@ -78,12 +85,19 @@ impl Readers {
         self.seconds.discard_open_parts();
         self.newest.discard_open_parts();
         self.owners.discard_open_parts();
+        self.ends.discard_open_parts();
         self.list.discard_open_parts();
     }
 
     #[cfg(test)]
     pub(super) fn files_read(&self) -> u64 {
-        let caches = [&self.seconds, &self.newest, &self.owners, &self.list];
+        let caches = [
+            &self.seconds,
+            &self.newest,
+            &self.owners,
+            &self.ends,
+            &self.list,
+        ];
         self.levels.files_read() + caches.map(Cache::files_read).iter().sum::<u64>()
     }
 }

@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::ops::Range;
 
+use num_traits::ToPrimitive;
 use recording_files::ReadError;
 use recording_files::apps::KeyKind;
 use recording_files::lines::Line;
@@ -351,19 +352,54 @@ pub struct RangeRead<'a> {
     pub ends: &'a [Stretch<'a>],
 }
 
-impl RangeRead<'_> {
-    /// The owners `question` groups processes into over the whole range, ranked under `measure`.
-    pub fn ranked(&self, question: &Question, measure: usize) -> Result<RankedOwners, ReadError> {
+impl<'a> RangeRead<'a> {
+    fn stretches(&self) -> Vec<Stretch<'a>> {
         let whole = Stretch {
             points: self.points,
             seconds: files_whole_spans(self.points, self.shown),
         };
-        let stretches: Vec<_> = [whole]
-            .into_iter()
-            .chain(self.ends.iter().cloned())
-            .collect();
-        RankedOwners::over(question, measure, &stretches)
+        let ends = self.ends.iter().cloned();
+        [whole].into_iter().chain(ends).collect()
     }
+
+    /// The owners `question` groups processes into over the whole range, ranked under `measure`.
+    pub fn ranked(&self, question: &Question, measure: usize) -> Result<RankedOwners, ReadError> {
+        RankedOwners::over(question, measure, &self.stretches())
+    }
+
+    /// What the recording holds of `line` over the same range, none where nobody read it. A glance
+    /// goes without the ends.
+    pub fn line(&self, line: Line) -> Option<LineRanged> {
+        if !self.points.lines().contains(&line) {
+            return None;
+        }
+
+        let stretches = self.stretches();
+        let readings = stretches.iter().flat_map(|Stretch { points, seconds }| {
+            let read = points.count_before(seconds.start)..points.count_before(seconds.end);
+            read.filter_map(move |index| {
+                let seconds = points.evidence(index, line).measured;
+                Some((points.value(index, line)?, seconds))
+            })
+        });
+        let mut ranged = LineRanged::default();
+        let mut sum = 0.0;
+        for (value, seconds) in readings {
+            sum += value * seconds.to_f64()?;
+            ranged.seconds += seconds;
+        }
+        ranged.mean = sum / ranged.seconds.to_f64().filter(|seconds| *seconds > 0.0)?;
+        Some(ranged)
+    }
+}
+
+/// What the recording holds of a line over a range.
+#[derive(Clone, Copy, Default)]
+pub struct LineRanged {
+    pub mean: f64,
+    /// How many seconds the mean is of, each of which read the line: fewer than the range has where
+    /// the Mac slept or the recorder did not run.
+    pub seconds: u64,
 }
 
 /// The Apps of a board ranked under each of its measures, over one stretch of seconds.

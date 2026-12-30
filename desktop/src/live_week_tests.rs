@@ -197,13 +197,8 @@ fn a_week_keeps_how_far_the_fans_went_within_a_minute() {
     read(&mut week, &path, FIRST + 250);
 
     let highs = week.lines().fans.highs;
-    assert_eq!(
-        highs[1],
-        LineStretch {
-            seconds: FIRST + 60..FIRST + 61,
-            value: 5_600.0,
-        }
-    );
+    let first = FIRST + 60;
+    assert_eq!(highs[1], LineStretch::whole(first..first + 1, 5_600.0));
 }
 
 #[test]

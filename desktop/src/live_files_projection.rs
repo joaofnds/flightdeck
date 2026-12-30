@@ -30,10 +30,11 @@ pub(crate) mod tests;
 
 pub use apps::{
     AppColors, AppKeyed, BoardApp, BoardAsked, BoardLeaders, BoardRanks, BoardStarter,
-    BoardStarters, BoardTable, CHART_LINES_MAX, COLORS_KEPT_BYTES_MAX, ColorsKept, Opened,
-    OwnersDrawn, PROCESSES_MEASURE, REST_OF_MAC, RangeRead, SizesKept, StackRoom, TableList,
-    TableListed, app_display_name, app_known, app_measures, app_name, apps_question, board_asks,
-    board_leader, board_ranked, board_rankings, measure_index, owner_name, ranked_with_table,
+    BoardStarters, BoardTable, CHART_LINES_MAX, COLORS_KEPT_BYTES_MAX, ColorsKept, LineRanged,
+    Opened, OwnersDrawn, PROCESSES_MEASURE, REST_OF_MAC, RangeRead, SizesKept, StackRoom,
+    TableList, TableListed, app_display_name, app_known, app_measures, app_name, apps_question,
+    board_asks, board_leader, board_ranked, board_rankings, measure_index, owner_name,
+    ranked_with_table,
 };
 use apps::{board_total_lines, process_unread_mark};
 
@@ -588,17 +589,8 @@ pub fn files_point_seconds(
     })
 }
 
-/// The mean of `line` over the points the charts drawn of `points` over wall seconds `seconds`
-/// show, each of which stands for as many seconds. None where none of them has a reading.
-#[must_use]
-pub(crate) fn files_points_mean(points: &Points, seconds: &Range<u64>, line: Line) -> Option<f64> {
-    let (sum, count) = files_points(points, seconds)
-        .filter_map(|index| points.value(index, line))
-        .fold((0.0, 0_u32), |(sum, count), value| (sum + value, count + 1));
-    (count > 0).then(|| sum / f64::from(count))
-}
-
-/// The highest of `line` over the same points, none where none of them has a reading.
+/// The highest of `line` over the points the charts drawn of `points` over wall seconds `seconds`
+/// show, none where none of them has a reading.
 #[must_use]
 pub(crate) fn files_points_highest(
     points: &Points,
@@ -697,13 +689,14 @@ fn files_panels_coordinates(
     for index in 0..count {
         positions.push(domain.position(points.wall_ns(index)?)?);
     }
-    let (segments, places) = if points.points.level() == Level::Second {
+    let (segments, places, recorded) = if points.points.level() == Level::Second {
         let (segments, places) = files_panels_coordinates_readings(points);
-        (segments, Some(places.into()))
+        (segments, Some(places.into()), None)
     } else {
         // A span can hold the readings of several runs, and the chart breaks its line where no
         // reading covers a span.
-        (vec![0; count], None)
+        let recorded = (points.first..points.end).map(|index| points.points.ticks(index));
+        (vec![0; count], None, Some(recorded.collect()))
     };
 
     Ok(Coordinates {
@@ -715,6 +708,7 @@ fn files_panels_coordinates(
         positions,
         segments,
         places,
+        recorded,
         selected_index: count.checked_sub(1),
     })
 }

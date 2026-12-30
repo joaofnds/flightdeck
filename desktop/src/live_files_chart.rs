@@ -27,8 +27,8 @@ use crate::live_graphs::{Graph, Graphs, shipped};
 use crate::live_hover::{Preview, Target};
 use crate::live_let_go::Kept;
 use crate::live_projection::files_projection::{
-    AppColors, cpu_count, fastest_name, files_points_highest, files_points_mean,
-    files_seconds_shown, files_spans_over, files_whole_spans, point_value,
+    AppColors, cpu_count, fastest_name, files_points_highest, files_seconds_shown,
+    files_spans_over, files_whole_spans, point_value,
 };
 use crate::live_projection::{
     AppKeyed, BoardLeaders, BoardTable, OwnersDrawn, PLOT_PIXELS, RangeRead, Shown, StackRoom,
@@ -838,18 +838,18 @@ impl LiveDashboard {
     }
 
     /// What the row under `graph` says of the whole range the charts show, in the order of the
-    /// graph's facts: the mean of each reading, as the graphs beside it read, and the highest a
-    /// state reached, since states have no mean. None before the files first read for the page.
+    /// graph's facts: the mean of each reading, over the seconds Where it went counts, and the
+    /// highest a state reached, since states have no mean. None before the files first read for the
+    /// page.
     pub(crate) fn files_board_facts_range(&self, graph: &Graph) -> Option<Vec<Option<f64>>> {
         let chart = self.files_chart_shown()?;
-        let (points, seconds) = (chart.graphed(), &chart.panels_seconds);
         let facts = graph.facts.iter().map(|fact| {
-            let of_range = if fact.reading.units.format.names_states() {
-                files_points_highest
+            let line = fact.reading.line;
+            if fact.reading.units.format.names_states() {
+                files_points_highest(chart.graphed(), &chart.panels_seconds, line)
             } else {
-                files_points_mean
-            };
-            of_range(points, seconds, fact.reading.line)
+                Some(self.files_board_line_range(line)?.mean)
+            }
         });
         Some(facts.collect())
     }

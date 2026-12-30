@@ -10,7 +10,7 @@ use num_traits::ToPrimitive;
 use super::{chart_line_value, chart_marks};
 use crate::chart_axes::clock;
 use crate::charts;
-use crate::charts::facts::{LineFacts, line_reads};
+use crate::charts::facts::{LineFacts, line_seconds_over};
 use crate::charts::states::FANS_FAST_RPM;
 use crate::data::Panel;
 use crate::live_board::{Grid, Module, Placed, frame, ink, modules};
@@ -420,11 +420,10 @@ impl LiveDashboard {
         let panel = self.board_panel(id::FANS)?;
         let line = self.simple_heard(panel, when).pop()?;
 
-        let reads = line_reads(panel, 0).into_iter();
-        let fast = reads.filter(|read| read.value >= FANS_FAST_RPM);
-        let seconds_fast = fast.map(|read| read.seconds.end - read.seconds.start).sum();
-
-        Some(Fans { line, seconds_fast })
+        Some(Fans {
+            line,
+            seconds_fast: line_seconds_over(panel, 0, FANS_FAST_RPM),
+        })
     }
 
     /// Each line of `panel` at the second or over the range of `when`, with a line of its own for
@@ -441,7 +440,7 @@ impl LiveDashboard {
                 let facts = if when.second {
                     LineFacts::default()
                 } else {
-                    self.panel_means.borrow_mut().facts(panel, line, width)
+                    self.simple_facts(panel, line, width)
                 };
                 let alone = held.and_then(|held| held.line(&panel.id, &panel.lines[line].name));
                 let value = match alone {
@@ -465,9 +464,38 @@ impl LiveDashboard {
             })
             .collect();
         if let Some(part) = part {
+            if let Some(apps) = ranged.filter(|apps| !apps.is_empty()) {
+                self.simple_rest_ranged(part, &mut lines, apps.into_values().sum());
+            }
             live_simple::others_named(&mut lines, self.flow_apps_uncharted(part));
         }
         lines
+    }
+
+    /// What line `line` of `panel` comes to on a plot `width` wide. A line of the whole Mac counts
+    /// what the range cuts at its ends too, which the chart does not draw.
+    fn simple_facts(&self, panel: &Rc<Panel>, line: usize, width: Pixels) -> LineFacts {
+        let facts = self.panel_means.borrow_mut().facts(panel, line, width);
+        let ranged = panel.lines[line].machine.and_then(|(source, divisor)| {
+            let ranged = self.files_board_line_range(source)?;
+            Some(LineFacts {
+                mean: Some((ranged.mean / f64::from(divisor)).to_f32()?),
+                seconds_read: ranged.seconds,
+                ..facts
+            })
+        });
+        ranged.unwrap_or(facts)
+    }
+
+    /// Gives what `lines`, those of the chart of `part`, stack over their Apps the means of the
+    /// range that the Apps have, which used `apps` together.
+    fn simple_rest_ranged(&self, part: Part, lines: &mut [Heard], apps: f32) {
+        let [.., together, no_app, whole] = lines else {
+            return;
+        };
+        together.value = Some(self.flow_apps_uncharted(part).map(|(_, used)| used).sum());
+        // The Apps can pass the whole, as the layers of a chart can.
+        no_app.value = whole.value.map(|all| (all - apps).max(0.0));
     }
 
     /// How wide the page's chart of `panel` draws its plot, which sets the seconds a point is the

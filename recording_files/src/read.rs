@@ -525,11 +525,11 @@ impl Points {
         ranking
     }
 
-    /// Points without a reading that ask of owners what these ask, and of no line, to rank other
+    /// Points without a reading that ask of the Mac and of owners what these ask, to count other
     /// seconds beside these.
     #[must_use]
     pub fn asking_alike(&self) -> Self {
-        let mut points = Self::new(&[]);
+        let mut points = Self::new(&self.lines);
         points.questions.clone_from(&self.questions);
         points
     }
