@@ -21,7 +21,9 @@ pub(super) trait Registry {
     fn parent(service: &Self::Service) -> Result<Self::Service, Error>;
     fn conforms(service: &Self::Service, class: &CStr) -> bool;
     fn identity(service: &Self::Service) -> Result<u64, Error>;
-    fn properties(&self, service: &Self::Service) -> Result<Owned, Error>;
+    /// The value of one property alone, null where the service has none. A copy of every property
+    /// takes macOS twice as long.
+    fn property(&self, service: &Self::Service, key: &Owned) -> Owned;
 }
 
 pub(super) struct NativeRegistry {
@@ -186,9 +188,9 @@ impl<R: Registry> Source<R> {
     }
 
     fn read_into_scan_media_physical(&self, provider: &R::Service) -> Result<bool, Error> {
-        let properties = self.0.registry.properties(provider)?;
+        let property = self.property(provider, PROTOCOL);
 
-        let protocol = dictionary(self.value(properties.0, PROTOCOL))?;
+        let protocol = dictionary(property.0)?;
         let interconnect = self.value(protocol, INTERCONNECT);
         let mut bytes = [0_i8; 64];
         string_into(interconnect, &mut bytes)?;
@@ -202,10 +204,10 @@ impl<R: Registry> Source<R> {
         media: &R::Service,
         record: &mut DiskReading,
     ) -> Result<(), Error> {
-        let properties = self.0.registry.properties(media)?;
+        let property = self.property(media, NAME);
 
         let mut bytes = [0_i8; super::NAME_BYTES];
-        string_into(self.value(properties.0, NAME), &mut bytes)?;
+        string_into(property.0, &mut bytes)?;
         for (target, source) in record.name.iter_mut().zip(bytes) {
             *target = source.to_ne_bytes()[0];
         }
@@ -218,9 +220,9 @@ impl<R: Registry> Source<R> {
         driver: &R::Service,
         record: &mut DiskReading,
     ) -> Result<(), Error> {
-        let properties = self.0.registry.properties(driver)?;
+        let property = self.property(driver, STATISTICS);
 
-        let statistics = dictionary(self.value(properties.0, STATISTICS))?;
+        let statistics = dictionary(property.0)?;
         record.read_bytes = self.read_into_scan_media_counters_counter(statistics, 0);
         record.write_bytes = self.read_into_scan_media_counters_counter(statistics, 1);
         record.read_operations = self.read_into_scan_media_counters_counter(statistics, 2);
@@ -267,6 +269,12 @@ impl<R: Registry> Source<R> {
 
         // IOKit's unserializer puts unsigned OSNumber bits into a signed CFNumber.
         Some(u64::from_ne_bytes(number.to_ne_bytes()))
+    }
+
+    fn property(&self, service: &R::Service, index: usize) -> Owned {
+        assert!(index < FIRST_COUNTER);
+
+        self.0.registry.property(service, &self.0.keys[index])
     }
 
     fn value(&self, dictionary: *const c_void, index: usize) -> *const c_void {
@@ -394,21 +402,8 @@ impl Registry for NativeRegistry {
         Ok(identity)
     }
 
-    fn properties(&self, service: &Service) -> Result<Owned, Error> {
-        let mut properties = ptr::null();
-        let status = unsafe {
-            IORegistryEntryCreateCFProperties(service.0, &raw mut properties, ptr::null(), 0)
-        };
-
-        let properties = Owned(properties);
-
-        if status != 0 {
-            return Err(Error::Native(status));
-        }
-
-        dictionary(properties.0)?;
-
-        Ok(properties)
+    fn property(&self, service: &Service, key: &Owned) -> Owned {
+        Owned(unsafe { IORegistryEntryCreateCFProperty(service.0, key.0, ptr::null(), 0) })
     }
 }
 
@@ -488,12 +483,12 @@ unsafe extern "C" {
     fn IOObjectConformsTo(object: u32, class: *const c_char) -> u32;
     fn IORegistryEntryGetParentEntry(entry: u32, plane: *const c_char, parent: *mut u32) -> i32;
     fn IORegistryEntryGetRegistryEntryID(entry: u32, identity: *mut u64) -> i32;
-    fn IORegistryEntryCreateCFProperties(
+    fn IORegistryEntryCreateCFProperty(
         entry: u32,
-        properties: *mut *const c_void,
+        key: *const c_void,
         allocator: *const c_void,
         options: u32,
-    ) -> i32;
+    ) -> *const c_void;
 }
 
 #[cfg(test)]

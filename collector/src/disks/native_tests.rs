@@ -279,10 +279,14 @@ impl Registry for FakeRegistry {
         ))
     }
 
-    fn properties(&self, service: &FakeService) -> Result<Owned, Error> {
-        let value = self.properties[service.disk_index][service.properties_index].0;
+    fn property(&self, service: &FakeService, key: &Owned) -> Owned {
+        let properties = &self.properties[service.disk_index][service.properties_index];
+        let value = unsafe { CFDictionaryGetValue(properties.0, key.0) };
+        if value.is_null() {
+            return Owned(value);
+        }
 
-        Ok(Owned(unsafe { CFRetain(value) }))
+        Owned(unsafe { CFRetain(value) })
     }
 }
 
