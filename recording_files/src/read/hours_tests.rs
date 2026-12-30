@@ -35,7 +35,7 @@ const SECOND_RUN: [u8; 16] = [2; 16];
 
 /// Appends the seconds of `ticks`, each of `programs`, which read CPU time and memory, and of the
 /// Mac's wired memory, which climbs with the tick.
-fn record<const PROGRAMS: usize>(
+pub(super) fn record<const PROGRAMS: usize>(
     process: &mut Process,
     mac: &mut Mac,
     (ticks, program): (Range<u64>, fn(u32) -> Program<'static>),
@@ -101,7 +101,7 @@ pub(super) fn hour_built(path: &Path) {
 }
 
 /// The one hour file at `path`.
-fn hour_file(path: &Path) -> std::path::PathBuf {
+pub(super) fn hour_file(path: &Path) -> std::path::PathBuf {
     file_named(path, |name| matches!(name, FileName::Hour { .. }))
 }
 
@@ -536,7 +536,7 @@ pub(super) fn busy_hour_recorded(path: &Path) {
 const MANY_APPS: usize = 600;
 
 /// Program `program` runs an executable of its own outside any bundle, so it is an App of its own.
-fn many_apps(program: u32) -> Program<'static> {
+pub(super) fn many_apps(program: u32) -> Program<'static> {
     static NAMES: std::sync::LazyLock<Vec<Vec<u8>>> = std::sync::LazyLock::new(|| {
         (0..MANY_APPS)
             .map(|program| format!("many-{program}").into_bytes())

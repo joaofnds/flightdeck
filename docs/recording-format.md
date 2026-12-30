@@ -1324,7 +1324,12 @@ version before it could delete the files of another magic and build them again.
   owners now apart had rows there that the last question left out, since those rows were let go of.
   A page that names the Apps it draws changes them as Apps start and stop. Counted on 2026-12-30
   from twenty hours of one Mac's recording, a page of the last hour at ten-second spans decodes
-  28,386 minute files where each change reads the hour again, and 5,924 so.
+  28,386 minute files where each change reads the hour again, and 5,924 so. Where a file lacks the
+  rows of a few Apps, the reader decodes those alone and puts them beside the ones it kept
+  (`summary_joined`), as where an App that ran all hour comes to stand out. Measured the same day
+  on one thread of an M5 Pro, an App alone takes 0.5 ms of a busy minute file and the file whole
+  3.4 ms, under six measures. Each App goes through the columns again, so a file that lacks more
+  than `JOINING_MAX` is read whole.
 - **An open file read again.** Each chart reader keeps up to two decoded open files. This
   covers both runs during a restart. The reader visits cached runs first and reuses the least
   recently used decoder for another file. Eviction costs a full read the next time that file

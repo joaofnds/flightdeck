@@ -1,21 +1,27 @@
 //! What a read takes from the files of the last one where a graph names other owners than it did.
 use std::ops::Range;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use super::apps_tests::{CPU, MEMORY, MINUTE, MORNING, Ran, STEADY, SURGE, record_apps};
-use super::hours_tests::hour_built;
+use super::apps_tests::{CPU, MEMORY, MINUTE, MORNING, Ran, STEADY, SURGE, two_apps};
+use super::gaps_tests::{column_damaged, minute_file_of};
+use super::hours_tests::{hour_built, hour_file, many_apps, record};
 use super::{By, Evidence, OwnerHigh, OwnerLine, OwnerReading, Points, Question, Reader};
 use crate::apps::KeyKind;
 use crate::directory::tests::Scratch;
 use crate::level::Level;
 use crate::lifecycle::harness::{Mac, Process, recording_path};
 use crate::lifecycle::no_steps;
-use crate::second::USER_NS;
+use crate::lines::{Line, LineCode};
+use crate::machine::code;
+use crate::minute::{MINUTE_MAGIC, ids};
+use crate::period::{Period, ids as period_ids};
 
 /// The hour the tests record.
 const HOUR: Range<u64> = MORNING..MORNING + 60 * MINUTE;
 /// That hour and the next, a read of which adds up the hour's minutes where it has no file.
 const HOURS: Range<u64> = MORNING..MORNING + 120 * MINUTE;
+/// What a page draws of the Mac beside its Apps.
+const LINE: Line = Line::MemoryWired;
 /// The minutes recorded, each of which has a file, and those of them Surge runs in.
 const MINUTES: u64 = 20;
 const SURGE_MINUTES: Range<u64> = 11..14;
@@ -24,10 +30,10 @@ const SURGE_MINUTES: Range<u64> = 11..14;
 fn recorded(path: &Path) {
     let mut mac = Mac::booted_at(MORNING);
     let mut process = Process::start(path, &mac, [1; 16], &mut no_steps).unwrap();
-    record_apps(
+    record(
         &mut process,
         &mut mac,
-        (USER_NS, 0..MINUTES * MINUTE),
+        (0..MINUTES * MINUTE, two_apps),
         |tick| {
             let surge = if SURGE_MINUTES.contains(&(tick / MINUTE)) {
                 Ran::Using(tick * 1_000_000)
@@ -41,14 +47,27 @@ fn recorded(path: &Path) {
     process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
 }
 
+/// The files of the minutes Surge runs in, the first of the recording a minute into the hour.
+fn surge_files(path: &Path) -> Vec<PathBuf> {
+    let file = |minute| minute_file_of(path, MORNING / MINUTE + 1 + minute);
+    SURGE_MINUTES.map(file).collect()
+}
+
 /// The bundles of Steady and Surge.
 fn bundles() -> [(KeyKind, Vec<u8>); 2] {
     [STEADY, SURGE].map(|path| (KeyKind::Bundle, path.as_bytes().to_vec()))
 }
 
+/// What a page draws of the recording: its line at each point, and its Apps by each measure.
+#[derive(Debug, PartialEq)]
+struct Told {
+    line: Vec<(u64, Option<f64>, Evidence)>,
+    apps: Vec<Ranked>,
+}
+
 /// What a graph of the Apps draws and ranks by one measure: each App that has a rank with what it
 /// read, the highest second of each, and each line at each point.
-type Told = (
+type Ranked = (
     Vec<(Vec<u8>, OwnerReading)>,
     Vec<Option<OwnerHigh>>,
     Vec<(Option<f64>, Evidence)>,
@@ -58,13 +77,17 @@ type Told = (
 type Asked<'a> = (&'a Question, Level, Range<u64>);
 
 /// All that the recording at `path` answers, and how many files `reader` opened for it.
-fn told(reader: &mut Reader, path: &Path, (question, level, range): Asked<'_>) -> (Vec<Told>, u64) {
+fn told(reader: &mut Reader, path: &Path, (question, level, range): Asked<'_>) -> (Told, u64) {
     let before = reader.files_read();
-    let mut points = Points::new(&[]).asking(question.clone());
+    let mut points = Points::new(&[LINE]).asking(question.clone());
     reader
         .read_at(path, range.clone(), level, &mut points)
         .unwrap();
-    let told = question.measures().iter().map(|&measure| {
+    let line = |index| {
+        let (value, evidence) = (points.value(index, LINE), points.evidence(index, LINE));
+        (points.wall_second(index), value, evidence)
+    };
+    let apps = question.measures().iter().map(|&measure| {
         let ranked = (points.ranked_in(question, measure, range.clone())).unwrap();
         let owners = ranked.ranked().iter();
         let ranks = owners.map(|owner| (owner.key.clone(), ranked.reading(owner)));
@@ -81,7 +104,11 @@ fn told(reader: &mut Reader, path: &Path, (question, level, range): Asked<'_>) -
         let highs = points.highs_in(question, measure, &bundles(), range.clone());
         (ranks.collect(), highs.unwrap(), lines.collect())
     });
-    (told.collect(), reader.files_read() - before)
+    let told = Told {
+        line: (0..points.count()).map(line).collect(),
+        apps: apps.collect(),
+    };
+    (told, reader.files_read() - before)
 }
 
 /// The Apps' processor and memory, with the owners `apart` apart.
@@ -134,7 +161,7 @@ fn an_app_a_file_has_no_row_of_joins_and_leaves_without_a_read() {
             let (after, opened) = told(&mut reader, &path, (&other, level, HOURS));
 
             let (new, _) = told(&mut Reader::new(), &path, (&other, level, HOURS));
-            assert_eq!((before[0].0.len(), new[0].0.len()), (2, 1));
+            assert_eq!((before.apps[0].0.len(), new.apps[0].0.len()), (2, 1));
             assert_eq!(after, new, "{built} {level:?}");
             assert_eq!(opened, 0, "{built} {level:?}");
         }
@@ -162,6 +189,152 @@ fn an_app_that_ran_in_an_hour_joins_it_whole() {
         let (new, _) = told(&mut Reader::new(), &path, (&both, Level::TenMinutes, HOURS));
         assert_eq!(after, new, "{built}");
     }
+}
+
+/// Damages the column of the wired memory in every file a read of `path` takes at a level of ten
+/// seconds or a minute: the hour's where it is `built`, else those of the minutes Surge runs in.
+fn line_damaged(path: &Path, built: bool) {
+    if built {
+        let line = period_ids::line(Level::Minute, LineCode::of(LINE.code()).unwrap(), 0);
+        column_damaged(&hour_file(path), Period::Hour.magic(), line);
+    } else {
+        for file in surge_files(path) {
+            minute_line_damaged(&file);
+        }
+    }
+}
+
+/// Damages the column of the wired memory in the minute file `file`.
+fn minute_line_damaged(file: &Path) {
+    let line = ids::machine(code("memory_wired_bytes"));
+    column_damaged(file, MINUTE_MAGIC, line);
+}
+
+#[test]
+fn apps_that_join_a_graph_have_a_file_read_for_their_own_rows_alone() {
+    // Goal: an App that ran all hour joins a page without the hour being read whole again, also
+    // as the page's range grows, so what the page keeps of the hour's other readings stays.
+    // Method: draw the wired memory and Steady apart, or no App, damage that line in every file
+    // Surge has rows in, then draw both Apps, and compare with what a new reader drew of them
+    // before the damage.
+    let (ten, minute) = (Level::TenSeconds, Level::Minute);
+    for (built, held, level) in [
+        (false, ten, ten),
+        (false, ten, minute),
+        (true, minute, minute),
+    ] {
+        for apart in [&bundles()[..0], &bundles()[..1]] {
+            let scratch = Scratch::new("apart-alone");
+            let path = recording_path(&scratch.0);
+            recorded(&path);
+            if built {
+                hour_built(&path);
+            }
+            let both = apps_apart(&bundles());
+            let mut reader = Reader::new();
+            told(&mut reader, &path, (&apps_apart(apart), held, HOURS));
+            let (before, _) = told(&mut Reader::new(), &path, (&both, level, HOURS));
+            line_damaged(&path, built);
+
+            let (after, _) = told(&mut reader, &path, (&both, level, HOURS));
+
+            assert_eq!(after, before, "{built} {held:?} {level:?} {}", apart.len());
+        }
+    }
+}
+
+#[test]
+fn a_few_apps_join_the_many_a_file_has() {
+    // Goal: however many Apps a page keeps apart, a few more have a file read for their own rows
+    // alone.
+    // Method: record two minutes of eight Apps, draw three of them apart beside the wired memory,
+    // damage that line in the first minute's file, draw six, and look for the line.
+    let scratch = Scratch::new("apart-many");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    record(&mut process, &mut mac, (0..2 * MINUTE, many_apps), |_| {
+        [Ran::Using(1_000_000); 8]
+    });
+    process.appender.close();
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    let key = |app| (KeyKind::Executable, format!("many-{app}").into_bytes());
+    let apps: Vec<_> = (0..8).map(key).collect();
+    let mut reader = Reader::new();
+    let (three, six) = (apps_apart(&apps[..3]), apps_apart(&apps[..6]));
+    let (before, _) = told(&mut reader, &path, (&three, Level::TenSeconds, HOUR));
+    minute_line_damaged(&minute_file_of(&path, MORNING / MINUTE + 1));
+
+    let (after, _) = told(&mut reader, &path, (&six, Level::TenSeconds, HOUR));
+
+    assert_eq!((before.apps[0].0.len(), after.apps[0].0.len()), (3, 6));
+    assert_eq!(after.line, before.line);
+}
+
+#[test]
+fn an_app_that_joins_as_a_range_grows_is_drawn_over_the_longer_spans() {
+    // Goal: an hour a page kept for a shorter range tells an App that joins with a longer one
+    // apart over that one's spans.
+    // Method: draw Steady apart from an hour's file by ten seconds and by minutes, then both Apps
+    // by each longer span, and compare with a new reader.
+    let scratch = Scratch::new("apart-grows");
+    let path = recording_path(&scratch.0);
+    recorded(&path);
+    hour_built(&path);
+    let (one, both) = (apps_apart(&bundles()[..1]), apps_apart(&bundles()));
+    let (ten, minute, longer) = (Level::TenSeconds, Level::Minute, Level::TenMinutes);
+    for (held, level) in [(ten, minute), (ten, longer), (minute, longer)] {
+        let mut reader = Reader::new();
+        told(&mut reader, &path, (&one, held, HOURS));
+
+        let (after, _) = told(&mut reader, &path, (&both, level, HOURS));
+
+        let (new, _) = told(&mut Reader::new(), &path, (&both, level, HOURS));
+        assert_eq!(after, new, "{held:?} {level:?}");
+    }
+}
+
+#[test]
+fn an_app_that_joins_a_graph_tells_what_a_file_damaged_since_lost() {
+    // Goal: an App joins a graph with what its file can still say of it, and a gap where the file
+    // lost it, as on a page opened after the damage.
+    // Method: draw Steady apart, damage the processor time of a minute Surge ran in, draw both, and
+    // compare with a new reader.
+    let scratch = Scratch::new("apart-damaged");
+    let path = recording_path(&scratch.0);
+    recorded(&path);
+    let (one, both) = (apps_apart(&bundles()[..1]), apps_apart(&bundles()));
+    let mut reader = Reader::new();
+    let (before, _) = told(&mut reader, &path, (&one, Level::TenSeconds, HOUR));
+    column_damaged(&surge_files(&path)[0], MINUTE_MAGIC, ids::group_sums(CPU));
+
+    let (after, _) = told(&mut reader, &path, (&both, Level::TenSeconds, HOUR));
+
+    let (new, _) = told(&mut Reader::new(), &path, (&both, Level::TenSeconds, HOUR));
+    assert_eq!(after, new);
+    assert_ne!(after.apps[0].2, before.apps[0].2);
+}
+
+#[test]
+fn an_app_that_joined_over_ten_minutes_of_an_hour_is_whole_over_the_hour() {
+    // Goal: a page that zooms into ten minutes, takes in an App there and goes back shows all the
+    // App did in the hour.
+    // Method: draw Steady apart over an hour's file, both over the ten minutes before Surge runs,
+    // then both over the hour, and compare with a new reader.
+    let scratch = Scratch::new("apart-part");
+    let path = recording_path(&scratch.0);
+    recorded(&path);
+    hour_built(&path);
+    let (one, both) = (apps_apart(&bundles()[..1]), apps_apart(&bundles()));
+    let mut reader = Reader::new();
+    told(&mut reader, &path, (&one, Level::TenSeconds, HOURS));
+    let part = HOUR.start..HOUR.start + 10 * MINUTE;
+    told(&mut reader, &path, (&both, Level::TenSeconds, part));
+
+    let (after, _) = told(&mut reader, &path, (&both, Level::TenSeconds, HOURS));
+
+    let (new, _) = told(&mut Reader::new(), &path, (&both, Level::TenSeconds, HOURS));
+    assert_eq!(after, new);
 }
 
 /// Asserts that a reader answers `asked` as a new one does where it read `held` before.

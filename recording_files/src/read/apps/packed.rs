@@ -140,9 +140,32 @@ impl FileOwners {
         });
     }
 
+    /// The owners `question` keeps apart whose rows these let go of.
+    pub(in super::super) fn lacking<'a>(
+        &'a self,
+        question: &'a Question,
+    ) -> impl Iterator<Item = &'a Key> {
+        let keys = self.keys.iter();
+        keys.filter(move |key| self.question.leaves_out(key) && !question.leaves_out(key))
+    }
+
+    /// The rows of owner `key` under `measure`, none where these are not its alone.
+    fn rows_alone(&self, key: &Key, measure: usize) -> Option<&[u8]> {
+        let FileReadings::Packed(rows) = &self.readings else {
+            return None;
+        };
+        let alone = self.measure == measure && self.question.app() == Some(key);
+        alone.then_some(&rows.0)
+    }
+
     /// These as their file answers `question`, which asks what theirs does but for whom it keeps
-    /// apart. None where it keeps one apart whose rows these let go of.
-    pub(in super::super) fn renamed(&self, question: &Arc<Question>) -> Option<Self> {
+    /// apart. The rows these let go of come from `joining`, which are of the same spans of that
+    /// file. None where they lack those of one it keeps apart.
+    pub(in super::super) fn renamed(
+        &self,
+        question: &Arc<Question>,
+        joining: &[Arc<Self>],
+    ) -> Option<Self> {
         let (starts, readings) = match &self.readings {
             FileReadings::Packed(rows) => {
                 let mut bytes = Vec::with_capacity(rows.0.len());
@@ -152,11 +175,14 @@ impl FileOwners {
                     if question.leaves_out(key) {
                         continue;
                     }
-                    if self.question.leaves_out(key) {
-                        return None;
-                    }
-                    let own = usize_from_u32(bounds[0])..usize_from_u32(bounds[1]);
-                    bytes.extend_from_slice(&rows.0[own]);
+                    let own = if self.question.leaves_out(key) {
+                        joining
+                            .iter()
+                            .find_map(|joins| joins.rows_alone(key, self.measure))?
+                    } else {
+                        &rows.0[usize_from_u32(bounds[0])..usize_from_u32(bounds[1])]
+                    };
+                    bytes.extend_from_slice(own);
                 }
                 starts.push(u32_from_usize(bytes.len()));
                 (starts, FileReadings::Packed(Rows::new(bytes)))

@@ -28,10 +28,12 @@ use crate::summary::LineSummary;
 use crate::{ReadAt, ReadError};
 
 mod hours;
+mod joined;
 mod measures;
 mod rows;
 
 use hours::hours_together;
+use joined::Unread;
 use measures::period_owners_take;
 
 /// What a read decodes a listed file for: the listing that names it, the plan it is read under and
@@ -57,6 +59,7 @@ struct LineSpan {
 
 /// The spans of a read and, for each, the summary of each line of its points as far as the
 /// files read so far give it.
+#[derive(Clone)]
 pub(super) struct Spans {
     kept_from: u64,
     first_stamp: u64,
@@ -137,9 +140,30 @@ impl Spans {
     }
 
     /// The owners of these as their file answers `asked`, which asks something else than these
-    /// do. None where only reading the file again tells, as where a question keeps an owner apart
-    /// whose rows these let go of.
-    fn owners_renamed(&self, asked: Asked<'_>) -> Option<Vec<Arc<FileOwners>>> {
+    /// do, with the rows `joining` give of those these let go of. None where only reading the file
+    /// again tells.
+    fn owners_renamed(
+        &self,
+        asked: Asked<'_>,
+        joining: &[Arc<FileOwners>],
+    ) -> Option<Vec<Arc<FileOwners>>> {
+        let owners = self.owners_with_questions(asked)?;
+        let renamed = owners.into_iter().map(|(owners, question)| {
+            if owners.answers(question) {
+                Some(Arc::clone(owners))
+            } else {
+                owners.renamed(question, joining).map(Arc::new)
+            }
+        });
+        renamed.collect()
+    }
+
+    /// The owners of these, each beside the question of `asked` in place of the one they answer.
+    /// None where `asked` asks of the file more than to keep others apart.
+    fn owners_with_questions<'a>(
+        &'a self,
+        asked: Asked<'a>,
+    ) -> Option<Vec<(&'a Arc<FileOwners>, &'a Arc<Question>)>> {
         if self.lines != asked.lines || self.questions.len() != asked.questions.len() {
             return None;
         }
@@ -151,13 +175,16 @@ impl Spans {
             return None;
         }
         let owners = self.owners.iter().map(|owners| {
-            let (held, question) = questions.clone().find(|(held, _)| owners.answers(held))?;
-            if held == question {
-                return Some(Arc::clone(owners));
-            }
-            owners.renamed(question).map(Arc::new)
+            let (_, question) = questions.clone().find(|(held, _)| owners.answers(held))?;
+            Some((owners, question))
         });
         owners.collect()
+    }
+
+    /// Makes these answer `asked` with `owners`.
+    fn rename(&mut self, asked: Asked<'_>, owners: Vec<Arc<FileOwners>>) {
+        self.questions = asked.questions.to_vec();
+        self.owners = owners;
     }
 
     /// Takes in the spans, gaps and facts of `file`, the spans of the lines of these that a
@@ -525,6 +552,7 @@ impl DayRead {
 }
 
 /// Reuse only the same file generation and, for a period, the same minute generations.
+#[derive(Clone)]
 pub(super) struct Coverage {
     /// None for the minutes of an hour without a file, which the read added up.
     inode: Option<u64>,
@@ -670,6 +698,7 @@ fn source_gone(source: &FileName, listing: &DayListing<'_>, cutoff: u64) -> bool
     stamp >= cutoff && files.next().is_none()
 }
 
+#[derive(Clone)]
 pub(super) struct SummarizedFile {
     name: FileName,
     /// The level decoded from disk. A minute's retained machine rows can be coarser.
@@ -707,6 +736,15 @@ impl SummarizedFile {
     fn apps_reach(&self, plan: &Plan) -> bool {
         let (asked, kept) = (apps_kept(plan, &self.spans.seconds), &self.spans.apps_kept);
         kept.start <= asked.start && asked.end <= kept.end
+    }
+
+    /// Whether this is the file `name` as `listing` holds it, with all the spans and the owners'
+    /// seconds a read of `plan` takes of it.
+    fn serves(&self, listing: &DayListing<'_>, plan: &Plan, name: FileName) -> bool {
+        self.stands(listing, plan, name)
+            && self.spans.level <= plan.level()
+            && self.apps_reach(plan)
+            && (self.spans.rows.is_empty() || self.rows_reach(plan))
     }
 
     /// Whether no open file of `parts` can still change what this holds.
@@ -1014,9 +1052,10 @@ impl Reader {
 
     /// Each of the sealed files `names` of `listing`, folded into the spans of `plan`, the minutes
     /// of an hour without a file together where the plan's spans are longer: what the last read
-    /// kept of it where it still stands, and otherwise decoded, on several threads. The rows they
-    /// add are refused past `left` bytes, which `retain` charges with all else a file keeps, so a
-    /// read too large for its memory ends before it decodes every file.
+    /// kept of it where it still stands, with the rows it lacks of a few Apps, and otherwise
+    /// decoded, on several threads. The rows they add are refused past `left` bytes, which `retain`
+    /// charges with all else a file keeps, so a read too large for its memory ends before it
+    /// decodes every file.
     fn summary_files(
         &mut self,
         listing: &DayListing<'_>,
@@ -1026,25 +1065,25 @@ impl Reader {
         left: usize,
     ) -> Result<Vec<SummaryRead>, ReadError> {
         let listed = (listing, plan, asked);
-        // Each part is what the last read kept, or the names to read, in the order of `names`.
-        let mut parts: Vec<Result<SummarizedFile, Vec<FileName>>> = Vec::new();
+        // Each part is what the last read kept, or what to read, in the order of `names`.
+        let mut parts: Vec<Result<SummarizedFile, Unread>> = Vec::new();
         for mut together in hours_together(plan, names) {
             self.owner.check()?;
             if together.len() > 1 {
                 let Some(hour) = self.hour_kept(listed, &together) else {
-                    parts.push(Err(together));
+                    parts.push(Err(Unread::Whole(together)));
                     continue;
                 };
                 together.clone_from(&hour.coverage.apart);
                 parts.push(Ok(hour));
             }
             for name in together {
-                let kept = self.summary_file_kept(listing, plan, asked, name);
-                parts.push(kept.ok_or_else(|| vec![name]));
+                let kept = self.summary_file_kept(listed, name);
+                parts.push(kept.ok_or_else(|| self.summary_file_unread(listed, name)));
             }
         }
-        let unread: Vec<&[FileName]> = (parts.iter())
-            .filter_map(|part| part.as_ref().err().map(Vec::as_slice))
+        let unread: Vec<&Unread> = (parts.iter())
+            .filter_map(|part| part.as_ref().err())
             .collect();
 
         let rows = SharedBudget::new(left);
@@ -1057,8 +1096,13 @@ impl Reader {
         };
         let files = (unread.len(), threads);
         let decoded = self.files_decoded(files, |decoder, index| match unread[index] {
-            &[name] => vec![decoder.summary_opened(name, listed, decoding)],
-            minutes => decoder.summary_hour(minutes, listed, decoding),
+            Unread::Joining(file, joining) => {
+                vec![decoder.summary_joined((file, joining), listed, decoding)]
+            }
+            Unread::Whole(names) => match names.as_slice() {
+                &[name] => vec![decoder.summary_opened(name, listed, decoding)],
+                minutes => decoder.summary_hour(minutes, listed, decoding),
+            },
         });
         self.files_read = self.files_read.strict_add(opened.into_inner());
 
@@ -1082,17 +1126,10 @@ impl Reader {
     /// answers `asked` over the spans of `plan` or finer ones.
     fn summary_file_kept(
         &mut self,
-        listing: &DayListing<'_>,
-        plan: &Plan,
-        asked: Asked<'_>,
+        (listing, plan, asked): Listed<'_>,
         name: FileName,
     ) -> Option<SummarizedFile> {
-        self.summarized_take(asked, |file| {
-            file.stands(listing, plan, name)
-                && file.spans.level <= plan.level()
-                && file.apps_reach(plan)
-                && (file.spans.rows.is_empty() || file.rows_reach(plan))
-        })
+        self.summarized_take(asked, |file| file.serves(listing, plan, name))
     }
 
     /// The file the last read kept that `stands` finds, as it answers `asked`. None where it
@@ -1108,12 +1145,11 @@ impl Reader {
         }
         let mut files = self.summarized.iter().enumerate();
         let (kept, owners) = files.find_map(|(index, file)| {
-            let renamed = stands(file).then(|| file.spans.owners_renamed(asked))?;
+            let renamed = stands(file).then(|| file.spans.owners_renamed(asked, &[]))?;
             Some((index, renamed?))
         })?;
         let mut file = self.summarized.swap_remove(kept);
-        file.spans.questions = asked.questions.to_vec();
-        file.spans.owners = owners;
+        file.spans.rename(asked, owners);
         Some(file)
     }
 }

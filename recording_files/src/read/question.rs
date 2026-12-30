@@ -300,6 +300,13 @@ impl Question {
         self.saved().is_some() && self.saved() == other.saved() && self.measures == other.measures
     }
 
+    /// The question that asks of App `app` alone what this asks of it beside others. None where it
+    /// is not one of every App that the sums a file keeps answer.
+    pub(super) fn joined_by(&self, app: &(KeyKind, Vec<u8>)) -> Option<Self> {
+        let every = self.saved() == Some(Owners::Apps);
+        every.then(|| Self::new(self.by, &self.measures).of_app(app.clone()))
+    }
+
     /// Whether it asks for the biggest owners alone.
     pub(super) fn ranks_biggest(&self) -> bool {
         self.apart == Apart::Biggest
