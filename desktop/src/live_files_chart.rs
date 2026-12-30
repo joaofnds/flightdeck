@@ -1469,8 +1469,6 @@ pub(super) struct Page {
     /// The second the recording keeps single seconds from, where no shorter range finds what only
     /// they tell of the chart whose table the last read drew. None where one does.
     highest_kept_from: Option<u64>,
-    latest_name: Option<ReadingName>,
-    latest_values: Vec<(Line, Option<f32>)>,
     /// The chosen second, or where the charts read spans the seconds of their newest point. Unused
     /// where the charts read seconds and no second is chosen, since `points` then hold them.
     seconds: Points,
@@ -1720,8 +1718,6 @@ impl Page {
             newest_wall_ns: None,
             seconds_kept_from: None,
             highest_kept_from: None,
-            latest_name: None,
-            latest_values: Vec::new(),
             app_colors: AppColors::default(),
             owners: BoardOwners::default(),
             panels_seconds: 0..0,
@@ -2386,7 +2382,6 @@ impl FilesChart {
         } else {
             self.read_newest_seconds(now_second)?
         };
-        self.keep_latest();
         if let Some(chosen) = self.read_second {
             self.read_chosen_second(chosen)?;
         }
@@ -2435,21 +2430,6 @@ impl FilesChart {
             level = next;
         }
         unreachable!("no level is coarser than the last");
-    }
-
-    /// Keep the newest tick before a hold reuses the seconds buffer.
-    fn keep_latest(&mut self) {
-        let page = &mut self.page;
-        page.latest_values.clear();
-        let spans = page.points.level() != Level::Second;
-        let points = if spans { &page.seconds } else { &page.points };
-        page.latest_name = shown_name(points, None, None);
-        if spans && let Some(last) = points.count().checked_sub(1) {
-            for &line in page.points.lines() {
-                let value = points.value(last, line).and_then(|value| value.to_f32());
-                page.latest_values.push((line, value));
-            }
-        }
     }
 
     /// Reads the files of the charts' range `seconds` at `level`, with the seconds the readouts

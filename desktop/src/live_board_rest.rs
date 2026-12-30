@@ -259,7 +259,6 @@ impl FilesChart {
             return Ok(false);
         }
 
-        self.keep_latest();
         self.board_newest = self.read_board_newest()?;
         if let Some(chosen) = self.read_second {
             self.read_chosen_second(chosen)?;
