@@ -1,10 +1,12 @@
 //! Separate directories per choice. Only the access record and complete,
 //! independently expiring observations can survive a successful maintenance pass.
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::unix::fs::MetadataExt;
 use std::sync::Arc;
 
+use super::descriptors::minutes;
 use super::{Error, Source};
 use crate::convert::u64_from_usize;
 use crate::crc32c;
@@ -61,6 +63,10 @@ pub(super) struct Storage<Guard = RecordingLock> {
     pub(super) identity: [u8; 17],
     pub(super) recording: Option<permission::Recording>,
     listing: Listing,
+    /// The disk blocks of each minute checked since this archive was opened. Only the cut changes
+    /// a minute's file, so a minute is checked again once the cut is near it, and no save reads a
+    /// full history.
+    checked: HashMap<u64, u64>,
     pub(super) layout: Layout,
     pub(super) source: Source,
 }
@@ -256,6 +262,7 @@ impl<Guard> Storage<Guard> {
             identity: Self::identity(parent, source, layout)?,
             recording: None,
             listing: Listing::new(),
+            checked: HashMap::new(),
             layout,
             source,
         })
@@ -537,6 +544,8 @@ impl Storage {
     }
 
     pub fn clean(&mut self, access: Option<&Access>) -> Result<(), Error> {
+        self.checked
+            .retain(|&time, _| access.is_some_and(|state| !minutes::near_cut(state, time)));
         let mut failed = self.remove(&Name::text(PENDING)).is_err();
         let (times, complete) = self.times()?;
         if self.layout == Layout::Lists
@@ -557,8 +566,9 @@ impl Storage {
                     failed |= self.remove(&Name::decimal(time)).is_err();
                 } else if self.layout == Layout::Minutes
                     && let Some(state) = access
+                    && !self.checked.contains_key(&time)
                 {
-                    failed |= super::descriptors::minutes::trim(self, state, time).is_err();
+                    failed |= self.check_minute(state, time).is_err();
                 }
             }
         }
@@ -566,6 +576,13 @@ impl Storage {
         if failed || !complete {
             return Err(Error::Damaged);
         }
+        Ok(())
+    }
+
+    fn check_minute(&mut self, state: &Access, time: u64) -> Result<(), Error> {
+        minutes::trim(self, state, time)?;
+        let file = self.directory.open_regular(&Name::decimal(time))?;
+        self.checked.insert(time, file.metadata()?.blocks());
         Ok(())
     }
 
@@ -650,9 +667,15 @@ impl Storage {
                 })?;
         let reuse = replacing.is_some_and(|slot| names.contains(&Name::decimal(slot)));
         for name in names {
-            let file = self.directory.open_regular(&name)?;
-            self.private(&file)?;
-            blocks = blocks.saturating_add(file.metadata()?.blocks());
+            let time = name.as_str().parse().ok();
+            let used = if let Some(&checked) = time.and_then(|time| self.checked.get(&time)) {
+                checked
+            } else {
+                let file = self.directory.open_regular(&name)?;
+                self.private(&file)?;
+                file.metadata()?.blocks()
+            };
+            blocks = blocks.saturating_add(used);
         }
         // Include the identity, grant, boot, time and CRC in the incoming allocation.
         let incoming = u64_from_usize(size.strict_add(61))

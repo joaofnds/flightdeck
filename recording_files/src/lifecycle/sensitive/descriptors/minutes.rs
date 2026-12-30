@@ -704,16 +704,21 @@ fn retained<'a, T: Input>(state: &Access, samples: &'a [T]) -> Result<&'a [T], E
     Ok(&samples[first..])
 }
 
+/// Whether the minute at `key` may hold observations the cut has passed, or be wholly past it.
+pub(in crate::lifecycle::sensitive) fn near_cut(state: &Access, key: u64) -> bool {
+    key.saturating_sub(state.earliest_ns) < MINUTE + NANOSECONDS_PER_SECOND
+}
+
 pub(in crate::lifecycle::sensitive) fn trim(
     storage: &Storage,
     state: &Access,
     key: u64,
 ) -> Result<(), Error> {
     // Only skip decompression after checking the sealed key against the filename.
-    let result = if key.strict_sub(state.earliest_ns) >= MINUTE + NANOSECONDS_PER_SECOND {
-        storage.reveal(state, key, |_| ())
-    } else {
+    let result = if near_cut(state, key) {
         trim_partial(storage, state, key)
+    } else {
+        storage.reveal(state, key, |_| ())
     };
     if matches!(result, Err(Error::Damaged | Error::Full)) {
         // A corrupt minute or an unrepresentable suffix cannot keep expired private rows.

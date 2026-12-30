@@ -823,5 +823,6 @@ fn expiry_during_staging_preserves_the_unexpired_suffix() {
 }
 
 mod borrowed;
+mod checked;
 mod owners;
 mod permissions;
