@@ -462,6 +462,7 @@ async fn respond(
         ))),
         ["wait"] => respond_wait(dashboard, cx).await,
         ["full-screen", asked] => respond_full_screen(asked, dashboard, cx).await,
+        ["drag-on", _, _, "over", _] => drag::respond_over(&words, dashboard, cx).await,
         _ => respond_executed(line, &words, dashboard, cx).await,
     }
 }
@@ -1206,7 +1207,7 @@ const HELP: &[&str] = &[
     "click X Y",
     "double-click X Y",
     "drag X Y TO_X TO_Y [hold]",
-    "drag-on X Y",
+    "drag-on X Y [over MILLISECONDS]",
     "release X Y",
     "scroll X Y DELTA_Y",
     "scroll-x X Y DELTA_X",
@@ -1619,6 +1620,8 @@ mod actions;
 mod aside;
 #[path = "control_capture.rs"]
 mod capture;
+#[path = "control_drag.rs"]
+mod drag;
 
 #[path = "control_edit.rs"]
 mod edit;

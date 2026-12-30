@@ -1708,6 +1708,71 @@ fn a_drag_goes_no_further_with_a_word_it_does_not_know(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn a_drag_over_a_time_says_what_the_page_drew_under_it(cx: &mut TestAppContext) {
+    // Goal: a check can tell how a page keeps up with a hand, whose moves wait for no frame, where
+    // every other command waits for the frame it changed.
+    // Method: hold the range on the strip, move it over 80 milliseconds, look for the reply
+    // halfway, and read what the reply says and where the charts stand at the end.
+    let mut harness = ControlHarness::setup(cx);
+    let driver = &mut harness.driver;
+    {
+        let recording = Recording::open(&driver.recording).unwrap();
+        append_every_reading_of_apps(&recording, [3; 16], 170_998, 2);
+    }
+    driver.draw_every_reading_to(172_799);
+    driver.result("navigate everything");
+    driver.result("range 5");
+    driver.view.update(&mut driver.context, LiveDashboard::tick);
+    driver.context.run_until_parked();
+    let page = driver.page();
+    let (strip, first) = (&page["strip"], page["first_second"].as_u64());
+    let number = |value: &serde_json::Value| value.as_f64().unwrap();
+    let (band, shown) = (&strip["band"], &strip["shown"]);
+    let x = number(&band["x"]) + number(&band["width"]) - number(&shown["range_width"]) / 2.0;
+    let y = number(&band["y"]) + number(&band["height"]) / 2.0;
+    driver.result(&format!("drag {x} {y} {} {y} hold", x - 10.0));
+
+    let reply = driver.send_pending(&format!("drag-on {} {y} over 80", x - 50.0));
+    let wait = |milliseconds| {
+        let executor = driver.context.executor();
+        executor.advance_clock(Duration::from_millis(milliseconds));
+        driver.context.run_until_parked();
+        reply.try_recv()
+    };
+    let halfway = wait(40);
+    let answer = wait(40).unwrap();
+
+    assert_eq!(halfway, Err(mpsc::TryRecvError::Empty));
+    let answer: serde_json::Value = serde_json::from_str(&answer).unwrap();
+    assert_eq!(answer["result"]["moves"], 10, "{answer}");
+    assert!(answer["result"]["frames"].as_u64() >= Some(10), "{answer}");
+    assert!(answer["result"]["graphs"].as_u64() > Some(0), "{answer}");
+    assert!(
+        answer["result"]["graphs_ms_max"].as_u64() >= Some(8),
+        "{answer}"
+    );
+    driver.result(&format!("release {} {y}", x - 50.0));
+    assert!(driver.page()["first_second"].as_u64() < first);
+    harness.teardown();
+}
+
+#[gpui::test]
+fn a_drag_over_a_time_takes_a_time_a_hand_would(cx: &mut TestAppContext) {
+    // Goal: a drag over no time, or a time nobody waits for, is refused and moves nothing.
+    // Method: send one over none and one over an hour.
+    let mut harness = ControlHarness::setup(cx);
+
+    let replies = ["0", "3600000"].map(|time| {
+        let line = format!("drag-on 1 1 over {time}");
+        harness.driver.send(&line).unwrap()
+    });
+
+    let refused = r#"{"ok":false,"error":"a drag takes 1 to 60000 milliseconds"}"#;
+    assert_eq!(replies, [refused, refused]);
+    harness.teardown();
+}
+
+#[gpui::test]
 fn edit_holds_still_when_there_is_a_range_to_go_back_to(cx: &mut TestAppContext) {
     // Goal: the button that begins an edit stays under the pointer when a zoom brings Back beside
     // it.
