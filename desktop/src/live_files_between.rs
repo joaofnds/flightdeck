@@ -16,8 +16,8 @@ use crate::live_updates::Updates;
 
 /// The least and the most a reading may stand apart from the one it counts from, a second before,
 /// for its rates to say what the Mac does now. Under it a counter that moves in steps reads as a
-/// burst, as the first reading of a page can, and past it, as after a hover, the rates are of a time
-/// the user did not ask about.
+/// burst, as the first reading of a page can. Past it, as after a hover, the rates describe
+/// a time the user did not ask about.
 const APART_MIN: Duration = Duration::from_millis(200);
 const APART_MAX: Duration = Duration::from_millis(1_500);
 /// How long after the recorder reads the Mac the page shows what it read, so the readings between
@@ -267,8 +267,8 @@ impl LiveDashboard {
         Some(&self.files_between()?.summary)
     }
 
-    /// How many readings the page showed since it began to read between seconds, and when the one it
-    /// shows was read, none where it shows the recorder's.
+    /// How many readings the page showed between seconds and when it took the current one.
+    /// The recorder's own reading has no such time.
     #[cfg(feature = "automation")]
     pub(crate) fn files_between_report(&self) -> Value {
         let count = self.files_chart.as_ref();
