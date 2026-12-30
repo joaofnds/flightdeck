@@ -8,9 +8,9 @@ use crate::names::FileName;
 use crate::read::question::Question;
 
 /// The most questions a read asks of a file for the rows it lacks. Each goes through the columns of
-/// its measures again, so six of them take as long as reading a busy Mac's minute file whole
+/// its measures again, so sixteen of them take as long as reading a day whole
 /// (docs/recording-format.md, A sealed file kept for other owners).
-const JOINING_MAX: usize = 4;
+const JOINING_MAX: usize = 8;
 
 /// Files a read has no answer of yet.
 pub(super) enum Unread {

@@ -245,30 +245,34 @@ fn apps_that_join_a_graph_have_a_file_read_for_their_own_rows_alone() {
 
 #[test]
 fn a_few_apps_join_the_many_a_file_has() {
-    // Goal: however many Apps a page keeps apart, a few more have a file read for their own rows
-    // alone.
+    // Goal: however many Apps a page keeps apart, up to eight more have a file read for their own
+    // rows alone.
     // Method: record two minutes of eight Apps, draw three of them apart beside the wired memory,
-    // damage that line in the first minute's file, draw six, and look for the line.
-    let scratch = Scratch::new("apart-many");
-    let path = recording_path(&scratch.0);
-    let mut mac = Mac::booted_at(MORNING);
-    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
-    record(&mut process, &mut mac, (0..2 * MINUTE, many_apps), |_| {
-        [Ran::Using(1_000_000); 8]
-    });
-    process.appender.close();
-    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
-    let key = |app| (KeyKind::Executable, format!("many-{app}").into_bytes());
-    let apps: Vec<_> = (0..8).map(key).collect();
-    let mut reader = Reader::new();
-    let (three, six) = (apps_apart(&apps[..3]), apps_apart(&apps[..6]));
-    let (before, _) = told(&mut reader, &path, (&three, Level::TenSeconds, HOUR));
-    minute_line_damaged(&minute_file_of(&path, MORNING / MINUTE + 1));
+    // or none, damage that line in the first minute's file, draw six, or all eight, and look for
+    // the line.
+    for (kept, drawn) in [(3, 6), (0, 8)] {
+        let scratch = Scratch::new("apart-many");
+        let path = recording_path(&scratch.0);
+        let mut mac = Mac::booted_at(MORNING);
+        let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+        record(&mut process, &mut mac, (0..2 * MINUTE, many_apps), |_| {
+            [Ran::Using(1_000_000); 8]
+        });
+        process.appender.close();
+        process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+        let key = |app| (KeyKind::Executable, format!("many-{app}").into_bytes());
+        let apps: Vec<_> = (0..8).map(key).collect();
+        let mut reader = Reader::new();
+        let (few, more) = (apps_apart(&apps[..kept]), apps_apart(&apps[..drawn]));
+        let (before, _) = told(&mut reader, &path, (&few, Level::TenSeconds, HOUR));
+        minute_line_damaged(&minute_file_of(&path, MORNING / MINUTE + 1));
 
-    let (after, _) = told(&mut reader, &path, (&six, Level::TenSeconds, HOUR));
+        let (after, _) = told(&mut reader, &path, (&more, Level::TenSeconds, HOUR));
 
-    assert_eq!((before.apps[0].0.len(), after.apps[0].0.len()), (3, 6));
-    assert_eq!(after.line, before.line);
+        let owners = (before.apps[0].0.len(), after.apps[0].0.len());
+        assert_eq!(owners, (kept, drawn));
+        assert_eq!(after.line, before.line, "{kept} {drawn}");
+    }
 }
 
 #[test]
