@@ -130,16 +130,13 @@ pub(crate) fn shares_started(
     room: f32,
 ) -> Vec<Share> {
     let known: f32 = starters.iter().map(|share| share.value).sum();
-    // A chart sums those too small to draw, and here nothing has yet.
-    let small = starters.iter().map(|share| share.value);
-    let small: f32 = small.filter(|value| *value <= whole * SHARE_MIN).sum();
     let gray = |name: &str, color: u32, value: f32| Share {
         name: name.to_owned(),
         color,
         value: value.max(0.0),
     };
     let rest = [
-        gray(REST, ink::OTHER_APPS, small),
+        gray(REST, ink::OTHER_APPS, 0.0),
         gray(NOT_RECORDED, ink::OTHER_APPS, apps - known),
         gray(REST_OF_MAC, ink::REST_OF_MAC, whole - apps.max(known)),
     ];
@@ -148,7 +145,7 @@ pub(crate) fn shares_started(
 
 /// Those of `apps` with a share of the `whole` worth a band, the largest first, as many as a module
 /// `room` tall can name beside `rest`, which name no App and end the list. The first of
-/// them takes in the smallest Apps.
+/// them takes in every App left out, since together those can use as much as one that is named.
 fn shares_named<const REST_COUNT: usize>(
     mut apps: Vec<Share>,
     mut rest: [Share; REST_COUNT],
@@ -157,16 +154,17 @@ fn shares_named<const REST_COUNT: usize>(
     const { assert!(REST_COUNT > 0) };
     const { assert!(REST_COUNT < ROWS_MIN) };
     let least = whole * SHARE_MIN;
-    apps.retain(|share| share.value > least);
     apps.sort_by(|left, right| right.value.total_cmp(&left.value));
+    let large = apps.partition_point(|share| share.value > least);
 
     let rows_max = (room / ROW_ROOM).floor().to_usize().unwrap_or(ROWS_MIN);
     // The smallest Apps together take one whenever some have no row of their own.
     let rest_rows = 1 + rest[1..].iter().filter(|share| share.value > least).count();
     let apps_max = rows_max.max(ROWS_MIN) - rest_rows;
-    if apps.len() > apps_max {
-        let smallest = apps.drain(apps_max..);
-        rest[0].value += smallest.map(|share| share.value).sum::<f32>();
+    let left_out = apps.drain(large.min(apps_max)..);
+    let left_out: f32 = left_out.map(|share| share.value).sum();
+    if left_out > 0.0 {
+        rest[0].value += left_out;
         REST.clone_into(&mut rest[0].name);
     }
     apps.extend(rest.into_iter().filter(|share| share.value > least));

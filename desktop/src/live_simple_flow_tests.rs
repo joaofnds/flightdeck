@@ -64,10 +64,10 @@ fn the_module_lists_the_app_of_most_first() {
 }
 
 #[test]
-fn the_module_leaves_out_an_app_that_used_almost_nothing() {
+fn the_module_leaves_out_an_app_that_used_nothing() {
     // Goal: every band is tall enough to see.
-    // Method: split a chart in which one App used nothing worth a band.
-    let lines = chart(&[("node", 2.0), ("idle", 0.001), ("rustc", 3.0)], 1.0, 0.5);
+    // Method: split a chart in which one App used nothing.
+    let lines = chart(&[("node", 2.0), ("idle", 0.0), ("rustc", 3.0)], 1.0, 0.5);
 
     let shares = shares(&lines, 300.0);
 
@@ -78,6 +78,30 @@ fn the_module_leaves_out_an_app_that_used_almost_nothing() {
             ("node", 2.0),
             ("Other apps", 1.0),
             ("Rest of the Mac", 0.5)
+        ]
+    );
+}
+
+#[test]
+fn apps_a_chart_draws_too_small_for_a_band_count_among_the_others() {
+    // Goal: the bands add up to what the Mac used, however many small Apps the chart draws.
+    // Method: split a chart of one App at work and sixty that used a sliver each.
+    let small: Vec<_> = (0..60).map(|place| format!("small {place}")).collect();
+    let small = small.iter().map(|name| (name.as_str(), 0.01));
+    let apps: Vec<_> = [("rustc", 7.0)].into_iter().chain(small).collect();
+
+    let shares = shares(&chart(&apps, 1.4, 1.0), 300.0);
+
+    let read = named(&shares).into_iter();
+    let read: Vec<_> = read
+        .map(|(name, value)| (name, (value * 100.0).round()))
+        .collect();
+    assert_eq!(
+        read,
+        [
+            ("rustc", 700.0),
+            ("All other apps", 200.0),
+            ("Rest of the Mac", 100.0)
         ]
     );
 }
