@@ -672,7 +672,7 @@ mod tests {
         // Goal: an axis over several days says where each begins, which its hours repeat.
         // Method: label four days, a day and an hour, each across the same local midnight.
         let midnight = day_start(1_767_100_000);
-        let day = tick_label(midnight, DAY);
+        let day = [tick_label(midnight, DAY)];
         let label_at_midnight = |first: u64, span: u64| {
             let ticks = time_ticks(TimeWindow { first, span }, 900.0);
             let labels = tick_labels(&ticks).into_iter().zip(ticks);
@@ -680,8 +680,8 @@ mod tests {
             at.map(|((_, label), _)| label).collect::<Vec<_>>()
         };
 
-        assert_eq!(label_at_midnight(midnight - DAY, 4 * DAY), [day.clone()]);
-        assert_eq!(label_at_midnight(midnight - DAY / 2, DAY), [day]);
+        assert_eq!(label_at_midnight(midnight - DAY, 4 * DAY), day);
+        assert_eq!(label_at_midnight(midnight - DAY / 2, DAY), day);
         assert_eq!(label_at_midnight(midnight - 1_800, 3_600), ["00:00"]);
     }
 
