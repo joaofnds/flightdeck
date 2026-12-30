@@ -621,7 +621,10 @@ impl Job {
             name: self.selection.name,
             by: self.selection.by,
         };
-        let rested = if self.rests && !directories_changed {
+        // The recorder makes and seals a file each minute, whose seconds the charts already drew,
+        // so charts that move on find what changed at their next point. A hold's have none.
+        let replaced = directories_changed && matches!(self.selection.laid, Laid::Held(_));
+        let rested = if self.rests && !replaced {
             chart.board_rest_read(self.now, &chosen)
         } else {
             Ok(false)

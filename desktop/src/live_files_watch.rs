@@ -170,6 +170,12 @@ impl FilesWatch {
         changed
     }
 
+    /// Reports a changed directory as the thread does.
+    #[cfg(test)]
+    pub(super) fn directories_change(&self) {
+        self.directories_changed.store(true, Ordering::Release);
+    }
+
     /// When the watch last saw the files change, in nanoseconds since the epoch, none before it
     /// has.
     pub(super) fn changed_ns(&self) -> Option<u64> {

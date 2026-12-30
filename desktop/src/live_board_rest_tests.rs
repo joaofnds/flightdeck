@@ -55,6 +55,22 @@ impl Board {
         self.context.run_until_parked();
     }
 
+    /// Has the page watch the files from its next read on, as the app does.
+    fn watch(&mut self) {
+        self.page.update(&mut self.context, |page, _| {
+            let chart = page.files_chart.as_mut().unwrap();
+            chart.window.signal = Some(Arc::new(|| {}));
+        });
+    }
+
+    /// Has the watch find a file come, go or be replaced before the page next reads.
+    fn files_change(&self) {
+        self.page.read_with(&self.context, |page, _| {
+            let watch = page.files_chart.as_ref().unwrap().watch.as_ref();
+            watch.unwrap().directories_change();
+        });
+    }
+
     fn shows(&mut self, selector: &'static str) -> bool {
         self.context.debug_bounds(selector).is_some()
     }
@@ -150,6 +166,38 @@ fn a_long_range_keeps_its_charts_until_the_next_point_and_its_readouts_follow(
 
     assert!(!Arc::ptr_eq(&before, &board.points()));
     assert_eq!(board.names(), ["Steady", "Surge"]);
+    board.close();
+}
+
+#[gpui::test]
+fn a_file_that_comes_or_goes_leaves_charts_that_follow_at_rest(cx: &mut TestAppContext) {
+    // Goal: each minute's file, which only takes the place of an open one, costs no read of the
+    // range, and a hold still finds that a file under it was replaced.
+    // Method: have the watch report a change under an hour that follows the newest second, and
+    // compare the points. Hold a second and do the same.
+    let mut board = Board::open(cx, "board-rest-files");
+    board.watch();
+    board.tick(61);
+    let before = board.points();
+
+    board.files_change();
+    board.tick(62);
+
+    assert!(Arc::ptr_eq(&before, &board.points()));
+    assert_eq!(board.newest(), Some(MORNING + 62));
+
+    board.page.update(&mut board.context, |page, cx| {
+        page.pin_second(MORNING + 40, cx);
+    });
+    board.context.run_until_parked();
+    let held = board.points();
+    board.tick(63);
+    assert!(Arc::ptr_eq(&held, &board.points()));
+
+    board.files_change();
+    board.tick(64);
+
+    assert!(!Arc::ptr_eq(&held, &board.points()));
     board.close();
 }
 
