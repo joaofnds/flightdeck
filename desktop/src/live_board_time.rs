@@ -347,8 +347,15 @@ impl LiveDashboard {
     /// The view of the charts `target` was picked on, where they still show the range before the
     /// one asked for last and that one does not reach it. The pick is the last thing the user did,
     /// so the charts they made it on stay.
-    pub(super) fn view_picked_on(&self, target: &Target) -> Option<View> {
-        let drawn = self.pending_window()?;
+    pub(super) fn view_picked_on(&self, target: &Target, cx: &Context<Self>) -> Option<View> {
+        let window = self.pending_window()?;
+        // Charts that follow the clock trail the window, which ends at the newest second.
+        let shown = self
+            .plots
+            .oldest_beside(target.second, cx.background_executor().now())
+            .map(|first| TimeWindow { first, ..window })
+            .filter(|shown| shown.contains(target.second));
+        let drawn = shown.unwrap_or(window);
         let asked = self.files_window_kept(self.asked_window()?);
         if asked.contains(target.second) || !drawn.contains(target.second) {
             return None;

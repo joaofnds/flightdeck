@@ -155,6 +155,8 @@ pub(crate) struct Begin {
 pub(crate) enum Motion {
     /// They stand where they are.
     Stands,
+    /// They stand at the end of the stretch the user picked, which they show to the second.
+    Ends,
     /// They stand at the newest second read, for a user who asks for no motion, and where a pixel
     /// stands for several seconds, at the last that moved them by one.
     Steps,
@@ -242,6 +244,10 @@ impl Edge {
         let asked = Self::asked(point, pace, (&begin.read, begin.read_every_seconds));
 
         let stands = match begin.motion {
+            Motion::Ends => {
+                let right = seconds_f64(window.first + window.span);
+                Some((right, Edging::Stands(right)))
+            }
             Motion::Stands => {
                 let right = Self::stand(last, begin, window, asked.trail_seconds);
                 Some((right, Edging::Stands(right)))
@@ -305,12 +311,15 @@ impl Edge {
             return end;
         };
         let stood = last.right(begin.now);
+        // A window that moved to end where the charts do leaves them there.
+        let beside = (end - stood).abs() < 1.0;
         let stays = match last.course {
-            // A range that moved to end where the charts do leaves them there.
-            Edging::Stands(_) | Edging::Steps(_) => {
-                last.window == window || (end - stood).abs() < 1.0
+            Edging::Stands(_) | Edging::Steps(_) => last.window == window || beside,
+            // The charts trail the newest second, and never pass it.
+            Edging::Moves(_) => {
+                let trails = 0.0..=trail + last.step_seconds() + STOP_SECONDS;
+                beside || trails.contains(&(end - stood))
             }
-            Edging::Moves(_) => (end - stood).abs() <= trail + last.step_seconds() + STOP_SECONDS,
         };
         if !stays {
             return end;

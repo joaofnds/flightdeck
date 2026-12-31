@@ -187,6 +187,35 @@ fn a_range_picked_while_the_charts_stand_shows_all_of_it() {
 }
 
 #[test]
+fn a_stretch_the_user_picked_shows_its_own_seconds_beside_the_newest_ones() {
+    // Goal: a stretch as long as the live range is drawn where it lies, however near the live
+    // charts it ends. Method: from charts of five seconds that glide, show the five seconds that
+    // ended one before the newest, which the charts trail by more than that.
+    let now = Instant::now();
+    let gliding = edge(None, &begin(Motion::Glides, (now, WALL), 5));
+
+    let stretch = edge(Some(&gliding), &begin(Motion::Ends, (now, WALL - 1), 5));
+
+    assert!(gliding.right(now) < seconds_f64(WALL - 1));
+    assert_eq!(
+        stretch.right(now).to_bits(),
+        seconds_f64(WALL - 1).to_bits()
+    );
+}
+
+#[test]
+fn a_window_that_ends_before_the_charts_stood_moves_them_back_to_it() {
+    // Goal: a second held before all the charts show comes into view, though it is near. Method:
+    // stop charts of five seconds for a window that ended five seconds ago, which they had left.
+    let now = Instant::now();
+    let gliding = edge(None, &begin(Motion::Glides, (now, WALL), 5));
+
+    let stands = edge(Some(&gliding), &begin(Motion::Stands, (now, WALL - 5), 5));
+
+    assert_eq!(stands.right(now).to_bits(), seconds_f64(WALL - 5).to_bits());
+}
+
+#[test]
 fn charts_without_motion_stand_at_the_newest_second() {
     // Goal: a user who asks for no motion waits for no reading. Method: draw a frame a second, and
     // read where the edge stands within one.

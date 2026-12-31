@@ -325,15 +325,19 @@ fn a_click_at_the_left_edge_during_a_hold_leaves_the_charts_where_they_are(
 }
 
 #[gpui::test]
-fn a_click_at_the_left_edge_of_charts_kept_for_a_pick_leaves_their_range(cx: &mut TestAppContext) {
+fn charts_kept_for_a_pick_stay_where_they_are(cx: &mut TestAppContext) {
     // Goal: charts that stay because the user picked a second on them, though another range was
-    // asked for, keep the seconds they show at the next click too.
+    // asked for, keep the seconds they show at that pick and at the next click.
     // Method: on Everything at one minute as its charts glide, ask for a range that ends before
     // them and pick a second on them before it is read, then click their left edge.
     let mut harness = InputHarness::setup_gliding(cx, EVERYTHING_ROUTE);
     harness.driver.show_range(Range::minutes(1));
     let driver = &mut harness.driver;
-    let drawn = driver.view_window().unwrap();
+    let drawn = TimeWindow {
+        first: driver.chart_second(0.0),
+        span: 60,
+    };
+    let stood = driver.chart_axis();
     let earlier = Range::Between {
         first: drawn.first - 300,
         last: drawn.first - 100,
@@ -344,10 +348,35 @@ fn a_click_at_the_left_edge_of_charts_kept_for_a_pick_leaves_their_range(cx: &mu
     });
     driver.context.run_until_parked();
     assert_eq!(driver.view_window(), Some(drawn));
+    assert!((driver.chart_axis().right - stood.right).abs() < 1.0);
 
     driver.click_left_edge();
 
+    assert_eq!(driver.pinned_second(), Some(drawn.first));
     assert_eq!(driver.view_window(), Some(drawn));
+    harness.teardown();
+}
+
+#[gpui::test]
+fn a_stretch_picked_beside_the_newest_seconds_is_drawn_where_it_lies(cx: &mut TestAppContext) {
+    // Goal: the charts show the seconds the range names, and a click on them holds one of those,
+    // also where the stretch is as long as the live range before it and ends seconds from now.
+    // Method: on Everything as its charts glide over ten seconds, show the ten that ended one
+    // before the newest, and click the charts' left edge.
+    let mut harness = InputHarness::setup_gliding(cx, EVERYTHING_ROUTE);
+    harness.driver.show_range(Range::Last(10));
+    let newest = harness.driver.view_window().unwrap();
+    let stretch = Range::Between {
+        first: newest.first - 1,
+        last: newest.first + 8,
+    };
+
+    harness.driver.show_range(stretch);
+    let shown = [0.0, 1.0].map(|fraction| harness.driver.chart_second(fraction));
+    harness.driver.click_left_edge();
+
+    assert_eq!(shown, [newest.first - 1, newest.first + 8]);
+    assert_eq!(harness.driver.pinned_second(), Some(newest.first - 1));
     harness.teardown();
 }
 

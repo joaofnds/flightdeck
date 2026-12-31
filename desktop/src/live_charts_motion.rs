@@ -1,11 +1,12 @@
 //! What the page asks of its charts at each frame: whether they glide with the clock, step with the
-//! frames, or stand where the user reads them.
+//! frames, stand where the user reads them, or show the stretch the user picked.
 use std::time::UNIX_EPOCH;
 
 use gpui::{Context, Window};
 
 use super::LiveDashboard;
 use crate::live_plot::{Begin, Cover, Motion, motion_reduced};
+use crate::time_range::Range;
 
 impl LiveDashboard {
     /// Says of the charts what the frame about to be drawn needs of them.
@@ -13,7 +14,9 @@ impl LiveDashboard {
         self.reading_viewport(window.viewport_size());
         self.charts_stand();
         let visible = window.is_visible();
-        let motion = if !self.following_live_charts() {
+        let motion = if matches!(self.displayed_range(), Range::Between { .. }) {
+            Motion::Ends
+        } else if !self.following_live_charts() {
             Motion::Stands
         } else if motion_reduced(cx) {
             Motion::Steps
