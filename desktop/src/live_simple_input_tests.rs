@@ -593,3 +593,19 @@ fn the_temperature_counts_the_seconds_the_fans_were_fast(cx: &mut TestAppContext
     );
     board.close();
 }
+
+#[gpui::test]
+fn the_large_temperature_graph_says_when_its_readings_are_of(cx: &mut TestAppContext) {
+    // Goal: the large graph of a page always says when it was read, one whose readings stand in its
+    // key too. Method: pick the temperature on a Mac whose fans were read for six seconds.
+    let path = fans_recording("simple-temperature-when", [1350.0; 6]);
+    let mut board = Board::open_simple_on(cx, path);
+
+    board.page.update(&mut board.context, |page, cx| {
+        page.simple_pick(Part::Temperature, cx);
+    });
+    board.context.run_until_parked();
+
+    assert!(board.shows("board-reading:board-temperature:now"));
+    board.close();
+}

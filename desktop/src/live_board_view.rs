@@ -783,7 +783,11 @@ impl LiveDashboard {
             Keyed::Singled => Some(self.board_whole(panel, value(0))),
             Keyed::Stacked(_) => Some(self.board_whole(panel, value(panel.lines.len() - 1))),
             Keyed::Cores => Some(self.board_levels_reading(panel, index)),
-            Keyed::Layered | Keyed::Mirrored | Keyed::Crossing(_) | Keyed::States => None,
+            // Each line has its own reading in the key, and none of them says when.
+            Keyed::Layered | Keyed::Mirrored | Keyed::Crossing(_) => {
+                self.board_large(&panel.id).then(|| self.board_when())
+            }
+            Keyed::States => None,
         }
     }
 
