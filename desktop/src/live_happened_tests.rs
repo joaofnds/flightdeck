@@ -151,7 +151,7 @@ fn a_mac_at_rest_is_quiet_only_for_long() {
 #[test]
 fn the_disk_names_an_app_only_where_it_moved_half_of_the_data() {
     // Goal: no App is blamed for what several did.
-    // Method: 200 MB/s of which the biggest App moved 150, then 90.
+    // Method: 200 MB/s of which the biggest App moved all, then 150, then 90.
     let busy = |app: f32| {
         let lines = Lines {
             disk: line("Whole Mac", during(5..7, 200.0, 1.0)),
@@ -166,8 +166,16 @@ fn the_disk_names_an_app_only_where_it_moved_half_of_the_data() {
     let rates = "200 MB/s on average";
 
     assert_eq!(
-        busy(150.0),
+        busy(200.0),
         [said(minutes(5..7), "Copier kept the disk busy", rates)]
+    );
+    assert_eq!(
+        busy(150.0),
+        [said(
+            minutes(5..7),
+            "Copier kept the disk busy",
+            &format!("150 MB/s of the disk's {rates}")
+        )]
     );
     assert_eq!(
         busy(90.0),

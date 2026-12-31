@@ -153,7 +153,7 @@ fn disk_busy<Apps: AppReads>(lines: &LinesOf<Apps>, seconds: Range<u64>) -> Happ
         Some((app, moved)) if share(moved, whole) >= LED_SHARE_MIN => Happening {
             seconds,
             title: format!("{app} kept the disk busy"),
-            details: rates,
+            details: disk_busy_rates((moved, whole), rates),
         },
         _ => {
             let ahead = ahead.map(|ahead| ahead_said(ahead, Format::Rate));
@@ -164,6 +164,16 @@ fn disk_busy<Apps: AppReads>(lines: &LinesOf<Apps>, seconds: Range<u64>) -> Happ
             }
         }
     }
+}
+
+/// `rates` of the disk, of whose average `whole` one App moved `moved`, which goes first unless it
+/// reads the same.
+fn disk_busy_rates((moved, whole): (f32, f32), mut rates: Vec<String>) -> Vec<String> {
+    let own = Format::Rate.reading(Some(moved));
+    if moved < whole && own != Format::Rate.reading(Some(whole)) {
+        rates[0] = format!("{own} of the disk's {}", rates[0]);
+    }
+    rates
 }
 
 /// The App of `apps` that did the most over `seconds`, and how much on average, none where none
