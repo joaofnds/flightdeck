@@ -181,21 +181,24 @@ On a [populated day with four visible App histories](https://github.com/joaofnds
 
 The [hourly reader](https://github.com/joaofnds/boards/issues/463#issuecomment-7805290561) keeps each App’s minute summary in 48 bytes and adds at most 48 bytes for counts and withheld time. Even if every reading carries losses, the retained row data stays below the former 108 bytes per summary and point index. On the M5 Pro, all 2,765,804 summaries matched. Median reader peak fell from 359.5 to 180.7 MiB and the first read from 304 to 238 ms. Cached reads including ranking and series preparation took 6.08 and 6.28 ms respectively.
 
-The desktop now stays within its limit over 15 minutes and still passes it from an hour on. Back at 15 minutes after the longer ranges, it holds more than the limit too. On 2026-12-31 a release build of `97788fed` went through one tour in a single process on an M5 Pro, with the window shown at 1,320 × 900 points over a copy of a five-day recording that went on growing. It turned to each of the seven pages at each range. `footprint` gave the current footprint after each step and the kernel's lifetime peak so far.
+The desktop now stays within its limit at every range that shows averages, a held second and the return to Live included. A day shown by its busiest or highest seconds still passes it by 29 MiB. On 2026-12-31 a release build of `3af721c3` went through one tour in a single process on an M5 Pro, with the window shown at 1,320 × 900 points over a copy of a five-day recording that went on growing. It turned to each of the seven pages at each range. `footprint` gave the current footprint after each step and the kernel's lifetime peak so far.
 
 | Step | Now | Lifetime peak |
 | --- | --- | --- |
-| Launch at 15 minutes | 175 MiB | 282 MiB |
-| 15 minutes, every page | 307 MiB | 405 MiB |
-| An hour, every page | 336 MiB | 424 MiB |
-| 4 hours, every page | 368 MiB | 424 MiB |
-| A day of averages, every page | 412 MiB | 476 MiB |
-| A day, a held second and back to Live | 415 MiB | 476 MiB |
-| A day of the highest seconds, every page | 392 MiB | 515 MiB |
-| Five days of the highest seconds, every page | 405 MiB | 515 MiB |
-| 15 minutes again | 437 MiB | 515 MiB |
+| Launch at 15 minutes | 152 MiB | 271 MiB |
+| 15 minutes, every page | 282 MiB | 386 MiB |
+| An hour, every page | 301 MiB | 386 MiB |
+| 4 hours, every page | 299 MiB | 386 MiB |
+| A day of averages, every page | 322 MiB | 386 MiB |
+| A day, a held second and back to Live | 322 MiB | 386 MiB |
+| A day of the busiest seconds, every page | 331 MiB | 445 MiB |
+| A day of the highest seconds, every page | 324 MiB | 445 MiB |
+| Five days of the highest seconds, every page | 312 MiB | 445 MiB |
+| 15 minutes again | 336 MiB | 445 MiB |
 
-The same tour on `bf63d675` peaked at 1,010 MiB. Keep the desktop check open.
+The same tour peaked at 1,010 MiB on `bf63d675` and at 515 MiB on `97788fed`. In a run of its own, `a9e40277` held 283 MiB at 15 minutes, 319 MiB after every page of a day and 301 MiB 40 seconds after it left that day, since a page keeps the files of a range it left for 30 seconds. Twelve seconds after its window closed it held 89 MiB. Keep the desktop check open.
+
+**What macOS takes for graphics.** Of the 280 MiB an open window held at 15 minutes, 122 were graphics memory and 46 the two buffers macOS shows the window from. The app cannot give the first back while it draws. On the same Mac a program that cleared a single 64 × 64 target once was charged 91 MiB for it, and one that cleared a target of 2,640 × 1,800 pixels 116 MiB, its texture of 19 MiB included. Five seconds later macOS had taken 86 MiB of that back. The multisampled target GPUI draws into is memoryless and is charged nothing.
 
 In a separate 15-minute comparison on `9361fa05`, Live and saved history both exceeded the former 256 MiB limit by the time Overview was visible. The test used 1,000 generated processes and a private recorder. Limiting decoding to four workers slowed page changes and still exceeded that limit by at least 89 MiB. Keep the default worker count.
 

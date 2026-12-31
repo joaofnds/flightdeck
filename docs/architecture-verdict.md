@@ -123,6 +123,8 @@ Costs are my estimates. One session is one agent thread, reviewers included. Fro
 | 9 | Find what holds 210 MiB of graphics memory | Largest part of open memory | 5 to 10 sessions, 1 to 2 days | It may not shrink. The project measured 84 MiB for a bare window | An open window stays over 300 MiB |
 | 10 | Repair the measuring tools | See below | 3 to 5 sessions, under a day | None | Costs can't be rechecked |
 
+Row 9 was settled on 31 December. macOS charges about 91 MiB to any program that draws with Metal, however little, so the graphics memory does not shrink. What the app holds beside it did, and an open window now holds 282 MiB in all after every page was opened at 15 minutes ([Desktop memory](implementation-plan.md#desktop-memory)).
+
 The tools of row 10 were repaired on 23 December. `recording_bench read` reads a day and a week again, and `profile-range` waits for the new readings. `r7 --smoke` still fails on a Mac busier than its generated peak, by design, and now names the reading it found.
 
 ## Replacing one layer takes weeks, and starting over loses tested behavior
