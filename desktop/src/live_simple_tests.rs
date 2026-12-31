@@ -217,6 +217,27 @@ mod by_app {
     }
 
     #[test]
+    fn what_started_the_leading_app_is_told_after_all_that_the_app_did() {
+        // Goal: "it" is never read as the App that started the one the headline names. Method: an
+        // App that another started some of, in front with a quarter and with three quarters.
+        let started = "Terminal started some of it.";
+        let about_it = |part, node: f32| {
+            let mut readings = readings(stack(&[("node", node)], 0.5, 8.0));
+            readings.started = Some(started.into());
+            readings.program = Some(("biome".into(), 0.43));
+            spoken(part, &readings).lines.remove(0)
+        };
+        let biome = "Its biome program did 43% of that.";
+
+        let used = "It used 2.0% of the processor, 25% of the work done.";
+        assert_eq!(about_it(Part::Processor, 2.0), [used, biome, started]);
+        assert_eq!(about_it(Part::Processor, 6.0), [biome, started]);
+        let held = "It held 2.0 GB on average.";
+        let biome = "Its biome program held 43% of that.";
+        assert_eq!(about_it(Part::Memory, 2.0), [held, biome, started]);
+    }
+
+    #[test]
     fn an_app_that_leads_with_less_than_half_is_not_said_to_be_behind_it_all() {
         // Goal: leading is not the same as causing. Method: the same App at a quarter of it.
         let lines = || stack(&[("Safari", 1.0), ("node", 2.0)], 1.0, 8.0);

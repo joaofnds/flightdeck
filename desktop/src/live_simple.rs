@@ -391,7 +391,6 @@ fn by_app(part: Part, readings: &Readings) -> Spoken {
     let (name, did) = (&leader.name, did(part));
     let led = percent(led);
     let mut about_it = Vec::from_iter(readings.purpose.map(Purpose::sentence));
-    about_it.extend(readings.started.clone());
     let headline = if most_of_it {
         format!("{name} {did} {led} of {work} {when}")
     } else {
@@ -407,6 +406,8 @@ fn by_app(part: Part, readings: &Readings) -> Spoken {
         format!("{name} {used_most} {when}")
     };
     about_it.extend(of_program(part, readings));
+    // Told last, since it names another App, which an "it" after it would be read as.
+    about_it.extend(readings.started.clone());
     let about_it = Some(about_it).filter(|said| !said.is_empty());
     Spoken {
         headline,
@@ -518,9 +519,9 @@ fn memory(leader: Option<&Heard>, whole_line: Vec<String>, readings: &Readings) 
     };
     let held = Format::Gigabytes.reading(leader.value);
     let mut about_it = Vec::from_iter(readings.purpose.map(Purpose::sentence));
-    about_it.extend(readings.started.clone());
     about_it.push(format!("It held {held}{average}."));
     about_it.extend(of_program(Part::Memory, readings));
+    about_it.extend(readings.started.clone());
     Spoken {
         headline: format!("{} held the most memory {}", leader.name, when.words),
         lines: vec![about_it, about_the_mac],
