@@ -688,10 +688,13 @@ things follow, the last two by inference:
    and no elapsed request time has no mean latency. Breaking at each such tick can turn a
    trend into a scatter plot. In the one-second data, count those ticks toward time covered
    but leave them out of the average. A whole span without a reading breaks the line and its
-   shading. Even a thin link suggested a value where the Data table had none. Keep the limit
-   of 15 idle seconds between readings in adjacent spans. Longer pauses, missing counters with
-   no usable reading, missed ticks and changes of run break the line. An idle tick stays
-   unavailable on inspection. Coarser summaries do not retain this distinction.
+   shading. Even a thin link suggested a value where the Data table had none. Between readings in
+   adjacent spans keep the limit of idle seconds at what a point stands for, and at 15 where it
+   stands for less. A limit of 15 seconds under every range drew a disk at rest as a row of dashes
+   over an hour. Longer pauses, missing counters with no usable reading, missed ticks and changes
+   of run break the line. An idle tick stays unavailable on inspection. The ten-second summaries
+   do not keep which of their seconds were idle, but one that counts no disk operation in a
+   direction had none to take the time of.
 
 4. **The clock moves the charts, and nothing else does.** The owner chose gliding over a step a
    second on 2026-12-22 ("I like gliding"), against a limit of 3% of one core for the visible app.

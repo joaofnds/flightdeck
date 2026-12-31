@@ -387,18 +387,20 @@ fn run_curves(
     curves
 }
 
-/// The width of one trend point on a compact fifteen-minute plot.
+/// The longest a line rests and still runs on where its points stand for less, which is what one
+/// stands for on a compact fifteen-minute plot.
 const IDLE_SECONDS_MAX: u64 = 15;
 
 /// An idle tick can share a mean with measured ticks. A whole span without
-/// a measurement has no point on the line, even at one-second resolution.
+/// a measurement has no point on the line, even at one-second resolution. A rest shorter than a
+/// span would part a line whose points all have a mean, and draw one of them twice.
 fn idle_breaks_line(end: u64, next: u64, span: u64) -> bool {
     if next <= end {
         return false;
     }
 
     // Floor each second to the index of the span that contains it.
-    next - end > IDLE_SECONDS_MAX || next / span > (end - 1) / span + 1
+    next - end > IDLE_SECONDS_MAX.max(span) || next / span > (end - 1) / span + 1
 }
 
 fn finish_curve(

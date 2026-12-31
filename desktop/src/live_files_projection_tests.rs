@@ -21,6 +21,7 @@ use super::{PLOT_PIXELS, Shown, line_of, newest_end, page_lines, page_panels};
 use crate::chart_axes::TimeWindow;
 use crate::data::{Panel, Peak, Thinning};
 use crate::live_graphs::{Drawing, shipped};
+use recording_files::level::Level;
 use recording_files::lines::Line;
 
 const SECOND_NS: u64 = 1_000_000_000;
@@ -134,6 +135,37 @@ fn a_frequency_line_distinguishes_idle_cores_from_missing_clocks_in_the_visible_
         [false, true, false, false]
     );
     assert!(!panel.lines[0].idle_at(1));
+}
+
+#[test]
+fn a_disk_response_line_over_two_hours_marks_ten_seconds_without_a_read_as_idle() {
+    // Goal: the line of a disk's response runs on over ten seconds in which the disk served no
+    // read, and breaks at ten whose reads macOS did not count, since only the first has no
+    // response because nothing was read.
+    // Method: append a run that serves a read a second for ten seconds, none for ten, counts no
+    // read for ten and serves one a second for ten more, and draw two hours that end with it, which
+    // a small plot reads by ten seconds.
+    let path = recording_path("files-idle-disk");
+    let recording = Recording::open(&path).unwrap();
+    let served = [Some(1), Some(0), None, Some(1)].map(|reads| [reads; 10]);
+    append_reads(&recording, MORNING, served.as_flattened());
+    let end = MORNING + 40;
+    let hours = end - 7_200..end;
+    let mut points = Points::new(&page_lines(&shipped().graphs, Shown::Every));
+    Reader::new()
+        .read(&path, hours.clone(), PLOT_PIXELS, &mut points)
+        .unwrap();
+
+    let panel = chart(&points, hours, "board-disk-response");
+
+    let line = &panel.lines[1];
+    assert_eq!(line.name, "Read");
+    assert_eq!(points.level(), Level::TenSeconds);
+    assert_eq!(line.values, [Some(2.0), None, None, Some(2.0)]);
+    assert_eq!(
+        [0, 1, 2, 3].map(|index| line.idle_at(index)),
+        [false, true, false, false]
+    );
 }
 
 #[test]
@@ -693,6 +725,35 @@ fn append_states<const COUNT: usize>(recording: &Recording, first: u64, pressure
             },
             value: pressure,
         });
+        let outcome = appender.append(&second, |_| unreachable!("no process is appended"));
+        assert_eq!(outcome, Outcome::Written);
+    }
+    appender.close();
+}
+
+/// Appends a tick of run 1 at each wall second from `first`, each serving the reads of `reads`,
+/// which take the disk 2 ms each, or counting none where macOS gave no count.
+fn append_reads(recording: &Recording, first: u64, reads: &[Option<i64>]) {
+    let mut appender = appender_start(recording, [1; 16]);
+    let mut second = Second::new();
+
+    for (tick, reads) in (0..).zip(reads) {
+        tick_at(&mut second, first + tick, tick);
+        let scanned = i64::try_from(DisksScan::Complete.value()).unwrap();
+        let readings = [
+            ("disk_reads", *reads),
+            ("disk_read_ns", reads.map(|reads| reads * 2_000_000)),
+            ("disk_failed", Some(0)),
+            ("disks_scan_state", Some(scanned)),
+        ];
+        for (name, value) in readings {
+            let series = Series {
+                reading: code(name),
+                instance: 0,
+            };
+            let value = value.map(|value| MachineValue { series, value });
+            second.machine.extend(value);
+        }
         let outcome = appender.append(&second, |_| unreachable!("no process is appended"));
         assert_eq!(outcome, Outcome::Written);
     }

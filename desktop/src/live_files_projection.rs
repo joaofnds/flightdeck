@@ -88,7 +88,7 @@ impl Reading {
 
 /// The lines the `shown` ones of `graphs` read of the files: each line such a chart draws and each
 /// the whole Mac's reading a chart by App ends at, once, with the count of the Mac's cores, where
-/// the processor chart ends.
+/// the processor chart ends, and what tells a resting disk from one that gave no reading.
 #[must_use]
 pub fn page_lines(graphs: &Graphs, shown: Shown<'_>) -> Vec<Line> {
     let mut lines = vec![Line::LogicalCpus];
@@ -96,12 +96,23 @@ pub fn page_lines(graphs: &Graphs, shown: Shown<'_>) -> Vec<Line> {
     let drawn = specifications.iter().filter(|chart| shown.shows(&chart.id));
     let read = drawn.flat_map(|chart| &chart.lines);
     let read = read.map(|reading| reading.file_line(&reading.key));
+    let read = read.flat_map(|line| std::iter::once(line).chain(line_counted(line)));
     for line in read.chain(board_total_lines(graphs, shown)) {
         if !lines.contains(&line) {
             lines.push(line);
         }
     }
     lines
+}
+
+/// The line of how often the disk did what `line` gives the time of, which was not at all where it
+/// had nothing to take the time of. None of any other line.
+const fn line_counted(line: Line) -> Option<Line> {
+    match line {
+        Line::DiskReadLatency => Some(Line::DiskReads),
+        Line::DiskWriteLatency => Some(Line::DiskWrites),
+        _ => None,
+    }
 }
 
 /// A reading the readouts of a second read, such as the facts of This Mac, where the summary of a
@@ -443,13 +454,8 @@ fn files_panels(
             let mut panel = super::panels_panel(specification, &domain, &drawn, &coordinates)?;
             for (line, reading) in panel.lines.iter_mut().zip(&specification.lines) {
                 let source = reading.file_line(&reading.key);
+                files_panels_idle(line, source, &drawn);
                 if points.level() == Level::Second {
-                    if matches!(
-                        source,
-                        Line::CpuLevelFrequency(_) | Line::DiskReadLatency | Line::DiskWriteLatency
-                    ) {
-                        files_panels_idle(line, source, &drawn);
-                    }
                     continue;
                 }
 
@@ -538,12 +544,25 @@ fn files_panels_empty(
     Ok(panels)
 }
 
-/// Only ticks without a measured mean can be idle. Keep their chart-local
-/// indices so that cropping a recording leaves the marks beside their ticks.
+/// Marks the points of `line` at which the part of the Mac that `source` reads did nothing. Only
+/// ticks without a measured mean can be idle. Keep their chart-local indices so that cropping a
+/// recording leaves the marks beside their ticks. A summary does not keep which of its seconds were
+/// idle, but the disk did nothing in one that counts no operation.
 fn files_panels_idle(line: &mut crate::data::Line, source: Line, drawn: &FilesPoints<'_>) {
+    let points = drawn.points;
+    let counted = line_counted(source);
+    if !matches!(source, Line::CpuLevelFrequency(_)) && counted.is_none() {
+        return;
+    }
+
+    let seconds = points.level() == Level::Second;
     let idle = |mark: &&u16| {
         let index = drawn.first + usize::from(**mark);
-        drawn.points.idle_at(index, source)
+        if seconds {
+            return points.idle_at(index, source);
+        }
+        let none = |line| points.value(index, line).is_some_and(|count| count <= 0.0);
+        points.value(index, source).is_none() && counted.is_some_and(none)
     };
     line.idle = line.partial.iter().filter(idle).copied().collect();
 }

@@ -121,17 +121,35 @@ fn a_line_runs_on_past_fifteen_idle_seconds_but_no_lost_reading_or_restart() {
 
 #[test]
 fn a_long_idle_tail_completes_the_mean_without_linking_the_next_measurement() {
-    // The first second of each thirty-second span has work, and each mean stands for its full
-    // span.
-    let mut values = [None; 60];
-    values[0] = Some(3.0);
-    values[30] = Some(2.0);
+    // The first second of the first and of the third thirty-second span has work, and each mean
+    // stands for its full span.
+    let curves = drawn(&worked_at([0, 60]), px(140.0));
+
+    assert_eq!(curves, [vec![(3629, 3.0)], vec![(3689, 2.0)]]);
+}
+
+#[test]
+fn a_line_runs_on_over_a_rest_no_longer_than_a_point_stands_for() {
+    // Goal: a disk that rests for twenty seconds of each half minute draws one line and not a row
+    // of dashes. Method: work in two thirty-second spans side by side, 29 idle seconds apart and
+    // then 58.
+    let near = drawn(&worked_at([0, 30]), px(140.0));
+    let far = drawn(&worked_at([0, 59]), px(140.0));
+
+    assert_eq!(near, [vec![(3629, 3.0), (3659, 2.0)]]);
+    assert_eq!(far, [vec![(3629, 3.0)], vec![(3659, 2.0)]]);
+}
+
+/// A minute and a half idle but for the second at each of `places`, the first of which read 3 and
+/// the other 2.
+fn worked_at(places: [usize; 2]) -> Panel {
+    let mut values = [None; 90];
+    values[places[0]] = Some(3.0);
+    values[places[1]] = Some(2.0);
     let mut panel = panel(3600, &values);
-    panel.lines[0].idle = (1..60).filter(|index| *index != 30).collect();
-
-    let curves = drawn(&panel, px(140.0));
-
-    assert_eq!(curves, [vec![(3629, 3.0)], vec![(3659, 2.0)]]);
+    let idle = (0..90).filter(|index| values[usize::from(*index)].is_none());
+    panel.lines[0].idle = idle.collect();
+    panel
 }
 
 #[test]
