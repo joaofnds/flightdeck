@@ -3,7 +3,6 @@
 //! for who read most over the range and then for those apart, since over a long range every process
 //! apart is more than one read may keep.
 use std::collections::BTreeMap;
-use std::ops::Range;
 
 use recording_files::ReadError;
 use recording_files::apps::KeyKind;
@@ -12,7 +11,8 @@ use recording_files::read::{By, OwnerProcess, Points, Question};
 use super::super::super::core_counts;
 use super::super::{AppKeyed, Shown};
 use super::{
-    Followed, FollowedRanks, LAYERS_MAX, Order, StackRoom, fitted_height_min, points_drawn,
+    Followed, FollowedRanks, LAYERS_MAX, Order, PacedRange, StackRoom, fitted_height_min,
+    points_drawn,
 };
 use crate::live_graphs::{Graph, Graphs, Split};
 
@@ -91,15 +91,16 @@ fn asking_alone(everyone: Question, singled: &AppKeyed) -> Question {
 }
 
 impl BoardAsked {
-    /// Whom the `shown` ones of `graphs` draw apart, as `points` answer `board_rankings` over wall
-    /// seconds `seconds` and those read before them, where each point of a graph stands for
+    /// Whom the `shown` ones of `graphs` draw apart, as `points` answer `board_rankings` over
+    /// `range` and those read before them, where each point of a graph stands for
     /// `point_seconds`: the App or the process `singled` out alone in a graph of its kind.
     pub fn ranked(
         &self,
         (graphs, shown): (&Graphs, Shown<'_>),
-        (points, seconds, point_seconds): (&Points, &Range<u64>, u64),
+        (points, range, point_seconds): (&Points, &PacedRange, u64),
         singled: Option<&AppKeyed>,
     ) -> Result<Self, ReadError> {
+        let seconds = &range.seconds;
         let mut asked_by_graph = BTreeMap::new();
         for ((graph, split), everyone) in asking(graphs, shown) {
             if let Some(owner) = singled.filter(|owner| singled_in(split, owner)) {
@@ -133,7 +134,7 @@ impl BoardAsked {
                 room: StackRoom::WINDOW,
                 height_min: fitted_height_min(units),
             };
-            followed.follow(&ranks, (split, seconds), LAYERS_MAX);
+            followed.follow(&ranks, (split, range), LAYERS_MAX);
             let question = everyone.apart(&followed.order.keys());
             let asked = GraphAsked {
                 split: split.clone(),

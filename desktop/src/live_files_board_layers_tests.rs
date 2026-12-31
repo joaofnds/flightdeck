@@ -2,11 +2,28 @@ use std::ops::Range;
 
 use recording_files::apps::KeyKind;
 
+use super::super::pace::{PacedRange, RangePace};
 use super::{AppKeyed, Layers, Size, Sizes};
 
 /// Two ranges of a minute, the second a second later.
-const MINUTE: Range<u64> = 1_000..1_060;
-const LATER: Range<u64> = 1_001..1_061;
+const MINUTE: PacedRange = newest(1_000..1_060);
+const LATER: PacedRange = newest(1_001..1_061);
+
+/// `range` with nothing left to move it.
+fn still(range: &PacedRange) -> PacedRange {
+    PacedRange {
+        pace: RangePace::Still,
+        ..range.clone()
+    }
+}
+
+/// A range that came to `seconds` as it followed the newest second.
+const fn newest(seconds: Range<u64>) -> PacedRange {
+    PacedRange {
+        seconds,
+        pace: RangePace::Newest,
+    }
+}
 
 fn app(name: &str) -> AppKeyed {
     (KeyKind::Bundle, name.as_bytes().to_vec())
@@ -53,7 +70,7 @@ fn a_layer_stays_until_its_last_second_has_left() {
 
     layers.follow(
         &sizes(&[("Low", 0.0, 0.0), ("Next", 50.0, 5.0)]),
-        &(1_002..1_062),
+        &newest(1_002..1_062),
         (8, 0),
     );
     assert_eq!(names(&layers), ["Next"]);
@@ -88,9 +105,43 @@ fn another_range_draws_the_owner_of_most_at_the_bottom() {
     layers.follow(&both, &LATER, (8, 0));
     assert_eq!(names(&layers), ["Small", "Large"]);
 
-    layers.follow(&both, &(0..60), (8, 0));
+    layers.follow(&both, &newest(0..60), (8, 0));
 
     assert_eq!(names(&layers), ["Large", "Small"]);
+}
+
+#[test]
+fn a_range_picked_over_part_of_the_last_draws_the_owner_of_most_at_the_bottom() {
+    // Goal: a range the user picks looks the same whichever range they came from.
+    // Method: let a small App draw first, and pick the minute that begins ten seconds earlier.
+    let both = sizes(&[("Small", 20.0, 2.0), ("Large", 30.0, 3.0)]);
+    let mut layers = Layers::default();
+    layers.follow(&sizes(&[("Small", 20.0, 2.0)]), &MINUTE, (8, 0));
+
+    layers.follow(&both, &still(&newest(990..1_050)), (8, 0));
+
+    assert_eq!(names(&layers), ["Large", "Small"]);
+}
+
+#[test]
+fn a_second_held_or_a_range_let_go_moves_no_layer() {
+    // Goal: a graph keeps its look as the user holds a second of it or lets go of its range.
+    // Method: let a small App draw first, then hold the minute it draws a second later, and drag
+    // it half a minute on and let go there.
+    let both = sizes(&[("Small", 20.0, 2.0), ("Large", 30.0, 3.0)]);
+    let mut layers = Layers::default();
+    layers.follow(&sizes(&[("Small", 20.0, 2.0)]), &MINUTE, (8, 0));
+
+    layers.follow(&both, &still(&LATER), (8, 0));
+    assert_eq!(names(&layers), ["Small", "Large"]);
+
+    let dragged = PacedRange {
+        pace: RangePace::Dragged,
+        ..newest(1_030..1_090)
+    };
+    layers.follow(&both, &dragged, (8, 0));
+    layers.follow(&both, &still(&dragged), (8, 0));
+    assert_eq!(names(&layers), ["Small", "Large"]);
 }
 
 #[test]

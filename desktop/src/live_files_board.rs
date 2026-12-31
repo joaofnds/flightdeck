@@ -27,6 +27,8 @@ mod kept;
 mod layers;
 #[path = "live_files_board_leaders.rs"]
 mod leaders;
+#[path = "live_files_board_pace.rs"]
+mod pace;
 #[path = "live_files_board_palette.rs"]
 mod palette;
 #[path = "live_files_board_stack.rs"]
@@ -37,7 +39,8 @@ mod table;
 pub use asked::{BoardAsked, board_asks, board_rankings};
 pub use kept::{COLORS_KEPT_BYTES_MAX, ColorsKept, SizesKept};
 use layers::{Layers, Sizes};
-use leaders::Leaders;
+use leaders::{Leaders, Sums};
+pub use pace::{PacedRange, RangePace};
 use palette::{AppsPalette, Colors, Layer, OWNERS_MAX, Palette};
 pub(super) use stack::{NO_OWNER_KEY, StackObservations, StackPoint};
 pub use stack::{REST_OF_MAC, owner_name};
@@ -209,19 +212,18 @@ fn measured(units: Units, value: f32) -> f64 {
 }
 
 impl Followed {
-    /// Follows the range to wall seconds `seconds`, with at most `count` layers.
+    /// Follows the range to `range`, with at most `count` layers.
     fn follow(
         &mut self,
         ranks: &FollowedRanks<'_>,
-        (split, seconds): (&Split, &Range<u64>),
+        (split, range): (&Split, &PacedRange),
         count: usize,
     ) {
         let named = if ranks.room.keyed { split.apart } else { 0 };
         let sizes = Sizes::of(ranks);
-        self.layers
-            .follow(&sizes, seconds, (count, named.min(count)));
+        self.layers.follow(&sizes, range, (count, named.min(count)));
         if named > 0 {
-            self.leaders.follow(ranks.range, seconds, named);
+            self.leaders.follow(&Sums::of(ranks.range), range, named);
         }
 
         let owners = self.layers.owners();
@@ -511,8 +513,7 @@ impl BoardRanks {
 #[derive(Clone, Copy)]
 pub struct BoardLeaders<'a> {
     pub ranks: Option<&'a BoardShown>,
-    /// The wall seconds of the range.
-    pub seconds: &'a Range<u64>,
+    pub range: &'a PacedRange,
     /// How long each point stands for on the widest graph.
     pub point_seconds: u64,
     pub room: StackRoom,
@@ -591,7 +592,7 @@ fn board_apps_followed(
             room: by.room,
             height_min: all.map_or_else(|| fitted_height_min(units), |all| measured(units, all)),
         };
-        drawn.follow(&ranks, (split, by.seconds), LAYERS_MAX);
+        drawn.follow(&ranks, (split, by.range), LAYERS_MAX);
         (graph.id.clone(), (split.clone(), drawn))
     });
     followed.into_iter().collect()

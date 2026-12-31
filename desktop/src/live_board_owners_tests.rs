@@ -10,8 +10,9 @@ use recording_files::level::Level;
 use serde_json::{Value, json};
 
 use super::super::tests::{MORNING, newest_chosen, wall_second};
-use super::super::{FilesChart, Laid, reach_margin};
+use super::super::{Depth, FilesChart, Laid, reach_margin};
 use super::Ranked;
+use crate::charts::TimeWindow;
 use crate::charts::content::{Content, Strip, View};
 use crate::charts::redrawn::redrawn as seconds_redrawn;
 use crate::data::Panel;
@@ -339,6 +340,34 @@ fn the_one_name_in_a_key_follows_who_reads_most() {
     board.read(20);
 
     assert_eq!(board.named("faults"), ["Beta"]);
+}
+
+#[test]
+fn a_graph_ranks_its_own_apps_again_once_a_drag_ends() {
+    // Goal: a graph that asks the recording for its Apps names them in the order of what they did
+    // in the range the user let go of, though the drag had read that range already.
+    // Method: drag forty seconds in which the first App leads on to forty in which the second did a
+    // little more, too little to pass it while the range moves, and let go there.
+    let graph = json!({"id": "faults", "title": "Faults", "reading": "faults", "by": "app"});
+    let quiet = "process 101 alpha /Applications/Alpha.app\nusage faults 1\n";
+    let mut board = Board::open("owners-let-go", 80, &[graph], |second| {
+        let first = if second < 40 { ALPHA } else { quiet };
+        [first, BETA].concat()
+    });
+    let hold = |board: &mut Board, first: u64, depth: Depth| {
+        let laid = Laid::Held(TimeWindow {
+            first: MORNING + first,
+            span: 40,
+        });
+        board.chart.depth = depth;
+        let now = wall_second(board.end);
+        board.chart.read(laid, now, &newest_chosen()).unwrap();
+        board.named("faults").join(" ")
+    };
+
+    assert_eq!(hold(&mut board, 0, Depth::Full), "Alpha Beta");
+    assert_eq!(hold(&mut board, 34, Depth::Dragged), "Alpha Beta");
+    assert_eq!(hold(&mut board, 34, Depth::Full), "Beta Alpha");
 }
 
 #[test]

@@ -3,14 +3,14 @@
 //! comes into view until their last one has left, so no second that was drawn changes its color or
 //! its place.
 use std::collections::{BTreeMap, BTreeSet};
-use std::ops::Range;
 
 use num_traits::ToPrimitive;
 use recording_files::apps::KeyKind;
 
 use super::super::AppKeyed;
 use super::FollowedRanks;
-use super::leaders::{ratio, slides};
+use super::leaders::ratio;
+use super::pace::PacedRange;
 use super::palette::Layer;
 
 #[derive(Clone, Default)]
@@ -18,7 +18,7 @@ pub(super) struct Layers {
     /// From the lowest up.
     owners: Vec<AppKeyed>,
     /// The range last followed.
-    seconds: Range<u64>,
+    range: PacedRange,
 }
 
 impl Layers {
@@ -26,23 +26,23 @@ impl Layers {
         &self.owners
     }
 
-    /// Follows the range to `seconds`, over which each owner draws as `sizes` say, and gives at
-    /// most `count` of them layers, the `named` that read most whatever their height, since a key
+    /// Follows the range to `range`, over which each owner draws as `sizes` say, and gives at most
+    /// `count` of them layers, the `named` that read most whatever their height, since a key
     /// names them on a Mac that rests. A newcomer goes on top of the others, and has no layer while
     /// `count` have one. A range that holds little of the last one starts anew, with the owner of
     /// most at the bottom.
     pub(super) fn follow(
         &mut self,
         sizes: &Sizes,
-        seconds: &Range<u64>,
+        range: &PacedRange,
         (count, named): (usize, usize),
     ) {
         assert!(count > 0);
         assert!(named <= count);
-        if !slides(&self.seconds, seconds) {
+        if !self.range.moves_on_to(range) {
             self.owners.clear();
         }
-        self.seconds = seconds.clone();
+        self.range = range.clone();
         // One that read nothing in view leaves no trace of its layer.
         self.owners.retain(|owner| sizes.size(owner).sum > 0.0);
 

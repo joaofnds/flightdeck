@@ -12,8 +12,9 @@ use recording_files::level::Level;
 
 use super::work::Selection;
 use super::{
-    BoardAlone, Chosen, ChosenBy, FilesChart, FilesError, Laid, LastRead, NANOSECONDS_PER_SECOND,
-    NEWEST_TRAIL_SECONDS, Page, REACH_PLOT_POINTS_MIN, point_seconds, shown_of, since_epoch,
+    BoardAlone, Chosen, ChosenBy, Depth, FilesChart, FilesError, Laid, LastRead,
+    NANOSECONDS_PER_SECOND, NEWEST_TRAIL_SECONDS, Page, REACH_PLOT_POINTS_MIN, point_seconds,
+    shown_of, since_epoch,
 };
 use crate::live_dashboard::LiveDashboard;
 use crate::live_projection::{files_point_index, page_panels};
@@ -166,9 +167,13 @@ impl FilesChart {
 
     /// The rest that begins with a read of a board's charts at `now_second`, none where the next
     /// second completes a point of charts that move on, the charts show more than the range
-    /// alone, or the recorder starts, whose first second moves them.
+    /// alone, the pointer drags them, which has them name their Apps in the order it met them, or
+    /// the recorder starts, whose first second moves them.
     pub(super) fn board_rest_after(&self, laid: Laid, now_second: u64) -> Option<BoardRest> {
         if self.read_name.is_some() || self.inspected.is_some() || self.starts_at.is_some() {
+            return None;
+        }
+        if self.depth != Depth::Full {
             return None;
         }
         if self.points.level() == Level::Second {

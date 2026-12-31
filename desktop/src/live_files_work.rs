@@ -13,8 +13,8 @@ use std::time::{Duration, Instant, SystemTime};
 use gpui::{BackgroundExecutor, Context, Priority};
 
 use super::{
-    Chosen, ChosenBy, FilesChart, FilesError, FilesWatch, Laid, LastRead, Level, LiveDashboard,
-    Page, Panel, Presence, ProgramsAsked, ReadingName, Signal,
+    Chosen, ChosenBy, Depth, FilesChart, FilesError, FilesWatch, Laid, LastRead, Level,
+    LiveDashboard, Page, Panel, Presence, ProgramsAsked, ReadingName, Signal,
 };
 use crate::charts::condense::Condense;
 use crate::live_graphs::Graphs;
@@ -630,8 +630,11 @@ impl Job {
         next.condense = selection.condense;
         if rests {
             chart.board_rest_begin(&mut next);
-        } else if selection.glance && chart.glance_follows(&selection) {
-            chart.glance_begin(&mut next);
+        } else if selection.glance {
+            next.depth = Depth::Dragged;
+            if chart.glance_follows(&selection) {
+                chart.glance_begin(&mut next);
+            }
         }
         Self {
             serial: Arc::clone(&chart.window.serial),

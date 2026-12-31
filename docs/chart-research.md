@@ -936,8 +936,11 @@ things follow, the last two by inference:
      Mac17,8 (M5 Pro), and a day of 237 layers opens as fast and holds 35 MB more.
    - The key names as many Apps as before, those that read most, and sums the others as "Other
      apps" beside a swatch of several colors. Names may change there as the range moves on, since
-     that repaints nothing. The hover card lists the eight largest and always the one under the
-     pointer, so any band can be named by pointing at it.
+     that repaints nothing. While it moves, an App passes another once its mean is a quarter
+     higher, so two that do about alike don't trade places every second. A range that comes to
+     rest, as one picked or let go, names its Apps anew in the order of the table. The hover card
+     lists the eight largest and always the one under the pointer, so any band can be named by
+     pointing at it.
    - An App's color is its own for good, on every page and range and after a restart. A Mac that
      builds software has more Apps than colors a reader can tell apart, so several share one. A new
      App takes the color that shows least on the page and never one its layer would touch, and

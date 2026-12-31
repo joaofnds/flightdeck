@@ -35,10 +35,7 @@ impl Board {
     pub(super) fn drag_strip(&mut self, from: f32, to: f32) {
         self.press_strip(from);
         self.pull_strip(to);
-        let to = self.strip_at(to);
-        self.context
-            .simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
-        self.context.run_until_parked();
+        self.release_strip(to);
     }
 
     pub(super) fn press_strip(&mut self, at: f32) {
@@ -52,6 +49,13 @@ impl Board {
         let to = self.strip_at(to);
         self.context
             .simulate_mouse_move(to, Some(MouseButton::Left), Modifiers::none());
+        self.context.run_until_parked();
+    }
+
+    pub(super) fn release_strip(&mut self, at: f32) {
+        let at = self.strip_at(at);
+        self.context
+            .simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
         self.context.run_until_parked();
     }
 
@@ -241,9 +245,7 @@ fn escape_lets_go_of_the_strip(cx: &mut TestAppContext) {
     board.pull_strip(2.0);
     board.context.simulate_keystrokes("escape");
     board.context.run_until_parked();
-    let to = board.strip_at(2.0);
-    (board.context).simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
-    board.context.run_until_parked();
+    board.release_strip(2.0);
 
     assert_eq!(board.stands(), (4, 5, true));
     assert_eq!(leads_back(&board), led_back);

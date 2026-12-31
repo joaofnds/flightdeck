@@ -1,14 +1,14 @@
-//! Whom the key of a stacked graph names, and in what order, while its range slides. A name that
-//! went every second could not be read, so it keeps its place until another App has clearly done
-//! more for long.
+//! Whom the key of a stacked graph names, and in what order. A name that went every second while
+//! the range slides could not be read, so it keeps its place until another App has clearly done
+//! more for long. Once the range rests they stand in the order of what they did in it.
 use std::collections::BTreeMap;
-use std::ops::Range;
 
 use num_traits::ToPrimitive;
 use recording_files::apps::KeyKind;
 use recording_files::read::RankedOwners;
 
 use super::super::AppKeyed;
+use super::pace::PacedRange;
 
 /// The least share of a chart an owner is named for.
 const SHARE_MIN: f64 = 0.008;
@@ -28,13 +28,13 @@ const QUIET_SECONDS: u64 = 60;
 
 #[derive(Clone, Default)]
 pub(super) struct Leaders {
-    /// The biggest first, where nobody took a place since the range began.
+    /// The biggest first, about.
     named: Vec<AppKeyed>,
     /// What each owner read in a second. Empty before the first range.
     means: BTreeMap<AppKeyed, f64>,
     quiet_seconds: u64,
     /// The range last followed.
-    seconds: Range<u64>,
+    range: PacedRange,
 }
 
 impl Leaders {
@@ -42,30 +42,29 @@ impl Leaders {
         &self.named
     }
 
-    /// Follows the range to `seconds`, over which `ranked` ranks everyone, and names at most
-    /// `count` of them. A range that holds little of the last one starts anew, with the biggest
-    /// first.
-    pub(super) fn follow(&mut self, ranked: &RankedOwners, seconds: &Range<u64>, count: usize) {
-        let length = seconds.end - seconds.start;
-        let slid = slides(&self.seconds, seconds);
-        if !slid {
+    /// Follows the range to `range`, over which `sums` ranks everyone, and names at most `count` of
+    /// them. A range that holds little of the last one, or that comes to rest, starts anew, with
+    /// the biggest first.
+    pub(super) fn follow(&mut self, sums: &Sums, range: &PacedRange, count: usize) {
+        let length = range.seconds.end - range.seconds.start;
+        let slides = self.range.moves_on_to(range) && !self.range.rests_at(range);
+        if !slides {
             *self = Self::default();
         }
-        let passed = if slid {
-            self.seconds.end.abs_diff(seconds.end)
+        let passed = if slides {
+            self.range.seconds.end.abs_diff(range.seconds.end)
         } else {
             0
         };
-        self.seconds = seconds.clone();
+        self.range = range.clone();
 
-        let sums = Sums::of(ranked);
-        self.means_follow(&sums, length, passed);
+        self.means_follow(sums, length, passed);
         self.named.truncate(count);
         // The graph shows nothing of one that stopped before the range began.
         self.named.retain(|owner| sums.reads(owner));
-        self.leading_take(&sums, count);
+        self.leading_take(sums, count);
 
-        self.quiet_seconds = if self.quiet(&sums, count) {
+        self.quiet_seconds = if self.quiet(sums, count) {
             self.quiet_seconds + passed
         } else {
             0
@@ -74,9 +73,10 @@ impl Leaders {
             self.quiet_seconds = 0;
             // The old means would hand the places on again within seconds.
             self.means.clear();
-            self.means_follow(&sums, length, passed);
-            self.quiet_leave(&sums, count);
+            self.means_follow(sums, length, passed);
+            self.quiet_leave(sums, count);
         }
+        self.named_climb();
         assert!(self.named.len() <= count);
     }
 
@@ -130,6 +130,17 @@ impl Leaders {
         }
     }
 
+    /// Moves each of those named up past the ones before it that its mean is well past.
+    fn named_climb(&mut self) {
+        for place in 1..self.named.len() {
+            let mean = self.mean(&self.named[place]);
+            let before = self.named[..place].iter().rev();
+            let passed = before.take_while(|owner| mean > self.mean(owner) * LEAD_MIN);
+            let first = place - passed.count();
+            self.named[first..=place].rotate_right(1);
+        }
+    }
+
     fn quiet(&self, sums: &Sums, count: usize) -> bool {
         let biggest: f64 = sums.in_view().take(count).map(|(_, sum)| sum).sum();
         let named = sums.owners.iter();
@@ -150,14 +161,14 @@ impl Leaders {
 }
 
 /// What each owner of a range read, the biggest first.
-struct Sums {
+pub(super) struct Sums {
     owners: Vec<(AppKeyed, f64)>,
     /// With what no owner has a name for.
     all: f64,
 }
 
 impl Sums {
-    fn of(ranked: &RankedOwners) -> Self {
+    pub(super) fn of(ranked: &RankedOwners) -> Self {
         let mut all = 0.0;
         let mut owners = Vec::new();
         for owner in ranked.ranked() {
@@ -188,20 +199,13 @@ impl Sums {
     }
 }
 
-/// Whether the range `next` is the range `last` moved on, as one that follows the newest second or
-/// is dragged is: as long and still over some of it, or over most of it.
-pub(super) fn slides(last: &Range<u64>, next: &Range<u64>) -> bool {
-    let shared = last
-        .end
-        .min(next.end)
-        .saturating_sub(last.start.max(next.start));
-    let (last_length, next_length) = (last.end - last.start, next.end - next.start);
-    shared * 2 > last_length.max(next_length) || (shared > 0 && last_length == next_length)
-}
-
 pub(super) fn ratio(count: u64, of: u64) -> f64 {
     let (Some(count), Some(of)) = (count.to_f64(), of.to_f64()) else {
         unreachable!("every count fits in a float");
     };
     count / of
 }
+
+#[cfg(test)]
+#[path = "live_files_board_leaders_tests.rs"]
+mod tests;

@@ -31,10 +31,10 @@ use crate::live_projection::files_projection::{
     point_value,
 };
 use crate::live_projection::{
-    AppKeyed, BoardLeaders, BoardRanks, BoardTable, OwnersDrawn, PLOT_PIXELS, RangeRead, Shown,
-    StackRoom, TableList, TableListed, WholeRanged, app_measures, board_ranked, files_point_index,
-    files_point_seconds, newest_end, page_lines, page_panels, readout_lines, readout_summary,
-    readout_summary_of,
+    AppKeyed, BoardLeaders, BoardRanks, BoardTable, OwnersDrawn, PLOT_PIXELS, PacedRange,
+    RangeRead, Shown, StackRoom, TableList, TableListed, WholeRanged, app_measures, board_ranked,
+    files_point_index, files_point_seconds, newest_end, page_lines, page_panels, readout_lines,
+    readout_summary, readout_summary_of,
 };
 use crate::live_request::Request;
 use crate::live_sensors::SensorsListed;
@@ -1418,6 +1418,8 @@ const TOO_FINE_SECONDS: u64 = 600;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Depth {
     Full,
+    /// All of it, while the pointer drags a range.
+    Dragged,
     /// What the eye takes in of the charts while the pointer drags them past.
     Glance,
 }
@@ -2163,7 +2165,7 @@ impl FilesChart {
         self.read_second = chosen.second;
         self.read_name = chosen.name;
         self.read_by = chosen.by;
-        if self.depth == Depth::Full {
+        if self.depth != Depth::Glance {
             self.readouts_second = chosen.second;
         }
         self.read_since_hidden = true;
@@ -2292,20 +2294,24 @@ impl FilesChart {
         let led = self.programs_app();
         self.board_owners_begin(laid, now_second);
         let mut seconds = self.read_range(laid, now_second, led.as_ref())?;
-        if self.board_owners_follow(&seconds)? {
+        let shown = self.range_paced(laid, seconds.clone());
+        if self.board_owners_follow(&shown)? {
             seconds = self.read_range(laid, now_second, led.as_ref())?;
         }
-        let mut read = self.read_board(&seconds).map_err(FilesError::Read)?;
+        let shown = self.range_paced(laid, seconds.clone());
+        let mut read = self.read_board(&shown).map_err(FilesError::Read)?;
         let leader = read.tables.leader();
         if leader.is_some() && leader != led.as_ref() {
             let leader = leader.cloned();
             seconds = self.read_range(laid, now_second, leader.as_ref())?;
-            read = self.read_board(&seconds).map_err(FilesError::Read)?;
+            let shown = self.range_paced(laid, seconds.clone());
+            read = self.read_board(&shown).map_err(FilesError::Read)?;
         }
         Ok((seconds, read))
     }
 
-    fn read_board(&mut self, shown: &std::ops::Range<u64>) -> Result<AppsRead, ReadError> {
+    fn read_board(&mut self, range: &PacedRange) -> Result<AppsRead, ReadError> {
+        let shown = &range.seconds;
         let point_seconds = self.board_layer_seconds(shown);
         let page = &mut self.page;
         page.range_ends_read(shown)?;
@@ -2320,7 +2326,7 @@ impl FilesChart {
         let ranks = board_ranked(read, first, (&page.graphs, point_seconds))?;
         let leaders = BoardLeaders {
             ranks: ranks.as_ref(),
-            seconds: shown,
+            range,
             point_seconds,
             room: StackRoom::WINDOW,
             asked: &page.owners.asked,
@@ -2333,7 +2339,7 @@ impl FilesChart {
         if let Some(ranks) = &ranks {
             page.led = ranks.leaders();
         }
-        if page.depth == Depth::Full {
+        if page.depth != Depth::Glance {
             tables.second = page.read_board_second()?;
             tables.programs.second = page.programs_second()?;
         }

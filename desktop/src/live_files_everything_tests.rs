@@ -146,7 +146,10 @@ fn a_chart_by_app_cut_from_its_reach_is_the_chart_drawn_of_the_range_alone() {
     assert!(chart.reach_seconds.start < MORNING + 45);
     assert!(MORNING + 75 < chart.reach_seconds.end);
 
-    let mut apps = chart.read_board(&shown).unwrap().drawn;
+    let mut apps = chart
+        .read_board(&chart.range_paced(laid, shown.clone()))
+        .unwrap()
+        .drawn;
     let alone = page_panels(
         &chart.graphs,
         chart.graphed(),
@@ -189,7 +192,10 @@ fn a_chart_by_app_drawn_over_spans_holds_no_table_of_its_apps() {
         });
         let now = wall_second(MORNING + 121);
         chart.read(laid, now, &newest_chosen()).unwrap();
-        let mut apps = chart.read_board(&shown).unwrap().drawn;
+        let mut apps = chart
+            .read_board(&chart.range_paced(laid, shown.clone()))
+            .unwrap()
+            .drawn;
         assert!(apps.iter().any(OwnersDrawn::holds_points_test));
 
         let charts = chart.read_charts();

@@ -13,6 +13,7 @@ use super::{
     newest_reading_wall_ns,
 };
 use crate::live_dashboard::LiveDashboard;
+use crate::live_projection::{PacedRange, RangePace};
 
 /// A shorter range draws every second at rest, which only the files of its minutes hold.
 const GLANCE_LEVEL_MIN: Level = Level::TenSeconds;
@@ -55,6 +56,16 @@ impl FilesChart {
             && self.last_read == LastRead::Succeeded
             && self.summary.is_some()
             && (selection.picked.is_none() || selection.second == self.readouts_second)
+    }
+
+    /// The range `seconds` that `laid` came to, and what took it there.
+    pub(super) fn range_paced(&self, laid: Laid, seconds: Range<u64>) -> PacedRange {
+        let pace = match laid {
+            _ if self.depth != Depth::Full => RangePace::Dragged,
+            Laid::Newest(_) => RangePace::Newest,
+            Laid::Held(_) => RangePace::Still,
+        };
+        PacedRange { seconds, pace }
     }
 
     /// Draws the charts and the tables of the range `seconds` a glance read, `laid` as the page

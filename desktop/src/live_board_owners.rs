@@ -12,7 +12,9 @@ use recording_files::read::{Points, Question, Reader};
 use super::work::Selection;
 use super::{FilesChart, FilesError, Laid, LiveDashboard, Page, coarser, reach_margin};
 use crate::charts::board_span_seconds;
-use crate::live_projection::{AppKeyed, BoardAsked, Shown, board_asks, board_rankings};
+use crate::live_projection::{
+    AppKeyed, BoardAsked, PacedRange, RangePace, Shown, board_asks, board_rankings,
+};
 use crate::live_source_mode::SourceMode;
 
 /// The least spans a range's owners are ranked over, where it has as many seconds.
@@ -27,6 +29,8 @@ pub(super) struct BoardOwners {
     pub(super) asked: BoardAsked,
     /// What ranked them, or is to where they are awaited, none before a read of the range.
     ranked: Option<Ranked>,
+    /// What had taken the range there.
+    pace: RangePace,
     /// Whether the board shows its other graphs while these wait for a read of their own.
     pub(super) awaited: bool,
 }
@@ -200,12 +204,14 @@ impl FilesChart {
     /// for. Whether the graphs now ask something else, so the charts are to be read again. In a
     /// window the board shows its other graphs before it ranks anyone, since ranking everyone over
     /// a long range takes a while.
-    pub(super) fn board_owners_follow(&mut self, seconds: &Range<u64>) -> Result<bool, FilesError> {
-        let next = Ranked::of(seconds);
+    pub(super) fn board_owners_follow(&mut self, range: &PacedRange) -> Result<bool, FilesError> {
+        let next = Ranked::of(&range.seconds);
         let level = self.points.level();
         let shown = self.board_owners_shown(level);
         let answered = self.owners.asked.answers(&self.graphs, shown);
-        if answered && self.owners.ranked.as_ref() == Some(&next) {
+        let came_to_rest =
+            self.owners.pace == RangePace::Dragged && range.pace != RangePace::Dragged;
+        if answered && !came_to_rest && self.owners.ranked.as_ref() == Some(&next) {
             self.owners.awaited = false;
             return Ok(false);
         }
@@ -217,10 +223,11 @@ impl FilesChart {
         }
 
         let before = self.board_questions(level);
-        let asked = self.board_owners_rank(seconds)?;
+        let asked = self.board_owners_rank(range)?;
         self.owners = BoardOwners {
             asked,
             ranked: Some(next),
+            pace: range.pace,
             awaited: false,
         };
         Ok(self.board_questions(level) != before)
@@ -232,9 +239,10 @@ impl FilesChart {
         board_rankings(&self.graphs, shown, self.app_colors.board_singled())
     }
 
-    /// Whom the graphs draw apart over `seconds`, ranked over longer spans where those that suit
+    /// Whom the graphs draw apart over `range`, ranked over longer spans where those that suit
     /// the range hold more owners than one read may.
-    fn board_owners_rank(&mut self, seconds: &Range<u64>) -> Result<BoardAsked, FilesError> {
+    fn board_owners_rank(&mut self, range: &PacedRange) -> Result<BoardAsked, FilesError> {
+        let seconds = &range.seconds;
         let questions = self.board_rankings_read(self.points.level());
         let (points, ranked) = if questions.is_empty() {
             (Points::new(&[]), seconds.clone())
@@ -246,6 +254,10 @@ impl FilesChart {
         };
         let shown = self.board_owners_shown(self.points.level());
         let singled = self.app_colors.board_singled();
+        let ranked = PacedRange {
+            seconds: ranked,
+            pace: range.pace,
+        };
         let ranked = (&points, &ranked, self.board_layer_seconds(seconds));
         let asked = &self.owners.asked;
         asked

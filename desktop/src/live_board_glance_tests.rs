@@ -69,6 +69,17 @@ impl Board {
         self.context.run_until_parked();
     }
 
+    /// The two Apps the key of the processor's graph names first.
+    fn leaders(&self) -> Vec<String> {
+        self.page.read_with(&self.context, |page, _| {
+            let chart = page.files_chart.as_ref().unwrap();
+            let mut panels = chart.panels.iter();
+            let panel = panels.find(|panel| panel.id == "board-cpu").unwrap();
+            let named = panel.board.owners.named.iter().take(2);
+            named.map(|&line| panel.lines[line].name.clone()).collect()
+        })
+    }
+
     /// The spans the charts read.
     fn level(&self) -> Level {
         self.page.read_with(&self.context, |page, _| {
@@ -111,13 +122,57 @@ fn the_charts_draw_every_second_once_the_strip_is_let_go(cx: &mut TestAppContext
     board.pull_strip(3.0);
     let away = board.level();
     board.pull_strip(4.0);
-    let to = board.strip_at(4.0);
-    (board.context).simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
-    board.context.run_until_parked();
+    board.release_strip(4.0);
 
     assert_eq!(moved, ((300, 599, false), Level::Second));
     assert_eq!(away, Level::TenSeconds);
     assert_eq!((board.stands(), board.level()), moved);
+    board.close();
+}
+
+#[gpui::test]
+fn the_key_names_the_apps_in_order_once_the_strip_is_let_go(cx: &mut TestAppContext) {
+    // Goal: the names under a graph read from the App that did most in the range the user let go
+    // of, as the table beside it does, and not from the one that led where the drag began.
+    // Method: the builder leads the newest five minutes. Pull them three minutes back, to where it
+    // ran for the last minute alone and the tool did twice as much, and let go there.
+    let mut board = Board::open_with_minutes(cx, EVERYTHING_ROUTE, "glance-key", 300);
+    assert_eq!(board.leaders(), ["Builder", "tool"]);
+
+    board.press_strip(5.0);
+    board.pull_strip(3.5);
+    let moving = board.leaders();
+    board.release_strip(3.5);
+
+    assert_eq!(board.stands(), (240, 539, false));
+    assert_eq!(moving, ["Builder", "tool"]);
+    assert_eq!(board.leaders(), ["tool", "Builder"]);
+    board.close();
+}
+
+#[gpui::test]
+fn the_key_of_two_minutes_names_the_apps_in_order_once_the_strip_is_let_go(
+    cx: &mut TestAppContext,
+) {
+    // Goal: as above for a range so short that the drag itself reads every second, so that letting
+    // go changes nothing but the order.
+    // Method: pull two minutes back in two steps, to where the builder ran for a third of them and
+    // the tool did a little more, and let go there.
+    let mut board = Board::open_with_minutes(cx, EVERYTHING_ROUTE, "glance-key-short", 120);
+    assert_eq!(board.leaders(), ["Builder", "tool"]);
+
+    board.press_strip(5.5);
+    board.pull_strip(4.75);
+    board.pull_strip(3.8125);
+    let moving = (board.leaders(), board.level());
+    board.release_strip(3.8125);
+
+    assert_eq!(board.stands(), (398, 517, false));
+    assert_eq!(
+        moving,
+        (vec!["Builder".into(), "tool".into()], Level::Second)
+    );
+    assert_eq!(board.leaders(), ["tool", "Builder"]);
     board.close();
 }
 
