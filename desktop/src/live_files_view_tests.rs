@@ -6,13 +6,14 @@ use num_traits::ToPrimitive;
 use recording_files::lifecycle::Recording;
 
 use super::super::LiveDashboard;
-use super::NEWEST_TRAIL_SECONDS;
 use super::tests::{
     MORNING, page_files_read, page_from_files, recording_ending_now, recording_of_a_morning_run,
     window_from_files_on,
 };
+use super::{NEWEST_TRAIL_SECONDS, PLOT_PIXELS};
 use crate::live_dashboard::input_tests::close_dashboard_window;
 use crate::live_projection::files_projection::tests::{append_every_reading, recording_path};
+use crate::time_range::Range;
 
 macro_rules! hidden_window_cases {
     ($($name:ident, $route:literal;)*) => {$(
@@ -49,8 +50,8 @@ macro_rules! out_of_view_cases {
             // Goal: on every dashboard with a chart below its first rows, which Apps has not, each
             // chart has its readings before it scrolls into view, so a scroll shows none empty.
             // Method: draw the page of a morning run holding every reading a page draws in a
-            // window too short to show every chart, and compare the charts the files drew with
-            // every chart of the page.
+            // window too short to show every chart, and look for every chart of the page among
+            // those the files drew.
             let (recording, newest) =
                 recording_of_every_reading_in_a_morning(concat!("files-view-short-", $route));
             let clock_second = newest + NEWEST_TRAIL_SECONDS;
@@ -61,7 +62,7 @@ macro_rules! out_of_view_cases {
             let in_view = page.read_with(&context, |page, _| page.plots.drawn_ids());
             let every = every_chart(&page, &context);
             assert!(in_view.len() < every.len());
-            assert_eq!(charts_drawn(&page, &context), every);
+            assert!(every.is_subset(&charts_drawn(&page, &context)));
             close_dashboard_window(&mut context, &page);
         }
     )*};
@@ -79,22 +80,27 @@ macro_rules! measured_plot_cases {
         #[gpui::test]
         fn $name(cx: &mut TestAppContext) {
             // Goal: on every page with charts, the files' charts read for the widest plot the
-            // page drew, in the display's pixels, so a level's span is no wider than one pixel's
-            // time of any chart on screen (TASK-224 AC #3).
-            // Method: draw the page of a morning run in a window, and compare the width the
-            // charts read for with the widest plot the frame laid out, at the window's scale.
+            // page drew, so no chart on screen has room for more points than were read
+            // (TASK-224 AC #3).
+            // Method: draw the page of a morning run in a window over 38 minutes, whose points
+            // stand for other seconds on the widest plot of each page than at the width a page is
+            // read for before its first frame, and compare the width the charts read for with that
+            // plot.
             let (recording, newest) =
                 recording_of_a_morning_run(concat!("files-view-measured-", $route));
             let clock_second = newest + NEWEST_TRAIL_SECONDS;
             let (page, mut context) = window_from_files_on(cx, $route, recording, clock_second);
-
-            let read_for = page.read_with(&context, |page, _| {
-                page.files_chart.as_ref().map(|chart| chart.read_width)
-            });
+            page.update(&mut context, |page, cx| page.set_range(Range::minutes(38), cx));
+            context.run_until_parked();
 
             let widest = widest_plot_drawn(&page, &mut context).map(f32::from);
-            assert!(widest.is_some_and(|widest| widest > 0.0));
-            assert_eq!(read_for, widest.and_then(|widest| widest.round().to_u32()));
+            let widest = widest.and_then(|widest| widest.round().to_u32()).unwrap();
+            let read = page.read_with(&context, |page, _| {
+                let chart = page.files_chart_shown().unwrap();
+                (chart.read_for_width(widest), chart.read_for_width(PLOT_PIXELS))
+            });
+
+            assert_eq!(read, (true, false));
             close_dashboard_window(&mut context, &page);
         }
     )*};

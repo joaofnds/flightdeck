@@ -989,13 +989,14 @@ fn a_page_whose_watch_follows_the_files_reads_none_at_its_tick(cx: &mut TestAppC
 fn a_page_whose_watch_follows_the_files_reads_them_at_its_tick_for_a_new_plot_width(
     cx: &mut TestAppContext,
 ) {
-    // Goal: a plot measured at a width the charts were not read for has them read at the next
-    // tick, since a watch's wake waits for the files to change.
-    // Method: append three seconds ending a second ago, open Everything over the files, give it a
-    // wake, and tick it, which begins the watch and reads the files. Then measure the plot at
-    // another width and tick it again.
+    // Goal: a plot measured at a width that draws points the charts were not read for has them
+    // read at the next tick, since a watch's wake waits for the files to change.
+    // Method: append three seconds ending a second ago, open Everything over the files and the
+    // last quarter hour, give it a wake, and tick it, which begins the watch and reads the files.
+    // Then measure the plot at a width whose points stand for longer and tick it again.
     let recording = recording_ending_now("files-chart-watched-width");
     let page = page_from_files(cx, EVERYTHING_ROUTE, recording);
+    page.update(cx, |page, cx| page.set_range(Range::minutes(15), cx));
     let (signal, _signaled) = signal_channel();
     page.update(cx, |page, _| page.files_chart_wake_with(signal));
     tick_and_read(cx, &page);
@@ -1809,6 +1810,27 @@ fn a_read_for_every_chart_is_the_read_for_a_frame_that_draws_some_of_them() {
     chart.window.shown = Some(BTreeSet::from(["board-cpu".into()]));
 
     assert!(chart.read_for_frame(&newest_chosen()));
+}
+
+#[test]
+fn a_plot_that_draws_the_same_points_at_another_width_asks_for_no_read() {
+    // Goal: widening the window reads the files again only once a graph draws other points, since
+    // a read of a day decodes every hour of it.
+    // Method: read an hour for a plot 600 points wide, whose points stand for thirty seconds each,
+    // and ask at the narrowest and the widest plots that draw those, and past both.
+    let path = recording_each_minute_sealed("files-chart-widths", 5);
+    let mut chart = chart_saved(path);
+    chart.window.plot_points = 600;
+    let hour = Laid::Newest(Range::minutes(60));
+    let read = chart.read(hour, wall_second(MORNING + 4 * 60), &newest_chosen());
+    assert_eq!(read, Ok(true));
+
+    let served = [479, 480, 600, 719, 720].map(|points| {
+        chart.window.plot_points = points;
+        chart.read_for_frame(&newest_chosen())
+    });
+
+    assert_eq!(served, [false, true, true, true, false]);
 }
 
 #[test]

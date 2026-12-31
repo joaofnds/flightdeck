@@ -2962,13 +2962,21 @@ impl FilesChart {
         self.read_for_layout() && self.read_for_selection(chosen)
     }
 
-    /// Whether the last read read for every chart and the plot width the last frame drew.
+    /// Whether the last read read for every chart the last frame drew, at the width it drew them.
     fn read_for_layout(&self) -> bool {
         let charts_read = match &self.window.shown {
             Some(drawn) => self.read_for_charts(drawn),
             None => self.read_shown.as_ref().is_none_or(BTreeSet::is_empty),
         };
-        charts_read && self.read_width == self.window.plot_points
+        charts_read && self.read_for_width(self.window.plot_points)
+    }
+
+    /// Whether a read for a widest plot of `points_wide` points would find what the last one did.
+    /// The width tells a read nothing but how many seconds each point of that plot stands for.
+    fn read_for_width(&self, points_wide: u32) -> bool {
+        let length = self.panels_seconds.end - self.panels_seconds.start;
+        let span = |points_wide| crate::charts::board_span_seconds(length, points_wide);
+        span(self.read_width) == span(points_wide)
     }
 
     fn read_for_charts(&self, charts: &BTreeSet<String>) -> bool {
