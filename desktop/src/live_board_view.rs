@@ -2,7 +2,6 @@
 //! of view, so a tall board costs what its visible part costs.
 use std::collections::BTreeMap;
 use std::rc::Rc;
-use std::sync::Arc;
 
 use gpui::{
     AnyElement, Bounds, Context, Div, IntoElement, KeyDownEvent, Pixels, SharedString, Stateful,
@@ -25,8 +24,8 @@ use crate::charts::rest::rest_of;
 use crate::charts::trend::{SpanRead, span_read};
 use crate::data::Panel;
 use crate::live_board::{
-    FACTS_HEIGHT, Frame, Grid, Key, Keyed, MODULE_PADDING, MODULE_RADIUS, Module, frame, ink, tall,
-    text_width,
+    FACTS_HEIGHT, Frame, Grid, Key, Keyed, MODULE_PADDING, MODULE_RADIUS, Module, digits_even,
+    frame, ink, tall, text_width,
 };
 use crate::live_board_bar::{board_span_text, clock_on_day, today_or};
 use crate::live_board_format::{ChartFormat, Format, limit_label};
@@ -127,7 +126,7 @@ impl LiveDashboard {
         self.board.view = self.list.viewport_bounds().size.height;
     }
 
-    pub(crate) fn board(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn board(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let top = self.board.scrolled - px(VIEW_MARGIN);
         let bottom = self.board.scrolled + self.viewport_size.height + px(VIEW_MARGIN);
         let visible = |bounds: Bounds<Pixels>| bounds.bottom() > top && bounds.top() < bottom;
@@ -142,17 +141,15 @@ impl LiveDashboard {
             .relative()
             .w_full()
             .h(self.edit_height())
-            .font_features(gpui::FontFeatures(Arc::new(vec![("tnum".into(), 1)])))
+            .font_features(digits_even())
             .text_size(px(BOARD_TEXT_SIZE))
             .line_height(px(LABEL_LINE))
             .text_color(rgb(ink::TEXT))
             .children(self.edit_behind(cx))
             .children(empty)
-            .children(
-                modules.into_iter().map(|(module, bounds)| {
-                    self.board_module(module, (bounds, visible(bounds)), cx)
-                }),
-            )
+            .children(modules.into_iter().map(|(module, bounds)| {
+                self.board_module(module, (bounds, visible(bounds)), window, cx)
+            }))
             .into_any_element()
     }
 
@@ -198,6 +195,7 @@ impl LiveDashboard {
         &self,
         module: Module,
         (bounds, visible): (Bounds<Pixels>, bool),
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let name = match &module {
@@ -230,7 +228,7 @@ impl LiveDashboard {
         }
         if module == Module::Answer {
             return shell
-                .child(self.simple_answer(bounds.size, cx))
+                .child(self.simple_answer(bounds.size, window, cx))
                 .into_any_element();
         }
 

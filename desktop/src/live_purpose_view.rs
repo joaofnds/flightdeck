@@ -12,7 +12,7 @@ use gpui::{
 use super::{Purpose, place, purpose};
 use crate::live_bar_control::BarControl;
 use crate::live_board::{MODULE_RADIUS, ink};
-use crate::live_dashboard::LiveDashboard;
+use crate::live_dashboard::{LiveDashboard, PAGE_FONT};
 use crate::live_projection::{AppKeyed, owner_name};
 use crate::live_started::Subject;
 
@@ -186,7 +186,7 @@ fn card(name: String, key: Option<&'static str>, lines: Vec<String>) -> Div {
         .border_1()
         .border_color(rgb(ink::EDGE))
         // It draws outside the page, whose letters it would take otherwise.
-        .font_family(".AppleSystemUIFont")
+        .font_family(PAGE_FONT)
         .text_size(px(13.0))
         .child(
             div()

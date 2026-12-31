@@ -80,6 +80,8 @@ impl LiveDashboard {
 
 /// What a reading reads on a page whose first reading the files have not given yet.
 pub(crate) const LOADING: &str = "Loading";
+/// The font macOS writes its own windows in.
+pub(crate) const PAGE_FONT: &str = ".AppleSystemUIFont";
 
 /// Spreads `view` across `panel` where it is drawn against the clock.
 fn zoom_panel(panel: &mut Rc<Panel>, view: crate::chart_axes::TimeWindow) {
@@ -753,7 +755,7 @@ impl LiveDashboard {
     ) -> gpui::Stateful<gpui::Div> {
         let body = list(
             self.list.clone(),
-            cx.processor(|this, _: usize, _, cx| this.board(cx)),
+            cx.processor(|this, _: usize, window, cx| this.board(window, cx)),
         )
         .flex_1()
         .min_h_0();
@@ -913,7 +915,7 @@ impl LiveDashboard {
             .flex()
             .flex_col()
             .text_color(rgb(crate::live_board::ink::TEXT))
-            .font_family(".AppleSystemUIFont")
+            .font_family(PAGE_FONT)
             .text_size(px(13.0))
             .line_height(gpui::relative(1.5))
             .map(|shell| Self::render_shell_keys(shell, cx))

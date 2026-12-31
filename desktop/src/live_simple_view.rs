@@ -3,7 +3,8 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, Context, Div, IntoElement, Pixels, Size, div, point, prelude::*, px, rgb, size,
+    AnyElement, Context, Div, Font, FontWeight, IntoElement, Pixels, Size, TextRun, Window, div,
+    font, point, prelude::*, px, rgb, size,
 };
 use num_traits::ToPrimitive;
 use recording_files::lines::Line;
@@ -14,13 +15,13 @@ use crate::charts;
 use crate::charts::facts::LineFacts;
 use crate::charts::rest::rest_of;
 use crate::data::Panel;
-use crate::live_board::{Grid, Module, Placed, frame, ink, modules, text_width};
+use crate::live_board::{Grid, Module, Placed, digits_even, frame, ink, modules};
 use crate::live_board_bar::{HEIGHT as BAR_HEIGHT, clock_on_day, day_unnamed, today_or};
 use crate::live_board_ids as id;
 use crate::live_chart_view::board_view::keyed;
 use crate::live_chart_view::lasting_view::dot;
 use crate::live_controls::{STEPPED, whole_parts};
-use crate::live_dashboard::{AppsUsed, LiveDashboard, STRIP_HEIGHT};
+use crate::live_dashboard::{AppsUsed, LiveDashboard, PAGE_FONT, STRIP_HEIGHT};
 use crate::live_plot::{Look, Shown};
 use crate::live_projection::AppKeyed;
 use crate::live_purpose::purpose;
@@ -50,8 +51,7 @@ const HEADLINE_HEIGHT: f32 = 28.0;
 const HEADLINE_TOP: f32 = 9.0;
 const HEADLINE_HEIGHT_TWO: f32 = 34.0;
 const _: () = assert!(HEADLINE_HEIGHT_TWO < HEADLINE_TOP + HEADLINE_HEIGHT);
-/// The widest a headline's letters stand on average, as a share of their size.
-const HEADLINE_GLYPH_SHARE: f32 = 0.53;
+const HEADLINE_WEIGHT: FontWeight = FontWeight::SEMIBOLD;
 
 /// How wide the plot of a part of the Mac is in a list as wide as `list`.
 pub(super) fn mini_width(list: Size<Pixels>) -> Pixels {
@@ -294,7 +294,12 @@ impl LiveDashboard {
     }
 
     /// The sentence over the chart, and the lines that explain it.
-    pub(super) fn simple_answer(&self, module: Size<Pixels>, cx: &Context<Self>) -> AnyElement {
+    pub(super) fn simple_answer(
+        &self,
+        module: Size<Pixels>,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let Some(spoken) = self.simple_spoken() else {
             return div().into_any_element();
         };
@@ -303,46 +308,22 @@ impl LiveDashboard {
         let (taken, beside) = beside.unzip();
         let taken = taken.unwrap_or(0.0);
         let room = f32::from(module.width) - 2.0 * ANSWER_PADDING - taken;
-        let selector = format!("simple-headline:{}", spoken.headline);
-        let headline = div()
-            .id("simple-headline")
-            .debug_selector(move || selector)
-            .role(gpui::Role::Heading)
-            .aria_label(spoken.headline.clone())
-            .font_weight(gpui::FontWeight::SEMIBOLD);
-        let words = spoken.headline.clone();
-        let headline = if let Some(size) = headline_size(&spoken.headline, room) {
-            headline
-                .mt(px(HEADLINE_TOP))
-                .h(px(HEADLINE_HEIGHT))
-                .line_height(px(HEADLINE_HEIGHT))
+        let headline = simple_headline(&spoken.headline, room, window);
+        let sentence = |text: &String| {
+            let selector = format!("simple-sentence:{text}");
+            div()
+                .debug_selector(|| selector)
+                .max_w_full()
                 .truncate()
-                .text_size(px(size))
-                .child(words)
-        } else {
-            let [.., size] = HEADLINE_SIZES;
-            // One that takes a single line after all stands right over the lines under it.
-            headline
-                .mt(px(HEADLINE_TOP + HEADLINE_HEIGHT - HEADLINE_HEIGHT_TWO))
-                .h(px(HEADLINE_HEIGHT_TWO))
-                .line_height(px(HEADLINE_HEIGHT_TWO / 2.0))
-                .text_size(px(size))
-                .flex()
-                .flex_col()
-                .justify_end()
-                .child(
-                    div()
-                        .overflow_hidden()
-                        .line_clamp(2)
-                        .text_ellipsis()
-                        .child(words),
-                )
+                .child(text.clone())
         };
+        let regular = (ANSWER_SIZE, FontWeight::NORMAL);
         let line = |sentences: &Vec<String>| {
-            let whole = sentences_whole(sentences, room).into_iter();
+            let whole =
+                sentences_whole(sentences, room, |text| answer_width(text, regular, window));
             whole_parts(20.0)
                 .gap_x(px(4.0))
-                .children(whole.map(|text| div().max_w_full().truncate().child(text.clone())))
+                .children(whole.into_iter().map(sentence))
         };
 
         div()
@@ -618,18 +599,76 @@ fn simple_rest_ranged(lines: &mut [Heard], apps: &AppsUsed) {
     no_app.value = whole.value.map(|all| rest_of(all, apps.all));
 }
 
-/// The largest size at which `headline` fits a line of `room`, none where it needs a second line.
-fn headline_size(headline: &str, room: f32) -> Option<f32> {
-    let letters = headline.chars().count().to_f32().unwrap_or(f32::MAX);
-    HEADLINE_SIZES
-        .into_iter()
-        .find(|size| letters * size * HEADLINE_GLYPH_SHARE <= room)
+/// The page's first sentence, on a line as wide as `room`, or on two where it needs them.
+fn simple_headline(words: &str, room: f32, window: &Window) -> impl IntoElement + use<> {
+    let selector = format!("simple-headline:{words}");
+    let headline = div()
+        .id("simple-headline")
+        .debug_selector(move || selector)
+        .role(gpui::Role::Heading)
+        .aria_label(words.to_owned())
+        .font_weight(HEADLINE_WEIGHT);
+    let wide = |size| answer_width(words, (size, HEADLINE_WEIGHT), window);
+    let words = words.to_owned();
+    if let Some(size) = headline_size(room, wide) {
+        headline
+            .mt(px(HEADLINE_TOP))
+            .h(px(HEADLINE_HEIGHT))
+            .line_height(px(HEADLINE_HEIGHT))
+            .truncate()
+            .text_size(px(size))
+            .child(words)
+    } else {
+        let [.., size] = HEADLINE_SIZES;
+        // One that takes a single line after all stands right over the lines under it.
+        headline
+            .mt(px(HEADLINE_TOP + HEADLINE_HEIGHT - HEADLINE_HEIGHT_TWO))
+            .h(px(HEADLINE_HEIGHT_TWO))
+            .line_height(px(HEADLINE_HEIGHT_TWO / 2.0))
+            .text_size(px(size))
+            .flex()
+            .flex_col()
+            .justify_end()
+            .child(
+                div()
+                    .overflow_hidden()
+                    .line_clamp(2)
+                    .text_ellipsis()
+                    .child(words),
+            )
+    }
+}
+
+/// How wide `text` stands over the chart. An estimate would leave out a sentence that has room.
+fn answer_width(text: &str, (size, weight): (f32, FontWeight), window: &Window) -> f32 {
+    let run = TextRun {
+        len: text.len(),
+        font: Font {
+            features: digits_even(),
+            weight,
+            ..font(PAGE_FONT)
+        },
+        color: rgb(ink::TEXT).into(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let line = window
+        .text_system()
+        .shape_line(text.to_owned().into(), px(size), &[run], None);
+    f32::from(line.width.ceil())
+}
+
+/// The largest size at which a headline as `wide` as it is told fits a line of `room`, none where
+/// it needs a second line.
+fn headline_size(room: f32, wide: impl Fn(f32) -> f32) -> Option<f32> {
+    HEADLINE_SIZES.into_iter().find(|size| wide(*size) <= room)
 }
 
 /// The sentences of a line that stand whole in its `room`, since one cut short tells less than the
 /// one after it. The first stays where none does.
-fn sentences_whole(sentences: &[String], room: f32) -> Vec<&String> {
-    let fits = |text: &&String| text_width(text, ANSWER_SIZE) <= room;
+fn sentences_whole(sentences: &[String], room: f32, wide: impl Fn(&str) -> f32) -> Vec<&String> {
+    let fits = |text: &&String| wide(text) <= room;
     let whole: Vec<&String> = sentences.iter().filter(fits).collect();
     if whole.is_empty() {
         return sentences.iter().take(1).collect();
@@ -644,9 +683,9 @@ fn simple_part_heading(
     picked: bool,
 ) -> Div {
     let (name_ink, reading_ink, weight) = if picked {
-        (ink::TEXT, ink::VALUE, gpui::FontWeight::SEMIBOLD)
+        (ink::TEXT, ink::VALUE, FontWeight::SEMIBOLD)
     } else {
-        (ink::VALUE, ink::LABEL, gpui::FontWeight::MEDIUM)
+        (ink::VALUE, ink::LABEL, FontWeight::MEDIUM)
     };
     div()
         .absolute()

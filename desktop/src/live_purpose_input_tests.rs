@@ -87,6 +87,33 @@ fn the_simple_page_says_what_the_program_it_names_is(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_sentence_the_letters_of_the_window_cut_short_gives_way(cx: &mut TestAppContext) {
+    // Goal: the page asks how wide a sentence stands in the window's own letters, since an
+    // estimate drops one that fits or cuts one that does not. Method: on a Mac fseventsd leads,
+    // read the sentence of 62 letters, which stand 0.6 of their size wide in a test, in a line of
+    // 489 points and in one of 437, which only an estimate takes for enough.
+    const PURPOSE: &str = "simple-sentence:It is the part of macOS that tells programs when files \
+                           change.";
+    let recording = busy_recording_of("purpose-simple-room", |program| Program {
+        executable_name: if program == 0 { b"fseventsd" } else { b"node" },
+        app_path: None,
+    });
+    let mut board = Board::open_simple_on(cx, recording);
+    let mut shown_in = |width: f32| {
+        board
+            .context
+            .simulate_resize(gpui::size(gpui::px(width), gpui::px(700.0)));
+        board.context.run_until_parked();
+        board.shows(PURPOSE)
+    };
+
+    let shown = [800.0, 720.0].map(&mut shown_in);
+
+    assert_eq!(shown, [true, false]);
+    board.close();
+}
+
+#[gpui::test]
 fn the_simple_page_says_what_started_the_program_it_names(cx: &mut TestAppContext) {
     // Goal: the first frame that names a program says which App it runs for. Method: a Mac on
     // which node leads, which Editor started.

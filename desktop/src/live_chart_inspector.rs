@@ -1,5 +1,4 @@
 use std::rc::Rc;
-use std::sync::Arc;
 use std::time::Instant;
 
 use gpui::{
@@ -10,7 +9,7 @@ use num_traits::ToPrimitive;
 
 use crate::chart_axes::{TimeWindow, clock_dated};
 use crate::data::{Line, LineExtremes, NamedReading, Panel, Peak};
-use crate::live_board::{Keyed, MODULE_RADIUS, ink};
+use crate::live_board::{Keyed, MODULE_RADIUS, digits_even, ink};
 use crate::live_board_bar::today_or;
 use crate::live_board_format::{ChartFormat, grouped, reads_little};
 use crate::live_board_table::rows_fade;
@@ -309,7 +308,7 @@ impl LiveDashboard {
             .overflow_scroll()
             .track_scroll(&inspector.scroll)
             .p(px(16.0))
-            .font_features(gpui::FontFeatures(Arc::new(vec![("tnum".into(), 1)])))
+            .font_features(digits_even())
             .text_size(px(12.0))
             .line_height(px(16.0))
             .text_color(rgb(ink::TEXT))

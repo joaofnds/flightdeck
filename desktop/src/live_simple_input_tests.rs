@@ -530,17 +530,12 @@ const STEADY_PARTS: [(&str, u32); 2] = [("steady helper", 67), ("steady", 33)];
 #[gpui::test]
 fn the_busiest_app_splits_into_its_programs(cx: &mut TestAppContext) {
     // Goal: the page goes one step past the App, to what within it did the work. Method: open it
-    // on a Mac whose Steady ran two programs, and read the split and the words.
+    // on a Mac whose Steady ran two programs, and read the split.
     let mut board = Board::open_programs(cx, "simple-programs");
 
     assert_eq!(board.programs(), Some(programs("Steady", &STEADY_PARTS)));
     assert!(board.shows("flow:steady helper:20%"));
     assert!(board.shows("flow:steady:10%"));
-    let lines = board.page.read_with(&board.context, |page, _| {
-        page.simple_spoken().unwrap().lines
-    });
-    let program = "Its steady helper program did 67% of that.";
-    assert_eq!(lines[0].last().map(String::as_str), Some(program));
     board.close();
 }
 

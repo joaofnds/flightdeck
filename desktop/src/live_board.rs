@@ -1,8 +1,9 @@
 //! The board's layout and colors, and the columns of its table. A board shows the whole Mac on
 //! one page, so its modules stand close together.
 use std::cmp::{Ordering, Reverse};
+use std::sync::Arc;
 
-use gpui::{Bounds, Pixels, SharedString, Size, point, px, size};
+use gpui::{Bounds, FontFeatures, Pixels, SharedString, Size, point, px, size};
 use num_traits::ToPrimitive;
 
 use crate::live_board_format::{Format, decimal_bytes, hundredths, number, whole};
@@ -406,6 +407,11 @@ pub(crate) fn names_fit(widths: &[f32], beside: &[f32], room: f32) -> (usize, f3
         let beside = beside.first().copied().unwrap_or(0.0);
         (widths.len().min(1), (room - beside).max(0.0))
     })
+}
+
+/// Digits that all stand as wide, so a reading that changes moves nothing beside it.
+pub(crate) fn digits_even() -> FontFeatures {
+    FontFeatures(Arc::new(vec![("tnum".into(), 1)]))
 }
 
 /// About how wide `text` stands at `size`, never less than it does.

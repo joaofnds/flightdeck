@@ -285,14 +285,18 @@ mod by_app {
 
     #[test]
     fn what_belongs_to_no_app_is_not_blamed_on_the_leading_one() {
-        // Goal: where macOS ties most of it to no App, the page says so before it names one.
-        // Method: no App has three quarters of the power.
+        // Goal: where macOS ties most of it to no App, the page says so before it names one, and
+        // says nothing of a program of the App, since the sentence that names the App may not
+        // fit. Method: no App has three quarters of the power, and one of node's programs drew
+        // part of what node did.
         let mut lines = stack(&[("node", 8.0)], 30.0, 40.0);
         lines.last_mut().unwrap().facts.highest = Some(highest(90.0, 60));
+        let mut readings = readings(lines);
+        readings.program = Some(("biome".into(), 0.43));
         let time = clock(super::LAST - 300, false);
 
         assert_eq!(
-            spoken(Part::Power, &readings(lines)),
+            spoken(Part::Power, &readings),
             said(
                 "The Mac drew 40 W on average in the last 30 minutes",
                 &[
