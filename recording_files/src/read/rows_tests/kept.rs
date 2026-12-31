@@ -15,6 +15,7 @@ use crate::names::FileName;
 use crate::second::FAULTS;
 
 level_cases! {
+    questions_come_and_go_over_seconds: come_and_go at Second over LAST_HOUR;
     questions_come_and_go_over_ten_seconds: come_and_go at TenSeconds over CUT;
     questions_come_and_go_over_minutes: come_and_go at Minute over ACROSS_MIDNIGHT;
     questions_come_and_go_over_hours: come_and_go at Hour over ACROSS_MIDNIGHT;

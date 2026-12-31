@@ -6,7 +6,7 @@ use crate::lifecycle::{Outcome, no_steps};
 use crate::machine::detail::{
     SENSOR_LIST_COMPLETE, TEMPERATURE_AGE_NS, TEMPERATURE_CELSIUS, TEMPERATURE_COUNT,
 };
-use crate::read::Reader;
+use crate::read::{By, Question, Reader};
 use crate::second::{MachineValue, Second, Series};
 
 const START: u64 = 1_796_119_200;
@@ -21,10 +21,25 @@ fn value(reading: u16, instance: u32, value: i64) -> MachineValue {
     }
 }
 
+/// What the sensors read in the first test, hottest first, `age_ns` after they were read.
+fn survey(age_ns: u64) -> Temperatures {
+    let read = |key, celsius| Temperature { key, celsius };
+    Temperatures {
+        age_ns,
+        complete: true,
+        readings: vec![
+            read(HOT, Some(64.5)),
+            read(COOL, Some(30.25)),
+            read(UNREAD, None),
+        ],
+    }
+}
+
 #[test]
 fn the_same_survey_reaches_a_pick_on_either_side_of_a_seal() {
     // Goal: a pick shows all sensors in temperature order even if the survey began a file ago.
-    // Method: warm an ordinary read, then inspect an ended minute and its open successor.
+    // Method: warm an ordinary read, then inspect an ended minute and its open successor. Both
+    // reads rank the same Apps, as those of a page do, so the second takes them from the first.
     let scratch = Scratch::new("temperatures");
     let path = recording_path(&scratch.0);
     let mut mac = Mac::booted_at(START);
@@ -51,37 +66,19 @@ fn the_same_survey_reaches_a_pick_on_either_side_of_a_seal() {
     process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
     let mut reader = Reader::new();
     let seconds = START + 119..START + 121;
-    let mut plain = Points::new(&[]);
+    let page = || Points::new(&[]).asking(Question::new(By::App, &[0]));
+    let mut plain = page();
     reader
         .read_seconds(&path, seconds.clone(), &mut plain)
         .unwrap();
-    let mut picked = Points::new(&[]).with_temperatures();
+    let mut picked = page().with_temperatures();
 
     reader
         .read_seconds(&path, seconds.clone(), &mut picked)
         .unwrap();
 
-    let mut expected = Temperatures {
-        age_ns: 0,
-        complete: true,
-        readings: vec![
-            Temperature {
-                key: HOT,
-                celsius: Some(64.5),
-            },
-            Temperature {
-                key: COOL,
-                celsius: Some(30.25),
-            },
-            Temperature {
-                key: UNREAD,
-                celsius: None,
-            },
-        ],
-    };
-    assert_eq!(picked.temperatures(0), Some(&expected));
-    expected.age_ns = 1_000_000_000;
-    assert_eq!(picked.temperatures(1), Some(&expected));
+    assert_eq!(picked.temperatures(0), Some(&survey(0)));
+    assert_eq!(picked.temperatures(1), Some(&survey(1_000_000_000)));
     reader
         .read_seconds(&path, seconds.clone(), &mut plain)
         .unwrap();

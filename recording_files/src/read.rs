@@ -39,6 +39,7 @@ mod open_cache;
 mod plan;
 mod question;
 mod room;
+mod seconds_kept;
 mod summaries;
 mod temperatures;
 pub use temperatures::{Temperature, Temperatures};
@@ -59,6 +60,7 @@ use plan::{Plan, Runs};
 use question::{Asked, Ranking};
 pub use question::{By, Question};
 use room::Room;
+use seconds_kept::KeptMinute;
 use threads::{decoded_on_threads, read_threads};
 
 #[cfg(test)]
@@ -713,7 +715,12 @@ impl Points {
     /// other would read.
     #[must_use]
     pub fn reads_as(&self, other: &Self) -> bool {
-        other.temperatures.is_some() == self.temperatures.is_some() && other.asked() == self.asked()
+        self.draws_as(other) && other.questions == self.questions
+    }
+
+    /// Whether these are of the same lines of the Mac as `other`, whomever each asks about.
+    fn draws_as(&self, other: &Self) -> bool {
+        other.temperatures.is_some() == self.temperatures.is_some() && other.lines == self.lines
     }
 
     /// What these points ask of each file.
@@ -1299,12 +1306,22 @@ struct SealedMinute {
     points: Points,
 }
 
-/// A minute file a listing takes: its name, the minute, run and part of its seconds, and the
-/// points the last read kept of it, none where the read decodes it.
+/// A minute file a listing takes: its name, the minute, run and part of its seconds, and what the
+/// last read kept of it, none where the read decodes it whole.
 struct ListedMinute {
     name: FileName,
     minute: Minute,
-    kept: Option<Points>,
+    kept: Option<KeptMinute>,
+}
+
+impl ListedMinute {
+    /// What to read of the file for `asked`, none where the last read kept all of it.
+    fn unread<'a>(&'a self, asked: &'a Points) -> Option<&'a Points> {
+        match &self.kept {
+            Some(kept) => kept.lacking.as_ref(),
+            None => Some(asked),
+        }
+    }
 }
 
 type DayEntries = (Vec<FileName>, BTreeMap<FileName, u64>, bool);
@@ -2048,12 +2065,11 @@ impl Reader {
         points: &mut Points,
         available: &BTreeSet<Minute>,
     ) -> Result<Vec<SealedMinute>, ReadError> {
-        let readings = points.readings();
         let mut sealed = Vec::new();
         let mut evidence = BTreeMap::new();
         let (mut summarized, mut missing) = (BTreeSet::new(), BTreeSet::new());
         let refused = self.days_listed(root, plan, |reader, listing| {
-            if !reader.read_sealed_listed(listing, (plan, &readings), points, &mut sealed)? {
+            if !reader.read_sealed_listed(listing, plan, points, &mut sealed)? {
                 return Ok(false);
             }
             let gone = (&mut summarized, &mut missing);
@@ -2123,37 +2139,36 @@ impl Reader {
         Ok(refused)
     }
 
-    /// Adds to `points` each second of `plan` that the minute files of `listing` hold and
-    /// `sealed` does not, the readings `readings` of each, and adds each file to `sealed`. False
-    /// where a file was gone when opened, on a listing before the day's last, so that the day is
-    /// to be listed again, which takes the files read after it from the reader rather than
-    /// decode them again. It decodes the files on several threads, then takes them in the
-    /// listing's order.
+    /// Adds to `sealed` each minute file of `listing` that `plan` takes and `sealed` does not have,
+    /// with what it answers of `points`. False where a file was gone when opened, on a listing
+    /// before the day's last, so that the day is to be listed again, which takes the files read
+    /// after it from the reader rather than decode them again. It decodes the files on several
+    /// threads, then takes them in the listing's order.
     fn read_sealed_listed(
         &mut self,
         listing: &DayListing<'_>,
-        (plan, readings): (&Plan, &[u16]),
-        points: &mut Points,
+        plan: &Plan,
+        points: &Points,
         sealed: &mut Vec<SealedMinute>,
     ) -> Result<bool, ReadError> {
         let listed = self.read_sealed_listed_kept(listing, plan, points, sealed)?;
-        let unread: Vec<&FileName> = listed
+        let unread: Vec<(&FileName, &Points)> = listed
             .iter()
-            .filter(|listed| listed.kept.is_none())
-            .map(|listed| &listed.name)
+            .filter_map(|listed| Some((&listed.name, listed.unread(points)?)))
             .collect();
         let opened = AtomicU64::new(0);
         let row_bytes = SharedBudget::new(self.row_bytes_max);
         let kept = listed.iter().filter_map(|listed| listed.kept.as_ref());
+        let kept = kept.map(|kept| &kept.points);
         for points in sealed.iter().map(|file| &file.points).chain(kept) {
             row_bytes.charge(row_owners_bytes(&points.owners))?;
         }
         let files = (unread.len(), self.decode_threads);
         let decoded = self.files_decoded(files, |decoder, index| {
-            let name = unread[index];
+            let (name, asked) = unread[index];
             let file = listing.opened(name)?;
             opened.fetch_add(1, AtomicOrdering::Relaxed);
-            let read = decoder.read_sealed_minute(&file, name, points, readings)?;
+            let read = decoder.read_sealed_minute(&file, name, asked, &asked.readings())?;
             row_bytes.charge(row_owners_bytes(&read.owners))?;
             Ok(read)
         });
@@ -2165,9 +2180,15 @@ impl Reader {
         for ListedMinute { name, minute, kept } in listed {
             self.owner.check()?;
             let minute_points = match kept {
-                Some(kept_points) => kept_points,
-                None => match decoded.next() {
-                    Some(Ok(decoded_points)) => decoded_points,
+                Some(KeptMinute {
+                    points,
+                    lacking: None,
+                }) => points,
+                kept => match decoded.next() {
+                    Some(Ok(read)) => match kept {
+                        Some(kept) => kept.joined(points, read),
+                        None => read,
+                    },
                     Some(Err(error)) => match self.untaken(error, name, listing.last)? {
                         Untaken::Gap => points.refused(&minute_seconds(minute.0)),
                         Untaken::Gone => {
@@ -2221,8 +2242,8 @@ impl Reader {
     }
 
     /// Each minute file of `listed` that `plan` takes and `sealed` does not, in the listing's
-    /// order, with the points of the lines of `points` the last read kept of it, none where the
-    /// read is to decode it.
+    /// order, with what the last read kept of it that `points` ask, none where the read is to
+    /// decode it whole.
     fn read_sealed_listed_kept(
         &mut self,
         listing: &DayListing<'_>,
@@ -2251,9 +2272,9 @@ impl Reader {
                 .position(|kept| {
                     kept.name == name
                         && kept.inode == listing.inodes[&name]
-                        && points.can_reuse(&kept.points)
+                        && KeptMinute::serves(&kept.points, points)
                 })
-                .map(|index| self.sealed.swap_remove(index).points);
+                .map(|index| KeptMinute::of(self.sealed.swap_remove(index).points, points));
             listed_minutes.push(ListedMinute {
                 name,
                 minute: (wall_minute, run, part),

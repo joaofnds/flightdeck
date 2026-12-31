@@ -394,6 +394,28 @@ level_cases! {
     an_answer_of_hours_past_its_bound_is_refused: spans_bound at Hour over LAST_HOUR;
 }
 
+#[test]
+fn an_answer_of_seconds_that_replaces_another_has_its_bound_to_itself() {
+    // Goal: a page that lets go of one answer for another never says the range needs more memory
+    // than it does.
+    // Method: read who faulted by App, then by program in its place, with a bound of what the
+    // larger of the two answers keeps.
+    let scratch = Scratch::new("rows-bound-replaced");
+    let (path, _process) = sealed(&scratch);
+    let questions = [By::App, By::Executable].map(from_rows);
+    let keeps = |question| {
+        let points = read(&path, LAST_HOUR, Level::Second, asking(question));
+        row_owners_bytes(&points.owners)
+    };
+    let bytes = keeps(&questions[0]).max(keeps(&questions[1]));
+    let mut reader = Reader::with_row_bytes(bytes);
+
+    let read = questions
+        .map(|question| reader.read_at(&path, LAST_HOUR, Level::Second, &mut asking(&question)));
+
+    assert_eq!(read, [Ok(()), Ok(())]);
+}
+
 /// Goal: a question whose answer over spans takes more memory than a read may keep is refused
 /// with an error that says so, whether the memory holds the answer or the minutes it adds up.
 /// Method: find what the read charges its bound, then read with exactly that, with a byte less,

@@ -230,6 +230,83 @@ fn a_page_that_asks_less_opens_no_file() {
     }
 }
 
+/// Has a reader draw the seconds of `held`, damages the minutes of `path` with `damaged`, and
+/// asserts that it still draws those of `asked` as a new reader did before.
+fn draws_seconds_after(
+    name: &str,
+    (held, asked): (Page<'_>, Page<'_>),
+    damaged: impl Fn(&Path),
+) -> u64 {
+    let scratch = Scratch::new(name);
+    let path = recording_path(&scratch.0);
+    recorded(&path);
+    let mut reader = Reader::new();
+    told_page(&mut reader, &path, held, (Level::Second, HOUR));
+    let new = told_new(&path, asked, (Level::Second, HOUR));
+    for file in surge_files(&path) {
+        damaged(&file);
+    }
+
+    let (after, opened) = told_page(&mut reader, &path, asked, (Level::Second, HOUR));
+
+    assert_eq!(after, new);
+    opened
+}
+
+#[test]
+fn seconds_of_a_page_that_asks_more_read_nothing_it_drew() {
+    // Goal: a page that starts to draw more graphs, as one being edited does, holds each minute
+    // once while the page before it still shows, and waits on the new graphs alone.
+    // Method: draw the processor by App, damage it and the page's line, then draw the disk by App
+    // beside it.
+    let (before, after) = ([apps(&[CPU])], [apps(&[DISK]), apps(&[CPU])]);
+    let pages = ((WIRED, &before[..]), (WIRED, &after[..]));
+
+    draws_seconds_after("kept-seconds-more", pages, |file| {
+        apps_damaged(file, false, CPU);
+        line_damaged(file, false, WIRED[0]);
+    });
+}
+
+#[test]
+fn seconds_of_a_page_of_other_lines_read_no_app_it_drew() {
+    // Goal: turning to a page whose graphs draw other lines of the Mac costs those lines alone.
+    // Method: draw the wired memory beside the processor by App, damage the processor, then draw
+    // the compressed memory beside it.
+    let apps = [apps(&[CPU])];
+    let pages = ((WIRED, &apps[..]), (COMPRESSED, &apps[..]));
+
+    draws_seconds_after("kept-seconds-lines", pages, |file| {
+        apps_damaged(file, false, CPU);
+    });
+}
+
+#[test]
+fn seconds_of_a_page_that_asks_something_else_read_no_line_it_drew() {
+    // Goal: a page whose graphs split another reading waits on that reading alone.
+    // Method: draw the wired memory beside the processor by App, damage the memory, then draw it
+    // beside the disk by App.
+    let (before, after) = ([apps(&[CPU])], [apps(&[DISK])]);
+    let pages = ((WIRED, &before[..]), (WIRED, &after[..]));
+
+    draws_seconds_after("kept-seconds-other", pages, |file| {
+        line_damaged(file, false, WIRED[0]);
+    });
+}
+
+#[test]
+fn seconds_of_a_page_that_asks_less_open_no_file() {
+    // Goal: a page that is no longer edited draws from memory.
+    // Method: draw the processor and the disk by App, then the processor alone, and count the
+    // files opened.
+    let (more, less) = ([apps(&[CPU]), apps(&[DISK])], [apps(&[CPU])]);
+    let pages = ((WIRED, &more[..]), (WIRED, &less[..]));
+
+    let opened = draws_seconds_after("kept-seconds-less", pages, |_| {});
+
+    assert_eq!(opened, 0);
+}
+
 #[test]
 fn a_reader_that_starts_from_another_opens_no_file_it_kept() {
     // Goal: the page read as the pointer comes to its tab takes what the shown page read, which
@@ -366,6 +443,7 @@ fn pages() -> Vec<Vec<Question>> {
         ],
         vec![programs(0), apps(&[DISK, CPU])],
         vec![apps(&[DISK]), apps(&[CPU, DISK])],
+        vec![apps(&[CPU, DISK]), programs(0), process(100)],
         vec![
             apps(&[MEMORY]),
             Question::new(By::App, &[CPU, MEMORY]).biggest(),
@@ -384,7 +462,12 @@ fn pages() -> Vec<Vec<Question>> {
 /// at `path`.
 fn draws_every_page_alike(path: &Path) {
     let pages = pages();
-    for level in [Level::TenSeconds, Level::Minute, Level::TenMinutes] {
+    for level in [
+        Level::Second,
+        Level::TenSeconds,
+        Level::Minute,
+        Level::TenMinutes,
+    ] {
         let page = |lines, index: usize| (lines, pages[index].as_slice());
         let drawn = |lines| -> Vec<Told> {
             let new = |index| told_new(path, page(lines, index), (level, HOURS));
