@@ -12,6 +12,7 @@ mod diagnostics;
 #[cfg(any(test, feature = "automation"))]
 mod footprint;
 mod large_blocks;
+mod live_bar_control;
 mod live_board;
 mod live_board_arrange;
 mod live_board_bar;

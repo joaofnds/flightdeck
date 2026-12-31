@@ -154,6 +154,24 @@ mod with_the_keyboard {
     }
 
     #[gpui::test]
+    fn a_module_chosen_takes_the_arrow_keys_from_the_time(cx: &mut TestAppContext) {
+        // Goal: the button that leads to the time before names the arrow key only while it does
+        // the same. Method: rest on it with no module chosen, and with one.
+        let mut board = Board::editing(cx, "edit-key-time-button");
+        board.rest_on("board-earlier");
+        let before = board.shows("purpose-key:←");
+
+        board.focus("board-memory");
+        board.move_to(point(px(1.0), px(1.0)));
+        board.rest_on("board-earlier");
+
+        assert!(before);
+        assert!(board.shows("purpose:Earlier"));
+        assert!(!board.shows("purpose-key:←"));
+        board.close();
+    }
+
+    #[gpui::test]
     fn shift_and_an_arrow_key_size_it(cx: &mut TestAppContext) {
         // Goal: everything the corner does has a key.
         // Method: make the module of this Mac's facts, which nothing stands under, taller.

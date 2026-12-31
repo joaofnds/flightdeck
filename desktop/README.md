@@ -242,7 +242,8 @@ was read at.
 name of an App or a program, `page` answers the card that shows there under `explained`, the `name`
 and the lines the card `says` of it: what it is, where this app can describe it, where an App is
 that is outside the folder of Apps, and what started it. The name of a reading that not everyone
-knows, such as `Swap` under a graph, has one too. It is null while no such card shows, as in a
+knows, such as `Swap` under a graph, has one too, and so has a button of the bar, which `says` the
+key that does the same. It is null while no such card shows, as in a
 window that is hidden, over an App of that folder the user opened that this app cannot describe,
 and over a name pressed since the pointer came to it.
 `hover PANEL_ID SECOND [HEIGHT_PERCENT]` moves the pointer over that second of the chart, that far
@@ -1093,7 +1094,8 @@ mean first. What adds several Apps up, such as Other apps, has a highest over a 
 less, for one day.
 
 Click a chart to pause at a second, use the arrow keys to step between seconds,
-and Go to latest reading, or Escape, to follow the live Mac again. Space pauses and goes on.
+and Go to latest reading, or Escape, to follow the live Mac again. Space pauses and goes on. Rest
+the pointer on a button of the bar to read what it does and which key does the same.
 
 Open an App in the table into its programs and a program into its processes, each with the
 readings of the table's columns, and press a process for its card. **Processes** lists the

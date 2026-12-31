@@ -11,12 +11,14 @@ use gpui::{
 
 use crate::chart_axes::{TO_SECOND_MAX, TimeWindow, clock, other_day, span_text, stretch_text};
 use crate::charts;
+use crate::live_bar_control::BarControl;
 use crate::live_board::ink;
 use crate::live_board_table::BoardState;
 use crate::live_controls::{Ground, Lit};
 use crate::live_dashboard::{Ending, LiveDashboard, Move, STATUS_LIVE};
 use crate::live_dashboards::{pages, tab_place};
 use crate::live_icons::{Icon, icon};
+use crate::live_purpose::view::Explained;
 use crate::time_range::Range;
 
 pub(crate) const HEIGHT: f32 = 46.0;
@@ -157,6 +159,9 @@ impl LiveDashboard {
             .bg(rgb(ink::MODULE))
             .lit(Ground::Module)
             .on_click(cx.listener(|page, _, window, cx| page.board_ranges_toggle(window, cx)))
+            .when(!self.native.time_menu_open, |picker| {
+                picker.explained_control(BarControl::Range, cx.weak_entity())
+            })
             .child(
                 div()
                     .font_weight(gpui::FontWeight::SEMIBOLD)
@@ -204,14 +209,16 @@ impl LiveDashboard {
 
     fn board_settings(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let wide = self.viewport_size.width >= px(CLOSE_WIDTH);
-        control_still("board-settings", "Settings")
+        let name = self.bar_control_name(BarControl::Settings);
+        control_still("board-settings", name)
             .px(px(if wide { 10.0 } else { 6.0 }))
             .map(|button| {
                 if self.settings.open {
                     let button = button.bg(rgb(ink::RAISED)).text_color(rgb(ink::TEXT));
                     button.lit(Ground::Raised)
                 } else {
-                    button.lit_words(Ground::Window)
+                    let button = button.lit_words(Ground::Window);
+                    button.explained_control(BarControl::Settings, cx.weak_entity())
                 }
             })
             .on_click(cx.listener(|page, _, _, cx| {
@@ -222,7 +229,7 @@ impl LiveDashboard {
                 }
             }))
             .child(if wide {
-                "Settings".into_any_element()
+                name.into_any_element()
             } else {
                 icon(Icon::Settings)
             })
@@ -244,10 +251,13 @@ impl LiveDashboard {
             return Vec::new();
         }
         if self.edit().is_none() {
-            let button = control("board-edit", "Edit").px(px(self.bar_padding()));
-            let button = button.on_click(cx.listener(|page, _, _, cx| page.edit_begin(cx)));
+            let name = self.bar_control_name(BarControl::Edit);
+            let button = control("board-edit", name)
+                .px(px(self.bar_padding()))
+                .explained_control(BarControl::Edit, cx.weak_entity())
+                .on_click(cx.listener(|page, _, _, cx| page.edit_begin(cx)));
             // A window too narrow to arrange a page in leaves its room to the tabs.
-            return Vec::from_iter(self.edit_allowed().then(|| button.child("Edit")));
+            return Vec::from_iter(self.edit_allowed().then(|| button.child(name)));
         }
         let end = |ending| {
             cx.listener(move |page: &mut Self, _: &gpui::ClickEvent, _, cx| {
@@ -255,36 +265,40 @@ impl LiveDashboard {
                 cx.notify();
             })
         };
+        let done = self.bar_control_name(BarControl::EditDone);
         vec![
             control("board-edit-cancel", "Cancel")
                 .px(px(10.0))
                 .on_click(end(Ending::Cancel))
                 .child("Cancel"),
-            control_still("board-edit-done", "Done")
+            control_still("board-edit-done", done)
                 .px(px(12.0))
                 .bg(rgb(ink::TEXT))
                 .hover(|style| style.bg(rgb(ink::VALUE)))
                 .active(|style| style.bg(rgb(ink::LABEL)))
                 .text_color(rgb(ink::WINDOW))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
+                .explained_control(BarControl::EditDone, cx.weak_entity())
                 .on_click(end(Ending::Done))
-                .child("Done"),
+                .child(done),
         ]
     }
 
     /// The square button of one move, faint and out of the keyboard's way where it leads nowhere.
     fn board_move(&self, step: Move, cx: &Context<Self>) -> Stateful<Div> {
-        let (id, label, shape) = match step {
-            Move::Back => ("board-back", "Back to the range before", Icon::Back),
-            Move::Forward => ("board-forward", "Forward to the range after", Icon::Forward),
-            Move::Earlier => ("board-earlier", "Earlier", Icon::Earlier),
-            Move::Later => ("board-later", "Later", Icon::Later),
-            Move::Wider => ("board-widen", "Zoom out", Icon::ZoomOut),
+        let (id, shape) = match step {
+            Move::Back => ("board-back", Icon::Back),
+            Move::Forward => ("board-forward", Icon::Forward),
+            Move::Earlier => ("board-earlier", Icon::Earlier),
+            Move::Later => ("board-later", Icon::Later),
+            Move::Wider => ("board-widen", Icon::ZoomOut),
             Move::Narrower => unreachable!("a drag on a chart zooms in"),
         };
-        let button = control(id, label)
+        let named = BarControl::Time(step);
+        let button = control(id, self.bar_control_name(named))
             .w(px(CONTROL_HEIGHT))
             .justify_center()
+            .explained_control(named, cx.weak_entity())
             .child(icon(shape));
         if !self.time_move_leads(step) {
             return button.tab_stop(false).opacity(0.35);
@@ -296,17 +310,13 @@ impl LiveDashboard {
     fn board_follow(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let status = self.status_at(SystemTime::now());
         let paused = self.request.second.is_some();
-        let label = if paused {
-            "Go to latest reading"
-        } else {
-            "Pause"
-        };
         let dot = if status == STATUS_LIVE {
             ink::LIVE
         } else {
             ink::LABEL
         };
-        control_still("board-follow", label)
+        control_still("board-follow", self.bar_control_name(BarControl::Follow))
+            .explained_control(BarControl::Follow, cx.weak_entity())
             .when(!self.bar_close(), |button| {
                 button.min_w(px(FOLLOW_WIDTH_MIN))
             })

@@ -205,19 +205,20 @@ impl LiveDashboard {
         true
     }
 
+    /// The module the user chose, which the arrow keys move.
+    pub(crate) fn edit_chosen(&self, window: &Window) -> Option<&Module> {
+        let mut modules = self.edit()?.modules.iter();
+        let chosen = modules.find(|(_, focus)| focus.is_focused(window));
+        chosen.map(|(module, _)| module)
+    }
+
     /// Steps out of what the user is in the midst of: a module held, then one chosen, then the
     /// edit itself. False where nothing is edited.
     pub(crate) fn edit_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(edit) = self.edit() else {
-            return false;
-        };
-        if !self.board_shown() {
+        if self.edit().is_none() || !self.board_shown() {
             return false;
         }
-        let selected = edit
-            .modules
-            .iter()
-            .any(|(_, focus)| focus.is_focused(window));
+        let selected = self.edit_chosen(window).is_some();
         if !self.edit_let_go() {
             if selected {
                 self.focus_root(window, cx);
@@ -343,13 +344,13 @@ impl LiveDashboard {
     ) -> bool {
         let modifiers = event.keystroke.modifiers;
         let key = event.keystroke.key.as_str();
-        let Some(edit) = self.edit() else {
+        if self.edit().is_none() {
             let begins = key == "e" && !modifiers.modified() && self.edit_allowed();
             if begins {
                 self.edit_begin(cx);
             }
             return begins;
-        };
+        }
         if modifiers.platform {
             if key == "z" && !modifiers.shift {
                 self.edit_undo(cx);
@@ -362,9 +363,7 @@ impl LiveDashboard {
             return true;
         }
 
-        let mut modules = edit.modules.iter();
-        let chosen = modules.find(|(_, focus)| focus.is_focused(window));
-        let Some((module, _)) = chosen.cloned() else {
+        let Some(module) = self.edit_chosen(window).cloned() else {
             return false;
         };
         let step = match key {

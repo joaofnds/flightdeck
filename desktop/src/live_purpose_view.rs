@@ -1,15 +1,16 @@
-//! The card that says under the pointer what a program is and what started it, wherever its name
-//! stands.
+//! The card under the pointer. It says what a program is and what started it, wherever its name
+//! stands, what a reading is, and what a button of the bar does.
 use std::ffi::OsStr;
 use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    Context, Div, IntoElement, Render, SharedString, Task, WeakEntity, Window, div, prelude::*, px,
-    rgb,
+    AnyView, Context, Div, Entity, IntoElement, Render, SharedString, Task, WeakEntity, Window,
+    div, prelude::*, px, rgb,
 };
 
 use super::{Purpose, place, purpose};
+use crate::live_bar_control::BarControl;
 use crate::live_board::ink;
 use crate::live_dashboard::LiveDashboard;
 use crate::live_projection::{AppKeyed, owner_name};
@@ -67,7 +68,7 @@ impl PurposeCard {
     /// The card of `app`, which asks `page` what started `subject`.
     fn new(
         (app, subject): (&AppKeyed, Option<&Subject>),
-        page: &WeakEntity<LiveDashboard>,
+        page: &Entity<LiveDashboard>,
         cx: &mut Context<Self>,
     ) -> Self {
         let home = std::env::var_os("HOME");
@@ -78,7 +79,7 @@ impl PurposeCard {
             started: None,
             reading: None,
         };
-        let read = subject.zip(page.upgrade()).and_then(|(subject, page)| {
+        let read = subject.and_then(|subject| {
             let read = page.update(cx, |page, cx| page.started_read(subject.clone(), cx))?;
             Some((subject.clone(), read))
         });
@@ -129,7 +130,7 @@ impl Render for PurposeCard {
             return div(); // A card with nothing but the name would only cover the list.
         }
 
-        card(self.name.clone(), lines)
+        card(self.name.clone(), None, lines)
     }
 }
 
@@ -141,16 +142,35 @@ struct WordCard {
 
 impl Render for WordCard {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        card(self.name.to_string(), vec![self.says.into()])
+        card(self.name.to_string(), None, vec![self.says.into()])
     }
 }
 
-/// The card under the pointer, with `name` over its `lines`.
-fn card(name: String, lines: Vec<String>) -> Div {
+/// The card of a button of the bar.
+struct ControlCard {
+    name: &'static str,
+    key: Option<&'static str>,
+}
+
+impl Render for ControlCard {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        card(self.name.into(), self.key, Vec::new())
+    }
+}
+
+/// The card under the pointer, with `name` over its `lines`, and beside it the `key` that does what
+/// a press on it does.
+fn card(name: String, key: Option<&'static str>, lines: Vec<String>) -> Div {
     #[cfg(feature = "automation")]
     let painted = {
         let said = lines.iter().filter(|line| !line.is_empty()).cloned();
-        card_painted(std::iter::once(name.clone()).chain(said).collect())
+        let key = key.into_iter().map(str::to_owned);
+        card_painted(
+            std::iter::once(name.clone())
+                .chain(key)
+                .chain(said)
+                .collect(),
+        )
     };
     let selector = format!("purpose:{name}");
     let card = div()
@@ -169,9 +189,21 @@ fn card(name: String, lines: Vec<String>) -> Div {
         .text_size(px(13.0))
         .child(
             div()
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(rgb(ink::TEXT))
-                .child(name),
+                .flex()
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(rgb(ink::TEXT))
+                        .child(name),
+                )
+                .children(key.map(|key| {
+                    div()
+                        .debug_selector(move || format!("purpose-key:{key}"))
+                        .flex_shrink_0()
+                        .text_color(rgb(ink::LABEL))
+                        .child(key)
+                })),
         )
         .children(lines.into_iter().map(|line| {
             // A line of a space stands as tall as the one to come.
@@ -183,11 +215,32 @@ fn card(name: String, lines: Vec<String>) -> Div {
     div().pt(px(CARD_DROP)).child(card)
 }
 
-/// What a name stands for: its App, and whose start is asked about where that is known.
-type Named = (AppKeyed, Option<Subject>);
+/// What a card is about.
+#[derive(PartialEq)]
+pub(crate) enum Named {
+    /// An App, and whose start is asked about where that is known.
+    App(AppKeyed, Option<Subject>),
+    Control(BarControl),
+}
 
-/// The name the user pressed last. Its card stays away until the pointer has left it, since it
-/// would cover what the press led to.
+impl Named {
+    fn card(&self, page: &Entity<LiveDashboard>, window: &Window, cx: &mut gpui::App) -> AnyView {
+        match self {
+            Self::App(app, subject) => cx
+                .new(|cx| PurposeCard::new((app, subject.as_ref()), page, cx))
+                .into(),
+            Self::Control(control) => {
+                let page = page.read(cx);
+                let name = page.bar_control_name(*control);
+                let key = page.bar_control_key(*control, window);
+                cx.new(|_| ControlCard { name, key }).into()
+            }
+        }
+    }
+}
+
+/// What the user pressed last that has a card. It stays away until the pointer has left what was
+/// pressed, since it would cover what the press led to.
 pub(crate) struct NamePressed {
     named: Rc<Named>,
     /// Whether the pointer's last move was over it.
@@ -236,7 +289,17 @@ pub(crate) trait Explained: gpui::StatefulInteractiveElement {
         if subject.is_none() && purpose(app).is_none() {
             return self;
         }
-        let named = Rc::new((app.clone(), subject));
+        self.explained_until_pressed(Named::App(app.clone(), subject), page)
+    }
+
+    /// Has a card name `control` and the key that does the same.
+    fn explained_control(self, control: BarControl, page: WeakEntity<LiveDashboard>) -> Self {
+        self.explained_until_pressed(Named::Control(control), page)
+    }
+
+    /// Has a card say what `named` is, but after a press on it only once the pointer comes back.
+    fn explained_until_pressed(self, named: Named, page: WeakEntity<LiveDashboard>) -> Self {
+        let named = Rc::new(named);
         let (pressed, moved) = (Rc::clone(&named), Rc::clone(&named));
         let (pressed_page, moved_page) = (page.clone(), page.clone());
         self.capture_any_mouse_down(move |_, _, cx| {
@@ -259,19 +322,17 @@ pub(crate) trait Explained: gpui::StatefulInteractiveElement {
                 });
             }
         })
-        .tooltip(move |_, cx| {
-            let silent = page.upgrade().is_some_and(|page| {
-                page.update(cx, |page, _| page.name_pressed_mut(&named).is_some())
-            });
-            if silent {
+        .tooltip(move |window, cx| {
+            let shown = page
+                .upgrade()
+                .filter(|page| page.update(cx, |page, _| page.name_pressed_mut(&named).is_none()));
+            match shown {
+                Some(page) => named.card(&page, window, cx),
                 // gpui takes back no card that was on its way at a press, so an empty one comes.
-                return cx.new(|_| gpui::Empty).into();
+                None => cx.new(|_| gpui::Empty).into(),
             }
-            let (app, subject) = &*named;
-            cx.new(|cx| PurposeCard::new((app, subject.as_ref()), &page, cx))
-                .into()
         })
     }
 }
 
-impl<Named: gpui::StatefulInteractiveElement> Explained for Named {}
+impl<Element: gpui::StatefulInteractiveElement> Explained for Element {}

@@ -6,8 +6,8 @@ use gpui::TestAppContext;
 use model::programs::Program;
 
 use super::super::recordings::steady_groups;
-use super::Board;
 use super::simple::{busy_recording_by, busy_recording_of, programs_recording_of};
+use super::{Board, MORNING};
 #[cfg(feature = "automation")]
 use crate::live_purpose::view::card_shown;
 
@@ -47,7 +47,7 @@ fn node_recording(label: &str) -> PathBuf {
 }
 
 impl Board {
-    fn rest_on(&mut self, selector: &'static str) {
+    pub(super) fn rest_on(&mut self, selector: &'static str) {
         let place = self.context.debug_bounds(selector).unwrap().center();
         self.move_to(place);
         self.wait();
@@ -269,5 +269,67 @@ fn resting_on_a_program_nobody_described_says_what_started_it(cx: &mut TestAppCo
     let shown = board.context.update(|_, cx| card_shown(cx));
     let says = ["frobnicate", "Editor started it."].map(str::to_owned);
     assert_eq!(shown, Some(says.into()));
+    board.close();
+}
+
+#[gpui::test]
+fn resting_on_a_button_of_the_bar_names_it_and_its_key(cx: &mut TestAppContext) {
+    // Goal: a button that is a shape alone says what it does, and which key does the same.
+    // Method: rest on the arrow that leads to the time before.
+    let mut board = Board::open(cx, "purpose-bar");
+
+    board.rest_on("board-earlier");
+
+    assert!(board.shows("purpose:Earlier"));
+    assert!(board.shows("purpose-key:←"));
+    board.close();
+}
+
+#[gpui::test]
+fn a_button_of_the_bar_names_no_key_that_does_something_else(cx: &mut TestAppContext) {
+    // Goal: no card promises what a key would not do. Method: pick a second, from which the arrow
+    // keys step on, and rest on the arrow that leads to the time before.
+    let mut board = Board::open(cx, "purpose-bar-held");
+    let place = board.at("board-cpu-plot", MORNING + 1);
+    board.press_at(place);
+
+    board.rest_on("board-earlier");
+
+    assert!(board.shows("purpose:Earlier"));
+    assert!(!board.shows("purpose-key:←"));
+    board.close();
+}
+
+#[gpui::test]
+fn the_card_of_a_button_says_what_a_press_would_do_now(cx: &mut TestAppContext) {
+    // Goal: a card never says what a button did before. Method: rest on the button that pauses,
+    // pause with the key it names, and move as little as a hand does.
+    let mut board = Board::open(cx, "purpose-bar-paused");
+    board.rest_on("board-follow");
+    let before = board.shows("purpose:Pause");
+    let place = board.context.debug_bounds("board-follow").unwrap().center();
+
+    board.strike("space");
+    board.move_to(place + gpui::point(gpui::px(1.0), gpui::px(0.0)));
+    board.wait();
+
+    assert!(before);
+    assert!(board.shows("purpose:Go to latest reading"));
+    board.close();
+}
+
+#[gpui::test]
+fn a_press_on_a_button_of_the_bar_keeps_its_card_from_coming(cx: &mut TestAppContext) {
+    // Goal: no card comes over the graphs a press of a button moves. Method: press the button that
+    // pauses, and move as little as a hand does.
+    let mut board = Board::open(cx, "purpose-bar-press");
+    let place = board.context.debug_bounds("board-follow").unwrap().center();
+    board.move_to(place);
+
+    board.press_at(place);
+    board.move_to(place + gpui::point(gpui::px(1.0), gpui::px(0.0)));
+    board.wait();
+
+    assert!(!board.shows("purpose:Go to latest reading"));
     board.close();
 }
