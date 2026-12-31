@@ -24,6 +24,8 @@ const HUNDREDTH_NS: u64 = 10_000_000;
 const HALF_NS: u64 = HUNDREDTH_NS / 2;
 /// It first drops up to a microsecond of each thread's user and system time.
 const TRUNCATED_NS: u64 = 20_000;
+/// It also counts up to half a millisecond that the process's own counters leave out.
+const SURPLUS_NS: u64 = 1_000_000;
 
 pub(super) fn read(timebase: Timebase, recorder: i32, helper: i32) -> io::Result<Vec<ListingRead>> {
     let mut children = children_of(recorder)?;
@@ -54,7 +56,7 @@ pub(super) fn read(timebase: Timebase, recorder: i32, helper: i32) -> io::Result
                 pid,
                 start,
                 end,
-                cpu_min: cpu.saturating_sub(HALF_NS),
+                cpu_min: cpu.saturating_sub(HALF_NS + SURPLUS_NS),
                 cpu_max: cpu + HALF_NS + TRUNCATED_NS,
             });
         }
