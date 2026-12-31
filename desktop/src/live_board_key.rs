@@ -415,8 +415,9 @@ pub(super) enum Swatch {
     Several,
 }
 
-/// The colors a swatch of several layers shows, by its quarters.
-const SEVERAL: [[u32; 2]; 2] = [[0x005f_a1f3, 0x00e6_b55d], [0x006c_c185, 0x00b7_86db]];
+/// The colors a swatch of several layers shows, by its quarters, the last that of the layer which
+/// draws the smallest together.
+const SEVERAL: [[u32; 2]; 2] = [[0x005f_a1f3, 0x00e6_b55d], [0x006c_c185, ink::OTHER_APPS]];
 
 /// The swatch of `key`, which is `shape` where it stands for one line.
 fn key_swatch(key: &KeyText, shape: Swatch) -> Swatch {
@@ -508,7 +509,11 @@ fn key_selector(chart: &str, key: &KeyText) -> String {
 fn key_with_reading(chart: &str, key: &KeyText, look: (Swatch, Pixels)) -> Div {
     let reading = div()
         .flex_shrink_0()
-        .text_color(rgb(ink::VALUE))
+        .text_color(rgb(if reads_little(&key.reading) {
+            ink::LABEL
+        } else {
+            ink::VALUE
+        }))
         .child(key.reading.clone());
     key_inline(key, look)
         .debug_selector(|| key_selector(chart, key))
