@@ -674,6 +674,7 @@ impl LiveDashboard {
         let meter = self.board_meter();
         let list = self.board_table_shows();
         let shown = listed.get(range).unwrap_or(&[]);
+        let singled = self.board_singled_color();
         shown
             .iter()
             .filter_map(|row| {
@@ -688,7 +689,7 @@ impl LiveDashboard {
                     Shows::Search => return Some(self.board_table_search(widths, cx)),
                     Shows::App | Shows::Every(..) | Shows::Under(..) | Shows::Rest(_) => {}
                 }
-                let look = RowLook::of(row, (list, table))?.singled(self.board_singled_color());
+                let look = RowLook::of(row, (list, table))?.singled(singled);
                 let id = board_table_row_id(row, table);
                 let opens = row.opens(table);
                 let chevron = opens
@@ -885,9 +886,9 @@ impl LiveDashboard {
         let rows: Vec<Value> = table.map_or_else(Vec::new, |table| {
             let listed = self.board_table_listed();
             let asked = &self.board.table.listed;
+            let singled = self.board_singled_color();
             let rows = listed.iter().map(|row| {
                 let mut said = table_row_report(row, table, asked);
-                let singled = self.board_singled_color();
                 let owner = row.owner(table);
                 if let Some((_, color)) =
                     singled.filter(|(key, _)| owner.is_some_and(|owner| owner.key == **key))

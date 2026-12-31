@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use model::programs::AppKey;
 use recording_files::apps::KeyKind;
 
 use super::super::{AppKeyed, app_known};
@@ -60,6 +61,10 @@ impl AppsPalette {
 
     pub(super) fn color(&self, app: (KeyKind, &[u8])) -> Option<&'static str> {
         self.held().color(app)
+    }
+
+    pub(super) fn color_ran(&self, name: &[u8]) -> Option<&'static str> {
+        self.held().color_ran(name)
     }
 
     pub(super) fn give(&self, stacks: &[Vec<Layer>]) {
@@ -217,6 +222,25 @@ impl Palette {
     pub(super) fn color(&self, owner: (KeyKind, &[u8])) -> Option<&'static str> {
         let colored = self.owners.get(&app_known(owner))?;
         Some(self.colors.at(colored.place))
+    }
+
+    /// The color of the App that ran the program `name`, none where no graph ever drew one. Only
+    /// the name of a process says which App that is: the bundle named as it is, or whose name
+    /// begins its own, as in a helper's, and otherwise the App of that program alone.
+    pub(super) fn color_ran(&self, name: &[u8]) -> Option<&'static str> {
+        let bundles = self.owners.iter().filter_map(|((kind, path), colored)| {
+            let bundle = (*kind == KeyKind::Bundle).then_some(AppKey::Bundle(path).name())?;
+            Some((bundle.strip_suffix(b".app").unwrap_or(bundle), colored))
+        });
+        let ran = bundles.filter(|(bundle, _)| {
+            let rest = name.strip_prefix(*bundle);
+            rest.is_some_and(|rest| rest.is_empty() || rest.starts_with(b" "))
+        });
+        let closest = ran.max_by_key(|(bundle, _)| bundle.len());
+        closest.map_or_else(
+            || self.color((KeyKind::Executable, name)),
+            |(_, colored)| Some(self.colors.at(colored.place)),
+        )
     }
 
     /// The owners remembered, each with the color the next run has for it and its size.

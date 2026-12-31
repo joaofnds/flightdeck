@@ -73,6 +73,34 @@ fn filled(share: f64) -> Palette {
 }
 
 #[test]
+fn a_process_has_the_color_of_the_app_that_ran_it() {
+    // Goal: a process followed from its App or from the search draws in the color it had there.
+    // Method: color two Apps of which the name of one begins the other's, and a tool of the first
+    // one's name, and ask for the colors of programs they ran and of one nobody did.
+    let mut palette = Palette::of(FULL);
+    let mut apps = stack(&[
+        ("/Applications/Brave.app", 0.4),
+        ("/Applications/Brave Beta.app", 0.3),
+    ]);
+    apps.push(tool("Brave", 0.2));
+    apps.push(tool("node", 0.1));
+    palette.give(&[apps]);
+    let brave = color(&palette, "/Applications/Brave.app");
+    let beta = color(&palette, "/Applications/Brave Beta.app");
+    let node = tool_color(&palette, "node");
+    assert_ne!(brave, beta);
+    assert_ne!(brave, tool_color(&palette, "Brave"));
+
+    let ran = |name: &str| palette.color_ran(name.as_bytes());
+
+    assert_eq!(ran("Brave"), Some(brave));
+    assert_eq!(ran("Brave Helper (Renderer)"), Some(brave));
+    assert_eq!(ran("Brave Beta Helper"), Some(beta));
+    assert_eq!(ran("node"), Some(node));
+    assert_eq!(ran("Braver"), None);
+}
+
+#[test]
 fn the_lowest_layer_of_each_graph_has_its_color_first() {
     // Goal: the App that leads each graph of the page has a color nobody shares.
     // Method: draw two graphs whose first layers differ, with an App in both.
