@@ -172,6 +172,43 @@ fn a_chart_by_app_cut_from_its_reach_is_the_chart_drawn_of_the_range_alone() {
     assert_eq!(surge[..3], [Some(0.0), Some(0.0), Some(25.0)]);
 }
 
+/// The first second that the range `shown` of a recording of the two minutes from `MORNING` reads.
+fn first_read(label: &str, shown: std::ops::Range<u64>) -> u64 {
+    let path = recording_path(label);
+    let mut appender = appender_start(&Recording::open(&path).unwrap(), [1; 16]);
+    for tick in 0..120 {
+        append_tick(&mut appender, tick, true);
+    }
+    appender.close();
+    let mut chart = FilesChart::new(path);
+    let laid = Laid::Held(TimeWindow {
+        first: shown.start,
+        span: shown.end - shown.start,
+    });
+    let now = wall_second(MORNING + 121);
+    chart.read(laid, now, &newest_chosen()).unwrap();
+
+    chart.range_paced(laid, shown).first_read
+}
+
+#[test]
+fn a_range_older_than_its_recording_reads_from_where_the_recording_begins() {
+    // Goal: a range that grows over a young recording is known to hold the readings it held.
+    // Method: read ten minutes that end with the two recorded.
+    let shown = MORNING - 480..MORNING + 120;
+
+    assert_eq!(first_read("board-first-read-young", shown), MORNING);
+}
+
+#[test]
+fn a_range_within_its_recording_reads_from_its_own_first_second() {
+    // Goal: the seconds a chart reads around its range are none of the range's readings.
+    // Method: read the last minute of the two recorded.
+    let shown = MORNING + 60..MORNING + 120;
+
+    assert_eq!(first_read("board-first-read-within", shown), MORNING + 60);
+}
+
 #[test]
 fn a_chart_by_app_drawn_over_spans_holds_no_table_of_its_apps() {
     // Goal: a page of a long range holds nothing of what the Apps of its charts read once they are

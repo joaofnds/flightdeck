@@ -20,6 +20,7 @@ fn still(range: &PacedRange) -> PacedRange {
 /// A range that came to `seconds` as it followed the newest second.
 const fn newest(seconds: Range<u64>) -> PacedRange {
     PacedRange {
+        first_read: seconds.start,
         seconds,
         pace: RangePace::Newest,
     }

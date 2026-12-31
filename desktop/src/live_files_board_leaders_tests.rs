@@ -11,7 +11,19 @@ const HOUR_SECONDS: u64 = 3_600;
 fn hour(start: u64, pace: RangePace) -> PacedRange {
     PacedRange {
         seconds: start..start + HOUR_SECONDS,
+        first_read: start,
         pace,
+    }
+}
+
+/// An hour and a half that ends with the newest second, as `followed` does, of which the recording
+/// holds what it read from wall second `first_read` on.
+fn longer(first_read: u64) -> PacedRange {
+    let end = 10_000 + HOUR_SECONDS;
+    PacedRange {
+        seconds: end - 5_400..end,
+        first_read,
+        pace: RangePace::Newest,
     }
 }
 
@@ -54,6 +66,22 @@ fn a_name_climbs_past_those_it_clearly_outdid_for_long() {
     let read = sums(&[("First", 5.0), ("Second", 4.0), ("Third", 50.0)]);
 
     for minute in 1..=15 {
+        let range = hour(10_000 + 60 * minute, RangePace::Newest);
+        leaders.follow(&read, &range, COUNT);
+    }
+
+    assert_eq!(names(&leaders), ["Third", "First", "Second"]);
+}
+
+#[test]
+fn a_name_climbs_over_one_it_did_about_as_much_as() {
+    // Goal: no App stands under one it did half again as much as, whoever stands between them.
+    // Method: for two hours each of three reads a little under a quarter more than the one before
+    // it, so the last does clearly more than the first alone.
+    let mut leaders = followed();
+    let read = sums(&[("First", 4.0), ("Second", 4.9), ("Third", 6.0)]);
+
+    for minute in 1..=120 {
         let range = hour(10_000 + 60 * minute, RangePace::Newest);
         leaders.follow(&read, &range, COUNT);
     }
@@ -105,6 +133,46 @@ fn a_second_held_in_the_newest_range_moves_no_name() {
     let read = sums(&[("First", 4.0), ("Second", 4.4), ("Third", 3.0)]);
 
     leaders.follow(&read, &hour(10_001, RangePace::Still), COUNT);
+
+    assert_eq!(names(&leaders), ["First", "Second", "Third"]);
+}
+
+#[test]
+fn a_longer_range_names_those_that_did_most_in_it() {
+    // Goal: a length the user typed names its Apps in the order of the table beside it, however
+    // much it shares with the last one.
+    // Method: pick an hour and a half after an hour, over which the first two traded places.
+    let mut leaders = followed();
+    let read = sums(&[("First", 4.0), ("Second", 4.4), ("Third", 3.0)]);
+
+    leaders.follow(&read, &longer(8_200), COUNT);
+
+    assert_eq!(names(&leaders), ["Second", "First", "Third"]);
+}
+
+#[test]
+fn a_longer_range_picked_during_a_hold_names_those_that_did_most_in_it() {
+    // Goal: letting go of a second for another length ranks as picking the length alone does.
+    // Method: hold a second of the hour, and pick an hour and a half over which the first two
+    // traded places.
+    let mut leaders = followed();
+    let read = sums(&[("First", 4.0), ("Second", 4.4), ("Third", 3.0)]);
+    leaders.follow(&read, &hour(10_000, RangePace::Still), COUNT);
+
+    leaders.follow(&read, &longer(8_200), COUNT);
+
+    assert_eq!(names(&leaders), ["Second", "First", "Third"]);
+}
+
+#[test]
+fn a_range_that_grows_with_its_recording_moves_no_name() {
+    // Goal: the range of a whole recording takes a longer length by itself, which moves nothing.
+    // Method: lengthen the hour to an hour and a half that holds the same readings, in which the
+    // first two traded places by a little.
+    let mut leaders = followed();
+    let read = sums(&[("First", 4.0), ("Second", 4.4), ("Third", 3.0)]);
+
+    leaders.follow(&read, &longer(10_000), COUNT);
 
     assert_eq!(names(&leaders), ["First", "Second", "Third"]);
 }

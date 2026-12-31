@@ -256,7 +256,7 @@ impl FilesChart {
         let singled = self.app_colors.board_singled();
         let ranked = PacedRange {
             seconds: ranked,
-            pace: range.pace,
+            ..range.clone()
         };
         let ranked = (&points, &ranked, self.board_layer_seconds(seconds));
         let asked = &self.owners.asked;

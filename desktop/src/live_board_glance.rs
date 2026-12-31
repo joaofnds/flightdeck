@@ -58,14 +58,14 @@ impl FilesChart {
             && (selection.picked.is_none() || selection.second == self.readouts_second)
     }
 
-    /// The range `seconds` that `laid` came to, and what took it there.
+    /// The range `seconds` that `laid` came to and the points were just read for.
     pub(super) fn range_paced(&self, laid: Laid, seconds: Range<u64>) -> PacedRange {
         let pace = match laid {
             _ if self.depth != Depth::Full => RangePace::Dragged,
             Laid::Newest(_) => RangePace::Newest,
             Laid::Held(_) => RangePace::Still,
         };
-        PacedRange { seconds, pace }
+        PacedRange::of(&self.points, seconds, pace)
     }
 
     /// Draws the charts and the tables of the range `seconds` a glance read, `laid` as the page

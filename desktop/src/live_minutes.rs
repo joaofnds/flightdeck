@@ -213,10 +213,7 @@ impl MinutesReader {
         let ranks = board_ranked(read, seconds.start, layered).map_err(MinutesError::Read)?;
         let leaders = BoardLeaders {
             ranks: ranks.as_ref(),
-            range: &PacedRange {
-                seconds: shown.clone(),
-                pace: RangePace::Newest,
-            },
+            range: &PacedRange::of(&self.points, shown.clone(), RangePace::Newest),
             point_seconds: self.asked.point_seconds,
             room: self.asked.room,
             asked: &BoardAsked::default(),

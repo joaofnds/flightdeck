@@ -130,13 +130,14 @@ impl Leaders {
         }
     }
 
-    /// Moves each of those named up past the ones before it that its mean is well past.
+    /// Moves each of those named up to the first place whose owner its mean is well past, over any
+    /// between that did about as much as it.
     fn named_climb(&mut self) {
         for place in 1..self.named.len() {
             let mean = self.mean(&self.named[place]);
-            let before = self.named[..place].iter().rev();
-            let passed = before.take_while(|owner| mean > self.mean(owner) * LEAD_MIN);
-            let first = place - passed.count();
+            let mut before = self.named[..place].iter();
+            let passed = before.position(|owner| mean > self.mean(owner) * LEAD_MIN);
+            let first = passed.unwrap_or(place);
             self.named[first..=place].rotate_right(1);
         }
     }
