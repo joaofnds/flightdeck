@@ -309,6 +309,7 @@ impl LiveDashboard {
             .role(gpui::Role::Heading)
             .aria_label(spoken.headline.clone())
             .font_weight(gpui::FontWeight::SEMIBOLD);
+        let words = spoken.headline.clone();
         let headline = if let Some(size) = headline_size(&spoken.headline, room) {
             headline
                 .mt(px(HEADLINE_TOP))
@@ -316,16 +317,25 @@ impl LiveDashboard {
                 .line_height(px(HEADLINE_HEIGHT))
                 .truncate()
                 .text_size(px(size))
+                .child(words)
         } else {
             let [.., size] = HEADLINE_SIZES;
+            // One that takes a single line after all stands right over the lines under it.
             headline
                 .mt(px(HEADLINE_TOP + HEADLINE_HEIGHT - HEADLINE_HEIGHT_TWO))
                 .h(px(HEADLINE_HEIGHT_TWO))
                 .line_height(px(HEADLINE_HEIGHT_TWO / 2.0))
-                .overflow_hidden()
-                .line_clamp(2)
-                .text_ellipsis()
                 .text_size(px(size))
+                .flex()
+                .flex_col()
+                .justify_end()
+                .child(
+                    div()
+                        .overflow_hidden()
+                        .line_clamp(2)
+                        .text_ellipsis()
+                        .child(words),
+                )
         };
         let line = |sentences: &Vec<String>| {
             whole_parts(20.0)
@@ -337,7 +347,7 @@ impl LiveDashboard {
             .size_full()
             .pl(px(ANSWER_PADDING))
             .pr(px(ANSWER_PADDING + taken))
-            .child(headline.child(spoken.headline.clone()))
+            .child(headline)
             .child(
                 div()
                     .pt(px(5.0))
