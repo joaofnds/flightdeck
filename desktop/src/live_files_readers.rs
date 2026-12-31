@@ -249,7 +249,7 @@ impl LevelCaches {
         }
     }
 
-    fn owned_by(&mut self, owner: &Weak<()>) {
+    pub(super) fn owned_by(&mut self, owner: &Weak<()>) {
         for level in &mut self.0 {
             level.cache.owned_by(owner.clone());
         }

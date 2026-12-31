@@ -41,6 +41,8 @@ mod glance;
 mod happened;
 #[path = "live_lasting_input_tests.rs"]
 mod lasting;
+#[path = "live_board_opened_tests.rs"]
+mod opened;
 #[path = "live_board_processes_late_tests.rs"]
 mod processes_late;
 #[path = "live_purpose_input_tests.rs"]

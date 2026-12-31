@@ -17,7 +17,7 @@ const MEMORY: &str = "memory-dashboard";
 const MEMORY_TAB: &str = "board-tab-memory-dashboard";
 
 impl Board {
-    fn point_at_control(&mut self, control: &'static str) {
+    pub(super) fn point_at_control(&mut self, control: &'static str) {
         let place = self.context.debug_bounds(control).unwrap().center();
         self.move_to(place);
     }
@@ -64,7 +64,7 @@ impl Board {
     }
 
     /// Has the files read as a change of them does.
-    fn wake(&mut self) {
+    pub(super) fn wake(&mut self) {
         self.page
             .update(&mut self.context, LiveDashboard::files_chart_wake);
         self.context.run_until_parked();

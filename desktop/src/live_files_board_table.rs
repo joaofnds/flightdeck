@@ -97,7 +97,7 @@ impl Opened {
         }
     }
 
-    fn question(&self) -> Question {
+    pub fn question(&self) -> Question {
         // A program may run thousands of processes in the range, so a read takes those that did
         // little together.
         let ranked = Question::new(self.by(), &table_measures());
@@ -291,7 +291,7 @@ impl TableListed {
     }
 
     /// The rows opened in the list shown.
-    fn opened_shown(&self) -> impl Iterator<Item = &Opened> {
+    pub fn opened_shown(&self) -> impl Iterator<Item = &Opened> {
         let opened = self.opened.iter();
         opened.filter(|opened| opened.list() == self.list)
     }

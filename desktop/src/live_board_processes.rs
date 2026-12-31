@@ -12,7 +12,8 @@ use crate::live_let_go::PROCESSES_LET_GO;
 use crate::live_projection::{BoardTable, TableList};
 
 /// What a read nobody waits for ends with.
-const LET_GO: FilesError = FilesError::Read(ReadError::Unreadable(std::io::ErrorKind::Interrupted));
+pub(super) const LET_GO: FilesError =
+    FilesError::Read(ReadError::Unreadable(std::io::ErrorKind::Interrupted));
 
 /// Every process over the range and at the second the user holds, none where the table lists
 /// others or no read has brought them. The pointer moves on before a read of every process ends,

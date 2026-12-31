@@ -251,6 +251,7 @@ impl FilesChart {
             && self.read_since_hidden
             && !self.opening_wake
             && !self.owners.awaited
+            && !self.opened.awaits()
             && self.points.holds_owners()
             && self.read_for_layout()
             && selection.graphs == self.graphs

@@ -402,3 +402,24 @@ fn a_pointer_that_stops_leaves_the_page_nothing_to_read(cx: &mut TestAppContext)
     );
     board.close();
 }
+
+#[gpui::test]
+fn an_opened_row_keeps_what_ran_under_it_while_the_range_is_dragged(cx: &mut TestAppContext) {
+    // Goal: the graphs follow the pointer whatever row is open, the row never closes under it, and
+    // it shows its own range once the pointer rests.
+    // Method: open a program, pull five minutes back by a third of a minute, and let the pointer
+    // stand still, reading what is under the row and whether it is still to be read at each step.
+    let mut board = Board::open_with_minutes(cx, EVERYTHING_ROUTE, "glance-opened", 300);
+    board.press("board-lists:Programs");
+    board.press("board-open:builder");
+    let before = board.under();
+
+    board.press_strip(5.0);
+    board.pull_strip(4.7);
+    let moving = (board.under(), board.awaits());
+    board.rest_on_strip();
+
+    assert_eq!(moving, (before, true));
+    assert!(!board.awaits());
+    board.close();
+}

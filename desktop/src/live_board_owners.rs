@@ -193,7 +193,7 @@ impl FilesChart {
     }
 
     /// The seconds the charts laid against `laid` show where `newest` is the newest second.
-    fn laid_seconds(&self, laid: Laid, newest: u64) -> Range<u64> {
+    pub(super) fn laid_seconds(&self, laid: Laid, newest: u64) -> Range<u64> {
         match laid {
             Laid::Held(window) => window.first..window.first + window.span,
             Laid::Newest(range) => self.range_seconds(range, newest),

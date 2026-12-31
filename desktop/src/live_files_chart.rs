@@ -44,6 +44,7 @@ use between::Between;
 use board_ends::{RangeEnd, range_ends};
 use board_finer::Finer;
 use board_held::BoardHeld;
+use board_opened::BoardOpened;
 use board_owners::BoardOwners;
 use board_processes::{BoardProcesses, ProcessesUnlisted};
 use board_programs::{BoardPrograms, ProgramsAsked};
@@ -123,6 +124,8 @@ mod board_held;
 #[cfg(test)]
 #[path = "live_board_input_tests.rs"]
 mod board_input_tests;
+#[path = "live_board_opened.rs"]
+mod board_opened;
 #[path = "live_board_owners.rs"]
 mod board_owners;
 #[path = "live_board_processes.rs"]
@@ -928,7 +931,7 @@ impl LiveDashboard {
     /// Whether the board lists the processes of the range before, while those of this one are read.
     pub(crate) fn files_board_processes_awaited(&self) -> bool {
         let chart = self.files_chart_shown();
-        chart.is_some_and(|chart| chart.board.processes.awaits())
+        chart.is_some_and(|chart| chart.board.processes.awaits() || chart.opened.awaits())
     }
 
     /// Whom the charts last read draw in which color, none before the files were read.
@@ -1502,6 +1505,8 @@ pub(super) struct Page {
     app_colors: AppColors,
     /// Whom the board's graphs that ask for themselves draw apart.
     owners: BoardOwners,
+    /// The processes under the rows opened in the table.
+    opened: BoardOpened,
     /// The wall seconds the charts of the last read show, empty before it.
     panels_seconds: std::ops::Range<u64>,
     /// Those and the seconds past them the plots draw from.
@@ -1711,6 +1716,7 @@ impl Page {
         next.newest_wall_ns = self.newest_wall_ns;
         next.app_colors.clone_from(&self.app_colors);
         next.owners.clone_from(&self.owners);
+        next.opened.clone_from(&self.opened);
         next.board.programs.clone_from(&self.board.programs);
         next.board.processes.clone_from(&self.board.processes);
         next.led.clone_from(&self.led);
@@ -1750,6 +1756,7 @@ impl Page {
             highest_kept_from: None,
             app_colors: AppColors::default(),
             owners: BoardOwners::default(),
+            opened: BoardOpened::default(),
             panels_seconds: 0..0,
             reach_seconds: 0..0,
             laid: None,
@@ -1922,6 +1929,7 @@ impl FilesChart {
         let newest_wall_ns_before = self.newest_wall_ns;
         let now_second = since_epoch(now)?.as_secs();
         let (seconds, mut apps) = self.read_range_led(laid, now_second)?;
+        self.board_opened_keep(apps.tables.range.as_mut());
         if self.depth == Depth::Glance {
             return self.glance_draw(laid, seconds, apps);
         }
@@ -2293,6 +2301,7 @@ impl FilesChart {
     ) -> Result<(std::ops::Range<u64>, AppsRead), FilesError> {
         let led = self.programs_app();
         self.board_owners_begin(laid, now_second);
+        self.board_opened_begin(laid, now_second);
         let mut seconds = self.read_range(laid, now_second, led.as_ref())?;
         let shown = self.range_paced(laid, seconds.clone());
         if self.board_owners_follow(&shown)? {
@@ -2379,7 +2388,7 @@ impl FilesChart {
             programs: leader
                 .filter(|_| !program_measures.is_empty())
                 .map(|app| (app, program_measures.as_slice())),
-            questions: self.board_questions(level),
+            questions: self.board_questions_begun(level),
         })
     }
 

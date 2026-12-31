@@ -54,7 +54,7 @@ impl Board {
     }
 
     /// The read under way of every process, which the page lets go of where it is gone.
-    fn list_waited(&self) -> Weak<()> {
+    pub(super) fn list_waited(&self) -> Weak<()> {
         self.page.read_with(&self.context, |page, _| {
             let chart = page.files_chart.as_ref().unwrap();
             Arc::downgrade(chart.work.list_owner())

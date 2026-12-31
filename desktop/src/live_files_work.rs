@@ -12,6 +12,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use gpui::{BackgroundExecutor, Context, Priority};
 
+use super::board_processes::LET_GO;
 use super::{
     Chosen, ChosenBy, Depth, FilesChart, FilesError, FilesWatch, Laid, LastRead, Level,
     LiveDashboard, Page, Panel, Presence, ProgramsAsked, ReadingName, Signal,
@@ -421,10 +422,9 @@ impl LiveDashboard {
         let again = std::mem::take(&mut chart.work).refresh
             || chart.opening_wake
             || (finished.read.is_ok() && finished.page.awaits_more());
-        if finished.read.is_err() {
-            let now = cx.background_executor().now();
-            chart.work.failed = Some(Failed::new(selection, active.started, now));
-        }
+        let now = cx.background_executor().now();
+        let failed = finished.failed();
+        chart.work.failed = failed.then(|| Failed::new(selection, active.started, now));
         let visible = !matches!(self.presence, Presence::Hidden | Presence::Hiding)
             && !self.settings.open
             && !self.inspecting_processes();
@@ -433,6 +433,7 @@ impl LiveDashboard {
         // and the frame that draws them has those of one at rest read in full.
         wanted.glance = selection.glance;
         let current = visible
+            && !finished.let_go()
             && (wanted == **selection
                 || (self.preview_awaiting_reply() && finished.retarget(selection, wanted)));
         let preview = finished.page.range_readout;
@@ -739,11 +740,20 @@ impl super::Page {
 
     /// Whether it left something to a read that follows it.
     fn awaits_more(&self) -> bool {
-        self.owners.awaited || self.board.processes.awaits()
+        self.owners.awaited || self.board.processes.awaits() || self.opened.awaits_next()
     }
 }
 
 impl Finished {
+    /// Whether nobody waited for it any more, so it ended before it brought anything.
+    fn let_go(&self) -> bool {
+        matches!(self.read, Err(LET_GO))
+    }
+
+    fn failed(&self) -> bool {
+        self.read.is_err() && !self.let_go()
+    }
+
     /// A preview can move while a refresh reads the plot. Keep the new
     /// plot if only the cursor moved, then check the new second at rest.
     fn retarget(&mut self, selection: &Selection, mut wanted: Selection) -> bool {
@@ -767,6 +777,7 @@ impl Finished {
         chart.readers = self.page.readers;
         // The next read is of something else, which comes before any list.
         chart.board.processes.await_none();
+        chart.opened.await_none();
         // A page read ahead has no watch, and the one shown before it kept its own.
         if self.page.watch.is_some() {
             chart.watch = self.page.watch;
@@ -819,3 +830,7 @@ impl Finished {
         )
     }
 }
+
+#[cfg(test)]
+#[path = "live_files_work_tests.rs"]
+mod tests;
