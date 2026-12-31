@@ -530,7 +530,7 @@ impl LiveDashboard {
 
     /// Holds the second `delta` seconds from the held one, or from the newest the charts show, as a
     /// press on a chart there does. Where the charts read spans, a step moves a point. A step stops
-    /// at the edges of the window the charts show, as a hover does.
+    /// at the edges of the range asked for, whose charts may still be read.
     pub(crate) fn chart_step(&mut self, delta: i64, cx: &mut Context<Self>) {
         let newest = self.plots.newest(cx.background_executor().now());
         let shown = self.request.second.or(newest);
@@ -545,10 +545,9 @@ impl LiveDashboard {
         let Some(next) = next else {
             return;
         };
-        if self
-            .view_window()
-            .is_some_and(|window| window.contains(next))
-        {
+        let window = self.asked_window();
+        let window = window.map(|window| self.files_window_kept(window));
+        if window.is_some_and(|window| window.contains(next)) {
             self.pin_second(next, cx);
         }
     }

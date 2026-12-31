@@ -235,6 +235,28 @@ fn a_second_neither_range_reaches_moves_the_one_asked_for(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn an_arrow_pressed_before_a_range_is_read_stops_at_its_edge(cx: &mut TestAppContext) {
+    // Goal: an arrow moves the second held and never the range, so one pressed right after a zoom
+    // does not bring back the charts of before it.
+    // Method: move from six seconds to the first two, step right past their edge and then left on
+    // the charts still shown, and read the window and the second held.
+    let mut board = Board::open(cx, "between-stepped");
+    board.reads_take_long();
+
+    board.show_at_once(MORNING, 2);
+    board.page.update(&mut board.context, |page, cx| {
+        page.chart_step(1, cx);
+        assert_eq!(page.pinned_second(), None);
+        page.chart_step(-1, cx);
+    });
+    board.context.run_until_parked();
+
+    assert_eq!(board.window(), (MORNING, MORNING + 1, false));
+    assert_eq!(held(&board), Some(MORNING));
+    board.close();
+}
+
+#[gpui::test]
 fn the_bar_names_the_range_picked_while_the_charts_are_read_for_it(cx: &mut TestAppContext) {
     // Goal: a press on a range is never answered by the name of the range before it, however long
     // the files take to read.

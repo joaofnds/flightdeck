@@ -799,3 +799,19 @@ fn a_second_picked_in_the_ten_around_a_range_leaves_it(cx: &mut TestAppContext) 
     assert_eq!(shown, (asked, Some(FIRST + 31)));
     page.close();
 }
+
+#[gpui::test]
+fn an_arrow_steps_to_every_ten_around_a_range(cx: &mut TestAppContext) {
+    // Goal: the arrows reach every point the charts show, of which a few seconds let go have the
+    // tens around them.
+    // Method: show ten seconds over the halves of two tens of the minute let go, which hold the
+    // last, and step left.
+    let mut page = Page::over(cx, "let-go-stepped", FIRST + 35..FIRST + 45);
+
+    page.page
+        .update(&mut page.context, |page, cx| page.chart_step(-1, cx));
+    page.context.run_until_parked();
+
+    assert_eq!(page.of(LiveDashboard::pinned_second), Some(FIRST + 34));
+    page.close();
+}
