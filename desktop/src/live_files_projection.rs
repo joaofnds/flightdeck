@@ -585,24 +585,6 @@ pub fn files_point_seconds(
     })
 }
 
-/// The highest of `line` over the points the charts drawn of `points` over wall seconds `seconds`
-/// show, none where none of them has a reading.
-#[must_use]
-pub(crate) fn files_points_highest(
-    points: &Points,
-    seconds: &Range<u64>,
-    line: Line,
-) -> Option<f64> {
-    let highs = files_points(points, seconds).filter_map(|index| points.high(index, line));
-    highs.map(|high| high.value).reduce(f64::max)
-}
-
-/// Those points.
-fn files_points(points: &Points, seconds: &Range<u64>) -> impl Iterator<Item = usize> + use<> {
-    let drawn = files_drawn(points, seconds).map(|(drawn, _)| drawn.first..drawn.end);
-    drawn.into_iter().flatten()
-}
-
 /// The points of `points` the charts over wall seconds `seconds` draw, those of the whole spans of
 /// `points`' level inside them, and the seconds those spans cover: none where no span lies whole
 /// inside them or `points` hold none.

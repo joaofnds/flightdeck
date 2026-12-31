@@ -309,3 +309,30 @@ fn page_with_alpha_at_the_ends(name: &str, busy: u8) -> Value {
     );
     page
 }
+
+#[test]
+fn fans_fast_throughout_a_range_that_cuts_its_ends_were_fast_the_whole_time() {
+    // Goal: the seconds the fans ran fast and those that read them are counted alike. Method: have
+    // them fast in every second and pick a range whose ends no point of a graph stands for.
+    const FAST: &str = "reading fan_rpm 4000\nreading cpu_celsius 90\n";
+    let mut stated = format!("cpus 1 1\nsecond 6000\n{FAST}");
+    for second in 6_001..10_000 {
+        write!(stated, "second {second}\n{FAST}").unwrap();
+    }
+    let recording = recording_path("headless-fans-ends");
+    recording_files::stated::write(&stated, &recording).unwrap();
+    let mut pages = Pages::open(&recording).unwrap();
+    result(&mut pages, "navigate everything");
+    result(&mut pages, "range 120");
+    result(&mut pages, "drag-range board-cpu 6005 9994");
+    result(&mut pages, "navigate simple");
+    result(&mut pages, "part temperature");
+
+    let page = result(&mut pages, "page");
+
+    let lines = page["board"]["simple"]["lines"].to_string();
+    assert!(
+        lines.contains("The fans were fast the whole time."),
+        "{lines}"
+    );
+}

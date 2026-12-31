@@ -111,14 +111,6 @@ pub(crate) fn line_mean(panel: &Panel, line: usize) -> Option<f32> {
     mean.value()
 }
 
-/// How many seconds the recording holds of the readings of line `line` of `panel` that are at
-/// least `least`.
-pub(crate) fn line_seconds_over(panel: &Panel, line: usize, least: f32) -> u64 {
-    let readings = line_readings(panel, line);
-    let over = readings.filter(|reading| reading.value.is_some_and(|value| value >= least));
-    over.map(|reading| reading.recorded).sum()
-}
-
 /// A stretch of time over which a line has one value.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct LineStretch {

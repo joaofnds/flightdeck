@@ -27,8 +27,8 @@ use crate::live_graphs::{Graph, Graphs, shipped};
 use crate::live_hover::{Preview, Target};
 use crate::live_let_go::Kept;
 use crate::live_projection::files_projection::{
-    AppColors, cpu_count, fastest_name, files_points_highest, files_seconds_shown,
-    files_spans_over, files_whole_spans, point_value,
+    AppColors, cpu_count, fastest_name, files_seconds_shown, files_spans_over, files_whole_spans,
+    point_value,
 };
 use crate::live_projection::{
     AppKeyed, BoardLeaders, BoardRanks, BoardTable, LineRanged, OwnersDrawn, PLOT_PIXELS,
@@ -843,14 +843,11 @@ impl LiveDashboard {
     /// highest a state reached, since states have no mean. None before the files first read for the
     /// page.
     pub(crate) fn files_board_facts_range(&self, graph: &Graph) -> Option<Vec<Option<f64>>> {
-        let chart = self.files_chart_shown()?;
+        self.files_chart_shown()?;
         let facts = graph.facts.iter().map(|fact| {
-            let line = fact.reading.line;
-            if fact.reading.units.format.names_states() {
-                files_points_highest(chart.graphed(), &chart.panels_seconds, line)
-            } else {
-                Some(self.files_board_line_range(line)?.mean)
-            }
+            let ranged = self.files_board_line_range(fact.reading.line)?;
+            let states = fact.reading.units.format.names_states();
+            Some(if states { ranged.highest } else { ranged.mean })
         });
         Some(facts.collect())
     }

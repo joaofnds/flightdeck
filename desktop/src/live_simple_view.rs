@@ -6,12 +6,12 @@ use gpui::{
     AnyElement, Context, Div, IntoElement, Pixels, Size, div, point, prelude::*, px, rgb, size,
 };
 use num_traits::ToPrimitive;
+use recording_files::lines::Line;
 
 use super::{chart_line_value, chart_marks};
 use crate::chart_axes::{clock, interval_dated, other_day};
 use crate::charts;
-use crate::charts::facts::{LineFacts, line_seconds_over};
-use crate::charts::states::FANS_FAST_RPM;
+use crate::charts::facts::LineFacts;
 use crate::data::Panel;
 use crate::live_board::{Grid, Module, Placed, frame, ink, modules};
 use crate::live_board_bar::{HEIGHT as BAR_HEIGHT, today_or};
@@ -420,9 +420,11 @@ impl LiveDashboard {
         let panel = self.board_panel(id::FANS)?;
         let line = self.simple_heard(panel, when).pop()?;
 
+        let ranged = self.files_board_line_range(Line::FanMean);
+
         Some(Fans {
             line,
-            seconds_fast: line_seconds_over(panel, 0, FANS_FAST_RPM),
+            seconds_fast: ranged.map_or(0, |ranged| ranged.seconds_fast),
         })
     }
 

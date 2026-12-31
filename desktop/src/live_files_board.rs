@@ -14,6 +14,7 @@ use recording_files::read::{
 
 use super::super::{core_counts, files_whole_spans};
 use super::{AppKeyed, AppsQuestions, OwnersDrawn, Shown, measure_index};
+use crate::charts::states::FANS_FAST_RPM;
 use crate::live_graph_readings::Units;
 use crate::live_graphs::{Graph, Graphs, Split};
 
@@ -382,12 +383,16 @@ impl<'a> RangeRead<'a> {
 }
 
 /// What the recording holds of a line over a range.
-#[derive(Clone, Copy, Default, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct LineRanged {
     pub mean: f64,
+    /// The highest reading of one second.
+    pub highest: f64,
     /// How many seconds the mean is of, each of which read the line: fewer than the range has where
     /// the Mac slept or the recorder did not run.
     pub seconds: u64,
+    /// How many of them the fans ran fast in, where the line is of their speed.
+    pub seconds_fast: u64,
 }
 
 impl LineRanged {
@@ -396,18 +401,29 @@ impl LineRanged {
         let readings = stretches.iter().flat_map(|Stretch { points, seconds }| {
             let read = points.count_before(seconds.start)..points.count_before(seconds.end);
             read.filter_map(move |index| {
-                let seconds = points.seconds_read(index, line);
-                Some((points.value(index, line)?, seconds))
+                let value = points.value(index, line)?;
+                let highest = points.high(index, line).map_or(value, |high| high.value);
+                Some((value, highest, points.seconds_read(index, line)))
             })
         });
-        let mut ranged = Self::default();
         let mut sum = 0.0;
-        for (value, seconds) in readings {
+        let mut highest = f64::NEG_INFINITY;
+        let (mut read, mut fast) = (0, 0);
+        for (value, reached, seconds) in readings {
             sum += value * seconds.to_f64()?;
-            ranged.seconds += seconds;
+            highest = highest.max(reached);
+            read += seconds;
+            if line == Line::FanMean && value >= f64::from(FANS_FAST_RPM) {
+                fast += seconds;
+            }
         }
-        ranged.mean = sum / ranged.seconds.to_f64().filter(|seconds| *seconds > 0.0)?;
-        Some(ranged)
+        let mean = sum / read.to_f64().filter(|seconds| *seconds > 0.0)?;
+        Some(Self {
+            mean,
+            highest,
+            seconds: read,
+            seconds_fast: fast,
+        })
     }
 }
 
