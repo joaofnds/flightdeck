@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use gpui::{Context, TestAppContext, px};
 
-use super::{Board, MORNING, table_names};
+use super::{Board, MORNING, held, table_names};
 use crate::live_dashboard::LiveDashboard;
 use crate::live_projection::{AppKeyed, Opened, TableList};
 use crate::live_simple::flow::FlowBy;
@@ -26,6 +26,14 @@ impl Board {
     fn pick_at_once(&mut self, second: u64) {
         self.page
             .update(&mut self.context, |page, cx| page.pin_second(second, cx));
+    }
+
+    /// Shows the `span` seconds from `first`, and draws the window before the files are read for
+    /// them.
+    fn show_at_once(&mut self, first: u64, span: u64) {
+        self.page.update(&mut self.context, |page, cx| {
+            page.show_seconds(first, span, cx);
+        });
     }
 
     /// The App the page splits into its programs, none until a read brings them.
@@ -157,6 +165,72 @@ fn a_second_picked_on_a_page_still_read_waits_for_its_programs(cx: &mut TestAppC
 
     assert_eq!(meanwhile, None);
     assert_eq!(board.app_split().as_deref(), Some("Surge"));
+    board.close();
+}
+
+#[gpui::test]
+fn a_second_picked_on_the_charts_before_a_range_is_read_keeps_them(cx: &mut TestAppContext) {
+    // Goal: the page never holds a second its charts do not reach. The last thing the user did was
+    // to pick it, so the charts they saw it on stay.
+    // Method: move from six seconds to the first two, pick the fifth on the charts still shown, and
+    // read the window and the second held. Then go back to the two seconds. Move from two seconds
+    // to the newest three, and pick the first on the charts still shown.
+    let mut board = Board::open(cx, "between-picked-outside");
+    board.reads_take_long();
+
+    board.show_at_once(MORNING, 2);
+    board.pick_at_once(MORNING + 4);
+    board.context.run_until_parked();
+    assert_eq!(board.window(), (MORNING, MORNING + 5, false));
+    assert_eq!(held(&board), Some(MORNING + 4));
+
+    board.keys("cmd-z");
+    assert_eq!(board.window(), (MORNING, MORNING + 1, false));
+
+    board
+        .page
+        .update(&mut board.context, |page, cx| page.follow_seconds(3, cx));
+    board.pick_at_once(MORNING);
+    board.context.run_until_parked();
+    assert_eq!(board.window(), (MORNING, MORNING + 1, false));
+    assert_eq!(held(&board), Some(MORNING));
+    board.close();
+}
+
+#[gpui::test]
+fn a_second_picked_before_its_range_is_read_stays_in_that_range(cx: &mut TestAppContext) {
+    // Goal: a press on a range is not undone by a second picked in it a moment too early.
+    // Method: move from six seconds to the first three, pick the second of them on the charts still
+    // shown, and read the window and the second held.
+    let mut board = Board::open(cx, "between-picked-inside");
+    board.reads_take_long();
+
+    board.show_at_once(MORNING, 3);
+    board.pick_at_once(MORNING + 1);
+    board.context.run_until_parked();
+
+    assert_eq!(board.window(), (MORNING, MORNING + 2, false));
+    assert_eq!(held(&board), Some(MORNING + 1));
+    board.close();
+}
+
+#[gpui::test]
+fn a_second_neither_range_reaches_moves_the_one_asked_for(cx: &mut TestAppContext) {
+    // Goal: a second held from elsewhere, which the charts still shown do not reach either, is on
+    // the charts all the same.
+    // Method: move from the newest three seconds to the newest two, hold the second of the six
+    // before they are read, and read the window and the second held.
+    let mut board = Board::open_at_three(cx, "between-picked-elsewhere");
+    board.reads_take_long();
+
+    board
+        .page
+        .update(&mut board.context, |page, cx| page.follow_seconds(2, cx));
+    board.pick_at_once(MORNING + 1);
+    board.context.run_until_parked();
+
+    assert_eq!(board.window(), (MORNING + 1, MORNING + 2, false));
+    assert_eq!(held(&board), Some(MORNING + 1));
     board.close();
 }
 

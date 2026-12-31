@@ -776,3 +776,26 @@ fn a_few_seconds_of_an_hour_let_go_show_the_ten_that_hold_them(cx: &mut TestAppC
     assert_eq!(across, (30..50, average, nothing));
     page.close();
 }
+
+#[gpui::test]
+fn a_second_picked_in_the_ten_around_a_range_leaves_it(cx: &mut TestAppContext) {
+    // Goal: two quick picks on charts that show the ten seconds around a range never read as a pick
+    // on the charts of another one, which would lose the range the user asked for.
+    // Method: show six seconds within ten of the minute let go, pick one of the six and one of the
+    // ten before the first is read, and read the range.
+    let mut page = Page::over(cx, "let-go-picked", FIRST + 33..FIRST + 39);
+
+    page.context.executor().set_block_on_ticks(0..=0);
+    page.page.update(&mut page.context, |page, cx| {
+        page.pin_second(FIRST + 35, cx);
+    });
+    page.hold(Target::of_second(FIRST + 31));
+
+    let asked = time_range::Range::Between {
+        first: FIRST + 33,
+        last: FIRST + 38,
+    };
+    let shown = page.of(|page| (page.range, page.pinned_second()));
+    assert_eq!(shown, (asked, Some(FIRST + 31)));
+    page.close();
+}

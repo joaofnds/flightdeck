@@ -553,6 +553,10 @@ impl LiveDashboard {
     /// window they were drawn in, and asks the reader for no window around it. A saved
     /// recording's page selects it, which lays the window around it.
     pub(crate) fn pin_target(&mut self, target: crate::live_hover::Target, cx: &mut Context<Self>) {
+        if let Some(view) = self.view_picked_on(&target) {
+            self.view_visit(view, cx);
+            return;
+        }
         self.pinning = Pinning::Pinned;
         if let Some(last) = self.live_window_last() {
             self.hold_target(target, last, cx);

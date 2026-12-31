@@ -208,7 +208,7 @@ impl LiveDashboard {
         self.views.whole = view.whole;
     }
 
-    fn view_visit(&mut self, view: View, cx: &mut Context<Self>) {
+    pub(super) fn view_visit(&mut self, view: View, cx: &mut Context<Self>) {
         self.range_changed_by(cx, |page, cx| page.view_show(view, cx));
     }
 
@@ -339,6 +339,32 @@ impl LiveDashboard {
                 target,
                 pinning,
                 last: newest,
+            }),
+            whole: false,
+        })
+    }
+
+    /// The view of the charts `target` was picked on, where they still show the range before the
+    /// one asked for last and that one does not reach it. The pick is the last thing the user did,
+    /// so the charts they made it on stay.
+    pub(super) fn view_picked_on(&self, target: &Target) -> Option<View> {
+        let drawn = self.pending_window()?;
+        let asked = self.files_window_kept(self.asked_window()?);
+        if asked.contains(target.second) || !drawn.contains(target.second) {
+            return None;
+        }
+
+        let last = drawn.first + drawn.span - 1;
+        Some(View {
+            range: Range::Between {
+                first: drawn.first,
+                last,
+            },
+            picked: Picked::Now,
+            held: Some(Held {
+                target: target.clone(),
+                pinning: Pinning::Pinned,
+                last: self.live_window_last()?,
             }),
             whole: false,
         })
