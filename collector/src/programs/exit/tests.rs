@@ -16,6 +16,7 @@ fn retains_creation_that_brackets_final_usage() {
 
     acquire_exit_using(
         42,
+        None,
         &mut output,
         |pid, include_exited, creation| {
             assert_eq!(42, pid);
@@ -43,7 +44,7 @@ macro_rules! bracket_cases {
             let mut output = ExitAcquisition::EMPTY;
             let before: Result<ProcessCreation, CreationError> = $before;
 
-            acquire_exit_using(42, &mut output, |pid, include_exited, creation| {
+            acquire_exit_using(42, None, &mut output, |pid, include_exited, creation| {
                 assert_eq!(42, pid);
                 assert!(include_exited);
                 *creation = if numeric.get() == 0 {
@@ -96,6 +97,7 @@ fn brackets_final_numeric_reads_without_heap_activity() {
         for source in [Ok(CREATION), Err(CreationError::Gone(3))] {
             acquire_exit_using(
                 42,
+                None,
                 &mut output,
                 |_, _, creation| {
                     *creation = source;
@@ -121,6 +123,7 @@ fn rejects_a_live_replacement_with_stable_creation_brackets() {
 
     acquire_exit_using(
         42,
+        None,
         &mut output,
         |_, _, creation| {
             *creation = Ok(CREATION);
@@ -137,22 +140,86 @@ fn leaves_creation_unavailable_when_final_usage_cannot_witness_exit() {
     // Goal: unreadable final counters cannot establish the current PID is the exited process.
     // Method: keep both creation reads stable while the numeric read has no exit witness.
     let mut output = ExitAcquisition::EMPTY;
-    let parent = crate::programs::Parent {
-        unique_id: std::num::NonZeroU64::MIN,
-        original_pid_version: 3,
-    };
-
     acquire_exit_using(
         42,
+        None,
         &mut output,
         |_, _, creation| {
             *creation = Ok(CREATION);
-            Some(parent)
+            Some(PARENT)
         },
         || None,
     );
 
     assert_eq!(Ok(CREATION), output.bracket());
-    assert_eq!(Some(parent), output.parent);
+    assert_eq!(Some(PARENT), output.parent);
     assert_eq!(Err(IdentityUnavailable::Unsupported), output.creation());
+}
+
+const PARENT: crate::programs::Parent = crate::programs::Parent {
+    unique_id: std::num::NonZeroU64::MIN,
+    original_pid_version: 3,
+};
+
+/// The calls of an exit whose watch followed `CREATION`, 1 for an identity read and 2 for the final
+/// usage, where each identity read gives the next of `creations`.
+fn watched_calls(
+    creations: &[Result<ProcessCreation, CreationError>],
+) -> (Vec<u8>, ExitAcquisition) {
+    let calls = std::cell::RefCell::new(Vec::new());
+    let mut creations = creations.iter();
+    let mut output = ExitAcquisition::EMPTY;
+    acquire_exit_using(
+        42,
+        Some(CREATION.unique_id),
+        &mut output,
+        |pid, include_exited, creation| {
+            assert_eq!(42, pid);
+            assert!(include_exited);
+            calls.borrow_mut().push(1);
+            *creation = *creations.next().unwrap();
+            creation.is_ok().then_some(PARENT)
+        },
+        || {
+            calls.borrow_mut().push(2);
+            Some(true)
+        },
+    );
+    (calls.into_inner(), output)
+}
+
+#[test]
+fn a_watched_exit_needs_no_identity_read_before_its_usage() {
+    // Goal: the watch already named the process, so one read after the usage covers it.
+    // Method: read the watched process back and look at the calls made.
+    let (calls, output) = watched_calls(&[Ok(CREATION)]);
+
+    assert_eq!(calls, [2, 1]);
+    assert_eq!(Ok(CREATION), output.creation());
+    assert_eq!(Some(PARENT), output.parent);
+}
+
+#[test]
+fn a_watched_exit_that_was_reaped_is_gone() {
+    // Goal: a reaped process keeps no creation, and costs no second look.
+    // Method: refuse the read after the usage as macOS does for a reaped process.
+    let (calls, output) = watched_calls(&[Err(CreationError::Gone(3))]);
+
+    assert_eq!(calls, [2, 1]);
+    assert_eq!(Err(IdentityUnavailable::Gone), output.creation());
+}
+
+#[test]
+fn a_process_that_took_the_pid_of_a_watched_exit_is_read_between_two_identities() {
+    // Goal: usage read of another process than the watched one is never left unbracketed.
+    // Method: give the pid to another process, and look at the calls made.
+    let other = ProcessCreation {
+        unique_id: 72,
+        ..CREATION
+    };
+
+    let (calls, output) = watched_calls(&[Ok(other); 3]);
+
+    assert_eq!(calls, [2, 1, 1, 2, 1]);
+    assert_eq!(Ok(other), output.creation());
 }

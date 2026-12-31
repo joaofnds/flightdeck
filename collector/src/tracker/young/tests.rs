@@ -248,7 +248,7 @@ fn own_id() -> u64 {
 }
 
 fn read_own() -> SourcedUsage {
-    acquire_usage(Timebase::read().unwrap(), own_pid())
+    acquire_usage(Timebase::read().unwrap(), own_pid(), None)
         .unwrap()
         .0
 }

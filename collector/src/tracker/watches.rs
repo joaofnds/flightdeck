@@ -28,13 +28,18 @@ impl Tracker {
                 io::Error::other("process watch registration generations exhausted")
             })?;
             self.watch_generation = generation;
-            self.known[change.ident].started_unique_id = 0;
             change.udata = usize::try_from(generation).map_err(io::Error::other)?;
-            let creation = read_watch_creation(pid, &mut self.watch_diagnostics);
-            self.known[change.ident].watch = match creation {
-                Some(creation) => Watch {
+            let known = &mut self.known[change.ident];
+            // The start read it moments ago, and the read after the registration confirms it.
+            let unique_id = match std::mem::take(&mut known.started_unique_id) {
+                0 => read_watch_creation(pid, &mut self.watch_diagnostics)
+                    .map(|creation| creation.unique_id),
+                started => Some(started),
+            };
+            known.watch = match unique_id {
+                Some(unique_id) => Watch {
                     generation,
-                    unique_id: creation.unique_id,
+                    unique_id,
                     verified: true,
                     active: true,
                     exited: false,
@@ -109,10 +114,8 @@ impl Known {
             } else if same_watched || unique_id == self.started_unique_id {
                 true
             } else {
-                if watched {
-                    // The older owner's watch keeps the pid until its exit is read.
-                    self.started_unique_id = unique_id;
-                }
+                // An older owner's watch can keep the pid until its exit is read.
+                self.started_unique_id = unique_id;
                 false
             }
         } else {
@@ -196,7 +199,7 @@ pub(super) fn notice_creation(known: &[Known], notice: &Kevent) -> io::Result<Op
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Event, EventCreation, exec_identity, watch};
+    use super::super::{Event, EventCreation, Meter, exec_identity, watch};
     use super::*;
     use crate::identity::{IdentityUnavailable, ProcessIdentity};
 
@@ -511,6 +514,27 @@ mod tests {
         assert!(!inactive.follows(pid, &mut diagnostics));
         assert!(!unverified.follows(pid, &mut diagnostics));
         assert_eq!(0, diagnostics.reads);
+    }
+
+    #[test]
+    fn the_identity_a_start_read_serves_one_watch() {
+        // Goal: a process is never watched as the one whose start was read at its pid before it.
+        // Method: leave another process's identity at our own pid, whose watch it fails, and watch
+        // the pid again.
+        let (pid, creation) = own_creation();
+        let mut tracker = super::super::tests::tracker_with_event_capacity(1);
+        let index = known_index(pid, tracker.known.len()).unwrap();
+        tracker.known[index].started_unique_id = creation.unique_id ^ 1;
+
+        let verified = [(); 2].map(|()| {
+            tracker.known[index].watch.active = false;
+            tracker.changes.clear();
+            tracker.changes.push(watch(index));
+            tracker.submit_watches(&mut Meter::default()).unwrap();
+            tracker.known[index].watch.verified
+        });
+
+        assert_eq!(verified, [false, true]);
     }
 
     fn verified_watch() -> Watch {

@@ -68,7 +68,7 @@ fn identifies_the_parent_of_a_live_and_unreaped_child() {
     child.child.kill().unwrap();
     wait_exited_unreaped(child.child.id());
     let mut exited = super::ExitAcquisition::EMPTY;
-    super::acquire_exit(pid, &mut exited, || Some(true));
+    super::acquire_exit(pid, None, &mut exited, || Some(true));
     child.child.wait().unwrap();
 
     assert_eq!(Some(expected), alive.parent);
@@ -175,7 +175,7 @@ fn associates_actual_final_usage_with_owned_zombie_creation_without_allocating()
     read_creation(pid, false, &mut expected);
     let expected = expected.unwrap();
     let mut alive = super::ExitAcquisition::EMPTY;
-    super::acquire_exit(pid, &mut alive, || {
+    super::acquire_exit(pid, None, &mut alive, || {
         let mut exited = Err(crate::processes::ExitTimeUnavailable::Unread);
         crate::processes::read_exit_usage(
             timebase,
@@ -198,7 +198,7 @@ fn associates_actual_final_usage_with_owned_zombie_creation_without_allocating()
     let mut numeric = None;
 
     let allocations = crate::allocator_count::allocator_calls_in(|| {
-        super::acquire_exit(pid, &mut acquired, || {
+        super::acquire_exit(pid, None, &mut acquired, || {
             let mut exited = Err(crate::processes::ExitTimeUnavailable::Unread);
             numeric = Some(crate::processes::read_exit_usage(
                 timebase,

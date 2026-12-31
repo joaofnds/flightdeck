@@ -203,7 +203,7 @@ impl Young {
             let wait = if process.gone {
                 None
             } else {
-                let (read, _) = acquire_usage(self.timebase, self.pids[index])?;
+                let (read, _) = acquire_usage(self.timebase, self.pids[index], None)?;
                 process.keep(read, beat, count)
             };
             if let Some(wait) = wait {

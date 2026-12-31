@@ -227,7 +227,7 @@ Check buffer reservations independently. Compute the maximum live bytes requeste
 
 ### P1 verification
 
-[Conversion](../collector/src/files/fill.rs) retains one [lifetime observation](../collector/src/files/exit.rs) per admitted exit until the next fill. It requires a matching watch generation, the same process creation before and after the read, and a native exit timestamp for numeric CPU. Program evidence must match the creation and image version. [P2](#p2-verification) protects earlier names across dictionary reuse. P1 left both layouts unchanged, so its recordings lack these totals.
+[Conversion](../collector/src/files/fill.rs) retains one [lifetime observation](../collector/src/files/exit.rs) per admitted exit until the next fill. It requires a matching watch generation, the watched process creation in a read after the usage, and a native exit timestamp for numeric CPU. Program evidence must match the creation and image version. [P2](#p2-verification) protects earlier names across dictionary reuse. P1 left both layouts unchanged, so its recordings lack these totals.
 
 The [fixture](../collector/src/files/tests.rs) keeps the 300 ms total with no baseline or with a 40 ms baseline. The sampled change is unavailable or 260 ms respectively. With 220 ms at a live read in the exit tick, the [same-tick test](../collector/src/files/tests/exits.rs) keeps one 180 ms change and the separate 300 ms total.
 

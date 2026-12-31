@@ -40,34 +40,58 @@ impl ExitAcquisition {
     }
 }
 
-/// Numeric data is retained by the caller independently of creation availability.
+/// Numeric data is retained by the caller independently of creation availability. The numeric
+/// callback runs once more where the pid proves not to be held by `watched`, the unique ID of the
+/// process whose exit a watch reported. Only its last run counts.
 pub fn acquire_exit(
     pid: i32,
+    watched: Option<u64>,
     output: &mut ExitAcquisition,
-    numeric: impl FnOnce() -> Option<bool>,
+    numeric: impl FnMut() -> Option<bool>,
 ) {
     acquire_exit_using(
         pid,
+        watched,
         output,
         super::native::read_creation_and_parent,
         numeric,
     );
 
     acquire_exit_report(pid, output.creation_before);
-    acquire_exit_report(pid, output.creation_after);
+    if output.creation_after != output.creation_before {
+        acquire_exit_report(pid, output.creation_after);
+    }
 }
 
+/// macOS never gives a unique ID twice, and an exited process runs no other program. A pid still
+/// held by the watched process after the numeric callback was held by it all through, and one that
+/// nothing holds needs no second look.
 fn acquire_exit_using(
     pid: i32,
+    watched: Option<u64>,
     output: &mut ExitAcquisition,
     mut creation: impl FnMut(
         i32,
         bool,
         &mut Result<ProcessCreation, CreationError>,
     ) -> Option<super::Parent>,
-    numeric: impl FnOnce() -> Option<bool>,
+    mut numeric: impl FnMut() -> Option<bool>,
 ) {
     *output = ExitAcquisition::EMPTY;
+    if let Some(watched) = watched {
+        output.exited = numeric();
+        let parent = creation(pid, true, &mut output.creation_after);
+        output.creation_before = output.creation_after;
+        match output.creation_after {
+            Ok(child) if child.unique_id == watched => {
+                output.parent = super::Parent::stable(child, parent, parent);
+                return;
+            }
+            Err(_) => return,
+            Ok(_) => *output = ExitAcquisition::EMPTY,
+        }
+    }
+
     let before = creation(pid, true, &mut output.creation_before);
     output.exited = numeric();
     if output.creation_before.is_err() {

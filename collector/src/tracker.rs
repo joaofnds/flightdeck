@@ -131,7 +131,8 @@ impl ExitSource {
         self.watched_unique_id.and_then(NonZeroU64::new)
     }
 
-    /// The final image also needs matching creation reads on both sides of the usage read.
+    /// The final image also needs a creation read after the usage read, and one before it too where
+    /// the first names another process than the watch.
     pub(crate) fn watched_creation(&self) -> Result<ProcessCreation, IdentityUnavailable> {
         self.check_watch().map_err(Self::identity_reason)
     }
@@ -371,9 +372,10 @@ struct Known {
     /// so the next listing takes a process a walk found as one it knew.
     found_in: u64,
     watch: watches::Watch,
-    /// The unique ID of the process a start already reported at this pid while an older
-    /// owner's watch still held it, zero for none, so the listing after that owner's exit
-    /// watches the process without starting it again.
+    /// The unique ID of the process a start already reported at this pid, zero for none, until a
+    /// watch follows it. The watch needs no identity read before it then, and where an older
+    /// owner's watch still holds the pid, the listing after that owner's exit watches the process
+    /// without starting it again.
     started_unique_id: u64,
 }
 
@@ -1390,6 +1392,10 @@ impl Tracker {
                         observation.identity.pid = pid;
                         observation.identity.creation = EventCreation::NotApplicable;
                         read_start(observation, capture.as_deref_mut())?;
+                        if let Some(unique_id) = started_unique_id(observation) {
+                            let index = known_index(pid, self.known.len())?;
+                            self.known[index].started_unique_id = unique_id;
+                        }
                         self.young.start(observation, clock::now());
                         Ok(())
                     },
@@ -1902,6 +1908,21 @@ fn read_start(
     Ok(())
 }
 
+/// The unique ID a start read, none where macOS gave none or nothing asked for it.
+fn started_unique_id(start: &EventObservation) -> Option<u64> {
+    match start.identity.creation {
+        EventCreation::Program(
+            ProcessIdentity::Measured { creation, .. }
+            | ProcessIdentity::Unavailable {
+                creation: Some(creation),
+                ..
+            },
+            _,
+        ) => Some(creation.unique_id),
+        _ => None,
+    }
+}
+
 fn read_exits_acquire(
     timebase: Timebase,
     exit: (i32, Noticed),
@@ -1910,7 +1931,7 @@ fn read_exits_acquire(
     diagnostics: &mut ExitDiagnostics,
 ) -> io::Result<()> {
     let (pid, noticed) = exit;
-    let ((last, mut source), acquired) = acquire_usage(timebase, pid)?;
+    let ((last, mut source), acquired) = acquire_usage(timebase, pid, watched)?;
     source.watched_unique_id = watched;
     if source.watched_creation().is_err() {
         source.parent = None;
@@ -1936,14 +1957,19 @@ fn read_exits_acquire(
 /// A usage and what vouches for the process it belongs to, which no watch has confirmed yet.
 type SourcedUsage = (Result<Usage, Unreadable>, ExitSource);
 
-/// Reads the usage of `pid` between two readings of its creation.
-fn acquire_usage(timebase: Timebase, pid: i32) -> io::Result<(SourcedUsage, ExitAcquisition)> {
+/// Reads the usage of `pid` between two readings of its creation, or before one alone where it is
+/// the exited process that `watched` identifies.
+fn acquire_usage(
+    timebase: Timebase,
+    pid: i32,
+    watched: Option<u64>,
+) -> io::Result<(SourcedUsage, ExitAcquisition)> {
     let mut acquired = ExitAcquisition::EMPTY;
     let mut reading = None;
     let mut exit_awake_ns = Err(ExitTimeUnavailable::Unread);
     let mut overflow = processes::UsageOverflow::default();
 
-    acquire_exit(pid, &mut acquired, || {
+    acquire_exit(pid, watched, &mut acquired, || {
         reading = Some(processes::read_exit_usage(
             timebase,
             pid,
@@ -1955,7 +1981,7 @@ fn acquire_usage(timebase: Timebase, pid: i32) -> io::Result<(SourcedUsage, Exit
 
     let last = match reading {
         Some(reading) => reading?,
-        None => unreachable!("acquire_exit always reads numeric data once"),
+        None => unreachable!("acquire_exit always reads numeric data"),
     };
     let source = ExitSource {
         creation: acquired.bracket(),
