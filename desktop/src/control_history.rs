@@ -1,12 +1,13 @@
 //! Exercise the real Settings controls and recording supervisor on GPUI's
 //! test platform. Only the controlled children can supply private detail.
 use super::{
-    Pages, Recorded, Source, TestAppContext, WindowOptions, command_channel, install, success,
-    trial_absent_at, trial_counts, trial_open, trial_recorded,
+    Pages, Recorded, Source, TestAppContext, WindowOptions, command_channel, failure, install,
+    success, trial_absent_at, trial_counts, trial_open, trial_recorded,
 };
 use crate::descriptor_trial::{Session, current_time};
 use crate::live_launch;
 use serde_json::{Value, json};
+use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 #[path = "control_history_benchmark.rs"]
@@ -15,6 +16,8 @@ mod benchmark;
 mod budget;
 #[path = "control_history_eligibility.rs"]
 mod eligibility;
+#[path = "control_history_job.rs"]
+mod job;
 #[path = "control_history_overflow.rs"]
 mod overflow;
 #[path = "control_history_renewal.rs"]
@@ -55,7 +58,7 @@ struct Hold {
 
 pub(super) fn run(mode: &str) -> Result<Option<String>, String> {
     let trial: fn() -> Result<String, String> = match mode {
-        "cpu" => || benchmark::run(collector::benchmark::Workload::Full),
+        "cpu" => job::run,
         "cpu-smoke" => || benchmark::run(collector::benchmark::Workload::Smoke),
         "eligibility" => eligibility::run,
         "overflow" => overflow::run,
@@ -67,10 +70,20 @@ pub(super) fn run(mode: &str) -> Result<Option<String>, String> {
         _ => return Ok(None),
     };
 
-    crate::render_evidence::silence();
-    log::set_max_level(log::LevelFilter::Error);
+    quiet();
 
     trial().map(Some)
+}
+
+/// Runs the trial of `job` in the process launchd started for it.
+pub(super) fn run_job(socket: &Path) -> std::io::Result<()> {
+    quiet();
+    job::answer(socket)
+}
+
+fn quiet() {
+    crate::render_evidence::silence();
+    log::set_max_level(log::LevelFilter::Error);
 }
 
 fn inspect(session: &mut Session<'_>) -> Result<Observed, String> {
@@ -204,7 +217,7 @@ fn between_sweeps(child: &Recorded, second: u64) -> Result<(), String> {
         return Err("incomplete search after the child exited".into());
     }
     let reply = pages.answer(&format!("process open {}", child.key));
-    if reply == super::failure(&format!("the search lists no process {}", child.key)) {
+    if reply == failure(&format!("the search lists no process {}", child.key)) {
         return super::trial_absent(&page["result"]["process"], &child.key);
     }
     if !reply.starts_with(r#"{"ok":true"#) {

@@ -142,6 +142,14 @@ pub fn run_trial(mode: &str) -> Result<(), String> {
     writeln!(io::stdout().lock(), "{}", answer?).map_err(|error| error.to_string())
 }
 
+/// The part of the CPU trial that launchd runs. It reports an error and still ends well, since
+/// launchd starts a job that fails again.
+pub fn run_trial_job(socket: &Path) {
+    if let Err(error) = history::run_job(socket) {
+        eprintln!("flightdeck: {error}");
+    }
+}
+
 fn trial_overlap(children: &Children) -> Result<serde_json::Value, String> {
     Ok(json!({
         "first":trial_recorded(&children.first, children.overlap, 1)?,

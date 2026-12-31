@@ -327,6 +327,18 @@ fn the_plist_runs_the_bundle_s_executable_as_the_agent_at_its_load_and_after_a_c
 }
 
 #[test]
+fn a_job_of_the_bundle_runs_its_arguments_the_way_launchd_runs_the_agent() {
+    // Goal: what a trial measures as such a job is what the app takes as its agent.
+    // Method: write the two plists, which may differ only in the argument.
+    let home = Home::new("job");
+    let agent = agent(&home, None).plist();
+
+    let job = Agent::running(&bundle(false), vec!["--work".to_owned()], &home.logs()).unwrap();
+
+    assert_eq!(job.plist(), agent.replace("--agent", "--work"));
+}
+
+#[test]
 fn files_and_text_xml_gives_a_meaning_come_back_as_they_were() {
     // Goal: launchd runs the agent on exactly the files and paths it was given.
     // Method: register files whose path holds XML's special characters, and parse the plist

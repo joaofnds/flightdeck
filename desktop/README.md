@@ -727,6 +727,15 @@ binaries, run `target/release/flightctl --descriptor-trial cpu --command page`.
 The short `cpu-smoke` variant runs in `just descriptor-check`, reaches
 300,000 events at tick 9 and always reports `verdict: smoke`.
 
+The trial runs as a job of launchd labeled `dev.flightdeck.trial`, from the plist
+the app's own agent has, since macOS runs a program started from a shell on
+other cores. The command waits for the job, prints its reply and removes it.
+It needs you logged in on the Mac's own screen, and an M5 Pro, whose clocks
+the limits count by. It refuses to start beside the job of another run. A run
+stopped early leaves its job measuring, and in launchd after that, until
+`launchctl bootout gui/$(id -u)/dev.flightdeck.trial` removes it. The smoke
+variant runs in place.
+
 The headless window enables both histories in Settings in a fresh recording.
 Two children hold distinct lists for inspection after exit. A third holds
 13 file entries and two connected sockets. Each tick the helper repeats the
@@ -805,7 +814,7 @@ The reaped CPU total bounds windows extending into startup or shutdown.
 An upper bound reaching the limit leaves the result inconclusive unless a
 lower bound proves failure. An additional hour or day builder also prevents
 a pass because its lifetime total cannot locate its work within the run.
-Repeat away from an hour boundary in that case.
+The command therefore refuses to start where it would still record as the hour ends.
 
 The ordinary recorder also queries per-process traffic counters every tick,
 independently of permission to save socket details. `workload.network_queries`

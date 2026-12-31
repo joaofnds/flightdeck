@@ -105,15 +105,23 @@ impl Agent {
     /// agent in `/`, so a path that is not absolute, or holds what is not text or is a control
     /// character, is refused.
     pub fn new(bundle: &Bundle, observed: Option<&Observed>, logs: &Path) -> Result<Self, String> {
-        let mut program = vec![
-            plist_text_of_path(&bundle.executable)?,
-            "--agent".to_owned(),
-        ];
+        let mut arguments = vec!["--agent".to_owned()];
         if let Some(Observed { files, control }) = observed {
-            program.extend(["--files".to_owned(), plist_text_of_path(files)?]);
+            arguments.extend(["--files".to_owned(), plist_text_of_path(files)?]);
             if let Some(control) = control {
-                program.extend(["--control".to_owned(), plist_text_of_path(control)?]);
+                arguments.extend(["--control".to_owned(), plist_text_of_path(control)?]);
             }
+        }
+        Self::running(bundle, arguments, logs)
+    }
+
+    /// The job that runs the executable of `bundle` with `arguments`, and in all else as `new`'s
+    /// agent runs.
+    pub fn running(bundle: &Bundle, arguments: Vec<String>, logs: &Path) -> Result<Self, String> {
+        let mut program = vec![plist_text_of_path(&bundle.executable)?];
+        for argument in arguments {
+            plist_text(&argument)?;
+            program.push(argument);
         }
         for (name, value) in &bundle.environment {
             plist_text(name)?;

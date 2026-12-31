@@ -117,6 +117,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             )?);
         }
         #[cfg(feature = "automation")]
+        Some("--descriptor-trial-job") if std::env::args_os().len() == 3 => {
+            let socket = std::env::args_os().nth(2).ok_or("missing trial socket")?;
+            control::headless::run_trial_job(std::path::Path::new(&socket));
+            return Ok(());
+        }
+        #[cfg(feature = "automation")]
         Some("--installed") if std::env::args_os().len() == 3 => {
             let identity = std::env::args().nth(2).ok_or("missing identity")?;
             return Ok(control::installed::run(&identity)?);
@@ -124,7 +130,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         Some("--installed") => {
             return Err("--installed needs automation and release or build".into());
         }
-        Some("--descriptor-trial" | "--descriptor-child") => {
+        Some("--descriptor-trial" | "--descriptor-trial-job" | "--descriptor-child") => {
             return Err("descriptor trials need automation and exactly one mode".into());
         }
         _ => {}
