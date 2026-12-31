@@ -459,12 +459,13 @@ them, and on a quiet Mac the readings took 0.02 ms of CPU a second.
 After a wake that carries a fork, the collector walks the pids past the newest pid it knows: it
 asks each pid with `kill(pid, 0)` whether a process holds it, running or exited and not yet
 reaped, skips the pids of processes it already knows, and stops after 16 pids in a row that no
-process holds. Where the pids it accounted for up to the last new process it found are fewer
-than the forks since it last looked, the walk has lost its place, and it lists every pid and
-compares, as it did after every such wake before 038f3845. The tick's listing once a second
-stays, and moves the newest pid known to the newest new process it finds. *Measured* on
-2026-12-03 in a pre-registered experiment on a build of fb36cd1f with the three ways side by
-side, five runs each, interleaved, at a load under 4 (TASK-223's evidence
+process holds, or after one once the pids it accounted for up to the last new process it found are
+at least the forks since it last looked. Where the pids it accounted for up to the last new
+process it found are fewer than the forks since it last looked, the walk has lost its place, and
+it lists every pid and compares, as it did after every such wake before 038f3845. The tick's
+listing once a second stays, and moves the newest pid known to the newest new process it finds.
+*Measured* on 2026-12-03 in a pre-registered experiment on a build of fb36cd1f with the three ways
+side by side, five runs each, interleaved, at a load under 4 (TASK-223's evidence
 `f12-rescan-experiment.md` on the board, which holds the plan as written before the runs, every
 run and the deviations):
 
@@ -504,6 +505,14 @@ Mac's own forking, at a one-minute load of 3.6 to 11.8, so upper bounds outside 
 walk 155 of 2,536, 6.1%. On the build that ships the walk missed within 6 processes of the rescan
 in each of eight pairs run side by side, from rest to 1,744 forks a second (The recording process
 against today's collector, On the build that ships).
+
+The stop after one pid came later. kqueue can fold two forks into one, as told below, so such a
+walk can stop with a process still ahead of it, which the next fork or the next listing finds.
+*Measured* on 2026-12-31 on 67302028 with walks that stop after 16, 4, 2 and one empty pids once
+every fork is accounted for, side by side on the same forks. Of 7,770 children started 5 to 15 at
+a time and living up to 8 ms, they left 33, 18, 23 and 15 unexplained, and of 8,754 started 2 to 6
+at a time and living up to 3 ms, 4, 5, 3 and 4. At 1,000 forks a second a start cost 100,600
+cycles with the walk of 16 and 87,800 with the stop after 4.
 
 Pids are handed out one past the last, skipping pids in use, and wrap from 99,998 to 100 (a run
 of children went 99,996, 99,997, 99,998, 100, 101). kqueue folds the forks of one parent between

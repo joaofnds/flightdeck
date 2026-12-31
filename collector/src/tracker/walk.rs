@@ -24,12 +24,18 @@ pub(super) const PID_FIRST_AFTER_WRAP: i32 = 100;
 /// more than a listing (evidence/TASK-223/f12-rescan-experiment.md on the board).
 pub(super) const WALK_EMPTY_PIDS_MAX: u64 = 16;
 
+/// The same once the processes a walk found account for every fork, since the next fork gets a
+/// walk of its own. One more pid is asked for, since macOS can report two forks of one parent as
+/// one, and their children hold pids in a row.
+const WALK_EMPTY_PIDS_SETTLED_MAX: u64 = 1;
+
 /// Half the pids macOS hands out in a lap: a pid less than this far past another was handed
 /// out after it, and one further was handed out before it, a lap ago.
 const PIDS_AHEAD_MAX: i32 = (PID_LAST_BEFORE_WRAP - PID_FIRST_AFTER_WRAP + 1) / 2;
 
 const _: () = assert!(PID_FIRST_AFTER_WRAP < PID_LAST_BEFORE_WRAP);
 const _: () = assert!(PIDS_AHEAD_MAX > 0);
+const _: () = assert!(WALK_EMPTY_PIDS_SETTLED_MAX < WALK_EMPTY_PIDS_MAX);
 
 /// The pid macOS hands out after `pid`. A pid at or past the last it hands out in a lap, which a
 /// listing may hold though macOS has not been seen to hand it out, is followed by the first
@@ -94,7 +100,8 @@ impl Tracker {
                     diagnostics: &mut self.watch_diagnostics,
                     limit: self.changes.capacity(),
                 },
-                self.newest,
+                (self.newest, forks),
+                processes::pid_held,
             )?;
             self.newest = walked.newest;
             self.forks_looked = self.counts.forks;
@@ -118,10 +125,14 @@ struct Walked {
     accounted_to_last_found: u64,
 }
 
-/// Walks the pids past `newest` until `WALK_EMPTY_PIDS_MAX` in a row hold no process, queuing
-/// each new process as a start and a watch. A pid a known process holds is one macOS skipped as
-/// it handed pids out, so it accounts for none.
-fn walk_pids(pids: Pids<'_>, mut newest: i32) -> io::Result<Walked> {
+/// Walks the pids past `newest` until enough in a row hold no process, queuing each new process as
+/// a start and a watch. A pid a known process holds is one macOS skipped as it handed pids out, so
+/// it accounts for none of the `forks`.
+fn walk_pids(
+    pids: Pids<'_>,
+    (mut newest, forks): (i32, u64),
+    mut pid_held: impl FnMut(i32) -> io::Result<bool>,
+) -> io::Result<Walked> {
     let Pids {
         known,
         scans,
@@ -136,7 +147,12 @@ fn walk_pids(pids: Pids<'_>, mut newest: i32) -> io::Result<Walked> {
     // Leave room for a full listing even when every probe succeeds.
     assert!(2 * limit <= discoveries.capacity());
     for _step in 0..limit {
-        if empty_in_a_row == WALK_EMPTY_PIDS_MAX {
+        let empty_max = if accounted_to_last_found < forks {
+            WALK_EMPTY_PIDS_MAX
+        } else {
+            WALK_EMPTY_PIDS_SETTLED_MAX
+        };
+        if empty_in_a_row == empty_max {
             break;
         }
         pid = pid_after(pid);
@@ -145,7 +161,7 @@ fn walk_pids(pids: Pids<'_>, mut newest: i32) -> io::Result<Walked> {
         if found_now && !known[index].watch.exited {
             continue;
         }
-        if !processes::pid_held(pid)? {
+        if !pid_held(pid)? {
             empty_in_a_row += 1;
             accounted += 1;
             continue;
@@ -187,19 +203,52 @@ mod tests {
         tracker.observe(&[pid], &mut meter).unwrap();
         tracker.observe(&[], &mut meter).unwrap();
 
-        let walked = walk_pids(
-            Pids {
-                known: &mut tracker.known,
-                scans: tracker.scans,
-                discoveries: &mut tracker.discoveries,
-                diagnostics: &mut tracker.watch_diagnostics,
-                limit: 1,
-            },
-            pid - 1,
-        )
-        .unwrap();
+        let from = (pid - 1, 1);
+        let walked = walk_pids(pids(&mut tracker, 1), from, processes::pid_held).unwrap();
 
         assert_eq!(0, walked.accounted_to_last_found);
         assert_eq!(pid - 1, walked.newest);
+    }
+
+    #[test]
+    fn a_walk_stops_soon_after_it_accounts_for_every_fork() {
+        // Goal: a walk that found the child of every fork costs few reads of pids nothing holds.
+        // Method: have it find one process after one fork, and count the reads of other pids.
+        assert_eq!(probes_past_our_own_pid(1), WALK_EMPTY_PIDS_SETTLED_MAX);
+    }
+
+    #[test]
+    fn a_walk_that_misses_a_fork_looks_further_for_it() {
+        // Goal: a child whose pid follows those of children already gone is still found.
+        // Method: have a walk find one process after two forks, and count the reads of other pids.
+        assert_eq!(probes_past_our_own_pid(2), WALK_EMPTY_PIDS_MAX);
+    }
+
+    /// The pids a walk after `forks` probes past our own, the only process it finds.
+    fn probes_past_our_own_pid(forks: u64) -> u64 {
+        let mut tracker = super::super::tests::tracker_with_event_capacity(1);
+        tracker.observe(&[], &mut Meter::default()).unwrap();
+        let own = processes::own_pid().unwrap();
+        let limit = tracker.changes.capacity();
+        let mut probes = 0;
+
+        let walked = walk_pids(pids(&mut tracker, limit), (own - 1, forks), |pid| {
+            probes += u64::from(pid != own);
+            Ok(pid == own)
+        })
+        .unwrap();
+
+        assert_eq!(own, walked.newest);
+        probes
+    }
+
+    fn pids(tracker: &mut Tracker, limit: usize) -> Pids<'_> {
+        Pids {
+            known: &mut tracker.known,
+            scans: tracker.scans,
+            discoveries: &mut tracker.discoveries,
+            diagnostics: &mut tracker.watch_diagnostics,
+            limit,
+        }
     }
 }
