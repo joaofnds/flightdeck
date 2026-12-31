@@ -2,8 +2,10 @@
 //! for several seconds, reading and ranking every App of the range for one more second draws
 //! nothing new, so until the next point ends a read takes the newest second alone, for the
 //! readouts. A point of a long range takes minutes or hours, so the table beside the charts, which
-//! ranks every second read, is read again each minute meanwhile. The charts of a hold rest too,
-//! whatever their range, since they stand while the user steps from one second to the next.
+//! ranks every second read, is read again each minute meanwhile. Where each point is one second,
+//! the charts rest until the next second is there, so a read of the second under the pointer takes
+//! that second alone. The charts of a hold rest too, whatever their range, since they stand while
+//! the user steps from one second to the next.
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -165,10 +167,9 @@ impl FilesChart {
         Ok(())
     }
 
-    /// The rest that begins with a read of a board's charts at `now_second`, none where the next
-    /// second completes a point of charts that move on, the charts show more than the range
-    /// alone, the pointer drags them, which has them name their Apps in the order it met them, or
-    /// the recorder starts, whose first second moves them.
+    /// The rest that begins with a read of a board's charts at `now_second`, none where the charts
+    /// show more than the range alone, the pointer drags them, which has them name their Apps in
+    /// the order it met them, or the recorder starts, whose first second moves them.
     pub(super) fn board_rest_after(&self, laid: Laid, now_second: u64) -> Option<BoardRest> {
         if self.read_name.is_some() || self.inspected.is_some() || self.starts_at.is_some() {
             return None;
@@ -226,13 +227,25 @@ impl FilesChart {
         let length = self.panels_seconds.end - self.panels_seconds.start;
         let end = self.newest_wall_ns? / NANOSECONDS_PER_SECOND + 1;
         let next = next_point_seconds(end, length, (self.read_width, 1));
-        (next > end + 1).then(|| BoardRest {
+        Some(BoardRest {
             laid,
             // A second that is late or was missed ends the rest too.
             seconds: now_second..next + NEWEST_TRAIL_SECONDS,
             completes: Some(next - 1),
             table,
         })
+    }
+
+    /// Ends the rest where the next second completes a point, as the files that changed most
+    /// likely hold that second, so the read of the charts finds it rather than one before it.
+    pub(super) fn board_rest_end_due(&mut self) {
+        let newest = self
+            .newest_wall_ns
+            .map(|wall| wall / NANOSECONDS_PER_SECOND);
+        self.rest.take_if(|rest| {
+            let completes = rest.completes;
+            completes.is_some_and(|second| newest.is_some_and(|newest| second <= newest + 1))
+        });
     }
 
     /// Whether the charts already drawn serve `selection` at `now`, so its read can take the

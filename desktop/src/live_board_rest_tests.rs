@@ -8,9 +8,11 @@ use recording_files::second::Second;
 
 use super::board_rest::next_point_seconds;
 use super::everything_tests::{append_tick, process};
+use super::hover_tests::hover;
 use super::recordings::two_apps;
 use super::tests::{
-    HALF_HOUR_SECONDS, HOUR_SECONDS, MORNING, SECOND_NS, wall_second, window_from_files_on,
+    HALF_HOUR_SECONDS, HOUR_SECONDS, MORNING, SECOND_NS, page_files_read, seal_minutes,
+    wall_second, window_from_files_on,
 };
 use super::{Chosen, ChosenBy, FilesChart, Level, Points, REACH_PLOT_POINTS_MIN, TooFine};
 use crate::charts::condense::Condense;
@@ -580,6 +582,123 @@ fn a_held_minute_keeps_its_charts_while_the_user_steps_and_moves_on_let_go(
     board.context.run_until_parked();
     assert!(!Arc::ptr_eq(&standing, &board.points()));
     assert_eq!(board.newest(), Some(MORNING + 62));
+    board.close();
+}
+
+#[gpui::test]
+fn a_second_pointed_at_is_read_alone_under_the_charts_of_a_minute(cx: &mut TestAppContext) {
+    // Goal: a pointer at rest on a chart that moves on has another second under it about every
+    // second, and each reads that second alone, since the charts are those just read.
+    // Method: over a minute, point at a second and compare the points and the rows. Then append
+    // one, which the charts are read again for.
+    let mut board = Board::open(cx, "board-rest-pointed");
+    board.page.update(&mut board.context, |page, cx| {
+        page.set_range(Range::Last(60), cx);
+    });
+    board.context.run_until_parked();
+    board.tick(61);
+    let drawn = board.points();
+    assert_eq!(drawn.level(), Level::Second);
+
+    hover(&board.page, &mut board.context, MORNING + 40);
+
+    let (awaited, second) = board.page.read_with(&board.context, |page, _| {
+        (page.preview_awaiting_reply(), page.shown_second())
+    });
+    assert!(!awaited);
+    assert_eq!(second, Some(MORNING + 40));
+    assert_eq!(board.names(), ["Steady"]);
+    assert!(Arc::ptr_eq(&drawn, &board.points()));
+
+    board.tick(62);
+    assert!(!Arc::ptr_eq(&drawn, &board.points()));
+    assert_eq!(board.newest(), Some(MORNING + 62));
+    board.close();
+}
+
+#[gpui::test]
+fn a_second_pointed_at_reads_no_sealed_minute_twice(cx: &mut TestAppContext) {
+    // Goal: another second under the pointer reads none of the minute it is in again, since a
+    // sealed minute never changes. The newest second is read each time too, and in one reader each
+    // of the two let go of what the other had decoded.
+    // Method: seal a minute and begin the next. Over a quarter hour, point at three seconds of the
+    // sealed one in turn, and count the files each read.
+    let path = recording_path("board-rest-pointed-sealed");
+    let recording = Recording::open(&path).unwrap();
+    let mut appender = appender_start(&recording, [1; 16]);
+    for tick in 0..60 {
+        append_tick(&mut appender, tick, false);
+    }
+    drop((appender, recording));
+    seal_minutes(&path, 1);
+    let recording = Recording::open(&path).unwrap();
+    let mut appender = appender_start(&recording, [3; 16]);
+    for tick in 60..70 {
+        append_tick(&mut appender, tick, false);
+    }
+    let (page, context) = window_from_files_on(cx, EVERYTHING_ROUTE, path, MORNING + 70);
+    let mut board = Board {
+        appender,
+        page,
+        context,
+    };
+    board.page.update(&mut board.context, |page, cx| {
+        page.set_range(Range::Last(HALF_HOUR_SECONDS / 2), cx);
+    });
+    board.context.run_until_parked();
+    let files_read = |board: &Board| {
+        board.page.read_with(&board.context, |page, _| {
+            page_files_read(page.files_chart.as_ref().unwrap())
+        })
+    };
+
+    let counts = [40, 30, 20].map(|second| {
+        let before = files_read(&board);
+        hover(&board.page, &mut board.context, MORNING + second);
+        files_read(&board) - before
+    });
+
+    // The first reads the sealed minute, and each the file that still grows.
+    assert_eq!(counts, [2, 1, 1]);
+    board.close();
+}
+
+#[gpui::test]
+fn a_second_that_ends_a_point_has_its_charts_read_at_once(cx: &mut TestAppContext) {
+    // Goal: over a minute each second ends a point, so the files that change with it are read for
+    // the charts and not first for the second alone.
+    // Method: append two seconds and count the files read for each, once as the files change and
+    // once with charts that never rested.
+    let mut board = Board::open(cx, "board-rest-at-once");
+    board.page.update(&mut board.context, |page, cx| {
+        page.set_range(Range::Last(60), cx);
+    });
+    board.context.run_until_parked();
+    let files_read = |board: &Board| {
+        board.page.read_with(&board.context, |page, _| {
+            page_files_read(page.files_chart.as_ref().unwrap())
+        })
+    };
+    let mut wake = |tick, rests: bool| {
+        append_tick(&mut board.appender, tick, true);
+        let before = files_read(&board);
+        board.page.update(&mut board.context, |page, cx| {
+            let chart = page.files_chart.as_mut().unwrap();
+            chart.window.clock = Box::new(move || wall_second(MORNING + tick + 1));
+            if !rests {
+                chart.rest = None;
+            }
+            page.files_chart_wake(cx);
+        });
+        board.context.run_until_parked();
+        assert_eq!(board.newest(), Some(MORNING + tick));
+        files_read(&board) - before
+    };
+
+    let afresh = wake(61, false);
+    let rested = wake(62, true);
+
+    assert_eq!(rested, afresh);
     board.close();
 }
 

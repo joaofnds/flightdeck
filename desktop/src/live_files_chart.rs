@@ -441,6 +441,9 @@ impl LiveDashboard {
                 }
             }
         } else {
+            if let Some(chart) = &mut self.files_chart {
+                chart.board_rest_end_due();
+            }
             self.files_chart_read(cx);
             self.files_ahead_follow(cx);
         }
@@ -2567,7 +2570,12 @@ impl FilesChart {
         let wanted = self.seconds_wanted(true);
         let page = &mut self.page;
         points_holding(&mut page.seconds, wanted);
-        let reader = page.readers.seconds.get();
+        // A reader keeps the minute it decoded last, which is the chosen second's in the other.
+        let reader = if page.read_second.is_some() {
+            page.readers.newest.get()
+        } else {
+            page.readers.seconds.get()
+        };
         read_newest(reader, &page.recording, &seconds, &mut page.seconds).map_err(FilesError::Read)
     }
 
