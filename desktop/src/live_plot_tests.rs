@@ -441,6 +441,34 @@ fn no_word_is_cut_on_its_way_through_a_plot() {
 }
 
 #[test]
+fn a_state_on_its_way_out_never_has_its_name_against_the_end_of_the_plot() {
+    // Goal: the name of a state looks the same in every cell, or is not there. Method: move the end
+    // of a state past the left end of a plot at the pace of hours, pixel by pixel, and look how far
+    // from it the name stands whenever it shows whole.
+    let mut content = whole((&panel_busy(Some(1.0)), Look::Page), px(3.0));
+    content.names.push(Name {
+        word: "Normal",
+        ink: 0,
+        ground: 0,
+        width: px(36.0),
+        top: Pixels::ZERO,
+        room: px(20.0)..px(150.0),
+    });
+    let origin = content.strip.origin();
+    let words = words_of(content);
+    let Some(name) = words.last() else {
+        unreachable!("the plot has the name of a state");
+    };
+
+    let stands = (0..300_i32).map(|pixel| name.stands(origin + f64::from(pixel), (600.0, 2.0)));
+    let whole = stands.filter(|(_, shows)| *shows >= 1.0);
+    let nearest = whole.map(|(across, _)| across).min_by(f64::total_cmp);
+
+    let inset = f64::from(charts::states::NAME_PADDING) * 2.0;
+    assert_eq!(nearest, Some(inset));
+}
+
+#[test]
 fn a_word_is_seldom_seen_half_drawn_however_long_the_range() {
     // Goal: a time that comes or goes is on its way for a moment, and no graph that stands keeps
     // one half drawn. Method: move a time past the left end of a plot at the pace of a minute and

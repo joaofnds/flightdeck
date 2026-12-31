@@ -400,7 +400,9 @@ impl<Picture> Sprite<Picture> {
             unreachable!("a picture's sides are within its limit");
         };
         let reach = f64::from(f32::from(self.area.reach()) * scale);
-        let shows = fade.opacity(&(across..across + own), &(-reach..width + reach));
+        let start = self.track.padding() - fade.over;
+        let start = start.max(0.0) - reach;
+        let shows = fade.opacity(&(across..across + own), &(start..width + reach));
         (across, shows)
     }
 }
@@ -458,6 +460,15 @@ impl Track {
                 end,
                 padding,
             } => (start - left).max(padding).min(end - left).round(),
+        }
+    }
+
+    /// How far right of the plot's left edge the picture stands at least while it shows whole, so
+    /// that one the end of its room pushes out goes before it is pressed against the edge.
+    const fn padding(self) -> f64 {
+        match self {
+            Self::Time(_) => 0.0,
+            Self::Within { padding, .. } => padding,
         }
     }
 }
