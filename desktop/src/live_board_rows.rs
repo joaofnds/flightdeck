@@ -49,6 +49,17 @@ pub(super) fn key_rows(panel: &Panel) -> Vec<Row> {
     rows
 }
 
+/// The lines of `panel` in the order its key and its data give them, but those of a stack of Apps.
+pub(crate) fn lines_in_order(panel: &Panel) -> Vec<usize> {
+    let lines = 0..panel.lines.len();
+    // The line to read first draws last, so that it stands over the others.
+    if matches!(keyed(panel), Keyed::Crossing(_)) {
+        lines.rev().collect()
+    } else {
+        lines.collect()
+    }
+}
+
 /// The rows of the card of `panel` from the top down, where each line reads `value`: the line
 /// `pointed` at first. Below it a stack of owners has the whole and then the largest owners, the
 /// one that reads most first, and other lines stand as they do in the chart.

@@ -1,6 +1,6 @@
 use serde_json::json;
 
-use super::{Row, card_rows, key_rows};
+use super::{Row, card_rows, key_rows, lines_in_order};
 use crate::charts::board::OwnerLayers;
 use crate::charts::content::tests::panel_of;
 use crate::data::Panel;
@@ -97,4 +97,33 @@ fn a_card_sums_the_owners_that_did_next_to_nothing() {
             row(4, &[])
         ]
     );
+}
+
+/// A chart of `names`, one layer on another where it `stacks`.
+fn lines(names: &[&str], stacks: bool) -> Panel {
+    let lines = names
+        .iter()
+        .map(|name| json!({"name": name, "color": "#4080c0", "values": [1.0]}));
+    panel_of(&json!({
+        "id": "load", "title": "Load average", "unit": "", "stack": stacks,
+        "lines": lines.collect::<Vec<_>>(),
+    }))
+}
+
+#[test]
+fn lines_that_cross_read_from_the_one_drawn_last() {
+    // Goal: a graph's key and its data name first the line that stands over the others.
+    // Method: order three lines the chart draws from the longest mean to the shortest.
+    let panel = lines(&["15 min", "5 min", "1 min"], false);
+
+    assert_eq!(lines_in_order(&panel), [2, 1, 0]);
+}
+
+#[test]
+fn layers_read_as_the_chart_draws_them() {
+    // Goal: the parts of a whole keep the order the file of dashboards gives them.
+    // Method: order two layers.
+    let panel = lines(&["Apps", "Locked"], true);
+
+    assert_eq!(lines_in_order(&panel), [0, 1]);
 }

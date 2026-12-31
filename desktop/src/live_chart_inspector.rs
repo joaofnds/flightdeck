@@ -10,7 +10,7 @@ use num_traits::ToPrimitive;
 
 use crate::chart_axes::{TimeWindow, clock_dated};
 use crate::data::{Line, LineExtremes, NamedReading, Panel, Peak};
-use crate::live_board::{MODULE_RADIUS, ink};
+use crate::live_board::{Keyed, MODULE_RADIUS, ink};
 use crate::live_board_bar::today_or;
 use crate::live_board_format::{ChartFormat, grouped, reads_little};
 use crate::live_board_table::rows_fade;
@@ -21,7 +21,7 @@ use crate::live_projection::{BOARD_PANELS_MAX, CHART_LINES_MAX};
 use crate::live_still::Still;
 use crate::time_range::Range;
 
-use super::board_view::{line_color, line_state, swatch_area};
+use super::board_view::{keyed, line_color, line_state, lines_in_order, swatch_area};
 #[cfg(feature = "automation")]
 use super::{chart_line_incomplete, chart_line_value};
 
@@ -773,15 +773,15 @@ fn chart_data_gap_note(summaries: &[SampleSummary]) -> Option<String> {
 /// The lines of `panel` the table has a row for, from the top down: those of a stack of Apps with
 /// the whole first, then the Apps that did something in the range, the one with the highest mean
 /// first but where `still` keeps them, and what no App of them accounts for, and those of any other
-/// chart as it draws them.
+/// chart as its key names them.
 fn chart_data_lines(
     (panel, format): (&Panel, ChartFormat),
     summaries: &[SampleSummary],
     still: &Still<Range, String>,
 ) -> Vec<usize> {
     let owners = panel.board.owners.count;
-    if owners < 2 {
-        return (0..summaries.len()).collect();
+    if !matches!(keyed(panel), Keyed::Stacked(_)) {
+        return lines_in_order(panel);
     }
     let whole = panel.lines.len() - 1;
     let mut apps: Vec<usize> = (0..owners).filter(|&app| !summaries[app].idle()).collect();
@@ -1216,6 +1216,7 @@ mod tests {
             line("Whole Mac", [Some(20.0), Some(40.0)]),
         ];
         panel.lines = lines.into();
+        panel.lines.last_mut().unwrap().stack = Some(false);
         panel.board.owners.count = 3;
 
         let summaries = chart_summaries(&panel, panel.window);
@@ -1266,6 +1267,7 @@ mod tests {
             line("Whole Mac", 62.0),
         ];
         panel.lines = lines.into();
+        panel.lines.last_mut().unwrap().stack = Some(false);
         panel.board.owners.count = 3;
 
         let summaries = chart_summaries(&panel, panel.window);

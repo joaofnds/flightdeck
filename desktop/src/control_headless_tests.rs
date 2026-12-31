@@ -399,7 +399,7 @@ fn highest_over_four_hours(label: &str, second: u32) -> (Value, Value) {
     result(&mut pages, "navigate everything");
     result(&mut pages, "range 240");
     result(&mut pages, "table board-cpu");
-    let row = result(&mut pages, "page")["table"]["rows"][0].clone();
+    let row = result(&mut pages, "page")["table"]["rows"][1].clone();
 
     result(&mut pages, "hold-highest Alpha Two");
     (row, result(&mut pages, "page")["held_second"].clone())
@@ -428,11 +428,11 @@ fn the_data_table_reads_the_second_its_column_names() {
     let today = crate::live_board_bar::today_or(7_199);
     let at = format!("At {}", crate::chart_axes::clock_dated(7_199, today, true));
     assert_eq!(newest["selected"], at);
-    assert_eq!(newest["rows"][0]["cells"][0], "Alpha Two");
-    assert_eq!(newest["rows"][0]["cells"][1], "50%");
+    assert_eq!(newest["rows"][1]["cells"][0], "Alpha Two");
+    assert_eq!(newest["rows"][1]["cells"][1], "50%");
     let headings = json!(["Line", "Average", "Highest", "Read at"]);
     assert_eq!(dragged["headings"], headings);
-    assert_eq!(dragged["rows"][0]["cells"][1], "5.0%");
+    assert_eq!(dragged["rows"][1]["cells"][1], "5.0%");
 }
 
 #[test]

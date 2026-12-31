@@ -51,6 +51,7 @@ mod board_rows;
 use asked::ASKED_FOR;
 pub(super) use board_key::swatch_area;
 use board_key::{KeyText, Swatch, named_reading, swatch_of};
+pub(super) use board_rows::lines_in_order;
 use board_rows::{Row, card_rows, key_rows};
 
 /// How far past the window's edge a module is drawn, so one scrolled in is never blank.
@@ -685,7 +686,7 @@ impl LiveDashboard {
             | Keyed::Layered
             | Keyed::Mirrored
             | Keyed::Crossing(_)
-            | Keyed::States => (0..panel.lines.len()).map(Row::of).collect(),
+            | Keyed::States => lines_in_order(panel).into_iter().map(Row::of).collect(),
         };
         let keys = named.into_iter().map(|row| {
             let value = row.reading(value);
@@ -703,17 +704,12 @@ impl LiveDashboard {
                 app: self.board_app_at(&panel.id, row.line).cloned(),
             }
         });
-        let mut keys: Vec<KeyText> = keys.collect();
-        // The line to read first draws last, so that it stands over the others.
-        if matches!(keyed, Keyed::Crossing(_)) {
-            keys.reverse();
-        }
         ChartText {
             reading: self
                 .board_chart_text_reading(panel, index)
                 .filter(|_| !awaits && !goes_on),
             kept: kept.map(Kept::beside_title).or(unsplit),
-            keys,
+            keys: keys.collect(),
             facts: self.board_chart_text_facts(panel, awaits || goes_on),
             whole_mac: self.board_singled().is_some()
                 && !self.board_singles(&panel.id)
