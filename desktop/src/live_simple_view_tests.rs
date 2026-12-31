@@ -1,4 +1,4 @@
-use super::{HEADLINE_SIZES, headline_size};
+use super::{HEADLINE_SIZES, headline_size, sentences_whole};
 
 #[test]
 fn a_headline_shrinks_only_as_far_as_its_line_needs() {
@@ -10,4 +10,18 @@ fn a_headline_shrinks_only_as_far_as_its_line_needs() {
     let sizes = [660.0, 540.0, 450.0, 400.0].map(|room| headline_size(headline, room));
 
     assert_eq!(sizes, [Some(large), Some(middle), Some(small), None]);
+}
+
+#[test]
+fn a_sentence_too_long_for_its_line_gives_way_to_the_next() {
+    // Goal: no sentence of Simple ends in the middle of a word while the next would stand whole.
+    // Method: put a long sentence before a short one in a wide line, a narrow one, and one too
+    // narrow for either.
+    let long = "It is the part of macOS that runs the hardware and shares it among programs.";
+    let sentences = [long, "It moved 28% of the data."].map(String::from);
+    let [first, second] = &sentences;
+
+    let shown = [660.0, 440.0, 60.0].map(|room| sentences_whole(&sentences, room));
+
+    assert_eq!(shown, [vec![first, second], vec![second], vec![first]]);
 }

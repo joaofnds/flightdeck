@@ -14,7 +14,7 @@ use crate::charts;
 use crate::charts::facts::LineFacts;
 use crate::charts::rest::rest_of;
 use crate::data::Panel;
-use crate::live_board::{Grid, Module, Placed, frame, ink, modules};
+use crate::live_board::{Grid, Module, Placed, frame, ink, modules, text_width};
 use crate::live_board_bar::{HEIGHT as BAR_HEIGHT, clock_on_day, day_unnamed, today_or};
 use crate::live_board_ids as id;
 use crate::live_chart_view::board_view::keyed;
@@ -40,6 +40,7 @@ const PART_HEADING: f32 = 32.0;
 /// The least height a small chart is worth drawing at.
 const MINI_HEIGHT_MIN: f32 = 14.0;
 const ANSWER_PADDING: f32 = 12.0;
+const ANSWER_SIZE: f32 = 13.0;
 /// The sizes of a headline, each for one too long for its line at the size before. One too long at
 /// the last takes two lines.
 const HEADLINE_SIZES: [f32; 3] = [22.0, 18.0, 15.0];
@@ -338,9 +339,10 @@ impl LiveDashboard {
                 )
         };
         let line = |sentences: &Vec<String>| {
+            let whole = sentences_whole(sentences, room).into_iter();
             whole_parts(20.0)
                 .gap_x(px(4.0))
-                .children(sentences.iter().map(|text| div().child(text.clone())))
+                .children(whole.map(|text| div().max_w_full().truncate().child(text.clone())))
         };
 
         div()
@@ -351,7 +353,7 @@ impl LiveDashboard {
             .child(
                 div()
                     .pt(px(5.0))
-                    .text_size(px(13.0))
+                    .text_size(px(ANSWER_SIZE))
                     .text_color(rgb(ink::LABEL))
                     .children(spoken.lines.iter().take(2).map(line)),
             )
@@ -622,6 +624,17 @@ fn headline_size(headline: &str, room: f32) -> Option<f32> {
     HEADLINE_SIZES
         .into_iter()
         .find(|size| letters * size * HEADLINE_GLYPH_SHARE <= room)
+}
+
+/// The sentences of a line that stand whole in its `room`, since one cut short tells less than the
+/// one after it. The first stays where none does.
+fn sentences_whole(sentences: &[String], room: f32) -> Vec<&String> {
+    let fits = |text: &&String| text_width(text, ANSWER_SIZE) <= room;
+    let whole: Vec<&String> = sentences.iter().filter(fits).collect();
+    if whole.is_empty() {
+        return sentences.iter().take(1).collect();
+    }
+    whole
 }
 
 /// The name of a part and its reading, over its small chart, with a mark where it is `alarmed`.
