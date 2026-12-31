@@ -68,6 +68,25 @@ mod with_the_pointer {
     }
 
     #[gpui::test]
+    fn a_dashboard_without_a_graph_still_says_where_the_work_went(cx: &mut TestAppContext) {
+        // Goal: whoever wants only the split and the list on the Apps page can take its graphs off.
+        // Method: remove every graph of that dashboard and leave the edit.
+        let mut board = Board::open_programs(cx, "edit-remove-graphs");
+        board.press("simple-see-all");
+        board.keys("e");
+
+        assert!(board.shows("flow:steady helper:20%"));
+
+        board.remove_graphs();
+        board.keys("e");
+
+        let left: Vec<String> = board.arranged().into_iter().map(|(id, _)| id).collect();
+        assert_eq!(left, ["flow", "apps"]);
+        assert!(board.shows("flow:steady helper:20%"));
+        board.close();
+    }
+
+    #[gpui::test]
     fn pressing_a_graph_in_the_drawer_adds_it(cx: &mut TestAppContext) {
         // Goal: a graph the dashboard leaves out is one press away.
         // Method: press the tile of the threads graph, and look for its module in the window.

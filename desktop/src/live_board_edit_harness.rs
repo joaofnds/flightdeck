@@ -37,6 +37,20 @@ impl Board {
         })
     }
 
+    /// Takes every graph off the dashboard being edited.
+    pub(super) fn remove_graphs(&mut self) {
+        self.page.update_in(&mut self.context, |page, window, cx| {
+            let modules = page.board.dashboard.modules.iter();
+            let modules: Vec<Module> = modules.map(|(module, _)| module.clone()).collect();
+            for module in modules {
+                if matches!(module, Module::Chart(_)) {
+                    page.edit_remove(&module, window, cx);
+                }
+            }
+        });
+        self.context.run_until_parked();
+    }
+
     pub(super) fn focus(&mut self, id: &str) {
         self.page.update_in(&mut self.context, |page, window, cx| {
             let module = page.board.dashboard.graphs.module(id).unwrap();

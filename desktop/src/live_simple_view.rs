@@ -496,15 +496,16 @@ impl LiveDashboard {
         ranged.unwrap_or(facts)
     }
 
-    /// How wide the page's chart of `panel` draws its plot, which sets the seconds a point is the
-    /// mean of.
+    /// How wide the page's chart of `panel` draws its plot, which sets the seconds its highest
+    /// point is the mean of. Only the Simple page tells of that point, and it always has a chart.
+    /// On a dashboard without one the plot is as wide as its first module.
     fn simple_plot_width(&self, panel: &Panel) -> Pixels {
         let modules = self.board_modules();
         let chart = modules
             .iter()
             .find(|(module, _)| matches!(module, Module::Chart(_)));
-        let Some((_, place)) = chart else {
-            unreachable!("the Simple page always has a chart");
+        let Some((_, place)) = chart.or(modules.first()) else {
+            unreachable!("the module that tells of the chart is on the page");
         };
         let module = self.board_grid(&modules).bounds(*place).size;
         frame(module, keyed(panel), false).plot.size.width
