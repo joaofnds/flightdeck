@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use super::{Evidence, FileOwners, FileReadings, Losses, OwnersTotal, Ranking};
 use crate::apps::KeyKind;
-use crate::convert::{f64_from_i64, f64_from_u64};
+use crate::convert::{f64_from_i64, f64_from_u64, u32_from_usize, usize_from_u32};
 use crate::level::Level;
 use crate::machine::Kind;
 use crate::minute::SpanTotals;
@@ -45,35 +45,96 @@ struct OwnerPoint {
     losses: Losses,
 }
 
-/// What each drawn owner read in each point, none where the owner had no member in it: a row of
-/// `count` owners for each point, in the order the files gave the points.
+/// What each drawn owner read in each point: a row of `count` owners for each point, in the order
+/// the files gave the points.
 struct DrawnReadings {
     count: usize,
-    readings: Vec<Option<DrawnReading>>,
+    cells: Vec<DrawnCell>,
+    /// The readings of the cells that name one by its place here.
+    parts: Vec<DrawnReading>,
 }
+
+/// What one drawn owner read in one point. The graphs of a day hold two million of these at once,
+/// and ninety-nine in a hundred of those with a reading lost nothing, so only the others keep every
+/// count.
+#[derive(Clone, Copy)]
+enum DrawnCell {
+    /// The owner had no member in the point.
+    Absent,
+    /// Every reading of its members was taken.
+    Whole { sum: i64, measured: u32 },
+    /// A reading was lost or withheld: its place in `DrawnReadings::parts`.
+    Part(u32),
+}
+
+const _: () = assert!(size_of::<DrawnCell>() == 16);
 
 impl DrawnReadings {
     /// Adds row `row`, which follows the last, without a reading.
     fn row_add(&mut self, row: usize) {
-        assert_eq!(self.readings.len(), row.strict_mul(self.count));
-        self.readings
-            .resize(self.readings.len().strict_add(self.count), None);
+        assert_eq!(self.cells.len(), row.strict_mul(self.count));
+        self.cells
+            .resize(self.cells.len().strict_add(self.count), DrawnCell::Absent);
     }
 
-    fn row(&self, row: usize) -> &[Option<DrawnReading>] {
-        let start = row.strict_mul(self.count);
-        &self.readings[start..start.strict_add(self.count)]
+    /// What drawn owner `owner` read in the point of row `row`, none where it had no member in it.
+    fn reading(&self, row: usize, owner: usize) -> Option<DrawnReading> {
+        self.of_cell(self.cells[self.place(row, owner)])
     }
 
-    fn row_mut(&mut self, row: usize) -> &mut [Option<DrawnReading>] {
+    /// What each owner that had a member in the point of row `row` read.
+    fn row(&self, row: usize) -> impl Iterator<Item = DrawnReading> {
         let start = row.strict_mul(self.count);
-        &mut self.readings[start..start.strict_add(self.count)]
+        let cells = &self.cells[start..start.strict_add(self.count)];
+        cells.iter().filter_map(|&cell| self.of_cell(cell))
+    }
+
+    /// Adds `summary` to what drawn owner `owner` read in the point of row `row`.
+    fn add(&mut self, row: usize, owner: usize, summary: &AppSummary) -> Result<(), Refusal> {
+        let place = self.place(row, owner);
+        let cell = self.cells[place];
+        let mut reading = self.of_cell(cell).unwrap_or_default();
+        reading.add(summary)?;
+        self.cells[place] = if let DrawnCell::Part(part) = cell {
+            self.parts[usize_from_u32(part)] = reading;
+            cell
+        } else if reading.whole() {
+            DrawnCell::Whole {
+                sum: reading.sum,
+                measured: reading.counts.measured,
+            }
+        } else {
+            self.parts.push(reading);
+            DrawnCell::Part(u32_from_usize(self.parts.len().strict_sub(1)))
+        };
+        Ok(())
+    }
+
+    fn of_cell(&self, cell: DrawnCell) -> Option<DrawnReading> {
+        match cell {
+            DrawnCell::Absent => None,
+            DrawnCell::Whole { sum, measured } => Some(DrawnReading {
+                sum,
+                counts: Counts {
+                    measured,
+                    ..Counts::default()
+                },
+                withheld: 0,
+                known: true,
+            }),
+            DrawnCell::Part(part) => Some(self.parts[usize_from_u32(part)]),
+        }
+    }
+
+    fn place(&self, row: usize, owner: usize) -> usize {
+        assert!(owner < self.count);
+        row.strict_mul(self.count).strict_add(owner)
     }
 }
 
-/// What a chart draws of a drawn owner's summary over one point. The graphs of a day hold two
-/// million of these at once, so it leaves out the highest reading, which is most of a summary and
-/// which a chart asks for apart, and counts in half the bytes.
+/// What a chart draws of a drawn owner's summary over one point. It leaves out the highest
+/// reading, which is most of a summary and which a chart asks for apart, and counts in half the
+/// bytes.
 #[derive(Clone, Copy, Default)]
 struct DrawnReading {
     sum: i64,
@@ -83,14 +144,23 @@ struct DrawnReading {
     known: bool,
 }
 
-const _: () = assert!(size_of::<Option<DrawnReading>>() == 40);
-
 impl DrawnReading {
     fn add(&mut self, summary: &AppSummary) -> Result<(), Refusal> {
         self.sum = self.sum.checked_add(summary.sum).ok_or(Refusal)?;
         self.withheld = self.withheld.checked_add(summary.withheld).ok_or(Refusal)?;
         self.known |= summary.high.is_some();
         self.counts.add(&summary.evidence)
+    }
+
+    /// Whether every reading of the owner's members was taken.
+    fn whole(&self) -> bool {
+        let Counts {
+            measured: _,
+            missing,
+            refused,
+            dropped,
+        } = self.counts;
+        self.known && self.withheld == 0 && [missing, refused, dropped] == [0; 3]
     }
 }
 
@@ -211,9 +281,7 @@ impl OwnerPoints {
                 file.owner_readings(key_index, taken.clone(), None, |point_index, summary| {
                     let taken_index = point_index.strict_sub(taken.start);
                     others[taken_index].remove(summary);
-                    points.drawn.row_mut(places[taken_index])[line]
-                        .get_or_insert_default()
-                        .add(summary)
+                    points.drawn.add(places[taken_index], line, summary)
                 })?;
             }
             for (place, point_others) in places.into_iter().zip(others) {
@@ -254,7 +322,7 @@ impl OwnerPoints {
         let point = &self.points[index].1;
         match line {
             OwnerLine::Drawn(place) => {
-                let reading = self.drawn.row(point.row)[place];
+                let reading = self.drawn.reading(point.row, place);
                 let Ok(evidence) = drawn_evidence(&point.losses, reading) else {
                     unreachable!("PointsRead::finish added these up");
                 };
@@ -284,7 +352,8 @@ impl OwnerPoints {
         let (_, point) = &self.points[index];
         match line {
             OwnerLine::Drawn(place) => {
-                let reading = self.drawn.row(point.row)[place].filter(|reading| reading.known)?;
+                let reading = self.drawn.reading(point.row, place);
+                let reading = reading.filter(|reading| reading.known)?;
                 owner_mean(kind, point.totals, (reading.sum, reading.withheld))
             }
             OwnerLine::Other => owner_mean(kind, point.totals, (point.others.sum?, point.unread)),
@@ -309,7 +378,8 @@ impl PointsRead {
         Self {
             drawn: DrawnReadings {
                 count: drawn,
-                readings: Vec::new(),
+                cells: Vec::new(),
+                parts: Vec::new(),
             },
             read: Vec::new(),
             places: BTreeMap::new(),
@@ -345,8 +415,8 @@ impl PointsRead {
             point.everyone.evidence.merge(&losses)?;
             // What was lost is counted beside each owner's own readings and not in their 32 bits,
             // since a file may count more losses in two seconds than those hold.
-            for reading in self.drawn.row(point.row).iter().flatten() {
-                drawn_evidence(&point.losses, Some(*reading))?;
+            for reading in self.drawn.row(point.row) {
+                drawn_evidence(&point.losses, Some(reading))?;
             }
         }
         self.read.sort_unstable_by_key(|(first, _)| *first);
@@ -388,3 +458,6 @@ fn mean_time(kind: Kind, totals: SpanTotals) -> u64 {
         Kind::Gauge | Kind::Float => totals.seconds,
     }
 }
+
+#[cfg(test)]
+mod tests;
