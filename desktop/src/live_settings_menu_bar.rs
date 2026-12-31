@@ -406,7 +406,7 @@ fn menu_bar_rows(choice: &Choice) -> Vec<AnyElement> {
         row("Text size").of(choice.text_size, |choice, size| choice.text_size = size),
         said(
             "Number color",
-            "By App keeps the menu bar's, since each app has its own.",
+            "A reading colored by App keeps the menu bar's.",
         )
         .of(choice.number_color, |choice, color| {
             choice.number_color = color;

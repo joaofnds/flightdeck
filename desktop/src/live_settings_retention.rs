@@ -375,7 +375,7 @@ impl LiveDashboard {
         } else if self.native.busy() {
             "This cannot change while a recording opens."
         } else if !self.settings_retention_changeable() {
-            "Set for the recording you opened, which Flightdeck never changes."
+            "The opened recording's own setting, which Flightdeck never changes."
         } else if self.settings.retention.stated().seconds() > RetentionUnit::Days.seconds() {
             "Every second for a day, then ten-second averages and peaks. Older readings are \
             deleted for good."

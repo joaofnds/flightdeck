@@ -1390,7 +1390,7 @@ fn retention_refuses_the_period_of_an_opened_recording(cx: &mut TestAppContext) 
             "amount": 1,
             "unit": "Days",
             "changeable": false,
-            "says": "Set for the recording you opened, which Flightdeck never changes.",
+            "says": "The opened recording's own setting, which Flightdeck never changes.",
             "question": null,
             "notice": null,
             "cleanup": null,
