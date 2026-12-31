@@ -65,12 +65,12 @@ impl Kind {
 
     pub(crate) const fn title(self) -> &'static str {
         match self {
-            Self::Processor => "Processor over half busy",
-            Self::Graphics => "Graphics over half busy",
+            Self::Processor => "Processor went over half busy",
+            Self::Graphics => "Graphics went over half busy",
             Self::Memory => "Memory grew by 4 GB",
-            Self::Disk => "Disk over 120 MB/s",
-            Self::Network => "Network over 3 MB/s",
-            Self::Fans => "Fans over 2,500 rpm",
+            Self::Disk => "Disk went over 120 MB/s",
+            Self::Network => "Network went over 3 MB/s",
+            Self::Fans => "Fans went over 2,500 rpm",
             Self::MemoryPressure => "Memory pressure rose",
             Self::HeatPressure => "Heat pressure rose",
         }

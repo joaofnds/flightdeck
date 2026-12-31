@@ -68,6 +68,12 @@ const SENSOR_GRAPHICS: &str = "A sensor on the graphics. macOS names it only by 
 const SENSOR_ELSEWHERE: &str = "A sensor macOS names only by these four characters, without \
                                 saying where it is.";
 
+/// Said of how long the times something came back lasted together, since each goes on under what it
+/// went over.
+pub(crate) const IN_ALL: &str = "How long these times lasted together. One goes on until it has \
+                                 settled for a few minutes, so its average can be lower than \
+                                 what it went over.";
+
 /// What the reading called `name` is, none where its name says it all.
 pub(crate) fn words(name: &str) -> Option<&'static str> {
     let named = WORDS.iter().find(|(word, _)| *word == name);

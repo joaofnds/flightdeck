@@ -29,6 +29,7 @@ use crate::live_purpose::view::Explained;
 use crate::live_repeats::{AppTimes, Kind, KindTimes, Repeats, Time, seconds_in};
 use crate::live_request::app_key_bytes_hex;
 use crate::live_week::Did;
+use crate::live_words::IN_ALL;
 
 pub(crate) const REPEATS_TITLE: &str = "What keeps coming back";
 
@@ -287,7 +288,8 @@ impl LiveDashboard {
         let open = state.open == Some(kind);
         let count = times_text(own.times.len());
         let lasted = length_text(seconds_in(&own.times, &repeats.window));
-        let label = format!("{}, {count}, {lasted} in all", kind.title());
+        let lasted = format!("{lasted} in all");
+        let label = format!("{}, {count}, {lasted}", kind.title());
         let word = kind.word();
         let turn = if open { Icon::Chevron } else { Icon::Later };
         let heading = div()
@@ -317,11 +319,7 @@ impl LiveDashboard {
             )
             .child(div().ml(px(4.0)).text_color(rgb(ink::VALUE)).child(count))
             .child(div().flex_1())
-            .child(
-                div()
-                    .text_color(rgb(ink::LABEL))
-                    .child(format!("{lasted} in all")),
-            );
+            .child(repeats_lasted(kind, lasted.into()));
         let lanes = self.repeats_lanes((repeats, &own.times), LaneOf::Kind(kind), cx);
         let key = self.repeats_key(own, f32::from(width) - 2.0 * MODULE_PADDING, cx);
         let times = open.then(|| self.repeats_times(own, repeats, cx));
@@ -1042,7 +1040,23 @@ fn repeats_apps_heading(did: Did) -> Div {
                 .child(repeats_apps_title(did)),
         )
         .child(number(COUNT_WIDTH, "Times"))
-        .child(number(LENGTH_WIDTH, "In all"))
+        .child(
+            number(LENGTH_WIDTH, "In all")
+                .id(repeats_apps_title(did))
+                .explained_in("In all".into(), Some(IN_ALL)),
+        )
+}
+
+/// How long the times of `kind` lasted together, and what counts as one of them. Memory that grew
+/// lasted from its lowest to its highest, which its name says.
+fn repeats_lasted(kind: Kind, lasted: SharedString) -> impl IntoElement {
+    let says = (kind != Kind::Memory).then_some(IN_ALL);
+    div()
+        .id("repeats-lasted")
+        .debug_selector(move || format!("repeats-lasted:{}", kind.word()))
+        .explained_in(lasted.clone(), says)
+        .text_color(rgb(ink::LABEL))
+        .child(lasted)
 }
 
 /// A row across the module, under a line where another stands over it.

@@ -1,6 +1,7 @@
 //! What the page of what keeps coming back shows, and what a press on it does.
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use gpui::TestAppContext;
 use model::programs::Program;
@@ -25,6 +26,8 @@ use crate::live_repeats::Kind;
 /// A second that starts an hour.
 const FIRST: u64 = 1_796_126_400;
 const MINUTES: u64 = 20;
+/// Longer than the pointer has to rest before a card shows.
+const REST: Duration = Duration::from_millis(600);
 const STEADY_APP: (KeyKind, &[u8]) = (KeyKind::Bundle, STEADY.as_bytes());
 const SURGE_APP: (KeyKind, &[u8]) = (KeyKind::Bundle, SURGE.as_bytes());
 
@@ -169,6 +172,22 @@ fn it_counts_each_time_and_names_the_app_that_did_most(cx: &mut TestAppContext) 
     assert!(board.shows(chip(STEADY_APP)));
     assert!(board.shows(chip(SURGE_APP)));
     assert!(!board.shows("repeats-kind:network"));
+    board.close();
+}
+
+#[gpui::test]
+fn the_length_of_the_times_says_what_it_counts(cx: &mut TestAppContext) {
+    // Goal: a reader who sees a busy time average under half learns that a time goes on until it
+    // has settled.
+    // Method: rest the pointer on the length of the busy processor's times.
+    let mut board = open(cx, "repeats-lasted");
+    let lasted = board.context.debug_bounds("repeats-lasted:processor");
+
+    board.move_to(lasted.unwrap().center());
+    board.context.executor().advance_clock(REST);
+    board.context.run_until_parked();
+
+    assert!(board.shows("purpose:3 min in all"));
     board.close();
 }
 
