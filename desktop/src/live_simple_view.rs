@@ -40,9 +40,15 @@ const PART_HEADING: f32 = 32.0;
 /// The least height a small chart is worth drawing at.
 const MINI_HEIGHT_MIN: f32 = 14.0;
 const ANSWER_PADDING: f32 = 12.0;
-const HEADLINE_SIZE: f32 = 22.0;
-/// The size of a headline too long for its line at the first.
-const HEADLINE_SIZE_LONG: f32 = 18.0;
+/// The sizes of a headline, each for one too long for its line at the size before. One too long at
+/// the last takes two lines.
+const HEADLINE_SIZES: [f32; 3] = [22.0, 18.0, 15.0];
+const HEADLINE_HEIGHT: f32 = 28.0;
+/// The room over a headline of one line. Two lines take of it what they need, so the lines under
+/// them stand where they always do.
+const HEADLINE_TOP: f32 = 9.0;
+const HEADLINE_HEIGHT_TWO: f32 = 34.0;
+const _: () = assert!(HEADLINE_HEIGHT_TWO < HEADLINE_TOP + HEADLINE_HEIGHT);
 /// The widest a headline's letters stand on average, as a share of their size.
 const HEADLINE_GLYPH_SHARE: f32 = 0.53;
 
@@ -288,14 +294,32 @@ impl LiveDashboard {
         let beside = outgrowing.and_then(|outgrowing| self.lasting_beside(module, outgrowing, cx));
         let (taken, beside) = beside.unzip();
         let taken = taken.unwrap_or(0.0);
-        let letters = spoken.headline.chars().count().to_f32().unwrap_or(f32::MAX);
         let room = f32::from(module.width) - 2.0 * ANSWER_PADDING - taken;
-        let headline_size = if letters * HEADLINE_SIZE * HEADLINE_GLYPH_SHARE <= room {
-            HEADLINE_SIZE
-        } else {
-            HEADLINE_SIZE_LONG
-        };
         let selector = format!("simple-headline:{}", spoken.headline);
+        let headline = div()
+            .id("simple-headline")
+            .debug_selector(move || selector)
+            .role(gpui::Role::Heading)
+            .aria_label(spoken.headline.clone())
+            .font_weight(gpui::FontWeight::SEMIBOLD);
+        let headline = if let Some(size) = headline_size(&spoken.headline, room) {
+            headline
+                .mt(px(HEADLINE_TOP))
+                .h(px(HEADLINE_HEIGHT))
+                .line_height(px(HEADLINE_HEIGHT))
+                .truncate()
+                .text_size(px(size))
+        } else {
+            let [.., size] = HEADLINE_SIZES;
+            headline
+                .mt(px(HEADLINE_TOP + HEADLINE_HEIGHT - HEADLINE_HEIGHT_TWO))
+                .h(px(HEADLINE_HEIGHT_TWO))
+                .line_height(px(HEADLINE_HEIGHT_TWO / 2.0))
+                .overflow_hidden()
+                .line_clamp(2)
+                .text_ellipsis()
+                .text_size(px(size))
+        };
         let line = |sentences: &Vec<String>| {
             whole_parts(20.0)
                 .gap_x(px(4.0))
@@ -306,20 +330,7 @@ impl LiveDashboard {
             .size_full()
             .pl(px(ANSWER_PADDING))
             .pr(px(ANSWER_PADDING + taken))
-            .pt(px(9.0))
-            .child(
-                div()
-                    .id("simple-headline")
-                    .debug_selector(move || selector)
-                    .role(gpui::Role::Heading)
-                    .aria_label(spoken.headline.clone())
-                    .h(px(28.0))
-                    .line_height(px(28.0))
-                    .truncate()
-                    .text_size(px(headline_size))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(spoken.headline.clone()),
-            )
+            .child(headline.child(spoken.headline.clone()))
             .child(
                 div()
                     .pt(px(5.0))
@@ -590,6 +601,14 @@ impl LiveDashboard {
     }
 }
 
+/// The largest size at which `headline` fits a line of `room`, none where it needs a second line.
+fn headline_size(headline: &str, room: f32) -> Option<f32> {
+    let letters = headline.chars().count().to_f32().unwrap_or(f32::MAX);
+    HEADLINE_SIZES
+        .into_iter()
+        .find(|size| letters * size * HEADLINE_GLYPH_SHARE <= room)
+}
+
 /// The name of a part and its reading, over its small chart, with a mark where it is `alarmed`.
 fn simple_part_heading(
     (name, alarmed): (&'static str, bool),
@@ -635,3 +654,7 @@ fn simple_part_heading(
                 .child(reading),
         )
 }
+
+#[cfg(test)]
+#[path = "live_simple_view_tests.rs"]
+mod tests;
