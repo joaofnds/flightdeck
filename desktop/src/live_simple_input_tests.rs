@@ -588,7 +588,7 @@ fn the_temperature_counts_the_seconds_the_fans_were_fast(cx: &mut TestAppContext
     board.context.run_until_parked();
 
     assert_eq!(
-        board.spoken().lines[0][1],
+        board.spoken().lines[0][0],
         "The fans were fast for 2 seconds of that time."
     );
     board.close();

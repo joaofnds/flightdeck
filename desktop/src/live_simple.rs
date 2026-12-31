@@ -716,7 +716,8 @@ fn beside_mean(part: Part, readings: &Readings, whole: &Heard, subject: &str) ->
 }
 
 /// The highest point of `line`, which `subject` read, in words, none where the range is too short
-/// to have one apart. `busiest` is what its highest stretch is called.
+/// to have one apart or the point reads as the average does. `busiest` is what its highest stretch
+/// is called.
 fn highest(
     (line, format): (&Heard, Format),
     when: &When,
@@ -728,6 +729,10 @@ fn highest(
         return None;
     }
     let value = format.reading(Some(highest.value));
+    // A line this steady stands no higher there than the average the words give beside it.
+    if value == format.reading(line.value) {
+        return None;
+    }
     if highest.seconds == 1 {
         let time = at_time(highest.second, when, "at");
         return Some(format!("{subject} reached {value} {time}"));

@@ -391,6 +391,27 @@ mod by_app {
     }
 
     #[test]
+    fn a_highest_point_that_reads_as_the_average_is_left_out() {
+        // Goal: no sentence repeats the reading just given, as "41 GB on average. It averaged
+        // 41 GB in its fullest minute" does. Method: a point that rounds to the average, then one
+        // that does not, and the temperature, which leads with its highest.
+        let lines = |value| {
+            let mut lines = stack(&[("node", 6.0)], 0.0, 41.1);
+            lines.last_mut().unwrap().facts.highest = Some(highest(value, 60));
+            spoken(Part::Memory, &readings(lines)).lines[1].len()
+        };
+        let mut processor = heard("Processor", 60.1);
+        processor.facts.highest = Some(highest(60.3, 60));
+
+        assert_eq!(lines(41.4), 1);
+        assert_eq!(lines(41.6), 2);
+        assert_eq!(
+            spoken(Part::Temperature, &readings(vec![processor])).headline,
+            "The processor averaged 60 °C in the last 30 minutes"
+        );
+    }
+
+    #[test]
     fn a_highest_point_of_another_day_says_which() {
         // Goal: "at 12:00" of a long range is not taken for today's. Method: two days before.
         let second = super::LAST - 2 * 86_400;
