@@ -148,7 +148,8 @@ fn process(values: [i64; PROCESS_READINGS]) -> SecondProcess {
 }
 
 /// Four minutes from `FIRST`, whose second Steady spent on one of two cores and writing 200 MB/s,
-/// whose third nobody recorded and whose last lacks ten seconds.
+/// with ten seconds of critical memory and heat, whose third nobody recorded and whose last lacks
+/// ten seconds.
 fn recorded(label: &str) -> std::path::PathBuf {
     let path = recording_path(label);
     let recording = Recording::open(&path).unwrap();
@@ -160,7 +161,14 @@ fn recorded(label: &str) -> std::path::PathBuf {
         second.tick.continuous_ns = (tick + 1) * 1_000_000_000;
         second.tick.awake_ns = second.tick.continuous_ns;
         let speed = if tick == 90 { 5_600.0 } else { 1_200.0 };
+        let level = if (90..100).contains(&tick) { 2.0 } else { 0.0 };
+        second
+            .machine
+            .push(files_value("memory_pressure", 0, level));
         second.machine.push(files_value("fan_rpm", 0, speed));
+        second
+            .machine
+            .push(files_value("thermal_pressure", 0, level));
         let busy = (60..120).contains(&tick);
         let mut values = [0; PROCESS_READINGS];
         values[USER_NS] = if busy { 1_000_000_000 } else { 1_000_000 };
@@ -212,6 +220,24 @@ fn a_week_keeps_how_far_the_fans_went_within_a_minute() {
     let highs = week.lines().fans.highs;
     let first = FIRST + 60;
     assert_eq!(highs[1], LineStretch::whole(first..first + 1, 5_600.0));
+}
+
+#[test]
+fn a_minute_is_in_the_worst_state_of_its_seconds() {
+    // Goal: ten seconds of critical pressure are told as critical, and never as the mean of the
+    // minute around them, which is no state. Method: have the memory and the heat so within one
+    // minute.
+    let path = recorded("week-states");
+    let mut week = Week::default();
+
+    read(&mut week, &path, FIRST + 250);
+
+    let states = |read: fn(&Hour) -> &Minutes| {
+        let states = week.line_of_states(read).into_iter();
+        states.map(|state| state.value).collect::<Vec<_>>()
+    };
+    assert_eq!(states(|hour| &hour.memory_pressure), [0.0, 2.0, 0.0]);
+    assert_eq!(states(|hour| &hour.heat_pressure), [0.0, 2.0, 0.0]);
 }
 
 #[test]

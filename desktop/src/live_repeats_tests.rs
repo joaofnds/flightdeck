@@ -147,7 +147,7 @@ fn what_macos_called_pressure_is_told_in_its_word() {
     // Goal: the reader gets macOS's own verdict. Method: a minute at warning.
     let mut made = rested(0..DAY);
     made.whole(|hour| &mut hour.memory_pressure, 0..DAY, 0.0);
-    made.whole(|hour| &mut hour.memory_pressure, 90..91, 0.4);
+    made.whole(|hour| &mut hour.memory_pressure, 90..91, 1.0);
 
     let repeats = Found::of(&made.week()).within(minutes(0..DAY));
 

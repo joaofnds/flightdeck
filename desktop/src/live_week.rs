@@ -115,6 +115,7 @@ pub(crate) struct Hour {
     pub(crate) sent: Minutes,
     pub(crate) fans: Minutes,
     pub(crate) heat: Minutes,
+    /// The worst verdict of macOS in each minute.
     pub(crate) memory_pressure: Minutes,
     pub(crate) heat_pressure: Minutes,
     /// What all Apps hold together, which can pass what the Mac has.
@@ -158,7 +159,7 @@ impl Hour {
     }
 
     /// Each reading of the whole Mac, with what one of its unit is in the recording.
-    fn whole(&mut self) -> [(Line, f64, &mut Minutes); 12] {
+    fn whole(&mut self) -> [(Line, f64, &mut Minutes); 10] {
         [
             (Line::CpuBusy, 1.0, &mut self.processor),
             (Line::GpuActive, 1.0, &mut self.graphics),
@@ -169,18 +170,19 @@ impl Hour {
             (Line::NetworkSent, MEGABYTE, &mut self.sent),
             (Line::FanMean, 1.0, &mut self.fans),
             (Line::CpuCelsius, 1.0, &mut self.heat),
-            (Line::MemoryPressure, 1.0, &mut self.memory_pressure),
-            (Line::ThermalPressure, 1.0, &mut self.heat_pressure),
             (Line::LogicalCpus, 1.0, &mut self.cores),
         ]
     }
 
-    /// The highest seconds in the same way, of the readings What happened says the height of.
-    fn whole_highest(&mut self) -> [(Line, f64, &mut Minutes); 3] {
+    /// The highest seconds in the same way, of the readings What happened says the height of and of
+    /// the verdicts of macOS, whose mean is none.
+    fn whole_highest(&mut self) -> [(Line, f64, &mut Minutes); 5] {
         [
             (Line::MemoryUsed, GIBIBYTE, &mut self.memory_highest),
             (Line::FanMean, 1.0, &mut self.fans_highest),
             (Line::CpuCelsius, 1.0, &mut self.heat_highest),
+            (Line::MemoryPressure, 1.0, &mut self.memory_pressure),
+            (Line::ThermalPressure, 1.0, &mut self.heat_pressure),
         ]
     }
 
@@ -454,7 +456,10 @@ fn hours_read(
         let settled = end >= hour + HOUR + SETTLED_SECONDS;
         read.insert(hour, Hour::empty(settled));
     }
-    let lines = Hour::empty(false).whole().map(|(line, _, _)| line);
+    let mut hour = Hour::empty(false);
+    let mut lines = BTreeSet::from(hour.whole().map(|(line, _, _)| line));
+    lines.extend(hour.whole_highest().map(|(line, _, _)| line));
+    let lines: Vec<Line> = lines.into_iter().collect();
     let measures = Did::ALL.map(|did| measure_index(did.measure()));
     let mut points = Points::with_apps(&lines, &measures);
     reader.read_at(

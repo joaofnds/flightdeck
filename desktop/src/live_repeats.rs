@@ -4,8 +4,6 @@
 use std::collections::BTreeMap;
 use std::ops::Range;
 
-use num_traits::ToPrimitive;
-
 use crate::charts::facts::{LineStretch, seconds_f32};
 use crate::charts::states::StateRow;
 use crate::live_board_format::Format;
@@ -389,8 +387,8 @@ fn usual_and_most(reads: &[LineStretch], seconds: &Range<u64>, format: Format) -
 
 /// The worst state `reads` put the row `verdict` in over `seconds`, in macOS's own word.
 fn worst(reads: &[LineStretch], seconds: &Range<u64>, verdict: StateRow) -> String {
-    let worst = highest(reads, seconds).and_then(|worst| worst.value.ceil().to_u8());
-    let shown = verdict.shown(worst.map(f32::from));
+    let worst = highest(reads, seconds).map(|worst| worst.value);
+    let shown = verdict.shown(worst);
     shown.map_or_else(String::new, |(word, _)| {
         format!("Rose to {}", word.to_lowercase())
     })
