@@ -476,7 +476,10 @@ fn of_no_app(
     }];
     if let Some(leader) = leader {
         let led = percent(share(leader.value.unwrap_or(0.0), value));
-        owners.push(format!("{} used the most of any app, {led}.", leader.name));
+        owners.push(format!(
+            "{} used the most of any app, {led} of it.",
+            leader.name
+        ));
         owners.extend(of_program(part, readings));
     }
     if part == Part::Power {

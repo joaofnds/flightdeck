@@ -263,7 +263,7 @@ mod by_app {
                 &[
                     &[
                         "75% of it belongs to no app.",
-                        "node used the most of any app, 20%.",
+                        "node used the most of any app, 20% of it.",
                         "macOS measures the whole Mac, but gives apps only the power their own \
                          work used.",
                     ],
