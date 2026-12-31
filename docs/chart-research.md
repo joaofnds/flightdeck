@@ -753,7 +753,7 @@ things follow, the last two by inference:
    - A chart whose readings raise its value axis has all of its pictures drawn again, and eases to
      the new limit over a quarter of a second.
    - Someone who asks macOS for less motion gets charts that stand at the newest second read, and
-     step.
+     step. Over a range long enough that a pixel stands for several seconds, they step by a pixel.
 
 5. **Many charts share one board.** The owner approved a prototype of it on 2026-12-22
    ("approved"), after asking for "something that feels like a well-built Datadog dashboard".

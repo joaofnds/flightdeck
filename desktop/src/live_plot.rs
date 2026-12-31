@@ -155,7 +155,8 @@ pub(crate) struct Begin {
 pub(crate) enum Motion {
     /// They stand where they are.
     Stands,
-    /// They stand at the newest second read, for a user who asks for no motion.
+    /// They stand at the newest second read, for a user who asks for no motion, and where a pixel
+    /// stands for several seconds, at the last that moved them by one.
     Steps,
     /// They glide with the clock.
     Glides,
@@ -181,7 +182,7 @@ struct Edge {
 enum Edging {
     Moves(Course),
     Stands(f64),
-    /// It stands until the next frame, at the newest second read.
+    /// It stands until the next frame, as `Motion::Steps` says.
     Steps(f64),
 }
 
