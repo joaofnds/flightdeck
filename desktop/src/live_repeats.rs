@@ -76,6 +76,26 @@ impl Kind {
         }
     }
 
+    /// What a reader is told never happened, after how seldom it did not (`Self::by_minute`).
+    pub(crate) const fn never(self) -> &'static str {
+        match self {
+            Self::Processor => "processor over half busy",
+            Self::Graphics => "graphics over half busy",
+            Self::Memory => "memory up by 4 GB",
+            Self::Disk => "disk over 120 MB/s",
+            Self::Network => "network over 3 MB/s",
+            Self::Fans => "fans over 2,500 rpm",
+            Self::MemoryPressure => "memory pressure up",
+            Self::HeatPressure => "heat pressure up",
+        }
+    }
+
+    /// Whether what each minute read on average tells of it, so that seconds of it alone may go
+    /// untold. One second of pressure tells of it.
+    pub(crate) const fn by_minute(self) -> bool {
+        !matches!(self, Self::MemoryPressure | Self::HeatPressure)
+    }
+
     /// The word a command names it by.
     pub(crate) const fn word(self) -> &'static str {
         match self {

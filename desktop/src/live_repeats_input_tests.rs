@@ -192,6 +192,20 @@ fn the_length_of_the_times_says_what_it_counts(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn what_never_came_back_is_told_apart_from_what_only_seconds_of_it_would(cx: &mut TestAppContext) {
+    // Goal: the page never denies a burst that a graph shows, since it counts by the minute.
+    // Method: read what it says never happened on a Mac whose processor and disk were busy.
+    let mut board = open(cx, "repeats-never");
+
+    assert!(board.shows(
+        "repeats-never:Never for a whole minute: graphics over half busy, memory up by 4 GB, \
+         network over 3 MB/s, fans over 2,500 rpm"
+    ));
+    assert!(board.shows("repeats-never:Never: memory pressure up, heat pressure up"));
+    board.close();
+}
+
+#[gpui::test]
 fn two_apps_of_one_name_each_have_a_button(cx: &mut TestAppContext) {
     // Goal: macOS tells VoiceOver of both, though it drops the second of two that answer to one
     // identity. Method: a bundle and a program outside any bundle, both named steady.

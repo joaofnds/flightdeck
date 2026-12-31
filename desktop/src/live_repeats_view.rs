@@ -29,7 +29,7 @@ use crate::live_purpose::view::Explained;
 use crate::live_repeats::{AppTimes, Kind, KindTimes, Repeats, Time, seconds_in};
 use crate::live_request::app_key_bytes_hex;
 use crate::live_week::Did;
-use crate::live_words::IN_ALL;
+use crate::live_words::{IN_ALL, IN_ALL_PRESSURE};
 
 pub(crate) const REPEATS_TITLE: &str = "What keeps coming back";
 
@@ -269,10 +269,13 @@ impl LiveDashboard {
             rows.push(self.repeats_kind((repeats, kind), width, cx));
         }
         if !never.is_empty() {
-            let titles: Vec<&str> = never.iter().map(|kind| kind.kind.title()).collect();
+            let kinds: Vec<Kind> = never.iter().map(|own| own.kind).collect();
+            let said = repeats_never(&kinds).into_iter().map(|said| {
+                let selector = format!("repeats-never:{said}");
+                div().debug_selector(move || selector).child(said)
+            });
             let row = repeats_row(false).text_color(rgb(ink::LABEL));
-            let said = format!("Not once: {}", titles.join(", "));
-            rows.push(row.child(said).into_any_element());
+            rows.push(row.children(said).into_any_element());
         }
         rows
     }
@@ -1019,6 +1022,18 @@ fn repeats_apps_title(did: Did) -> &'static str {
     }
 }
 
+/// What the page says of the `kinds` that never came back. The graphs may still show seconds of
+/// what is told by the minute.
+fn repeats_never(kinds: &[Kind]) -> Vec<String> {
+    let said = |by_minute: bool, seldom: &str| {
+        let kinds = kinds.iter().filter(|kind| kind.by_minute() == by_minute);
+        let named: Vec<&str> = kinds.map(|kind| kind.never()).collect();
+        (!named.is_empty()).then(|| format!("{seldom}: {}", named.join(", ")))
+    };
+    let said = [said(true, "Never for a whole minute"), said(false, "Never")];
+    said.into_iter().flatten().collect()
+}
+
 fn repeats_apps_heading(did: Did) -> Div {
     let number = |width: f32, title: &'static str| {
         fixed(width)
@@ -1050,7 +1065,11 @@ fn repeats_apps_heading(did: Did) -> Div {
 /// How long the times of `kind` lasted together, and what counts as one of them. Memory that grew
 /// lasted from its lowest to its highest, which its name says.
 fn repeats_lasted(kind: Kind, lasted: SharedString) -> impl IntoElement {
-    let says = (kind != Kind::Memory).then_some(IN_ALL);
+    let says = match kind {
+        Kind::Memory => None,
+        kind if kind.by_minute() => Some(IN_ALL),
+        _ => Some(IN_ALL_PRESSURE),
+    };
     div()
         .id("repeats-lasted")
         .debug_selector(move || format!("repeats-lasted:{}", kind.word()))
