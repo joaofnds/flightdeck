@@ -82,8 +82,9 @@ pub(super) struct OpenDecoded {
 /// each row is grouped once for all of them.
 #[derive(Default)]
 pub(super) struct Grouped {
-    /// The most recently used last.
-    owners: Vec<Arc<FileOwners>>,
+    /// The most recently used last, each with the bytes it takes, since adding them up goes through
+    /// every name and each read trims once for each of its rankings.
+    owners: Vec<(Arc<FileOwners>, usize)>,
     /// The processes the file named when a read last grouped its rows, and how many times it had
     /// said what started one.
     processes: usize,
@@ -105,7 +106,7 @@ impl Grouped {
         }
         let grouped = |starter: &FileStarter| usize_from_u32(starter.process) < self.processes;
         if tables.starters[self.starters..].iter().any(grouped) {
-            self.owners.retain(|owners| !owners.asks_starters());
+            self.owners.retain(|(owners, _)| !owners.asks_starters());
         }
         self.processes = tables.processes.len();
         self.starters = tables.starters.len();
@@ -115,19 +116,21 @@ impl Grouped {
     /// read grouped them alike.
     pub(super) fn take(&mut self, ranking: Ranking<'_>, ticks: usize) -> Option<Arc<FileOwners>> {
         let mut owners = self.owners.iter();
-        let kept = owners.position(|owners| owners.reads_on(ranking))?;
-        Some(self.owners.remove(kept)).filter(|owners| owners.tick_count() <= ticks)
+        let kept = owners.position(|(owners, _)| owners.reads_on(ranking))?;
+        let (owners, _) = self.owners.remove(kept);
+        (owners.tick_count() <= ticks).then_some(owners)
     }
 
     pub(super) fn keep(&mut self, owners: Arc<FileOwners>) {
-        self.owners.push(owners);
+        let bytes = owners.kept_bytes();
+        self.owners.push((owners, bytes));
     }
 
     /// Lets go of the ones used longest ago until the others take no more than `bytes`.
     pub(super) fn trim(&mut self, bytes: usize) {
         let mut left = bytes;
         let newest = self.owners.iter().rev();
-        let kept = newest.take_while(|owners| charge(&mut left, owners.kept_bytes()).is_ok());
+        let kept = newest.take_while(|(_, bytes)| charge(&mut left, *bytes).is_ok());
         let past = self.owners.len().strict_sub(kept.count());
         self.owners.drain(..past);
     }
