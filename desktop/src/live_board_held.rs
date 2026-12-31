@@ -46,7 +46,7 @@ impl ApartReading {
             let newest = line.values.len().checked_sub(1)?;
             Some(Self {
                 value: line.values[newest],
-                partial: line.loss(newest).is_some(),
+                partial: line.partial_at(newest),
                 absent: line.absent_at(newest),
             })
         });

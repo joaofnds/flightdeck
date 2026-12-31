@@ -106,12 +106,7 @@ fn a_mean_or_a_sum_of_some_parts_is_never_called_the_highest_reading() {
     let mut combined = panel(&[(140, 90.0)]);
     combined.lines[0].combined = Some((FIRST..=NEWEST).map(|second| second == 145).collect());
     let mut partial = panel(&[(140, 90.0)]);
-    let lost = recording_files::read::Evidence {
-        measured: 1,
-        missing: 1,
-        ..Default::default()
-    };
-    partial.lines[0].losses.push((25, lost));
+    partial.lines[0].partial.push(25);
 
     for panel in [&combined, &partial] {
         let read = span_read((panel, 0), WIDTH, (NEWEST, 140)).unwrap();

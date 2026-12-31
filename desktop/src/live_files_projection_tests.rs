@@ -424,12 +424,7 @@ fn a_pressure_loss_follows_its_minute_past_a_leading_gap() {
 
     let line = &panel.lines[0];
     assert_eq!(line.values[..3], [None, Some(2.0), None]);
-    let evidence = recording_files::read::Evidence {
-        measured: 1,
-        missing: 1,
-        ..Default::default()
-    };
-    assert_eq!(line.losses, [(1, evidence)]);
+    assert_eq!(line.partial, [1]);
 }
 
 #[test]

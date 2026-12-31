@@ -331,7 +331,7 @@ impl<'drawn> StackObservations<'drawn> {
         if !self.process_alone {
             return Vec::new();
         }
-        let lost = |index| line.loss(index).is_some();
+        let lost = |index| line.partial_at(index);
         let mut absent = absent_points(&line.values, lost);
         absent.retain(|index| self.points[*index].owners.is_some());
         absent

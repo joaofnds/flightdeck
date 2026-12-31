@@ -660,7 +660,7 @@ impl LiveDashboard {
         let newest = now.and_then(|now| Some((now, now.values.len().checked_sub(1)?)));
         newest.map_or_else(
             || self.chart_line_shown(panel, line, index),
-            |(now, newest)| (now.values[newest], now.loss(newest).is_some()),
+            |(now, newest)| (now.values[newest], now.partial_at(newest)),
         )
     }
 
@@ -961,7 +961,7 @@ fn chart_summaries(panel: &Panel, view: Option<TimeWindow>) -> Vec<SampleSummary
             for (index, value) in values.enumerate() {
                 let on_plot = chart_summaries_on_plot(panel, index);
                 let value = value.filter(|value| on_plot && value.is_finite());
-                let incomplete = line.loss(index).is_some();
+                let incomplete = line.partial_at(index);
                 if on_plot {
                     total += 1;
                 }
@@ -1164,12 +1164,7 @@ mod tests {
         // Goal: a zero from only some contributors is distinguishable from measured inactivity.
         // Method: inspect a line with a measured zero and a refused contribution at one tick.
         let mut panel = clocked_panel(1000, &[Some(0.0)]);
-        let partial = recording_files::read::Evidence {
-            measured: 1,
-            refused: 1,
-            ..Default::default()
-        };
-        panel.lines[0].losses.push((0, partial));
+        panel.lines[0].partial.push(0);
 
         let summaries = chart_summaries(&panel, panel.window);
         let cells = chart_data_cells(
@@ -1192,17 +1187,12 @@ mod tests {
         // it is not known to have done nothing.
         // Method: three Apps, one of them at zero and one never read, with one second that lost a
         // process.
-        let lost = recording_files::read::Evidence {
-            measured: 1,
-            refused: 1,
-            ..Default::default()
-        };
         let mut panel = clocked_panel(1000, &[Some(10.0), Some(30.0)]);
         let line = |name: &str, values: [Option<f32>; 2]| {
             let mut line = panel.lines[0].clone();
             line.name = name.into();
             line.values = values.to_vec();
-            line.losses.push((1, lost));
+            line.partial.push(1);
             line
         };
         let lines = vec![
@@ -1322,12 +1312,7 @@ mod tests {
         // Goal: the maximum reports its own coverage even when the mean includes subtotals.
         // Method: inspect a partial zero followed by a fully measured 20% and a gap.
         let mut panel = clocked_panel(1000, &[Some(0.0), Some(20.0), None]);
-        let partial = recording_files::read::Evidence {
-            measured: 1,
-            dropped: 1,
-            ..Default::default()
-        };
-        panel.lines[0].losses.push((0, partial));
+        panel.lines[0].partial.push(0);
 
         let summaries = chart_summaries(&panel, panel.window);
         let cells = chart_data_cells(

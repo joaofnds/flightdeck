@@ -660,7 +660,7 @@ fn chart_line_incomplete(panel: &Panel, line: usize, index: Option<usize>) -> bo
     let (Some(line), Some(index)) = (panel.lines.get(line), index) else {
         return false;
     };
-    line.loss(index).is_some()
+    line.partial_at(index)
 }
 
 fn chart_line_value(panel: &Panel, line: usize, index: Option<usize>) -> Option<f32> {

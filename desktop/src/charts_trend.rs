@@ -54,7 +54,7 @@ pub(crate) fn span_read(
         if combined.is_some_and(|combined| combined.get(index) == Some(&true)) {
             exact = false;
         }
-        if line.loss(index).is_some() {
+        if line.partial_at(index) {
             exact = false;
         }
         let Some(value) = line.values.get(index).copied().flatten() else {

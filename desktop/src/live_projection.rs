@@ -6,7 +6,7 @@ use num_traits::ToPrimitive;
 use recording_files::read::Evidence;
 
 use crate::charts::board::BoardForm;
-use crate::data::{Line, LineExtremes, LineReach, Panel, Peak};
+use crate::data::{Line, LineExtremes, LineReach, Panel, Peak, narrow_mark};
 use crate::live_inventory::PerformanceLevel;
 
 #[path = "live_files_projection.rs"]
@@ -280,7 +280,7 @@ fn panel_lines<O: Observations + ?Sized>(specification: &Specification, points: 
     let mut lines = Vec::with_capacity(specification.lines.len());
     for reading in &specification.lines {
         let mut values = Vec::with_capacity(points.count());
-        let mut losses = Vec::new();
+        let mut partial = Vec::new();
         let mut measured = Vec::with_capacity(points.count());
         let source = points.source(reading);
         for index in 0..points.count() {
@@ -288,10 +288,10 @@ fn panel_lines<O: Observations + ?Sized>(specification: &Specification, points: 
             measured.push(evidence.measured);
             if evidence.incomplete() {
                 // A loss that lasts marks every point after it too.
-                if losses.is_empty() {
-                    losses.reserve(points.count() - index);
+                if partial.is_empty() {
+                    partial.reserve(points.count() - index);
                 }
-                losses.push((index, evidence));
+                partial.push(narrow_mark(index));
             }
             values.push(value.map(|value| value / reading.divisor));
         }
@@ -304,7 +304,7 @@ fn panel_lines<O: Observations + ?Sized>(specification: &Specification, points: 
             negative: Some(reading.negative),
             fill: reading.fill,
             extremes: panel_extremes(specification, reading, points),
-            losses,
+            partial,
             scant: scant(&measured),
             idle: Vec::new(),
             absent: Vec::new(),
@@ -430,22 +430,17 @@ fn timeline_cells_fill(
 ) {
     let mut values = vec![None; cells.count];
     let mut reaches = vec![None; cells.count];
-    let mut losses = (!line.losses.is_empty()).then(|| vec![None; cells.count]);
+    let mut partial = vec![false; cells.count];
     for &(index, cell) in &cells.readings {
         let (value, named) = state(line, index);
         values[cell] = value;
         reaches[cell] = named;
-        if let Some(losses) = &mut losses {
-            losses[cell] = line.loss(index).copied();
-        }
+        partial[cell] = line.partial_at(index);
     }
 
-    if let Some(losses) = losses {
-        let losses = losses.into_iter().enumerate();
-        line.losses = losses
-            .filter_map(|(cell, loss)| Some((cell, loss?)))
-            .collect();
-    }
+    let cells = partial.iter().enumerate();
+    let partial = cells.filter(|(_, partial)| **partial);
+    line.partial = partial.map(|(cell, _)| narrow_mark(cell)).collect();
     line.values = values;
     line.extremes = Some(reaches);
 }

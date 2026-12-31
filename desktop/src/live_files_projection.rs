@@ -533,15 +533,11 @@ fn files_panels_empty(
 /// Only ticks without a measured mean can be idle. Keep their chart-local
 /// indices so that cropping a recording leaves the marks beside their ticks.
 fn files_panels_idle(line: &mut crate::data::Line, source: Line, drawn: &FilesPoints<'_>) {
-    const _: () = assert!(crate::data::LIVE_SAMPLE_LIMIT <= 1 << u16::BITS);
-    for &(index, _) in &line.losses {
-        if drawn.points.idle_at(drawn.first + index, source) {
-            let Ok(index) = u16::try_from(index) else {
-                unreachable!("an idle point lies within the chart");
-            };
-            line.idle.push(index);
-        }
-    }
+    let idle = |mark: &&u16| {
+        let index = drawn.first + usize::from(**mark);
+        drawn.points.idle_at(index, source)
+    };
+    line.idle = line.partial.iter().filter(idle).copied().collect();
 }
 
 /// The point of the charts drawn of `points` over wall seconds `seconds` that shows wall second

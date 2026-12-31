@@ -174,9 +174,10 @@ pub struct Line {
     /// one reading, and `None` leaves each value standing for itself alone.
     #[serde(skip)]
     pub extremes: Option<LineExtremes>,
-    /// Points with incomplete evidence, in index order. Complete lines allocate nothing here.
+    /// The points some of whose readings were lost, in index order, with or without a value. Over
+    /// a day most points of most Apps are, so a line keeps as little of each as it can.
     #[serde(skip)]
-    pub losses: Vec<(usize, recording_files::read::Evidence)>,
+    pub partial: Vec<u16>,
     /// Points that hold under half as many readings as the line's fullest, in index order, as
     /// beside a gap.
     #[serde(skip)]
@@ -221,14 +222,11 @@ impl Line {
             kept.filter(|line| line.iter().any(Option::is_some))
         };
         let combined = self.combined.as_ref().map(|line| &line[places.clone()]);
-        let idle = marks_within(&self.idle, places, |&mark| usize::from(mark));
-        let idle = idle.iter().map(|&mark| {
-            let Ok(mark) = u16::try_from(usize::from(mark) - places.start) else {
-                unreachable!("a mark moved toward the start still fits");
-            };
-            mark
-        });
-        let losses = marks_within(&self.losses, places, |&(index, _)| index);
+        let narrow_marks = |marks: &[u16]| -> Vec<u16> {
+            let kept = marks_within(marks, places, |&mark| usize::from(mark));
+            let moved = kept.iter().map(|&mark| usize::from(mark) - places.start);
+            moved.map(narrow_mark).collect()
+        };
         Self {
             name: self.name.clone(),
             legend_id: self.legend_id.clone(),
@@ -238,12 +236,9 @@ impl Line {
             negative: self.negative,
             fill: self.fill,
             extremes: extremes(&self.extremes),
-            losses: losses
-                .iter()
-                .map(|(index, evidence)| (index - places.start, *evidence))
-                .collect(),
+            partial: narrow_marks(&self.partial),
             scant: marks(&self.scant),
-            idle: idle.collect(),
+            idle: narrow_marks(&self.idle),
             absent: marks(&self.absent),
             unread: marks(&self.unread),
             combined: combined.filter(|line| line.contains(&true)).map(Into::into),
@@ -270,16 +265,19 @@ impl Line {
         !self.unread.is_empty() && self.values.iter().all(Option::is_none)
     }
 
-    /// Evidence for a point that lost observations, including a point with no value.
-    pub fn loss(&self, index: usize) -> Option<&recording_files::read::Evidence> {
-        let Ok(at) = self
-            .losses
-            .binary_search_by_key(&index, |(place, _)| *place)
-        else {
-            return None;
-        };
-        Some(&self.losses[at].1)
+    /// Whether some of the readings behind the point at `index` were lost.
+    pub fn partial_at(&self, index: usize) -> bool {
+        u16::try_from(index).is_ok_and(|index| self.partial.binary_search(&index).is_ok())
     }
+}
+
+/// The mark of the point at `index` of a chart.
+pub fn narrow_mark(index: usize) -> u16 {
+    const _: () = assert!(LIVE_SAMPLE_LIMIT <= 1 << u16::BITS);
+    let Ok(mark) = u16::try_from(index) else {
+        unreachable!("a chart draws at most LIVE_SAMPLE_LIMIT points");
+    };
+    mark
 }
 
 /// Those of `marks` that mark a point of `places`, where `point` gives each one's and they run in
