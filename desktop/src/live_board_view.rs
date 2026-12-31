@@ -582,17 +582,44 @@ impl LiveDashboard {
         index: Option<usize>,
     ) -> Option<f32> {
         if self.board_averages() {
-            let mut shown = self.panels.iter();
-            return match shown.find(|shown| std::ptr::eq(Rc::as_ptr(shown), panel)) {
-                Some(shown) => self.panel_means.borrow_mut().mean(shown, line),
-                None => line_mean(panel, line),
-            };
+            return self.board_average(panel, line);
         }
         let name = &panel.lines.get(line)?.name;
         match self.files_board_now(&panel.id, name) {
             Some(now) => now.values.last().copied().flatten(),
             None => self.chart_line_shown(panel, line, index).0,
         }
+    }
+
+    /// What `line` of `panel` comes to over the range. The whole Mac and the Apps count what the
+    /// range cuts at its ends too, as Where it went and the list of Apps do, which the chart does
+    /// not draw.
+    fn board_average(&self, panel: &Panel, line: usize) -> Option<f32> {
+        let ranged = panel.lines.get(line)?.machine;
+        let ranged = ranged.and_then(|(source, divisor)| {
+            let ranged = self.files_board_line_range(source)?;
+            (ranged.mean / f64::from(divisor)).to_f32()
+        });
+        let drawn = || {
+            let mut shown = self.panels.iter();
+            match shown.find(|shown| std::ptr::eq(Rc::as_ptr(shown), panel)) {
+                Some(shown) => self.panel_means.borrow_mut().mean(shown, line),
+                None => line_mean(panel, line),
+            }
+        };
+        ranged
+            .or_else(|| self.board_app_ranged(&panel.id, line))
+            .or_else(drawn)
+    }
+
+    /// What the App of line `line` of the board's chart `id` used over the range, as the table says
+    /// it, none where the line is of no single App or the table does not list it.
+    fn board_app_ranged(&self, id: &str, line: usize) -> Option<f32> {
+        let part = Part::ALL.into_iter().find(|part| part.chart() == id)?;
+        let app = self.board_app_at(id, line)?;
+        let mut apps = self.files_board_apps_range()?.apps.iter();
+        let listed = apps.find(|listed| listed.key == *app)?;
+        part.column()?.graphed(listed)?.to_f32()
     }
 
     /// Whether `line` of `panel` has no reading where `board_value` looks because the process it

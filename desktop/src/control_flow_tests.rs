@@ -277,6 +277,11 @@ fn a_warning_of_macos_just_before_the_mac_slept_is_told() {
 /// Mac of two cores. Alpha used most of one in five seconds at each end and nothing between, and
 /// `busy` percent of the other worked throughout.
 fn page_with_alpha_at_the_ends(name: &str, busy: u8) -> Value {
+    result(&mut pages_with_alpha_at_the_ends(name, busy), "page")
+}
+
+/// The pages that show it.
+fn pages_with_alpha_at_the_ends(name: &str, busy: u8) -> Pages {
     let mut stated = String::from("cpus 1 1\nsecond 6000\n");
     for second in 6_001..10_000 {
         let used = if (6_005..6_010).contains(&second) || (9_990..9_995).contains(&second) {
@@ -307,7 +312,23 @@ fn page_with_alpha_at_the_ends(name: &str, busy: u8) -> Value {
         (&page["first_second"], &page["last_second"]),
         (&json!(6_005), &json!(9_994))
     );
-    page
+    pages
+}
+
+#[test]
+fn a_heading_over_a_range_counts_what_the_range_cuts_as_where_it_went_does() {
+    // Goal: a graph's average over a picked range and the module beside it give one number.
+    // Method: have Alpha work only in the seconds at both ends of a range, which no point of its
+    // graph stands for, and read the heading and the note of the whole Mac.
+    let mut pages = pages_with_alpha_at_the_ends("headless-heading-ends", 0);
+    result(&mut pages, "navigate simple");
+
+    let page = result(&mut pages, "page");
+
+    let processor = page["board"]["simple"]["parts"][0].clone();
+    let note = page["board"]["flow"]["note"].as_str().unwrap();
+    assert_eq!(processor["reading"], "0.11%");
+    assert!(note.starts_with("average 0.11%"), "{note}");
 }
 
 #[test]
