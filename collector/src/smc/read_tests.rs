@@ -516,6 +516,36 @@ fn reads_the_total_while_neither_part_gives_any_power() {
 }
 
 #[test]
+fn reads_no_power_where_neither_the_total_nor_the_parts_give_any() {
+    // Goal: the total that counts the moment neither part gave any is a missing reading at most,
+    // and the parts' where they already tell what the battery gives.
+    // Method: pull the adapter of a full battery and read the total after that moment, beside a
+    // battery that gives nothing still and beside one that gives 20 W.
+    let power = [0, -20_000].map(|battery_milliwatts| {
+        let mut smc = with_power_parts();
+        let full = PowerUpdate {
+            adapter_watts: 20.0,
+            battery_milliwatts: 0,
+            total_watts: 20.0,
+        };
+        let pulled = PowerUpdate {
+            adapter_watts: 0.0,
+            ..full
+        };
+        let after = PowerUpdate {
+            battery_milliwatts,
+            total_watts: 0.0,
+            ..pulled
+        };
+        [full, pulled, after].map(|update| power_after(&mut smc, update))
+    });
+
+    let before = [Some(20.0); 2];
+    assert_eq!(power.map(|[full, pulled, _]| [full, pulled]), [before; 2]);
+    assert_eq!(power.map(|[.., after]| after), [None, Some(20.0)]);
+}
+
+#[test]
 fn counts_the_battery_as_the_smc_held_it_when_it_updated_the_total() {
     // Goal: a tick that comes after the battery's part changed on its own, between two updates of
     // the total, still reads what the SMC's next total will show.

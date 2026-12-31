@@ -40,8 +40,18 @@ pub(super) struct Draw {
 
 impl Draw {
     /// The Mac's draw, from one read of the SMC's `total` and of `parts`: what the parts give
-    /// where `total` is what the parts of the renewal before gave, and otherwise `total`.
+    /// where `total` is what the parts of the renewal before gave, and otherwise `total`. None
+    /// where neither gives any, since a Mac that runs draws something. Between the renewals of the
+    /// two parts after its adapter is pulled, the parts give nothing, and a renewal later the total
+    /// does.
     pub(super) fn watts(&mut self, total: Option<f32>, parts: Option<Parts>) -> Option<f32> {
+        let drawn = |watts: &f32| *watts > 0.0;
+        let watts = self.watts_of_parts(total, parts);
+        watts.filter(drawn).or(total).filter(drawn)
+    }
+
+    /// What the parts give, `total` where it does not follow them.
+    fn watts_of_parts(&mut self, total: Option<f32>, parts: Option<Parts>) -> Option<f32> {
         let (Some(total), Some(parts)) = (total, parts) else {
             *self = Self::default();
             return total;
@@ -60,14 +70,11 @@ impl Draw {
             self.counts_battery_before = counts_before;
         }
 
-        let watts = if self.counts_battery_before {
+        Some(if self.counts_battery_before {
             newest.with_battery_before
         } else {
             newest.with_battery_now
-        };
-        // A Mac that runs draws something. Between the renewals of the two parts after its adapter
-        // is pulled, neither gives any.
-        Some(if watts > 0.0 { watts } else { total })
+        })
     }
 
     /// Keeps what one read found, as a renewal of its own where the total or the adapter's part
