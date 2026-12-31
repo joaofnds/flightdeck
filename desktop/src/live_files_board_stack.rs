@@ -18,6 +18,7 @@ use super::super::{
 };
 use super::{BoardAsked, BoardColors, Order};
 use crate::charts::board::{BoardPlot, OwnerLayers};
+use crate::charts::rest::rest_of;
 use crate::data;
 use crate::live_graph_readings::{CoresOf, MacReading, ProcessUnits, Units};
 use crate::live_graphs::{Graph, LEVELS_UNNAMED, Split};
@@ -291,7 +292,7 @@ pub(in super::super) struct StackPoint {
 
 impl StackPoint {
     pub(in super::super) fn no_owner(self) -> Option<f32> {
-        Some((self.total? - self.owners?).max(0.0))
+        Some(rest_of(self.total?, self.owners?))
     }
 }
 

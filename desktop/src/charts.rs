@@ -34,6 +34,9 @@ pub(crate) mod pointed;
 #[path = "charts_redrawn.rs"]
 pub(crate) mod redrawn;
 
+#[path = "charts_rest.rs"]
+pub(crate) mod rest;
+
 #[path = "charts_states.rs"]
 pub(crate) mod states;
 

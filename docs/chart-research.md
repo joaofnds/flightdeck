@@ -769,7 +769,9 @@ things follow, the last two by inference:
      had rejected. The third layer alone is yellow, so that it shows between two blues.
    - A chart by App is a stack of opaque layers with the whole Mac's reading as its top line. What
      no App accounts for is a layer of its own, so the stack never leaves part of the Mac out
-     unsaid. The top line, the heading, the Data table's highest reading and a held second always
+     unsaid. A point works it out from the means of the Mac and of the Apps and not from what each of
+     its seconds left, since the Mac's power is read a second or two after the work, and the Apps
+     pass it in one second of a point and fall short of it in the next. The top line, the heading, the Data table's highest reading and a held second always
      give the Mac's own reading, as the owner agreed on 2026-12-24, and the layers pass the line
      where the Apps add up to more. A line that followed the Apps' sum gave a Mac of 18 cores a
      highest of 24.2. Where the collector stalls between reading the Mac's CPU and reading the

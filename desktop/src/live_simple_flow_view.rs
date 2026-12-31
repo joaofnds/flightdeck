@@ -524,12 +524,6 @@ impl LiveDashboard {
     }
 }
 
-/// What the Apps that used `apps` together leave of `all`. They can pass the whole, as the layers
-/// of a chart can.
-pub(crate) fn flow_no_app(all: f32, apps: f32) -> f32 {
-    (all - apps).max(0.0)
-}
-
 fn see_all(cx: &mut Context<LiveDashboard>) -> impl IntoElement {
     flow_button("simple-see-all".into(), "See all apps")
         .role(gpui::Role::Button)

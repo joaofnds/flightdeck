@@ -14,7 +14,6 @@ use serde_json::Value;
 
 use super::drawer_view::TILE_PLOT_WIDTH;
 use super::edit_view::REMOVE_ROOM;
-use super::simple_view::flow_view::flow_no_app;
 use super::simple_view::mini_width;
 use super::{ChartLook, chart_line_value, chart_marks};
 use crate::chart_axes::{clock, clock_dated};
@@ -22,6 +21,7 @@ use crate::charts;
 use crate::charts::board::BoardForm;
 use crate::charts::condense::{self, Condense};
 use crate::charts::facts::line_mean;
+use crate::charts::rest::rest_of;
 use crate::charts::trend::{SpanRead, span_read};
 use crate::data::Panel;
 use crate::live_board::{
@@ -632,7 +632,7 @@ impl LiveDashboard {
             return Some(apps.others);
         }
         let all = self.board_average(panel, whole)?;
-        Some(flow_no_app(all, apps.all))
+        Some(rest_of(all, apps.all))
     }
 
     /// Whether `line` of `panel` has no reading where `board_value` looks because the process it

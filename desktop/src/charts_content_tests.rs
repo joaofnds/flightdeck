@@ -187,6 +187,7 @@ fn the_line_of_the_whole_runs_along_layers_that_pass_what_the_mac_has() {
                 {"name": "Whole Mac", "color": "#ffffff", "values": of(40.0), "stack": false},
             ],
         }));
+        panel.board.owners.count = 2;
         panel.board.top_min = 48.0;
         panel.board.installed = Some(48.0);
         let content = minute(&panel, Look::Page);

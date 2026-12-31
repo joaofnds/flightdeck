@@ -1,6 +1,7 @@
 //! The readings behind one drawn point.
 use gpui::Pixels;
 
+use super::rest::rest_mean;
 use super::{Panel, panel_clock};
 
 /// What the readings one drawn point is the mean of come to.
@@ -18,6 +19,18 @@ pub(crate) struct SpanRead {
 /// The readings of `line` the point a plot `width` wide draws around `second` is the mean of. None
 /// where that point is one reading or is not whole yet at `newest`.
 pub(crate) fn span_read(
+    (panel, line): (&Panel, usize),
+    width: Pixels,
+    at: (u64, u64),
+) -> Option<SpanRead> {
+    let read = |line| span_read_own((panel, line), width, at);
+    Some(SpanRead {
+        mean: rest_mean((panel, line), |line| Some(read(line)?.mean))?,
+        ..read(line)?
+    })
+}
+
+fn span_read_own(
     (panel, line): (&Panel, usize),
     width: Pixels,
     (newest, second): (u64, u64),

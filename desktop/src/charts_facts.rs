@@ -4,6 +4,7 @@ use gpui::Pixels;
 use num_traits::ToPrimitive;
 
 use super::condense::{Condensed, Stretch, highest_of};
+use super::rest::rest_mean;
 use super::{ClockedReadings, Panel, panel_clock, span_mean_f32, span_seconds_f64};
 
 /// What one line of a chart comes to over the chart's window.
@@ -66,14 +67,10 @@ pub(crate) fn line_facts(panel: &Panel, line: usize, width: Pixels) -> LineFacts
     };
 
     let window = clock.window.first..clock.window.first + clock.window.span;
-    let mut mean = Mean::default();
     let mut points = Drawn::new(clock.span_seconds(width), window);
     let mut seconds_read = 0;
     for reading in line_readings(panel, line) {
         seconds_read += reading.recorded;
-        if let Some(used) = reading.used() {
-            mean.add(used, reading.recorded);
-        }
         let Some(value) = reading.value else {
             continue;
         };
@@ -88,7 +85,7 @@ pub(crate) fn line_facts(panel: &Panel, line: usize, width: Pixels) -> LineFacts
         None => points.highest(),
     };
     LineFacts {
-        mean: mean.value(),
+        mean: line_mean(panel, line),
         highest,
         seconds_read,
     }
@@ -109,8 +106,13 @@ fn highest_stretch(stretches: &[Stretch]) -> Option<Highest> {
     Some(Highest::over(highest.seconds.clone(), highest.value))
 }
 
-/// The mean of what line `line` of `panel` read, as its `LineFacts` give it.
+/// The mean of what line `line` of `panel` read, each reading counted for the seconds of it that
+/// the recording holds.
 pub(crate) fn line_mean(panel: &Panel, line: usize) -> Option<f32> {
+    rest_mean((panel, line), |line| line_mean_own(panel, line))
+}
+
+fn line_mean_own(panel: &Panel, line: usize) -> Option<f32> {
     let mut mean = Mean::default();
     for reading in line_readings(panel, line) {
         if let Some(used) = reading.used() {

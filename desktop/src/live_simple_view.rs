@@ -12,6 +12,7 @@ use super::{chart_line_value, chart_marks};
 use crate::chart_axes::interval_dated;
 use crate::charts;
 use crate::charts::facts::LineFacts;
+use crate::charts::rest::rest_of;
 use crate::data::Panel;
 use crate::live_board::{Grid, Module, Placed, frame, ink, modules};
 use crate::live_board_bar::{HEIGHT as BAR_HEIGHT, clock_on_day, day_unnamed, today_or};
@@ -29,7 +30,6 @@ use crate::live_simple::{
 
 #[path = "live_simple_flow_view.rs"]
 pub(crate) mod flow_view;
-use flow_view::flow_no_app;
 
 /// The tallest a part stands in the list, past which its small chart gains nothing.
 const PART_HEIGHT_MAX: f32 = 168.0;
@@ -596,7 +596,7 @@ fn simple_rest_ranged(lines: &mut [Heard], apps: &AppsUsed) {
         return;
     };
     together.value = Some(apps.others);
-    no_app.value = whole.value.map(|all| flow_no_app(all, apps.all));
+    no_app.value = whole.value.map(|all| rest_of(all, apps.all));
 }
 
 /// The largest size at which `headline` fits a line of `room`, none where it needs a second line.

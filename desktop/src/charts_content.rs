@@ -391,7 +391,23 @@ fn traces(panel: &Panel, strip: Strip) -> Vec<Trace> {
         });
         line_index += 1;
     });
+    rest_lowered(panel, &mut traces);
     traces
+}
+
+/// Ends the layer of what the whole of the stack `panel` leaves at the whole's line, over which the
+/// mean of what each second left can stand.
+fn rest_lowered(panel: &Panel, traces: &mut [Trace]) {
+    let Some(rest) = panel.rest_layer() else {
+        return;
+    };
+
+    let wholes = line_dots(traces, rest + 1);
+    let layers = traces.iter_mut().filter(|trace| trace.line == rest);
+    for dot in layers.flat_map(|trace| &mut trace.dots) {
+        let whole = dot_ending(&wholes, dot.end).map_or(dot.top, |whole| whole.top);
+        dot.top = dot.top.min(whole).max(dot.bottom);
+    }
 }
 
 /// Has the line the stack `panel` ends at run along the top of its layers. Under them it would
@@ -402,17 +418,25 @@ fn whole_raised(panel: &Panel, traces: &mut [Trace]) {
         return;
     }
 
-    let whole_first = traces.partition_point(|trace| trace.line < whole);
-    let (layers, wholes) = traces.split_at_mut(whole_first);
-    let highest = layers.iter().filter(|trace| trace.line + 1 == whole);
-    let highest: Vec<Dot> = highest
-        .flat_map(|trace| trace.dots.iter().copied())
-        .collect();
-    for dot in wholes.iter_mut().flat_map(|trace| &mut trace.dots) {
-        let at = highest.partition_point(|layer| layer.end < dot.end);
-        let layer = highest.get(at).filter(|layer| layer.end == dot.end);
+    let highest = whole.checked_sub(1);
+    let highest = highest.map_or_else(Vec::new, |layer| line_dots(traces, layer));
+    let wholes = traces.iter_mut().filter(|trace| trace.line == whole);
+    for dot in wholes.flat_map(|trace| &mut trace.dots) {
+        let layer = dot_ending(&highest, dot.end);
         dot.top = layer.map_or(dot.top, |layer| dot.top.max(layer.top));
     }
+}
+
+/// Every point of line `line` of `traces`, in time order.
+fn line_dots(traces: &[Trace], line: usize) -> Vec<Dot> {
+    let own = traces.iter().filter(|trace| trace.line == line);
+    own.flat_map(|trace| trace.dots.iter().copied()).collect()
+}
+
+/// The point of `dots` that ends at second `end`.
+fn dot_ending(dots: &[Dot], end: u64) -> Option<&Dot> {
+    let at = dots.partition_point(|dot| dot.end < end);
+    dots.get(at).filter(|dot| dot.end == end)
 }
 
 /// The points of `curve` that end within `wanted`, and the two on either side of them, which bend
