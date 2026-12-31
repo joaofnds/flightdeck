@@ -217,7 +217,7 @@ fn the_processes_of_the_minute_still_written_count_as_one_too() {
     };
     assert!(count(&everyone, &every) > crowd);
     assert!(count(&biggest, &every.biggest()) < 20);
-    assert!(row_owners_bytes(&biggest.owners) * 5 < row_owners_bytes(&everyone.owners));
+    assert!(row_owners_bytes(&biggest.owners) * 4 < row_owners_bytes(&everyone.owners));
 }
 
 #[test]

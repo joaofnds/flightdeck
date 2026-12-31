@@ -37,7 +37,9 @@ mod started;
 #[cfg(test)]
 mod tests;
 mod tick;
+mod ticks;
 mod together;
+mod whole;
 
 pub use highs::OwnerHigh;
 pub(super) use highs::{Origin, highs_of};
@@ -52,6 +54,8 @@ pub(super) use rows::OPEN_ROWS;
 pub(super) use rows::{UnnamedOwners, row_owners_bytes, row_totals};
 pub use started::OwnerStarted;
 pub(super) use tick::TickSums;
+use ticks::ReadingTicks;
+use whole::Whole;
 
 /// The owners of a range ranked under one measure, each with its summary over the range.
 pub struct RankedOwners {
@@ -119,7 +123,7 @@ pub(super) struct FileOwners {
     /// Each owner's summary over all of the file's points, in the order of `keys`, none where it
     /// had no member in one. A single reduced minute already holds this summary
     /// in its only point and needs no copy here.
-    whole: Vec<Option<AppSummary>>,
+    whole: Whole,
     /// The run and part whose ticks the points are, each a second, none where they are spans,
     /// which no ranking of one reading takes.
     run_part: Option<([u8; 16], u32)>,
@@ -191,7 +195,7 @@ enum FileReadings {
     /// as it is read, since a second takes under a quarter of the memory a summary does.
     Seconds {
         ticks: Vec<FileTick>,
-        tick_indexes: Vec<u8>,
+        reading_ticks: ReadingTicks,
         seconds: seconds::Seconds,
     },
     /// A file whose points are spans: the index into the file's points of each reading's point,
@@ -255,20 +259,20 @@ impl FileOwners {
     ) -> Result<usize, ReadError> {
         let FileReadings::Seconds {
             ticks,
-            tick_indexes,
+            reading_ticks,
             seconds,
         } = &self.readings
         else {
             unreachable!("only open tick readings can be extended");
         };
-        assert_eq!(tick_indexes.len(), seconds.len());
         readings.reserve(seconds.len());
         let mut current = (0_u32..).zip(keys);
-        for (key, bounds) in self.keys.iter().zip(self.starts.windows(2)) {
+        for (held, (key, bounds)) in self.keys.iter().zip(self.starts.windows(2)).enumerate() {
             let (owner, _) = current.find(|(_, next)| *next == key).ok_or(Refusal)?;
-            let rows = usize_from_u32(bounds[0])..usize_from_u32(bounds[1]);
-            for (index, &tick) in rows.clone().zip(&tick_indexes[rows]) {
-                readings.push((owner, u32::from(tick), seconds.at(index)));
+            for (place, index) in (usize_from_u32(bounds[0])..usize_from_u32(bounds[1])).enumerate()
+            {
+                let tick = u32_from_usize(reading_ticks.at(held, place));
+                readings.push((owner, tick, seconds.at(index)));
             }
         }
         Ok(ticks.len())
@@ -310,10 +314,10 @@ impl FileOwners {
             FileReadings::Loss { .. } => 0,
             FileReadings::Seconds {
                 ticks,
-                tick_indexes,
+                reading_ticks,
                 seconds,
             } => allocated(ticks)
-                .strict_add(allocated(tick_indexes))
+                .strict_add(reading_ticks.kept_bytes())
                 .strict_add(seconds.kept_bytes()),
             FileReadings::Spans {
                 point_indexes,
@@ -326,7 +330,7 @@ impl FileOwners {
             self.keys.kept_after(previous.map(|file| &file.keys)),
             allocated(&self.points),
             allocated(&self.starts),
-            allocated(&self.whole),
+            self.whole.kept_bytes(),
             self.origin.as_ref().map_or(0, Origin::kept_bytes),
         ]
         .into_iter()
@@ -384,10 +388,7 @@ impl FileOwners {
         let starts = owner_starts(readings.iter().map(|&(owner, ..)| owner), keys.len());
         let readings = seconds_ordered(&readings, &starts, &file_ticks);
         let readings = FileReadings::Seconds {
-            tick_indexes: readings
-                .iter()
-                .map(|&(_, tick_index, _)| tick_index_kept(tick_index))
-                .collect(),
+            reading_ticks: ReadingTicks::new(&readings, &starts),
             seconds: seconds::Seconds::new(&readings),
             ticks: file_ticks,
         };
@@ -505,7 +506,7 @@ impl FileOwners {
             points,
             starts,
             readings,
-            whole: Vec::new(),
+            whole: Whole::none(),
             run_part,
             origin: None,
         };
@@ -527,7 +528,7 @@ impl FileOwners {
         for (point, owners_total) in file.points.iter_mut().zip(owners_totals) {
             point.owners_total = owners_total;
         }
-        file.whole = whole;
+        file.whole = Whole::of(&whole)?;
         Ok(file)
     }
 
@@ -550,7 +551,7 @@ impl FileOwners {
                 tick: name.map(|held| held.tick),
                 losses: *losses,
             },
-            whole: Vec::new(),
+            whole: Whole::none(),
             run_part: name.map(|held| (held.run, held.part)),
             origin: None,
         }
@@ -647,11 +648,11 @@ impl FileOwners {
             }),
             FileReadings::Seconds {
                 ticks,
-                tick_indexes,
+                reading_ticks,
                 seconds,
             } => (!taken.is_empty()).then(|| FileReadings::Seconds {
                 ticks: ticks.iter().map(|tick| tick.within(&taken)).collect(),
-                tick_indexes: tick_indexes.clone(),
+                reading_ticks: reading_ticks.clone(),
                 seconds: seconds.clone(),
             }),
             FileReadings::Spans { .. } | FileReadings::Packed(_) => {
@@ -747,24 +748,21 @@ impl FileOwners {
             FileReadings::Loss { .. } => unreachable!("a lost source names no owner"),
             FileReadings::Seconds {
                 ticks,
-                tick_indexes,
+                reading_ticks,
                 seconds,
             } => {
-                let point_index_of =
-                    |tick_index: &u8| usize_from_u32(ticks[usize::from(*tick_index)].point_index);
-                let tick_indexes_read = &tick_indexes[readings.clone()];
-                let first = tick_indexes_read
-                    .partition_point(|tick_index| point_index_of(tick_index) < taken.start);
-                let end = tick_indexes_read
-                    .partition_point(|tick_index| point_index_of(tick_index) < taken.end);
-                for reading_index in
-                    readings.start.strict_add(first)..readings.start.strict_add(end)
-                {
-                    let file_tick = &ticks[usize::from(tick_indexes[reading_index])];
+                let point_index_of = |tick: usize| usize_from_u32(ticks[tick].point_index);
+                let count = readings.len();
+                let first = reading_ticks
+                    .count_before(owner, count, |tick| point_index_of(tick) < taken.start);
+                let end = reading_ticks
+                    .count_before(owner, count, |tick| point_index_of(tick) < taken.end);
+                for place in first..end {
+                    let file_tick = &ticks[reading_ticks.at(owner, place)];
                     if tick.is_some_and(|held| held != file_tick.name.tick) {
                         continue;
                     }
-                    let second = seconds.at(reading_index);
+                    let second = seconds.at(readings.start.strict_add(place));
                     let mut summary = AppSummary::default();
                     second.summary_add(&mut summary, kind, file_tick.elapsed_ns, file_tick.name)?;
                     let point_index = usize_from_u32(file_tick.point_index);
@@ -824,16 +822,6 @@ fn file_point_index(points: &[FilePoint], second: u64) -> usize {
     let index = points.partition_point(|point| point.second < second);
     assert_eq!(points[index].second, second);
     index
-}
-
-/// The index of one of a file's ticks in the byte it is kept in, since a minute of every App
-/// keeps one for each reading.
-fn tick_index_kept(tick_index: u32) -> u8 {
-    const { assert!(crate::bounds::SECONDS_MAX <= 256) };
-    match u8::try_from(tick_index) {
-        Ok(kept) => kept,
-        Err(_) => unreachable!("a file holds no more ticks than a minute file may"),
-    }
 }
 
 /// Keeps of `keys` the owners that have one of `readings`, each reading then naming its owner by
@@ -1008,8 +996,7 @@ impl RankedOwners {
                 continue;
             }
             // A file the range holds whole ranks each owner by its summary over the file.
-            let whole =
-                tick.is_none() && taken.len() == file.points.len() && !file.whole.is_empty();
+            let whole = tick.is_none() && taken.len() == file.points.len() && !file.whole.is_none();
             let mut next = 0;
             for (index, key) in file.keys.iter().enumerate() {
                 let mut place = None;
@@ -1020,8 +1007,8 @@ impl RankedOwners {
                     owner.summary.merge(kind, summary)
                 };
                 if whole {
-                    if let Some(summary) = &file.whole[index] {
-                        rank(summary)?;
+                    if let Some(summary) = file.whole.get(index)? {
+                        rank(&summary)?;
                     }
                 } else {
                     file.owner_readings(index, taken.clone(), tick, |_, summary| rank(summary))?;

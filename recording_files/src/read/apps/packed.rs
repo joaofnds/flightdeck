@@ -7,7 +7,7 @@ use std::cmp::Ordering;
 use std::ops::Range;
 use std::sync::Arc;
 
-use super::{FileOwners, FilePoint, FileReadings, OwnersTotal, Question};
+use super::{FileOwners, FilePoint, FileReadings, OwnersTotal, Question, Whole};
 use crate::apps::KeyKind;
 use crate::convert::{u32_from_usize, u64_from_usize, usize_from_u32, usize_from_u64};
 use crate::minute::SpanTotals;
@@ -165,7 +165,7 @@ impl FileOwners {
             points: file.points.clone(),
             starts: file.starts.clone(),
             readings: FileReadings::Packed(Rows(rows.0.clone())),
-            whole: Vec::new(),
+            whole: Whole::none(),
             run_part: None,
             origin: file.origin.clone(),
         });
@@ -246,7 +246,7 @@ impl FileOwners {
             points: self.points.clone(),
             starts,
             readings,
-            whole: Vec::new(),
+            whole: Whole::none(),
             run_part: self.run_part,
             origin: self.origin.clone(),
         })
@@ -340,16 +340,17 @@ impl FileOwners {
             points,
             starts,
             readings: FileReadings::Packed(Rows(bytes.into_boxed_slice())),
-            whole: Vec::new(),
+            whole: Whole::none(),
             run_part: None,
             origin: self.origin.clone(),
         }))
     }
 
     fn owner_total(&self, owner: usize) -> Result<Option<AppSummary>, ReadError> {
-        if let Some(total) = self.whole.get(owner) {
-            return Ok(*total);
+        if !self.whole.is_none() {
+            return Ok(self.whole.get(owner)?);
         }
+
         let mut total = None;
         self.owner_readings(owner, 0..self.points.len(), None, |_, summary| {
             total

@@ -9,8 +9,8 @@ use std::sync::Arc;
 use super::packed::{self, Keys, Rows};
 use super::programs::Programs;
 use super::{
-    AskedRows, FileOwners, FilePoint, FileReadings, Owners, OwnersTotal, Ranking, check_span,
-    owners_asked, read_apps_span_start,
+    AskedRows, FileOwners, FilePoint, FileReadings, Owners, OwnersTotal, Ranking, Whole,
+    check_span, owners_asked, read_apps_span_start,
 };
 use crate::convert::{u32_from_usize, usize_from_u32};
 use crate::level::Level;
@@ -211,7 +211,7 @@ impl<'totals> Packing<'totals> {
             points: self.points,
             starts: self.starts,
             readings: FileReadings::Packed(Rows::new(self.bytes)),
-            whole: Vec::new(),
+            whole: Whole::none(),
             run_part: None,
             origin: None,
         })

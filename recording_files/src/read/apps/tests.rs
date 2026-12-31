@@ -22,11 +22,44 @@ fn repeated_member_counts_keep_two_thousand_owner_readings_within_48_kib() {
 #[test]
 fn a_257th_set_of_counts_preserves_every_reading_without_an_extra_table() {
     // Both files keep full readings, below the size threshold and above the
-    // count limit. Only the last reading and its tick index should cost more.
+    // count limit. Only the last reading should cost more, give or take the few bytes that the
+    // summaries of other sums take.
     let small = owner_seconds_round_trip(2_047, 2);
     let varied = owner_seconds_round_trip(2_048, 257);
 
-    assert_eq!(varied, small + size_of::<Observed>() + size_of::<u8>());
+    assert!(varied.abs_diff(small) <= size_of::<Observed>());
+}
+
+#[test]
+fn a_minute_of_apps_that_run_through_it_takes_little_beside_its_readings() {
+    // Goal: a quarter hour of every App under each measure stays small. Each App's summary over the
+    // minute took 112 bytes and the tick of each reading one, more than the readings of Apps that
+    // mostly rest. Method: keep a minute of 512 Apps that all rest through it, and count the bytes
+    // of each App.
+    let apps = 512;
+    let mut tables = OpenTables::new();
+    for tick in 0..60 {
+        tables.ticks.push(Tick {
+            tick,
+            wall_ns: tick * SECOND_NS,
+            continuous_ns: tick * SECOND_NS,
+            awake_ns: tick * SECOND_NS,
+            elapsed_ns: Some(SECOND_NS),
+            sources: 0,
+        });
+    }
+    let keys = (0..apps).map(|app| (KeyKind::Bundle, format!("{app:03}").into_bytes()));
+    let sums = (0..apps).flat_map(|app| (0..60).map(move |tick| (app, tick, 0)));
+    let question = Arc::new(Question::new(crate::read::By::App, &[1]));
+    let ranking = Ranking {
+        question: &question,
+        measure: 1,
+    };
+
+    let file = FileOwners::told(ranking, keys.collect(), &tables, sums).unwrap();
+
+    let bytes = file.kept_bytes() / 512;
+    assert!(bytes <= 112, "kept {bytes} bytes of each App");
 }
 
 fn owner_seconds_round_trip(count: u32, distinct: u32) -> usize {
