@@ -65,12 +65,11 @@ The recording includes app and process names, app paths, process IDs, starts
 and exits, and readings such as CPU, memory and disk activity. Flightdeck can
 miss short-lived processes. The Network and GPU charts show the Mac as a whole.
 
-To check one process, pin a second in **Apps**, use **Find process** and open
-**Details**. Network shows the bytes received and sent on sockets macOS
-reported for that process. Some web traffic can be missing. **Partial** means
-some reported sockets also lacked comparable readings. **Unavailable** means
-there was no usable count. **0 B** means the measured sockets were idle in
-that direction. These counts include no addresses, ports or packet contents.
+To check one process, click a second in **Apps**, choose **Processes** in the table, then
+**Search every process by name or PID** under it. Rest the pointer on a process and open
+**Details**. **Network in** and **Network out** are what macOS counted at its connections in that
+second. Some web traffic can be missing. A dash means that macOS gave no count, and **0 KB** that
+the connections were idle. These counts include no addresses, ports or packet contents.
 
 Your recording stays on your Mac in
 `~/Library/Application Support/Flightdeck/recording`. Flightdeck keeps **one day**

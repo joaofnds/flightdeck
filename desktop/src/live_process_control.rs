@@ -7,9 +7,9 @@ use serde_json::{Value, json};
 use super::{
     Body, Card, Detail, Inspection, LifetimeAmount, LiveDashboard, MINIMUM_REASON, SEARCHING,
     counter_values_texts, duration, group_name, owner_name, placement_labels, placement_split,
-    process_memory, process_summary_disk, process_summary_minimum, process_summary_on_fastest,
-    process_summary_power, process_summary_rate, process_summary_seen, process_summary_status,
-    process_summary_time, process_summary_total,
+    process_memory, process_network, process_summary_disk, process_summary_minimum,
+    process_summary_on_fastest, process_summary_power, process_summary_rate, process_summary_seen,
+    process_summary_status, process_summary_time, process_summary_total,
     results::{result_color, result_row_context, result_row_use},
     time_exact,
 };
@@ -226,10 +226,17 @@ fn report_detail(member: &Member, detail: &Detail, cores: Option<u64>) -> Value 
                 "footprint": footprint, "footprint_bytes": held.footprint_bytes,
             })
         }),
-        "network": detail.held.as_ref().map(|held| json!({
-            "status": held.network_status(),
-            "rows": held.network_rows(),
-        })),
+        "network": detail.held.as_ref().and_then(|held| held.network.as_ref()).map(|bytes| {
+            let [received, sent] = process_network(bytes);
+            json!({
+                "received": received, "sent": sent, "partial": bytes.partial,
+                "bytes": {
+                    "loopback": [bytes.loopback_rx, bytes.loopback_tx],
+                    "other": [bytes.other_rx, bytes.other_tx],
+                    "unknown": [bytes.unknown_rx, bytes.unknown_tx],
+                },
+            })
+        }),
     });
     if let Some(transfer) = detail.held.as_ref().and_then(|held| held.transfer.as_ref()) {
         report["transfer"] = json!(transfer.reading());

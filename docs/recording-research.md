@@ -599,7 +599,7 @@ showed both sides of a transfer without root. Run the release collector with
 directory. Open it in the matching desktop, hold a second on Apps, then find
 and open a process. The card reports bytes over the interval ending at the
 selected tick. Ordinary recordings now run the same query. The first tick has
-no baseline and shows Unavailable.
+no baseline and shows dashes.
 
 The collector subscribes to TCP and UDP using the private
 [XNU statistics protocol](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/net/ntstat.h).
@@ -624,18 +624,20 @@ Reject stale reports, impossible times and conflicting ownership across a
 query's pages. When a live update and a later closing report agree on the
 socket and owner and both counters held steady or grew, use the close once.
 Discard counter reversals and rows that could name two process images. If
-only some sources contribute, show Partial. If none can, show Unavailable.
+only some sources contribute, say that some are missing. If none can, show
+dashes.
 A failed query, a reported loss of a final update or more than 16,384 reports
 resets the baseline. The next successful query establishes a new one.
-The card says “Reported sockets only” even when all reports contributed.
-A socket that leaves no update or a process that leaves no matching row
-can still be missed.
+Under the pointer the card says that some web traffic can be missing, even
+when all reports contributed. A socket that leaves no update or a process
+that leaves no matching row can still be missed.
 
 Only consistent TCP interface flags identify loopback or another interface.
 The [kernel](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/net/ntstat.c)
 can describe UDP with its last outgoing interface even when the totals include
-other traffic. Keep UDP and ambiguous TCP in Unknown interface. Other interfaces
-can include tunnels. No row proves internet use, a destination or a file write.
+other traffic. Keep UDP and ambiguous TCP apart as unknown, which the card adds
+to the whole and never says stayed within the Mac. Other interfaces can include
+tunnels. No count proves internet use, a destination or a file write.
 
 #### Connections shorter than a second
 
@@ -687,12 +689,12 @@ showed Unavailable. In the same tick a local UDP client sent and received
 All ten ticks reached disk without a slip. The network query and match
 used 0.15 ms of CPU per second in this short run.
 
-The held card labels comparable counts “Reported sockets only” and warns
-that traffic may be missing. “Partial” means that even among the reported
-sockets some lack comparable readings. Without any usable count it says
-“Unavailable”. Complete totals still require both web transfers under the
-right process identity and interval. Adding a process total to the socket
-counts could count traffic twice.
+Under the pointer the held card warns that some web traffic can be missing.
+Where even among the reported sockets some lack comparable readings, a line
+of its own says so. Without any usable count it shows dashes. Complete
+totals still require both web transfers under the right process identity and
+interval. Adding a process total to the socket counts could count traffic
+twice.
 
 #### Controlled transfer and cost
 

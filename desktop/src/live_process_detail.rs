@@ -12,6 +12,7 @@ use recording_files::read::incident::Counter;
 use recording_files::read::incident::flow::{FLOWS_MAX, Report};
 use recording_files::read::incident::flow::{Flow, Interface, Transport};
 use recording_files::read::incident::search::{Group, Matches, Member};
+use recording_files::second::NetworkBytes;
 
 use super::{
     ConnectionPage, Detail, HeldSample, Inspection, Listed, LiveDashboard, Transfer, Unsearched,
@@ -27,6 +28,7 @@ use crate::live_graphs::LEVELS_UNNAMED;
 use crate::live_icons::{Icon, icon};
 use crate::live_projection::TableList;
 use crate::live_purpose::view::Explained;
+use crate::live_words::words;
 use num_traits::ToPrimitive;
 
 #[cfg(feature = "automation")]
@@ -45,6 +47,7 @@ const HELD_LET_GO: &str = "Single processes are kept for one day. Go back to pic
 /// What a search of a longer range than it reads says of the hour it covers.
 const NEWEST_HOUR: &str = "Only the newest hour of the range is searched. To search another \
                            hour, go back and drag across it on a graph, or hold a second.";
+const NETWORK_PARTIAL: &str = "macOS gave no count for some of its connections.";
 /// Said once a search goes on for long.
 const SEARCHING: &str = "Searching the recording…";
 const READING_COUNTERS: &str = "Reading process counters…";
@@ -534,7 +537,39 @@ fn process_detail(
 
 fn process_memory(bytes: Option<u64>) -> String {
     let bytes = bytes.and_then(|bytes| bytes.to_f64());
-    bytes.map_or_else(|| "Unavailable".into(), crate::live_board::binary_bytes)
+    bytes.map_or_else(|| "–".into(), crate::live_board::binary_bytes)
+}
+
+/// Bytes a process moved, as the lists give them.
+fn process_bytes(bytes: u64) -> Option<String> {
+    let megabytes = bytes.to_f64()? / 1e6;
+    Some(decimal_bytes(megabytes.to_f32()?))
+}
+
+/// What a process received and what it sent, none where the counts pass what a sum holds.
+fn process_network(bytes: &NetworkBytes) -> [Option<String>; 2] {
+    let received = [bytes.loopback_rx, bytes.other_rx, bytes.unknown_rx];
+    let sent = [bytes.loopback_tx, bytes.other_tx, bytes.unknown_tx];
+    [received, sent].map(process_network_direction)
+}
+
+/// One direction of the traffic and how much of it stayed within the Mac. Nothing tells whether the
+/// `unknown` bytes did, so they count in the whole alone.
+fn process_network_direction([within, beyond, unknown]: [u64; 3]) -> Option<String> {
+    let all = within.checked_add(beyond)?.checked_add(unknown)?;
+    let whole = process_bytes(all)?;
+    if within == 0 {
+        return Some(whole);
+    }
+    let part = process_bytes(within)?;
+    let part = if within == all {
+        "all"
+    } else if part == whole {
+        "part of it" // The same figure twice would say that all of it did.
+    } else {
+        &part
+    };
+    Some(format!("{whole}, {part} within this Mac"))
 }
 
 impl HeldSample {
@@ -545,45 +580,32 @@ impl HeldSample {
     fn memory_view(&self) -> Div {
         let [resident, footprint] = self.memory();
         facts()
-            .child(fact("Memory footprint", footprint.clone()))
-            .child(fact("Resident memory", resident.clone()))
+            .child(fact_explained("Memory footprint", footprint.clone()))
+            .child(fact_explained("Resident memory", resident.clone()))
             .debug_selector(move || format!("process-memory:{resident}:{footprint}"))
     }
 
-    fn network_status(&self) -> &'static str {
-        match &self.network {
-            None => "Unavailable",
-            Some(bytes) if bytes.partial => "Partial · Some sockets lack comparable readings.",
-            Some(_) => "Reported sockets only · Some traffic may be missing.",
-        }
-    }
-
-    fn network_rows(&self) -> Vec<NetworkReading> {
-        let Some(bytes) = &self.network else {
-            return Vec::new();
-        };
-
-        [
-            ("Loopback", bytes.loopback_rx, bytes.loopback_tx),
-            ("Other interfaces", bytes.other_rx, bytes.other_tx),
-            ("Unknown interface", bytes.unknown_rx, bytes.unknown_tx),
-        ]
-        .map(|(interface, received, sent)| NetworkReading {
-            interface,
-            received: format!("{received} B"),
-            sent: format!("{sent} B"),
-        })
-        .into()
+    fn network_view(&self) -> Div {
+        let network = self.network.as_ref();
+        let [received, sent] = network
+            .map_or([None, None], process_network)
+            .map(|bytes| bytes.unwrap_or_else(|| "–".into()));
+        let partial = network.is_some_and(|bytes| bytes.partial);
+        let partial = partial
+            .then(|| note(NETWORK_PARTIAL).debug_selector(|| "process-network-partial".into()));
+        facts()
+            .child(fact_explained("Network in", received.clone()))
+            .child(fact_explained("Network out", sent.clone()))
+            .debug_selector(move || format!("process-network:{received}:{sent}"))
+            .children(partial)
     }
 
     fn view(&self, cx: &mut Context<LiveDashboard>) -> Div {
-        let status = self.network_status();
-        let network = fact("Network", status.into())
-            .debug_selector(move || format!("process-network:{status}"));
-        let connections = self.transfer.as_ref().filter(|_| self.network.is_some());
+        // Only a trial recording tells one connection from another.
+        let connections = self.transfer.as_ref();
+        let connections = connections.filter(|transfer| !transfer.report.flows.is_empty());
         let section = facts()
-            .child(network)
-            .children(self.network_rows().into_iter().map(NetworkReading::view))
+            .child(self.network_view())
             .children(connections.map(|transfer| transfer.view(cx)));
         #[cfg(feature = "process-history")]
         let section = section.children(self.descriptors.as_ref().map(|page| page.view(cx)));
@@ -809,33 +831,6 @@ fn before_sample(ns: u64) -> String {
     }
 }
 
-#[cfg_attr(feature = "automation", derive(serde::Serialize))]
-struct NetworkReading {
-    interface: &'static str,
-    received: String,
-    sent: String,
-}
-
-impl NetworkReading {
-    fn view(self) -> Div {
-        let Self {
-            interface,
-            received,
-            sent,
-        } = self;
-        let selector = format!("process-network:{interface}:{received}:{sent}");
-
-        div()
-            .flex()
-            .flex_wrap()
-            .gap(px(8.0))
-            .debug_selector(move || selector.clone())
-            .child(note(interface).w(px(120.0)))
-            .child(div().flex_1().child(format!("Received {received}")))
-            .child(div().flex_1().child(format!("Sent {sent}")))
-    }
-}
-
 /// What the recording read of the process in the stretch searched, or at the second held.
 fn process_summary(detail: &Detail, mac: &CardMac) -> Div {
     let rate = process_summary_rate(detail, mac.cores);
@@ -904,10 +899,8 @@ fn process_summary_power(detail: &Detail) -> Option<String> {
 
 /// The bytes the process read from disk and those it wrote there, none where no change was read.
 fn process_summary_disk(detail: &Detail) -> [Option<String>; 2] {
-    detail.observed.disk_bytes.map(|bytes| {
-        let megabytes = bytes?.to_f64()? / 1e6;
-        Some(decimal_bytes(megabytes.to_f32()?))
-    })
+    let moved = detail.observed.disk_bytes;
+    moved.map(|bytes| process_bytes(bytes?))
 }
 
 /// How many readings of the process are missing, none where the recording holds every one.
@@ -1016,6 +1009,13 @@ fn fact(label: impl Into<gpui::SharedString>, reading: String) -> Div {
         .gap(px(12.0))
         .child(note(label).w(px(FACT_LABEL_WIDTH)).flex_shrink_0())
         .child(div().min_w_0().child(reading))
+}
+
+/// The same with a card that says what the reading is, once the pointer rests on it.
+fn fact_explained(label: &'static str, reading: String) -> impl IntoElement {
+    fact(label, reading)
+        .id(label)
+        .explained_in(label.into(), words(label))
 }
 
 /// `ns` as a person says it, to three figures.
@@ -1249,3 +1249,7 @@ fn counter_row(
     }
     row
 }
+
+#[cfg(test)]
+#[path = "live_process_detail_tests.rs"]
+mod tests;

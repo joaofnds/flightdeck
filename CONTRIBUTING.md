@@ -124,11 +124,11 @@ printf '%s\n' "$trial/files"
 
 Ordinary recordings include [numeric traffic counts](docs/recording-research.md#c5-process-network-bytes)
 for reported sockets. To include them in the exit CPU trial too, add
-`--trial-network`. Hold a second on Apps and use **Find process** to see
-bytes received and sent and the limits of that reading.
+`--trial-network`. Hold a second on Apps and open a process's **Details** in the
+[process search](desktop/README.md) to see the bytes it received and sent.
 
 In this build, choose **File → Open Recording** and select the printed directory.
-In [Apps → Find process](desktop/README.md), a verified exit gives the final CPU
+On the card that **Details** opens, a verified exit gives the final CPU
 time. When the last reliable reading was taken while the process was running,
 the inspector shows [a minimum](docs/recording-format.md#optional-exit-evidence).
 Ordinary recordings omit the final CPU counters at exit.

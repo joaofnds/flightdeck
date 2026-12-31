@@ -216,18 +216,17 @@ it ran and the bytes it moved, each null where no reading gave it.
 With a second held, `page` reports the process card's `process.detail.memory`.
 `resident` and `footprint` give the displayed readings. `resident_bytes` and
 `footprint_bytes` give exact byte counts, including zero, or null for each
-missing reading. Both are unavailable if the selection has no sample or more
-than one at that tick, and if macOS gave its memory only after it had exited.
+missing reading. Both are a dash if the selection has no sample or more than
+one at that tick, and if macOS gave its memory only after it had exited.
 Without a hold, `memory` is null.
 
-The held card also includes `process.detail.network`.
-The [rows](../docs/recording-research.md#c5-process-network-bytes) show bytes
-received and sent in the interval ending at that tick.
-Loopback, other interfaces and unknown interfaces have separate rows.
-“Reported sockets only” means macOS may have omitted other traffic. “Partial”
-means some of the reported sockets also lack comparable readings. “Unavailable”
-appears on the card with no rows. A measured zero has
-rows with `0 B`. Without a hold the field is null.
+The held card also includes `process.detail.network`, null without a hold and where macOS gave
+[no count](../docs/recording-research.md#c5-process-network-bytes) in the interval that ends at that
+tick, which the card shows as dashes. `received` and `sent` give what the card says, with how much
+of it stayed within the Mac, and a process whose connections rested reads `0 KB`. `bytes` gives the
+exact counts, received and then sent, on `loopback`, on `other` interfaces and where macOS named
+none under `unknown`. `partial` says that some of the reported sockets lack comparable readings,
+which the card says in a line of its own.
 
 For a single process sample, `process.detail.transfer` reports disk writes,
 the number of matched connections and measured bytes left unattributed in

@@ -2483,9 +2483,9 @@ fn two_images_in_one_tick_keep_the_process_card_without_assigning_traffic(cx: &m
     let detail = driver.page()["process"]["detail"].clone();
 
     assert_eq!(detail["title"], "Replacement · PID 101");
-    assert_eq!(detail["memory"]["resident"], "Unavailable");
-    assert_eq!(detail["memory"]["footprint"], "Unavailable");
-    assert_eq!(detail["network"]["status"], "Unavailable");
+    assert_eq!(detail["memory"]["resident"], "–");
+    assert_eq!(detail["memory"]["footprint"], "–");
+    assert_eq!(detail["network"], serde_json::Value::Null);
     assert!(detail["counters"].is_array());
     assert!(detail.get("transfer").is_none());
     harness.teardown();
@@ -3013,8 +3013,9 @@ fn the_largest_connection_can_be_on_the_second_page(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_held_process_leaves_unlinked_bytes_unattributed(cx: &mut TestAppContext) {
-    // Compare the sum of three interface classes with a concurrent disk write.
-    // No evidence links those bytes to a particular connection or file.
+    // Goal: what a process received and sent counts for no connection and no file where nothing
+    // links it to one, and its card then says nothing of connections.
+    // Method: hold a second with traffic and a disk write of which no connection is known.
     let mut harness = ControlHarness::setup(cx);
     let driver = &mut harness.driver;
     driver.draw_every_reading_to(10_000);
@@ -3030,7 +3031,7 @@ fn a_held_process_leaves_unlinked_bytes_unattributed(cx: &mut TestAppContext) {
         driver
             .context
             .debug_bounds("Unattributed to a connection · Received 909 B · Sent 1212 B")
-            .is_some()
+            .is_none()
     );
     harness.teardown();
 }
@@ -3066,22 +3067,24 @@ fn a_held_process_shows_only_its_own_memory_even_on_the_first_tick(cx: &mut Test
         other,
         json!({
             "resident": "0 KB", "resident_bytes": 0,
-            "footprint": "Unavailable", "footprint_bytes": null,
+            "footprint": "–", "footprint_bytes": null,
         })
     );
     assert!(
         driver
             .context
-            .debug_bounds("process-memory:0 KB:Unavailable")
+            .debug_bounds("process-memory:0 KB:–")
             .is_some()
     );
     harness.teardown();
 }
 
 #[gpui::test]
-fn a_held_process_shows_partial_network_bytes_by_interface_and_direction(cx: &mut TestAppContext) {
-    // Hold Alpha's second with six different counts, then compare the reported
-    // readings and the rows the window draws with the recorded bytes.
+fn a_held_process_says_that_macos_left_some_of_its_traffic_out(cx: &mut TestAppContext) {
+    // Goal: the card of a process gives what it received and sent, and says so where macOS gave
+    // no count for some of its connections.
+    // Method: hold a second whose six counts differ and are marked partial, and compare the reply
+    // and the window with them.
     let mut harness = ControlHarness::setup(cx);
     let driver = &mut harness.driver;
     driver.draw_every_reading_to(10_000);
@@ -3092,36 +3095,18 @@ fn a_held_process_shows_partial_network_bytes_by_interface_and_direction(cx: &mu
     assert_eq!(
         network,
         json!({
-            "status": "Partial · Some sockets lack comparable readings.",
-            "rows": [
-                {"interface": "Loopback", "received": "101 B", "sent": "202 B"},
-                {"interface": "Other interfaces", "received": "303 B", "sent": "404 B"},
-                {"interface": "Unknown interface", "received": "505 B", "sent": "606 B"},
-            ],
+            "received": "1 KB, part of it within this Mac",
+            "sent": "1 KB, part of it within this Mac",
+            "partial": true,
+            "bytes": {"loopback": [101, 202], "other": [303, 404], "unknown": [505, 606]},
         })
     );
+    let shown = "process-network:1 KB, part of it within this Mac:1 KB, part of it within this Mac";
+    assert!(driver.context.debug_bounds(shown).is_some());
     assert!(
         driver
             .context
-            .debug_bounds("process-network:Partial · Some sockets lack comparable readings.")
-            .is_some()
-    );
-    assert!(
-        driver
-            .context
-            .debug_bounds("process-network:Loopback:101 B:202 B")
-            .is_some()
-    );
-    assert!(
-        driver
-            .context
-            .debug_bounds("process-network:Other interfaces:303 B:404 B")
-            .is_some()
-    );
-    assert!(
-        driver
-            .context
-            .debug_bounds("process-network:Unknown interface:505 B:606 B")
+            .debug_bounds("process-network-partial")
             .is_some()
     );
     harness.teardown();
@@ -3129,8 +3114,8 @@ fn a_held_process_shows_partial_network_bytes_by_interface_and_direction(cx: &mu
 
 #[gpui::test]
 fn a_held_process_keeps_measured_zero_network_bytes(cx: &mut TestAppContext) {
-    // Hold Alpha's idle second before traffic begins and read the measured zeros
-    // from both the page reply and the window.
+    // Goal: a process whose connections rested reads none, which is not a missing count.
+    // Method: hold an idle second before its traffic begins and read the reply and the window.
     let mut harness = ControlHarness::setup(cx);
     let driver = &mut harness.driver;
     driver.draw_every_reading_to(10_000);
@@ -3141,33 +3126,25 @@ fn a_held_process_keeps_measured_zero_network_bytes(cx: &mut TestAppContext) {
     assert_eq!(
         network,
         json!({
-            "status": "Reported sockets only · Some traffic may be missing.",
-            "rows": [
-                {"interface": "Loopback", "received": "0 B", "sent": "0 B"},
-                {"interface": "Other interfaces", "received": "0 B", "sent": "0 B"},
-                {"interface": "Unknown interface", "received": "0 B", "sent": "0 B"},
-            ],
+            "received": "0 KB", "sent": "0 KB", "partial": false,
+            "bytes": {"loopback": [0, 0], "other": [0, 0], "unknown": [0, 0]},
         })
     );
+    let shown = "process-network:0 KB:0 KB";
+    assert!(driver.context.debug_bounds(shown).is_some());
     assert!(
         driver
             .context
-            .debug_bounds("process-network:Reported sockets only · Some traffic may be missing.")
-            .is_some()
-    );
-    assert!(
-        driver
-            .context
-            .debug_bounds("process-network:Loopback:0 B:0 B")
-            .is_some()
+            .debug_bounds("process-network-partial")
+            .is_none()
     );
     harness.teardown();
 }
 
 #[gpui::test]
-fn a_held_process_without_network_readings_shows_unavailable(cx: &mut TestAppContext) {
-    // Hold a second with CPU and disk readings only. The visible card and the
-    // command reply must agree that there is no measured traffic count.
+fn a_held_process_without_network_readings_shows_dashes(cx: &mut TestAppContext) {
+    // Goal: a process whose traffic macOS gave no count for reads as unknown, not as none.
+    // Method: hold a second with CPU and disk readings only, and read the reply and the window.
     let mut harness = ControlHarness::setup(cx);
     let driver = &mut harness.driver;
     driver.draw_every_reading_to(10_000);
@@ -3175,13 +3152,8 @@ fn a_held_process_without_network_readings_shows_unavailable(cx: &mut TestAppCon
     driver.open_held_process(9999, "00000000000000000000000000000001:100");
     let network = driver.page()["process"]["detail"]["network"].clone();
 
-    assert_eq!(network, json!({"status": "Unavailable", "rows": []}));
-    assert!(
-        driver
-            .context
-            .debug_bounds("process-network:Unavailable")
-            .is_some()
-    );
+    assert_eq!(network, serde_json::Value::Null);
+    assert!(driver.context.debug_bounds("process-network:–:–").is_some());
     harness.teardown();
 }
 
