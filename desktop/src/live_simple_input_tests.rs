@@ -13,7 +13,7 @@ use super::super::everything_tests::process;
 use super::super::recordings::steady_groups;
 use super::super::recordings::two_apps;
 use super::super::tests::{SECOND_NS, window_from_files_on};
-use super::{Board, MORNING};
+use super::{Board, MORNING, paused};
 use crate::chart_axes::{clock, other_day};
 use crate::live_board::Column;
 use crate::live_board_bar::today_or;
@@ -310,6 +310,23 @@ fn the_up_and_down_keys_pick_the_part_beside(cx: &mut TestAppContext) {
 
     board.keys("up");
     assert_eq!(board.part(), Part::Power);
+    board.close();
+}
+
+#[gpui::test]
+fn a_space_after_a_click_on_a_part_pauses(cx: &mut TestAppContext) {
+    // Goal: a part keeps the keys that step through the list, and leaves the page its Space, as
+    // the card of the button that pauses says. Method: press the memory, rest on that button, and
+    // press Space.
+    let mut board = Board::open_simple(cx, "simple-space");
+    board.press("simple-part:Memory:–");
+    board.rest_on("board-follow");
+    let named = board.shows("purpose-key:Space");
+
+    board.strike("space");
+
+    assert!(named);
+    assert!(paused(&board));
     board.close();
 }
 

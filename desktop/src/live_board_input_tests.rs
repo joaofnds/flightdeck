@@ -23,6 +23,8 @@ use crate::time_range::Range;
 mod ahead;
 #[path = "live_board_asked_input_tests.rs"]
 mod asked;
+#[path = "live_bar_control_tests.rs"]
+mod bar_control;
 #[path = "live_board_begun_tests.rs"]
 mod begun;
 #[path = "live_board_between_tests.rs"]

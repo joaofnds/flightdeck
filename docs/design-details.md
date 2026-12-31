@@ -162,6 +162,8 @@ This document holds the rules they came down to. Check a page you build or chang
 - Keep the arrow over every button, as the Mac does, and the text cursor over a field.
 - Let Escape undo the last thing alone: the card, then the text searched for, then the page.
 - Open a menu right under its button.
+- Name a button under the pointer with the key that does the same, and only while the key would. A
+  shape alone told nobody what it does, and nothing else in the app tells of a key.
 - Ask before a press deletes readings, beside the control that was pressed, and ask nothing where the
   recording holds none it would delete. One press of the minus in Settings used to delete a day.
 

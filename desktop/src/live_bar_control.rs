@@ -33,20 +33,33 @@ impl LiveDashboard {
         }
     }
 
+    /// Whether what a press on `control` leads to is there already.
+    pub(crate) fn bar_control_open(&self, control: BarControl) -> bool {
+        match control {
+            BarControl::Range => self.native.time_menu_open,
+            BarControl::Settings => self.settings.open,
+            _ => false,
+        }
+    }
+
     /// The key that does now what a press on `control` does, none where it does something else.
     pub(crate) fn bar_control_key(
         &self,
         control: BarControl,
         window: &Window,
+        cx: &gpui::App,
     ) -> Option<&'static str> {
-        // From a second picked on a chart the arrow keys step on, and they move a graph chosen in an
-        // edit.
-        let charts = self.inspection_focus.as_ref();
-        let stepping = charts.is_some_and(|focus| focus.is_focused(window));
-        let arrows = !stepping && self.edit_chosen(window).is_none();
+        let typed = self.native.menu_open() || self.board_find_focused(window, cx);
+        if typed && control != BarControl::Settings {
+            return None;
+        }
+        // The arrow keys step on from a second picked on a chart or along a graph Tab led to, and
+        // move a graph chosen in an edit.
+        let arrows = self.page_focused(window, cx);
+        let space = self.board_space_pauses(window, cx) || self.charts_focused(window);
         match control {
             BarControl::Edit | BarControl::EditDone => Some("E"),
-            BarControl::Follow => Some("Space"),
+            BarControl::Follow => space.then_some("Space"),
             BarControl::Range => Some("T"),
             BarControl::Settings => Some("⌘,"),
             BarControl::Time(Move::Back) => Some("⌘Z"),

@@ -159,9 +159,7 @@ impl LiveDashboard {
             .bg(rgb(ink::MODULE))
             .lit(Ground::Module)
             .on_click(cx.listener(|page, _, window, cx| page.board_ranges_toggle(window, cx)))
-            .when(!self.native.time_menu_open, |picker| {
-                picker.explained_control(BarControl::Range, cx.weak_entity())
-            })
+            .explained_control(BarControl::Range, cx.weak_entity())
             .child(
                 div()
                     .font_weight(gpui::FontWeight::SEMIBOLD)
@@ -211,14 +209,14 @@ impl LiveDashboard {
         let wide = self.viewport_size.width >= px(CLOSE_WIDTH);
         let name = self.bar_control_name(BarControl::Settings);
         control_still("board-settings", name)
+            .explained_control(BarControl::Settings, cx.weak_entity())
             .px(px(if wide { 10.0 } else { 6.0 }))
             .map(|button| {
                 if self.settings.open {
                     let button = button.bg(rgb(ink::RAISED)).text_color(rgb(ink::TEXT));
                     button.lit(Ground::Raised)
                 } else {
-                    let button = button.lit_words(Ground::Window);
-                    button.explained_control(BarControl::Settings, cx.weak_entity())
+                    button.lit_words(Ground::Window)
                 }
             })
             .on_click(cx.listener(|page, _, _, cx| {

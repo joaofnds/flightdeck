@@ -224,18 +224,28 @@ pub(crate) enum Named {
 }
 
 impl Named {
-    fn card(&self, page: &Entity<LiveDashboard>, window: &Window, cx: &mut gpui::App) -> AnyView {
-        match self {
-            Self::App(app, subject) => cx
-                .new(|cx| PurposeCard::new((app, subject.as_ref()), page, cx))
-                .into(),
-            Self::Control(control) => {
-                let page = page.read(cx);
-                let name = page.bar_control_name(*control);
-                let key = page.bar_control_key(*control, window);
-                cx.new(|_| ControlCard { name, key }).into()
+    /// Its card, none for a button whose press led to what the window shows already.
+    fn card(
+        &self,
+        page: &Entity<LiveDashboard>,
+        window: &Window,
+        cx: &mut gpui::App,
+    ) -> Option<AnyView> {
+        let control = match self {
+            Self::App(app, subject) => {
+                let card = cx.new(|cx| PurposeCard::new((app, subject.as_ref()), page, cx));
+                return Some(card.into());
             }
+            Self::Control(control) => *control,
+        };
+
+        let page = page.read(cx);
+        if page.bar_control_open(control) {
+            return None;
         }
+        let name = page.bar_control_name(control);
+        let key = page.bar_control_key(control, window, cx);
+        Some(cx.new(|_| ControlCard { name, key }).into())
     }
 }
 
@@ -326,11 +336,9 @@ pub(crate) trait Explained: gpui::StatefulInteractiveElement {
             let shown = page
                 .upgrade()
                 .filter(|page| page.update(cx, |page, _| page.name_pressed_mut(&named).is_none()));
-            match shown {
-                Some(page) => named.card(&page, window, cx),
-                // gpui takes back no card that was on its way at a press, so an empty one comes.
-                None => cx.new(|_| gpui::Empty).into(),
-            }
+            let card = shown.and_then(|page| named.card(&page, window, cx));
+            // gpui takes back no card that was on its way at a press, so an empty one comes.
+            card.unwrap_or_else(|| cx.new(|_| gpui::Empty).into())
         })
     }
 }

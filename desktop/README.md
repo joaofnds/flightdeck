@@ -1095,7 +1095,8 @@ less, for one day.
 
 Click a chart to pause at a second, use the arrow keys to step between seconds,
 and Go to latest reading, or Escape, to follow the live Mac again. Space pauses and goes on. Rest
-the pointer on a button of the bar to read what it does and which key does the same.
+the pointer on Settings, Edit or a button beside the range to read what it does and which key does
+the same.
 
 Open an App in the table into its programs and a program into its processes, each with the
 readings of the table's columns, and press a process for its card. **Processes** lists the

@@ -11,13 +11,13 @@ const NEWEST: u64 = MORNING + 5;
 
 impl Board {
     /// The board over the newest three of its six seconds.
-    fn open_at_three(cx: &mut TestAppContext, label: &str) -> Self {
+    pub(super) fn open_at_three(cx: &mut TestAppContext, label: &str) -> Self {
         let mut board = Self::open(cx, label);
         board.choose(Range::Last(3));
         board
     }
 
-    fn choose(&mut self, range: Range) {
+    pub(super) fn choose(&mut self, range: Range) {
         self.page
             .update(&mut self.context, |page, cx| page.set_range(range, cx));
         self.context.run_until_parked();
@@ -32,7 +32,7 @@ impl Board {
     }
 
     /// The first and last second the charts show, and whether they follow the newest.
-    fn window(&self) -> (u64, u64, bool) {
+    pub(super) fn window(&self) -> (u64, u64, bool) {
         self.page.read_with(&self.context, |page, _| {
             let window = page.view_window().unwrap();
             let last = window.first + window.span - 1;
