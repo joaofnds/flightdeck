@@ -28,6 +28,18 @@ pub(crate) struct Highest {
     pub(crate) second: u64,
 }
 
+impl Highest {
+    fn over(seconds: std::ops::Range<u64>, value: f32) -> Self {
+        let std::ops::Range { start, end } = seconds;
+        assert!(start < end);
+        Self {
+            value,
+            seconds: end - start,
+            second: if end - start == 1 { start } else { end },
+        }
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 struct Mean {
     sum: f64,
@@ -65,8 +77,10 @@ pub(crate) fn line_facts(panel: &Panel, line: usize, width: Pixels) -> LineFacts
         let Some(value) = reading.value else {
             continue;
         };
-        let span = clock.span_index(reading.second, points.seconds);
-        points.add(span, value, reading.seconds);
+        match clock.span_index(reading.second, points.seconds) {
+            Some(span) => points.add(span, value, reading.seconds),
+            None => points.add_alone(clock.covered(reading.second), value),
+        }
     }
 
     let highest = match condensed(panel, line, width) {
@@ -92,12 +106,7 @@ fn highest_stretch(stretches: &[Stretch]) -> Option<Highest> {
     let highest = stretches
         .iter()
         .reduce(|high, next| if next.value > high.value { next } else { high })?;
-    let std::ops::Range { start, end } = highest.seconds;
-    Some(Highest {
-        value: highest.value,
-        seconds: end - start,
-        second: if end - start == 1 { start } else { end },
-    })
+    Some(Highest::over(highest.seconds.clone(), highest.value))
 }
 
 /// The mean of what line `line` of `panel` read, as its `LineFacts` give it.
@@ -316,10 +325,7 @@ impl Drawn {
     }
 
     /// Counts a reading for the point of its `span`. A span the window cuts draws none.
-    fn add(&mut self, span: Option<u64>, value: f32, seconds: u64) {
-        let Some(span) = span else {
-            return;
-        };
+    fn add(&mut self, span: u64, value: f32, seconds: u64) {
         let first = span * self.seconds;
         if first < self.window.start || first + self.seconds > self.window.end {
             return;
@@ -332,7 +338,16 @@ impl Drawn {
         mean.add(value, seconds);
     }
 
-    /// Ends the point under way, which takes the place of a lower one.
+    /// Counts a reading that covers more than one span, `seconds`, and so is a point of its own.
+    /// One the window cuts draws none.
+    fn add_alone(&mut self, seconds: std::ops::Range<u64>, value: f32) {
+        self.finish();
+        if self.window.start <= seconds.start && seconds.end <= self.window.end {
+            self.rise(value, seconds);
+        }
+    }
+
+    /// Ends the point under way.
     fn finish(&mut self) {
         let Some((span, mean)) = self.point.take() else {
             return;
@@ -340,20 +355,17 @@ impl Drawn {
         let Some(value) = mean.value() else {
             return;
         };
+        let first = span * self.seconds;
+        self.rise(value, first..first + self.seconds);
+    }
+
+    /// Has a point of `value` over `seconds` take the place of a lower one.
+    fn rise(&mut self, value: f32, seconds: std::ops::Range<u64>) {
         if self.highest.is_some_and(|highest| highest.value >= value) {
             return;
         }
 
-        let first = span * self.seconds;
-        self.highest = Some(Highest {
-            value,
-            seconds: self.seconds,
-            second: if self.seconds == 1 {
-                first
-            } else {
-                first + self.seconds
-            },
-        });
+        self.highest = Some(Highest::over(seconds, value));
     }
 
     fn highest(mut self) -> Option<Highest> {

@@ -161,6 +161,33 @@ fn a_point_the_chart_cuts_is_never_the_highest() {
 }
 
 #[test]
+fn a_reading_too_long_for_the_plot_s_points_can_be_the_highest() {
+    // Goal: the words name the peak of a short range of old readings, which a wide plot has room to
+    // draw one by one.
+    // Method: give three readings of ten seconds, the last of which the range cuts, to a plot with
+    // room for each second.
+    let mut panel = chart(&[(0, Some(1.0)), (10, Some(7.0)), (20, Some(9.0))]);
+    panel.window = Some(TimeWindow {
+        first: FIRST,
+        span: 25,
+    });
+    panel.positions = Some(vec![0.012, 0.412, 0.812]);
+    panel.thinning = Some(Thinning {
+        detail_first: FIRST + 30,
+        seconds: 10,
+    });
+
+    let facts = line_facts(&panel, 0, px(WIDE));
+
+    let highest = Highest {
+        value: 7.0,
+        seconds: 10,
+        second: FIRST + 20,
+    };
+    assert_eq!(facts.highest, Some(highest));
+}
+
+#[test]
 fn a_stretch_ends_at_a_missed_second_and_at_the_end_of_its_span() {
     // Goal: no stretch covers a second nobody read, and each is the mean of its own readings.
     // Method: on a plot with a point every five seconds, miss the third of ten seconds.
