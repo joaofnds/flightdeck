@@ -1070,25 +1070,33 @@ share 3 s of a core at full speed in any minute
 ([implementation-plan.md](implementation-plan.md#recording-cpu)), and a busy minute leaves a few
 tenths of a second of them, where an hour of this Mac takes the builder 1.5 s and a day 2.2 s at the
 cores' highest clock (*measured* on 2026-12-30). A build that ran at once would put the minute it
-fell in past the limit. The recording process therefore gives the builder a share of one core, 0.2%
-(`BUILD_CPU_PPM` in `collector/src/files_run.rs`), and after each 2 ms of CPU the builder rests
-until what it used is that share of the time since its last rest
-(`recording_files/src/build_process/pace.rs`). It then adds about 120 ms to a minute, and an hour's
-file is ready 12 to 23 minutes after its build starts and a day's 18 to 33, sooner the higher the
-clock (*computed*). On a quiet Mac an hour's build took 23 minutes and added 137 ms at the most to a
-minute (*measured* on 2026-12-30). It never stops resting, whatever its hour holds, since the limit
-holds at any load. An hour whose build takes more than 7.2 s of CPU then takes more than an hour, so
-hours like it wait for their files for as long as the load lasts, and readers take them from their
-minute files.
+fell in past the limit. The recording process therefore gives the builder a share of one core at
+full speed, 0.2% (`BUILD_CPU_PPM` in `collector/src/files_run.rs`), and after each 2 ms of work at
+full speed, 8.8 million cycles, the builder rests until what it used is that share of the time since
+its last rest (`recording_files/src/build_process/pace.rs`). It then adds about 120 ms at full speed
+to a minute. An hour's build took 17 minutes, started by launchd as the app is, and added 129 ms at
+the most to a minute (*measured* on an M5 Pro on 2026-12-31). Its rests made it take 1.3 times the
+cycles of the same build without them, since each step starts with cold caches, so a day's build
+takes about 24 minutes (*computed*).
+
+**The builder counts cycles, since macOS runs it on slow cores.** The app's builder ran at 1.8 GHz
+on average, where full speed is 4.38 GHz, so 0.2% of a core's time gave it less than half the work
+the limit leaves it, and an hour's file took 36 and 41 minutes (*measured* in the installed app on
+2026-12-31). A virtual Mac counts no cycles, and there the builder counts its CPU time
+(`collector/src/cost/full_speed.rs`).
+
+The builder never stops resting, whatever its hour holds, since the limit holds at any load. An hour
+whose build takes more than 7.2 s at full speed then takes more than an hour, so hours like it wait
+for their files for as long as the load lasts, and readers take them from their minute files.
 
 **Seals go on while a build runs.** Each pass asks whether the builder has exited and puts its file
 in place where it has. It starts a build only once it has made its deletions, since a builder opens
 its inputs after it starts and could otherwise find one gone. The recording process kills a builder
-still running four hours after its start, and the build counts as a failed try. That is three times
-what the slowest build measured, an hour of 28,384 processes a second in 9.4 s of CPU, takes with
-its rests. A stop of the process kills a build under way at once and starts none, so a stop waits
-for no build and the next start builds it again. A builder whose recording process is gone, as after
-a kill, ends after its next rest.
+still running four hours after its start, and the build counts as a failed try. That is over twice
+what the slowest build measured, an hour of 28,384 processes a second in 9.4 s of CPU without rests,
+takes with them. A stop of the process kills a build under way at once and starts none, so a stop
+waits for no build and the next start builds it again. A builder whose recording process is gone, as
+after a kill, ends after its next rest.
 
 Both builds are one builder (`recording_files::period::PeriodBuilder`), which takes all its room
 when it is made and allocates nothing after (coding-style.md, Memory), run in the builder process
@@ -1633,8 +1641,10 @@ its own schedule.
 - **A pass's seals rest between their reads and writes.** Sealing a minute takes 22 to 74 ms of CPU
   on an M5 Pro, and about 100 ms where the minute holds a burst of 100,000 process events. Without
   rests, another such burst in the same second would pass the 5% of a core that second may take. A
-  seal therefore rests each time it has used 2 ms, until what it used is 0.2% of a core, as a build
-  does, so 22 ms take 11 s. Seals rest only in the first 45 s of a pass's minute, and what is left
+  seal therefore rests each time it has used 2 ms of CPU time, until what it used is 0.2% of the
+  time since its last rest, so 22 ms take 11 s. It counts time where a build counts cycles, since a
+  seal runs on a thread of the recording process and macOS documents no count of one thread's
+  cycles. Seals rest only in the first 45 s of a pass's minute, and what is left
   of them then runs at once, 10 of 100 ms, so a pass ends before the next is due whatever it
   seals. A pass owes no rest for what an earlier one used. A rest ends within 200 ms once the run
   ends, since the stop's pass waits for it, and once the appends pause for want of room, which the

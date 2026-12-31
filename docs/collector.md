@@ -509,9 +509,10 @@ at full speed in every rolling 60 awake seconds, including windows that overlap 
 cycles, since the time the same work takes depends on the clock macOS picks. Count the recorder and
 its helpers together, including startup and shutdown. Check each burst separately against the limit
 for its event count, including dropped events. Report the first full minute after the burst
-separately. The builder rests to keep to 0.2% of a core, so an hour or day file adds about 120 ms to a
-minute ([recording-format.md](recording-format.md#building-one)). The controlled R7 preflight has
-separate limits at rest and at 1,000 forks a second. Each process's peak physical footprint in
+separately. The builder rests to keep to 0.2% of a core at full speed, so an hour or day file
+adds about 120 ms at full speed to a minute
+([recording-format.md](recording-format.md#building-one)). The controlled R7 preflight has separate
+limits at rest and at 1,000 forks a second. Each process's peak physical footprint in
 normal use must stay within 64 MiB. The [memory
 limits](implementation-plan.md#recorder-and-builder-memory) cover capacity, damaged history and the
 return to normal use in the same process. The run's report gives the collector's own CPU over the

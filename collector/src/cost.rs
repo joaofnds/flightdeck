@@ -7,6 +7,8 @@ use crate::clock::{self, Timebase};
 use crate::kernel::Timespec;
 use crate::processes::{self, Usage};
 
+pub mod full_speed;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Source {
     Machine,
@@ -301,6 +303,14 @@ pub(crate) fn spin_on_this_thread_for(cpu_time: Duration) {
     }
 }
 
+fn own_usage(timebase: Timebase) -> io::Result<Usage> {
+    processes::read_usage(timebase, processes::own_pid()?)?.map_err(|unreadable| {
+        io::Error::other(format!(
+            "cannot read this process's own usage: {unreadable:?}"
+        ))
+    })
+}
+
 /// How far the change of a part can pass the change of its whole where both are right, since
 /// the user and the system half of each total round down to a nanosecond on their own.
 const ROUNDED_NS_MAX: u64 = 2;
@@ -317,14 +327,7 @@ pub struct Snapshot {
 
 impl Snapshot {
     pub fn take(meter: &Meter, timebase: Timebase) -> io::Result<Self> {
-        let own = match processes::read_usage(timebase, processes::own_pid()?)? {
-            Ok(own) => own,
-            Err(unreadable) => {
-                return Err(io::Error::other(format!(
-                    "cannot read this process's own usage: {unreadable:?}"
-                )));
-            }
-        };
+        let own = own_usage(timebase)?;
 
         Ok(Self {
             at_ns: timebase.nanoseconds(clock::now())?,

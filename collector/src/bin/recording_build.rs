@@ -8,8 +8,8 @@
 //! since a builder of another build may read and write the files otherwise; a program beside
 //! the process replaced while it runs, as when Flightdeck is replaced, is one. It refuses
 //! another, saying so on its standard error, and exits with `OTHER_BUILD_EXIT_STATUS`.
-//! `--cpu-ppm` is the share of one core the build may use, in millionths, which it keeps by
-//! resting between its reads.
+//! `--cpu-ppm` is the share of one core at full speed the build may use, in millionths, which it
+//! keeps by resting between its reads.
 //! `--inputs-past-bound` counts the inputs the recording process listed past the build's bound
 //! and left out. It prints what it left out on one line, as `left out: inputs N columns N apps N
 //! groups N`, which the recording process reads, and exits 0, or prints why it failed to its
@@ -21,7 +21,8 @@ use std::process::ExitCode;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use collector::cost::thread_cpu_ns;
+use collector::clock::Timebase;
+use collector::cost::full_speed;
 use collector::recording::BUILD;
 use recording_files::build_process::{Clock, Pace, build_file};
 use recording_files::lifecycle::OTHER_BUILD_EXIT_STATUS;
@@ -70,6 +71,7 @@ fn main() -> ExitCode {
 fn main_build(build: &Build) -> io::Result<()> {
     let clock = RecorderClock {
         started: Instant::now(),
+        timebase: Timebase::read()?,
     };
     let pace = Pace::new(Box::new(clock), build.cpu_ppm);
     let left_out = build_file(
@@ -94,15 +96,17 @@ fn main_build(build: &Build) -> io::Result<()> {
 /// The process macOS gives the children of one that has exited.
 const LAUNCHD: u32 = 1;
 
-/// The clock of a build for the recording process that started this one. The build runs on one
-/// thread, so that thread's CPU is all of it.
+/// The clock of a build for the recording process that started this one. It counts the build's CPU
+/// at full speed, since macOS runs the app's builder on slow cores, where the same share of a
+/// core's time makes an hour's file more than twice as late.
 struct RecorderClock {
     started: Instant,
+    timebase: Timebase,
 }
 
 impl Clock for RecorderClock {
     fn cpu_ns(&self) -> io::Result<u64> {
-        thread_cpu_ns()
+        full_speed::own_cpu_ns(self.timebase)
     }
 
     fn awake_ns(&self) -> u64 {
@@ -207,3 +211,7 @@ fn usage() -> io::Error {
          --cpu-ppm N --inputs-past-bound N --output PATH --input PATH...",
     )
 }
+
+#[cfg(test)]
+#[path = "recording_build/tests.rs"]
+mod tests;

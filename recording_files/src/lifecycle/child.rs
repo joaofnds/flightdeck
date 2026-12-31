@@ -26,8 +26,8 @@ pub const RECORDING_PATH_BYTES_MAX: usize = 1_024;
 /// The most bytes of a path the builder is given: the recording's path, a directory and a name.
 const PATH_BYTES_MAX: usize =
     RECORDING_PATH_BYTES_MAX + 1 + WRITTEN_NAME_BYTES_MAX + 1 + WRITTEN_NAME_BYTES_MAX;
-/// How long a build may take before it is killed: three times what the slowest build measured, an
-/// hour of 28,384 processes a second in 9.4 s of CPU, takes with its rests
+/// How long a build may take before it is killed: over twice what the slowest build measured, an
+/// hour of 28,384 processes a second in 9.4 s of CPU without rests, takes with them
 /// (docs/recording-format.md, Building one).
 pub const BUILD_DEADLINE: Duration = Duration::from_hours(4);
 /// The most bytes of the builder's report kept: one line of four counts.
@@ -99,7 +99,7 @@ pub struct ChildBuild {
     /// The build the recording process is of, in hexadecimal, which the builder compares with
     /// its own.
     build: [u8; 16],
-    /// The share of one core a build may use, in millionths.
+    /// The share of one core at full speed a build may use, in millionths.
     cpu_ppm: u32,
     deadline: Duration,
     /// The builder that has not been waited for, and when it started.
@@ -128,7 +128,7 @@ unsafe impl Send for ChildBuild {}
 impl ChildBuild {
     /// A builder that runs the program at `program`, `recording_build` beside the collector,
     /// telling it the recording process is of `build` and that it may use `cpu_ppm` millionths of
-    /// one core, and kills a build that takes longer than `deadline`.
+    /// one core at full speed, and kills a build that takes longer than `deadline`.
     pub fn new(program: &Path, build: u64, cpu_ppm: u32, deadline: Duration) -> io::Result<Self> {
         let mut path = program.as_os_str().as_bytes().to_vec();
         if path.len() > PATH_BYTES_MAX || path.contains(&0) {

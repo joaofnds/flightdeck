@@ -2,6 +2,7 @@
 //! takes depends on the clock of the cores macOS picks for it. Each counter was read somewhere
 //! in its sample's awake interval, possibly on different calls.
 use collector::benchmark::{Children, ListingRead, SAVING_TICKS, TARGETS, Workload};
+use collector::cost::full_speed::FULL_SPEED_HZ;
 use listing::Listing;
 use serde_json::{Value, json};
 
@@ -49,9 +50,6 @@ const SECOND_NS: u64 = 1_000_000_000;
 const MINUTE_NS: u64 = 60 * SECOND_NS;
 const MINUTE_LIMIT_PPM: u64 = 50_000;
 
-/// The highest clock of an M5 Pro's Performance cores, the cores macOS runs the app's recorder on.
-/// Every limit is a share of the cycles one of them turns at it.
-const FULL_SPEED_HZ: u64 = 4_380_000_000;
 /// The lowest and the highest clock of an M5 Pro's cores of either kind, both the Super cores'.
 /// macOS gives the time of a child that runs as root and not its cycles, so they lie between.
 const CHILD_HZ: [u64; 2] = [1_308_000_000, 4_608_000_000];
