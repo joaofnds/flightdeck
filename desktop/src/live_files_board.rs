@@ -446,11 +446,13 @@ impl LineRanged {
 }
 
 /// The Apps of a board ranked under each of its measures, over one stretch of seconds.
+#[derive(Default)]
 pub struct BoardRanks {
     by_measure: BTreeMap<usize, RankedOwners>,
 }
 
 /// The Apps of a range as its graphs draw them.
+#[derive(Default)]
 pub struct BoardShown {
     /// Over the range, as its table lists them.
     pub range: BoardRanks,
@@ -624,7 +626,8 @@ pub fn board_ranked(
 ) -> Result<Option<BoardShown>, ReadError> {
     let points = read.points;
     let measures = points.app_measures();
-    let Some((range, apps)) = BoardRanks::over(read)?.zip(points.question(By::App)) else {
+    let apps = points.question(By::App);
+    let Some(apps) = apps.filter(|_| !measures.is_empty()) else {
         return Ok(None);
     };
     let whole = files_whole_spans(points, read.shown);
@@ -641,20 +644,45 @@ pub fn board_ranked(
         .into_iter()
         .filter(|measure| measures.contains(measure))
         .collect();
-    let highest = on_threads(layered.len(), |index| {
+
+    let ranked = on_threads(measures.len() + layered.len(), |index| {
+        if let Some(measure) = measures.get(index) {
+            return Ok::<_, ReadError>(Ranked::Over {
+                range: read.ranked(apps, *measure)?,
+                before: points.ranked_apps_in(*measure, before.clone())?,
+            });
+        }
         let shown = points_drawn(before.start..read.shown.end, point_seconds);
-        points.stretch_means_in(apps, layered[index], (shown, point_seconds))
+        let measure = layered[index - measures.len()];
+        let highest = points.stretch_means_in(apps, measure, (shown, point_seconds))?;
+        Ok(Ranked::Highest(highest))
     });
-    let highest = layered.iter().zip(highest);
-    let highest = highest.map(|(&measure, sums)| Ok::<_, ReadError>((measure, sums?)));
-    Ok(Some(BoardShown {
-        highest: highest.collect::<Result<_, _>>()?,
-        // Its few spans take less time than their threads would.
-        before: BoardRanks::each(measures.to_vec(), |measure| {
-            points.ranked_apps_in(measure, before.clone())
-        })?,
-        range,
-    }))
+
+    let mut shown = BoardShown::default();
+    for (&measure, ranked) in measures.iter().chain(&layered).zip(ranked) {
+        match ranked? {
+            Ranked::Over { range, before } => {
+                shown.range.by_measure.insert(measure, range);
+                shown.before.by_measure.insert(measure, before);
+            }
+            Ranked::Highest(highest) => {
+                shown.highest.insert(measure, highest);
+            }
+        }
+    }
+    Ok(Some(shown))
+}
+
+/// What one thread of `board_ranked` gives of a measure.
+enum Ranked {
+    /// The Apps ranked over the range, and over the seconds before it that its plots still show,
+    /// which are too few to be worth a thread of their own.
+    Over {
+        range: RankedOwners,
+        before: RankedOwners,
+    },
+    /// The most each App read over one point of the graphs.
+    Highest(StretchMeans),
 }
 
 /// Those of wall seconds `seconds` that the points of a graph stand for, each of `point_seconds`:
