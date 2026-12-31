@@ -180,8 +180,8 @@ fn where_it_went_counts_the_whole_mac_over_the_seconds_it_counts_its_apps_over()
 }
 
 /// The pages of a Mac of two cores that recorded two minutes, in which Alpha used most of one and
-/// the network brought a megabyte a second, and then two seconds of every minute of an hour, in
-/// which it rested. Their graphs read ten seconds.
+/// the network brought a megabyte a second to one of two interfaces, and then two seconds of every
+/// minute of an hour, in which it rested. Their graphs read ten seconds.
 fn pages_of_a_mac_that_slept(name: &str) -> Pages {
     let mut stated = String::from("cpus 1 1\nsecond 6000\n");
     let mut state = |begun: &str, second: u32, busy: u8| {
@@ -191,6 +191,7 @@ fn pages_of_a_mac_that_slept(name: &str) -> Pages {
         write!(
             stated,
             "reading interface_received_bytes {}\nreading interface_sent_bytes 0\n\
+             reading interface_received_bytes.1 0\nreading interface_sent_bytes.1 0\n\
              process 100 alpha /Applications/Alpha.app\nusage user_ns {busy}0000000\n",
             if busy > 0 { 1_000_000 } else { 0 }
         )
@@ -227,8 +228,9 @@ fn where_it_went_gives_the_whole_mac_and_its_apps_the_same_seconds_of_a_mac_that
 
 #[test]
 fn the_simple_page_adds_up_what_a_mac_that_slept_received_while_it_was_awake() {
-    // Goal: the megabytes a range received are those the recording holds. Method: receive one in
-    // each of 119 seconds, and rest for two seconds of every minute of an hour.
+    // Goal: the megabytes a range received are those the recording holds, whatever the number of
+    // interfaces that could have. Method: receive one in each of 119 seconds over one of two
+    // interfaces, and rest for two seconds of every minute of an hour.
     let mut pages = pages_of_a_mac_that_slept("headless-simple-slept");
     result(&mut pages, "navigate simple");
     result(&mut pages, "part network");

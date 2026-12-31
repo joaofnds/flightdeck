@@ -606,4 +606,15 @@ impl OwnerObservations<'_> {
         let value = points.value(place, line).and_then(|value| value.to_f32());
         (value, points.evidence(place, line))
     }
+
+    /// How many seconds the page's point `index` stands for in which the line of `source` could be
+    /// read. An App that ran for some of them used nothing in the others.
+    fn seconds_read(&self, source: OwnerSource, index: usize) -> u64 {
+        match source {
+            OwnerSource::Page(line) => self.drawn.seconds_read(line, index),
+            OwnerSource::Owners(owners, _) => {
+                self.places[owners][index].map_or(0, |place| self.points[owners].1.ticks(place))
+            }
+        }
+    }
 }

@@ -413,6 +413,16 @@ impl Observations for StackObservations<'_> {
         (value.or_else(|| point.owners.map(|_| 0.0)), evidence)
     }
 
+    fn seconds_read(&self, source: StackSource, index: usize) -> u64 {
+        match source {
+            // What is left of two readings has no seconds of its own.
+            StackSource::NoOwner => 0,
+            StackSource::Total { source, .. } | StackSource::Layer { source, .. } => {
+                self.owners.seconds_read(source, index)
+            }
+        }
+    }
+
     /// Only the whole Mac's reading names its peaks. What the owners read together has none.
     fn reach(&self, source: StackSource, index: usize) -> Option<LineReach> {
         let StackSource::Total {

@@ -356,6 +356,7 @@ impl Spans {
                 points.evidence.push(evidence);
                 let summary = &line.values;
                 points.values.push(summary.mean().map(super::Sample::Value));
+                points.seconds_read.push(summary.count);
                 points.highs.push(summary.high);
             }
         }

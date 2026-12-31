@@ -900,6 +900,10 @@ impl Observations for FilesPoints<'_> {
         (value.and_then(|value| value.to_f32()), evidence)
     }
 
+    fn seconds_read(&self, line: Line, index: usize) -> u64 {
+        self.points.seconds_read(self.first + index, line)
+    }
+
     /// The highest reading of the span a point stands for, named as the files name it. A point of
     /// the second level stands for its own reading alone, which is then its highest.
     fn reach(&self, line: Line, index: usize) -> Option<LineReach> {

@@ -84,6 +84,10 @@ impl Observations for Unread {
         unreachable!("a chart without a reading has none to ask for")
     }
 
+    fn seconds_read(&self, (): (), _: usize) -> u64 {
+        unreachable!("a chart without a reading has none to ask for")
+    }
+
     fn reach(&self, (): (), _: usize) -> Option<LineReach> {
         unreachable!("a chart without a reading has none to ask for")
     }
@@ -196,6 +200,9 @@ trait Observations {
     /// behind it.
     fn value(&self, source: Self::Source, index: usize) -> (Option<f32>, Evidence);
 
+    /// How many of the seconds observation `index` stands for read the line of `source`.
+    fn seconds_read(&self, source: Self::Source, index: usize) -> u64;
+
     /// How high it reached over what observation `index` stands for, before its divisor, or `None`
     /// where the observation stands only for itself.
     fn reach(&self, source: Self::Source, index: usize) -> Option<LineReach>;
@@ -281,11 +288,11 @@ fn panel_lines<O: Observations + ?Sized>(specification: &Specification, points: 
     for reading in &specification.lines {
         let mut values = Vec::with_capacity(points.count());
         let mut partial = Vec::new();
-        let mut measured = Vec::with_capacity(points.count());
+        let mut seconds_read = Vec::with_capacity(points.count());
         let source = points.source(reading);
         for index in 0..points.count() {
             let (value, evidence) = points.value(source, index);
-            measured.push(evidence.measured);
+            seconds_read.push(points.seconds_read(source, index));
             if evidence.incomplete() {
                 // A loss that lasts marks every point after it too.
                 if partial.is_empty() {
@@ -305,7 +312,7 @@ fn panel_lines<O: Observations + ?Sized>(specification: &Specification, points: 
             fill: reading.fill,
             extremes: panel_extremes(specification, reading, points),
             partial,
-            scant: scant(&measured),
+            scant: scant(&seconds_read),
             idle: Vec::new(),
             absent: Vec::new(),
             unread: Vec::new(),
@@ -320,11 +327,12 @@ fn panel_lines<O: Observations + ?Sized>(specification: &Specification, points: 
     lines
 }
 
-/// The points that hold under half as many readings as the fullest of `measured`. A line read every
-/// few seconds holds few in each, so its points are held against each other and not the clock.
-fn scant(measured: &[u64]) -> Vec<usize> {
-    let fullest = measured.iter().copied().max().unwrap_or(0);
-    let counts = measured.iter().enumerate();
+/// The points under half as many seconds of which read the line as of the fullest, by the seconds
+/// `seconds_read` of each. A line read every few seconds is read in few of each, so its points are
+/// held against each other and not the clock.
+fn scant(seconds_read: &[u64]) -> Vec<usize> {
+    let fullest = seconds_read.iter().copied().max().unwrap_or(0);
+    let counts = seconds_read.iter().enumerate();
     counts
         .filter(|&(_, &count)| count > 0 && count.saturating_mul(2) < fullest)
         .map(|(index, _)| index)

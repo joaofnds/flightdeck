@@ -396,7 +396,7 @@ impl LineRanged {
         let readings = stretches.iter().flat_map(|Stretch { points, seconds }| {
             let read = points.count_before(seconds.start)..points.count_before(seconds.end);
             read.filter_map(move |index| {
-                let seconds = points.evidence(index, line).measured;
+                let seconds = points.seconds_read(index, line);
                 Some((points.value(index, line)?, seconds))
             })
         });

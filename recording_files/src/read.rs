@@ -137,6 +137,9 @@ pub struct Points {
     /// Each point's value of each line, point by point, in the order of `lines`: a reading, or the
     /// mean of a span's readings.
     values: Vec<Option<Sample>>,
+    /// How many of each span's seconds read each line, in the order of `values`, at a level of
+    /// summaries.
+    seconds_read: Vec<u64>,
     evidence: Vec<Evidence>,
     /// Each span's highest reading of each line, in the order of `values`, at a level of
     /// summaries.
@@ -248,6 +251,7 @@ impl Points {
             spans: Vec::new(),
             span_ticks: Vec::new(),
             values: Vec::new(),
+            seconds_read: Vec::new(),
             evidence: Vec::new(),
             highs: Vec::new(),
             facts: None,
@@ -837,6 +841,16 @@ impl Points {
         self.values[self.position(index, line)]?.value()
     }
 
+    /// How many of the seconds point `index` stands for read `line`, which the points hold,
+    /// whatever the number of disks or interfaces it adds up.
+    #[must_use]
+    pub fn seconds_read(&self, index: usize, line: Line) -> u64 {
+        if self.level == Level::Second {
+            return u64::from(self.value(index, line).is_some());
+        }
+        self.seconds_read[self.position(index, line)]
+    }
+
     /// True where intact counters show no active time or no completed operations.
     #[must_use]
     pub fn idle_at(&self, index: usize, line: Line) -> bool {
@@ -948,6 +962,7 @@ impl Points {
         self.spans.clear();
         self.span_ticks.clear();
         self.values.clear();
+        self.seconds_read.clear();
         self.evidence.clear();
         self.highs.clear();
         self.facts = None;

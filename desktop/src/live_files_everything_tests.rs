@@ -1,3 +1,4 @@
+use std::fmt::Write as _;
 use std::path::PathBuf;
 
 use recording_files::lifecycle::{Appender, Outcome, Recording};
@@ -211,6 +212,38 @@ fn a_graph_of_cores_has_a_row_for_each_core_the_mac_has() {
     assert_eq!(names, ["Super 1", "Performance 0"]);
     assert_eq!(values(cores, "Super 1"), [Some(25.0); 4]);
     assert_eq!(values(cores, "Performance 0"), [Some(50.0); 4]);
+}
+
+#[test]
+fn an_app_that_ran_fewer_processes_was_read_as_often() {
+    // Goal: a stretch in which an App worked with one process can be the busiest of its point,
+    // whatever number of them it ran later.
+    // Method: have Alpha run one process for three seconds and three for the next two, and look for
+    // points its line holds too few seconds of.
+    let mut stated = format!("cpus 1 1\nsecond {MORNING}\n");
+    for second in 1..6 {
+        let processes = if second < 4 { 100..101 } else { 100..103 };
+        writeln!(stated, "second {}", MORNING + second).unwrap();
+        for process in processes {
+            write!(
+                stated,
+                "process {process} alpha /Applications/Alpha.app\nusage user_ns 100000000\n"
+            )
+            .unwrap();
+        }
+    }
+    let recording = recording_path("everything-fewer-processes");
+    recording_files::stated::write(&stated, &recording).unwrap();
+    let mut chart = FilesChart::new(recording);
+
+    let laid = Laid::Newest(Range::Last(5));
+    let now = wall_second(MORNING + 6);
+    chart.read(laid, now, &newest_chosen()).unwrap();
+
+    let lines = &panel(&chart, "board-cpu").lines;
+    let alpha = lines.iter().find(|line| line.name == "Alpha").unwrap();
+    assert_eq!(alpha.values.iter().flatten().count(), 5);
+    assert!(alpha.scant.is_empty(), "{:?}", alpha.scant);
 }
 
 #[test]
