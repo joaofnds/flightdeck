@@ -158,7 +158,7 @@ fn a_move_across_a_gap_keeps_the_time_with_the_readings(cx: &mut TestAppContext)
             assert!(look.cursor.is_some(), "no cursor at {second}");
             #[cfg(feature = "automation")]
             let tooltip = (
-                drawn.board_tooltip_times_shown(),
+                drawn.board_tooltip_times_shown(cx),
                 drawn.board_tooltip_shown(cx).unwrap(),
                 drawn.board_tooltip_highest_shown(),
             );

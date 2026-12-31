@@ -27,7 +27,7 @@ impl LiveDashboard {
             Some(_) => Value::Null,
             None => self.board_report(),
         };
-        let (card_when, card_unit) = self.board_tooltip_times_shown();
+        let (card_when, card_unit) = self.board_tooltip_times_shown(cx);
 
         json!({
             "route": self.request.route,

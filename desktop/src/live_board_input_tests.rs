@@ -213,6 +213,28 @@ fn pointing_at_a_missed_second_reads_a_dash(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_card_over_a_missed_second_says_once_that_nothing_was_read(cx: &mut TestAppContext) {
+    // Goal: a gap reads as one gap, not as a list of what was not read, and no unit stands over
+    // it.
+    // Method: rest the pointer on the missed second of the memory chart, whose card names the
+    // whole Mac, the other Apps and the rest, and then on a second it has.
+    let mut board = Board::open(cx, "board-input-missed-card");
+
+    board.point_at("board-memory-plot", MORNING + 3);
+    let missed = [
+        board.shows("chart-tooltip-unread:board-memory:No reading"),
+        board.shows("chart-tooltip-row:board-memory:Whole Mac:No reading"),
+        board.shows("chart-tooltip-unit:board-memory"),
+    ];
+    board.point_at("board-memory-plot", MORNING + 2);
+
+    assert_eq!(missed, [true, false, false]);
+    assert!(!board.shows("chart-tooltip-unread:board-memory:No reading"));
+    assert!(board.shows("chart-tooltip-unit:board-memory"));
+    board.close();
+}
+
+#[gpui::test]
 fn dragging_across_a_chart_shows_that_range(cx: &mut TestAppContext) {
     // Goal: a picked range shows itself, not the second the page stood at outside it.
     // Method: drag over the first five seconds, before Surge started, and read the table and the

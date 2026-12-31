@@ -990,6 +990,20 @@ impl LiveDashboard {
         })
     }
 
+    /// What a tooltip of `panel`, painted at `plot`, says of `index` and of the point around
+    /// `second`.
+    fn board_tooltip_said(
+        &self,
+        (panel, plot): (&Panel, Bounds<Pixels>),
+        (index, second): (Option<usize>, u64),
+        cx: &gpui::App,
+    ) -> TooltipSaid {
+        TooltipSaid {
+            rows: self.board_tooltip_rows((panel, plot), (index, second), cx),
+            highest: self.board_tooltip_highest(panel, second),
+        }
+    }
+
     /// The lines a tooltip of `panel`, painted at `bounds`, lists from the top down, each with
     /// its reading of `index` and, on a chart that draws means, its mean around `second`.
     fn board_tooltip_rows(
@@ -1048,24 +1062,28 @@ impl LiveDashboard {
     /// The rows of the tooltip the page shows, from the top down, none while it shows none.
     #[cfg(feature = "automation")]
     pub(crate) fn board_tooltip_shown(&self, cx: &gpui::App) -> Option<Vec<String>> {
+        let said = self.board_tooltip_said_shown(cx)?;
+        if let Some(unread) = said.unread() {
+            return Some(vec![unread.to_owned()]);
+        }
+        let named = |row: &TooltipRow| format!("{} {}", row.name, row.reading);
+        Some(said.rows.iter().map(named).collect())
+    }
+
+    #[cfg(feature = "automation")]
+    fn board_tooltip_said_shown(&self, cx: &gpui::App) -> Option<TooltipSaid> {
         let panel = self.board_tooltip_panel()?;
         let plot = self.plots.placed(&panel.id)?;
         let index = self.chart_inspection_index(panel);
         let at = (index, self.reading_target()?.second);
-        let rows = self.board_tooltip_rows((panel, plot), at, cx);
-        let named = |row: &TooltipRow| format!("{} {}", row.name, row.reading);
-        Some(rows.iter().map(named).collect())
+        Some(self.board_tooltip_said((panel, plot), at, cx))
     }
 
     /// The averages the tooltip the page shows gives beside its rows, under their title, none
     /// where it gives none.
     #[cfg(feature = "automation")]
     pub(crate) fn board_tooltip_averages_shown(&self, cx: &gpui::App) -> Option<Value> {
-        let panel = self.board_tooltip_panel()?;
-        let plot = self.plots.placed(&panel.id)?;
-        let index = self.chart_inspection_index(panel);
-        let at = (index, self.reading_target()?.second);
-        let rows = self.board_tooltip_rows((panel, plot), at, cx);
+        let rows = self.board_tooltip_said_shown(cx)?.rows;
         let title = tooltip_averages_title(&rows)?;
         let averages = rows.iter().map(|row| {
             let average = row.average.as_ref();
@@ -1077,11 +1095,16 @@ impl LiveDashboard {
     /// When the readings of the tooltip the page shows were taken, and what stands once over its
     /// rows, none while the page shows none.
     #[cfg(feature = "automation")]
-    pub(crate) fn board_tooltip_times_shown(&self) -> (Option<String>, Option<String>) {
+    pub(crate) fn board_tooltip_times_shown(
+        &self,
+        cx: &gpui::App,
+    ) -> (Option<String>, Option<String>) {
         let shown = self.board_tooltip_panel().zip(self.reading_target());
         let times = shown.map(|(panel, target)| self.board_tooltip_times(panel, target.second));
         let (when, over) = times.unzip();
-        (when, over.flatten())
+        let said = self.board_tooltip_said_shown(cx);
+        let over = over.flatten();
+        (when, over.filter(|_| said.is_none_or(|said| said.reads())))
     }
 
     /// The chart whose tooltip the page shows, none while it shows none.
@@ -1116,17 +1139,25 @@ impl LiveDashboard {
         }
 
         let second = self.reading_target()?.second;
-        let rows = self.board_tooltip_rows((panel, plot), (index, second), cx);
-        let averages = tooltip_averages_title(&rows);
+        let said = self.board_tooltip_said((panel, plot), (index, second), cx);
+        let averages = tooltip_averages_title(&said.rows);
         let wider = averages.as_ref().map_or(0.0, |_| TOOLTIP_AVERAGE_WIDTH);
         let width = px(TOOLTIP_WIDTH + wider);
+        let title = self.board_tooltip_title((panel, second), averages.as_deref(), said.reads());
+        let unread = said.unread().map(|text| tooltip_unread(panel, text));
+        let rows = if unread.is_none() {
+            said.rows
+        } else {
+            Vec::new()
+        };
         let listed = div()
+            .children(unread)
             .children(
                 rows.into_iter()
                     .map(|row| tooltip_row(panel, row, averages.is_some())),
             )
             .children(
-                self.board_tooltip_highest(panel, second)
+                said.highest
                     .map(|text| tooltip_note((panel, "highest"), text)),
             )
             .children(
@@ -1136,16 +1167,13 @@ impl LiveDashboard {
         // A process's name ends in its PID, which is all that tells it from the others of its
         // program, so the card widens for it. The names of many Apps come and go under the
         // pointer, so theirs moves no edge and only the row over them widens the card.
-        let tooltip = tooltip_card(panel)
-            .min_w(width)
-            .child(self.board_tooltip_title(panel, second, averages.as_deref()))
-            .map(|card| {
-                if panel.board.alone {
-                    card.max_w(px(TOOLTIP_WIDTH_ALONE_MAX)).child(listed)
-                } else {
-                    card.child(listed.w_0().min_w_full())
-                }
-            });
+        let tooltip = tooltip_card(panel).min_w(width).child(title).map(|card| {
+            if panel.board.alone {
+                card.max_w(px(TOOLTIP_WIDTH_ALONE_MAX)).child(listed)
+            } else {
+                card.child(listed.w_0().min_w_full())
+            }
+        });
 
         self.tooltip_overlay(fraction?, tooltip).into()
     }
@@ -1165,10 +1193,16 @@ impl LiveDashboard {
     }
 
     /// A tooltip's top row: when its readings at `second` were taken, over them the unit they
-    /// leave out, and over the averages what they are.
-    fn board_tooltip_title(&self, panel: &Panel, second: u64, averages: Option<&str>) -> Div {
+    /// leave out where it `reads` any, and over the averages what they are.
+    fn board_tooltip_title(
+        &self,
+        (panel, second): (&Panel, u64),
+        averages: Option<&str>,
+        reads: bool,
+    ) -> Div {
         let small = || div().text_size(px(11.0)).text_color(rgb(ink::LABEL));
         let (when, unit) = self.board_tooltip_times(panel, second);
+        let unit = unit.filter(|_| reads);
         let averages = averages.map(|title| {
             let selector = format!("chart-tooltip-averages:{}:{title}", panel.id);
             small()
@@ -1332,6 +1366,31 @@ fn tooltip_line(panel: &Panel) -> Option<usize> {
     }
 }
 
+/// What the tooltip of a chart says under its title.
+struct TooltipSaid {
+    rows: Vec<TooltipRow>,
+    /// Of the highest reading of a point that stands for more than one second.
+    highest: Option<String>,
+}
+
+impl TooltipSaid {
+    /// Whether it gives any number.
+    fn reads(&self) -> bool {
+        self.highest.is_some() || self.rows.iter().any(TooltipRow::reads)
+    }
+
+    /// What every row says in place of a reading, such as in a gap of the recording, so that the
+    /// tooltip says it once. A row alone keeps the name of what was not read.
+    fn unread(&self) -> Option<&str> {
+        let [first, _, ..] = self.rows.as_slice() else {
+            return None;
+        };
+        let mut rows = self.rows.iter();
+        let same = rows.all(|row| !row.reads() && row.reading == first.reading);
+        same.then_some(&first.reading)
+    }
+}
+
 /// A row of a chart as its tooltip lists it.
 struct TooltipRow {
     row: Row,
@@ -1341,6 +1400,12 @@ struct TooltipRow {
     reading: String,
     /// Over how many seconds the chart averages the line there, and that average.
     average: Option<(u64, String)>,
+}
+
+impl TooltipRow {
+    const fn reads(&self) -> bool {
+        self.value.is_some() || self.average.is_some()
+    }
 }
 
 /// What stands over the averages of `rows`, none where no row has one.
@@ -1378,6 +1443,16 @@ fn tooltip_row(panel: &Panel, row: TooltipRow, averages_given: bool) -> Div {
         .debug_selector(move || selector)
         .h(px(20.0))
         .children(beside)
+}
+
+/// The one row of a tooltip of `panel` that has no reading, which says so in `text`.
+fn tooltip_unread(panel: &Panel, text: &str) -> Div {
+    let selector = format!("chart-tooltip-unread:{}:{text}", panel.id);
+    div()
+        .debug_selector(move || selector)
+        .h(px(20.0))
+        .text_color(rgb(ink::LABEL))
+        .child(text.to_owned())
 }
 
 /// Whether `panel` read the whole its layers add up to and none of its layers, as of minutes an

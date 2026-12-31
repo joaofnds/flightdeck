@@ -246,7 +246,8 @@ null while no such card shows, as in a window that is hidden, over an App the us
 app cannot describe, and over a name pressed since the pointer came to it.
 `hover PANEL_ID SECOND [HEIGHT_PERCENT]` moves the pointer over that second of the chart, that far
 up its plot or halfway. `page` answers the rows of the hover card under `hover_card`, from the top
-down, and the first is what the pointer lies on, under `hover_card_when` the time they were read at,
+down, and the first is what the pointer lies on, or the one row a card of many has where none was
+read, as in a gap of the recording, under `hover_card_when` the time they were read at,
 or the stretch they are averages over where the range is so long that each point is one, under
 `hover_card_unit` what the card says once over them, null where it says nothing, under
 `hover_averages` the mean the chart draws there for each of those rows with the title over them,

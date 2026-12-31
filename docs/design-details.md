@@ -16,7 +16,8 @@ This document holds the rules they came down to. Check a page you build or chang
 - Never call a mean of minutes a highest, and never say "every" of a list that keeps the busiest.
 - Say of how much where the Mac has an end, as in "22 of 48 GB", and let no axis pass that end,
   except where programs asked for more memory than there is. Mark the end there, and say by how much.
-- Say a unit once where readings share it, such as over a column or at the end of an axis.
+- Say a unit once where readings share it, such as over a column or at the end of an axis. Where the
+  recording has a gap, say once that nothing was read, and not of each line.
 - Keep zeros and dashes quiet, so that the readings stand out.
 
 ## An App has one color, everywhere and for good
