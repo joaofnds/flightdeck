@@ -160,6 +160,11 @@ impl Pending {
         Ok(true)
     }
 
+    /// Whether what waits fills half the file, which a burst after this one could need.
+    pub(super) fn crowded(&self) -> bool {
+        self.store.lock().used >= BYTES / 2
+    }
+
     fn next_entry(&mut self) -> io::Result<Entry> {
         for _ in 0..u64::MAX {
             let mut queue = self.store.lock();

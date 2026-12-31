@@ -9,7 +9,9 @@ use std::os::unix::fs::DirBuilderExt;
 use std::path::Path;
 
 mod full_disk;
+mod recorder;
 mod recording_pipeline;
+mod spread;
 
 #[test]
 fn an_event_page_reserves_no_process_rows() {
@@ -96,7 +98,7 @@ fn wait_for_return(capture: &stream::Capture) {
         if capture.recycled() {
             return;
         }
-        thread::sleep(std::time::Duration::from_millis(1));
+        thread::sleep(Duration::from_millis(1));
     }
     panic!("writer did not recycle the full block");
 }
@@ -196,7 +198,7 @@ fn wait_for_tick(writer: &Writer, tick: u64) -> io::Result<()> {
         if writer.handle.as_ref().unwrap().is_finished() {
             return Err(io::ErrorKind::BrokenPipe.into());
         }
-        thread::sleep(std::time::Duration::from_millis(1));
+        thread::sleep(Duration::from_millis(1));
     }
     Err(io::ErrorKind::TimedOut.into())
 }
@@ -396,7 +398,7 @@ fn recording_continues_across_a_stalled_publication() {
         }
     });
     drop(held);
-    // Finishing allows the writer a second, which eight publications can pass on a busy Mac.
+    // Finishing allows the writer three seconds, which eight publications can pass on a busy Mac.
     wait_for_tick(&writer, 8).unwrap();
     writer.finish().unwrap();
 
@@ -431,7 +433,7 @@ fn the_next_burst_reuses_the_whole_pool_during_the_previous_name_handoff() {
         if first.is_dir() {
             break;
         }
-        thread::sleep(std::time::Duration::from_millis(1));
+        thread::sleep(Duration::from_millis(1));
     }
     assert!(first.is_dir());
 
@@ -482,13 +484,13 @@ fn a_missing_cut_block_refuses_publication_and_releases_the_recording() {
 
 #[test]
 fn the_writer_returns_all_snapshot_room_before_encoding_the_first_page() {
-    // Pause on the first program lookup. Two full listings must fit and
-    // a further reservation must fail. Only the matching snapshot knows
-    // which program each exit of the reused PID belongs to.
-    use std::time::Duration;
-
+    // Pause on the first program lookup. The full listings of the ticks that
+    // wait for a burst and two more must fit, and a further reservation must
+    // fail. Only the matching snapshot knows which program each exit of the
+    // reused PID belongs to.
     let recording = trial("encoding");
-    let (mut capture, blocks) = stream::channel(3).unwrap();
+    let ticks = 1 + sweeps::SWEEPS;
+    let (mut capture, blocks) = stream::channel(ticks).unwrap();
     let (entered, waiting) = mpsc::sync_channel(1);
     let (resume, paused) = mpsc::sync_channel(1);
     let first = std::cell::Cell::new(true);
@@ -503,11 +505,12 @@ fn the_writer_returns_all_snapshot_room_before_encoding_the_first_page() {
         }
     });
     let listing: Vec<i32> = (1..=12_000).collect();
+    let last = u32::try_from(ticks).unwrap();
     queue_exit(&mut writer, &mut capture, 1, 0, &listing);
     waiting.recv_timeout(Duration::from_secs(5)).unwrap();
 
     let calls = crate::allocator_count::allocator_calls_in(|| {
-        for tick in 2..=3 {
+        for tick in 2..=last {
             queue_exit(&mut writer, &mut capture, tick, 1, &listing);
         }
         let refused = writer
@@ -519,7 +522,7 @@ fn the_writer_returns_all_snapshot_room_before_encoding_the_first_page() {
     writer.finish().unwrap();
 
     assert_eq!(calls, 0);
-    for tick in 1..=3 {
+    for tick in 1..=last {
         let part = u32::from(tick > 1);
         let name = open_name(0, [3; 16], part);
         let path = recording
@@ -544,13 +547,10 @@ fn the_writer_returns_all_snapshot_room_before_encoding_the_first_page() {
     }
 }
 
-fn exit_name(entry: u32) -> &'static [u8] {
-    match entry {
-        1 => b"first",
-        2 => b"second",
-        3 => b"third",
-        _ => panic!("unexpected program"),
-    }
+/// The name of the program that exits at tick `tick`, another for each.
+fn exit_name(tick: u32) -> &'static [u8] {
+    let tick = crate::usize_from_u32(tick);
+    &b"abcdefgh"[tick - 1..tick]
 }
 
 fn queue_exit(

@@ -455,4 +455,4 @@ fn decode_reason(code: u8) -> Result<IdentityUnavailable, Refusal> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

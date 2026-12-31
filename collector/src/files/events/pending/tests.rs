@@ -93,6 +93,26 @@ fn a_full_spill_file_refuses_the_next_block_without_overwriting_unread_bytes() {
 }
 
 #[test]
+fn what_waits_crowds_the_file_from_half_its_room() {
+    // Goal: a burst stops waiting while the file still has room for as much again.
+    // Method: spill one byte up to half the file, then one more.
+    let recording = super::super::tests::trial("crowded");
+    let (pending, mut recycler) = Pending::pair(temporary(recording.trial_directory()).unwrap());
+    let mut packed = buffer();
+    recycler.push(1, &mut packed, 1, 1).unwrap();
+    recycler.through = 1;
+    pending.store.lock().used = BYTES / 2 - 2;
+    recycler.push(2, &mut packed, 1, 1).unwrap();
+    recycler.through = 2;
+    let before = pending.crowded();
+
+    recycler.push(3, &mut packed, 1, 1).unwrap();
+
+    assert!(!before);
+    assert!(pending.crowded());
+}
+
+#[test]
 fn a_block_a_full_disk_refuses_takes_no_room_from_the_next() {
     // Goal: the blocks after a lost one come back whole and in order.
     // Method: refuse a second block on a full disk, free the disk, spill a third block and take

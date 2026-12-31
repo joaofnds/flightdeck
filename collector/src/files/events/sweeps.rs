@@ -1,6 +1,6 @@
 //! A sweep owns only the blocks its rows occupy. The publisher gathers
 //! them in its own workspace and returns them before touching the journal.
-use super::{Boundary, Interval};
+use super::{BURST_TICKS, Boundary, Interval};
 use crate::collector::SweptChunk;
 use crate::identity::IdentityObservation;
 use crate::processes::Process;
@@ -12,6 +12,9 @@ use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
 // the number of handles even on hosts with a larger process limit.
 const BLOCKS_PER_SWEEP: usize = 12;
 const ROWS_MIN: usize = 1024;
+/// The largest sweeps the pool has room for: those of the ticks a burst is saved over, which wait
+/// for it, and two more for a writer that is slower than the ticks.
+pub(super) const SWEEPS: usize = BURST_TICKS + 2;
 
 pub(super) struct Pool {
     available: Vec<Rows>,
@@ -38,7 +41,7 @@ impl Pool {
         assert!(processes > 0);
         let rows = processes.div_ceil(BLOCKS_PER_SWEEP).max(ROWS_MIN);
         let blocks = processes.div_ceil(rows);
-        let count = 2 * blocks;
+        let count = SWEEPS * blocks;
         let (release, returned) = mpsc::sync_channel(count);
         let pool = Self {
             available: (0..count).map(|_| Rows::new(rows)).collect(),

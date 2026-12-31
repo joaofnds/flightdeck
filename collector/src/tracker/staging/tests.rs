@@ -37,7 +37,7 @@ fn a_full_width_exit_fits_in_one_record() {
     assert_eq!(encode_into(&event, &other, &mut buffer), Err(Refusal));
 }
 
-fn full_width_exit() -> EventObservation {
+pub(crate) fn full_width_exit() -> EventObservation {
     let pid = crate::processes::PID_MAX;
     let event = Event::Exit {
         pid,

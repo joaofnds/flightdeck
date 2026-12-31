@@ -575,14 +575,19 @@ writer saves the **whole sequence** for that tick, including the prefix. This pr
 order across processes that the minute encoder otherwise discards. A tick without a saved
 sample cannot publish event pages.
 
-The writer syncs consecutive pages of up to 4,096 events under `events/pending/`. Each page
-has the open header, a single tick and its own program and process identities. Page numbers
-start at zero. After checking the count and syncing the sample, its directory and the staged
-pages, the writer renames the entire directory under the part's original open name. The group
-name gives the tick, the preceding event number and the count in decimal. The last event is
-`before + total`. A restart discards unpublished pages. A reader never takes a pending group.
-A full disk costs a tick its whole group and never ends the run, since the sample still holds the
-first events and counts the rest as omitted.
+The writer syncs consecutive pages of up to 4,096 events under `events/pending/`. Each page has the
+open header, a single tick and its own program and process identities. Page numbers start at zero.
+The writer saves the pages of one tick in five equal parts, one at each of the five ticks after it,
+so no second pays for a whole burst. A tick that follows another burst closely has five ticks of
+its own all the same. The writer waits for no further tick once the run ends, or once the events
+not saved yet fill half of their file, so it never falls far behind. After checking the count and
+syncing the sample, its directory and the staged pages, the writer renames the entire directory
+under the part's original open name. The group name gives the tick, the preceding event number and
+the count in decimal. The last event is `before + total`. A restart discards unpublished pages, so
+a run that is killed can lose the pages of its last six ticks. A reader never takes a pending
+group, so a process search or a process card that covers a burst is incomplete until its pages are
+published, five ticks later. A full disk costs a tick its whole group and never ends the run, since
+the sample still holds the first events and counts the rest as omitted.
 
 Process inspection checks the page set, run, boot, part, clock and event numbers. It uses the
 published sequence once in place of the sample's event range. A full inline range with positive

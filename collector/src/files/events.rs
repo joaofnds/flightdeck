@@ -15,16 +15,27 @@ use recording_files::lifecycle::{AppendPosition, Appender, AppenderStart, Outcom
 use recording_files::names::Name;
 use recording_files::open_file::Programs;
 use recording_files::second::{Second, Tick};
+use spread::Spread;
+use std::collections::VecDeque;
 use std::fs::File;
 use std::io;
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
 use std::sync::{Arc, Mutex, TryLockError};
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 mod pending;
+mod spread;
 mod sweeps;
 #[cfg(test)]
 mod tests;
+
+pub(crate) use spread::BURST_TICKS;
+
+/// How long a stop waits for the pages not saved yet, 10 ms at a time. A page takes up to 4 ms to
+/// sync, and six bursts of 300,000 events can wait at once, which takes 1.8 seconds. The app gives
+/// the whole stop five.
+const STOP_WAITS: usize = 300;
 
 pub struct Writer {
     sender: Option<SyncSender<Sweep>>,
@@ -37,7 +48,9 @@ pub struct Writer {
 
 // At a part boundary only reclaim if every older sweep has finished. The
 // tracker pins all later names. Missing one reclaim is safe and keeps the
-// sampling clock independent of disk latency.
+// sampling clock independent of disk latency. The part after a burst always
+// misses it, since the burst is saved over the ticks that follow, and so does
+// every part while bursts keep coming.
 struct Names {
     tick: u64,
     held: Vec<bool>,
@@ -54,6 +67,20 @@ struct Boundary {
     position: AppendPosition,
     interval: Interval,
     tick: Tick,
+}
+
+impl Boundary {
+    /// The pages that this tick's burst is saved in over the ticks after it. A tick without a
+    /// saved sample saves none, and a trial's own journal, which has no samples, saves each tick
+    /// as it comes.
+    fn pages_spread(&self) -> usize {
+        if self.sample.is_none() {
+            return 0;
+        }
+        // The writer refuses an interval that ends before it begins.
+        let events = self.interval.through.saturating_sub(self.interval.before);
+        super::usize_from_u64(events).div_ceil(BLOCK_EVENTS)
+    }
 }
 
 struct Ordinary {
@@ -77,6 +104,10 @@ struct Worker {
     previous: Option<Tick>,
     through: u64,
     incoming: Receiver<Sweep>,
+    /// The sweeps that came since the one being saved, in order.
+    waiting: VecDeque<(Boundary, Sweep)>,
+    spread: Spread,
+    stopping: bool,
     release: SyncSender<Sweep>,
     names: Arc<Mutex<Names>>,
 }
@@ -142,6 +173,9 @@ impl Writer {
             previous: None,
             through: 0,
             incoming,
+            waiting: VecDeque::with_capacity(pool.capacity()),
+            spread: Spread::default(),
+            stopping: false,
             release,
             names: Arc::clone(&names),
         };
@@ -305,11 +339,11 @@ impl Writer {
         drop(self.sender.take());
         if let Some(handle) = self.handle.take() {
             handle.thread().unpark();
-            for _ in 0..100 {
+            for _ in 0..STOP_WAITS {
                 if handle.is_finished() {
                     break;
                 }
-                thread::sleep(std::time::Duration::from_millis(10));
+                thread::sleep(Duration::from_millis(10));
             }
             if !handle.is_finished() {
                 return Err(io::ErrorKind::TimedOut.into());
@@ -368,17 +402,17 @@ impl Worker {
 
     fn publish(&mut self, rows: &mut Rows, programs: &impl Programs) -> io::Result<()> {
         for _ in 0..u64::MAX {
-            match self.incoming.try_recv() {
-                Ok(mut sweep) => {
-                    let boundary = sweep.boundary.take().ok_or(io::ErrorKind::InvalidData)?;
-                    rows.gather(&sweep);
-                    self.release
-                        .try_send(sweep)
-                        .map_err(|_| io::ErrorKind::BrokenPipe)?;
-                    self.write(rows, &boundary, programs)?;
-                }
-                Err(TryRecvError::Empty) => thread::park(),
-                Err(TryRecvError::Disconnected) => return Ok(()),
+            self.receive()?;
+            if let Some((boundary, sweep)) = self.waiting.pop_front() {
+                rows.gather(&sweep);
+                self.release
+                    .try_send(sweep)
+                    .map_err(|_| io::ErrorKind::BrokenPipe)?;
+                self.write(rows, &boundary, programs)?;
+            } else if self.stopping {
+                return Ok(());
+            } else {
+                thread::park();
             }
         }
         unreachable!("event writer exceeded its wake bound")
@@ -470,6 +504,40 @@ impl Worker {
         Ok(())
     }
 
+    /// Waits until the next page of a burst is due, unless the run stops or what waits crowds its
+    /// file, so the writer never falls far behind.
+    fn wait_for_page(&mut self) -> io::Result<()> {
+        for _ in 0..u64::MAX {
+            self.receive()?;
+            if self.spread.is_due() || self.stopping || self.pending.crowded() {
+                self.spread.take();
+                return Ok(());
+            }
+            thread::park();
+        }
+        unreachable!("event writer exceeded its wake bound")
+    }
+
+    /// Takes the sweeps that came, and notes where none will follow them.
+    fn receive(&mut self) -> io::Result<()> {
+        for _ in 0..self.waiting.capacity() {
+            match self.incoming.try_recv() {
+                Ok(mut sweep) => {
+                    let boundary = sweep.boundary.take().ok_or(io::ErrorKind::InvalidData)?;
+                    self.spread.tick(boundary.pages_spread());
+                    assert!(self.waiting.len() < self.waiting.capacity());
+                    self.waiting.push_back((boundary, sweep));
+                }
+                Err(TryRecvError::Empty) => return Ok(()),
+                Err(TryRecvError::Disconnected) => {
+                    self.stopping = true;
+                    return Ok(());
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Follows the events of the sweep, which the sweeps after it need, and gives how keeping them
     /// went. A full disk can lose a block of them, and those after it are followed all the same.
     fn write_pages(
@@ -482,12 +550,15 @@ impl Worker {
         let mut saved = Ok(());
         let tick = boundary.tick.tick;
         let end = boundary.interval.through;
-        let page = &mut self.page;
-        let fill = &mut self.fill;
         for _ in 0..PAGES_MAX {
             if self.through == end {
                 break;
             }
+            if boundary.sample.is_some() {
+                self.wait_for_page()?;
+            }
+            let page = &mut self.page;
+            let fill = &mut self.fill;
             let first = self.through.strict_add(1);
             let left = super::usize_from_u64(end - self.through);
             let count = left.min(BLOCK_EVENTS);
@@ -502,6 +573,10 @@ impl Worker {
                 return Err(io::ErrorKind::InvalidData.into());
             } else if saving && saved.is_ok() {
                 saved = self.journal.append(boundary.position, page, programs);
+            }
+            if saved.as_ref().is_err_and(disk_full) {
+                // The samples of the ticks until the last page is due need the room.
+                self.journal.abandon()?;
             }
             self.through += crate::u64_from_usize(count);
             page.events.clear();
