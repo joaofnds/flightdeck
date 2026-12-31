@@ -125,6 +125,26 @@ pub fn keyboard_navigation(event: &gpui::KeyDownEvent, window: &mut Window, cx: 
     cx.stop_propagation();
 }
 
+/// The row of a list of `count` that Up or Down leads to from the row `from`, or from outside the
+/// list. Past either end it goes on at the other. None for any other key.
+pub(crate) fn list_step(
+    event: &gpui::KeyDownEvent,
+    from: Option<usize>,
+    count: usize,
+) -> Option<usize> {
+    if count == 0 || event.keystroke.modifiers.modified() {
+        return None;
+    }
+    let next = match (event.keystroke.key.as_str(), from) {
+        ("down", None) => 0,
+        ("down", Some(from)) => (from + 1) % count,
+        ("up", None | Some(0)) => count - 1,
+        ("up", Some(from)) => from - 1,
+        _ => return None,
+    };
+    Some(next)
+}
+
 /// The step an unmodified Left or Right arrow moves a chart's inspection by.
 pub fn keyboard_step(event: &gpui::KeyDownEvent) -> Option<i64> {
     if event.keystroke.modifiers.modified() {

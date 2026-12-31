@@ -49,6 +49,20 @@ fn the_keyboard_picks_a_way(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn up_and_down_step_through_the_ways(cx: &mut TestAppContext) {
+    // Goal: the list takes the keys that every list of the app does, past its ends too.
+    // Method: open the list on the first way, step up to the last and press it.
+    let mut board = Board::open(cx, "board-condense-arrows");
+    board.press("board-condense");
+
+    board.keys("down up up");
+    board.strike("enter");
+
+    assert_eq!(way(&board), Condense::HighestSecond);
+    board.close();
+}
+
+#[gpui::test]
 fn escape_and_the_other_list_close_the_ways(cx: &mut TestAppContext) {
     // Goal: at most one list lies over the graphs, and Escape leaves it with nothing changed.
     // Method: open the ways and press Escape, then open them and open the ranges.

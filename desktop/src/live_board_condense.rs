@@ -4,7 +4,7 @@ use gpui::{Context, IntoElement, Window, canvas, deferred, div, prelude::*, px, 
 use crate::charts;
 use crate::charts::condense::Condense;
 use crate::live_board::{MODULE_PADDING, ink};
-use crate::live_controls::{Ground, Lit};
+use crate::live_controls::{Ground, Lit, list_step};
 use crate::live_dashboard::LiveDashboard;
 use crate::live_icons::{Icon, icon};
 
@@ -35,11 +35,32 @@ impl LiveDashboard {
         self.native.close_time_menu();
         self.native.condense_menu_open = open;
         if open {
-            let focus = cx.focus_handle();
-            window.focus(&focus, cx);
-            self.native.condense_focus = Some(focus);
+            let rows = Condense::ALL.map(|way| (way, cx.focus_handle()));
+            for (way, row) in &rows {
+                if *way == self.board.condense {
+                    window.focus(row, cx);
+                }
+            }
+            self.native.condense_focus = Some(rows.map(|(_, row)| row));
         }
         cx.notify();
+    }
+
+    /// Steps through the ways with Up and Down.
+    fn board_condense_keyboard(
+        &self,
+        event: &gpui::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(rows) = &self.native.condense_focus else {
+            return;
+        };
+        let focused = rows.iter().position(|row| row.is_focused(window));
+        if let Some(next) = list_step(event, focused, rows.len()) {
+            window.focus(&rows[next], cx);
+            cx.stop_propagation();
+        }
     }
 
     /// The control that names the way in use and opens the list of them. It reads as a caption of
@@ -102,6 +123,11 @@ impl LiveDashboard {
 
     fn board_condense_menu(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let picker = std::rc::Rc::clone(&self.native.condense_picker_bounds);
+        let rows = Condense::ALL.into_iter().enumerate();
+        let rows = rows.map(|(row, way)| {
+            let focus = self.native.condense_focus.as_ref();
+            self.board_condense_way((way, focus.map(|rows| &rows[row])), cx)
+        });
         let list = div()
             .id("board-condense-menu")
             .debug_selector(|| "board-condense-menu".into())
@@ -132,7 +158,10 @@ impl LiveDashboard {
                     .text_color(rgb(ink::LABEL))
                     .child("What each point of a graph shows"),
             )
-            .children(Condense::ALL.map(|way| self.board_condense_way(way, cx)));
+            .on_key_down(cx.listener(|page, event, window, cx| {
+                page.board_condense_keyboard(event, window, cx);
+            }))
+            .children(rows);
 
         let place = div()
             .absolute()
@@ -143,9 +172,12 @@ impl LiveDashboard {
         deferred(place).with_priority(1)
     }
 
-    fn board_condense_way(&self, way: Condense, cx: &Context<Self>) -> impl IntoElement + use<> {
+    fn board_condense_way(
+        &self,
+        (way, focus): (Condense, Option<&gpui::FocusHandle>),
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
         let chosen = self.board.condense == way;
-        let focus = self.native.condense_focus.as_ref().filter(|_| chosen);
         div()
             .id(way.word())
             .debug_selector(move || format!("board-condense:{}", way.word()))

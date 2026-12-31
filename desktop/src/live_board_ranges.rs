@@ -7,7 +7,7 @@ use crate::chart_axes::{TO_SECOND_MAX, clock_dated, stretch_text};
 use crate::charts;
 use crate::live_board::ink;
 use crate::live_board_bar::{board_span_text, today_or};
-use crate::live_controls::{Ground, Lit};
+use crate::live_controls::{Ground, Lit, list_step};
 use crate::live_dashboard::{LiveDashboard, Move};
 use crate::range_words::Asked;
 use crate::time_range::Range;
@@ -186,14 +186,8 @@ impl LiveDashboard {
     /// Has the arrow keys move what Return takes, past either end to the other.
     fn board_ranges_keyboard(&mut self, event: &gpui::KeyDownEvent, cx: &mut Context<Self>) {
         let choices = self.board_range_choices(cx);
-        let count = choices.rows.len();
-        let next = match (event.keystroke.key.as_str(), choices.chosen) {
-            _ if count == 0 || event.keystroke.modifiers.modified() => return,
-            ("down", None) => 0,
-            ("down", Some(chosen)) => (chosen + 1) % count,
-            ("up", None | Some(0)) => count - 1,
-            ("up", Some(chosen)) => chosen - 1,
-            _ => return,
+        let Some(next) = list_step(event, choices.chosen, choices.rows.len()) else {
+            return;
         };
         if let Some(navigation) = &mut self.native.navigation {
             navigation.choice = Some(next);

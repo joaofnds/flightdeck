@@ -5,6 +5,7 @@ use std::task::{Context as PollContext, Poll, Waker};
 
 use gpui::{Context, Entity};
 
+use crate::charts::condense::Condense;
 use crate::live_dashboard::{Clock, LiveDashboard};
 use crate::live_request::Request;
 
@@ -68,8 +69,8 @@ pub struct NativeControls {
     pub time_menu_open: bool,
     /// Whether the list of what a graph's points show is open, which closes with the other.
     pub(crate) condense_menu_open: bool,
-    /// The way in use in that list, which has the keyboard once the list opens.
-    pub(crate) condense_focus: Option<gpui::FocusHandle>,
+    /// The rows of that list. The one in use has the keyboard once the list opens.
+    pub(crate) condense_focus: Option<[gpui::FocusHandle; Condense::ALL.len()]>,
     pub(crate) condense_picker_bounds: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
     pub(crate) time_picker_bounds: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
     pub(crate) navigation: Option<crate::live_time_navigation::TimeNavigation>,
