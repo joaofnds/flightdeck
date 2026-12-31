@@ -58,6 +58,27 @@ fn a_page_that_reads_none_of_its_range_for_an_hour_keeps_its_files() {
 }
 
 #[test]
+fn a_level_each_read_goes_through_keeps_its_files() {
+    // Goal: dragging an old range decodes its seconds once, although its charts draw spans of ten
+    // since the seconds of the first of it are gone.
+    // Method: begin a read every ten seconds for a minute, each reading the seconds and drawing
+    // spans of ten, and ask at each whether it still holds what the one before decoded.
+    let path = recording_each_minute_sealed("page-readers-through", MINUTES);
+    let mut readers = Readers::new();
+    range_read(readers.levels.get(Level::Second), &path);
+
+    let mut kept = Vec::new();
+    for tens in 0..6 {
+        let now = wall_second(MORNING) + Duration::from_secs(tens * 10);
+        readers = readers.lend(now, &[Level::TenSeconds]);
+        kept.push(readers.levels.keeps(Level::Second));
+        range_read(readers.levels.get(Level::Second), &path);
+    }
+
+    assert_eq!(kept, [true; 6]);
+}
+
+#[test]
 fn a_range_come_back_to_is_kept_as_long_when_it_is_left_again() {
     // Goal: how long a range is kept counts from when it was left last.
     // Method: leave a range twice, just short of the time each, and come back to it in between.

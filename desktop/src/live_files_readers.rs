@@ -193,22 +193,34 @@ struct LevelCache {
     /// When the first read after the page drew the level last began, none while it draws it. The
     /// charts of a long range can go minutes between two reads of the level they draw.
     left: Option<SystemTime>,
+    /// Whether anything asked for its reader since the last read began. The charts of an old range
+    /// draw spans because its seconds are gone, which each read of it tells by reading them first.
+    read: bool,
 }
 
 impl LevelCache {
     fn new(cache: Cache) -> Self {
-        Self { cache, left: None }
+        Self {
+            cache,
+            left: None,
+            read: false,
+        }
     }
 
     fn lend(&mut self, now: SystemTime, drawn: bool) -> Self {
-        let left = (!drawn).then(|| self.left.unwrap_or(now));
+        let before = self.left.filter(|_| !self.read);
+        let left = (!drawn).then(|| before.unwrap_or(now));
         // A clock set back says nothing of how long ago the page left the level.
         let soon = |left| (now.duration_since(left)).is_ok_and(|away: Duration| away < LEFT_KEPT);
         let mut cache = self.cache.lend();
         if !left.is_none_or(soon) {
             cache.reader = None;
         }
-        Self { cache, left }
+        Self {
+            cache,
+            left,
+            read: false,
+        }
     }
 }
 
@@ -265,7 +277,9 @@ impl LevelCaches {
     }
 
     pub(super) fn get(&mut self, level: Level) -> &mut Reader {
-        self.0[level_index(level)].cache.get()
+        let level = &mut self.0[level_index(level)];
+        level.read = true;
+        level.cache.get()
     }
 }
 
