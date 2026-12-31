@@ -91,6 +91,8 @@ rows! {
         "24 dec 9:00 - 10:00" => Ok(between("2025-12-24 09:00:00", "2025-12-24 10:00:00"));
     reads_since_a_day:
         "since monday" => Ok(Asked::Past(at(NOW) - at("2026-12-21 00:00:00") + 1));
+    reads_from_a_day:
+        "from monday" => Ok(Asked::Past(at(NOW) - at("2026-12-21 00:00:00") + 1));
     reads_a_day_until_now:
         "20 dec - now" => Ok(Asked::Past(at(NOW) - at("2026-12-20 00:00:00") + 1));
     reads_a_time_ago_as_a_second_to_go_to:
@@ -116,6 +118,28 @@ rows! {
         "wednesday 9:00 - 10:00" => Ok(between("2026-12-16 09:00:00", "2026-12-16 10:00:00"));
     reads_yesterday_before_a_time:
         "yesterday 9:00 - 10:00" => Ok(between("2026-12-21 09:00:00", "2026-12-21 10:00:00"));
+    reads_yesterday_after_a_time: "3pm yesterday" => Ok(Asked::At(at("2026-12-21 15:00:00")));
+    reads_yesterday_after_two_times:
+        "9:00 - 10:00 yesterday" => Ok(between("2026-12-21 09:00:00", "2026-12-21 10:00:00"));
+    reads_a_day_of_a_month_after_a_time:
+        "3 pm 20 dec" => Ok(Asked::At(at("2026-12-20 15:00:00")));
+    reads_at_before_a_time: "yesterday at 15:00" => Ok(Asked::At(at("2026-12-21 15:00:00")));
+    reads_from_and_to_after_a_day:
+        "yesterday from 9:00 to 10:00"
+            => Ok(between("2026-12-21 09:00:00", "2026-12-21 10:00:00"));
+    reads_on_before_a_day: "on monday" => Ok(between("2026-12-21 00:00:00", "2026-12-22 00:00:00"));
+    ends_a_range_of_days_with_the_last_of_them:
+        "18 dec - 20 dec" => Ok(between("2026-12-18 00:00:00", "2026-12-21 00:00:00"));
+    ends_a_range_of_days_that_goes_on_now:
+        "monday - tuesday" => Ok(Asked::Past(at(NOW) - at("2026-12-21 00:00:00") + 1));
+    reads_a_time_until_the_end_of_a_day:
+        "fri 9:00 - sun" => Ok(between("2026-12-18 09:00:00", "2026-12-21 00:00:00"));
+    reads_a_day_until_a_time_of_another:
+        "sat - mon 12:00" => Ok(between("2026-12-19 00:00:00", "2026-12-21 12:00:00"));
+    starts_on_the_latest_weekday_before_the_end:
+        "tue - mon" => Ok(between("2026-12-15 00:00:00", "2026-12-22 00:00:00"));
+    ends_now_where_the_end_is_still_to_come:
+        "today 14:00 - 15:00" => Ok(Asked::Past(at(NOW) - at("2026-12-22 14:00:00") + 1));
     reads_dates:
         "2026-12-20 09:00 - 2026-12-21 10:00"
             => Ok(between("2026-12-20 09:00:00", "2026-12-21 10:00:00"));
@@ -152,7 +176,27 @@ refused! {
     refuses_a_range_that_ends_before_it_starts: "2026-12-21 10:00 - 2026-12-20 10:00";
     refuses_a_date_still_to_come: "2027-01-01 10:00";
     refuses_three_times: "9:00 - 10:00 - 11:00";
-    refuses_a_day_without_a_time_in_a_range: "monday - tuesday";
+    refuses_days_in_the_wrong_order: "2026-12-21 - 2026-12-20";
     refuses_a_day_no_month_has: "31 nov";
     refuses_a_time_before_all_time: "3000w ago";
+}
+
+macro_rules! days_asked_for {
+    ($($name:ident: $text:expr;)*) => {
+        $(
+            #[test]
+            fn $name() {
+                // Goal: a day beside a number that may be another day or a time is never guessed
+                // at, and the message says how to name two days. Method: read such words.
+                assert_eq!(asked($text), Err("Name both days, as in 28 dec - 29 dec.".into()));
+            }
+        )*
+    };
+}
+
+days_asked_for! {
+    asks_for_the_month_of_a_number_after_a_day: "dec 10 - 12";
+    asks_for_the_month_of_a_number_before_a_day: "10 - 12 dec";
+    asks_for_the_month_of_a_number_no_clock_shows: "dec 28 - 29";
+    asks_for_a_day_before_a_day: "9:00 - yesterday";
 }
