@@ -219,3 +219,14 @@ fn points_without_a_second_have_nothing_to_show_in_between() {
         assert!(points.newest().unwrap().is_none());
     }
 }
+
+#[test]
+fn points_that_let_their_owners_go_have_nothing_to_show_in_between() {
+    // Goal: a reading that comes while a page reads another range, whose rows were let go before,
+    // finds no second to go on from, where it ended the app. Method: let the owners of recorded
+    // seconds go and ask for the newest.
+    let (mut points, ..) = recorded("between-let-go");
+    points.let_owners_go();
+
+    assert!(points.newest().unwrap().is_none());
+}

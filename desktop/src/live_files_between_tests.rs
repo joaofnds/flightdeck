@@ -19,15 +19,15 @@ const APART: Duration = Duration::from_millis(250);
 /// the second its clock stands at.
 const TURN: Duration = Duration::from_millis(600);
 
-struct Board {
-    page: Entity<LiveDashboard>,
-    context: VisualTestContext,
+pub(super) struct Board {
+    pub(super) page: Entity<LiveDashboard>,
+    pub(super) context: VisualTestContext,
 }
 
 impl Board {
     /// A page that follows a recording of five seconds, whose Mac is not this one, so what the
     /// page says of this one tells itself apart.
-    fn open(cx: &mut TestAppContext, label: &str) -> Self {
+    pub(super) fn open(cx: &mut TestAppContext, label: &str) -> Self {
         let path: PathBuf = recording(label);
         let (page, context) = window_from_files_on(cx, EVERYTHING_ROUTE, path, MORNING + 6);
         // A reading takes its time from this Mac's clock, whatever clock the window has.
@@ -35,7 +35,7 @@ impl Board {
         Self { page, context }
     }
 
-    fn choose(&mut self, updates: Updates) {
+    pub(super) fn choose(&mut self, updates: Updates) {
         self.page.update(&mut self.context, |page, cx| {
             page.updates_choose(updates, cx);
             page.tick(cx);
@@ -44,7 +44,7 @@ impl Board {
     }
 
     /// Lets `turns` turns come, each of which this Mac answers.
-    fn pass(&mut self, turns: u32) {
+    pub(super) fn pass(&mut self, turns: u32) {
         for _turn in 0..turns {
             std::thread::sleep(APART);
             self.context.executor().advance_clock(TURN);
@@ -53,7 +53,7 @@ impl Board {
     }
 
     /// The files open on the Mac the page speaks of, which the test's recording has no reading of.
-    fn open_files(&self) -> Option<u64> {
+    pub(super) fn open_files(&self) -> Option<u64> {
         self.page.read_with(&self.context, |page, _| {
             page.files_summary()?["open_files"].as_u64()
         })
@@ -69,7 +69,7 @@ impl Board {
         })
     }
 
-    fn close(mut self) {
+    pub(super) fn close(mut self) {
         close_dashboard_window(&mut self.context, &self.page);
     }
 }

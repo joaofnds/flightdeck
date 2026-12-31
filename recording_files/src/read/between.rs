@@ -34,10 +34,11 @@ pub struct Newest<'a> {
 }
 
 impl Points {
-    /// The newest second these hold, none where they hold none.
+    /// The newest second these hold, none where they hold none or let go of who ran in it.
     pub fn newest(&self) -> Result<Option<Newest<'_>>, ReadError> {
         let index = self.count().checked_sub(1);
-        let Some(index) = index.filter(|_| self.level == Level::Second) else {
+        let goes_on = self.level == Level::Second && self.holds_owners();
+        let Some(index) = index.filter(|_| goes_on) else {
             return Ok(None);
         };
         let place = self.places[index];
