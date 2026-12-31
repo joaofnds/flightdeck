@@ -11,9 +11,11 @@ use std::time::Duration;
 struct ExecChild(OwnedChild);
 
 impl ExecChild {
+    /// Starts bash by its own name, since macOS's `/bin/sh` becomes another program about a
+    /// millisecond after it starts, which would change the identity the test just read.
     fn new() -> Self {
         Self(spawn_with_streams_only(
-            Command::new("/bin/sh")
+            Command::new("/bin/bash")
                 .args(["-c", "read order; exec /bin/cat"])
                 .env_clear()
                 .stdin(Stdio::piped())
