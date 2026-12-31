@@ -548,7 +548,7 @@ fn files_panels_empty(
 /// Marks the points of `line` at which the part of the Mac that `source` reads did nothing. Only
 /// ticks without a measured mean can be idle. Keep their chart-local indices so that cropping a
 /// recording leaves the marks beside their ticks. A summary does not keep which of its seconds were
-/// idle, but the disk did nothing in one that counts no operation.
+/// idle, but the disk did nothing in one that counts no operation and lost no reading.
 fn files_panels_idle(line: &mut crate::data::Line, source: Line, drawn: &FilesPoints<'_>) {
     let points = drawn.points;
     let counted = line_counted(source);
@@ -562,7 +562,13 @@ fn files_panels_idle(line: &mut crate::data::Line, source: Line, drawn: &FilesPo
         if seconds {
             return points.idle_at(index, source);
         }
-        let none = |line| points.value(index, line).is_some_and(|count| count <= 0.0);
+        let none = |line| {
+            let evidence = points.evidence(index, line);
+            let whole = points.seconds_read(index, line) == points.ticks(index)
+                && evidence.refused == 0
+                && evidence.dropped == 0;
+            whole && points.value(index, line).is_some_and(|count| count <= 0.0)
+        };
         points.value(index, source).is_none() && counted.is_some_and(none)
     };
     line.idle = line.partial.iter().filter(idle).copied().collect();

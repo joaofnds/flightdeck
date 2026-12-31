@@ -34,7 +34,8 @@ use crate::live_dashboards::{DASHBOARDS, EVERYTHING_ROUTE};
 use crate::live_hover::Target;
 use crate::live_plot::time::seconds_f64;
 use crate::live_projection::files_projection::tests::{
-    append_every_reading, append_run, appender_start, cpu_second_at, recording_path, tick_at,
+    append_every_reading, append_run, appender_start, cpu_second_at, open_file_damage,
+    open_file_of, recording_path, tick_at,
 };
 use crate::time_range::{HISTORY_SECONDS, Range};
 
@@ -2214,24 +2215,6 @@ fn the_readers_of_a_page_decode_the_open_minute_once() {
 
     assert_eq!(counts, [whole; 4]);
     appender.close();
-}
-
-/// Damages the middle of the one open file of `recording`, which a read from its start stops at
-/// and one that goes on from what it decoded does not.
-pub(in crate::live_dashboard) fn open_file_damage(recording: &std::path::Path) {
-    let open = open_file_of(recording);
-    let mut bytes = std::fs::read(&open).unwrap();
-    let middle = bytes.len() / 2;
-    bytes[middle] ^= 0xFF;
-    std::fs::write(&open, bytes).unwrap();
-}
-
-/// The one open file of `recording`, the one its run appends to.
-fn open_file_of(recording: &std::path::Path) -> PathBuf {
-    let open = std::fs::read_dir(recording.join("open")).unwrap();
-    let mut paths: Vec<PathBuf> = open.map(|entry| entry.unwrap().path()).collect();
-    assert_eq!(paths.len(), 1);
-    paths.remove(0)
 }
 
 /// Sets the permissions of every minute file of `recording` to `mode`. How many it set.

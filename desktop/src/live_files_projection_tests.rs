@@ -140,16 +140,21 @@ fn a_frequency_line_distinguishes_idle_cores_from_missing_clocks_in_the_visible_
 #[test]
 fn a_disk_response_line_over_two_hours_marks_ten_seconds_without_a_read_as_idle() {
     // Goal: the line of a disk's response runs on over ten seconds in which the disk served no
-    // read, and breaks at ten whose reads macOS did not count, since only the first has no
-    // response because nothing was read.
+    // read, and breaks at ten of which macOS did not count the reads of one or of all, or in one
+    // of which another disk was left out, since only the first surely has no response because
+    // nothing was read.
     // Method: append a run that serves a read a second for ten seconds, none for ten, counts no
-    // read for ten and serves one a second for ten more, and draw two hours that end with it, which
-    // a small plot reads by ten seconds.
+    // read for ten, then none in nine and leaves one uncounted, then none in ten with a disk left
+    // out of one, and serves one a second for ten more. Draw two hours that end with it, which a
+    // small plot reads by ten seconds.
     let path = recording_path("files-idle-disk");
     let recording = Recording::open(&path).unwrap();
-    let served = [Some(1), Some(0), None, Some(1)].map(|reads| [reads; 10]);
+    let (one, none) = (Reads::Served(1), Reads::Served(0));
+    let mut served = [one, none, Reads::Uncounted, none, none, one].map(|reads| [reads; 10]);
+    served[3][4] = Reads::Uncounted;
+    served[4][4] = Reads::BesideLeftOut;
     append_reads(&recording, MORNING, served.as_flattened());
-    let end = MORNING + 40;
+    let end = MORNING + 60;
     let hours = end - 7_200..end;
     let mut points = Points::new(&page_lines(&shipped().graphs, Shown::Every));
     Reader::new()
@@ -161,11 +166,37 @@ fn a_disk_response_line_over_two_hours_marks_ten_seconds_without_a_read_as_idle(
     let line = &panel.lines[1];
     assert_eq!(line.name, "Read");
     assert_eq!(points.level(), Level::TenSeconds);
-    assert_eq!(line.values, [Some(2.0), None, None, Some(2.0)]);
+    assert_eq!(line.values, [Some(2.0), None, None, None, None, Some(2.0)]);
     assert_eq!(
-        [0, 1, 2, 3].map(|index| line.idle_at(index)),
-        [false, true, false, false]
+        [0, 1, 2, 3, 4, 5].map(|index| line.idle_at(index)),
+        [false, true, false, false, false, false]
     );
+}
+
+#[test]
+fn a_disk_response_line_over_two_hours_marks_no_ten_seconds_as_idle_that_lost_some() {
+    // Goal: the line of a disk's response breaks at ten seconds of which a damaged file gives some
+    // alone, since the disk may have served a read in the others.
+    // Method: append ten seconds without a read, damage the middle of their file, and draw two
+    // hours that end with them, which a small plot reads by ten seconds.
+    let path = recording_path("files-idle-disk-damaged");
+    append_reads(
+        &Recording::open(&path).unwrap(),
+        MORNING,
+        &[Reads::Served(0); 10],
+    );
+    open_file_damage(&path);
+    let hours = MORNING + 10 - 7_200..MORNING + 10;
+    let mut points = Points::new(&page_lines(&shipped().graphs, Shown::Every));
+    Reader::new()
+        .read(&path, hours.clone(), PLOT_PIXELS, &mut points)
+        .unwrap();
+
+    let panel = chart(&points, hours, "board-disk-response");
+
+    assert_eq!(points.count(), 1);
+    assert!((1..10).contains(&points.ticks(0)));
+    assert!(!panel.lines[1].idle_at(0));
 }
 
 #[test]
@@ -731,20 +762,36 @@ fn append_states<const COUNT: usize>(recording: &Recording, first: u64, pressure
     appender.close();
 }
 
-/// Appends a tick of run 1 at each wall second from `first`, each serving the reads of `reads`,
-/// which take the disk 2 ms each, or counting none where macOS gave no count.
-fn append_reads(recording: &Recording, first: u64, reads: &[Option<i64>]) {
+/// What one second reads of the disks.
+#[derive(Clone, Copy)]
+enum Reads {
+    /// The disk served this many reads, each in 2 ms.
+    Served(i64),
+    /// macOS gave no count of the disk's reads.
+    Uncounted,
+    /// The disk served none, and the collector left another disk out.
+    BesideLeftOut,
+}
+
+/// Appends a tick of run 1 at each wall second from `first`, each reading `reads` of the disks.
+fn append_reads(recording: &Recording, first: u64, reads: &[Reads]) {
     let mut appender = appender_start(recording, [1; 16]);
     let mut second = Second::new();
 
     for (tick, reads) in (0..).zip(reads) {
         tick_at(&mut second, first + tick, tick);
         let scanned = i64::try_from(DisksScan::Complete.value()).unwrap();
+        let (served, left_out) = match *reads {
+            Reads::Served(count) => (Some(count), 0),
+            Reads::Uncounted => (None, 0),
+            Reads::BesideLeftOut => (Some(0), 1),
+        };
         let readings = [
-            ("disk_reads", *reads),
-            ("disk_read_ns", reads.map(|reads| reads * 2_000_000)),
+            ("disk_reads", served),
+            ("disk_read_ns", served.map(|count| count * 2_000_000)),
             ("disk_failed", Some(0)),
             ("disks_scan_state", Some(scanned)),
+            ("disks_left_out", Some(left_out)),
         ];
         for (name, value) in readings {
             let series = Series {
@@ -758,6 +805,24 @@ fn append_reads(recording: &Recording, first: u64, reads: &[Option<i64>]) {
         assert_eq!(outcome, Outcome::Written);
     }
     appender.close();
+}
+
+/// Damages the middle of the one open file of `recording`, which a read from its start stops at
+/// and one that goes on from what it decoded does not.
+pub(crate) fn open_file_damage(recording: &Path) {
+    let open = open_file_of(recording);
+    let mut bytes = std::fs::read(&open).unwrap();
+    let middle = bytes.len() / 2;
+    bytes[middle] ^= 0xFF;
+    std::fs::write(&open, bytes).unwrap();
+}
+
+/// The one open file of `recording`, the one its run appends to.
+pub(crate) fn open_file_of(recording: &Path) -> PathBuf {
+    let open = std::fs::read_dir(recording.join("open")).unwrap();
+    let mut paths: Vec<PathBuf> = open.map(|entry| entry.unwrap().path()).collect();
+    assert_eq!(paths.len(), 1);
+    paths.remove(0)
 }
 
 /// Clears `second` to tick `tick` of a run at wall second `wall_second`, a second after the tick

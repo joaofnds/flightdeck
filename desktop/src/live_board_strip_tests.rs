@@ -3,8 +3,9 @@ use gpui::{Modifiers, MouseButton, TestAppContext};
 
 use super::{Board, MORNING};
 use crate::chart_axes::TimeWindow;
-use crate::live_dashboard::files_chart::tests::{open_file_damage, wall_second};
+use crate::live_dashboard::files_chart::tests::wall_second;
 use crate::live_dashboard::{LiveDashboard, Move};
+use crate::live_projection::files_projection::tests::open_file_damage;
 use crate::time_range::Range;
 
 /// The newest second of the recording the board opens.
