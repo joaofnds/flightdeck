@@ -10,7 +10,8 @@ use gpui::{
 
 use crate::live_board::ink;
 use crate::live_icons::{Icon, icon};
-use crate::native_text::{Edit, Text};
+use crate::native_text::{Edit, Motion, Text};
+use crate::native_text_keys::{deletion_of, motion_of};
 
 /// The room the text takes between a field's top and bottom.
 const TEXT_HEIGHT: f32 = 17.0;
@@ -34,6 +35,8 @@ pub struct TextInput {
     bounds: Option<Bounds<Pixels>>,
     /// How much of the line stands left of the field.
     scrolled: Pixels,
+    /// Where in the text the press that still holds the button began.
+    pressed_at: Option<usize>,
 }
 
 /// What tells one text field from another: its names, what it shows while empty, and its width.
@@ -61,6 +64,7 @@ impl TextInput {
             line: None,
             bounds: None,
             scrolled: px(0.0),
+            pressed_at: None,
         }
     }
 
@@ -84,57 +88,29 @@ impl TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let key = event.keystroke.key.as_str();
-        let modifiers = event.keystroke.modifiers;
-
-        if modifiers.control {
+        let keystroke = &event.keystroke;
+        if keystroke.modifiers.function || self.text.marked.is_some() {
             return;
         }
 
-        if modifiers.alt {
-            return;
-        }
-
-        if modifiers.function {
-            return;
-        }
-
-        if self.text.marked.is_some() {
-            return;
-        }
-
-        if modifiers.platform {
-            match key {
-                "a" => self.text.select(0..self.text.content.len(), false),
-                "c" => self.copy(cx),
-                "left" => self.text.select(0..0, false),
-                "right" => {
-                    let end = self.text.content.len();
-                    self.text.select(end..end, false);
-                }
-                "x" => {
+        if let Some(motion) = motion_of(keystroke) {
+            self.text.move_cursor(motion, keystroke.modifiers.shift);
+        } else if let Some(motion) = deletion_of(keystroke) {
+            self.delete(motion, window, cx);
+        } else {
+            match keystroke.unparse().as_str() {
+                "enter" | "shift-enter" => self.submission = Some(self.text.content.clone()),
+                "cmd-a" => self.text.select(0..self.text.content.len(), false),
+                "cmd-c" => self.copy(cx),
+                "cmd-x" => {
                     self.copy(cx);
                     self.replace_text_in_range(None, "", window, cx);
                 }
-                "v" => {
+                "cmd-v" => {
                     if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
                         self.replace_text_in_range(None, &text, window, cx);
                     }
                 }
-                _ => return,
-            }
-        } else {
-            match key {
-                "enter" => self.submission = Some(self.text.content.clone()),
-                "left" => self.text.move_cursor(-1, modifiers.shift),
-                "right" => self.text.move_cursor(1, modifiers.shift),
-                "home" => self.text.select(0..0, false),
-                "end" => {
-                    let end = self.text.content.len();
-                    self.text.select(end..end, false);
-                }
-                "backspace" => self.delete(-1, window, cx),
-                "delete" => self.delete(1, window, cx),
                 _ => return,
             }
         }
@@ -153,9 +129,10 @@ impl TextInput {
         }
     }
 
-    fn delete(&mut self, direction: i32, window: &mut Window, cx: &mut Context<Self>) {
+    /// Deletes what is selected, or what `motion` passes over where nothing is.
+    fn delete(&mut self, motion: Motion, window: &mut Window, cx: &mut Context<Self>) {
         if self.text.selection.is_empty() {
-            self.text.move_cursor(direction, true);
+            self.text.move_cursor(motion, true);
         }
         self.replace_text_in_range(None, "", window, cx);
     }
@@ -211,6 +188,15 @@ impl TextInput {
         }
         self.line = Some(line);
         self.bounds = Some(bounds);
+        if self.pressed_at.is_some() {
+            // The pointer leaves a field this low within a few points, and still selects.
+            let field = cx.entity();
+            window.on_mouse_event(move |event: &gpui::MouseMoveEvent, phase, window, cx| {
+                if phase == gpui::DispatchPhase::Capture {
+                    field.update(cx, |field, cx| field.dragged(event, window, cx));
+                }
+            });
+        }
         window.handle_input(
             &self.focus,
             ElementInputHandler::new(bounds, cx.entity()),
@@ -259,18 +245,60 @@ impl TextInput {
         cx: &mut Context<Self>,
     ) {
         window.focus(&self.focus, cx);
-        let (Some(line), Some(bounds)) = (&self.line, self.bounds) else {
+        let Some(index) = self.place_under(event.position) else {
             return;
         };
-        let index = line.closest_index_for_x(event.position.x - bounds.left());
-        if !self.text.select_from_geometry(line.text.as_ref(), index) {
+        if !self.select_to(index, index) {
             return;
         }
-        if event.click_count > 1 {
-            self.text.select(0..self.text.content.len(), false);
+        self.pressed_at = (event.click_count == 1).then_some(index);
+        match event.click_count {
+            1 => {}
+            2 => self.text.select_word(index),
+            _ => self.text.select(0..self.text.content.len(), false),
         }
         window.notify_text_selection_changed(&self.focus);
         cx.notify();
+    }
+
+    /// Selects from the press to the pointer.
+    fn dragged(
+        &mut self,
+        event: &gpui::MouseMoveEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(anchor) = self.pressed_at else {
+            return;
+        };
+        if event.pressed_button != Some(gpui::MouseButton::Left) {
+            self.pressed_at = None;
+            return;
+        }
+        let Some(index) = self.place_under(event.position) else {
+            return;
+        };
+        if self.select_to(anchor, index) {
+            window.notify_text_selection_changed(&self.focus);
+            cx.notify();
+        }
+    }
+
+    /// The place nearest to `position` in what the field draws, which is its hint where it is
+    /// empty.
+    fn place_under(&self, position: Point<Pixels>) -> Option<usize> {
+        let (line, bounds) = (self.line.as_ref()?, self.bounds?);
+        Some(line.closest_index_for_x(position.x - bounds.left()))
+    }
+
+    /// Selects from `anchor` to `index`, places in what the field draws, unless the text is
+    /// another.
+    fn select_to(&mut self, anchor: usize, index: usize) -> bool {
+        let Some(line) = &self.line else {
+            return false;
+        };
+        self.text
+            .select_from_geometry(line.text.as_ref(), anchor, index)
     }
 
     /// The button that empties the field, which a press leaves with the keyboard.

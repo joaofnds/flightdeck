@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use gpui::{
     Entity, Focusable, Modifiers, MouseButton, Pixels, Point, TestAppContext, VisualTestContext,
+    point, px,
 };
 use recording_files::lifecycle::{Appender, Recording};
 
@@ -15,6 +16,7 @@ use crate::live_dashboard::input_tests::close_dashboard_window;
 use crate::live_dashboards::EVERYTHING_ROUTE;
 use crate::live_projection::TableList;
 use crate::live_projection::files_projection::tests::{appender_start, recording_path};
+use crate::native_input::TextInput;
 use crate::time_range::Range;
 
 #[path = "live_files_ahead_tests.rs"]
@@ -646,6 +648,73 @@ fn command_f_types_a_new_name_over_the_last(cx: &mut TestAppContext) {
     board.context.run_until_parked();
     assert_eq!(table_names(&board), ["Surge"]);
     board.close();
+}
+
+#[gpui::test]
+fn a_drag_over_the_search_selects_what_it_passes(cx: &mut TestAppContext) {
+    // Goal: the pointer picks part of a name to type over, as in any other field, and lets go of
+    // it with the button.
+    // Method: drag from the start of a typed name past the end of its field, move on without the
+    // button, and type.
+    let mut board = Board::open(cx, "board-input-find-drag");
+    board.press("board-find");
+    board.context.simulate_input("steady");
+    board.context.run_until_parked();
+    let field = board.context.debug_bounds("board-find").unwrap();
+    let start = point(field.left() + px(8.0), field.center().y);
+    let past = point(field.right() + px(40.0), field.bottom() + px(60.0));
+    let none = Modifiers::none();
+
+    board
+        .context
+        .simulate_mouse_down(start, MouseButton::Left, none);
+    board
+        .context
+        .simulate_mouse_move(past, MouseButton::Left, none);
+    let dragged = find_selection(&board);
+    board
+        .context
+        .simulate_mouse_up(past, MouseButton::Left, none);
+    board.context.simulate_mouse_move(start, None, none);
+    board.context.run_until_parked();
+    let after = find_selection(&board);
+    board.context.simulate_input("su");
+    board.context.run_until_parked();
+
+    assert_eq!(dragged, 0..6);
+    assert_eq!(after, dragged);
+    assert_eq!(table_names(&board), ["Surge"]);
+    board.close();
+}
+
+#[gpui::test]
+fn option_and_delete_take_a_word_back(cx: &mut TestAppContext) {
+    // Goal: the keys that move and delete by words work in the search as in any other field.
+    // Method: type two words and press Option and Delete, then Command and Delete.
+    let mut board = Board::open(cx, "board-input-find-words");
+    board.press("board-find");
+    board.context.simulate_input("steady one");
+
+    board.keys("alt-backspace");
+    assert_eq!(find_text(&board), "steady ");
+    board.keys("cmd-backspace");
+
+    assert_eq!(find_text(&board), "");
+    board.close();
+}
+
+fn find_selection(board: &Board) -> std::ops::Range<usize> {
+    find_read(board, |field| field.text.selection.clone())
+}
+
+fn find_text(board: &Board) -> String {
+    find_read(board, |field| field.text.content.clone())
+}
+
+fn find_read<T>(board: &Board, read: impl FnOnce(&TextInput) -> T) -> T {
+    board.page.read_with(&board.context, |page, cx| {
+        read(page.board.table.find.as_ref().unwrap().read(cx))
+    })
 }
 
 fn find_focused(board: &mut Board) -> bool {

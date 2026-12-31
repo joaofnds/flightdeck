@@ -75,6 +75,7 @@ mod menu_bar_recent;
 mod menu_bar_showing;
 mod native_input;
 mod native_text;
+mod native_text_keys;
 mod native_workflows;
 mod performance;
 mod range_words;
