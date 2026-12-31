@@ -989,8 +989,12 @@ impl LiveDashboard {
         self.root_focus = Some(focus.clone());
         // Another page, Settings, a submitted date and the end of an edit each take away what had
         // the focus. The keys must still reach the page.
-        cx.on_focus_lost(window, |page, window, cx| page.focus_root(window, cx))
-            .detach();
+        cx.on_focus_lost(window, |page, window, cx| {
+            if !page.chart_inspector_focus(window, cx) {
+                page.focus_root(window, cx);
+            }
+        })
+        .detach();
 
         focus
     }
@@ -1098,6 +1102,7 @@ impl Render for LiveDashboard {
             });
         }
 
+        self.chart_inspector_stops_keep(cx);
         let body = if self.settings.open {
             self.settings_view(cx).into_any_element()
         } else if let Some(processes) = self.process_view(cx) {

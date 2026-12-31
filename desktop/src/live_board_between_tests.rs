@@ -30,7 +30,7 @@ impl Board {
 
     /// Shows the `span` seconds from `first`, and draws the window before the files are read for
     /// them.
-    fn show_at_once(&mut self, first: u64, span: u64) {
+    pub(super) fn show_at_once(&mut self, first: u64, span: u64) {
         self.page.update(&mut self.context, |page, cx| {
             page.show_seconds(first, span, cx);
         });

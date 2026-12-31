@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::time::Instant;
 
@@ -34,8 +35,8 @@ pub(crate) struct ChartInspector {
     /// What the keyboard scrolls, since GPUI brings no focused element into view itself.
     scroll: ScrollHandle,
     close_stop: ChartDataStop,
-    /// The control that holds each row's maximum.
-    maximum_stops: Vec<ChartDataStop>,
+    /// The control that holds each row's maximum, by what tells the row from the others.
+    maximum_stops: BTreeMap<String, ChartDataStop>,
 }
 
 impl ChartInspector {
@@ -182,12 +183,7 @@ impl LiveDashboard {
             summaries: self.chart_inspector_summaries(panel, view),
             lines: Vec::new(),
             still: Still::default(),
-            maximum_stops: (0..CHART_LINES_MAX)
-                .map(|_| ChartDataStop {
-                    focus: cx.focus_handle(),
-                    anchor: ScrollAnchor::for_handle(scroll.clone()),
-                })
-                .collect(),
+            maximum_stops: BTreeMap::new(),
             scroll,
             close_stop,
         };
@@ -256,6 +252,28 @@ impl LiveDashboard {
             inspector.arrange((panel, format), self.displayed_range());
             Some(inspector)
         });
+    }
+
+    /// Gives every row of the open table a control of its own, which stays the row's while the
+    /// lines of the chart change places, and goes with it. The keys would otherwise be on another
+    /// row.
+    pub(crate) fn chart_inspector_stops_keep(&mut self, cx: &mut Context<Self>) {
+        let Some(inspector) = &mut self.chart_inspector else {
+            return;
+        };
+        let Some(panel) = chart_inspector_panel(&self.panels, &inspector.panel_id) else {
+            return;
+        };
+
+        let mut stops = std::mem::take(&mut inspector.maximum_stops);
+        for &line in &inspector.lines {
+            let key = chart_data_key(&panel.lines[line]);
+            let stop = stops.remove(key).unwrap_or_else(|| ChartDataStop {
+                focus: cx.focus_handle(),
+                anchor: ScrollAnchor::for_handle(inspector.scroll.clone()),
+            });
+            inspector.maximum_stops.insert(key.clone(), stop);
+        }
     }
 
     pub(crate) fn chart_inspector_overlay(
@@ -459,6 +477,19 @@ impl LiveDashboard {
         cx.notify();
     }
 
+    /// Gives the keys to the open table, whether one is open. A row can go away under them.
+    pub(crate) fn chart_inspector_focus(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(inspector) = &self.chart_inspector else {
+            return false;
+        };
+        window.focus(&inspector.close_stop.focus, cx);
+        true
+    }
+
     /// Moves the focus to the dialog's next control, or its previous one when `backward`, staying
     /// within the dialog, and scrolls it to the dialog's top left corner, as far as there is table
     /// to scroll. Only a scroll container's direct children give their place, so a control already
@@ -490,13 +521,19 @@ impl LiveDashboard {
         };
 
         let mut stops = vec![inspector.close_stop.clone()];
-        for &line_index in &inspector.lines {
-            let held = inspector.summaries[line_index]
-                .maximum
-                .is_some_and(|maximum| maximum.place.is_some());
-            if held {
-                stops.push(inspector.maximum_stops[line_index].clone());
+        let Some(panel) = chart_inspector_panel(&self.panels, &inspector.panel_id) else {
+            return stops;
+        };
+        for &line in &inspector.lines {
+            let maximum = inspector.summaries[line].maximum;
+            if maximum.is_none_or(|maximum| maximum.place.is_none()) {
+                continue;
             }
+            // A row that came since the last frame is none the keys can reach yet.
+            let stop = inspector
+                .maximum_stops
+                .get(chart_data_key(&panel.lines[line]));
+            stops.extend(stop.cloned());
         }
 
         stops
@@ -584,7 +621,7 @@ impl LiveDashboard {
         let marked = rows.iter().any(ChartDataRow::marked);
         let columns = &self.chart_inspector_columns(inspector);
         let rows = rows.into_iter().map(|row| {
-            let stop = &inspector.maximum_stops[row.line];
+            let stop = &inspector.maximum_stops[chart_data_key(&panel.lines[row.line])];
             Self::chart_inspector_table_row((panel, columns), row, stop, cx)
         });
         let rows: Vec<_> = rows.collect();

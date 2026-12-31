@@ -31,6 +31,8 @@ mod begun;
 mod between;
 #[path = "live_board_condense_tests.rs"]
 mod condense;
+#[path = "live_board_data_tests.rs"]
+mod data;
 #[path = "live_board_edit_input_tests.rs"]
 mod edit;
 #[path = "live_simple_flow_started_tests.rs"]
@@ -96,9 +98,15 @@ impl Board {
     }
 
     /// Records six seconds in which Surge passes Steady, and reads them.
-    fn surge_passes(&mut self, mut appender: Appender) {
+    fn surge_passes(&mut self, appender: Appender) {
+        self.goes_on(appender, |_| true);
+    }
+
+    /// Records the six seconds after the first six, in each of which Surge runs where `surge` says
+    /// so of its place in the recording, and reads them.
+    fn goes_on(&mut self, mut appender: Appender, surge: impl Fn(u64) -> bool) {
         for tick in 6..12 {
-            append_tick(&mut appender, tick, true);
+            append_tick(&mut appender, tick, surge(tick));
         }
         appender.close();
         self.page
