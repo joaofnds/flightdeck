@@ -14,6 +14,9 @@ use recording_files::directory::Directory;
 use recording_files::retention::Clock;
 use serde_json::{Value, json};
 
+#[path = "../bundle_environment.rs"]
+mod bundle_environment;
+use bundle_environment::BUNDLE_ENVIRONMENT;
 #[path = "r7/memory.rs"]
 mod memory;
 #[path = "r7/report.rs"]
@@ -168,6 +171,7 @@ impl Suite<'_> {
         command
             // Keep terminal interrupts in the runner. It asks the desktop to quit first.
             .process_group(0)
+            .env(BUNDLE_ENVIRONMENT.0, BUNDLE_ENVIRONMENT.1)
             .env("HOME", self.root)
             .env("CFFIXED_USER_HOME", self.root)
             .env("TMPDIR", self.root)

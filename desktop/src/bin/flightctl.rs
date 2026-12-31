@@ -15,6 +15,10 @@ use std::path::Path;
 use std::process::{Child, Command, ExitCode, Stdio};
 use std::time::Duration;
 
+#[path = "../bundle_environment.rs"]
+mod bundle_environment;
+use bundle_environment::BUNDLE_ENVIRONMENT;
+
 /// The commands one run may send, which bounds its work.
 const COMMANDS_MAX: usize = 64;
 /// The longest reply read, enough for a page's rows.
@@ -25,9 +29,6 @@ const REPLY_LIMIT: u64 = 4 << 20;
 const CONNECT_ATTEMPTS_MAX: u32 = 50;
 /// How long a run waits between two tries of the control socket.
 const CONNECT_PAUSE: Duration = Duration::from_millis(100);
-/// The variable `desktop/Info.plist` has Launch Services set for every launch of the bundle, which
-/// an app started from outside a bundle would miss.
-const BUNDLE_ENVIRONMENT: (&str, &str) = ("MallocSpaceEfficient", "1");
 /// How long an app may take to exit once it has answered `quit`, past the five seconds it gives
 /// its recorder to end.
 const QUIT_TIMEOUT: Duration = Duration::from_secs(10);

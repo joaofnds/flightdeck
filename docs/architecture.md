@@ -261,8 +261,10 @@ it.
 macOS goes on charging the app for them, about 45 MB with its window open or closed. `malloc(3)`
 does not list the variable, and
 [Apple's source](https://github.com/apple-oss-distributions/libmalloc/blob/main/src/malloc.c) says
-that it trades some time for space. `flightctl --start` sets it as well, since Launch Services sets
-nothing for an app started from outside a bundle, so what it measures holds for the shipped app.
+that it trades some time for space. The recorder takes it over from the app that starts it. Side by
+side on an M5 Pro it held 3 to 4 MB less with it, 24 where it held 28, and used the same 2.4% to
+2.6% of a core. `flightctl --start` and `just r7` set it as well, since Launch Services sets nothing
+for an app started from outside a bundle, so what they measure holds for the shipped app.
 
 **What a launch does.** A launch is decided once, from what it asks of the agent, whether it
 named any argument, and whether it runs from a bundle:
