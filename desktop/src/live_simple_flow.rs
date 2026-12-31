@@ -81,7 +81,7 @@ impl FlowBy {
 
     pub(crate) const fn words(self) -> &'static str {
         match self {
-            Self::Program => "By program",
+            Self::Program => "By app",
             Self::Starter => "By who started it",
         }
     }

@@ -17,7 +17,7 @@ use crate::live_projection::files_projection::tests::{
 use crate::live_simple::flow::FlowBy;
 
 const STARTER: &str = "flow-by:By who started it";
-const PROGRAM: &str = "flow-by:By program";
+const PROGRAM: &str = "flow-by:By app";
 
 const TERMINAL: u32 = 0;
 const TOOL: u32 = 1;
