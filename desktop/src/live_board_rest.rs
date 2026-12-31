@@ -15,6 +15,7 @@ use super::{
     BoardAlone, Chosen, ChosenBy, FilesChart, FilesError, Laid, LastRead, NANOSECONDS_PER_SECOND,
     NEWEST_TRAIL_SECONDS, Page, REACH_PLOT_POINTS_MIN, point_seconds, shown_of, since_epoch,
 };
+use crate::live_dashboard::LiveDashboard;
 use crate::live_projection::{files_point_index, page_panels};
 use crate::live_source_mode::SourceMode;
 
@@ -59,6 +60,21 @@ pub(super) fn next_point_seconds(
         unreachable!("the widest plot of a board draws points of some length");
     };
     next
+}
+
+impl LiveDashboard {
+    /// The longest a board's charts rest until their next point ends, which is as long as the
+    /// points of the plot that draws the shortest ones, no time where the files drew none.
+    pub(crate) fn files_board_rests_max(&self) -> u64 {
+        let Some(chart) = self.files_chart_shown() else {
+            return 0;
+        };
+        let length = chart.panels_seconds.end - chart.panels_seconds.start;
+        let widths = REACH_PLOT_POINTS_MIN.min(chart.read_width)..=chart.read_width;
+        let stride_seconds = chart.graphed().level().span_seconds();
+        let mut spans = crate::charts::board_spans_seconds(length, widths, stride_seconds);
+        spans.next().unwrap_or(0)
+    }
 }
 
 impl Page {

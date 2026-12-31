@@ -1094,9 +1094,9 @@ things follow, the last two by inference:
      graph it did not, since a point that averages ten minutes hides a build of three. The page reads
      [a week of minutes](../desktop/src/live_week.rs), which the recording keeps for its whole
      retention period, and finds the times once for both the day and the week.
-   - What happened reads the same minutes where the graphs average more than one, so the list and the
-     count agree. Over one day of the owner's recording both gave 38 times for the fans and 30 for
-     memory and the disk.
+   - What happened reads the same minutes where the graphs add a point less often than once a minute,
+     so the list tells of a warning as soon as the count does and agrees with it. Over one day of the
+     owner's recording both gave 38 times for the fans and 30 for memory and the disk.
    - [The rules](../desktop/src/live_stretches.rs) turn on at one reading and off at a lower one, and
      bridge a few quiet minutes, so work that pauses for a moment counts once.
    - A stretch nobody recorded has no lane under it, where a quiet one has an empty lane, since

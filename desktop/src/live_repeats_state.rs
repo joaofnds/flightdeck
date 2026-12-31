@@ -175,6 +175,12 @@ impl RepeatsState {
         self.counted_lately(newest)?.outgrowing.as_ref()
     }
 
+    /// Whether what was counted reaches wall second `second`, or ends too shortly before it to have
+    /// missed much.
+    pub(crate) fn counted_to(&self, second: u64) -> bool {
+        self.counted_lately(second).is_some()
+    }
+
     fn counted_lately(&self, newest: u64) -> Option<&Counted> {
         let counted = self.counted.as_deref()?;
         (counted.recorded_end + LATELY_SECONDS >= newest).then_some(counted)

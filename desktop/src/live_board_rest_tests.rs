@@ -2,19 +2,25 @@
 use std::sync::Arc;
 
 use gpui::{Entity, TestAppContext, VisualTestContext};
-use recording_files::lifecycle::{Appender, Recording};
+use recording_files::lifecycle::{Appender, Outcome, Recording};
 use recording_files::read::Reader;
+use recording_files::second::Second;
 
 use super::board_rest::next_point_seconds;
-use super::everything_tests::append_tick;
-use super::tests::{HALF_HOUR_SECONDS, HOUR_SECONDS, MORNING, wall_second, window_from_files_on};
+use super::everything_tests::{append_tick, process};
+use super::recordings::two_apps;
+use super::tests::{
+    HALF_HOUR_SECONDS, HOUR_SECONDS, MORNING, SECOND_NS, wall_second, window_from_files_on,
+};
 use super::{Chosen, ChosenBy, FilesChart, Level, Points, REACH_PLOT_POINTS_MIN, TooFine};
 use crate::charts::condense::Condense;
 use crate::live_dashboard::LiveDashboard;
 use crate::live_dashboard::input_tests::close_dashboard_window;
 use crate::live_dashboards::EVERYTHING_ROUTE;
 use crate::live_projection::TableList;
-use crate::live_projection::files_projection::tests::{appender_start, recording_path};
+use crate::live_projection::files_projection::tests::{
+    appender_start, files_value, recording_path, tick_at,
+};
 use crate::live_source_mode::SourceMode;
 use crate::time_range::{HISTORY_SECONDS, Range};
 
@@ -70,6 +76,22 @@ impl Board {
     /// Appends tick `tick` with Surge in it, and reads it a second later.
     fn tick(&mut self, tick: u64) {
         append_tick(&mut self.appender, tick, true);
+        self.tick_read(tick);
+    }
+
+    /// The same of a Mac whose memory macOS warns of.
+    fn tick_warned(&mut self, tick: u64) {
+        let mut second = Second::new();
+        tick_at(&mut second, MORNING + tick, tick);
+        let warning = files_value("memory_pressure", 0, 1.0);
+        second.machine.push(warning);
+        second.processes.push(process(0, SECOND_NS / 4, 1 << 30));
+        let appended = self.appender.append(&second, two_apps);
+        assert_eq!(appended, Outcome::Written);
+        self.tick_read(tick);
+    }
+
+    fn tick_read(&mut self, tick: u64) {
         self.page.update(&mut self.context, |page, cx| {
             let chart = page.files_chart.as_mut().unwrap();
             chart.window.clock = Box::new(move || wall_second(MORNING + tick + 1));
@@ -275,11 +297,10 @@ fn the_files_of_a_day_stay_decoded_while_its_graphs_rest(cx: &mut TestAppContext
 }
 
 #[gpui::test]
-fn what_the_graphs_of_a_day_would_tell_minutes_late_is_read_apart(cx: &mut TestAppContext) {
-    // Goal: What happened lists a warning, and the search of every process finds one that started,
-    // within a minute, though the graphs of a day add a point every few.
-    // Method: append a minute under a day whose graphs rest, ask where What happened reads from,
-    // and open the search.
+fn a_process_is_found_within_a_minute_under_graphs_that_rest(cx: &mut TestAppContext) {
+    // Goal: the search of every process finds one that started within a minute, though the graphs
+    // of a day add a point every few.
+    // Method: append a minute under a day whose graphs rest, and open the search.
     let mut board = Board::open(cx, "board-rest-told");
     board.day();
     let before = board.points();
@@ -289,14 +310,61 @@ fn what_the_graphs_of_a_day_would_tell_minutes_late_is_read_apart(cx: &mut TestA
     assert!(Arc::ptr_eq(&before, &board.points()));
 
     let page = board.page.clone();
-    let apart = page.read_with(&board.context, |page, _| page.happened_needs_week());
     page.update_in(&mut board.context, |page, window, cx| {
         page.find_every_process(None, window, cx);
     });
 
-    assert!(apart);
     let searched = page.read_with(&board.context, |page, _| page.processes_searched_test());
     assert_eq!(searched.unwrap().end, MORNING + 120);
+    board.close();
+}
+
+#[gpui::test]
+fn a_warning_is_told_within_a_minute_under_graphs_of_ten_minutes(cx: &mut TestAppContext) {
+    // Goal: What happened tells of a warning soon however long the points of the graphs are.
+    // Method: show a day, whose graphs read minutes, and read the list after a warning's minute.
+    let board = Board::open(cx, "board-rest-warned-day");
+    assert_warning_told(board, 24 * HOUR_SECONDS, Level::Minute);
+}
+
+#[gpui::test]
+fn a_warning_is_told_within_a_minute_under_graphs_that_read_ten_seconds(cx: &mut TestAppContext) {
+    // Goal: the list is as soon where the points stand for longer than the readings they pick from.
+    // Method: show hours whose graphs read ten seconds, and read the list after a warning's minute.
+    let board = Board::open(cx, "board-rest-warned-hours");
+    assert_warning_told(board, 4 * HOUR_SECONDS, Level::TenSeconds);
+}
+
+/// Checks that What happened lists a warning a minute after it began, under the busiest stretches
+/// of the last `seconds`, which `board` reads at `level`.
+fn assert_warning_told(mut board: Board, seconds: u64, level: Level) {
+    board.page.update(&mut board.context, |page, cx| {
+        page.set_range(Range::Last(seconds), cx);
+        page.board_condense(Condense::BusiestStretch, cx);
+    });
+    board.context.run_until_parked();
+    board.page.read_with(&board.context, |page, _| {
+        let chart = page.files_chart_shown().unwrap();
+        assert_eq!(chart.graphed().level(), level);
+        assert!(page.files_board_rests_max() > 60);
+    });
+
+    // Three seconds past the end of a minute its last second counts as written.
+    for tick in 61..=122 {
+        board.tick_warned(tick);
+    }
+    for _ in 0..2 {
+        let page = &board.page;
+        page.update(&mut board.context, LiveDashboard::repeats_refresh);
+        board.context.run_until_parked();
+    }
+
+    let list = (board.page).read_with(&board.context, |page, _| page.happened_list().unwrap());
+    let titles: Vec<_> = list.iter().map(|told| told.title.as_str()).collect();
+    assert!(
+        titles.contains(&"Memory pressure rose to warning"),
+        "{titles:?}"
+    );
     board.close();
 }
 

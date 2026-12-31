@@ -58,8 +58,8 @@ impl LiveDashboard {
     }
 
     /// Whether the graphs of a page that lists What happened read spans as long as the minutes it
-    /// is looked for in or longer, which are then read apart. Those graphs rest for minutes until
-    /// their next point ends, and what happened meanwhile must be told. One App or process alone
+    /// is looked for in or longer, or rest for longer than one until their next point ends. The
+    /// minutes are then read apart, so what happened meanwhile is told. One App or process alone
     /// has no minutes there, nor has a range that reaches back past them.
     pub(crate) fn happened_needs_week(&self) -> bool {
         if self.happened_charts().is_empty() {
@@ -75,7 +75,9 @@ impl LiveDashboard {
         let within = self
             .view_window()
             .is_some_and(|window| window.first >= kept);
-        !processor.board.alone && within && reads.is_some_and(|seconds| seconds >= MINUTE)
+        let slow =
+            reads.is_some_and(|seconds| seconds >= MINUTE) || self.files_board_rests_max() > MINUTE;
+        !processor.board.alone && within && slow
     }
 
     /// What stood out in the range, the newest first, none before all it looks through was read.
@@ -87,9 +89,14 @@ impl LiveDashboard {
         let window = self.view_window()?;
         if self.happened_needs_week() {
             let told = self.happened_in_week(&window.seconds());
-            // Graphs that read the minutes themselves serve until those are read apart.
+            let last = self
+                .files_newest_second()?
+                .min(window.first + window.span - 1);
+            let lately = told.is_some() && self.board.repeats.counted_to(last);
+            // Graphs that read minutes or less serve until those are read apart, and once those
+            // are of long ago, as they are after the window was closed for hours.
             let minutes = self.board_panel(id::CPU)?.thinning;
-            if told.is_some() || minutes.is_some_and(|thinning| thinning.seconds > MINUTE) {
+            if lately || minutes.is_some_and(|thinning| thinning.seconds > MINUTE) {
                 return told;
             }
         }
