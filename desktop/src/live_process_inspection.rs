@@ -412,6 +412,13 @@ impl LiveDashboard {
         Some(inspection.request().is_none())
     }
 
+    /// The wall seconds the process search reads.
+    #[cfg(test)]
+    pub(crate) fn processes_searched_test(&self) -> Option<Range<u64>> {
+        let reads = self.process_reads.borrow();
+        Some(reads.inspection.as_ref()?.seconds.clone())
+    }
+
     /// The list the process search shows, which goes once another takes its place.
     #[cfg(test)]
     pub(crate) fn processes_listed_test(&self) -> Option<std::rc::Weak<Matches>> {
@@ -451,6 +458,7 @@ impl LiveDashboard {
             });
         }
 
+        let range = self.process_stretch_newest(range);
         let (first, unsearched) = if searchable(&range) {
             (range.start, None)
         } else {
@@ -464,6 +472,16 @@ impl LiveDashboard {
             window: None,
             unsearched,
         })
+    }
+
+    /// The wall seconds `range` of the charts moved on to the newest second read where they follow
+    /// it, since the graphs of a long range stand still until their next point ends, and what
+    /// started since would not be found.
+    fn process_stretch_newest(&self, range: Range<u64>) -> Range<u64> {
+        let newest = self.files_newest_second();
+        let newest = newest.filter(|_| self.charts_follow_newest());
+        let on = newest.map_or(0, |newest| (newest + 1).saturating_sub(range.end));
+        range.start + on..range.end + on
     }
 
     /// Opens the search of every process, and the card of the one `wanted` once it lists it.

@@ -46,6 +46,15 @@ impl Board {
         }
     }
 
+    /// Shows a day as busiest stretches.
+    fn day(&mut self) {
+        self.page.update(&mut self.context, |page, cx| {
+            page.set_range(Range::Last(24 * HOUR_SECONDS), cx);
+            page.board_condense(Condense::BusiestStretch, cx);
+        });
+        self.context.run_until_parked();
+    }
+
     /// Appends tick `tick` with Surge in it, and reads it a second later.
     fn tick(&mut self, tick: u64) {
         append_tick(&mut self.appender, tick, true);
@@ -195,11 +204,7 @@ fn an_app_that_starts_is_listed_within_a_minute_under_charts_that_rest(cx: &mut 
     // points of the table and of the graphs, the Apps listed and the seconds averaged. The first
     // tick gives its counters nothing to count from.
     let mut board = Board::open(cx, "board-rest-table");
-    board.page.update(&mut board.context, |page, cx| {
-        page.set_range(Range::Last(24 * HOUR_SECONDS), cx);
-        page.board_condense(Condense::BusiestStretch, cx);
-    });
-    board.context.run_until_parked();
+    board.day();
     let (before, finer) = (board.points(), board.finer());
     let begun = MORNING + 61;
     assert_eq!(finer.level(), Level::Minute);
@@ -218,6 +223,32 @@ fn an_app_that_starts_is_listed_within_a_minute_under_charts_that_rest(cx: &mut 
     assert_eq!(board.whole_seconds(), 120);
     assert!(Arc::ptr_eq(&before, &board.points()));
     assert!(Arc::ptr_eq(&finer, &board.finer()));
+    board.close();
+}
+
+#[gpui::test]
+fn what_the_graphs_of_a_day_would_tell_minutes_late_is_read_apart(cx: &mut TestAppContext) {
+    // Goal: What happened lists a warning, and the search of every process finds one that started,
+    // within a minute, though the graphs of a day add a point every few.
+    // Method: append a minute under a day whose graphs rest, ask where What happened reads from,
+    // and open the search.
+    let mut board = Board::open(cx, "board-rest-told");
+    board.day();
+    let before = board.points();
+    for tick in 61..120 {
+        board.tick(tick);
+    }
+    assert!(Arc::ptr_eq(&before, &board.points()));
+
+    let page = board.page.clone();
+    let apart = page.read_with(&board.context, |page, _| page.happened_needs_week());
+    page.update_in(&mut board.context, |page, window, cx| {
+        page.find_every_process(None, window, cx);
+    });
+
+    assert!(apart);
+    let searched = page.read_with(&board.context, |page, _| page.processes_searched_test());
+    assert_eq!(searched.unwrap().end, MORNING + 120);
     board.close();
 }
 
