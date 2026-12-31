@@ -31,10 +31,12 @@ mod hours;
 mod joined;
 mod measures;
 mod rows;
+mod span_lines;
 
 use hours::hours_together;
 use joined::{Taken, Unread};
 use measures::period_owners_take;
+use span_lines::SpanLines;
 
 /// What a read decodes a listed file for: the listing that names it, the plan it is read under and
 /// what the read asks of it.
@@ -66,7 +68,9 @@ pub(super) struct Spans {
     level: Level,
     seconds: Range<u64>,
     lines: Vec<Line>,
-    summaries: BTreeMap<u64, Vec<LineSpan>>,
+    /// Shared with the answers made from a file the last read kept, which copy it before they
+    /// change it.
+    summaries: Arc<SpanLines>,
     ticks: BTreeMap<u64, u64>,
     /// The seconds of each line that a file holds and the read could not take.
     gaps: Vec<Gap>,
@@ -101,7 +105,7 @@ impl Spans {
             lines: asked.lines.to_vec(),
             apps_kept: seconds.clone(),
             seconds,
-            summaries: BTreeMap::new(),
+            summaries: Arc::new(SpanLines::new(asked.lines.len())),
             ticks: BTreeMap::new(),
             gaps: Vec::new(),
             unread: Vec::new(),
@@ -124,19 +128,10 @@ impl Spans {
         charge(left, size_of::<SummarizedFile>())?;
         charge(left, selection_bytes(self.asked(), self.facts.as_ref()))?;
         charge(left, self.ticks.len().strict_mul(size_of::<(u64, u64)>()))?;
-        charge(
-            left,
-            self.summaries
-                .len()
-                .strict_mul(size_of::<(u64, Vec<LineSpan>)>()),
-        )?;
         charge(left, allocated(&self.lines))?;
         charge(left, allocated(&self.gaps))?;
         charge(left, allocated(&self.owners))?;
-        for rows in self.summaries.values() {
-            charge(left, allocated(rows))?;
-        }
-        Ok(())
+        self.summaries.charge(left)
     }
 
     /// What these spans ask of each file.
@@ -170,7 +165,7 @@ impl Spans {
             Level::Minute.span_seconds()
         );
         let ticks = std::mem::take(&mut self.ticks);
-        let summaries = std::mem::take(&mut self.summaries);
+        let summaries = self.summaries_take();
 
         // A loss tied to a specific tick keeps its own identity.
         let start = self.seconds.start;
@@ -185,7 +180,7 @@ impl Spans {
         assert!(self.level >= Level::Minute);
         assert!(self.level < level);
         let ticks = std::mem::take(&mut self.ticks);
-        let summaries = std::mem::take(&mut self.summaries);
+        let summaries = self.summaries_take();
 
         for owner in &mut self.owners {
             if let Some(reduced) = owner.reduced_hour(level)? {
@@ -196,16 +191,22 @@ impl Spans {
         self.take_machine(&ticks, &summaries)
     }
 
+    /// These summaries, which leaves none, so they can go into longer spans.
+    fn summaries_take(&mut self) -> Arc<SpanLines> {
+        let none = Arc::new(SpanLines::new(self.lines.len()));
+        std::mem::replace(&mut self.summaries, none)
+    }
+
     fn take_machine(
         &mut self,
         ticks: &BTreeMap<u64, u64>,
-        summaries: &BTreeMap<u64, Vec<LineSpan>>,
+        summaries: &SpanLines,
     ) -> Result<(), ReadError> {
         for (&start, &ticks) in ticks {
             self.add_ticks(start, ticks);
         }
 
-        for (&start, summaries) in summaries {
+        for (start, summaries) in summaries.iter() {
             for (position, summary) in summaries.iter().enumerate() {
                 if let Some(target) = self.line(start, position) {
                     target.values.merge(&summary.values);
@@ -257,11 +258,7 @@ impl Spans {
             {
                 continue;
             }
-            let lines = self
-                .summaries
-                .entry(start)
-                .or_insert_with(|| vec![LineSpan::default(); self.lines.len()]);
-            for line in lines {
+            for line in Arc::make_mut(&mut self.summaries).of_mut(start) {
                 line.count.evidence.merge(&refused)?;
             }
             for ranking in (self.questions.iter()).flat_map(Question::rankings) {
@@ -284,12 +281,8 @@ impl Spans {
             return None;
         }
         let span = self.level.span_seconds();
-        let lines = self.lines.len();
-        let summaries = self
-            .summaries
-            .entry(start.strict_div(span).strict_mul(span)) // floors to its span's start
-            .or_insert_with(|| vec![LineSpan::default(); lines]);
-        Some(&mut summaries[position])
+        let start = start.strict_div(span).strict_mul(span); // floors to its span's start
+        Some(&mut Arc::make_mut(&mut self.summaries).of_mut(start)[position])
     }
 
     fn add_ticks(&mut self, second: u64, ticks: u64) {
@@ -348,7 +341,7 @@ impl Spans {
         for (&start, &ticks) in &self.ticks {
             points.spans.push(start);
             points.span_ticks.push(ticks);
-            for line in self.summaries.get(&start).unwrap_or(&none) {
+            for line in self.summaries.of(start).unwrap_or(&none) {
                 let mut evidence = line.count.evidence;
                 evidence.missing = evidence
                     .missing
@@ -451,7 +444,7 @@ impl Spans {
     /// A hold must be able to find each named peak in an actual source tick.
     fn verify(&self, sources: &[Source], origin: &Origin) -> Result<(), ReadError> {
         let valid = |name| sources_hold(sources, name);
-        for line in self.summaries.values().flatten() {
+        for line in self.summaries.iter().flat_map(|(_, lines)| lines) {
             let summary = &line.values;
             if (summary.count > 0) != (line.count.evidence.measured > 0) {
                 return Err(ReadError::Refused);
