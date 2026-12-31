@@ -27,6 +27,8 @@ const CONTROL_HEIGHT: f32 = 28.0;
 const WINDOW_BUTTONS_WIDTH: f32 = 84.0;
 /// How much of a tab the bar cuts fades out.
 const TABS_FADE_WIDTH: f32 = 24.0;
+/// The least room between the tabs and the controls after them.
+const TABS_GAP: f32 = 4.0;
 const RANGE_WIDTH_MIN: f32 = 236.0;
 /// Holds the longest usual name of a range that stands without its dates.
 const RANGE_NAME_WIDTH_MIN: f32 = 132.0;
@@ -55,7 +57,7 @@ impl LiveDashboard {
             .child(self.board_tabs(cx))
             // Beside the page it arranges, where no change of the range moves it.
             .children(self.board_shown().then(|| self.board_edit(cx)))
-            .child(window_handle().flex_1())
+            .child(window_handle().flex_1().min_w(px(TABS_GAP)))
             .children(self.board_shown().then(|| self.board_time(cx)))
             .child(self.board_settings(cx))
     }

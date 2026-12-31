@@ -890,6 +890,25 @@ fn a_narrow_window_shows_the_whole_tab_of_its_page(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_last_tab_stands_apart_from_the_button_after_it(cx: &mut TestAppContext) {
+    // Goal: the tab of the page shown and the button beside it read as two in the narrowest window.
+    // Method: turn to the last page there, and compare where its tab ends with where the button
+    // that goes back to the live Mac starts.
+    let mut board = Board::open(cx, "board-tab-apart");
+    board.context.simulate_resize(WINDOW_SIZE_MIN);
+
+    board.page.update(&mut board.context, |page, cx| {
+        page.navigate("repeats-dashboard", cx);
+    });
+    board.context.run_until_parked();
+
+    let tab = board.context.debug_bounds("board-tab-repeats-dashboard");
+    let follow = board.context.debug_bounds("board-follow").unwrap();
+    assert_eq!(follow.left() - tab.unwrap().right(), px(4.0));
+    board.close();
+}
+
+#[gpui::test]
 fn the_tab_of_the_page_shown_stays_in_sight_as_the_window_narrows(cx: &mut TestAppContext) {
     // Goal: the bar always says which page is shown. Method: turn to a page among the last in a
     // wide window, whose tabs all fit, and make the window as narrow as it goes.
