@@ -976,16 +976,15 @@ impl LiveDashboard {
         cx: &mut Context<Self>,
     ) -> gpui::FocusHandle {
         if let Some(focus) = &self.root_focus {
-            // Another page, a submitted date and the end of an edit each take away the control
-            // that had the focus. The keys must still reach the page.
-            if window.focused(cx).is_none() {
-                window.focus(focus, cx);
-            }
             return focus.clone();
         }
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         self.root_focus = Some(focus.clone());
+        // Another page, Settings, a submitted date and the end of an edit each take away what had
+        // the focus. The keys must still reach the page.
+        cx.on_focus_lost(window, |page, window, cx| page.focus_root(window, cx))
+            .detach();
 
         focus
     }

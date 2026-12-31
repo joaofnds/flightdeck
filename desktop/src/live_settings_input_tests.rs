@@ -99,6 +99,28 @@ fn tab_reaches_a_control_after_settings_take_away_the_one_that_had_the_keyboard(
 }
 
 #[gpui::test]
+fn escape_leaves_settings_opened_after_a_second_was_picked(cx: &mut TestAppContext) {
+    // Goal: the keys reach Settings where the graphs had them. Method: pick a second on a graph,
+    // which gives the graphs the arrow keys, open Settings by key and press Escape.
+    let mut harness = InputHarness::setup(cx);
+    harness.driver.activate_window();
+    let second = harness.driver.previous_second_position();
+    harness
+        .driver
+        .context
+        .simulate_click(second, Modifiers::none());
+    harness.driver.context.run_until_parked();
+    assert!(harness.driver.inspection_has_focus());
+    harness.driver.press("cmd-,");
+    assert!(harness.driver.reading_is_visible("settings-page"));
+
+    harness.driver.press("escape");
+
+    assert!(!harness.driver.reading_is_visible("settings-page"));
+    harness.teardown();
+}
+
+#[gpui::test]
 fn the_application_settings_action_opens_the_page(cx: &mut TestAppContext) {
     // Goal: the native menu opens Settings. Method: dispatch the menu's installed action.
     let mut harness = InputHarness::setup(cx);
