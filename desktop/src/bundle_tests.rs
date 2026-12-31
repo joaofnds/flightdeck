@@ -316,6 +316,20 @@ fn a_bundle_other_than_the_release_s_carries_an_identifier_of_its_own() {
 }
 
 #[test]
+fn a_bundle_asks_macos_to_hold_fewer_freed_pages() {
+    // Goal: macOS takes back the pages of small blocks the app has freed, which it otherwise goes
+    // on charging the app for.
+    // Method: package a bundle and read, with plutil, the variable macOS's allocator takes the
+    // wish from out of the environment every launch of the bundle gets.
+    let fixture = Fixture::new();
+
+    create_from(&fixture.inputs).unwrap();
+
+    let info = fixture.inputs.output.join("Contents/Info.plist");
+    assert_eq!(value_of(&info, "LSEnvironment.MallocSpaceEfficient"), "1");
+}
+
+#[test]
 fn a_bundle_carries_the_icon_its_info_plist_names() {
     // Goal: the Dock and Finder show the app by its own picture and not macOS's blank one.
     // Method: package a bundle, open the icon its Info.plist names, and read the magic bytes and

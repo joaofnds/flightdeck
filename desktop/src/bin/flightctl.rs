@@ -25,6 +25,9 @@ const REPLY_LIMIT: u64 = 4 << 20;
 const CONNECT_ATTEMPTS_MAX: u32 = 50;
 /// How long a run waits between two tries of the control socket.
 const CONNECT_PAUSE: Duration = Duration::from_millis(100);
+/// The variable `desktop/Info.plist` has Launch Services set for every launch of the bundle, which
+/// an app started from outside a bundle would miss.
+const BUNDLE_ENVIRONMENT: (&str, &str) = ("MallocSpaceEfficient", "1");
 /// How long an app may take to exit once it has answered `quit`, past the five seconds it gives
 /// its recorder to end.
 const QUIT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -181,6 +184,7 @@ fn run_start_with(
         .arg("--control")
         .arg(&socket)
         .args(play.iter().flat_map(|readings| ["--play", readings]))
+        .env(BUNDLE_ENVIRONMENT.0, BUNDLE_ENVIRONMENT.1)
         .stdin(Stdio::null())
         .stdout(output)
         .stderr(log)
@@ -399,11 +403,32 @@ mod tests {
     /// A stand-in for `flightdeck` at `folder`, which logs the arguments it was given and ends
     /// with status 3 before it takes any command.
     fn failing_app(folder: &Path) -> PathBuf {
+        stand_in(folder, "echo \"started with $*\"\nexit 3")
+    }
+
+    /// A stand-in for `flightdeck` at `folder`, which runs `body` in place of the app.
+    fn stand_in(folder: &Path, body: &str) -> PathBuf {
         std::fs::create_dir(folder).unwrap();
         let app = folder.join("app");
-        std::fs::write(&app, "#!/bin/sh\necho \"started with $*\"\nexit 3\n").unwrap();
+        std::fs::write(&app, format!("#!/bin/sh\n{body}\n")).unwrap();
         std::fs::set_permissions(&app, std::fs::Permissions::from_mode(0o755)).unwrap();
         app
+    }
+
+    /// Every variable the repository's Info.plist has Launch Services set, as `NAME=value`.
+    fn declared_environment() -> Vec<String> {
+        let output = std::process::Command::new("/usr/bin/plutil")
+            .args(["-extract", "LSEnvironment", "json", "-o", "-"])
+            .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/Info.plist"))
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let declared: std::collections::BTreeMap<String, String> =
+            serde_json::from_slice(&output.stdout).unwrap();
+        declared
+            .into_iter()
+            .map(|(name, value)| format!("{name}={value}"))
+            .collect()
     }
 
     #[test]
@@ -432,6 +457,27 @@ mod tests {
                 folder.join("control.sock").display()
             )
         );
+    }
+
+    #[test]
+    fn run_start_gives_the_app_the_environment_its_bundle_declares() {
+        // Goal: an app started here uses the memory the shipped one does, so a measurement of it
+        // speaks for the app people run.
+        // Method: start a stand-in that logs its environment, and look in the log for every
+        // variable the repository's Info.plist declares.
+        let scratch = scratch::directory().join("n");
+        let app = stand_in(&scratch, "env; exit 3");
+        let folder = scratch.join("r");
+
+        run_start_with(&app, folder.to_str().unwrap(), None, &[]).unwrap_err();
+
+        let log = std::fs::read_to_string(folder.join("flightdeck.log")).unwrap();
+        let given: Vec<&str> = log.lines().collect();
+        let declared = declared_environment();
+        assert!(!declared.is_empty());
+        for variable in declared {
+            assert!(given.contains(&variable.as_str()), "{variable} in {log}");
+        }
     }
 
     #[test]

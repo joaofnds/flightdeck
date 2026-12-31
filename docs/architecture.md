@@ -256,6 +256,14 @@ registration may name files with `--files PATH`, so an agent under a check never
 user's own, and in a build that takes commands also `--control SOCKET`, by which the check drives
 it.
 
+**What the bundle asks of macOS's allocator.** `Info.plist` sets `MallocSpaceEfficient` in
+`LSEnvironment`, so the allocator gives the pages of freed small blocks back at once. Otherwise
+macOS goes on charging the app for them, about 45 MB with its window open or closed. `malloc(3)`
+does not list the variable, and
+[Apple's source](https://github.com/apple-oss-distributions/libmalloc/blob/main/src/malloc.c) says
+that it trades some time for space. `flightctl --start` sets it as well, since Launch Services sets
+nothing for an app started from outside a bundle, so what it measures holds for the shipped app.
+
 **What a launch does.** A launch is decided once, from what it asks of the agent, whether it
 named any argument, and whether it runs from a bundle:
 
