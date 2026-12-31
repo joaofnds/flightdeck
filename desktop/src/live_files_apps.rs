@@ -449,8 +449,7 @@ impl OwnersDrawn {
     }
 }
 
-/// What opens the names of many programs of macOS itself. A list cuts a long name at its end, so
-/// with this they all read alike.
+/// What opens the names of many programs of macOS itself, and so tells none of them apart.
 const APPLE_PREFIX: &str = "com.apple.";
 
 /// How many digits the hash has that `cargo` ends the name of a test or an example program with.

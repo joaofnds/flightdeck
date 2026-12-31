@@ -464,7 +464,7 @@ impl LiveDashboard {
             time.said
         );
         let who = leader.map(|leader| {
-            let text = div().min_w_0().truncate().text_color(rgb(ink::VALUE));
+            let text = div().min_w_0().name_cut().text_color(rgb(ink::VALUE));
             fixed(WHO_WIDTH)
                 .pr(px(10.0))
                 .flex()
@@ -577,7 +577,7 @@ impl LiveDashboard {
                     .child(
                         div()
                             .min_w_0()
-                            .truncate()
+                            .name_cut()
                             .text_color(rgb(ink::TEXT))
                             .child(name),
                     ),
@@ -754,7 +754,7 @@ impl LiveDashboard {
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .truncate()
+                                .name_cut()
                                 .text_color(rgb(ink::VALUE))
                                 .child(app_name(*kind, key)),
                         )

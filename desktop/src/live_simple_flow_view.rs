@@ -16,7 +16,7 @@ use crate::charts;
 use crate::live_board::{MODULE_PADDING, Module, Sort, ink};
 use crate::live_board_format::ChartFormat;
 use crate::live_chart_view::edit_view::REMOVE_ROOM;
-use crate::live_controls::{Ground, Lit, whole_parts};
+use crate::live_controls::{Ground, Lit, NameCut, whole_parts};
 use crate::live_dashboard::LiveDashboard;
 use crate::live_dashboards::APPS_ROUTE;
 use crate::live_projection::{AppKeyed, BoardTable};
@@ -570,7 +570,7 @@ fn flow_name(band: &Band, format: ChartFormat) -> Div {
             div()
                 .flex_1()
                 .min_w_0()
-                .truncate()
+                .name_cut()
                 .text_color(rgb(name_ink))
                 .when(within(band), |name| {
                     name.font_weight(gpui::FontWeight::SEMIBOLD)

@@ -491,7 +491,7 @@ fn process_card(card: &Card<'_>, mac: &CardMac, cx: &mut Context<LiveDashboard>)
         .p(px(16.0))
         .gap(px(12.0))
         .child(heading)
-        .children((owner != name).then(|| note(owner).truncate()))
+        .children((owner != name).then(|| note(owner).name_cut()))
         .child(
             div()
                 .id("process-card")
