@@ -1335,6 +1335,7 @@ fn tooltip_card(panel: &Panel) -> Div {
     div()
         .debug_selector(|| format!("chart-tooltip:{}", panel.id))
         .p(px(10.0))
+        .rounded(px(MODULE_RADIUS))
         .shadow_md()
         .bg(rgb(ink::RAISED))
         .border_1()

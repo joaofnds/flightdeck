@@ -11,7 +11,7 @@ use gpui::{
 
 use super::{Purpose, place, purpose};
 use crate::live_bar_control::BarControl;
-use crate::live_board::ink;
+use crate::live_board::{MODULE_RADIUS, ink};
 use crate::live_dashboard::LiveDashboard;
 use crate::live_projection::{AppKeyed, owner_name};
 use crate::live_started::Subject;
@@ -180,6 +180,7 @@ fn card(name: String, key: Option<&'static str>, lines: Vec<String>) -> Div {
         .flex()
         .flex_col()
         .gap(px(4.0))
+        .rounded(px(MODULE_RADIUS))
         .shadow_md()
         .bg(rgb(ink::RAISED))
         .border_1()
