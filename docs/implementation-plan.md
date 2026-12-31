@@ -134,7 +134,7 @@ Count user and system CPU time for the recorder and all its helpers together, on
 
 **Every rolling minute.** Use less than 3 CPU seconds in every 60 consecutive awake seconds (under 5% of one core), regardless of event count. Include windows that cross minute boundaries or overlap any part of a burst. Continue through at least one full normal minute after the last burst and report that minute separately. Run C4 for at least five awake minutes with both file and socket recording enabled.
 
-**Bursts.** Define the burst interval from the workload before measuring CPU. Count starts, execs and exits during that interval, including reported drops. Use independent counts when available. Divide CPU time during the burst by its awake duration. Report the duration and event count alongside the result. The rolling limit still applies at every load.
+**Bursts.** Define the burst interval from the workload before measuring CPU. Count starts, execs and exits during that interval, including reported drops. Use independent counts when available. Divide CPU time during the burst by its awake duration. The recorder saves a burst over the six seconds after it, so hold each of those seconds to the same share and let the worst decide. Report the duration and event count alongside the result. The rolling limit still applies at every load.
 
 | Events in the burst | CPU share of one core during the burst |
 | --- | --- |

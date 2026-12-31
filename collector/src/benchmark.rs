@@ -12,6 +12,8 @@ pub const TARGETS: [u64; 6] = [100_000, 200_000, 300_000, 300_000, 200_000, 100_
 pub const REPORT: &str = "trial-cpu";
 pub const TICKS_MAX: usize = 340;
 pub const FIRST: u64 = 5;
+/// The ticks over which the recorder saves a burst, first its tick's sample and then its pages.
+pub const SAVING_TICKS: usize = 1 + crate::files::events::BURST_TICKS;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Workload {
@@ -24,8 +26,9 @@ impl Workload {
     pub fn target(self, tick: u64) -> Option<u64> {
         match self {
             Self::Smoke => (tick == 9).then_some(300_000),
-            // Between the memory listings, which take more in their second than a burst may.
-            Self::Full => [68, 97, 129, 155, 184, 213]
+            // No memory listing falls in the six seconds after one, since it takes more in its
+            // second than a burst may. One starts about every 62 ticks.
+            Self::Full => [68, 97, 129, 155, 178, 213]
                 .iter()
                 .position(|&at| at == tick)
                 .map(|index| TARGETS[index]),
@@ -36,7 +39,7 @@ impl Workload {
     #[must_use]
     pub fn ticks(self) -> u64 {
         match self {
-            Self::Smoke => 12,
+            Self::Smoke => 16,
             Self::Full => 330,
         }
     }

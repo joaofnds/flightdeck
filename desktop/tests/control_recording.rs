@@ -380,7 +380,7 @@ mod automation {
 
         assert_eq!(result["verdict"], "smoke");
         assert!(result["child_cuts"].as_u64().unwrap() > 0 || result["extra_builder"] == true);
-        let upper = &result["bursts"][0]["upper"];
+        let upper = &result["bursts"][0]["arrival"]["upper"];
         assert_eq!(
             upper["combined_ns"],
             upper["recorder_ns"].as_u64().unwrap()

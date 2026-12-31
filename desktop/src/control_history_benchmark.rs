@@ -3,10 +3,12 @@
 //! before returning any CPU verdict.
 use super::{
     Pages, Recorded, Session,
-    budget::{self, Sample},
+    budget::{self, Burst, Sample},
     current_time, inspect_enable, live_launch, open_with, restart, success, trial_recorded,
 };
-use collector::benchmark::{Children, FIRST, ListingRead, Meter, REPORT, Reading, Workload};
+use collector::benchmark::{
+    Children, FIRST, ListingRead, Meter, REPORT, Reading, SAVING_TICKS, Workload,
+};
 use collector::descriptors::stream::{MODEL_COUNT, MODEL_ROTATION, check_models};
 use collector::processes::reaped_cpu_ns;
 use recording_files::directory::Directory;
@@ -256,9 +258,12 @@ fn measure(
     let first = ticks.first().ok_or("missing first cut")?;
     let last = ticks.last().ok_or("missing last cut")?;
     let bursts: Vec<_> = ticks
-        .windows(2)
-        .filter(|pair| workload.target(pair[1].number).is_some())
-        .map(|pair| (pair[0].before.end_ns, pair[1].before.end_ns, pair[1].total))
+        .array_windows::<{ SAVING_TICKS + 2 }>()
+        .filter(|cuts| workload.target(cuts[1].number).is_some())
+        .map(|cuts| Burst {
+            cuts_ns: cuts.each_ref().map(|cut| cut.before.end_ns),
+            events: cuts[1].total,
+        })
         .collect();
     samples.extend(ticks.iter().flat_map(|m| [m.before, m.after]));
     samples.sort_unstable_by_key(|s| s.start_ns);

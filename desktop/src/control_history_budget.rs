@@ -1,6 +1,6 @@
 //! CPU bounds for the Settings recording trial. Each counter was read
 //! somewhere in its sample's awake interval, possibly on different calls.
-use collector::benchmark::{Children, ListingRead, TARGETS, Workload};
+use collector::benchmark::{Children, ListingRead, SAVING_TICKS, TARGETS, Workload};
 use listing::Listing;
 use serde_json::{Value, json};
 
@@ -27,6 +27,20 @@ pub(super) struct Totals<'a> {
     pub listings: &'a [ListingRead],
 }
 
+/// The cuts around the second a burst's events arrive in and those the recorder saves them in.
+#[derive(Clone, Copy)]
+pub(super) struct Burst {
+    pub cuts_ns: [u64; SAVING_TICKS + 2],
+    pub events: u64,
+}
+
+impl Burst {
+    /// Its events all arrive just before this cut.
+    fn arrived_ns(&self) -> u64 {
+        self.cuts_ns[1]
+    }
+}
+
 // Each cumulative child counter is converted from ticks once. Subtracting
 // two such readings can lose less than one nanosecond at either end.
 const ROUNDING_NS: u64 = 1;
@@ -37,7 +51,7 @@ pub(super) fn report(
     samples: &[Sample],
     from_ns: u64,
     to_ns: u64,
-    bursts: &[(u64, u64, u64)],
+    bursts: &[Burst],
     totals: Totals<'_>,
 ) -> Result<Value, String> {
     report_check(samples, from_ns, to_ns, bursts)?;
@@ -45,9 +59,9 @@ pub(super) fn report(
     let duration_ns = to_ns - from_ns;
     let recovery = bursts
         .last()
-        .filter(|&&(_, end, _)| to_ns - end >= MINUTE_NS);
+        .filter(|burst| to_ns - burst.arrived_ns() >= MINUTE_NS);
     // Each target includes the native events admitted before the tracker cut.
-    let sequence = bursts.iter().map(|&(_, _, events)| events).eq(TARGETS);
+    let sequence = bursts.iter().map(|burst| burst.events).eq(TARGETS);
     let complete = duration_ns >= 5 * MINUTE_NS
         && sequence
         && recovery.is_some()
@@ -78,9 +92,10 @@ pub(super) fn report(
         result["last_minute"] =
             bounds(&readings, to_ns - MINUTE_NS, to_ns).report(limit, &mut measured)?;
     }
-    if let Some(&(_, end, _)) = recovery {
+    if let Some(burst) = recovery {
+        let from = burst.arrived_ns();
         result["recovery_minute"] =
-            bounds(&readings, end, end + MINUTE_NS).report(limit, &mut measured)?;
+            bounds(&readings, from, from + MINUTE_NS).report(limit, &mut measured)?;
     }
     result["measured_verdict"] = measured.name().into();
     result["verdict"] = match totals.workload {
@@ -98,7 +113,7 @@ fn report_check(
     samples: &[Sample],
     from_ns: u64,
     to_ns: u64,
-    bursts: &[(u64, u64, u64)],
+    bursts: &[Burst],
 ) -> Result<(), String> {
     // At 20 ms per observation there is room for ten minutes.
     if !(2..=30_000).contains(&samples.len()) || bursts.len() > TARGETS.len() {
@@ -121,11 +136,14 @@ fn report_check(
         return Err("invalid CPU sample times or counters".into());
     }
     let mut previous = from_ns;
-    for &(start, end, _) in bursts {
-        if start < previous || start >= end || end > to_ns {
+    for burst in bursts {
+        if burst.cuts_ns[0] < previous
+            || burst.cuts_ns[SAVING_TICKS + 1] > to_ns
+            || !burst.cuts_ns.is_sorted_by(|one, next| one < next)
+        {
             return Err("burst times overlap or lie outside CPU measurements".into());
         }
-        previous = end;
+        previous = burst.arrived_ns();
     }
     Ok(())
 }
@@ -295,20 +313,29 @@ fn rests(samples: &[Sample]) -> Vec<(u64, u64)> {
 
 fn report_bursts(
     readings: &Readings<'_>,
-    bursts: &[(u64, u64, u64)],
+    bursts: &[Burst],
     measured: &mut Verdict,
 ) -> Result<Vec<Value>, String> {
     let mut rows = Vec::with_capacity(bursts.len());
-    for &(start, end, events) in bursts {
-        let limit = match events {
+    for burst in bursts {
+        let limit = match burst.events {
             0..=100_000 => Some(50_000),
             100_001..=200_000 => Some(75_000),
             200_001..=300_000 => Some(100_000),
             _ => None,
         };
-        let mut row = bounds(readings, start, end).report(limit, measured)?;
-        row["events"] = events.into();
-        rows.push(row);
+        let mut worst = Verdict::Pass;
+        let mut second = |index: usize| {
+            bounds(readings, burst.cuts_ns[index], burst.cuts_ns[index + 1])
+                .report(limit, &mut worst)
+        };
+        let arrival = second(0)?;
+        let saving: Vec<_> = (1..=SAVING_TICKS).map(second).collect::<Result<_, _>>()?;
+        *measured = (*measured).max(worst);
+        rows.push(json!({
+            "events": burst.events, "limit_ppm": limit, "verdict": limit.map(|_| worst.name()),
+            "arrival": arrival, "saving": saving,
+        }));
     }
     Ok(rows)
 }

@@ -731,7 +731,7 @@ This measures scanning and saving shared handles. It leaves out
 the discovery and scheduling cost of 915 real processes and the storage cost
 of more diverse paths. The ordinary recorder still sees native activity.
 
-At ticks 68, 97, 129, 155, 184 and 213, the tracker fills the current interval
+At ticks 68, 97, 129, 155, 178 and 213, the tracker fills the current interval
 to 100k, 200k, 300k, 300k, 200k and 100k events, respectively. Starts, execs
 and exits already seen count toward each target. The remaining events use
 synthetic identities, without spawning processes. The driver waits for
@@ -742,25 +742,29 @@ fails the command. This cannot detect a process the tracker never saw.
 
 Both private histories are saved in the six seconds after each wall minute,
 files first and one step a second, so a burst there costs more than the same
-burst elsewhere. Compressing the files and publishing them costs the most. The
-first burst meets that step when the command starts 56 seconds into a minute,
-and the last when it starts 31 seconds in. Start one run at each before calling
-the 100k bursts passed. The recorder seals its own minutes from ticks 60, 120
-and 180 on for up to 45 seconds, at a fifth of a percent of one core, longest
-where the minute held a burst, so all bursts but the one at tick 97 can share
-their second with a seal. No burst meets a memory listing, which `top` makes
-about every 63 seconds and which takes 65 to 100 ms by itself, more than the 50
-ms a 100k burst may take in all. In use, about one burst in 60 meets one.
+burst elsewhere. The first burst meets them when the command starts 55 seconds
+into a minute, and the last when it starts 30 seconds in. Start one run at each
+before calling the 100k bursts passed. The recorder seals its own minutes from
+ticks 60, 120 and 180 on for up to 45 seconds, at a fifth of a percent of one
+core, longest where the minute held a burst, so all bursts but the one at tick
+97 can share their seconds with a seal. No burst meets a memory listing, which
+`top` makes about every 62 seconds and which takes 65 to 100 ms by itself, more
+than the 50 ms any second of a 100k burst may take in all. In use, about one
+burst in nine meets one.
 
 A successful command means the measurement completed. Check `result.verdict`
 for the [CPU budget](../docs/implementation-plan.md#recording-cpu). A
-`cpu_ppm` of 50,000 means 5% of one core. Each burst runs between consecutive
-tracker cuts. The driver polls the recorder and descriptor helper about every
-20 ms. Paired reads under the tracker lock bracket the cuts. The report
-bounds every rolling awake minute between cuts, the first minute after the
-last burst and the final minute. The worst lower and upper bounds can occur
-at different times. Cycle counts cover just the recorder and descriptor
-helper over those intervals.
+`cpu_ppm` of 50,000 means 5% of one core. Each burst is judged in seven
+seconds, each between consecutive tracker cuts, and takes the worst of their
+verdicts. Its events all arrive just before a cut, so `arrival` is the second
+that ends there. `saving` is the six after it, in which the recorder saves
+the tick's sample and then [the rest of its
+events](../docs/recording-format.md#event-journal). The driver polls the
+recorder and descriptor helper about every 20 ms. Paired reads under the
+tracker lock bracket the cuts. The report bounds every rolling awake minute
+between cuts, the first minute after the last burst and the final minute. The
+worst lower and upper bounds can occur at different times. Cycle counts cover
+just the recorder and descriptor helper over those intervals.
 
 Each CPU bound includes `other_children_ns` for the recorder's other
 children. At each cut with no footprint listing running, the recorder
@@ -773,11 +777,11 @@ Once a tick the driver also reads the listing through `/bin/ps`, which
 rounds to the nearest hundredth. A reading between two cuts that name the
 same listing bounds its CPU at that moment from 6 ms below to 5 ms above,
 since `ps` also counts up to half a millisecond that the process's own
-counters leave out. A burst between two equal readings can therefore hide
+counters leave out. A second between two equal readings can therefore hide
 at most 11 ms of a listing. The listing sleeps from the end of one list until the next is due.
-A cut names it at rest until about four seconds before that, and a burst
-between two such cuts, neither of them the first, holds none of its CPU. A copy of
-the listing started by `launchctl submit` had used exactly 0 ns more in its
+A cut names it at rest until about four seconds before that, and a second
+between two such cuts, neither of them the first, holds none of its CPU. A
+copy of the listing started by `launchctl submit` had used exactly 0 ns more in its
 resource coalition at each of 169 reads between lists. The driver ignores a
 child that has ended, since `ps` gives it a time of zero.
 

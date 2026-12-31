@@ -1,11 +1,11 @@
-use super::{Readings, Sample, Totals};
+use super::{Burst, Readings, Sample, Totals};
 use collector::benchmark::{Children, ListingRead, Workload};
 
 fn report(
     samples: &[Sample],
     from: u64,
     to: u64,
-    bursts: &[(u64, u64, u64)],
+    bursts: &[Burst],
     full: bool,
 ) -> Result<serde_json::Value, String> {
     let last = samples.last().unwrap();
@@ -24,6 +24,14 @@ fn report(
 }
 
 const SECOND: u64 = 1_000_000_000;
+
+/// A burst whose events arrive just before `second`.
+fn burst(second: u64, events: u64) -> Burst {
+    Burst {
+        cuts_ns: std::array::from_fn(|cut| (second - 1 + u64::try_from(cut).unwrap()) * SECOND),
+        events,
+    }
+}
 
 fn edges(samples: &[Sample], lifetime_ns: u64, builder: bool, initial: &str) -> serde_json::Value {
     let totals = Totals {
@@ -71,10 +79,10 @@ fn trial_of(
     missing_queries: u16,
     listings: &[ListingRead],
 ) -> Result<serde_json::Value, String> {
-    let bursts: Vec<_> = [68, 97, 129, 155, 184, 213]
+    let bursts: Vec<_> = [68, 97, 129, 155, 178, 213]
         .into_iter()
         .zip(super::TARGETS)
-        .map(|(tick, events)| ((tick - 1) * SECOND, tick * SECOND, events))
+        .map(|(tick, events)| burst(tick, events))
         .collect();
     let totals = Totals {
         lifetime_ns,
@@ -127,7 +135,7 @@ fn rest(cuts: &mut [Sample], last_listed: u64) {
 /// The most CPU of other children that the first burst, between cuts 67 and 68, may hold.
 fn first_burst_children(samples: &[Sample]) -> u64 {
     let result = trial(samples, 6_600_000_000 + REAPED + 460_000_000);
-    result["bursts"][0]["upper"]["other_children_ns"]
+    result["bursts"][0]["arrival"]["upper"]["other_children_ns"]
         .as_u64()
         .unwrap()
 }
@@ -175,8 +183,14 @@ fn a_child_can_push_a_burst_over_budget_even_when_both_edges_pass() {
 
     assert_eq!(result["verdict"], "inconclusive");
     assert_eq!(result["bursts"][0]["verdict"], "inconclusive");
-    assert_eq!(result["bursts"][0]["lower"]["combined_ns"], 40_000_000);
-    assert_eq!(result["bursts"][0]["upper"]["combined_ns"], 60_000_001);
+    assert_eq!(
+        result["bursts"][0]["arrival"]["lower"]["combined_ns"],
+        40_000_000
+    );
+    assert_eq!(
+        result["bursts"][0]["arrival"]["upper"]["combined_ns"],
+        60_000_001
+    );
 
     samples[67].children = Children::Reaped(0);
     samples[68].children = Children::Reaped(20_000_000);
@@ -245,7 +259,10 @@ fn a_listing_between_bursts_and_shutdown_work_leave_a_clear_pass() {
     let result = trial(&samples, 6_800_000_000);
 
     assert_eq!(result["verdict"], "pass");
-    assert_eq!(result["bursts"][0]["upper"]["other_children_ns"], 1);
+    assert_eq!(
+        result["bursts"][0]["arrival"]["upper"]["other_children_ns"],
+        1
+    );
     assert_eq!(
         result["rolling_minute"]["lower"]["combined_ns"],
         1_339_999_999
@@ -270,16 +287,16 @@ fn the_live_listing_can_prove_failure_without_certifying_a_pass() {
     let result = trial(&samples, 6_660_000_000);
 
     assert_eq!(
-        result["bursts"][0]["lower"]["other_children_ns"],
+        result["bursts"][0]["arrival"]["lower"]["other_children_ns"],
         39_999_999
     );
     assert_eq!(result["bursts"][0]["verdict"], "fail");
     assert_eq!(
-        result["bursts"][0]["upper"]["other_children_ns"],
+        result["bursts"][0]["arrival"]["upper"]["other_children_ns"],
         60_000_001
     );
     assert_eq!(
-        result["bursts"][1]["upper"]["other_children_ns"],
+        result["bursts"][1]["arrival"]["upper"]["other_children_ns"],
         20_000_001
     );
 }
@@ -288,10 +305,10 @@ fn the_live_listing_can_prove_failure_without_certifying_a_pass() {
 fn a_listing_seen_asleep_on_both_sides_of_a_burst_leaves_it_a_pass() {
     // The listing used 390 ms well before the burst and 70 ms well after the next one. Only
     // the rounding of the two equal readings around each burst could still fall inside it.
-    let samples = listing_across_two_bursts(460_000_000);
+    let samples = listing_across(60..=110, 460_000_000);
     let lifetime = 6_600_000_000 + REAPED + 460_000_000;
     assert_eq!(trial(&samples, lifetime)["verdict"], "inconclusive");
-    let listings: Vec<_> = (60..100)
+    let listings: Vec<_> = (60..110)
         .map(|tick| listing_read(tick, LISTING, 39))
         .collect();
 
@@ -299,15 +316,18 @@ fn a_listing_seen_asleep_on_both_sides_of_a_burst_leaves_it_a_pass() {
 
     assert_eq!(result["verdict"], "pass");
     assert_eq!(
-        result["bursts"][0]["upper"]["other_children_ns"],
+        result["bursts"][0]["arrival"]["upper"]["other_children_ns"],
         10_000_001
     );
-    assert_eq!(result["bursts"][0]["lower"]["other_children_ns"], 0);
+    assert_eq!(
+        result["bursts"][0]["arrival"]["lower"]["other_children_ns"],
+        0
+    );
     assert_eq!(
         result["listings"],
         serde_json::json!([{
-            "pid": LISTING, "from_ns": 60 * SECOND, "to_ns": 100 * SECOND, "reads": 40,
-            "last_read_ns": [99 * SECOND + SECOND / 3, 99 * SECOND + SECOND / 3 + 5_000_000],
+            "pid": LISTING, "from_ns": 60 * SECOND, "to_ns": 110 * SECOND, "reads": 50,
+            "last_read_ns": [109 * SECOND + SECOND / 3, 109 * SECOND + SECOND / 3 + 5_000_000],
             "last_cpu_ns": [385_000_000, 395_000_000], "final_ns": 460_000_000,
         }])
     );
@@ -367,7 +387,7 @@ fn a_listing_that_worked_through_a_burst_fails_it() {
     .unwrap();
 
     let burst = &result["bursts"][0];
-    assert_eq!(burst["lower"]["other_children_ns"], 49_999_999);
+    assert_eq!(burst["arrival"]["lower"]["other_children_ns"], 49_999_999);
     assert_eq!(burst["verdict"], "fail");
 }
 
@@ -390,8 +410,8 @@ fn a_reading_across_a_cut_belongs_to_neither_side_of_it() {
     .unwrap();
 
     let burst = &result["bursts"][0];
-    assert_eq!(burst["lower"]["other_children_ns"], 0);
-    assert_eq!(burst["upper"]["other_children_ns"], 75_000_001);
+    assert_eq!(burst["arrival"]["lower"]["other_children_ns"], 0);
+    assert_eq!(burst["arrival"]["upper"]["other_children_ns"], 75_000_001);
 }
 
 #[test]
@@ -558,8 +578,11 @@ fn a_listing_straddling_a_cut_can_belong_to_either_burst() {
     let bursts = &result["bursts"];
     assert_eq!(bursts[0]["verdict"], "inconclusive");
     assert_eq!(bursts[1]["verdict"], "inconclusive");
-    assert_eq!(bursts[0]["lower"]["other_children_ns"], 0);
-    assert_eq!(bursts[1]["upper"]["other_children_ns"], 60_000_001);
+    assert_eq!(bursts[0]["arrival"]["lower"]["other_children_ns"], 0);
+    assert_eq!(
+        bursts[1]["arrival"]["upper"]["other_children_ns"],
+        60_000_001
+    );
     assert_eq!(
         result["rolling_minute"]["upper"]["other_children_ns"],
         61_000_001
@@ -577,8 +600,14 @@ fn a_child_wholly_inside_a_burst_can_prove_failure() {
     let result = trial(&samples, 6_632_001_000);
 
     assert_eq!(result["verdict"], "fail");
-    assert_eq!(result["bursts"][0]["lower"]["combined_ns"], 50_000_999);
-    assert_eq!(result["bursts"][0]["upper"]["helper_ns"], 10_000_000);
+    assert_eq!(
+        result["bursts"][0]["arrival"]["lower"]["combined_ns"],
+        50_000_999
+    );
+    assert_eq!(
+        result["bursts"][0]["arrival"]["upper"]["helper_ns"],
+        10_000_000
+    );
 }
 
 #[test]
@@ -624,14 +653,7 @@ fn a_builder_invalidates_child_cuts_even_when_none_show_growth() {
         listings: &[],
     };
 
-    let result = super::report(
-        &samples,
-        0,
-        330 * SECOND,
-        &[(67 * SECOND, 68 * SECOND, 100_000)],
-        totals,
-    )
-    .unwrap();
+    let result = super::report(&samples, 0, 330 * SECOND, &[burst(68, 100_000)], totals).unwrap();
 
     assert_eq!(result["child_cuts"], 0);
     assert_eq!(result["bursts"][0]["verdict"], "inconclusive");
@@ -712,14 +734,18 @@ fn an_uncertain_read_spanning_the_burst_cannot_prove_a_failure() {
             ..sample(1, 50_000_000, 0)
         },
         sample(2, 70_000_000, 0),
+        sample(7, 70_000_000, 0),
     ];
 
-    let result = report(&samples, 0, 2 * SECOND, &[(0, SECOND, 100_000)], false).unwrap();
+    let result = report(&samples, 0, 7 * SECOND, &[burst(1, 100_000)], false).unwrap();
 
     assert_eq!(result["verdict"], "smoke");
     assert_eq!(result["bursts"][0]["verdict"], "inconclusive");
-    assert_eq!(result["bursts"][0]["lower"]["combined_ns"], 0);
-    assert_eq!(result["bursts"][0]["upper"]["combined_ns"], 70_000_001);
+    assert_eq!(result["bursts"][0]["arrival"]["lower"]["combined_ns"], 0);
+    assert_eq!(
+        result["bursts"][0]["arrival"]["upper"]["combined_ns"],
+        70_000_001
+    );
     assert!(result["rolling_minute"].is_null());
 }
 
@@ -730,27 +756,88 @@ fn bursts_use_exact_cpu_and_actual_event_counts() {
     let samples = [
         sample(0, 0, 0),
         sample(1, 49_999_998, 0),
-        sample(2, 124_999_998, 0),
-        sample(3, 224_999_998, 0),
-        sample(4, 424_999_998, 0),
+        sample(7, 49_999_998, 0),
+        sample(8, 124_999_998, 0),
+        sample(14, 124_999_998, 0),
+        sample(15, 224_999_998, 0),
+        sample(21, 224_999_998, 0),
+        sample(22, 424_999_998, 0),
+        sample(28, 424_999_998, 0),
     ];
     let bursts = [
-        (0, SECOND, 100_000),
-        (SECOND, 2 * SECOND, 100_001),
-        (2 * SECOND, 3 * SECOND, 200_001),
-        (3 * SECOND, 4 * SECOND, 300_001),
+        burst(1, 100_000),
+        burst(8, 100_001),
+        burst(15, 200_001),
+        burst(22, 300_001),
     ];
 
-    let result = report(&samples, 0, 4 * SECOND, &bursts, false).unwrap();
+    let result = report(&samples, 0, 28 * SECOND, &bursts, false).unwrap();
 
     assert_eq!(result["verdict"], "smoke");
     assert_eq!(result["measured_verdict"], "fail");
     let rows = &result["bursts"];
     assert_eq!(rows[0]["verdict"], "pass");
-    assert_eq!(rows[0]["upper"]["cpu_ppm"], 50_000);
+    assert_eq!(rows[0]["arrival"]["upper"]["cpu_ppm"], 50_000);
     assert_eq!(rows[1]["verdict"], "fail");
     assert_eq!(rows[2]["verdict"], "fail");
     assert!(rows[3]["limit_ppm"].is_null());
+}
+
+/// The verdicts of the first burst, which arrives just before cut 68, and of its seconds, where
+/// the one that ends at `cut` costs 60 ms and the others 20 ms.
+fn first_burst_verdicts(cut: usize) -> Vec<String> {
+    let mut samples = trial_samples();
+    for reading in &mut samples[cut..] {
+        reading.recorder_ns += 40_000_000;
+    }
+
+    let result = trial(&samples, 6_640_000_000);
+
+    let burst = &result["bursts"][0];
+    assert_eq!(result["verdict"], burst["verdict"]);
+    [burst, &burst["arrival"]]
+        .into_iter()
+        .chain(burst["saving"].as_array().unwrap())
+        .map(|judged| judged["verdict"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn a_burst_fails_by_the_cost_of_the_next_second() {
+    // Goal: a burst whose sample costs too much to save is not passed by its own cheap second.
+    // Method: make the second after the first burst's the only dear one.
+    assert_eq!(
+        first_burst_verdicts(69),
+        [
+            "fail", "pass", "fail", "pass", "pass", "pass", "pass", "pass"
+        ]
+    );
+}
+
+#[test]
+fn a_burst_fails_by_the_cost_of_the_last_second_it_is_saved_in() {
+    // Goal: the pages of a burst count against it to the last of the five ticks they are saved at.
+    // Method: make the sixth second after the first burst's the only dear one.
+    assert_eq!(
+        first_burst_verdicts(74),
+        [
+            "fail", "pass", "pass", "pass", "pass", "pass", "pass", "fail"
+        ]
+    );
+}
+
+#[test]
+fn a_burst_passes_whatever_the_second_before_it_costs() {
+    // Goal: a burst answers for no work done before it.
+    // Method: make the second before the first burst's the only dear one.
+    assert_eq!(first_burst_verdicts(67), ["pass"; 8]);
+}
+
+#[test]
+fn a_burst_passes_whatever_the_second_after_its_save_costs() {
+    // Goal: a burst answers for no work done once it is saved.
+    // Method: make the seventh second after the first burst's the only dear one.
+    assert_eq!(first_burst_verdicts(75), ["pass"; 8]);
 }
 
 #[test]
@@ -769,7 +856,7 @@ fn only_a_complete_run_with_recovery_can_pass() {
     let bursts = super::TARGETS;
     let intervals: Vec<_> = (236..242)
         .zip(bursts)
-        .map(|(second, events)| ((second - 1) * SECOND, second * SECOND, events))
+        .map(|(second, events)| burst(second, events))
         .collect();
 
     let run =
@@ -786,7 +873,7 @@ fn only_a_complete_run_with_recovery_can_pass() {
     assert_eq!(run(300, &intervals)["verdict"], "inconclusive");
     assert_eq!(run(301, &intervals[..5])["verdict"], "inconclusive");
     let mut excess = intervals.clone();
-    excess[2].2 += 1;
+    excess[2].events += 1;
     assert_eq!(run(301, &excess)["verdict"], "inconclusive");
 }
 
@@ -796,7 +883,7 @@ fn a_short_trial_with_a_complete_recovery_minute_stays_inconclusive() {
     let samples = [sample(0, 0, 0), sample(299, 2_000, 1_000)];
     let intervals: Vec<_> = (1..=6)
         .zip(super::TARGETS)
-        .map(|(second, events)| ((second - 1) * SECOND, second * SECOND, events))
+        .map(|(second, events)| burst(second, events))
         .collect();
 
     let trial = report(&samples, 0, 299 * SECOND, &intervals, true).unwrap();
