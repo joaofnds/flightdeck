@@ -137,6 +137,14 @@ fn an_app_in_the_reader_s_folder_is_told_from_there() {
 }
 
 #[test]
+fn an_app_right_in_the_reader_s_folder_is_told_from_there() {
+    // Goal: the folder itself reads as those inside it do.
+    let own = app_place("/Users/ada/Queue.app");
+
+    assert_eq!(own.unwrap(), "In ~.");
+}
+
+#[test]
 fn an_app_in_another_s_folder_is_told_by_its_whole_path() {
     // Goal: the card never sends the reader to a folder of theirs that is not there. Method: ask of
     // an App in the folder of someone whose name starts as the reader's does.

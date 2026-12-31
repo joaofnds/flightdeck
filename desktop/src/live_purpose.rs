@@ -53,9 +53,11 @@ pub(crate) fn place((kind, key): &AppKeyed, home: Option<&str>) -> Option<String
     if folder == APPS_FOLDER {
         return None;
     }
-    let own = home.and_then(|home| folder.strip_prefix(home)?.strip_prefix('/'));
+    let home = home.filter(|home| !home.is_empty());
+    let own = home.and_then(|home| folder.strip_prefix(home));
+    let own = own.filter(|own| own.is_empty() || own.starts_with('/'));
     Some(match own {
-        Some(own) => format!("In ~/{own}."),
+        Some(own) => format!("In ~{own}."),
         None => format!("In {folder}."),
     })
 }
