@@ -1,8 +1,9 @@
 //! The rest of a board's charts between two reads of their range. Where each of their points stands
 //! for several seconds, reading and ranking every App of the range for one more second draws
 //! nothing new, so until the next point ends a read takes the newest second alone, for the
-//! readouts. The charts of a hold rest too, whatever their range, since they stand while the user
-//! steps from one second to the next.
+//! readouts. A point of a long range takes minutes or hours, so the table beside the charts, which
+//! ranks every second read, is read again each minute meanwhile. The charts of a hold rest too,
+//! whatever their range, since they stand while the user steps from one second to the next.
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -17,7 +18,8 @@ use super::{
 use crate::live_projection::{files_point_index, page_panels};
 use crate::live_source_mode::SourceMode;
 
-/// The longest the charts go without a read, so an App that starts shows within a minute.
+/// The longest the table goes without a read, so an App that starts is listed within a minute, and
+/// the longest the charts of a hold do that read every second.
 const REST_SECONDS_MAX: u64 = 60;
 /// How far back the newest second may lie for the readouts to follow it while the charts rest.
 const NEWEST_REACH_SECONDS: u64 = 60;
@@ -30,12 +32,21 @@ pub(super) struct BoardRest {
     /// The second whose reading completes the next point, where the charts read every second and
     /// move on. The read that finds it draws them, since their edge soon reaches that point.
     completes: Option<u64>,
+    /// What the table is of while the charts rest.
+    table: TableRest,
+}
+
+/// The wall seconds a table under charts that rest is of, and the clock's second from which it is
+/// to be read again, none where it stands as long as the charts do.
+#[derive(Clone)]
+struct TableRest {
+    seconds: std::ops::Range<u64>,
+    until: Option<u64>,
 }
 
 /// The first second after `newest` at which a point ends on any plot of a board over `length`
-/// seconds, whose widest is `points_wide` wide and whose readings stand `stride_seconds` apart, or
-/// `REST_SECONDS_MAX` after it. A graph whose point waited for that of a wider one stopped until it
-/// came.
+/// seconds, whose widest is `points_wide` wide and whose readings stand `stride_seconds` apart. A
+/// graph whose point waited for that of a wider one stopped until it came.
 pub(super) fn next_point_seconds(
     newest: u64,
     length: u64,
@@ -44,8 +55,10 @@ pub(super) fn next_point_seconds(
     let widths = REACH_PLOT_POINTS_MIN.min(points_wide)..=points_wide;
     let spans = crate::charts::board_spans_seconds(length, widths, stride_seconds);
     // Points end at the multiples of their span.
-    let ends = spans.map(|span| (newest / span + 1) * span);
-    ends.fold(newest + REST_SECONDS_MAX, u64::min)
+    let Some(next) = spans.map(|span| (newest / span + 1) * span).min() else {
+        unreachable!("the widest plot of a board draws points of some length");
+    };
+    next
 }
 
 impl Page {
@@ -151,20 +164,30 @@ impl FilesChart {
         // The files hold a second one second later.
         let newest = now_second.saturating_sub(NEWEST_TRAIL_SECONDS);
         let next = next_point_seconds(newest, length, (self.read_width, stride_seconds));
+        let follows = matches!(laid, Laid::Newest(_));
         Some(BoardRest {
             laid,
             seconds: now_second..next + NEWEST_TRAIL_SECONDS,
             completes: None,
+            table: TableRest {
+                seconds: self.panels_seconds.clone(),
+                until: follows.then_some(now_second + REST_SECONDS_MAX),
+            },
         })
     }
 
     /// The same for charts that read every second.
     fn board_rest_after_seconds(&self, laid: Laid, now_second: u64) -> Option<BoardRest> {
+        let table = TableRest {
+            seconds: self.panels_seconds.clone(),
+            until: None,
+        };
         if matches!(laid, Laid::Held(_)) {
             return Some(BoardRest {
                 laid,
                 seconds: now_second..now_second + REST_SECONDS_MAX,
                 completes: None,
+                table,
             });
         }
 
@@ -176,6 +199,7 @@ impl FilesChart {
             // A second that is late or was missed ends the rest too.
             seconds: now_second..next + NEWEST_TRAIL_SECONDS,
             completes: Some(next - 1),
+            table,
         })
     }
 
@@ -223,9 +247,38 @@ impl FilesChart {
             == self.range_filled(range, self.range_picked, &drawn_last)
     }
 
+    /// Reads the table of the range that ends at the newest second up to `now_second` again, under
+    /// charts that keep their points, and gives how long it stands. An App they do not draw yet is
+    /// gray in it until their next point.
+    fn board_rest_table(&mut self, laid: Laid, now_second: u64) -> Result<TableRest, FilesError> {
+        let drawn = Arc::clone(&self.page.points);
+        let seconds_kept_from = self.seconds_kept_from;
+        let led = self.programs_app();
+        let mut seconds = self.read_range(laid, now_second, led.as_ref())?;
+        let mut tables = self.read_board_tables(&seconds).map_err(FilesError::Read)?;
+        let leader = tables.leader();
+        if leader.is_some() && leader != led.as_ref() {
+            let leader = leader.cloned();
+            seconds = self.read_range(laid, now_second, leader.as_ref())?;
+            tables = self.read_board_tables(&seconds).map_err(FilesError::Read)?;
+        }
+
+        let page = &mut self.page;
+        page.points = drawn;
+        page.seconds_kept_from = seconds_kept_from;
+        page.board.range = tables.range;
+        page.board.whole = tables.whole;
+        page.board.programs.range = tables.programs.range;
+        Ok(TableRest {
+            seconds,
+            until: Some(now_second + REST_SECONDS_MAX),
+        })
+    }
+
     /// Reads the readouts of the newest second up to `now`, or of the second `chosen`, under
-    /// charts that rest. Whether they rest on, since without a newest second, and with one that
-    /// completes a point, the charts are to be read too.
+    /// charts that rest, and the table where a minute has passed. Whether they rest on, since
+    /// without a newest second, with one that completes a point and while the recorder starts, the
+    /// charts are to be read too.
     pub(super) fn board_rest_read(
         &mut self,
         now: SystemTime,
@@ -245,7 +298,16 @@ impl FilesChart {
             let chosen = self.page.read_second.map(|second| second..second + 1);
             watch.follow_days(&self.page.recording, charts, chosen);
         }
-        let completes = self.rest.as_ref().and_then(|rest| rest.completes);
+        let Some(mut rest) = self.rest.take() else {
+            unreachable!("charts rest from the read that drew them");
+        };
+        if (rest.table.until).is_some_and(|until| now_second >= until) {
+            rest.table = self.board_rest_table(rest.laid, now_second)?;
+            if self.starts_at.is_some() {
+                return Ok(false);
+            }
+        }
+        let completes = rest.completes;
         // Under a hold's charts of seconds no newer second is shown.
         if self.points.level() != Level::Second || completes.is_some() {
             let reach = last.saturating_sub(NEWEST_REACH_SECONDS)..last;
@@ -266,11 +328,11 @@ impl FilesChart {
         }
         self.board_apart = self.read_board_apart()?;
         self.summary = Some(self.readouts());
-        let shown = self.panels_seconds.clone();
         self.board.second = self.read_board_second().map_err(FilesError::Read)?;
         self.board.programs.second = self.programs_second().map_err(FilesError::Read)?;
         self.board_held_keep();
-        self.board.processes = self.read_processes((&shown, now_second))?;
+        self.board.processes = self.read_processes((&rest.table.seconds, now_second))?;
+        self.rest = Some(rest);
         self.drawn_time(newest_wall_ns_before);
         self.last_read = LastRead::Succeeded;
         Ok(true)

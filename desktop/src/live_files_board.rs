@@ -428,6 +428,22 @@ pub struct BoardShown {
 }
 
 impl BoardRanks {
+    /// The Apps of `read` ranked over its range by each reading taken of them, none where the read
+    /// took no Apps, as before its first reading.
+    pub fn over(read: RangeRead<'_>) -> Result<Option<Self>, ReadError> {
+        let measures = read.points.app_measures();
+        let apps = read.points.question(By::App);
+        let Some(apps) = apps.filter(|_| !measures.is_empty()) else {
+            return Ok(None);
+        };
+        let ranked = on_threads(measures.len(), |index| read.ranked(apps, measures[index]));
+        let ranked = measures.iter().zip(ranked);
+        let ranked = ranked.map(|(&measure, ranked)| Ok::<_, ReadError>((measure, ranked?)));
+        Ok(Some(Self {
+            by_measure: ranked.collect::<Result<_, _>>()?,
+        }))
+    }
+
     /// The App that reads most under `measure`, none where none read anything.
     pub fn leader(&self, measure: usize) -> Option<AppKeyed> {
         board_leader(&self.by_measure[&measure])
@@ -574,12 +590,9 @@ pub fn board_ranked(
 ) -> Result<Option<BoardShown>, ReadError> {
     let points = read.points;
     let measures = points.app_measures();
-    let Some(apps) = points.question(By::App).filter(|_| !measures.is_empty()) else {
+    let Some((range, apps)) = BoardRanks::over(read)?.zip(points.question(By::App)) else {
         return Ok(None);
     };
-    let ranked = on_threads(measures.len(), |index| read.ranked(apps, measures[index]));
-    let ranked = measures.iter().zip(ranked);
-    let ranked = ranked.map(|(&measure, ranked)| Ok::<_, ReadError>((measure, ranked?)));
     let whole = files_whole_spans(points, read.shown);
     let before = first.min(whole.start)..whole.start;
     // A range of seconds is ranked again every second, and has too many readings to walk each time.
@@ -606,9 +619,7 @@ pub fn board_ranked(
         before: BoardRanks::each(measures.to_vec(), |measure| {
             points.ranked_apps_in(measure, before.clone())
         })?,
-        range: BoardRanks {
-            by_measure: ranked.collect::<Result<_, _>>()?,
-        },
+        range,
     }))
 }
 

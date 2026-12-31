@@ -13,8 +13,8 @@ use std::time::{Duration, Instant, SystemTime};
 use gpui::{BackgroundExecutor, Context, Priority};
 
 use super::{
-    Chosen, ChosenBy, FilesChart, FilesError, FilesWatch, Laid, LastRead, LiveDashboard, Page,
-    Panel, Presence, ProgramsAsked, ReadingName, Signal,
+    Chosen, ChosenBy, FilesChart, FilesError, FilesWatch, Laid, LastRead, Level, LiveDashboard,
+    Page, Panel, Presence, ProgramsAsked, ReadingName, Signal,
 };
 use crate::charts::condense::Condense;
 use crate::live_graphs::Graphs;
@@ -696,8 +696,10 @@ impl Job {
             by: self.selection.by,
         };
         // The recorder makes and seals a file each minute, whose seconds the charts already drew,
-        // so charts that move on find what changed at their next point. A hold's have none.
-        let replaced = directories_changed && matches!(self.selection.laid, Laid::Held(_));
+        // so charts that move on find what changed at their next point. A hold's have none, and
+        // are read again at once where they read seconds, which costs little.
+        let held = matches!(self.selection.laid, Laid::Held(_));
+        let replaced = directories_changed && held && chart.points.level() == Level::Second;
         let rested = if self.rests && !replaced {
             chart.board_rest_read(self.now, &chosen)
         } else {

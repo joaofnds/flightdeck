@@ -9,6 +9,7 @@ use super::board_rest::next_point_seconds;
 use super::everything_tests::append_tick;
 use super::tests::{HALF_HOUR_SECONDS, HOUR_SECONDS, MORNING, wall_second, window_from_files_on};
 use super::{Chosen, ChosenBy, FilesChart, Level, Points, REACH_PLOT_POINTS_MIN, TooFine};
+use crate::charts::condense::Condense;
 use crate::live_dashboard::LiveDashboard;
 use crate::live_dashboard::input_tests::close_dashboard_window;
 use crate::live_dashboards::EVERYTHING_ROUTE;
@@ -97,6 +98,14 @@ impl Board {
         })
     }
 
+    /// What the graphs draw where they read spans shorter than the table's.
+    fn finer(&self) -> Arc<Points> {
+        self.page.read_with(&self.context, |page, _| {
+            let finer = &page.files_chart_shown().unwrap().finer;
+            Arc::clone(finer.points.as_ref().unwrap())
+        })
+    }
+
     /// The clock's second from which the charts are read again.
     fn rests_until(&self) -> u64 {
         self.page.read_with(&self.context, |page, _| {
@@ -135,7 +144,6 @@ fn charts_rest_no_longer_than_any_of_their_points_takes() {
             let next = next_point_seconds(newest, length, (widest, READING_SECONDS));
 
             assert!(next > newest);
-            assert!(next <= newest + 60);
             for wide in (REACH_PLOT_POINTS_MIN..=widest).step_by(20) {
                 let width = gpui::px(f32::from(u16::try_from(wide).unwrap()));
                 let span = crate::charts::plot_span_seconds(length, width, READING_SECONDS);
@@ -176,6 +184,40 @@ fn a_long_range_keeps_its_charts_until_the_next_point_and_its_readouts_follow(
 
     assert!(!Arc::ptr_eq(&before, &board.points()));
     assert_eq!(board.names(), ["Steady", "Surge"]);
+    board.close();
+}
+
+#[gpui::test]
+fn an_app_that_starts_is_listed_within_a_minute_under_charts_that_rest(cx: &mut TestAppContext) {
+    // Goal: the table and the averages of a long range follow its newest minute though no graph has
+    // a point to add, which spares the graphs a read that takes the longest.
+    // Method: show a day as busiest stretches, append a minute in which Surge runs, and compare the
+    // points of the table and of the graphs, the Apps listed and the seconds averaged. The first
+    // tick gives its counters nothing to count from.
+    let mut board = Board::open(cx, "board-rest-table");
+    board.page.update(&mut board.context, |page, cx| {
+        page.set_range(Range::Last(24 * HOUR_SECONDS), cx);
+        page.board_condense(Condense::BusiestStretch, cx);
+    });
+    board.context.run_until_parked();
+    let (before, finer) = (board.points(), board.finer());
+    let begun = MORNING + 61;
+    assert_eq!(finer.level(), Level::Minute);
+    assert!(board.rests_until() > begun + 60);
+    assert_eq!(board.whole_seconds(), 60);
+
+    for tick in 61..120 {
+        board.tick(tick);
+    }
+    assert_eq!(board.names(), ["Steady"]);
+    assert_eq!(board.whole_seconds(), 60);
+
+    board.tick(120);
+
+    assert_eq!(board.names(), ["Steady", "Surge"]);
+    assert_eq!(board.whole_seconds(), 120);
+    assert!(Arc::ptr_eq(&before, &board.points()));
+    assert!(Arc::ptr_eq(&finer, &board.finer()));
     board.close();
 }
 
@@ -240,10 +282,11 @@ fn the_newest_second_goes_on_from_the_few_before_it(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_file_that_comes_or_goes_leaves_charts_that_follow_at_rest(cx: &mut TestAppContext) {
-    // Goal: each minute's file, which only takes the place of an open one, costs no read of the
-    // range, and a hold still finds that a file under it was replaced.
+    // Goal: each minute's file, which only takes the place of an open one, costs no read of a long
+    // range, whether it follows the newest second or a hold keeps it. A hold over seconds, which
+    // are read soon, still finds that a file under it was replaced.
     // Method: have the watch report a change under an hour that follows the newest second, and
-    // compare the points. Hold a second and do the same.
+    // compare the points. Hold a second and do the same, and once more over half an hour.
     let mut board = Board::open(cx, "board-rest-files");
     board.watch();
     board.tick(61);
@@ -260,11 +303,23 @@ fn a_file_that_comes_or_goes_leaves_charts_that_follow_at_rest(cx: &mut TestAppC
     });
     board.context.run_until_parked();
     let held = board.points();
+    assert_eq!(held.level(), Level::TenSeconds);
+    board.files_change();
     board.tick(63);
     assert!(Arc::ptr_eq(&held, &board.points()));
 
-    board.files_change();
+    board.page.update(&mut board.context, |page, cx| {
+        page.set_range(Range::Last(HALF_HOUR_SECONDS), cx);
+        page.pin_second(MORNING + 40, cx);
+    });
+    board.context.run_until_parked();
+    let held = board.points();
+    assert_eq!(held.level(), Level::Second);
     board.tick(64);
+    assert!(Arc::ptr_eq(&held, &board.points()));
+
+    board.files_change();
+    board.tick(65);
 
     assert!(!Arc::ptr_eq(&held, &board.points()));
     board.close();

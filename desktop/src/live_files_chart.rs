@@ -31,10 +31,10 @@ use crate::live_projection::files_projection::{
     files_spans_over, files_whole_spans, point_value,
 };
 use crate::live_projection::{
-    AppKeyed, BoardLeaders, BoardTable, LineRanged, OwnersDrawn, PLOT_PIXELS, RangeRead, Shown,
-    StackRoom, TableList, TableListed, app_measures, board_ranked, files_point_index,
-    files_point_seconds, newest_end, page_lines, page_panels, readout_lines, readout_summary,
-    readout_summary_of,
+    AppKeyed, BoardLeaders, BoardRanks, BoardTable, LineRanged, OwnersDrawn, PLOT_PIXELS,
+    RangeRead, Shown, StackRoom, TableList, TableListed, app_measures, board_ranked,
+    files_point_index, files_point_seconds, newest_end, page_lines, page_panels, readout_lines,
+    readout_summary, readout_summary_of,
 };
 use crate::live_request::Request;
 use crate::live_sensors::SensorsListed;
@@ -1302,13 +1302,18 @@ struct BoardTables {
     processes: BoardProcesses,
 }
 
+impl BoardTables {
+    /// The App whose programs the page splits, none where it splits none.
+    fn leader(&self) -> Option<&AppKeyed> {
+        self.programs.range.as_ref()?.app.as_ref()
+    }
+}
+
 /// The Apps one read of the charts gives.
 struct AppsRead {
     drawn: Vec<OwnersDrawn>,
     /// The Apps the board lists.
     tables: BoardTables,
-    /// The App whose programs the page splits, none where it splits none.
-    leader: Option<AppKeyed>,
 }
 
 /// A board's charts at one second alone.
@@ -2285,11 +2290,9 @@ impl FilesChart {
             seconds = self.read_range(laid, now_second, led.as_ref())?;
         }
         let mut read = self.read_board(&seconds).map_err(FilesError::Read)?;
-        let leader = read
-            .leader
-            .take()
-            .filter(|leader| led.as_ref() != Some(leader));
-        if leader.is_some() {
+        let leader = read.tables.leader();
+        if leader.is_some() && leader != led.as_ref() {
+            let leader = leader.cloned();
             seconds = self.read_range(laid, now_second, leader.as_ref())?;
             read = self.read_board(&seconds).map_err(FilesError::Read)?;
         }
@@ -2320,39 +2323,37 @@ impl FilesChart {
             .app_colors
             .board_apps(&page.graphs, &page.points, leaders, visible)?;
         let ranks = ranks.map(|shown| shown.range);
+        let mut tables = page.tables_of(ranks.as_ref(), read)?;
         if let Some(ranks) = &ranks {
             page.led = ranks.leaders();
         }
-        let programs = match &ranks {
-            Some(ranks) => page.programs_over(ranks, read)?,
-            None => None,
+        if page.depth == Depth::Full {
+            tables.second = page.read_board_second()?;
+            tables.programs.second = page.programs_second()?;
+        }
+        Ok(AppsRead { drawn, tables })
+    }
+
+    /// What the board lists of its Apps over the wall seconds `shown` the points were just read
+    /// for, without what the graphs draw of them.
+    fn read_board_tables(
+        &mut self,
+        shown: &std::ops::Range<u64>,
+    ) -> Result<BoardTables, ReadError> {
+        let page = &mut self.page;
+        page.range_ends_read(shown)?;
+        let ends = range_ends((&page.points, page.newest_wall_ns), shown, &page.ends);
+        let read = RangeRead {
+            points: &page.points,
+            shown,
+            ends: &ends,
         };
-        let range = ranks.map(|ranks| {
-            page.app_colors
-                .board_table(&ranks, read, &page.table_listed)
-        });
-        Ok(AppsRead {
-            drawn,
-            leader: programs.as_ref().and_then(|programs| programs.app.clone()),
-            tables: BoardTables {
-                range: range.transpose()?,
-                whole: Arc::new(read.lines()),
-                second: if page.depth == Depth::Glance {
-                    None
-                } else {
-                    page.read_board_second()?
-                },
-                programs: BoardPrograms {
-                    range: programs,
-                    second: if page.depth == Depth::Glance {
-                        None
-                    } else {
-                        page.programs_second()?
-                    },
-                },
-                processes: BoardProcesses::default(),
-            },
-        })
+        let ranks = BoardRanks::over(read)?;
+        let tables = page.tables_of(ranks.as_ref(), read)?;
+        if let Some(ranks) = &ranks {
+            page.led = ranks.leaders();
+        }
+        Ok(tables)
     }
 
     fn range_points(&self, level: Level, leader: Option<&AppKeyed>) -> Points {
@@ -2764,6 +2765,25 @@ impl Page {
         self.board.second = table;
         self.board_held_keep();
         true
+    }
+
+    /// What the board lists over the range of `read`, whose Apps `ranks` ranks, none where the read
+    /// took no Apps.
+    fn tables_of(
+        &self,
+        ranks: Option<&BoardRanks>,
+        read: RangeRead<'_>,
+    ) -> Result<BoardTables, ReadError> {
+        let mut tables = BoardTables {
+            whole: Arc::new(read.lines()),
+            ..BoardTables::default()
+        };
+        if let Some(ranks) = ranks {
+            tables.programs.range = self.programs_over(ranks, read)?;
+            let listed = &self.table_listed;
+            tables.range = Some(self.app_colors.board_table(ranks, read, listed)?);
+        }
+        Ok(tables)
     }
 
     /// The Apps a board lists at the second the page shows, or their means over the point that
