@@ -242,9 +242,9 @@ fn results_caption(matches: &Matches, text: &str) -> String {
             let ran = ran.map(|member| (member.boot, member.identity.unique_id));
             match ran.collect::<BTreeSet<_>>().len() {
                 processes if processes == count => format!("{count} processes, the busiest first"),
-                1 => format!("{count} programs one process ran, the busiest first"),
+                1 => format!("1 process that ran {count} programs, the busiest first"),
                 processes => {
-                    format!("{count} programs {processes} processes ran, the busiest first")
+                    format!("{processes} processes that ran {count} programs, the busiest first")
                 }
             }
         }
@@ -573,11 +573,11 @@ mod tests {
 
         assert_eq!(
             caption(&turned),
-            "3 programs one process ran, the busiest first"
+            "1 process that ran 3 programs, the busiest first"
         );
         assert_eq!(
             caption(&beside),
-            "3 programs 2 processes ran, the busiest first"
+            "2 processes that ran 3 programs, the busiest first"
         );
         assert_eq!(caption(&beside[1..]), "2 processes, the busiest first");
     }
