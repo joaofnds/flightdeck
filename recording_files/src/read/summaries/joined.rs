@@ -143,12 +143,17 @@ impl Spans {
             let owners = self.owners_held(question);
             for app in owners.flat_map(|owners| owners.lacking(question)) {
                 let joins = question.joined_by(app)?;
-                if !alone.iter().any(|held| **held == joins) {
-                    alone.push(Arc::new(joins));
+                if alone.iter().any(|held| **held == joins) {
+                    continue;
                 }
+                // A question for everyone can lack thousands, each compared with all before it.
+                if alone.len() == JOINING_MAX {
+                    return None;
+                }
+                alone.push(Arc::new(joins));
             }
         }
-        (alone.len() <= JOINING_MAX).then_some(alone)
+        Some(alone)
     }
 
     /// The owners that answer `asked`: these, and those of `found`, which answer what these lack.
