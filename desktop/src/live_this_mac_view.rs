@@ -5,6 +5,7 @@ use super::board_cells::{Cells, Order};
 use crate::live_dashboard::LiveDashboard;
 use crate::live_source_mode::SourceMode;
 use crate::live_this_mac::facts;
+use crate::live_words::words;
 
 /// The machine's own facts, its memory and files, and its heat and power, each in a column.
 const KINDS: usize = 3;
@@ -31,6 +32,7 @@ impl LiveDashboard {
             listed: facts
                 .map(|(name, reading)| (SharedString::new_static(name), reading))
                 .collect(),
+            words,
             order: Order::Down(KINDS),
             column_width_min: COLUMN_WIDTH_MIN,
             scroll: self.board.this_mac.clone(),

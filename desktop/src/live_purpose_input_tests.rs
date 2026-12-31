@@ -123,6 +123,20 @@ fn resting_on_a_name_says_what_the_program_is(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn resting_on_a_reading_under_a_graph_says_what_it_is(cx: &mut TestAppContext) {
+    // Goal: a reader who does not know what swap is learns it where they read it.
+    // Method: rest on the name under the graph of memory, then leave it.
+    let mut board = Board::open_on(cx, node_recording("purpose-reading"));
+
+    board.rest_on("board-fact:Swap:–");
+    assert!(board.shows("purpose:Swap"));
+
+    board.move_to(gpui::point(gpui::px(1.0), gpui::px(1.0)));
+    assert!(!board.shows("purpose:Swap"));
+    board.close();
+}
+
+#[gpui::test]
 fn a_press_on_a_name_keeps_its_card_from_coming(cx: &mut TestAppContext) {
     // Goal: no card comes over what a press on a name leads to, whether the press came before its
     // card or took it away, and one comes again once the pointer is back.

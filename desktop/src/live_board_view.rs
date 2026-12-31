@@ -37,7 +37,9 @@ use crate::live_graphs::{Drawing, Graph, LEVELS_UNNAMED, NamedReading, Split};
 use crate::live_let_go::{Kept, PROCESSES_LET_GO, SPLIT_LET_GO};
 use crate::live_plot::{Look, Shown};
 use crate::live_projection::BOARD_PANELS_MAX;
+use crate::live_purpose::view::Explained;
 use crate::live_simple::Part;
+use crate::live_words::words;
 use crate::time_range::Range;
 
 #[path = "live_board_asked.rs"]
@@ -470,7 +472,8 @@ impl LiveDashboard {
                 .into_any_element()
         };
         let heading = self.board_chart_heading(panel, &text, (&frame, module.width), cx);
-        let facts = text.facts.as_deref().map(board_facts);
+        let facts = text.facts.as_deref();
+        let facts = facts.map(|facts| board_facts(&panel.id, facts));
 
         let mut parts = vec![heading.into_any_element(), chart];
         let axis = self.board_axis((panel, &levels), (frame.plot, module.width));
@@ -1602,8 +1605,10 @@ fn stretch_name(seconds: u64) -> String {
     }
 }
 
-fn board_facts(facts: &[(String, String)]) -> Div {
+/// The readings `facts` under the graph `id`.
+fn board_facts(id: &str, facts: &[(String, String)]) -> Stateful<Div> {
     div()
+        .id(SharedString::from(format!("{id}-facts")))
         .absolute()
         .left(px(MODULE_PADDING))
         .right(px(MODULE_PADDING))
@@ -1620,7 +1625,10 @@ fn board_facts(facts: &[(String, String)]) -> Div {
         .text_size(px(11.0))
         .children(facts.iter().map(|(label, reading)| {
             let selector = format!("board-fact:{label}:{reading}");
+            let name = SharedString::from(label.clone());
             div()
+                .id(name.clone())
+                .explained_in(name, words(label))
                 .debug_selector(move || selector)
                 .h(px(FACTS_HEIGHT - FACTS_BORDER))
                 .flex()

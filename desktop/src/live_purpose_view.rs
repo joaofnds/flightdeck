@@ -3,7 +3,10 @@
 use std::rc::Rc;
 use std::time::Duration;
 
-use gpui::{Context, IntoElement, Render, Task, WeakEntity, Window, div, prelude::*, px, rgb};
+use gpui::{
+    Context, Div, IntoElement, Render, SharedString, Task, WeakEntity, Window, div, prelude::*, px,
+    rgb,
+};
 
 use super::{Purpose, purpose};
 use crate::live_board::ink;
@@ -121,41 +124,58 @@ impl Render for PurposeCard {
             return div(); // A card with nothing but the name would only cover the list.
         }
 
-        #[cfg(feature = "automation")]
-        let painted = {
-            let said = lines.iter().filter(|line| !line.is_empty()).cloned();
-            card_painted(std::iter::once(self.name.clone()).chain(said).collect())
-        };
-        let selector = format!("purpose:{}", self.name);
-        let card = div()
-            .debug_selector(move || selector)
-            .max_w(px(CARD_WIDTH_MAX))
-            .p(px(10.0))
-            .flex()
-            .flex_col()
-            .gap(px(4.0))
-            .shadow_md()
-            .bg(rgb(ink::RAISED))
-            .border_1()
-            .border_color(rgb(ink::EDGE))
-            // It draws outside the page, whose letters it would take otherwise.
-            .font_family(".AppleSystemUIFont")
-            .text_size(px(13.0))
-            .child(
-                div()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(rgb(ink::TEXT))
-                    .child(self.name.clone()),
-            )
-            .children(lines.into_iter().map(|line| {
-                // A line of a space stands as tall as the one to come.
-                let line = if line.is_empty() { " ".into() } else { line };
-                div().text_color(rgb(ink::VALUE)).child(line)
-            }));
-        #[cfg(feature = "automation")]
-        let card = card.child(painted);
-        div().pt(px(CARD_DROP)).child(card)
+        card(self.name.clone(), lines)
     }
+}
+
+/// The card of the name of a reading, which a person may not know.
+struct WordCard {
+    name: SharedString,
+    says: &'static str,
+}
+
+impl Render for WordCard {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        card(self.name.to_string(), vec![self.says.into()])
+    }
+}
+
+/// The card under the pointer, with `name` over its `lines`.
+fn card(name: String, lines: Vec<String>) -> Div {
+    #[cfg(feature = "automation")]
+    let painted = {
+        let said = lines.iter().filter(|line| !line.is_empty()).cloned();
+        card_painted(std::iter::once(name.clone()).chain(said).collect())
+    };
+    let selector = format!("purpose:{name}");
+    let card = div()
+        .debug_selector(move || selector)
+        .max_w(px(CARD_WIDTH_MAX))
+        .p(px(10.0))
+        .flex()
+        .flex_col()
+        .gap(px(4.0))
+        .shadow_md()
+        .bg(rgb(ink::RAISED))
+        .border_1()
+        .border_color(rgb(ink::EDGE))
+        // It draws outside the page, whose letters it would take otherwise.
+        .font_family(".AppleSystemUIFont")
+        .text_size(px(13.0))
+        .child(
+            div()
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(rgb(ink::TEXT))
+                .child(name),
+        )
+        .children(lines.into_iter().map(|line| {
+            // A line of a space stands as tall as the one to come.
+            let line = if line.is_empty() { " ".into() } else { line };
+            div().text_color(rgb(ink::VALUE)).child(line)
+        }));
+    #[cfg(feature = "automation")]
+    let card = card.child(painted);
+    div().pt(px(CARD_DROP)).child(card)
 }
 
 /// What a name stands for: its App, and whose start is asked about where that is known.
@@ -184,8 +204,19 @@ impl LiveDashboard {
     }
 }
 
-/// What names an App or a process and says what it is once the pointer rests on it.
+/// What names something and says what it is once the pointer rests on it.
 pub(crate) trait Explained: gpui::StatefulInteractiveElement {
+    /// Has a card say what the reading called `name` is, none where its name says it all.
+    fn explained_in(self, name: SharedString, says: Option<&'static str>) -> Self {
+        let Some(says) = says else {
+            return self;
+        };
+        self.tooltip(move |_, cx| {
+            let name = name.clone();
+            cx.new(|_| WordCard { name, says }).into()
+        })
+    }
+
     /// Has a card say what `app` is and what started it, over the time `page` speaks of.
     fn explained(self, app: &AppKeyed, page: WeakEntity<LiveDashboard>) -> Self {
         self.explained_as((app, Subject::of(app)), page)

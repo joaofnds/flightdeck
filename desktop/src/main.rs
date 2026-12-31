@@ -64,6 +64,7 @@ mod live_timer;
 mod live_updates;
 mod live_wake;
 mod live_week;
+mod live_words;
 mod menu_bar;
 mod menu_bar_choice;
 mod menu_bar_color_panel;

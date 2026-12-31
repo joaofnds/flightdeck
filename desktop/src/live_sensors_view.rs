@@ -5,6 +5,7 @@ use super::board_cells::{Cells, Order};
 use crate::live_board::Module;
 use crate::live_dashboard::LiveDashboard;
 use crate::live_sensors::{SensorsListed, sensors, sensors_detail};
+use crate::live_words::sensor_words;
 
 pub(crate) const SENSORS_TITLE: &str = "Temperature sensors";
 
@@ -41,6 +42,7 @@ impl LiveDashboard {
             listed: listed
                 .map(|(name, reading)| (name.into(), reading))
                 .collect(),
+            words: |name| Some(sensor_words(name)),
             order: Order::Across,
             column_width_min: COLUMN_WIDTH_MIN,
             scroll: self.board.sensors.clone(),

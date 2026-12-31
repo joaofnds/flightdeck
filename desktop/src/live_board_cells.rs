@@ -3,7 +3,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, Context, Div, IntoElement, Pixels, ScrollWheelEvent, SharedString,
+    AnyElement, Context, IntoElement, Pixels, ScrollWheelEvent, SharedString,
     UniformListScrollHandle, div, prelude::*, px, rgb, uniform_list,
 };
 use num_traits::ToPrimitive;
@@ -13,6 +13,7 @@ use super::edit_view::REMOVE_ROOM;
 use crate::live_board::{MODULE_PADDING, ink};
 use crate::live_board_table::{rows_fade, rows_keep_wheel, rows_scroll};
 use crate::live_dashboard::LiveDashboard;
+use crate::live_purpose::view::Explained;
 
 #[cfg(test)]
 #[path = "live_board_cells_tests.rs"]
@@ -33,6 +34,8 @@ pub(super) struct Cells {
     /// What the heading says after the title.
     pub(super) detail: String,
     pub(super) listed: Rc<[Cell]>,
+    /// What a name stands for, none where it says it all.
+    pub(super) words: fn(&str) -> Option<&'static str>,
     pub(super) order: Order,
     /// The least room a column takes.
     pub(super) column_width_min: f32,
@@ -59,7 +62,7 @@ impl LiveDashboard {
     ) -> AnyElement {
         let columns = columns(width, cells.column_width_min, cells.order);
         let count = cells.listed.len().div_ceil(columns);
-        let (order, listed) = (cells.order, cells.listed);
+        let (order, listed, words) = (cells.order, cells.listed, cells.words);
         let rows = uniform_list(
             SharedString::from(format!("board-cells-{}", cells.title)),
             count,
@@ -76,7 +79,9 @@ impl LiveDashboard {
                         .flex()
                         .gap(px(COLUMN_GAP))
                         // A column that ends higher keeps its room.
-                        .children((0..columns).map(|column| shown(column).map_or_else(blank, cell)))
+                        .children((0..columns).map(|column| {
+                            shown(column).map_or_else(blank, |shown| cell(shown, words(&shown.0)))
+                        }))
                 });
                 rows.collect()
             }),
@@ -132,13 +137,15 @@ fn columns(width: Pixels, width_min: f32, order: Order) -> usize {
     }
 }
 
-fn blank() -> Div {
-    div().flex_1()
+fn blank() -> AnyElement {
+    div().flex_1().into_any_element()
 }
 
-fn cell((name, reading): &Cell) -> Div {
+fn cell((name, reading): &Cell, says: Option<&'static str>) -> AnyElement {
     let selector = format!("board-fact:{name}:{reading}");
     div()
+        .id(name.clone())
+        .explained_in(name.clone(), says)
         .debug_selector(move || selector)
         .flex_1()
         .min_w_0()
@@ -161,4 +168,5 @@ fn cell((name, reading): &Cell) -> Div {
                 .text_color(rgb(ink::VALUE))
                 .child(reading.clone()),
         )
+        .into_any_element()
 }
