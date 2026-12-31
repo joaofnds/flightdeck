@@ -586,8 +586,9 @@ under the part's original open name. The group name gives the tick, the precedin
 the count in decimal. The last event is `before + total`. A restart discards unpublished pages, so
 a run that is killed can lose the pages of its last six ticks. A reader never takes a pending
 group, so a process search or a process card that covers a burst is incomplete until its pages are
-published, five ticks later. A full disk costs a tick its whole group and never ends the run, since
-the sample still holds the first events and counts the rest as omitted.
+published, five ticks later. A full disk costs a tick its whole group, and so does a burst too large
+for the 64 MiB file its events wait in, but neither ends the run, since the sample still holds the
+first events and counts the rest as omitted.
 
 Process inspection checks the page set, run, boot, part, clock and event numbers. It uses the
 published sequence once in place of the sample's event range. A full inline range with positive

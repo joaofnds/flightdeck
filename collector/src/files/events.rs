@@ -539,7 +539,8 @@ impl Worker {
     }
 
     /// Follows the events of the sweep, which the sweeps after it need, and gives how keeping them
-    /// went. A full disk can lose a block of them, and those after it are followed all the same.
+    /// went. A block of them that found no room is lost, and those after it are followed all the
+    /// same.
     fn write_pages(
         &mut self,
         read: &ProcessesRead<'_>,
@@ -588,15 +589,15 @@ impl Worker {
     }
 }
 
-/// Leaves the tick `tick` without a journal where `error` is a full disk, and otherwise ends the
-/// writer. The tick's sample still holds its first events and counts the rest as omitted.
+/// Leaves the tick `tick` without a journal where `error` is a full disk or buffer, and otherwise
+/// ends the writer. The tick's sample still holds its first events and counts the rest as omitted.
 fn write_group_lost(journal: &mut Journal, tick: u64, error: io::Error) -> io::Result<()> {
     if !disk_full(&error) {
         return Err(error);
     }
 
     crate::diagnostics::error(format_args!(
-        "collector: the disk is full and refused events of tick {tick}"
+        "collector: the disk or the event buffer is full and refused events of tick {tick}"
     ));
     journal.abandon()
 }

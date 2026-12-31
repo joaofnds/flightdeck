@@ -59,9 +59,10 @@ fn spill_across_the_end_leaves_the_head_and_following_block_in_order() {
 }
 
 #[test]
-fn a_full_spill_file_refuses_the_next_block_without_overwriting_unread_bytes() {
-    // Leave two bytes free before the oldest unread record. Inspect that
-    // record directly after the refusal, even if the offset did not move.
+fn a_block_that_finds_no_room_in_the_file_is_lost_without_overwriting_unread_bytes() {
+    // Goal: a burst too large for what room is left costs its own pages and never the run.
+    // Method: leave two bytes free before the oldest unread record, spill two records of two, and
+    // inspect the oldest one directly, since the offset need not move to overwrite it.
     let recording = super::super::tests::trial("full");
     let (mut pending, mut recycler) =
         Pending::pair(temporary(recording.trial_directory()).unwrap());
@@ -75,14 +76,12 @@ fn a_full_spill_file_refuses_the_next_block_without_overwriting_unread_bytes() {
     recycler.push(2, &mut packed, 1, 2).unwrap();
     recycler.through = 2;
 
-    let refused = recycler.push(3, &mut packed, 1, 2).unwrap_err();
+    recycler.push(3, &mut packed, 1, 2).unwrap();
 
-    assert!(refused.to_string().contains("buffer is full"));
     let mut oldest = [0; 2];
     pending.store.file.read_exact_at(&mut oldest, 2).unwrap();
     assert_eq!(oldest, [1, 17]);
     assert_eq!(pending.store.lock().used, BYTES);
-    assert_eq!(pending.store.lock().entries.len(), 2);
     pending.next(1, 1, |_| Ok(())).unwrap();
     pending
         .next(2, 1, |read| {
@@ -90,6 +89,7 @@ fn a_full_spill_file_refuses_the_next_block_without_overwriting_unread_bytes() {
             Ok(())
         })
         .unwrap();
+    assert!(!pending.next(3, 1, |_| unreachable!()).unwrap());
 }
 
 #[test]

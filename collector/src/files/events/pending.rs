@@ -1,7 +1,8 @@
 //! Recycle capture blocks even while the journal is syncing an earlier tick.
 //! Swap buffers for the first queued block. Spill later ones to an unlinked
-//! file. A block that a full disk refuses is lost, and its place in the queue
-//! says so. The queue lock never covers file I/O, decoding or publication.
+//! file. A block that finds no room on the disk or in the file is lost, and its
+//! place in the queue says so. The queue lock never covers file I/O, decoding
+//! or publication.
 use super::{Blocks, PAGES_MAX, Records, disk_full};
 use crate::tracker::stream::{BLOCK_BYTES, JOURNAL_BLOCKS};
 use recording_files::directory::Directory;
@@ -57,7 +58,7 @@ struct Entry {
 enum Place {
     Memory,
     File,
-    /// A full disk refused it.
+    /// It found no room.
     Lost,
 }
 
@@ -138,7 +139,7 @@ impl Pending {
     }
 
     /// Lends `take` the block of the `count` events from `first`, and gives whether there was
-    /// one to lend, since a full disk can have lost it.
+    /// one to lend, since it can have found no room to wait.
     pub(super) fn next(
         &mut self,
         first: u64,
@@ -160,7 +161,7 @@ impl Pending {
         Ok(true)
     }
 
-    /// Whether what waits fills half the file, which a burst after this one could need.
+    /// Whether what waits fills half the file, which leaves the other half to the next burst.
     pub(super) fn crowded(&self) -> bool {
         self.store.lock().used >= BYTES / 2
     }
@@ -271,12 +272,17 @@ impl Recycler {
         if queue.entries.is_empty() {
             std::mem::swap(packed, &mut queue.head);
         } else {
-            if queue.entries.len() == PAGES_MAX || bytes > BYTES - queue.used {
-                return Err(io::Error::other("the trial event buffer is full"));
+            if queue.entries.len() == PAGES_MAX {
+                return Err(io::Error::other("too many event blocks wait"));
             }
             // Only this thread appends. The reader can only free space.
+            let room = BYTES - queue.used;
             drop(queue);
-            place = self.place(&packed[..bytes])?;
+            place = if bytes <= room {
+                self.place(&packed[..bytes])?
+            } else {
+                Place::Lost
+            };
             queue = self.store.lock();
             if place == Place::File {
                 queue.used += bytes;
