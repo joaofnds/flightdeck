@@ -1366,29 +1366,36 @@ macro_rules! changed_between_passes_cases {
     };
 }
 
-/// `open_minute(4, 3)` whose third process, which nobody named, exits in its last second, with
-/// the evidence of its exit where `extended`, which the seal reads the minute once more for.
-fn open_minute_of_an_exit(extended: bool) -> DecodedFile {
+/// One exit more than a seal keeps from its census, so it reads the minute again for them.
+const EXITS_READ_AGAIN: usize = crate::bounds::SECOND_EVENTS_MAX + 1;
+
+/// `open_minute(4, 3)` whose third process, which nobody named, exits `count` times, once in its
+/// third second and the others in its last, with the evidence of each where `extended`.
+fn open_minute_of_exits(count: usize, extended: bool) -> DecodedFile {
     let mut file = open_minute(4, 3);
     file.tables.processes[2].identity.unique_id = 0;
     file.tables.processes[2].program = None;
-    file.seconds[3].events = 0..1;
+    file.seconds[2].events = 0..1;
+    file.seconds[3].events = 1..u32::try_from(count).unwrap();
     let bytes = [5, 0, 0, 1, 11, 2];
     let mut cursor = crate::varint::Cursor::new(&bytes);
-    file.events.push(crate::open_file::DecodedEvent {
-        exit: extended.then(|| crate::exit::ExitEvidence::read(&mut cursor).unwrap()),
-        number: 1,
-        process: 2,
-        kind: 3,
-        coalition: 0,
-        noticed: 1,
-    });
+    let evidence = crate::exit::ExitEvidence::read(&mut cursor).unwrap();
+    for number in (1..).take(count) {
+        file.events.push(crate::open_file::DecodedEvent {
+            exit: extended.then_some(evidence),
+            number,
+            process: 2,
+            kind: 3,
+            coalition: 0,
+            noticed: 1,
+        });
+    }
     file
 }
 
-/// A minute of an exit whose row `row` has traffic.
+/// A minute of exits its seal reads again for, whose row `row` has traffic.
 fn with_network_row(row: u32) -> DecodedFile {
-    let mut file = open_minute_of_an_exit(true);
+    let mut file = open_minute_of_exits(EXITS_READ_AGAIN, true);
     file.network.push(crate::second::NetworkRow {
         row,
         ..crate::second::NetworkRow::default()
@@ -1396,11 +1403,51 @@ fn with_network_row(row: u32) -> DecodedFile {
     file
 }
 
+/// How often a seal of `file` reads its seconds, by an encoder that sealed it once before.
+fn passes_of(file: &DecodedFile) -> usize {
+    let mut encoder = MinuteEncoder::new();
+    encoder.encode(file, 9, &mut Vec::new()).unwrap();
+    let mut rows = Changing {
+        first: file,
+        later: file,
+        passes_first: 0,
+        passes: 0,
+    };
+
+    encoder
+        .encode_passes(&file.tables, &mut rows, 9, &mut Vec::new())
+        .unwrap();
+
+    rows.passes
+}
+
+macro_rules! exits_kept_cases {
+    ($($name:ident: $count:expr;)*) => {
+        $(
+            #[test]
+            fn $name() {
+                // Goal: the evidence of a minute's exits costs a seal no read of the open file, as
+                // far as its room goes, and the room is empty again for the next minute.
+                // Method: count the passes over one minute with and without that evidence.
+                let with_evidence = passes_of(&open_minute_of_exits($count, true));
+
+                let without = passes_of(&open_minute_of_exits($count, false));
+                assert_eq!(with_evidence, without);
+            }
+        )*
+    };
+}
+
+exits_kept_cases! {
+    a_seal_reads_a_minute_no_more_for_a_few_exits: 2;
+    a_seal_reads_a_minute_no_more_for_as_many_exits_as_it_keeps: EXITS_READ_AGAIN - 1;
+}
+
 changed_between_passes_cases! {
     a_staging_pass_cannot_add_network_rows_after_the_census:
-        open_minute_of_an_exit(true), with_network_row(3), 1;
+        open_minute_of_exits(EXITS_READ_AGAIN, true), with_network_row(3), 1;
     a_staging_pass_cannot_drop_network_rows_after_the_census:
-        with_network_row(3), open_minute_of_an_exit(true), 1;
+        with_network_row(3), open_minute_of_exits(EXITS_READ_AGAIN, true), 1;
     a_staging_pass_cannot_move_a_network_reading_to_another_process:
         with_network_row(3), with_network_row(4), 1;
     a_pass_after_staging_cannot_move_a_network_reading_to_another_tick:
@@ -1418,7 +1465,9 @@ changed_between_passes_cases! {
             file
         }, 2;
     the_last_pass_cannot_lose_the_evidence_of_an_exit_the_census_counted:
-        open_minute_of_an_exit(true), open_minute_of_an_exit(false), 1;
+        open_minute_of_exits(EXITS_READ_AGAIN, true),
+        open_minute_of_exits(EXITS_READ_AGAIN, false),
+        1;
     a_pass_naming_a_whole_mac_series_the_census_did_not_list_fails:
         open_minute(4, 3),
         open_minute_changed(|file| file.machine[0].series = Series { reading: 77, instance: 1 }),
@@ -1474,25 +1523,114 @@ impl crate::column::WriteAt for FullAt {
     }
 }
 
-/// The evidence of an exit whose measured CPU time no compression shortens.
-fn evidence_at_random(number: u64) -> crate::exit::ExitEvidence {
+/// The evidence of an exit of `identity` whose measured CPU time no compression shortens.
+fn evidence_at_random(identity: &ProcessIdentity, number: u64) -> crate::exit::ExitEvidence {
     use crate::exit::{ExitCPU, ExitEvidence, ExitTimeUnavailable, FinalCPU, Image};
     let measured = number.wrapping_mul(0x9E37_79B9_7F4A_7C15);
     ExitEvidence {
-        watched_unique_id: std::num::NonZeroU64::new(1),
-        pid_version: Some(2),
+        watched_unique_id: std::num::NonZeroU64::new(identity.unique_id),
+        pid_version: Some(identity.pid_version),
         parent: None,
         exit_awake_ns: Err(ExitTimeUnavailable::Overflow),
         cpu: ExitCPU::Verified(FinalCPU {
             user_ns: Some(measured),
             system_ns: Some(measured.rotate_left(32)),
-            start_awake_ns: Some(7_000_000_000),
+            start_awake_ns: Some(identity.start_awake_ns),
         }),
         image: Ok(Image {
             first_tick: 1,
             last_tick: 1,
         }),
     }
+}
+
+/// The evidence of the exits of `file`, by the second and the process of each, in the order they
+/// came.
+fn exits_by_process(
+    file: &DecodedFile,
+) -> std::collections::BTreeMap<(usize, u64), Vec<Option<crate::exit::ExitEvidence>>> {
+    let mut exits = std::collections::BTreeMap::<_, Vec<_>>::new();
+    for (second, rows) in file.seconds.iter().enumerate() {
+        let events = usize::try_from(rows.events.start).unwrap()..;
+        let count = usize::try_from(rows.events.end - rows.events.start).unwrap();
+        for event in file.events[events].iter().take(count) {
+            let process = usize::try_from(event.process).unwrap();
+            let unique_id = file.tables.processes[process].identity.unique_id;
+            let of_process = exits.entry((second, unique_id)).or_default();
+            of_process.push(event.exit);
+        }
+    }
+    exits
+}
+
+/// A minute of four seconds whose three processes exit in turn out of their order, `exits` times in
+/// each second. In each second macOS told nothing of one process.
+fn minute_of_exits_at_random(exits: [u64; 4]) -> DecodedFile {
+    open_minute_with(4, 3, |offset, second| {
+        let identities = [2, 0, 1].map(|process: usize| second.processes[process].identity);
+        let offset_index = usize::try_from(offset).unwrap();
+        let untold = identities[offset_index % 3];
+        for (exit, identity) in (1..=exits[offset_index]).zip(identities.into_iter().cycle()) {
+            let number = offset * 10_000 + exit;
+            let told = identity != untold;
+            second.events.push(SecondEvent {
+                exit: told.then(|| evidence_at_random(&identity, number)),
+                number,
+                kind: EventKind::Exit(crate::second::ExitNoticed::OnExit),
+                identity,
+                program: 0,
+            });
+        }
+    })
+}
+
+/// Seals a minute of `exits` after a smaller one through one encoder, compares what reads back, and
+/// seals that again, which holds the exits in the file's order, to compare the bytes.
+fn exits_read_back(exits: [u64; 4]) {
+    let open = minute_of_exits_at_random(exits);
+    let mut encoder = MinuteEncoder::new();
+    let before = minute_of_exits_at_random([5; 4]);
+    encoder.encode(&before, 1, &mut Vec::new()).unwrap();
+    let mut sealed = Vec::new();
+
+    encoder.encode(&open, 2, &mut sealed).unwrap();
+
+    let mut file = DecodedFile::new();
+    let mut read = MinuteFile::read(sealed.as_slice()).unwrap();
+    read.decode_whole(sealed.as_slice(), &mut file).unwrap();
+    let same = exits_by_process(&file) == exits_by_process(&open);
+    assert!(same, "an exit reads back as another");
+    let mut again = Vec::new();
+    encoder.encode(&file, 2, &mut again).unwrap();
+    assert!(
+        again == sealed,
+        "the order the exits came in changed the file"
+    );
+}
+
+macro_rules! exits_read_back_cases {
+    ($($name:ident: $exits:expr;)*) => {
+        $(
+            #[test]
+            fn $name() {
+                // Goal: what macOS told of an exit reaches the file beside its own process, in the
+                // file's order, whether the seal kept it or read the minute again. Method: seal
+                // and read back a minute of this many exits a second, two in three of them told.
+                exits_read_back($exits);
+            }
+        )*
+    };
+}
+
+/// Two thirds of them in each of four seconds are the most exits a seal keeps.
+const EXITS_A_SECOND: u64 = 7_776;
+const _: () = assert!(EXITS_A_SECOND * 8 / 3 == 20_736 && EXITS_READ_AGAIN == 20_737);
+
+exits_read_back_cases! {
+    a_few_exits_read_back_with_their_own_processes: [6; 4];
+    as_many_exits_as_a_seal_keeps_read_back_with_their_own_processes: [EXITS_A_SECOND; 4];
+    one_exit_more_than_a_seal_keeps_reads_back_with_its_own_process:
+        [EXITS_A_SECOND, EXITS_A_SECOND + 1, EXITS_A_SECOND, EXITS_A_SECOND];
 }
 
 #[test]
@@ -1507,7 +1645,7 @@ fn a_seal_whose_exits_meet_a_full_disk_fails_with_the_full_disk() {
         for event in 0..1_000 {
             let number = offset * 1_000 + event;
             second.events.push(SecondEvent {
-                exit: Some(evidence_at_random(number)),
+                exit: Some(evidence_at_random(&identity, number)),
                 number,
                 kind: EventKind::Exit(crate::second::ExitNoticed::OnExit),
                 identity,

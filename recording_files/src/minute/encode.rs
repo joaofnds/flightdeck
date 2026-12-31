@@ -28,8 +28,8 @@ use crate::bounds::{
 use crate::column::{
     FORM_CODES, FORM_NAMES, FORM_UNSIGNED, Segments, StreamedColumnWriter, WriteAt,
 };
-use crate::convert::{u32_from_usize, u64_from_usize, usize_from_u32};
-use crate::exit::{EXIT_BYTES_MAX, ExitEvidence};
+use crate::convert::{u16_from_usize, u32_from_usize, u64_from_usize, usize_from_u32};
+use crate::exit::EXIT_BYTES_MAX;
 use crate::facts::facts_decode;
 use crate::open_file::{DecodedEvent, DecodedFile, OpenFileReader, OpenTables, Rows, Visit};
 use crate::read_at::ReadAt;
@@ -41,8 +41,8 @@ use crate::varint::{VARINT_BYTES_MAX, Writer};
 pub(crate) use passes::{DecodedRows, MinuteRows};
 use passes::{NetworkReading, NetworkStaged, OpenFileRows, TicksChecked};
 use staging::{
-    Census, Counted, Item, ItemRows, Once, Owners, STAGED_VALUES_MAX, Staging, place_of,
-    second_next, second_of,
+    Census, Counted, EXITS_STAGED_MAX, ExitStaged, Item, ItemRows, Once, Owners, STAGED_VALUES_MAX,
+    Staging, place_of, second_next, second_of,
 };
 
 mod passes;
@@ -105,10 +105,6 @@ pub struct MinuteEncoder {
     exits: Vec<ExitStaged>,
 }
 
-/// The evidence of an exit of one second, after its process's place in the file and its own among
-/// the second's.
-type ExitStaged = ((u32, u32), ExitEvidence);
-
 impl MinuteEncoder {
     #[must_use]
     pub fn new() -> Self {
@@ -151,7 +147,7 @@ impl MinuteEncoder {
             process_statuses: Vec::with_capacity(PROCESS_ROWS_MAX),
             coalition_statuses: Vec::with_capacity(COALITION_ROWS_MAX),
             members: MembersRoom::new(PROCESS_ROWS_MAX.max(COALITION_ROWS_MAX)),
-            exits: Vec::with_capacity(SECOND_EVENTS_MAX),
+            exits: Vec::with_capacity(EXITS_STAGED_MAX),
         }
     }
 
@@ -269,6 +265,7 @@ impl MinuteEncoder {
         self.series.clear();
         self.events.clear();
         self.numbers.clear();
+        self.exits.clear();
         let mut census = Census {
             second: None,
             places: &self.places,
@@ -277,6 +274,7 @@ impl MinuteEncoder {
             coalitions: &mut self.coalitions,
             events: &mut self.events,
             numbers: &mut self.numbers,
+            exits: &mut self.exits,
             counted: Counted::default(),
             failed: None,
         };
@@ -682,18 +680,27 @@ fn coalitions_codes(
 /// The most bytes of one exit's evidence: its process, its second and the evidence.
 const EXIT_SEGMENT_BYTES: usize = 2 * VARINT_BYTES_MAX + EXIT_BYTES_MAX;
 
-/// The evidence of the exits that have some, `count` of them, as a pass over the minute hands them
-/// out, each second's in the order the file stores their processes in, through `of_second`.
+/// The evidence of the exits that have some, `count` of them. The census kept them in `staged`
+/// where they fit there. Where they do not, a pass over the minute hands them out again a second at
+/// a time.
 fn exits_column(
     columns: &mut Columns<'_, impl WriteAt>,
     passes: &mut impl MinuteRows,
     (places, count): (&[u32], usize),
-    of_second: &mut Vec<ExitStaged>,
+    staged: &mut Vec<ExitStaged>,
 ) -> io::Result<()> {
+    if staged.len() == count {
+        staged.sort_unstable_by_key(ExitStaged::key);
+        column_streamed!(columns, ids::EXITS, FORM_NAMES, |segments| {
+            exits_segments(staged, &mut Before::default(), segments)
+        });
+        return Ok(());
+    }
+
     column_streamed!(columns, ids::EXITS, FORM_NAMES, |segments| {
-        of_second.clear();
+        staged.clear();
         let mut evidence = Exits {
-            of_second,
+            of_second: staged,
             second: None,
             places,
             before: Before::default(),
@@ -711,6 +718,25 @@ fn exits_column(
             None => read,
         }
     });
+    Ok(())
+}
+
+/// Writes the evidence of `exits`, in the order the file stores them. The process of the exit
+/// before them is in `before`.
+fn exits_segments(
+    exits: &[ExitStaged],
+    before: &mut Before,
+    segments: &mut impl Segments,
+) -> io::Result<()> {
+    for exit in exits {
+        let process = before.code(u64::from(exit.process), 0);
+        segments.segment(EXIT_SEGMENT_BYTES, |values| {
+            values.unsigned(process)?;
+            values.unsigned(u64::from(exit.second))?;
+            exit.evidence.write(values)?;
+            Ok(1)
+        })?;
+    }
     Ok(())
 }
 
@@ -734,35 +760,30 @@ impl<Column: Segments> Visit for Exits<'_, Column> {
     }
 
     fn event(&mut self, event: &DecodedEvent) -> Result<(), Refusal> {
-        let Some(exit) = event.exit else {
+        let Some(evidence) = event.exit else {
             return Ok(());
         };
         self.left = self.left.checked_sub(1).ok_or(Refusal)?;
         if self.of_second.len() == self.of_second.capacity() {
             return Err(Refusal);
         }
-        let process = place_of(self.places, event.process)?;
-        let place = u32_from_usize(self.of_second.len());
-        self.of_second.push(((process, place), exit));
+        self.of_second.push(ExitStaged {
+            second: u16_from_usize(second_of(self.second)),
+            place: u16_from_usize(self.of_second.len()),
+            process: place_of(self.places, event.process)?,
+            evidence,
+        });
         Ok(())
     }
 
     fn second_end(&mut self) -> Result<(), Refusal> {
-        self.of_second.sort_unstable_by_key(|&(key, _)| key);
-        let second = u64_from_usize(second_of(self.second));
-        for ((process, _), exit) in &*self.of_second {
-            let process = self.before.code(u64::from(*process), 0);
-            let written = self.segments.segment(EXIT_SEGMENT_BYTES, |values| {
-                values.unsigned(process)?;
-                values.unsigned(second)?;
-                exit.write(values)?;
-                Ok(1)
-            });
-            if let Err(error) = written {
-                self.failed = Some(error);
-                return Err(Refusal);
-            }
+        self.of_second.sort_unstable_by_key(ExitStaged::key);
+        let written = exits_segments(self.of_second, &mut self.before, self.segments);
+        if let Err(error) = written {
+            self.failed = Some(error);
+            return Err(Refusal);
         }
+
         self.of_second.clear();
         Ok(())
     }

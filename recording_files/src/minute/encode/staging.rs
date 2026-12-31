@@ -7,8 +7,9 @@ use std::ops::Range;
 use super::passes::MinuteRows;
 use crate::Refusal;
 use crate::apps::AppGrouping;
-use crate::bounds::{MACHINE_SERIES_MAX, SECONDS_MAX};
+use crate::bounds::{MACHINE_SERIES_MAX, SECOND_EVENTS_MAX, SECONDS_MAX};
 use crate::convert::{u16_from_usize, u32_from_usize, usize_from_u32};
+use crate::exit::ExitEvidence;
 use crate::minute::events::ProcessEvent;
 use crate::minute::machine::MachineStaged;
 use crate::minute::status::RowStatus;
@@ -97,6 +98,29 @@ impl Owners {
     }
 }
 
+/// The exits whose evidence a seal keeps from its first pass, and the most of one second. A minute
+/// holds fewer below some 345 exits a second, and one of more is read again for them.
+pub(super) const EXITS_STAGED_MAX: usize = SECOND_EVENTS_MAX;
+
+/// The evidence of an exit in the second numbered `second`, `place` events into it, of the process
+/// at `process` in the order the file stores processes in.
+#[derive(Clone, Copy)]
+pub(super) struct ExitStaged {
+    pub(super) second: u16,
+    pub(super) place: u16,
+    pub(super) process: u32,
+    pub(super) evidence: ExitEvidence,
+}
+
+const _: () = assert!(SECOND_EVENTS_MAX < 1 << u16::BITS);
+
+impl ExitStaged {
+    /// Sorts exits into the order the file stores them in.
+    pub(super) fn key(&self) -> (u16, u32, u16) {
+        (self.second, self.process, self.place)
+    }
+}
+
 /// What the first pass counted that the columns a file takes depend on.
 #[derive(Clone, Copy, Default)]
 pub(super) struct Counted {
@@ -119,6 +143,8 @@ pub(super) struct Census<'pass> {
     pub(super) events: &'pass mut Rows<ProcessEvent>,
     /// The number of the first event of each second, and how many it holds.
     pub(super) numbers: &'pass mut Vec<(u64, u32)>,
+    /// The evidence of the minute's exits, or of its first ones where it holds more than fit.
+    pub(super) exits: &'pass mut Vec<ExitStaged>,
     pub(super) counted: Counted,
     /// Why the list of events took no more of them.
     pub(super) failed: Option<io::Error>,
@@ -162,19 +188,30 @@ impl Visit for Census<'_> {
             self.failed = Some(error);
             return Err(Refusal);
         }
+        let process = place_of(self.places, event.process)?;
+        let second = u16_from_usize(second_of(self.second));
         self.events.push(ProcessEvent {
-            process: place_of(self.places, event.process)?,
+            process,
             place,
-            second: u16_from_usize(second_of(self.second)),
+            second,
             kind: event.kind,
             noticed: event.noticed,
             coalition: event.coalition,
         });
-        let exits = &mut self.counted.exits;
-        *exits = exits.strict_add(usize::from(event.exit.is_some()));
         let Some((first, count)) = self.numbers.last_mut() else {
             unreachable!("a pass hands out an event only inside a second");
         };
+        if let Some(evidence) = event.exit {
+            self.counted.exits = self.counted.exits.strict_add(1);
+            if self.exits.len() < EXITS_STAGED_MAX {
+                self.exits.push(ExitStaged {
+                    second,
+                    place: u16_from_usize(usize_from_u32(*count)),
+                    process,
+                    evidence,
+                });
+            }
+        }
         *first = if *count == 0 {
             event.number
         } else {

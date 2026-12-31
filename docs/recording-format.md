@@ -1626,14 +1626,16 @@ through a 1 MiB buffer that decompresses one piece at a time
 (`recording_files/src/minute/encode.rs`). What it keeps across passes is bounded by the file
 rather than by a chunk: every whole-Mac value, the events, and each row's second and what it
 withholds, at most 131,072 rows of each kind.
-1. a census counts each process's and coalition's seconds, lists the whole-Mac series and keeps the
-   events. The seconds, the labels, the traffic and the names are then written;
+1. a census counts each process's and coalition's seconds, lists the whole-Mac series, and keeps the
+   events and the evidence of up to 20,736 exits. The seconds, the labels, the traffic and the names
+   are then written;
 2. a staging pass gathers every whole-Mac value, at most 491,520, what each row withholds, and as
    many of the groups' sums and then of the processes' and coalitions' readings as fit 524,288
    values, 4 MiB. The members, the whole Mac and the table of processes come from these;
 3. further staging passes gather the sums and readings that did not fit, each as its columns are
    written;
-4. where an exit has evidence, a pass writes it a second at a time.
+4. where exits have evidence, it is written from what the census kept. Only a minute of more such
+   exits than that, some 345 a second, is read again for them, twice, a second at a time.
 
 Every pass reads again the bytes the read of the tables found whole, and must hand out the
 tables' ticks in their order, and only rows, series and values the census counted, so an open file
@@ -2137,7 +2139,7 @@ sized for a file's bounds, the open file's process, coalition, series and label 
 process's gauges, are zeroed memory, which macOS gives untouched, and lists with room for every key,
 so a file of a thousand processes touches the pages of a thousand. The seal holds a chunk of a
 minute's readings, not the minute (How a seal transposes): 4 MiB of staged readings, a block of
-4,096 codes, one second's evidence of exits, a 128 KiB chunk of a
+4,096 codes, the evidence of the most exits one second holds, a 128 KiB chunk of a
 column and a streaming context of zstd's window. What it keeps across passes is sized by the file:
 the tables it reads whole, the minute's programs, processes, coalitions and labels, which seconds
 each row is of and what it withholds, the events and every whole-Mac value. All are touched only as
