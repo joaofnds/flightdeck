@@ -55,6 +55,18 @@ impl Board {
         self.context.run_until_parked();
     }
 
+    /// Reads the charts again at wall second `clock`, and gives the one until which they rest then.
+    fn read_afresh(&mut self, clock: u64) -> u64 {
+        self.page.update(&mut self.context, |page, cx| {
+            let chart = page.files_chart.as_mut().unwrap();
+            chart.window.clock = Box::new(move || wall_second(clock));
+            chart.rest = None;
+            page.files_chart_read(cx);
+        });
+        self.context.run_until_parked();
+        self.rests_until()
+    }
+
     /// Appends tick `tick` with Surge in it, and reads it a second later.
     fn tick(&mut self, tick: u64) {
         append_tick(&mut self.appender, tick, true);
@@ -249,6 +261,25 @@ fn what_the_graphs_of_a_day_would_tell_minutes_late_is_read_apart(cx: &mut TestA
     assert!(apart);
     let searched = page.read_with(&board.context, |page, _| page.processes_searched_test());
     assert_eq!(searched.unwrap().end, MORNING + 120);
+    board.close();
+}
+
+#[gpui::test]
+fn a_point_whose_last_second_comes_late_is_drawn_within_a_minute(cx: &mut TestAppContext) {
+    // Goal: a recorder that is a few seconds late as a point ends does not leave the graphs of a
+    // long range without that point until the next one ends.
+    // Method: read a day just past the end of a point whose last second nobody wrote yet, and see
+    // until when its graphs rest. Do so again once it is there.
+    let mut board = Board::open(cx, "board-rest-late");
+    board.day();
+    let end = board.rests_until();
+
+    let late = board.read_afresh(end);
+    append_tick(&mut board.appender, end - 2 - MORNING, true);
+    let whole = board.read_afresh(end);
+
+    assert!((end + 1..=end + 61).contains(&late), "{late} {end}");
+    assert!(whole > late, "{whole} {late}");
     board.close();
 }
 

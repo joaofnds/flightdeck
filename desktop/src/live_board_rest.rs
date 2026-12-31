@@ -163,11 +163,22 @@ impl FilesChart {
         let stride_seconds = self.graphed().level().span_seconds();
         // The files hold a second one second later.
         let newest = now_second.saturating_sub(NEWEST_TRAIL_SECONDS);
-        let next = next_point_seconds(newest, length, (self.read_width, stride_seconds));
+        let point = (self.read_width, stride_seconds);
+        let next = next_point_seconds(newest, length, point);
         let follows = matches!(laid, Laid::Newest(_));
+        // The seconds that complete a point can come late, and nothing else tells of them.
+        let end = self
+            .newest_wall_ns
+            .map(|wall| wall / NANOSECONDS_PER_SECOND + 1);
+        let late = end.is_some_and(|end| next_point_seconds(end, length, point) < next);
+        let until = if follows && late {
+            next.min(now_second + REST_SECONDS_MAX)
+        } else {
+            next
+        };
         Some(BoardRest {
             laid,
-            seconds: now_second..next + NEWEST_TRAIL_SECONDS,
+            seconds: now_second..until + NEWEST_TRAIL_SECONDS,
             completes: None,
             table: TableRest {
                 seconds: self.panels_seconds.clone(),
