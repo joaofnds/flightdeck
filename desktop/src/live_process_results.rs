@@ -440,8 +440,10 @@ fn result_ran(seen: &RangeInclusive<u64>, searched: TimeWindow, color: u32) -> D
         .child(bar)
 }
 
-/// What opens the card of a result, shown while the pointer is on its row. It stands over the end
-/// of the name's column, since room of its own would cut names or leave the list an empty edge.
+/// What opens the card of a result, shown while the pointer is on its row or Tab led to it. It
+/// stands over the end of the name's column, since room of its own would cut names or leave the
+/// list an empty edge. GPUI passes the keyboard and a screen reader over what is invisible, so it
+/// is there and lets everything through until then.
 fn result_details(member: &Member, index: usize) -> gpui::Stateful<Div> {
     let name = group_name(&member.group);
     let pid = member.identity.pid;
@@ -454,8 +456,11 @@ fn result_details(member: &Member, index: usize) -> gpui::Stateful<Div> {
         .role(gpui::Role::Button)
         .aria_label(format!("Details of {name}, PID {pid}"))
         .debug_selector(move || selector.clone())
-        .invisible()
-        .group_hover(ROW_GROUP, Styled::visible)
+        .focusable()
+        .tab_stop(true)
+        .opacity(0.0)
+        .group_hover(ROW_GROUP, |details| details.opacity(1.0))
+        .focus_visible(|details| crate::charts::focus_ring(details.opacity(1.0)))
         .absolute()
         .right_0()
         .px(px(6.0))

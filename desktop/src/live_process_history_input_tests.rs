@@ -37,6 +37,24 @@ fn open_card(driver: &mut InputDriver, member: &str) {
 }
 
 #[gpui::test]
+fn the_keyboard_alone_opens_the_card_of_a_result(cx: &mut TestAppContext) {
+    // Goal: what a pointer finds on a row is there for whoever uses none.
+    // Method: go on by Tab from the search field to the first row and to its Details, and press it.
+    let mut harness = open_example(cx);
+    let driver = &mut harness.driver;
+    open_search(driver);
+
+    driver.context.simulate_keystrokes("tab tab enter");
+    let keystroke = gpui::Keystroke::parse("enter").unwrap();
+    driver
+        .context
+        .simulate_event(gpui::KeyUpEvent { keystroke });
+    driver.context.run_until_parked();
+
+    assert!(driver.context.debug_bounds("Show in graphs").is_some());
+}
+
+#[gpui::test]
 fn a_press_on_a_result_draws_its_process_alone_in_the_graphs(cx: &mut TestAppContext) {
     // Goal: a process found in the search is followed through the graphs, by a press on its row
     // and by Enter in the search field, and its card leads there too.
