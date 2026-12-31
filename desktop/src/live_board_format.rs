@@ -344,11 +344,18 @@ pub(crate) fn whole(value: f32) -> String {
     let Some(rounded) = value.round().to_i64() else {
         return "–".into();
     };
-    let digits = rounded.unsigned_abs().to_string();
-    let mut text = String::with_capacity(digits.len() + digits.len() / 3 + 1);
+    let digits = grouped(rounded.unsigned_abs());
     if rounded < 0 {
-        text.push('−');
+        format!("−{digits}")
+    } else {
+        digits
     }
+}
+
+/// `count` with a comma between its thousands.
+pub(crate) fn grouped(count: u64) -> String {
+    let digits = count.to_string();
+    let mut text = String::with_capacity(digits.len() + digits.len() / 3);
     for (index, digit) in digits.chars().enumerate() {
         if index > 0 && (digits.len() - index).is_multiple_of(3) {
             text.push(',');

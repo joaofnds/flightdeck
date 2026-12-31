@@ -112,3 +112,13 @@ fn a_chart_of_one_app_keeps_the_hundredths_of_what_it_did() {
     assert_eq!(said(Format::Rate, true, small), "34 KB/s");
     assert_eq!(said(Format::Percent, true, None), "No reading");
 }
+
+#[test]
+fn a_count_has_a_comma_between_its_thousands() {
+    // Goal: the readings of an hour are counted in the form of every other number of the app.
+    // Method: counts on either side of a thousand and of a million.
+    assert_eq!(super::grouped(0), "0");
+    assert_eq!(super::grouped(999), "999");
+    assert_eq!(super::grouped(3600), "3,600");
+    assert_eq!(super::grouped(1_234_567), "1,234,567");
+}

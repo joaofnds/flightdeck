@@ -12,7 +12,7 @@ use crate::chart_axes::{TimeWindow, clock_dated};
 use crate::data::{Line, LineExtremes, NamedReading, Panel, Peak};
 use crate::live_board::{MODULE_RADIUS, ink};
 use crate::live_board_bar::today_or;
-use crate::live_board_format::{ChartFormat, reads_little};
+use crate::live_board_format::{ChartFormat, grouped, reads_little};
 use crate::live_board_table::rows_fade;
 use crate::live_controls::{Ground, Lit, action};
 use crate::live_dashboard::LiveDashboard;
@@ -65,13 +65,13 @@ struct SampleSummary {
     available: u32,
     /// Available samples with only some of their contributors measured.
     partial: u32,
-    total: usize,
+    total: u32,
 }
 
 impl SampleSummary {
     /// Whether a second of the range has no reading of the row.
     fn misses(&self) -> bool {
-        usize::try_from(self.available).is_ok_and(|available| available < self.total)
+        self.available < self.total
     }
 
     /// Whether the row read nothing but zero in the whole range, as an App does that ended before
@@ -738,10 +738,13 @@ fn owners_share_losses(panel: &Panel) -> bool {
 /// What the table says of the seconds that lost a reading of a process, none where none did.
 fn chart_data_loss_note(summaries: &[SampleSummary]) -> Option<String> {
     let lost = summaries.iter().max_by_key(|summary| summary.partial)?;
+    let partial = grouped(lost.partial.into());
+    let available = grouped(lost.available.into());
     let readings = match lost.partial {
         0 => return None,
-        partial if partial == lost.available => "Every reading leaves".into(),
-        partial => format!("{partial} of the {} readings leave", lost.available),
+        every if every == lost.available => "Every reading leaves".into(),
+        1 => format!("1 of the {available} readings leaves"),
+        _ => format!("{partial} of the {available} readings leave"),
     };
     Some(format!(
         "{readings} out a process macOS gave no answer for, so an App may have used a little more."
@@ -758,10 +761,12 @@ fn chart_data_gap_note(summaries: &[SampleSummary]) -> Option<String> {
     if !first.misses() || !summaries.iter().all(alike) {
         return None;
     }
-    let missing = first.total - usize::try_from(first.available).ok()?;
+    let missing = first.total - first.available;
+    let are = if missing == 1 { "is" } else { "are" };
     Some(format!(
-        "{missing} of the {} readings are missing.",
-        first.total
+        "{} of the {} readings {are} missing.",
+        grouped(missing.into()),
+        grouped(first.total.into())
     ))
 }
 
@@ -825,7 +830,11 @@ fn chart_data_cells(
         mean,
         highest_reading,
         chart_data_read_at(highest),
-        format!("{} of {}", summary.available, summary.total),
+        format!(
+            "{} of {}",
+            grouped(summary.available.into()),
+            grouped(summary.total.into())
+        ),
     ]
 }
 
@@ -956,7 +965,7 @@ fn chart_summaries(panel: &Panel, view: Option<TimeWindow>) -> Vec<SampleSummary
             let mut maximum = None;
             let mut available = 0_u32;
             let mut partial = 0_u32;
-            let mut total = 0_usize;
+            let mut total = 0_u32;
             // A stacked line's reach belongs to the whole stack, not to this row.
             let extremes = line
                 .extremes
@@ -1225,7 +1234,7 @@ mod tests {
         assert_eq!(cells[3], "30%");
         let note = chart_data_loss_note(&summaries).unwrap();
         assert!(
-            note.starts_with("1 of the 2 readings leave out a process"),
+            note.starts_with("1 of the 2 readings leaves out a process"),
             "{note}"
         );
         assert_eq!(chart_data_loss_note(&summaries[2..3]), None);
@@ -1283,18 +1292,21 @@ mod tests {
     #[test]
     fn a_reading_every_row_is_without_is_said_once() {
         // Goal: a second nobody read is counted over the table rather than on each of its rows.
-        // Method: two lines without the same one of three readings, then with all of them.
-        let summaries = |missed: Option<f32>| {
-            let mut panel = clocked_panel(1000, &[Some(1.0), missed, Some(1.0)]);
+        // Method: two lines without the same one of three readings, then the same two of them, then
+        // with all of them.
+        let summaries = |readings: [Option<f32>; 3]| {
+            let mut panel = clocked_panel(1000, &readings);
             let line = panel.lines[0].clone();
             panel.lines.push(line);
             chart_summaries(&panel, panel.window)
         };
 
-        let missing = chart_data_gap_note(&summaries(None));
-        let whole = chart_data_gap_note(&summaries(Some(1.0)));
+        let one = chart_data_gap_note(&summaries([Some(1.0), None, Some(1.0)]));
+        let two = chart_data_gap_note(&summaries([None, None, Some(1.0)]));
+        let whole = chart_data_gap_note(&summaries([Some(1.0); 3]));
 
-        assert_eq!(missing.as_deref(), Some("1 of the 3 readings are missing."));
+        assert_eq!(one.as_deref(), Some("1 of the 3 readings is missing."));
+        assert_eq!(two.as_deref(), Some("2 of the 3 readings are missing."));
         assert_eq!(whole, None);
     }
 

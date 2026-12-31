@@ -12,6 +12,7 @@ use recording_files::lifecycle::{Cleanup, root_open};
 use recording_files::retention::RetentionPeriod;
 
 use crate::charts::ORANGE;
+use crate::live_board_format::grouped;
 use crate::live_controls::action;
 use crate::live_dashboard::LiveDashboard;
 use crate::live_settings::{
@@ -512,15 +513,18 @@ pub(crate) fn settings_retention_cleanup_text(pass: &Cleanup) -> Option<String> 
     let deleted = match pass.removed {
         0 => None,
         1 => Some("The last cleanup deleted 1 old file.".to_owned()),
-        count => Some(format!("The last cleanup deleted {count} old files.")),
+        count => Some(format!(
+            "The last cleanup deleted {} old files.",
+            grouped(count)
+        )),
     };
     let remaining = match (pass.remaining, pass.incomplete) {
         (0, true) => Some("It may have left others.".to_owned()),
         (0, false) => None,
         (1, true) => Some("At least 1 is still to go.".to_owned()),
         (1, false) => Some("1 is still to go.".to_owned()),
-        (count, true) => Some(format!("At least {count} are still to go.")),
-        (count, false) => Some(format!("{count} are still to go.")),
+        (count, true) => Some(format!("At least {} are still to go.", grouped(count))),
+        (count, false) => Some(format!("{} are still to go.", grouped(count))),
     };
 
     match (deleted, remaining) {

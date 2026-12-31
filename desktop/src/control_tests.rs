@@ -1075,7 +1075,7 @@ fn the_data_table_says_zero_for_other_apps_where_every_app_is_drawn(cx: &mut Tes
     );
     // Every row is without the same reading, so the table says it once.
     let notes = table["notes"].as_array().unwrap();
-    assert!(notes.contains(&json!("1 of the 3 readings are missing.")));
+    assert!(notes.contains(&json!("1 of the 3 readings is missing.")));
     harness.teardown();
 }
 
