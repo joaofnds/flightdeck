@@ -205,6 +205,26 @@ fn charts_without_motion_stand_at_the_newest_second() {
 }
 
 #[test]
+fn charts_of_a_long_range_without_motion_stand_until_they_move_a_pixel() {
+    // Goal: a user who asks for no motion does not pay each second for charts that look the same.
+    // Method: draw a frame a second of the charts of four hours, whose pixels stand for twelve
+    // seconds, and see how often they move in two minutes and how far they are behind.
+    const SPAN: u64 = 4 * 60 * 60;
+    const PIXEL_SECONDS: f64 = 12.0;
+    let now = Instant::now();
+    let stands = |newest: u64| edge(None, &begin(Motion::Steps, (now, newest), SPAN)).right(now);
+
+    let places: Vec<f64> = (WALL..WALL + 120).map(stands).collect();
+
+    let moves = places.windows(2).filter(|pair| pair[0] < pair[1]).count();
+    assert_eq!(moves, 9);
+    for (newest, place) in (WALL..).zip(places) {
+        let behind = seconds_f64(newest) - place;
+        assert!((0.0..PIXEL_SECONDS).contains(&behind), "{newest}: {behind}");
+    }
+}
+
+#[test]
 fn charts_that_begin_to_glide_are_in_their_place_at_once() {
     // Goal: once macOS stops asking for less motion, the charts move at the pace of the clock from
     // the next frame on. Method: draw a frame without motion, then one that glides, and see where

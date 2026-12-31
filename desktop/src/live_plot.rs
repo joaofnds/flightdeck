@@ -246,7 +246,14 @@ impl Edge {
                 Some((right, Edging::Stands(right)))
             }
             Motion::Steps => {
-                let right = seconds_f64(window.first + window.span);
+                let newest = seconds_f64(window.first + window.span);
+                // Where a pixel stands for seconds, a chart that moved less would be built again
+                // each second to look the same.
+                let right = if pace.step_seconds() > 1.0 {
+                    pace.step(newest)
+                } else {
+                    newest
+                };
                 Some((right, Edging::Steps(right)))
             }
             Motion::Glides => None,
