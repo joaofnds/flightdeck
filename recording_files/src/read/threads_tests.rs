@@ -1,4 +1,4 @@
-use super::on_threads;
+use super::{on_threads, on_threads_each};
 
 #[test]
 fn parts_worked_out_side_by_side_come_back_in_their_order() {
@@ -14,4 +14,19 @@ fn parts_worked_out_side_by_side_come_back_in_their_order() {
 
         assert_eq!(parts, (0..count).collect::<Vec<_>>());
     }
+}
+
+#[test]
+fn parts_given_away_side_by_side_come_back_in_their_order() {
+    // Goal: a part a thread takes and changes comes back in its own place, whichever thread took
+    // it. Method: give away more lists than any Mac has cores, and have each grow by one item.
+    let parts: Vec<Vec<usize>> = (0..200).map(|index| vec![index]).collect();
+
+    let grown = on_threads_each(parts, |mut part| {
+        part.push(part[0] + 1);
+        part
+    });
+
+    let expected: Vec<_> = (0..200).map(|index| vec![index, index + 1]).collect();
+    assert_eq!(grown, expected);
 }

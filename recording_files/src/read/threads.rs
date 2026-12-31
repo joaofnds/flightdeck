@@ -1,6 +1,7 @@
 //! The parts of one answer worked out side by side, since a window waits on it.
 use std::convert::Infallible;
 use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+use std::sync::{Mutex, PoisonError};
 
 /// Each thread fills a room of its own with a file. On an 18-core Mac, twelve open an hour of Apps
 /// in little over half the time six take, for some 30 MB more while the read lasts. All eighteen
@@ -15,6 +16,21 @@ pub fn on_threads<T: Send>(count: usize, work: impl Fn(usize) -> T + Sync) -> Ve
     let work = |(): &mut (), index| work(index);
     let Ok(parts) = decoded_on_threads((&mut (), &mut helpers), count, &check, &work);
     parts
+}
+
+/// What `work` makes of each of `parts`, which it takes, in their order, as `on_threads` does.
+pub fn on_threads_each<T: Send, U: Send>(parts: Vec<T>, work: impl Fn(T) -> U + Sync) -> Vec<U> {
+    let parts: Vec<_> = parts
+        .into_iter()
+        .map(|part| Mutex::new(Some(part)))
+        .collect();
+    on_threads(parts.len(), |index| {
+        let mut part = parts[index].lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(part) = part.take() else {
+            unreachable!("each part is worked out once");
+        };
+        work(part)
+    })
 }
 
 /// The threads a read decodes a range's sealed files on at most: one for each core macOS reports

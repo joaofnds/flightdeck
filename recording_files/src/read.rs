@@ -43,7 +43,7 @@ mod summaries;
 mod temperatures;
 pub use temperatures::{Temperature, Temperatures};
 mod threads;
-pub use threads::on_threads;
+pub use threads::{on_threads, on_threads_each};
 mod told;
 pub use told::ToldSecond;
 

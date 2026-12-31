@@ -9,7 +9,9 @@ use num_traits::ToPrimitive;
 use recording_files::level::Level;
 use recording_files::lines::{CpuLevel, GpuStatistic, Line, LoadWindow};
 use recording_files::machine::FANS_MAX;
-use recording_files::read::{Evidence, FileFacts, High, Place, Points, ReadingName};
+use recording_files::read::{
+    Evidence, FileFacts, High, Place, Points, ReadingName, on_threads_each,
+};
 use serde_json::{Value, json};
 
 use super::{
@@ -475,14 +477,14 @@ fn files_panels(
     let by_owner = if let Some(reached) = reached {
         files_panels_cut((owners, shown), &drawn, &coordinates, reached)?
     } else {
-        let by_owner = owners.iter_mut().map(|owners| {
+        let by_owner = on_threads_each(owners.iter_mut().collect(), |owners| {
             let panel = owners.panel(&domain, &drawn, &coordinates, shown);
             if points.level() > Level::Second {
                 owners.points_let_go();
             }
             panel
         });
-        let mut by_owner = by_owner.collect::<Result<Vec<_>, _>>()?;
+        let mut by_owner = by_owner.into_iter().collect::<Result<Vec<_>, _>>()?;
         process_unread_mark(owners, &mut by_owner);
         by_owner
     };

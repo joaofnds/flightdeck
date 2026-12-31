@@ -10,6 +10,7 @@ use recording_files::level::Level;
 use recording_files::lines::Line;
 use recording_files::read::{
     By, OwnerProcess, Points, Question, RankedOwners, Stretch, StretchMeans, on_threads,
+    on_threads_each,
 };
 
 use super::super::{core_counts, files_whole_spans};
@@ -530,38 +531,11 @@ pub(super) fn board_apps(
     let singled = colors.singled.iter();
     let singled = singled.filter(|(kind, _)| *kind != KeyKind::Process);
     let mut stacks: Vec<Vec<Layer>> = singled.map(|app| vec![Layer::alone(app)]).collect();
-    let mut followed = std::mem::take(&mut colors.followed);
+    let followed = std::mem::take(&mut colors.followed);
+    colors.followed = board_apps_followed(graphs, points, by, followed);
     let mut orders = BTreeMap::new();
     let mut parts = BTreeMap::new();
-    let cores = core_counts(points);
     for (graph, split) in graphs.splits() {
-        let ranks = by.ranks.filter(|_| split.question().is_none());
-        // A page just turned to draws what the read for the page before it took.
-        let ranks = ranks.and_then(|ranks| {
-            let range = ranks.range.by_measure.get(&split.measure)?;
-            let before = ranks.before.by_measure.get(&split.measure);
-            Some((range, before, ranks.highest.get(&split.measure)))
-        });
-        if let Some(((range, before, highest), units)) = ranks.zip(split.units.on(cores)) {
-            let last = followed.remove(&graph.id);
-            let last = last.filter(|(before, _)| before == split);
-            let mut drawn = last.map_or_else(Followed::default, |(_, drawn)| drawn);
-            let plot = stack::stack_plot((split, Some(units)), points);
-            let all = plot.all.map(|all| all.top).or(plot.installed);
-            let all = all.filter(|_| by.room.ends_at_all);
-            let ranks = FollowedRanks {
-                range,
-                before,
-                point_seconds: by.point_seconds,
-                highest,
-                room: by.room,
-                height_min: all
-                    .map_or_else(|| fitted_height_min(units), |all| measured(units, all)),
-            };
-            drawn.follow(&ranks, (split, by.seconds), LAYERS_MAX);
-            let drawn = (split.clone(), drawn);
-            colors.followed.insert(graph.id.clone(), drawn);
-        }
         let order = colors.order((graph, split), by.asked);
         if split.by == By::App {
             stacks.push(order.layers.clone());
@@ -577,6 +551,50 @@ pub(super) fn board_apps(
     colors.parts = parts;
     colors.apps.give(&stacks);
     board_apps_beside(graphs, points, (visible, by.asked), colors)
+}
+
+/// Whom each of `graphs` that the ranks of `by` rank draws over `points`, by its id, going on from
+/// whom it drew before, which `followed` holds.
+fn board_apps_followed(
+    graphs: &Graphs,
+    points: &Points,
+    by: BoardLeaders<'_>,
+    mut followed: BTreeMap<String, (Split, Followed)>,
+) -> BTreeMap<String, (Split, Followed)> {
+    let Some(ranks) = by.ranks else {
+        return BTreeMap::new();
+    };
+    let cores = core_counts(points);
+    let mut ranked = Vec::new();
+    for (graph, split) in graphs.splits() {
+        // A page just turned to draws what the read for the page before it took.
+        if split.question().is_none()
+            && let Some(range) = ranks.range.by_measure.get(&split.measure)
+            && let Some(units) = split.units.on(cores)
+        {
+            let last = followed.remove(&graph.id);
+            let last = last.filter(|(before, _)| before == split);
+            let last = last.map_or_else(Followed::default, |(_, last)| last);
+            ranked.push((graph, split, range, units, last));
+        }
+    }
+
+    let followed = on_threads_each(ranked, |(graph, split, range, units, mut drawn)| {
+        let plot = stack::stack_plot((split, Some(units)), points);
+        let all = plot.all.map(|all| all.top).or(plot.installed);
+        let all = all.filter(|_| by.room.ends_at_all);
+        let ranks = FollowedRanks {
+            range,
+            before: ranks.before.by_measure.get(&split.measure),
+            point_seconds: by.point_seconds,
+            highest: ranks.highest.get(&split.measure),
+            room: by.room,
+            height_min: all.map_or_else(|| fitted_height_min(units), |all| measured(units, all)),
+        };
+        drawn.follow(&ranks, (split, by.seconds), LAYERS_MAX);
+        (graph.id.clone(), (split.clone(), drawn))
+    });
+    followed.into_iter().collect()
 }
 
 /// Those of `graphs` that split what processes read, of `points`, seconds apart from those
