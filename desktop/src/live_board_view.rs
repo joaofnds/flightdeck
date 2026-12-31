@@ -882,10 +882,11 @@ impl LiveDashboard {
         self.board_whole_when(panel, words)
     }
 
-    /// Whether the graph `id` was arranged large, so its heading says what the others would all
-    /// repeat. One a tall window alone makes large has others as large around it.
+    /// Whether the graph `id` was arranged large or is the only one of Simple, so its heading says
+    /// what the others would all repeat. One a tall window alone makes large has others as large
+    /// around it.
     fn board_large(&self, id: &str) -> bool {
-        self.board_tall(id, Grid::of(self.board_width()))
+        self.simple_shown() || self.board_tall(id, Grid::of(self.board_width()))
     }
 
     /// Whether the user points at a second or picked one. A range picked or a pause names none,

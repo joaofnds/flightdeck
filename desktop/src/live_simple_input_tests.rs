@@ -334,6 +334,19 @@ fn the_smallest_window_draws_each_part_small(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_graph_of_a_small_window_says_what_its_points_stand_for(cx: &mut TestAppContext) {
+    // Goal: a reading averaged over a minute is not taken for one second's in a small window
+    // either. Method: open the smallest one and look for the words at the end of the heading.
+    let mut board = Board::open_simple(cx, "simple-points");
+
+    board.context.simulate_resize(WINDOW_SIZE_MIN);
+    board.context.run_until_parked();
+
+    assert!(board.shows("board-points:board-cpu"));
+    board.close();
+}
+
+#[gpui::test]
 fn the_up_and_down_keys_pick_the_part_beside(cx: &mut TestAppContext) {
     // Goal: the list works without a pointer. Method: step down twice from the memory, then up.
     let mut board = Board::open_simple(cx, "simple-keys");
