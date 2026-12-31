@@ -321,12 +321,29 @@ impl LiveDashboard {
         &self,
         part: Part,
     ) -> impl Iterator<Item = (&str, f32)> {
+        self.flow_uncharted_of(part, self.flow_apps())
+    }
+
+    /// What the Apps the chart of `part` draws among the others used of it together over the range,
+    /// whatever second the module speaks of.
+    pub(in super::super) fn flow_uncharted_ranged(&self, part: Part) -> f32 {
+        let apps = self.flow_uncharted_of(part, self.files_board_apps_range());
+        apps.map(|(_, used)| used).sum()
+    }
+
+    /// The Apps `table` lists that the chart of `part` draws among the others, and what each used
+    /// of it there.
+    fn flow_uncharted_of<'a>(
+        &'a self,
+        part: Part,
+        table: Option<&'a BoardTable>,
+    ) -> impl Iterator<Item = (&'a str, f32)> {
         let layers = self
             .board_panel(part.chart())
             .map_or(0, |panel| panel.lines.len());
         let charted = (0..layers).filter_map(move |layer| self.board_app_at(part.chart(), layer));
         let charted: Vec<&AppKeyed> = charted.collect();
-        let read = part.column().zip(self.flow_apps());
+        let read = part.column().zip(table);
         read.into_iter().flat_map(move |(column, table)| {
             let charted = charted.clone();
             let apps = table
@@ -338,11 +355,6 @@ impl LiveDashboard {
                 Some((app.name.as_str(), value))
             })
         })
-    }
-
-    /// What the Apps the chart of `part` draws among the others used of it together over the range.
-    pub(in super::super) fn flow_uncharted_ranged(&self, part: Part) -> f32 {
-        self.flow_apps_uncharted(part).map(|(_, used)| used).sum()
     }
 
     /// The parts the module can split, the one it does chosen.

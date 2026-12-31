@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::ops::Range;
 
@@ -337,7 +338,7 @@ fn the_key_and_the_data_table_of_a_graph_add_up_to_its_heading_over_a_range() {
     // seconds, those no point stands for with them.
     // Method: have ten Apps and what no App did work only in the seconds at both ends of a range,
     // and add up the rows of the key and of the table.
-    let mut pages = pages_with_work_at_the_ends("headless-key-ends");
+    let mut pages = pages_with_work_at_the_ends("headless-key-ends", 0);
 
     let page = result(&mut pages, "page");
     result(&mut pages, "table board-cpu");
@@ -362,10 +363,39 @@ fn the_key_and_the_data_table_of_a_graph_add_up_to_its_heading_over_a_range() {
     assert_eq!(rows, listed);
 }
 
+#[test]
+fn a_held_second_changes_no_average_of_the_data_table() {
+    // Goal: the averages of a graph's Data table are of the range, whatever second the page shows.
+    // Method: have an App too small for a layer of its own work in a few seconds of a range, and
+    // read the table's averages before and while one of those seconds is held.
+    let mut pages = pages_with_work_at_the_ends("headless-table-held", 1_000_000);
+    result(&mut pages, "table board-cpu");
+
+    let ranged = result(&mut pages, "page");
+    result(&mut pages, "hold 9992");
+    let held = result(&mut pages, "page");
+
+    let ranged = averages(&ranged["table"]);
+    assert_eq!(ranged["Other apps"], "<0.01%");
+    assert_eq!(averages(&held["table"]), ranged);
+}
+
+/// The average the Data table `table` gives each line.
+fn averages(table: &Value) -> BTreeMap<&str, &str> {
+    let headings = table["headings"].as_array().unwrap();
+    let average = headings.iter().position(|heading| heading == "Average");
+    let average = average.unwrap();
+    let rows = table["rows"].as_array().unwrap().iter();
+    let cells = rows.map(|row| (row["cells"][0].as_str(), row["cells"][average].as_str()));
+    cells
+        .map(|(line, reading)| (line.unwrap(), reading.unwrap()))
+        .collect()
+}
+
 /// The page of every graph over a range that begins and ends within the ten seconds its graphs
-/// read. In five seconds at each end ten Apps used a tenth of one of three cores each, and
-/// something of no App half of another. Nothing ran between.
-fn pages_with_work_at_the_ends(name: &str) -> Pages {
+/// read. In five seconds at each end ten Apps used a tenth of one of three cores each, an eleventh
+/// `small_ns` a second, and something of no App half of another core. Nothing ran between.
+fn pages_with_work_at_the_ends(name: &str, small_ns: u64) -> Pages {
     let mut stated = String::from("cpus 1 2\nsecond 6000\n");
     for second in 6_001..10_000 {
         let works = (6_005..6_010).contains(&second) || (9_990..9_995).contains(&second);
@@ -373,8 +403,9 @@ fn pages_with_work_at_the_ends(name: &str) -> Pages {
         for (cpu, busy) in [(0, 100), (1, 50), (2, 0)] {
             stated.push_str(&cpu_stated(cpu, if works { busy } else { 0 }));
         }
-        for app in 0..10 {
-            let used = if works { 100_000_000 } else { 0 };
+        for app in 0..=10 {
+            let used = if app < 10 { 100_000_000 } else { small_ns };
+            let used = if works { used } else { 0 };
             writeln!(
                 stated,
                 "process {} app{app} /Applications/App{app}.app\nusage user_ns {used}",
