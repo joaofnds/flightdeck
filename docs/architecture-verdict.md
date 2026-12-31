@@ -161,6 +161,6 @@ The reviewer got the evidence and the question without my verdict. It also kept 
 
 1. **Add the query for process readings**, with the redesigned pages. It went into today's reader rather than replacing it. The [experiment](read-path-experiment.md) has the numbers.
 2. **Fix the long-range means.** The owner first left them to the separate work on how charts are drawn, then said yes to building them on 23 December.
-3. **Keep 5% as the only CPU limit, and record cycles beside it**, because cycles stay comparable whichever cores macOS picks. Storage stays at 1.5 GB a day, and reading speed comes before it. On 23 December the owner said, "if you're going to compromise in performance to get the size of the storage below the threshold, I would rather have performance back."
+3. **Keep 5% as the only CPU limit, counted since 31 December in the cycles of a core at full speed**, because cycles stay comparable whichever cores macOS picks. Storage stays at 1.5 GB a day, and reading speed comes before it. On 23 December the owner said, "if you're going to compromise in performance to get the size of the storage below the threshold, I would rather have performance back."
 4. **Turn on network bytes by process before open files.**
 5. **Read every temperature sensor once a second**, the rate of the whole app.

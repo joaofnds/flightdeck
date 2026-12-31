@@ -1,5 +1,6 @@
-//! CPU bounds for the Settings recording trial. Each counter was read
-//! somewhere in its sample's awake interval, possibly on different calls.
+//! CPU bounds for the Settings recording trial, judged in cycles, since the time the same work
+//! takes depends on the clock of the cores macOS picks for it. Each counter was read somewhere
+//! in its sample's awake interval, possibly on different calls.
 use collector::benchmark::{Children, ListingRead, SAVING_TICKS, TARGETS, Workload};
 use listing::Listing;
 use serde_json::{Value, json};
@@ -44,8 +45,26 @@ impl Burst {
 // Each cumulative child counter is converted from ticks once. Subtracting
 // two such readings can lose less than one nanosecond at either end.
 const ROUNDING_NS: u64 = 1;
-const MINUTE_NS: u64 = 60_000_000_000;
+const SECOND_NS: u64 = 1_000_000_000;
+const MINUTE_NS: u64 = 60 * SECOND_NS;
 const MINUTE_LIMIT_PPM: u64 = 50_000;
+
+/// The highest clock of an M5 Pro's Performance cores, the cores macOS runs the app's recorder on.
+/// Every limit is a share of the cycles one of them turns at it.
+const FULL_SPEED_HZ: u64 = 4_380_000_000;
+/// The lowest and the highest clock of an M5 Pro's cores of either kind, both the Super cores'.
+/// macOS gives the time of a child that runs as root and not its cycles, so they lie between.
+const CHILD_HZ: [u64; 2] = [1_308_000_000, 4_608_000_000];
+const _: () = assert!(CHILD_HZ[0] < FULL_SPEED_HZ);
+const _: () = assert!(FULL_SPEED_HZ < CHILD_HZ[1]);
+
+/// The cycles of work that took `ns` on cores nobody names, at least and at most.
+fn cycle_bounds(ns: u64) -> Result<[u64; 2], String> {
+    let [slowest, fastest] = CHILD_HZ.map(|hz| u128::from(ns) * u128::from(hz));
+    let second = u128::from(SECOND_NS);
+    let cycles = |count| u64::try_from(count).map_err(|_| "cycles overflow".to_owned());
+    Ok([cycles(slowest / second)?, cycles(fastest.div_ceil(second))?])
+}
 
 pub(super) fn report(
     samples: &[Sample],
@@ -55,6 +74,9 @@ pub(super) fn report(
     totals: Totals<'_>,
 ) -> Result<Value, String> {
     report_check(samples, from_ns, to_ns, bursts)?;
+    if totals.workload == Workload::Full {
+        report_check_cycles(&samples[samples.len() - 1])?;
+    }
     let readings = Readings::new(samples, &totals)?;
     let duration_ns = to_ns - from_ns;
     let recovery = bursts
@@ -81,21 +103,21 @@ pub(super) fn report(
         "listings": readings.listings.iter().map(Listing::report).collect::<Vec<_>>(),
         "lifetime_ns": totals.lifetime_ns, "extra_builder": totals.builder,
         "lifetime_outside_live_samples_upper_ns": readings.remainder,
-        "cycles_scope": "recorder and descriptor worker",
+        "full_speed_hz": FULL_SPEED_HZ, "child_hz": CHILD_HZ,
         "max_gap_ns": samples.windows(2).map(|pair| pair[1].start_ns - pair[0].end_ns).max(),
         "max_read_ns": samples.iter().map(|sample| sample.end_ns - sample.start_ns).max(),
     });
     let limit = Some(MINUTE_LIMIT_PPM);
     if duration_ns >= MINUTE_NS {
         result["rolling_minute"] =
-            rolling(&readings, from_ns, to_ns).report(limit, &mut measured)?;
+            rolling(&readings, from_ns, to_ns)?.report(limit, &mut measured)?;
         result["last_minute"] =
-            bounds(&readings, to_ns - MINUTE_NS, to_ns).report(limit, &mut measured)?;
+            bounds(&readings, to_ns - MINUTE_NS, to_ns)?.report(limit, &mut measured)?;
     }
     if let Some(burst) = recovery {
         let from = burst.arrived_ns();
         result["recovery_minute"] =
-            bounds(&readings, from, from + MINUTE_NS).report(limit, &mut measured)?;
+            bounds(&readings, from, from + MINUTE_NS)?.report(limit, &mut measured)?;
     }
     result["measured_verdict"] = measured.name().into();
     result["verdict"] = match totals.workload {
@@ -104,7 +126,7 @@ pub(super) fn report(
     }
     .into();
     if totals.workload == Workload::Full && duration_ns >= MINUTE_NS {
-        readings.include_edges(&mut result, from_ns, to_ns, totals.builder);
+        readings.include_edges(&mut result, from_ns, to_ns, totals.builder)?;
     }
     Ok(result)
 }
@@ -144,6 +166,18 @@ fn report_check(
             return Err("burst times overlap or lie outside CPU measurements".into());
         }
         previous = burst.arrived_ns();
+    }
+    Ok(())
+}
+
+/// A virtual Mac can give the time of a process and no cycles, which would pass any limit.
+fn report_check_cycles(last: &Sample) -> Result<(), String> {
+    let [slowest, _] = cycle_bounds(last.recorder_ns + last.helper_ns)?;
+    if last.cycles < slowest {
+        return Err(format!(
+            "macOS counted {} cycles where the slowest core turns {slowest}",
+            last.cycles
+        ));
     }
     Ok(())
 }
@@ -277,22 +311,31 @@ impl<'a> Readings<'a> {
 
     // External polls may precede the first cut or follow the last. Cover
     // minutes crossing those cuts, including both marker processes.
-    fn include_edges(&self, result: &mut Value, from: u64, to: u64, builder: bool) {
+    fn include_edges(
+        &self,
+        result: &mut Value,
+        from: u64,
+        to: u64,
+        builder: bool,
+    ) -> Result<(), String> {
         let head = self
             .samples
             .partition_point(|s| s.start_ns < from + MINUTE_NS);
         let tail = self.samples.partition_point(|s| s.end_ns <= to - MINUTE_NS);
-        let combined = |s: &Sample| s.recorder_ns + s.helper_ns;
-        let startup = combined(&self.samples[head]) + self.children_upper(from + MINUTE_NS);
+        let [_, children] = cycle_bounds(self.children_upper(from + MINUTE_NS))?;
+        let startup = self.samples[head].cycles + children;
         let last = &self.samples[self.samples.len() - 1];
-        let shutdown = combined(last) + self.remainder
-            - combined(&self.samples[tail - 1])
-            - self.children_lower(to - MINUTE_NS);
-        result["startup_upper_ns"] = startup.into();
-        result["shutdown_upper_ns"] = shutdown.into();
-        if result["verdict"] == "pass" && (builder || startup.max(shutdown) >= 3_000_000_000) {
+        // Whatever the metered processes did after the last sample is in the remainder too.
+        let children = self.remainder - self.children_lower(to - MINUTE_NS);
+        let [_, children] = cycle_bounds(children)?;
+        let shutdown = last.cycles - self.samples[tail - 1].cycles + children;
+        result["startup_upper_cycles"] = startup.into();
+        result["shutdown_upper_cycles"] = shutdown.into();
+        let over = |cycles| scaled(cycles) >= threshold(MINUTE_LIMIT_PPM, MINUTE_NS);
+        if result["verdict"] == "pass" && (builder || over(startup) || over(shutdown)) {
             result["verdict"] = "inconclusive".into();
         }
+        Ok(())
     }
 }
 
@@ -326,7 +369,7 @@ fn report_bursts(
         };
         let mut worst = Verdict::Pass;
         let mut second = |index: usize| {
-            bounds(readings, burst.cuts_ns[index], burst.cuts_ns[index + 1])
+            bounds(readings, burst.cuts_ns[index], burst.cuts_ns[index + 1])?
                 .report(limit, &mut worst)
         };
         let arrival = second(0)?;
@@ -355,14 +398,16 @@ struct Window {
     to_read_ns: [u64; 2],
     cycles_min: u64,
     cycles_max: u64,
+    /// What the limits judge: this bound of the cycles above and those of the other children.
+    cycles: u64,
 }
 
-// For either bound, advancing the left edge can only subtract more CPU.
+// For either bound, advancing the left edge can only subtract more cycles.
 // Check the first window and each possible increase at the right edge.
 // The lower bound gains a read when it ends, the upper just after it starts.
-fn rolling(readings: &Readings<'_>, from_ns: u64, to_ns: u64) -> Bounds {
+fn rolling(readings: &Readings<'_>, from_ns: u64, to_ns: u64) -> Result<Bounds, String> {
     let first = from_ns + MINUTE_NS;
-    let mut worst = bounds(readings, from_ns, first);
+    let mut worst = bounds(readings, from_ns, first)?;
     let polls = readings
         .samples
         .iter()
@@ -374,37 +419,24 @@ fn rolling(readings: &Readings<'_>, from_ns: u64, to_ns: u64) -> Bounds {
         .map(|&(at, _)| at.saturating_add(1));
     for end in polls.chain(floors).chain(ceilings) {
         if end > first && end <= to_ns {
-            let current = bounds(readings, end - MINUTE_NS, end);
-            if current.lower.combined_ns() > worst.lower.combined_ns() {
+            let current = bounds(readings, end - MINUTE_NS, end)?;
+            if current.lower.cycles > worst.lower.cycles {
                 worst.lower = current.lower;
             }
-            if current.upper.combined_ns() > worst.upper.combined_ns() {
+            if current.upper.cycles > worst.upper.cycles {
                 worst.upper = current.upper;
             }
         }
     }
-    worst
+    Ok(worst)
 }
 
-fn bounds(readings: &Readings<'_>, from_ns: u64, to_ns: u64) -> Bounds {
+fn bounds(readings: &Readings<'_>, from_ns: u64, to_ns: u64) -> Result<Bounds, String> {
     let samples = readings.samples;
     let before = |time| &samples[samples.partition_point(|sample| sample.end_ns <= time) - 1];
     let after = |time| &samples[samples.partition_point(|sample| sample.start_ns < time)];
     let inside = (after(from_ns), before(to_ns));
     let outside = (before(from_ns), after(to_ns));
-    let window = |(left, right): (&Sample, &Sample), other_children_ns| Window {
-        from_ns,
-        to_ns,
-        other_children_ns,
-        from_read_ns: [left.start_ns, left.end_ns],
-        to_read_ns: [right.start_ns, right.end_ns],
-        // The two worst minutes can differ, so keep both cycle bounds on each.
-        cycles_min: inside.1.cycles.saturating_sub(inside.0.cycles),
-        cycles_max: outside.1.cycles - outside.0.cycles,
-        // A whole burst may fit between two samples, proving no positive minimum.
-        recorder_ns: right.recorder_ns.saturating_sub(left.recorder_ns),
-        helper_ns: right.helper_ns.saturating_sub(left.helper_ns),
-    };
     let lower = readings
         .children_lower(to_ns)
         .saturating_sub(readings.children_upper(from_ns));
@@ -413,10 +445,41 @@ fn bounds(readings: &Readings<'_>, from_ns: u64, to_ns: u64) -> Bounds {
     } else {
         readings.children_upper(to_ns) - readings.children_lower(from_ns)
     };
-    Bounds {
-        lower: window(inside, lower),
-        upper: window(outside, upper),
-    }
+    // The two worst minutes can differ, so keep both cycle bounds on each.
+    let cycles_min = inside.1.cycles.saturating_sub(inside.0.cycles);
+    let cycles_max = outside.1.cycles - outside.0.cycles;
+    let window = |(left, right): (&Sample, &Sample), other_children_ns, cycles| Window {
+        from_ns,
+        to_ns,
+        other_children_ns,
+        from_read_ns: [left.start_ns, left.end_ns],
+        to_read_ns: [right.start_ns, right.end_ns],
+        cycles_min,
+        cycles_max,
+        cycles,
+        // A whole burst may fit between two samples, proving no positive minimum.
+        recorder_ns: right.recorder_ns.saturating_sub(left.recorder_ns),
+        helper_ns: right.helper_ns.saturating_sub(left.helper_ns),
+    };
+    let [slowest, _] = cycle_bounds(lower)?;
+    let [_, fastest] = cycle_bounds(upper)?;
+    let bounds = Bounds {
+        lower: window(inside, lower, cycles_min + slowest),
+        upper: window(outside, upper, cycles_max + fastest),
+    };
+    // Only here, where both are of one window: the worst minutes of `rolling` are picked by
+    // cycles, and the one its lower bound names can hold more time.
+    assert!(bounds.lower.combined_ns() <= bounds.upper.combined_ns());
+    Ok(bounds)
+}
+
+/// Cycles and a limit on them, both in units fine enough that neither division rounds.
+fn scaled(cycles: u64) -> u128 {
+    u128::from(cycles) * 1_000_000 * u128::from(SECOND_NS)
+}
+
+fn threshold(limit_ppm: u64, duration_ns: u64) -> u128 {
+    u128::from(limit_ppm) * u128::from(FULL_SPEED_HZ) * u128::from(duration_ns)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -440,12 +503,12 @@ impl Bounds {
     fn report(&self, limit_ppm: Option<u64>, measured: &mut Verdict) -> Result<Value, String> {
         let duration_ns = self.lower.to_ns - self.lower.from_ns;
         assert_eq!(duration_ns, self.upper.to_ns - self.upper.from_ns);
-        assert!(self.lower.combined_ns() <= self.upper.combined_ns());
+        assert!(self.lower.cycles <= self.upper.cycles);
         let verdict = limit_ppm.map(|limit| {
-            let threshold = u128::from(limit) * u128::from(duration_ns);
-            let verdict = if self.lower.scaled() >= threshold {
+            let threshold = threshold(limit, duration_ns);
+            let verdict = if scaled(self.lower.cycles) >= threshold {
                 Verdict::Fail
-            } else if self.upper.scaled() < threshold {
+            } else if scaled(self.upper.cycles) < threshold {
                 Verdict::Pass
             } else {
                 Verdict::Inconclusive
@@ -453,11 +516,14 @@ impl Bounds {
             *measured = (*measured).max(verdict);
             verdict.name()
         });
-        let duration = u128::from(duration_ns);
         // Floor the lower bound and round the upper up only for display.
+        let time = u128::from(duration_ns);
+        let full_speed = threshold(1, duration_ns);
+        let [lower, upper] =
+            [&self.lower, &self.upper].map(|window| (window.busy(), scaled(window.cycles)));
         Ok(json!({
-            "lower": self.lower.report(self.lower.scaled() / duration)?,
-            "upper": self.upper.report(self.upper.scaled().div_ceil(duration))?,
+            "lower": self.lower.report(lower.0 / time, lower.1 / full_speed)?,
+            "upper": self.upper.report(upper.0.div_ceil(time), upper.1.div_ceil(full_speed))?,
             "duration_ns": duration_ns, "limit_ppm": limit_ppm, "verdict": verdict,
         }))
     }
@@ -468,18 +534,21 @@ impl Window {
         self.recorder_ns + self.helper_ns + self.other_children_ns
     }
 
-    fn scaled(&self) -> u128 {
+    fn busy(&self) -> u128 {
         u128::from(self.combined_ns()) * 1_000_000
     }
 
-    fn report(&self, cpu_ppm: u128) -> Result<Value, String> {
-        let cpu_ppm = u64::try_from(cpu_ppm).map_err(|_| "CPU ratio outside report range")?;
+    /// `cpu_ppm` is the share of a core's time, as Activity Monitor counts it, and
+    /// `full_speed_ppm` the share of its cycles at full speed, which the limits judge.
+    fn report(&self, cpu_ppm: u128, full_speed_ppm: u128) -> Result<Value, String> {
+        let ratio = |ppm| u64::try_from(ppm).map_err(|_| "CPU ratio outside report range");
         Ok(json!({
-            "from_ns": self.from_ns, "to_ns": self.to_ns, "cpu_ppm": cpu_ppm,
+            "from_ns": self.from_ns, "to_ns": self.to_ns,
+            "cpu_ppm": ratio(cpu_ppm)?, "full_speed_ppm": ratio(full_speed_ppm)?,
             "recorder_ns": self.recorder_ns, "helper_ns": self.helper_ns,
             "other_children_ns": self.other_children_ns, "combined_ns": self.combined_ns(),
             "from_read_ns": self.from_read_ns, "to_read_ns": self.to_read_ns,
-            "cycles_min": self.cycles_min, "cycles_max": self.cycles_max,
+            "cycles_min": self.cycles_min, "cycles_max": self.cycles_max, "cycles": self.cycles,
         }))
     }
 }

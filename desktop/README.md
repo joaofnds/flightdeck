@@ -754,13 +754,15 @@ before calling the 100k bursts passed. The recorder seals its own minutes from
 ticks 60, 120 and 180 on for up to 45 seconds, at a fifth of a percent of one
 core, longest where the minute held a burst, so all bursts but the one at tick
 97 can share their seconds with a seal. No burst meets a memory listing, which
-`top` makes about every 62 seconds and which takes 65 to 100 ms by itself, more
-than the 50 ms any second of a 100k burst may take in all. In use, about one
-burst in nine meets one.
+`top` makes about every 62 seconds. One takes 65 to 100 ms, and at the highest
+clock that alone is more than any second of a 100k burst may take in all. In
+use, about one burst in nine meets one.
 
 A successful command means the measurement completed. Check `result.verdict`
-for the [CPU budget](../docs/implementation-plan.md#recording-cpu). A
-`cpu_ppm` of 50,000 means 5% of one core. Each burst is judged in seven
+for the [CPU budget](../docs/implementation-plan.md#recording-cpu). It judges
+`full_speed_ppm`, the share of the cycles one Performance core turns at its top
+clock, where 50,000 means 5%. `cpu_ppm` beside it is the share of a core's time,
+which Activity Monitor shows. Each burst is judged in seven
 seconds, each between consecutive tracker cuts, and takes the worst of their
 verdicts. Its events all arrive just before a cut, so `arrival` is the second
 that ends there. `saving` is the six after it, in which the recorder saves
@@ -769,8 +771,10 @@ events](../docs/recording-format.md#event-journal). The driver polls the
 recorder and descriptor helper about every 20 ms. Paired reads under the
 tracker lock bracket the cuts. The report bounds every rolling awake minute
 between cuts, the first minute after the last burst and the final minute. The
-worst lower and upper bounds can occur at different times. Cycle counts cover
-just the recorder and descriptor helper over those intervals.
+worst lower and upper bounds can occur at different times. `cycles_min` and
+`cycles_max` cover just the recorder and descriptor helper over those intervals.
+macOS gives only the CPU time of the other children, so `cycles` adds that time
+at the lowest clock of any core to a lower bound and at the highest to an upper.
 
 Each CPU bound includes `other_children_ns` for the recorder's other
 children. At each cut with no footprint listing running, the recorder

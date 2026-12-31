@@ -11,8 +11,8 @@ described at the end.
 - The whole machine is read at most once a second. The measurements go down to
   100 ms to show the headroom, and a later mode may read one process tree at 100 ms.
 - The [recording budget](implementation-plan.md#recording-cpu) for everyday use depends on
-  process events per awake minute. It returns to under 5% of a core in the first normal
-  minute after a burst. The controlled R7 trials retain their separate limits. Completeness
+  process events per awake minute. It returns to under 5% of a core at full speed in the first
+  normal minute after a burst. The controlled R7 trials retain their separate limits. Completeness
   comes first, then benchmarks that run on CI, then optimizing against them ("let's try
   to keep it under 5% for now and aim for completeness", 2026-10-13).
 - The collector runs without root. Root is planned as an option the user turns on in

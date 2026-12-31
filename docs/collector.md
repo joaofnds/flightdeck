@@ -505,7 +505,8 @@ unsealed.
 ## Cost and budget
 
 The [recording CPU budget](implementation-plan.md#recording-cpu) requires less than 5% of one core
-in every rolling 60 awake seconds, including windows that overlap a burst. Count the recorder and
+at full speed in every rolling 60 awake seconds, including windows that overlap a burst. It counts
+cycles, since the time the same work takes depends on the clock macOS picks. Count the recorder and
 its helpers together, including startup and shutdown. Check each burst separately against the limit
 for its event count, including dropped events. Report the first full minute after the burst
 separately. The builder rests to keep to 0.2% of a core, so an hour or day file adds about 120 ms to a

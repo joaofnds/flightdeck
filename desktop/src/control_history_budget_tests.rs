@@ -1,4 +1,4 @@
-use super::{Burst, Readings, Sample, Totals};
+use super::{Burst, FULL_SPEED_HZ, Readings, Sample, Totals};
 use collector::benchmark::{Children, ListingRead, Workload};
 
 fn report(
@@ -20,10 +20,30 @@ fn report(
         },
         listings: &[],
     };
-    super::report(samples, from, to, bursts, totals)
+    super::report(&at_full_speed(samples), from, to, bursts, totals)
 }
 
 const SECOND: u64 = 1_000_000_000;
+
+/// The same readings with the cycles the two metered processes take where every core they run on
+/// turns at full speed, so that 50 ms in a second is exactly 5% of it.
+fn at_full_speed(samples: &[Sample]) -> Vec<Sample> {
+    at_clock(samples, FULL_SPEED_HZ)
+}
+
+fn at_clock(samples: &[Sample], hz: u64) -> Vec<Sample> {
+    samples
+        .iter()
+        .map(|sample| Sample {
+            cycles: cycles_of(sample.recorder_ns + sample.helper_ns, hz),
+            ..*sample
+        })
+        .collect()
+}
+
+fn cycles_of(ns: u64, hz: u64) -> u64 {
+    u64::try_from(u128::from(ns) * u128::from(hz) / u128::from(SECOND)).unwrap()
+}
 
 /// A burst whose events arrive just before `second`.
 fn burst(second: u64, events: u64) -> Burst {
@@ -42,9 +62,10 @@ fn edges(samples: &[Sample], lifetime_ns: u64, builder: bool, initial: &str) -> 
         listings: &[],
     };
     let mut result = serde_json::json!({"verdict":initial});
-    Readings::new(samples, &totals)
+    Readings::new(&at_full_speed(samples), &totals)
         .unwrap()
-        .include_edges(&mut result, 0, 120 * SECOND, builder);
+        .include_edges(&mut result, 0, 120 * SECOND, builder)
+        .unwrap();
     result
 }
 
@@ -54,7 +75,7 @@ fn sample(second: u64, recorder_ns: u64, helper_ns: u64) -> Sample {
         end_ns: second * SECOND,
         recorder_ns,
         helper_ns,
-        cycles: 2 * recorder_ns + helper_ns,
+        cycles: 0,
         children: Children::Pending,
     }
 }
@@ -91,7 +112,7 @@ fn trial_of(
         workload: Workload::Full,
         listings,
     };
-    super::report(samples, 0, 330 * SECOND, &bursts, totals)
+    super::report(&at_full_speed(samples), 0, 330 * SECOND, &bursts, totals)
 }
 
 /// A listing under way at every cut from 60 to 100, which spans the first two bursts.
@@ -154,6 +175,110 @@ fn listing_read(tick: u64, pid: i32, hundredths: u64) -> ListingRead {
     }
 }
 
+/// The worst minute of two in which the recorder works `busy_ns` of every second on a core that
+/// turns at `hz`.
+fn steady_minute(busy_ns: u64, hz: u64) -> serde_json::Value {
+    steady(busy_ns, hz).unwrap()["rolling_minute"].take()
+}
+
+fn steady(busy_ns: u64, hz: u64) -> Result<serde_json::Value, String> {
+    let samples: Vec<_> = (0..=120)
+        .map(|tick| sample(tick, tick * busy_ns, 0))
+        .collect();
+    let totals = Totals {
+        lifetime_ns: 120 * busy_ns,
+        missing_queries: 0,
+        builder: false,
+        workload: Workload::Full,
+        listings: &[],
+    };
+    super::report(&at_clock(&samples, hz), 0, 120 * SECOND, &[], totals)
+}
+
+#[test]
+fn the_worst_minute_of_each_bound_is_the_one_with_the_most_cycles_in_it() {
+    // Goal: the minute the lower bound names may hold more time than the one the upper names.
+    // Method: in the first minute the recorder works 80 ms a second at half of full speed. In the
+    // second it works 35 ms at full speed beside a child's 10 ms, whose clock is unknown.
+    let samples: Vec<_> = (0..=120)
+        .map(|tick: u64| {
+            let [slow, fast] = [tick.min(60), tick.saturating_sub(60)];
+            Sample {
+                cycles: cycles_of(slow * 40_000_000 + fast * 35_000_000, FULL_SPEED_HZ),
+                children: Children::Reaped(fast * 10_000_000),
+                ..sample(tick, slow * 80_000_000 + fast * 35_000_000, 0)
+            }
+        })
+        .collect();
+    let totals = Totals {
+        lifetime_ns: 60 * (80_000_000 + 45_000_000),
+        missing_queries: 0,
+        builder: false,
+        workload: Workload::Full,
+        listings: &[],
+    };
+
+    let report = super::report(&samples, 0, 120 * SECOND, &[], totals).unwrap();
+
+    let minute = &report["rolling_minute"];
+    assert_eq!(minute["lower"]["from_ns"], 0);
+    assert_eq!(minute["lower"]["combined_ns"], 60 * 80_000_000_u64);
+    // An upper bound reaches back to the reading before its minute, which adds one slow second.
+    let recorder = 80_000_000 + 60 * 35_000_000_u64;
+    assert_eq!(minute["upper"]["recorder_ns"], recorder);
+    assert_eq!(minute["verdict"], "pass");
+}
+
+#[test]
+fn work_a_slow_core_takes_long_over_passes_where_it_fits_at_full_speed() {
+    // Goal: the limit counts work, so the cores macOS picks do not decide the verdict.
+    // Method: 80 ms a second at half of full speed is the work of 40 ms at full speed.
+    let minute = steady_minute(80_000_000, FULL_SPEED_HZ / 2);
+
+    assert_eq!(minute["verdict"], "pass");
+    assert_eq!(minute["lower"]["cpu_ppm"], 80_000);
+    assert_eq!(minute["lower"]["full_speed_ppm"], 40_000);
+}
+
+#[test]
+fn work_a_faster_core_is_quick_over_fails_where_it_does_not_fit_at_full_speed() {
+    // Goal: a core faster than the one the limit is stated in hides no work.
+    // Method: 48 ms a second at 1.1 times full speed is the work of 52.8 ms at full speed.
+    let minute = steady_minute(48_000_000, FULL_SPEED_HZ / 10 * 11);
+
+    assert_eq!(minute["verdict"], "fail");
+    assert_eq!(minute["lower"]["cpu_ppm"], 48_000);
+    assert_eq!(minute["lower"]["full_speed_ppm"], 52_800);
+}
+
+#[test]
+fn a_counter_that_misses_cycles_is_refused_instead_of_judged() {
+    // Goal: a Mac that gives no cycles, or part of them, never passes for its missing work.
+    // Method: count a clock just under the slowest any core of the chip turns at.
+    let refused = steady(10_000_000, 1_307_000_000).unwrap_err();
+
+    assert_eq!(
+        refused,
+        "macOS counted 1568400000 cycles where the slowest core turns 1569600000"
+    );
+}
+
+#[test]
+fn a_child_counts_as_run_on_the_slowest_core_at_least_and_the_fastest_at_most() {
+    // Goal: macOS gives a child's time and not its cycles, so the clock it ran at stays open.
+    // Method: place 100 ms of a child in the first burst, whose other processes take 20 ms.
+    let mut samples = trial_samples();
+    samples[67].children = Children::Reaped(0);
+    samples[68].children = Children::Reaped(100_000_000);
+
+    let result = trial(&samples, 6_700_000_000);
+
+    let burst = &result["bursts"][0]["arrival"];
+    assert_eq!(burst["lower"]["cycles"], 87_600_000 + 130_799_998);
+    assert_eq!(burst["upper"]["cycles"], 87_600_000 + 460_800_005);
+    assert_eq!(burst["verdict"], "inconclusive");
+}
+
 #[test]
 fn a_missing_traffic_query_prevents_a_pass_but_cannot_hide_an_overrun() {
     // Keep every cut and burst fixed. Lose one query, then add CPU at the first burst.
@@ -173,13 +298,13 @@ fn a_missing_traffic_query_prevents_a_pass_but_cannot_hide_an_overrun() {
 
 #[test]
 fn a_child_can_push_a_burst_over_budget_even_when_both_edges_pass() {
-    // Of the 60 ms that could fall in the first burst, only 40 ms are located.
+    // Of the 80 ms that could fall in the first burst, only 40 ms are located.
     let mut samples = trial_samples();
     for reading in &mut samples[68..] {
         reading.recorder_ns += 20_000_000;
     }
 
-    let result = trial(&samples, 6_640_000_000);
+    let result = trial(&samples, 6_660_000_000);
 
     assert_eq!(result["verdict"], "inconclusive");
     assert_eq!(result["bursts"][0]["verdict"], "inconclusive");
@@ -189,12 +314,12 @@ fn a_child_can_push_a_burst_over_budget_even_when_both_edges_pass() {
     );
     assert_eq!(
         result["bursts"][0]["arrival"]["upper"]["combined_ns"],
-        60_000_001
+        80_000_001
     );
 
     samples[67].children = Children::Reaped(0);
-    samples[68].children = Children::Reaped(20_000_000);
-    let located = trial(&samples, 6_640_000_000);
+    samples[68].children = Children::Reaped(40_000_000);
+    let located = trial(&samples, 6_660_000_000);
     assert_eq!(located["bursts"][0]["verdict"], "fail");
     assert_eq!(located["verdict"], "fail");
 }
@@ -209,7 +334,7 @@ fn an_unlocated_child_can_push_a_busy_interior_minute_over_budget() {
             recorder_ns: index * 200_000,
             helper_ns: index * 200_000,
             children: Children::Pending,
-            cycles: index * 1_000_000,
+            cycles: 0,
         })
         .collect();
     for reading in &mut samples {
@@ -217,7 +342,7 @@ fn an_unlocated_child_can_push_a_busy_interior_minute_over_budget() {
         reading.recorder_ns += elapsed * 28 / 1000;
     }
 
-    let result = trial(&samples, 8_420_000_000);
+    let result = trial(&samples, 8_700_000_000);
 
     assert_eq!(result["verdict"], "inconclusive");
     assert_eq!(
@@ -227,16 +352,16 @@ fn an_unlocated_child_can_push_a_busy_interior_minute_over_budget() {
     // A window between polls can include one extra 20 ms of steady activity.
     assert_eq!(
         result["rolling_minute"]["upper"]["combined_ns"],
-        3_020_400_001_u64
+        3_300_400_001_u64
     );
     assert_eq!(result["recovery_minute"]["verdict"], "pass");
 
     samples[250 * 50].children = Children::Reaped(0);
-    samples[251 * 50].children = Children::Reaped(140_000_000);
-    let located = trial(&samples, 8_420_000_000);
+    samples[251 * 50].children = Children::Reaped(420_000_000);
+    let located = trial(&samples, 8_700_000_000);
     assert_eq!(
         located["rolling_minute"]["lower"]["combined_ns"],
-        3_019_999_999_u64
+        3_299_999_999_u64
     );
     assert_eq!(located["rolling_minute"]["verdict"], "fail");
     assert_eq!(located["verdict"], "fail");
@@ -267,33 +392,37 @@ fn a_listing_between_bursts_and_shutdown_work_leave_a_clear_pass() {
         result["rolling_minute"]["lower"]["combined_ns"],
         1_339_999_999
     );
-    assert_eq!(result["shutdown_upper_ns"], 1_260_000_001);
+    // The live processes' 1.2 s at full speed, and the 60 ms at the fastest clock.
+    assert_eq!(
+        result["shutdown_upper_cycles"],
+        5_256_000_000_u64 + 276_480_005
+    );
 }
 
 #[test]
 fn the_live_listing_can_prove_failure_without_certifying_a_pass() {
-    // At 68 seconds the child has already used at least 40 ms. Its final
+    // At 68 seconds the child has already used at least 110 ms. Its final
     // 20 ms could fall on either side of the second burst.
     let mut samples = trial_samples();
     samples[67].children = Children::Reaped(0);
     samples[68].children = Children::Live {
         pid: LISTING,
         reaped: 0,
-        listed: 40_000_000,
+        listed: 110_000_000,
         resting: false,
     };
-    samples[98].children = Children::Reaped(60_000_000);
+    samples[98].children = Children::Reaped(130_000_000);
 
-    let result = trial(&samples, 6_660_000_000);
+    let result = trial(&samples, 6_730_000_000);
 
     assert_eq!(
         result["bursts"][0]["arrival"]["lower"]["other_children_ns"],
-        39_999_999
+        109_999_999
     );
     assert_eq!(result["bursts"][0]["verdict"], "fail");
     assert_eq!(
         result["bursts"][0]["arrival"]["upper"]["other_children_ns"],
-        60_000_001
+        130_000_001
     );
     assert_eq!(
         result["bursts"][1]["arrival"]["upper"]["other_children_ns"],
@@ -370,11 +499,11 @@ fn a_listing_that_worked_between_two_rests_keeps_its_cpu() {
 
 #[test]
 fn a_listing_that_worked_through_a_burst_fails_it() {
-    // It used 60 ms between a reading at the first cut and one just before the second. The
-    // rounding leaves 50 ms certain, on top of the 20 ms of the other two processes.
+    // It used 120 ms between a reading at the first cut and one just before the second. The
+    // rounding leaves 110 ms certain, on top of the 20 ms of the other two processes.
     let samples = listing_across_two_bursts(460_000_000);
     let lifetime = 6_600_000_000 + REAPED + 460_000_000;
-    let mut at_cut = listing_read(67, LISTING, 39);
+    let mut at_cut = listing_read(67, LISTING, 33);
     at_cut.start = 67 * SECOND;
     at_cut.end = 67 * SECOND;
 
@@ -387,7 +516,7 @@ fn a_listing_that_worked_through_a_burst_fails_it() {
     .unwrap();
 
     let burst = &result["bursts"][0];
-    assert_eq!(burst["arrival"]["lower"]["other_children_ns"], 49_999_999);
+    assert_eq!(burst["arrival"]["lower"]["other_children_ns"], 109_999_999);
     assert_eq!(burst["verdict"], "fail");
 }
 
@@ -592,17 +721,18 @@ fn a_listing_straddling_a_cut_can_belong_to_either_burst() {
 
 #[test]
 fn a_child_wholly_inside_a_burst_can_prove_failure() {
-    // A child only one microsecond over the remaining 30 ms proves failure.
+    // The other two processes leave 131.4 million cycles, which take a child 100.4588 ms at the
+    // slowest clock. One microsecond over that proves failure.
     let mut samples = trial_samples();
     samples[67].children = Children::Reaped(2_000_000);
-    samples[68].children = Children::Reaped(32_001_000);
+    samples[68].children = Children::Reaped(102_459_800);
 
-    let result = trial(&samples, 6_632_001_000);
+    let result = trial(&samples, 6_702_459_800);
 
     assert_eq!(result["verdict"], "fail");
     assert_eq!(
         result["bursts"][0]["arrival"]["lower"]["combined_ns"],
-        50_000_999
+        120_459_799
     );
     assert_eq!(
         result["bursts"][0]["arrival"]["upper"]["helper_ns"],
@@ -631,7 +761,7 @@ fn the_child_upper_bound_can_jump_just_after_a_noninstantaneous_cut() {
         listings: &[],
     };
 
-    let result = super::report(&samples, 0, 62 * SECOND, &[], totals).unwrap();
+    let result = super::report(&at_full_speed(&samples), 0, 62 * SECOND, &[], totals).unwrap();
 
     let upper = &result["rolling_minute"]["upper"];
     assert_eq!(upper["to_ns"], 61 * SECOND + 1);
@@ -653,6 +783,7 @@ fn a_builder_invalidates_child_cuts_even_when_none_show_growth() {
         listings: &[],
     };
 
+    let samples = at_full_speed(&samples);
     let result = super::report(&samples, 0, 330 * SECOND, &[burst(68, 100_000)], totals).unwrap();
 
     assert_eq!(result["child_cuts"], 0);
@@ -717,9 +848,9 @@ fn the_largest_possible_minute_can_start_between_observations() {
     assert_eq!(minute["verdict"], "inconclusive");
     assert_eq!(minute["upper"]["combined_ns"], 3 * SECOND + 1);
     assert_eq!(minute["lower"]["combined_ns"], 2 * SECOND);
-    assert_eq!(minute["lower"]["cycles_max"], 2 * SECOND);
+    assert_eq!(minute["lower"]["cycles_max"], 2 * FULL_SPEED_HZ);
     assert_eq!(minute["upper"]["cycles_min"], 0);
-    assert_eq!(minute["upper"]["cycles_max"], 4 * SECOND);
+    assert_eq!(minute["upper"]["cycles_max"], 3 * FULL_SPEED_HZ);
     assert_eq!(result["max_gap_ns"], 59 * SECOND);
 }
 
@@ -850,7 +981,7 @@ fn only_a_complete_run_with_recovery_can_pass() {
             recorder_ns: index * 600_000,
             helper_ns: index * 200_000,
             children: Children::Pending,
-            cycles: index * 2_000_000,
+            cycles: 0,
         })
         .collect();
     let bursts = super::TARGETS;
@@ -929,7 +1060,7 @@ fn the_marker_can_put_the_startup_minute_over_budget() {
         sample(120, 3_000_000_000, 0),
     ];
     let result = edges(&samples, 3_000_200_000, false, "pass");
-    assert_eq!(result["startup_upper_ns"], 3_000_100_001_u64);
+    assert_eq!(result["startup_upper_cycles"], 13_139_562_000_u64 + 921_605);
     assert_eq!(result["verdict"], "inconclusive");
 }
 
@@ -945,6 +1076,6 @@ fn a_late_poll_cannot_shorten_the_shutdown_minute() {
         sample(121, 3_010_000_000, 0),
     ];
     let result = edges(&samples, 3_010_000_000, false, "pass");
-    assert_eq!(result["shutdown_upper_ns"], 3_010_000_001_u64);
+    assert_eq!(result["shutdown_upper_cycles"], 13_183_800_000_u64 + 5);
     assert_eq!(result["verdict"], "inconclusive");
 }

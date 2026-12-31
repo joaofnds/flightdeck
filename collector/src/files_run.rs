@@ -62,7 +62,7 @@ const TICK_PERIOD_NS: u64 = 1_000_000_000;
 const PASS_PERIOD: Duration = Duration::from_secs(PASS_PERIOD_SECONDS);
 const STOP_LOOK: Duration = Duration::from_millis(200);
 /// The share of one core the builder may use, in millionths: about 120 ms in a minute, beside a
-/// recorder that may use 3 s with it.
+/// recorder that may use 3 s at full speed with it.
 const BUILD_CPU_PPM: u32 = 2_000;
 /// The share of one core the seals of a pass may use while they rest, in millionths. A minute's
 /// seal takes 22 to 74 ms of CPU, more than a second with a burst of new processes has left.

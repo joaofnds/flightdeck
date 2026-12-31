@@ -1066,18 +1066,20 @@ build is retried at the next two seals, then reported, dropped from the list, an
 it would have read.
 
 **A build rests, so that it adds little to any one minute.** The recording process and its builder
-share 3 s of CPU in any minute ([implementation-plan.md](implementation-plan.md#recording-cpu)), and
-an ordinary minute leaves a few tenths of a second of them, where an hour of this Mac takes the
-builder 1.5 s and a day 2.2 s at the cores' highest clock (*measured* on 2026-12-30). A build that
-ran at once would put the minute it fell in past the limit. The recording process therefore gives
-the builder a share of one core, 0.2% (`BUILD_CPU_PPM` in `collector/src/files_run.rs`), and after
-each 2 ms of CPU the builder rests until what it used is that share of the time since its last rest
+share 3 s of a core at full speed in any minute
+([implementation-plan.md](implementation-plan.md#recording-cpu)), and a busy minute leaves a few
+tenths of a second of them, where an hour of this Mac takes the builder 1.5 s and a day 2.2 s at the
+cores' highest clock (*measured* on 2026-12-30). A build that ran at once would put the minute it
+fell in past the limit. The recording process therefore gives the builder a share of one core, 0.2%
+(`BUILD_CPU_PPM` in `collector/src/files_run.rs`), and after each 2 ms of CPU the builder rests
+until what it used is that share of the time since its last rest
 (`recording_files/src/build_process/pace.rs`). It then adds about 120 ms to a minute, and an hour's
 file is ready 12 to 23 minutes after its build starts and a day's 18 to 33, sooner the higher the
-clock (*computed*). On a quiet Mac an hour's build took 23 minutes and added 137 ms at the most to
-a minute (*measured* on 2026-12-30). It never stops resting, whatever its hour holds, since the limit holds at any load. An
-hour whose build takes more than 7.2 s of CPU then takes more than an hour, so hours like it wait
-for their files for as long as the load lasts, and readers take them from their minute files.
+clock (*computed*). On a quiet Mac an hour's build took 23 minutes and added 137 ms at the most to a
+minute (*measured* on 2026-12-30). It never stops resting, whatever its hour holds, since the limit
+holds at any load. An hour whose build takes more than 7.2 s of CPU then takes more than an hour, so
+hours like it wait for their files for as long as the load lasts, and readers take them from their
+minute files.
 
 **Seals go on while a build runs.** Each pass asks whether the builder has exited and puts its file
 in place where it has. It starts a build only once it has made its deletions, since a builder opens
