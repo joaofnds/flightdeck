@@ -674,8 +674,6 @@ things follow, the last two by inference:
      the mean of both, since the two points stood so close that the line between them was a
      needle. The rows of cores and of states keep the same least width.
 
-   Still open: the owner judges the line on the release build before the work is called done.
-
 2. **Follow the slope through a climb.** Levelling off at every reading makes steady changes
    look like steps. [The line renderer](../desktop/src/charts_trace.rs) uses the harmonic mean
    of adjacent slopes at a point and a horizontal tangent at a reversal. Each bend stays between
