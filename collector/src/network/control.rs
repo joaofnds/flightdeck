@@ -377,16 +377,15 @@ mod tests {
     fn a_lost_query_costs_one_tick_and_a_second_one_soon_after_a_minute() {
         // Goal: one burst of closed sockets does not cost a minute of readings, and a source that
         // keeps failing is not subscribed to at every tick.
-        // Method: break the subscription at two ticks in a row, and read until one is open again.
+        // Method: lose a query at two ticks in a row, and find the tick of the next one.
         let mut network = Network::new();
-        network.control = Some(broken());
-        network.read(5);
+        lose_query(&mut network, 5);
+        lose_query(&mut network, 6);
 
         network.control = Some(broken());
-        network.read(6);
         let again = (7..=130).find(|&tick| {
             network.read(tick);
-            Network::completed_at(Some(&network), tick)
+            network.control.is_none()
         });
 
         assert_eq!(again, Some(66));
@@ -395,16 +394,23 @@ mod tests {
     #[test]
     fn a_query_lost_long_after_another_costs_one_tick() {
         // Goal: a loss counts against the source only for a while.
-        // Method: break the subscription at two ticks a minute apart, and read at the next.
+        // Method: lose a query at two ticks a minute apart, and send one at the next.
         let mut network = Network::new();
-        for tick in [5, 65] {
-            network.control = Some(broken());
-            network.read(tick);
-        }
+        lose_query(&mut network, 5);
+        lose_query(&mut network, 65);
 
+        network.control = Some(broken());
         network.read(66);
 
-        assert!(Network::completed_at(Some(&network), 66));
+        assert!(network.control.is_none());
+    }
+
+    /// Send a query on a broken subscription, which the failure closes. A tick still waiting to
+    /// try again sends none and leaves it open.
+    fn lose_query(network: &mut Network, tick: u64) {
+        network.control = Some(broken());
+        network.read(tick);
+        assert!(network.control.is_none());
     }
 
     fn packet(provider: u32) -> Vec<u8> {
