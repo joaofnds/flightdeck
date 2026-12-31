@@ -20,8 +20,9 @@ pub const PROCESSES_MAX: usize = 12_000;
 
 const MINUTE: u64 = 60 * NANOSECONDS_PER_SECOND;
 
-/// Inclusive bounds from the first scan through the last identity check.
-/// The process was observed somewhere inside them, not throughout the interval.
+/// Inclusive bounds from the sample, or the first scan where the last one ended or the session
+/// began after the sample, through the last identity check. The process was observed somewhere
+/// inside them, not throughout the interval.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Interval {
     pub first_ns: u64,

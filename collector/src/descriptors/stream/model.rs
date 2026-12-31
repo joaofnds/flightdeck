@@ -2,7 +2,6 @@
 //! identities exist only in the archive. Every lookup still names a real child.
 use super::{NonZeroU64, ProcessIdentity, Samples, io};
 use crate::benchmark::{FIRST, TICKS_MAX};
-use crate::descriptors::{Failure, calls};
 use crate::processes::PID_MAX;
 use crate::u64_from_usize;
 use recording_files::directory::Directory;
@@ -15,7 +14,7 @@ pub const MODEL_COUNT: usize = 915;
 pub const MODEL_ROTATION: usize = 14;
 const MODEL_ID: u64 = 1 << 59;
 /// Ten modeled processes in a row call the kernel at every tick, and the next ten never do.
-const MODEL_BUSY_RUN: u64 = 10;
+const MODEL_BUSY_RUN: usize = 10;
 const _: () = assert!(MODEL_ROTATION > 0 && MODEL_ROTATION < MODEL_COUNT);
 const _: () = assert!(MODEL_COUNT < PROCESSES_MAX);
 
@@ -29,6 +28,17 @@ fn first_free(pids: &(impl Iterator<Item = i32> + Clone)) -> Option<i32> {
                 .clone()
                 .any(|pid| (first..first + width).contains(&pid))
         })
+}
+
+/// The holder sleeps, and no count of its own could stand for 915 processes, so half of them have
+/// the count of a busy process.
+fn modeled_calls(tick: u64, index: usize) -> i32 {
+    let busy = (index / MODEL_BUSY_RUN).is_multiple_of(2); // Floors to the run it is in.
+    if busy {
+        i32::try_from(tick).unwrap_or_else(|_| unreachable!())
+    } else {
+        0
+    }
 }
 
 /// At each tick after the first replace fourteen consecutive lifetimes,
@@ -51,8 +61,8 @@ impl Samples {
     /// Require the holder in this very sample. Never carry it over an exit
     /// or use the PID of a replacement to fill a missing observation.
     pub fn model(&mut self, holder: NonZeroU64) -> io::Result<()> {
-        let rows = &mut self.rows;
-        if self.last > u64::from(u32::MAX)
+        let Self { rows, calls, .. } = self;
+        if self.last > u64::from(i32::MAX.cast_unsigned())
             || rows.len() > PROCESSES_MAX - MODEL_COUNT
             || rows.iter().any(|row| row.unique_id >= MODEL_ID)
         {
@@ -67,25 +77,14 @@ impl Samples {
         let end = rows.len();
         rows.resize(end + MODEL_COUNT, target);
         rows.copy_within(start..end, start + MODEL_COUNT);
-        for (index, row) in rows[start..start + MODEL_COUNT].iter_mut().enumerate() {
-            *row = modeled_identity(self.last, index, first);
+        calls.resize(end + MODEL_COUNT, 0);
+        calls.copy_within(start..end, start + MODEL_COUNT);
+        for index in 0..MODEL_COUNT {
+            rows[start + index] = modeled_identity(self.last, index, first);
+            calls[start + index] = modeled_calls(self.last, index);
         }
         self.holder = Some(target);
         Ok(())
-    }
-
-    /// The holder sleeps, and no count of its own could stand for 915 processes. Read it for its
-    /// cost, then give each modeled process the count of a busy or a quiet one.
-    pub(in crate::descriptors) fn calls(&self, identity: &ProcessIdentity) -> Result<i32, Failure> {
-        let count = calls::read(self.target(identity).pid)?;
-        let Some(modeled) = identity.unique_id.checked_sub(MODEL_ID) else {
-            return Ok(count);
-        };
-
-        let index = modeled % u64_from_usize(MODEL_COUNT);
-        let busy = (index / MODEL_BUSY_RUN).is_multiple_of(2); // Floors to the run it is in.
-        let ticks = i32::try_from(self.last).map_err(|_| Failure::Unreadable)?;
-        Ok(if busy { ticks } else { 0 })
     }
 
     pub(in crate::descriptors) fn target(&self, identity: &ProcessIdentity) -> ProcessIdentity {

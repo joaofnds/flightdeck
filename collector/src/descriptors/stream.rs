@@ -1,6 +1,8 @@
 //! Private socket between the recorder and its same-build scanner.
-//! Only appended times and lifetimes cross it. Paths and sockets stay in the helper.
-use super::{AppendPosition, ProcessIdentity, Second, selection::Selection};
+//! Only appended times, lifetimes and each process's count of Unix system calls cross it. Paths and
+//! sockets stay in the helper.
+use super::{AppendPosition, Failure, ProcessIdentity, Second, selection::Selection};
+use crate::processes::Process;
 use recording_files::bounds::SECOND_PROCESSES_MAX;
 use recording_files::second::Tick;
 use std::io::{self, Read, Write};
@@ -86,6 +88,9 @@ pub struct Encoder {
 const COUNT_AT: usize = 28;
 const HEADER_BYTES: usize = 49;
 const IDENTITY_BYTES: usize = 24;
+const PROCESS_BYTES: usize = IDENTITY_BYTES + size_of::<i32>();
+/// Stands in a sample for a count the recorder has not read. The kernel's own never falls below 0.
+const CALLS_UNREAD: i32 = -1;
 
 impl Encoder {
     #[must_use]
@@ -98,13 +103,15 @@ impl Encoder {
 
     #[must_use]
     pub fn buffer() -> Vec<u8> {
-        Vec::with_capacity(HEADER_BYTES + IDENTITY_BYTES * SECOND_PROCESSES_MAX)
+        Vec::with_capacity(HEADER_BYTES + PROCESS_BYTES * SECOND_PROCESSES_MAX)
     }
 
+    /// `readings` are those of the sweep that found the processes of `second`, in order of pid.
     pub fn encode(
         &mut self,
         position: AppendPosition,
         second: &Second,
+        readings: &[Process],
         bytes: &mut Vec<u8>,
     ) -> io::Result<()> {
         let place = self
@@ -127,11 +134,18 @@ impl Encoder {
         bytes.extend_from_slice(&second.tick.elapsed_ns.unwrap_or(0).to_le_bytes());
         bytes.push(second.tick.sources);
         assert_eq!(bytes.len(), HEADER_BYTES);
+        let mut readings = readings.iter().peekable();
         for row in rows {
+            while readings.next_if(|reading| reading.pid < row.pid).is_some() {}
+            let calls = readings
+                .next_if(|reading| reading.pid == row.pid)
+                .map_or(CALLS_UNREAD, |reading| reading.task.unix_syscalls);
+
             bytes.extend_from_slice(&row.pid.to_le_bytes());
             bytes.extend_from_slice(&row.pid_version.to_le_bytes());
             bytes.extend_from_slice(&row.unique_id.to_le_bytes());
             bytes.extend_from_slice(&row.start_awake_ns.to_le_bytes());
+            bytes.extend_from_slice(&calls.to_le_bytes());
         }
         Ok(())
     }
@@ -146,17 +160,17 @@ pub fn restrict(
     let mut field = bytes.get(COUNT_AT..).ok_or(io::ErrorKind::InvalidData)?;
     let count = u32::from_le_bytes(read(&mut field)?);
     if crate::usize_from_u32(count) > SECOND_PROCESSES_MAX
-        || bytes.len() != HEADER_BYTES + IDENTITY_BYTES * crate::usize_from_u32(count)
+        || bytes.len() != HEADER_BYTES + PROCESS_BYTES * crate::usize_from_u32(count)
     {
         return Err(io::ErrorKind::InvalidData.into());
     }
     let mut end = HEADER_BYTES;
     let mut kept = 0_u32;
-    for offset in (HEADER_BYTES..bytes.len()).step_by(IDENTITY_BYTES) {
+    for offset in (HEADER_BYTES..bytes.len()).step_by(PROCESS_BYTES) {
         let row = identity(&mut &bytes[offset..offset + IDENTITY_BYTES])?;
         if keep(&row) {
-            bytes.copy_within(offset..offset + IDENTITY_BYTES, end);
-            end += IDENTITY_BYTES;
+            bytes.copy_within(offset..offset + PROCESS_BYTES, end);
+            end += PROCESS_BYTES;
             kept += 1;
         }
     }
@@ -177,6 +191,8 @@ fn identity(input: &mut impl Read) -> io::Result<ProcessIdentity> {
 /// A zero tick explicitly closes the stream. EOF anywhere else is a failed handoff.
 pub struct Samples {
     rows: Vec<ProcessIdentity>,
+    /// The Unix system calls each of `rows` had made when the recorder swept it, in their order.
+    calls: Vec<i32>,
     last: u64,
     #[cfg(feature = "incident-probe")]
     holder: Option<ProcessIdentity>,
@@ -187,6 +203,7 @@ impl Samples {
     pub fn empty() -> Self {
         Self {
             rows: Vec::with_capacity(SECOND_PROCESSES_MAX),
+            calls: Vec::with_capacity(SECOND_PROCESSES_MAX),
             last: 0,
             #[cfg(feature = "incident-probe")]
             holder: None,
@@ -195,6 +212,7 @@ impl Samples {
 
     pub fn read(&mut self, input: &mut impl Read) -> io::Result<Option<(Tick, u32)>> {
         self.rows.clear();
+        self.calls.clear();
         #[cfg(feature = "incident-probe")]
         {
             self.holder = None;
@@ -221,6 +239,7 @@ impl Samples {
             }
             previous = row.pid;
             self.rows.push(row);
+            self.calls.push(i32::from_le_bytes(read(input)?));
         }
         self.last = tick;
         Ok(Some((
@@ -239,5 +258,15 @@ impl Samples {
     #[must_use]
     pub fn rows(&self) -> &[ProcessIdentity] {
         &self.rows
+    }
+
+    /// The Unix system calls the process of `pid` had made at this sample's sweep.
+    pub(super) fn calls(&self, pid: i32) -> Result<i32, Failure> {
+        assert_eq!(self.rows.len(), self.calls.len());
+
+        match self.rows.binary_search_by_key(&pid, |row| row.pid) {
+            Ok(row) if self.calls[row] >= 0 => Ok(self.calls[row]),
+            Ok(_) | Err(_) => Err(Failure::Unreadable),
+        }
     }
 }

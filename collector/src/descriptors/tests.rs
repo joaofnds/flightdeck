@@ -66,6 +66,35 @@ fn sample_enrolled(
     )
 }
 
+/// A sweep's reading of `pid` that found it had made this many Unix system calls.
+#[cfg(feature = "process-history")]
+fn counted(pid: i32, unix_syscalls: i32) -> crate::processes::Process {
+    let timebase = Timebase::read().unwrap();
+    let own = crate::processes::own_pid().unwrap();
+    let mut reading = crate::processes::read(timebase, own).unwrap().unwrap();
+    reading.pid = pid;
+    reading.task.unix_syscalls = unix_syscalls;
+    reading
+}
+
+/// Has the scanner read an appended sample as it leaves the recorder's socket.
+#[cfg(feature = "process-history")]
+fn handoff<const N: usize>(
+    scans: &mut PendingScans<N>,
+    position: AppendPosition,
+    sample: &Second,
+    readings: &[crate::processes::Process],
+) {
+    use stream::{Encoder, Samples};
+    let mut bytes = Encoder::buffer();
+    Encoder::new(position.boot, None)
+        .encode(position, sample, readings, &mut bytes)
+        .unwrap();
+    let mut samples = Samples::empty();
+    let (tick, part) = samples.read(&mut bytes.as_slice()).unwrap().unwrap();
+    scans.scan_appended(&tick, part, &samples).unwrap();
+}
+
 #[test]
 fn a_live_sibling_in_the_same_tick_cannot_inherit_a_childs_grant() {
     // Both children pass the OS ownership check. Only one was enrolled.

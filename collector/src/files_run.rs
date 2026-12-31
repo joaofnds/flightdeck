@@ -791,7 +791,8 @@ impl Acquisition {
             fill.locate(position);
             #[cfg(feature = "process-history")]
             if let Some(scans) = &mut self.descriptors {
-                scans.confirm(position, second, &collector.identities);
+                let readings = &collector.processes.readings;
+                scans.confirm(position, second, readings, &collector.identities);
             }
             let reclaim = position.part.is_some() && *part_last != position.part;
             if let (Some(writer), Some(prepared)) = (&mut self.events, prepared) {

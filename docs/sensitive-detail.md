@@ -209,9 +209,15 @@ for a failed verification.
 
 A process that made no Unix system call since its last scan keeps the file rows
 of that scan, [at most ten seconds old](recording-research.md#open-files-without-root).
-It keeps them across a missed tick too, since the count of its calls is read after the gap
-and speaks for all of it. The missed tick itself stays a gap. Its sockets are read at every
-tick, since a peer can change them.
+The recorder reads the count of those calls for its CPU readings and sends it with each
+process of the sample, so the scan asks macOS for none. A scan's interval begins at its
+sample, since files that stand do so as of that count. A sample taken before the last scan
+ended, as after a late tick, or before the scanner's session began has every process's files
+read and its interval begin at its own scan, since the count misses the calls made meanwhile
+and no two scans in the archive overlap. A process whose count could not be read has its
+files read too. Files stand across a missed tick, since the count after the gap speaks for
+all of it. The missed tick itself stays a gap. The scanner reads every process's sockets at
+every tick, since a peer can change them.
 
 The scanner lists up to 8,192 descriptors per process and checks one more for
 overflow. It counts unsupported kinds, missed reads and refusals separately.

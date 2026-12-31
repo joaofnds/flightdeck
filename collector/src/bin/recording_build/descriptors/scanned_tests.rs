@@ -90,7 +90,7 @@ impl Recording {
         });
         let mut bytes = Encoder::buffer();
         Encoder::new(now.boot, None)
-            .encode(position(second.tick.tick), &second, &mut bytes)
+            .encode(position(second.tick.tick), &second, &[], &mut bytes)
             .unwrap();
         let mut samples = Samples::empty();
         let (tick, part) = samples.read(&mut bytes.as_slice()).unwrap().unwrap();

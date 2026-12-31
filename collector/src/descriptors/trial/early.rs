@@ -2,6 +2,7 @@
 //! The acquisition thread owns these slots in the order of the ordinary sample queue.
 
 use super::{AppendPosition, Choices, History, Scope, Second, Snapshot, Source, Trial};
+use crate::clock::Timebase;
 use crate::descriptors::{
     BYTES, Control, Failure, Gap, Lifetime, Pending, TARGETS, calls, calls::Calls, erase,
     native::Verifier, place_of,
@@ -21,6 +22,9 @@ pub struct PendingScans<const N: usize> {
     run: [u8; 16],
     free: Vec<Slot>,
     waiting: VecDeque<Slot>,
+    /// When the last scan of an appended sample ended.
+    #[cfg(feature = "process-history")]
+    scanned_ns: u64,
 }
 
 struct Slot {
@@ -87,13 +91,8 @@ impl Slot {
             };
             let row = history.scan(target(&identity), sampled, lists, standing, |process| {
                 verifier.verify(&process)?;
-                if check_start {
-                    check_start = false;
-                    if crate::descriptors::start_time(timebase, process.pid)?
-                        != process.start_awake_ns
-                    {
-                        return Err(Failure::Changed);
-                    }
+                if std::mem::take(&mut check_start) {
+                    observe_start(timebase, &process)?;
                 }
                 Ok(())
             });
@@ -107,6 +106,16 @@ impl Slot {
             }
         }
         verifier.finish()
+    }
+
+    /// Has the interval of each row begin at its sample, since files that stand do so as of the
+    /// recorder's count of calls, read before the scan.
+    #[cfg(feature = "process-history")]
+    fn begin_at_sample(&mut self) {
+        for row in &mut self.rows {
+            assert!(row.interval.first_ns >= row.sampled_ns);
+            row.interval.first_ns = row.sampled_ns;
+        }
     }
 
     fn exchange(&mut self, history: &mut History) {
@@ -139,6 +148,14 @@ impl Slot {
             span.count = 0;
             span.gap = Some(reason);
         }
+    }
+}
+
+fn observe_start(timebase: Timebase, process: &ProcessIdentity) -> Result<(), Failure> {
+    if crate::descriptors::start_time(timebase, process.pid)? == process.start_awake_ns {
+        Ok(())
+    } else {
+        Err(Failure::Changed)
     }
 }
 
@@ -222,6 +239,8 @@ impl<const N: usize> PendingScans<N> {
             run: run.run,
             free: (0..count).map(|_| Slot::new(enabled, capacity)).collect(),
             waiting: VecDeque::with_capacity(count),
+            #[cfg(feature = "process-history")]
+            scanned_ns: 0,
         })
     }
 
@@ -409,39 +428,41 @@ impl<const N: usize> PendingScans<N> {
         // A withdrawal can restart the scanner with a sample still in transit.
         // Check the grants at the tick. Keep the per-process deadline in
         // History::scan so a late tick replaces the last scan with an empty one.
-        if history.began.is_none()
-            || self
-                .trial
-                .stores
-                .iter()
-                .any(|writer| tick.continuous_ns < writer.granted_ns)
-        {
+        let mut writers = self.trial.stores.iter();
+        let granted = writers.all(|writer| writer.granted_ns <= tick.continuous_ns);
+        let (Some(began), true) = (history.began, granted) else {
             return Ok(());
-        }
+        };
+
+        // A tick after a late one can be sampled before the scan of the late one ends. Its counts
+        // then miss the calls made since, and the archive takes no two scans that overlap.
+        let sampled_ns = tick.continuous_ns;
+        let counted_since = sampled_ns > self.scanned_ns.max(began);
         let mut slot = self.free.pop().ok_or(io::ErrorKind::WouldBlock)?;
-        let rows = &mut history.selection.processes;
-        rows.clear();
-        rows.extend_from_slice(samples.rows());
-        if let Some(only) = self.only {
-            rows.retain(|row| row.unique_id == only.get());
-        }
+        let selected =
+            |row: &&ProcessIdentity| self.only.is_none_or(|id| id.get() == row.unique_id);
+        let appended = samples.rows().iter().filter(selected);
+        history.selection.processes.clear();
+        history.selection.processes.extend(appended);
         slot.exchange(history);
         #[cfg(feature = "incident-probe")]
         let target = |identity: &ProcessIdentity| samples.target(identity);
-        #[cfg(feature = "incident-probe")]
-        let count = |identity: &ProcessIdentity| samples.calls(identity);
         #[cfg(not(feature = "incident-probe"))]
-        let (target, count) = (
-            |identity: &ProcessIdentity| *identity,
-            |identity: &ProcessIdentity| calls::read(identity.pid),
-        );
-        let result = slot.observe(
-            history,
-            tick.continuous_ns,
-            &self.trial.scope,
-            target,
-            count,
-        );
+        let target = |identity: &ProcessIdentity| *identity;
+        let count = |identity: &ProcessIdentity| {
+            if counted_since {
+                samples.calls(identity.pid)
+            } else {
+                Err(Failure::Unreadable)
+            }
+        };
+        let result = slot.observe(history, sampled_ns, &self.trial.scope, target, count);
+        if counted_since {
+            slot.begin_at_sample();
+        }
+        for row in &slot.rows {
+            self.scanned_ns = self.scanned_ns.max(row.interval.last_ns);
+        }
         slot.exchange(history);
         if result.is_ok() && history.now().is_some() {
             self.offer(

@@ -5,6 +5,7 @@ use collector::descriptors::stream::{Encoder, Start};
 use collector::descriptors::{Source, stream::EXIT_SOCKET};
 use collector::diagnostics;
 use collector::identity::IdentityObservation;
+use collector::processes::Process;
 use collector::programs::{Parent, sweep::Sweep};
 use recording_files::directory::Directory;
 #[cfg(feature = "incident-probe")]
@@ -473,10 +474,16 @@ impl Capture {
 
     // A private worker failure must never interrupt the ordinary event journal.
     // Report the trial failure only after both writers have drained.
-    pub(super) fn confirm(&mut self, position: AppendPosition, second: &Second, sweep: &Sweep) {
+    pub(super) fn confirm(
+        &mut self,
+        position: AppendPosition,
+        second: &Second,
+        readings: &[Process],
+        sweep: &Sweep,
+    ) {
         if !self.failed
             && position.part.is_some()
-            && let Err(error) = self.offer(position, second, sweep)
+            && let Err(error) = self.offer(position, second, readings, sweep)
         {
             self.failed = true;
             diagnostics::error(format_args!(
@@ -489,6 +496,7 @@ impl Capture {
         &mut self,
         position: AppendPosition,
         second: &Second,
+        readings: &[Process],
         sweep: &Sweep,
     ) -> io::Result<()> {
         let mut bytes = match self.free.try_recv() {
@@ -503,7 +511,8 @@ impl Capture {
             }
             Err(TryRecvError::Disconnected) => return Err(io::ErrorKind::BrokenPipe.into()),
         };
-        self.encoder.encode(position, second, &mut bytes)?;
+        self.encoder
+            .encode(position, second, readings, &mut bytes)?;
         if let Some((parent, recorder)) = self.family {
             collector::descriptors::stream::restrict(
                 &mut bytes,

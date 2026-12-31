@@ -160,7 +160,7 @@ impl Hold {
         &self,
         child: &Recorded,
         pairs: usize,
-        earliest_scan_ns: u64,
+        scanned_after_ns: u64,
     ) -> Result<Value, String> {
         let mut pages = super::trial_checked(child, self.second, pairs)?;
         let (sampled, scan) = pages
@@ -174,8 +174,8 @@ impl Hold {
             .ok_or("missing shared file and socket scan interval")?;
         if !(self.ready_ns <= sampled
             && sampled <= scan.first_ns
-            && earliest_scan_ns <= scan.first_ns
             && scan.first_ns <= scan.last_ns
+            && scanned_after_ns < scan.last_ns
             && scan.last_ns <= self.until_ns)
         {
             return Err("sample or scan outside the child's confirmed hold".into());
