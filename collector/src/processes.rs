@@ -268,7 +268,6 @@ unsafe extern "C" {
         buffer_size: c_int,
     ) -> c_int;
     fn proc_pid_rusage(pid: c_int, flavor: c_int, buffer: *mut c_void) -> c_int;
-    fn kill(pid: c_int, signal: c_int) -> c_int;
 }
 
 /// Returns how many entries a list takes to hold one for every process macOS runs at once,
@@ -668,36 +667,6 @@ fn read_usage_returned(returned: c_int, error: io::Error) -> io::Result<Result<(
         } else {
             Err(io::ErrorKind::InvalidData.into())
         }
-    }
-}
-
-/// Returns whether a process holds `pid`, one running or one that exited and that its parent
-/// has not reaped yet, which `is_alive` reports as gone. Asking with signal 0 sends no signal.
-pub fn pid_held(pid: i32) -> io::Result<bool> {
-    assert!(pid > 0);
-    assert!(pid <= PID_MAX);
-
-    // SAFETY: signal 0 only checks that the pid names a process the call could signal.
-    let returned = unsafe { kill(pid, 0) };
-    pid_held_of(returned, io::Error::last_os_error())
-}
-
-/// Reads what `kill` with signal 0 `returned`, and the `error` it set where it failed: a pid
-/// another user's process holds refuses the signal and is held, and one no process holds is
-/// gone.
-fn pid_held_of(returned: c_int, error: io::Error) -> io::Result<bool> {
-    if returned == 0 {
-        return Ok(true);
-    }
-    if returned != -1 {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "kill returned neither 0 nor -1",
-        ));
-    }
-    match unreadable_of(error)? {
-        Unreadable::Refused => Ok(true),
-        Unreadable::Gone => Ok(false),
     }
 }
 
@@ -1277,41 +1246,6 @@ mod tests {
         let returned = read_usage_returned(-1, io::Error::from_raw_os_error(EINVAL));
 
         assert_eq!(Some(EINVAL), returned.unwrap_err().raw_os_error());
-    }
-
-    #[test]
-    fn finds_a_pid_held_where_the_signal_check_succeeds() {
-        // Goal: a pid kill with signal 0 may signal is held by a process.
-        // Method: read a check that returned 0.
-        assert!(pid_held_of(0, io::Error::from_raw_os_error(0)).unwrap());
-    }
-
-    #[test]
-    fn finds_a_pid_another_user_s_process_holds_held() {
-        // Goal: a pid whose process refuses this user's signal is held, so a walk counts a
-        // root-owned process as one and does not stop at it as at an empty pid.
-        // Method: read a check that failed with EPERM, then ask about launchd, which is root's.
-        let refused = pid_held_of(-1, io::Error::from_raw_os_error(EPERM));
-
-        assert!(refused.unwrap());
-        assert!(pid_held(1).unwrap());
-    }
-
-    #[test]
-    fn finds_a_pid_no_process_holds_empty() {
-        // Goal: a pid kill reports no process for is empty.
-        // Method: read a check that failed with ESRCH.
-        assert!(!pid_held_of(-1, io::Error::from_raw_os_error(ESRCH)).unwrap());
-    }
-
-    #[test]
-    fn refuses_a_signal_check_that_returned_neither_success_nor_failure() {
-        // Goal: kill returns 0 or -1, so any other value is an error rather than a reading taken
-        // from whatever errno an earlier call left.
-        // Method: read a check that returned 5 with ESRCH left in errno.
-        let returned = pid_held_of(5, io::Error::from_raw_os_error(ESRCH));
-
-        assert_eq!(io::ErrorKind::InvalidData, returned.unwrap_err().kind());
     }
 
     #[test]

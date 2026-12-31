@@ -2,21 +2,22 @@ use std::cell::Cell;
 
 use crate::identity::ProcessCreation;
 
-use super::acquisition::{ReadCalls, acquire_using};
+use super::acquisition::{ReadCalls, acquire_seen_using, acquire_using};
 use super::readiness::acquire_readiness_result;
 use super::readiness_tests::{release, releases, reset_releases};
-use super::{Acquisition, CreationError, Parent, PathError, Readiness, ReadinessError};
+use super::{Acquisition, CreationError, Parent, PathError, Readiness, ReadinessError, Sighting};
 
-struct Calls<'log> {
-    creations: [Result<ProcessCreation, CreationError>; 2],
-    parents: [Option<Parent>; 2],
+struct Calls<'log, const READS: usize> {
+    creations: [Result<ProcessCreation, CreationError>; READS],
+    parents: [Option<Parent>; READS],
     creation_index: usize,
+    include_exited: bool,
     gate_status: i32,
     path: Result<usize, PathError>,
     log: &'log Cell<u32>,
 }
 
-impl ReadCalls for Calls<'_> {
+impl<const READS: usize> ReadCalls for Calls<'_, READS> {
     fn creation(
         &mut self,
         pid: i32,
@@ -24,7 +25,7 @@ impl ReadCalls for Calls<'_> {
         output: &mut Result<ProcessCreation, CreationError>,
     ) -> Option<Parent> {
         assert_eq!(pid, 42);
-        assert!(include_exited);
+        assert_eq!(self.include_exited, include_exited);
         self.log.set(self.log.get() * 10 + 1);
         *output = self.creations[self.creation_index];
         let parent = self.parents[self.creation_index];
@@ -76,6 +77,7 @@ fn keeps_the_child_creation_across_a_parent_change() {
             }),
         ],
         creation_index: 0,
+        include_exited: true,
         gate_status: 0,
         path: Ok(3),
         log: &log,
@@ -112,6 +114,7 @@ fn rejects_a_changed_unique_id_after_the_path_read() {
         ],
         parents: [Some(PARENT); 2],
         creation_index: 0,
+        include_exited: true,
         gate_status: 0,
         path: Ok(3),
         log: &log,
@@ -140,6 +143,96 @@ fn rejects_a_changed_unique_id_after_the_path_read() {
     assert_eq!(1, releases());
 }
 
+/// Acquires pid 42, seen earlier as `CREATION`, where its next identity reads give `creations`.
+/// Lists the calls made too, a digit each: 1 an identity, 2 the task, 3 the numbers and 4 the path.
+fn acquire_seen<const READS: usize>(
+    creations: [Result<ProcessCreation, CreationError>; READS],
+) -> (Acquisition, u32) {
+    let log = Cell::new(0);
+    let mut calls = Calls {
+        creations,
+        parents: [Some(PARENT); READS],
+        creation_index: 0,
+        include_exited: false,
+        gate_status: 0,
+        path: Ok(3),
+        log: &log,
+    };
+    let mut output = Acquisition::EMPTY;
+    let seen = Sighting {
+        creation: CREATION,
+        parent: Some(PARENT),
+    };
+
+    acquire_seen_using(&mut calls, 42, seen, &mut [0; 4096], &mut output, |_| {
+        log.set(log.get() * 10 + 3);
+    });
+
+    (output, log.get())
+}
+
+#[test]
+fn a_process_seen_earlier_needs_one_identity_read() {
+    // Goal: the read that found a process also opens the bracket around its path.
+    // Method: hand over that read, and list the calls made after it.
+    let (output, calls) = acquire_seen([Ok(CREATION)]);
+
+    assert_eq!(2341, calls);
+    assert!(output.candidate);
+    assert_eq!(Ok(CREATION), output.creation_before);
+    assert_eq!(Some(PARENT), output.parent);
+}
+
+#[test]
+fn a_process_gone_since_it_was_seen_is_not_looked_for_again() {
+    // Goal: a process that exited in between gives no path, and one failed read tells so.
+    // Method: have the identity after the path say the pid is free.
+    let gone = Err(CreationError::Gone(3));
+
+    let (output, calls) = acquire_seen([gone]);
+
+    assert_eq!(2341, calls);
+    assert!(!output.candidate);
+    assert_eq!(gone, output.creation_after);
+    assert_eq!(None, output.parent);
+}
+
+#[test]
+fn a_program_run_since_the_process_was_seen_is_read_afresh() {
+    // Goal: a process that ran another program in between is named by the new one.
+    // Method: have every identity after the first read hold a newer PID version, and list the
+    // calls: a whole attempt follows the one that began with the earlier read.
+    let newer = ProcessCreation {
+        pid_version: 10,
+        ..CREATION
+    };
+
+    let (output, calls) = acquire_seen([Ok(newer); 3]);
+
+    assert_eq!(234_112_341, calls);
+    assert!(output.candidate);
+    assert_eq!(Ok(newer), output.creation_before);
+    assert_eq!(Ok(newer), output.creation_after);
+}
+
+#[test]
+fn a_process_that_took_the_pid_since_it_was_seen_is_read_afresh() {
+    // Goal: a process never gets the identity of the one that had its pid before.
+    // Method: have every identity after the first read name another process, whose PID version
+    // happens to be the same, and list the calls.
+    let other = ProcessCreation {
+        unique_id: CREATION.unique_id + 1,
+        ..CREATION
+    };
+
+    let (output, calls) = acquire_seen([Ok(other); 3]);
+
+    assert_eq!(234_112_341, calls);
+    assert!(output.candidate);
+    assert_eq!(Ok(other), output.creation_before);
+    assert_eq!(Ok(other), output.creation_after);
+}
+
 macro_rules! attempts {
     ($($name:ident, $before:expr, $after:expr, $gate:expr, $path:expr,
         $candidate:expr, $sequence:expr, $expected_path:expr;)*) => {$(
@@ -150,6 +243,7 @@ macro_rules! attempts {
             reset_releases();
             let log = Cell::new(0);
             let mut calls = Calls { creations: [$before, $after], creation_index: 0,
+        include_exited: true,
                 parents: [None; 2],
                 gate_status: $gate, path: $path, log: &log };
             let mut scratch = [0; 4096];
@@ -196,6 +290,7 @@ fn a_missing_first_identity_leaves_only_the_independent_read() {
         creations: [Err(CreationError::Gone(3)), Ok(CREATION)],
         parents: [None, Some(PARENT)],
         creation_index: 0,
+        include_exited: true,
         gate_status: 0,
         path: Ok(3),
         log: &log,
@@ -245,6 +340,7 @@ fn acquisition_reuses_only_caller_owned_storage() {
                 creations: [Ok(CREATION), Ok(CREATION)],
                 parents: [Some(PARENT); 2],
                 creation_index: 0,
+                include_exited: true,
                 gate_status,
                 path: Ok(3),
                 log: &log,

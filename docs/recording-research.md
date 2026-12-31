@@ -457,10 +457,10 @@ them, and on a quiet Mac the readings took 0.02 ms of CPU a second.
 ### How the collector finds new processes
 
 After a wake that carries a fork, the collector walks the pids past the newest pid it knows: it
-asks each pid with `kill(pid, 0)` whether a process holds it, running or exited and not yet
-reaped, skips the pids of processes it already knows, and stops after 16 pids in a row that no
-process holds, or after one once the pids it accounted for up to the last new process it found are
-at least the forks since it last looked. Where the pids it accounted for up to the last new
+reads the identity of the process at each pid, running or exited and not yet reaped, skips the
+pids of processes it already knows, and stops after 16 pids in a row that no process holds, or
+after one once the pids it accounted for up to the last new process it found are at least the
+forks since it last looked. Where the pids it accounted for up to the last new
 process it found are fewer than the forks since it last looked, the walk has lost its place, and
 it lists every pid and compares, as it did after every such wake before 038f3845. The tick's
 listing once a second stays, and moves the newest pid known to the newest new process it finds.
@@ -514,14 +514,20 @@ a time and living up to 8 ms, they left 33, 18, 23 and 15 unexplained, and of 8,
 at a time and living up to 3 ms, 4, 5, 3 and 4. At 1,000 forks a second a start cost 100,600
 cycles with the walk of 16 and 87,800 with the stop after 4.
 
+Until then the walk asked `kill(pid, 0)` whether a process held the pid, and read the identity of
+the process it found afterwards. One read does both. *Measured* the same day, side by side, twice:
+92,600 and 82,000 cycles a start with `kill`, 87,500 and 78,800 without it, the starts found and
+those left unexplained within one of each other in 11,000.
+
 Pids are handed out one past the last, skipping pids in use, and wrap from 99,998 to 100 (a run
-of children went 99,996, 99,997, 99,998, 100, 101). kqueue folds the forks of one parent between
-two reads into one event, so the forks counted are at most the pids handed out, and a walk that
-accounted for fewer pids than forks is short. A zombie answers `kill` and `proc_pid_rusage` and
-is listed, but not `proc_pidinfo` with `PROC_PIDT_SHORTBSDINFO`, so the walk asks with `kill`,
-and where a pid's process exited before, asks `proc_pidinfo` whether a new one holds it. Costs a
-call at a load of 2 to 4: `proc_listallpids` of about 800 pids 6.7 to 7.9 µs, `kill(pid, 0)` on a
-pid no process holds 0.088 µs, `proc_listchildpids` 6.8 to 7.1 µs whatever the parent, since the
+of children went 99,996, 99,997, 99,998, 100, 101). kqueue folds the forks of one parent
+between two reads into one event, so the forks counted are at most the pids handed out, and a
+walk that accounted for fewer pids than forks is short. A zombie answers `kill` and
+`proc_pid_rusage` and is listed, and answers `proc_pidinfo` with `PROC_PIDUNIQIDENTIFIERINFO`
+where its argument is 1, which the walk asks for, but not with `PROC_PIDT_SHORTBSDINFO`, which
+tells the walk whether a new process holds the pid of one that exited before. Costs a call at a
+load of 2 to 4: `proc_listallpids` of about 800 pids 6.7 to 7.9 µs, `kill(pid, 0)` on a pid no
+process holds 0.088 µs, `proc_listchildpids` 6.8 to 7.1 µs whatever the parent, since the
 kernel walks every process either way, which is why listing the children of each forking parent
 was not tried.
 

@@ -9,7 +9,8 @@ use crate::processes::{self, Process, Unreadable};
 use crate::programs::ProgramDictionary;
 use crate::push_without_growing;
 
-use super::{Acquisition, Parent, PathError, Turn, acquire, split_program};
+use super::acquisition::acquire_seen;
+use super::{Acquisition, Parent, PathError, Sighting, Turn, acquire, split_program};
 
 mod availability;
 use availability::failure_reason;
@@ -177,22 +178,22 @@ impl Sweep {
         );
     }
 
-    /// Acquires at discovery, before the caller loses the readable process path.
-    pub fn capture(
+    /// Acquires at discovery, before the caller loses the readable process path. A process already
+    /// `seen` there needs one identity read fewer.
+    pub(crate) fn capture(
         &mut self,
         observation: &mut IdentityObservation,
+        seen: Option<Sighting>,
         dictionary: &mut dyn ProgramDictionary,
         mut reading: impl FnMut(),
     ) -> Option<Parent> {
+        let pid = observation.pid;
+        let scratch = &mut self.scratch;
         let mut acquired = Acquisition::EMPTY;
-        acquire(
-            observation.pid,
-            false,
-            None,
-            &mut self.scratch,
-            &mut acquired,
-            |_| reading(),
-        );
+        match seen {
+            Some(seen) => acquire_seen(pid, seen, scratch, &mut acquired, |_| reading()),
+            None => acquire(pid, false, None, scratch, &mut acquired, |_| reading()),
+        }
 
         self.diagnostics.readiness_unavailable += u64::from(acquired.readiness.is_err());
         let parent = acquired.parent;

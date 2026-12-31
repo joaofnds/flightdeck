@@ -342,7 +342,11 @@ fn the_walk_and_listing_can_fill_two_registrations_without_allocating() {
     let owners = [std::process::id().cast_signed(), child.0.id().cast_signed()];
     tracker.changes = Vec::with_capacity(1);
     for pid in owners {
-        tracker.discoveries.push(Discovery { pid, report: true });
+        tracker.discoveries.push(Discovery {
+            pid,
+            report: true,
+            seen: None,
+        });
     }
 
     let allocations = crate::allocator_count::allocator_calls_in(|| {
@@ -446,10 +450,13 @@ fn the_newest_pid_moves_to_the_furthest_new_pid_ahead_of_it() {
     // Goal: the newest pid known moves to the new pid handed out last, counting across a wrap,
     // and never back to a pid handed out before it.
     // Method: give new pids ahead of it, across a wrap, and behind it.
-    assert_eq!(1_003, newest_after(1_000, &[1_001, 1_003, 1_002]));
-    assert_eq!(150, newest_after(99_990, &[99_995, 150]));
-    assert_eq!(1_000, newest_after(1_000, &[999, 400]));
-    assert_eq!(1_000, newest_after(1_000, &[]));
+    assert_eq!(
+        1_003,
+        newest_after(1_000, [1_001, 1_003, 1_002].into_iter())
+    );
+    assert_eq!(150, newest_after(99_990, [99_995, 150].into_iter()));
+    assert_eq!(1_000, newest_after(1_000, [999, 400].into_iter()));
+    assert_eq!(1_000, newest_after(1_000, [].into_iter()));
 }
 
 #[test]
@@ -464,7 +471,10 @@ fn a_tracker_starts_from_the_newest_process_it_lists() {
     let tracker = tests::tracker(Duration::ZERO);
 
     child.wait().unwrap();
-    assert_eq!(tracker.newest, newest_after(child_pid, &[tracker.newest]));
+    assert_eq!(
+        tracker.newest,
+        newest_after(child_pid, [tracker.newest].into_iter())
+    );
 }
 
 #[test]

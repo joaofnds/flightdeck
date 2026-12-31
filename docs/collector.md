@@ -263,7 +263,7 @@ The collector places a kqueue watch (`EVFILT_PROC` with `NOTE_FORK`, `NOTE_EXEC`
 `NOTE_EXIT`) on every process. macOS allows that without root, on other users' processes
 too. The kernel no longer names the child of a fork (`NOTE_TRACK` is unsupported), so a fork
 only says that some parent forked. The collector answers it by walking the pids past the
-newest it knows, asking each whether a process holds it, and watching each new one; where the
+newest it knows, reading which process holds each, and watching each new one; where the
 walk accounts for fewer pids than the forks since it last looked, it lists every pid, compares
 the list with the one it knows and watches each new pid
 ([recording-research.md](recording-research.md#how-the-collector-finds-new-processes)). An exec

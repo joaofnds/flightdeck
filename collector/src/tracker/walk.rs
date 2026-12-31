@@ -1,7 +1,7 @@
 //! How the tracker finds the processes a fork started: macOS no longer names the child on a fork,
 //! and hands pids out one past the last, so the new processes hold the pids past the newest one
-//! the tracker knows. A walk asks each of those pids whether a process holds it, and stops after
-//! a run of pids no process holds. A walk that accounts for fewer pids than the forks since the
+//! the tracker knows. A walk reads which process holds each of those pids, and stops after a run
+//! of pids no process holds. A walk that accounts for fewer pids than the forks since the
 //! last look has lost its place, as when more pids than that run went by unseen, and the tracker
 //! lists every pid instead (docs/recording-research.md, How the collector finds new processes).
 
@@ -12,6 +12,7 @@ use super::{
 };
 use crate::clock::Timebase;
 use crate::processes::{self, Unreadable};
+use crate::programs::{self, Sighting};
 
 /// The last pid macOS hands out before it wraps to `PID_FIRST_AFTER_WRAP`: XNU's `forkproc`
 /// moves to 100 once the next pid reaches `PID_MAX`, and a run of children here went 99,997,
@@ -56,9 +57,9 @@ fn pids_ahead(from: i32, to: i32) -> i32 {
 
 /// The newest pid known once `pids`, new processes, are known too: the one furthest past
 /// `newest` of those handed out after it, or `newest` where none was.
-pub(super) fn newest_after(newest: i32, pids: &[i32]) -> i32 {
+pub(super) fn newest_after(newest: i32, pids: impl Iterator<Item = i32>) -> i32 {
     let mut furthest = newest;
-    for &pid in pids {
+    for pid in pids {
         let ahead = pids_ahead(newest, pid);
         if ahead < PIDS_AHEAD_MAX && ahead > pids_ahead(newest, furthest) {
             furthest = pid;
@@ -101,7 +102,7 @@ impl Tracker {
                     limit: self.changes.capacity(),
                 },
                 (self.newest, forks),
-                processes::pid_held,
+                programs::read_sighting,
             )?;
             self.newest = walked.newest;
             self.forks_looked = self.counts.forks;
@@ -131,7 +132,7 @@ struct Walked {
 fn walk_pids(
     pids: Pids<'_>,
     (mut newest, forks): (i32, u64),
-    mut pid_held: impl FnMut(i32) -> io::Result<bool>,
+    mut sight: impl FnMut(i32) -> io::Result<Result<Sighting, Unreadable>>,
 ) -> io::Result<Walked> {
     let Pids {
         known,
@@ -161,18 +162,22 @@ fn walk_pids(
         if found_now && !known[index].watch.exited {
             continue;
         }
-        if !pid_held(pid)? {
-            empty_in_a_row += 1;
-            accounted += 1;
-            continue;
-        }
+        let seen = match sight(pid)? {
+            Ok(seen) => Some(seen),
+            Err(Unreadable::Refused) => None,
+            Err(Unreadable::Gone) => {
+                empty_in_a_row += 1;
+                accounted += 1;
+                continue;
+            }
+        };
         if found_now && !processes::is_alive(pid)? {
             // The process the tracker saw exit holds the pid until its parent reaps it.
             continue;
         }
 
         known[index].found_in = scans;
-        let discovery = known[index].discover(pid, true, diagnostics);
+        let discovery = known[index].discover((pid, seen), true, diagnostics);
         if discovery.report {
             empty_in_a_row = 0;
             accounted += 1;
@@ -204,7 +209,7 @@ mod tests {
         tracker.observe(&[], &mut meter).unwrap();
 
         let from = (pid - 1, 1);
-        let walked = walk_pids(pids(&mut tracker, 1), from, processes::pid_held).unwrap();
+        let walked = walk_pids(pids(&mut tracker, 1), from, programs::read_sighting).unwrap();
 
         assert_eq!(0, walked.accounted_to_last_found);
         assert_eq!(pid - 1, walked.newest);
@@ -224,6 +229,26 @@ mod tests {
         assert_eq!(probes_past_our_own_pid(2), WALK_EMPTY_PIDS_MAX);
     }
 
+    #[test]
+    fn a_process_that_macos_will_not_identify_is_found_all_the_same() {
+        // Goal: a refused identity is no empty pid, so the process there still gets a start.
+        // Method: refuse the identity of our own pid, after one fork.
+        let mut tracker = super::super::tests::tracker_with_event_capacity(1);
+        tracker.observe(&[], &mut Meter::default()).unwrap();
+        let own = processes::own_pid().unwrap();
+
+        let walked = walk_pids(pids(&mut tracker, 1), (own - 1, 1), |_| {
+            Ok(Err(Unreadable::Refused))
+        })
+        .unwrap();
+
+        assert_eq!(own, walked.newest);
+        assert_eq!(1, walked.accounted_to_last_found);
+        assert_eq!(1, tracker.discoveries.len());
+        assert!(tracker.discoveries[0].report);
+        assert_eq!(None, tracker.discoveries[0].seen);
+    }
+
     /// The pids a walk after `forks` probes past our own, the only process it finds.
     fn probes_past_our_own_pid(forks: u64) -> u64 {
         let mut tracker = super::super::tests::tracker_with_event_capacity(1);
@@ -233,8 +258,11 @@ mod tests {
         let mut probes = 0;
 
         let walked = walk_pids(pids(&mut tracker, limit), (own - 1, forks), |pid| {
-            probes += u64::from(pid != own);
-            Ok(pid == own)
+            if pid == own {
+                return programs::read_sighting(pid);
+            }
+            probes += 1;
+            Ok(Err(Unreadable::Gone))
         })
         .unwrap();
 

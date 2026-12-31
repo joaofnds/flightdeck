@@ -26,6 +26,7 @@ pub trait ProgramDictionary {
 
 pub use acquisition::{Acquisition, acquire};
 pub use exit::{ExitAcquisition, acquire_exit};
+pub(crate) use native::read_sighting;
 pub use native::{read_creation, read_path};
 pub use path::{PathError, split_program};
 pub use readiness::{Readiness, ReadinessError, acquire_readiness};
@@ -54,6 +55,13 @@ impl Parent {
 
         after.filter(|value| *value == parent)
     }
+}
+
+/// The process one read found at a pid, running or exited and not yet reaped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Sighting {
+    pub(crate) creation: crate::identity::ProcessCreation,
+    pub(crate) parent: Option<Parent>,
 }
 
 #[cfg(test)]

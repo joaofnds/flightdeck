@@ -1,11 +1,14 @@
 use std::ffi::c_int;
+use std::io;
 use std::mem::{align_of, size_of};
 use std::os::unix::ffi::OsStrExt;
 use std::process::{Child, Command};
 
+use super::native::{read_sighting, read_sighting_result};
 use super::{
     Acquisition, CreationError, PathError, acquire, read_creation, read_path, split_program,
 };
+use crate::processes::Unreadable;
 
 #[test]
 fn acquires_this_process_with_real_numeric_data_without_allocating() {
@@ -73,6 +76,52 @@ fn identifies_the_parent_of_a_live_and_unreaped_child() {
 
     assert_eq!(Some(expected), alive.parent);
     assert_eq!(Some(expected), exited.parent);
+}
+
+#[test]
+fn sees_a_process_of_another_user() {
+    // Goal: a pid that a process of root's holds is held, so a walk does not count it as empty.
+    // Method: look at launchd, and at a pid past the highest macOS gives.
+    let launchd = read_sighting(1).unwrap().unwrap();
+
+    assert_eq!(1, launchd.creation.unique_id);
+    assert_eq!(None, launchd.parent);
+    assert_eq!(Err(Unreadable::Gone), read_sighting(i32::MAX).unwrap());
+}
+
+#[test]
+fn sees_a_process_that_exited_until_its_parent_reaps_it() {
+    // Goal: a child that exits before a walk reaches its pid is still found.
+    // Method: look at an exited child's pid before and after reaping it.
+    let mut child = crate::processes::child_that_has_exited();
+    let pid = child.id().cast_signed();
+
+    let exited = read_sighting(pid).unwrap();
+    child.wait().unwrap();
+    let reaped = read_sighting(pid).unwrap();
+
+    assert_eq!(Some(parent_of_owned_child()), exited.unwrap().parent);
+    assert_eq!(Err(Unreadable::Gone), reaped);
+}
+
+#[test]
+fn a_refused_identity_still_shows_the_pid_held() {
+    // Goal: a pid whose process macOS will not identify holds one all the same.
+    // Method: decode a refusal, which no process here can be made to give.
+    let refused = read_sighting_result(Err(CreationError::Refused(1)), None);
+
+    assert_eq!(Err(Unreadable::Refused), refused.unwrap());
+}
+
+#[test]
+fn an_unforeseen_failure_to_identify_a_process_is_an_error() {
+    // Goal: a walk never takes a pid for free on an answer it does not know.
+    // Method: decode an errno that names no state of a process, and a record of another size.
+    let failed = read_sighting_result(Err(CreationError::Syscall(5)), None);
+    let short = read_sighting_result(Err(CreationError::Size(8)), None);
+
+    assert_eq!(Some(5), failed.unwrap_err().raw_os_error());
+    assert_eq!(io::ErrorKind::InvalidData, short.unwrap_err().kind());
 }
 
 #[test]
@@ -146,7 +195,7 @@ fn wait_exited_unreaped(pid: u32) {
     let mut information = Siginfo([0; 13]);
     // SDK sys/wait.h: P_PID=1, WEXITED=4, WNOWAIT=32. No sleep or reaping establishes readiness.
     let returned = unsafe { waitid(1, pid, &raw mut information, 4 | 32) };
-    assert_eq!(0, returned, "waitid: {}", std::io::Error::last_os_error());
+    assert_eq!(0, returned, "waitid: {}", io::Error::last_os_error());
 }
 
 // Room for SDK siginfo_t, matching the existing processes test's opaque waitid buffer.

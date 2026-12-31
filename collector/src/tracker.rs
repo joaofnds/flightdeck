@@ -13,7 +13,7 @@ use crate::cost::{Meter, Source};
 use crate::identity::{IdentityObservation, IdentityUnavailable, ProcessCreation, ProcessIdentity};
 use crate::kernel::{EPERM, ESRCH, Timespec};
 use crate::processes::{self, ExitTimeUnavailable, Unreadable, Usage};
-use crate::programs::{ExitAcquisition, Parent, acquire_exit};
+use crate::programs::{ExitAcquisition, Parent, Sighting, acquire_exit};
 use crate::push_without_growing;
 
 mod discovery_wait;
@@ -334,7 +334,7 @@ pub struct Tracker {
     timers: Vec<Kevent>,
     changes: Vec<Kevent>,
     eventlist: Vec<Kevent>,
-    starts: Vec<i32>,
+    starts: Vec<Discovery>,
     /// Indices into this batch's eventlist, drained before the next wait or registration.
     exits: Vec<usize>,
     events: Rows<EventObservation>,
@@ -379,25 +379,25 @@ struct Known {
     started_unique_id: u64,
 }
 
+#[derive(Clone, Copy)]
 struct Discovery {
     pid: i32,
     report: bool,
+    /// The process a walk found there. A listing gives only its pid.
+    seen: Option<Sighting>,
 }
-
-// A walk and a fallback listing share the former space of one (pid, index) per slot.
-const _: () = assert!(size_of::<Discovery>() == 8);
 
 impl Known {
     // Resolve duplicates while the PID is held. A later exec read may outlive it.
     fn discover(
         &mut self,
-        pid: i32,
+        (pid, seen): (i32, Option<Sighting>),
         reporting: bool,
         diagnostics: &mut WatchDiagnostics,
     ) -> Discovery {
         let report = reporting && !self.follows(pid, diagnostics);
         self.watch.exited = false;
-        Discovery { pid, report }
+        Discovery { pid, report, seen }
     }
 }
 
@@ -1230,7 +1230,7 @@ impl Tracker {
                     continue;
                 }
             }
-            let discovery = known.discover(pid, reporting, &mut self.watch_diagnostics);
+            let discovery = known.discover((pid, None), reporting, &mut self.watch_diagnostics);
             push_without_growing(&mut self.discoveries, discovery);
         }
         self.forks_looked = self.counts.forks;
@@ -1372,12 +1372,13 @@ impl Tracker {
                 let index = known_index(discovery.pid, self.known.len())?;
                 push_without_growing(&mut self.changes, watch(index));
                 if discovery.report {
-                    push_without_growing(&mut self.starts, discovery.pid);
+                    push_without_growing(&mut self.starts, discovery);
                 }
             }
-            self.newest = walk::newest_after(self.newest, &self.starts);
+            let pids = self.starts.iter().map(|start| start.pid);
+            self.newest = walk::newest_after(self.newest, pids);
 
-            for pid in self.starts.drain(..) {
+            for Discovery { pid, seen, .. } in self.starts.drain(..) {
                 assert!(pid >= 0);
                 record(
                     &mut self.events,
@@ -1391,7 +1392,7 @@ impl Tracker {
                         };
                         observation.identity.pid = pid;
                         observation.identity.creation = EventCreation::NotApplicable;
-                        read_start(observation, capture.as_deref_mut())?;
+                        read_start(observation, seen, capture.as_deref_mut())?;
                         if let Some(unique_id) = started_unique_id(observation) {
                             let index = known_index(pid, self.known.len())?;
                             self.known[index].started_unique_id = unique_id;
@@ -1690,7 +1691,7 @@ fn follow_until_read_execs_capture(
         let parent = if watched.is_some() {
             capture
                 .identities
-                .capture(&mut identity, capture.dictionary, || {})
+                .capture(&mut identity, None, capture.dictionary, || {})
         } else {
             None
         };
@@ -1875,6 +1876,7 @@ fn record_assert_alignment(observation: &EventObservation) {
 
 fn read_start(
     observation: &mut EventObservation,
+    seen: Option<Sighting>,
     capture: Option<&mut ProgramCapture<'_>>,
 ) -> io::Result<()> {
     let pid = observation.identity.pid;
@@ -1888,7 +1890,7 @@ fn read_start(
         let mut coalition = None;
         let parent = capture
             .identities
-            .capture(&mut identity, capture.dictionary, || {
+            .capture(&mut identity, seen, capture.dictionary, || {
                 coalition = Some(coalitions::coalition_of(pid));
             });
         let coalition = match coalition {

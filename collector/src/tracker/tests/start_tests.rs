@@ -301,7 +301,9 @@ fn preserves_a_gone_discovery_reason_without_allocating() {
     let mut reads = 0;
 
     let allocations = crate::allocator_count::allocator_calls_in(|| {
-        sweep.capture(&mut observation, &mut harness.dictionary, || reads += 1);
+        sweep.capture(&mut observation, None, &mut harness.dictionary, || {
+            reads += 1;
+        });
     });
 
     assert_eq!(0, allocations);

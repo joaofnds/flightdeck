@@ -1,5 +1,8 @@
 use std::ffi::{c_int, c_void};
+use std::io;
 use std::mem::{align_of, offset_of, size_of};
+
+use crate::processes::Unreadable;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -99,6 +102,29 @@ pub fn read_creation(
     output: &mut Result<crate::identity::ProcessCreation, super::CreationError>,
 ) {
     read_creation_and_parent(pid, include_exited, output);
+}
+
+/// Reads which process holds `pid`, running or exited and not yet reaped by its parent.
+pub(crate) fn read_sighting(pid: i32) -> io::Result<Result<super::Sighting, Unreadable>> {
+    let mut creation = Err(super::CreationError::NotRead);
+    let parent = read_creation_and_parent(pid, true, &mut creation);
+    read_sighting_result(creation, parent)
+}
+
+pub(super) fn read_sighting_result(
+    creation: Result<crate::identity::ProcessCreation, super::CreationError>,
+    parent: Option<super::Parent>,
+) -> io::Result<Result<super::Sighting, Unreadable>> {
+    match creation {
+        Ok(creation) => Ok(Ok(super::Sighting { creation, parent })),
+        Err(super::CreationError::Refused(_)) => Ok(Err(Unreadable::Refused)),
+        Err(super::CreationError::Gone(_)) => Ok(Err(Unreadable::Gone)),
+        Err(super::CreationError::Unsupported(errno) | super::CreationError::Syscall(errno)) => {
+            Err(io::Error::from_raw_os_error(errno))
+        }
+        Err(super::CreationError::Size(_)) => Err(io::ErrorKind::InvalidData.into()),
+        Err(super::CreationError::NotRead) => unreachable!("the creation was just read"),
+    }
 }
 
 pub(super) fn read_creation_and_parent(

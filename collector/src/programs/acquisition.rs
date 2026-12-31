@@ -1,6 +1,6 @@
 use crate::identity::ProcessCreation;
 
-use super::{CreationError, PathError, Readiness, ReadinessError, path};
+use super::{CreationError, PathError, Readiness, ReadinessError, Sighting, path};
 
 /// Caller-owned diagnostics. A candidate is conditional evidence, not published identity.
 pub struct Acquisition {
@@ -61,6 +61,19 @@ pub fn acquire(
     );
 }
 
+/// Acquires a running process as `acquire` does, with `seen`, an earlier read of it, in place of
+/// the first identity read. Where another program or another process has the pid since, it makes
+/// a second attempt that reads both.
+pub(super) fn acquire_seen(
+    pid: i32,
+    seen: Sighting,
+    scratch: &mut [u8; 4096],
+    output: &mut Acquisition,
+    numeric: impl FnMut(bool),
+) {
+    acquire_seen_using(&mut Native, pid, seen, scratch, output, numeric);
+}
+
 pub(super) trait ReadCalls {
     fn creation(
         &mut self,
@@ -90,13 +103,50 @@ pub(super) fn acquire_using(
     }
 
     *output = Acquisition::EMPTY;
-    let before = calls.creation(pid, include_exited, &mut output.creation_before);
+    let parent = calls.creation(pid, include_exited, &mut output.creation_before);
     // A later lookup could name a replacement. Only the independent reading
     // can still contribute when we cannot establish the opening identity.
-    if output.creation_before.is_err() {
+    let Ok(creation) = output.creation_before else {
         numeric(false);
         return;
+    };
+
+    let seen = Sighting { creation, parent };
+    acquire_since(
+        calls,
+        (pid, include_exited),
+        seen,
+        scratch,
+        output,
+        &mut numeric,
+    );
+}
+
+pub(super) fn acquire_seen_using(
+    calls: &mut impl ReadCalls,
+    pid: i32,
+    seen: Sighting,
+    scratch: &mut [u8; 4096],
+    output: &mut Acquisition,
+    mut numeric: impl FnMut(bool),
+) {
+    acquire_since(calls, (pid, false), seen, scratch, output, &mut numeric);
+    if output.creation_after.is_ok() && output.creation_after != output.creation_before {
+        acquire_using(calls, pid, false, None, scratch, output, numeric);
     }
+}
+
+/// Reads the process that was `seen` at the pid, and whether it is still there afterwards.
+fn acquire_since(
+    calls: &mut impl ReadCalls,
+    (pid, include_exited): (i32, bool),
+    seen: Sighting,
+    scratch: &mut [u8; 4096],
+    output: &mut Acquisition,
+    numeric: &mut impl FnMut(bool),
+) {
+    *output = Acquisition::EMPTY;
+    output.creation_before = Ok(seen.creation);
 
     let mut readiness = None;
     output.readiness = calls.readiness(pid, &mut readiness);
@@ -109,7 +159,7 @@ pub(super) fn acquire_using(
 
     drop(readiness);
     if let Some(creation) = output.stable_creation() {
-        output.parent = super::Parent::stable(creation, before, after);
+        output.parent = super::Parent::stable(creation, seen.parent, after);
         output.candidate = matches!(output.path, Some(Ok(_)));
     }
 }
