@@ -6,8 +6,8 @@ use recording_files::apps::KeyKind;
 use super::{BOARD_TEXT_SIZE, KEY_TEXT_SIZE, LABEL_LINE, READING_GAP};
 use crate::charts;
 use crate::live_board::{
-    Frame, KEY_BESIDE_WIDTH, KEY_ROW, Key, Keyed, MODULE_PADDING, Module, TIME_HEIGHT, ink,
-    name_width_max, names_fit, text_width,
+    Frame, KEY_BESIDE_WIDTH, KEY_ROW, Key, Keyed, MODULE_PADDING, Module, NAME_WIDTH_MIN,
+    TIME_HEIGHT, ink, name_width_max, names_fit, text_width,
 };
 use crate::live_board_format::reads_little;
 use crate::live_controls::{Ground, Lit, NameCut};
@@ -273,11 +273,11 @@ fn key_fit(names: &[f32], readings: &[f32], (beside, room): (f32, f32)) -> (usiz
         let beside: Vec<f32> = (0..names.len())
             .map(|place| beside + reading(place).copied().unwrap_or(0.0))
             .collect();
-        let (shown, name_max) = names_fit(names, &beside, room);
+        let (shown, name_max) = names_fit(names, &beside, room, NAME_WIDTH_MIN);
         (shown == names.len()).then_some((shown, name_max, read))
     });
     read.unwrap_or_else(|| {
-        let (shown, name_max) = names_fit(names, &vec![beside; names.len()], room);
+        let (shown, name_max) = names_fit(names, &vec![beside; names.len()], room, NAME_WIDTH_MIN);
         (shown, name_max, 0)
     })
 }
@@ -332,7 +332,7 @@ fn key_owners_fit(
     let fits = |count: &usize| {
         let shown = named[..*count].iter().chain(remaining);
         let widths: Vec<f32> = shown.map(width).collect();
-        let (fit, name_max) = names_fit(&widths, &vec![beside; widths.len()], room);
+        let (fit, name_max) = names_fit(&widths, &vec![beside; widths.len()], room, NAME_WIDTH_MIN);
         fit == widths.len() && name_max >= longest
     };
     (0..=named.len()).rev().find(fits)

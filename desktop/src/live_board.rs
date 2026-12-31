@@ -390,18 +390,18 @@ pub(crate) fn name_width_max(widths: &[f32], room: f32) -> f32 {
 
 /// The narrowest a long name is cut to beside others, about twelve characters. Cut any shorter, two
 /// names may read the same.
-const NAME_WIDTH_MIN: f32 = 74.0;
+pub(crate) const NAME_WIDTH_MIN: f32 = 74.0;
 
 /// How many of the names `widths` wide, from the first, a row of `room` holds, each with what
 /// stands `beside` it, and the widest one of those may stand. The last drop out whole before a
-/// name is cut too short to say what it names.
-pub(crate) fn names_fit(widths: &[f32], beside: &[f32], room: f32) -> (usize, f32) {
+/// name is cut narrower than `cut_min`.
+pub(crate) fn names_fit(widths: &[f32], beside: &[f32], room: f32, cut_min: f32) -> (usize, f32) {
     assert_eq!(widths.len(), beside.len());
     let fit = (1..=widths.len()).rev().find_map(|count| {
         let widths = &widths[..count];
         let width_max = name_width_max(widths, room - beside[..count].iter().sum::<f32>());
         let longest = widths.iter().copied().fold(0.0, f32::max);
-        (width_max >= longest.min(NAME_WIDTH_MIN)).then_some((count, width_max))
+        (width_max >= longest.min(cut_min)).then_some((count, width_max))
     });
     fit.unwrap_or_else(|| {
         let beside = beside.first().copied().unwrap_or(0.0);

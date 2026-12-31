@@ -326,7 +326,7 @@ fn a_row_of_names_drops_the_last_before_it_cuts_one_to_nothing() {
     // row that cuts them to twelve characters, and in one that cannot.
     let beside = [10.0; 3];
     let minutes = [31.0, 31.0, 37.0];
-    let fit = |widths: &[f32], room| super::names_fit(widths, &beside[..widths.len()], room);
+    let fit = |widths: &[f32], room| super::names_fit(widths, &beside[..widths.len()], room, 74.0);
 
     assert_eq!(fit(&minutes, 129.0).0, 3);
     assert_eq!(fit(&minutes, 128.0).0, 2);

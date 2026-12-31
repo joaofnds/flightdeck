@@ -13,8 +13,8 @@ use super::super::everything_tests::process;
 use super::super::recordings::{STEADY, SURGE, two_apps};
 use super::super::tests::{SECOND_NS, wall_second, window_from_files_on};
 use super::Board;
-use crate::live_board::{Module, place};
-use crate::live_chart_view::repeats_view::{repeats_app_id, repeats_times};
+use crate::live_board::{Module, place, text_width};
+use crate::live_chart_view::repeats_view::{repeats_app_id, repeats_key_fit, repeats_times};
 use crate::live_dashboard::{LiveDashboard, Span};
 use crate::live_dashboards::{EVERYTHING_ROUTE, REPEATS_ROUTE};
 use crate::live_plot::Look;
@@ -342,6 +342,30 @@ fn the_drawer_beside_it_draws_every_graph(cx: &mut TestAppContext) {
     });
     assert_eq!(blank, Vec::<String>::new());
     board.close();
+}
+
+#[test]
+fn a_key_counts_an_app_among_the_others_before_it_cuts_two_names_alike() {
+    // Goal: the reader tells two Apps whose names share their first words apart in the key.
+    // Method: fit seven Apps, two of them helpers of one program, in a row a little too narrow for
+    // all their names, and in one with room for them.
+    let named = [
+        "node",
+        "OrbStack",
+        "com.apple.WebKit.WebContent",
+        "recording_files",
+        "com.apple.WebKit.WebContent.Development",
+        "python3.12",
+        "Claude",
+    ];
+    let leaders = named.map(|name| ((KeyKind::Executable, name.as_bytes().into()), 2));
+    let alike = text_width("WebKit.WebContent", 12.0);
+
+    let (shown, name_max) = repeats_key_fit(&leaders, 800.0);
+
+    assert_eq!(shown, 5);
+    assert!(name_max >= alike);
+    assert_eq!(repeats_key_fit(&leaders, 1_100.0).0, 7);
 }
 
 #[test]

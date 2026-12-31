@@ -57,6 +57,10 @@ const CLOSE: f32 = 760.0;
 const COUNT_WIDTH: f32 = 48.0;
 const LENGTH_WIDTH: f32 = 60.0;
 const SWATCH_ROOM: f32 = 15.0;
+/// The narrowest the key cuts a name to, about seventeen characters, such as `WebKit.WebContent`.
+/// The Apps it has no room for are counted at its end, so it leaves one out before it cuts two to
+/// names that read alike.
+const KEY_NAME_WIDTH_MIN: f32 = 124.0;
 const CHIP_PADDING: f32 = 4.0;
 const CHIP_GAP: f32 = 8.0;
 const CARD_WIDTH: f32 = 288.0;
@@ -870,7 +874,7 @@ fn repeats_report_time(time: &Time, repeats: &Repeats) -> serde_json::Value {
 }
 
 /// How many Apps a key as wide as `room` names, and how wide a name may be.
-fn repeats_key_fit(leaders: &[(AppKeyed, usize)], room: f32) -> (usize, f32) {
+pub(crate) fn repeats_key_fit(leaders: &[(AppKeyed, usize)], room: f32) -> (usize, f32) {
     let name_widths = leaders.iter().map(|((kind, key), _)| {
         let name = app_name(*kind, key);
         text_width(&name, TEXT_SIZE)
@@ -881,13 +885,13 @@ fn repeats_key_fit(leaders: &[(AppKeyed, usize)], room: f32) -> (usize, f32) {
         SWATCH_ROOM + 6.0 + count + 2.0 * CHIP_PADDING + CHIP_GAP
     });
     let beside: Vec<f32> = beside.collect();
-    let all = names_fit(&name_widths, &beside, room);
+    let all = names_fit(&name_widths, &beside, room, KEY_NAME_WIDTH_MIN);
     if all.0 == leaders.len() {
         return all;
     }
 
     let others = text_width("others 000", TEXT_SIZE) + CHIP_GAP;
-    names_fit(&name_widths, &beside, room - others)
+    names_fit(&name_widths, &beside, room - others, KEY_NAME_WIDTH_MIN)
 }
 
 /// What the pointer is on in a lane.
