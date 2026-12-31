@@ -27,6 +27,7 @@ use std::time::Duration;
 
 pub(crate) use crate::live_launch::history_clock as current_time;
 
+mod answer;
 mod children;
 pub(crate) use children::{Children, recorded_children};
 mod settings;
@@ -302,12 +303,7 @@ struct Worker {
 
 impl Worker {
     fn ready(&mut self) -> io::Result<()> {
-        let mut reply = [0];
-        self.control.read_exact(&mut reply)?;
-        if reply != *b"r" {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
-        Ok(())
+        answer::await_answer(&mut self.control, answer::READY)
     }
 
     fn add_pair(&mut self) -> io::Result<()> {
@@ -341,17 +337,26 @@ fn create_recording_child<T>(run: impl FnOnce(&mut Worker) -> io::Result<T>) -> 
         .stderr(Stdio::null())
         .spawn()?;
 
-    // Close the socket and reap even when the ordinary append or either save fails.
+    // Reap even when the ordinary append or either save fails. End the child's input alone, so an
+    // answer it still writes cannot fail it and hide why this side gave up.
     let mut child = Worker { process, control };
     let result = child.ready().and_then(|()| run(&mut child));
-    drop(child.control);
-    let status = create_recording_reap(&mut child.process, 100)?;
-    if !status.success() {
-        return Err(io::Error::other(format!(
-            "the controlled child failed with {status}"
-        )));
+    match child.control.shutdown(std::net::Shutdown::Write) {
+        Err(error) if error.kind() != io::ErrorKind::NotConnected => return Err(error),
+        Err(_) | Ok(()) => {}
     }
-    result
+    let status = create_recording_reap(&mut child.process, 100)?;
+    if status.success() {
+        return result;
+    }
+
+    let gave_up = result.err().map(|error| error.to_string());
+    let unread = answer::unread(&mut child.control)?;
+    let reasons: Vec<_> = gave_up.into_iter().chain([unread]).collect();
+    Err(io::Error::other(format!(
+        "the controlled child failed with {status}: {}",
+        reasons.join("\n")
+    )))
 }
 
 // This one-shot headless process can inherit files or pipes from the launcher.
@@ -780,7 +785,18 @@ fn capture_appender(recording: &Recording, start: &ClockReading) -> io::Result<A
 }
 
 pub fn child() -> Result<(), String> {
-    child_hold().map_err(|error| format!("controlled child failed: {}", error.kind()))
+    child_hold().map_err(|error| {
+        let failure = format!("controlled child failed: {error}");
+        // The parent leaves this process no standard error, so its socket carries the reason.
+        let told = io::stdin()
+            .as_fd()
+            .try_clone_to_owned()
+            .and_then(|control| answer::fail(&mut control.into(), &failure));
+        match told {
+            Ok(()) => failure,
+            Err(untold) => format!("{failure}, which its parent never heard: {untold}"),
+        }
+    })
 }
 
 fn child_hold() -> io::Result<()> {
@@ -805,7 +821,7 @@ fn child_hold() -> io::Result<()> {
     // Acknowledge a pair only once both descriptors are open. EOF releases all resources.
     let mut pairs = Vec::with_capacity(PAIRS_MAX);
     for index in 0..=PAIRS_MAX {
-        control.write_all(b"r")?;
+        control.write_all(&[answer::READY])?;
         let mut command = [0];
         if control.read(&mut command)? == 0 {
             break;
@@ -818,7 +834,7 @@ fn child_hold() -> io::Result<()> {
             for slot in 0..8 {
                 files.push(File::create_new(root.join(format!("held-{slot}")))?);
             }
-            control.write_all(b"r")?;
+            control.write_all(&[answer::READY])?;
             if control.read(&mut command)? != 0 {
                 return Err(io::ErrorKind::InvalidData.into());
             }
@@ -859,7 +875,11 @@ fn child_hold_check() -> io::Result<()> {
         )
     };
     if bytes != 3 * libc::PROC_PIDLISTFD_SIZE {
-        return Err(io::ErrorKind::PermissionDenied.into());
+        let count = bytes / libc::PROC_PIDLISTFD_SIZE;
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("it holds {count} of at most 4 descriptors read, where 3 were given"),
+        ));
     }
     Ok(())
 }

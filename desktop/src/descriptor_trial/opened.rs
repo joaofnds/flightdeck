@@ -1,6 +1,7 @@
 //! The child's own handles are independent of the scanner and the archive.
 //! Each list travels over the private control socket. Earlier lists are
 //! prefixes until a replacement, which sends both sides of the change.
+use super::answer::{OPENED, await_answer};
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -20,6 +21,7 @@ impl Opened {
     }
 
     pub(super) fn read(control: &mut UnixStream) -> io::Result<Self> {
+        await_answer(control, OPENED)?;
         let mut length = [0; 2];
         control.read_exact(&mut length)?;
         let mut bytes = vec![0; usize::from(u16::from_be_bytes(length))];
@@ -95,6 +97,7 @@ impl Opened {
     fn send(&self, control: &mut UnixStream) -> io::Result<()> {
         let bytes = serde_json::to_vec(self).map_err(|_| io::ErrorKind::InvalidData)?;
         let length = u16::try_from(bytes.len()).map_err(|_| io::ErrorKind::InvalidData)?;
+        control.write_all(&[OPENED])?;
         control.write_all(&length.to_be_bytes())?;
         control.write_all(&bytes)
     }
