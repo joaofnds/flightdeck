@@ -1,4 +1,5 @@
 mod agent;
+mod application_menus;
 mod bundle;
 mod chart_axes;
 mod charts;

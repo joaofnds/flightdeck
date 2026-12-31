@@ -1419,7 +1419,7 @@ impl InputDriver {
 
     fn open_from_menu(&mut self) {
         self.context
-            .dispatch_action(crate::native_workflows::OpenRecording);
+            .dispatch_action(crate::application_menus::OpenRecording);
     }
 
     fn picker_is_open(&self) -> bool {

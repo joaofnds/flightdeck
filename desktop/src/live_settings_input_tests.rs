@@ -106,7 +106,7 @@ fn the_application_settings_action_opens_the_page(cx: &mut TestAppContext) {
     harness
         .driver
         .context
-        .dispatch_action(crate::native_workflows::OpenSettings);
+        .dispatch_action(crate::application_menus::OpenSettings);
 
     assert!(harness.driver.reading_is_visible("settings-page"));
     harness.teardown();

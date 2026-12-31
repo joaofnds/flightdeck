@@ -893,7 +893,7 @@ impl LiveDashboard {
         div()
             .id("flightdeck-live")
             .track_focus(root_focus)
-            .on_action(|_: &crate::native_workflows::CloseWindow, window, _| {
+            .on_action(|_: &crate::application_menus::CloseWindow, window, _| {
                 window.remove_window();
             })
             .tab_stop(false)

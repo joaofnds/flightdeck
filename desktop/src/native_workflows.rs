@@ -8,11 +8,6 @@ use gpui::{Context, Entity};
 use crate::live_dashboard::{Clock, LiveDashboard};
 use crate::live_request::Request;
 
-gpui::actions!(
-    flightdeck_native,
-    [Quit, CloseWindow, OpenRecording, OpenSettings]
-);
-
 /// The window, whose pages the files draw from the files of `recording`.
 pub(crate) fn create_dashboard_from_files(
     route: String,
@@ -54,68 +49,9 @@ fn create_dashboard_with(
         dashboard
     });
 
-    let installed = cx.has_global::<ActionTarget>();
-    cx.set_global(ActionTarget(entity.downgrade()));
-    if !installed {
-        install_application_actions(cx);
-        install_live_actions(cx);
-    }
+    crate::application_menus::install(entity.downgrade(), cx);
 
     entity
-}
-
-/// The dashboard the application's actions act on, the one opened last. The actions are
-/// installed once, since GPUI keeps every listener and key binding it is given and a window
-/// may open again after it closed.
-struct ActionTarget(gpui::WeakEntity<LiveDashboard>);
-
-impl gpui::Global for ActionTarget {}
-
-fn install_application_actions(cx: &mut gpui::App) {
-    cx.bind_keys([
-        gpui::KeyBinding::new("cmd-q", Quit, None),
-        gpui::KeyBinding::new("cmd-w", CloseWindow, None),
-        gpui::KeyBinding::new("cmd-o", OpenRecording, None),
-        gpui::KeyBinding::new("cmd-,", OpenSettings, None),
-    ]);
-    cx.on_action(|_: &Quit, cx| cx.quit());
-    cx.set_menus(application_menus());
-}
-
-fn application_menus() -> Vec<gpui::Menu> {
-    vec![
-        gpui::Menu {
-            name: "Flightdeck".into(),
-            disabled: false,
-            items: vec![
-                gpui::MenuItem::action("Settings…", OpenSettings),
-                gpui::MenuItem::separator(),
-                gpui::MenuItem::action("Close Window", CloseWindow),
-                gpui::MenuItem::separator(),
-                gpui::MenuItem::action("Quit Flightdeck", Quit),
-            ],
-        },
-        gpui::Menu {
-            name: "File".into(),
-            disabled: false,
-            items: vec![gpui::MenuItem::action("Open Recording…", OpenRecording)],
-        },
-    ]
-}
-
-fn install_live_actions(cx: &mut gpui::App) {
-    cx.on_action(|_: &OpenSettings, cx| {
-        let view = cx.global::<ActionTarget>().0.clone();
-        if let Err(error) = view.update(cx, LiveDashboard::open_settings) {
-            eprintln!("Open Settings action: {error}");
-        }
-    });
-    cx.on_action(|_: &OpenRecording, cx| {
-        let view = cx.global::<ActionTarget>().0.clone();
-        if let Err(error) = view.update(cx, LiveDashboard::open_recording) {
-            eprintln!("Open recording action: {error}");
-        }
-    });
 }
 
 /// What a second opening of a recording is told while the Open panel waits for the first.

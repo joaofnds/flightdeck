@@ -734,7 +734,7 @@ fn the_window_shows_hidden_recording_failures_and_the_latest_progress(
     );
 
     assert!(context.debug_bounds("collector-status").is_some());
-    context.dispatch_action(crate::native_workflows::OpenSettings);
+    context.dispatch_action(crate::application_menus::OpenSettings);
     context.run_until_parked();
     assert!(context.debug_bounds("collector-status").is_some());
     assert!(context.debug_bounds("recording-progress").is_some());
@@ -802,7 +802,7 @@ fn the_window_shows_hidden_cleanup_before_the_first_tick(cx: &mut gpui::TestAppC
     );
 
     assert!(context.debug_bounds("collector-status").is_none());
-    context.dispatch_action(crate::native_workflows::OpenSettings);
+    context.dispatch_action(crate::application_menus::OpenSettings);
     context.run_until_parked();
     assert!(
         context
@@ -829,7 +829,7 @@ fn a_completed_cleanup_leaves_only_the_settings_detail(cx: &mut gpui::TestAppCon
     );
 
     assert!(context.debug_bounds("collector-status").is_none());
-    context.dispatch_action(crate::native_workflows::OpenSettings);
+    context.dispatch_action(crate::application_menus::OpenSettings);
     context.run_until_parked();
     assert!(
         context
