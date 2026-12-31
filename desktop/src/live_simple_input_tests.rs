@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use gpui::{Modifiers, TestAppContext};
+use gpui::{Modifiers, TestAppContext, px, size};
 use model::programs::Program;
 use num_traits::ToPrimitive;
 use recording_files::lifecycle::{Outcome, Recording};
@@ -15,7 +15,7 @@ use super::super::recordings::two_apps;
 use super::super::tests::{SECOND_NS, window_from_files_on};
 use super::{Board, MORNING, paused};
 use crate::chart_axes::{clock, other_day};
-use crate::live_board::Column;
+use crate::live_board::{Column, WINDOW_SIZE_MIN};
 use crate::live_board_bar::today_or;
 use crate::live_board_ids as id;
 use crate::live_projection::files_projection::tests::{
@@ -296,6 +296,40 @@ fn picking_a_part_shows_its_chart_and_speaks_of_it(cx: &mut TestAppContext) {
     assert!(board.shows("board-memory-plot"));
     assert!(!board.shows("board-cpu-plot"));
     assert_eq!(board.said(), "Nothing was recorded in the last 6 seconds");
+    board.close();
+}
+
+#[gpui::test]
+fn picking_a_part_in_a_short_window_moves_no_part(cx: &mut TestAppContext) {
+    // Goal: the list stands still under the pointer that picks, and a graph with nothing under it
+    // needs no scroll. Method: in a window too short for a graph over where its work went, read
+    // where the last part stands, pick a part without that, and read it and its graph's foot.
+    const HEIGHT: f32 = 600.0;
+    const LAST: &str = "simple-part:Temperature:–";
+    let mut board = Board::open_simple(cx, "simple-short");
+    board.context.simulate_resize(size(px(900.0), px(HEIGHT)));
+    board.context.run_until_parked();
+    let last = board.context.debug_bounds(LAST).unwrap();
+
+    board.press("simple-part:Network:–");
+
+    let graph = board.context.debug_bounds("board-network-plot").unwrap();
+    assert_eq!(board.context.debug_bounds(LAST).unwrap(), last);
+    assert!(last.bottom() < px(HEIGHT));
+    assert!(graph.bottom() < px(HEIGHT));
+    board.close();
+}
+
+#[gpui::test]
+fn the_smallest_window_draws_each_part_small(cx: &mut TestAppContext) {
+    // Goal: the list shows how each part went at every size a window can have. Method: open the
+    // smallest window, whose parts are all as tall, and look for the small graph of one.
+    let mut board = Board::open_simple(cx, "simple-smallest");
+
+    board.context.simulate_resize(WINDOW_SIZE_MIN);
+    board.context.run_until_parked();
+
+    assert!(board.shows("mini-plot:board-temperature"));
     board.close();
 }
 

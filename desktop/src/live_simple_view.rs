@@ -95,7 +95,12 @@ impl LiveDashboard {
         if self.edit().is_some() {
             return Grid::of(self.board_width());
         }
-        Grid::filling(self.board_room(), modules)
+        let filling = match modules {
+            // The page may be taller for one part than for another, and its list stands still.
+            [list @ (Module::Parts, _), ..] => std::slice::from_ref(list),
+            _ => modules,
+        };
+        Grid::filling(self.board_room(), filling)
     }
 
     /// Shows `part` in the Simple page's chart.
@@ -257,9 +262,9 @@ impl LiveDashboard {
         value.map_or_else(|| "–".into(), |value| format.reading(Some(value)))
     }
 
-    /// The lines of `panel` alone, too small to read a value from, with its plot at `bounds`.
-    /// The chart of `panel` alone in `bounds`. It lies under what the window draws, so whatever
-    /// stands behind it there has to let it through, as `ink::over_window` does.
+    /// The lines of `panel` alone, too small to read a value from, in `bounds`. It lies under what
+    /// the window draws, so whatever stands behind it there has to let it through, as
+    /// `ink::over_window` does.
     pub(super) fn mini_chart(
         &self,
         panel: &std::rc::Rc<Panel>,
@@ -276,6 +281,7 @@ impl LiveDashboard {
 
         div().absolute().inset_0().child(
             div()
+                .debug_selector(|| format!("mini-plot:{}", panel.id))
                 .absolute()
                 .left(area.left())
                 .top(area.top())

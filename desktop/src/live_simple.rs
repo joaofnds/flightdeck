@@ -111,8 +111,11 @@ impl Part {
     }
 }
 
-/// The least rows of the page, so its chart keeps its room in a short window and the page scrolls.
-const ROWS_MIN: u16 = 18;
+/// The least rows of the page, so its chart keeps its room in a short window and the page scrolls:
+/// those of a chart alone, beside a list that has room to draw each part, and those of one over the
+/// module that splits it.
+const ROWS_ALONE_MIN: u16 = 15;
+const ROWS_SPLIT_MIN: u16 = 18;
 const ROWS_ANSWER: u16 = 3;
 /// How much of the room under the words a chart by App takes, over the module that splits it.
 const CHART_PERCENT: u16 = 55;
@@ -122,22 +125,24 @@ const FOOT: f32 = 4.0;
 const PARTS_NARROW_WIDTH: f32 = 1200.0;
 const PARTS_WIDE_WIDTH: f32 = 760.0;
 
-/// The page's modules where `size` is left for them, which they fill.
+/// The page's modules where `size` is left for them, which they fill. The list of parts comes first
+/// and is as tall for every part, so it stands still as the user picks one.
 pub(crate) fn modules(size: gpui::Size<Pixels>, part: Part) -> Vec<Placed> {
     let rows = (f32::from(size.height) - FOOT) / ROW_PITCH;
-    let rows = rows.floor().to_u16().unwrap_or(ROWS_MIN).max(ROWS_MIN);
+    let rows = rows.floor().to_u16().unwrap_or(0).max(ROWS_ALONE_MIN);
     let list = match f32::from(size.width) {
         width if width >= PARTS_NARROW_WIDTH => 2,
         width if width >= PARTS_WIDE_WIDTH => 3,
         _ => 4,
     };
     let beside = COLUMNS - list;
-    let below = rows - ROWS_ANSWER;
-    let chart = if part.column().is_some() {
+    let (below, chart) = if part.column().is_some() {
+        let below = rows.max(ROWS_SPLIT_MIN) - ROWS_ANSWER;
         // Rounds to the nearest row.
-        (below * CHART_PERCENT + 50) / 100
+        (below, (below * CHART_PERCENT + 50) / 100)
     } else {
-        below
+        let below = rows - ROWS_ANSWER;
+        (below, below)
     };
     let mut placed = vec![
         (Module::Parts, place(0, 0, list, rows)),

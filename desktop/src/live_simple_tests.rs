@@ -129,6 +129,20 @@ mod the_layout {
     }
 
     #[test]
+    fn needs_less_height_for_a_chart_that_stands_alone() {
+        // Goal: a chart with nothing under it takes a scroll only where it has no room of its own,
+        // and the list beside a chart over its split reaches no further than beside that one.
+        // Method: lay out one of each kind in a window too short for the split.
+        let placed = |part| modules(size(px(900.0), px(480.0)), part);
+        let alone = placed(Part::Network);
+        let split = placed(Part::Disk);
+
+        assert_eq!(end_row(&alone), 15);
+        assert_eq!(end_row(&split), 18);
+        assert_eq!(split[0], alone[0]);
+    }
+
+    #[test]
     fn splits_only_what_the_recording_has_by_app() {
         // Goal: a part the recording has for the whole Mac alone gives its chart all the room.
         // Method: lay out one of each kind in one window, and read what stands under the chart.
