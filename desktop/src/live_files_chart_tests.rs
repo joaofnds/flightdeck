@@ -1627,6 +1627,67 @@ fn a_range_whose_newest_reading_stopped_seconds_ago_draws_every_second_up_to_it(
     );
 }
 
+#[test]
+fn a_recording_that_ended_a_while_ago_is_read_once_for_each_page() {
+    // Goal: a page turn over a recording that ended a while ago costs one read, since the last one
+    // told the page that it ended, and draws the same seconds.
+    // Method: append ticks 0 to 5 of one run, a second apart, in one file. Read the last five
+    // seconds four seconds after the newest, twice, so the clock's five hold one of the
+    // recording's, each on a page that follows the last, and count the files each read of the
+    // charts opened.
+    let path = recording_of_ticks("files-chart-ended-once", 6);
+    let mut chart = FilesChart::new(path);
+    let mut turned = || {
+        let mut page = chart.page.following();
+        std::mem::swap(&mut page.readers, &mut chart.page.readers);
+        chart.page = page;
+        let before = chart.readers.levels.files_read();
+        let range = Laid::Newest(Range::Last(5));
+        chart
+            .read(range, wall_second(MORNING + 9), &newest_chosen())
+            .unwrap();
+        let read = chart.readers.levels.files_read() - before;
+        (chart.panels_seconds.clone(), read)
+    };
+
+    let first = turned();
+    let second = turned();
+
+    assert_eq!(first, (MORNING + 1..MORNING + 6, 2));
+    assert_eq!(second, (first.0, 1));
+}
+
+#[test]
+fn a_recording_that_goes_on_after_it_ended_draws_what_lands() {
+    // Goal: charts that found their recording ended follow it again once readings land, and look
+    // no more for its newest reading apart from the read that draws it.
+    // Method: read the last four seconds of ticks 0 to 5 four seconds after the newest, append
+    // two of another run at seconds 10 and 11, and read them as they land, counting the files the
+    // reader of single seconds opened.
+    let path = recording_of_ticks("files-chart-ended-goes-on", 6);
+    let mut chart = FilesChart::new(path.clone());
+    let mut end_at = |second| {
+        let range = Laid::Newest(Range::Last(4));
+        let read = chart.read(range, wall_second(MORNING + second), &newest_chosen());
+        assert_eq!(read, Ok(true));
+        let end = chart.panels_seconds.end - MORNING;
+        (end, chart.readers.seconds.files_read())
+    };
+    assert_eq!(end_at(9).0, 6);
+
+    let recording = Recording::open(&path).unwrap();
+    let mut appender = appender_start(&recording, [2; 16]);
+    append_at(&mut appender, MORNING + 10, 0);
+    let landed = end_at(10);
+    append_at(&mut appender, MORNING + 11, 1);
+
+    let next = end_at(11);
+
+    assert_eq!([landed.0, next.0], [11, 12]);
+    assert_eq!(next.1, landed.1);
+    appender.close();
+}
+
 /// A recording of ticks 0 up to `ticks` of one run, a second apart from `MORNING`.
 fn recording_of_ticks(label: &str, ticks: u64) -> PathBuf {
     let path = recording_path(label);

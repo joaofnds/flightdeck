@@ -12,11 +12,12 @@ use recording_files::read::ReadingName;
 use recording_files::retention::{ClockReading, RetentionPeriod};
 use recording_files::second::{DISK_WRITTEN_BYTES, Second};
 
-use super::Level;
 use super::recordings::{app_process, cpu, two_apps};
 use super::tests::{
-    HOUR_SECONDS, MORNING, SECOND_NS, graph_reading, temperature_shown, window_from_files_on,
+    HOUR_SECONDS, MORNING, SECOND_NS, graph_reading, newest_chosen, temperature_shown, wall_second,
+    window_from_files_on,
 };
+use super::{FilesChart, Laid, Level};
 use crate::chart_axes::interval_text;
 use crate::live_board_bar::{board_span_text, clock_on_day};
 use crate::live_dashboard::LiveDashboard;
@@ -51,13 +52,18 @@ pub(super) const NOW: u64 = NEXT_HOUR + DAY_SECONDS + 30;
 /// temperature and what that process writes fall from the first, and in one of the ten macOS warns
 /// of its memory and its heat.
 pub(super) fn recording_let_go(label: &str) -> PathBuf {
+    recording_let_go_of(label, 120)
+}
+
+/// The first `ticks` seconds of that recording.
+fn recording_let_go_of(label: &str, ticks: u64) -> PathBuf {
     let path = recording_path(label);
     let recording = Recording::open(&path).unwrap();
     let period = RetentionPeriod::from_seconds(3 * DAY_SECONDS).unwrap();
     period.write(&Directory::open(&path).unwrap()).unwrap();
     let mut appender = appender_start(&recording, [1; 16]);
     let mut second = Second::new();
-    for tick in 0..120 {
+    for tick in 0..ticks {
         tick_at(&mut second, FIRST + tick, tick);
         let step = tick % 10;
         let climbs = f64::from(u32::try_from(step).unwrap());
@@ -114,6 +120,30 @@ fn let_go(recording: &Recording) {
     for now in [first, reading(NOW)] {
         sealer.pass(&now, &mut no_steps).unwrap();
     }
+}
+
+#[test]
+fn a_recording_that_ended_within_ten_seconds_draws_them_on_every_page() {
+    // Goal: a range that ends with a recording whose single seconds are gone draws the ten seconds
+    // it ended in, on the page it opens on and on each one the user turns to.
+    // Method: end the recording five seconds into ten, and read its last hundred seconds, which
+    // the page reads as spans of ten, a day later, twice.
+    let path = recording_let_go_of("let-go-ended", 115);
+    let mut chart = FilesChart::new(path);
+    let mut turned = || {
+        let range = Laid::Newest(time_range::Range::Last(100));
+        chart
+            .read(range, wall_second(NOW), &newest_chosen())
+            .unwrap();
+        assert_eq!(chart.points.level(), Level::TenSeconds);
+        chart.panels_seconds.clone()
+    };
+
+    let first = turned();
+    let second = turned();
+
+    assert_eq!(first, FIRST + 20..FIRST + 120);
+    assert_eq!(second, first);
 }
 
 /// The dashboard over wall seconds `first` to before `end` of that recording.

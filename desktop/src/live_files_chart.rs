@@ -1368,6 +1368,28 @@ enum LastRead {
     Failed,
 }
 
+/// Whether the newest reading of a recording comes a moment after the clock's second, as while the
+/// recorder runs, or lies further back, as in a recording that ended.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Landing {
+    #[default]
+    Goes,
+    Ended,
+}
+
+impl Landing {
+    /// That of a recording whose newest reading has the charts draw the wall seconds `drawn`, where
+    /// `first_read` is the first second a read of the range that ends at the clock takes.
+    fn of(drawn: &std::ops::Range<u64>, first_read: u64) -> Self {
+        // One that trails the clock by more than a tick takes to land starts its range before.
+        if drawn.start < first_read {
+            Self::Ended
+        } else {
+            Self::Goes
+        }
+    }
+}
+
 /// The files the charts read, what they read of them and the charts they drew.
 pub(super) struct FilesChart {
     controls: Option<PageControls>,
@@ -1492,6 +1514,8 @@ pub(super) struct Page {
     last_read: LastRead,
     /// When the tick took the newest reading the last read found, none where it found none.
     newest_wall_ns: Option<u64>,
+    /// Whether readings still land, as far as the last read found.
+    landing: Landing,
     /// The second the recording keeps the seconds of the charts' range from, where it let go of
     /// some that the charts would read, so they read spans of ten seconds. None where it kept all.
     seconds_kept_from: Option<u64>,
@@ -1714,6 +1738,7 @@ impl Page {
         next.panels_seconds.clone_from(&self.panels_seconds);
         next.reach_seconds.clone_from(&self.reach_seconds);
         next.newest_wall_ns = self.newest_wall_ns;
+        next.landing = self.landing;
         next.app_colors.clone_from(&self.app_colors);
         next.owners.clone_from(&self.owners);
         next.opened.clone_from(&self.opened);
@@ -1752,6 +1777,7 @@ impl Page {
             opening_wake: false,
             last_read: LastRead::Pending,
             newest_wall_ns: None,
+            landing: Landing::default(),
             seconds_kept_from: None,
             highest_kept_from: None,
             app_colors: AppColors::default(),
@@ -2266,13 +2292,15 @@ impl FilesChart {
         // clock, finds the newest reading there. Where they showed older seconds, as in a
         // recording opened long after it stopped, a read of that range would find nothing and
         // leave the charts' files to be read again, so the read finds the newest reading first.
-        if self.panels_seconds.is_empty() || clock.start < self.panels_seconds.end {
+        // So does each read after one that found the recording ended, which would read twice too.
+        let shown_before = self.panels_seconds.end <= clock.start;
+        let ended = self.landing == Landing::Ended;
+        if !ended && (self.panels_seconds.is_empty() || !shown_before) {
             let first_read = self.read_files(&clock, now_second, leader)?;
             if let Some(last) = self.range_last(&clock) {
                 let drawn = self.range_seconds(range, last);
-                // The newest reading trails the clock by more than a tick takes to land, so the
-                // range that ends at it begins before the read did.
-                if drawn.start < first_read {
+                self.page.landing = Landing::of(&drawn, first_read);
+                if self.landing == Landing::Ended {
                     self.read_files(&drawn, now_second, leader)?;
                 }
                 return Ok(drawn);
@@ -2286,9 +2314,13 @@ impl FilesChart {
             .get()
             .newest_second(&self.page.recording, now_second + 1)
             .map_err(FilesError::Read)?;
-        let drawn = newest.map_or(clock, |newest| self.range_seconds(range, newest));
+        let drawn =
+            newest.map_or_else(|| clock.clone(), |newest| self.range_seconds(range, newest));
+        self.page.landing = Landing::of(&drawn, trailed_first(&clock));
         self.read_files(&drawn, now_second, leader)?;
-        Ok(drawn)
+        // The charts end at a whole span, whichever read found the newest reading.
+        let last = self.range_last(&drawn).max(newest);
+        Ok(last.map_or(drawn, |last| self.range_seconds(range, last)))
     }
 
     /// Reads the charts' range as `read_range` does, and the Apps the board ranks, with the
