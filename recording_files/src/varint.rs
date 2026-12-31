@@ -51,8 +51,12 @@ impl<'buffer> Writer<'buffer> {
         self.unsigned(zigzag(value))
     }
 
+    #[inline]
     pub fn byte(&mut self, value: u8) -> Result<(), Refusal> {
-        self.bytes(&[value])
+        let room = self.buffer.get_mut(self.length).ok_or(Refusal)?;
+        *room = value;
+        self.length = self.length.strict_add(1);
+        Ok(())
     }
 
     pub fn fixed_u64(&mut self, value: u64) -> Result<(), Refusal> {
