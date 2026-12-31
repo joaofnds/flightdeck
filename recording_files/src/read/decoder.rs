@@ -309,8 +309,10 @@ pub(super) fn rows_owners(
     grouped.go_on(&decoded.tables);
     for question in asked.questions {
         let folded = folds && question.folds();
-        // A cutoff through the file changes the indexing of its retained ticks.
-        let grows = !folded && points.places.len() == ticks;
+        // A cutoff through the file changes the indexing of its retained ticks. No later read goes
+        // on from the owners of some seconds, since the next second's read names others.
+        let every_second = question.takes_every_second();
+        let grows = !folded && every_second && points.places.len() == ticks;
         let named = LazyCell::new(|| {
             let owners = UnnamedOwners::new(question, grouping, &decoded.tables);
             if folded {

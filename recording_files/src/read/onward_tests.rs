@@ -12,6 +12,7 @@ use super::gaps_tests::minute_file_of;
 use super::retention_tests::retention_saved;
 use super::tests::levels_facts;
 use super::{By, OwnerLine, Points, Question, Reader};
+use crate::allocator_count::bytes_kept_by;
 use crate::apps::KeyKind;
 use crate::directory::tests::Scratch;
 use crate::lifecycle::harness::{Mac, Process, SECOND_NS, recording_path, second_at};
@@ -25,6 +26,8 @@ const TIME_STEP: u64 = crate::steps::TIME_STEP_NS.cast_unsigned();
 
 const SPAN: u64 = 60;
 const STEP: u64 = 5;
+/// The most bytes a second of the two Apps takes decoded.
+const SECOND_BYTES_MAX: i64 = 2 * 1_024;
 /// The first second a Mac booted at `MORNING` records.
 const FIRST: u64 = MORNING + 60;
 
@@ -312,6 +315,30 @@ fn a_shorter_retention_period_lets_go_of_seconds_held() {
     watched.read_on();
 
     assert!(super::apps::OPEN_ROWS.get() <= 2 * usize::try_from(STEP).unwrap());
+}
+
+#[test]
+fn reading_each_second_of_the_open_minute_keeps_only_those_held() {
+    // Goal: a page left open holds the Apps of the seconds it shows, and not those of every second
+    // it read before them. Method: read the last few seconds on every second, for half of the open
+    // minute, and count the bytes kept, which leaves the rows of the open file themselves.
+    let mut watched = Watched::new("onward-each");
+    watched.record(2 * STEP);
+    let read_on = |watched: &mut Watched| {
+        let end = watched.range().end;
+        watched.read_on_over(end - STEP..end);
+    };
+    read_on(&mut watched);
+
+    let kept = bytes_kept_by(|| {
+        for _ in 0..SPAN / 2 {
+            watched.record(1);
+            read_on(&mut watched);
+        }
+    });
+
+    let rows = i64::try_from(SPAN / 2).unwrap() * SECOND_BYTES_MAX;
+    assert!(kept < rows, "{kept} bytes kept");
 }
 
 #[test]
