@@ -11,7 +11,9 @@ use recording_files::read::{By, OwnerProcess, Points, Question};
 
 use super::super::super::core_counts;
 use super::super::{AppKeyed, Shown};
-use super::{Followed, FollowedRanks, LAYERS_MAX, Order, StackRoom, fitted_height_min};
+use super::{
+    Followed, FollowedRanks, LAYERS_MAX, Order, StackRoom, fitted_height_min, points_drawn,
+};
 use crate::live_graphs::{Graph, Graphs, Split};
 
 /// Whom each graph that asks for itself draws apart, by the graph's id.
@@ -120,7 +122,8 @@ impl BoardAsked {
             let before = self.graph((graph, split));
             let mut followed =
                 before.map_or_else(Followed::default, |asked| asked.followed.clone());
-            let shown = (0..seconds.end, point_seconds);
+            let shown = points_drawn(0..seconds.end, point_seconds);
+            let shown = (shown, point_seconds);
             let highest = points.stretch_means_in(&biggest, split.measure, shown)?;
             let ranks = FollowedRanks {
                 range: &ranked(seconds.clone())?,

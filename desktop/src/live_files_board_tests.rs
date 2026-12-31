@@ -1,7 +1,18 @@
-use super::{AppKeyed, BoardColors, COLORS, KeyKind, Layer, QUIET_COLORS, SizesKept};
+use std::fmt::Write;
+
+use recording_files::level::Level;
+use recording_files::read::{By, Points, Question, Reader};
+
+use super::{
+    AppKeyed, BoardColors, COLORS, KeyKind, Layer, QUIET_COLORS, RangeRead, SizesKept,
+    board_ranked, points_drawn,
+};
 use crate::charts;
 use crate::contrast_tests::{GRAPHIC_RATIO, contrast};
 use crate::live_board::ink;
+use crate::live_board_ids as id;
+use crate::live_graphs::shipped;
+use crate::live_projection::files_projection::tests::recording_path;
 
 fn app(name: &str) -> AppKeyed {
     (KeyKind::Bundle, name.as_bytes().to_vec())
@@ -192,4 +203,56 @@ fn an_app_first_drawn_in_one_place_has_that_color_in_the_other() {
         [Some(COLORS[0]), Some(COLORS[1])]
     );
     assert_eq!(colors_of(&beside, &both), colors_of(&window, &both));
+}
+
+#[test]
+fn an_app_s_highest_point_is_one_the_graph_draws() {
+    // Goal: work in the first second after a point ended, as every read of a long range finds,
+    // makes no App as tall as if it had gone on for the whole point.
+    // Method: state two minutes of one App at a tenth of a core and one more second in which
+    // another takes a whole one, rank them for a graph whose points stand for a minute, and look
+    // at the highest point of each.
+    let first = 6_000;
+    let mut text = String::new();
+    for second in first..=first + 120 {
+        writeln!(text, "second {second}").unwrap();
+        text += "process 1 even /Applications/Even.app\nusage user_ns 100000000\n";
+        if second == first + 120 {
+            text += "process 2 burst /Applications/Burst.app\nusage user_ns 1000000000\n";
+        }
+    }
+    let path = recording_path("board-highest-point");
+    assert_eq!(recording_files::stated::write(&text, &path), Ok(121));
+    let graphs = &shipped().graphs;
+    let measure = graphs.split(id::CPU).unwrap().measure;
+    let mut points = Points::new(&[]).asking(Question::new(By::App, &[measure]));
+    let shown = first..first + 121;
+    Reader::new()
+        .read_at(&path, shown.clone(), Level::TenSeconds, &mut points)
+        .unwrap();
+
+    let read = RangeRead {
+        points: &points,
+        shown: &shown,
+        ends: &[],
+    };
+    let ranks = board_ranked(read, first, (graphs, 60)).unwrap().unwrap();
+
+    let highest = ranks.highest[&measure].iter();
+    let highest: Vec<_> = highest.map(|((_, key), mean)| (key, mean)).collect();
+    let [(app, mean)] = highest[..] else {
+        panic!("{highest:?}");
+    };
+    assert_eq!(app, b"/Applications/Even.app");
+    assert!((mean - 1e8).abs() < 1.0, "{mean}");
+}
+
+#[test]
+fn a_range_too_short_for_a_whole_point_is_drawn_whole() {
+    // Goal: a graph whose range holds no whole point still tells its Apps' heights apart.
+    // Method: ask for the seconds drawn of ranges cut at one end, at both and within a point.
+    assert_eq!(points_drawn(0..121, 60), 0..120);
+    assert_eq!(points_drawn(59..181, 60), 60..180);
+    assert_eq!(points_drawn(61..119, 60), 61..119);
+    assert_eq!(points_drawn(61..179, 60), 61..179);
 }

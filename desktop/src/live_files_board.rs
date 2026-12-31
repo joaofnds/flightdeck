@@ -624,7 +624,7 @@ pub fn board_ranked(
         .filter(|measure| measures.contains(measure))
         .collect();
     let highest = on_threads(layered.len(), |index| {
-        let shown = before.start..read.shown.end;
+        let shown = points_drawn(before.start..read.shown.end, point_seconds);
         points.stretch_means_in(apps, layered[index], (shown, point_seconds))
     });
     let highest = layered.iter().zip(highest);
@@ -637,6 +637,16 @@ pub fn board_ranked(
         })?,
         range,
     }))
+}
+
+/// Those of wall seconds `seconds` that the points of a graph stand for, each of `point_seconds`:
+/// all of them where no point lies whole among them. A graph draws none that its edge cuts and none
+/// that is still filling, whose first second would else count as much as a whole point.
+pub(super) fn points_drawn(seconds: Range<u64>, point_seconds: u64) -> Range<u64> {
+    let start = seconds.start.next_multiple_of(point_seconds);
+    // Floors to the end of the last whole point.
+    let end = seconds.end / point_seconds * point_seconds;
+    if start < end { start..end } else { seconds }
 }
 
 #[cfg(test)]
