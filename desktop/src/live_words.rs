@@ -71,12 +71,14 @@ const SENSOR_ELSEWHERE: &str = "A sensor macOS names only by these four characte
 /// Said of how long the times something came back lasted together, since each goes on under what it
 /// went over.
 pub(crate) const IN_ALL: &str = "How long these times lasted together. What a minute read on \
-                                 average counts, so a burst of a few seconds does not. A time \
-                                 goes on until it has settled for a few minutes, so its average \
-                                 can be lower than what it went over.";
+                                 average counts, so a burst of a few seconds counts only if it \
+                                 did as much as a whole busy minute. A time goes on until it has \
+                                 settled for a few minutes, so its average can be lower than what \
+                                 it went over.";
 /// As `IN_ALL`, of a verdict of macOS, which one second is enough to tell of.
-pub(crate) const IN_ALL_PRESSURE: &str = "How long these times lasted together. One goes on until \
-                                          macOS has seen nothing wrong for a few minutes.";
+pub(crate) const IN_ALL_PRESSURE: &str = "How long these times lasted together. Where macOS \
+                                          warned again within ten minutes, the calm in between \
+                                          counts too.";
 
 /// What the reading called `name` is, none where its name says it all.
 pub(crate) fn words(name: &str) -> Option<&'static str> {

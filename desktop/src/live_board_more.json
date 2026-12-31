@@ -41,7 +41,7 @@
       "id": "board-memory-kinds",
       "title": "What memory holds",
       "group": "Memory",
-      "help": "What fills the memory installed. Apps is all the memory apps asked for, some of which macOS charges no single App for. Locked memory is what macOS keeps in place, and cached memory is files it gives up when an app needs the room. The rest is free.",
+      "help": "What fills the memory installed. Apps is what apps asked for, less what macOS compressed or moved to disk. It charges some of that to no single App. Locked memory is what macOS keeps in place, and cached memory is files it gives up when an app needs the room. The rest is free.",
       "stacked": true,
       "lines": [
         {"reading": "memory_app_bytes", "name": "Apps"},
