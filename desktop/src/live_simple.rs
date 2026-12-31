@@ -503,12 +503,12 @@ fn memory(leader: Option<&Heard>, whole_line: Vec<String>, readings: &Readings) 
     let average = if when.second { "" } else { " on average" };
     let mut about_the_mac = whole_line;
     about_the_mac.extend(readings.verdict.map(|level| {
-        let level = match level {
-            0 => "normal",
-            1 => "raised",
-            _ => "critical",
+        let said = match level {
+            0 => "macOS reports normal memory pressure.",
+            1 => "macOS reports a memory pressure warning and asks apps to use less.",
+            _ => "macOS reports critical memory pressure and asks apps to use less.",
         };
-        format!("macOS reports {level} memory pressure.")
+        said.to_owned()
     }));
     let Some(leader) = leader else {
         return Spoken {

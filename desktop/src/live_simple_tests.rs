@@ -499,8 +499,12 @@ mod by_app {
             )
         );
         assert_eq!(
+            words(Some(1)).lines[1][1],
+            "macOS reports a memory pressure warning and asks apps to use less."
+        );
+        assert_eq!(
             words(Some(2)).lines[1][1],
-            "macOS reports critical memory pressure."
+            "macOS reports critical memory pressure and asks apps to use less."
         );
         assert_eq!(words(None).lines[1].len(), 1);
     }
