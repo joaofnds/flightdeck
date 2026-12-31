@@ -70,6 +70,35 @@ fn scrubbing_watched_seconds_checks_the_last_reading_after_the_pointer_stops(
 }
 
 #[gpui::test]
+fn a_check_that_finds_the_hovered_reading_as_shown_draws_no_frame(cx: &mut TestAppContext) {
+    // Goal: under a pointer at rest a second passes every second, and each drew the window once
+    // more for a check that changed nothing on it.
+    // Method: hover a second until its check has read what the page shows, hover the next, and
+    // count the page's frames while the check of that one reads the files.
+    let path = recording_path("files-hover-checked");
+    let (_recording, page, mut context) = watched(cx, path);
+    let checked = Duration::from_millis(100);
+    hover(&page, &mut context, MORNING);
+    context.executor().advance_clock(checked);
+    context.run_until_parked();
+    hover(&page, &mut context, MORNING + 1);
+    let drawn = page.read_with(&context, |page, _| {
+        assert!(page.preview_awaiting_reply());
+        page.renders
+    });
+
+    context.executor().advance_clock(checked);
+    context.run_until_parked();
+
+    page.read_with(&context, |page, _| {
+        assert!(!page.preview_awaiting_reply());
+        assert_eq!(page.renders, drawn);
+        assert_eq!(temperature_shown(page), Some(55.0));
+    });
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
 fn reduced_motion_checks_the_reading_that_replaces_the_hover_on_append(cx: &mut TestAppContext) {
     // With no slide the next second reaches the pointer at once.
     // Check its plotted value immediately and again after the preview settles.

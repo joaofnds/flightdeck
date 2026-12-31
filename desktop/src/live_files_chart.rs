@@ -621,31 +621,24 @@ impl LiveDashboard {
 
     /// Completes the reading of the second the files just read for, which brings its readings,
     /// or with the read's `failure` where it failed: the hover's, whose timing it ends, or else
-    /// the hold's. Whether a hover or a hold waited on it.
+    /// the hold's. Whether the page says otherwise than before why it failed, since a complete
+    /// reading looks like the one the charts' points gave.
     fn files_chart_read_shown(&mut self, failure: Option<String>) -> bool {
         if let Some(hover) = &mut self.preview {
-            if hover.complete {
-                if hover.failure == failure {
-                    return false;
-                }
-                hover.failure = failure;
-                return true;
-            }
+            let changed = hover.failure != failure;
             hover.complete = true;
             hover.failure = failure;
             self.hover_timed();
-            return true;
+            return changed;
         }
         let Some(hold) = &mut self.hold else {
             return false;
         };
-        if hold.reading.complete && hold.reading.failure == failure {
-            return false;
-        }
 
+        let changed = hold.reading.failure != failure;
         hold.reading.complete = true;
         hold.reading.failure = failure;
-        true
+        changed
     }
 
     /// Reconcile the displayed reading before layout. A newly visible plot
