@@ -9,7 +9,7 @@ use recording_files::apps::KeyKind;
 use recording_files::level::Level;
 use recording_files::lines::Line;
 use recording_files::read::{
-    By, OwnerProcess, Points, Question, RankedOwners, Stretch, StretchSums, on_threads,
+    By, OwnerProcess, Points, Question, RankedOwners, Stretch, StretchMeans, on_threads,
 };
 
 use super::super::{core_counts, files_whole_spans};
@@ -186,8 +186,8 @@ struct FollowedRanks<'a> {
     before: Option<&'a RankedOwners>,
     /// The seconds each layer of the graph draws the mean of at a point.
     point_seconds: u64,
-    /// The most each owner read in one such point of both, none where nothing says.
-    highest: Option<&'a StretchSums>,
+    /// The most each owner read over one such point of both on average, none where nothing says.
+    highest: Option<&'a StretchMeans>,
     room: StackRoom,
     /// The least height the graph ends at, in the unit of its measure.
     height_min: f64,
@@ -422,9 +422,9 @@ pub struct BoardShown {
     pub range: BoardRanks,
     /// Over the seconds before it that its plots still show.
     before: BoardRanks,
-    /// The most each App read in one point of the graphs over both, by the measure of a graph that
-    /// draws it, none where the points are of seconds.
-    highest: BTreeMap<usize, StretchSums>,
+    /// The most each App read over one point of the graphs over both on average, by the measure of
+    /// a graph that draws it, none where the points are of seconds.
+    highest: BTreeMap<usize, StretchMeans>,
 }
 
 impl BoardRanks {
@@ -609,7 +609,7 @@ pub fn board_ranked(
         .collect();
     let highest = on_threads(layered.len(), |index| {
         let shown = before.start..read.shown.end;
-        points.stretch_sums_in(apps, layered[index], (shown, point_seconds))
+        points.stretch_means_in(apps, layered[index], (shown, point_seconds))
     });
     let highest = layered.iter().zip(highest);
     let highest = highest.map(|(&measure, sums)| Ok::<_, ReadError>((measure, sums?)));

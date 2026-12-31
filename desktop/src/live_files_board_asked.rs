@@ -121,7 +121,7 @@ impl BoardAsked {
             let mut followed =
                 before.map_or_else(Followed::default, |asked| asked.followed.clone());
             let shown = (0..seconds.end, point_seconds);
-            let highest = points.stretch_sums_in(&biggest, split.measure, shown)?;
+            let highest = points.stretch_means_in(&biggest, split.measure, shown)?;
             let ranks = FollowedRanks {
                 range: &ranked(seconds.clone())?,
                 before: Some(&ranked(0..seconds.start)?),

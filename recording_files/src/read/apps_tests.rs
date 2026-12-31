@@ -1624,15 +1624,15 @@ fn a_range_read_at_ten_seconds_ranks_from_the_minute_summaries() {
 }
 
 #[test]
-fn an_app_s_highest_stretch_adds_up_over_the_files_and_spans_that_hold_it() {
+fn an_app_s_highest_stretch_is_of_every_file_and_span_that_holds_it() {
     // Goal: a chart learns how high an App stands at its highest point, whether a point holds
     // several spans, lies across two files or is a part of one span, which then counts whole.
     // Method: record Steady at 0.3 s of CPU each second and Surge at a second of CPU for the five
-    // seconds on each side of a minute's end, seal the ended minutes, and add up stretches shorter
-    // than a file, longer than one, and shorter than a span.
-    let scratch = Scratch::new("read-apps-stretch-sums");
+    // seconds on each side of a minute's end, seal the ended minutes, and read stretches shorter
+    // than a file, longer than one and than the recording, and shorter than a span.
+    let scratch = Scratch::new("read-apps-stretch-means");
     let (path, first) = recording_of_a_surge(&scratch, 55..65);
-    let sums = |level, stretch_seconds| {
+    let means = |level, stretch_seconds| {
         let seconds = first..first + 120;
         let mut points = Points::with_apps(&[], &[CPU]);
         let mut reader = Reader::new();
@@ -1640,16 +1640,17 @@ fn an_app_s_highest_stretch_adds_up_over_the_files_and_spans_that_hold_it() {
             .read_at(&path, seconds.clone(), level, &mut points)
             .unwrap();
         let apps = points.question(By::App).unwrap();
-        let sums = points.stretch_sums_in(apps, CPU, (seconds, stretch_seconds));
-        let sums = sums.unwrap().into_values();
-        sums.map(|sum| sum / 100_000_000).collect::<Vec<_>>()
+        let means = points.stretch_means_in(apps, CPU, (seconds, stretch_seconds));
+        let means = means.unwrap().into_values();
+        means.map(|mean| (mean / 1e7).round()).collect::<Vec<_>>()
     };
 
-    // Each in tenths of a second, Steady's first. No reading says what the first second used.
-    assert_eq!(sums(Level::TenSeconds, 10), [30, 50]);
-    assert_eq!(sums(Level::TenSeconds, 60), [180, 50]);
-    assert_eq!(sums(Level::TenSeconds, 600), [357, 100]);
-    assert_eq!(sums(Level::Minute, 10), [180, 50]);
+    // Each in percent of a core, Steady's first.
+    assert_eq!(means(Level::TenSeconds, 10), [30.0, 50.0]);
+    assert_eq!(means(Level::TenSeconds, 60), [30.0, 8.0]);
+    // The two minutes recorded of ten.
+    assert_eq!(means(Level::TenSeconds, 600), [30.0, 8.0]);
+    assert_eq!(means(Level::Minute, 10), [180.0, 50.0]);
 }
 
 #[test]
