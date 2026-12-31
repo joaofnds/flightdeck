@@ -53,7 +53,7 @@ fn the_heading_says_what_is_missing_from_the_list() {
     ]);
     assert_eq!(
         sensors_detail(Some(&whole), ("now", false)),
-        "2 now, the hottest first"
+        "now, the hottest of 2 first"
     );
 
     let mut faulty = survey(vec![sensor(*b"TCMz", Some(98.0)), sensor(*b"Tp01", None)]);
@@ -61,7 +61,7 @@ fn the_heading_says_what_is_missing_from_the_list() {
     faulty.age_ns = 8_400_000_000;
     assert_eq!(
         sensors_detail(Some(&faulty), ("at the end", false)),
-        "2 at the end, the hottest first, 1 without a reading, some left out, read 8 s before"
+        "at the end, the hottest of 2 first, 1 without a reading, some left out, read 8 s before"
     );
     assert_eq!(sensors_detail(None, ("now", false)), "No reading");
     assert_eq!(sensors_detail(None, ("now", true)), SENSORS_LET_GO);

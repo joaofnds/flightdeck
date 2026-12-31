@@ -26,8 +26,8 @@ pub(crate) fn sensors(survey: &Temperatures) -> impl Iterator<Item = (String, St
     })
 }
 
-/// How many sensors there are and what of them is missing, at the second `when` names, which the
-/// recording has let go of where that is `let_go`.
+/// When the sensors were read, how many there are and what of them is missing, at the second `when`
+/// names, which the recording has let go of where that is `let_go`.
 pub(crate) fn sensors_detail(
     survey: Option<&Temperatures>,
     (when, let_go): (&str, bool),
@@ -38,7 +38,7 @@ pub(crate) fn sensors_detail(
     let count = survey.readings.len();
     let unread = survey.readings.iter();
     let unread = unread.filter(|sensor| sensor.celsius.is_none()).count();
-    let mut said = vec![format!("{count} {when}"), "the hottest first".into()];
+    let mut said = vec![when.to_owned(), format!("the hottest of {count} first")];
     if unread > 0 {
         said.push(format!("{unread} without a reading"));
     }
