@@ -8,8 +8,10 @@ use crate::descriptors::Gap;
 use crate::usize_from_u32;
 use std::collections::HashMap;
 
-// A minute of observations plus the slots offered during its publication.
-pub(super) const ROWS: usize = (super::super::TICKS_PER_MINUTE + super::SLOTS) * PROCESSES;
+// A minute of observations plus the ticks the slots take during its publication.
+pub(super) const ROWS: usize = (super::super::TICKS_PER_MINUTE + LATER) * PROCESSES;
+/// The ordinary ticks every slot holds together.
+pub(super) const LATER: usize = super::SLOTS * super::buffer::TICKS;
 
 const UNUSED: u32 = u32::MAX;
 const _: () = assert!(ROWS < 1 << u32::BITS);
@@ -98,6 +100,12 @@ impl Pending {
             verified: first..data.indexes.len(),
             gap,
         });
+    }
+
+    /// When the oldest tick with a verified process began.
+    pub(super) fn oldest_ns(&self) -> Option<u64> {
+        let interval = self.data.ticks.iter().find_map(|tick| tick.interval)?;
+        Some(interval.first_ns)
     }
 
     // The archive expires a whole tick at its earliest verified observation.

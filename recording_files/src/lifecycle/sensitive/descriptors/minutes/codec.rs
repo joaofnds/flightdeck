@@ -71,6 +71,10 @@ fn scratch(size: usize) -> Result<Rows<u8>, Error> {
 }
 
 pub(super) fn pack(source: Source, samples: &[impl Input]) -> Result<Vec<u8>, Error> {
+    compress(&encode(source, samples)?)
+}
+
+pub(super) fn encode(source: Source, samples: &[impl Input]) -> Result<Rows<u8>, Error> {
     let first = samples.first().ok_or(Error::Expired)?.sample();
     let mut encoder = Encoder {
         source,
@@ -86,10 +90,10 @@ pub(super) fn pack(source: Source, samples: &[impl Input]) -> Result<Vec<u8>, Er
         before = now;
     }
 
-    compress(&encoder.bytes)
+    Ok(encoder.bytes)
 }
 
-fn compress(bytes: &[u8]) -> Result<Vec<u8>, Error> {
+pub(super) fn compress(bytes: &[u8]) -> Result<Vec<u8>, Error> {
     let mut packed = vec![0; MINUTE_MAX];
     packed[..4].copy_from_slice(&u32_from_usize(bytes.len()).to_le_bytes());
     let length = Compressor::new(1, DECODED_MAX)

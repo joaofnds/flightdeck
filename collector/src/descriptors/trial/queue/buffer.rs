@@ -4,7 +4,7 @@ use super::super::{Coverage, Interval, Place, ProcessIdentity};
 use super::{BYTES, Gap, PROCESSES_MAX, Snapshot, Source, erase};
 use std::ops::Range;
 
-const TICKS: usize = 2;
+pub(super) const TICKS: usize = 2;
 // Two ordinary ticks can share a slot. One large tick may fill it alone.
 const ROWS: usize = PROCESSES_MAX;
 

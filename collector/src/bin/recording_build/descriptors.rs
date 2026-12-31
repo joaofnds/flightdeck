@@ -287,6 +287,10 @@ impl<const N: usize> Session<N> {
         if let Some(id) = start.only {
             scans = scans.only(id);
         }
+        // Where a trial saves every few ticks, no second between two saves is free to rest in.
+        if start.flush_ticks == 60 {
+            scans = scans.spread_saves();
+        }
         Ok(Box::new(Self { saves, scans }))
     }
 
@@ -658,3 +662,7 @@ mod tests {
             .unwrap();
     }
 }
+
+#[cfg(test)]
+#[path = "descriptors/scanned_tests.rs"]
+mod scanned_tests;

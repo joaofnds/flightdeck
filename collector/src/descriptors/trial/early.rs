@@ -196,6 +196,16 @@ impl<const N: usize> PendingScans<N> {
         self
     }
 
+    /// Has each save rest between its steps, and once more where it followed the other source's.
+    /// Only for saves further apart than the six seconds that takes both.
+    #[must_use]
+    pub fn spread_saves(self) -> Self {
+        for writer in &self.trial.stores {
+            writer.spread_saves();
+        }
+        self
+    }
+
     fn start(trial: Trial<N>, run: AppendPosition, count: usize) -> io::Result<Self> {
         let enabled = trial.history.control.acquiring();
         let capacity = match trial.scope {

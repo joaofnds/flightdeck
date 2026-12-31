@@ -740,12 +740,12 @@ the event journal and both process cards. An incomplete history, skipped tick,
 full-stream drop or discrepancy between the inline omissions and journal
 fails the command. This cannot detect a process the tracker never saw.
 
-The private histories are saved in the two seconds after each wall minute, files
-first, so a burst there costs more than the same burst elsewhere. The first burst
-meets the save of files when the command starts 54 seconds into a minute, and the
-last when it starts 29 seconds in. Start one run at each before calling the 100k
-bursts passed. No burst meets the save of sockets, which has two rows a process
-to write where files have 13. No burst meets a memory listing, which `top` makes about
+Both private histories are saved in the six seconds after each wall minute,
+files first and one step a second, so a burst there costs more than the same
+burst elsewhere. Compressing the files and publishing them costs the most. The
+first burst meets that step when the command starts 56 seconds into a minute,
+and the last when it starts 31 seconds in. Start one run at each before calling
+the 100k bursts passed. No burst meets a memory listing, which `top` makes about
 every 63 seconds and which takes 65 to 100 ms by itself, more than the 50 ms a
 100k burst may take in all. In use, about one burst in 60 meets one.
 

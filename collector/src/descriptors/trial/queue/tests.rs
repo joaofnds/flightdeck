@@ -1,5 +1,6 @@
 mod scale;
 mod sleep;
+mod spread;
 
 use super::*;
 use crate::descriptors::Trial;
@@ -758,7 +759,7 @@ fn expiry_during_the_first_copy_frees_room_for_the_second_tick_in_a_slot() {
     copy(&mut slot, 3, bytes.len() / 2);
     copy(&mut slot, 4, bytes.len());
 
-    let floor = std::cell::Cell::new(at(1).continuous_ns + 1);
+    let floor = Cell::new(at(1).continuous_ns + 1);
     pending.append(&slot, || Some(floor.replace(at(2).continuous_ns + 1)));
 
     assert_eq!(pending.data.snapshots.len(), 3);
@@ -856,7 +857,7 @@ fn preparing_a_full_minute_allocates_at_most_once_for_rows_and_once_for_samples(
     let batch = &pending.data;
 
     let calls = crate::allocator_count::allocator_calls_in(|| {
-        let result = destination.save(&at(120), batch, batch.offered(), || Err(Error::Busy));
+        let result = destination.save(&at(120), batch, batch.offered(), &|| Err(Error::Busy));
         assert_eq!(result, Err(SaveError::Storage(Error::Busy)));
     });
 
@@ -946,7 +947,7 @@ fn a_refused_scan_cannot_hide_a_later_tick_lost_to_overflow_or_expiry() {
         assert!(slot.try_copy(Source::Files, &[lost], &[]));
         pending.append(&slot, || None);
 
-        let saved = destination.save(&at(61), &pending.data, 2, || Ok(at(61).continuous_ns));
+        let saved = destination.save(&at(61), &pending.data, 2, &|| Ok(at(61).continuous_ns));
 
         assert_eq!(saved, Err(SaveError::Gap(reason)));
     }
@@ -980,18 +981,19 @@ fn a_partial_save_preserves_identity_coverage_and_gaps_in_the_suffix() {
 
     pending.discard(2);
     // A temporary resource refusal before publication must leave the suffix retryable.
-    let staged = std::cell::Cell::new(false);
-    let first_attempt = destination.save(&at(8), &pending.data, 4, || {
-        if staged.replace(true) {
-            Err(Error::Busy)
-        } else {
+    let looks = Cell::new(0);
+    let first_attempt = destination.save(&at(8), &pending.data, 4, &|| {
+        // The first comes as the save begins, and the last once the minute is staged.
+        if looks.replace(looks.get() + 1) < 2 {
             Ok(at(8).continuous_ns)
+        } else {
+            Err(Error::Busy)
         }
     });
     assert_eq!(first_attempt, Err(SaveError::Storage(Error::Busy)));
     assert_eq!(destination.next, 0);
     pending.discard(destination.next);
-    let result = destination.save(&at(8), &pending.data, 4, || Ok(at(8).continuous_ns));
+    let result = destination.save(&at(8), &pending.data, 4, &|| Ok(at(8).continuous_ns));
 
     assert_eq!(result, Err(SaveError::Gap(Gap::Full)));
     assert_eq!(destination.next, 4);
@@ -1046,7 +1048,7 @@ fn shared_file() -> Vec<u8> {
 #[test]
 fn every_list_can_change_until_the_pending_queue_is_full() {
     // Change every path at every tick and retain all scans up to the
-    // save boundary plus the four slots the scanner can still offer.
+    // save boundary plus the four slots of two the scanner can still offer.
     let mut pending = Pending::new();
     let mut slot = Buffer::new();
     for second in 1..=pending::ROWS / PROCESSES {
@@ -1059,8 +1061,8 @@ fn every_list_can_change_until_the_pending_queue_is_full() {
     assert_eq!(pending.data.indexes.len(), pending::ROWS);
     assert_eq!(pending.data.snapshots.len(), pending::ROWS);
     pending.discard(60 * PROCESSES);
-    assert_eq!(pending.data.offered(), SLOTS * PROCESSES);
-    assert_eq!(pending.data.bytes.len(), SLOTS * PROCESSES);
+    assert_eq!(pending.data.offered(), pending::LATER * PROCESSES);
+    assert_eq!(pending.data.bytes.len(), pending::LATER * PROCESSES);
     assert_eq!(&pending.data.bytes[..PROCESSES], &[61; PROCESSES]);
 }
 

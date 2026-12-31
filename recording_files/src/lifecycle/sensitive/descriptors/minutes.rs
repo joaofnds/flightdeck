@@ -42,6 +42,26 @@ pub struct IndexedSample<'a> {
     pub indexes: &'a [u32],
 }
 
+/// What a save asks of its caller as it goes. A closure answers for a caller that never rests.
+pub trait Caller {
+    /// The continuous clock now, or why the save may no longer publish.
+    ///
+    /// # Errors
+    ///
+    /// Where the permission is gone or the clock cannot be read.
+    fn now(&self) -> Result<u64, Error>;
+
+    /// Runs between two steps, so the caller can spread a save over time. The step after it checks
+    /// everything it would after a stalled write.
+    fn rest(&self) {}
+}
+
+impl<F: Fn() -> Result<u64, Error>> Caller for F {
+    fn now(&self) -> Result<u64, Error> {
+        self()
+    }
+}
+
 trait Input {
     fn sample(&self) -> &Sample<'_>;
     fn indexes(&self) -> Option<&[u32]>;
@@ -406,7 +426,7 @@ impl Store {
         now: &ClockReading,
         samples: &[Sample<'_>],
     ) -> Result<(), Error> {
-        self.save_minute_checked(enrollment, now, samples, || Ok(now.continuous_ns))
+        self.save_minute_checked(enrollment, now, samples, &|| Ok(now.continuous_ns))
     }
 
     /// Check the live permission and clock again after syncing the staging file.
@@ -416,9 +436,9 @@ impl Store {
         enrollment: &Enrollment,
         now: &ClockReading,
         samples: &[Sample<'_>],
-        continuous_now: impl Fn() -> Result<u64, Error>,
+        caller: &impl Caller,
     ) -> Result<(), Error> {
-        self.save_batch(enrollment, now, samples, continuous_now)
+        self.save_batch(enrollment, now, samples, caller)
     }
 
     /// Save a minute directly from a shared process table, in each tick's scan order.
@@ -427,9 +447,9 @@ impl Store {
         enrollment: &Enrollment,
         now: &ClockReading,
         samples: &[IndexedSample<'_>],
-        continuous_now: impl Fn() -> Result<u64, Error>,
+        caller: &impl Caller,
     ) -> Result<(), Error> {
-        self.save_batch(enrollment, now, samples, continuous_now)
+        self.save_batch(enrollment, now, samples, caller)
     }
 
     fn save_batch(
@@ -437,7 +457,7 @@ impl Store {
         enrollment: &Enrollment,
         now: &ClockReading,
         samples: &[impl Input],
-        continuous_now: impl Fn() -> Result<u64, Error>,
+        caller: &impl Caller,
     ) -> Result<(), Error> {
         if self.archive.storage.layout != Layout::Minutes
             || !enrollment.0.ptr_eq(&Arc::downgrade(&self.archive.session))
@@ -446,6 +466,7 @@ impl Store {
         }
 
         let mut state = self.archive.write_access(now)?;
+        caller.rest();
         let key = check_times(&state, samples)?;
         if samples.iter().any(|input| input.count() == 0) {
             return Err(Error::Damaged);
@@ -457,14 +478,12 @@ impl Store {
             let storage = &mut self.archive.storage;
             let first = remaining[0].sample();
             check_previous(storage, &state, first)?;
-            let packed = codec::pack(self.source, remaining)?;
-            if storage.saved()? != Some(state) {
-                return Err(Error::Denied);
-            }
+            let encoded = codec::encode(self.source, remaining)?;
+            caller.rest();
 
             let mut at = *now;
-            let result = storage.seal_checked(&state, key, &packed, || {
-                at.continuous_ns = continuous_now()?;
+            let mut kept = || {
+                at.continuous_ns = caller.now()?;
                 if at.continuous_ns < state.last_ns {
                     return Err(Error::Denied);
                 }
@@ -472,6 +491,16 @@ impl Store {
                     return Err(Error::Expired);
                 }
                 Ok(())
+            };
+            // The rest can outlast the retention, as where the Mac slept through it, and a tick
+            // that expired never goes to disk.
+            let result = kept().and_then(|()| {
+                let packed = codec::compress(&encoded)?;
+                drop(encoded);
+                if storage.saved()? != Some(state) {
+                    return Err(Error::Denied);
+                }
+                storage.seal_checked(&state, key, &packed, kept)
             });
             if result.is_ok() {
                 storage.newest = remaining.last().map(|input| (key, End::of(input.sample())));

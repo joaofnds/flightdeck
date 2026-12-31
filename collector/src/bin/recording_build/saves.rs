@@ -301,6 +301,18 @@ mod tests {
     }
 
     #[test]
+    fn a_boundary_cuts_both_sources_and_starts_only_the_first() {
+        // Goal: no tick pays for the start of both saves. Method: end a batch of two ticks.
+        let sources = [Source::Files, Source::Network];
+
+        let turns = Saves::new(sources, 2)
+            .streams
+            .map(|mut stream| stream.request(true, || unreachable!()).unwrap());
+
+        assert_eq!(turns, [Turn::Start, Turn::Cut]);
+    }
+
+    #[test]
     fn a_save_at_every_tick_starts_both_sources_at_once() {
         // Goal: a short trial publishes a batch of each source for every tick. Method: end a batch
         // at two ticks in a row, with every save answered by the next.
@@ -362,7 +374,3 @@ mod tests {
         assert_eq!(files.request(true, || unreachable!()).unwrap(), Turn::Wait);
     }
 }
-
-#[cfg(test)]
-#[path = "saves/scanned_tests.rs"]
-mod scanned_tests;

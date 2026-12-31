@@ -4,12 +4,13 @@ use super::{Destination, Error, Gap, History, SaveError, Snapshot, Source};
 use crate::descriptors::{BYTES, Control, Lifetime, SECOND_NS, SECONDS, erase};
 use recording_files::lifecycle::sensitive::HISTORY_SECONDS_MAX;
 use recording_files::lifecycle::sensitive::descriptors::Withdrawal;
-use recording_files::lifecycle::sensitive::descriptors::minutes::PROCESSES_MAX;
+use recording_files::lifecycle::sensitive::descriptors::minutes::{Caller, PROCESSES_MAX};
 use recording_files::retention::ClockReading;
+use std::cell::Cell;
 use std::io;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -28,6 +29,9 @@ const WAIT: Duration = Duration::from_secs(5);
 const PAUSE_MAX: Duration = Duration::from_secs(60);
 const MAINTENANCE: Duration = Duration::from_millis(500);
 const _: () = assert!(MAINTENANCE.as_millis() * 2 == 1_000);
+/// The rests of one save between its steps. A save that repeats a step or writes a second minute
+/// gets no more, so its end stays near.
+const RESTS_MAX: usize = 2;
 type Reply = Result<(), SaveError>;
 
 pub(super) struct Writer {
@@ -74,19 +78,35 @@ struct Queue {
     sent: AtomicUsize,
     released: AtomicUsize,
     drain_until: AtomicUsize,
+    /// Whether another tick like the newest may find no room, so a save under way must end.
+    crowded: AtomicBool,
 }
 
 // Only the two workers of one trial compete for space to encode a minute.
 // Never hold the mutex during I/O or maintenance.
 #[derive(Default)]
 pub(super) struct Saves {
-    active: Mutex<bool>,
-    finished: Condvar,
+    turn: Mutex<SavesTurn>,
+    changed: Condvar,
     #[cfg(test)]
     waiting: Option<SyncSender<()>>,
+    /// The half rests begun.
+    #[cfg(test)]
+    rested: AtomicUsize,
 }
 
-struct Saving<'a>(&'a Saves);
+#[derive(Default)]
+struct SavesTurn {
+    active: bool,
+    /// How long half a rest between two steps of a save lasts, where saves rest.
+    rest: Option<Duration>,
+}
+
+struct Saving<'a> {
+    saves: &'a Saves,
+    /// Whether the other source's save ended just before this one began.
+    waited: bool,
+}
 
 impl Saves {
     fn begin(&self, mut maintain: impl FnMut() -> Reply) -> Result<Saving<'_>, SaveError> {
@@ -95,38 +115,78 @@ impl Saves {
         // worker. Even a trial just started expires after this many waits.
         #[cfg(test)]
         let mut waiting = self.waiting.as_ref();
+        let mut waited = false;
         for _ in 0..SECONDS * 2 {
-            let active = self
-                .active
-                .lock()
-                .map_err(|_| SaveError::Storage(Error::Storage))?;
+            let turn = self.turn();
+            waited |= turn.active;
             #[cfg(test)]
-            if *active && let Some(ready) = waiting.take() {
+            if turn.active
+                && let Some(ready) = waiting.take()
+            {
                 ready.try_send(()).unwrap();
             }
-            let (mut active, _) = self
-                .finished
-                .wait_timeout_while(active, MAINTENANCE, |busy| *busy)
+            let (mut turn, _) = self
+                .changed
+                .wait_timeout_while(turn, MAINTENANCE, |turn| turn.active)
                 .map_err(|_| SaveError::Storage(Error::Storage))?;
-            if !*active {
-                *active = true;
-                return Ok(Saving(self));
+            if !turn.active {
+                turn.active = true;
+                return Ok(Saving {
+                    saves: self,
+                    waited,
+                });
             }
-            drop(active);
+            drop(turn);
             maintain()?;
         }
         Err(SaveError::Gap(Gap::Expired))
+    }
+
+    fn turn(&self) -> MutexGuard<'_, SavesTurn> {
+        let Ok(turn) = self.turn.lock() else {
+            unreachable!("save state poisoned while the worker was saving");
+        };
+        turn
+    }
+
+    /// Has each save rest twice `half` between its steps. A half under way that was to last
+    /// another time ends.
+    fn spread(&self, half: Duration) {
+        self.turn().rest = Some(half);
+        self.changed.notify_all();
+    }
+
+    /// Waits half a rest, and gives whether saves still rest.
+    fn rest(&self) -> bool {
+        let turn = self.turn();
+        let Some(half) = turn.rest else {
+            return false;
+        };
+        #[cfg(test)]
+        self.rested.fetch_add(1, Ordering::AcqRel);
+        let rested = self
+            .changed
+            .wait_timeout_while(turn, half, |turn| turn.rest == Some(half));
+        let Ok((turn, _)) = rested else {
+            unreachable!("save state poisoned while the worker was saving");
+        };
+        turn.rest.is_some()
+    }
+
+    /// Ends every rest, for a caller that waits for a save. No later save rests either, since only
+    /// the end of a recording or of a permission has one wait.
+    fn hurry(&self) {
+        self.turn().rest = None;
+        self.changed.notify_all();
     }
 }
 
 impl Drop for Saving<'_> {
     fn drop(&mut self) {
-        let Ok(mut active) = self.0.active.lock() else {
-            unreachable!("save state poisoned while the worker was saving");
-        };
-        assert!(*active);
-        *active = false;
-        self.0.finished.notify_one();
+        let mut turn = self.saves.turn();
+        assert!(turn.active);
+        turn.active = false;
+        self.saves.changed.notify_one();
     }
 }
 
@@ -164,6 +224,13 @@ impl Queue {
             pending.release_expired_shared(floor);
         }
         true
+    }
+
+    /// Whether the ticks since the last cut began every slot.
+    fn filled(&self) -> bool {
+        let cut = self.drain_until.load(Ordering::Acquire);
+        let sent = self.sent.load(Ordering::Relaxed);
+        sent.checked_sub(cut).is_some_and(|used| used >= SLOTS)
     }
 
     fn short(&self) -> bool {
@@ -271,6 +338,11 @@ impl Writer {
         self.queue.short()
     }
 
+    /// Has saves rest a second between two steps, so that no second pays for all of them.
+    pub(super) fn spread_saves(&self) {
+        self.queue.saves.spread(MAINTENANCE);
+    }
+
     pub(super) fn floor(&self) -> u64 {
         self.queue
             .time(self.source)
@@ -342,6 +414,7 @@ impl Writer {
             sent: AtomicUsize::new(0),
             released: AtomicUsize::new(0),
             drain_until: AtomicUsize::new(usize::MAX),
+            crowded: AtomicBool::new(false),
         });
         // On macOS the first lock allocates the native mutex.
         for slot in &queue.slots {
@@ -380,15 +453,18 @@ impl Writer {
         if !self.queue.enabled(self.source) {
             return;
         }
+        let count = snapshots.len();
         let outstanding = self
             .accepted
             .strict_sub(self.queue.released.load(Ordering::Acquire));
-        if outstanding + snapshots.len() <= pending::ROWS
-            && self.queue.push(self.source, snapshots, bytes)
-        {
-            self.accepted = self.accepted.strict_add(snapshots.len());
+        let room = pending::ROWS.strict_sub(outstanding);
+        if count <= room && self.queue.push(self.source, snapshots, bytes) {
+            self.accepted = self.accepted.strict_add(count);
+            let crowded = room - count < count || self.queue.filled();
+            self.queue.crowded.store(crowded, Ordering::Release);
             return;
         }
+        self.queue.crowded.store(true, Ordering::Release);
 
         // A lost suffix must never supply a prefix for the next scan.
         self.overflow = true;
@@ -422,6 +498,7 @@ impl Writer {
         // until the worker has released the requested prefix.
         let sent = self.queue.sent.load(Ordering::Relaxed);
         self.queue.drain_until.store(sent, Ordering::Release);
+        self.queue.crowded.store(false, Ordering::Release);
         self.cut = Some(Cut {
             end: self.accepted,
             overflow: std::mem::take(&mut self.overflow),
@@ -470,6 +547,7 @@ impl Writer {
         if !self.saving {
             return Err(SaveError::Gap(Gap::Missed));
         }
+        self.queue.saves.hurry();
         let saved = self
             .replies
             .recv_timeout(timeout)
@@ -487,6 +565,7 @@ impl Writer {
         // Even a failed sync must not prevent the attempt to delete the rows.
         let withdrawn = self.withdrawal.withdraw();
         self.expire_queued(u64::MAX);
+        self.queue.saves.hurry();
         let (reply, result) = sync_channel(1);
         self.commands
             .try_send(Command::Revoke(reply))
@@ -504,6 +583,7 @@ impl Writer {
     }
 
     pub(super) fn stop(&self, now: &ClockReading) -> Result<Receiver<Result<(), Error>>, Error> {
+        self.queue.saves.hurry();
         let (reply, result) = sync_channel(1);
         self.commands
             .try_send(Command::Stop(*now, reply))
@@ -547,6 +627,7 @@ impl Drop for Writer {
         let Some(worker) = self.worker.take() else {
             return;
         };
+        self.queue.saves.hurry();
         if self.commands.try_send(Command::Close).is_err() {
             crate::diagnostics::error(format_args!("descriptor writer could not accept close"));
         }
@@ -620,7 +701,8 @@ impl Destination {
                     if !self.store.recording() {
                         queue.control.revoke(source);
                     }
-                    queue.maintain(source, &mut pending);
+                    // The scanner may have begun its last slot while the save ran.
+                    queue.drain(&mut received, &mut pending, source);
                     // Even after the caller times out, honor queued deletion.
                     if let Err(error) = reply.try_send(result) {
                         crate::diagnostics::error(format_args!("late descriptor save: {error:?}"));
@@ -663,7 +745,7 @@ impl Destination {
         cut: Cut,
     ) -> Reply {
         let source = self.store.source();
-        let _saving = queue.saves.begin(|| {
+        let saving = queue.saves.begin(|| {
             if queue.maintain(source, pending) {
                 Ok(())
             } else if queue.enabled(source) {
@@ -672,7 +754,17 @@ impl Destination {
                 Err(SaveError::Gap(Gap::Off))
             }
         })?;
-        let result = self.flush(queue, pending, now, cut);
+        let watch = Watch {
+            queue,
+            source,
+            asked_ns: now.continuous_ns,
+            oldest_ns: pending.oldest_ns(),
+            rests: Cell::new(RESTS_MAX + usize::from(saving.waited)),
+        };
+        if saving.waited {
+            watch.rest();
+        }
+        let result = self.flush(&watch, pending, now, cut);
         pending.discard(self.next);
         self.next = 0;
         result
@@ -680,35 +772,76 @@ impl Destination {
 
     fn flush(
         &mut self,
-        queue: &Queue,
+        watch: &Watch<'_>,
         pending: &Pending,
         now: &ClockReading,
-        Cut { end, overflow }: Cut,
+        cut: Cut,
     ) -> Reply {
-        let source = self.store.source();
-        if !queue.enabled(source) {
+        if !watch.queue.enabled(watch.source) {
             return Err(SaveError::Gap(Gap::Off));
         }
-        let current = || {
-            let time = queue.time(source)?.max(now.continuous_ns);
-            queue.floor(time);
-            Ok(time)
-        };
-        if current().is_err() {
+        if watch.now().is_err() {
             return Err(SaveError::Gap(Gap::Expired));
         }
-        let count = end.strict_sub(pending.consumed);
+        let count = cut.end.strict_sub(pending.consumed);
         if count > pending.data.offered() {
             return Err(SaveError::Gap(Gap::Expired));
         }
-        if overflow && count == 0 {
+        if cut.overflow && count == 0 {
             return Err(SaveError::Gap(Gap::Full));
         }
-        let saved = self.save(now, &pending.data, count, current);
+        let saved = self.save(now, &pending.data, count, watch);
         match saved {
             Err(SaveError::Storage(_)) => saved,
-            _ if overflow => Err(SaveError::Gap(Gap::Full)),
+            _ if cut.overflow => Err(SaveError::Gap(Gap::Full)),
             _ => saved,
+        }
+    }
+}
+
+/// Watches the permission, the clock and the scanner's room while a save runs.
+struct Watch<'a> {
+    queue: &'a Queue,
+    source: Source,
+    asked_ns: u64,
+    /// When the oldest tick the save holds began.
+    oldest_ns: Option<u64>,
+    rests: Cell<usize>,
+}
+
+impl Watch<'_> {
+    /// Whether nothing needs the save to go on: not the scanner the room it holds, nor the end of
+    /// its permission or of its oldest tick's retention, as after the Mac slept.
+    fn idle(&self) -> bool {
+        let kept = |now| {
+            let floor = self.queue.floor(now);
+            self.oldest_ns.is_none_or(|oldest_ns| oldest_ns >= floor)
+        };
+        !self.queue.crowded.load(Ordering::Acquire) && self.queue.time(self.source).is_ok_and(kept)
+    }
+}
+
+impl Caller for Watch<'_> {
+    fn now(&self) -> Result<u64, Error> {
+        let time = self.queue.time(self.source)?.max(self.asked_ns);
+        self.queue.floor(time);
+        Ok(time)
+    }
+
+    /// Leaves the second the last step ran in, unless someone waits for the save or something needs
+    /// it to go on. A tick of a short retention has to go as it expires, which a resting writer
+    /// cannot see to.
+    fn rest(&self) {
+        let rests = self.rests.get();
+        if rests == 0 || self.queue.short() {
+            return;
+        }
+        self.rests.set(rests - 1);
+
+        for _ in 0..2 {
+            if !self.idle() || !self.queue.saves.rest() {
+                return;
+            }
         }
     }
 }

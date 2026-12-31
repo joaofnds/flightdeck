@@ -51,7 +51,7 @@ fn a_pid_reused_between_ticks_and_a_process_that_returns_keep_their_own_lists() 
     });
 
     store
-        .save_indexed_minute_checked(&store.enroll_minutes().unwrap(), &at(4), &samples, || {
+        .save_indexed_minute_checked(&store.enroll_minutes().unwrap(), &at(4), &samples, &|| {
             Ok(4 * SECOND)
         })
         .unwrap();

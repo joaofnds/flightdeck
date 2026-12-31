@@ -294,8 +294,9 @@ Look up earlier saved observations in the archive. The writer shares
 identical lists within pending work when
 the grant covers the trial. It releases each published prefix, preserving
 any rows still needed by later ticks. Each writer accepts up to 12,000
-processes in one tick and 65,536 pending observations. At 1,024 processes
-per tick this allows a minute plus four ticks, subject to the byte limit.
+processes in one tick and 69,632 pending observations. At 1,024 processes
+per tick this allows a minute plus the eight ticks the queue can hold while
+that minute is saved, subject to the byte limit.
 Larger populations need earlier saves. An oversized offer leaves
 a gap for the whole tick for that choice.
 The [scale tests](../collector/src/descriptors/trial/queue/tests/scale.rs)
@@ -303,12 +304,30 @@ generate file and socket records for the selected identities in memory.
 
 Both writers can accept a save at the same tick. The recorder has the second
 source mark where its save ends at the minute's boundary and start it a tick
-later, so no second pays for both. Within one trial, only
+later, so no tick pays for the start of both. Within one trial, only
 one writer at a time builds and publishes a batch and releases its saved
 rows. The other keeps checking permission and expiry while it waits
 and checks again before saving. A caller timeout leaves the original
 request pending with its own byte budget and gap report. The scanner
 never waits for a turn.
+
+Saving a minute costs more than any other work a second can hold, so the
+recorder has each save rest a second between its three steps. The first
+rewrites and syncs the access record and deletes expired minutes, the second
+writes out the rows in memory, and the third compresses and publishes them.
+The second source rests before its first step too, so the two saves take a
+little of each of six seconds, and a crash in them loses the minute that ended
+with them. A save that writes a second minute or repeats a step takes no
+further rest.
+
+A rest ends early once another tick as large as the newest would find no room
+in the queue or among the pending rows, since that tick would be lost, once
+the oldest tick expires, and once a stop, a close or a withdrawal waits for the
+save. The Mac can also sleep through a rest, so the clock and the permission are
+checked after the last one, before the rows reach the staging file, and again
+before it is published. A retention period under ten minutes leaves no room for
+a rest, since its ticks are released as they expire, and neither does a trial
+that saves more often than once a minute.
 
 After handoff, each writer keeps the recording position, sample time and
 verified interval once per tick. Each process needs at most 64 bytes for

@@ -662,7 +662,7 @@ fn only_the_published_batch_is_visible_while_the_next_one_syncs() {
     let inspect = || history.lookup(Source::Files, &at(4), LATER, PROCESS, 3 * SECOND, |_, _| {});
 
     store
-        .save_minute_checked(&store.enroll().unwrap(), &at(4), &[sample], || {
+        .save_minute_checked(&store.enroll().unwrap(), &at(4), &[sample], &|| {
             let (held, _) = history
                 .lookup(
                     Source::Files,
@@ -995,12 +995,16 @@ fn withdrawal_after_staging_prevents_publication() {
         processes: &processes,
     };
 
-    let result = store.save_minute_checked(&store.enroll().unwrap(), &at(2), &[sample], || {
-        assert!(scratch.0.join("trial-paths/pending").exists());
-        cancel.withdraw()?;
+    let withdrawn = Cell::new(false);
+    let result = store.save_minute_checked(&store.enroll().unwrap(), &at(2), &[sample], &|| {
+        if staged(&scratch.0) {
+            cancel.withdraw()?;
+            withdrawn.set(true);
+        }
         Ok(2 * SECOND)
     });
 
+    assert!(withdrawn.get());
     assert_eq!(result, Err(Error::Denied));
     assert_eq!(
         std::fs::read_dir(scratch.0.join("trial-paths"))

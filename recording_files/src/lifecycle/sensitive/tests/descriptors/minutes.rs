@@ -2,6 +2,7 @@ use super::*;
 use crate::lifecycle::sensitive::descriptors::minutes::{
     IndexedSample, Interval, Observation, Sample,
 };
+use std::cell::Cell;
 
 const OTHER: ProcessIdentity = ProcessIdentity {
     pid: 322,
@@ -209,7 +210,7 @@ fn the_same_index_in_different_tables_keeps_each_ticks_file() {
     ];
 
     store
-        .save_indexed_minute_checked(&store.enroll_minutes().unwrap(), &at(4), &samples, || {
+        .save_indexed_minute_checked(&store.enroll_minutes().unwrap(), &at(4), &samples, &|| {
             Ok(4 * SECOND)
         })
         .unwrap();
@@ -249,7 +250,7 @@ fn save_indexed_pair(store: &mut Store, last: &[u32], publication_ns: u64) -> Re
             indexes: last,
         },
     ];
-    store.save_indexed_minute_checked(&store.enroll_minutes()?, &at(4), &samples, || {
+    store.save_indexed_minute_checked(&store.enroll_minutes()?, &at(4), &samples, &|| {
         Ok(publication_ns)
     })
 }
@@ -737,10 +738,15 @@ fn a_failed_minute_mapping_leaves_the_store_usable() {
     assert_eq!(copies(&saved_bytes(&scratch.0), NEW), 1);
 }
 
+/// Whether a save has written its minute and not yet published it.
+fn staged(parent: &std::path::Path) -> bool {
+    parent.join("trial-paths/pending").exists()
+}
+
 #[test]
 fn a_prepared_minute_cannot_outlive_the_grant_or_the_retention_window() {
-    // Change permission or time after the write starts. Neither the staged
-    // file nor a readable minute may survive the refusal.
+    // Change permission or time once the staging file is written. Neither it
+    // nor a readable minute may survive the refusal.
     let (scratch, _) = root();
     let mut store = Store::start_minutes(&scratch.0, Source::Files, GRANT, &at(1)).unwrap();
     let mut bytes = Vec::with_capacity(128);
@@ -753,8 +759,10 @@ fn a_prepared_minute_cannot_outlive_the_grant_or_the_retention_window() {
     }];
     let grant = store.enroll_minutes().unwrap();
     for expected in [Error::Denied, Error::Expired] {
-        let result = store.save_minute_checked(&grant, &at(2), &samples, || {
-            if expected == Error::Denied {
+        let result = store.save_minute_checked(&grant, &at(2), &samples, &|| {
+            if !staged(&scratch.0) {
+                Ok(2 * SECOND)
+            } else if expected == Error::Denied {
                 Err(Error::Denied)
             } else {
                 Ok(50_000 * SECOND)
@@ -772,7 +780,8 @@ fn a_prepared_minute_cannot_outlive_the_grant_or_the_retention_window() {
 
 #[test]
 fn expiry_during_staging_preserves_the_unexpired_suffix() {
-    // At second 62 only the first of the two observations is too old.
+    // At second 62, which comes once the staging file is written, only the first of the two
+    // observations is too old.
     let (scratch, _) = root();
     let mut store = Store::start_minutes(&scratch.0, Source::Files, GRANT, &at(1)).unwrap();
     let period = RetentionPeriod::from_seconds(60).unwrap();
@@ -794,9 +803,14 @@ fn expiry_during_staging_preserves_the_unexpired_suffix() {
         },
     ];
 
+    let second = Cell::new(4);
+
     store
-        .save_minute_checked(&store.enroll_minutes().unwrap(), &at(4), &samples, || {
-            Ok(62 * SECOND)
+        .save_minute_checked(&store.enroll_minutes().unwrap(), &at(4), &samples, &|| {
+            if staged(&scratch.0) {
+                second.set(62);
+            }
+            Ok(second.get() * SECOND)
         })
         .unwrap();
     drop(store);
@@ -818,4 +832,5 @@ mod checked;
 mod order;
 mod owners;
 mod permissions;
+mod rests;
 mod steps;

@@ -7,7 +7,7 @@ use super::{
 use recording_files::lifecycle::AppendPosition;
 use recording_files::lifecycle::sensitive::Error;
 use recording_files::lifecycle::sensitive::descriptors::minutes::{
-    IndexedSample, Observation, Sample,
+    Caller, IndexedSample, Observation, Sample,
 };
 use recording_files::lifecycle::sensitive::descriptors::{Enrollment, Store};
 use recording_files::read::Place;
@@ -337,7 +337,7 @@ impl Destination {
         now: &ClockReading,
         batch: &Batch,
         end: usize,
-        current: impl Fn() -> Result<u64, Error>,
+        caller: &impl Caller,
     ) -> Result<(), SaveError> {
         let count = batch.ticks.partition_point(|tick| tick.end <= end);
         let mut ticks = &batch.ticks[..count];
@@ -367,16 +367,13 @@ impl Destination {
                 return Err(SaveError::Storage(Error::Denied));
             }
             let at = ClockReading {
-                continuous_ns: current().map_err(SaveError::Storage)?,
+                continuous_ns: caller.now().map_err(SaveError::Storage)?,
                 ..*now
             };
             if !samples.is_empty()
-                && let Err(error) = self.store.save_indexed_minute_checked(
-                    &self.enrollment,
-                    &at,
-                    &samples,
-                    &current,
-                )
+                && let Err(error) =
+                    self.store
+                        .save_indexed_minute_checked(&self.enrollment, &at, &samples, caller)
             {
                 match error {
                     // Neither an expired nor an oversized batch should block a later one.

@@ -415,7 +415,7 @@ fn full_ticks_and_oversized_offers_leave_the_writer_ready_after_a_save() {
     .unwrap();
     let mut bytes = shared_file();
     let mut scans = Vec::with_capacity(PROCESSES + 1);
-    for time in 54..=117 {
+    for time in 50..=117 {
         scans.clear();
         for index in 0..PROCESSES {
             let mut row = tick(time, 0..bytes.len());

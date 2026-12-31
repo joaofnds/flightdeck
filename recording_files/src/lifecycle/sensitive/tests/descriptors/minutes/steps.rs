@@ -21,7 +21,7 @@ fn save_returning(store: &mut Store) {
         .map(|(second, indexes)| indexed(second, &processes, indexes));
 
     store
-        .save_indexed_minute_checked(&store.enroll_minutes().unwrap(), &at(4), &samples, || {
+        .save_indexed_minute_checked(&store.enroll_minutes().unwrap(), &at(4), &samples, &|| {
             Ok(4 * SECOND)
         })
         .unwrap();
@@ -79,7 +79,7 @@ fn a_process_nothing_changed_about_is_written_once() {
         .collect();
 
     store
-        .save_indexed_minute_checked(&store.enroll_minutes().unwrap(), &at(60), &samples, || {
+        .save_indexed_minute_checked(&store.enroll_minutes().unwrap(), &at(60), &samples, &|| {
             Ok(60 * SECOND)
         })
         .unwrap();
@@ -104,7 +104,7 @@ fn a_list_read_again_with_the_same_rows_is_written_once() {
     let samples = [(1, &[0]), (2, &[1])].map(|(second, index)| indexed(second, &processes, index));
 
     store
-        .save_indexed_minute_checked(&store.enroll_minutes().unwrap(), &at(3), &samples, || {
+        .save_indexed_minute_checked(&store.enroll_minutes().unwrap(), &at(3), &samples, &|| {
             Ok(3 * SECOND)
         })
         .unwrap();
@@ -289,7 +289,7 @@ fn every_tick_reads_back_the_processes_it_held_in_any_order() {
     let mut store = Store::start_minutes(&scratch.0, Source::Files, GRANT, &at(1)).unwrap();
 
     store
-        .save_indexed_minute_checked(&store.enroll_minutes().unwrap(), &at(60), &samples, || {
+        .save_indexed_minute_checked(&store.enroll_minutes().unwrap(), &at(60), &samples, &|| {
             Ok(60 * SECOND)
         })
         .unwrap();
