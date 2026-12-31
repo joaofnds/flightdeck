@@ -186,7 +186,8 @@ pub(crate) struct When {
     pub(crate) words: String,
     /// Whether it is one second, or the few that stand for one, so it has one reading of each line.
     pub(crate) second: bool,
-    /// The seconds the recording ran through.
+    /// The seconds the recording ran through, without those at the ends of an old range that it
+    /// keeps only together with seconds outside it.
     pub(crate) seconds: u64,
     /// The last second, whose day a time of day is taken to be on.
     pub(crate) last: u64,

@@ -553,7 +553,7 @@ impl LiveDashboard {
         let began = self.recording_began().filter(|began| *began > window.first);
         let resumed = self.files_resumed_in(&window);
         let first = began.or(resumed).unwrap_or(window.first).min(last);
-        let seconds = last - first + 1;
+        let ran = last - first + 1;
         let words = if self.shows_everything() {
             "in the whole recording".into()
         } else if !following {
@@ -568,10 +568,11 @@ impl LiveDashboard {
         Some(When {
             words,
             second: false,
-            seconds,
+            // The seconds shown may be of the range before, until its own are read.
+            seconds: ran.saturating_sub(self.files_board_seconds_cut()).max(1),
             last,
-            young: (following && began.is_some() && seconds < live_simple::YOUNG_SECONDS)
-                .then_some(seconds),
+            young: (following && began.is_some() && ran < live_simple::YOUNG_SECONDS)
+                .then_some(ran),
         })
     }
 

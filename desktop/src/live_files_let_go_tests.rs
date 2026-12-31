@@ -425,6 +425,24 @@ fn the_simple_page_says_what_ten_seconds_let_go_averaged(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+fn a_range_that_cuts_the_tens_it_ends_in_misses_no_reading(cx: &mut TestAppContext) {
+    // Goal: seconds that the recording keeps only together with others outside the range are not
+    // told as ones nobody recorded.
+    // Method: show a minute let go from within its first ten seconds to within its last, and read
+    // what the Simple page says of it.
+    let page = Page::of_route(cx, SIMPLE_ROUTE, "let-go-cut", FIRST + 3..NEXT_HOUR - 4);
+
+    let (cut, said) = page.of(|page| {
+        let said = page.simple_spoken().unwrap().lines.concat().join(" ");
+        (page.files_board_seconds_cut(), said)
+    });
+
+    assert_eq!(cut, 7 + 6);
+    assert!(!said.contains("no reading"), "{said}");
+    page.close();
+}
+
+#[gpui::test]
 fn who_started_what_ran_in_an_hour_let_go_is_said_to_be_gone(cx: &mut TestAppContext) {
     // Goal: Where it went never splits a time by the part of it whose starters are left.
     // Method: ask who started what ran over the minute let go, a second of it, both minutes and

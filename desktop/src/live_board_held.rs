@@ -120,7 +120,14 @@ impl LiveDashboard {
     /// Apps over.
     pub(crate) fn files_board_line_range(&self, line: Line) -> Option<LineRanged> {
         let whole = &self.files_chart_shown()?.board.whole;
-        whole.get(&line).copied()
+        whole.lines.get(&line).copied()
+    }
+
+    /// How many seconds of the range the charts show count in no mean of the whole Mac, as the
+    /// recording keeps them only together with others that the range leaves out.
+    pub(crate) fn files_board_seconds_cut(&self) -> u64 {
+        self.files_chart_shown()
+            .map_or(0, |chart| chart.board.whole.seconds_cut)
     }
 
     /// What line `name` of the board's chart `id` reads at the second the page shows alone. None

@@ -371,15 +371,33 @@ impl<'a> RangeRead<'a> {
         RankedOwners::over(question, measure, &self.stretches())
     }
 
-    /// What the recording holds of each line of the points over the same range, those nobody read
-    /// left out. A glance goes without the ends.
-    pub fn lines(&self) -> BTreeMap<Line, LineRanged> {
+    /// What the recording holds of the whole Mac over the same range. A glance goes without the
+    /// ends.
+    pub fn whole(&self) -> WholeRanged {
         let stretches = self.stretches();
         let lines = self.points.lines().iter();
-        lines
-            .filter_map(|&line| Some((line, LineRanged::over(line, &stretches)?)))
-            .collect()
+        let counted: u64 = stretches
+            .iter()
+            .map(|Stretch { seconds, .. }| seconds.end.strict_sub(seconds.start))
+            .sum();
+        let shown = self.shown.end.strict_sub(self.shown.start);
+        WholeRanged {
+            lines: lines
+                .filter_map(|&line| Some((line, LineRanged::over(line, &stretches)?)))
+                .collect(),
+            seconds_cut: shown.strict_sub(counted),
+        }
     }
+}
+
+/// What the recording holds of the whole Mac over a range.
+#[derive(Default, PartialEq)]
+pub struct WholeRanged {
+    /// Those of its lines that anybody read.
+    pub lines: BTreeMap<Line, LineRanged>,
+    /// How many seconds of the range count in none of them, since the recording keeps those only
+    /// together with others that the range leaves out.
+    pub seconds_cut: u64,
 }
 
 /// What the recording holds of a line over a range.
