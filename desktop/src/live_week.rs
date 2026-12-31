@@ -102,6 +102,8 @@ impl Did {
 pub(crate) struct Hour {
     /// Whether it was read after its last minute, so it never changes.
     settled: bool,
+    /// How many seconds of each minute the recording holds.
+    recorded: [u64; HOUR_MINUTES],
     /// In percent of the whole processor.
     pub(crate) processor: Minutes,
     /// In percent.
@@ -132,6 +134,7 @@ impl Hour {
     const fn empty(settled: bool) -> Self {
         Self {
             settled,
+            recorded: [0; HOUR_MINUTES],
             processor: [None; HOUR_MINUTES],
             graphics: [None; HOUR_MINUTES],
             memory: [None; HOUR_MINUTES],
@@ -276,9 +279,21 @@ impl Week {
     /// What `read` gives of each hour, minute by minute.
     pub(crate) fn line(&self, read: impl Fn(&Hour) -> &Minutes) -> Vec<LineStretch> {
         let minutes = self.minutes().filter_map(|(at, hour, place)| {
-            Some(LineStretch::whole(at..at + MINUTE, read(hour)[place]?))
+            Some(LineStretch {
+                seconds: at..at + MINUTE,
+                recorded: hour.recorded[place],
+                value: read(hour)[place]?,
+            })
         });
         minutes.collect()
+    }
+
+    /// The same of a verdict of macOS, the highest of whose minute counts for all of it, however
+    /// little of that the recording holds.
+    pub(crate) fn line_of_states(&self, read: impl Fn(&Hour) -> &Minutes) -> Vec<LineStretch> {
+        let minutes = self.line(read).into_iter();
+        let whole = minutes.map(|read| LineStretch::whole(read.seconds, read.value));
+        whole.collect()
     }
 
     /// The newest of what `read` gives, none where nobody read it.
@@ -287,19 +302,20 @@ impl Week {
         hours.find_map(|hour| read(hour).iter().rev().copied().flatten().next())
     }
 
-    /// How much each App did over the recorded minutes of `seconds` on average, the one that did
-    /// most first.
+    /// How much each App did over what the recording holds of the minutes of `seconds` on average,
+    /// the one that did most first.
     pub(crate) fn did(&self, did: Did, seconds: &Range<u64>) -> Vec<(AppKeyed, f32)> {
-        let mut minutes = 0;
+        let mut recorded = 0;
         let mut sums: BTreeMap<&AppKeyed, f32> = BTreeMap::new();
         for (_, hour, place) in self.minutes_in(seconds) {
-            minutes += 1;
+            let seconds = hour.recorded[place];
+            recorded += seconds;
             for app in hour.apps(did) {
-                *sums.entry(&app.app).or_default() += app.read[place];
+                *sums.entry(&app.app).or_default() += app.read[place] * seconds_f32(seconds);
             }
         }
         let sums = sums.into_iter().filter(|(_, sum)| *sum > 0.0);
-        let means = sums.map(|(app, sum)| (app.clone(), sum / seconds_f32(minutes)));
+        let means = sums.map(|(app, sum)| (app.clone(), sum / seconds_f32(recorded)));
         let mut means: Vec<_> = means.collect();
         means.sort_by(|(_, left), (_, right)| right.total_cmp(left));
         means
@@ -325,9 +341,10 @@ impl Week {
                 let mut apps = hour.apps(did).iter();
                 let own = apps.find(|other| other.app == *app);
                 let minutes = minutes_read((*start, hour), self.seconds.clone());
-                reads.extend(minutes.map(|(at, place)| {
-                    let value = own.map_or(0.0, |own| own.read[place]);
-                    LineStretch::whole(at..at + MINUTE, value)
+                reads.extend(minutes.map(|(at, place)| LineStretch {
+                    seconds: at..at + MINUTE,
+                    recorded: hour.recorded[place],
+                    value: own.map_or(0.0, |own| own.read[place]),
                 }));
             }
             tell(app, &reads);
@@ -340,6 +357,10 @@ impl Week {
             name: String::new(),
             reads: self.line(read),
             highs: Vec::new(),
+        };
+        let states = |read: fn(&Hour) -> &Minutes| Told {
+            reads: self.line_of_states(read),
+            ..Told::default()
         };
         // Which second of its minute was the highest goes unsaid, so each stands at the first.
         let reaching = |read: fn(&Hour) -> &Minutes, highest: fn(&Hour) -> &Minutes| {
@@ -366,8 +387,8 @@ impl Week {
             memory_all: self.newest(|hour| &hour.memory_all),
             fans: reaching(|hour| &hour.fans, |hour| &hour.fans_highest),
             heat: reaching(|hour| &hour.heat, |hour| &hour.heat_highest),
-            memory_pressure: line(|hour| &hour.memory_pressure),
-            heat_pressure: line(|hour| &hour.heat_pressure),
+            memory_pressure: states(|hour| &hour.memory_pressure),
+            heat_pressure: states(|hour| &hour.heat_pressure),
         }
     }
 }
@@ -448,6 +469,8 @@ fn hours_read(
         let Some((hour, place)) = placed(&mut read, second) else {
             continue;
         };
+        // Two runs can both hold a second.
+        hour.recorded[place] = points.ticks(index).min(MINUTE);
         for (line, unit, minutes) in hour.whole() {
             let value = points.value(index, line);
             minutes[place] = value.and_then(|value| (value / unit).to_f32());

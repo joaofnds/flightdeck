@@ -296,11 +296,11 @@ fn times(week: &Week, kind: Kind) -> Vec<Time> {
             (reads, FANS_SPUN_UP, Some(Did::Processor))
         }
         Kind::MemoryPressure => {
-            let reads = week.line(|hour| &hour.memory_pressure);
+            let reads = week.line_of_states(|hour| &hour.memory_pressure);
             (reads, PRESSED, Some(Did::Memory))
         }
         Kind::HeatPressure => {
-            let reads = week.line(|hour| &hour.heat_pressure);
+            let reads = week.line_of_states(|hour| &hour.heat_pressure);
             (reads, PRESSED, Some(Did::Processor))
         }
     };

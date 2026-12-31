@@ -19,6 +19,7 @@ use crate::live_projection::AppKeyed;
 use crate::live_projection::files_projection::tests::{
     appender_start, cpu_second_at, files_value, recording_path,
 };
+use crate::live_stretches::{PRESSED, WORKED, stretches};
 
 /// A second that starts an hour.
 pub(crate) const FIRST: u64 = 1_796_126_400;
@@ -57,6 +58,7 @@ impl Made {
     ) {
         for minute in minutes {
             let (hour, place) = self.at(minute);
+            hour.recorded[place] = MINUTE;
             read(hour)[place] = Some(value);
         }
     }
@@ -83,6 +85,14 @@ impl Made {
                 apps.len() - 1
             });
             apps[index].read[place] = value;
+        }
+    }
+
+    /// Has the recording hold `seconds` seconds of each of the minutes `minutes`.
+    pub(crate) fn held(&mut self, minutes: Range<u64>, seconds: u64) {
+        for minute in minutes {
+            let (hour, place) = self.at(minute);
+            hour.recorded[place] = seconds;
         }
     }
 
@@ -138,13 +148,13 @@ fn process(values: [i64; PROCESS_READINGS]) -> SecondProcess {
 }
 
 /// Four minutes from `FIRST`, whose second Steady spent on one of two cores and writing 200 MB/s,
-/// and whose third nobody recorded.
+/// whose third nobody recorded and whose last lacks ten seconds.
 fn recorded(label: &str) -> std::path::PathBuf {
     let path = recording_path(label);
     let recording = Recording::open(&path).unwrap();
     let mut appender = appender_start(&recording, [1; 16]);
     let mut second = Second::new();
-    for tick in (0..240).filter(|tick| !(120..180).contains(tick)) {
+    for tick in (0..230).filter(|tick| !(120..180).contains(tick)) {
         cpu_second_at(&mut second, FIRST + tick, 1);
         second.tick.tick = tick;
         second.tick.continuous_ns = (tick + 1) * 1_000_000_000;
@@ -185,6 +195,9 @@ fn each_minute_says_what_the_mac_and_its_apps_read() {
     assert_eq!(did(Did::Disk), [(steady.clone(), 200.0)]);
     assert_eq!(did(Did::Memory), [(steady, 2.0)]);
     assert_eq!(week.newest(|hour| &hour.memory_held), Some(2.0));
+    let held = week.line(|hour| &hour.processor).into_iter();
+    let held: Vec<_> = held.map(|read| read.recorded).collect();
+    assert_eq!(held, [60, 60, 50]);
 }
 
 #[test]
@@ -282,4 +295,33 @@ fn a_day_is_read_before_the_days_before_it() {
     assert!(week.reaches(FIRST + 300 - DAY));
     assert!(!week.reaches(FIRST + 300 - 2 * DAY));
     assert_eq!(hours_of(&(FIRST..FIRST)).count(), 0);
+}
+
+#[test]
+fn a_minute_the_mac_slept_through_counts_for_the_seconds_it_was_awake() {
+    // Goal: two busy seconds of a minute the Mac slept through are no minute of hard work, for the
+    // whole Mac or for an App, and a warning in them is still told.
+    // Method: record an hour of a Mac at rest but for ten such minutes, and one whole busy minute.
+    let mut made = rested(0..60);
+    made.whole(|hour| &mut hour.processor, 20..30, 90.0);
+    made.app(Did::Processor, "Steady", 20..30, 90.0);
+    made.whole(|hour| &mut hour.memory_pressure, 20..21, 2.0);
+    made.held(20..30, 2);
+    made.whole(|hour| &mut hour.processor, 40..41, 90.0);
+    made.app(Did::Processor, "Steady", 40..41, 90.0);
+    let week = made.week();
+
+    let range = minutes(0..60);
+    let worked = stretches(&week.line(|hour| &hour.processor), &range, WORKED);
+    let did = week.did(Did::Processor, &range);
+    let warned = stretches(
+        &week.line_of_states(|hour| &hour.memory_pressure),
+        &range,
+        PRESSED,
+    );
+
+    assert_eq!(worked, [minutes(40..41)]);
+    // Twenty seconds and a minute of 90%, over fifty minutes and those twenty seconds.
+    assert_eq!(did, [(app("Steady"), 90.0 * 80.0 / 3_020.0)]);
+    assert_eq!(warned, [minutes(20..21)]);
 }
