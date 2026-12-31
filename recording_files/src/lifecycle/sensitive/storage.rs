@@ -51,7 +51,8 @@ const LIST_TAG: u8 = 4;
 const MINUTE_TAG: u8 = 8;
 pub(super) const PAYLOAD_MAX: usize = 32 * 1024;
 pub(super) const MINUTE_MAX: usize = 512 * 1024;
-const ALLOCATED_MAX: u64 = 64 * 1024 * 1024;
+/// The most room one choice's files take on the disk.
+pub const ALLOCATED_MAX: u64 = 64 * 1024 * 1024;
 const RESERVE: u64 = 1024 * 1024;
 const ACCESS: &str = "access";
 const PROGRESS: &str = ".progress.tmp";

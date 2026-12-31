@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use gpui::{App, Context, IntoElement, prelude::*};
 use recording_files::directory::Directory;
-use recording_files::lifecycle::sensitive::descriptors::{Choice as Grant, Store};
+use recording_files::lifecycle::sensitive::descriptors::{ALLOCATED_MAX, Choice as Grant, Store};
 use recording_files::lifecycle::sensitive::{Error, Source};
 use recording_files::names::Name;
 use recording_files::retention::RetentionPeriod;
@@ -17,6 +17,7 @@ use crate::live_dashboard::LiveDashboard;
 use crate::live_settings::{
     Picked, settings_control, settings_group, settings_row, settings_value,
 };
+use crate::live_settings_space::settings_space_text;
 use crate::live_source_mode::SourceMode;
 
 #[derive(Default)]
@@ -104,6 +105,18 @@ impl LiveDashboard {
             json!({
                 "files":history.files.state.word(),
                 "network":history.network.state.word(),
+            })
+        })
+    }
+
+    /// What the page says under each choice, for a check of what the user reads before opting in.
+    #[cfg(feature = "automation")]
+    pub(crate) fn history_report_says(&self, cx: &App) -> Option<Value> {
+        let history = &self.settings.history;
+        self.history_available(cx).then(|| {
+            json!({
+                "files":history_description(Source::Files, history.files.state),
+                "network":history_description(Source::Network, history.network.state),
             })
         })
     }
@@ -230,30 +243,42 @@ fn history_delete(
     Store::disable_if_in(parent, source, None)
 }
 
-fn history_row(source: Source, state: State, cx: &mut Context<LiveDashboard>) -> impl IntoElement {
-    let (id, name, detail) = match source {
+/// What Settings says under a choice. Before the user turns it on that is what it saves, where that
+/// ends, and what macOS gives beside it.
+fn history_description(source: Source, state: State) -> String {
+    let (detail, beside) = match source {
         Source::Files => (
-            "history-files",
-            "Files and local sockets",
             "file and local socket paths",
+            "A path can itself be private. macOS may also briefly give Flightdeck the addresses \
+             and ports of internet sockets, which it saves only if you turn those on.",
         ),
         Source::Network => (
-            "history-network",
-            "Internet sockets",
             "addresses and listening ports",
+            "macOS may also briefly give Flightdeck the paths of local sockets, which it saves \
+             only if you turn those on.",
         ),
     };
-    let description = match state {
+    match state {
         State::Confirm(_) => {
             format!("Stop recording these and permanently delete the saved {detail}?")
         }
         State::Pending => "Deletion is incomplete. Retry to finish turning this off.".into(),
         State::Failed => "Could not verify access. Retry to read the saved permission.".into(),
         _ => format!(
-            "Save {detail} for all accessible processes on this Mac. Keep up to 12 hours \
-             or the shorter recording period."
+            "Save {detail} for all accessible processes on this Mac, for up to 12 hours or the \
+             shorter recording period, in at most {}. {beside} Turning this off deletes what it \
+             saved.",
+            settings_space_text(ALLOCATED_MAX)
         ),
+    }
+}
+
+fn history_row(source: Source, state: State, cx: &mut Context<LiveDashboard>) -> impl IntoElement {
+    let (id, name) = match source {
+        Source::Files => ("history-files", "Files and local sockets"),
+        Source::Network => ("history-network", "Internet sockets"),
     };
+    let description = history_description(source, state);
     let row = settings_row(id, name, Some(description));
     if state.controls().is_empty() {
         let text = match state {
@@ -281,6 +306,37 @@ fn history_row(source: Source, state: State, cx: &mut Context<LiveDashboard>) ->
 mod tests {
     use super::*;
     use std::os::unix::fs::DirBuilderExt;
+
+    #[test]
+    fn the_files_choice_says_what_it_keeps_and_what_else_macos_gives_before_it_is_on() {
+        // Goal: nobody opts in without the four things the privacy policy has them told first.
+        // Method: read the row of a choice that is off.
+        let told = history_description(Source::Files, State::Off((1, 2)));
+
+        assert!(told.contains("A path can itself be private."), "{told}");
+        assert!(told.contains("in at most 67 MB"), "{told}");
+        assert!(
+            told.contains("the addresses and ports of internet sockets"),
+            "{told}"
+        );
+        assert!(
+            told.contains("Turning this off deletes what it saved."),
+            "{told}"
+        );
+    }
+
+    #[test]
+    fn the_sockets_choice_says_what_it_keeps_and_what_else_macos_gives_before_it_is_on() {
+        // Goal and method as above, for the other choice.
+        let told = history_description(Source::Network, State::Off((1, 2)));
+
+        assert!(told.contains("in at most 67 MB"), "{told}");
+        assert!(told.contains("the paths of local sockets"), "{told}");
+        assert!(
+            told.contains("Turning this off deletes what it saved."),
+            "{told}"
+        );
+    }
 
     #[test]
     fn deletion_applies_only_to_the_confirmed_permission() {

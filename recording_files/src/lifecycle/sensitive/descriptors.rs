@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::{Arc, Weak};
 
 pub use super::Source;
-pub use super::storage::Withdrawal;
+pub use super::storage::{ALLOCATED_MAX, Withdrawal};
 use super::{Archive, ClockReading, Error, RetentionPeriod};
 use crate::directory::Directory;
 use crate::read::Place;

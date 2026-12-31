@@ -108,7 +108,7 @@ fn settings_space_read(read: io::Result<u64>) -> SpaceUsed {
     }
 }
 
-fn settings_space_text(bytes: u64) -> String {
+pub(crate) fn settings_space_text(bytes: u64) -> String {
     let Some(bytes) = bytes.to_f32() else {
         unreachable!("every count of bytes fits in a float");
     };

@@ -842,7 +842,8 @@ History lasts at most 12 hours on the same boot, subject to the recording's
 shorter retention period. Turning a source off asks before deleting its history.
 
 With Settings open on that live recording, `page` reports
-`result.settings.process_history`. The control command is
+`result.settings.process_history`, and what the page says under each choice as
+`result.settings.process_history_says`. The control command is
 `process-history files|network on|off|keep|delete|retry`. Use `keep` to cancel
 or `delete` to confirm. A pending deletion offers another `delete` attempt.
 Saved recordings never offer these controls.
