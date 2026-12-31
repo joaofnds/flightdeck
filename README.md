@@ -36,9 +36,9 @@ On **Everything**, click a spike to read the same second in every graph and in t
 jump straight to an app's highest reading, click the title **Processor** and pick the time
 beside that app under **Read at**. Drag across a graph to zoom to that stretch.
 
-In this sample recording with fictional apps, **44%** of the processor was in use at
-**18:09:40**, **36%** by Studio alone. The super cores, the Mac's fastest, were **81%** busy,
-and the performance cores **26%**.
+In this sample recording with fictional apps, **45%** of the processor was in use at
+**18:09:40**, **36%** by Studio alone. The super cores, the Mac's fastest, were **79%** busy,
+and the performance cores **27%**.
 
 ![Everything held at the processor's peak, with each app's share in color, a table of apps, and memory, every core, both kinds of core, disk and network at the same second](docs/screenshots/overview.png)
 
@@ -63,7 +63,7 @@ charts mean readings were missing.
 
 The recording includes app and process names, app paths, process IDs, starts
 and exits, and readings such as CPU, memory and disk activity. Flightdeck can
-miss short-lived processes. The Network and GPU charts show the Mac as a whole.
+miss short-lived processes. The **Network** and **Graphics** graphs show the Mac as a whole.
 
 To check one process, click a second in **Apps**, choose **Processes** in the table, then
 **Search every process by name or PID** under it. Rest the pointer on a process and open
@@ -79,9 +79,10 @@ you may still find readings from before a long shutdown. If you shorten the
 period, expired readings disappear from view before Flightdeck finishes
 freeing the disk space.
 
-The list of ranges changes what you see. You can show up to a week at once if
-you keep that much history. To search for a process across an interval, zoom to
-an hour or less and choose **Processes** in the table.
+The list of ranges changes what you see. You can also type one there, such as **yesterday**,
+**3pm - 4pm** or **2h**. You can show up to a week at once if you keep that much history. To
+search for a process across an interval, zoom to an hour or less and choose **Processes** in the
+table.
 
 ## Update or uninstall
 
