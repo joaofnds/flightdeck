@@ -20,6 +20,14 @@ fn type_at_once(driver: &mut InputDriver, text: &str) {
         });
 }
 
+/// Takes away the permission to read each of the recording's files.
+fn refuse_files(driver: &InputDriver) {
+    for file in std::fs::read_dir(driver.shown_recording()).unwrap() {
+        let unreadable = std::fs::Permissions::from_mode(0o000);
+        std::fs::set_permissions(file.unwrap().path(), unreadable).unwrap();
+    }
+}
+
 /// Moves the clock on by `passed` and ticks the window, while what it reads goes on.
 fn time_passes(driver: &mut InputDriver, passed: Duration) {
     let scheduler = driver.context.dispatcher.scheduler();
@@ -214,11 +222,7 @@ fn a_search_that_fails_shows_nothing_another_text_found(cx: &mut TestAppContext)
     let mut harness = open_example(cx);
     let driver = &mut harness.driver;
     open_search(driver);
-    let recording = driver.shown_recording();
-    for file in std::fs::read_dir(recording).unwrap() {
-        let unreadable = std::fs::Permissions::from_mode(0o000);
-        std::fs::set_permissions(file.unwrap().path(), unreadable).unwrap();
-    }
+    refuse_files(driver);
 
     type_at_once(driver, "helper");
     driver.context.run_until_parked();
@@ -231,6 +235,30 @@ fn a_search_that_fails_shows_nothing_another_text_found(cx: &mut TestAppContext)
             Value::Null,
             json!([])
         ]
+    );
+    harness.teardown();
+}
+
+#[gpui::test]
+fn a_process_asked_of_a_failed_search_is_refused_with_the_failure(cx: &mut TestAppContext) {
+    // Goal: a command learns that the search failed, not that the process was absent.
+    // Method: have a search fail as its files refuse to be read, then ask it for a process.
+    let mut harness = open_example(cx);
+    let driver = &mut harness.driver;
+    open_search(driver);
+    refuse_files(driver);
+    type_at_once(driver, "helper");
+    driver.context.run_until_parked();
+
+    let refused = driver
+        .view
+        .update_in(&mut driver.context, |page, window, cx| {
+            page.process_press("open", "1:1", window, cx)
+        });
+
+    assert_eq!(
+        refused,
+        Err("the search failed: macOS cannot read the recording: permission denied.".into())
     );
     harness.teardown();
 }

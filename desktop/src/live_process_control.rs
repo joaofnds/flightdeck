@@ -73,9 +73,7 @@ impl LiveDashboard {
         };
         match press {
             "follow" | "open" => {
-                let Some(index) = self.process_press_listed(text) else {
-                    return Err(format!("the search lists no process {text}"));
-                };
+                let index = self.process_press_listed(text)?;
                 if press == "follow" {
                     self.process_follow(index, window, cx);
                 } else {
@@ -114,15 +112,21 @@ impl LiveDashboard {
         Some(reads.inspection.as_ref()?.report_controls())
     }
 
-    /// The index of the result the search lists under `key`, as page answers it.
-    fn process_press_listed(&self, key: &str) -> Option<usize> {
+    /// The index of the result the search lists under `key`, as page answers it, or why it lists
+    /// none.
+    fn process_press_listed(&self, key: &str) -> Result<usize, String> {
+        let absent = || format!("the search lists no process {key}");
         let reads = self.process_reads.borrow();
-        let panel = reads.inspection.as_ref()?;
-        let Body::Results(listed) = panel.body() else {
-            return None;
+        let panel = reads.inspection.as_ref().ok_or_else(absent)?;
+        let listed = match panel.body() {
+            Body::Results(listed) => listed,
+            Body::Failed(reason) => return Err(format!("the search failed: {reason}")),
+            Body::NoReading(_) | Body::Searching => return Err(absent()),
         };
         let mut members = listed.matches.members.iter();
-        members.position(|member| report_key(member) == key)
+        members
+            .position(|member| report_key(member) == key)
+            .ok_or_else(absent)
     }
 
     /// Leaves the search field holding `text`, as typing it there does.

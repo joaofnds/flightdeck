@@ -327,9 +327,9 @@ fn trial_pages(trial: &Arc<Trial>) -> Result<Pages, String> {
 }
 
 fn trial_command(pages: &mut Pages, command: &str) -> Result<(), String> {
-    if !pages.answer(command).starts_with(r#"{"ok":true"#) {
-        let action = command.split_whitespace().next().unwrap_or_default();
-        return Err(format!("descriptor trial failed at {action}"));
+    let reply = pages.answer(command);
+    if !reply.starts_with(r#"{"ok":true"#) {
+        return Err(format!("descriptor trial failed at {command}: {reply}"));
     }
     Ok(())
 }
