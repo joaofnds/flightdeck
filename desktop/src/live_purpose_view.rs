@@ -8,7 +8,7 @@ use gpui::{
     rgb,
 };
 
-use super::{Purpose, purpose};
+use super::{Purpose, place, purpose};
 use crate::live_board::ink;
 use crate::live_dashboard::LiveDashboard;
 use crate::live_projection::{AppKeyed, owner_name};
@@ -56,6 +56,7 @@ fn card_painted(says: Vec<String>) -> impl IntoElement {
 struct PurposeCard {
     name: String,
     purpose: Option<Purpose>,
+    place: Option<String>,
     started: Option<String>,
     /// The read of what started it, none once it ended.
     reading: Option<Task<()>>,
@@ -71,6 +72,7 @@ impl PurposeCard {
         let mut card = Self {
             name: owner_name(app.0, &app.1),
             purpose: purpose(app),
+            place: place(app),
             started: None,
             reading: None,
         };
@@ -113,7 +115,8 @@ impl PurposeCard {
         let awaited = self.reading.as_ref().map(|_| String::new());
         let purpose = self.purpose.map(Purpose::words);
         let started = self.started.clone().or(awaited);
-        purpose.into_iter().chain(started).collect()
+        let place = self.place.clone();
+        purpose.into_iter().chain(place).chain(started).collect()
     }
 }
 

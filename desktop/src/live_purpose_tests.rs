@@ -1,6 +1,6 @@
 use recording_files::apps::KeyKind;
 
-use super::{MACOS, MACOS_APPS, TOOLS, purpose};
+use super::{MACOS, MACOS_APPS, TOOLS, place, purpose};
 
 /// The bytes a process's key has before the name of its program.
 const IDENTITY_BYTES: usize = 36;
@@ -110,4 +110,53 @@ fn what_a_program_does_reads_on_from_its_name() {
         );
         assert!(!does.ends_with('.'), "{name}: {does}");
     }
+}
+
+/// Where the App at `path` is said to be.
+fn app_place(path: &str) -> Option<String> {
+    place(&(KeyKind::Bundle, path.as_bytes().to_vec()))
+}
+
+#[test]
+fn an_app_outside_the_folder_of_apps_is_told_by_its_folder() {
+    // Goal: the user can tell two Apps of one name apart.
+    let inside = app_place("/Library/Printers/Queue.app");
+
+    assert_eq!(inside.unwrap(), "In /Library/Printers.");
+}
+
+#[test]
+fn an_app_in_a_person_s_folder_is_told_from_there() {
+    // Goal: a long path says first what tells it from others.
+    let own = app_place("/Users/ada/Library/Tools/Queue.app");
+
+    assert_eq!(own.unwrap(), "In ~/Library/Tools.");
+}
+
+#[test]
+fn an_app_people_share_is_in_no_person_s_folder() {
+    // Goal: the card never sends the user to a folder of theirs that is not there.
+    let shared = app_place("/Users/Shared/Tools/Queue.app");
+
+    assert_eq!(shared.unwrap(), "In /Users/Shared/Tools.");
+}
+
+#[test]
+fn an_app_where_a_reader_expects_it_is_told_no_place() {
+    // Goal: the card says nothing the reader would have guessed.
+    assert_eq!(app_place("/Applications/Queue.app"), None);
+}
+
+#[test]
+fn an_app_of_macos_is_told_no_place() {
+    // Goal: the card of a part of macOS says that, and no path of it.
+    assert_eq!(app_place("/System/Applications/Queue.app"), None);
+}
+
+#[test]
+fn a_program_outside_any_app_is_told_no_place() {
+    // Goal: no place is made up for a program whose folder nothing recorded.
+    let tool = place(&(KeyKind::Executable, b"queue".to_vec()));
+
+    assert_eq!(tool, None);
 }

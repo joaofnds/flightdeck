@@ -12,6 +12,11 @@ pub(crate) mod view;
 
 /// Where the Apps macOS brings along are.
 const SYSTEM_FOLDER: &[u8] = b"/System/";
+/// The folder a reader takes an App to be in.
+const APPS_FOLDER: &str = "/Applications";
+/// Where macOS keeps the folder of each person who uses the Mac, and one they share.
+const PEOPLE_FOLDER: &str = "/Users/";
+const PEOPLE_SHARED: &str = "Shared";
 /// How the programs that show web pages end their name where a browser brings its own copy.
 const COPY_ENDING: &str = ".Development";
 
@@ -36,6 +41,28 @@ pub(crate) fn purpose((kind, key): &AppKeyed) -> Option<Purpose> {
         KeyKind::Process => executable_purpose(OwnerProcess::of(*kind, key)?.executable_name),
         KeyKind::Bundle | KeyKind::Ungrouped | KeyKind::Started => None,
     }
+}
+
+/// Where the App `app` is, since two may share a name. It says nothing of one macOS brought along
+/// or in the folder of Apps, nor of a program outside any App, whose folder nothing recorded.
+pub(crate) fn place((kind, key): &AppKeyed) -> Option<String> {
+    if *kind != KeyKind::Bundle || key.starts_with(SYSTEM_FOLDER) {
+        return None;
+    }
+    let mut path = String::with_capacity(key.len());
+    model::byte_display::append(&mut path, key);
+    let (folder, _) = path.rsplit_once('/')?;
+    if folder == APPS_FOLDER {
+        return None;
+    }
+    let person = folder
+        .strip_prefix(PEOPLE_FOLDER)
+        .and_then(|folder| folder.split_once('/'))
+        .filter(|(person, _)| *person != PEOPLE_SHARED);
+    Some(match person {
+        Some((_, own)) => format!("In ~/{own}."),
+        None => format!("In {folder}."),
+    })
 }
 
 fn executable_purpose(key: &[u8]) -> Option<Purpose> {

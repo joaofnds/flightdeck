@@ -240,10 +240,11 @@ closes it. Over the open table `hold-highest ROW_NAME` holds the second the row'
 was read at.
 `move X Y` moves the pointer to a point of the window. Half a second after it came to rest on the
 name of an App or a program, `page` answers the card that shows there under `explained`, the `name`
-and the lines the card `says` of it: what it is, where this app can describe it, and what started
-it. The name of a reading that not everyone knows, such as `Swap` under a graph, has one too. It is
-null while no such card shows, as in a window that is hidden, over an App the user opened that this
-app cannot describe, and over a name pressed since the pointer came to it.
+and the lines the card `says` of it: what it is, where this app can describe it, where an App is
+that is outside the folder of Apps, and what started it. The name of a reading that not everyone
+knows, such as `Swap` under a graph, has one too. It is null while no such card shows, as in a
+window that is hidden, over an App of that folder the user opened that this app cannot describe,
+and over a name pressed since the pointer came to it.
 `hover PANEL_ID SECOND [HEIGHT_PERCENT]` moves the pointer over that second of the chart, that far
 up its plot or halfway. `page` answers the rows of the hover card under `hover_card`, from the top
 down, and the first is what the pointer lies on, or the one row a card of many has where none was
