@@ -1,7 +1,8 @@
 use std::fmt::Write;
 
 use recording_files::level::Level;
-use recording_files::read::{By, Points, Question, Reader};
+use recording_files::lines::Line;
+use recording_files::read::{By, Points, Question, Reader, Stretch};
 
 use super::{
     AppKeyed, BoardColors, COLORS, KeyKind, Layer, QUIET_COLORS, RangeRead, SizesKept,
@@ -245,6 +246,47 @@ fn an_app_s_highest_point_is_one_the_graph_draws() {
     };
     assert_eq!(app, b"/Applications/Even.app");
     assert!((mean - 1e8).abs() < 1.0, "{mean}");
+}
+
+#[test]
+fn a_range_reaches_the_highest_of_the_seconds_it_cuts_too() {
+    // Goal: a warning in the last seconds of a range is what its row of states says it reached.
+    // Method: state a warning in the second minute alone, and read what a range reached that ends
+    // within that minute, read by the minute with its end by the second.
+    let first = 6_000;
+    let mut text = String::new();
+    for second in first..first + 120 {
+        let pressure = u64::from(second >= first + 70);
+        writeln!(text, "second {second}\nreading memory_pressure {pressure}").unwrap();
+    }
+    let path = recording_path("board-highest-cut");
+    assert_eq!(recording_files::stated::write(&text, &path), Ok(120));
+    let line = Line::MemoryPressure;
+    let read = |seconds: std::ops::Range<u64>, level: Level| {
+        let mut points = Points::new(&[line]);
+        Reader::new()
+            .read_at(&path, seconds, level, &mut points)
+            .unwrap();
+        points
+    };
+    let shown = first..first + 80;
+    let [minutes, seconds] = [Level::Minute, Level::Second].map(|level| read(shown.clone(), level));
+    let cut = Stretch {
+        points: &seconds,
+        seconds: first + 60..shown.end,
+    };
+
+    let reached = [&[][..], &[cut]].map(|ends| {
+        let range = RangeRead {
+            points: &minutes,
+            shown: &shown,
+            ends,
+        };
+        let whole = range.whole();
+        (whole.lines[&line].highest, whole.seconds_cut)
+    });
+
+    assert_eq!(reached, [(0.0, 20), (1.0, 0)]);
 }
 
 #[test]
