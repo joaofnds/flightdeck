@@ -19,6 +19,7 @@ pub struct OwnerPoints {
     kind: Kind,
     /// Each point's first wall second and its sums, oldest first.
     points: Vec<(u64, OwnerPoint)>,
+    drawn: DrawnReadings,
 }
 
 /// One of a chart's lines by owner.
@@ -32,16 +33,101 @@ pub enum OwnerLine {
     Everyone,
 }
 
-/// What one point holds: its seconds, each drawn owner's summary over them, none where the owner
-/// had no member in them, and what the others and everyone read together.
+/// What one point holds: its seconds, and what the others and everyone read together.
 struct OwnerPoint {
     totals: SpanTotals,
     /// How long of `totals` nobody could be read, which no mean of several owners is taken over.
     unread: u64,
-    drawn: Vec<Option<AppSummary>>,
+    /// The row of `DrawnReadings` that holds what each drawn owner read.
+    row: usize,
     others: Together,
     everyone: Together,
     losses: Losses,
+}
+
+/// What each drawn owner read in each point, none where the owner had no member in it: a row of
+/// `count` owners for each point, in the order the files gave the points.
+struct DrawnReadings {
+    count: usize,
+    readings: Vec<Option<DrawnReading>>,
+}
+
+impl DrawnReadings {
+    /// Adds row `row`, which follows the last, without a reading.
+    fn row_add(&mut self, row: usize) {
+        assert_eq!(self.readings.len(), row.strict_mul(self.count));
+        self.readings
+            .resize(self.readings.len().strict_add(self.count), None);
+    }
+
+    fn row(&self, row: usize) -> &[Option<DrawnReading>] {
+        let start = row.strict_mul(self.count);
+        &self.readings[start..start.strict_add(self.count)]
+    }
+
+    fn row_mut(&mut self, row: usize) -> &mut [Option<DrawnReading>] {
+        let start = row.strict_mul(self.count);
+        &mut self.readings[start..start.strict_add(self.count)]
+    }
+}
+
+/// What a chart draws of a drawn owner's summary over one point. The graphs of a day hold two
+/// million of these at once, so it leaves out the highest reading, which is most of a summary and
+/// which a chart asks for apart, and counts in half the bytes.
+#[derive(Clone, Copy, Default)]
+struct DrawnReading {
+    sum: i64,
+    withheld: u64,
+    counts: Counts,
+    /// Whether any of the owner's members had a value.
+    known: bool,
+}
+
+const _: () = assert!(size_of::<Option<DrawnReading>>() == 40);
+
+impl DrawnReading {
+    fn add(&mut self, summary: &AppSummary) -> Result<(), Refusal> {
+        self.sum = self.sum.checked_add(summary.sum).ok_or(Refusal)?;
+        self.withheld = self.withheld.checked_add(summary.withheld).ok_or(Refusal)?;
+        self.known |= summary.high.is_some();
+        self.counts.add(&summary.evidence)
+    }
+}
+
+/// The counts of one owner's own readings in half the bytes of `Evidence`. Its members over the
+/// longest point, an hour, are thousands of times fewer than 32 bits count, so only a file a hand
+/// or a fault made passes.
+#[derive(Clone, Copy, Default)]
+struct Counts {
+    measured: u32,
+    missing: u32,
+    refused: u32,
+    dropped: u32,
+}
+
+impl Counts {
+    fn add(&mut self, evidence: &Evidence) -> Result<(), Refusal> {
+        let added = |count: u32, more: u64| {
+            let more = u32::try_from(more).map_err(|_| Refusal)?;
+            count.checked_add(more).ok_or(Refusal)
+        };
+        *self = Self {
+            measured: added(self.measured, evidence.measured)?,
+            missing: added(self.missing, evidence.missing)?,
+            refused: added(self.refused, evidence.refused)?,
+            dropped: added(self.dropped, evidence.dropped)?,
+        };
+        Ok(())
+    }
+
+    fn evidence(self) -> Evidence {
+        Evidence {
+            measured: self.measured.into(),
+            missing: self.missing.into(),
+            refused: self.refused.into(),
+            dropped: self.dropped.into(),
+        }
+    }
 }
 
 /// What several owners read in one point: their sum, none where none of them had a value. It holds
@@ -125,19 +211,16 @@ impl OwnerPoints {
                 file.owner_readings(key_index, taken.clone(), None, |point_index, summary| {
                     let taken_index = point_index.strict_sub(taken.start);
                     others[taken_index].remove(summary);
-                    points.read[places[taken_index]].1.drawn[line]
+                    points.drawn.row_mut(places[taken_index])[line]
                         .get_or_insert_default()
-                        .merge(kind, summary)
+                        .add(summary)
                 })?;
             }
             for (place, point_others) in places.into_iter().zip(others) {
                 points.read[place].1.others.add(&point_others)?;
             }
         }
-        let mut points = points.read;
-        points.sort_unstable_by_key(|(first, _)| *first);
-        of_losses(&mut points)?;
-        Ok(Self { kind, points })
+        points.finish(kind)
     }
 
     #[must_use]
@@ -170,9 +253,13 @@ impl OwnerPoints {
     pub fn evidence(&self, index: usize, line: OwnerLine) -> Evidence {
         let point = &self.points[index].1;
         match line {
-            OwnerLine::Drawn(place) => point.drawn[place]
-                .as_ref()
-                .map_or(point.losses.anyone, |summary| summary.evidence),
+            OwnerLine::Drawn(place) => {
+                let reading = self.drawn.row(point.row)[place];
+                let Ok(evidence) = drawn_evidence(&point.losses, reading) else {
+                    unreachable!("PointsRead::finish added these up");
+                };
+                evidence
+            }
             OwnerLine::Other => point.others.evidence,
             OwnerLine::Everyone => point.everyone.evidence,
         }
@@ -197,9 +284,8 @@ impl OwnerPoints {
         let (_, point) = &self.points[index];
         match line {
             OwnerLine::Drawn(place) => {
-                let summary = point.drawn[place].as_ref()?;
-                summary.high?;
-                owner_mean(kind, point.totals, (summary.sum, summary.withheld))
+                let reading = self.drawn.row(point.row)[place].filter(|reading| reading.known)?;
+                owner_mean(kind, point.totals, (reading.sum, reading.withheld))
             }
             OwnerLine::Other => owner_mean(kind, point.totals, (point.others.sum?, point.unread)),
             OwnerLine::Everyone => {
@@ -209,23 +295,9 @@ impl OwnerPoints {
     }
 }
 
-/// A dropped process or unreadable column can affect any one of the drawn owners. A process macOS
-/// refused shortens only what the others, and so everyone, add up to.
-fn of_losses(points: &mut [(u64, OwnerPoint)]) -> Result<(), Refusal> {
-    for (_, point) in points {
-        let losses = point.losses.total()?;
-        point.others.evidence.merge(&losses)?;
-        point.everyone.evidence.merge(&losses)?;
-        for summary in point.drawn.iter_mut().flatten() {
-            summary.evidence.merge(&point.losses.anyone)?;
-        }
-    }
-    Ok(())
-}
-
 /// The points of a chart that draws `drawn` owners while its files are read.
 struct PointsRead {
-    drawn: usize,
+    drawn: DrawnReadings,
     /// Each point's first wall second and its sums, in the order the files gave them.
     read: Vec<(u64, OwnerPoint)>,
     /// The place in `read` of the point of each first wall second.
@@ -235,7 +307,10 @@ struct PointsRead {
 impl PointsRead {
     fn new(drawn: usize) -> Self {
         Self {
-            drawn,
+            drawn: DrawnReadings {
+                count: drawn,
+                readings: Vec::new(),
+            },
             read: Vec::new(),
             places: BTreeMap::new(),
         }
@@ -245,19 +320,52 @@ impl PointsRead {
     /// files gave it none yet.
     fn place(&mut self, first: u64) -> usize {
         *self.places.entry(first).or_insert_with(|| {
+            let place = self.read.len();
+            self.drawn.row_add(place);
             let point = OwnerPoint {
                 totals: SpanTotals::default(),
                 unread: 0,
-                drawn: vec![None; self.drawn],
+                row: place,
                 others: Together::default(),
                 everyone: Together::default(),
                 losses: Losses::default(),
             };
-            let place = self.read.len();
             self.read.push((first, point));
             place
         })
     }
+
+    /// The points of measure kind `kind`, once every file gave its own. A dropped process or
+    /// unreadable column can affect any one of the drawn owners. A process macOS refused shortens
+    /// only what the others, and so everyone, add up to.
+    fn finish(mut self, kind: Kind) -> Result<OwnerPoints, ReadError> {
+        for (_, point) in &mut self.read {
+            let losses = point.losses.total()?;
+            point.others.evidence.merge(&losses)?;
+            point.everyone.evidence.merge(&losses)?;
+            // What was lost is counted beside each owner's own readings and not in their 32 bits,
+            // since a file may count more losses in two seconds than those hold.
+            for reading in self.drawn.row(point.row).iter().flatten() {
+                drawn_evidence(&point.losses, Some(*reading))?;
+            }
+        }
+        self.read.sort_unstable_by_key(|(first, _)| *first);
+        Ok(OwnerPoints {
+            kind,
+            points: self.read,
+            drawn: self.drawn,
+        })
+    }
+}
+
+/// What is behind the readings `reading` of a drawn owner, none where it had no member, in a point
+/// that lost `losses`.
+fn drawn_evidence(losses: &Losses, reading: Option<DrawnReading>) -> Result<Evidence, Refusal> {
+    let mut evidence = losses.anyone;
+    if let Some(reading) = reading {
+        evidence.merge(&reading.counts.evidence())?;
+    }
+    Ok(evidence)
 }
 
 /// The mean of a sum `sum` over a point whose totals are `totals`, less `withheld`, a counter's

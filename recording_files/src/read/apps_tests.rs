@@ -694,6 +694,67 @@ fn a_minute_file_cut_short_marks_every_app_of_its_hour() {
         .map(|(app, reading)| (app, reading.evidence.refused))
         .collect();
     assert_eq!(refused, [(STEADY, 1), (SURGE, 1)]);
+    let steady = [(KeyKind::Bundle, STEADY.into())];
+    let drawn = points.app_points(CPU, &steady).unwrap();
+    assert_eq!(drawn.evidence(0, OwnerLine::Drawn(0)).refused, 1);
+}
+
+#[test]
+fn a_point_that_lost_more_processes_than_32_bits_count_still_draws_its_apps() {
+    // Goal: a file that counts as many lost processes as it can does not make a chart that draws an
+    // App refuse the page. Method: lose the most a second can say in two seconds of one point.
+    const LOST: u32 = u32::MAX;
+    let scratch = Scratch::new("read-apps-drawn-losses");
+    let path = recording_path(&scratch.0);
+    let second = |second: u64| {
+        format!(
+            "second {second}\nreading process_rows_left_out {LOST}\n\
+             process 100 steady {STEADY}\nusage user_ns 100000000\n"
+        )
+    };
+    let stated = ["cpus 1 1\nsecond 6000\n", &second(6_001), &second(6_002)].concat();
+    crate::stated::write(&stated, &path).unwrap();
+    let steady = [(KeyKind::Bundle, STEADY.into())];
+
+    let points = app_points(
+        &mut Reader::new(),
+        &path,
+        6_000..6_010,
+        Level::TenSeconds,
+        (CPU, &steady),
+    );
+
+    let line = OwnerLine::Drawn(0);
+    assert!(points.value(0, line).is_some());
+    assert_eq!(points.evidence(0, line).dropped, 2 * u64::from(LOST));
+}
+
+#[test]
+fn a_point_in_which_nobody_read_a_drawn_app_has_no_value_of_it() {
+    // Goal: an App that ran in a point and was never read there is unknown, not idle.
+    // Method: over ten seconds, run Surge in each and Steady in one, whose change its App does not
+    // take, and draw both over the ten seconds as one point.
+    let scratch = Scratch::new("read-apps-drawn-unread");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let first = mac.wall_ns / SECOND_NS;
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    record_apps(&mut process, &mut mac, (USER_NS, 1..11), |tick| {
+        let steady = if tick == 5 { Ran::Withheld } else { Ran::Not };
+        [steady, Ran::Using(SECOND_NS / 2)]
+    });
+    let apps = [STEADY, SURGE].map(|app| (KeyKind::Bundle, app.into()));
+
+    let points = app_points(
+        &mut Reader::new(),
+        &path,
+        first..first + 10,
+        Level::TenSeconds,
+        (CPU, &apps),
+    );
+
+    assert_eq!(points.value(0, OwnerLine::Drawn(0)), None);
+    assert!(points.value(0, OwnerLine::Drawn(1)).is_some());
 }
 
 #[test]
