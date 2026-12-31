@@ -241,7 +241,7 @@ fn the_simple_page_adds_up_what_a_mac_that_slept_received_while_it_was_awake() {
 
     let headline = page["board"]["simple"]["headline"].as_str().unwrap();
     assert!(
-        headline.starts_with("This Mac received 119 MB"),
+        headline.starts_with("The Mac received 119 MB"),
         "{headline}"
     );
 }

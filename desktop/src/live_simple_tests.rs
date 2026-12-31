@@ -332,7 +332,7 @@ mod by_app {
         assert_eq!(
             spoken(Part::Processor, &quiet),
             said(
-                "This Mac was quiet in the last 30 minutes",
+                "The Mac was quiet in the last 30 minutes",
                 &[
                     &["The Mac used 0.40% of its processor on average."],
                     &["No single app used much."]
@@ -600,7 +600,7 @@ mod for_the_whole_mac {
         assert_eq!(
             spoken,
             said(
-                "This Mac received 1.2 GB and sent 900 MB in the last 30 minutes",
+                "The Mac received 1.2 GB and sent 900 MB in the last 30 minutes",
                 &[
                     &["There is no reading for 10 minutes of that time."],
                     NO_APP
@@ -640,7 +640,7 @@ mod for_the_whole_mac {
 
         assert_eq!(
             spoken(Part::Network, &readings).headline,
-            "This Mac received 1.0 MB/s and sent 500 KB/s at 12:00:00"
+            "The Mac received 1.0 MB/s and sent 500 KB/s at 12:00:00"
         );
     }
 

@@ -373,7 +373,7 @@ fn by_app(part: Part, readings: &Readings) -> Spoken {
     }
     if part == Part::Processor && value < QUIET_PERCENT {
         return Spoken {
-            headline: format!("This Mac was quiet {when}"),
+            headline: format!("The Mac was quiet {when}"),
             lines: vec![whole_line, vec!["No single app used much.".into()]],
         };
     }
@@ -544,7 +544,7 @@ fn network(readings: &Readings) -> Spoken {
     };
     let headline = if when.second {
         format!(
-            "This Mac received {} and sent {} {}",
+            "The Mac received {} and sent {} {}",
             Format::Rate.reading(received.value),
             Format::Rate.reading(sent.value),
             when.words
@@ -553,7 +553,7 @@ fn network(readings: &Readings) -> Spoken {
         let moved =
             |rate: f32, line: &Heard| decimal_bytes(rate * seconds_f32(line.facts.seconds_read));
         format!(
-            "This Mac received {} and sent {} {}",
+            "The Mac received {} and sent {} {}",
             moved(received_rate, received),
             moved(sent_rate, sent),
             when.words
