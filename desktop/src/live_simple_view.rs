@@ -19,7 +19,7 @@ use crate::live_board_bar::{HEIGHT as BAR_HEIGHT, clock_on_day, day_unnamed, tod
 use crate::live_board_ids as id;
 use crate::live_chart_view::board_view::keyed;
 use crate::live_chart_view::lasting_view::dot;
-use crate::live_controls::whole_parts;
+use crate::live_controls::{STEPPED, whole_parts};
 use crate::live_dashboard::{AppsUsed, LiveDashboard, STRIP_HEIGHT};
 use crate::live_plot::{Look, Shown};
 use crate::live_projection::AppKeyed;
@@ -150,6 +150,7 @@ impl LiveDashboard {
             .focusable()
             .tab_stop(true)
             .focus_visible(charts::focus_ring)
+            .key_context(STEPPED)
             .on_key_down(cx.listener(|page, event: &gpui::KeyDownEvent, window, cx| {
                 let down = match event.keystroke.key.as_str() {
                     "down" => true,

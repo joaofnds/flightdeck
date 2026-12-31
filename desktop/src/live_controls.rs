@@ -92,25 +92,31 @@ pub(crate) fn action(label: &str) -> gpui::Stateful<gpui::Div> {
         .child(label.to_owned())
 }
 
+/// The context of a field, which takes the keys as text.
+pub(crate) const TYPED: &str = "Typed";
+/// The context of a list whose rows Up and Down step through, and which leaves the page any other
+/// key.
+pub(crate) const STEPPED: &str = "Stepped";
+
+/// Whether the keyboard is in an element of `context`.
+pub(crate) fn context_focused(context: &str, window: &Window) -> bool {
+    let contexts = window.context_stack();
+    contexts.iter().any(|each| each.contains(context))
+}
+
+/// Whether the key moves the focus, as Tab does alone or with Shift.
+pub(crate) fn keyboard_navigates(event: &gpui::KeyDownEvent) -> bool {
+    let modifiers = event.keystroke.modifiers;
+    let modified = modifiers.control || modifiers.alt || modifiers.platform || modifiers.function;
+    event.keystroke.key == "tab" && !modified
+}
+
 /// Moves the focus to the next control at Tab, or the previous one at Shift-Tab.
 pub fn keyboard_navigation(event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut gpui::App) {
-    if event.keystroke.key != "tab" {
+    if !keyboard_navigates(event) {
         return;
     }
-    let modifiers = event.keystroke.modifiers;
-    if modifiers.control {
-        return;
-    }
-    if modifiers.alt {
-        return;
-    }
-    if modifiers.platform {
-        return;
-    }
-    if modifiers.function {
-        return;
-    }
-    if modifiers.shift {
+    if event.keystroke.modifiers.shift {
         window.focus_prev(cx);
     } else {
         window.focus_next(cx);

@@ -517,13 +517,15 @@ impl LiveDashboard {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self
-            .inspection_focus
-            .as_ref()
-            .is_some_and(|focus| focus.is_focused(window))
-        {
+        if self.charts_focused(window) {
             self.chart_keyboard(event, window, cx);
         }
+    }
+
+    /// Whether the arrow keys step along the charts, as they do from a second picked on one.
+    pub(crate) fn charts_focused(&self, window: &Window) -> bool {
+        let focus = self.inspection_focus.as_ref();
+        focus.is_some_and(|focus| focus.is_focused(window))
     }
 
     /// Holds the second `delta` seconds from the held one, or from the newest the charts show, as a

@@ -174,6 +174,76 @@ fn a_space_after_a_click_on_a_control_goes_on(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn an_enter_after_a_click_on_a_control_presses_nothing(cx: &mut TestAppContext) {
+    // Goal: only the keyboard's own way to a control has a key press it.
+    // Method: click Earlier, press Enter, and read whether the range moved once more.
+    let mut board = Board::open_at_three(cx, "board-time-click-enter");
+    board.press("board-earlier");
+
+    board.strike("enter");
+
+    assert_eq!(board.window(), (NEWEST - 4, NEWEST - 2, false));
+    board.close();
+}
+
+#[gpui::test]
+fn an_arrow_after_a_click_beside_a_plot_moves_the_range(cx: &mut TestAppContext) {
+    // Goal: the arrow keys step through seconds only from a second the user picked.
+    // Method: click just above the plot, where a click picks none, and press Left.
+    let mut board = Board::open_at_three(cx, "board-time-click-beside");
+    let plot = board.context.debug_bounds("board-cpu-plot").unwrap();
+    let plot = crate::charts::plot_bounds(plot);
+    let above = gpui::point(plot.center().x, plot.top() - gpui::px(4.0));
+    let nothing = gpui::Modifiers::none();
+    board.context.simulate_click(above, nothing);
+
+    board.keys("left");
+
+    assert_eq!(board.window(), (NEWEST - 4, NEWEST - 2, false));
+    board.close();
+}
+
+#[gpui::test]
+fn zooming_out_of_everything_with_the_key_changes_nothing(cx: &mut TestAppContext) {
+    // Goal: the key of a button that leads nowhere leads nowhere too.
+    // Method: press minus over the fifteen minutes that hold all six seconds of the recording.
+    let mut board = Board::open_with_strip(cx, "board-time-widest", 900);
+    let before = board.window();
+
+    board.keys("-");
+
+    assert_eq!(board.window(), before);
+    board.close();
+}
+
+#[gpui::test]
+fn going_later_than_the_newest_with_the_key_changes_nothing(cx: &mut TestAppContext) {
+    // Goal: the key of a button that leads nowhere leads nowhere too.
+    // Method: press Right over the fifteen minutes that end with the newest second.
+    let mut board = Board::open_with_strip(cx, "board-time-latest", 900);
+    let before = board.window();
+
+    board.keys("right");
+
+    assert_eq!(board.window(), before);
+    board.close();
+}
+
+#[gpui::test]
+fn a_space_after_a_tab_that_moves_no_focus_goes_on(cx: &mut TestAppContext) {
+    // Goal: only a Tab that leads somewhere gives a control its space.
+    // Method: click Earlier, press Control-Tab, which moves no focus, and then Space.
+    let mut board = Board::open_at_three(cx, "board-time-control-tab");
+    board.press("board-earlier");
+    board.keys("ctrl-tab");
+
+    board.strike("space");
+
+    assert_eq!(board.window(), (NEWEST - 2, NEWEST, true));
+    board.close();
+}
+
+#[gpui::test]
 fn a_space_on_a_control_tab_led_to_presses_it(cx: &mut TestAppContext) {
     // Goal: the keyboard alone presses every control, also one that was clicked before.
     // Method: click Earlier, leave it by Tab and come back, then press Space and read whether the

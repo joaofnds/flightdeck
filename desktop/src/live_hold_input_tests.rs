@@ -1193,14 +1193,12 @@ impl InputDriver {
         self.second_position(plot, window.fraction_of(second).unwrap())
     }
 
-    /// Focuses the processor chart with a right press, which selects no second, and steps it a
-    /// second left.
+    /// Focuses the processor chart with a right press, which picks no second and gives it the keys
+    /// until it ends, as Tab does, and steps it a second left.
     fn step_left(&mut self) {
         let bounds = self.context.debug_bounds("board-cpu-plot").unwrap();
         self.context
             .simulate_mouse_down(bounds.center(), MouseButton::Right, Modifiers::none());
-        self.context
-            .simulate_mouse_up(bounds.center(), MouseButton::Right, Modifiers::none());
         self.press("left");
         self.context.run_until_parked();
     }

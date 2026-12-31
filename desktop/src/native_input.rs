@@ -9,6 +9,7 @@ use gpui::{
 };
 
 use crate::live_board::ink;
+use crate::live_controls::TYPED;
 use crate::live_icons::{Icon, icon};
 use crate::native_text::{Edit, Motion, Text};
 use crate::native_text_keys::{deletion_of, motion_of};
@@ -344,6 +345,7 @@ impl Render for TextInput {
             .aria_value(self.text.content.clone())
             .aria_placeholder(field.placeholder)
             .track_focus(&self.focus)
+            .key_context(TYPED)
             .tab_stop(true)
             .w(px(field.width))
             .h(px(field.height))

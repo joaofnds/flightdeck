@@ -693,8 +693,8 @@ fn a_step_shows_the_chart_by_app_at_the_second_stepped_to(cx: &mut TestAppContex
     let (page, mut context) = window_from_files_on(cx, EVERYTHING_ROUTE, recording, MORNING + 6);
     show_every_chart(&mut context);
     let plot = context.debug_bounds("board-cpu-plot").unwrap();
+    // A right press picks no second, and gives the chart the keys until it ends, as Tab does.
     context.simulate_mouse_down(plot.center(), gpui::MouseButton::Right, Modifiers::none());
-    context.simulate_mouse_up(plot.center(), gpui::MouseButton::Right, Modifiers::none());
 
     context.simulate_keystrokes("left left");
     context.run_until_parked();

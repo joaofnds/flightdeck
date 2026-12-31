@@ -329,8 +329,7 @@ impl LiveDashboard {
             cx.stop_propagation();
             return;
         }
-        let find = self.board.table.find.as_ref();
-        if find.is_some_and(|find| find.focus_handle(cx).is_focused(window)) {
+        if self.board_find_focused(window, cx) {
             return;
         }
         let modifiers = event.keystroke.modifiers;
@@ -344,18 +343,13 @@ impl LiveDashboard {
         }
         let key = event.keystroke.key.as_str();
         let pause = match key {
-            // A control that has the focus takes a space as a press on it.
-            "space" => self.page_focused(window, cx),
-            "escape" => self.displayed_pause(),
+            "space" => self.board_space_pauses(window, cx),
+            // What the last press asked for, which the charts may still be reading for.
+            "escape" => self.request.second.is_some(),
             _ => false,
         };
         if pause && !modifiers.modified() {
             self.pause(cx);
-            // A clicked button waits for the key to come up, and forgets it once the focus moved.
-            if let Some(focus) = window.focused(cx) {
-                window.blur(cx);
-                window.focus(&focus, cx);
-            }
             window.prevent_default();
             cx.stop_propagation();
             return;
@@ -376,5 +370,10 @@ impl LiveDashboard {
         }
         window.prevent_default();
         cx.stop_propagation();
+    }
+
+    /// Whether a space pauses the board or has it go on. A control Tab led to takes it as a press.
+    pub(crate) fn board_space_pauses(&self, window: &Window, cx: &gpui::App) -> bool {
+        self.page_focused(window, cx) || self.edit_chosen(window).is_some()
     }
 }

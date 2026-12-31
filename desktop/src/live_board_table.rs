@@ -512,8 +512,8 @@ impl LiveDashboard {
     /// Empties the field that finds a row where it has the keyboard, or gives the keyboard back to
     /// the page where it is empty.
     pub(crate) fn board_find_escape(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let find = self.board.table.find.as_ref();
-        let Some(find) = find.filter(|find| find.focus_handle(cx).is_focused(window)) else {
+        let focused = self.board_find_focused(window, cx);
+        let Some(find) = self.board.table.find.as_ref().filter(|_| focused) else {
             return false;
         };
         if find.read(cx).text.content.is_empty() {
@@ -522,6 +522,12 @@ impl LiveDashboard {
             find.update(cx, |find, cx| find.replace("", window, cx));
         }
         true
+    }
+
+    /// Whether what the user types goes to the field that finds a row.
+    pub(crate) fn board_find_focused(&self, window: &Window, cx: &gpui::App) -> bool {
+        let find = self.board.table.find.as_ref();
+        find.is_some_and(|find| find.focus_handle(cx).is_focused(window))
     }
 
     /// Follows the text of the field that finds a row.

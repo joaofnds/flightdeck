@@ -4,6 +4,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::charts::facts_means::LineMeans;
 use crate::data::Panel;
+use crate::live_controls::{STEPPED, TYPED, context_focused, keyboard_navigates};
 use crate::live_request::Request;
 use gpui::{
     App, Context, Div, ListAlignment, ListState, Render, Stateful, Window, div, list, prelude::*,
@@ -131,9 +132,8 @@ pub struct LiveDashboard {
     pub(crate) viewport_size: gpui::Size<gpui::Pixels>,
     pub(crate) board: crate::live_board_table::BoardState,
     pub(crate) root_focus: Option<gpui::FocusHandle>,
-    /// What had the focus as the pointer last let go, none once Tab moves it. A click gives a
-    /// button the focus in gpui, where a Mac leaves the keys with the page.
-    pub(crate) pressed_focus: Option<gpui::FocusHandle>,
+    /// The button the user clicked last, from which Tab goes on. Held weakly, since it can go away.
+    pub(crate) pressed_focus: Option<gpui::WeakFocusHandle>,
     pub native: crate::native_workflows::NativeControls,
     pub(crate) inspection_focus: Option<gpui::FocusHandle>,
     pub(crate) list: ListState,
@@ -948,11 +948,11 @@ impl LiveDashboard {
         shell
             .on_key_down(crate::live_controls::keyboard_navigation)
             .capture_any_mouse_up(cx.listener(|page, _, window, cx| {
-                page.pressed_focus = window.focused(cx);
+                page.pressed_focus = page.press_ended(window, cx);
             }))
             .capture_key_down(cx.listener(|page, event: &gpui::KeyDownEvent, window, cx| {
-                if event.keystroke.key == "tab" {
-                    page.pressed_focus = None;
+                if keyboard_navigates(event) {
+                    page.press_resumed(window, cx);
                 }
                 if event.keystroke.key == "escape" && page.close_overlay(window, cx) {
                     cx.stop_propagation();
@@ -997,10 +997,41 @@ impl LiveDashboard {
         }
     }
 
-    /// Whether a space goes to the page itself and not to a control the keyboard led to.
+    /// Whether the keys go to the page itself and not to a control the keyboard led to.
     pub(crate) fn page_focused(&self, window: &Window, cx: &gpui::App) -> bool {
         let focused = window.focused(cx);
-        focused.is_none() || focused == self.root_focus || focused == self.pressed_focus
+        focused.is_none() || focused == self.root_focus || context_focused(STEPPED, window)
+    }
+
+    /// Gives the page back the keys as a click ends, and returns the button it pressed. GPUI gives
+    /// the keys to whatever is clicked, where a Mac leaves them. A space would then press the
+    /// button again, and any key would ring it. What the user goes on in with the keys keeps them.
+    fn press_ended(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::WeakFocusHandle> {
+        let goes_on = self.charts_focused(window)
+            || self.edit_chosen(window).is_some()
+            || self.chart_inspector.is_some()
+            || context_focused(TYPED, window)
+            || context_focused(STEPPED, window);
+        let pressed = window.focused(cx).filter(|_| !goes_on)?;
+        if self.root_focus.as_ref() == Some(&pressed) {
+            return None;
+        }
+
+        self.focus_root(window, cx);
+        Some(pressed.downgrade())
+    }
+
+    /// Has Tab go on from the button the user clicked last, while the page has the keys.
+    fn press_resumed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let pressed = self.pressed_focus.take();
+        let pressed = pressed.and_then(|pressed| pressed.upgrade());
+        if let Some(pressed) = pressed.filter(|_| self.page_focused(window, cx)) {
+            window.focus(&pressed, cx);
+        }
     }
 
     pub(crate) fn following_live_charts(&self) -> bool {

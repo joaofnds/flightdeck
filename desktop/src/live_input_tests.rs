@@ -1113,12 +1113,11 @@ impl InputDriver {
     }
 
     fn focus_chart(&mut self) {
-        // Right mouse focus leaves the accepted second intact; left clicks request a selection.
+        // A right press picks no second. The chart has the keys until it ends, as where Tab led
+        // to it.
         let bounds = self.context.debug_bounds("board-power-plot").unwrap();
         self.context
             .simulate_mouse_down(bounds.center(), MouseButton::Right, Modifiers::none());
-        self.context
-            .simulate_mouse_up(bounds.center(), MouseButton::Right, Modifiers::none());
     }
 
     fn resize_window(&mut self, width: f32, height: f32) {

@@ -313,6 +313,50 @@ fn escape_lets_go_of_a_second_from_a_control(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_second_escape_asks_for_nothing_while_the_first_is_read(cx: &mut TestAppContext) {
+    // Goal: Escape only ever goes on. Pressed twice while a long range is read, it paused again.
+    // Method: pause with Space, have every read take long, and press Escape twice.
+    let mut board = Board::open(cx, "board-input-escape-twice");
+    board.keys("space");
+    let spaced = paused(&board);
+    board.reads_take_long();
+
+    board.keys("escape escape");
+
+    assert_eq!([spaced, paused(&board)], [true, false]);
+    board.close();
+}
+
+#[gpui::test]
+fn the_keys_reach_the_page_after_a_button_that_went_away(cx: &mut TestAppContext) {
+    // Goal: a button that its own press takes away leaves the page its keys.
+    // Method: press Edit, which gives way to Done, and end the edit with its key.
+    let mut board = Board::open(cx, "board-input-gone");
+    board.press("board-edit");
+    let editing = board.shows("board-edit-done");
+
+    board.keys("e");
+
+    assert!(editing);
+    assert!(board.shows("board-edit"));
+    board.close();
+}
+
+#[gpui::test]
+fn a_space_in_an_edit_pauses_with_a_graph_chosen(cx: &mut TestAppContext) {
+    // Goal: what the user presses in an edit leaves Space its use, though it chooses a graph.
+    // Method: take a graph off the page, which chooses its neighbor, and press Space.
+    let mut board = Board::open(cx, "board-input-edit-space");
+    board.keys("e");
+    board.press("edit-remove:board-memory");
+
+    board.strike("space");
+
+    assert!(paused(&board));
+    board.close();
+}
+
+#[gpui::test]
 fn a_drag_across_a_chart_gives_the_arrow_keys_to_the_range(cx: &mut TestAppContext) {
     // Goal: the arrow keys move the range the user just picked, also after a click on a chart.
     // Method: click a chart, let the second go, drag over the last seconds, and press the key.

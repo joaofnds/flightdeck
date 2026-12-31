@@ -214,6 +214,9 @@ impl LiveDashboard {
 
     /// Makes `step`, or leaves the charts as they are where it leads nowhere.
     pub(crate) fn time_move(&mut self, step: Move, cx: &mut Context<Self>) {
+        if !self.time_move_leads(step) {
+            return;
+        }
         match step {
             Move::Back => {
                 self.time_move_forget();
