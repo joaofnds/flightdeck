@@ -9,7 +9,7 @@ use gpui::{
     prelude::*, px, rgb,
 };
 
-use crate::chart_axes::{TO_SECOND_MAX, TimeWindow, span_text, stretch_text};
+use crate::chart_axes::{TO_SECOND_MAX, TimeWindow, clock, other_day, span_text, stretch_text};
 use crate::charts;
 use crate::live_board::ink;
 use crate::live_board_table::BoardState;
@@ -409,6 +409,16 @@ pub(crate) fn today_or(last: u64) -> u64 {
     SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .map_or(last, |now| now.as_secs())
+}
+
+/// Wall second `second` as a sentence gives it, with its day where that is not today, as in
+/// `13:05:09 on 28 Dec`.
+pub(crate) fn clock_on_day(second: u64) -> String {
+    let time = clock(second, true);
+    match other_day(second, today_or(second)) {
+        Some(day) => format!("{time} on {day}"),
+        None => time,
+    }
 }
 
 /// The times the wall seconds `span` start and end at.

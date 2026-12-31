@@ -13,6 +13,7 @@ use super::{
     results::{result_color, result_row_context, result_row_use},
     time_exact,
 };
+use crate::chart_axes::TimeWindow;
 use crate::live_projection::files_projection::AppColors;
 
 impl LiveDashboard {
@@ -40,7 +41,11 @@ impl LiveDashboard {
             Body::Failed(reason) => report["notice"] = json!(reason),
             Body::Results(listed) => {
                 report["caption"] = json!(panel.results_caption(listed));
-                report["results"] = report_results(&listed.matches, self.files_app_colors_own());
+                report["results"] = report_results(
+                    &listed.matches,
+                    panel.searched(),
+                    self.files_app_colors_own(),
+                );
             }
             Body::Searching => report["notice"] = json!(panel.long.then_some(SEARCHING)),
         }
@@ -155,11 +160,11 @@ impl Inspection {
 }
 
 /// The results the page lists, each with the key that opens it.
-fn report_results(matches: &Matches, colors: Option<&AppColors>) -> Value {
+fn report_results(matches: &Matches, searched: TimeWindow, colors: Option<&AppColors>) -> Value {
     let members = matches.members.iter();
     members
         .map(|member| {
-            let [app, seen] = result_row_context(member);
+            let [app, seen] = result_row_context(member, searched);
             let [cpu_time, memory_highest] = result_row_use(member);
             json!({
                 "process": report_key(member),

@@ -425,7 +425,8 @@ fn the_data_table_reads_the_second_its_column_names() {
     result(&mut pages, "table board-cpu");
     let dragged = result(&mut pages, "page")["table"].clone();
 
-    let at = format!("At {}", crate::chart_axes::clock(7_199, true));
+    let today = crate::live_board_bar::today_or(7_199);
+    let at = format!("At {}", crate::chart_axes::clock_dated(7_199, today, true));
     assert_eq!(newest["selected"], at);
     assert_eq!(newest["rows"][0]["cells"][0], "Alpha Two");
     assert_eq!(newest["rows"][0]["cells"][1], "50%");
@@ -660,7 +661,7 @@ fn a_held_second_of_a_long_range_reads_that_second_alone() {
     result(&mut pages, "live");
     let (pointed, pointed_alpha, pointed_page) = shown(&mut pages, "hover board-cpu 6313");
 
-    let held_at = crate::chart_axes::clock(6_313, true);
+    let held_at = crate::live_board_bar::clock_on_day(6_313);
     let minute = crate::live_board_bar::board_span_text(&(6_300..6_360));
     assert_eq!(held, format!("50% at {held_at}"));
     assert_eq!(held_alpha, json!({"name": "Alpha Two", "reading": "50%"}));

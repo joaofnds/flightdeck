@@ -17,7 +17,7 @@ use super::edit_view::REMOVE_ROOM;
 use super::simple_view::flow_view::flow_no_app;
 use super::simple_view::mini_width;
 use super::{ChartLook, chart_line_value, chart_marks};
-use crate::chart_axes::clock;
+use crate::chart_axes::{clock, clock_dated};
 use crate::charts;
 use crate::charts::board::BoardForm;
 use crate::charts::condense::{self, Condense};
@@ -28,7 +28,7 @@ use crate::live_board::{
     FACTS_HEIGHT, Frame, Grid, Key, Keyed, MODULE_PADDING, MODULE_RADIUS, Module, frame, ink, tall,
     text_width,
 };
-use crate::live_board_bar::board_span_text;
+use crate::live_board_bar::{board_span_text, clock_on_day, today_or};
 use crate::live_board_format::{ChartFormat, Format};
 use crate::live_controls::{Ground, Lit};
 use crate::live_dashboard::{LOADING, LiveDashboard, Wanted};
@@ -926,7 +926,7 @@ impl LiveDashboard {
             return average_when(&span);
         }
         self.shown_second()
-            .map_or_else(String::new, |second| format!("at {}", clock(second, true)))
+            .map_or_else(String::new, |second| format!("at {}", clock_on_day(second)))
     }
 
     /// When This Mac's facts and its sensors were read. Over a long range they follow the pointer
@@ -942,7 +942,7 @@ impl LiveDashboard {
             None if self.following_live_charts() => "now".into(),
             read => {
                 let read = read.or_else(|| self.files_newest_second());
-                read.map_or_else(String::new, |second| format!("at {}", clock(second, true)))
+                read.map_or_else(String::new, |second| format!("at {}", clock_on_day(second)))
             }
         }
     }
@@ -1152,7 +1152,8 @@ impl LiveDashboard {
     fn board_tooltip_times(&self, panel: &Panel, second: u64) -> (String, Option<String>) {
         let unit = self.board_format(&panel.id).column_unit();
         let Some(span) = self.files_shown_span() else {
-            return (clock(second, true), unit.map(str::to_owned));
+            let when = clock_dated(second, today_or(second), true);
+            return (when, unit.map(str::to_owned));
         };
         // The point of a graph of states is the highest of its seconds.
         let states = matches!(keyed(panel), Keyed::States);

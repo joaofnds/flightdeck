@@ -13,12 +13,11 @@ use recording_files::apps::KeyKind;
 #[cfg(feature = "automation")]
 use serde_json::{Value, json};
 
-use crate::chart_axes::clock;
 use crate::charts;
 use crate::live_board::{
     COLUMNS_MEASURED_MAX, Column, MODULE_PADDING, MODULE_RADIUS, Module, Sort, ink, text_width,
 };
-use crate::live_board_bar::board_span_text;
+use crate::live_board_bar::{board_span_text, clock_on_day};
 use crate::live_board_format::reads_little;
 use crate::live_chart_view::board_view::{
     BOARD_TEXT_SIZE, HEADING_GAP, TITLE_SIZE, board_notice, heading_row, module_heading,
@@ -554,7 +553,7 @@ impl LiveDashboard {
         // A second held stands there even where the recording keeps no row of it.
         let named = || self.shown_second().filter(|_| self.board_second_named());
         match table.map_or_else(named, |table| table.second) {
-            Some(second) => format!("at {}", clock(second, true)),
+            Some(second) => format!("at {}", clock_on_day(second)),
             // The bar over it gives the range.
             None => format!("range {AVERAGES}"),
         }
@@ -579,7 +578,7 @@ impl LiveDashboard {
         }
         Some(table.second.map_or_else(
             || "No readings in this range".into(),
-            |second| format!("No readings at {}", clock(second, true)),
+            |second| format!("No readings at {}", clock_on_day(second)),
         ))
     }
 

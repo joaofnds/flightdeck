@@ -17,8 +17,8 @@ use super::recordings::{app_process, cpu, two_apps};
 use super::tests::{
     HOUR_SECONDS, MORNING, SECOND_NS, graph_reading, temperature_shown, window_from_files_on,
 };
-use crate::chart_axes::{clock, interval_text};
-use crate::live_board_bar::board_span_text;
+use crate::chart_axes::interval_text;
+use crate::live_board_bar::{board_span_text, clock_on_day};
 use crate::live_dashboard::LiveDashboard;
 use crate::live_dashboard::input_tests::close_dashboard_window;
 use crate::live_dashboards::EVERYTHING_ROUTE;
@@ -387,7 +387,7 @@ fn the_processes_of_an_hour_let_go_say_that_they_are_kept_for_a_day(cx: &mut Tes
     page.hold(Target::of_second(FIRST + 27));
     let (names, notice, note) = page.processes();
     assert_eq!((names, notice.as_deref()), (vec![], Some(PROCESSES_LET_GO)));
-    assert_eq!(note, format!("at {}", clock(FIRST + 27, true)));
+    assert_eq!(note, format!("at {}", clock_on_day(FIRST + 27)));
     page.close();
 
     let mut page = Page::over(cx, "let-go-processes-part", FIRST..NEXT_HOUR + 60);

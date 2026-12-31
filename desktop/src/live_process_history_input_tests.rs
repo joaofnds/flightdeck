@@ -11,7 +11,8 @@ use recording_files::second::{
 };
 
 use super::{InputDriver, InputHarness, OPENED_SECOND};
-use crate::chart_axes::clock;
+use crate::chart_axes::{clock, clock_dated};
+use crate::live_board_bar::today_or;
 use crate::live_dashboard::LiveDashboard;
 use crate::live_projection::files_projection::tests::{appender_start, tick_at};
 
@@ -310,7 +311,9 @@ fn a_new_search_includes_a_program_change_since_the_previous_list(cx: &mut TestA
     writer.close();
 
     open_card(driver, "worker:10:1:10");
-    let [first, last] = [5, 1].map(|before| clock(OPENED_SECOND - before, true));
+    let today = today_or(OPENED_SECOND);
+    let first = clock_dated(OPENED_SECOND - 5, today, true);
+    let last = clock(OPENED_SECOND - 1, true);
     driver.expect_readings(&[
         "process-detail:worker:10:1:10",
         format!("process-seen:{first} – {last}, then exited").leak(),

@@ -13,7 +13,8 @@ use super::{
     Inspection, Listed, LiveDashboard, SEARCHING, UNKNOWN_APP, group_name, note, seconds_text,
 };
 use crate::chart_axes::{
-    LABEL_LINE, TIME_LABEL_TOP, TimeWindow, clock, paint_time_labels, tick_labels, time_ticks,
+    LABEL_LINE, TIME_LABEL_TOP, TimeWindow, clock_dated, other_day, paint_time_labels,
+    stretch_text, tick_labels, time_ticks,
 };
 use crate::charts::paint_time_grid;
 use crate::live_board::ink;
@@ -38,6 +39,8 @@ const NAME_HEIGHT: f32 = 18.0;
 const PID_WIDTH: f32 = 52.0;
 const USE_WIDTH: f32 = 88.0;
 const SEEN_WIDTH: f32 = 150.0;
+/// Room for a day before each of the two times.
+const SEEN_DAYS_WIDTH: f32 = 190.0;
 const RAN_HEIGHT: f32 = 6.0;
 const RAN_WIDTH_MIN: f32 = 2.0;
 /// The name the parts of a row share, so Details shows while the pointer is anywhere on it.
@@ -96,6 +99,7 @@ impl Inspection {
                 ["CPU time", "Memory", "PID"].map(str::to_owned)
             },
             seen: self.results_seen().then(|| "Seen".into()),
+            seen_width: result_seen_width(self.searched()),
         })
         .flex_shrink_0()
         .text_size(px(11.0))
@@ -149,7 +153,7 @@ impl Inspection {
             "process-member:{name}:{pid}:{}:{}",
             member.boot, member.identity.unique_id
         );
-        let [app, seen] = result_row_context(member);
+        let [app, seen] = result_row_context(member, self.searched());
         let [cpu, memory] = result_row_use(member);
         let label = format!("{name}, PID {pid}, CPU time {cpu}, most memory {memory}, seen {seen}");
         let details = Self::choice(
@@ -165,6 +169,7 @@ impl Inspection {
                 .then(|| result_ran(&member.seen, self.searched(), color)),
             readings: [cpu, memory, pid.to_string()],
             seen: self.results_seen().then_some(seen),
+            seen_width: result_seen_width(self.searched()),
         });
         let program = (KeyKind::Executable, member.group.executable.clone());
         let subject = Subject::Process {
@@ -254,7 +259,7 @@ fn results_caption(matches: &Matches, text: &str) -> String {
 
 /// The App that owns a result's process, nothing where the program is an App of its own or has its
 /// App's name, and when the search found it.
-pub(super) fn result_row_context(member: &Member) -> [String; 2] {
+pub(super) fn result_row_context(member: &Member, searched: TimeWindow) -> [String; 2] {
     let app = match member.group.kind {
         KeyKind::Executable => String::new(),
         KeyKind::Ungrouped => UNKNOWN_APP.into(),
@@ -266,13 +271,34 @@ pub(super) fn result_row_context(member: &Member) -> [String; 2] {
     } else {
         app
     };
-    let [first, last] = [member.seen.start(), member.seen.end()].map(|&second| clock(second, true));
-    let seen = if first == last {
-        first
+    [app, result_row_seen(&member.seen, searched)]
+}
+
+/// The first and last second of `seen`. Where the stretch `searched` crosses midnight they name the
+/// days before its last, whose room the seconds give up.
+fn result_row_seen(seen: &RangeInclusive<u64>, searched: TimeWindow) -> String {
+    let last_searched = searched.first + searched.span - 1;
+    let days = result_seen_days(searched);
+    let (first, last) = (*seen.start(), *seen.end());
+    let step = if days { 60 } else { 1 };
+    // Both floor to the minute the row gives.
+    if first / step == last / step {
+        return clock_dated(first, last_searched, !days);
+    }
+    stretch_text(first, Some(last), last_searched, !days)
+}
+
+/// Whether the stretch `searched` crosses midnight, so the rows name days.
+fn result_seen_days(searched: TimeWindow) -> bool {
+    other_day(searched.first, searched.first + searched.span - 1).is_some()
+}
+
+fn result_seen_width(searched: TimeWindow) -> f32 {
+    if result_seen_days(searched) {
+        SEEN_DAYS_WIDTH
     } else {
-        format!("{first} – {last}")
-    };
-    [app, seen]
+        SEEN_WIDTH
+    }
 }
 
 /// The CPU time a result's process used in the stretch searched and the most memory it had, a
@@ -295,6 +321,7 @@ struct ResultCells {
     readings: [String; 3],
     /// The first and last second it was seen in, none where one second was searched.
     seen: Option<String>,
+    seen_width: f32,
 }
 
 fn result_cells(cells: ResultCells) -> Div {
@@ -313,7 +340,7 @@ fn result_cells(cells: ResultCells) -> Div {
         .children(cells.ran.map(|ran| ran.flex_1().flex_grow(2.0).min_w_0()))
         .child(cell(USE_WIDTH).child(cpu))
         .child(cell(USE_WIDTH).child(memory))
-        .children(cells.seen.map(|seen| quiet(SEEN_WIDTH).child(seen)))
+        .children(cells.seen.map(|seen| quiet(cells.seen_width).child(seen)))
         .child(quiet(PID_WIDTH).child(pid))
 }
 
@@ -445,6 +472,37 @@ mod tests {
     use recording_files::second::ProcessIdentity;
 
     use super::*;
+    use crate::chart_axes::day_start;
+
+    const SEARCHED: TimeWindow = TimeWindow { first: 0, span: 2 };
+
+    #[test]
+    fn a_result_names_its_day_only_where_the_search_crosses_midnight() {
+        // Goal: of the two days a search reaches into, a row says which one its process ran on.
+        // Method: search a quarter of an hour of one day, then an hour that crosses midnight, and
+        // read when a process of each was seen.
+        let midnight = day_start(1_798_000_000);
+        let around = |before, span| TimeWindow {
+            first: midnight - before,
+            span,
+        };
+        let day = other_day(midnight - 1, midnight).unwrap();
+        let time = |second, seconds| clock_dated(second, second, seconds);
+        let (ran, end) = (midnight - 1_500, midnight - 600);
+
+        assert_eq!(
+            result_row_seen(&(ran..=end), around(1_800, 1_500)),
+            format!("{} – {}", time(ran, true), time(end, true))
+        );
+        assert_eq!(
+            result_row_seen(&(ran..=end), around(1_800, 3_600)),
+            format!("{day} {} – {}", time(ran, false), time(end, false))
+        );
+        assert_eq!(
+            result_row_seen(&(ran..=ran + 1), around(1_800, 3_600)),
+            format!("{day} {}", time(ran, false))
+        );
+    }
 
     #[test]
     fn a_list_cut_short_says_how_to_reach_the_rest_of_what_was_typed() {
@@ -490,7 +548,7 @@ mod tests {
             let mut member = member(executable, 10);
             member.group.kind = KeyKind::Bundle;
             member.group.app = "/Applications/Trunk.app".into();
-            let [app, _] = result_row_context(&member);
+            let [app, _] = result_row_context(&member, SEARCHED);
             app
         });
 

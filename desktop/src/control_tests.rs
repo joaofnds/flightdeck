@@ -16,7 +16,8 @@ use super::{
     CommandSender, HOLD_UNCHARTED, MEASUREMENTS_OFF, SCROLL_UNMOVED, command_channel, failure,
     install, range_word,
 };
-use crate::chart_axes::{clock, interval_text};
+use crate::chart_axes::{clock, clock_dated, interval_text};
+use crate::live_board_bar::today_or;
 use crate::live_dashboard::LiveDashboard;
 use crate::live_projection::files_projection::tests::{
     append_every_reading_of_apps, appender_start, cpu_second_at, recording_path,
@@ -2290,6 +2291,7 @@ fn process_open_shows_the_counters_of_a_listed_process(cx: &mut TestAppContext) 
 
     assert_eq!(opened["controls"], json!(["apps", "graphs", "results"]));
     assert_eq!(opened["results"], listed["results"]);
+    let today = today_or(10_000);
     assert_eq!(
         opened["detail"],
         json!({
@@ -2302,7 +2304,7 @@ fn process_open_shows_the_counters_of_a_listed_process(cx: &mut TestAppContext) 
             "minimum_reason": null,
             "placement": null,
             "rate": "No recorded exit · 0.06% of the processor · 2 measured · 1 unavailable",
-            "seen": format!("{} – {}", clock(9_998, true), clock(10_000, true)),
+            "seen": format!("{} – {}", clock_dated(9_998, today, true), clock(10_000, true)),
             "cpu_time": "20 ms, 10 ms of it in the kernel",
             "on_fastest": "50% of its CPU time",
             "memory_highest": "6 MB",

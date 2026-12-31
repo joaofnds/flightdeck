@@ -16,10 +16,10 @@ use recording_files::read::incident::search::{Group, Matches, Member};
 use super::{
     ConnectionPage, Detail, HeldSample, Inspection, Listed, LiveDashboard, Transfer, Unsearched,
 };
-use crate::chart_axes::{clock, interval_dated, other_day};
+use crate::chart_axes::{clock_dated, interval_dated, stretch_text};
 use crate::charts::{BLUE, FOCUS_RING, ORANGE};
 use crate::live_board::{GAP, PAGE_PADDING, ink};
-use crate::live_board_bar::today_or;
+use crate::live_board_bar::{clock_on_day, today_or};
 use crate::live_board_format::{Format, decimal_bytes, hundredths};
 use crate::live_controls::{Ground, Lit, action, surface};
 use crate::live_dashboards::Shipped;
@@ -305,12 +305,10 @@ impl Inspection {
     fn interval(&self) -> String {
         let first = self.seconds.start;
         let last = self.seconds.end.saturating_sub(1);
-        let today = today_or(last);
         if self.window.is_some() {
-            let day = other_day(last, today).map(|day| format!(" on {day}"));
-            return format!("At {}{}", clock(first, true), day.unwrap_or_default());
+            return format!("At {}", clock_on_day(first));
         }
-        format!("From {}", interval_dated(&self.seconds, today))
+        format!("From {}", interval_dated(&self.seconds, today_or(last)))
     }
 
     /// The controls of the search, its field at the end, where the table of Apps has its own.
@@ -952,11 +950,12 @@ fn process_summary_seen(detail: &Detail) -> String {
             "–".into()
         };
     };
-    let [first, last] = [seconds.start(), seconds.end()].map(|&second| clock(second, true));
+    let (first, last) = (*seconds.start(), *seconds.end());
+    let today = today_or(last);
     let seen = if first == last {
-        first
+        clock_dated(first, today, true)
     } else {
-        format!("{first} – {last}")
+        stretch_text(first, Some(last), today, true)
     };
     if exited {
         format!("{seen}, then exited")

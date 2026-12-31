@@ -9,12 +9,12 @@ use num_traits::ToPrimitive;
 use recording_files::lines::Line;
 
 use super::{chart_line_value, chart_marks};
-use crate::chart_axes::{clock, interval_dated, other_day};
+use crate::chart_axes::interval_dated;
 use crate::charts;
 use crate::charts::facts::LineFacts;
 use crate::data::Panel;
 use crate::live_board::{Grid, Module, Placed, frame, ink, modules};
-use crate::live_board_bar::{HEIGHT as BAR_HEIGHT, today_or};
+use crate::live_board_bar::{HEIGHT as BAR_HEIGHT, clock_on_day, today_or};
 use crate::live_board_ids as id;
 use crate::live_chart_view::board_view::keyed;
 use crate::live_chart_view::lasting_view::dot;
@@ -522,12 +522,9 @@ impl LiveDashboard {
         let today = today_or(newest);
         if let Some(held) = self.files_board_held() {
             let second = held.second;
-            let words = match (&held.span, other_day(second, today)) {
-                (Some(span), _) => {
-                    format!("on average from {}", interval_dated(span, today))
-                }
-                (None, Some(day)) => format!("at {} on {day}", clock(second, true)),
-                (None, None) => format!("at {}", clock(second, true)),
+            let words = match &held.span {
+                Some(span) => format!("on average from {}", interval_dated(span, today)),
+                None => format!("at {}", clock_on_day(second)),
             };
             return Some(When {
                 words,

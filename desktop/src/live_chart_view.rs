@@ -7,9 +7,9 @@ use gpui::{
     prelude::*, px, size,
 };
 
-use crate::chart_axes::clock;
 use crate::charts;
 use crate::data::Panel;
+use crate::live_board_bar::clock_on_day;
 use crate::live_dashboard::LiveDashboard;
 use crate::live_plot::{Look, Placed};
 use crate::live_projection::BOARD_PANELS_MAX;
@@ -469,7 +469,7 @@ impl LiveDashboard {
             "{}; {}",
             second.map_or_else(
                 || "Waiting".into(),
-                |second| format!("{}; Unix second {second}", clock(second, true))
+                |second| format!("{}; Unix second {second}", clock_on_day(second))
             ),
             self.board_chart_reading(panel, index)
         );

@@ -152,7 +152,7 @@ fn a_dashboard_places_a_shipped_graph_by_its_id() {
     let shown = described.show_text(&json!({"modules": [module]}).to_string());
 
     assert_eq!(shown, r#"{"ok":true,"result":null}"#);
-    let reading = format!("2.0 GB at {}", crate::chart_axes::clock(6_001, true));
+    let reading = format!("2.0 GB at {}", crate::live_board_bar::clock_on_day(6_001));
     assert_eq!(described.graph("board-swap"), (json!(reading), Value::Null));
 }
 
