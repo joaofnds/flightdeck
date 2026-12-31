@@ -45,9 +45,9 @@ pub(super) struct Cells {
 /// Which way the cells follow each other.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Order {
-    /// Down each of at most this many columns, so facts that belong together stand under each
-    /// other, and no more columns split them.
-    Down(usize),
+    /// Down each of at most as many columns as there are `kinds`, so facts that belong together
+    /// stand under each other, and no more columns split them.
+    Down { kinds: usize, of_a_kind_max: usize },
     /// Along each row, so the first of many stand in view together.
     Across,
 }
@@ -61,7 +61,7 @@ impl LiveDashboard {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let columns = columns(width, cells.column_width_min, cells.order);
-        let count = cells.listed.len().div_ceil(columns);
+        let count = rows(cells.listed.len(), columns, cells.order);
         let (order, listed, words) = (cells.order, cells.listed, cells.words);
         let rows = uniform_list(
             SharedString::from(format!("board-cells-{}", cells.title)),
@@ -69,7 +69,7 @@ impl LiveDashboard {
             cx.processor(move |_, range: Range<usize>, _, _| {
                 let rows = range.map(|row| {
                     let shown = |column: usize| match order {
-                        Order::Down(_) => listed.get(column * count + row),
+                        Order::Down { .. } => listed.get(column * count + row),
                         Order::Across => listed.get(row * columns + column),
                     };
                     div()
@@ -132,8 +132,23 @@ fn columns(width: Pixels, width_min: f32, order: Order) -> usize {
     let columns = (room / (width_min + COLUMN_GAP)).floor().to_usize();
     let columns = columns.unwrap_or(1).max(1);
     match order {
-        Order::Down(columns_max) => columns.min(columns_max),
+        Order::Down { kinds, .. } => columns.min(kinds),
         Order::Across => columns,
+    }
+}
+
+/// How many rows `count` cells take in `columns`. A column for each kind is as tall as the longest,
+/// so that one with fewer facts moves none of the others.
+fn rows(count: usize, columns: usize, order: Order) -> usize {
+    match order {
+        Order::Down {
+            kinds,
+            of_a_kind_max,
+        } if columns == kinds => {
+            assert!(count <= kinds * of_a_kind_max);
+            of_a_kind_max
+        }
+        Order::Down { .. } | Order::Across => count.div_ceil(columns),
     }
 }
 

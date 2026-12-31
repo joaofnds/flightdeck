@@ -78,3 +78,19 @@ fn what_is_off_is_told_from_what_was_not_read() {
     assert_eq!(fact(&summary, "Power adapter"), "not connected");
     assert_eq!(fact(&summary, "Battery"), "80%");
 }
+
+#[test]
+fn a_mac_without_fans_or_a_battery_says_nothing_of_them() {
+    // Goal: a laptop without fans, or a Mac on a desk, does not list what looks like a fault.
+    // Method: read a second that has the memory and no reading of a fan or a battery.
+    let summary = json!({
+        "memory_free_bytes": 1_u64 << 30,
+        "fan_rpm": [null, null],
+        "battery": {"charge_percent": null, "charging": null, "adapter_watts": null},
+    });
+
+    let names: Vec<_> = facts(&summary).into_iter().map(|(name, _)| name).collect();
+
+    assert_eq!(names.len(), 20);
+    assert_eq!(names.last(), Some(&"Thermal state"));
+}

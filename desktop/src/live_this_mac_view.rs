@@ -4,7 +4,7 @@ use gpui::{AnyElement, Context, Pixels, SharedString};
 use super::board_cells::{Cells, Order};
 use crate::live_dashboard::LiveDashboard;
 use crate::live_source_mode::SourceMode;
-use crate::live_this_mac::facts;
+use crate::live_this_mac::{FACTS_OF_A_KIND_MAX, facts};
 use crate::live_words::words;
 
 /// The machine's own facts, its memory and files, and its heat and power, each in a column.
@@ -33,7 +33,10 @@ impl LiveDashboard {
                 .map(|(name, reading)| (SharedString::new_static(name), reading))
                 .collect(),
             words,
-            order: Order::Down(KINDS),
+            order: Order::Down {
+                kinds: KINDS,
+                of_a_kind_max: FACTS_OF_A_KIND_MAX,
+            },
             column_width_min: COLUMN_WIDTH_MIN,
             scroll: self.board.this_mac.clone(),
         };

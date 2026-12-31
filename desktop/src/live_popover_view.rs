@@ -99,11 +99,7 @@ impl Render for Popover {
                     .pt(px(ROWS_GAP))
                     .border_t(px(RULE))
                     .border_color(rgb(ink::EDGE))
-                    .children(
-                        (0..)
-                            .zip(said.rows)
-                            .map(|(index, row)| self.row(index, row)),
-                    ),
+                    .child(self.rows(said.rows)),
             )
             .child(
                 action(OPEN_NAME)
@@ -226,11 +222,21 @@ impl Popover {
             .children(ends)
     }
 
+    /// The other parts of the Mac, which share the room of all of them where one is left out.
+    fn rows(&self, said: Vec<RowSaid>) -> Div {
+        let rows = (0..).zip(said);
+        div()
+            .h(px(ROW) * charts::number(ROWS))
+            .flex()
+            .flex_col()
+            .children(rows.map(|(index, row)| self.row(index, row)))
+    }
+
     /// The part of the Mac in row `index`, and what it did over the minutes.
     fn row(&self, index: usize, said: RowSaid) -> Div {
         let panel = self.read.as_ref().and_then(|read| read.rows.get(index));
         div()
-            .h(px(ROW))
+            .flex_1()
             .flex()
             .items_center()
             .gap(px(10.0))

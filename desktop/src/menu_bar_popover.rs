@@ -27,6 +27,9 @@ pub(crate) const PLOT_SMALL: Size<Pixels> = size(px(106.0), px(18.0));
 pub(crate) const APPS: usize = 5;
 /// How many other parts of the Mac it has a line for.
 pub(crate) const ROWS: usize = 5;
+/// The graphs of two of them.
+const TEMPERATURE: &str = "popover-temperature";
+const FANS: &str = "popover-fans";
 const SPAN_SECONDS: u64 = 300;
 /// How many seconds a mean may miss and still be that of all the minutes, which it then rounds to.
 const MISSED_SECONDS_MAX: u64 = 30;
@@ -108,6 +111,18 @@ pub(crate) fn add_lines_up(panel: &mut Panel) {
     add_lines_up_of(panel);
 }
 
+/// Leaves the row of the fans out where the minutes have a temperature and no fan, since the same
+/// part of the Mac gives both and some Macs have no fan.
+fn leave_out_no_fans(rows: &mut Vec<Rc<Panel>>) {
+    let read = |row: &Panel| {
+        let mut values = row.reached().lines.iter().flat_map(|line| &*line.values);
+        values.any(Option::is_some)
+    };
+    if rows.iter().any(|row| row.id == TEMPERATURE && read(row)) {
+        rows.retain(|row| row.id != FANS || read(row));
+    }
+}
+
 fn add_lines_up_of(panel: &mut Panel) {
     // The last is the one to read first, whose color a line alone has.
     let Some(mut sum) = panel.lines.pop() else {
@@ -157,8 +172,9 @@ impl PopoverRead {
             add_lines_up(&mut panel);
             Rc::new(panel)
         });
-        let rows: Vec<_> = rows.collect();
+        let mut rows: Vec<_> = rows.collect();
         assert_eq!(rows.len(), ROWS);
+        leave_out_no_fans(&mut rows);
         Some(Self {
             processor: Rc::new(processor),
             whole,

@@ -202,6 +202,31 @@ fn a_mac_that_gives_no_reading_of_a_part_says_so() {
 }
 
 #[test]
+fn a_mac_without_fans_has_no_line_for_them() {
+    // Goal: a MacBook Air does not show a fan that never reads. Method: take the readings out of
+    // the fans' row, and then out of the temperature's as well, as in minutes the part of the Mac
+    // that gives both was not read.
+    let mut rows = read_apps("popover-fanless").rows;
+    let empty = |row: &mut Rc<Panel>| {
+        let row = Rc::make_mut(row);
+        row.reach = None;
+        let mut line = row.lines[0].clone();
+        line.values = vec![None; line.values.len()].into();
+        row.lines = vec![line].into();
+    };
+    empty(&mut rows[2]);
+    let mut unread = rows.clone();
+    empty(&mut unread[1]);
+
+    leave_out_no_fans(&mut rows);
+    leave_out_no_fans(&mut unread);
+
+    let titles: Vec<_> = rows.iter().map(|row| &*row.title).collect();
+    assert_eq!(titles, ["Memory", "Temperature", "Disk", "Network"]);
+    assert_eq!(unread.len(), ROWS);
+}
+
+#[test]
 fn a_sum_with_a_part_missing_is_not_known() {
     let read = read_apps("popover-sum");
     let mut network = Panel::clone(&read.rows[4]);

@@ -13,10 +13,31 @@ const UNREAD: &str = "No reading";
 /// A fact by its name and what it is.
 pub(crate) type Fact = (&'static str, String);
 
+/// The most facts of one kind, so that each kind stands in a column of its own where all fit side
+/// by side.
+pub(crate) const FACTS_OF_A_KIND_MAX: usize = 9;
+
+/// The facts of what some Macs do not have.
+const NOT_IN_EVERY_MAC: [&str; 5] = [
+    "Fans",
+    "Power adapter",
+    "Battery",
+    "Battery health",
+    "Charge cycles",
+];
+
 /// The facts at the second `summary` holds the readings of, the machine's own first, then its
-/// memory and open files, and then its heat and power. Nine of each at most, so each kind stands
-/// in a column of its own where three fit side by side.
-pub(crate) fn facts(summary: &Value) -> [Fact; 25] {
+/// memory and open files, and then its heat and power. Where the Mac was read then and had no
+/// reading of a fan or a battery, it says nothing of them, since it may have none.
+pub(crate) fn facts(summary: &Value) -> Vec<Fact> {
+    let read = summary["memory_free_bytes"].is_number();
+    let absent = |(name, reading): &Fact| reading == UNREAD && NOT_IN_EVERY_MAC.contains(name);
+    let facts = facts_of_any(summary).into_iter();
+    facts.filter(|fact| !(read && absent(fact))).collect()
+}
+
+/// The facts of a Mac that has everything one can have.
+fn facts_of_any(summary: &Value) -> [Fact; 25] {
     let battery = &summary["battery"];
     [
         ("Model", text(&summary["machine_model"])),
