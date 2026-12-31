@@ -123,33 +123,69 @@ impl<'a> Cursor<'a> {
         i32::try_from(zigzag_decode(self.unsigned()?)).map_err(|_| Refusal)
     }
 
-    fn tail<const N: usize>(&mut self, prefix: u8) -> Result<u64, Refusal> {
-        let mut bytes = [0; 8];
-        bytes[7 - N] = prefix;
-        bytes[8 - N..].copy_from_slice(&self.take::<N>()?);
-
-        Ok(u64::from_be_bytes(bytes))
-    }
-
+    #[inline]
     pub(super) fn unsigned(&mut self) -> Result<u64, Refusal> {
-        let first = self.byte()?;
-        let (value, minimum) = match first {
-            0..=127 => return Ok(u64::from(first)),
-            128..=191 => (self.tail::<1>(first & 63)?, 1 << 7),
-            192..=223 => (self.tail::<2>(first & 31)?, 1 << 14),
-            224..=239 => (self.tail::<3>(first & 15)?, 1 << 21),
-            240..=247 => (self.tail::<4>(first & 7)?, 1 << 28),
-            248..=251 => (self.tail::<5>(first & 3)?, 1 << 35),
-            252..=253 => (self.tail::<6>(first & 1)?, 1 << 42),
-            254 => (self.tail::<7>(0)?, 1 << 49),
-            255 => (u64::from_be_bytes(self.take()?), 1 << 56),
-        };
-        if value < minimum {
-            return Err(Refusal);
+        if let Some((&first, rest)) = self.0.split_first()
+            && first < 128
+        {
+            self.0 = rest;
+            return Ok(u64::from(first));
         }
 
-        Ok(value)
+        self.long()
     }
+
+    /// Reads a whole word whatever the length, since a branch for each length costs more. Zeros
+    /// stand past the end of the bytes, which no number may reach.
+    fn long(&mut self) -> Result<u64, Refusal> {
+        let first = *self.0.first().ok_or(Refusal)?;
+        let extra = first.leading_ones();
+        assert!(extra > 0);
+        if first == WHOLE.ones {
+            let [_, value @ ..] = self.take::<{ WORD_BYTES + 1 }>()?;
+            return minimal(u64::from_be_bytes(value), extra);
+        }
+
+        let word = self.0.first_chunk().copied().unwrap_or_else(|| {
+            let mut word = [0; WORD_BYTES];
+            word[..self.0.len()].copy_from_slice(self.0);
+            word
+        });
+        let past = crate::usize_from_u32(extra) + 1;
+        self.0 = self.0.get(past..).ok_or(Refusal)?;
+
+        minimal(
+            (u64::from_be_bytes(word) << (extra + 1)) >> (57 - 7 * extra),
+            extra,
+        )
+    }
+
+    /// Reads a row of numbers. A process that did little has a row of single bytes, which one
+    /// look tells apart from the others.
+    #[inline]
+    pub(super) fn numbers<const COUNT: usize>(&mut self) -> Result<[u64; COUNT], Refusal> {
+        if let Some((bytes, rest)) = self.0.split_first_chunk::<COUNT>()
+            && bytes.iter().fold(0, |bits, byte| bits | byte) < 128
+        {
+            self.0 = rest;
+            return Ok(bytes.map(u64::from));
+        }
+
+        let mut values = [0; COUNT];
+        for value in &mut values {
+            *value = self.unsigned()?;
+        }
+        Ok(values)
+    }
+}
+
+/// Refuses a value that one byte less would hold, so each number has one way to be written.
+fn minimal(value: u64, extra: u32) -> Result<u64, Refusal> {
+    if value >> (7 * extra) == 0 {
+        return Err(Refusal);
+    }
+
+    Ok(value)
 }
 
 #[cfg(test)]

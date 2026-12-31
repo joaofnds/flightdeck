@@ -45,11 +45,72 @@ fn lengths_and_truncations() {
 
 #[test]
 fn refuses_noncanonical_lengths() {
-    // Zero after a longer prefix always uses more space than necessary.
-    for first in [128, 192, 224, 240, 248, 252, 254, 255] {
-        let mut bytes = [0; 9];
-        bytes[0] = first;
-        assert!(Cursor::new(&bytes).unsigned().is_err());
+    // Goal: a number has one form, so a longer one that holds the same value is refused.
+    // Method: give each longer form the largest value the form a byte shorter holds, and zero.
+    for extra in 1..=8_u32 {
+        let largest = (1_u64 << (7 * extra)) - 1;
+        for value in [0, largest] {
+            let bytes = longer_form(value, extra);
+            assert!(
+                Cursor::new(&bytes).unsigned().is_err(),
+                "read {value} from {extra} bytes past the first"
+            );
+        }
+    }
+}
+
+/// The bytes of `value` with `extra` bytes after the first, whether or not it needs them.
+fn longer_form(value: u64, extra: u32) -> [u8; 9] {
+    let mut bytes = [0; 9];
+    if extra == 8 {
+        bytes[0] = 255;
+        bytes[1..].copy_from_slice(&value.to_be_bytes());
+    } else {
+        let ones = u64::from(!(255_u8 >> extra)) << 56;
+        bytes[..8].copy_from_slice(&(value << (56 - 8 * extra) | ones).to_be_bytes());
+    }
+    bytes
+}
+
+#[test]
+fn a_row_of_numbers_reads_back_as_it_was_written() {
+    // Goal: a row reads the same whether every number takes one byte or one takes more.
+    // Method: write a row of single bytes, then rows with one longer number at each place.
+    let small = [0, 1, 64, 126, 127];
+    assert_eq!(row_written_and_read(small), small);
+    for place in 0..small.len() {
+        for long in [128, u64::from(u32::MAX), u64::MAX] {
+            let mut row = small;
+            row[place] = long;
+            assert_eq!(row_written_and_read(row), row);
+        }
+    }
+}
+
+fn row_written_and_read(row: [u64; 5]) -> [u64; 5] {
+    let mut bytes = [0; ROOM_BYTES];
+    let mut writer = Writer::new(&mut bytes);
+    writer.numbers(row);
+    writer.byte(77);
+
+    let mut cursor = Cursor::new(&bytes);
+    let read = cursor.numbers().unwrap();
+    assert_eq!(cursor.byte().unwrap(), 77);
+    read
+}
+
+#[test]
+fn a_row_cut_short_is_refused() {
+    // Goal: a row that ends early is refused, never read past its end.
+    // Method: cut a row of single bytes and a row with a longer number at every byte.
+    for row in [[1, 2, 3, 4, 5], [1, 2, 300, 4, 5]] {
+        let mut bytes = [0; ROOM_BYTES];
+        let mut writer = Writer::new(&mut bytes);
+        writer.numbers(row);
+        let length = writer.length();
+        for end in 0..length {
+            assert!(Cursor::new(&bytes[..end]).numbers::<5>().is_err());
+        }
     }
 }
 

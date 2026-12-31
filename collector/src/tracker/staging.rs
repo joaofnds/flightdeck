@@ -293,22 +293,40 @@ fn encode_usage(writer: &mut Writer<'_>, last: &Result<Usage, Unreadable>) {
 
 fn decode_usage(cursor: &mut Cursor<'_>) -> Result<Result<Usage, Unreadable>, Refusal> {
     match cursor.byte()? {
-        0 => Ok(Ok(Usage {
-            awake_ns_at_start: cursor.unsigned()?,
-            user_ns: cursor.unsigned()?,
-            system_ns: cursor.unsigned()?,
-            energy_nj: cursor.unsigned()?,
-            instructions: cursor.unsigned()?,
-            fastest_ns: cursor.unsigned()?,
-            cycles: cursor.unsigned()?,
-            idle_wakeups: cursor.unsigned()?,
-            interrupt_wakeups: cursor.unsigned()?,
-            pageins: cursor.unsigned()?,
-            resident_bytes: cursor.unsigned()?,
-            footprint_bytes: cursor.unsigned()?,
-            disk_read_bytes: cursor.unsigned()?,
-            disk_written_bytes: cursor.unsigned()?,
-        })),
+        0 => {
+            let [
+                awake_ns_at_start,
+                user_ns,
+                system_ns,
+                energy_nj,
+                instructions,
+                fastest_ns,
+                cycles,
+                idle_wakeups,
+                interrupt_wakeups,
+                pageins,
+                resident_bytes,
+                footprint_bytes,
+                disk_read_bytes,
+                disk_written_bytes,
+            ] = cursor.numbers()?;
+            Ok(Ok(Usage {
+                awake_ns_at_start,
+                user_ns,
+                system_ns,
+                energy_nj,
+                instructions,
+                fastest_ns,
+                cycles,
+                idle_wakeups,
+                interrupt_wakeups,
+                pageins,
+                resident_bytes,
+                footprint_bytes,
+                disk_read_bytes,
+                disk_written_bytes,
+            }))
+        }
         1 => Ok(Err(Unreadable::Refused)),
         2 => Ok(Err(Unreadable::Gone)),
         _ => Err(Refusal),
