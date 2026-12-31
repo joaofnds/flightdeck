@@ -20,6 +20,7 @@ use super::{InputDriver, InputHarness, OPENED_SECOND, PlotExit};
 use crate::chart_axes::TimeWindow;
 use crate::live_dashboard::LiveDashboard;
 use crate::live_dashboards::EVERYTHING_ROUTE;
+use crate::live_plot::time::Axis;
 use crate::live_projection::files_projection::tests::{appender_start, files_value, tick_at};
 use crate::time_range::Range;
 
@@ -268,6 +269,85 @@ fn a_step_past_the_first_second_of_a_held_window_stays_at_that_second(cx: &mut T
 
     assert_eq!(harness.driver.shown_reading_second(), Some(drawn.first));
     assert_eq!(harness.driver.view_window(), Some(drawn));
+    harness.teardown();
+}
+
+#[gpui::test]
+fn a_click_at_the_left_edge_of_moving_charts_leaves_them_where_they_are(cx: &mut TestAppContext) {
+    // Goal: a second the charts still show is held where it stands, also one before the window
+    // that ends at the newest second, since charts that follow the clock trail it.
+    // Method: on Everything at one minute as its charts glide, click the oldest second the CPU
+    // chart shows, then read the second held, the window, and where the chart stands.
+    let mut harness = InputHarness::setup_gliding(cx, EVERYTHING_ROUTE);
+    harness.driver.show_range(Range::minutes(1));
+    let oldest = harness.driver.chart_second(0.0);
+    assert!(oldest < harness.driver.view_window().unwrap().first);
+    let stood = harness.driver.chart_axis();
+
+    harness.driver.click_left_edge();
+
+    assert_eq!(harness.driver.pinned_second(), Some(oldest));
+    let window = TimeWindow {
+        first: oldest,
+        span: 60,
+    };
+    assert_eq!(harness.driver.view_window(), Some(window));
+    assert_eq!(harness.driver.chart_axis(), stood);
+    harness.teardown();
+}
+
+#[gpui::test]
+fn a_click_at_the_left_edge_during_a_hold_leaves_the_charts_where_they_are(
+    cx: &mut TestAppContext,
+) {
+    // Goal: the window keeps the second held where the click that picks it follows another, or a
+    // pause on the newest second, so that the arrow keys step on from it.
+    // Method: on Everything at one minute as its charts glide, pause, click the oldest second the
+    // CPU chart shows, and step a second right.
+    let mut harness = InputHarness::setup_gliding(cx, EVERYTHING_ROUTE);
+    harness.driver.show_range(Range::minutes(1));
+    let oldest = harness.driver.chart_second(0.0);
+    let driver = &mut harness.driver;
+    driver
+        .view
+        .update(&mut driver.context, LiveDashboard::pause);
+    let stood = driver.chart_axis();
+
+    driver.click_left_edge();
+    let held = driver.pinned_second();
+    driver.press("right");
+
+    assert_eq!(held, Some(oldest));
+    assert_eq!(driver.pinned_second(), Some(oldest + 1));
+    assert_eq!(driver.view_window().unwrap().first, oldest);
+    assert_eq!(driver.chart_axis(), stood);
+    harness.teardown();
+}
+
+#[gpui::test]
+fn a_click_at_the_left_edge_of_charts_kept_for_a_pick_leaves_their_range(cx: &mut TestAppContext) {
+    // Goal: charts that stay because the user picked a second on them, though another range was
+    // asked for, keep the seconds they show at the next click too.
+    // Method: on Everything at one minute as its charts glide, ask for a range that ends before
+    // them and pick a second on them before it is read, then click their left edge.
+    let mut harness = InputHarness::setup_gliding(cx, EVERYTHING_ROUTE);
+    harness.driver.show_range(Range::minutes(1));
+    let driver = &mut harness.driver;
+    let drawn = driver.view_window().unwrap();
+    let earlier = Range::Between {
+        first: drawn.first - 300,
+        last: drawn.first - 100,
+    };
+    driver.view.update(&mut driver.context, |page, cx| {
+        page.set_range(earlier, cx);
+        page.pin_second(drawn.first + 30, cx);
+    });
+    driver.context.run_until_parked();
+    assert_eq!(driver.view_window(), Some(drawn));
+
+    driver.click_left_edge();
+
+    assert_eq!(driver.view_window(), Some(drawn));
     harness.teardown();
 }
 
@@ -1178,6 +1258,23 @@ impl InputDriver {
     /// holds a second.
     fn click_second_on(&mut self, plot: &'static str, second: u64) {
         let position = self.held_second_position(plot, second);
+        self.context.simulate_click(position, Modifiers::none());
+        self.context.run_until_parked();
+    }
+
+    /// Where the CPU chart stands.
+    fn chart_axis(&self) -> Axis {
+        self.view.read_with(&self.context, |dashboard, cx| {
+            let now = cx.background_executor().now();
+            dashboard.plots.axis("board-cpu", now).unwrap()
+        })
+    }
+
+    /// Clicks the CPU chart at the left edge of its plot.
+    fn click_left_edge(&mut self) {
+        let position = self.second_position("board-cpu-plot", 0.001);
+        self.hover_position(position);
+        self.context.run_until_parked();
         self.context.simulate_click(position, Modifiers::none());
         self.context.run_until_parked();
     }

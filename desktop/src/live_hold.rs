@@ -29,7 +29,7 @@ impl LiveDashboard {
         let anchor_second = self
             .hold
             .as_ref()
-            .map_or(target.second, |hold| hold.anchor_second);
+            .map_or(target.second, |hold| hold.anchor_second.min(last));
         self.inspect_target_request(&target);
         let reading = self.hold_reading(target);
 

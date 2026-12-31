@@ -561,10 +561,26 @@ impl LiveDashboard {
         }
         self.pinning = Pinning::Pinned;
         if let Some(last) = self.live_window_last() {
+            let last = self.pin_window_last(target.second, last, cx);
             self.hold_target(target, last, cx);
             return;
         }
         self.inspect_target(&target, cx);
+    }
+
+    /// The last second of the window a pin of `second` keeps, where the window shown reaches back
+    /// from `last`. Charts that follow the clock trail it, so the user can pick a second they still
+    /// show just before that window, which then begins where those charts do.
+    fn pin_window_last(&self, second: u64, last: u64, cx: &Context<Self>) -> u64 {
+        if matches!(self.laid_range(), crate::time_range::Range::Between { .. }) {
+            return last;
+        }
+        let now = cx.background_executor().now();
+        let shown = self.plots.oldest_beside(second, now);
+        match (self.view_window(), shown) {
+            (Some(window), Some(shown)) if second < window.first => last - (window.first - shown),
+            _ => last,
+        }
     }
 
     /// The pinned second, while one is pinned.

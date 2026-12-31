@@ -306,7 +306,10 @@ impl Edge {
         };
         let stood = last.right(begin.now);
         let stays = match last.course {
-            Edging::Stands(_) | Edging::Steps(_) => last.window == window,
+            // A range that moved to end where the charts do leaves them there.
+            Edging::Stands(_) | Edging::Steps(_) => {
+                last.window == window || (end - stood).abs() < 1.0
+            }
             Edging::Moves(_) => (end - stood).abs() <= trail + last.step_seconds() + STOP_SECONDS,
         };
         if !stays {
@@ -779,6 +782,14 @@ impl Plots {
     pub(crate) fn newest(&self, now: Instant) -> Option<u64> {
         let edges = self.edges.values();
         edges.filter_map(|edge| edge.axis(now).second_at(1.0)).max()
+    }
+
+    /// The oldest second that the charts showing `second` show at `now`, none where no chart shows
+    /// it. Where their edges trail the clock unequally, the newest such second.
+    pub(crate) fn oldest_beside(&self, second: u64, now: Instant) -> Option<u64> {
+        let edges = self.edges.values();
+        let oldest = edges.filter_map(|edge| edge.axis(now).second_at(0.0));
+        oldest.filter(|oldest| *oldest <= second).max()
     }
 
     /// How many seconds after `now` the next second reaches `fraction` of the way across the plot
