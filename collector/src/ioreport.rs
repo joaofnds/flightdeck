@@ -316,6 +316,13 @@ const CPU_CORE_PERFORMANCE_STATES: Group = Group {
     subgroup: Some(c"CPU Core Performance States"),
 };
 
+/// The groups a read takes channels from.
+const GROUPS: [&Group; 3] = [
+    &ENERGY_MODEL,
+    &GPU_PERFORMANCE_STATES,
+    &CPU_CORE_PERFORMANCE_STATES,
+];
+
 impl Group {
     /// Whether `channel` is in this group, and in its subgroup where it has one.
     fn holds(&self, channel: CFTypeRef) -> bool {
@@ -482,18 +489,11 @@ unsafe extern "C" {
     fn CFDataGetBytePtr(data: CFTypeRef) -> *const u8;
 }
 
-// Apple documents none of IOReport, so the meaning of the last three arguments of
-// IOReportCopyChannelsInGroup is unknown, and the collector passes 0 for each.
+// Apple documents none of IOReport, so the meaning of the arguments of IOReportCopyAllChannels
+// is unknown, and the collector passes 0 for each.
 #[link(name = "IOReport")]
 unsafe extern "C" {
-    fn IOReportCopyChannelsInGroup(
-        group: CFTypeRef,
-        subgroup: CFTypeRef,
-        unknown_1: u64,
-        unknown_2: u64,
-        unknown_3: u64,
-    ) -> CFTypeRef;
-    fn IOReportMergeChannels(into: CFTypeRef, from: CFTypeRef, unused: CFTypeRef);
+    fn IOReportCopyAllChannels(unknown_1: u64, unknown_2: u64) -> CFTypeRef;
     fn IOReportCreateSubscription(
         unused: CFTypeRef,
         desired: CFTypeRef,
@@ -526,9 +526,7 @@ impl IOReport {
 
         let mut reader = Reader::new(timebase, cpu_limit)?;
 
-        let wanted = open_groups(channels_in_group)?;
-        open_keep_read_channels(&wanted, &reader.channels_key)?;
-
+        let wanted = open_channels(all_channels()?, &reader.channels_key)?;
         let subscription = Subscription::new(&wanted)?;
 
         reader.learn(&subscription.sample()?)?;
@@ -797,10 +795,13 @@ pub struct Fixture<W: io::Write> {
 pub fn fixture(into: &mut Fixture<impl io::Write>) -> io::Result<()> {
     let channels_key = ChannelsKey::new()?;
 
-    let wanted = open_groups(channels_in_group)?;
-    fixture_write(&wanted, &mut into.groups)?;
-    open_keep_read_channels(&wanted, &channels_key)?;
+    let groups = all_channels()?;
+    keep_channels(&groups, &channels_key, |channel| {
+        GROUPS.iter().any(|group| group.holds(channel))
+    })?;
+    fixture_write(&groups, &mut into.groups)?;
 
+    let wanted = open_channels(groups, &channels_key)?;
     let subscription = Subscription::new(&wanted)?;
     fixture_write(&subscription.sample()?, &mut into.sample)
 }
@@ -833,72 +834,60 @@ fn fixture_write(object: &Owned, into: &mut impl io::Write) -> io::Result<()> {
     into.write_all(unsafe { std::slice::from_raw_parts(bytes, size) })
 }
 
-/// The channels of every group a read takes from, more than a read keeps.
-fn open_groups(copy: impl Fn(&Group) -> io::Result<Owned>) -> io::Result<Owned> {
-    let mut wanted = None;
-    for group in [
-        &ENERGY_MODEL,
-        &GPU_PERFORMANCE_STATES,
-        &CPU_CORE_PERFORMANCE_STATES,
-    ] {
-        match copy(group) {
-            Ok(channels) => {
-                if let Some(first) = &wanted {
-                    open_merge_group(first, &channels);
-                } else {
-                    wanted = Some(channels);
-                }
-            }
-            Err(error) => crate::diagnostics::error(format_args!(
-                "collector: omitting IOReport group {:?}: {error}",
-                group.name
-            )),
+/// Every channel this Mac has, copied in one call, since `IOReport` walks every driver and takes
+/// 35 ms of CPU for each call, even one that names a single group.
+fn all_channels() -> io::Result<Owned> {
+    let channels = unsafe { IOReportCopyAllChannels(0, 0) };
+    Owned::new(channels, "copying IOReport's channels")
+}
+
+/// The channels of `all` a read takes, so each sample copies the 20 an M5 Pro reads rather than
+/// the 11,778 it has. Reports each group a read finds none in.
+fn open_channels(all: Owned, key: &ChannelsKey) -> io::Result<Owned> {
+    keep_channels(&all, key, |channel| Kind::of(channel).is_some())?;
+
+    let missing = open_channels_missing(key.channels_of(&all)?)?;
+    if missing.iter().all(|&missing| missing) {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "IOReport has no channel a read takes",
+        ));
+    }
+    for (group, _) in GROUPS.iter().zip(missing).filter(|&(_, missing)| missing) {
+        crate::diagnostics::error(format_args!(
+            "collector: omitting IOReport group {:?}, which has no channel a read takes",
+            group.name
+        ));
+    }
+
+    Ok(all)
+}
+
+/// Whether each of `GROUPS` holds none of `channels`.
+fn open_channels_missing(channels: CFTypeRef) -> Result<[bool; GROUPS.len()], ReadError> {
+    let mut missing = [true; GROUPS.len()];
+    for channel in each(channels)? {
+        for (missing, group) in missing.iter_mut().zip(GROUPS) {
+            *missing &= !group.holds(channel);
         }
     }
 
-    wanted.ok_or_else(|| io::Error::other("no IOReport group opened"))
+    Ok(missing)
 }
 
-fn channels_in_group(group: &Group) -> io::Result<Owned> {
-    assert!(!group.name.is_empty());
-    if let Some(subgroup) = group.subgroup {
-        assert!(!subgroup.is_empty());
-    }
-
-    let name = string(group.name)?;
-    let subgroup = group.subgroup.map(string).transpose()?;
-
-    let channels = unsafe {
-        IOReportCopyChannelsInGroup(
-            name.0,
-            subgroup.as_ref().map_or(ptr::null(), |subgroup| subgroup.0),
-            0,
-            0,
-            0,
-        )
-    };
-    Owned::new(channels, "copying IOReport's channels in a group")
-}
-
-fn open_merge_group(into: &Owned, more: &Owned) {
-    assert!(!into.0.is_null());
-    assert!(!more.0.is_null());
-
-    unsafe { IOReportMergeChannels(into.0, more.0, ptr::null()) };
-}
-
-/// Keeps in `channels` only those a read takes, so each sample copies the 20 channels an M5 Pro
-/// reads rather than the 383 the groups hold.
-fn open_keep_read_channels(channels: &Owned, key: &ChannelsKey) -> io::Result<()> {
-    assert!(!channels.0.is_null());
-
+/// Keeps in `channels` only those `wanted` picks.
+fn keep_channels(
+    channels: &Owned,
+    key: &ChannelsKey,
+    wanted: impl Fn(CFTypeRef) -> bool,
+) -> io::Result<()> {
     let all = key.channels_of(channels)?;
 
     let kept = unsafe { CFArrayCreateMutable(ptr::null(), 0, &raw const kCFTypeArrayCallBacks) };
     let kept = Owned::new(kept, "creating an array")?;
 
     for channel in each(all)? {
-        if Kind::of(channel).is_some() {
+        if wanted(channel) {
             unsafe { CFArrayAppendValue(kept.0, channel) };
         }
     }
@@ -907,9 +896,8 @@ fn open_keep_read_channels(channels: &Owned, key: &ChannelsKey) -> io::Result<()
     Ok(())
 }
 
-/// The most channels walked in one list, past ten times the 383 the groups the collector reads
-/// hold on an M5 Pro.
-const CHANNELS_MAX: isize = 4096;
+/// The most channels walked in one list, past five times the 11,778 an M5 Pro has.
+const CHANNELS_MAX: isize = 65_536;
 
 /// Each channel in `array`, or an error where its count is not a count within the bound on
 /// walking one.
@@ -1817,12 +1805,11 @@ pub(crate) mod tests {
         // Goal: the subscription holds only the channels a read takes, so a sample copies no
         // channel the read throws away.
         // Method: keep the channels a read takes among the 383 of the M5 Pro's groups.
-        let groups = m5_pro_groups();
         let channels_key = ChannelsKey::new().unwrap();
 
-        open_keep_read_channels(&groups, &channels_key).unwrap();
+        let opened = open_channels(m5_pro_groups(), &channels_key).unwrap();
 
-        let kept: Vec<CFTypeRef> = each(channels_key.channels_of(&groups).unwrap())
+        let kept: Vec<CFTypeRef> = each(channels_key.channels_of(&opened).unwrap())
             .unwrap()
             .collect();
         assert_eq!(20, kept.len());

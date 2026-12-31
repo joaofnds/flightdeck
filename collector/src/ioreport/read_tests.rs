@@ -98,36 +98,62 @@ fn set_raw(channel: CFTypeRef, offset: usize, value: &[u8]) {
 }
 
 #[test]
-fn merges_the_remaining_groups_when_the_energy_model_cannot_open() {
-    // Goal: a failed group must leave both healthy groups in the subscription.
-    // Method: refuse the Energy Model and supply the M5 Pro's two state groups separately.
+fn keeps_the_other_groups_channels_on_a_mac_without_an_energy_model() {
+    // Goal: a Mac that lacks a group must still give the channels of the two others.
+    // Method: open what is left of the M5 Pro's groups once the Energy Model is taken out.
     let key = ChannelsKey::new().unwrap();
-    let groups = open_groups(|group| {
-        if group.name == ENERGY_MODEL.name {
-            return Err(io::ErrorKind::NotFound.into());
+
+    let kept = open_channels(m5_pro_groups_without(&ENERGY_MODEL), &key).unwrap();
+
+    let kinds: Vec<_> = each(key.channels_of(&kept).unwrap())
+        .unwrap()
+        .map(Kind::of)
+        .collect();
+    assert_eq!(kinds.len(), 19);
+    assert!(kinds.contains(&Some(Kind::GPUStates)));
+    assert!(kinds.contains(&Some(Kind::CoreStates)));
+}
+
+#[test]
+fn names_the_group_a_mac_lacks() {
+    // Goal: a missing group must show in the diagnostics, since its readings stay empty.
+    // Method: list the groups with no channel among the M5 Pro's without the Energy Model.
+    let key = ChannelsKey::new().unwrap();
+    let channels = m5_pro_groups_without(&ENERGY_MODEL);
+
+    let missing = open_channels_missing(key.channels_of(&channels).unwrap()).unwrap();
+
+    assert_eq!(missing, [true, false, false]);
+}
+
+#[test]
+fn refuses_to_open_where_no_group_has_a_channel() {
+    // Goal: a Mac with none of the groups must report an error, not an empty subscription.
+    // Method: open a list of channels that holds only those no read takes.
+    let key = ChannelsKey::new().unwrap();
+    let channels = m5_pro_groups();
+    remove_channels(&key, &channels, |channel| Kind::of(channel).is_some());
+
+    let opened = open_channels(channels, &key);
+
+    assert_eq!(opened.err().unwrap().kind(), io::ErrorKind::NotFound);
+}
+
+fn m5_pro_groups_without(group: &Group) -> Owned {
+    let channels = m5_pro_groups();
+    remove_channels(&ChannelsKey::new().unwrap(), &channels, |channel| {
+        group.holds(channel)
+    });
+    channels
+}
+
+fn remove_channels(key: &ChannelsKey, from: &Owned, remove: impl Fn(CFTypeRef) -> bool) {
+    let channels = key.channels_of(from).unwrap();
+    for index in (0..unsafe { CFArrayGetCount(channels) }).rev() {
+        if remove(unsafe { CFArrayGetValueAtIndex(channels, index) }) {
+            unsafe { CFArrayRemoveValueAtIndex(channels, index) };
         }
-
-        let groups = m5_pro_groups();
-        let channels = key.channels_of(&groups)?;
-        for index in (0..unsafe { CFArrayGetCount(channels) }).rev() {
-            if !group.holds(unsafe { CFArrayGetValueAtIndex(channels, index) }) {
-                unsafe { CFArrayRemoveValueAtIndex(channels, index) };
-            }
-        }
-
-        Ok(groups)
-    })
-    .unwrap();
-
-    open_keep_read_channels(&groups, &key).unwrap();
-
-    let channels = key.channels_of(&groups).unwrap();
-    assert_eq!(each(channels).unwrap().count(), 19);
-    assert!(
-        each(channels)
-            .unwrap()
-            .any(|channel| Kind::of(channel) == Some(Kind::GPUStates))
-    );
+    }
 }
 
 #[test]
