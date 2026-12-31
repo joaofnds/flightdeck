@@ -14,7 +14,7 @@ use crate::charts;
 use crate::charts::facts::LineFacts;
 use crate::data::Panel;
 use crate::live_board::{Grid, Module, Placed, frame, ink, modules};
-use crate::live_board_bar::{HEIGHT as BAR_HEIGHT, clock_on_day, today_or};
+use crate::live_board_bar::{HEIGHT as BAR_HEIGHT, clock_on_day, day_unnamed, today_or};
 use crate::live_board_ids as id;
 use crate::live_chart_view::board_view::keyed;
 use crate::live_chart_view::lasting_view::dot;
@@ -542,6 +542,7 @@ impl LiveDashboard {
                 second: true,
                 seconds: 1,
                 last: second,
+                day: second,
                 young: None,
             });
         }
@@ -571,6 +572,7 @@ impl LiveDashboard {
             // The seconds shown may be of the range before, until its own are read.
             seconds: ran.saturating_sub(self.files_board_seconds_cut()).max(1),
             last,
+            day: day_unnamed(first, last),
             young: (following && began.is_some() && ran < live_simple::YOUNG_SECONDS)
                 .then_some(ran),
         })

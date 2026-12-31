@@ -411,6 +411,17 @@ pub(crate) fn today_or(last: u64) -> u64 {
         .map_or(last, |now| now.as_secs())
 }
 
+/// A second of the day the times of a list are of where they name none, which it lists from wall
+/// second `first` to `last`: their own where they are all of one, since the page names it beside
+/// them, and today where they cross midnight.
+pub(crate) fn day_unnamed(first: u64, last: u64) -> u64 {
+    if other_day(first, last).is_some() {
+        today_or(last)
+    } else {
+        last
+    }
+}
+
 /// Wall second `second` as a sentence gives it, with its day where that is not today, as in
 /// `13:05:09 on 28 Dec`.
 pub(crate) fn clock_on_day(second: u64) -> String {

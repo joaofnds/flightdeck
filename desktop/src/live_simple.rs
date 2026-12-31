@@ -189,8 +189,9 @@ pub(crate) struct When {
     /// The seconds the recording ran through, without those at the ends of an old range that it
     /// keeps only together with seconds outside it.
     pub(crate) seconds: u64,
-    /// The last second, whose day a time of day is taken to be on.
     pub(crate) last: u64,
+    /// A second of the day a time of day is taken to be on.
+    pub(crate) day: u64,
     /// How long ago the recording began, where it is still short and its newest second shows.
     pub(crate) young: Option<u64>,
 }
@@ -778,11 +779,11 @@ pub(crate) fn format_of(part: Part) -> Format {
     graph.format()
 }
 
-/// "at 09:06", with the day where it is not that of the range's end.
+/// "at 09:06", with the day where a reader would take it for another.
 fn at_time(second: u64, when: &When, word: &str) -> String {
     let seconds = when.seconds <= SECONDS_READ_MAX;
     let time = clock(second, seconds);
-    match crate::chart_axes::other_day(second, when.last) {
+    match crate::chart_axes::other_day(second, when.day) {
         Some(day) => format!("{word} {time} on {day}"),
         None => format!("{word} {time}"),
     }

@@ -16,6 +16,7 @@ use crate::charts::facts::{line_highs, line_reads};
 use crate::charts::states::StateRow;
 use crate::data::Panel;
 use crate::live_board::{MODULE_PADDING, Module, ink};
+use crate::live_board_bar::day_unnamed;
 use crate::live_board_ids as id;
 use crate::live_board_table::{rows_fade, rows_keep_wheel, rows_scroll};
 use crate::live_controls::{Ground, Lit};
@@ -209,11 +210,12 @@ impl LiveDashboard {
         };
         let newest = window.first + window.span - 1;
         let dated = other_day(window.first, newest).is_some();
+        let day = day_unnamed(window.first, newest);
         let editing = self.edit().is_some();
         let shown = list.get(range.clone()).unwrap_or(&[]);
         let rows = range.zip(shown).map(|(index, happening)| {
             let seconds = happening.seconds.clone();
-            let time = clock_dated(seconds.start, newest, window.span <= SECONDS_READ_MAX);
+            let time = clock_dated(seconds.start, day, window.span <= SECONDS_READ_MAX);
             happened_row(index, happening, (time, dated))
                 .tab_stop(!editing)
                 .on_click(cx.listener(move |page, _, _, cx| page.happened_show(&seconds, cx)))

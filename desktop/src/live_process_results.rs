@@ -18,6 +18,7 @@ use crate::chart_axes::{
 };
 use crate::charts::paint_time_grid;
 use crate::live_board::ink;
+use crate::live_board_bar::day_unnamed;
 use crate::live_board_table::rows_fade;
 use crate::live_controls::{Ground, Lit, surface, whole_parts};
 use crate::live_let_go::{PROCESSES_LET_GO, processes_kept_since};
@@ -274,18 +275,18 @@ pub(super) fn result_row_context(member: &Member, searched: TimeWindow) -> [Stri
     [app, result_row_seen(&member.seen, searched)]
 }
 
-/// The first and last second of `seen`. Where the stretch `searched` crosses midnight they name the
-/// days before its last, whose room the seconds give up.
+/// The first and last second of `seen`. Where the stretch `searched` crosses midnight they name
+/// each day but today, whose room the seconds give up.
 fn result_row_seen(seen: &RangeInclusive<u64>, searched: TimeWindow) -> String {
-    let last_searched = searched.first + searched.span - 1;
+    let day = day_unnamed(searched.first, searched.first + searched.span - 1);
     let days = result_seen_days(searched);
     let (first, last) = (*seen.start(), *seen.end());
     let step = if days { 60 } else { 1 };
     // Both floor to the minute the row gives.
     if first / step == last / step {
-        return clock_dated(first, last_searched, !days);
+        return clock_dated(first, day, !days);
     }
-    stretch_text(first, Some(last), last_searched, !days)
+    stretch_text(first, Some(last), day, !days)
 }
 
 /// Whether the stretch `searched` crosses midnight, so the rows name days.
@@ -478,9 +479,10 @@ mod tests {
 
     #[test]
     fn a_result_names_its_day_only_where_the_search_crosses_midnight() {
-        // Goal: of the two days a search reaches into, a row says which one its process ran on.
-        // Method: search a quarter of an hour of one day, then an hour that crosses midnight, and
-        // read when a process of each was seen.
+        // Goal: of the two days a search reaches into, a row says which one its process ran on, the
+        // last of them too where that is not today.
+        // Method: search a quarter of an hour of one day, then an hour that crosses midnight, both
+        // long past, and read when a process of each was seen.
         let midnight = day_start(1_798_000_000);
         let around = |before, span| TimeWindow {
             first: midnight - before,
@@ -501,6 +503,11 @@ mod tests {
         assert_eq!(
             result_row_seen(&(ran..=ran + 1), around(1_800, 3_600)),
             format!("{day} {}", time(ran, false))
+        );
+        let next_day = other_day(midnight, ran).unwrap();
+        assert_eq!(
+            result_row_seen(&(midnight..=midnight + 1), around(1_800, 3_600)),
+            format!("{next_day} {}", time(midnight, false))
         );
     }
 

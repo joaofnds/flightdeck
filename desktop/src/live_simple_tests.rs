@@ -18,6 +18,7 @@ fn half_hour() -> When {
         second: false,
         seconds: HALF_HOUR,
         last: LAST,
+        day: LAST,
         young: None,
     }
 }
