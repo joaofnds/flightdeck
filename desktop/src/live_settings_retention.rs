@@ -332,11 +332,11 @@ impl LiveDashboard {
     pub(crate) fn settings_retention_notice(&self) -> Option<String> {
         let notice = match self.settings.retention.notice.as_ref()? {
             RetentionNotice::Unread(error) if self.settings_retention_changeable() => format!(
-                "The retention period did not read, so nothing is deleted until you choose one \
-                here: {error}"
+                "The retention period could not be read, so nothing is deleted until you choose \
+                one here: {error}"
             ),
             RetentionNotice::Unread(error) => {
-                format!("The retention period of the opened recording did not read: {error}")
+                format!("The retention period of the opened recording could not be read: {error}")
             }
             RetentionNotice::Refused(error) => {
                 format!("The retention period was not saved: {error}")

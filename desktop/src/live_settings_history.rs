@@ -244,7 +244,9 @@ fn history_row(source: Source, state: State, cx: &mut Context<LiveDashboard>) ->
         ),
     };
     let description = match state {
-        State::Confirm(_) => format!("Stop recording and permanently delete saved {detail}?"),
+        State::Confirm(_) => {
+            format!("Stop recording these and permanently delete the saved {detail}?")
+        }
         State::Pending => "Deletion is incomplete. Retry to finish turning this off.".into(),
         State::Failed => "Could not verify access. Retry to read the saved permission.".into(),
         _ => format!(

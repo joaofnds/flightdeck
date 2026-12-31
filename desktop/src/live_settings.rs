@@ -4,6 +4,7 @@
 use gpui::{App, Context, IntoElement, SharedString, Stateful, div, prelude::*, px, rgb};
 
 use crate::live_board::{PAGE_PADDING, ink};
+use crate::live_board_format::grouped;
 use crate::live_controls::{Ground, Lit, surface};
 use crate::live_dashboard::LiveDashboard;
 use crate::live_happened::length_text;
@@ -297,7 +298,13 @@ pub(crate) fn version() -> &'static str {
 /// was lost.
 pub(crate) fn settings_progress_text(report: &collector::files::told::Progress) -> [String; 2] {
     let counted = |count: u64, one: &str, several: &str| {
-        (count > 0).then(|| format!("{count} {}", if count == 1 { one } else { several }))
+        (count > 0).then(|| {
+            format!(
+                "{} {}",
+                grouped(count),
+                if count == 1 { one } else { several }
+            )
+        })
     };
     let seconds = counted(report.lost_ticks, "second", "seconds");
     let readings = counted(report.lost_values, "reading", "readings");

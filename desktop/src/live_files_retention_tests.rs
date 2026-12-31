@@ -128,7 +128,7 @@ fn settings_over_an_opened_recording_whose_period_does_not_read_says_so_and_show
 
     let notice = page.read_with(&context, |page, _| page.settings_retention_notice());
     let says_unread = notice.is_some_and(|notice| {
-        notice.starts_with("The retention period of the opened recording did not read: ")
+        notice.starts_with("The retention period of the opened recording could not be read: ")
     });
     let periods = ["settings-value:1 day", "settings-value:2 hours"]
         .map(|selector| context.debug_bounds(selector).is_some());
