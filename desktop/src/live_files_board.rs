@@ -278,8 +278,9 @@ impl BoardColors {
             return None;
         }
         if app.0 == KeyKind::Process {
-            // A process takes no color from an App. It draws in that of the App that ran it, or in
-            // the first, since every App is gray beside it.
+            // A process takes no color from an App. It draws in that of the App that ran it, as far
+            // as the name of its program tells that one, or in the first, since every App is gray
+            // beside it.
             singled?;
             let process = OwnerProcess::of(app.0, app.1)?;
             let ran = self.apps.color_ran(process.executable_name);
