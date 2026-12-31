@@ -29,7 +29,7 @@ use crate::live_board::{
     text_width,
 };
 use crate::live_board_bar::{board_span_text, clock_on_day, today_or};
-use crate::live_board_format::{ChartFormat, Format};
+use crate::live_board_format::{ChartFormat, Format, limit_label};
 use crate::live_controls::{Ground, Lit};
 use crate::live_dashboard::{LOADING, LiveDashboard, Wanted};
 use crate::live_dashboards::Shipped;
@@ -1713,11 +1713,6 @@ fn board_limits(
     scale: charts::Scale,
     (plot, module_width): (Bounds<Pixels>, Pixels),
 ) -> Div {
-    let mirrored = panel.board.mirrored;
-    let outermost = |value: f32| {
-        let last = scale.maximum - scale.step / 2.0;
-        value > last || (mirrored && value < scale.minimum + scale.step / 2.0)
-    };
     let selector = format!("board-limits:{}", panel.id);
     div()
         .debug_selector(move || selector)
@@ -1728,11 +1723,7 @@ fn board_limits(
         .text_size(px(11.0))
         .text_color(rgb(ink::LABEL))
         .children(scale.ticks().map(|value| {
-            let label = if outermost(value) {
-                format.limit(value)
-            } else {
-                format.limit_within(value, scale.maximum)
-            };
+            let label = limit_label(panel, format, scale, value);
             let line = plot.top() + plot.size.height * (1.0 - scale.fraction(value));
             div()
                 .absolute()

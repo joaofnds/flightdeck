@@ -2,7 +2,9 @@
 //! readings may end.
 use num_traits::ToPrimitive;
 
+use crate::charts::Scale;
 use crate::charts::board::Limit;
+use crate::data::Panel;
 use crate::live_thermal_pressure::{thermal_pressure_level_text, thermal_state_text};
 
 /// How a chart's readings read, each given in the chart's own unit.
@@ -214,6 +216,25 @@ impl Format {
             }
             _ => trimmed(value),
         }
+    }
+}
+
+/// What the limit `value` of the axis of `panel` says. Each end has the unit, the lower one too
+/// where the chart draws below zero.
+pub(crate) fn limit_label(panel: &Panel, format: Format, scale: Scale, value: f32) -> String {
+    let upper = value > scale.maximum - scale.step / 2.0;
+    let lower = panel.board.mirrored && value < scale.minimum + scale.step / 2.0;
+    let label = if upper || lower {
+        format.limit(value)
+    } else {
+        format.limit_within(value, scale.maximum)
+    };
+    // A line drawn downwards only to stand apart from the other has readings without a sign.
+    let downwards = panel.lines.iter().any(|line| line.negative == Some(true));
+    if value < 0.0 && !downwards {
+        format!("−{label}")
+    } else {
+        label
     }
 }
 

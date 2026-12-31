@@ -1,4 +1,43 @@
-use super::{ChartFormat, Format};
+use super::{ChartFormat, Format, limit_label};
+use crate::charts::Scale;
+use crate::data::Panel;
+
+/// What every limit says from the top of a chart that reaches as far down as up and draws `lines`.
+fn limits_said(format: Format, lines: &serde_json::Value) -> Vec<String> {
+    let panel = serde_json::json!({"id": "way", "title": "Way", "unit": "", "lines": lines});
+    let mut panel: Panel = serde_json::from_value(panel).unwrap();
+    panel.board.mirrored = true;
+    let scale = Scale {
+        minimum: -100.0,
+        maximum: 100.0,
+        step: 50.0,
+    };
+    let limits = scale.ticks();
+    let mut said: Vec<_> = limits
+        .map(|value| limit_label(&panel, format, scale, value))
+        .collect();
+    said.reverse();
+    said
+}
+
+#[test]
+fn a_limit_below_zero_has_a_sign_where_the_readings_have_one() {
+    // Goal: the axis of the battery's power says of its lower half what the heading says, that the
+    // battery gives, and that of the network never says that a Mac sent less than nothing.
+    // Method: word the limits of a line that goes below zero and those of two lines that part from
+    // each other at zero.
+    let battery = serde_json::json!([{"name": "Power", "color": "#5794f2", "values": [-11]}]);
+    let network = serde_json::json!([
+        {"name": "In", "color": "#5794f2", "values": [3]},
+        {"name": "Out", "color": "#73bf69", "negative": true, "values": [8]}
+    ]);
+
+    let battery = limits_said(Format::Watts, &battery);
+    let network = limits_said(Format::Rate, &network);
+
+    assert_eq!(battery, ["100 W", "50", "0", "−50", "−100 W"]);
+    assert_eq!(network, ["100 MB/s", "50", "0", "50", "100 MB/s"]);
+}
 
 #[test]
 fn a_count_in_the_millions_or_billions_stays_short() {
