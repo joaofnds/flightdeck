@@ -149,9 +149,10 @@ fn an_app_has_its_color_again_in_the_next_run() {
 
 #[test]
 fn the_file_has_the_colors_until_an_app_joins() {
-    // Goal: the window tells that nothing changed since it wrote the file, and that a newcomer did.
-    // Method: keep the colors of bundles and programs, one with a colon in its name, then draw one
-    // that sorts among them.
+    // Goal: the window tells that nothing changed since it wrote the file, that a newcomer did and
+    // that a color did.
+    // Method: keep the colors of bundles and programs, one with a colon in its name, compare them
+    // with a file that has another color for one, then draw one that sorts among them.
     let colors = BoardColors::default();
     let programs = ["node", "a:b"].map(|name| (KeyKind::Executable, name.into()));
     let mut apps = [app("Safari"), app("Mail")].to_vec();
@@ -159,11 +160,15 @@ fn the_file_has_the_colors_until_an_app_joins() {
     colors.apps.give(&[stack(&apps)]);
     let kept = colors.kept();
     let unchanged = colors.kept_is(&kept);
+    let mut recolored = kept.clone();
+    recolored.insert("bundle:Safari".into(), kept["bundle:Mail"].clone());
+    let recolored = colors.kept_is(&recolored);
 
     colors.apps.give(&[stack(&[app("Notes")])]);
 
     assert_eq!(kept.len(), 4);
     assert!(unchanged);
+    assert!(!recolored);
     assert!(!colors.kept_is(&kept));
 }
 
