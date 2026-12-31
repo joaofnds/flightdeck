@@ -9,10 +9,12 @@ use recording_files::apps::KeyKind;
 use recording_files::level::Level;
 use serde_json::{Value, json};
 
-use super::super::tests::{MORNING, newest_chosen, wall_second};
-use super::super::{Depth, FilesChart, Laid, reach_margin};
+use super::super::board_finer::Reads;
+use super::super::tests::{HOUR_SECONDS, MORNING, newest_chosen, wall_second};
+use super::super::{Depth, FilesChart, Laid, TooFine, reach_margin};
 use super::Ranked;
 use crate::charts::TimeWindow;
+use crate::charts::condense::Condense;
 use crate::charts::content::{Content, Strip, View};
 use crate::charts::redrawn::redrawn as seconds_redrawn;
 use crate::data::Panel;
@@ -893,6 +895,58 @@ fn a_process_singled_out_is_read_without_the_others() {
         .map(|owner| owner_name(owner.kind, &owner.key))
         .collect();
     assert_eq!(read, ["beta 201"]);
+}
+
+#[test]
+fn the_minutes_are_decoded_once_for_every_graph_only_their_rows_answer() {
+    // Goal: a day whose graphs take several reads draws in one pass over its minutes and not one
+    // for each graph that no file keeps sums for, which took half a second each.
+    // Method: draw three such graphs of four hours as busiest stretches from one read, from one
+    // for all three, and from one each, and compare what they draw and the minutes opened.
+    let graph = |by: &str| {
+        let id = format!("faults-{by}");
+        json!({"id": id, "title": "Faults", "reading": "faults", "by": by})
+    };
+    let graphs = ["app", "program", "process"].map(graph);
+    let refused = |reads| {
+        let read = TooFine {
+            seconds: HOUR_SECONDS,
+            level: Level::TenSeconds,
+            retried_from: MORNING + HOUR_SECONDS,
+        };
+        Some((read, reads))
+    };
+    let ways = [
+        ("owners-rows-one", None),
+        ("owners-rows-shared", refused(Reads::One)),
+        ("owners-rows-each", refused(Reads::RowsTogether)),
+    ];
+
+    let read = ways.map(|(name, refused)| {
+        let processes = |_| [ALPHA, BETA].concat();
+        let mut board = Board::open(name, 130, &graphs, processes);
+        board.chart.condense = Condense::BusiestStretch;
+        board.chart.finer.refused = refused;
+        board.chart.range_picked = Some(MORNING);
+        board.read(4 * HOUR_SECONDS);
+
+        let chart = &mut board.chart;
+        assert_eq!(chart.graphed().level(), Level::TenSeconds);
+        let lines = chart.panels.iter().map(|panel| panel.lines.clone());
+        let lines: Vec<_> = lines.collect();
+        let opened = chart.readers.levels.get(Level::TenSeconds).files_read();
+        (lines, opened)
+    });
+
+    let [
+        (one, one_opened),
+        (shared, shared_opened),
+        (each, each_opened),
+    ] = read;
+    assert_eq!(shared, one);
+    assert_eq!(each, one);
+    assert_eq!(shared_opened, one_opened);
+    assert!(each_opened > one_opened);
 }
 
 /// A process that is an App of its own, named `name`, and reads `amount` of what the graphs of

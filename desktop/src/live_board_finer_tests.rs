@@ -6,6 +6,7 @@ use recording_files::lifecycle::Recording;
 use super::super::everything_tests::append_tick;
 use super::super::tests::{HOUR_SECONDS, MORNING, window_from_files_on};
 use super::super::{FilesChart, TOO_FINE_SECONDS, TooFine};
+use super::Reads;
 use crate::charts::condense::Condense;
 use crate::live_dashboard::input_tests::close_dashboard_window;
 use crate::live_dashboards::EVERYTHING_ROUTE;
@@ -108,30 +109,29 @@ fn a_busy_hour_read_by_minutes_ends_at_the_same_second(cx: &mut TestAppContext) 
 
 #[test]
 fn a_finer_read_past_one_read_s_memory_stays_coarser_for_a_while() {
-    // Goal: a range whose graphs together took more memory than one read may reads each measure
-    // alone, one whose measure alone took too much tries the next spans, and both try again once
+    // Goal: a range whose graphs together took more memory than one read may divides them among
+    // more reads, tries the next spans once a measure alone took too much, and starts over once
     // the collector may have summarized the range.
-    // Method: show a day, refuse its minutes both ways, and ask for the ways then and ten minutes
-    // later.
+    // Method: show a day, refuse its minutes each way in turn, and ask for the ways left then and
+    // ten minutes later.
     let mut chart = FilesChart::new(std::path::PathBuf::new());
     chart.read_width = 684;
     chart.condense = Condense::BusiestStretch;
     let day = chart.range_level(DAY_SECONDS, MORNING);
     assert_eq!(day, Level::TenMinutes);
-    let every = [(Level::Minute, true), (Level::Minute, false)];
+    let every = [Reads::One, Reads::RowsTogether, Reads::Each].map(|reads| (Level::Minute, reads));
     assert_eq!(chart.board_finer_ways(DAY_SECONDS, MORNING, day), every);
-    let refused = Some(TooFine {
-        seconds: DAY_SECONDS,
-        level: Level::Minute,
-        retried_from: MORNING + TOO_FINE_SECONDS,
-    });
 
-    chart.finer.apart = refused;
-    let apart = chart.board_finer_ways(DAY_SECONDS, MORNING, day);
-    assert_eq!(apart, [(Level::Minute, false)]);
-    chart.finer.refused = refused;
-    let coarser = chart.board_finer_ways(DAY_SECONDS, MORNING, day);
-    assert!(coarser.is_empty());
+    for (place, (level, reads)) in every.into_iter().enumerate() {
+        let refused = TooFine {
+            seconds: DAY_SECONDS,
+            level,
+            retried_from: MORNING + TOO_FINE_SECONDS,
+        };
+        chart.finer.refused = Some((refused, reads));
+        let left = chart.board_finer_ways(DAY_SECONDS, MORNING, day);
+        assert_eq!(left, every[place + 1..]);
+    }
 
     let later = MORNING + TOO_FINE_SECONDS;
     assert_eq!(chart.board_finer_ways(DAY_SECONDS, later, day), every);
@@ -172,11 +172,12 @@ fn graphs_read_a_measure_at_a_time_draw_what_one_read_of_all_draws(cx: &mut Test
     });
     context.run_until_parked();
     page.update(&mut context, |page, cx| {
-        page.files_chart.as_mut().unwrap().finer.apart = Some(TooFine {
+        let refused = TooFine {
             seconds: HOUR_SECONDS,
             level: Level::TenSeconds,
             retried_from: MORNING + TOO_FINE_SECONDS,
-        });
+        };
+        page.files_chart.as_mut().unwrap().finer.refused = Some((refused, Reads::RowsTogether));
         page.set_range(Range::Last(4 * HOUR_SECONDS), cx);
     });
     context.run_until_parked();

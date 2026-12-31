@@ -18,11 +18,8 @@ use crate::live_projection::{AppsQuestions, OwnersDrawn, apps_questions};
 pub(super) struct Finer {
     /// None where the page's own points are as fine as the graphs need.
     pub(super) points: Option<Arc<Points>>,
-    /// The range and the level of a read that took more memory than one may, whatever it asked.
-    pub(super) refused: Option<TooFine>,
-    /// The same where one read asked for every graph together, so the reads after it ask for each
-    /// measure alone.
-    pub(super) apart: Option<TooFine>,
+    /// The range and the way of the last read that took more memory than one may.
+    pub(super) refused: Option<(TooFine, Reads)>,
 }
 
 impl Finer {
@@ -31,6 +28,32 @@ impl Finer {
         Self {
             points: None,
             ..self.clone()
+        }
+    }
+}
+
+/// How the reads of the finer spans share what the graphs ask, the fewest reads first, since each
+/// of more has a read's memory for less, and opens every file of the range again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Reads {
+    /// One asks for everything.
+    One,
+    /// One asks for all that only the minutes' rows answer, since decoding those of a day takes
+    /// half a second, and each other question has one of its own.
+    RowsTogether,
+    /// Each question has one of its own.
+    Each,
+}
+
+impl Reads {
+    const ALL: [Self; 3] = [Self::One, Self::RowsTogether, Self::Each];
+
+    /// Whether the read that asks for the Mac's lines asks `question` too.
+    fn joins(self, question: &Question) -> bool {
+        match self {
+            Self::One => true,
+            Self::RowsTogether => question.asks_rows(),
+            Self::Each => false,
         }
     }
 }
@@ -62,20 +85,16 @@ impl FilesChart {
         self.page.finer.points = None;
         let length = seconds.end - seconds.start;
         let own = self.points.level();
-        for (level, together) in self.board_finer_ways(length, now_second, own) {
-            match self.board_finer_read_at((level, together), (seconds, now_second), drawn) {
+        for (level, reads) in self.board_finer_ways(length, now_second, own) {
+            match self.board_finer_read_at((level, reads), (seconds, now_second), drawn) {
                 Ok(drawn) => return Ok(Some(drawn)),
                 Err(ReadError::Unreadable(io::ErrorKind::OutOfMemory)) => {
-                    let refused = Some(TooFine {
+                    let refused = TooFine {
                         seconds: length,
                         level,
                         retried_from: now_second + TOO_FINE_SECONDS,
-                    });
-                    if together {
-                        self.page.finer.apart = refused;
-                    } else {
-                        self.page.finer.refused = refused;
-                    }
+                    };
+                    self.page.finer.refused = Some((refused, reads));
                 }
                 Err(error) => return Err(FilesError::Read(error)),
             }
@@ -84,24 +103,20 @@ impl FilesChart {
     }
 
     /// The levels finer than `own`, the page's, that serve a range of `length` seconds, the best
-    /// first, each with whether one read asks for every graph together. One that asks for each
-    /// measure alone has a read's memory for each, and decodes every file again for the next page.
-    fn board_finer_ways(&self, length: u64, now_second: u64, own: Level) -> Vec<(Level, bool)> {
+    /// first, each with how its reads share what the graphs ask, without those that took too much
+    /// memory a while ago.
+    fn board_finer_ways(&self, length: u64, now_second: u64, own: Level) -> Vec<(Level, Reads)> {
         // The charts name each reading of a second they draw, and those of a span they do not.
         let finest = self.board_finest(length).max(Level::TenSeconds);
-        let fits = |refused: Option<TooFine>, level: Level| {
-            let refused =
-                refused.filter(|read| read.seconds <= length && now_second < read.retried_from);
-            refused.is_none_or(|read| level > read.level)
-        };
+        let refused = self.page.finer.refused;
+        let refused = refused
+            .filter(|(read, _)| read.seconds <= length && now_second < read.retried_from)
+            .map(|(read, reads)| (read.level, reads));
         let levels = Level::ALL.into_iter();
         let levels = levels.filter(|level| (finest..own).contains(level));
-        let ways = levels.flat_map(|level| [(level, true), (level, false)]);
-        let finer = &self.page.finer;
-        ways.filter(|&(level, together)| {
-            fits(finer.refused, level) && (!together || fits(finer.apart, level))
-        })
-        .collect()
+        let ways = levels.flat_map(|level| Reads::ALL.map(|reads| (level, reads)));
+        ways.filter(|way| refused.is_none_or(|refused| *way > refused))
+            .collect()
     }
 
     /// The shortest spans the graphs pick from over a range of `length` seconds.
@@ -111,25 +126,23 @@ impl FilesChart {
 
     fn board_finer_read_at(
         &mut self,
-        (level, together): (Level, bool),
+        (level, reads): (Level, Reads),
         (seconds, now_second): (&Range<u64>, u64),
         drawn: &[OwnersDrawn],
     ) -> Result<Vec<OwnersDrawn>, ReadError> {
         let shown = self.board_owners_shown(level);
         let asked = self.owners.asked.questions(&self.graphs, shown);
         let apps = apps_questions(drawn);
-        let questions: Vec<Question> = asked.into_iter().chain(apps.values().cloned()).collect();
-        let lines = self.range_lines(level);
-        let all = Points::new(&lines);
-        let (first, others) = match questions.split_first() {
-            Some((first, others)) if !together => (all.asking(first.clone()), others),
-            _ => (questions.into_iter().fold(all, Points::asking), &[][..]),
-        };
+        let questions = asked.into_iter().chain(apps.values().cloned());
+        let (together, alone): (Vec<_>, Vec<_>) =
+            questions.partition(|question| reads.joins(question));
+        let lines = Points::new(&self.range_lines(level));
+        let first = together.into_iter().fold(lines, Points::asking);
 
         let seconds = reached(seconds, now_second);
         let (points, mut drawn) = self.board_finer_read_of(first, (level, &seconds), &apps)?;
-        for question in others {
-            let alone = Points::new(&[]).asking(question.clone());
+        for question in alone {
+            let alone = Points::new(&[]).asking(question);
             let (_, read) = self.board_finer_read_of(alone, (level, &seconds), &apps)?;
             for (drawn, read) in drawn.iter_mut().zip(read) {
                 if read.taken() {
