@@ -22,6 +22,7 @@
       "id": "board-temperature",
       "title": "Temperature",
       "group": "Heat and power",
+      "help": "The hottest sensor on the processor and the hottest on the graphics cores.",
       "lines": [
         {"reading": "cpu_celsius", "name": "Processor"},
         {"reading": "gpu_celsius", "name": "Graphics"}
@@ -29,15 +30,23 @@
     },
     {
       "id": "board-clock",
-      "title": "Clock",
+      "title": "Frequency",
       "group": "Processor",
+      "help": "How fast the cores of each kind ran while they worked. macOS speeds them up when there is more to do and slows them down to save power.",
       "lines": [{"reading": "cpu_level_ghz.0"}, {"reading": "cpu_level_ghz.1"}]
     },
-    {"id": "board-fans", "title": "Fans", "group": "Heat and power", "reading": "fan_mean_rpm"},
+    {
+      "id": "board-fans",
+      "title": "Fans",
+      "group": "Heat and power",
+      "help": "How fast the fans turned, on average over them.",
+      "reading": "fan_mean_rpm"
+    },
     {
       "id": "board-load",
       "title": "Load average",
       "group": "Processor",
+      "help": "The work running or waiting for a core, on average over 1, 5 and 15 minutes. Once it passes the number of cores, some of it waits.",
       "lines": [
         {"reading": "load_average.0", "name": "1 min"},
         {"reading": "load_average.1", "name": "5 min"},
@@ -48,6 +57,7 @@
       "id": "board-operations",
       "title": "Disk operations",
       "group": "Disk and network",
+      "help": "How many reads and writes the disk finished, however much each of them moved.",
       "lines": [
         {"reading": "storage.read_ops_per_second", "name": "Read"},
         {"reading": "storage.write_ops_per_second", "name": "Written"}
@@ -58,14 +68,28 @@
       "id": "board-battery",
       "title": "Battery",
       "group": "Heat and power",
+      "help": "How full the battery was.",
       "lines": [{"reading": "battery.charge_percent", "name": "Charge"}]
     },
-    {"id": "board-swap", "title": "Swap", "group": "Memory", "reading": "swap_used_bytes"},
-    {"id": "board-page-ins", "title": "Page-ins", "group": "Memory", "reading": "memory_pageins_per_second"},
+    {
+      "id": "board-swap",
+      "title": "Swap",
+      "group": "Memory",
+      "help": "Memory macOS moved to disk because RAM ran short. If it keeps growing, the Mac needs more memory than it has.",
+      "reading": "swap_used_bytes"
+    },
+    {
+      "id": "board-page-ins",
+      "title": "Page-ins",
+      "group": "Memory",
+      "help": "How often macOS read memory in from disk because it was not in RAM, such as the code of an app that opens.",
+      "reading": "memory_pageins_per_second"
+    },
     {
       "id": "board-packets",
       "title": "Packets",
       "group": "Disk and network",
+      "help": "How many pieces the data came and went in. A large download takes many.",
       "lines": [
         {"reading": "network_rx_packets_per_second", "name": "In"},
         {"reading": "network_tx_packets_per_second", "name": "Out"}
@@ -119,7 +143,7 @@
       "id": "board-memory",
       "title": "Memory",
       "group": "Memory",
-      "help": "The memory macOS charges each App for, as Activity Monitor shows it. That counts what it compressed or moved to swap, so the Apps can ask for more than the Mac has. A dashed line then marks all it has.",
+      "help": "The memory macOS charges each App for, as Activity Monitor shows it. That counts what it compressed or moved to swap, so the Apps can ask for more than the Mac has. A dashed line then marks all it has. The rest of the Mac is memory in use that macOS charges no App for, such as its own.",
       "reading": "footprint_bytes",
       "by": "app",
       "apart": 6,

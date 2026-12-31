@@ -41,7 +41,7 @@
       "id": "board-memory-kinds",
       "title": "What memory holds",
       "group": "Memory",
-      "help": "What fills the memory installed. Locked memory is what macOS keeps in place, and cached memory is files it gives up when an app needs the room. The rest is free.",
+      "help": "What fills the memory installed. Apps is all the memory apps asked for, some of which macOS charges no single App for. Locked memory is what macOS keeps in place, and cached memory is files it gives up when an app needs the room. The rest is free.",
       "stacked": true,
       "lines": [
         {"reading": "memory_app_bytes", "name": "Apps"},
@@ -95,6 +95,7 @@
       "id": "board-disk-directions",
       "title": "Disk reads and writes",
       "group": "Disk and network",
+      "help": "What everything on the Mac read from the disk and wrote to it.",
       "lines": [
         {"reading": "storage.read_bps", "name": "Read"},
         {"reading": "storage.write_bps", "name": "Written"}
@@ -126,6 +127,7 @@
       "id": "board-disk-errors",
       "title": "Disk errors",
       "group": "Disk and network",
+      "help": "The reads and writes the disk reported as failed.",
       "lines": [
         {"reading": "storage.read_errors_per_second", "name": "Read"},
         {"reading": "storage.write_errors_per_second", "name": "Written"}
@@ -149,7 +151,13 @@
         {"reading": "gpu_memory_allocated_bytes", "name": "Set aside"}
       ]
     },
-    {"id": "board-graphics-power", "title": "Graphics power", "group": "Graphics", "reading": "gpu_watts"},
+    {
+      "id": "board-graphics-power",
+      "title": "Graphics power",
+      "group": "Graphics",
+      "help": "The power the graphics cores drew.",
+      "reading": "gpu_watts"
+    },
     {
       "id": "board-states",
       "title": "States",
@@ -220,6 +228,7 @@
       "id": "board-each-fan",
       "title": "Each fan",
       "group": "Heat and power",
+      "help": "How fast each fan turned.",
       "lines": [{"reading": "fan_rpm.0", "name": "First"}, {"reading": "fan_rpm.1", "name": "Second"}]
     },
     {

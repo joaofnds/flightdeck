@@ -66,6 +66,15 @@ fn every_graph_flightdeck_ships_has_a_group() {
 }
 
 #[test]
+fn every_graph_flightdeck_ships_says_what_it_shows() {
+    // Goal: a reader who does not know a graph's name finds what it reads over its data.
+    // Method: look for a graph without an explanation.
+    let mut graphs = shipped().graphs.iter();
+
+    assert_eq!(graphs.find(|graph| graph.help.is_none()), None);
+}
+
+#[test]
 fn an_arrangement_reads_back_as_it_was_kept() {
     // Goal: a dashboard opens as the user left it.
     // Method: keep the shipped arrangement and read it back.

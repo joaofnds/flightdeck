@@ -1161,9 +1161,9 @@ time one point of its widest graph covers, and a coarser one where a read would 
 (`../recording_files/src/level.rs`). A window macOS hides lets go of what its charts read, and the
 frame that shows it again draws the files as read at the show. A held second keeps the charts'
 window and shows the held second's reading from the files over them. A chart breaks its line
-where a reading is missing, such as at a missed tick. On Clock and Disk response, each point
-averages only seconds with activity. An interval with no active reading leaves a gap in the line.
-So does a pause longer than 15 seconds.
+where a reading is missing, such as at a missed tick. On Frequency and Disk response,
+each point averages only seconds with activity. An interval with no active reading leaves a gap in
+the line. So does a pause longer than 15 seconds.
 The [architecture guide](../docs/architecture.md#hiding-and-restoring-a-window)
 describes hiding and restoring a window; the
 [performance report](../docs/window-resume-performance.md) records profiles, measurements and
