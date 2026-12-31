@@ -396,6 +396,15 @@ impl Shared {
         })
     }
 
+    /// Whether something waits for the sealer to finish its pass, so that it rests no more. The
+    /// appender holds no file once its run ended, whose stop waits for a pass, and while it waits
+    /// for the room a pass's deletions make. It also holds none for an instant between two files,
+    /// which can cut one rest short.
+    #[must_use]
+    pub fn sealer_awaited(&self) -> bool {
+        self.current_minute.load(Ordering::Acquire) == u64::MAX
+    }
+
     fn ended(&self) -> bool {
         self.ended.load(Ordering::Acquire)
     }

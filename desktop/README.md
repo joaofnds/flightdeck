@@ -745,9 +745,12 @@ files first and one step a second, so a burst there costs more than the same
 burst elsewhere. Compressing the files and publishing them costs the most. The
 first burst meets that step when the command starts 56 seconds into a minute,
 and the last when it starts 31 seconds in. Start one run at each before calling
-the 100k bursts passed. No burst meets a memory listing, which `top` makes about
-every 63 seconds and which takes 65 to 100 ms by itself, more than the 50 ms a
-100k burst may take in all. In use, about one burst in 60 meets one.
+the 100k bursts passed. The recorder seals its own minutes from ticks 60, 120
+and 180 on for up to 45 seconds, at a fifth of a percent of one core, longest
+where the minute held a burst, so all bursts but the one at tick 97 can share
+their second with a seal. No burst meets a memory listing, which `top` makes
+about every 63 seconds and which takes 65 to 100 ms by itself, more than the 50
+ms a 100k burst may take in all. In use, about one burst in 60 meets one.
 
 A successful command means the measurement completed. Check `result.verdict`
 for the [CPU budget](../docs/implementation-plan.md#recording-cpu). A

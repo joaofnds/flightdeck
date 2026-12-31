@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use super::pace::hand::Hand;
 use super::{Pace, build_file};
@@ -179,22 +180,15 @@ fn hour_built(directory: &Path, output: &Path, pace: Option<&Rc<Pace>>) -> std::
     })
 }
 
-/// A clock on which a build uses 2 ms of CPU, a step, between two looks.
-fn hand_busy() -> Rc<Hand> {
-    let hand = Hand::at(0, 0);
-    hand.cpu_per_look_ns.set(2_000_000);
-    hand
-}
-
 /// Reads the hour file at `output` back at the pace of `hand`.
-fn read_back(output: &Path, hand: &Rc<Hand>) {
+fn read_back(output: &Path, hand: &Arc<Hand>) {
     let file = std::fs::File::open(output).unwrap();
     let mut hour = PeriodFile::read(&file, Period::Hour).unwrap();
     hour.read_back(&file, Some(&pace_of(hand))).unwrap();
 }
 
-fn pace_of(hand: &Rc<Hand>) -> Rc<Pace> {
-    Rc::new(Pace::new(Box::new(Rc::clone(hand)), 2_000))
+fn pace_of(hand: &Arc<Hand>) -> Rc<Pace> {
+    Rc::new(Pace::new(Box::new(Arc::clone(hand)), 2_000))
 }
 
 #[test]
@@ -202,13 +196,13 @@ fn a_build_that_rests_writes_the_bytes_of_one_that_does_not() {
     // Goal: the pace changes when a file is written and nothing of what it holds.
     // Method: build an hour with no pace and one at a pace that rests at each look, and compare.
     let scratch = Scratch::new("paced");
-    let hand = hand_busy();
+    let hand = Hand::busy();
     let (at_once, paced) = (scratch.0.join("once.tmp"), scratch.0.join("paced.tmp"));
 
     hour_built(&scratch.0, &at_once, None).unwrap();
     hour_built(&scratch.0, &paced, Some(&pace_of(&hand))).unwrap();
 
-    assert!(!hand.rests.borrow().is_empty());
+    assert!(!hand.rests().is_empty());
     assert_eq!(
         std::fs::read(paced).unwrap(),
         std::fs::read(at_once).unwrap()
@@ -222,13 +216,13 @@ fn a_build_rests_as_it_reads_its_inputs() {
     // Method: build an hour at a pace that rests at each look, read its file back at one too, and
     // compare how often each rested. Each of its two inputs has a column for each measure.
     let scratch = Scratch::new("paced-inputs");
-    let (whole, back) = (hand_busy(), hand_busy());
+    let (whole, back) = (Hand::busy(), Hand::busy());
     let output = scratch.0.join("hour.tmp");
 
     hour_built(&scratch.0, &output, Some(&pace_of(&whole))).unwrap();
     read_back(&output, &back);
 
-    let (whole, back) = (whole.rests.borrow().len(), back.rests.borrow().len());
+    let (whole, back) = (whole.rests().len(), back.rests().len());
     assert!(whole >= back + 2 * MEASURES.len(), "{whole} and {back}");
 }
 
@@ -237,8 +231,8 @@ fn a_build_whose_rest_fails_fails() {
     // Goal: a build with nobody left to build for ends where it is.
     // Method: build an hour with a clock whose first rest finds nobody waiting.
     let scratch = Scratch::new("alone");
-    let hand = hand_busy();
-    hand.alone.set(true);
+    let hand = Hand::busy();
+    hand.leave_alone();
     let output = scratch.0.join("hour.tmp");
 
     let built = hour_built(&scratch.0, &output, Some(&pace_of(&hand)));

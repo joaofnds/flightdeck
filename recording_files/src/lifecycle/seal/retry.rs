@@ -164,9 +164,9 @@ impl<Builder: Build> Sealer<Builder> {
         let mut count = 0_usize;
         let mut oldest = self.clock.stamp();
         let mut untried = None;
-        let closed_below = self.shared.closed_below();
         for &listed in &self.opens.entries {
-            if listed.run == self.run && listed.part >= closed_below {
+            // A part that closed while the pass rested is the next pass's to seal.
+            if listed.run == self.run && listed.part >= self.closed_at_pass {
                 continue;
             }
             if let Some(retry) = self.retry(listed) {

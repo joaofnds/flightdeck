@@ -1,5 +1,5 @@
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::sync::Arc;
 
 use super::{Crash, Notice, PassStep, Step};
 use crate::ReadError;
@@ -526,14 +526,13 @@ fn reading_a_file_back_rests_at_each_line_and_measure() {
     let (path, mac, mut process) = recorded(&scratch.0, 3);
     pass(&mut process, &mac);
     let bytes = std::fs::read(&files_of(&path, "hour")[0]).unwrap();
-    let hand = Hand::at(0, 0);
-    hand.cpu_per_look_ns.set(2_000_000);
-    let pace = Pace::new(Box::new(Rc::clone(&hand)), 2_000);
+    let hand = Hand::busy();
+    let pace = Pace::new(Box::new(Arc::clone(&hand)), 2_000);
 
     let mut file = PeriodFile::read(bytes.as_slice(), Period::Hour).unwrap();
     file.read_back(bytes.as_slice(), Some(&pace)).unwrap();
 
     let looks_a_level = 1 + OWNER_GROUPS.len() * MEASURES.len();
     let levels = Period::Hour.levels().len();
-    assert_eq!(hand.rests.borrow().len(), levels * looks_a_level);
+    assert_eq!(hand.rests().len(), levels * looks_a_level);
 }

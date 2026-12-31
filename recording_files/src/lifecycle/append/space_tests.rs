@@ -147,3 +147,46 @@ fn a_backlog_leaves_room_for_the_sealers_temporary_file() {
     second_at(&mut second, &mac, 1, 1);
     assert_eq!(process.append(&second), Outcome::Written);
 }
+
+#[test]
+fn a_sealer_is_awaited_from_a_pause_until_the_appends_resume() {
+    // Goal: the deletions that make room come after a pass's seals, so those rest no more.
+    // Method: pause at a reserve the sealer could not keep, restore it, and append a minute later.
+    let scratch = Scratch::new("awaited-paused");
+    let mut mac = Mac::booted_at(1_796_119_200);
+    let path = recording_path(&scratch.0);
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    let shared = std::sync::Arc::clone(&process.appender.shared);
+    let mut second = Second::new();
+    let mut awaited_after = |tick, reserve: Option<std::io::ErrorKind>| {
+        shared.reserve.report(reserve);
+        second_at(&mut second, &mac, tick, 1);
+        process.append(&second);
+        shared.reserve.report(None);
+        mac.wait(60);
+        shared.sealer_awaited()
+    };
+
+    let recording = awaited_after(0, None);
+    let paused = awaited_after(1, Some(std::io::ErrorKind::StorageFull));
+    let resumed = awaited_after(2, None);
+
+    assert_eq!([recording, paused, resumed], [false, true, false]);
+}
+
+#[test]
+fn a_sealer_is_awaited_once_its_run_ends() {
+    // Goal: a stop waits for a pass, so its seals rest no more. Method: end a run that records.
+    let scratch = Scratch::new("awaited-ended");
+    let mac = Mac::booted_at(1_796_119_200);
+    let path = recording_path(&scratch.0);
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    let mut second = Second::new();
+    second_at(&mut second, &mac, 0, 1);
+    process.append(&second);
+    assert!(!process.appender.shared.sealer_awaited());
+
+    process.appender.end();
+
+    assert!(process.appender.shared.sealer_awaited());
+}

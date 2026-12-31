@@ -1,9 +1,12 @@
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::sync::Arc;
 
 use super::harness::{
     Mac, Process, extension, files, names, period_set, read_seconds, recording_path, second_at,
 };
 use super::{Build, Crash, Outcome, Recording, RecordingLock, StartRefusal, Step, no_steps};
+use crate::build_process::Pace;
+use crate::build_process::pace::hand::Hand;
 use crate::directory::tests::{Scratch, umask_permissive};
 use crate::names::{FileName, day_of_date, name_parse};
 use crate::period::{Period, PeriodFile};
@@ -14,6 +17,7 @@ mod capacity;
 mod event_expiry;
 mod exits;
 mod recovery;
+mod rests;
 mod spanning_build;
 
 /// 2026-12-01 at 10:00 UTC.
@@ -1045,6 +1049,37 @@ fn closing_a_part_during_the_startup_hour_holds_the_day_until_the_seal() {
     assert_eq!(day_places(&path), Some(1 << 10));
 }
 
+#[test]
+fn a_part_that_ends_with_its_day_before_the_first_build_holds_the_day_until_the_seal() {
+    // Goal: a run that starts just before midnight leaves its first minute out of no day file.
+    // Method: build an hour of a day, start again in the day's last minute, and end that minute
+    // and the day before the first build.
+    let scratch = Scratch::new("prepared-midnight");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let mut process = Process::start(&path, &mac, run(1), &mut no_steps).unwrap();
+    period_set(&path, 7 * 86_400);
+    seconds(&mut process, &mut mac, 0, 1, 3_600);
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    drop(process);
+    mac.wait(12 * 3_600 + 58 * 60);
+    let mut restarted = prepared(&path, &mac);
+    seconds(&mut restarted, &mut mac, 0, 1, 60);
+    restarted.appender.close();
+
+    restarted
+        .sealer
+        .build_at_start(&mac.reading(), &mut no_steps)
+        .unwrap();
+
+    assert_eq!(day_places(&path), None);
+    restarted
+        .sealer
+        .pass(&mac.reading(), &mut no_steps)
+        .unwrap();
+    assert_eq!(day_places(&path), Some((1 << 10) | (1 << 23)));
+}
+
 /// A second run ready to record before its seal thread starts.
 fn prepared(path: &std::path::Path, mac: &Mac) -> Process {
     let recording = Recording::open(path).unwrap();
@@ -1233,11 +1268,14 @@ fn a_seal_pass_allocates_nothing() {
     // Goal: the seal thread passes every minute in the recording process, so a pass may not
     // allocate (coding-style.md, Memory).
     // Method: record two minutes, pass once, record two more, and count the allocator's calls
-    // of a pass that seals a minute, runs retention and saves the clock.
+    // of a pass that seals a minute, resting as it does, runs retention and saves the clock.
     let scratch = Scratch::new("seal-allocations");
     let path = recording_path(&scratch.0);
     let mut mac = Mac::booted_at(MORNING);
     let mut process = Process::start(&path, &mac, run(1), &mut no_steps).unwrap();
+    let hand = Hand::busy();
+    let pace = Pace::new(Box::new(Arc::clone(&hand)), 2_000);
+    process.sealer = process.sealer.paced(pace);
     seconds(&mut process, &mut mac, 0, 6, 20);
     process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
     seconds(&mut process, &mut mac, 6, 6, 20);

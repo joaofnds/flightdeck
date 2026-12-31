@@ -985,7 +985,10 @@ holds no open file.
   from ending, and the file the run appends to and a closed open file of the run that a seal will
   still try hold a day from ending. The appender shares a file's minute before it makes the file,
   and closes a file before it clears the minute, so every file of the run is one or the other
-  whenever a pass lists it.
+  whenever a pass lists it. A file that closed after the pass began holds no day, since where a
+  pass still seals as each minute ends, which lasts for hours, every pass finds one. Only a wall
+  clock set back meanwhile can put such a file in the ended day, and its seal then has the hour and
+  the day written again.
 - After three failed attempts in this run, or one in startup recovery, a deferred part stops
   delaying its hour and day builds. Successful repair invalidates affected summaries.
 - A start deletes an hour file whose magic is not this version's, which no reader of this version
@@ -1619,6 +1622,16 @@ its own schedule.
   the wall's minutes, so a stop that comes after a wall minute ended and before the next pass also
   leaves that minute's file open, in about half of all stops, since the passes' phase and the wall's
   are unrelated: readers read it from its open file, and the next start seals it.
+- **A pass's seals rest between their reads and writes.** Sealing a minute takes 22 to 74 ms of CPU
+  on an M5 Pro, and about 100 ms where the minute holds a burst of 100,000 process events. Without
+  rests, another such burst in the same second would pass the 5% of a core that second may take. A
+  seal therefore rests each time it has used 2 ms, until what it used is 0.2% of a core, as a build
+  does, so 22 ms take 11 s. Seals rest only in the first 45 s of a pass's minute, and what is left
+  of them then runs at once, 10 of 100 ms, so a pass ends before the next is due whatever it
+  seals. A pass owes no rest for what an earlier one used. A rest ends within 200 ms once the run
+  ends, since the stop's pass waits for it, and once the appends pause for want of room, which the
+  deletions after a pass's seals make. The recovery at a start never rests, since the first second
+  waits for it.
 
 **How a seal transposes.** A seal never holds the minute's process and coalition readings whole.
 It reads the open file's header, tables and ticks whole, then reads its seconds again in passes,

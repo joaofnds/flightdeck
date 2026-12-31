@@ -38,12 +38,15 @@ mod letting_go_tests;
 mod pending;
 #[cfg(test)]
 mod pending_tests;
+mod rests;
 mod retry;
 mod space;
 mod verify;
 
+use crate::build_process::Pace;
 use crate::open_file::DecodedFile;
 use pending::Pending;
+use rests::Rests;
 use verify::{Expected, MinuteCopy, Output, Verification};
 
 #[derive(Clone, Copy)]
@@ -322,6 +325,7 @@ pub struct Sealer<Builder: Build> {
     tables: OpenTables,
     encoder: MinuteEncoder,
     verification: Verification,
+    rests: Rests,
     /// What the hour file read last was made from.
     sources: HourSources,
     /// The hours of the day retention listed last.
@@ -331,6 +335,9 @@ pub struct Sealer<Builder: Build> {
     opens: ListedEntries<OpenListed>,
     /// A part closed since this listing may belong to a period about to be built.
     closed_at_listing: u32,
+    /// The parts below it had closed as the last pass began, or as the builds before the first
+    /// one did, so that pass seals them.
+    closed_at_pass: u32,
     days: ListedEntries<u64>,
     inputs: Vec<Name>,
     /// The inputs a listing keeps, in their order, before they go into `inputs`.
@@ -400,6 +407,14 @@ impl<Builder: Build> Sealer<Builder> {
         Ok(sealer)
     }
 
+    /// Rests the seals of each pass at `pace` for the first three quarters of the pass's minute.
+    /// Give one after [`Self::prepare`], so that a start waits for no rest.
+    #[must_use]
+    pub fn paced(mut self, pace: Pace) -> Self {
+        self.rests = Rests::at(pace);
+        self
+    }
+
     /// Starts the first build of an ended hour, or of an ended day where no hour waits, so that a
     /// run's builds need not wait a minute for its first pass. Call once after [`Self::prepare`],
     /// before the first pass, with the clocks at handoff.
@@ -412,6 +427,7 @@ impl<Builder: Build> Sealer<Builder> {
         // parts it already closed, as a regular pass does before building.
         if self.shared.closed_below() > 0 {
             self.opens_list();
+            self.closed_at_pass = self.closed_at_listing;
         }
         self.build_pending(Period::Hour, now, steps)?;
         self.build_pending(Period::Day, now, steps)?;
@@ -445,11 +461,13 @@ impl<Builder: Build> Sealer<Builder> {
             tables: OpenTables::for_sealing()?,
             encoder: MinuteEncoder::for_sealing()?,
             verification: Verification::new(),
+            rests: Rests::default(),
             sources: HourSources::new(),
             hours_listed: [letting_go::HourListed::default(); 24],
             hours_kept: Vec::with_capacity(PENDING_HOURS_MAX),
             opens: ListedEntries::new(OPEN_ENTRIES_MAX),
             closed_at_listing: 0,
+            closed_at_pass: 0,
             days: ListedEntries::new(DAY_DIRECTORIES_MAX),
             inputs: Vec::with_capacity(Period::Hour.inputs_max()),
             inputs_kept: Vec::with_capacity(Period::Hour.inputs_max()),
@@ -641,6 +659,7 @@ impl<Builder: Build> Sealer<Builder> {
     /// Advances the clock to `now`, takes the hour of the last pass as pending where it has
     /// ended, and lists `open/`.
     fn pass_begin(&mut self, now: &ClockReading) {
+        self.rests.begin();
         self.pass_number = self.pass_number.strict_add(1);
         self.clock = self.clock.advanced_to(now);
         let now_hour = wall_hour(now);
@@ -651,6 +670,7 @@ impl<Builder: Build> Sealer<Builder> {
         }
         self.hour_last = now_hour;
         self.opens_list();
+        self.closed_at_pass = self.closed_at_listing;
     }
 
     /// Publishes the cutoff, deletes what expired before it, and reports what waits.
@@ -854,7 +874,9 @@ impl<Builder: Build> Sealer<Builder> {
     /// that prefix, and never index a second copy of the same observations.
     fn seal_once(&mut self, name: &Name, steps: Steps<'_>) -> Result<SealEnd, Failure> {
         let file = self.open.open_regular(name)?;
-        let recovered = self.reader.read_tables(&file, &mut self.tables);
+        let recovered = self
+            .reader
+            .read_tables(&self.rests.before(&file), &mut self.tables);
         if let Some(kind) = recovered.unreadable {
             return Err(Failure::Io(kind.into()));
         }
@@ -1136,10 +1158,12 @@ impl<Builder: Build> Sealer<Builder> {
         target: &FileName,
         expected: &Expected,
     ) -> io::Result<()> {
-        if self
-            .verification
-            .check(file, target, &self.tables, Some(expected))?
-            != MinuteCopy::Matches
+        if self.verification.check(
+            &self.rests.before(file),
+            target,
+            &self.tables,
+            Some(expected),
+        )? != MinuteCopy::Matches
         {
             return Err(io::ErrorKind::InvalidData.into());
         }
@@ -1171,15 +1195,18 @@ impl<Builder: Build> Sealer<Builder> {
         stamp: u64,
         destination: Option<&mut File>,
     ) -> io::Result<Expected> {
-        let mut out = Output::new(destination);
+        let mut out = self.rests.before(Output::new(destination));
         let length = match source {
-            Input::Open(file) => {
-                self.encoder
-                    .encode_open(&self.tables, &mut self.reader, file, stamp, &mut out)?
-            }
+            Input::Open(file) => self.encoder.encode_open(
+                &self.tables,
+                &mut self.reader,
+                &self.rests.before(file),
+                stamp,
+                &mut out,
+            )?,
             Input::Joined(full) => self.encoder.encode(full, stamp, &mut out)?,
         };
-        Ok(out.expected(length))
+        Ok(out.into_inner().expected(length))
     }
 
     /// An incomplete listing or two possible stamps cannot establish a unique destination.
@@ -1440,7 +1467,10 @@ impl<Builder: Build> Sealer<Builder> {
         open.run == self.run && closed && !self.deferred(*open)
     }
 
-    /// Whether `day` has ended with every hour of it built or dropped.
+    /// Whether `day` has ended with every hour of it built or dropped. A part that closed since
+    /// the pass began is of its minute or a later one, and passes whose seals rest as each minute
+    /// ends always find one, so it holds no day. Where the wall clock went back into the day
+    /// meanwhile, the hour that part's seal rebuilds has the day built again.
     fn day_ended(&self, day: u64, now_day: u64) -> bool {
         let current = self
             .shared
@@ -1450,7 +1480,11 @@ impl<Builder: Build> Sealer<Builder> {
             .pending_hours
             .starts()
             .any(|hour| hour / HOURS_PER_DAY == day);
-        let held = self.opens.entries.iter().any(|open| self.seal_coming(open));
+        let held = self
+            .opens
+            .entries
+            .iter()
+            .any(|open| open.part < self.closed_at_pass && self.seal_coming(open));
         day < now_day
             && !current
             && !hour_pending

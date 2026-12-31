@@ -99,7 +99,7 @@ impl Verification {
     /// intact minute of the same run in that case and save the shorter source separately.
     pub(super) fn check(
         &mut self,
-        file: &File,
+        file: &impl ReadAt,
         name: &FileName,
         tables: &OpenTables,
         expected: Option<&Expected>,
@@ -141,7 +141,7 @@ impl Verification {
 
     fn checked(
         &mut self,
-        file: &File,
+        file: &impl ReadAt,
         name: &FileName,
         tables: &OpenTables,
         expected: Option<&Expected>,
@@ -204,7 +204,7 @@ impl Verification {
 
 fn columns_intact(
     columns: &ColumnFile,
-    file: &File,
+    file: &impl ReadAt,
     scratch: &mut [u8],
 ) -> Result<bool, ReadError> {
     let mut end = 0;

@@ -28,6 +28,7 @@ use collector::run_report::{self, Mark, MarkerChild, Markers, Span};
 use collector::schedule::Schedule;
 use collector::tracker::EVENTS_PER_TICK_MAX;
 use recording_files::bounds::FACTS_BYTES_MAX;
+use recording_files::build_process::Pace;
 #[cfg(feature = "incident-probe")]
 use recording_files::directory::Directory;
 use recording_files::lifecycle::{
@@ -38,6 +39,7 @@ use recording_files::lifecycle::{
 use recording_files::second::Second;
 
 use crate::stop;
+use seal_clock::SealClock;
 
 #[cfg(feature = "incident-probe")]
 mod benchmark;
@@ -46,6 +48,7 @@ mod deadline;
 #[cfg(feature = "process-history")]
 mod descriptors;
 mod progress;
+mod seal_clock;
 
 #[cfg(any(test, feature = "incident-probe"))]
 mod incident;
@@ -61,6 +64,9 @@ const STOP_LOOK: Duration = Duration::from_millis(200);
 /// The share of one core the builder may use, in millionths: about 120 ms in a minute, beside a
 /// recorder that may use 3 s with it.
 const BUILD_CPU_PPM: u32 = 2_000;
+/// The share of one core the seals of a pass may use while they rest, in millionths. A minute's
+/// seal takes 22 to 74 ms of CPU, more than a second with a burst of new processes has left.
+const SEAL_CPU_PPM: u32 = 2_000;
 
 /// Records into the recording `options` names for its ticks, or until a stop is requested or,
 /// where it asks, the standard input ends.
@@ -295,7 +301,11 @@ fn run_start(
     };
     let builder = builder(path)?;
     let mut sealer = Sealer::prepare(&recording, run.clone(), builder, &now, &mut no_steps)
-        .map_err(start_error)?;
+        .map_err(start_error)?
+        .paced(Pace::new(
+            Box::new(SealClock::new(Arc::clone(&run.shared))),
+            SEAL_CPU_PPM,
+        ));
     let mut unsaved_told = false;
     sealer_reported(&mut sealer, &mut unsaved_told);
     let start = AppenderStart {

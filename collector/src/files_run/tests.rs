@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use collector::clock::Timebase;
@@ -15,6 +16,8 @@ use recording_files::lifecycle::{Appender, AppenderStart, Recording, Run, Shared
 use recording_files::machine::code;
 use recording_files::open_file::{DecodedFile, OpenFileReader};
 use recording_files::second::SOURCE_DISKS;
+
+mod seal_clock;
 
 #[test]
 fn a_seal_pass_identifies_the_boot_by_its_session_uuid() {
@@ -707,6 +710,7 @@ struct AcquisitionRun {
     acquisition: super::Acquisition,
     collector: Collector,
     appender: Appender,
+    shared: Arc<Shared>,
     timebase: Timebase,
     recording: Recording,
     directory: ScratchDirectory,
@@ -725,6 +729,7 @@ impl AcquisitionRun {
             boot: super::reading(timebase).unwrap().boot,
             shared: Shared::new(),
         };
+        let shared = Arc::clone(&run.shared);
         let mut facts = vec![0; FACTS_BYTES_MAX];
         let facts_length = facts_encode_of(&collector, &mut facts);
         let start = AppenderStart {
@@ -743,6 +748,7 @@ impl AcquisitionRun {
             acquisition,
             collector,
             appender,
+            shared,
             timebase,
             recording,
             directory,
