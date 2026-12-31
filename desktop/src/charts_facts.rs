@@ -46,8 +46,8 @@ impl Mean {
     }
 }
 
-/// What line `line` of `panel` comes to on a plot `width` wide. A line drawn below zero reads as
-/// what it stands for, above it.
+/// What line `line` of `panel` comes to on a plot `width` wide. A line drawn below zero to stand
+/// apart from another reads above it, and only the battery's power is ever less than nothing.
 pub(crate) fn line_facts(panel: &Panel, line: usize, width: Pixels) -> LineFacts {
     let Some(clock) = panel_clock(panel) else {
         return LineFacts::default();
@@ -94,7 +94,7 @@ fn highest_stretch(stretches: &[Stretch]) -> Option<Highest> {
         .reduce(|high, next| if next.value > high.value { next } else { high })?;
     let std::ops::Range { start, end } = highest.seconds;
     Some(Highest {
-        value: highest.value.abs(),
+        value: highest.value,
         seconds: end - start,
         second: if end - start == 1 { start } else { end },
     })
@@ -288,7 +288,7 @@ fn line_readings(panel: &Panel, line: usize) -> impl Iterator<Item = LineReading
                 seconds,
                 // Two runs can both hold a second.
                 recorded: recorded.map_or(seconds, |recorded| recorded[index].min(seconds)),
-                value: value.map(f32::abs),
+                value: *value,
                 absent,
             })
         })

@@ -340,6 +340,11 @@ impl LiveDashboard {
         })
     }
 
+    /// What the Apps the chart of `part` draws among the others used of it together over the range.
+    pub(in super::super) fn flow_uncharted_ranged(&self, part: Part) -> f32 {
+        self.flow_apps_uncharted(part).map(|(_, used)| used).sum()
+    }
+
     /// The parts the module can split, the one it does chosen.
     fn flow_parts(&self, picked: Part, cx: &mut Context<Self>) -> Div {
         let parts = Part::ALL.into_iter().filter(|part| part.column().is_some());
@@ -540,6 +545,12 @@ impl LiveDashboard {
             self.flow_pick(part, cx);
         }
     }
+}
+
+/// What the Apps that used `apps` together leave of `all`. They can pass the whole, as the layers
+/// of a chart can.
+pub(crate) fn flow_no_app(all: f32, apps: f32) -> f32 {
+    (all - apps).max(0.0)
 }
 
 fn see_all(cx: &mut Context<LiveDashboard>) -> impl IntoElement {

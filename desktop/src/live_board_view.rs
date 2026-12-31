@@ -14,6 +14,7 @@ use serde_json::Value;
 
 use super::drawer_view::TILE_PLOT_WIDTH;
 use super::edit_view::REMOVE_ROOM;
+use super::simple_view::flow_view::flow_no_app;
 use super::simple_view::mini_width;
 use super::{ChartLook, chart_line_value, chart_marks};
 use crate::chart_axes::clock;
@@ -591,10 +592,10 @@ impl LiveDashboard {
         }
     }
 
-    /// What `line` of `panel` comes to over the range. The whole Mac and the Apps count what the
-    /// range cuts at its ends too, as Where it went and the list of Apps do, which the chart does
-    /// not draw.
-    fn board_average(&self, panel: &Panel, line: usize) -> Option<f32> {
+    /// What `line` of `panel` comes to over the range. The whole Mac, the Apps and what the Mac
+    /// used past them count what the range cuts at its ends too, as Where it went and the list of
+    /// Apps do, which the chart does not draw.
+    pub(crate) fn board_average(&self, panel: &Panel, line: usize) -> Option<f32> {
         let ranged = panel.lines.get(line)?.machine;
         let ranged = ranged.and_then(|(source, divisor)| {
             let ranged = self.files_board_line_range(source)?;
@@ -609,7 +610,31 @@ impl LiveDashboard {
         };
         ranged
             .or_else(|| self.board_app_ranged(&panel.id, line))
+            .or_else(|| self.board_rest_ranged(panel, line))
             .or_else(drawn)
+    }
+
+    /// What line `line` of the stack `panel` used over the range where it is of the Apps the chart
+    /// draws among the others or of no App, so the rows of its key add up to its heading. None
+    /// where the table does not tell the Apps of the part apart.
+    fn board_rest_ranged(&self, panel: &Panel, line: usize) -> Option<f32> {
+        let part = Part::ALL
+            .into_iter()
+            .find(|part| part.chart() == panel.id)?;
+        let others = panel.board.owners.count;
+        let (no_app, whole) = (others + 1, others + 2);
+        if panel.lines.len() != whole + 1 || ![others, no_app].contains(&line) {
+            return None;
+        }
+        let apps = self.flow_apps_ranged(part);
+        if apps.is_empty() {
+            return None;
+        }
+        if line == others {
+            return Some(self.flow_uncharted_ranged(part));
+        }
+        let all = self.board_average(panel, whole)?;
+        Some(flow_no_app(all, apps.into_values().sum()))
     }
 
     /// What the App of line `line` of the board's chart `id` used over the range, as the table says

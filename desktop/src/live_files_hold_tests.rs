@@ -546,7 +546,8 @@ fn a_stack_in_cut_spans_reads_each_layer_s_own_highest(cx: &mut TestAppContext) 
         let [app, wired, compressed, _] = table.as_slice() else {
             panic!("the four layers of the stack");
         };
-        assert_eq!(app.cells[2], "1.0");
+        // The mean of the 1, 1 and 5 GB of the three seconds, as the heading has it.
+        assert_eq!(app.cells[2], "2.3");
         assert_eq!(app.cells[3], "5.0");
         assert_eq!(app.cells[5], "1 of 1");
         assert_eq!(wired.place.unwrap().wall_second, first);

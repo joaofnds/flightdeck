@@ -181,7 +181,7 @@ impl LiveDashboard {
         let view = self.view_window();
         let mut inspector = ChartInspector {
             panel_id: panel.id.clone(),
-            summaries: chart_summaries(panel, view),
+            summaries: self.chart_inspector_summaries(panel, view),
             lines: Vec::new(),
             still: Still::default(),
             maximum_stops: (0..CHART_LINES_MAX)
@@ -209,15 +209,29 @@ impl LiveDashboard {
     /// Sums up the chart of the open table again, and closes a table whose chart the page has not
     /// any more.
     pub(crate) fn refresh_chart_inspector(&mut self) {
-        let view = self.view_window();
-        let Some(inspector) = &mut self.chart_inspector else {
+        let Some(mut inspector) = self.chart_inspector.take() else {
             return;
         };
 
         if let Some(panel) = chart_inspector_panel(&self.panels, &inspector.panel_id) {
-            inspector.summaries = chart_summaries(panel, view);
+            inspector.summaries = self.chart_inspector_summaries(panel, self.view_window());
         }
+        self.chart_inspector = Some(inspector);
         self.chart_inspector_arrange();
+    }
+
+    /// As `chart_summaries`, each line at the average the heading and the key of the chart give it,
+    /// which counts the seconds of the range the plot has no whole point for.
+    fn chart_inspector_summaries(
+        &self,
+        panel: &Panel,
+        view: Option<TimeWindow>,
+    ) -> Vec<SampleSummary> {
+        let mut summaries = chart_summaries(panel, view);
+        for (line, summary) in summaries.iter_mut().enumerate() {
+            summary.mean = self.board_average(panel, line).or(summary.mean);
+        }
+        summaries
     }
 
     /// Tells the open table whether the pointer is in use `among` its rows, which keeps them where

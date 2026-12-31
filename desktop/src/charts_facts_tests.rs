@@ -197,13 +197,16 @@ fn a_span_the_range_cuts_gives_no_stretch() {
 }
 
 #[test]
-fn a_line_drawn_below_zero_reads_as_what_it_stands_for() {
-    // Goal: the bytes a Mac sent are an amount, though the chart draws them downwards.
-    // Method: read a line of negative values.
-    let facts = line_facts(&chart(&[(0, Some(-2.0)), (1, Some(-6.0))]), 0, px(WIDE));
+fn the_power_a_battery_gives_stays_below_nothing_at_every_length_of_a_point() {
+    // Goal: the mean of a battery's power says whether it filled or drained, and says the same
+    // over a range whose points are seconds as over one whose points are the mean of a few.
+    // Method: drain a battery at 2 W, then at 6 W, on a plot that draws each second apart and on
+    // one that does not.
+    let panel = chart(&[(0, Some(-2.0)), (1, Some(-6.0))]);
 
-    assert_eq!(facts.mean, Some(4.0));
-    assert_eq!(facts.highest.map(|highest| highest.value), Some(6.0));
+    let means = [WIDE, NARROW].map(|width| line_facts(&panel, 0, px(width)).mean);
+
+    assert_eq!(means, [Some(-4.0); 2]);
 }
 
 #[test]

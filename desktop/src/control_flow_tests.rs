@@ -332,6 +332,67 @@ fn a_heading_over_a_range_counts_what_the_range_cuts_as_where_it_went_does() {
 }
 
 #[test]
+fn the_key_and_the_data_table_of_a_graph_add_up_to_its_heading_over_a_range() {
+    // Goal: the averages of a graph's key, of its Data table and of its heading are of the same
+    // seconds, those no point stands for with them.
+    // Method: have ten Apps and what no App did work only in the seconds at both ends of a range,
+    // and add up the rows of the key and of the table.
+    let mut pages = pages_with_work_at_the_ends("headless-key-ends");
+
+    let page = result(&mut pages, "page");
+    result(&mut pages, "table board-cpu");
+    let table = result(&mut pages, "page")["table"].clone();
+
+    let charts = page["board"]["charts"].as_array().unwrap();
+    let chart = charts.iter().find(|chart| chart["id"] == "board-cpu");
+    let chart = chart.unwrap();
+    let key = chart["lines"].as_array().unwrap().iter();
+    let key: Vec<_> = key.map(|line| line["reading"].as_str().unwrap()).collect();
+    let rows = table["rows"].as_array().unwrap().iter();
+    let rows: Vec<_> = rows.map(|row| row["cells"][1].as_str().unwrap()).collect();
+    // Half of three cores for 10 of 3,990 seconds, of which each App had a tenth of a core.
+    assert_eq!(chart["reading"], "0.13% on average");
+    let mut drawn = vec!["0.01%"; 6];
+    drawn.extend(["0.03%", "0.04%"]);
+    assert_eq!(key, drawn);
+    // The table gives the other four a row each, and leaves nothing for the rest of the Apps.
+    let mut listed = vec!["0.13%"];
+    listed.extend(["0.01%"; 10]);
+    listed.extend(["0%", "0.04%"]);
+    assert_eq!(rows, listed);
+}
+
+/// The page of every graph over a range that begins and ends within the ten seconds its graphs
+/// read. In five seconds at each end ten Apps used a tenth of one of three cores each, and
+/// something of no App half of another. Nothing ran between.
+fn pages_with_work_at_the_ends(name: &str) -> Pages {
+    let mut stated = String::from("cpus 1 2\nsecond 6000\n");
+    for second in 6_001..10_000 {
+        let works = (6_005..6_010).contains(&second) || (9_990..9_995).contains(&second);
+        writeln!(stated, "second {second}").unwrap();
+        for (cpu, busy) in [(0, 100), (1, 50), (2, 0)] {
+            stated.push_str(&cpu_stated(cpu, if works { busy } else { 0 }));
+        }
+        for app in 0..10 {
+            let used = if works { 100_000_000 } else { 0 };
+            writeln!(
+                stated,
+                "process {} app{app} /Applications/App{app}.app\nusage user_ns {used}",
+                100 + app
+            )
+            .unwrap();
+        }
+    }
+    let recording = recording_path(name);
+    recording_files::stated::write(&stated, &recording).unwrap();
+    let mut pages = Pages::open(&recording).unwrap();
+    result(&mut pages, "navigate everything");
+    result(&mut pages, "range 120");
+    result(&mut pages, "drag-range board-cpu 6005 9994");
+    pages
+}
+
+#[test]
 fn fans_fast_throughout_a_range_that_cuts_its_ends_were_fast_the_whole_time() {
     // Goal: the seconds the fans ran fast and those that read them are counted alike. Method: have
     // them fast in every second and pick a range whose ends no point of a graph stands for.

@@ -29,6 +29,7 @@ use crate::live_simple::{
 
 #[path = "live_simple_flow_view.rs"]
 pub(crate) mod flow_view;
+use flow_view::flow_no_app;
 
 /// The tallest a part stands in the list, past which its small chart gains nothing.
 const PART_HEIGHT_MAX: f32 = 168.0;
@@ -495,9 +496,8 @@ impl LiveDashboard {
         let [.., together, no_app, whole] = lines else {
             return;
         };
-        together.value = Some(self.flow_apps_uncharted(part).map(|(_, used)| used).sum());
-        // The Apps can pass the whole, as the layers of a chart can.
-        no_app.value = whole.value.map(|all| (all - apps).max(0.0));
+        together.value = Some(self.flow_uncharted_ranged(part));
+        no_app.value = whole.value.map(|all| flow_no_app(all, apps));
     }
 
     /// How wide the page's chart of `panel` draws its plot, which sets the seconds a point is the
