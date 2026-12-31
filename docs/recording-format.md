@@ -1085,9 +1085,10 @@ the limit leaves it, and an hour's file took 36 and 41 minutes (*measured* in th
 2026-12-31). A virtual Mac counts no cycles, and there the builder counts its CPU time
 (`collector/src/cost/full_speed.rs`).
 
-The builder never stops resting, whatever its hour holds, since the limit holds at any load. An hour
-whose build takes more than 7.2 s at full speed then takes more than an hour, so hours like it wait
-for their files for as long as the load lasts, and readers take them from their minute files.
+The builder never stops resting, whatever its hour holds, since a busy hour leaves the least room
+under the limit. An hour whose build takes more than 7.2 s at full speed then takes more than an
+hour, so hours like it wait for their files for as long as the load lasts, and readers take them
+from their minute files.
 
 **Seals go on while a build runs.** Each pass asks whether the builder has exited and puts its file
 in place where it has. It starts a build only once it has made its deletions, since a builder opens
