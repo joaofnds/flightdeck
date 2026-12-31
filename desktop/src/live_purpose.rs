@@ -91,7 +91,7 @@ impl Purpose {
 }
 
 /// The programs of macOS that belong to no App, by name.
-const MACOS: [(&str, &str); 164] = [
+const MACOS: [(&str, &str); 195] = [
     (
         "AMPDeviceDiscoveryAgent",
         "finds the iPhones and iPads you connect",
@@ -101,6 +101,8 @@ const MACOS: [(&str, &str); 164] = [
         "ANECompilerService",
         "prepares models for the chip's Neural Engine",
     ),
+    ("AppleCentauriAlpha", "runs the Wi-Fi chip"),
+    ("AppleCentauriBeta", "runs the Bluetooth chip"),
     ("AppleSpell", "checks your spelling as you type"),
     ("BTLEServer", "talks to small Bluetooth devices"),
     (
@@ -124,6 +126,12 @@ const MACOS: [(&str, &str); 164] = [
         "lets an iPhone be the Mac's camera",
     ),
     (
+        "CursorUIViewService",
+        "shows signs beside the text cursor, such as Caps Lock",
+    ),
+    ("IMDPersistenceAgent", "keeps the conversations of Messages"),
+    ("ImageIOXPCService", "opens pictures for other apps"),
+    (
         "MTLCompilerService",
         "prepares what apps draw for the graphics chip",
     ),
@@ -137,6 +145,7 @@ const MACOS: [(&str, &str); 164] = [
     ("SafariBookmarksSyncAgent", "syncs Safari's bookmarks"),
     ("ScreenTimeAgent", "keeps Screen Time's record and limits"),
     ("SidecarRelay", "lets an iPad be a second screen"),
+    ("SiriAUSP", "speaks with Siri's voices"),
     ("SubmitDiagInfo", "sends diagnostic reports to Apple"),
     (
         "TGOnDeviceInferenceProviderService",
@@ -152,6 +161,10 @@ const MACOS: [(&str, &str); 164] = [
         "VTEncoderXPCService",
         "encodes video, as in calls and screen recordings",
     ),
+    (
+        "WallpaperImageExtension",
+        "shows the picture on your desktop",
+    ),
     ("WindowServer", "draws every window"),
     (
         "WirelessRadioManagerd",
@@ -166,6 +179,10 @@ const MACOS: [(&str, &str); 164] = [
     ("airportd", "manages Wi-Fi"),
     ("akd", "signs you in to your Apple Account"),
     ("amfid", "checks a program's signature before it runs"),
+    (
+        "amsengagementd",
+        "brings the messages and offers of Apple's services",
+    ),
     ("analyticsd", "collects diagnostics and usage data"),
     ("aned", "runs models on the chip's Neural Engine"),
     ("apfsd", "looks after the disk's volumes"),
@@ -204,6 +221,17 @@ const MACOS: [(&str, &str); 164] = [
         "keeps the clocks of connected devices together",
     ),
     ("cloudd", "syncs what apps keep in iCloud"),
+    ("com.apple.AppleSunriseBluetooth", "runs the Bluetooth chip"),
+    ("com.apple.AppleSunriseWLAN", "runs the Wi-Fi chip"),
+    (
+        "com.apple.AppleUserHIDDrivers",
+        "runs the keyboard, the mouse and the trackpad",
+    ),
+    (
+        "com.apple.CodeSigningHelper",
+        "checks the signatures of running programs",
+    ),
+    ("com.apple.DriverKit-AppleBCMWLAN", "runs the Wi-Fi chip"),
     ("com.apple.Safari.History", "keeps Safari's history"),
     (
         "com.apple.Safari.SafeBrowsing.Service",
@@ -222,10 +250,22 @@ const MACOS: [(&str, &str); 164] = [
         "runs web pages in Safari and other apps",
     ),
     (
+        "com.apple.WebKit.WebContent.EnhancedSecurity",
+        "runs web pages with extra protection in Safari and other apps",
+    ),
+    (
         "com.apple.appkit.xpc.openAndSavePanelService",
         "shows the windows in which you open and save files",
     ),
     ("com.apple.geod", "gets maps and places for apps"),
+    (
+        "com.apple.photos.ImageConversionService",
+        "turns photos into a format other apps can open",
+    ),
+    (
+        "com.apple.quicklook.ThumbnailsAgent",
+        "makes the small pictures that stand for files",
+    ),
     ("configd", "keeps the network's and the Mac's settings"),
     ("contactsd", "gives apps your contacts"),
     ("containermanagerd", "keeps the files of each app apart"),
@@ -259,9 +299,14 @@ const MACOS: [(&str, &str); 164] = [
         "diagnosticd",
         "passes log messages on as programs write them",
     ),
+    (
+        "diagnostics_agent",
+        "collects diagnostics and usage data for Apple",
+    ),
     ("diskarbitrationd", "connects and ejects disks"),
     ("diskimages-helper", "opens disk images"),
     ("distnoted", "passes notices between programs"),
+    ("donotdisturbd", "runs Focus and Do Not Disturb"),
     (
         "duetexpertd",
         "makes suggestions, such as which app to open",
@@ -272,12 +317,21 @@ const MACOS: [(&str, &str); 164] = [
     ("fontd", "gives apps their fonts"),
     ("fseventsd", "tells programs when files change"),
     ("gamepolicyd", "makes room for the game you play"),
+    (
+        "generativeexperiencesd",
+        "sums up and writes text with Apple Intelligence",
+    ),
     ("hdiejectd", "ejects disk images"),
     ("hidd", "reads the keyboard, the mouse and the trackpad"),
     ("homed", "runs Home and its accessories"),
+    ("homeenergyd", "keeps track of your home's energy for Home"),
     ("hybridsearchd", "searches this Mac for its own features"),
     ("iconservicesagent", "makes the icons of files and apps"),
     ("imagent", "receives your messages"),
+    (
+        "intelligenceflowd",
+        "handles what apps ask of Apple Intelligence",
+    ),
     (
         "kernel_task",
         "runs the hardware and shares it among programs",
@@ -305,13 +359,19 @@ const MACOS: [(&str, &str); 164] = [
         "recognizes what is in your photos and videos",
     ),
     ("mediaremoted", "knows what is playing and pauses it"),
+    ("milod", "works out which part of a building the Mac is in"),
     ("mobileassetd", "downloads its extra parts, such as voices"),
     ("modelcatalogd", "keeps the models of Apple Intelligence"),
     ("modelmanagerd", "manages the models of Apple Intelligence"),
     ("nearbyd", "senses how near your other devices are"),
     ("nesessionmanager", "manages VPNs and network filters"),
     ("netbiosd", "finds Windows computers on the network"),
+    ("newsd", "gets the stories of News"),
     ("notifyd", "passes notices between programs"),
+    (
+        "nsattributedstringagent",
+        "turns web pages into text for other apps",
+    ),
     (
         "nsurlsessiond",
         "downloads and uploads for apps in the background",
@@ -342,10 +402,16 @@ const MACOS: [(&str, &str); 164] = [
     ),
     ("secd", "keeps your passwords and keys"),
     ("securityd", "keeps your passwords and keys"),
+    (
+        "sharedfilelistd",
+        "keeps the lists of recent files and of Finder's sidebar",
+    ),
     ("sharingd", "runs AirDrop and Handoff"),
     ("siriactionsd", "runs and syncs your shortcuts"),
+    ("siriinferenced", "works out what Siri may suggest"),
     ("socketfilterfw", "runs the firewall"),
     ("softwareupdated", "looks for updates and installs them"),
+    ("speechmaintenanced", "keeps speech recognition up to date"),
     ("spindump", "records what programs do when one hangs"),
     ("spotlightknowledged", "works for Spotlight's search"),
     (
@@ -353,15 +419,19 @@ const MACOS: [(&str, &str); 164] = [
         "works for Spotlight's search",
     ),
     ("storagekitd", "manages disks"),
+    ("studentd", "connects the Mac to a class in Classroom"),
     (
         "suggestd",
         "finds events and contacts in your mail and messages",
     ),
     ("symptomsd", "watches how well the network works"),
     ("syncdefaultsd", "syncs apps' settings through iCloud"),
+    ("sysextd", "manages the system extensions of your apps"),
     ("sysmond", "reads what programs use, for Activity Monitor"),
     ("syspolicyd", "checks new programs before they run"),
+    ("systemstats", "keeps records of power use"),
     ("tccd", "asks before an app uses your camera or your files"),
+    ("textunderstandingd", "works out what your documents say"),
     ("thermalmonitord", "watches the Mac's temperature"),
     ("timed", "sets the clock"),
     ("triald", "tries out settings for Apple"),
@@ -423,11 +493,16 @@ const MACOS_APPS: [(&str, &str); 22] = [
 ];
 
 /// The tools people build software with and run servers with, by name.
-const TOOLS: [(&str, &str); 103] = [
+const TOOLS: [(&str, &str); 107] = [
+    (
+        "Core Audio Driver (ARK.driver)",
+        "passes sound to the apps of Rogue Amoeba",
+    ),
     (
         "agent-browser-darwin-arm64",
         "drives a web browser for coding assistants",
     ),
+    ("arkaudiod", "captures sound for the apps of Rogue Amoeba"),
     (
         "bash",
         "runs the commands typed in a terminal and in scripts",
@@ -473,6 +548,7 @@ const TOOLS: [(&str, &str); 103] = [
         "fish",
         "runs the commands typed in a terminal and in scripts",
     ),
+    ("fly", "runs apps on Fly.io"),
     ("flyctl", "runs apps on Fly.io"),
     ("fzf", "picks from a list as you type"),
     ("gh", "works with GitHub"),
@@ -494,6 +570,10 @@ const TOOLS: [(&str, &str); 103] = [
     ("gopls", "helps editors with programs written in Go"),
     ("gpg-agent", "holds the keys that sign and encrypt"),
     ("grep", "looks for text in files"),
+    (
+        "io.tailscale.ipn.macsys.network-extension",
+        "carries the traffic of Tailscale's private network",
+    ),
     ("java", "runs programs written in Java"),
     ("jq", "picks data out of JSON"),
     ("just", "runs a project's commands"),
