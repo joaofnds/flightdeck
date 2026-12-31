@@ -35,6 +35,8 @@ mod condense;
 mod data;
 #[path = "live_board_edit_input_tests.rs"]
 mod edit;
+#[path = "live_files_edit_tests.rs"]
+mod files_edit;
 #[path = "live_simple_flow_started_tests.rs"]
 mod flow_started;
 #[path = "live_board_glance_tests.rs"]

@@ -1,10 +1,11 @@
 //! What the page shows between a press and the read that answers it.
 use std::time::Duration;
 
-use gpui::{Context, TestAppContext, px};
+use gpui::{Context, TestAppContext, px, size};
 
 use super::{Board, MORNING, held, table_names};
 use crate::live_dashboard::LiveDashboard;
+use crate::live_plot::Look;
 use crate::live_projection::{AppKeyed, Opened, TableList};
 use crate::live_simple::flow::FlowBy;
 use crate::live_simple::{Part, SIMPLE_ROUTE};
@@ -415,5 +416,33 @@ fn a_graph_that_is_to_follow_an_app_never_says_it_shows_the_whole_mac(cx: &mut T
 
     assert_eq!(meanwhile, [true, false]);
     assert_eq!(says(&mut board), [true, false]);
+    board.close();
+}
+
+#[gpui::test]
+fn a_plot_is_as_wide_as_its_readings_are_spread_for_while_an_app_is_singled_out(
+    cx: &mut TestAppContext,
+) {
+    // Goal: the readings of a graph are read and glide for the plot they are drawn in, which stays
+    // where the stack was while an App is singled out.
+    // Method: single Surge out in windows of three widths, and compare the plot the page is to draw
+    // of what the Apps used with the one it drew.
+    let mut board = Board::open(cx, "between-widths");
+    let surge = board.surge();
+    board.page.update(&mut board.context, |page, cx| {
+        page.board_single_out(&surge, cx);
+    });
+
+    for width in [1_100.0, 1_320.0, 1_710.0] {
+        (board.context).simulate_resize(size(px(width), px(900.0)));
+        board.context.run_until_parked();
+
+        let told = board.page.read_with(&board.context, |page, _| {
+            page.board_plot_widths()[&Look::Page.key("board-cpu")]
+        });
+        let drawn = board.context.debug_bounds("board-cpu-plot").unwrap();
+        let drawn = crate::charts::plot_bounds(drawn).size.width;
+        assert!((told - drawn).abs() < px(1.0), "{told} for {drawn}");
+    }
     board.close();
 }

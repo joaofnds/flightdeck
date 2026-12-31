@@ -287,7 +287,7 @@ impl LiveDashboard {
             let Module::Chart(id) = module else {
                 return None;
             };
-            let keyed = keyed(self.board_panel(id)?);
+            let keyed = self.board_keyed_frame(self.board_panel(id)?);
             let frame = frame(grid.bounds(*place).size, keyed, false);
             Some((Look::Page.key(id), frame.plot.size.width))
         });

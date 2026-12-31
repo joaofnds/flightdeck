@@ -7,7 +7,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use gpui::{Context, Window};
+use gpui::{Context, Pixels, Window};
 use num_traits::ToPrimitive;
 use recording_files::ReadError;
 use recording_files::level::{Level, level_for};
@@ -466,6 +466,20 @@ impl LiveDashboard {
         if let Some(chart) = &mut self.files_chart {
             chart.window.shown = Some(placed);
             chart.window.plot_points = chart.window.plot_points_of(&self.request.route);
+        }
+    }
+
+    /// The same for a page whose modules just changed their widths, as they do beside the graphs
+    /// an edit offers, at those the next frame draws. Read at the width of the last frame, a long
+    /// range would be read twice.
+    pub(crate) fn files_chart_relaid(&mut self) {
+        let widest = self.board_plot_widths().into_values().reduce(Pixels::max);
+        self.files_chart_unlaid();
+        let Some(chart) = &mut self.files_chart else {
+            return;
+        };
+        if let Some(points) = widest.and_then(|width| f32::from(width).round().to_u32()) {
+            chart.window.plot_drawn(&self.request.route, points.max(1));
         }
     }
 

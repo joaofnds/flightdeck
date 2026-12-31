@@ -182,6 +182,7 @@ impl LiveDashboard {
             notice: None,
             drawer: ScrollHandle::new(),
         }));
+        self.files_chart_relaid();
         cx.notify();
     }
 
@@ -194,6 +195,7 @@ impl LiveDashboard {
         if ending == Ending::Cancel {
             (self.board.dashboard.modules, self.board.kept) = edit.before;
         }
+        self.files_chart_relaid();
     }
 
     /// Puts back the module the pointer holds. False where it holds none.
