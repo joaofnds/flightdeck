@@ -91,14 +91,6 @@ impl LiveDashboard {
         true
     }
 
-    /// The App or the process of the layer `layer` of the graph `graph`, counted from the lowest,
-    /// none for a layer of several and in a graph that splits neither.
-    pub(crate) fn board_app_at(&self, graph: &str, layer: usize) -> Option<&AppKeyed> {
-        let split = self.board_graphs().split(graph);
-        split.filter(|split| split.by != By::Executable)?;
-        self.files_app_colors()?.board_app_at(graph, layer)
-    }
-
     #[cfg(feature = "automation")]
     pub(crate) fn board_singled_report(&self) -> serde_json::Value {
         let app = self.board_singled();

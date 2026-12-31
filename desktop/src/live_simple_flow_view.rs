@@ -1,6 +1,6 @@
 //! Where it went as it draws: a band from what the whole Mac used to each App, and from the App
 //! that used most to each of its programs.
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::ops::Range;
 
 use gpui::{
@@ -303,58 +303,23 @@ impl LiveDashboard {
         Some(named.key.clone())
     }
 
-    /// What each App used of `part` over the range, as the table says it: none where the table does
-    /// not list them. The chart draws no span its range cuts, so its own means leave out what an
-    /// App did at the ends.
-    pub(in super::super) fn flow_apps_ranged(&self, part: Part) -> BTreeMap<&AppKeyed, f32> {
-        let read = part.column().zip(self.files_board_apps_range());
-        let read = read.into_iter().flat_map(|(column, table)| {
-            let apps = table.apps.iter();
-            apps.filter_map(move |app| Some((&app.key, column.graphed(app)?.to_f32()?)))
-        });
-        read.collect()
-    }
-
     /// Each App the chart of `part` draws among the others and what it used of `part` over the time
     /// the module speaks of, none where the recording does not have the part by App.
     pub(in super::super) fn flow_apps_uncharted(
         &self,
         part: Part,
     ) -> impl Iterator<Item = (&str, f32)> {
-        self.flow_uncharted_of(part, self.flow_apps())
-    }
-
-    /// What the Apps the chart of `part` draws among the others used of it together over the range,
-    /// whatever second the module speaks of.
-    pub(in super::super) fn flow_uncharted_ranged(&self, part: Part) -> f32 {
-        let apps = self.flow_uncharted_of(part, self.files_board_apps_range());
-        apps.map(|(_, used)| used).sum()
-    }
-
-    /// The Apps `table` lists that the chart of `part` draws among the others, and what each used
-    /// of it there.
-    fn flow_uncharted_of<'a>(
-        &'a self,
-        part: Part,
-        table: Option<&'a BoardTable>,
-    ) -> impl Iterator<Item = (&'a str, f32)> {
-        let layers = self
-            .board_panel(part.chart())
-            .map_or(0, |panel| panel.lines.len());
-        let charted = (0..layers).filter_map(move |layer| self.board_app_at(part.chart(), layer));
-        let charted: Vec<&AppKeyed> = charted.collect();
-        let read = part.column().zip(table);
-        read.into_iter().flat_map(move |(column, table)| {
-            let charted = charted.clone();
-            let apps = table
-                .apps
-                .iter()
-                .filter(move |app| !charted.contains(&&app.key));
-            apps.filter_map(move |app| {
+        let layers = (0..).map_while(|layer| self.board_app_at(part.chart(), layer));
+        let charted: BTreeSet<&AppKeyed> = layers.collect();
+        let table = part.column().zip(self.flow_apps());
+        let apps = table
+            .into_iter()
+            .flat_map(|(column, table)| table.apps.iter().map(move |app| (column, app)));
+        apps.filter(move |(_, app)| !charted.contains(&app.key))
+            .filter_map(|(column, app)| {
                 let value = column.graphed(app)?.to_f32()?;
                 Some((app.name.as_str(), value))
             })
-        })
     }
 
     /// The parts the module can split, the one it does chosen.

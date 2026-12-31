@@ -712,6 +712,7 @@ impl Job {
         } else {
             rested
         };
+        chart.apps_used_add();
         let panels = if kept {
             self.panels_untaken
         } else {

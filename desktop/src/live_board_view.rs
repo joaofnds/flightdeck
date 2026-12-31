@@ -612,7 +612,7 @@ impl LiveDashboard {
             }
         };
         ranged
-            .or_else(|| self.board_app_ranged(&panel.id, line))
+            .or_else(|| self.files_board_apps_used(&panel.id)?.layer(line))
             .or_else(|| self.board_rest_ranged(panel, line))
             .or_else(drawn)
     }
@@ -621,33 +621,17 @@ impl LiveDashboard {
     /// draws among the others or of no App, so the rows of its key add up to its heading. None
     /// where the table does not tell the Apps of the part apart.
     fn board_rest_ranged(&self, panel: &Panel, line: usize) -> Option<f32> {
-        let part = Part::ALL
-            .into_iter()
-            .find(|part| part.chart() == panel.id)?;
         let others = panel.board.owners.count;
         let (no_app, whole) = (others + 1, others + 2);
         if panel.lines.len() != whole + 1 || ![others, no_app].contains(&line) {
             return None;
         }
-        let apps = self.flow_apps_ranged(part);
-        if apps.is_empty() {
-            return None;
-        }
+        let apps = self.files_board_apps_used(&panel.id)?;
         if line == others {
-            return Some(self.flow_uncharted_ranged(part));
+            return Some(apps.others);
         }
         let all = self.board_average(panel, whole)?;
-        Some(flow_no_app(all, apps.into_values().sum()))
-    }
-
-    /// What the App of line `line` of the board's chart `id` used over the range, as the table says
-    /// it, none where the line is of no single App or the table does not list it.
-    fn board_app_ranged(&self, id: &str, line: usize) -> Option<f32> {
-        let part = Part::ALL.into_iter().find(|part| part.chart() == id)?;
-        let app = self.board_app_at(id, line)?;
-        let mut apps = self.files_board_apps_range()?.apps.iter();
-        let listed = apps.find(|listed| listed.key == *app)?;
-        part.column()?.graphed(listed)?.to_f32()
+        Some(flow_no_app(all, apps.all))
     }
 
     /// Whether `line` of `panel` has no reading where `board_value` looks because the process it

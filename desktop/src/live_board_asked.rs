@@ -120,10 +120,10 @@ impl LiveDashboard {
     ) -> Option<AskedText> {
         let value = |line| self.board_value(panel, line, index);
         let (asked, installed) = match keyed(panel) {
-            Keyed::Stacked(_) => (
-                Self::board_asked_past(panel, value)?,
-                self.board_passed(panel)?,
-            ),
+            Keyed::Stacked(_) => {
+                let installed = self.board_passed(panel)?;
+                (Self::board_asked_past(panel, value)?, installed)
+            }
             Keyed::Singled => {
                 let installed = panel.board.installed?;
                 (

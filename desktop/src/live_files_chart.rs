@@ -48,6 +48,7 @@ use board_owners::BoardOwners;
 use board_processes::{BoardProcesses, ProcessesUnlisted};
 use board_programs::{BoardPrograms, ProgramsAsked};
 use board_rest::BoardRest;
+pub(crate) use board_used::AppsUsed;
 pub(super) use inspection::ProcessReads;
 pub(crate) use inspection::Wanted;
 use pending::{PageControls, Pending};
@@ -133,6 +134,8 @@ mod board_rest;
 #[cfg(test)]
 #[path = "live_board_rest_tests.rs"]
 mod board_rest_tests;
+#[path = "live_board_used.rs"]
+mod board_used;
 #[cfg(test)]
 #[path = "live_files_everything_tests.rs"]
 mod everything_tests;
@@ -1518,6 +1521,8 @@ pub(super) struct Page {
     summary: Option<Value>,
     /// The Apps a board lists.
     board: BoardTables,
+    /// What they used of each part over the range, by the graph of the part.
+    apps_used: BTreeMap<&'static str, AppsUsed>,
     /// What the page splits further than into Apps, none on a page that splits nothing.
     programs_asked: Option<ProgramsAsked>,
     /// The App that led under each measure when the Apps were last ranked, which the next page the
@@ -1753,6 +1758,7 @@ impl Page {
             seconds: Points::new(&readout_lines()),
             summary: None,
             board: BoardTables::default(),
+            apps_used: BTreeMap::new(),
             programs_asked: None,
             led: BTreeMap::new(),
             table_listed: TableListed::default(),

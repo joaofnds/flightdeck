@@ -19,7 +19,7 @@ use crate::live_board_ids as id;
 use crate::live_chart_view::board_view::keyed;
 use crate::live_chart_view::lasting_view::dot;
 use crate::live_controls::whole_parts;
-use crate::live_dashboard::{LiveDashboard, STRIP_HEIGHT};
+use crate::live_dashboard::{AppsUsed, LiveDashboard, STRIP_HEIGHT};
 use crate::live_plot::{Look, Shown};
 use crate::live_projection::AppKeyed;
 use crate::live_purpose::purpose;
@@ -447,8 +447,8 @@ impl LiveDashboard {
         let width = self.simple_plot_width(panel);
         let held = self.files_board_held().filter(|_| when.second);
         let part = Part::ALL.into_iter().find(|part| part.chart() == panel.id);
-        let ranged = part.filter(|_| !when.second);
-        let ranged = ranged.map(|part| self.flow_apps_ranged(part));
+        let used = part.filter(|_| !when.second);
+        let used = used.and_then(|part| self.files_board_apps_used(part.chart()));
         let mut lines: Vec<Heard> = (0..panel.lines.len())
             .map(|line| {
                 let facts = if when.second {
@@ -462,12 +462,7 @@ impl LiveDashboard {
                     None if when.second => {
                         chart_line_value(panel.reached(), line, index).map(f32::abs)
                     }
-                    None => {
-                        let app = self.board_app_at(&panel.id, line);
-                        let listed = ranged.as_ref().zip(app);
-                        let listed = listed.and_then(|(apps, app)| apps.get(app).copied());
-                        listed.or(facts.mean)
-                    }
+                    None => used.and_then(|used| used.layer(line)).or(facts.mean),
                 };
                 Heard {
                     name: panel.lines[line].name.clone(),
@@ -478,8 +473,8 @@ impl LiveDashboard {
             })
             .collect();
         if let Some(part) = part {
-            if let Some(apps) = ranged.filter(|apps| !apps.is_empty()) {
-                self.simple_rest_ranged(part, &mut lines, apps.into_values().sum());
+            if let Some(used) = used {
+                simple_rest_ranged(&mut lines, used);
             }
             live_simple::others_named(&mut lines, self.flow_apps_uncharted(part));
         }
@@ -499,16 +494,6 @@ impl LiveDashboard {
             })
         });
         ranged.unwrap_or(facts)
-    }
-
-    /// Gives what `lines`, those of the chart of `part`, stack over their Apps the means of the
-    /// range that the Apps have, which used `apps` together.
-    fn simple_rest_ranged(&self, part: Part, lines: &mut [Heard], apps: f32) {
-        let [.., together, no_app, whole] = lines else {
-            return;
-        };
-        together.value = Some(self.flow_uncharted_ranged(part));
-        no_app.value = whole.value.map(|all| flow_no_app(all, apps));
     }
 
     /// How wide the page's chart of `panel` draws its plot, which sets the seconds a point is the
@@ -602,6 +587,16 @@ impl LiveDashboard {
             "parts": parts,
         })
     }
+}
+
+/// Gives what `lines`, those of a chart by App, stack over their Apps the means of the range that
+/// the Apps have, which used `apps`.
+fn simple_rest_ranged(lines: &mut [Heard], apps: &AppsUsed) {
+    let [.., together, no_app, whole] = lines else {
+        return;
+    };
+    together.value = Some(apps.others);
+    no_app.value = whole.value.map(|all| flow_no_app(all, apps.all));
 }
 
 /// The largest size at which `headline` fits a line of `room`, none where it needs a second line.
