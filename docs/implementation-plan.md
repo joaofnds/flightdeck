@@ -181,7 +181,21 @@ On a [populated day with four visible App histories](https://github.com/joaofnds
 
 The [hourly reader](https://github.com/joaofnds/boards/issues/463#issuecomment-7805290561) keeps each App’s minute summary in 48 bytes and adds at most 48 bytes for counts and withheld time. Even if every reading carries losses, the retained row data stays below the former 108 bytes per summary and point index. On the M5 Pro, all 2,765,804 summaries matched. Median reader peak fell from 359.5 to 180.7 MiB and the first read from 304 to 238 ms. Cached reads including ranking and series preparation took 6.08 and 6.28 ms respectively.
 
-The desktop still exceeded both memory limits. It occupied 328 MiB on return to Overview before the App histories came into view, 590 MiB with them visible and 621 MiB after returning to 15 minutes. Its lifetime peak through shutdown was 623 MiB. Keep the desktop check open.
+The desktop now stays within its limit over 15 minutes and still passes it over a day. On 2026-12-31 a release build of `97788fed` went through one tour in a single process on an M5 Pro, with the window shown at 1,320 × 900 points over a copy of a five-day recording that went on growing. It turned to each of the seven pages at each range. `footprint` gave the current footprint after each step and the kernel's lifetime peak so far.
+
+| Step | Now | Lifetime peak |
+| --- | --- | --- |
+| Launch at 15 minutes | 175 MiB | 282 MiB |
+| 15 minutes, every page | 307 MiB | 405 MiB |
+| An hour, every page | 336 MiB | 424 MiB |
+| 4 hours, every page | 368 MiB | 424 MiB |
+| A day of averages, every page | 412 MiB | 476 MiB |
+| A day, a held second and back to Live | 415 MiB | 476 MiB |
+| A day of the highest seconds, every page | 392 MiB | 515 MiB |
+| Five days of the highest seconds, every page | 405 MiB | 515 MiB |
+| 15 minutes again | 437 MiB | 515 MiB |
+
+The same tour on `bf63d675` peaked at 1,010 MiB. Keep the desktop check open.
 
 In a separate 15-minute comparison on `9361fa05`, Live and saved history both exceeded the former 256 MiB limit by the time Overview was visible. The test used 1,000 generated processes and a private recorder. Limiting decoding to four workers slowed page changes and still exceeded that limit by at least 89 MiB. Keep the default worker count.
 
