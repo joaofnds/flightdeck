@@ -343,7 +343,7 @@ impl LiveDashboard {
                 .h(px(LINE))
                 .line_height(px(LINE))
                 .text_color(rgb(ink::LABEL))
-                .child("Flightdeck does not record which app it was for");
+                .child("Flightdeck doesn't record which app it was for yet");
         }
         let (shown, name_max) = repeats_key_fit(&leaders, room);
         let others: usize = leaders[shown..].iter().map(|(_, count)| count).sum();
