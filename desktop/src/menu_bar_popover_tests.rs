@@ -73,7 +73,9 @@ fn a_mean_of_fewer_minutes_than_it_shows_says_of_how_many() {
 fn a_mean_of_all_the_minutes_but_a_few_seconds_is_one_of_all_of_them() {
     // Goal: a recorder that started again moments ago, or that keeps starting again, never has
     // the popover claim five minutes nobody read. Method: word the means of five minutes that miss
-    // ten seconds, of their first one alone, and of two seconds in every twenty.
+    // ten seconds, of their first one alone, of two seconds in every twenty, of the last hundred,
+    // of the last two hundred but for eighty, and of five that miss thirty seconds at their start
+    // and as many later.
     let begins = NEWEST + 1 - SPAN_SECONDS;
     let of = |read: &dyn Fn(u64) -> bool| {
         let seconds = (begins..=NEWEST).filter(|second| read(second - begins));
@@ -86,6 +88,18 @@ fn a_mean_of_all_the_minutes_but_a_few_seconds_is_one_of_all_of_them() {
     );
     assert_eq!(of(&|place| place < 60), "Average of 1 minute");
     assert_eq!(of(&|place| place % 20 < 2), "Average of 30 seconds");
+    assert_eq!(
+        of(&|place| place >= 200),
+        format!("Average since {}", clock(begins + 200, true))
+    );
+    assert_eq!(
+        of(&|place| place >= 100 && !(150..230).contains(&place)),
+        "Average of 2 minutes"
+    );
+    assert_eq!(
+        of(&|place| place >= 30 && !(100..130).contains(&place)),
+        "Average of 4 minutes"
+    );
 }
 
 #[test]

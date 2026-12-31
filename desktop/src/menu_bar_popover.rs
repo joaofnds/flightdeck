@@ -242,14 +242,15 @@ fn average_of(read: impl Iterator<Item = u64>, newest: u64) -> String {
         return String::new();
     };
     let count = read.map(|_| 1).sum::<u64>();
-    let missed = (newest + 1 - first).saturating_sub(count);
-    if missed > MISSED_SECONDS_MAX {
-        return format!("Average of {}", lasted(count));
+    if SPAN_SECONDS.saturating_sub(count) <= MISSED_SECONDS_MAX {
+        return format!("Average of {} minutes", SPAN_SECONDS / 60);
     }
-    if first > begins + MISSED_SECONDS_MAX {
+    let late = first - begins > MISSED_SECONDS_MAX;
+    let missed_since = (newest + 1 - first).saturating_sub(count);
+    if late && missed_since <= MISSED_SECONDS_MAX {
         return format!("Average since {}", clock(first, true));
     }
-    format!("Average of {} minutes", SPAN_SECONDS / 60)
+    format!("Average of {}", lasted(count))
 }
 
 /// Which reading of `panel.reached()` was taken in wall second `second`, the last where a recorder
