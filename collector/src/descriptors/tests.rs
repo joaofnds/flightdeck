@@ -1,5 +1,6 @@
 mod after_scan;
 pub(super) mod child;
+mod confirmed;
 mod early;
 mod overflow;
 mod quiet;

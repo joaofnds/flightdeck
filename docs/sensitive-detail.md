@@ -199,9 +199,13 @@ deletion. Restoring its permission file cannot restart the scan.
 
 The caller runs `observe` on the fresh sample, then `confirm` with the
 successful append position and the rows actually recorded. The scanner
-verifies each candidate's start time against macOS and checks ownership
-and creation before and after the read. It discards late results once a second
-has elapsed since sampling began. A hold uses the exact place and identity read
+verifies each new candidate's start time against macOS and checks ownership
+and creation before and after the read. A process the last scan confirmed is
+checked after the read alone. macOS gives no later process or program image the
+same identity, so one still there after the read held the PID all through it.
+Its owner can change meanwhile, which the check after the read finds. Rows read
+before a check that fails are wiped. The scanner discards late results
+once a second has elapsed since sampling began. A hold uses the exact place and identity read
 back by the [incident reader](../recording_files/src/read/incident.rs).
 The current report can explain a failed verification. A save can report
 that gap while publishing the other processes. The archive has no observation

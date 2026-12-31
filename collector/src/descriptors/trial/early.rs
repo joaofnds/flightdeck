@@ -61,9 +61,11 @@ impl Slot {
                 continue;
             }
 
-            // Only the start is immutable. Check ownership and creation on both
-            // sides of every scan, even for an already verified lifetime.
             let confirmed = observe_confirmed(&history.snapshots, &mut previous, &identity);
+            // macOS gives no later process or program image the same identity. One the last scan
+            // confirmed and the check after this scan finds again held the PID in between. That
+            // check reads the owner too, which can change while the identity stays.
+            let mut confirmed_before = confirmed.is_some();
             let mut check_start = matches!(scope, Scope::Eligible) && confirmed.is_none();
             let earlier = confirmed.and_then(|row| row.calls);
             // The exchange before this scan left the confirmed lists in this slot. A
@@ -90,6 +92,10 @@ impl Slot {
                 &[]
             };
             let row = history.scan(target(&identity), sampled, lists, standing, |process| {
+                if std::mem::take(&mut confirmed_before) {
+                    return Ok(());
+                }
+
                 verifier.verify(&process)?;
                 if std::mem::take(&mut check_start) {
                     observe_start(timebase, &process)?;
@@ -412,7 +418,7 @@ impl<const N: usize> PendingScans<N> {
 
     /// The scanner helper receives lifetimes only after a successful ordinary append.
     /// The encoder has already removed exits and conflicts. The native identity and
-    /// ownership checks still bracket every observation.
+    /// ownership checks still end every observation.
     #[cfg(feature = "process-history")]
     pub fn scan_appended(
         &mut self,

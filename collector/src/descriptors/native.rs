@@ -189,9 +189,15 @@ fn complete(bytes: i32, size: i32) -> Result<(), Failure> {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static VERIFIED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 // The recorder does not change credentials. Read its own IDs once per batch
 // and discard the batch if they changed. Always re-read both target IDs and
-// the creation identity on each side of the descriptor scan.
+// the creation identity after a descriptor scan, and before it too where no
+// earlier scan confirmed them.
 #[derive(PartialEq, Eq)]
 pub(super) struct Verifier {
     real: u32,
@@ -206,6 +212,8 @@ impl Verifier {
     }
 
     pub(super) fn verify(&self, identity: &ProcessIdentity) -> Result<(), Failure> {
+        #[cfg(test)]
+        VERIFIED.set(VERIFIED.get() + 1);
         let mut info = [0u8; size_of::<ProcBsdinfowithuniqid>()];
         let size = i32::try_from(info.len()).map_err(|_| Failure::Unreadable)?;
         // SAFETY: info is writable for size bytes. __error is thread-local.
