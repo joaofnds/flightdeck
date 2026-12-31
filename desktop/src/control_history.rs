@@ -24,6 +24,11 @@ mod retention;
 #[path = "control_history_withdrawal.rs"]
 mod withdrawal;
 
+// The two saves of an ended minute rest between their steps and end within the next minute's
+// first eight seconds. A trial that counts saves starts from a second past them, since one
+// still under way would count as the save of the trial's own minute.
+const EARLIER_SAVES_END: u64 = 12;
+
 struct Observed {
     first: u64,
     last: u64,
@@ -230,8 +235,8 @@ fn minute(pages: &mut Pages, session: &mut Session<'_>) -> Result<Minute, String
     let ready_ns = now_ns()?;
     advance(pages, 5)?;
     let mut first = session.latest()?;
-    for _ in 0..6 {
-        if (3..=41).contains(&(first % 60)) {
+    for _ in 0..9 {
+        if (EARLIER_SAVES_END..=41).contains(&(first % 60)) {
             break;
         }
         advance(pages, 4)?;

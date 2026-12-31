@@ -2,8 +2,8 @@
 //! recording another minute. Local socket paths belong to file history.
 use super::super::{Source, descriptors, trial_checked};
 use super::{
-    Pages, Recorded, Session, advance, choose, inspect_enable, minute_wait, open,
-    remaining_history, restart, success, trial_counts,
+    EARLIER_SAVES_END, Pages, Recorded, Session, advance, choose, inspect_enable, minute_wait,
+    open, remaining_history, restart, success, trial_counts,
 };
 use serde_json::{Value, json};
 
@@ -73,11 +73,10 @@ fn withdraw(session: &mut Session<'_>) -> Result<Withdrawal, String> {
 }
 
 fn withdraw_saved(pages: &mut Pages, session: &Session<'_>) -> Result<u64, String> {
-    // Avoid selecting a second while the two minute saves are in flight.
-    for _ in 0..3 {
+    for _ in 0..6 {
         advance(pages, 5)?;
         let saved = session.completed()?;
-        if (3..=54).contains(&(saved % 60)) {
+        if (EARLIER_SAVES_END..=54).contains(&(saved % 60)) {
             minute_wait(pages, session, saved, session.published()?)?;
             return Ok(saved);
         }
