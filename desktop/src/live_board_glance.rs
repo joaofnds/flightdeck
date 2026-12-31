@@ -63,11 +63,11 @@ impl FilesChart {
         &mut self,
         laid: Laid,
         seconds: Range<u64>,
-        apps: AppsRead,
+        mut apps: AppsRead,
     ) -> Result<bool, FilesError> {
         let from = self.seconds_kept_from;
         self.page.seconds_kept_from = from.filter(|from| seconds.start < *from);
-        self.draw_panels(&apps.drawn, laid, seconds)?;
+        self.draw_panels(&mut apps.drawn, laid, seconds)?;
         self.board.range = apps.tables.range;
         self.board.whole = apps.tables.whole;
         self.board.programs.range = apps.tables.programs.range;

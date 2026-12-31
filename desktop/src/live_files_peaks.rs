@@ -95,7 +95,7 @@ impl OwnersDrawn {
         name: &ReadingName,
     ) -> Result<(), ReadError> {
         assert_eq!(exact.level(), Level::Second);
-        for &(index, _) in &self.points {
+        for &index in &self.measures {
             let mut readings = vec![Readings::default(); self.rows()];
             let ranked = self.owners.ranked_of(exact, index, *name)?;
             let everyone = self.observe_tick(&ranked, name, &mut readings);
@@ -121,7 +121,7 @@ impl OwnersDrawn {
 
     /// Ask for only this chart's measures when the page read summaries.
     pub(crate) fn peak_request(&self, points: &Points) -> Option<Points> {
-        if points.level() == Level::Second || self.points.is_empty() {
+        if points.level() == Level::Second || self.measures.is_empty() {
             return None;
         }
 
@@ -131,13 +131,12 @@ impl OwnersDrawn {
 
     /// Points that ask for `lines` of the whole Mac and for the owners this chart draws.
     pub(crate) fn request(&self, lines: &[Line]) -> Points {
-        if self.points.is_empty() {
+        if self.measures.is_empty() {
             return Points::new(lines);
         }
 
-        let measures: Vec<_> = self.points.iter().map(|(measure, _)| *measure).collect();
         match &self.owners {
-            Owners::Apps => Points::with_apps(lines, &measures),
+            Owners::Apps => Points::with_apps(lines, &self.measures),
             Owners::Asked(question) => Points::new(lines).asking(question.clone()),
         }
     }
@@ -154,7 +153,7 @@ impl OwnersDrawn {
     ) -> Result<(), ReadError> {
         assert!(points.level() > Level::Second);
         let whole = files_whole_spans(points, view);
-        for &(index, _) in &self.points {
+        for &index in &self.measures {
             let asked = |seconds| (self.keys.as_slice(), seconds);
             let mut highs = self.owners.highs_in(points, index, asked(whole.clone()))?;
             for edge in edges {
@@ -198,17 +197,17 @@ impl OwnersDrawn {
         lookup: Option<&Points>,
         seconds: &Range<u64>,
     ) -> Result<(), ReadError> {
-        if self.points.is_empty() || panel.window.is_none() {
+        if self.measures.is_empty() || panel.window.is_none() {
             return Ok(());
         }
 
         let exact = lookup.unwrap_or(plotted);
         assert_eq!(exact.level(), Level::Second);
-        for (index, drawn) in &self.points {
+        for (place, index) in self.measures.iter().enumerate() {
             let looked_up = lookup
                 .map(|points| self.owners.points(points, *index, &self.keys))
                 .transpose()?;
-            let owners = looked_up.as_ref().unwrap_or(drawn);
+            let owners = looked_up.as_ref().unwrap_or_else(|| &self.points[place]);
             let key = measure(*index).name;
             let measure = *index;
             // Exact points are ordered by ReadingName, so a tie retains the first
@@ -292,8 +291,8 @@ impl OwnersDrawn {
     /// everyone read.
     pub(super) fn mac(&self) -> Option<(&Reading, Line)> {
         let total = self.specification.lines.last()?;
-        let owners = |(index, _): &(usize, OwnerPoints)| measure(*index).name == total.key;
-        (!self.points.iter().any(owners)).then(|| (total, total.file_line(&total.key)))
+        let owners = |index: &usize| measure(*index).name == total.key;
+        (!self.measures.iter().any(owners)).then(|| (total, total.file_line(&total.key)))
     }
 
     /// A wall second can repeat even within one run. Only that tick's

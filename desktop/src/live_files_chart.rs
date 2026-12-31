@@ -1920,8 +1920,8 @@ impl FilesChart {
         let finer = self.board_finer_read(&seconds, now_second, &apps.drawn)?;
         self.newest_alone_keep();
         let summary = Some(self.readouts());
-        let drawn = finer.as_ref().unwrap_or(&apps.drawn);
-        let panels_changed = self.draw_panels(drawn, laid, seconds)?;
+        let mut drawn = finer.unwrap_or(apps.drawn);
+        let panels_changed = self.draw_panels(&mut drawn, laid, seconds)?;
         let changed = panels_changed || self.board != apps.tables || self.summary != summary;
         self.summary = summary;
         self.board = apps.tables;
@@ -1963,7 +1963,7 @@ impl FilesChart {
     /// the page holds, since a plot draws again for a chart that is not the one it drew.
     fn draw_panels(
         &mut self,
-        apps: &[OwnersDrawn],
+        apps: &mut [OwnersDrawn],
         laid: Laid,
         seconds: std::ops::Range<u64>,
     ) -> Result<bool, FilesError> {

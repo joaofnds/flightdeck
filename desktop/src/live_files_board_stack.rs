@@ -98,15 +98,17 @@ pub(super) fn board_stack(
             split.question().is_none() && points.app_measures().contains(&split.measure)
         }
     };
-    let series = if read && visible && known.is_some() {
-        vec![(split.measure, source.points(points, split.measure, &keys)?)]
+    let (measures, series) = if read && visible && known.is_some() {
+        let series = source.points(points, split.measure, &keys)?;
+        (vec![split.measure], vec![series])
     } else {
-        Vec::new()
+        (Vec::new(), Vec::new())
     };
     let specification = stack_specification((graph, split, known), points, &order, colors);
     Ok(OwnersDrawn {
         owners,
         keys,
+        measures,
         points: series,
         specification,
     })

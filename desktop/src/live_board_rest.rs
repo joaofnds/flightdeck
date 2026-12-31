@@ -110,7 +110,7 @@ impl FilesChart {
             return Ok(chosen.map(|_| Arc::default()));
         };
 
-        let apps = self
+        let mut apps = self
             .app_colors
             .board_apps_beside(
                 &self.graphs,
@@ -123,7 +123,7 @@ impl FilesChart {
         let panels = page_panels(
             &self.graphs,
             &self.seconds,
-            &apps,
+            &mut apps,
             (&second, None),
             charts,
             None,

@@ -13,7 +13,7 @@ use crate::data::Panel;
 use crate::live_projection::files_projection::tests::{
     appender_start, files_value, recording_path, tick_at,
 };
-use crate::live_projection::page_panels;
+use crate::live_projection::{OwnersDrawn, page_panels};
 use crate::time_range::Range;
 
 /// A recording of ticks 0 to 5 of one run, a second apart from `MORNING`, tick 3 missed, of a
@@ -146,11 +146,11 @@ fn a_chart_by_app_cut_from_its_reach_is_the_chart_drawn_of_the_range_alone() {
     assert!(chart.reach_seconds.start < MORNING + 45);
     assert!(MORNING + 75 < chart.reach_seconds.end);
 
-    let apps = chart.read_board(&shown).unwrap().drawn;
+    let mut apps = chart.read_board(&shown).unwrap().drawn;
     let alone = page_panels(
         &chart.graphs,
         chart.graphed(),
-        &apps,
+        &mut apps,
         (&shown, None),
         chart.read_charts(),
         None,
@@ -167,6 +167,39 @@ fn a_chart_by_app_cut_from_its_reach_is_the_chart_drawn_of_the_range_alone() {
     }
     let surge = values(panel(&chart, "board-cpu"), "Surge");
     assert_eq!(surge[..3], [Some(0.0), Some(0.0), Some(25.0)]);
+}
+
+#[test]
+fn a_chart_by_app_drawn_over_spans_holds_no_table_of_its_apps() {
+    // Goal: a page of a long range never holds what the Apps of every chart read while it draws
+    // the next, and a chart of seconds keeps it for the table that lists the highest of each line.
+    // Method: draw two minutes as seconds and as a part of two hours, and look at what is left.
+    let path = recording_path("board-let-go");
+    let mut appender = appender_start(&Recording::open(&path).unwrap(), [1; 16]);
+    for tick in 0..120 {
+        append_tick(&mut appender, tick, true);
+    }
+    appender.close();
+    let mut chart = FilesChart::new(path);
+    let held = [120, 7_200].map(|span| {
+        let shown = MORNING..MORNING + span;
+        let laid = Laid::Held(TimeWindow {
+            first: shown.start,
+            span,
+        });
+        let now = wall_second(MORNING + 121);
+        chart.read(laid, now, &newest_chosen()).unwrap();
+        let mut apps = chart.read_board(&shown).unwrap().drawn;
+        assert!(apps.iter().any(OwnersDrawn::holds_points_test));
+
+        let charts = chart.read_charts();
+        let range = (&shown, None);
+        page_panels(&chart.graphs, &chart.points, &mut apps, range, charts, None).unwrap();
+
+        apps.iter().any(OwnersDrawn::holds_points_test)
+    });
+
+    assert_eq!(held, [true, false]);
 }
 
 #[test]

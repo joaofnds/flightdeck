@@ -279,11 +279,12 @@ fn readout_summary_put(summary: &mut Value, readout: &Readout, number: Value) {
 /// The charts of `graphs` over wall seconds `seconds`, the charts' range: the `shown` charts of
 /// `points`, which hold their lines as a read that ends with the range gave them, then its charts
 /// by owner `owners`, and the others with no reading, since they read none. Include the ticks in
-/// cut spans when finding the inspected chart's peaks.
+/// cut spans when finding the inspected chart's peaks. Where `points` are of spans, each of
+/// `owners` lets go of what it drew.
 pub fn page_panels(
     graphs: &Graphs,
     points: &Points,
-    owners: &[OwnersDrawn],
+    owners: &mut [OwnersDrawn],
     (seconds, reach): (&Range<u64>, Option<&Range<u64>>),
     shown: Shown<'_>,
     inspected: Option<(&str, &[Points], &Range<u64>)>,
@@ -296,8 +297,8 @@ pub fn page_panels(
     };
     let specifications = board_charts::board_specifications(graphs, mac);
 
-    let charts = |seconds, reached| {
-        let asked = (specifications.as_slice(), owners);
+    let mut charts = |seconds, reached| {
+        let asked = (specifications.as_slice(), &mut *owners);
         files_panels(asked, (points, seconds), shown, reached)
     };
     let reached = reach.map(|reach| charts(reach, None)).transpose()?;
@@ -424,7 +425,7 @@ struct Reached<'a> {
 /// or drags. The charts by owner are cut from `reached` where given, since adding up what every
 /// owner read takes most of the time a page's charts do.
 fn files_panels(
-    (specifications, owners): (&[super::Specification], &[OwnersDrawn]),
+    (specifications, owners): (&[super::Specification], &mut [OwnersDrawn]),
     (points, seconds): (&Points, &Range<u64>),
     shown: Shown<'_>,
     reached: Option<Reached<'_>>,
@@ -474,8 +475,13 @@ fn files_panels(
     let by_owner = if let Some(reached) = reached {
         files_panels_cut((owners, shown), &drawn, &coordinates, reached)?
     } else {
-        let by_owner = owners.iter();
-        let by_owner = by_owner.map(|owners| owners.panel(&domain, &drawn, &coordinates, shown));
+        let by_owner = owners.iter_mut().map(|owners| {
+            let panel = owners.panel(&domain, &drawn, &coordinates, shown);
+            if points.level() > Level::Second {
+                owners.points_let_go();
+            }
+            panel
+        });
         let mut by_owner = by_owner.collect::<Result<Vec<_>, _>>()?;
         process_unread_mark(owners, &mut by_owner);
         by_owner

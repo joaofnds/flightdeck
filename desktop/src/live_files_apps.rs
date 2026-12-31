@@ -104,9 +104,11 @@ pub struct OwnersDrawn {
     owners: Owners,
     /// Owner keys in channel order, shared by the trend and exact lookup.
     keys: Vec<(KeyKind, Vec<u8>)>,
-    /// Each measure's number in `recording_files::summary::measure` and its owners' points, none
-    /// where the read took no owner, as for a chart out of view.
-    points: Vec<(usize, OwnerPoints)>,
+    /// The number in `recording_files::summary::measure` of each measure it draws the owners by,
+    /// none where the read took no owner, as for a chart out of view.
+    measures: Vec<usize>,
+    /// What the owners read under each of `measures`, none once the chart let go of it.
+    points: Vec<OwnerPoints>,
 }
 
 /// The colors the board's charts share, so a change to one cannot take another's.
@@ -282,7 +284,7 @@ pub fn apps_questions(drawn: &[OwnersDrawn]) -> AppsQuestions {
         .iter()
         .filter(|chart| matches!(chart.owners, Owners::Apps));
     for chart in by_app {
-        for &(measure, _) in &chart.points {
+        for &measure in &chart.measures {
             apps.entry(measure).or_default().extend(&chart.keys);
         }
     }
@@ -355,7 +357,7 @@ pub(super) fn process_unread_mark(drawn: &[OwnersDrawn], panels: &mut [Panel]) {
 impl OwnersDrawn {
     /// Whether a read took the owners it draws.
     pub fn taken(&self) -> bool {
-        !self.points.is_empty()
+        !self.measures.is_empty()
     }
 
     /// The chart with its lines and no readings.
@@ -368,7 +370,7 @@ impl OwnersDrawn {
 
     /// Whether the chart draws readings among the `shown` ones.
     pub(super) fn draws(&self, shown: Shown<'_>) -> bool {
-        !self.points.is_empty() && shown.shows(&self.specification.id)
+        !self.measures.is_empty() && shown.shows(&self.specification.id)
     }
 
     /// The chart over `domain`, at the places `coordinates` give `drawn`, the points the page's
@@ -385,14 +387,14 @@ impl OwnersDrawn {
         }
 
         line_names_assert_apart(&self.specification.lines);
+        assert_eq!(self.points.len(), self.measures.len());
+        let places = self.points.iter();
+        let places = places.map(|points| owner_places(drawn, points));
         let observations = OwnerObservations {
             drawn,
+            measures: &self.measures,
             points: &self.points,
-            places: self
-                .points
-                .iter()
-                .map(|(_, points)| owner_places(drawn, points))
-                .collect(),
+            places: places.collect(),
         };
         let lines = &self.specification.lines;
         let stack = board::StackObservations::of(observations, lines, self.process_alone());
@@ -410,6 +412,18 @@ impl OwnersDrawn {
         }
         self.own_put(&mut panel);
         Ok(panel)
+    }
+
+    /// Lets go of what the owners read, up to 63 MB over the charts of a day, once the chart is
+    /// drawn over spans. Only a chart of seconds reads it again, for the table that lists the
+    /// highest of each line.
+    pub(super) fn points_let_go(&mut self) {
+        self.points = Vec::new();
+    }
+
+    #[cfg(test)]
+    pub fn holds_points_test(&self) -> bool {
+        !self.points.is_empty()
     }
 
     /// Whether the chart draws one process alone, which has a start and an end.
@@ -520,7 +534,9 @@ fn owner_places(drawn: &FilesPoints<'_>, points: &OwnerPoints) -> Vec<Option<usi
 /// second or span under each measure the chart draws.
 struct OwnerObservations<'drawn> {
     drawn: &'drawn FilesPoints<'drawn>,
-    points: &'drawn [(usize, OwnerPoints)],
+    measures: &'drawn [usize],
+    /// The owners' points under each of `measures`.
+    points: &'drawn [OwnerPoints],
     /// The place of each of `points` at each of the page's points, in the order of `points`.
     places: Vec<Vec<Option<usize>>>,
 }
@@ -549,13 +565,14 @@ impl OwnerObservations<'_> {
         self.points
             .iter()
             .zip(&self.places)
-            .all(|((_, points), places)| places[index].is_some_and(|place| points.reads(place)))
+            .all(|(points, places)| places[index].is_some_and(|place| points.reads(place)))
     }
 
     /// An owner point can combine ticks even at the finest level when the wall clock repeats.
     /// The whole Mac's line still reads the individual tick there.
     fn mark_combined(&self, panel: &mut Panel, readings: &[Reading]) {
-        for ((index, points), places) in self.points.iter().zip(&self.places) {
+        let owners = self.points.iter().zip(&self.places);
+        for (index, (points, places)) in self.measures.iter().zip(owners) {
             let key = measure(*index).name;
             let mut combined = None;
             for (index, place) in places.iter().enumerate() {
@@ -585,7 +602,7 @@ impl OwnerObservations<'_> {
     }
 
     fn source(&self, reading: &Reading) -> OwnerSource {
-        let mut measures = self.points.iter().map(|(index, _)| measure(*index).name);
+        let mut measures = self.measures.iter().map(|index| measure(*index).name);
         match measures.position(|measure| measure == reading.key) {
             Some(owners) => OwnerSource::Owners(owners, owner_line(reading)),
             None => OwnerSource::Page(self.drawn.source(reading)),
@@ -602,7 +619,7 @@ impl OwnerObservations<'_> {
         };
 
         // An owner's mean is finite and narrows as a line's value does.
-        let points = &self.points[owners].1;
+        let points = &self.points[owners];
         let value = points.value(place, line).and_then(|value| value.to_f32());
         (value, points.evidence(place, line))
     }
@@ -613,7 +630,7 @@ impl OwnerObservations<'_> {
         match source {
             OwnerSource::Page(line) => self.drawn.seconds_read(line, index),
             OwnerSource::Owners(owners, _) => {
-                self.places[owners][index].map_or(0, |place| self.points[owners].1.ticks(place))
+                self.places[owners][index].map_or(0, |place| self.points[owners].ticks(place))
             }
         }
     }

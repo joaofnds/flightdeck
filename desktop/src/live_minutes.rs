@@ -217,12 +217,12 @@ impl MinutesReader {
             room: self.asked.room,
             asked: &BoardAsked::default(),
         };
-        let drawn = self
+        let mut drawn = self
             .colors
             .board_apps(graphs, &self.points, leaders, Shown::Every)
             .map_err(MinutesError::Read)?;
         let range = (&shown, Some(seconds));
-        let panels = page_panels(graphs, &self.points, &drawn, range, Shown::Every, None)
+        let panels = page_panels(graphs, &self.points, &mut drawn, range, Shown::Every, None)
             .map_err(MinutesError::Draw)?;
         let mut panels: Vec<_> = panels.into_iter().map(Rc::unwrap_or_clone).collect();
         // They come with the graphs that split a reading last.
