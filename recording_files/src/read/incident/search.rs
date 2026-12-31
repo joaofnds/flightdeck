@@ -297,7 +297,7 @@ pub(super) mod tests {
     use super::{Group, KeyKind, Matches, Member, search};
     use crate::directory::tests::Scratch;
     use crate::lifecycle::harness::{Mac, Process, recording_path, second_at};
-    use crate::lifecycle::{Outcome, no_steps};
+    use crate::lifecycle::{Outcome, Step, no_steps};
     use crate::second::{EventKind, ExitNoticed, Second, SecondEvent};
 
     pub(super) const START: u64 = 1_796_119_260;
@@ -476,6 +476,31 @@ pub(super) mod tests {
             assert_eq!(found.members.len(), 1 + listed_after);
             assert_eq!(found.members[0].identity.pid, 1);
         }
+    }
+
+    #[test]
+    fn a_search_answers_while_a_seal_verifies_the_minute() {
+        // Goal: a seal that rests before it deletes the open file refuses no search meanwhile.
+        // Method: end the minute and search it as the seal has renamed its file into the day.
+        let scratch = Scratch::new("search-sealing");
+        let (path, mut mac, mut process) = one_tick(&scratch);
+        mac.wait(60);
+        let mut second = Second::new();
+        second_at(&mut second, &mac, 2, 1);
+        assert_eq!(process.append(&second), Outcome::Written);
+        let mut found = None;
+
+        let sealed = process.sealer.pass(&mac.reading(), &mut |step| {
+            if step == Step::MinuteRenamed {
+                found = Some(search(&path, START..START + 1, None, None, "1", || false));
+            }
+            Ok(())
+        });
+
+        sealed.unwrap();
+        let found = found.unwrap().unwrap().unwrap();
+        assert_eq!(found.members.len(), 1);
+        assert_eq!(found.members[0].identity.pid, 1);
     }
 
     #[test]

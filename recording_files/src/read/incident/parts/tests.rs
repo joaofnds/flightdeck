@@ -7,7 +7,7 @@ use crate::ReadError;
 use crate::directory::tests::Scratch;
 use crate::lifecycle::harness::{Mac, Process, SECOND_NS, recording_path, second_at};
 use crate::lifecycle::{Outcome, no_steps};
-use crate::names::open_name;
+use crate::names::{FileName, date_name, minute_name, name_parse, open_name};
 use crate::open_file::DecodedFile;
 use crate::read::apps_tests::MORNING;
 use crate::second::Second;
@@ -33,19 +33,41 @@ fn an_append_leaves_the_parts_listed_before_it_whole() {
 }
 
 #[test]
-fn the_same_part_in_both_listings_refuses_the_page() {
-    // Reproduce the instant a seal has renamed the minute but still holds the open part.
+fn a_part_in_both_listings_is_its_minute_alone() {
+    // Goal: what was read as a seal verified the minute stands once the open file is gone.
+    // Method: put the open file back beside its minute, as the seal leaves both after its rename.
     let mut trial = Trial::one_tick();
     let saved = fs::read(&trial.open).unwrap();
-    trial.append_after(60);
-    trial
-        .run
-        .sealer
-        .pass(&trial.mac.reading(), &mut no_steps)
-        .unwrap();
-    assert!(!trial.open.exists());
+    trial.seal();
 
     fs::write(&trial.open, saved).unwrap();
+    let both = trial.parts();
+    fs::remove_file(&trial.open).unwrap();
+
+    assert_eq!(trial.decode(&both), Ok(1));
+    assert_eq!(both, trial.parts());
+}
+
+#[test]
+fn two_minutes_of_one_part_refuse_the_page() {
+    // Copy a sealed minute under the stamp of a later second, as no seal does.
+    let mut trial = Trial::one_tick();
+    trial.seal();
+    let date = date_name(trial.seconds.start / 86_400);
+    let day = trial.path.join(date.as_str());
+    let minute = fs::read_dir(&day).unwrap().next().unwrap().unwrap();
+    let Ok(FileName::Minute {
+        wall_minute,
+        run,
+        part,
+        stamp,
+    }) = name_parse(date.as_str(), minute.file_name().to_str().unwrap())
+    else {
+        panic!("the day holds one minute");
+    };
+    let copy = minute_name(wall_minute, run, part, stamp + 1);
+    fs::copy(minute.path(), day.join(copy.as_str())).unwrap();
+
     let parts = Parts::read(&trial.path, &trial.seconds, None);
 
     assert_eq!(parts, Err(ReadError::Refused));
@@ -166,6 +188,14 @@ impl Trial {
         let mut second = Second::new();
         second_at(&mut second, &self.mac, 2, 1);
         assert_eq!(self.run.append(&second), Outcome::Written);
+    }
+
+    /// Ends the minute of the first tick and seals it.
+    fn seal(&mut self) {
+        self.append_after(60);
+        let sealed = self.run.sealer.pass(&self.mac.reading(), &mut no_steps);
+        sealed.unwrap();
+        assert!(!self.open.exists());
     }
 
     fn parts(&self) -> Parts {

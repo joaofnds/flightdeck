@@ -143,25 +143,31 @@ impl Parts {
             }
         }
 
-        // A run advances its part even when the wall clock goes back. Two copies of a
-        // part during a seal cannot safely supply separate pages of one incident.
-        parts
-            .files
-            .sort_unstable_by_key(|part| identity(&part.name));
-        if parts
-            .files
-            .windows(2)
-            .any(|pair| identity(&pair[0].name) == identity(&pair[1].name))
-        {
-            return Err(ReadError::Refused);
-        }
-
+        parts.read_one_copy()?;
         parts.read_overflow(&root, &mut listing)?;
         #[cfg(feature = "fixtures")]
         if path.ends_with("files") || super::history_trial(path) {
             parts.read_journal(&root, &mut listing, &plan)?;
         }
         Ok(parts)
+    }
+
+    /// Puts the parts in order and leaves one copy of each. A run advances its part even when the
+    /// wall clock goes back. A seal leaves a part in both listings while it verifies the minute,
+    /// which then supplies every page, since it stays once the seal ends. Any other two copies
+    /// cannot safely supply one incident.
+    fn read_one_copy(&mut self) -> Result<(), ReadError> {
+        self.files
+            .sort_unstable_by_key(|part| (identity(&part.name), part.is_open()));
+        self.files.dedup_by(|part, before| {
+            identity(&part.name) == identity(&before.name) && part.is_open() && !before.is_open()
+        });
+
+        let mut pairs = self.files.windows(2);
+        if pairs.any(|pair| identity(&pair[0].name) == identity(&pair[1].name)) {
+            return Err(ReadError::Refused);
+        }
+        Ok(())
     }
 
     pub(super) fn len(&self) -> usize {
@@ -267,7 +273,7 @@ impl Parts {
     ) -> Result<(), ReadError> {
         let file = self.checked_file(path, index)?;
         let part = &self.files[index];
-        if matches!(part.name, FileName::Open { .. }) {
+        if part.is_open() {
             // The seconds the collector appends from here on are not of the generation listed.
             let recovered = match part {
                 Part { page: Some(_), .. } => reader.open.read_journal(&file, decoded),
@@ -375,6 +381,10 @@ fn location(root: &Directory) -> Result<(u64, u64), ReadError> {
 }
 
 impl Part {
+    const fn is_open(&self) -> bool {
+        matches!(self.name, FileName::Open { .. })
+    }
+
     fn check(&self, file: &File) -> Result<(), ReadError> {
         if self.starts(&Version::read(file)?) {
             Ok(())
@@ -399,7 +409,7 @@ impl Part {
         if self.page.is_some() {
             return false;
         }
-        matches!(self.name, FileName::Open { .. })
+        self.is_open()
             && self.version.device == now.device
             && self.version.inode == now.inode
             && self.version.bytes < now.bytes

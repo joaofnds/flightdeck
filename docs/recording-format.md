@@ -1282,7 +1282,9 @@ version before it could delete the files of another magic and build them again.
 
 - **Order of listing.** A reader lists `open/` first and the day directories after. A seal renames
   the minute file into its day directory before it deletes the open file, so a minute is in at
-  least one of the two listings.
+  least one of the two listings. It is in both while the seal verifies the minute, which takes a
+  second or more where the seal rests, and every reader then takes the minute file, a process
+  search and a process card included.
 - **Concurrent replacement.** The reader checks the opened file against the inode listed
   with its name. If a day entry vanished or changed, it retries the listing up to three
   attempts. It commits one attempt per day, so a newly built hour cannot duplicate minutes
