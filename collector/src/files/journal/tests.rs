@@ -141,6 +141,22 @@ fn a_second_writer_cannot_remove_an_active_page() {
 }
 
 #[test]
+fn a_dropped_journal_frees_its_lock_while_a_copy_of_its_descriptor_stays_open() {
+    // Goal: a writer that ends frees the journal for the next one, even while a child process
+    // forked just before still holds what it inherited. Method: keep a copy of the locked
+    // descriptor, drop the writer and start another.
+    let recording = recording("journal-lock-copy");
+    let journal = start(&recording).unwrap();
+    let copy = journal.root.file().try_clone().unwrap();
+
+    drop(journal);
+    let reopened = start(&recording);
+
+    assert!(reopened.is_ok(), "{:?}", reopened.err());
+    drop(copy);
+}
+
+#[test]
 fn consecutive_creations_fit_in_one_disk_block_without_losing_identities() {
     // Cross the four-byte event number boundary in a full page of consecutive creations.
     let recording = recording("journal-creations");

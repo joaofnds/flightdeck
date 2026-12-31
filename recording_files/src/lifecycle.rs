@@ -132,13 +132,22 @@ pub struct Recording {
     _lock: RecordingLock,
 }
 
-/// A fork can keep a descriptor alive past the writer's last close.
-struct RecordingLock {
+/// A lock its owner frees when it drops it, not when the last copy of the descriptor closes, since
+/// a child forked just before holds one until it becomes its own program.
+pub struct RecordingLock {
     owner: u32,
     file: File,
 }
 
 impl RecordingLock {
+    /// Takes the exclusive lock of `directory`, and gives `WouldBlock` where another open of it
+    /// holds it.
+    pub fn directory(directory: &Directory) -> io::Result<Self> {
+        let file = directory.file().try_clone()?;
+        file.try_lock()?;
+        Ok(Self::new(file))
+    }
+
     fn new(file: File) -> Self {
         Self {
             owner: std::process::id(),

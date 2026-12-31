@@ -2,7 +2,7 @@
 //! even when the last write succeeds and the process dies before publication.
 use recording_files::bounds::{EVENT_PAGE_EVENTS, EVENT_PAGES_MAX, FACTS_BYTES_MAX};
 use recording_files::directory::{Directory, Listing, Synced};
-use recording_files::lifecycle::{AppendPosition, AppenderStart, Recording};
+use recording_files::lifecycle::{AppendPosition, AppenderStart, Recording, RecordingLock};
 use recording_files::names::{Name, WRITTEN_NAME_BYTES_MAX, open_name};
 use recording_files::open_file::{JournalPageWriter, OpenHeader, Programs};
 use recording_files::second::{Second, Tick};
@@ -22,6 +22,8 @@ pub(crate) struct Journal {
     facts: Box<[u8]>,
     retention_offset_ns: i64,
     pending: Option<Pending>,
+    /// The lock of `root`, freed last.
+    _lock: RecordingLock,
 }
 
 struct Pending {
@@ -78,7 +80,7 @@ impl Journal {
         require_private(&root)?;
         // A second handle on this same recording must not mistake an
         // active writer's pages for the remains of a crash.
-        root.file().try_lock()?;
+        let lock = RecordingLock::directory(&root)?;
         discard_unpublished(&root)?;
         Ok(Self {
             root,
@@ -86,6 +88,7 @@ impl Journal {
             facts: start.facts.into(),
             retention_offset_ns: start.retention_offset_ns,
             pending: None,
+            _lock: lock,
         })
     }
 
