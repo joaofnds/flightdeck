@@ -148,7 +148,7 @@ impl InputDriver {
         self.context.run_until_parked();
     }
 
-    fn settings_resource_request(&self) -> Request {
+    pub(super) fn settings_resource_request(&self) -> Request {
         self.view
             .read_with(&self.context, |dashboard, _| dashboard.request.clone())
     }

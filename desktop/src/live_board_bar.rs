@@ -5,8 +5,8 @@ use std::rc::Rc;
 use std::time::SystemTime;
 
 use gpui::{
-    Context, Div, IntoElement, MouseButton, ScrollHandle, SharedString, Stateful, canvas, div,
-    prelude::*, px, rgb,
+    Context, Div, IntoElement, MouseButton, ScrollHandle, SharedString, Stateful, Window, canvas,
+    div, prelude::*, px, rgb,
 };
 
 use crate::chart_axes::{TO_SECOND_MAX, TimeWindow, clock, other_day, span_text, stretch_text};
@@ -15,9 +15,8 @@ use crate::live_board::ink;
 use crate::live_board_table::BoardState;
 use crate::live_controls::{Ground, Lit};
 use crate::live_dashboard::{Ending, LiveDashboard, Move, STATUS_LIVE};
-use crate::live_dashboards::{DASHBOARDS, tab_place};
+use crate::live_dashboards::{pages, tab_place};
 use crate::live_icons::{Icon, icon};
-use crate::live_simple::SIMPLE_ROUTE;
 use crate::time_range::Range;
 
 pub(crate) const HEIGHT: f32 = 46.0;
@@ -72,8 +71,6 @@ impl LiveDashboard {
     }
 
     fn board_tabs_listed(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        let dashboards = DASHBOARDS.iter().map(|page| (page.title, page.route));
-        let pages = std::iter::once(("Simple", SIMPLE_ROUTE)).chain(dashboards);
         let padding = match self.viewport_size.width {
             _ if self.bar_close() => 5.0,
             width if width < px(CLOSE_WIDTH) => 6.0,
@@ -87,7 +84,7 @@ impl LiveDashboard {
             .track_scroll(&self.board.tabs)
             .flex()
             .gap(px(2.0))
-            .children(pages.map(|(label, route)| {
+            .children(pages().map(|(label, route)| {
                 let tab = tab(route, label).px(px(padding));
                 // Settings and the processes stand over a dashboard, whose tab then leads back.
                 if route == self.request.route && !self.settings.open {
@@ -118,6 +115,15 @@ impl LiveDashboard {
                     )
                     .on_click(cx.listener(move |page, _, _, cx| page.tab_turn_to(route, cx)))
             }))
+    }
+
+    /// Turns to the page `route` as its tab does, from the processes that lie over it too.
+    pub(crate) fn page_open(&mut self, route: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.inspecting_processes() && !self.settings.open && self.request.route == route {
+            self.process_back(window, cx);
+        } else {
+            self.tab_turn_to(route, cx);
+        }
     }
 
     /// Turns to the page `route`, which the click a press ends in finds shown.

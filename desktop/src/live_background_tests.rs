@@ -88,6 +88,42 @@ fn showing_after_the_window_closed_opens_a_live_window(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn settings_asked_for_after_the_window_closed_opens_it_there(cx: &mut TestAppContext) {
+    // Goal: Settings… in the menu, or its key in the popover, leads to Settings with no window
+    // open, instead of doing nothing.
+    // Method: close the live window, send the action as macOS's menu does, and read the window.
+    let mut harness = BackgroundHarness::setup(cx);
+    harness.show();
+    harness.close_windows();
+
+    harness.menu(&crate::application_menus::OpenSettings);
+
+    assert_eq!(1, harness.window_count());
+    assert!(harness.dashboard(|dashboard| dashboard.settings.open));
+    harness.teardown();
+}
+
+#[gpui::test]
+fn a_page_asked_for_after_the_window_closed_opens_on_it(cx: &mut TestAppContext) {
+    // Goal: a page picked in the View menu while the window is in the Dock or closed shows, instead
+    // of being turned off there.
+    // Method: close the live window on its first page, send another page's action as macOS's menu
+    // does, and read the page of the window.
+    let mut harness = BackgroundHarness::setup(cx);
+    harness.show();
+    harness.close_windows();
+
+    harness.menu(&crate::application_menus::OpenPage {
+        route: "memory-dashboard",
+    });
+
+    assert_eq!(1, harness.window_count());
+    let route = harness.dashboard(|dashboard| dashboard.request.route.clone());
+    assert_eq!("memory-dashboard", route);
+    harness.teardown();
+}
+
+#[gpui::test]
 fn showing_after_a_window_over_files_closed_draws_from_those_files_again(cx: &mut TestAppContext) {
     // Goal: reopening from the menu bar draws from the same recording.
     // Method: show and close the window of a launch over files, show it again, and read which
@@ -476,6 +512,12 @@ impl BackgroundHarness {
 
     fn show(&mut self) {
         self.cx.update(show);
+        self.cx.run_until_parked();
+    }
+
+    /// Picks the menu item that sends `action`.
+    fn menu(&mut self, action: &dyn gpui::Action) {
+        self.cx.update(|cx| cx.dispatch_action(action));
         self.cx.run_until_parked();
     }
 

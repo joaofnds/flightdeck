@@ -49,7 +49,7 @@ fn create_dashboard_with(
         dashboard
     });
 
-    crate::application_menus::install(entity.downgrade(), cx);
+    crate::application_menus::install(cx);
 
     entity
 }

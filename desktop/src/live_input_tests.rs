@@ -92,6 +92,8 @@ mod hold;
 mod hover;
 #[path = "live_loading_input_tests.rs"]
 mod loading;
+#[path = "live_menus_input_tests.rs"]
+mod menus;
 #[path = "live_plot_input_tests.rs"]
 mod plot;
 #[path = "live_process_history_input_tests.rs"]

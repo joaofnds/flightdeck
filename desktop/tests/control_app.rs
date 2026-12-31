@@ -250,7 +250,7 @@ usage user_ns 300000000
         // Goal: a check reaches what macOS hands the app, a pick in its menus and the keys a person
         // types, and hears of a pick or a key that nothing takes.
         // Method: type into the table's Find field with and without the keyboard there, then open
-        // Settings from the menu, and read the field and the menu's items.
+        // Settings and a page from the menus, and read the field.
         let app = App::start("type");
         app.ask("navigate everything");
         app.ask("wait");
@@ -260,15 +260,44 @@ usage user_ns 300000000
         app.ask("type Café 2");
         assert_eq!(app.ask("controls find an app")[0]["value"], "Café 2");
 
-        let items = app.ask("main-menu");
-        let mut items = items.as_array().unwrap().iter();
-        assert!(items.any(|item| item["title"] == "Quit Flightdeck"));
         app.ask("main-menu pick Settings…");
         assert_eq!(app.ask("state")["settings_open"], true);
+        app.ask("main-menu pick Memory");
+        assert_eq!(app.ask("page")["route"], "memory-dashboard");
         assert_eq!(
             app.refusal("main-menu pick Nothing"),
             "no menu has an item \"Nothing\"; main-menu lists them"
         );
+    }
+
+    #[test]
+    fn the_menus_offer_the_keys_every_mac_app_has() {
+        // Goal: Command-H hides the app and Command-M minimizes its window, as they do anywhere on
+        // the Mac, and no two items share a key.
+        // Method: read the menus macOS holds, with the modifiers of each key.
+        let app = App::start("menus");
+        app.ask("navigate everything");
+        app.ask("wait");
+
+        let items = app.ask("main-menu");
+        let items = items.as_array().unwrap();
+        let key = |title: &str| {
+            let item = items.iter().find(|item| item["title"] == title);
+            item.map(|item| item["key"].as_str().unwrap())
+        };
+
+        assert_eq!(key("Hide Flightdeck"), Some("cmd-h"));
+        assert_eq!(key("Hide Others"), Some("alt-cmd-h"));
+        assert_eq!(key("Minimize"), Some("cmd-m"));
+        assert_eq!(key("Close Window"), Some("cmd-w"));
+        assert_eq!(key("Quit Flightdeck"), Some("cmd-q"));
+        assert_eq!(key("About Flightdeck"), Some(""));
+        let keys = items.iter().map(|item| item["key"].as_str().unwrap());
+        let mut keys: Vec<_> = keys.filter(|key| !key.is_empty()).collect();
+        let count = keys.len();
+        keys.sort_unstable();
+        keys.dedup();
+        assert_eq!(keys.len(), count);
     }
 
     #[test]

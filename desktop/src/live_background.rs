@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 
-use gpui::{ActivationPolicy, App, Entity, Global, WindowHandle};
+use gpui::{ActivationPolicy, App, Context, Entity, Global, Window, WindowHandle};
 
 use super::popover;
 use crate::live_dashboard::LiveDashboard;
@@ -154,10 +154,34 @@ pub fn shown(cx: &mut App) -> Result<(), String> {
 /// Brings the live window forward as `show` does, and has it hold `second`.
 pub(super) fn show_second(second: u64, cx: &mut App) {
     show(cx);
-    let held = live_window(cx)
-        .map(|window| window.update(cx, |dashboard, _, cx| dashboard.show_second(second, cx)));
-    if let Some(Err(error)) = held {
-        eprintln!("Hold a second in the Flightdeck window: {error}");
+    act(|page, _, cx| page.show_second(second, cx), cx);
+}
+
+/// Brings the live window forward as `show` does, and has its page `act`. The window of a
+/// controlled app stays hidden, out of the way of whoever sits at the Mac.
+pub(crate) fn show_and(
+    act_there: impl FnOnce(&mut LiveDashboard, &mut Window, &mut Context<LiveDashboard>) + 'static,
+    cx: &mut App,
+) {
+    // A key sent to the window itself comes here inside an update of it, and GPUI takes no other
+    // until that one ends.
+    cx.defer(move |cx| {
+        if !controlled(cx) || live_window(cx).is_none() {
+            show(cx);
+        }
+        act(act_there, cx);
+    });
+}
+
+/// Has the page of the live window `act_there`, where there is a window.
+fn act(
+    act_there: impl FnOnce(&mut LiveDashboard, &mut Window, &mut Context<LiveDashboard>),
+    cx: &mut App,
+) {
+    let window = live_window(cx);
+    let acted = window.map(|window| window.update(cx, act_there));
+    if let Some(Err(error)) = acted {
+        eprintln!("Act in the Flightdeck window: {error}");
     }
 }
 

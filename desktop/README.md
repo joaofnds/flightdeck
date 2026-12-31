@@ -140,14 +140,15 @@ under a reader. `capture` and `film` see all of it. A plain `show` brings it bac
 
 `main-menu` lists the items of the menus at the top of the screen, with each one's key and whether
 macOS offers it, and `main-menu pick TITLE` picks one as a click does, window or no window. macOS
-turns Close Window off while the window is hidden. File > Open Recording puts macOS's Open panel on
-the screen. `open-panel` answers what the panel offers, null where there is none, and `open-panel
-cancel` leaves it. Its Open button runs in a process of macOS's that no app may press, so
-`open-recording` does what the app does after it. `reopen` tells the app what macOS does when a
-person clicks its icon or opens it again, and answers once the window shows. `full-screen on|off`
-takes the shown window there and back, and `zoom` does what a double click on its bar does.
-`show`, `reopen`, `full-screen` and the Open panel put something on the screen of whoever sits
-there, so leave them out of a check that does not need them.
+turns Close Window, Minimize and Zoom off while the window is hidden. File > Open Recording puts
+macOS's Open panel on the screen. `open-panel` answers what the panel offers, null where there is
+none, and `open-panel cancel` leaves it. Its Open button runs in a process of macOS's that no app
+may press, so `open-recording` does what the app does after it. `reopen` tells the app what macOS
+does when a person clicks its icon or opens it again, and answers once the window shows.
+`full-screen on|off` takes the shown window there and back, and `zoom` does what a double click on
+its bar does.
+`show`, `reopen`, `full-screen`, the Open panel and the menu's About and Hide Others change the
+screen of whoever sits there, so leave them out of a check that does not need them.
 
 `page` answers what the page shows as data, so reading a graph, the table or a card takes no
 screenshot: the range and the second the window shows, then the dashboard under `board`. Its
@@ -1142,7 +1143,9 @@ switching to its newest second. A failed open leaves the current recording, rang
 pin in place with a notice explaining why. A successful open keeps a duration such as
 Last 5 minutes. An interval dragged on the old recording resets to Last 15 minutes.
 Closing the window and opening it again returns to the live recording.
-Native menus support closing the window and quitting.
+The menus at the top of the screen hold what every Mac app has there, such as hiding the app and
+minimizing its window, with the usual keys. View lists the pages in the order of their tabs, and
+Command with a tab's place turns to its page.
 
 Rendering uses GPUI's Metal backend, canvas paths and a virtualized list of panel rows. A
 250 ms main-thread timer ticks the page and the recording process, with an 8 ms poll while the

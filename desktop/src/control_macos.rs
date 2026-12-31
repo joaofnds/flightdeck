@@ -3,13 +3,13 @@
 //! macOS itself would call, outside any GPUI update, since that updates the app.
 use std::cell::Cell;
 
-use gpui::{App, AsyncApp, Window};
+use gpui::{App, AsyncApp, Keystroke, Modifiers, Window};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSApplication, NSMenu, NSMenuItem, NSOpenPanel, NSWindowDidEnterFullScreenNotification,
-    NSWindowDidExitFullScreenNotification,
+    NSApplication, NSEventModifierFlags, NSMenu, NSMenuItem, NSOpenPanel,
+    NSWindowDidEnterFullScreenNotification, NSWindowDidExitFullScreenNotification,
 };
 use objc2_foundation::NSNotificationCenter;
 use serde_json::{Value, json};
@@ -83,11 +83,34 @@ fn menu_report(menu: &NSMenu) -> Value {
         json!({
             "menu": menu.title().to_string(),
             "title": item.title().to_string(),
-            "key": item.keyEquivalent().to_string(),
+            "key": menu_key(&item),
             "enabled": item.isEnabled(),
         })
     });
     items.collect()
+}
+
+/// The key of `item` with those held beside it, as the `key` command takes it. Empty where the item
+/// has none.
+fn menu_key(item: &NSMenuItem) -> String {
+    let key = item.keyEquivalent().to_string();
+    if key.is_empty() {
+        return key;
+    }
+
+    let held = item.keyEquivalentModifierMask();
+    let keystroke = Keystroke {
+        modifiers: Modifiers {
+            control: held.contains(NSEventModifierFlags::Control),
+            alt: held.contains(NSEventModifierFlags::Option),
+            shift: held.contains(NSEventModifierFlags::Shift),
+            platform: held.contains(NSEventModifierFlags::Command),
+            function: held.contains(NSEventModifierFlags::Function),
+        },
+        key,
+        ..Keystroke::default()
+    };
+    keystroke.unparse()
 }
 
 /// Picks the item `title`, as a click on it does.

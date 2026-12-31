@@ -893,9 +893,7 @@ impl LiveDashboard {
         div()
             .id("flightdeck-live")
             .track_focus(root_focus)
-            .on_action(|_: &crate::application_menus::CloseWindow, window, _| {
-                window.remove_window();
-            })
+            .map(|shell| crate::application_menus::window_actions(shell, cx))
             .tab_stop(false)
             .role(gpui::Role::Application)
             .accessibility_id("flightdeck.live")

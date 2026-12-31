@@ -134,6 +134,12 @@ impl Left {
     }
 }
 
+/// The title and the route of each page, in the order of the tabs.
+pub(crate) fn pages() -> impl Iterator<Item = (&'static str, &'static str)> {
+    let dashboards = DASHBOARDS.iter().map(|page| (page.title, page.route));
+    std::iter::once(("Simple", SIMPLE_ROUTE)).chain(dashboards)
+}
+
 /// Where the tab of the page `route` stands among the tabs.
 pub(crate) fn tab_place(route: &str) -> usize {
     // The tab of the Simple page stands before those of the dashboards.

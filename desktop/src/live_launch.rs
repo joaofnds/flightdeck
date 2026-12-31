@@ -30,6 +30,7 @@ mod preferences;
 #[path = "recording_process.rs"]
 mod recording_process;
 
+pub(crate) use background::show_and;
 #[cfg(feature = "automation")]
 pub(crate) use background::{live_window, menu_bar_controls, shown};
 #[cfg(feature = "automation")]
