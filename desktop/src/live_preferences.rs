@@ -369,10 +369,9 @@ impl Preferences {
     }
 
     fn remember_colors(&mut self, colors: &AppColors) {
-        let kept = colors.board_kept();
         // Sizes change with every reading, so the file takes them only as an App joins or leaves.
-        if self.app_colors != kept {
-            self.app_colors = kept;
+        if !colors.board_kept_is(&self.app_colors) {
+            self.app_colors = colors.board_kept();
             self.app_sizes = colors.board_kept_sizes();
         }
     }

@@ -148,6 +148,26 @@ fn an_app_has_its_color_again_in_the_next_run() {
 }
 
 #[test]
+fn the_file_has_the_colors_until_an_app_joins() {
+    // Goal: the window tells that nothing changed since it wrote the file, and that a newcomer did.
+    // Method: keep the colors of bundles and programs, one with a colon in its name, then draw one
+    // that sorts among them.
+    let colors = BoardColors::default();
+    let programs = ["node", "a:b"].map(|name| (KeyKind::Executable, name.into()));
+    let mut apps = [app("Safari"), app("Mail")].to_vec();
+    apps.extend(programs);
+    colors.apps.give(&[stack(&apps)]);
+    let kept = colors.kept();
+    let unchanged = colors.kept_is(&kept);
+
+    colors.apps.give(&[stack(&[app("Notes")])]);
+
+    assert_eq!(kept.len(), 4);
+    assert!(unchanged);
+    assert!(!colors.kept_is(&kept));
+}
+
+#[test]
 fn a_color_only_a_later_flightdeck_has_is_given_anew() {
     // Goal: going back to an older Flightdeck draws every App, each in one of its own colors.
     // Method: read a file with a kind of App, a color and a name this build does not know.

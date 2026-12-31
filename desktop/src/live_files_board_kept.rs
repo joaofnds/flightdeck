@@ -22,6 +22,19 @@ pub type ColorsKept = BTreeMap<String, String>;
 pub type SizesKept = BTreeMap<String, u8>;
 
 impl BoardColors {
+    /// Whether `kept` holds the colors as they are. The window asks at each tick, so this writes no
+    /// name to tell. The palette and the file have the Apps in the same order.
+    pub(in super::super) fn kept_is(&self, kept: &ColorsKept) -> bool {
+        let palette = self.apps.held();
+        let owned = palette.owned().take(OWNERS_MAX);
+        let owned = owned.filter_map(|(app, color, _)| Some((kept_parts(app)?, color)));
+        let kept = kept.iter().map(|(name, color)| {
+            let parts = name.split_once(':').unwrap_or(("", name));
+            (parts, color.as_str())
+        });
+        owned.eq(kept)
+    }
+
     pub(in super::super) fn kept(&self) -> ColorsKept {
         let palette = self.apps.held();
         let owned = palette.owned().take(OWNERS_MAX);
@@ -62,7 +75,13 @@ impl BoardColors {
 }
 
 /// How the file names `app`, none for one it does not keep.
-fn kept_name((kind, key): &AppKeyed) -> Option<String> {
+fn kept_name(app: &AppKeyed) -> Option<String> {
+    let (kind, name) = kept_parts(app)?;
+    Some(format!("{kind}:{name}"))
+}
+
+/// The word for the kind of `app` and its name, none for one the file does not keep.
+fn kept_parts((kind, key): &AppKeyed) -> Option<(&'static str, &str)> {
     let kind = match kind {
         KeyKind::Bundle => "bundle",
         KeyKind::Executable => "executable",
@@ -72,7 +91,7 @@ fn kept_name((kind, key): &AppKeyed) -> Option<String> {
     let Ok(name) = str::from_utf8(key) else {
         return None;
     };
-    (name.len() <= NAME_BYTES_MAX).then(|| format!("{kind}:{name}"))
+    (name.len() <= NAME_BYTES_MAX).then_some((kind, name))
 }
 
 /// The App the file names `name`, none where a later Flightdeck wrote a kind this one lacks.

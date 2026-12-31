@@ -119,6 +119,11 @@ pub struct AppColors {
 }
 
 impl AppColors {
+    /// Whether `kept` holds the colors the board's Apps have.
+    pub fn board_kept_is(&self, kept: &ColorsKept) -> bool {
+        self.board.kept_is(kept)
+    }
+
     /// The colors the board's Apps had first, for the next run to give them again.
     pub fn board_kept(&self) -> ColorsKept {
         self.board.kept()
