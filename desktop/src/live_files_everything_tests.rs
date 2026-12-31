@@ -85,7 +85,7 @@ fn panel<'a>(chart: &'a FilesChart, id: &str) -> &'a Panel {
 
 fn values(panel: &Panel, name: &str) -> Vec<Option<f32>> {
     let line = panel.lines.iter().find(|line| line.name == name);
-    line.unwrap().values.clone()
+    line.unwrap().values.to_vec()
 }
 
 #[test]

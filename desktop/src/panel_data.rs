@@ -3,6 +3,8 @@ use std::sync::Arc;
 
 use serde::Deserialize;
 
+use super::LineValues;
+
 pub const LIVE_SAMPLE_LIMIT: usize = 4096;
 
 fn tick_seconds() -> u64 {
@@ -165,7 +167,7 @@ pub struct Line {
     #[serde(skip)]
     pub legend_id: Option<String>,
     pub color: String,
-    pub values: Vec<Option<f32>>,
+    pub values: LineValues,
     pub stack: Option<bool>,
     pub negative: Option<bool>,
     pub fill: Option<f32>,
@@ -231,7 +233,7 @@ impl Line {
             name: self.name.clone(),
             legend_id: self.legend_id.clone(),
             color: self.color.clone(),
-            values: self.values[places.clone()].to_vec(),
+            values: self.values.cut(places),
             stack: self.stack,
             negative: self.negative,
             fill: self.fill,

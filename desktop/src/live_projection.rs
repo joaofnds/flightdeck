@@ -299,7 +299,7 @@ fn panel_lines<O: Observations + ?Sized>(specification: &Specification, points: 
             name: reading.name.clone().into_owned(),
             legend_id: None,
             color: reading.color.to_owned(),
-            values,
+            values: values.into(),
             stack: reading.stack,
             negative: Some(reading.negative),
             fill: reading.fill,
@@ -441,7 +441,7 @@ fn timeline_cells_fill(
     let cells = partial.iter().enumerate();
     let partial = cells.filter(|(_, partial)| **partial);
     line.partial = partial.map(|(cell, _)| narrow_mark(cell)).collect();
-    line.values = values;
+    line.values = values.into();
     line.extremes = Some(reaches);
 }
 

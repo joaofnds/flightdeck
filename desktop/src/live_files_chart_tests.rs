@@ -1651,7 +1651,7 @@ fn line_drawn(chart: &FilesChart, id: &str, name: &str) -> Vec<Option<f32>> {
     let Some(line) = panel.lines.iter().find(|line| line.name == name) else {
         unreachable!("chart {id} draws line {name}");
     };
-    line.values.clone()
+    line.values.to_vec()
 }
 
 #[test]

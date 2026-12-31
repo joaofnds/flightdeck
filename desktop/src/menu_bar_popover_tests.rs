@@ -192,7 +192,7 @@ fn a_sum_with_a_part_missing_is_not_known() {
     let read = read_apps("popover-sum");
     let mut network = Panel::clone(&read.rows[4]);
     let line = |values: &[Option<f32>]| crate::data::Line {
-        values: values.to_vec(),
+        values: values.to_vec().into(),
         ..network.lines[0].clone()
     };
     let lines = vec![line(&[Some(1.0), Some(2.0)]), line(&[Some(4.0), None])];

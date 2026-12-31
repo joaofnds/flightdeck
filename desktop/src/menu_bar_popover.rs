@@ -97,7 +97,7 @@ pub(crate) fn reader(recording: PathBuf, colors: AppColors) -> MinutesReader {
 fn whole_values(panel: &Panel) -> Vec<Option<f32>> {
     let mut lines = panel.lines.iter();
     let whole = lines.find(|line| line.stack == Some(false));
-    whole.map_or_else(Vec::new, |line| line.values.clone())
+    whole.map_or_else(Vec::new, |line| line.values.to_vec())
 }
 
 /// Has `panel` draw its lines as one, their sum, where there is room for no more.

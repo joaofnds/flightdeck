@@ -52,7 +52,7 @@ fn a_graph_draws_each_second_the_files_hold_and_breaks_at_a_restart() {
     let lines: Vec<_> = panel
         .lines
         .iter()
-        .map(|line| (line.name.as_str(), line.values.clone()))
+        .map(|line| (line.name.as_str(), line.values.to_vec()))
         .collect();
     assert_eq!(panel.id, "board-core-kinds");
     assert_eq!(
@@ -280,7 +280,7 @@ fn a_day_draws_a_point_for_each_minute_the_files_hold() {
     let lines: Vec<_> = panel
         .lines
         .iter()
-        .map(|line| (line.name.as_str(), line.values.clone()))
+        .map(|line| (line.name.as_str(), line.values.to_vec()))
         .collect();
     assert_eq!(points.ticks(0), 1);
     let minute = |busy| [None, Some(busy), Some(busy)].to_vec();

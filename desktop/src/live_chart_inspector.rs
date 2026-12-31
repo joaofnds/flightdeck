@@ -1191,7 +1191,7 @@ mod tests {
         let line = |name: &str, values: [Option<f32>; 2]| {
             let mut line = panel.lines[0].clone();
             line.name = name.into();
-            line.values = values.to_vec();
+            line.values = values.to_vec().into();
             line.partial.push(1);
             line
         };
@@ -1240,7 +1240,7 @@ mod tests {
         let line = |name: &str, value: f32| {
             let mut line = panel.lines[0].clone();
             line.name = name.into();
-            line.values = vec![Some(value); 2];
+            line.values = vec![Some(value); 2].into();
             line
         };
         let lines = vec![

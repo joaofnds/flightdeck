@@ -26,7 +26,7 @@ fn a_chart_changed_where_it_stands_gives_the_mean_of_what_it_shows_now() {
     let mut panel = chart([1.0, 3.0]);
     assert_eq!(means.mean(&panel, 0), Some(2.0));
 
-    Rc::make_mut(&mut panel).lines[0].values = vec![Some(5.0), Some(7.0)];
+    Rc::make_mut(&mut panel).lines[0].values = vec![Some(5.0), Some(7.0)].into();
 
     assert_eq!(means.mean(&panel, 0), Some(6.0));
 }
@@ -72,7 +72,7 @@ fn a_line_comes_to_what_its_chart_shows_at_the_width_asked_for() {
     for width in [wide, wide, narrow] {
         assert_eq!(means.facts(&panel, 0, width), at(width));
     }
-    Rc::make_mut(&mut panel).lines[0].values = vec![Some(5.0), Some(7.0)];
+    Rc::make_mut(&mut panel).lines[0].values = vec![Some(5.0), Some(7.0)].into();
 
     assert_eq!(means.facts(&panel, 0, narrow).mean, Some(6.0));
     assert_eq!(means.facts(&panel, 1, narrow), LineFacts::default());
