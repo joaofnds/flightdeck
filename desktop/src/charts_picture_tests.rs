@@ -175,15 +175,68 @@ fn a_thin_line_parts_each_app_from_the_next() {
     // than both colors where they meet and none a point away from there.
     let picture = draw_stack(&[(LOW.0, [Some(20.0); 60]), (MIDDLE.0, [Some(30.0); 60])]);
 
-    let red_and_green = |y| {
-        let [_, green, red, _] = picture.at(60, y);
-        u16::from(green) + u16::from(red)
-    };
+    let red_and_green = |y| red_and_green(&picture, 60, y);
     let plain = red_and_green(90);
     assert_eq!(red_and_green(65), plain);
     assert!((79..=80).any(|y| red_and_green(y) < plain - 0x20));
     assert_eq!(red_and_green(78), plain);
     assert_eq!(red_and_green(81), plain);
+}
+
+/// How much darker than the colors of two Apps the ink is where the lower one, which reads `lower`,
+/// meets one of 30 above it, at each point of the plot from one side to the other.
+fn stack_ink(lower: &[Option<f32>; 60]) -> Vec<u16> {
+    let picture = draw_stack(&[(LOW.0, *lower), (MIDDLE.0, [Some(30.0); 60])]);
+    // Both colors have as much red and green, so only a line has less.
+    let darkest = |x| (75..100).map(|y| red_and_green(&picture, x, y)).min();
+    (4..116)
+        .map(|x| 0x100 - darkest(x).unwrap().min(0x100))
+        .collect()
+}
+
+fn red_and_green(picture: &Pixels4, x: usize, y: usize) -> u16 {
+    let [_, green, red, _] = picture.at(x, y);
+    u16::from(green) + u16::from(red)
+}
+
+#[test]
+fn the_line_over_an_app_never_breaks_into_dashes() {
+    // Goal: an App that keeps close to one low reading has no line that comes and goes along it.
+    // Method: stack 30 on an App that reads two and a half and three and a half for fifteen seconds
+    // in turn, then on one of 20, and look for a line at every point, fainter along the first.
+    let low = std::array::from_fn(|second| Some(if second / 15 % 2 == 0 { 2.5 } else { 3.5 }));
+
+    let (low, tall) = (stack_ink(&low), stack_ink(&[Some(20.0); 60]));
+
+    assert!(low.iter().all(|ink| *ink > 0), "{low:?}");
+    assert!(low.iter().max() < tall.iter().min(), "{low:?} {tall:?}");
+}
+
+#[test]
+fn an_app_too_thin_for_a_line_takes_none_from_the_one_below() {
+    // Goal: the line over an App stays while Apps that do next to nothing stand on it. Method:
+    // stack an App of a half and then one of 30 on one of 20, and look for the line of the lowest.
+    let picture = draw_stack(&[
+        (LOW.0, [Some(20.0); 60]),
+        (MIDDLE.0, [Some(0.5); 60]),
+        (LOW.0, [Some(30.0); 60]),
+    ]);
+
+    assert!((79..=80).any(|y| red_and_green(&picture, 60, y) < 0x100 - 0x20));
+}
+
+#[test]
+fn no_line_stands_over_an_app_thinner_than_it_would_take() {
+    // Goal: a stack of many small Apps shows their colors, not lines. Method: stack 30 on an App
+    // that reads 20, then one and a half, then 20 again, and look for ink darker than both while
+    // it is thin.
+    let mut thins = [Some(20.0); 60];
+    thins[20..40].fill(Some(1.5));
+
+    let ink = stack_ink(&thins);
+
+    // The first stands four points along and a second takes two.
+    assert_eq!(ink[40..70], [0; 30]);
 }
 
 #[test]

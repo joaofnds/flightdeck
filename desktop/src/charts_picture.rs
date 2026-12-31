@@ -27,9 +27,12 @@ use super::kept::kept_until;
 use super::{CURVE_WIDTH_MIN, CurveLook, RunPoint, alpha, board, trace};
 use crate::chart_axes::{LABEL_LINE, TIME_LABEL_COLOR, TIME_LABEL_SIZE};
 
-/// The least height of a layer of a stack that a line parts from the next. Lines between thinner
-/// ones take more room than the layers do.
-const PARTED_HEIGHT_MIN: f32 = 3.0;
+/// The heights at which the line between a layer of a stack and the next grows stronger. Lines
+/// between thinner ones take more room than the layers do, and one that came whole at one height
+/// broke into dashes along a layer that stayed close to it.
+const PARTED_HEIGHTS: [f32; 4] = [2.0, 2.75, 3.5, 4.25];
+/// How opaque that line is where it reaches none of those heights, one of them and so on.
+const PARTED_OPACITIES: [f32; PARTED_HEIGHTS.len() + 1] = [0.0, 0.25, 0.5, 0.75, 1.0];
 /// The widest and tallest a picture gets, in pixels, which is Metal's own limit for a layer.
 const PICTURE_PIXELS_MAX: usize = 16_384;
 /// About how many pixels of a plot one thread draws. The largest graph of a window has some
@@ -418,8 +421,15 @@ struct Layer {
     outline: Vec<RunPoint>,
     /// The layer whose base it reaches down to.
     base: usize,
-    /// The points of its outline along which a line parts it from the layer above.
-    parted: Vec<Range<usize>>,
+    parted: Vec<Parted>,
+}
+
+/// A line that parts a layer of a stack from the one above it.
+struct Parted {
+    /// The points of the layer's outline it runs along.
+    points: Range<usize>,
+    /// How many of `PARTED_HEIGHTS` the layer reaches there.
+    strength: usize,
 }
 
 impl Curves {
@@ -463,14 +473,15 @@ impl Curves {
                 width: layer.look.width / 2.0,
                 ..layer.look
             };
-            for parted in &layer.parted {
-                stroke(context, half, within(&layer.outline[parted.clone()], view));
+            for line in &layer.parted {
+                let shown = within(&layer.outline[line.points.clone()], view);
+                stroke(context, half, PARTED_OPACITIES[line.strength], shown);
             }
         }
         for (look, outline) in &self.lines {
             let outline = within(outline, view);
             area(context, *look, outline, outline);
-            stroke(context, *look, outline);
+            stroke(context, *look, 1.0, outline);
         }
     }
 }
@@ -494,18 +505,14 @@ fn stack(layers: &[Drawn], bend: trace::Bend) -> Vec<Layer> {
         .iter()
         .map(|(look, points)| trace::outline(*look, points, bend))
         .collect();
-    let parted: Vec<_> = (0..layers.len())
-        .map(|index| stack_parted(&outlines[index], outlines.get(index + 1)))
-        .collect();
     let bases = stack_bases(&layers);
 
-    let shared = outlines.into_iter().zip(bases).zip(parted);
-    let stack = layers.iter().zip(shared);
-    let stack = stack.map(|((look, _), ((outline, base), parted))| Layer {
+    let stack = layers.iter().zip(outlines.into_iter().zip(bases));
+    let stack = stack.map(|((look, _), (outline, base))| Layer {
         look: *look,
+        parted: stack_parted(&outline),
         outline,
         base,
-        parted,
     });
     stack.collect()
 }
@@ -514,28 +521,32 @@ fn tall(point: &RunPoint) -> Pixels {
     point.bottom.y - point.top.y
 }
 
-/// The points of `outline` along which a line parts its layer from the one `above` it, where it has
-/// one: those along which both stand tall enough.
-fn stack_parted(outline: &[RunPoint], above: Option<&Vec<RunPoint>>) -> Vec<Range<usize>> {
-    let least = px(PARTED_HEIGHT_MIN);
-    // A layer that starts or stops beside this one has its points elsewhere.
-    let above = above.filter(|above| above.len() == outline.len());
-    let parted = |index: usize| {
-        let above = above.is_none_or(|above| tall(&above[index]) >= least);
-        above && tall(&outline[index]) >= least
-    };
-    let mut stretches = Vec::new();
-    let mut start = 0;
-    for index in 0..=outline.len() {
-        if index < outline.len() && parted(index) {
+/// The lines that part the layer of `outline` from what stands on it, each as strong as the layer
+/// is tall there.
+fn stack_parted(outline: &[RunPoint]) -> Vec<Parted> {
+    let strength = |index: usize| parted_strength(tall(&outline[index]));
+    let mut lines: Vec<Parted> = Vec::new();
+    for index in 1..outline.len() {
+        let strength = strength(index - 1).min(strength(index));
+        if strength == 0 {
             continue;
         }
-        if start < index {
-            stretches.push(start..index);
+        match lines.last_mut() {
+            Some(line) if line.points.end == index && line.strength == strength => {
+                line.points.end += 1;
+            }
+            _ => lines.push(Parted {
+                points: index - 1..index + 1,
+                strength,
+            }),
         }
-        start = index + 1;
     }
-    stretches
+    lines
+}
+
+/// How many of `PARTED_HEIGHTS` a layer as tall as `height` reaches.
+fn parted_strength(height: Pixels) -> usize {
+    PARTED_HEIGHTS.partition_point(|least| height >= px(*least))
 }
 
 /// The index of the layer whose base each of `layers` reaches down to. A layer with none under
@@ -575,8 +586,8 @@ fn area(context: &CGContext, look: CurveLook, outline: &[RunPoint], base: &[RunP
     CGContext::fill_path(Some(context));
 }
 
-fn stroke(context: &CGContext, look: CurveLook, outline: &[RunPoint]) {
-    let color = components(gpui::rgb(look.ink).into());
+fn stroke(context: &CGContext, look: CurveLook, opacity: f32, outline: &[RunPoint]) {
+    let color = components(alpha(look.ink, opacity).into());
     // SAFETY: The stroke's color space has three components, and an opacity follows them.
     unsafe { CGContext::set_stroke_color(Some(context), color.as_ptr()) };
     CGContext::set_line_width(Some(context), CGFloat::from(look.width));
