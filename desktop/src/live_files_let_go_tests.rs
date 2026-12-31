@@ -406,6 +406,33 @@ fn a_second_held_in_an_hour_let_go_shows_the_averages_of_its_ten(cx: &mut TestAp
 }
 
 #[gpui::test]
+fn a_few_seconds_let_go_are_pointed_at_over_the_ten_they_are_in(cx: &mut TestAppContext) {
+    // Goal: a zoom so short that the ten seconds drawn for it are mostly outside it still tells
+    // what they averaged under the pointer.
+    // Method: show five seconds of the minute let go while the recording goes on, point at one of
+    // them, and read what the table lists.
+    let mut page = Page::over(cx, "let-go-zoom", FIRST..NEXT_HOUR);
+    page.recording_goes_on();
+    (page.page).update(&mut page.context, |page, cx| {
+        page.show_seconds(FIRST + 20, 5, cx);
+    });
+    page.context.run_until_parked();
+
+    page.point_at("board-cpu", FIRST + 22);
+
+    let (second, span, used) = page.of(|page| {
+        let table = page.files_board_table().unwrap();
+        let used = table.apps.iter();
+        let used = used.map(|app| app.processor_percent.map(rounded));
+        (table.second, table.span.clone(), used.collect::<Vec<_>>())
+    });
+    assert_eq!(second, Some(FIRST + 22));
+    assert_eq!(span, Some(FIRST + 20..FIRST + 30));
+    assert_eq!(used, [Some(45.0)]);
+    page.close();
+}
+
+#[gpui::test]
 fn the_processes_of_an_hour_let_go_say_that_they_are_kept_for_a_day(cx: &mut TestAppContext) {
     // Goal: a list with no process says why, and one of part of a range says of which part.
     // Method: list the processes of the minute let go, of a second of it, and of both minutes.
