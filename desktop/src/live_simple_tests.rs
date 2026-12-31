@@ -303,8 +303,7 @@ mod by_app {
                          work used.",
                     ],
                     &[&format!(
-                        "The Mac averaged 90 W for one minute around {time}, its highest point on \
-                         the graph."
+                        "The graph peaks at 90 W for one minute around {time}."
                     )]
                 ]
             )
@@ -418,23 +417,19 @@ mod by_app {
 
         assert_eq!(
             highest_said(12.0, 60),
-            format!(
-                "It averaged 12% for one minute around {time}, its highest point on the graph."
-            )
+            format!("The graph peaks at 12% for one minute around {time}.")
         );
         assert_eq!(
             highest_said(12.0, 20),
-            format!(
-                "It averaged 12% for 20 seconds around {time}, its highest point on the graph."
-            )
+            format!("The graph peaks at 12% for 20 seconds around {time}.")
         );
         assert_eq!(highest_said(12.0, 1), format!("It reached 12% at {time}."));
     }
 
     #[test]
     fn a_highest_point_that_reads_as_the_average_is_left_out() {
-        // Goal: no sentence repeats the reading just given, as "41 GB on average. It averaged
-        // 41 GB for one minute" does. Method: a point that rounds to the average, then one
+        // Goal: no sentence repeats the reading just given, as "41 GB on average. The graph peaks
+        // at 41 GB for one minute" does. Method: a point that rounds to the average, then one
         // that does not, and the temperature, which leads with its highest.
         let lines = |value| {
             let mut lines = stack(&[("node", 6.0)], 0.0, 41.1);
@@ -469,7 +464,7 @@ mod by_app {
 
         let time = clock(second, false);
         assert!(
-            said.contains(&format!("around {time} on 29 Nov, its highest")),
+            said.ends_with(&format!("around {time} on 29 Nov.")),
             "{said}"
         );
     }
@@ -629,17 +624,11 @@ mod for_the_whole_mac {
 
         assert_eq!(
             peak(0.2, 1.4),
-            format!(
-                "Sending averaged 1.4 MB/s for one minute around {time}, its highest point on the \
-                 graph."
-            )
+            format!("The graph peaks at 1.4 MB/s sent for one minute around {time}.")
         );
         assert_eq!(
             peak(3.0, 1.4),
-            format!(
-                "Receiving averaged 3.0 MB/s for one minute around {time}, its highest point on \
-                 the graph."
-            )
+            format!("The graph peaks at 3.0 MB/s received for one minute around {time}.")
         );
     }
 
@@ -673,8 +662,7 @@ mod for_the_whole_mac {
                 "Graphics were 12% busy on average in the last 30 minutes",
                 &[
                     &[&format!(
-                        "The chip averaged 80% for one minute around {time}, its highest point on \
-                         the graph."
+                        "The graph peaks at 80% for one minute around {time}."
                     )],
                     NO_APP
                 ]

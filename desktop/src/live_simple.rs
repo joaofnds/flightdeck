@@ -562,13 +562,13 @@ fn network(readings: &Readings) -> Spoken {
     let mut first = Vec::new();
     first.extend(missed(readings, received));
     // The graph's tallest peak is the one a reader asks about, whichever way it went.
-    let peak = |line: &Heard| line.facts.highest.map_or(0.0, |highest| highest.value);
-    let (busier, subject) = if peak(sent) > peak(received) {
-        (sent, "Sending")
+    let highest = |line: &Heard| line.facts.highest.map_or(0.0, |highest| highest.value);
+    let (busier, words) = if highest(sent) > highest(received) {
+        (sent, ("Sending", " sent"))
     } else {
-        (received, "Receiving")
+        (received, ("Receiving", " received"))
     };
-    first.extend(highest_sentence((busier, Format::Rate), when, subject));
+    first.extend(peak_sentence((busier, Format::Rate), when, words));
     let mut lines = Vec::new();
     lines.extend((!first.is_empty()).then_some(first));
     lines.push(vec![
@@ -598,7 +598,7 @@ fn graphics(readings: &Readings) -> Spoken {
     first.extend(missed(readings, line));
     if value > 0.0 {
         let read = (line, Format::Percent);
-        first.extend(highest_sentence(read, when, "The chip"));
+        first.extend(peak_sentence(read, when, ("The chip", "")));
     }
     let mut lines = Vec::new();
     lines.extend((!first.is_empty()).then_some(first));
@@ -625,12 +625,21 @@ fn temperature(readings: &Readings) -> Spoken {
         .iter()
         .map(|(name, led)| format!("{name} did {} of the processor's work.", percent(*led)));
 
-    let hottest = highest((line, Format::Degrees), when, "The processor");
-    let (headline, mut first) = if let Some(hottest) = hottest {
-        let mean = highest_averages(line);
-        let told = mean.then(|| format!("That was {HIGHEST_POINT}."));
+    let (headline, mut first) = if let Some(hottest) = peak((line, Format::Degrees), when) {
+        let Peak {
+            value: heat, time, ..
+        } = hottest;
         let averaged = format!("It averaged {} {}.", degrees(value), when.words);
-        (hottest, told.into_iter().chain([averaged]).collect())
+        match hottest.lasted {
+            Some(length) => (
+                format!("The processor averaged {heat} for {length} {time}"),
+                vec!["That was its highest point on the graph.".into(), averaged],
+            ),
+            None => (
+                format!("The processor reached {heat} {time}"),
+                vec![averaged],
+            ),
+        }
     } else {
         let was = if when.second { "was at" } else { "averaged" };
         let headline = format!("The processor {was} {} {}", degrees(value), when.words);
@@ -710,35 +719,21 @@ fn whole_line(part: Part, value: f32, readings: &Readings, whole: &Heard) -> Vec
 /// and the highest it went.
 fn beside_mean(part: Part, readings: &Readings, whole: &Heard, subject: &str) -> Vec<String> {
     let read = (whole, format_of(part));
-    let highest = highest_sentence(read, &readings.when, subject);
-    missed(readings, whole).into_iter().chain(highest).collect()
+    let peak = peak_sentence(read, &readings.when, (subject, ""));
+    missed(readings, whole).into_iter().chain(peak).collect()
 }
 
-/// What the words call a point that averages several seconds. As many seconds across two points
-/// can average more, so the point is the highest of the graph and not of the range.
-const HIGHEST_POINT: &str = "its highest point on the graph";
-
-/// The highest point the graph draws of `line`, which `subject` read, as a sentence, none where
-/// `highest` gives none.
-fn highest_sentence(read: (&Heard, Format), when: &When, subject: &str) -> Option<String> {
-    let said = highest(read, when, subject)?;
-    Some(if highest_averages(read.0) {
-        format!("{said}, {HIGHEST_POINT}.")
-    } else {
-        format!("{said}.")
-    })
+/// The highest point the graph draws of a line.
+struct Peak {
+    value: String,
+    /// How long it covers, none for one second.
+    lasted: Option<String>,
+    time: String,
 }
 
-/// Whether the highest point of `line` averages several seconds.
-fn highest_averages(line: &Heard) -> bool {
-    line.facts
-        .highest
-        .is_some_and(|highest| highest.seconds > 1)
-}
-
-/// The reading of the highest point of `line`, which `subject` read, how long it covers and when,
-/// none where the range is too short to have one apart or the point reads as the average does.
-fn highest((line, format): (&Heard, Format), when: &When, subject: &str) -> Option<String> {
+/// The highest point of `line`, none where the range is too short to have one apart or the point
+/// reads as the average does.
+fn peak((line, format): (&Heard, Format), when: &When) -> Option<Peak> {
     let highest = line.facts.highest?;
     if when.second || when.seconds < 2 * highest.seconds {
         return None;
@@ -749,16 +744,42 @@ fn highest((line, format): (&Heard, Format), when: &When, subject: &str) -> Opti
         return None;
     }
     if highest.seconds == 1 {
-        let time = at_time(highest.second, when, "at");
-        return Some(format!("{subject} reached {value} {time}"));
+        return Some(Peak {
+            value,
+            lasted: None,
+            time: at_time(highest.second, when, "at"),
+        });
     }
-    let time = at_time(highest.second, when, "around");
     let length = lasted(highest.seconds);
     let length = match length.strip_prefix("1 ") {
         Some(unit) => format!("one {unit}"),
         None => length,
     };
-    Some(format!("{subject} averaged {value} for {length} {time}"))
+    Some(Peak {
+        value,
+        lasted: Some(length),
+        time: at_time(highest.second, when, "around"),
+    })
+}
+
+/// The highest point of a line as a sentence, none where `peak` gives none. One second is what
+/// `subject` reached. As many seconds across two points can average more than a point of several,
+/// so such a point is the peak of the graph and not of the range, and `moved` says which way where
+/// the graph draws both.
+fn peak_sentence(
+    read: (&Heard, Format),
+    when: &When,
+    (subject, moved): (&str, &str),
+) -> Option<String> {
+    let Peak {
+        value,
+        lasted,
+        time,
+    } = peak(read, when)?;
+    Some(match lasted {
+        Some(length) => format!("The graph peaks at {value}{moved} for {length} {time}."),
+        None => format!("{subject} reached {value} {time}."),
+    })
 }
 
 /// How much of the time has no reading, said before a peak so a narrow window still has room for
