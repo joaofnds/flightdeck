@@ -1840,8 +1840,9 @@ impl FilesChart {
 
     /// What a window the user closes keeps for the window opened again, which draws the charts
     /// from it at once and reads in its first frame only what a window macOS shows again reads,
-    /// since the readers keep the files they decoded. It keeps neither what wakes the closed page
-    /// nor the watch that wakes it, and the window opened again gives the page its own.
+    /// since the readers keep the files they decoded of its range. It keeps none of a range the
+    /// user left, neither what wakes the closed page nor the watch that wakes it, and the window
+    /// opened again gives the page its own.
     fn closed(mut self) -> Self {
         self.work = work::Queue::default();
         self.ahead = None;
@@ -1849,6 +1850,8 @@ impl FilesChart {
         self.window.signal = None;
         self.watch = None;
         self.read_since_hidden = false;
+        let drawn = self.page.levels_drawn();
+        self.page.readers.levels.keep(&drawn);
         self
     }
 

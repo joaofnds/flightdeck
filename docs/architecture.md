@@ -123,8 +123,9 @@ time one point of its widest graph stands for, so a week costs about as many poi
 (`board_level` in [`live_files_chart.rs`](../desktop/src/live_files_chart.rs)). At any range, a read
 between two seconds that end a point of one of the graphs takes the newest second alone, for the
 numbers beside them ([`live_board_rest.rs`](../desktop/src/live_board_rest.rs)). The page keeps a
-reader for each level, and each keeps the files of its last read, so a range shown again decodes
-nothing again. The reads themselves are in
+reader for each level, and each keeps the files of its last read until half a minute after the page
+left its level, so a range shown again by then decodes nothing again
+([`live_files_readers.rs`](../desktop/src/live_files_readers.rs)). The reads themselves are in
 [`read.rs`](../recording_files/src/read.rs), and the lines of the whole Mac each come from one
 function in [`lines.rs`](../recording_files/src/lines.rs), so every reader and every summary
 reads a line the same way.

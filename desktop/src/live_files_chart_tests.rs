@@ -2202,7 +2202,7 @@ fn the_readers_of_a_page_decode_the_open_minute_once() {
     };
     let whole = read(page.readers.levels.get(Level::Second));
     open_file_damage(&path);
-    let mut lent = page.readers.lend();
+    let mut lent = page.readers.lend(wall_second(MORNING), &[Level::Second]);
 
     let counts = [
         lent.levels.get(Level::Second),

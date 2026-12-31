@@ -610,7 +610,8 @@ impl Job {
         }
         chart.opening_wake = false;
         let mut next = chart.page.following();
-        next.readers = chart.page.readers.lend();
+        let drawn = chart.page.levels_drawn();
+        next.readers = chart.page.readers.lend(now, &drawn);
         next.watch = chart.watch.take();
         next.spare = chart.spare.take();
         next.graphs = Arc::clone(&selection.graphs);

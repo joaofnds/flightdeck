@@ -40,6 +40,11 @@ impl Page {
     pub(super) fn graphed(&self) -> &Points {
         self.finer.points.as_deref().unwrap_or(&self.points)
     }
+
+    /// The levels the page draws, that of its table and that of its graphs.
+    pub(super) fn levels_drawn(&self) -> [Level; 2] {
+        [self.points.level(), self.graphed().level()]
+    }
 }
 
 impl FilesChart {

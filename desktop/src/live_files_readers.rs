@@ -1,10 +1,16 @@
 //! The readers of the recording's files behind a page. Each keeps the files of its last read
 //! decoded, so what the user looks at again is not decoded again.
 use std::sync::Weak;
+use std::time::{Duration, SystemTime};
 
 use recording_files::level::Level;
 
 use super::{OpenFilesDecoded, Reader};
+
+/// How long a page keeps the files of a level it no longer draws, as those of a range left for
+/// another, counted at its reads. A user who compares two ranges comes back sooner, and one who
+/// comes back later waits for the files to be decoded again.
+const LEFT_KEPT: Duration = Duration::from_secs(30);
 
 /// The readers of one page.
 pub(super) struct Readers {
@@ -54,10 +60,11 @@ impl Readers {
         }
     }
 
-    /// The readers for the next read, which leaves these empty until it ends.
-    pub(super) fn lend(&mut self) -> Self {
+    /// The readers for the read that begins at `now`, which leaves these empty until it ends, of a
+    /// page that draws the levels `drawn` until then.
+    pub(super) fn lend(&mut self, now: SystemTime, drawn: &[Level]) -> Self {
         Self {
-            levels: self.levels.lend(),
+            levels: self.levels.lend(now, drawn),
             seconds: self.seconds.lend(),
             newest: self.newest.lend(),
             owners: self.owners.lend(),
@@ -177,46 +184,88 @@ impl Cache {
 }
 
 /// A reader for each level the charts read, since a reader keeps the files of its last read alone.
-/// A range shown again, or moved, then finds what was decoded for it, whatever other level the
+/// A range moved, or shown again soon, then finds what was decoded for it, whatever other level the
 /// charts read in between.
-pub(super) struct LevelCaches([Cache; Level::ALL.len()]);
+pub(super) struct LevelCaches([LevelCache; Level::ALL.len()]);
+
+struct LevelCache {
+    cache: Cache,
+    /// When the first read after the page drew the level last began, none while it draws it. The
+    /// charts of a long range can go minutes between two reads of the level they draw.
+    left: Option<SystemTime>,
+}
+
+impl LevelCache {
+    fn new(cache: Cache) -> Self {
+        Self { cache, left: None }
+    }
+
+    fn lend(&mut self, now: SystemTime, drawn: bool) -> Self {
+        let left = (!drawn).then(|| self.left.unwrap_or(now));
+        // A clock set back says nothing of how long ago the page left the level.
+        let soon = |left| (now.duration_since(left)).is_ok_and(|away: Duration| away < LEFT_KEPT);
+        let mut cache = self.cache.lend();
+        if !left.is_none_or(soon) {
+            cache.reader = None;
+        }
+        Self { cache, left }
+    }
+}
 
 impl LevelCaches {
     fn sharing(opens: &OpenFilesDecoded) -> Self {
-        Self(Level::ALL.map(|_| Cache::sharing(opens)))
+        Self(Level::ALL.map(|_| LevelCache::new(Cache::sharing(opens))))
     }
 
     fn apart(&self) -> Self {
-        Self(self.0.each_ref().map(Cache::apart))
+        let apart = |level: &LevelCache| LevelCache::new(level.cache.apart());
+        Self(self.0.each_ref().map(apart))
     }
 
-    fn lend(&mut self) -> Self {
-        Self(self.0.each_mut().map(Cache::lend))
+    fn lend(&mut self, now: SystemTime, drawn: &[Level]) -> Self {
+        Self(std::array::from_fn(|index| {
+            self.0[index].lend(now, drawn.contains(&Level::ALL[index]))
+        }))
+    }
+
+    /// Lets go of the files of every level but those `drawn`.
+    pub(super) fn keep(&mut self, drawn: &[Level]) {
+        for (level, kept) in Level::ALL.into_iter().zip(&mut self.0) {
+            if !drawn.contains(&level) {
+                kept.cache.reader = None;
+            }
+        }
     }
 
     fn owned_by(&mut self, owner: &Weak<()>) {
-        for cache in &mut self.0 {
-            cache.owned_by(owner.clone());
+        for level in &mut self.0 {
+            level.cache.owned_by(owner.clone());
         }
     }
 
     pub(super) fn files_revision(&self, level: Level) -> u64 {
-        self.0[level_index(level)].files_revision()
+        self.0[level_index(level)].cache.files_revision()
     }
 
     fn discard_open_parts(&mut self) {
-        for cache in &mut self.0 {
-            cache.discard_open_parts();
+        for level in &mut self.0 {
+            level.cache.discard_open_parts();
         }
     }
 
     #[cfg(test)]
     pub(super) fn files_read(&self) -> u64 {
-        self.0.iter().map(Cache::files_read).sum()
+        self.0.iter().map(|level| level.cache.files_read()).sum()
+    }
+
+    /// Whether anything read at `level` is kept.
+    #[cfg(test)]
+    pub(super) fn keeps(&self, level: Level) -> bool {
+        self.0[level_index(level)].cache.reader.is_some()
     }
 
     pub(super) fn get(&mut self, level: Level) -> &mut Reader {
-        self.0[level_index(level)].get()
+        self.0[level_index(level)].cache.get()
     }
 }
 
@@ -228,3 +277,7 @@ fn level_index(level: Level) -> usize {
     };
     index
 }
+
+#[cfg(test)]
+#[path = "live_files_readers_tests.rs"]
+mod tests;

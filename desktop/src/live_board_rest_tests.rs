@@ -127,6 +127,21 @@ impl Board {
         })
     }
 
+    /// The levels the table and the graphs draw.
+    fn levels_drawn(&self) -> [Level; 2] {
+        self.page.read_with(&self.context, |page, _| {
+            page.files_chart_shown().unwrap().levels_drawn()
+        })
+    }
+
+    /// Whether the page still holds what it read at each of `levels`.
+    fn levels_kept(&self, levels: [Level; 2]) -> [bool; 2] {
+        self.page.read_with(&self.context, |page, _| {
+            let readers = &page.files_chart_shown().unwrap().readers;
+            levels.map(|level| readers.levels.keeps(level))
+        })
+    }
+
     /// The clock's second from which the charts are read again.
     fn rests_until(&self) -> u64 {
         self.page.read_with(&self.context, |page, _| {
@@ -235,6 +250,27 @@ fn an_app_that_starts_is_listed_within_a_minute_under_charts_that_rest(cx: &mut 
     assert_eq!(board.whole_seconds(), 120);
     assert!(Arc::ptr_eq(&before, &board.points()));
     assert!(Arc::ptr_eq(&finer, &board.finer()));
+    board.close();
+}
+
+#[gpui::test]
+fn the_files_of_a_day_stay_decoded_while_its_graphs_rest(cx: &mut TestAppContext) {
+    // Goal: the read of the table, each minute, and that of another page find the files of the day
+    // on screen as the graphs' last read left them, and the range shown before the day is let go.
+    // Method: show a day after an hour, append most of a minute under graphs that rest, and ask
+    // which levels hold what was read.
+    let mut board = Board::open(cx, "board-rest-decoded");
+    let hour = board.levels_drawn();
+    board.day();
+    let day = board.levels_drawn();
+    assert!(!hour.iter().any(|level| day.contains(level)));
+
+    for tick in 61..115 {
+        board.tick(tick);
+    }
+
+    assert_eq!(board.levels_kept(day), [true; 2]);
+    assert_eq!(board.levels_kept(hour), [false; 2]);
     board.close();
 }
 
