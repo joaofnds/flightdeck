@@ -289,7 +289,8 @@ mod by_app {
                          work used.",
                     ],
                     &[&format!(
-                        "The Mac averaged 90 W in its busiest minute, around {time}."
+                        "The Mac averaged 90 W for one minute around {time}, its highest point on \
+                         the graph."
                     )]
                 ]
             )
@@ -392,7 +393,8 @@ mod by_app {
 
     #[test]
     fn the_highest_point_says_how_long_it_lasted_and_when() {
-        // Goal: a peak the words name can be found on the line. Method: a minute, then a second.
+        // Goal: a peak the words name can be found on the line, and stays true where 20 seconds
+        // across two points of it averaged more. Method: a minute, 20 seconds, then a second.
         let highest_said = |value, seconds| {
             let mut lines = stack(&[("node", 6.0)], 0.0, 8.0);
             lines.last_mut().unwrap().facts.highest = Some(highest(value, seconds));
@@ -402,11 +404,15 @@ mod by_app {
 
         assert_eq!(
             highest_said(12.0, 60),
-            format!("It averaged 12% in its busiest minute, around {time}.")
+            format!(
+                "It averaged 12% for one minute around {time}, its highest point on the graph."
+            )
         );
         assert_eq!(
             highest_said(12.0, 20),
-            format!("It averaged 12% in its busiest 20 seconds, around {time}.")
+            format!(
+                "It averaged 12% for 20 seconds around {time}, its highest point on the graph."
+            )
         );
         assert_eq!(highest_said(12.0, 1), format!("It reached 12% at {time}."));
     }
@@ -414,7 +420,7 @@ mod by_app {
     #[test]
     fn a_highest_point_that_reads_as_the_average_is_left_out() {
         // Goal: no sentence repeats the reading just given, as "41 GB on average. It averaged
-        // 41 GB in its fullest minute" does. Method: a point that rounds to the average, then one
+        // 41 GB for one minute" does. Method: a point that rounds to the average, then one
         // that does not, and the temperature, which leads with its highest.
         let lines = |value| {
             let mut lines = stack(&[("node", 6.0)], 0.0, 41.1);
@@ -449,7 +455,7 @@ mod by_app {
 
         let time = clock(second, false);
         assert!(
-            said.ends_with(&format!("around {time} on 29 Nov.")),
+            said.contains(&format!("around {time} on 29 Nov, its highest")),
             "{said}"
         );
     }
@@ -609,11 +615,17 @@ mod for_the_whole_mac {
 
         assert_eq!(
             peak(0.2, 1.4),
-            format!("Sending averaged 1.4 MB/s in its busiest minute, around {time}.")
+            format!(
+                "Sending averaged 1.4 MB/s for one minute around {time}, its highest point on the \
+                 graph."
+            )
         );
         assert_eq!(
             peak(3.0, 1.4),
-            format!("Receiving averaged 3.0 MB/s in its busiest minute, around {time}.")
+            format!(
+                "Receiving averaged 3.0 MB/s for one minute around {time}, its highest point on \
+                 the graph."
+            )
         );
     }
 
@@ -647,7 +659,8 @@ mod for_the_whole_mac {
                 "Graphics were 12% busy on average in the last 30 minutes",
                 &[
                     &[&format!(
-                        "The chip averaged 80% in its busiest minute, around {time}."
+                        "The chip averaged 80% for one minute around {time}, its highest point on \
+                         the graph."
                     )],
                     NO_APP
                 ]
@@ -682,9 +695,10 @@ mod for_the_whole_mac {
         assert_eq!(
             heat(600),
             said(
-                &format!("The processor averaged 92 °C in its hottest minute, around {time}"),
+                &format!("The processor averaged 92 °C for one minute around {time}"),
                 &[
                     &[
+                        "That was its highest point on the graph.",
                         "It averaged 60 °C in the last 30 minutes.",
                         "The fans were fast for 10 minutes of that time.",
                         "node did 61% of the processor's work.",
@@ -718,10 +732,10 @@ mod for_the_whole_mac {
         still.fans.as_mut().unwrap().line = heard("Fans", 0.0);
         let still = spoken(Part::Temperature, &still);
 
-        assert_eq!(still.lines[0][1], "The fans stayed off.");
-        assert_eq!(heat(0).lines[0][1], "The fans stayed slow.");
+        assert_eq!(still.lines[0][2], "The fans stayed off.");
+        assert_eq!(heat(0).lines[0][2], "The fans stayed slow.");
         assert_eq!(
-            heat(HALF_HOUR).lines[0][1],
+            heat(HALF_HOUR).lines[0][2],
             "The fans were fast the whole time."
         );
     }
@@ -734,7 +748,7 @@ mod for_the_whole_mac {
             let fans = readings.fans.as_mut().unwrap();
             fans.line = heard("Fans", speed);
             fans.line.facts.seconds_read = 1200;
-            spoken(Part::Temperature, &readings).lines[0][1].clone()
+            spoken(Part::Temperature, &readings).lines[0][2].clone()
         };
 
         assert_eq!(words(5200.0, 1200), "The fans were fast in every reading.");
