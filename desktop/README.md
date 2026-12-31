@@ -1139,7 +1139,7 @@ background worker.
 Live charts keep scrolling under the pointer. The cursor stays with the pointer and every module
 shows the reading passing beneath it. The card beside the pointer starts with the layer or line
 the pointer lies on. Leaving the plot restores the live or paused selection. A
-click on a plot, or Return on a second the arrow keys reached, holds that reading instead: every
+click on a plot, or a step with an arrow key, holds that reading instead: every
 page then shows it and marks it on each chart. A hover still shows the hovered second across the
 page, and leaving the plot returns to the held one, until Go to latest reading or another
 recording lets it go. Missing readings stay unavailable. Charts retain their time range and
