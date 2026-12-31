@@ -1,5 +1,6 @@
 //! The card that says under the pointer what a program is and what started it, wherever its name
 //! stands.
+use std::ffi::OsStr;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -69,10 +70,11 @@ impl PurposeCard {
         page: &WeakEntity<LiveDashboard>,
         cx: &mut Context<Self>,
     ) -> Self {
+        let home = std::env::var_os("HOME");
         let mut card = Self {
             name: owner_name(app.0, &app.1),
             purpose: purpose(app),
-            place: place(app),
+            place: place(app, home.as_deref().and_then(OsStr::to_str)),
             started: None,
             reading: None,
         };

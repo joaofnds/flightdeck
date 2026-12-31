@@ -112,9 +112,12 @@ fn what_a_program_does_reads_on_from_its_name() {
     }
 }
 
-/// Where the App at `path` is said to be.
+/// Where the App at `path` is said to be to Ada.
 fn app_place(path: &str) -> Option<String> {
-    place(&(KeyKind::Bundle, path.as_bytes().to_vec()))
+    place(
+        &(KeyKind::Bundle, path.as_bytes().to_vec()),
+        Some("/Users/ada"),
+    )
 }
 
 #[test]
@@ -126,7 +129,7 @@ fn an_app_outside_the_folder_of_apps_is_told_by_its_folder() {
 }
 
 #[test]
-fn an_app_in_a_person_s_folder_is_told_from_there() {
+fn an_app_in_the_reader_s_folder_is_told_from_there() {
     // Goal: a long path says first what tells it from others.
     let own = app_place("/Users/ada/Library/Tools/Queue.app");
 
@@ -134,11 +137,12 @@ fn an_app_in_a_person_s_folder_is_told_from_there() {
 }
 
 #[test]
-fn an_app_people_share_is_in_no_person_s_folder() {
-    // Goal: the card never sends the user to a folder of theirs that is not there.
-    let shared = app_place("/Users/Shared/Tools/Queue.app");
+fn an_app_in_another_s_folder_is_told_by_its_whole_path() {
+    // Goal: the card never sends the reader to a folder of theirs that is not there. Method: ask of
+    // an App in the folder of someone whose name starts as the reader's does.
+    let other = app_place("/Users/adam/Tools/Queue.app");
 
-    assert_eq!(shared.unwrap(), "In /Users/Shared/Tools.");
+    assert_eq!(other.unwrap(), "In /Users/adam/Tools.");
 }
 
 #[test]
@@ -156,7 +160,7 @@ fn an_app_of_macos_is_told_no_place() {
 #[test]
 fn a_program_outside_any_app_is_told_no_place() {
     // Goal: no place is made up for a program whose folder nothing recorded.
-    let tool = place(&(KeyKind::Executable, b"queue".to_vec()));
+    let tool = place(&(KeyKind::Executable, b"queue".to_vec()), None);
 
     assert_eq!(tool, None);
 }

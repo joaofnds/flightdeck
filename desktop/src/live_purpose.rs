@@ -14,9 +14,6 @@ pub(crate) mod view;
 const SYSTEM_FOLDER: &[u8] = b"/System/";
 /// The folder a reader takes an App to be in.
 const APPS_FOLDER: &str = "/Applications";
-/// Where macOS keeps the folder of each person who uses the Mac, and one they share.
-const PEOPLE_FOLDER: &str = "/Users/";
-const PEOPLE_SHARED: &str = "Shared";
 /// How the programs that show web pages end their name where a browser brings its own copy.
 const COPY_ENDING: &str = ".Development";
 
@@ -44,8 +41,9 @@ pub(crate) fn purpose((kind, key): &AppKeyed) -> Option<Purpose> {
 }
 
 /// Where the App `app` is, since two may share a name. It says nothing of one macOS brought along
-/// or in the folder of Apps, nor of a program outside any App, whose folder nothing recorded.
-pub(crate) fn place((kind, key): &AppKeyed) -> Option<String> {
+/// or in the folder of Apps, nor of a program outside any App, whose folder nothing recorded. A
+/// folder in `home`, the reader's own, is told from there.
+pub(crate) fn place((kind, key): &AppKeyed, home: Option<&str>) -> Option<String> {
     if *kind != KeyKind::Bundle || key.starts_with(SYSTEM_FOLDER) {
         return None;
     }
@@ -55,12 +53,9 @@ pub(crate) fn place((kind, key): &AppKeyed) -> Option<String> {
     if folder == APPS_FOLDER {
         return None;
     }
-    let person = folder
-        .strip_prefix(PEOPLE_FOLDER)
-        .and_then(|folder| folder.split_once('/'))
-        .filter(|(person, _)| *person != PEOPLE_SHARED);
-    Some(match person {
-        Some((_, own)) => format!("In ~/{own}."),
+    let own = home.and_then(|home| folder.strip_prefix(home)?.strip_prefix('/'));
+    Some(match own {
+        Some(own) => format!("In ~/{own}."),
         None => format!("In {folder}."),
     })
 }
