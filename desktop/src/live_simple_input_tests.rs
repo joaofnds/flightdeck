@@ -609,3 +609,24 @@ fn the_large_temperature_graph_says_when_its_readings_are_of(cx: &mut TestAppCon
     assert!(board.shows("board-reading:board-temperature:now"));
     board.close();
 }
+
+#[gpui::test]
+fn a_large_graph_of_nothing_read_says_no_time(cx: &mut TestAppContext) {
+    // Goal: no graph says "now" over a plot that says it has no readings. Method: pick the
+    // temperature on a Mac that read none.
+    let mut board = Board::open_programs(cx, "simple-temperature-unread");
+
+    board.page.update(&mut board.context, |page, cx| {
+        page.simple_pick(Part::Temperature, cx);
+    });
+    board.context.run_until_parked();
+
+    let notice = board.page.read_with(&board.context, |page, _| {
+        let mut panels = page.panels.iter();
+        let panel = panels.find(|panel| panel.id == "board-temperature");
+        page.board_chart_notice(panel.unwrap()).map(str::to_owned)
+    });
+    assert_eq!(notice.as_deref(), Some("No readings"));
+    assert!(!board.shows("board-reading:board-temperature:now"));
+    board.close();
+}

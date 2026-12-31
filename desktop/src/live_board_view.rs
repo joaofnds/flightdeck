@@ -781,7 +781,8 @@ impl LiveDashboard {
             Keyed::Cores => Some(self.board_levels_reading(panel, index)),
             // Each line has its own reading in the key, and none of them says when.
             Keyed::Layered | Keyed::Mirrored | Keyed::Crossing(_) => {
-                self.board_large(&panel.id).then(|| self.board_when())
+                let says = self.board_large(&panel.id) && !self.board_unread(panel);
+                says.then(|| self.board_when())
             }
             Keyed::States => None,
         }
