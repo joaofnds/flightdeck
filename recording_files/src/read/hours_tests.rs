@@ -32,6 +32,8 @@ const HOUR: u64 = 60 * MINUTE;
 const LINE: Line = Line::MemoryWired;
 /// The hour the tests record and the one after it, which a read of both does not end with.
 const RANGE: Range<u64> = MORNING..MORNING + 2 * HOUR;
+/// A range that ends with that hour.
+const LAST: Range<u64> = MORNING..MORNING + HOUR;
 /// The run that reads the hour's first minutes, whose name sorts after that of the run after it.
 const FIRST_RUN: [u8; 16] = [7; 16];
 const SECOND_RUN: [u8; 16] = [2; 16];
@@ -86,8 +88,13 @@ fn steady_and_surge(tick: u64) -> [Ran; 2] {
 
 /// Records one more minute into the hour at `path`, twenty minutes after the others.
 fn late_minute_recorded(path: &Path) {
-    let mut mac = Mac::booted_at(MORNING + 40 * MINUTE);
-    let mut process = Process::start(path, &mac, [9; 16], &mut no_steps).unwrap();
+    minute_recorded(path, 40);
+}
+
+/// Records minute `minute` of the hour at `path`, by a run of its own.
+fn minute_recorded(path: &Path, minute: u8) {
+    let mut mac = Mac::booted_at(MORNING + u64::from(minute) * MINUTE);
+    let mut process = Process::start(path, &mac, [minute; 16], &mut no_steps).unwrap();
     record(&mut process, &mut mac, (0..MINUTE, two_apps), |_| {
         [Ran::Using(1), Ran::Not]
     });
@@ -293,10 +300,38 @@ fn a_busy_day_of_minutes_takes_no_more_room_than_a_read_may() {
     let path = recording_path(&scratch.0);
     busy_hour_recorded(&path);
     assert!(!holds(&path, |name| matches!(name, FileName::Hour { .. })));
-    let root = Directory::open(&path).unwrap();
-    let plan = Plan::new(&RANGE, Level::TenMinutes, 0);
+
+    let charged = busy_hour_charged(&path, &RANGE, Level::TenMinutes);
+
+    assert!(charged <= POINT_BYTES_MAX / 24, "{charged} bytes an hour");
+}
+
+#[test]
+fn the_last_hour_of_a_range_takes_little_room_as_it_ends() {
+    // Goal: a day that follows the Mac reads as well late in an hour as at its start, rather than
+    // ask for a shorter range once the hour's minutes pile up.
+    // Method: hold what nearly an hour of six hundred Apps takes as the range's last to an hour's
+    // share of a day.
+    let scratch = Scratch::new("hours-room-last");
+    let path = recording_path(&scratch.0);
+    busy_hour_recorded(&path);
+
+    for level in [Level::TenMinutes, Level::Hour] {
+        let charged = busy_hour_charged(&path, &LAST, level);
+
+        assert!(
+            charged <= POINT_BYTES_MAX / 24,
+            "{charged} bytes at {level:?}"
+        );
+    }
+}
+
+/// The bytes a read of `range` at `level` charges for the hour `busy_hour_recorded` left at `path`.
+fn busy_hour_charged(path: &Path, range: &Range<u64>, level: Level) -> usize {
+    let root = Directory::open(path).unwrap();
+    let plan = Plan::new(range, level, 0);
     let mut points = Points::with_apps(&[LINE], &[CPU, MEMORY, 2, 3]);
-    points.clear(Level::TenMinutes, &RANGE);
+    points.clear(level, range);
     let mut left = POINT_BYTES_MAX;
 
     Reader::new()
@@ -304,8 +339,7 @@ fn a_busy_day_of_minutes_takes_no_more_room_than_a_read_may() {
         .unwrap();
 
     assert_eq!(points.ranked_apps(CPU).unwrap().ranked().len(), MANY_APPS);
-    let charged = POINT_BYTES_MAX - left;
-    assert!(charged <= POINT_BYTES_MAX / 24, "{charged} bytes an hour");
+    POINT_BYTES_MAX - left
 }
 
 #[test]
@@ -510,9 +544,11 @@ fn the_others_of_an_hour_without_a_file_count_every_app_left_out() {
 }
 
 #[test]
-fn the_last_hour_of_a_range_reads_only_the_minutes_that_came() {
-    // Goal: a page that follows the Mac opens the file of each new minute alone, and no hour again.
-    // Method: read an hour that the range ends with, record another minute, and count the files.
+fn the_last_hour_of_a_range_reads_a_minute_that_came_and_ten_that_ended() {
+    // Goal: a page that follows the Mac opens the file of each new minute alone, but once every ten
+    // minutes, when it adds up the ten that ended, and never the hour again.
+    // Method: read an hour that the range ends with, record three more minutes, the second in a
+    // later ten, and count the files each read opens.
     let scratch = Scratch::new("hours-last");
     let path = recording_path(&scratch.0);
     twenty_minutes_recorded(&path, MORNING);
@@ -520,18 +556,46 @@ fn the_last_hour_of_a_range_reads_only_the_minutes_that_came() {
     let mut opened = || {
         let before = reader.files_read();
         let mut points = Points::with_apps(&[LINE], &[CPU]);
-        let range = MORNING..MORNING + HOUR;
         reader
-            .read_at(&path, range, Level::TenMinutes, &mut points)
+            .read_at(&path, LAST, Level::TenMinutes, &mut points)
             .unwrap();
         reader.files_read() - before
     };
+
     let first = opened();
-    late_minute_recorded(&path);
+    let after = [28, 40, 41].map(|minute| {
+        minute_recorded(&path, minute);
+        opened()
+    });
 
-    let next = opened();
+    // The ten that ended holds the last five minutes of the twenty and the first one after them.
+    assert_eq!((first, after), (21, [1, 1 + 6, 1]));
+}
 
-    assert_eq!((first, next), (21, 1));
+#[test]
+fn a_range_that_goes_past_an_hour_or_back_into_it_counts_it_once() {
+    // Goal: what a reader keeps of an hour's tens is not taken for the hour, nor the hour for one
+    // of its tens, so a range that moves on counts every second once.
+    // Method: read a range that ends with the hour, one that ends after it and the first again with
+    // one reader, and compare each with a new reader.
+    let scratch = Scratch::new("hours-moved");
+    let path = recording_path(&scratch.0);
+    twenty_minutes_recorded(&path, MORNING);
+    minute_recorded(&path, 40);
+    for level in [Level::TenMinutes, Level::Hour] {
+        let read = |reader: &mut Reader, range: Range<u64>| {
+            let mut points = Points::with_apps(&[LINE], &[CPU, MEMORY]);
+            reader.read_at(&path, range, level, &mut points).unwrap();
+            told(&points)
+        };
+        let mut reader = Reader::new();
+
+        for range in [LAST, RANGE, LAST] {
+            let moved = read(&mut reader, range.clone());
+
+            assert_eq!(moved, read(&mut Reader::new(), range));
+        }
+    }
 }
 
 #[test]

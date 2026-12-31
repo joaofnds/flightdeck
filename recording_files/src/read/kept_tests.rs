@@ -32,8 +32,10 @@ const WIRED: &[Line] = &[Line::MemoryWired];
 const COMPRESSED: &[Line] = &[Line::MemoryCompressed];
 /// The minutes recorded, in some of which Surge runs beside Steady.
 const MINUTES: u64 = 20;
-/// The levels an hour and its minutes answer alone, each from the file it is in.
-const LEVELS: [Level; 2] = [Level::TenSeconds, Level::Minute];
+/// The levels an hour and its minutes answer alone, from the file it is in or added up.
+const LEVELS: [Level; 3] = [Level::TenSeconds, Level::Minute, Level::TenMinutes];
+/// The levels an hour's file keeps.
+const LEVELS_KEPT: [Level; 2] = [Level::TenSeconds, Level::Minute];
 
 /// The program that reads the disk for Steady and uses next to none of the processor.
 const LOADER: u32 = 2;
@@ -116,7 +118,7 @@ fn line_damaged(file: &Path, built: bool, line: Line) {
 /// Damages what the Apps read under `measure` in `file`, that of an hour where it is `built`.
 fn apps_damaged(file: &Path, built: bool, measure: usize) {
     if built {
-        for level in LEVELS {
+        for level in LEVELS_KEPT {
             let column = period_ids::owner(level, true, measure, 0);
             column_damaged(file, Period::Hour.magic(), column);
         }

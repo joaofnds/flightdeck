@@ -3,6 +3,7 @@
 //! Every page ranks the same Apps, whose sums are most of a file, and draws lines of its own.
 use std::sync::Arc;
 
+use super::hours::Minutes;
 use super::{
     Asked, Decoding, FileDecoder, FileOwners, Listed, Reader, Spans, SummarizedFile, SummaryRead,
 };
@@ -16,9 +17,11 @@ const JOINING_MAX: usize = 8;
 
 /// Files a read has no answer of yet.
 pub(super) enum Unread {
-    /// One file to read whole, or the minutes of an hour to add up.
-    Whole(Vec<FileName>),
-    /// A file the last read kept, and what it lacks.
+    /// A file to read whole.
+    Whole(FileName),
+    /// Minutes to read whole and add up.
+    Minutes(Minutes),
+    /// A file the last read kept, or minutes it added up, and what they lack.
     Joining(Arc<SummarizedFile>, Lacking),
 }
 
@@ -59,9 +62,9 @@ impl Unread {
     /// Whether this is an hour or a day file, whose measures decode apart.
     fn takes_threads(&self) -> bool {
         let name = match self {
-            // Minutes stand together, and an hour or a day alone.
-            Self::Whole(names) => names[0],
-            Self::Joining(file, _) => file.name,
+            Self::Whole(name) => *name,
+            Self::Joining(file, _) if file.coverage.inode.is_some() => file.name,
+            Self::Minutes(_) | Self::Joining(..) => return false,
         };
         matches!(name, FileName::Hour { .. } | FileName::Day { .. })
     }
@@ -227,7 +230,7 @@ impl Reader {
         match self.summarized_take(asked, |file| file.serves(listing, plan, name)) {
             Some(Taken::Whole(file)) => Ok(Arc::unwrap_or_clone(file)),
             Some(Taken::Lacking(file, lacking)) => Err(Unread::Joining(file, lacking)),
-            None => Err(Unread::Whole(vec![name])),
+            None => Err(Unread::Whole(name)),
         }
     }
 
@@ -252,35 +255,42 @@ impl Reader {
 }
 
 impl FileDecoder {
-    /// Reads what `kept` lacks of its file, and answers with both, or reads the file whole where
-    /// they do not fit together, as where one of its columns no longer passes its checks, since a
-    /// whole read says what that lost.
+    /// Reads what `kept` lacks of its file, or of the minutes it adds up, and answers with both, or
+    /// reads them whole where they do not fit together, as where one of the columns no longer
+    /// passes its checks, since a whole read says what that lost.
     pub(super) fn summary_joined(
         &mut self,
         (kept, lacking): (&SummarizedFile, &Lacking),
-        listed: Listed<'_>,
+        (listing, plan, asked): Listed<'_>,
         decoding: Decoding<'_>,
-    ) -> SummaryRead {
-        let (listing, plan, asked) = listed;
-        let alone = Asked {
+    ) -> Vec<SummaryRead> {
+        let mut read = |asked| {
+            let listed = (listing, plan, asked);
+            if kept.coverage.inode.is_none() {
+                self.summary_minutes(&Minutes::of(kept), listed, decoding)
+            } else {
+                vec![self.summary_opened(kept.name, listed, decoding)]
+            }
+        };
+        let mut reads = read(Asked {
             lines: if lacking.lines { asked.lines } else { &[] },
             questions: &lacking.questions,
+        });
+        let [SummaryRead { file, .. }] = reads.as_mut_slice() else {
+            return read(asked);
         };
-        let read = self.summary_opened(kept.name, (listing, plan, alone), decoding);
-        let Ok(found) = &read.file else {
-            return read;
+        let Ok(found) = file else {
+            return reads;
         };
         // Both then have the same points, those of the spans this read draws.
         let mut kept = kept.clone();
         let fits = found.spans.whole() && kept.fold(plan.level()).is_ok();
         let joined = fits.then(|| kept.answering(asked, Some(found))).flatten();
-        match joined {
-            Some(file) => SummaryRead {
-                file: Ok(file),
-                ..read
-            },
-            None => self.summary_opened(kept.name, listed, decoding),
-        }
+        let Some(joined) = joined else {
+            return read(asked);
+        };
+        *found = joined;
+        reads
     }
 }
 

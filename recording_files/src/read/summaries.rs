@@ -33,8 +33,8 @@ mod measures;
 mod rows;
 mod span_lines;
 
-use hours::hours_together;
-use joined::{Taken, Unread};
+use hours::{Together, minutes_together};
+use joined::Unread;
 use measures::period_owners_take;
 use span_lines::SpanLines;
 
@@ -508,11 +508,11 @@ impl DayRead {
 /// Reuse only the same file generation and, for a period, the same minute generations.
 #[derive(Clone)]
 pub(super) struct Coverage {
-    /// None for the minutes of an hour without a file, which the read added up.
+    /// None for minutes the read added up.
     inode: Option<u64>,
     /// The minute files a period was made from and the inode of each, in the order of their names.
     sources: Vec<(FileName, u64)>,
-    /// The minutes of an hour without a file that were not added to the others.
+    /// The minutes that were not added to the others.
     apart: Vec<FileName>,
     places: u64,
     /// Whether a period left nothing its minutes held out.
@@ -1009,11 +1009,10 @@ impl Reader {
     }
 
     /// Each of the sealed files `names` of `listing`, folded into the spans of `plan`, the minutes
-    /// of an hour without a file together where the plan's spans are longer: what the last read
-    /// kept of it where it still stands, with what it lacks of what `asked` asks, and otherwise
-    /// decoded, on several threads. The rows they add are refused past `left` bytes, which `retain`
-    /// charges with all else a file keeps, so a read too large for its memory ends before it
-    /// decodes every file.
+    /// `minutes_together` adds up together: what the last read kept of it where it still stands,
+    /// with what it lacks of what `asked` asks, and otherwise decoded, on several threads. The rows
+    /// they add are refused past `left` bytes, which `retain` charges with all else a file keeps,
+    /// so a read too large for its memory ends before it decodes every file.
     fn summary_files(
         &mut self,
         listing: &DayListing<'_>,
@@ -1023,19 +1022,20 @@ impl Reader {
         left: usize,
     ) -> Result<Vec<SummaryRead>, ReadError> {
         let listed = (listing, plan, asked);
-        // Each part is what the last read kept, or what to read, in the order of `names`.
+        // Each part is what the last read kept, or what to read.
         let mut parts: Vec<Result<SummarizedFile, Unread>> = Vec::new();
-        for mut together in hours_together(plan, names) {
+        for files in minutes_together(plan, names) {
             self.owner.check()?;
-            if together.len() > 1 {
-                let Some(hour) = self.hour_kept(listed, &together) else {
-                    parts.push(Err(Unread::Whole(together)));
+            let minutes = match files {
+                Together::Alone(name) => {
+                    parts.push(self.summary_file_kept(listed, name));
                     continue;
-                };
-                together.clone_from(&hour.coverage.apart);
-                parts.push(Ok(hour));
-            }
-            for name in together {
+                }
+                Together::Minutes(minutes) => minutes,
+            };
+            let (kept, apart) = self.minutes_kept(listed, minutes);
+            parts.push(kept);
+            for name in apart {
                 parts.push(self.summary_file_kept(listed, name));
             }
         }
@@ -1054,12 +1054,10 @@ impl Reader {
         let files = (unread.len(), threads);
         let decoded = self.files_decoded(files, |decoder, index| match unread[index] {
             Unread::Joining(file, lacking) => {
-                vec![decoder.summary_joined((file, lacking), listed, decoding)]
+                decoder.summary_joined((file, lacking), listed, decoding)
             }
-            Unread::Whole(names) => match names.as_slice() {
-                &[name] => vec![decoder.summary_opened(name, listed, decoding)],
-                minutes => decoder.summary_hour(minutes, listed, decoding),
-            },
+            Unread::Whole(name) => vec![decoder.summary_opened(*name, listed, decoding)],
+            Unread::Minutes(minutes) => decoder.summary_minutes(minutes, listed, decoding),
         });
         self.files_read = self.files_read.strict_add(opened.into_inner());
 

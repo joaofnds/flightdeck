@@ -10,19 +10,19 @@ use crate::read::summaries::{Coverage, Spans, SummarizedFile};
 const THREADS: usize = 12;
 
 fn minute(wall_minute: u64) -> Unread {
-    Unread::Whole(vec![FileName::Minute {
+    Unread::Whole(FileName::Minute {
         wall_minute,
         run: [0; 16],
         part: 0,
         stamp: wall_minute,
-    }])
+    })
 }
 
 fn hour(wall_hour: u64) -> Unread {
-    Unread::Whole(vec![FileName::Hour {
+    Unread::Whole(FileName::Hour {
         wall_hour,
         stamp: wall_hour,
-    }])
+    })
 }
 
 /// An hour the last read kept, which lacks the rows of a few Apps.
@@ -40,7 +40,7 @@ fn hour_kept(wall_hour: u64) -> Unread {
         level: Level::TenSeconds,
         spans: Spans::of(Level::TenSeconds, start..start + 3_600, asked),
         coverage: Coverage {
-            inode: None,
+            inode: Some(1),
             sources: Vec::new(),
             apart: Vec::new(),
             places: 0,
@@ -73,10 +73,10 @@ fn an_hour_beside_minutes_decodes_on_every_thread() {
 fn hours_and_days_share_the_threads_evenly() {
     // Goal: the files that take several threads start no more of them than the read may use.
     // Method: share a read's threads over an hour and a day, beside a minute.
-    let day = Unread::Whole(vec![FileName::Day {
+    let day = Unread::Whole(FileName::Day {
         wall_day: 0,
         stamp: 0,
-    }]);
+    });
 
     assert_eq!(threads_each(&[hour(24), day, minute(1_500)]), THREADS / 2);
 }

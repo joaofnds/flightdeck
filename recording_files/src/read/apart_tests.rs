@@ -149,12 +149,17 @@ fn an_app_that_joins_a_graph_costs_a_read_only_the_files_it_ran_in() {
     // Goal: a graph of a busy hour takes in each program a build starts without reading the hour
     // again, and draws what a new page draws.
     // Method: record twenty minutes in three of which Surge runs, draw Steady apart, then both,
-    // and compare the answer with a new reader's and the files opened with those three.
+    // and compare the answer with a new reader's and the files opened with those three, or with the
+    // ten minutes a read adds up where one of them is among those.
     let scratch = Scratch::new("apart-joins");
     let path = recording_path(&scratch.0);
     recorded(&path);
     let (one, both) = (apps_apart(&bundles()[..1]), apps_apart(&bundles()));
-    for level in [Level::TenSeconds, Level::Minute, Level::TenMinutes] {
+    for (level, ran_in) in [
+        (Level::TenSeconds, 3),
+        (Level::Minute, 3),
+        (Level::TenMinutes, 10),
+    ] {
         let mut reader = Reader::new();
         let (_, first) = told(&mut reader, &path, (&one, level, HOUR));
 
@@ -162,7 +167,7 @@ fn an_app_that_joins_a_graph_costs_a_read_only_the_files_it_ran_in() {
 
         let (new, _) = told(&mut Reader::new(), &path, (&both, level, HOUR));
         assert_eq!(after, new, "{level:?}");
-        assert_eq!((first, opened), (MINUTES, 3), "{level:?}");
+        assert_eq!((first, opened), (MINUTES, ran_in), "{level:?}");
     }
 }
 

@@ -1314,8 +1314,11 @@ version before it could delete the files of another magic and build them again.
   the files hold writes them again at one a minute, so a day has none at first. On 2026-12-27, a day
   of this Mac's 1,607 Apps without an hour file took 0.8 s so under four readings, once, since the
   next read takes what this one kept, and 440 of its minutes kept apart had passed the allowance. A
-  minute that fails a check, or that the retention period cuts, stays apart, and so do those of the
-  range's last hour, which a minute joins every minute.
+  minute that fails a check, or that the retention period cuts, stays apart. Those of the range's
+  last hour add up ten minutes at a time once those ten have ended, and the newest ten stay apart,
+  since a minute joins them every minute. On 2026-12-31 that hour's 66 minutes, each alone, took 27
+  to 29 MiB of the allowance 45 minutes in, and a page of many graphs over a day or a week was
+  refused.
 - **Range edges.** Include a span exactly when its start is in the requested half-open
   interval. Use that whole span for machine readings, App totals and elapsed time, even
   when a source still holds individual ticks. A tick with no measured line still counts.
@@ -1388,8 +1391,9 @@ version before it could delete the files of another magic and build them again.
   under six lines and six measures of the Apps, an hour in one hour file and 50 minute files took
   149 ms on one thread and 20 ms on twelve to read whole, 5 and 4 ms for other lines, and 11 and
   4 ms for another App's programs. A file is read whole where it lost something, since only a
-  whole read says what, and where the retention period cuts its minute. So are the minutes of an
-  hour without a file, which the reader keeps added up. Which programs are the biggest is decided
+  whole read says what, and where the retention period cuts its minute. Of minutes it keeps added up
+  the reader reads what they lack of each, and reads them whole where one stayed apart, since it can
+  add up where a page asks for nothing it lost. Which programs are the biggest is decided
   under all the measures of a question together, so the ones kept answer no question of other
   measures.
   A page that names the Apps it draws changes them as Apps start and stop, and an App newly kept

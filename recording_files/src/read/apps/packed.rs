@@ -181,18 +181,24 @@ impl FileOwners {
         keys.filter(move |key| self.question.leaves_out(key) && !question.leaves_out(key))
     }
 
-    /// The rows of owner `key` under `measure`, none where these are not its alone.
-    fn rows_alone(&self, key: &Key, measure: usize) -> Option<&[u8]> {
+    /// The rows of owner `key` that `lacking`, of the same spans of the same files, let go of, none
+    /// where these are not its alone.
+    fn rows_alone(&self, key: &Key, lacking: &Self) -> Option<&[u8]> {
         let FileReadings::Packed(rows) = &self.readings else {
             return None;
         };
-        let alone = self.measure == measure && self.question.app() == Some(key);
-        alone.then_some(&rows.0)
+        if self.measure != lacking.measure || self.question.app() != Some(key) {
+            return None;
+        }
+
+        // A row names its points by their places.
+        assert_eq!(self.points.len(), lacking.points.len());
+        Some(&rows.0)
     }
 
     /// These as their file answers `question`, which asks what theirs does but for whom it keeps
     /// apart. The rows these let go of come from `joining`, which are of the same spans of that
-    /// file. None where they lack those of one it keeps apart.
+    /// file, or of the files these add up. None where they lack those of one it keeps apart.
     pub(in super::super) fn renamed(
         &self,
         question: &Arc<Question>,
@@ -210,7 +216,7 @@ impl FileOwners {
                     let own = if self.question.leaves_out(key) {
                         joining
                             .iter()
-                            .find_map(|joins| joins.rows_alone(key, self.measure))?
+                            .find_map(|joins| joins.rows_alone(key, self))?
                     } else {
                         &rows.0[usize_from_u32(bounds[0])..usize_from_u32(bounds[1])]
                     };
