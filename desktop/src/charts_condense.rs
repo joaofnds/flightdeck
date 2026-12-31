@@ -411,7 +411,7 @@ pub(super) fn highest_of(
     (value, covered): (f32, &Range<u64>),
 ) -> (f32, Range<u64>) {
     let kept = line.extremes.as_ref();
-    let kept = kept.and_then(|extremes| extremes.get(index).copied().flatten());
+    let kept = kept.and_then(|extremes| extremes.at(index));
     match kept.and_then(|kept| Some((kept.high.to_f32()?, kept.peak.wall_second))) {
         Some((high, second)) => (high, second..second + TICK_SECONDS),
         None => (value, covered.clone()),

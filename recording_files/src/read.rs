@@ -34,6 +34,7 @@ pub use between::Newest;
 pub use evidence::Evidence;
 pub(crate) use evidence::Losses;
 pub mod incident;
+mod name_sources;
 mod onward;
 mod open_cache;
 mod plan;
@@ -54,6 +55,7 @@ pub use apps::{
     RankedOwners, Stretch, StretchMeans,
 };
 use decoder::{FileDecoder, rows_owners};
+pub use name_sources::{NameSources, PackedName};
 pub use open_cache::OpenFilesDecoded;
 use open_cache::{OpenDecoded, SharedBudget};
 use plan::{Plan, Runs};
@@ -61,6 +63,7 @@ use question::{Asked, Ranking};
 pub use question::{By, Question};
 use room::Room;
 use seconds_kept::KeptMinute;
+use summaries::SpansRead;
 use threads::{decoded_on_threads, read_threads};
 
 #[cfg(test)]
@@ -132,20 +135,13 @@ pub struct Points {
     disk_scans: Vec<Option<(DisksScan, bool)>>,
     /// Only readers inspecting individual sensors need these columns.
     temperatures: Option<Vec<Option<Arc<Temperatures>>>>,
-    /// Each span's first wall second, at a level of summaries.
-    spans: Vec<u64>,
-    /// Contributing ticks, independent of which lines were measured on each tick.
-    span_ticks: Vec<u64>,
-    /// Each point's value of each line, point by point, in the order of `lines`: a reading, or the
-    /// mean of a span's readings.
+    /// The points at a level of summaries, none at the second level.
+    spans: Option<SpansRead>,
+    /// Each reading's value of each line, reading by reading, in the order of `lines`, at the
+    /// second level.
     values: Vec<Option<Sample>>,
-    /// How many of each span's seconds read each line, in the order of `values`, at a level of
-    /// summaries.
-    seconds_read: Vec<u64>,
+    /// What is behind each of `values`.
     evidence: Vec<Evidence>,
-    /// Each span's highest reading of each line, in the order of `values`, at a level of
-    /// summaries.
-    highs: Vec<Option<High>>,
     /// The facts of the newest file the read took a point from, and that file's minute, run and
     /// part.
     facts: Option<(Minute, FileFacts)>,
@@ -250,12 +246,9 @@ impl Points {
             places: Vec::new(),
             disk_scans: Vec::new(),
             temperatures: None,
-            spans: Vec::new(),
-            span_ticks: Vec::new(),
+            spans: None,
             values: Vec::new(),
-            seconds_read: Vec::new(),
             evidence: Vec::new(),
-            highs: Vec::new(),
             facts: None,
             different_facts: false,
             newest_reading: None,
@@ -745,24 +738,20 @@ impl Points {
 
     #[must_use]
     pub fn count(&self) -> usize {
-        if self.level == Level::Second {
-            self.places.len()
-        } else {
-            self.spans.len()
-        }
+        let spans = self.spans.as_ref();
+        spans.map_or(self.places.len(), SpansRead::count)
     }
 
     /// How many points start before `second`. A chart can find either edge of a range
     /// without walking the history. Ticks in the same wall second stay together.
     #[must_use]
     pub fn count_before(&self, second: u64) -> usize {
-        if self.level == Level::Second {
-            // Floor the timestamp to the wall second that holds it, as wall_second does.
-            self.places
-                .partition_point(|place| place.wall_ns / SECOND_NS < second)
-        } else {
-            self.spans.partition_point(|&start| start < second)
+        if let Some(spans) = &self.spans {
+            return spans.count_before(second);
         }
+        // Floor the timestamp to the wall second that holds it, as wall_second does.
+        self.places
+            .partition_point(|place| place.wall_ns / SECOND_NS < second)
     }
 
     /// The number of recorded ticks represented by this point, including ticks
@@ -770,11 +759,8 @@ impl Points {
     #[must_use]
     pub fn ticks(&self, index: usize) -> u64 {
         assert!(index < self.count());
-        if self.level == Level::Second {
-            1
-        } else {
-            self.span_ticks[index]
-        }
+        let spans = self.spans.as_ref();
+        spans.map_or(1, |spans| spans.ticks(index))
     }
 
     /// Where reading `index` stands, at the second level, since a span has no one place.
@@ -787,25 +773,24 @@ impl Points {
     /// The first wall second point `index` stands for: its reading's, or its span's first.
     #[must_use]
     pub fn wall_second(&self, index: usize) -> u64 {
-        if self.level == Level::Second {
-            self.places[index].wall_ns / SECOND_NS // floors to the second it was taken in
-        } else {
-            self.spans[index]
+        if let Some(spans) = &self.spans {
+            return spans.start(index);
         }
+        self.places[index].wall_ns / SECOND_NS // floors to the second it was taken in
     }
 
     /// The highest reading of `line`, which the points hold, in the span of point `index`. At the
     /// second level a point stands only for its reading, which is then its highest.
     #[must_use]
     pub fn high(&self, index: usize, line: Line) -> Option<High> {
-        if self.level == Level::Second {
-            let value = self.value(index, line)?;
-            return Some(High {
-                value,
-                name: self.place(index).name(),
-            });
+        if let Some(spans) = &self.spans {
+            return spans.line(index, self.line_place(line))?.values.high;
         }
-        self.highs[self.position(index, line)]
+        let value = self.value(index, line)?;
+        Some(High {
+            value,
+            name: self.place(index).name(),
+        })
     }
 
     /// The seconds of each line the read could not take, oldest first.
@@ -845,6 +830,9 @@ impl Points {
     /// mean of its readings.
     #[must_use]
     pub fn value(&self, index: usize, line: Line) -> Option<f64> {
+        if let Some(spans) = &self.spans {
+            return spans.line(index, self.line_place(line))?.values.mean();
+        }
         self.values[self.position(index, line)]?.value()
     }
 
@@ -852,15 +840,20 @@ impl Points {
     /// whatever the number of disks or interfaces it adds up.
     #[must_use]
     pub fn seconds_read(&self, index: usize, line: Line) -> u64 {
-        if self.level == Level::Second {
-            return u64::from(self.value(index, line).is_some());
+        if let Some(spans) = &self.spans {
+            let line = spans.line(index, self.line_place(line));
+            return line.map_or(0, |line| line.values.count);
         }
-        self.seconds_read[self.position(index, line)]
+        u64::from(self.value(index, line).is_some())
     }
 
-    /// True where intact counters show no active time or no completed operations.
+    /// True where intact counters show no active time or no completed operations in a reading. A
+    /// span keeps the mean of its readings and never tells.
     #[must_use]
     pub fn idle_at(&self, index: usize, line: Line) -> bool {
+        if self.spans.is_some() {
+            return false;
+        }
         let position = self.position(index, line);
         let evidence = self.evidence[position];
         self.values[position] == Some(Sample::Idle)
@@ -871,17 +864,25 @@ impl Points {
     /// Observations behind this line over the point's entire span.
     #[must_use]
     pub fn evidence(&self, index: usize, line: Line) -> Evidence {
+        if let Some(spans) = &self.spans {
+            return spans.evidence(index, self.line_place(line));
+        }
         self.evidence[self.position(index, line)]
     }
 
-    /// Where the value of `line`, which the points hold, at point `index` lies in `values`.
+    /// Where the value of `line`, which the points hold, in reading `index` lies in `values`.
     fn position(&self, index: usize, line: Line) -> usize {
+        let place = self.line_place(line);
+        index.strict_mul(self.lines.len()).strict_add(place)
+    }
+
+    /// Where `line`, which the points hold, lies in `lines`.
+    fn line_place(&self, line: Line) -> usize {
         let places = &self.line_places;
         let Ok(place) = places.binary_search_by_key(&line, |&(each, _)| each) else {
             unreachable!("the points hold the line");
         };
-        let (_, position) = places[place];
-        index.strict_mul(self.lines.len()).strict_add(position)
+        places[place].1
     }
 
     /// The facts of the file that holds the newest point, none where the points hold none and took
@@ -966,12 +967,9 @@ impl Points {
         if let Some(surveys) = &mut self.temperatures {
             surveys.clear();
         }
-        self.spans.clear();
-        self.span_ticks.clear();
+        self.spans = None;
         self.values.clear();
-        self.seconds_read.clear();
         self.evidence.clear();
-        self.highs.clear();
         self.facts = None;
         self.different_facts = false;
         self.newest_reading = None;

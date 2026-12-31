@@ -32,11 +32,13 @@ mod joined;
 mod measures;
 mod rows;
 mod span_lines;
+mod spans_read;
 
 use hours::{Together, minutes_together};
 use joined::Unread;
 use measures::period_owners_take;
 use span_lines::SpanLines;
+pub(super) use spans_read::SpansRead;
 
 /// What a read decodes a listed file for: the listing that names it, the plan it is read under and
 /// what the read asks of it.
@@ -54,8 +56,8 @@ struct Decoding<'a> {
 }
 
 #[derive(Clone, Copy, Default)]
-struct LineSpan {
-    values: LineSummary<ReadingName>,
+pub(super) struct LineSpan {
+    pub(super) values: LineSummary<ReadingName>,
     count: Count,
 }
 
@@ -92,7 +94,15 @@ pub(super) struct Spans {
 
 impl Spans {
     pub(super) fn new(plan: &Plan, points: &Points) -> Self {
-        Self::of(plan.level(), plan.seconds().clone(), points.asked())
+        let (seconds, asked) = (plan.seconds(), points.asked());
+        let length = seconds.end.strict_sub(seconds.start);
+        let spans = length.div_ceil(plan.level().span_seconds()); // exact, as a plan aligns them
+        let spans = crate::convert::usize_from_u64(spans);
+
+        Self {
+            summaries: Arc::new(SpanLines::with_room(asked.lines.len(), spans)),
+            ..Self::of(plan.level(), seconds.clone(), asked)
+        }
     }
 
     /// The spans of `level` over wall seconds `seconds` of the lines and the owners `asked` names,
@@ -207,11 +217,12 @@ impl Spans {
         }
 
         for (start, summaries) in summaries.iter() {
-            for (position, summary) in summaries.iter().enumerate() {
-                if let Some(target) = self.line(start, position) {
+            for (position, summary) in summaries.enumerate() {
+                self.line_take(start, position, |target| {
                     target.values.merge(&summary.values);
-                    target.count.merge(&summary.count)?;
-                }
+                    target.count.merge(&summary.count)
+                })
+                .transpose()?;
             }
         }
 
@@ -258,8 +269,9 @@ impl Spans {
             {
                 continue;
             }
-            for line in Arc::make_mut(&mut self.summaries).of_mut(start) {
-                line.count.evidence.merge(&refused)?;
+            let summaries = Arc::make_mut(&mut self.summaries);
+            for position in 0..self.lines.len() {
+                summaries.change(start, position, |line| line.count.evidence.merge(&refused))?;
             }
             for ranking in (self.questions.iter()).flat_map(Question::rankings) {
                 let loss = FileOwners::loss(ranking, start, None, &unread);
@@ -273,16 +285,23 @@ impl Spans {
         Ok(())
     }
 
-    /// Takes in the summary of line number `position` over a span of the files, as long as or
-    /// shorter than the read's, that starts at wall second `start`. Spans of the level align to
-    /// the epoch, so a shorter span lies within one of the read's.
-    fn line(&mut self, start: u64, position: usize) -> Option<&mut LineSpan> {
+    /// Has `take` add to the summary of line number `position` over a span of the files, as long as
+    /// or shorter than the read's, that starts at wall second `start`, and gives what it gave, none
+    /// where the read does not hold that span. Spans of the level align to the epoch, so a shorter
+    /// span lies within one of the read's.
+    fn line_take<T>(
+        &mut self,
+        start: u64,
+        position: usize,
+        take: impl FnOnce(&mut LineSpan) -> T,
+    ) -> Option<T> {
         if !self.seconds.contains(&start) {
             return None;
         }
         let span = self.level.span_seconds();
         let start = start.strict_div(span).strict_mul(span); // floors to its span's start
-        Some(&mut Arc::make_mut(&mut self.summaries).of_mut(start)[position])
+        let summaries = Arc::make_mut(&mut self.summaries);
+        Some(summaries.change(start, position, take))
     }
 
     fn add_ticks(&mut self, second: u64, ticks: u64) {
@@ -315,44 +334,28 @@ impl Spans {
             self.add_ticks(name.wall_second, 1);
             for position in 0..self.lines.len() {
                 let line = self.lines[position];
-                let Some(target) = self.line(name.wall_second, position) else {
-                    continue;
-                };
-                target.count.merge(&Count {
-                    ticks: 1,
-                    evidence: seconds.evidence(index, line),
-                })?;
-                if let Some(value) = seconds.value(index, line) {
-                    target.values.add(value, name);
-                }
+                self.line_take(name.wall_second, position, |target| {
+                    if let Some(value) = seconds.value(index, line) {
+                        target.values.add(value, name);
+                    }
+                    target.count.merge(&Count {
+                        ticks: 1,
+                        evidence: seconds.evidence(index, line),
+                    })
+                })
+                .transpose()?;
             }
         }
         Ok(())
     }
 
-    /// Keep a baseline-only tick visible as a span with no measured value.
     fn points(self, points: &mut Points) {
         assert_eq!(points.asked(), self.asked());
         assert_eq!(points.level, self.level);
         points.incomplete = self.incomplete;
         points.gaps_take(&self.gaps, &self.seconds);
         points.gaps_sort();
-        let none = vec![LineSpan::default(); self.lines.len()];
-        for (&start, &ticks) in &self.ticks {
-            points.spans.push(start);
-            points.span_ticks.push(ticks);
-            for line in self.summaries.of(start).unwrap_or(&none) {
-                let mut evidence = line.count.evidence;
-                evidence.missing = evidence
-                    .missing
-                    .strict_add(ticks.strict_sub(line.count.ticks));
-                points.evidence.push(evidence);
-                let summary = &line.values;
-                points.values.push(summary.mean().map(super::Sample::Value));
-                points.seconds_read.push(summary.count);
-                points.highs.push(summary.high);
-            }
-        }
+        points.spans = Some(SpansRead::of(&self));
         points.facts = self.facts;
         points.owners = self.owners;
     }
@@ -375,9 +378,12 @@ impl Spans {
             if let Some(line) = line {
                 for position in 0..self.lines.len() {
                     if self.lines[position] == line {
-                        let target = self.line(second, position).ok_or(Refusal)?;
-                        target.count.merge(count)?;
-                        if target.count.ticks > self.ticks.get(&key).copied().unwrap_or(0) {
+                        let counted = self.line_take(second, position, |target| {
+                            target.count.merge(count)?;
+                            Ok(target.count.ticks)
+                        });
+                        let counted = counted.ok_or(Refusal)??;
+                        if counted > self.ticks.get(&key).copied().unwrap_or(0) {
                             return Err(Refusal);
                         }
                     }
@@ -1322,9 +1328,9 @@ fn summaries_take(
             });
             for &position in &positions {
                 if spans.lines[position].instance() == instance {
-                    if let Some(target) = spans.line(span_start, position) {
+                    spans.line_take(span_start, position, |target| {
                         target.values.merge(&named);
-                    }
+                    });
                 }
             }
         })?;

@@ -229,7 +229,7 @@ fn panel_extremes<O: Observations + ?Sized>(
         })
     });
     let extremes: LineExtremes = extremes.collect();
-    extremes.iter().any(Option::is_some).then_some(extremes)
+    extremes.names_any().then_some(extremes)
 }
 
 fn panel<O: Observations + ?Sized>(
@@ -450,7 +450,7 @@ fn timeline_cells_fill(
     let partial = cells.filter(|(_, partial)| **partial);
     line.partial = partial.map(|(cell, _)| narrow_mark(cell)).collect();
     line.values = values.into();
-    line.extremes = Some(reaches);
+    line.extremes = Some(reaches.into());
 }
 
 /// Stands the positions of `panel` in the middle of its cells, once its lines are laid out.
@@ -483,7 +483,7 @@ fn timeline_cells_state(
     state: impl Fn(Option<f32>) -> Option<f32>,
 ) -> (Option<f32>, Option<LineReach>) {
     let own = state(line.values[index]);
-    let reach = line.extremes.as_ref().and_then(|extremes| extremes[index]);
+    let reach = line.extremes.as_ref().and_then(|line| line.at(index));
     let highest = reach.and_then(|reach| state(reach.high.to_f32()));
     let named = reach.filter(|_| highest.is_some() && highest != own);
     (highest.or(own), named)

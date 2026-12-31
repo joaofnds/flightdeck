@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use super::apps::FileOwners;
 use super::question::Ranking;
+use super::summaries::SpansRead;
 use super::{FileName, Minute, Points, Reader};
 use crate::ReadError;
 use crate::convert::usize_from_u32;
@@ -284,11 +285,9 @@ impl Points {
             allocated(&self.places),
             allocated(&self.disk_scans),
             self.temperature_bytes(),
-            allocated(&self.spans),
-            allocated(&self.span_ticks),
+            self.spans.as_ref().map_or(0, SpansRead::kept_bytes),
             allocated(&self.values),
             allocated(&self.evidence),
-            allocated(&self.highs),
             allocated(&self.gaps),
             allocated(&self.owners),
             self.owners

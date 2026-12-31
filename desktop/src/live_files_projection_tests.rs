@@ -1055,7 +1055,7 @@ fn a_minute_of_states_shows_the_worst_state_its_seconds_reached() {
     let panel = chart(&points, day, "board-states");
 
     let line = &panel.lines[0];
-    let reach = line.extremes.as_ref().unwrap()[1_438].unwrap();
+    let reach = line.extremes.as_ref().unwrap().at(1_438).unwrap();
     assert_eq!(line.values[1_438], Some(2.0));
     assert_eq!(reach.peak.wall_second, MORNING + 1);
 }

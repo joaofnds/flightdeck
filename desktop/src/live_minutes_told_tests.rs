@@ -246,11 +246,17 @@ fn goes_on_as_the_files_have_it(
 /// give and the menu bar has no use for.
 fn drawn(mut panel: Panel) -> Panel {
     panel.places = None;
-    for high in panel.lines.iter_mut().flat_map(|line| &mut line.extremes) {
-        for high in high.iter_mut().flatten() {
+    for line in &mut panel.lines {
+        let Some(extremes) = &line.extremes else {
+            continue;
+        };
+        let highs = (0..line.values.len()).map(|index| {
+            let mut high = extremes.at(index)?;
             high.peak.run = [0; 16];
             high.peak.part = 0;
-        }
+            Some(high)
+        });
+        line.extremes = Some(highs.collect());
     }
     panel.reach = panel
         .reach

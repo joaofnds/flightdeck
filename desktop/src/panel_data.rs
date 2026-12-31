@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use serde::Deserialize;
 
-use super::LineValues;
+use super::{LineExtremes, LineValues};
 
 pub const LIVE_SAMPLE_LIMIT: usize = 4096;
 
@@ -125,9 +125,6 @@ pub struct Thinning {
     pub seconds: u64,
 }
 
-/// The highest reading each value of a line stands for, where it names it.
-pub type LineExtremes = Vec<Option<LineReach>>;
-
 /// What the readings one point of a line stands for reached.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LineReach {
@@ -219,10 +216,7 @@ impl Line {
             let kept = marks_within(marks, places, |&mark| mark);
             kept.iter().map(|mark| mark - places.start).collect()
         };
-        let extremes = |line: &Option<LineExtremes>| {
-            let kept = line.as_ref().map(|line| line[places.clone()].to_vec());
-            kept.filter(|line| line.iter().any(Option::is_some))
-        };
+        let extremes = |line: &Option<LineExtremes>| line.as_ref()?.cut(places);
         let combined = self.combined.as_ref().map(|line| &line[places.clone()]);
         let narrow_marks = |marks: &[u16]| -> Vec<u16> {
             let kept = marks_within(marks, places, |&mark| usize::from(mark));

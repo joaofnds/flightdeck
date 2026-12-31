@@ -257,12 +257,15 @@ fn a_reading_reaches_its_highest_second_where_the_recording_kept_one() {
         };
         Some(LineReach { high, peak })
     };
-    panel.lines[0].extremes = Some(vec![
-        high(7.0, FIRST - 1),
-        high(9.0, FIRST),
-        high(8.0, FIRST + 6),
-        None,
-    ]);
+    panel.lines[0].extremes = Some(
+        vec![
+            high(7.0, FIRST - 1),
+            high(9.0, FIRST),
+            high(8.0, FIRST + 6),
+            None,
+        ]
+        .into(),
+    );
 
     let highs: Vec<_> = line_highs(&panel, 0)
         .into_iter()

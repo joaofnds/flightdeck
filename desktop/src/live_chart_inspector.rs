@@ -1091,7 +1091,7 @@ fn chart_data_highest(
             partial,
         });
     let reach = extremes
-        .and_then(|extremes| extremes.get(index).copied().flatten())
+        .and_then(|extremes| extremes.at(index))
         .filter(|reach| in_view(&reach.peak))
         .map(|reach| SampleMaximum {
             value: reach.high,
@@ -1191,13 +1191,16 @@ mod tests {
             "id": "cpu", "title": "CPU", "unit": "%", "stack": stack,
             "lines": [{"name": "All cores", "color": "#5794f2", "values": [10.0, 20.0]}]}))
         .unwrap();
-        panel.lines[0].extremes = Some(vec![
-            None,
-            Some(LineReach {
-                high: 95.0,
-                peak: place_at(9_000),
-            }),
-        ]);
+        panel.lines[0].extremes = Some(
+            vec![
+                None,
+                Some(LineReach {
+                    high: 95.0,
+                    peak: place_at(9_000),
+                }),
+            ]
+            .into(),
+        );
 
         panel
     }
@@ -1431,13 +1434,16 @@ mod tests {
             part: 0,
             tick: 1,
         };
-        files.lines[0].extremes = Some(vec![
-            None,
-            Some(LineReach {
-                high: 95.0,
-                peak: name,
-            }),
-        ]);
+        files.lines[0].extremes = Some(
+            vec![
+                None,
+                Some(LineReach {
+                    high: 95.0,
+                    peak: name,
+                }),
+            ]
+            .into(),
+        );
 
         let maxima = [worker, files].map(|panel| chart_summaries(&panel, REACHING_VIEW)[0].maximum);
 
@@ -1690,13 +1696,16 @@ mod tests {
         // leave the window the charts show.
         // Method: a point inside the window whose reach names a reading past its last second.
         let mut panel = clocked_panel(1000, &[Some(10.0), Some(20.0)]);
-        panel.lines[0].extremes = Some(vec![
-            Some(LineReach {
-                high: 95.0,
-                peak: place_at(2_000),
-            }),
-            None,
-        ]);
+        panel.lines[0].extremes = Some(
+            vec![
+                Some(LineReach {
+                    high: 95.0,
+                    peak: place_at(2_000),
+                }),
+                None,
+            ]
+            .into(),
+        );
 
         let summaries = chart_summaries(&panel, panel.window);
 
@@ -1710,15 +1719,18 @@ mod tests {
         // leaves its point off the plot and still holds its peak.
         // Method: a point before the window whose reach names a reading inside it.
         let mut panel = clocked_panel(1003, &[Some(10.0), Some(10.0), Some(10.0), Some(12.0)]);
-        panel.lines[0].extremes = Some(vec![
-            Some(LineReach {
-                high: 95.0,
-                peak: place_at(1_005),
-            }),
-            None,
-            None,
-            None,
-        ]);
+        panel.lines[0].extremes = Some(
+            vec![
+                Some(LineReach {
+                    high: 95.0,
+                    peak: place_at(1_005),
+                }),
+                None,
+                None,
+                None,
+            ]
+            .into(),
+        );
 
         let summaries = chart_summaries(&panel, panel.window);
 
