@@ -23,7 +23,7 @@ use crate::live_chart_view::board_view::{
     BOARD_TEXT_SIZE, HEADING_GAP, TITLE_SIZE, board_notice, heading_row, module_heading,
 };
 use crate::live_chart_view::edit_view::REMOVE_ROOM;
-use crate::live_controls::{Ground, Lit};
+use crate::live_controls::{Ground, Lit, NameCut};
 #[cfg(feature = "automation")]
 use crate::live_dashboard::Wanted;
 use crate::live_dashboard::{LOADING, LiveDashboard};
@@ -1220,7 +1220,7 @@ fn board_table_row(
                 .min_w_0()
                 .when(widths.name_left() > 0.0, |name| name.pl(px(NAME_GAP)))
                 .pr(px(NAME_GAP))
-                .truncate()
+                .name_cut()
                 .text_color(rgb(name_ink))
                 .child(owner.name.clone()),
         )

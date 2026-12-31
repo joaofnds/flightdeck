@@ -14,7 +14,7 @@ use crate::live_board::{Keyed, MODULE_RADIUS, ink};
 use crate::live_board_bar::today_or;
 use crate::live_board_format::{ChartFormat, grouped, reads_little};
 use crate::live_board_table::rows_fade;
-use crate::live_controls::{Ground, Lit, action};
+use crate::live_controls::{Ground, Lit, NameCut, action};
 use crate::live_dashboard::LiveDashboard;
 use crate::live_let_go::HIGHEST_LET_GO;
 use crate::live_projection::{BOARD_PANELS_MAX, CHART_LINES_MAX};
@@ -894,7 +894,7 @@ fn chart_data_row(
         .items_center()
         .gap(px(8.0))
         .children(color.map(swatch_area))
-        .child(div().min_w_0().truncate().child(line.clone()));
+        .child(div().min_w_0().name_cut().child(line.clone()));
     let readings = columns.iter().filter(|column| **column > 0);
     let readings = readings.map(|&column| {
         let reading = &cells[column];

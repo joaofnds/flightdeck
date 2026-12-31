@@ -41,6 +41,19 @@ pub(crate) trait Lit: gpui::StatefulInteractiveElement {
 
 impl<Control: gpui::StatefulInteractiveElement> Lit for Control {}
 
+/// What a name with too little room loses.
+pub(crate) trait NameCut: Styled {
+    /// Cuts the middle of a name out, as Finder does, since the helpers of one App and the builds
+    /// of one program differ at the end of theirs.
+    fn name_cut(self) -> Self {
+        self.overflow_hidden()
+            .whitespace_nowrap()
+            .text_ellipsis_middle()
+    }
+}
+
+impl NameCut for gpui::Div {}
+
 /// A surface as the modules of a dashboard have.
 pub(crate) fn surface() -> gpui::Div {
     div().rounded(px(MODULE_RADIUS)).bg(rgb(ink::MODULE))

@@ -19,8 +19,6 @@ pub(crate) const REST_PROCESSES: &str = "All other processes";
 const OTHERS_MAX: usize = 6;
 /// What ran without the recording saying who started it.
 pub(crate) const NOT_RECORDED: &str = "Not recorded";
-/// What the program named as its App is called beside it.
-pub(crate) const MAIN_PROGRAM: &str = "Main program";
 /// The most programs named, past which none is large.
 const PROGRAMS_MAX: usize = 9;
 /// The least part of the whole a program is named for, as twice the least an App is.

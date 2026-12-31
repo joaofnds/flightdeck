@@ -4,8 +4,8 @@ use std::path::PathBuf;
 use gpui::TestAppContext;
 
 use super::super::tests::{MORNING, page_files_read, seal_minutes, window_from_files_after};
-use super::program_name;
 use crate::live_dashboard::input_tests::close_dashboard_window;
+use crate::live_projection::Opened;
 use crate::live_projection::files_projection::tests::recording_path;
 use crate::live_simple::SIMPLE_ROUTE;
 use crate::time_range::Range;
@@ -19,7 +19,7 @@ fn led_recording(label: &str) -> PathBuf {
     for second in 0..MINUTES * 60 {
         writeln!(stated, "second {}", MORNING + second).unwrap();
         for (pid, program, app, used_ms) in [
-            (100, "lead", "Lead", 400),
+            (100, "Lead", "Lead", 400),
             (101, "helper", "Lead", 200),
             (200, "follow", "Follow", 100),
         ] {
@@ -65,16 +65,26 @@ fn a_page_that_splits_the_leading_app_opens_each_file_once(cx: &mut TestAppConte
     close_dashboard_window(&mut context, &page);
 }
 
-#[test]
-fn a_program_beside_its_app_goes_by_what_tells_it_apart() {
-    // Goal: helpers of one App read apart where the App's name would fill the room.
-    // Method: name an App's own executable, two helpers, one that only begins alike, and one that
-    // shares nothing.
-    let named = |program: &str| program_name("T3 Code", program.to_owned());
+#[gpui::test]
+fn the_programs_under_an_app_in_the_list_go_by_what_tells_them_apart(cx: &mut TestAppContext) {
+    // Goal: the list calls a program of an App what Where it went calls it, and gives no room to a
+    // name the row over it has.
+    // Method: open the App whose first program bears its name.
+    let path = led_recording("programs-listed");
+    let clock = MORNING + MINUTES * 60;
+    let (page, mut context) = window_from_files_after(cx, "apps-dashboard", path, clock, |page| {
+        page.range = Range::minutes(15);
+    });
 
-    assert_eq!(named("T3 Code"), "Main program");
-    assert_eq!(named("T3 Code Helper (Renderer)"), "Helper (Renderer)");
-    assert_eq!(named("T3 Codex"), "T3 Codex");
-    assert_eq!(named("node"), "node");
-    assert_eq!(named("T3 Code "), "T3 Code ");
+    page.update(&mut context, |page, cx| {
+        let mut apps = page.files_board_table().unwrap().apps.iter();
+        let lead = apps.find(|app| app.name == "Lead").unwrap().key.clone();
+        page.board_open(&Opened::App(lead), cx);
+    });
+    context.run_until_parked();
+
+    let names = page.read_with(&context, |page, _| page.board_table_names());
+    // The recording states no cores, so nobody is known to use more of the processor.
+    assert_eq!(names, ["Follow", "Lead", "- helper", "- Main program"]);
+    close_dashboard_window(&mut context, &page);
 }

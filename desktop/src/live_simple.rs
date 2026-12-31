@@ -9,6 +9,7 @@ use crate::live_board::{COLUMNS, Column, Module, Placed, ROW_PITCH, place};
 use crate::live_board_format::{ChartFormat, Format, decimal_bytes};
 use crate::live_board_ids as id;
 use crate::live_graphs::shipped;
+use crate::live_projection::MAIN_PROGRAM;
 use crate::live_purpose::Purpose;
 
 #[path = "live_simple_flow.rs"]
@@ -445,7 +446,7 @@ fn of_program(part: Part, readings: &Readings) -> Option<String> {
         return None;
     }
     let (did, of_app) = (did(part), percent(*of_app));
-    Some(if name == flow::MAIN_PROGRAM {
+    Some(if name == MAIN_PROGRAM {
         format!("Its main program {did} {of_app} of that.")
     } else {
         format!("Its {name} program {did} {of_app} of that.")

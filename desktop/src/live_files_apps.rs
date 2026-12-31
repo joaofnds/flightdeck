@@ -457,6 +457,8 @@ const APPLE_PREFIX: &str = "com.apple.";
 const BUILD_HASH_DIGITS: usize = 16;
 /// How many of them a line keeps, which tells two builds of one program apart.
 const BUILD_HASH_KEPT: usize = 4;
+/// What the program named as its App is called beside it.
+pub const MAIN_PROGRAM: &str = "Main program";
 
 /// The name of the App of key `key` of kind `kind` on its line, a bundle's without its `.app`, one
 /// of macOS without the prefix Apple gives its own, and one a build ended in a hash with only its
@@ -475,6 +477,20 @@ pub fn app_name(kind: KeyKind, key: &[u8]) -> String {
     }
     let kept = program + 1 + BUILD_HASH_KEPT;
     own[..kept].to_owned()
+}
+
+/// What to call the executable `program` beside the App `app`, whose name stands there already and
+/// would leave a helper's own name no room.
+#[must_use]
+pub fn app_program_name(app: &str, program: String) -> String {
+    if program == app {
+        return MAIN_PROGRAM.into();
+    }
+    let own = program.strip_prefix(app);
+    match own.and_then(|own| own.strip_prefix(' ')) {
+        Some(own) if !own.is_empty() => own.to_owned(),
+        _ => program,
+    }
 }
 
 /// What `app` is known by from one build to the next. Every build of a test program ends its name

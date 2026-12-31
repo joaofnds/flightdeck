@@ -20,7 +20,7 @@ use crate::charts::paint_time_grid;
 use crate::live_board::ink;
 use crate::live_board_bar::day_unnamed;
 use crate::live_board_table::rows_fade;
-use crate::live_controls::{Ground, Lit, surface, whole_parts};
+use crate::live_controls::{Ground, Lit, NameCut, surface, whole_parts};
 use crate::live_let_go::{PROCESSES_LET_GO, processes_kept_since};
 use crate::live_projection::app_name;
 use crate::live_projection::files_projection::AppColors;
@@ -349,7 +349,7 @@ fn result_cells(cells: ResultCells) -> Div {
 fn result_named(program: String, app: String) -> Div {
     whole_parts(NAME_HEIGHT)
         .gap_x(px(8.0))
-        .child(div().max_w_full().truncate().child(program))
+        .child(div().max_w_full().name_cut().child(program))
         .children((!app.is_empty()).then(|| {
             div()
                 .debug_selector(|| "process-app".into())

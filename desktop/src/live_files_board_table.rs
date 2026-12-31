@@ -8,7 +8,7 @@ use recording_files::apps::KeyKind;
 use recording_files::read::{By, OwnerReading, Points, Question, RankedOwner, ReadingName};
 
 use super::super::super::cpu_count;
-use super::super::{AppKeyed, app_name, measure_index};
+use super::super::{AppKeyed, app_name, app_program_name, measure_index};
 use super::{BoardColors, BoardRanks, RangeRead, files_whole_spans};
 use crate::live_graph_readings::processor_units;
 
@@ -127,18 +127,16 @@ impl Opened {
 
     /// What the row under it that reads `owner` is called.
     fn name_under(&self, owner: &RankedOwner) -> String {
-        match (self.by(), owner.kind) {
-            (By::Process, KeyKind::Ungrouped) => OTHER_PROCESSES.into(),
-            (By::Process, _) => owner.process().map_or_else(
+        match (self, owner.kind) {
+            (Self::App((KeyKind::Bundle, _)), KeyKind::Ungrouped) => OTHER_PROGRAMS.into(),
+            (Self::App((KeyKind::Bundle, app)), kind) => {
+                app_program_name(&app_name(KeyKind::Bundle, app), app_name(kind, &owner.key))
+            }
+            (Self::App(_) | Self::Program { .. }, KeyKind::Ungrouped) => OTHER_PROCESSES.into(),
+            (Self::App(_) | Self::Program { .. }, _) => owner.process().map_or_else(
                 || PROCESSES_REFUSED.into(),
                 |process| process_name(process.pid),
             ),
-            (By::App | By::Executable | By::Starter | By::Started, KeyKind::Ungrouped) => {
-                OTHER_PROGRAMS.into()
-            }
-            (By::App | By::Executable | By::Starter | By::Started, kind) => {
-                app_name(kind, &owner.key)
-            }
         }
     }
 

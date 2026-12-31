@@ -20,7 +20,7 @@ use crate::charts;
 use crate::charts::facts::share;
 use crate::live_board::{MODULE_PADDING, ink, names_fit, text_width};
 use crate::live_board_table::{rows_fade, scroll_keeps_wheel};
-use crate::live_controls::{Ground, Lit};
+use crate::live_controls::{Ground, Lit, NameCut};
 use crate::live_dashboard::{LaneOf, LiveDashboard, Pointed, Span, Told, days_before};
 use crate::live_happened::length_text;
 use crate::live_icons::{Icon, icon};
@@ -411,7 +411,7 @@ impl LiveDashboard {
             .child(
                 div()
                     .max_w(px(name_max))
-                    .truncate()
+                    .name_cut()
                     .text_color(rgb(ink::VALUE))
                     .child(name),
             )

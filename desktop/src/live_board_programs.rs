@@ -12,9 +12,10 @@ use recording_files::read::{By, Points, RankedOwners, ReadingName};
 use super::{Page, point_seconds, points_holding, read_second_or_span, shown_of};
 use crate::live_dashboard::LiveDashboard;
 use crate::live_graphs::shipped;
-use crate::live_projection::{AppKeyed, BoardRanks, RangeRead, app_name, board_leader};
+use crate::live_projection::{
+    AppKeyed, BoardRanks, RangeRead, app_name, app_program_name, board_leader,
+};
 use crate::live_simple::Part;
-use crate::live_simple::flow::MAIN_PROGRAM;
 
 /// The chart whose leading App a page splits, or the App it singles out, and the second it speaks
 /// of, none for the range.
@@ -107,7 +108,7 @@ impl Programs {
             let Some(sum) = ranked.reading(group).sum.to_f32() else {
                 unreachable!("every sum fits in a float");
             };
-            let program = program_name(&name, app_name(group.kind, &group.key));
+            let program = app_program_name(&name, app_name(group.kind, &group.key));
             keys.insert(program.clone(), (group.kind, group.key.clone()));
             (program, sum)
         });
@@ -135,19 +136,6 @@ impl Programs {
     pub(crate) fn app_name(&self) -> Option<String> {
         let (kind, key) = self.app.as_ref()?;
         Some(app_name(*kind, key))
-    }
-}
-
-/// What to call the executable `program` beside the App `app`, whose name stands there already and
-/// would leave a helper's own name no room.
-fn program_name(app: &str, program: String) -> String {
-    if program == app {
-        return MAIN_PROGRAM.into();
-    }
-    let own = program.strip_prefix(app);
-    match own.and_then(|own| own.strip_prefix(' ')) {
-        Some(own) if !own.is_empty() => own.to_owned(),
-        _ => program,
     }
 }
 

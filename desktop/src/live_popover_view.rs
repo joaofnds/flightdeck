@@ -14,7 +14,7 @@ use crate::chart_axes::clock;
 use crate::charts;
 use crate::data::Panel;
 use crate::live_board::ink;
-use crate::live_controls::action;
+use crate::live_controls::{NameCut, action};
 use crate::live_plot::{Begin, Cover, Look, Motion, Plots, Shown, motion_reduced};
 use crate::menu_bar_graph::PROCESSOR_BY_APP;
 use crate::menu_bar_popover::{APPS, AppSaid, PLOT, PLOT_SMALL, ROWS, RowSaid, Said};
@@ -310,7 +310,7 @@ fn app(said: AppSaid) -> Div {
             div()
                 .flex_1()
                 .min_w_0()
-                .truncate()
+                .name_cut()
                 .child(SharedString::from(said.name)),
         )
         .child(div().text_color(rgb(ink::VALUE)).child(said.reading))

@@ -22,7 +22,7 @@ use crate::charts::{BLUE, FOCUS_RING, ORANGE};
 use crate::live_board::{GAP, PAGE_PADDING, ink};
 use crate::live_board_bar::{clock_on_day, today_or};
 use crate::live_board_format::{Format, decimal_bytes, hundredths};
-use crate::live_controls::{Ground, Lit, action, surface};
+use crate::live_controls::{Ground, Lit, NameCut, action, surface};
 use crate::live_dashboards::Shipped;
 use crate::live_graphs::LEVELS_UNNAMED;
 use crate::live_icons::{Icon, icon};
@@ -464,11 +464,11 @@ fn process_card(card: &Card<'_>, mac: &CardMac, cx: &mut Context<LiveDashboard>)
         .gap(px(8.0))
         .child(
             div()
+                .name_cut()
                 .id("process-card-name")
                 .debug_selector(|| "process-card-name".into())
                 .flex_1()
                 .min_w_0()
-                .truncate()
                 .text_size(px(15.0))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .child(name.clone())

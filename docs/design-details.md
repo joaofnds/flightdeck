@@ -85,6 +85,8 @@ This document holds the rules they came down to. Check a page you build or chang
   it in half a second at any range, since one that faded by its place stood half drawn for long.
 - Leave out the last thing a line says before any part of it, since "ahead at 2…" reads as a number.
 - Give names the room first. Drop a hash or a prefix that names share, and drop bars before letters.
+  Cut the middle out of one still too long, since the helpers of an App and the builds of a program
+  differ at the end. An opened App listed "T3 Code (Beta) H…" twice.
 - Fade a list only at an edge with more rows behind it.
 - Label a graph's time at least twice, on even steps, and let no two labels touch.
 - Give a hidden button no room. One cut every name in a list short.

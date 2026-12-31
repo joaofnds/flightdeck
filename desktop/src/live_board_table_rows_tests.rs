@@ -4,7 +4,9 @@ use recording_files::apps::KeyKind;
 
 use super::{Shows, Still, TableRow, table_rows};
 use crate::live_board::Sort;
-use crate::live_projection::{BoardApp, BoardTable, Opened, TableList, TableListed};
+use crate::live_projection::{
+    BoardApp, BoardTable, Opened, TableList, TableListed, app_program_name,
+};
 
 fn owner(kind: KeyKind, name: &str, processor_percent: Option<f64>) -> BoardApp {
     BoardApp {
@@ -172,6 +174,20 @@ fn a_line_shortens_only_a_name_that_ends_in_the_hash_of_a_build() {
     ] {
         assert_eq!(name(kept), kept);
     }
+}
+
+#[test]
+fn a_program_beside_its_app_goes_by_what_tells_it_apart() {
+    // Goal: helpers of one App read apart where the App's name would fill the room.
+    // Method: name an App's own executable, two helpers, one that only begins alike, and one that
+    // shares nothing.
+    let named = |program: &str| app_program_name("T3 Code", program.to_owned());
+
+    assert_eq!(named("T3 Code"), "Main program");
+    assert_eq!(named("T3 Code Helper (Renderer)"), "Helper (Renderer)");
+    assert_eq!(named("T3 Codex"), "T3 Codex");
+    assert_eq!(named("node"), "node");
+    assert_eq!(named("T3 Code "), "T3 Code ");
 }
 
 #[test]

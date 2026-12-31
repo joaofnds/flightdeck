@@ -10,7 +10,7 @@ use crate::live_board::{
     name_width_max, names_fit, text_width,
 };
 use crate::live_board_format::reads_little;
-use crate::live_controls::{Ground, Lit};
+use crate::live_controls::{Ground, Lit, NameCut};
 use crate::live_dashboard::{LiveDashboard, PRESS_OUTSET};
 use crate::live_projection::{AppKeyed, REST_OF_MAC, owner_name};
 
@@ -203,7 +203,7 @@ impl LiveDashboard {
                 page.board_single_end(cx);
             }))
             .child(swatch_area(key.color))
-            .child(div().min_w_0().truncate().child(key.name.clone()))
+            .child(div().min_w_0().name_cut().child(key.name.clone()))
             .child(
                 div()
                     .flex_shrink_0()
@@ -486,7 +486,7 @@ fn key_inline(key: &KeyText, (shape, name_max): (Swatch, Pixels)) -> Div {
         .child(
             div()
                 .max_w(name_max)
-                .truncate()
+                .name_cut()
                 .text_color(rgb(ink::LABEL))
                 .child(key.name.clone()),
         )
@@ -531,7 +531,7 @@ pub(super) fn named_reading((name, color, shape): (&str, u32, Swatch), reading: 
             div()
                 .flex_1()
                 .min_w_0()
-                .truncate()
+                .name_cut()
                 .text_color(rgb(ink::VALUE))
                 .child(name.to_owned()),
         )
