@@ -126,11 +126,20 @@ pub(crate) fn local_second(text: &str) -> Result<u64, String> {
     matches.dedup();
     match matches.as_slice() {
         [(second, _)] => Ok(*second),
-        [] => Err("This local time or offset does not exist.".into()),
+        [] => Err("No clock here showed that time.".into()),
         [(_, first), (_, second), ..] => Err(format!(
-            "Repeated time. Add {first} or {second} after the time."
+            "The clocks showed that time twice. Add {first} or {second} after it."
         )),
     }
+}
+
+#[test]
+fn a_time_in_an_offset_the_mac_never_had_is_refused() {
+    // Goal: a person who types a time no clock here showed is told so in plain words.
+    // Method: name a noon with an offset that no time zone has.
+    let answer = local_second("2026-06-01 12:00:00 +2359");
+
+    assert_eq!(answer, Err("No clock here showed that time.".to_owned()));
 }
 
 #[test]

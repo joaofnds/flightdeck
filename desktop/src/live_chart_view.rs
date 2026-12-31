@@ -467,10 +467,7 @@ impl LiveDashboard {
         let index = self.chart_inspection_index(panel);
         let reading = format!(
             "{}; {}",
-            second.map_or_else(
-                || "Waiting".into(),
-                |second| format!("{}; Unix second {second}", clock_on_day(second))
-            ),
+            second.map_or_else(|| "Waiting".into(), clock_on_day),
             self.board_chart_reading(panel, index)
         );
         (second, reading)

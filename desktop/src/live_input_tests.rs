@@ -261,8 +261,8 @@ fn chart_accessibility_metadata_matches_the_hovered_reading_and_gap(cx: &mut Tes
 
     let (second, reading) = harness.driver.chart_accessibility_reading("board-power");
     assert_eq!(second, Some(OPENED_SECOND - 2));
-    assert!(reading.contains(&format!("Unix second {}", OPENED_SECOND - 2)));
-    assert!(reading.contains("90 W;"));
+    let clock = crate::live_board_bar::clock_on_day(OPENED_SECOND - 2);
+    assert!(reading.starts_with(&format!("{clock}; 90 W;")), "{reading}");
 
     let gap = harness
         .driver

@@ -1212,12 +1212,12 @@ impl InputDriver {
         })
     }
 
-    /// The value the processor chart reads at the second it shows, without the clock
-    /// and the Unix second its reading starts with.
+    /// The value the processor chart reads at the second it shows, without the clock its reading
+    /// starts with.
     fn cpu_apps_value(&self) -> String {
         let (_, reading) = self.chart_accessibility_reading("board-cpu");
 
-        reading.splitn(3, "; ").nth(2).unwrap().to_owned()
+        reading.split_once("; ").unwrap().1.to_owned()
     }
 
     /// The name of each line of the chart `panel_id`.
