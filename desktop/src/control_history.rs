@@ -254,7 +254,10 @@ fn minute(pages: &mut Pages, session: &mut Session<'_>) -> Result<Minute, String
         || later.second / 60 != first / 60
         || session.published()? != before
     {
-        return Err("expected four unsaved seconds in the same minute".into());
+        return Err(format!(
+            "expected seconds {first}, {following}, {} and {} in one minute, saved after them",
+            during.second, later.second
+        ));
     }
 
     minute_wait(pages, session, first, before)?;
