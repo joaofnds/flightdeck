@@ -181,7 +181,7 @@ On a [populated day with four visible App histories](https://github.com/joaofnds
 
 The [hourly reader](https://github.com/joaofnds/boards/issues/463#issuecomment-7805290561) keeps each App’s minute summary in 48 bytes and adds at most 48 bytes for counts and withheld time. Even if every reading carries losses, the retained row data stays below the former 108 bytes per summary and point index. On the M5 Pro, all 2,765,804 summaries matched. Median reader peak fell from 359.5 to 180.7 MiB and the first read from 304 to 238 ms. Cached reads including ranking and series preparation took 6.08 and 6.28 ms respectively.
 
-The desktop now stays within its limit over 15 minutes and still passes it over a day. On 2026-12-31 a release build of `97788fed` went through one tour in a single process on an M5 Pro, with the window shown at 1,320 × 900 points over a copy of a five-day recording that went on growing. It turned to each of the seven pages at each range. `footprint` gave the current footprint after each step and the kernel's lifetime peak so far.
+The desktop now stays within its limit over 15 minutes and still passes it from an hour on. Back at 15 minutes after the longer ranges, it holds more than the limit too. On 2026-12-31 a release build of `97788fed` went through one tour in a single process on an M5 Pro, with the window shown at 1,320 × 900 points over a copy of a five-day recording that went on growing. It turned to each of the seven pages at each range. `footprint` gave the current footprint after each step and the kernel's lifetime peak so far.
 
 | Step | Now | Lifetime peak |
 | --- | --- | --- |
