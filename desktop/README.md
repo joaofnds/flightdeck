@@ -12,8 +12,9 @@ just dev
 
 `just dev` builds the helpers and the app, packages them, checks the bundle and opens it,
 with the tools `mise.toml` pins, as the [build instructions](../CONTRIBUTING.md#native-desktop-app)
-describe. The bundle contains the app and its helpers `collector` and
+describe. The bundle contains the app, its icon and its helpers `collector` and
 `recording_build`. Packaging fails if a helper is missing. The bundle can move outside the checkout.
+The icon is drawn in `Flightdeck.svg`, and `just icon` makes the file macOS reads from it.
 
 Every launch records through one recording process, the collector, which the app starts as
 `collector --files PATH --until-input-ends`, so the process also ends when the app does. A

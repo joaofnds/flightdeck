@@ -121,7 +121,7 @@ fn a_link_to_another_build_cannot_redirect_helper_writes() {
 fn packaging_refuses_redirected_application_directories() {
     // Goal: a link inside the bundle cannot redirect replacement into a neighboring bundle.
     // Method: substitute a link to the original directory before rebuilding.
-    for name in ["MacOS", "Helpers"] {
+    for name in ["MacOS", "Helpers", "Resources"] {
         let fixture = Fixture::new();
         create_from(&fixture.inputs).unwrap();
         let contents = fixture.inputs.output.join("Contents");
@@ -170,6 +170,7 @@ fn an_existing_link_cannot_redirect_a_bundle_write() {
     for path in [
         "Helpers/collector.staged",
         "MacOS/flightdeck.staged",
+        "Resources/Flightdeck.icns",
         "Info.plist",
     ] {
         let fixture = Fixture::new();
@@ -311,7 +312,42 @@ fn a_bundle_other_than_the_release_s_carries_an_identifier_of_its_own() {
     create_from(&fixture.inputs).unwrap();
 
     let info = fixture.inputs.output.join("Contents/Info.plist");
-    assert_eq!(identifier_of(&info), BUILD_IDENTIFIER);
+    assert_eq!(value_of(&info, "CFBundleIdentifier"), BUILD_IDENTIFIER);
+}
+
+#[test]
+fn a_bundle_carries_the_icon_its_info_plist_names() {
+    // Goal: the Dock and Finder show the app by its own picture and not macOS's blank one.
+    // Method: package a bundle, open the icon its Info.plist names, and read the magic bytes and
+    // the length an icon file starts with.
+    let fixture = Fixture::new();
+
+    create_from(&fixture.inputs).unwrap();
+
+    let contents = fixture.inputs.output.join("Contents");
+    let name = value_of(&contents.join("Info.plist"), "CFBundleIconFile");
+    let icon = std::fs::read(contents.join(format!("Resources/{name}.icns"))).unwrap();
+    assert_eq!(&icon[..4], b"icns");
+    let length = u32::from_be_bytes(icon[4..8].try_into().unwrap());
+    assert_eq!(usize::try_from(length).unwrap(), icon.len());
+}
+
+#[test]
+fn the_check_refuses_a_bundle_with_another_icon() {
+    // Goal: a bundle ships the picture its own build carries.
+    // Method: package a bundle and write other bytes over its icon.
+    let fixture = Fixture::new();
+    create_from(&fixture.inputs).unwrap();
+    let contents = fixture.inputs.output.join("Contents");
+    std::fs::write(contents.join("Resources/Flightdeck.icns"), b"other").unwrap();
+
+    let result = validate_bundle(&contents.join("MacOS/flightdeck"), None);
+
+    let refusal = result.unwrap_err().to_string();
+    assert!(
+        refusal.starts_with("Packaged resource differs"),
+        "{refusal}"
+    );
 }
 
 #[test]
@@ -343,9 +379,10 @@ fn the_release_check_refuses_a_bundle_of_another_identity() {
     );
 }
 
-fn identifier_of(info: &std::path::Path) -> String {
+/// What the Info.plist at `info` gives for `key`, as macOS reads it.
+fn value_of(info: &std::path::Path, key: &str) -> String {
     let output = std::process::Command::new("/usr/bin/plutil")
-        .args(["-extract", "CFBundleIdentifier", "raw", "-o", "-"])
+        .args(["-extract", key, "raw", "-o", "-"])
         .arg(info)
         .output()
         .unwrap();

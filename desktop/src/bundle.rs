@@ -118,6 +118,11 @@ struct Inputs {
     identity: Identity,
 }
 
+/// The picture of the app in the Dock and in Finder, which Info.plist names. `just icon` makes it
+/// from `desktop/Flightdeck.svg`.
+const ICON: &[u8] = include_bytes!("../Flightdeck.icns");
+const ICON_PLACE: &str = "Resources/Flightdeck.icns";
+
 /// The programs the packaged app starts, which the bundle carries in `Contents/Helpers`.
 const HELPERS: [&str; 2] = ["collector", "recording_build"];
 
@@ -158,6 +163,8 @@ fn write_bundle(inputs: &Inputs) -> io::Result<()> {
         std::fs::create_dir_all(helper.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
         create_from_executable(&helper_of(&inputs.executable, name)?, &helper)?;
     }
+    std::fs::create_dir_all(contents.join("Resources"))?;
+    std::fs::write(contents.join(ICON_PLACE), ICON)?;
     std::fs::write(contents.join("Info.plist"), inputs.identity.info_plist())?;
     validate_bundle(&packaged, Some(inputs.identity)).map(|_identity| ())
 }
@@ -178,7 +185,7 @@ fn inspect_output(contents: &Path, rebuilding: bool) -> io::Result<()> {
     let bundle = contents.parent().ok_or(io::ErrorKind::InvalidInput)?;
     inspect_path(bundle, true)?;
     inspect_path(contents, true)?;
-    for directory in ["MacOS", BUNDLE_HELPERS] {
+    for directory in ["MacOS", BUNDLE_HELPERS, "Resources"] {
         inspect_path(&contents.join(directory), true)?;
     }
     let staged = contents.join("MacOS/flightdeck.staged");
@@ -186,7 +193,7 @@ fn inspect_output(contents: &Path, rebuilding: bool) -> io::Result<()> {
     if !rebuilding && staged.try_exists()? {
         return Err(unexpected_entry(&staged));
     }
-    for file in ["MacOS/flightdeck", "Info.plist"] {
+    for file in ["MacOS/flightdeck", ICON_PLACE, "Info.plist"] {
         inspect_path(&contents.join(file), false)?;
     }
 
@@ -253,6 +260,10 @@ fn validate_bundle(executable: &Path, required: Option<Identity>) -> io::Result<
         validate_executable(&helper_of(executable, name)?)?;
     }
 
+    let icon = contents.join(ICON_PLACE);
+    if std::fs::read(&icon)? != ICON {
+        return Err(resource_error(&icon));
+    }
     let info = contents.join("Info.plist");
     let Some(identity) = Identity::of_info_plist(&std::fs::read(&info)?) else {
         return Err(resource_error(&info));

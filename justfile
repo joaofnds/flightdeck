@@ -37,6 +37,18 @@ bundle identity="build": sweep
     target/release/flightdeck --bundle {{ if identity == "release" { "--release" } else { "" } }}
     target/Flightdeck.app/Contents/MacOS/flightdeck --bundle --check {{ if identity == "release" { "--release" } else { "" } }}
 
+# Make the app's icon file again after a change to its drawing, desktop/Flightdeck.svg.
+icon:
+    directory="$(mktemp -d)" && trap 'rm -rf "$directory"' EXIT && \
+    icons="$directory/Flightdeck.iconset" && mkdir "$icons" && \
+    for points in 16 32 128 256 512; do \
+        sips --setProperty format png --resampleHeightWidthMax "$points" \
+            desktop/Flightdeck.svg --out "$icons/icon_${points}x$points.png" && \
+        sips --setProperty format png --resampleHeightWidthMax "$((2 * points))" \
+            desktop/Flightdeck.svg --out "$icons/icon_${points}x$points@2x.png" || exit 1; \
+    done && \
+    iconutil --convert icns --output desktop/Flightdeck.icns "$icons"
+
 # A test build's agent runs from target/debug/Flightdeck.app, under the build's identity, so it
 # never takes over an installed Flightdeck's agent, and on files of its own, so it never records
 # into the user's. Registration starts it for this login session. Use `just agent-unregister`
