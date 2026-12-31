@@ -41,11 +41,8 @@ fn the_keyboard_picks_a_way(cx: &mut TestAppContext) {
     let mut board = Board::open(cx, "board-condense-keys");
     board.press("board-condense");
 
-    board.keys("tab enter");
-    // A button takes the press as the key comes up, which GPUI's test keys never do.
-    let keystroke = gpui::Keystroke::parse("enter").unwrap();
-    board.context.simulate_event(gpui::KeyUpEvent { keystroke });
-    board.context.run_until_parked();
+    board.keys("tab");
+    board.strike("enter");
 
     assert_eq!(way(&board), Condense::BusiestStretch);
     board.close();

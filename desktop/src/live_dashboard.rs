@@ -6,7 +6,8 @@ use crate::charts::facts_means::LineMeans;
 use crate::data::Panel;
 use crate::live_request::Request;
 use gpui::{
-    App, Context, ListAlignment, ListState, Render, Window, div, list, prelude::*, px, rgb,
+    App, Context, Div, ListAlignment, ListState, Render, Stateful, Window, div, list, prelude::*,
+    px, rgb,
 };
 
 /// Tells the dashboard whether macOS presents its window, which its next tick acts on.
@@ -130,6 +131,9 @@ pub struct LiveDashboard {
     pub(crate) viewport_size: gpui::Size<gpui::Pixels>,
     pub(crate) board: crate::live_board_table::BoardState,
     pub(crate) root_focus: Option<gpui::FocusHandle>,
+    /// What had the focus as the pointer last let go, none once Tab moves it. A click gives a
+    /// button the focus in gpui, where a Mac leaves the keys with the page.
+    pub(crate) pressed_focus: Option<gpui::FocusHandle>,
     pub native: crate::native_workflows::NativeControls,
     pub(crate) inspection_focus: Option<gpui::FocusHandle>,
     pub(crate) list: ListState,
@@ -282,6 +286,7 @@ impl LiveDashboard {
             viewport_size: gpui::size(px(0.0), px(0.0)),
             board: crate::live_board_table::BoardState::default(),
             root_focus: None,
+            pressed_focus: None,
             native: crate::native_workflows::NativeControls::default(),
             inspection_focus: None,
             list: ListState::new(1, ListAlignment::Top, px(100.0)),
@@ -907,20 +912,7 @@ impl LiveDashboard {
             .font_family(".AppleSystemUIFont")
             .text_size(px(13.0))
             .line_height(gpui::relative(1.5))
-            .on_key_down(crate::live_controls::keyboard_navigation)
-            .capture_key_down(cx.listener(|page, event: &gpui::KeyDownEvent, window, cx| {
-                if event.keystroke.key == "escape" && page.close_overlay(window, cx) {
-                    cx.stop_propagation();
-                    cx.notify();
-                }
-            }))
-            .on_key_down(cx.listener(|page, event: &gpui::KeyDownEvent, window, cx| {
-                if event.keystroke.key == "escape" && page.inspecting_processes() {
-                    page.process_escape(window, cx);
-                    cx.stop_propagation();
-                }
-            }))
-            .on_key_down(cx.listener(Self::board_keyboard))
+            .map(|shell| Self::render_shell_keys(shell, cx))
             .on_mouse_move(cx.listener(|this, _: &gpui::MouseMoveEvent, _, _| {
                 this.pointer = crate::live_hover::controller::PointerPlace::InsideWindow;
                 this.name_pressed_follow();
@@ -949,6 +941,31 @@ impl LiveDashboard {
             .children(self.chart_inspector_overlay(cx))
             .child(crate::live_plot::Plots::finish_frame(cx.weak_entity()))
             .into_any_element()
+    }
+
+    /// Has `shell`, the outermost element of the window, act on the keys.
+    fn render_shell_keys(shell: Stateful<Div>, cx: &Context<Self>) -> Stateful<Div> {
+        shell
+            .on_key_down(crate::live_controls::keyboard_navigation)
+            .capture_any_mouse_up(cx.listener(|page, _, window, cx| {
+                page.pressed_focus = window.focused(cx);
+            }))
+            .capture_key_down(cx.listener(|page, event: &gpui::KeyDownEvent, window, cx| {
+                if event.keystroke.key == "tab" {
+                    page.pressed_focus = None;
+                }
+                if event.keystroke.key == "escape" && page.close_overlay(window, cx) {
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
+            .on_key_down(cx.listener(|page, event: &gpui::KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" && page.inspecting_processes() {
+                    page.process_escape(window, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .on_key_down(cx.listener(Self::board_keyboard))
     }
 
     /// The window's own focus, taken at the first frame so a key pressed before any control
@@ -980,10 +997,10 @@ impl LiveDashboard {
         }
     }
 
-    /// Whether a key goes to the page itself and not to a control on it.
+    /// Whether a space goes to the page itself and not to a control the keyboard led to.
     pub(crate) fn page_focused(&self, window: &Window, cx: &gpui::App) -> bool {
         let focused = window.focused(cx);
-        focused.is_none() || focused == self.root_focus
+        focused.is_none() || focused == self.root_focus || focused == self.pressed_focus
     }
 
     pub(crate) fn following_live_charts(&self) -> bool {

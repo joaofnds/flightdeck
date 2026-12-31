@@ -161,6 +161,34 @@ fn earlier_and_later_move_the_range_by_half_its_length(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn a_space_after_a_click_on_a_control_goes_on(cx: &mut TestAppContext) {
+    // Goal: a click leaves Space to the page, as it does on a Mac.
+    // Method: click Earlier, press Space, and read whether the charts follow the newest second.
+    let mut board = Board::open_at_three(cx, "board-time-click-space");
+    board.press("board-earlier");
+
+    board.strike("space");
+
+    assert_eq!(board.window(), (NEWEST - 2, NEWEST, true));
+    board.close();
+}
+
+#[gpui::test]
+fn a_space_on_a_control_tab_led_to_presses_it(cx: &mut TestAppContext) {
+    // Goal: the keyboard alone presses every control, also one that was clicked before.
+    // Method: click Earlier, leave it by Tab and come back, then press Space and read whether the
+    // range moved on.
+    let mut board = Board::open_at_three(cx, "board-time-tab-space");
+    board.press("board-earlier");
+    board.keys("tab shift-tab");
+
+    board.strike("space");
+
+    assert!(board.window().0 < NEWEST - 4);
+    board.close();
+}
+
+#[gpui::test]
 fn going_live_after_a_zoom_shows_the_range_watched_before(cx: &mut TestAppContext) {
     // Goal: letting go of a stretch goes back to what the user watched, and not to a range as odd
     // in length as the stretch was.

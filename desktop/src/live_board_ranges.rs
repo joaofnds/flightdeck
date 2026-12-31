@@ -351,6 +351,11 @@ impl LiveDashboard {
         };
         if pause && !modifiers.modified() {
             self.pause(cx);
+            // A clicked button waits for the key to come up, and forgets it once the focus moved.
+            if let Some(focus) = window.focused(cx) {
+                window.blur(cx);
+                window.focus(&focus, cx);
+            }
             window.prevent_default();
             cx.stop_propagation();
             return;

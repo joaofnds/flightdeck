@@ -166,6 +166,14 @@ impl Board {
         self.context.run_until_parked();
     }
 
+    /// Presses `key` and lets it go, which is when a button takes it. `keys` lets go of none.
+    fn strike(&mut self, key: &str) {
+        self.keys(key);
+        let keystroke = gpui::Keystroke::parse(key).unwrap();
+        self.context.simulate_event(gpui::KeyUpEvent { keystroke });
+        self.context.run_until_parked();
+    }
+
     fn shows(&mut self, selector: &'static str) -> bool {
         self.context.debug_bounds(selector).is_some()
     }
