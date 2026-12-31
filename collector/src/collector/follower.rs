@@ -7,7 +7,7 @@ use std::thread::{self, JoinHandle};
 
 use recording_files::open_file::Programs;
 
-use crate::cost::{Meter, Source};
+use crate::cost::{Meter, RowClock, Source};
 use crate::files::FilesDictionary;
 use crate::identity::{IdentityAvailability, ProgramBytes, ProgramReference};
 use crate::programs::ProgramDictionary;
@@ -239,43 +239,47 @@ impl Tracking {
             .poll_with_identity(&mut self.meter, &mut self.capture, dictionary)
     }
 
-    fn accept(&mut self, wait: &Meter, batch: &DiscoveryBatch) -> io::Result<()> {
-        self.meter.absorb(wait)?;
-        if !batch.is_empty() {
-            let Some(dictionary) = &mut self.dictionary else {
-                unreachable!("only a recording starts a follower");
-            };
-            self.tracker
-                .accept_batch(&mut self.meter, &mut self.capture, dictionary, batch)?;
-        }
-        self.tracker.read_young(&mut self.meter)
+    /// The wait for `batch` counts for the first measure here, which is of the events either way.
+    fn accept(&mut self, clock: &mut RowClock, batch: &DiscoveryBatch) -> io::Result<()> {
+        let Self {
+            tracker,
+            capture,
+            dictionary,
+            meter,
+            ..
+        } = self;
+        meter.in_a_row(clock, |meter| {
+            if batch.is_empty() {
+                meter.measure(Source::Events, || Ok(()))?;
+            } else {
+                let Some(dictionary) = dictionary else {
+                    unreachable!("only a recording starts a follower");
+                };
+                tracker.accept_batch(meter, capture, dictionary, batch)?;
+            }
+            tracker.read_young(meter)
+        })
     }
 }
 
 fn follow(shared: &Mutex<Tracking>, registration: &DiscoveryWait) {
     let mut batch = DiscoveryBatch::new();
+    let mut clock = match RowClock::start() {
+        Ok(clock) => clock,
+        Err(error) => return follow_failed(shared, error),
+    };
     let mut consumer = registration.consume();
     for _batch in 0..u64::MAX {
         let guard = match consumer {
             Ok(guard) => guard,
-            Err(error) => {
-                if let Ok(mut tracking) = shared.lock() {
-                    tracking.failure = Some(error);
-                }
-                return;
-            }
+            Err(error) => return follow_failed(shared, error),
         };
-        let mut wait = Meter::default();
         // The sampler can find a process to read early while it has the queue.
         let limit = match shared.lock() {
             Ok(tracking) => tracking.tracker.wait_limit(),
             Err(_) => return,
         };
-        let ready = limit.and_then(|limit| {
-            wait.measure(Source::Events, || {
-                registration.take(&mut batch, limit.as_ref())
-            })
-        });
+        let ready = limit.and_then(|limit| registration.take(&mut batch, limit.as_ref()));
         let Ok(mut tracking) = shared.lock() else {
             return;
         };
@@ -285,7 +289,7 @@ fn follow(shared: &Mutex<Tracking>, registration: &DiscoveryWait) {
         // Keep ownership even on failure. The sampler must see the error
         // before it can consume anything after this batch.
         let accepted = ready.and_then(|next| {
-            tracking.accept(&wait, &batch)?;
+            tracking.accept(&mut clock, &batch)?;
             Ok(next)
         });
         match accepted {
@@ -302,6 +306,12 @@ fn follow(shared: &Mutex<Tracking>, registration: &DiscoveryWait) {
         }
     }
     unreachable!("process discovery passed its batch bound");
+}
+
+fn follow_failed(shared: &Mutex<Tracking>, error: io::Error) {
+    if let Ok(mut tracking) = shared.lock() {
+        tracking.failure = Some(error);
+    }
 }
 
 #[cfg(test)]

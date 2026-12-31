@@ -831,7 +831,10 @@ impl Tracker {
         assert!(!self.failed, "a call to the tracker failed before");
         self.failed = true;
 
-        meter.measure(Source::ExitReads, || self.young.read(clock::now()))?;
+        let now = clock::now();
+        if self.young.due().is_some_and(|due| due <= now) {
+            meter.measure(Source::ExitReads, || self.young.read(now))?;
+        }
 
         self.failed = false;
         Ok(())

@@ -1,5 +1,6 @@
 use std::ffi::{c_int, c_uint};
 use std::io;
+use std::marker::PhantomData;
 use std::time::Duration;
 
 use crate::clock::{self, Timebase};
@@ -150,9 +151,45 @@ const fn each_once(sources: &[Source]) -> bool {
 #[derive(Default)]
 pub struct Meter {
     spent_ns: [u64; Source::ALL.len()],
+    /// This thread's CPU time as the last measure ended, while measures follow in a row.
+    row_ended_ns: Option<u64>,
+}
+
+/// A thread's CPU time as its last measure in a row ended. Each thread has a clock of its own, so
+/// this never leaves the thread that read it.
+pub(crate) struct RowClock {
+    ended_ns: u64,
+    thread: PhantomData<*const ()>,
+}
+
+impl RowClock {
+    pub(crate) fn start() -> io::Result<Self> {
+        Ok(Self {
+            ended_ns: thread_cpu_ns()?,
+            thread: PhantomData,
+        })
+    }
 }
 
 impl Meter {
+    /// Runs `steps`, in which each measure starts where the last one of `clock` ended. A measure
+    /// then reads the thread's CPU time once instead of twice, since that costs as much as a short
+    /// step does, and what runs between two measures counts for the later one.
+    pub(crate) fn in_a_row<T>(
+        &mut self,
+        clock: &mut RowClock,
+        steps: impl FnOnce(&mut Self) -> io::Result<T>,
+    ) -> io::Result<T> {
+        assert!(self.row_ended_ns.is_none());
+        self.row_ended_ns = Some(clock.ended_ns);
+        let result = steps(self);
+        let Some(ended_ns) = self.row_ended_ns.take() else {
+            unreachable!("only this function ends a row");
+        };
+        clock.ended_ns = ended_ns;
+        result
+    }
+
     /// Runs `read`, charges the CPU time this thread spent on it to `source`, and returns
     /// what it returned.
     pub fn measure<T>(
@@ -160,9 +197,15 @@ impl Meter {
         source: Source,
         read: impl FnOnce() -> io::Result<T>,
     ) -> io::Result<T> {
-        let before = thread_cpu_ns()?;
+        let before = match self.row_ended_ns {
+            Some(ended) => ended,
+            None => thread_cpu_ns()?,
+        };
         let result = read()?;
         let after = thread_cpu_ns()?;
+        if let Some(ended) = &mut self.row_ended_ns {
+            *ended = after;
+        }
 
         let Some(spent) = after.checked_sub(before) else {
             return Err(io::Error::new(
@@ -861,6 +904,51 @@ mod tests {
     }
 
     #[test]
+    fn a_row_charges_what_runs_between_two_measures_to_the_later_one() {
+        // Goal: no CPU time of a row goes uncharged, though each measure reads the clock once.
+        // Method: spin 20 ms before a measure that does nothing, inside one row and between two.
+        let mut meter = Meter::default();
+        let mut clock = RowClock::start().unwrap();
+        spin_on_this_thread_for(Duration::from_millis(20));
+        meter
+            .in_a_row(&mut clock, |meter| {
+                meter.measure(Source::Scans, || Ok(()))?;
+                spin_on_this_thread_for(Duration::from_millis(20));
+                meter.measure(Source::Watches, || Ok(()))
+            })
+            .unwrap();
+        spin_on_this_thread_for(Duration::from_millis(20));
+
+        meter
+            .in_a_row(&mut clock, |meter| {
+                meter.measure(Source::ExitReads, || Ok(()))
+            })
+            .unwrap();
+
+        for source in [Source::Scans, Source::Watches, Source::ExitReads] {
+            let spent = meter.spent_ns[source.index()];
+            assert!(spent >= 20_000_000, "{} got {spent} ns", source.name());
+            assert!(spent < 40_000_000, "{} got {spent} ns", source.name());
+        }
+    }
+
+    #[test]
+    fn a_measure_after_a_row_starts_afresh() {
+        // Goal: a measure outside a row leaves out what ran before it, on whatever thread it runs.
+        // Method: spin 20 ms after a row and measure a read that does nothing.
+        let mut meter = Meter::default();
+        let mut clock = RowClock::start().unwrap();
+        meter
+            .in_a_row(&mut clock, |meter| meter.measure(Source::Scans, || Ok(())))
+            .unwrap();
+        spin_on_this_thread_for(Duration::from_millis(20));
+
+        meter.measure(Source::Watches, || Ok(())).unwrap();
+
+        assert!(meter.spent_ns[Source::Watches.index()] < 20_000_000);
+    }
+
+    #[test]
     fn refuses_to_charge_a_source_past_the_nanoseconds_a_u64_holds() {
         // Goal: a charge that takes a source's CPU time past what a u64 holds is an error, never
         // an addition that traps.
@@ -868,6 +956,7 @@ mod tests {
         // u64::MAX nanoseconds.
         let mut meter = Meter {
             spent_ns: [u64::MAX; Source::ALL.len()],
+            row_ended_ns: None,
         };
 
         let measured = meter.measure(Source::Machine, || {
