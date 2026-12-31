@@ -2304,6 +2304,7 @@ fn process_open_shows_the_counters_of_a_listed_process(cx: &mut TestAppContext) 
             "minimum_reason": null,
             "placement": null,
             "rate": "No recorded exit · 0.06% of the processor · 2 measured · 1 unavailable",
+            "started_by": "Not known",
             "seen": format!("{} – {}", clock_dated(9_998, today, true), clock(10_000, true)),
             "cpu_time": "20 ms, 10 ms of it in the kernel",
             "on_fastest": "50% of its CPU time",

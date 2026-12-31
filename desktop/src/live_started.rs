@@ -19,6 +19,8 @@ use crate::live_projection::{
 
 /// What the page says of a program from before the recording kept what started it.
 const UNKNOWN: &str = "What started it is not known.";
+/// The same on a line that names what started it.
+const UNKNOWN_NAME: &str = "Not known";
 /// What a program macOS started on its own is said to be started by.
 const MACOS: &str = "macOS";
 /// The core of macOS, which nothing started, and whose name stands for macOS where it started
@@ -66,6 +68,28 @@ pub(crate) struct Started {
     by: Vec<AppKeyed>,
     /// Whether the recording does not say what started some of it.
     unknown: bool,
+}
+
+/// Who started a program, as a person would name them.
+struct Starters {
+    names: Vec<String>,
+    /// Whether the user opened it too, as an App that counts as started by itself.
+    opened: bool,
+}
+
+impl Starters {
+    /// The first two of them and how many others, none where nobody is named.
+    fn words(&self) -> Option<String> {
+        match self.names.as_slice() {
+            [] => None,
+            [one] => Some(one.clone()),
+            [one, next] => Some(format!("{one} and {next}")),
+            [one, next, rest @ ..] => {
+                let others = if rest.len() == 1 { "other" } else { "others" };
+                Some(format!("{one}, {next} and {} {others}", rest.len()))
+            }
+        }
+    }
 }
 
 impl Subject {
@@ -208,41 +232,57 @@ impl Started {
 
     /// What to say of `subject`, just named, none where the answer would tell nothing.
     pub(crate) fn sentence(&self, subject: &Subject) -> Option<String> {
+        let starters = self.starters(subject)?;
+        let Some(names) = starters.words() else {
+            return self.asks(subject, &starters).then(|| UNKNOWN.into());
+        };
+        Some(if self.unknown || starters.opened {
+            format!("{names} started some of it.")
+        } else {
+            format!("{names} started it.")
+        })
+    }
+
+    /// Who started `subject`, for a line that says what the name on it means, none where the
+    /// answer would tell nothing.
+    pub(crate) fn names(&self, subject: &Subject) -> Option<String> {
+        let starters = self.starters(subject)?;
+        let names = starters.words();
+        names.or_else(|| self.asks(subject, &starters).then(|| UNKNOWN_NAME.into()))
+    }
+
+    /// Whether a reader would ask who started `subject`, of which `starters` names nobody.
+    fn asks(&self, subject: &Subject, starters: &Starters) -> bool {
+        self.unknown && !starters.opened && !subject.is_opened()
+    }
+
+    /// Who started `subject`, none for the core of macOS, which nothing started.
+    fn starters(&self, subject: &Subject) -> Option<Starters> {
         let own = subject.name();
         if own == KERNEL {
             return None;
         }
-        let mut names: Vec<String> = Vec::with_capacity(self.by.len());
-        let mut opened = false;
+        let mut starters = Starters {
+            names: Vec::with_capacity(self.by.len()),
+            opened: false,
+        };
         for (kind, key) in &self.by {
             let name = app_name(*kind, key);
             if name == own && *kind == KeyKind::Bundle {
-                opened = true;
-            } else if name == own || name == KERNEL {
-                names.push(MACOS.into());
+                starters.opened = true;
+                continue;
+            }
+            let name = if name == own || name == KERNEL {
+                MACOS.into()
             } else {
-                names.push(name);
+                name
+            };
+            // An App in two folders has one name, and so has all that macOS started.
+            if !starters.names.contains(&name) {
+                starters.names.push(name);
             }
         }
-        if names.is_empty() {
-            let asked = self.unknown && !opened && !subject.is_opened();
-            return asked.then(|| UNKNOWN.into());
-        }
-
-        let starters = match names.as_slice() {
-            [one] => one.clone(),
-            [one, next] => format!("{one} and {next}"),
-            [one, next, rest @ ..] => {
-                let others = if rest.len() == 1 { "other" } else { "others" };
-                format!("{one}, {next} and {} {others}", rest.len())
-            }
-            [] => unreachable!("an empty list was answered above"),
-        };
-        Some(if self.unknown || opened {
-            format!("{starters} started some of it.")
-        } else {
-            format!("{starters} started it.")
-        })
+        Some(starters)
     }
 }
 

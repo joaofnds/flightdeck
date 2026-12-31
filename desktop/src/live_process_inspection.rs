@@ -24,7 +24,8 @@ use recording_files::second::{
 
 use super::work::LONG_READ;
 use super::{LiveDashboard, PageControls, ReadingName};
-use crate::live_projection::AppKeyed;
+use crate::live_projection::{AppKeyed, measure_index};
+use crate::live_started::{StartedAsked, Subject, Time};
 use crate::native_input::{FIELD_BACKGROUND, Field, TextInput};
 
 #[cfg(feature = "process-history")]
@@ -125,6 +126,8 @@ struct Detail {
     sampled: SampledCPU,
     cpu: LifetimeCPU,
     observed: Observed,
+    /// Who started it, none where naming them would tell nothing.
+    started: Option<String>,
     /// The oldest second it was read from, on the recording's clock.
     first_stamp: Option<u64>,
     held: Option<HeldSample>,
@@ -978,6 +981,7 @@ impl Work {
                 return Ok(Some(Answer::Inspected(Box::new(Detail {
                     sampled: page.sampled,
                     cpu,
+                    started: self.inspect_started(member, &observed)?,
                     observed,
                     first_stamp: page.first_stamp,
                     held,
@@ -986,5 +990,29 @@ impl Work {
             incident = next;
         }
         unreachable!("the page bound covers every row and part")
+    }
+
+    /// Who started `member`, `observed` over the stretch searched. Its PID may name another
+    /// process before it started and after it exited, so only the seconds it was seen in say.
+    fn inspect_started(
+        &self,
+        member: &Member,
+        observed: &Observed,
+    ) -> Result<Option<String>, ReadError> {
+        let time = match (self.held, &observed.seconds) {
+            (Some(name), _) => Time::Second(name.wall_second, Some(name)),
+            (None, Some(seconds)) => Time::Range(*seconds.start()..*seconds.end() + 1),
+            (None, None) => Time::Range(self.seconds.clone()),
+        };
+        let asked = StartedAsked {
+            subject: Subject::Process {
+                pid: member.identity.pid,
+                executable: member.group.executable.clone(),
+            },
+            measure: measure_index("cpu_ns"),
+            time,
+        };
+        let started = asked.read(&mut Reader::new(), &self.path)?;
+        Ok(started.names(&asked.subject))
     }
 }

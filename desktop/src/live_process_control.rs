@@ -209,6 +209,7 @@ fn report_detail(member: &Member, detail: &Detail, cores: Option<u64>) -> Value 
         "minimum_reason": process_summary_minimum(detail).then_some(MINIMUM_REASON),
         "placement": placement_split(detail).map(placement_labels),
         "rate": process_summary_rate(detail, cores),
+        "started_by": detail.started,
         "seen": process_summary_seen(detail),
         "cpu_time": process_summary_time(detail),
         "on_fastest": process_summary_on_fastest(detail),

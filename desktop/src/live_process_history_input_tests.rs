@@ -281,6 +281,60 @@ fn the_page_keeps_both_workers_after_the_last_second_they_ran(cx: &mut TestAppCo
     harness.teardown();
 }
 
+/// Example's worker for program 0, and the App Editor for any other.
+fn worker_of_editor(program: u32) -> Program<'static> {
+    if program == 0 {
+        return example_program(0);
+    }
+    Program {
+        executable_name: b"Editor",
+        app_path: Some(b"/Applications/Editor.app"),
+    }
+}
+
+#[gpui::test]
+fn the_card_of_a_process_names_what_started_it(cx: &mut TestAppContext) {
+    // Goal: a process picked from many of one name, such as a compiler's, says whom it ran for,
+    // over a range and at a held second alike.
+    // Method: open the card of a worker that Editor started, then hold a second and open it again.
+    let path = InputHarness::recording();
+    let mut appender = appender_start(&Recording::open(&path).unwrap(), [1; 16]);
+    let mut second = Second::new();
+    for tick in 0..3 {
+        tick_at(&mut second, OPENED_SECOND - 3 + tick, tick);
+        second.processes.push(example_process(10, 0, busy(10)));
+        second.starters.push(1);
+        let outcome = appender.append(&second, worker_of_editor);
+        assert_eq!(outcome, Outcome::Written);
+    }
+    appender.close();
+    let mut harness = InputHarness::open_over(cx, "apps-dashboard", path);
+    let driver = &mut harness.driver;
+
+    open_search(driver);
+    open_card(driver, "worker:10:1:10");
+    let over_range = driver.reading_is_visible("process-started:Editor");
+    driver.press("escape");
+    driver.press("escape");
+    let held = crate::live_hover::Target::of_name(recording_files::read::ReadingName {
+        wall_second: OPENED_SECOND - 2,
+        run: [1; 16],
+        part: 0,
+        tick: 1,
+    });
+    driver.view.update(&mut driver.context, |page, cx| {
+        page.pin_target(held, cx);
+    });
+    driver.context.run_until_parked();
+    open_search(driver);
+    open_card(driver, "worker:10:1:10");
+    let at_second = driver.reading_is_visible("process-started:Editor");
+
+    assert!(over_range);
+    assert!(at_second);
+    harness.teardown();
+}
+
 #[gpui::test]
 fn a_new_search_includes_a_program_change_since_the_previous_list(cx: &mut TestAppContext) {
     // The same creation exits as a helper after the worker list is on screen.

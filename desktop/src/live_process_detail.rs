@@ -26,6 +26,7 @@ use crate::live_dashboards::Shipped;
 use crate::live_graphs::LEVELS_UNNAMED;
 use crate::live_icons::{Icon, icon};
 use crate::live_projection::TableList;
+use crate::live_purpose::view::Explained;
 use num_traits::ToPrimitive;
 
 #[cfg(feature = "automation")]
@@ -438,6 +439,7 @@ fn process_card(card: &Card<'_>, mac: &CardMac, cx: &mut Context<LiveDashboard>)
     let (Card::Failed(member, _) | Card::Reading(member, _) | Card::Read(member, _)) = card;
     let name = group_name(&member.group);
     let owner = owner_name(&member.group);
+    let program = (KeyKind::Executable, member.group.executable.clone());
     let close = div()
         .id("process-card-close")
         .debug_selector(|| "Close".into())
@@ -459,12 +461,16 @@ fn process_card(card: &Card<'_>, mac: &CardMac, cx: &mut Context<LiveDashboard>)
         .gap(px(8.0))
         .child(
             div()
+                .id("process-card-name")
+                .debug_selector(|| "process-card-name".into())
                 .flex_1()
                 .min_w_0()
                 .truncate()
                 .text_size(px(15.0))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
-                .child(name.clone()),
+                .child(name.clone())
+                // A line of the card says what started it.
+                .explained_as((&program, None), cx.weak_entity()),
         )
         .child(close);
     let shown = match card {
@@ -511,6 +517,10 @@ fn process_detail(
         .child(
             facts()
                 .child(fact("PID", pid.to_string()))
+                .children(detail.started.as_ref().map(|started| {
+                    let selector = format!("process-started:{started}");
+                    fact("Started by", started.clone()).debug_selector(move || selector.clone())
+                }))
                 .child(process_summary(detail, mac))
                 .children(detail.held.as_ref().map(|held| held.view(cx))),
         )

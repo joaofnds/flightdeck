@@ -164,6 +164,26 @@ fn two_apps_are_told_with_the_one_of_most_work_first() {
 }
 
 #[test]
+fn starters_of_one_name_are_told_once() {
+    // Goal: no sentence says "macOS and macOS". Method: a program macOS started both on its own and
+    // from its core, and one that an App in two folders started.
+    let of_macos = [
+        (7, "node", Some("node"), 900),
+        (8, "node", Some("kernel_task"), 100),
+    ];
+    let of_editors = [
+        (7, "node", Some(EDITOR), 900),
+        (8, "node", Some("Editor /Applications/Old/Editor.app"), 100),
+    ];
+
+    let by_macos = said("started-macos-twice", &of_macos, node());
+    let by_editors = said("started-editors", &of_editors, node());
+
+    assert_eq!(by_macos.as_deref(), Some("macOS started it."));
+    assert_eq!(by_editors.as_deref(), Some("Editor started it."));
+}
+
+#[test]
 fn many_apps_are_told_by_the_first_two_and_a_count() {
     // Goal: the line stays short. Method: four Apps, each with less of the work than the last.
     let ran = [
@@ -261,6 +281,47 @@ fn a_process_is_told_by_its_own_start() {
     let said = said("started-process", &ran, subject);
 
     assert_eq!(said.as_deref(), Some("Launcher started it."));
+}
+
+/// What a line names as what started process 7, the program `program`, of a recording in which it
+/// ran, started by `starter`.
+fn named(label: &str, program: &str, starter: Option<&str>) -> Option<String> {
+    let path = recording(label, &[(7, program, starter, 900)]);
+    let asked = StartedAsked {
+        subject: Subject::Process {
+            pid: 7,
+            executable: program.split(' ').next().unwrap().into(),
+        },
+        measure: measure_index("cpu_ns"),
+        time: Time::Range(MORNING..MORNING + 4),
+    };
+    let found = asked.read(&mut Reader::new(), &path).unwrap();
+    std::fs::remove_dir_all(path).unwrap();
+    found.names(&asked.subject)
+}
+
+#[test]
+fn a_line_names_who_started_a_process() {
+    // Goal: a line that asks who started a process answers with a name alone, or says that nobody
+    // knows. Method: a process an App started, one macOS did, and one of an older recording.
+    let of_editor = named("named-editor", "node", Some(EDITOR));
+    let of_macos = named("named-macos", "node", Some("node"));
+    let of_nobody_known = named("named-unknown", "node", None);
+
+    assert_eq!(of_editor.as_deref(), Some("Editor"));
+    assert_eq!(of_macos.as_deref(), Some("macOS"));
+    assert_eq!(of_nobody_known.as_deref(), Some("Not known"));
+}
+
+#[test]
+fn no_line_names_who_started_an_app_the_user_opened_or_the_core_of_macos() {
+    // Goal: a card has no line that says Editor started Editor, or that macOS started macOS.
+    // Method: ask of an App that counts as started by itself, and of the kernel's own.
+    let opened = named("named-opened", EDITOR, Some(EDITOR));
+    let kernel = named("named-kernel", "kernel_task", Some("kernel_task"));
+
+    assert_eq!(opened, None);
+    assert_eq!(kernel, None);
 }
 
 #[test]
