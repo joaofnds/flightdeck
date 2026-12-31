@@ -52,6 +52,8 @@ const ROW_PADDING: f32 = 12.0;
 /// How far a heading reaches past its text, so that the focus ring doesn't cut into it.
 const HEADING_OUTSET: f32 = 4.0;
 const METER_HEIGHT: f32 = 5.0;
+/// Between the longest bar and the widest reading beside it, which fills its column.
+const METER_GAP: f32 = 6.0;
 const SWATCH: f32 = 8.0;
 /// Between a name and what stands beside it.
 const NAME_GAP: f32 = 8.0;
@@ -1234,12 +1236,15 @@ fn board_table_row(
 
 /// The bar that sets the row's reading beside the biggest, `share` of its room long.
 fn board_table_row_meter(share: f32, color: u32, widths: Widths) -> Div {
-    div().flex_shrink_0().w(px(widths.meter)).child(
-        div()
-            .h(px(METER_HEIGHT))
-            .w(gpui::relative(share))
-            .bg(rgb(color)),
-    )
+    let bar = div()
+        .h(px(METER_HEIGHT))
+        .w(gpui::relative(share))
+        .bg(rgb(color));
+    div()
+        .flex_shrink_0()
+        .w(px(widths.meter))
+        .when(widths.meter > 0.0, |room| room.pr(px(METER_GAP)))
+        .child(bar)
 }
 
 fn board_table_row_reading(column: Column, owner: &BoardApp, widths: Widths) -> Div {
