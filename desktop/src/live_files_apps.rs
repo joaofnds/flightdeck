@@ -414,7 +414,7 @@ impl OwnersDrawn {
         Ok(panel)
     }
 
-    /// Lets go of what the owners read, up to 63 MB over the charts of a day, once the chart is
+    /// Lets go of what the owners read, up to 25 MB over the charts of a day, once the chart is
     /// drawn over spans. Only a chart of seconds reads it again, for the table that lists the
     /// highest of each line.
     pub(super) fn points_let_go(&mut self) {

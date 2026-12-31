@@ -171,8 +171,8 @@ fn a_chart_by_app_cut_from_its_reach_is_the_chart_drawn_of_the_range_alone() {
 
 #[test]
 fn a_chart_by_app_drawn_over_spans_holds_no_table_of_its_apps() {
-    // Goal: a page of a long range never holds what the Apps of every chart read while it draws
-    // the next, and a chart of seconds keeps it for the table that lists the highest of each line.
+    // Goal: a page of a long range holds nothing of what the Apps of its charts read once they are
+    // drawn, and one of seconds keeps it for the table that lists the highest of each line.
     // Method: draw two minutes as seconds and as a part of two hours, and look at what is left.
     let path = recording_path("board-let-go");
     let mut appender = appender_start(&Recording::open(&path).unwrap(), [1; 16]);
