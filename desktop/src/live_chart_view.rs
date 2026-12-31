@@ -481,15 +481,10 @@ impl LiveDashboard {
     ) {
         if let Some(delta) = crate::live_controls::keyboard_step(event) {
             self.chart_step(delta, cx);
+        } else if event.keystroke.key == "space" && !event.keystroke.modifiers.modified() {
+            self.pause(cx);
         } else {
-            if event.keystroke.modifiers.modified() {
-                return;
-            }
-            match event.keystroke.key.as_str() {
-                "space" => self.pause(cx),
-                "escape" if self.displayed_pause() => self.pause(cx),
-                _ => return,
-            }
+            return;
         }
         self.focus_inspection(window, cx);
 

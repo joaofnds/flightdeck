@@ -343,8 +343,13 @@ impl LiveDashboard {
             return;
         }
         let key = event.keystroke.key.as_str();
-        // A control that has the focus takes a space as a press on it.
-        if key == "space" && !modifiers.modified() && self.page_focused(window, cx) {
+        let pause = match key {
+            // A control that has the focus takes a space as a press on it.
+            "space" => self.page_focused(window, cx),
+            "escape" => self.displayed_pause(),
+            _ => false,
+        };
+        if pause && !modifiers.modified() {
             self.pause(cx);
             window.prevent_default();
             cx.stop_propagation();

@@ -274,6 +274,37 @@ fn a_click_on_a_chart_gives_the_arrow_keys_and_escape_to_it(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+fn escape_goes_on_from_a_pause_made_by_space(cx: &mut TestAppContext) {
+    // Goal: Escape follows the newest second again where no chart was pressed.
+    // Method: pause with Space and press Escape, reading after each whether the page is paused.
+    let mut board = Board::open(cx, "board-input-space-escape");
+
+    board.keys("space");
+    let spaced = paused(&board);
+    board.keys("escape");
+
+    assert_eq!([spaced, paused(&board)], [true, false]);
+    board.close();
+}
+
+#[gpui::test]
+fn escape_lets_go_of_a_second_from_a_control(cx: &mut TestAppContext) {
+    // Goal: a press on a list after a second was picked leaves Escape its use.
+    // Method: click the second tick, press a list, then Escape.
+    let mut board = Board::open(cx, "board-input-control-escape");
+    let place = board.at("board-cpu-plot", MORNING + 1);
+    board.context.simulate_click(place, Modifiers::none());
+    board.press("board-lists:Processes");
+    let picked = held(&board);
+
+    board.keys("escape");
+
+    assert_eq!(picked, Some(MORNING + 1));
+    assert_eq!(held(&board), None);
+    board.close();
+}
+
+#[gpui::test]
 fn a_drag_across_a_chart_gives_the_arrow_keys_to_the_range(cx: &mut TestAppContext) {
     // Goal: the arrow keys move the range the user just picked, also after a click on a chart.
     // Method: click a chart, let the second go, drag over the last seconds, and press the key.
@@ -307,6 +338,11 @@ fn a_range_picked_around_a_picked_second_keeps_it(cx: &mut TestAppContext) {
 
     assert_eq!(board.apps().0, Some(MORNING + 1));
     board.close();
+}
+
+fn paused(board: &Board) -> bool {
+    let page = &board.page;
+    page.read_with(&board.context, |page, _| page.displayed_pause())
 }
 
 fn held(board: &Board) -> Option<u64> {
