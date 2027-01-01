@@ -117,28 +117,30 @@ of 1,582,078,790 bytes per day already exceeds the 1.5 GB target. Before enablin
 either source, measure allocated bytes, physical writes, CPU and omissions alone
 and together. Reduce coverage explicitly or revisit the limits if they do not fit.
 
-**Open files do not fit twelve hours in 64 MiB.** On 31 December 2026 a simulated half day of
-915 processes went through the [minute archive](#c4-controlled-descriptor-history), one tick a
-second. Internet sockets fit. Open files filled their room after 4.4 to 9.6 hours. A full choice
-refuses each new minute until an old one expires, so the hours after that are a gap.
+**Open files fit twelve hours in 64 MiB in ordinary use, and not through a busy half day.** On
+1 January 2027 a simulated half day went through the
+[minute archive](#c4-controlled-descriptor-history), one tick a second. Its file lists were made up
+to match the ones a probe sized in memory on an M5 Pro on 21 December 2026, 848 processes with 8
+files each whose rows pack to 67 KB a minute. That day 1 to 2 lists changed a second in ordinary
+use, and 12 in the busiest minute, beside about 200 process starts a second. A full choice refuses
+each new minute until an old one expires, so what it loses is the newest.
 
 | Made-up lists | Room a minute | Full after | Room at twelve hours without a limit | Written a day |
 | --- | ---: | ---: | ---: | ---: |
-| Files, paths of common words | 112 KiB | 9.6 h | 79 MiB | 171 MB |
-| Files, 12 random letters in each path | 184 KiB | 5.8 h | 129 MiB | 276 MB |
-| Files, 24 random letters in each path | 242 KiB | 4.4 h | 170 MiB | 362 MB |
+| Files, 2 lists changed a second | 68 KiB | never | 48 MiB | 115 MB |
+| Files, 12 lists changed a second | 94 KiB | 11.4 h | 66 MiB | 145 MB |
+| Files, 24 lists changed a second | 123 KiB | 8.7 h | 86 MiB | 187 MB |
 | Sockets, one process replaced a second | 20 KiB | never | 14 MiB | 38 MB |
 | Sockets, 14 processes replaced a second | 32 KiB | never | 23 MiB | 58 MB |
 
-Each process held 6.7 files on average, whose rows took 425 to 578 KB a tick beside the 479 KB
-[read on this Mac](#cost-across-eligible-processes), and 92 sockets were open. Two or
-three lists changed a second. Each choice has a folder of its own, so both together take the sum. The bytes written
-leave out what cutting an expiring minute writes again. How well real paths compress is not
-measured, so where files lie in that range, or whether they lie past it, is not known.
+The probe read eleven minutes of lists in all, so how those of a whole day pack is not measured.
+Where they pack a quarter worse, the first row takes 59 MiB and the second fills after 9.3 hours.
+Each choice has a folder of its own, so both together take the sum. The bytes written leave out
+what cutting an expiring minute writes again.
 
 **The first tick of each minute takes most of the room**, since it writes every list again so that
-the minute reads back on its own. With nothing changing at all, the middle row still takes 161 of
-its 184 KiB. Compressing harder saves a ninth.
+the minute reads back on its own. With nothing changing at all, the first row still takes 63 of its
+68 KiB.
 
 ## Synthetic replay
 
@@ -631,7 +633,8 @@ cargo test --locked --manifest-path desktop/Cargo.toml --bin flightdeck -- \
 Settings explains the socket lookup, the room each choice may take, what a path can give away and
 the deletion under each choice while it is still off.
 
-**Before rollout**, settle the room open files need for [twelve hours](#space-and-coverage).
-Verify real user grants, idle and wake scheduling, and deletion through the installed recorder. Repeat the E3 measurements for both choices separately and together.
+**Before rollout**, settle the room open files get for a [busy half day](#space-and-coverage).
+Verify real user grants, idle and wake scheduling, and deletion through the installed recorder.
+Repeat the E3 measurements for both choices separately and together.
 The fixture establishes neither the cost of sustained recording nor coverage
 of a real machine overnight.
